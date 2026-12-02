@@ -1,6 +1,15 @@
-import type { ComponentProps } from "react";
+import type { ComponentProps, CSSProperties } from "react";
+import { useState } from "react";
 import * as ProgressPrimitive from "@radix-ui/react-progress";
 import { cn } from "../lib/cn.ts";
+
+/** A run of work that moves on by itself: how long it has left, and what names this run of it. */
+export interface ProgressRun {
+  /** How long the work has left when the bar is first drawn for this run. */
+  readonly remainingMs: number;
+  /** Names this run: a new name, such as after a pause or a change of length, starts the bar again from `value`. */
+  readonly run: string;
+}
 
 export type ProgressProps = Omit<ComponentProps<typeof ProgressPrimitive.Root>, "children" | "aria-label" | "aria-labelledby"> & {
   /** What is being done, such as "Upload"; give this or `aria-labelledby`. */
@@ -12,21 +21,33 @@ export type ProgressProps = Omit<ComponentProps<typeof ProgressPrimitive.Root>, 
   value?: number | null;
   /** The value that means done. */
   max?: number;
+  /** While the work moves on by itself: the bar fills from `value` to `max` over the time left on the compositor, without being drawn again. Leave out while it stands still. */
+  running?: ProgressRun;
 };
 
-/** A bar for work whose length is known, and a shimmer while it is not. It must be named, with `aria-label` or `aria-labelledby`. */
-export function Progress({ value, max = 100, className, ...props }: ProgressProps) {
+const bar = "h-1.5 w-full overflow-hidden rounded-full bg-accent";
+const unknown = "h-full w-[400%] bg-linear-to-r from-accent via-alpha to-accent bg-size-[50%_100%] motion-safe:animate-sweep";
+const known = "size-full origin-left rounded-full bg-alpha transition-transform duration-base ease-standard motion-reduce:transition-none";
+
+/** The part of the bar that is done; while it runs, it fills from where this run began, as the run was when first drawn. */
+function Done({ fraction, remainingMs }: { readonly fraction: number; readonly remainingMs: number | undefined }) {
+  const [start] = useState(() => (remainingMs === undefined ? undefined : { from: fraction, ms: Math.max(0, remainingMs) }));
+  const transform = `scaleX(${fraction})`;
+  return start === undefined
+    ? <ProgressPrimitive.Indicator className={known} style={{ transform }} />
+    : <ProgressPrimitive.Indicator className={cn(known, "motion-safe:animate-progress")}
+      style={{ transform, animationDuration: `${start.ms}ms`, "--progress-from": start.from } as CSSProperties} />;
+}
+
+/** A bar for work whose length is known, filling by itself while the work runs, and a shimmer while it is not known. It must be named, with `aria-label` or `aria-labelledby`. */
+export function Progress({ value, max = 100, running, className, ...props }: ProgressProps) {
   const limit = Number.isFinite(max) && max > 0 ? max : 100;
   const done = value == null ? null : Math.min(Math.max(value, 0), limit);
   return (
-    <ProgressPrimitive.Root value={done} max={limit} className={cn("h-1.5 w-full overflow-hidden rounded-full bg-accent", className)} {...props}>
-      <ProgressPrimitive.Indicator
-        className={cn(
-          "size-full origin-left rounded-full",
-          done === null ? "bg-linear-to-r from-accent via-alpha to-accent bg-size-[200%_100%] motion-safe:animate-shimmer" : "bg-alpha transition-transform duration-base ease-standard motion-reduce:transition-none",
-        )}
-        style={done === null ? undefined : { transform: `scaleX(${done / limit})` }}
-      />
+    <ProgressPrimitive.Root value={done} max={limit} className={cn(bar, className)} {...props}>
+      {done === null
+        ? <ProgressPrimitive.Indicator className={unknown} />
+        : <Done key={running?.run ?? ""} fraction={done / limit} remainingMs={running?.remainingMs} />}
     </ProgressPrimitive.Root>
   );
 }

@@ -6,7 +6,7 @@ import type { Effect as Out, Event } from "../../gen/app__phone__voicemail.effec
 import { Machine as Shell, showing } from "../../gen/app__shell.effect.vibe"
 import { type Telephony, deletionRefused, namesOf, telephony } from "../platform/index.vibe"
 import { recognizesVoicemail, transcribeVoicemail } from "../platform/index.vibe"
-import { type Job, answer, applying, contained, following, hearing, reacting, run, started, together } from "../runtime/index.vibe"
+import { type Job, answer, applying, contained, externalStore, following, hearing, reacting, run, started, together } from "../runtime/index.vibe"
 import { Time } from "../runtime/index.vibe"
 
 /** What Voicemail counts, kept beside it: the voicemails last listed, the one open, its audio as a playable source and its transcript. */
@@ -34,11 +34,13 @@ const nothing: Heard = { rows: [], open: "", audio: "", transcript: "", deletion
 export service Voicemails {
   get(): Heard!!
   set(change: Partial<Heard>): void!!
+  /** The same voicemails as a screen reads them, told of each change. */
+  readonly heard: { readonly snapshot: () => Heard; readonly subscribe: (listener: () => void) => () => void }
 }
 
 const voicemails = Layer.sync(Voicemails, () => {
-  let held = nothing
-  return { get: () => sync(() => held), set: (change: Partial<Heard>) => sync(() => { held = { ...held, ...change } }) }
+  const heard = externalStore(nothing)
+  return { get: () => sync(() => heard.snapshot()), set: (change: Partial<Heard>) => sync(() => { heard.set({ ...heard.snapshot(), ...change }) }), heard }
 })
 
 /** The open voicemail as listed, if it still is. */

@@ -1,4 +1,4 @@
-import { isValidElement, type ReactNode, type Ref, useCallback } from "react";
+import { isValidElement, memo, type ReactNode, type Ref, useCallback } from "react";
 import { cn } from "../../lib/cn.ts";
 import { dockClearance } from "../../lib/styles.ts";
 import { AddToHomeSheet } from "./AddToHomeSheet.tsx";
@@ -7,6 +7,10 @@ import { HomeEditBar } from "./HomeEditBar.tsx";
 import type { HomeNoticeMessage } from "./HomeNotice.tsx";
 import { HomeTileGrid, type HomeTileItem, type HomeTileMove } from "./HomeTileGrid.tsx";
 import type { LauncherHold } from "./launcherPress.ts";
+
+/** The row and the grid draw again only when what they are given changes, not each time Home does while an app is over it. */
+const CardRow = memo(HomeCardRow);
+const TileGrid = memo(HomeTileGrid);
 
 export type HomeScreenProps = {
   /** The cards drawn above the tiles, in order, each with its key; the row is not drawn without one, keeps its place while cards come and go, and starts again at its first card when that card changes. */
@@ -92,15 +96,15 @@ export function HomeScreen({
           {held ? null : <h1 className="sr-only">Home</h1>}
         </div>
         {editing ? <HomeEditBar onShowHidden={onShowHidden} onDone={onDone} notice={notice} className="pb-3" /> : null}
-        {cards.length > 0 ? <HomeCardRow ref={startAtFirstCard} inert={cardsInert || undefined}>{cards}</HomeCardRow> : null}
-        {appCards ? <HomeCardRow inert={appCardsInert || undefined} aria-label={undefined} className={cn(cards.length > 0 && "pt-[calc(var(--alpha-home-spacing)*3)]")}>{appCards}</HomeCardRow> : null}
+        {cards.length > 0 ? <CardRow ref={startAtFirstCard} inert={cardsInert || undefined}>{cards}</CardRow> : null}
+        {appCards ? <CardRow inert={appCardsInert || undefined} aria-label={undefined} className={cn(cards.length > 0 && "pt-[calc(var(--alpha-home-spacing)*3)]")}>{appCards}</CardRow> : null}
         <div aria-hidden className="h-[calc(var(--alpha-home-spacing)*6)] shrink-0" />
         {tiles ? (
           <div className="contents" onPointerDownCapture={onPressTile ? (event) => {
             const id = event.target instanceof Element ? event.target.closest<HTMLElement>("[data-home-tile]")?.dataset.homeTile : undefined;
             if (id) onPressTile(id);
           } : undefined}>
-          <HomeTileGrid
+          <TileGrid
             tileGestureScope={tileGestureScope}
             tiles={tiles}
             editing={editing}

@@ -214,6 +214,7 @@ export const noteContent = Layer.effect(NoteContent, effect {
   const browserFolders = new Map<string, typeof FolderFile.Type>()
   const fallbackDraft = new Map<string, DraftWords>()
   const saves = new Map<number, DraftWords>()
+  let written: DraftWords | undefined
   const subscribers = new Set<() => void>()
   const gate = try Semaphore.make(1)
   const emit = () => { for (const listener of [...subscribers]) listener() }
@@ -262,11 +263,12 @@ export const noteContent = Layer.effect(NoteContent, effect {
       emit()
       return collection
     },
-    clear: () => sync(() => { state = { collection: empty(), draft: undefined }; saves.clear(); emit() }),
+    clear: () => sync(() => { state = { collection: empty(), draft: undefined }; saves.clear(); written = undefined; emit() }),
     draft: () => sync(() => state.draft),
     showDraft: (draft: DraftWords | undefined) => sync(() => { state = { ...state, draft }; emit() }),
     keepDraft: (draft: DraftWords) => gate.withPermit(effect {
-      return effect {
+      if (draft === written) return true
+      const kept = effect {
         try vault.write(slotFor("draft", draft.owner), Redacted.make(JSON.stringify(draft)))
         return true
       } catch (error) => {
@@ -274,6 +276,8 @@ export const noteContent = Layer.effect(NoteContent, effect {
         fallbackDraft.set(draft.owner, draft)
         return true
       }
+      written = kept ? draft : undefined
+      return kept
     }),
     effect rawDraft(owner: string) {
       const stored = vault.read(slotFor("draft", owner)) catch () => Option.none()
@@ -291,6 +295,7 @@ export const noteContent = Layer.effect(NoteContent, effect {
     },
     dropDraft: (owner: string) => gate.withPermit(effect {
       fallbackDraft.delete(owner)
+      written = undefined
       return effect { try vault.remove(slotFor("draft", owner)); return true } catch (error) => error.code === "absent" || error.code === "not_found"
     }),
     capture: (ticket: number, sent: DraftWords) => sync(() => { saves.set(ticket, sent) }),

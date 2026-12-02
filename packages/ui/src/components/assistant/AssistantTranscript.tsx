@@ -71,10 +71,13 @@ function followEnd(viewport: HTMLElement, reading: TranscriptScroll) {
 /** v119's measure (45f6bed30 model.js:5585): within 80 points of the end as the conversation was last seen. */
 const atSeenEnd = (reading: TranscriptScroll, top: number) => reading.seen.height - top - reading.seen.view < 80;
 
+/** One message in its row, drawn again only when what it shows or offers changes. */
+const MessageRow = memo(function MessageRow({ id, ...message }: TranscriptMessage) {
+  return <div data-alpha-message-id={id}><AssistantMessage {...message} /></div>;
+});
+
 const MessageRows = memo(function MessageRows({ messages, hold }: { messages: readonly TranscriptMessage[]; hold?: MessageHold }) {
-  return messages.map(({ id, ...message }) => (
-    <div key={id} data-alpha-message-id={id}><AssistantMessage {...message} hold={hold} /></div>
-  ));
+  return messages.map((message) => <MessageRow key={message.id} {...message} hold={hold} />);
 });
 
 /**
@@ -111,8 +114,7 @@ export function AssistantTranscript({ messages, messagesAfterLater, holdMessage,
     observer.observe(viewport);
     observer.observe(content);
     return () => observer.disconnect();
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- each change to what the conversation shows is followed as it is drawn, as v119 did (45f6bed30 model.js:5561-5576), so a size the observer never sees still keeps the end
-  }, [around, page, status, visible, messages, messagesAfterLater, briefing, liveMessages, interim, turn]);
+  }, [around, page, status, visible]);
   const pageFrom = (id: string | undefined, load: () => void) => {
     const content = contentRef.current;
     const viewport = content?.parentElement;

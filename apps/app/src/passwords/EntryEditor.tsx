@@ -1,6 +1,7 @@
 // spec/app/passwords/entry.md, "Story: Write a password entry"; spec/app/passwords/index.md, "Story: Add, change and delete a password"
 import { Banner, Button, Input, Label } from "@repo/ui";
 import type { Event, Vault } from "../../gen/app__passwords.ts";
+import { useTyped } from "../runtime/ui.tsx";
 import type { EntryDraft } from "./passwords.vibe";
 
 export interface EntryEditorProps {
@@ -30,6 +31,10 @@ export function EntryEditor({ state, draft, can, send, onDraftChange }: EntryEdi
     const ev: Event = { type: "details", named: next.name.trim().length > 0, website: next.website.trim().length > 0 };
     if (can(ev)) void send(ev);
   };
+  const [password, typePassword] = useTyped(state.password, (p) => {
+    const ev: Event = { type: "typePassword", p };
+    return can(ev) ? send(ev) : undefined;
+  });
 
   return (
     <div className="flex flex-col gap-3">
@@ -83,11 +88,8 @@ export function EntryEditor({ state, draft, can, send, onDraftChange }: EntryEdi
           id="pw-secret"
           aria-label="Password"
           type="password"
-          value={state.password}
-          onChange={(e) => {
-            const ev: Event = { type: "typePassword", p: e.target.value };
-            if (can(ev)) void send(ev);
-          }}
+          value={password}
+          onChange={(e) => typePassword(e.target.value)}
           placeholder={entry.generate ? `Will generate ${entry.chars}-character password` : entry.form === "Edit" ? "Leave blank to keep existing" : "Enter password"}
         />
       </div>

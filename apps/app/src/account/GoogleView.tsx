@@ -7,7 +7,8 @@ import { useMachine as useGoogle } from "../../gen/app__account__google.react.ts
 import { currentSignIn } from "../../gen/app__account__session.ts";
 import { useMachine as useSession } from "../../gen/app__account__session.react.ts";
 import { untimed } from "../runtime/index.vibe";
-import { type AccountRuntime, useAccountShelf, useAccountTimed } from "./useAccount.ts";
+import { useTimed } from "../runtime/ui.tsx";
+import { type AccountRuntime, useAccountShelf } from "./useAccount.ts";
 
 const googleNotes: Partial<Record<Note, string>> = {
   Denied: "Google connection was declined in the browser.",
@@ -21,9 +22,9 @@ const googleNotes: Partial<Record<Note, string>> = {
 
 /** Connected Google accounts, OAuth connect/disconnect, and per-sign-in agent write toggles. */
 export function GoogleView({ runtime }: { readonly runtime: AccountRuntime }) {
-  const session = useAccountTimed(runtime, useSession);
-  const google = useAccountTimed(runtime, useGoogle);
-  const access = useAccountTimed(runtime, useAccess);
+  const session = useTimed(runtime, useSession);
+  const google = useTimed(runtime, useGoogle);
+  const access = useTimed(runtime, useAccess);
   const shelf = useAccountShelf(runtime);
 
   const sesState = session.state;

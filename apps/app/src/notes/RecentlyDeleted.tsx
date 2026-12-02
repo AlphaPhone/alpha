@@ -1,5 +1,5 @@
 // spec/app/notes/trash.md, "Story: Delete a note and get it back"; spec/app/notes/trash.md, "Story: Erase for good"; spec/app/notes/trash.md, "Story: Leave Recently deleted"
-import { Alert, AppHeader, Button, cn, dockClearance, NoteRow, Sheet, SheetContent, Spinner } from "@repo/ui";
+import { Alert, AppHeader, Button, cn, dockClearance, NoteRow, pageMark, Sheet, SheetContent, Spinner } from "@repo/ui";
 import { ChevronLeft, Trash2 } from "lucide-react";
 import type * as Trash from "../../gen/app__notes__trash.ts";
 import { useMachine as useTrash } from "../../gen/app__notes__trash.react.ts";
@@ -87,7 +87,7 @@ export function RecentlyDeleted({ runtime, collection }: { readonly runtime: Alp
       </div>
     </section>}
     <Sheet open={reviewing || selected !== undefined} onOpenChange={(open) => { if (!open && can(back)) send(back); }}>
-      <SheetContent title={heading} description={details} data-alpha-notes-trash-sheet=""
+      <SheetContent title={heading} description={details} data-alpha-notes-trash-sheet="" ref={pageMark("alpha-notes-trash-sheet")}
         {...(!reviewing && { "data-alpha-notes-recovery": "", "aria-labelledby": undefined, "aria-label": `Recover “${title}”?` })}
         className="bottom-27 max-h-[calc(100dvh-8.75rem)] gap-2 bg-card px-6 pt-7.5 shadow-none pb-[calc(0.75rem+max(1.75rem,calc(max(var(--alpha-native-inset-bottom,0px),env(safe-area-inset-bottom))+0.75rem)))] before:absolute before:top-3 before:left-1/2 before:h-1 before:w-10 before:-translate-x-1/2 before:rounded-full before:bg-muted-foreground/45 [&>div:first-child]:gap-2 [&>div:last-child]:mt-4 [&>div:last-child]:gap-2.5 [&>div:last-child>*]:h-13 [&>div:last-child>*]:text-base [&>p]:leading-plain [&_h2]:pt-0"
         actions={reviewing ? <>

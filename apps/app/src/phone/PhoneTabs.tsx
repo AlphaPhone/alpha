@@ -24,7 +24,7 @@ export const telephonyHeader = cn(
   "mt-[calc(max(var(--alpha-native-inset-top,0px),env(safe-area-inset-top))+--spacing(0.5))] shrink-0",
   "in-data-[alpha-launcher]:mt-[max(--spacing(11),calc(max(var(--alpha-native-inset-top,0px),env(safe-area-inset-top))+--spacing(2)))] in-data-[alpha-launcher]:min-h-14 in-data-[alpha-launcher]:gap-1",
   "in-data-[alpha-launcher]:[&>button[aria-label]:not([aria-label^=Back])]:size-11 in-data-[alpha-launcher]:[&>button[aria-label]:not([aria-label^=Back])]:min-w-11",
-  "in-[main:has([data-alpha-call-strip=over])]:mt-0 in-data-[alpha-launcher]:in-[main:has([data-alpha-call-strip=over])]:mt-0",
+  "in-data-[alpha-call-strip-over]:mt-0 in-data-[alpha-launcher]:in-data-[alpha-call-strip-over]:mt-0",
 );
 
 const tabs = [

@@ -2,24 +2,30 @@
 import { Button, Input, Mark, cn } from "@repo/ui";
 import { Effect, Exit, type ManagedRuntime } from "effect";
 import { ArrowUp, Mic } from "lucide-react";
-import { type ReactNode, useCallback, useRef, useState } from "react";
+import { type ReactNode, useCallback, useMemo, useRef, useState } from "react";
 import { Machine as ShellMachine, canGoBack } from "../../gen/app__shell.effect.vibe";
+import type { Shell } from "../../gen/app__shell.ts";
 import { useMachine as useShell } from "../../gen/app__shell.react.ts";
 import type { Machine as PhoneMachine } from "../../gen/app__phone.effect.vibe";
 import { useMachine as usePhone } from "../../gen/app__phone.react.ts";
 import type { Machine as CommsMachine } from "../../gen/app__phone__comms.effect.vibe";
 import { useMachine as useComms } from "../../gen/app__phone__comms.react.ts";
-import { Dialer } from "./phone.vibe";
+import { Dialer, type Dialing } from "./phone.vibe";
 import { CommsPrompts, commsHeld } from "./comms.vibe";
+import { shallow, useStore, useTyped } from "../runtime/ui.tsx";
 
 /** The services for the targets in the communications dock. */
 export type CommsServices = CommsMachine | ShellMachine | PhoneMachine | Dialer | CommsPrompts;
 type DockRuntime = ManagedRuntime.ManagedRuntime<CommsServices, unknown>;
 const holdMovement = 10;
+const dockOpenOf = (shell: Shell | undefined) => shell?.assistant === "Sheet" || shell?.assistant === "Full";
+const barOf = (shell: Shell | undefined) => shell && { assistant: shell.assistant, view: shell.trail.at(-1) };
+const soughtOf = (dialing: Dialing) => dialing.sought;
 
 interface QueryFilter {
   value: string;
-  onChange: (query: string) => void;
+  /** Takes what was typed; the field shows it until what this returns has settled, and never where it returns nothing. */
+  onChange: (query: string) => Promise<unknown> | undefined;
   maxLength?: number;
 }
 
@@ -37,9 +43,9 @@ export interface CommsBarProps {
 
 /** The sheet's detent is owned by the shell, and also controls which composer can take focus. */
 export function useCommsDock(runtime: ManagedRuntime.ManagedRuntime<ShellMachine, unknown>) {
-  const { state } = useShell(runtime);
+  const { state: open } = useShell(runtime, dockOpenOf);
   return {
-    open: state?.assistant === "Sheet" || state?.assistant === "Full",
+    open,
     close: () => {
       void runtime.runPromiseExit(Effect.gen(function* () {
         const shell = yield* ShellMachine;
@@ -59,7 +65,7 @@ export function useCommsDock(runtime: ManagedRuntime.ManagedRuntime<ShellMachine
  */
 export function CommsBar({ runtime, closed, filter, person, actions }: CommsBarProps) {
   const comms = useComms(runtime);
-  const shell = useShell(runtime);
+  const shell = useShell(runtime, barOf, shallow);
   const holdRef = useRef<{ id: number; x: number; y: number; cancel: () => void }>(undefined);
   const skipTapRef = useRef(false);
   const release = useCallback(() => {
@@ -83,7 +89,7 @@ export function CommsBar({ runtime, closed, filter, person, actions }: CommsBarP
       await runtime.runPromise(Effect.flatMap(CommsPrompts, (prompts) => prompts.submit({ about, text })));
     }
   };
-  const view = shell.state.trail.at(-1);
+  const { view } = shell.state;
   const talk = () => {
     const about = comms.state?.key;
     if (!opening || !about || (view !== "Phone" && view !== "Messages" && view !== "Contacts")) return;
@@ -129,16 +135,17 @@ export function CommsBar({ runtime, closed, filter, person, actions }: CommsBarP
 function CommsQuery({ runtime, phone, filter, placeholder, onAsk, onTalk }: { runtime: DockRuntime; phone: boolean; filter?: QueryFilter | undefined; placeholder: string; onAsk: (query: string) => void; onTalk: (() => void) | undefined }) {
   const machine = usePhone(runtime);
   const [draft, setDraft] = useState("");
+  const sought = useStore(useMemo(() => runtime.runSync(Effect.map(Dialer, (dialer) => dialer.dialing)), [runtime]), soughtOf);
   const phoneFilter: QueryFilter | undefined = phone && machine.can({ type: "search", typed: true }) ? {
-    value: machine.state?.sought ? runtime.runSync(Effect.flatMap(Dialer, (dialer) => dialer.get())).sought : "",
+    value: machine.state?.sought ? sought : "",
     onChange: (sought) => {
       runtime.runSync(Effect.flatMap(Dialer, (dialer) => dialer.set({ sought, filterLabel: "" })));
       const search = { type: "search", typed: sought.trim() !== "" } as const;
-      if (machine.can(search)) void machine.send(search);
+      if (machine.can(search)) return machine.send(search);
     },
   } : undefined;
   const owned = filter ?? phoneFilter;
-  const query = owned?.value ?? draft;
+  const [query, type] = useTyped(owned?.value ?? draft, owned?.onChange ?? ((text) => { setDraft(text); return undefined; }));
   return (
     <form className="flex min-w-0 flex-1 items-center gap-1" onSubmit={(event) => {
       event.preventDefault();
@@ -146,7 +153,7 @@ function CommsQuery({ runtime, phone, filter, placeholder, onAsk, onTalk }: { ru
       if (typeof value === "string") onAsk(value.trim());
     }}>
       <Input key={owned ? "search" : "ask"} name="query" data-alpha-composer="" aria-label={placeholder} placeholder={placeholder}
-        value={query} maxLength={owned?.maxLength} onChange={(event) => (owned?.onChange ?? setDraft)(event.currentTarget.value)}
+        value={query} maxLength={owned?.maxLength} onChange={(event) => type(event.currentTarget.value)}
         className="h-11 min-w-0 flex-1 rounded-full border-0 bg-transparent py-2.75 pr-0.5 pl-2 shadow-none focus-visible:outline-none" />
       {(query.trim() === "" || owned) && onTalk
         ? <Button size="icon" variant="ghost" type="button" aria-label="Talk" onClick={onTalk}><Mic /></Button>

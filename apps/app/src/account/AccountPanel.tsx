@@ -4,13 +4,14 @@ import { renewOffered, type Trouble as SessionTrouble } from "../../gen/app__acc
 import { useMachine as useSession } from "../../gen/app__account__session.react.ts";
 import { useMachine as useSignIn } from "../../gen/app__account__signIn.react.ts";
 import { untimed } from "../runtime/index.vibe";
+import { useTimed } from "../runtime/ui.tsx";
 import { BillingView } from "./BillingView.tsx";
 import { GoogleView } from "./GoogleView.tsx";
 import type { Profile } from "./profile.vibe";
 import { ProviderView } from "./ProviderView.tsx";
 import { RecordsView } from "./RecordsView.tsx";
 import { SignInView } from "./SignInView.tsx";
-import { type AccountRuntime, currentMillis, useAccountShelf, useAccountTimed } from "./useAccount.ts";
+import { type AccountRuntime, useAccountShelf, useAccountTime } from "./useAccount.ts";
 
 const sessionTroubles: Partial<Record<SessionTrouble, string>> = {
   NotStored: "Couldn’t store that sign-in. Your previous session was kept.",
@@ -43,15 +44,14 @@ function VerifiedProfileSummary({ profile }: { readonly profile: Profile }) {
 
 /** Full Account panel combining Session, Sign-In, Plan & Billing, AI Provider, Google, and Resident Agent controls. */
 export function AccountPanel({ runtime, profile }: { readonly runtime: AccountRuntime; readonly profile: Profile }) {
-  const session = useAccountTimed(runtime, useSession);
-  const signIn = useAccountTimed(runtime, useSignIn);
+  const session = useTimed(runtime, useSession);
+  const signIn = useTimed(runtime, useSignIn);
   const shelf = useAccountShelf(runtime);
 
   const sesState = session.state;
   const sigState = signIn.state;
-  const nowMs = currentMillis(runtime);
   const signedIn = sesState !== undefined && sesState.account > 0 && sesState.known;
-  const showRenew = sesState !== undefined && renewOffered(sesState, nowMs);
+  const showRenew = useAccountTime(runtime, (now) => sesState !== undefined && renewOffered(sesState, now));
   const troubleText = sesState ? sessionTroubles[sesState.trouble] : undefined;
   const beginEvent = { type: "begin", origin: "ByOwner" } as const;
 

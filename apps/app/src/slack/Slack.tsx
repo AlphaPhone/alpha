@@ -6,9 +6,12 @@ import {
   Banner,
   Button,
   ChatComposer,
+  ChatList,
+  type ChatListEntry,
+  ChatTimeline,
+  type ChatTimelineMessage,
   ConfirmDialog,
   type ConversationKind,
-  ConversationRow,
   EmptyState,
   ListGroup,
   ListRow,
@@ -16,8 +19,7 @@ import {
   MenuContent,
   MenuItem,
   MenuTrigger,
-  MessageItem,
-  ReactionBar,
+  type MessageReaction,
   Screen,
   SearchField,
   Sheet,
@@ -30,26 +32,29 @@ import {
 } from "@repo/ui";
 import { Effect, type ManagedRuntime } from "effect";
 import { ArrowLeft, Bell, BellOff, ChevronDown, Hash, LogOut, MessageSquare, Plus, RefreshCw } from "lucide-react";
-import { useState, useSyncExternalStore } from "react";
+import { memo, useCallback, useMemo, useState, useSyncExternalStore } from "react";
 import type { Machine as WorkspacesMachine, Section } from "../../gen/app__slack.effect.vibe";
 import { useMachine as useWorkspaces } from "../../gen/app__slack.react.ts";
 import type { Machine as AgentMachine } from "../../gen/app__slack__agent.effect.vibe";
 import { type Machine as AuthMachine, type Trouble, sensitive } from "../../gen/app__slack__auth.effect.vibe";
+import type { Auth } from "../../gen/app__slack__auth.ts";
 import { useMachine as useAuth } from "../../gen/app__slack__auth.react.ts";
 import type { Machine as ComposerMachine } from "../../gen/app__slack__composer.effect.vibe";
+import type { TargetKey } from "../../gen/app__slack__composer.ts";
 import { useMachine as useComposer } from "../../gen/app__slack__composer.react.ts";
 import type { Machine as ConversationMachine } from "../../gen/app__slack__conversation.effect.vibe";
+import { type Conversation, enabled } from "../../gen/app__slack__conversation.ts";
 import { useMachine as useConversation } from "../../gen/app__slack__conversation.react.ts";
 import type { Machine as NoticesMachine } from "../../gen/app__slack__notices.effect.vibe";
 import type { SlackChannelSummary, SlackMessage, SlackUser } from "../platform/index.vibe";
-import { useTimed } from "../runtime/ui.tsx";
+import { shallow, useTimed, useTyped } from "../runtime/ui.tsx";
 import { swapComposerTarget } from "../messaging/composer.ts";
 import { untimed } from "../runtime/index.vibe";
 import type { Time } from "../runtime/index.vibe";
 import {
   type SlackLedgerStore,
-  SlackLedger,
   type WorkspaceMeta,
+  SlackLedger,
   channelTitleOf,
   convKindOf,
   formatSlackTs,
@@ -92,6 +97,16 @@ const SECTION_TABS: ReadonlyArray<{ readonly value: Section; readonly label: str
   { value: "DirectMessages", label: "DMs" },
 ];
 
+const QUICK_REACTION = "thumbsup";
+const nowhere: TargetKey = { workspace: 0, channel: 0, threadTs: 0 };
+
+const present = (state: unknown) => state !== undefined;
+const gateOf = (state: Auth | undefined) => state === undefined ? undefined : { step: state.step, connected: state.connected.length };
+const openChannelOf = (state: Conversation | undefined) => state?.channel;
+
+type ConversationSend = ReturnType<typeof useConversation>["send"];
+type Editing = { readonly ts: number; readonly original: string; readonly draft: string };
+
 function uiKindOf(ch: SlackChannelSummary): ConversationKind {
   if (ch.is_im) return "direct";
   if (ch.is_mpim) return "group";
@@ -99,13 +114,17 @@ function uiKindOf(ch: SlackChannelSummary): ConversationKind {
   return "channel-public";
 }
 
-function useSlackLedger(runtime: SlackRuntime): SlackLedgerStore {
-  const ledger = runtime.runSync(SlackLedger.use((store) => Effect.succeed(store)));
-  useSyncExternalStore((listener) => ledger.subscribe(listener), () => ledger.snapshot(), () => ledger.snapshot());
-  return ledger;
+function ledgerOf(runtime: SlackRuntime): SlackLedgerStore {
+  return runtime.runSync(SlackLedger.use((store) => Effect.succeed(store)));
 }
 
-function messageReactions(msg: SlackMessage, ownerId: string) {
+/** What `read` gives from the ledger now, drawn again only when that value changes: `read` returns the ledger's own stable values. */
+function useLedger<T>(ledger: SlackLedgerStore, read: (ledger: SlackLedgerStore) => T): T {
+  const snapshot = () => read(ledger);
+  return useSyncExternalStore(ledger.subscribe, snapshot, snapshot);
+}
+
+function messageReactions(msg: SlackMessage, ownerId: string): ReadonlyArray<MessageReaction> {
   return (msg.reactions ?? []).map((r) => ({
     emoji: r.name,
     count: r.count,
@@ -114,19 +133,44 @@ function messageReactions(msg: SlackMessage, ownerId: string) {
   }));
 }
 
-function SlackAuthView({
-  auth,
-  ledger,
-  hasExistingWorkspaces,
-}: {
-  auth: ReturnType<typeof useAuth>;
-  ledger: SlackLedgerStore;
-  hasExistingWorkspaces: boolean;
-}) {
+/** The opening and closing of a conversation, sent to the conversation and composer machines together. */
+function useConversationMoves(runtime: SlackRuntime) {
+  const { can: canConverse, send: converse } = useConversation(runtime, present);
+  const { can: canCompose, send: compose } = useComposer(runtime, present);
+  const openChannel = useCallback((workspace: number, channel: number, summary: SlackChannelSummary | undefined) => {
+    const kind = summary ? convKindOf(summary) : "PublicChannel";
+    if (canConverse({ type: "openChannel", workspace, channel, kind, front: true })) {
+      void converse({ type: "openChannel", workspace, channel, kind, front: true });
+    }
+    if (canCompose({ type: "openTarget", workspace, channel, threadTs: 0 }, "Owner")) {
+      void compose({ type: "openTarget", workspace, channel, threadTs: 0 }, "Owner");
+    }
+  }, [canConverse, converse, canCompose, compose]);
+  const openThread = useCallback((workspace: number, channel: number, threadTs: number) => {
+    if (canConverse({ type: "openThread", threadTs })) void converse({ type: "openThread", threadTs });
+    if (canCompose({ type: "openTarget", workspace, channel, threadTs }, "Owner")) {
+      void compose({ type: "openTarget", workspace, channel, threadTs }, "Owner");
+    }
+  }, [canConverse, converse, canCompose, compose]);
+  const closeThread = (workspace: number, channel: number) => {
+    if (canConverse({ type: "closeThread" })) void converse({ type: "closeThread" });
+    if (canCompose({ type: "openTarget", workspace, channel, threadTs: 0 }, "Owner")) {
+      void compose({ type: "openTarget", workspace, channel, threadTs: 0 }, "Owner");
+    }
+  };
+  const closeChannel = () => {
+    if (canConverse({ type: "closeChannel" })) void converse({ type: "closeChannel" });
+    if (canCompose({ type: "closeTarget" }, "Owner")) void compose({ type: "closeTarget" }, "Owner");
+  };
+  return { openChannel, openThread, closeThread, closeChannel };
+}
+
+function SlackAuthView({ runtime, ledger, hasExistingWorkspaces }: { runtime: SlackRuntime; ledger: SlackLedgerStore; hasExistingWorkspaces: boolean }) {
+  const auth = useAuth(runtime);
+  const pending = useLedger(ledger, (l) => l.pendingOAuth());
   const state = auth.state;
   if (!state) return null;
   const troubleText = TROUBLE_MESSAGES[state.trouble];
-  const pending = ledger.pendingOAuth();
 
   const authAttrs = {
     "data-alpha-slack-auth": state.step,
@@ -214,125 +258,193 @@ function SlackAuthView({
   );
 }
 
-function SlackMessageTimeline({
-  messages,
-  users,
-  ownerId,
-  workspace,
-  channel,
-  isThread,
-  ledger,
-  conv,
-  onStartEdit,
-  onOpenThread,
-}: {
+/** A channel's or thread's messages, as the conversation's state allows acting on them; typing in the composer draws none of it again. */
+const SlackTimeline = memo(function SlackTimeline({ ledger, messages, users, ownerId, isThread, conversation, send, onStartEdit, onOpenThread }: {
+  ledger: SlackLedgerStore;
   messages: ReadonlyArray<SlackMessage>;
   users: ReadonlyMap<string, SlackUser>;
   ownerId: string;
-  workspace: number;
-  channel: number;
   isThread: boolean;
-  ledger: SlackLedgerStore;
-  conv: ReturnType<typeof useConversation>;
+  conversation: Conversation;
+  send: ConversationSend;
   onStartEdit: (ts: number, body: string) => void;
   onOpenThread: (threadTs: number) => void;
 }) {
+  const rows = messages.map((msg, idx): ChatTimelineMessage => {
+    const prev = idx > 0 ? messages[idx - 1] : undefined;
+    const own = msg.user === ownerId;
+    const id = ledger.tsNumOf(conversation.workspace, conversation.channel, msg.ts);
+    const threadable = !isThread && enabled(conversation, { type: "openThread", threadTs: id });
+    const replyCount = msg.reply_count ?? 0;
+    return {
+      id,
+      sender: userNameOf(users, msg.user),
+      own,
+      grouped: prev !== undefined && prev.user === msg.user && !isThread,
+      time: formatSlackTs(msg.ts),
+      body: msg.text,
+      edited: Boolean(msg.edited),
+      reactions: messageReactions(msg, ownerId),
+      replyCount: threadable && replyCount > 0 ? replyCount : undefined,
+      lastReplyTime: msg.latest_reply ? formatSlackTs(msg.latest_reply) : undefined,
+      canReply: threadable,
+      canReact: enabled(conversation, { type: "toggleReact", ts: id, emoji: QUICK_REACTION, add: true }),
+      canEdit: own && enabled(conversation, { type: "startEdit", ts: id }),
+      canRemove: own && enabled(conversation, { type: "askDelete", ts: id }),
+    };
+  });
+  const react = useCallback((ts: number, emoji: string, add: boolean) => { void send({ type: "toggleReact", ts, emoji, add }); }, [send]);
+  const askDelete = useCallback((ts: number) => { void send({ type: "askDelete", ts }); }, [send]);
   return (
-    <div className="flex flex-col divide-y divide-border/40">
-      {messages.map((msg, idx) => {
-        const prev = idx > 0 ? messages[idx - 1] : undefined;
-        const grouped = prev !== undefined && prev.user === msg.user && !isThread;
-        const own = msg.user === ownerId;
-        const tsNum = ledger.tsNum(workspace, channel, msg.ts);
-        const reactions = messageReactions(msg, ownerId);
-        const reactedThumbs = reactions.some((r) => r.emoji === "thumbsup" && r.reacted);
-        const replyCount = msg.reply_count ?? 0;
-        return (
-          <MessageItem
-            key={msg.ts}
-            layout="compact"
-            sender={userNameOf(users, msg.user)}
-            grouped={grouped}
-            own={own}
-            time={formatSlackTs(msg.ts)}
-            body={msg.text}
-            edited={Boolean(msg.edited)}
-            onReply={!isThread && conv.can({ type: "openThread", threadTs: tsNum }) ? () => onOpenThread(tsNum) : undefined}
-            onReact={conv.can({ type: "toggleReact", ts: tsNum, emoji: "thumbsup", add: !reactedThumbs })
-              ? () => void conv.send({ type: "toggleReact", ts: tsNum, emoji: "thumbsup", add: !reactedThumbs })
-              : undefined}
-            onEdit={own && conv.can({ type: "startEdit", ts: tsNum }) ? () => onStartEdit(tsNum, msg.text) : undefined}
-            onDelete={own && conv.can({ type: "askDelete", ts: tsNum }) ? () => void conv.send({ type: "askDelete", ts: tsNum }) : undefined}
-            thread={!isThread && replyCount > 0 && conv.can({ type: "openThread", threadTs: tsNum })
-              ? {
-                  replyCount,
-                  lastReplyTime: msg.latest_reply ? formatSlackTs(msg.latest_reply) : undefined,
-                  onOpen: () => onOpenThread(tsNum),
-                }
-              : undefined}
-            reactions={reactions.length > 0 ? (
-              <ReactionBar
-                reactions={reactions}
-                onToggle={(emoji) => {
-                  if (typeof emoji !== "string") return;
-                  const existing = reactions.find((r) => r.emoji === emoji);
-                  const add = !(existing?.reacted ?? false);
-                  if (conv.can({ type: "toggleReact", ts: tsNum, emoji, add })) {
-                    void conv.send({ type: "toggleReact", ts: tsNum, emoji, add });
-                  }
-                }}
-              />
-            ) : undefined}
-          />
-        );
-      })}
-    </div>
+    <ChatTimeline
+      layout="compact"
+      className="divide-y divide-border/40"
+      messages={rows}
+      quickReaction={QUICK_REACTION}
+      onReply={onOpenThread}
+      onReact={react}
+      onEdit={onStartEdit}
+      onDelete={askDelete}
+      onOpenThread={onOpenThread}
+    />
+  );
+});
+
+function SlackMuteToggle({ runtime, channel, mutedHere }: { runtime: SlackRuntime; channel: number; mutedHere: boolean }) {
+  const workspaces = useWorkspaces(runtime);
+  const isMuted = (workspaces.state?.mutedChannels.includes(channel) ?? false) || mutedHere;
+  const toggle = { type: "toggleMute", channel, muted: !isMuted } as const;
+  return (
+    <Button
+      variant="ghost"
+      size="icon"
+      aria-label={isMuted ? "Unmute channel" : "Mute channel"}
+      disabled={!workspaces.can(toggle)}
+      onClick={() => void workspaces.send(toggle)}
+    >
+      {isMuted ? <BellOff /> : <Bell />}
+    </Button>
   );
 }
 
-function SlackChannelView({
-  workspaces,
-  conv,
-  composer,
-  ledger,
-  users,
-  ownerId,
-  rateNotice,
-  onOpenThread,
-  onCloseThread,
-  onCloseChannel,
-}: {
-  workspaces: ReturnType<typeof useWorkspaces>;
-  conv: ReturnType<typeof useConversation>;
-  composer: ReturnType<typeof useComposer>;
+/** The composer bar: the only part of a conversation a keystroke draws again. */
+function SlackComposerBar({ runtime, ledger, channelLabel, isThread, editing, onEditDraft, onCancelEdit, onSaveEdit }: {
+  runtime: SlackRuntime;
   ledger: SlackLedgerStore;
-  users: ReadonlyMap<string, SlackUser>;
-  ownerId: string;
-  rateNotice: string | undefined;
-  onOpenThread: (threadTs: number) => void;
-  onCloseThread: () => void;
-  onCloseChannel: () => void;
+  channelLabel: string;
+  isThread: boolean;
+  editing: Editing | undefined;
+  onEditDraft: (draft: string) => void;
+  onCancelEdit: () => void;
+  onSaveEdit: (() => void) | undefined;
 }) {
-  const [editing, setEditing] = useState<{ readonly ts: number; readonly original: string; readonly draft: string } | undefined>(undefined);
-  const wsState = workspaces.state;
-  const convState = conv.state;
+  const composer = useTimed(runtime, useComposer);
   const compState = composer.state;
-  if (!wsState || !convState || !compState) return null;
+  const target = compState?.active ?? nowhere;
+  const draftText = useLedger(ledger, (l) => l.draftText(target));
+  const alphaText = useLedger(ledger, (l) => l.alphaRequestText(target));
+  const stagedDraft = useLedger(ledger, (l) => l.stagedAlphaDraft(target));
+  if (!compState) return null;
+  const isAlphaBar = compState.barTarget === "AlphaTarget";
+  const stagedText = compState.slot.author === "AlphaWrote" ? stagedDraft : undefined;
+  const sendingNow = compState.sendOp.outcome === "Recorded" || compState.sendOp.outcome === "Sent";
+  const alphaSend = { type: "sendAlphaRequest", workspace: target.workspace, channel: target.channel, threadTs: target.threadTs } as const;
 
-  const isThread = convState.threadTs > 0;
-  const channelSummary = ledger.channelOf(convState.workspace, convState.channel);
+  return (
+    <ChatComposer
+      className="pb-24"
+      target={isAlphaBar ? "alpha" : "chat"}
+      targetAvatar={{ name: channelLabel }}
+      onSwapTarget={() => { swapComposerTarget(composer, isAlphaBar); }}
+      value={editing ? editing.draft : isAlphaBar ? alphaText : draftText}
+      placeholder={isAlphaBar ? "Ask Alpha about this Slack conversation" : isThread ? "Reply in thread..." : `Message ${channelLabel}`}
+      context={editing ? { kind: "edit", excerpt: editing.original } : undefined}
+      onCancelContext={editing ? onCancelEdit : undefined}
+      broadcast={isThread ? compState.replyBroadcast : undefined}
+      onBroadcastChange={isThread && composer.can({ type: "toggleBroadcast", on: !compState.replyBroadcast }, "Owner")
+        ? (checked) => void composer.send({ type: "toggleBroadcast", on: checked }, "Owner")
+        : undefined}
+      stagedDraft={stagedText ? {
+        text: stagedText,
+        sending: sendingNow,
+        onSend: composer.can({ type: "send" }, "Owner") ? () => void composer.send({ type: "send" }, "Owner") : undefined,
+        onEdit: composer.can({ type: "typeDraft", empty: false }, "Owner")
+          ? () => {
+              ledger.setDraftText(target, stagedText);
+              ledger.setStagedAlphaDraft(target, undefined);
+              void composer.send({ type: "typeDraft", empty: false }, "Owner");
+            }
+          : undefined,
+        onUndo: composer.can({ type: "undoAlphaDraft", now: untimed }, "Owner")
+          ? () => {
+              ledger.setStagedAlphaDraft(target, undefined);
+              void composer.send({ type: "undoAlphaDraft", now: untimed }, "Owner");
+            }
+          : undefined,
+      } : undefined}
+      sending={sendingNow}
+      onValueChange={(next) => {
+        if (editing) {
+          onEditDraft(next);
+          return;
+        }
+        if (isAlphaBar) {
+          ledger.setAlphaRequestText(target, next);
+          const typed = { type: "typeAlphaRequest", workspace: target.workspace, channel: target.channel, threadTs: target.threadTs, text: next } as const;
+          if (composer.can(typed, "Owner")) void composer.send(typed, "Owner");
+          return;
+        }
+        ledger.setDraftText(target, next);
+        const empty = next.trim() === "";
+        if (composer.can({ type: "typeDraft", empty }, "Owner")) {
+          void composer.send({ type: "typeDraft", empty }, "Owner");
+        }
+      }}
+      onSend={editing
+        ? onSaveEdit
+        : isAlphaBar
+          ? (composer.can(alphaSend, "Owner")
+              ? () => {
+                  ledger.setAlphaRequestText(target, "");
+                  void composer.send(alphaSend, "Owner");
+                }
+              : undefined)
+          : (composer.can({ type: "send" }, "Owner") ? () => void composer.send({ type: "send" }, "Owner") : undefined)}
+    />
+  );
+}
+
+function SlackChannelView({ runtime, ledger }: { runtime: SlackRuntime; ledger: SlackLedgerStore }) {
+  const conv = useConversation(runtime);
+  const moves = useConversationMoves(runtime);
+  const [editing, setEditing] = useState<Editing | undefined>(undefined);
+  const convState = conv.state;
+  const workspace = convState?.workspace ?? 0;
+  const channel = convState?.channel ?? 0;
+  const threadTs = convState?.threadTs ?? 0;
+  const isThread = threadTs > 0;
+  const channelSummary = useLedger(ledger, (l) => l.channelOf(workspace, channel));
+  const users = useLedger(ledger, (l) => l.usersOf(workspace));
+  const ownerId = useLedger(ledger, (l) => l.workspaceMeta(workspace)?.ownerUserId ?? "");
+  const rateNotice = useLedger(ledger, (l) => l.rateLimitNotice());
+  const messages = useLedger(ledger, (l) => isThread ? l.threadMessagesOf(workspace, channel, threadTs) : l.channelMessagesOf(workspace, channel));
+  const startEdit = useCallback((ts: number, body: string) => { setEditing({ ts, original: body, draft: body }); }, []);
+  const editDraft = useCallback((draft: string) => { setEditing((was) => was && { ...was, draft }); }, []);
+  const cancelEdit = useCallback(() => { setEditing(undefined); }, []);
+  const { openThread: openThreadIn } = moves;
+  const openThread = useCallback((ts: number) => { openThreadIn(workspace, channel, ts); }, [openThreadIn, workspace, channel]);
+  if (!convState) return null;
+
   const channelLabel = channelSummary
     ? (channelSummary.is_im || channelSummary.is_mpim ? channelTitleOf(channelSummary, users, ownerId) : `#${channelSummary.name}`)
     : "Channel";
-  const isMuted = wsState.mutedChannels.includes(convState.channel) || Boolean(channelSummary?.is_muted);
-  const messages = isThread
-    ? ledger.threadMessagesOf(convState.workspace, convState.channel, convState.threadTs)
-    : ledger.channelMessagesOf(convState.workspace, convState.channel);
-  const target = compState.active;
-  const isAlphaBar = compState.barTarget === "AlphaTarget";
-  const stagedText = compState.slot.author === "AlphaWrote" ? ledger.stagedAlphaDraft(target) : undefined;
-  const composerValue = editing ? editing.draft : isAlphaBar ? ledger.alphaRequestText(target) : ledger.draftText(target);
-  const sendingNow = compState.sendOp.outcome === "Recorded" || compState.sendOp.outcome === "Sent";
+  const saveEdit = editing && editing.draft.trim() !== "" && conv.can({ type: "startEdit", ts: editing.ts })
+    ? () => {
+        ledger.setPendingEdit(workspace, channel, editing.ts, editing.draft.trim());
+        void conv.send({ type: "startEdit", ts: editing.ts });
+        setEditing(undefined);
+      }
+    : undefined;
 
   return (
     <div className="flex h-full min-h-0 flex-col bg-background text-foreground">
@@ -345,25 +457,15 @@ function SlackChannelView({
             aria-label={isThread ? "Back to channel" : "Back to conversations"}
             onClick={() => {
               setEditing(undefined);
-              if (isThread) onCloseThread();
-              else onCloseChannel();
+              if (isThread) moves.closeThread(workspace, channel);
+              else moves.closeChannel();
             }}
           >
             <ArrowLeft />
           </Button>
         )}
       >
-        {!isThread ? (
-          <Button
-            variant="ghost"
-            size="icon"
-            aria-label={isMuted ? "Unmute channel" : "Mute channel"}
-            disabled={!workspaces.can({ type: "toggleMute", channel: convState.channel, muted: !isMuted })}
-            onClick={() => void workspaces.send({ type: "toggleMute", channel: convState.channel, muted: !isMuted })}
-          >
-            {isMuted ? <BellOff /> : <Bell />}
-          </Button>
-        ) : null}
+        {!isThread ? <SlackMuteToggle runtime={runtime} channel={channel} mutedHere={Boolean(channelSummary?.is_muted)} /> : null}
       </AppHeader>
 
       <main className="min-h-0 flex-1 overflow-y-auto px-2 py-2">
@@ -390,87 +492,29 @@ function SlackChannelView({
         ) : messages.length === 0 ? (
           <EmptyState title={isThread ? "No replies yet" : "No messages yet"} icon={<MessageSquare />} />
         ) : (
-          <SlackMessageTimeline
+          <SlackTimeline
+            ledger={ledger}
             messages={messages}
             users={users}
             ownerId={ownerId}
-            workspace={convState.workspace}
-            channel={convState.channel}
             isThread={isThread}
-            ledger={ledger}
-            conv={conv}
-            onStartEdit={(ts, body) => setEditing({ ts, original: body, draft: body })}
-            onOpenThread={onOpenThread}
+            conversation={convState}
+            send={conv.send}
+            onStartEdit={startEdit}
+            onOpenThread={openThread}
           />
         )}
       </main>
 
-      <ChatComposer
-        className="pb-24"
-        target={isAlphaBar ? "alpha" : "chat"}
-        targetAvatar={{ name: channelLabel }}
-        onSwapTarget={() => { swapComposerTarget(composer, isAlphaBar); }}
-        value={composerValue}
-        placeholder={isAlphaBar ? "Ask Alpha about this Slack conversation" : isThread ? "Reply in thread..." : `Message ${channelLabel}`}
-        context={editing ? { kind: "edit", excerpt: editing.original } : undefined}
-        onCancelContext={editing ? () => setEditing(undefined) : undefined}
-        broadcast={isThread ? compState.replyBroadcast : undefined}
-        onBroadcastChange={isThread && composer.can({ type: "toggleBroadcast", on: !compState.replyBroadcast }, "Owner")
-          ? (checked) => void composer.send({ type: "toggleBroadcast", on: checked }, "Owner")
-          : undefined}
-        stagedDraft={stagedText ? {
-          text: stagedText,
-          sending: sendingNow,
-          onSend: composer.can({ type: "send" }, "Owner") ? () => void composer.send({ type: "send" }, "Owner") : undefined,
-          onEdit: composer.can({ type: "typeDraft", empty: false }, "Owner")
-            ? () => {
-                ledger.setDraftText(target, stagedText);
-                ledger.setStagedAlphaDraft(target, undefined);
-                void composer.send({ type: "typeDraft", empty: false }, "Owner");
-              }
-            : undefined,
-          onUndo: composer.can({ type: "undoAlphaDraft", now: untimed }, "Owner")
-            ? () => {
-                ledger.setStagedAlphaDraft(target, undefined);
-                void composer.send({ type: "undoAlphaDraft", now: untimed }, "Owner");
-              }
-            : undefined,
-        } : undefined}
-        sending={sendingNow}
-        onValueChange={(next) => {
-          if (editing) {
-            setEditing({ ...editing, draft: next });
-            return;
-          }
-          if (isAlphaBar) {
-            ledger.setAlphaRequestText(target, next);
-            if (composer.can({ type: "typeAlphaRequest", workspace: target.workspace, channel: target.channel, threadTs: target.threadTs, text: next }, "Owner")) {
-              void composer.send({ type: "typeAlphaRequest", workspace: target.workspace, channel: target.channel, threadTs: target.threadTs, text: next }, "Owner");
-            }
-            return;
-          }
-          ledger.setDraftText(target, next);
-          const empty = next.trim() === "";
-          if (composer.can({ type: "typeDraft", empty }, "Owner")) {
-            void composer.send({ type: "typeDraft", empty }, "Owner");
-          }
-        }}
-        onSend={editing
-          ? (editing.draft.trim() !== "" && conv.can({ type: "startEdit", ts: editing.ts })
-              ? () => {
-                  ledger.setPendingEdit(convState.workspace, convState.channel, editing.ts, editing.draft.trim());
-                  void conv.send({ type: "startEdit", ts: editing.ts });
-                  setEditing(undefined);
-                }
-              : undefined)
-          : isAlphaBar
-            ? (composer.can({ type: "sendAlphaRequest", workspace: target.workspace, channel: target.channel, threadTs: target.threadTs }, "Owner")
-                ? () => {
-                    ledger.setAlphaRequestText(target, "");
-                    void composer.send({ type: "sendAlphaRequest", workspace: target.workspace, channel: target.channel, threadTs: target.threadTs }, "Owner");
-                  }
-                : undefined)
-            : (composer.can({ type: "send" }, "Owner") ? () => void composer.send({ type: "send" }, "Owner") : undefined)}
+      <SlackComposerBar
+        runtime={runtime}
+        ledger={ledger}
+        channelLabel={channelLabel}
+        isThread={isThread}
+        editing={editing}
+        onEditDraft={editDraft}
+        onCancelEdit={cancelEdit}
+        onSaveEdit={saveEdit}
       />
 
       <ConfirmDialog
@@ -487,38 +531,53 @@ function SlackChannelView({
   );
 }
 
-function SlackWorkspaceListView({
-  auth,
-  workspaces,
-  ledger,
-  connectedMetas,
-  activeMeta,
-  users,
-  ownerId,
-  rateNotice,
-  onOpenChannel,
-}: {
-  auth: ReturnType<typeof useAuth>;
-  workspaces: ReturnType<typeof useWorkspaces>;
-  ledger: SlackLedgerStore;
-  connectedMetas: ReadonlyArray<WorkspaceMeta>;
-  activeMeta: WorkspaceMeta | undefined;
-  users: ReadonlyMap<string, SlackUser>;
-  ownerId: string;
-  rateNotice: string | undefined;
-  onOpenChannel: (workspace: number, channelNum: number, summary?: SlackChannelSummary) => void;
-}) {
+function SlackWorkspaceListView({ runtime, ledger }: { runtime: SlackRuntime; ledger: SlackLedgerStore }) {
+  const auth = useAuth(runtime);
+  const workspaces = useWorkspaces(runtime);
+  const { openChannel } = useConversationMoves(runtime);
   const [switcherOpen, setSwitcherOpen] = useState(false);
   const [confirmSignOut, setConfirmSignOut] = useState<WorkspaceMeta | undefined>(undefined);
-  const [searchInput, setSearchInput] = useState("");
-
   const authState = auth.state;
   const wsState = workspaces.state;
+  const activeWorkspace = wsState?.selected.workspace ?? 0;
+  const mutedChannels = wsState?.mutedChannels;
+  const connected = authState?.connected;
+  const conversations = useLedger(ledger, (l) => l.conversationsOf(activeWorkspace));
+  const searchMatches = useLedger(ledger, (l) => l.searchMatchesOf(activeWorkspace));
+  const users = useLedger(ledger, (l) => l.usersOf(activeWorkspace));
+  const activeMeta = useLedger(ledger, (l) => l.workspaceMeta(activeWorkspace));
+  const metas = useLedger(ledger, (l) => l.workspaceMetas());
+  const rateNotice = useLedger(ledger, (l) => l.rateLimitNotice());
+  const ownerId = activeMeta?.ownerUserId ?? "";
+  const [query, typeQuery] = useTyped(wsState?.selected.query ?? "", (next) => {
+    const search = { type: "search", query: next } as const;
+    return workspaces.can(search) ? workspaces.send(search) : undefined;
+  });
+  const connectedMetas = useMemo(
+    () => (connected ?? []).flatMap((link) => metas.filter((meta) => meta.num === link.workspace)),
+    [connected, metas],
+  );
+  const entries = useMemo(() => conversations.map((ch): ChatListEntry => {
+    const unreadCount = ch.unread_count_display ?? ch.unread_count ?? 0;
+    const hasMention = ownerId !== "" && (ch.latest?.text ?? "").includes(`<@${ownerId}>`) && unreadCount > 0;
+    return {
+      id: ch.id,
+      title: channelTitleOf(ch, users, ownerId),
+      kind: uiKindOf(ch),
+      preview: ch.latest?.text,
+      previewSender: ch.latest ? userNameOf(users, ch.latest.user) : undefined,
+      time: ch.latest ? formatSlackTs(ch.latest.ts) : undefined,
+      muted: (mutedChannels ?? []).includes(ledger.channelNumOf(activeWorkspace, ch.id)) || Boolean(ch.is_muted),
+      unreadCount,
+      mentionCount: hasMention ? 1 : 0,
+    };
+  }), [conversations, users, ownerId, mutedChannels, ledger, activeWorkspace]);
+  const openConversation = useCallback((id: string) => {
+    const num = ledger.channelNumOf(activeWorkspace, id);
+    openChannel(activeWorkspace, num, ledger.channelOf(activeWorkspace, num));
+  }, [ledger, activeWorkspace, openChannel]);
   if (!authState || !wsState) return null;
 
-  const activeWorkspace = wsState.selected.workspace;
-  const conversations = ledger.conversationsOf(activeWorkspace);
-  const searchMatches = ledger.searchMatchesOf(activeWorkspace);
   const showingSearch = wsState.selected.query !== "";
 
   return (
@@ -577,19 +636,15 @@ function SlackWorkspaceListView({
       <SearchField
         aria-label="Search Slack messages"
         placeholder="Search (in:#channel, from:@user)"
-        value={searchInput}
-        onValueChange={(next) => {
-          setSearchInput(next);
-          if (workspaces.can({ type: "search", query: next })) void workspaces.send({ type: "search", query: next });
-        }}
+        value={query}
+        onValueChange={typeQuery}
       />
 
       <Tabs
         value={wsState.selected.section}
         onValueChange={(next) => {
-          const section = next as Section;
-          setSearchInput("");
-          if (workspaces.can({ type: "chooseSection", section })) void workspaces.send({ type: "chooseSection", section });
+          const choose = { type: "chooseSection", section: next as Section } as const;
+          if (workspaces.can(choose)) void workspaces.send(choose);
         }}
       >
         <TabsList aria-label="Slack sections">
@@ -610,14 +665,14 @@ function SlackWorkspaceListView({
         ) : (
           <ListGroup>
             {searchMatches.map((match) => {
-              const chNum = ledger.channelNum(activeWorkspace, match.channel.id);
+              const chNum = ledger.channelNumOf(activeWorkspace, match.channel.id);
               return (
                 <ListRow
                   key={`${match.channel.id}:${match.ts}`}
                   title={`#${match.channel.name} · ${match.username}`}
                   detail={match.text}
                   trailing={formatSlackTs(match.ts)}
-                  onClick={() => onOpenChannel(activeWorkspace, chNum, ledger.channelOf(activeWorkspace, chNum))}
+                  onClick={() => openChannel(activeWorkspace, chNum, ledger.channelOf(activeWorkspace, chNum))}
                 />
               );
             })}
@@ -627,26 +682,7 @@ function SlackWorkspaceListView({
         <EmptyState title="No conversations here" icon={<Hash />} />
       ) : (
         <div className="flex flex-col gap-1">
-          {conversations.map((ch) => {
-            const chNum = ledger.channelNum(activeWorkspace, ch.id);
-            const unreadCount = ch.unread_count_display ?? ch.unread_count ?? 0;
-            const hasMention = ownerId !== "" && (ch.latest?.text ?? "").includes(`<@${ownerId}>`) && unreadCount > 0;
-            const muted = wsState.mutedChannels.includes(chNum) || Boolean(ch.is_muted);
-            return (
-              <ConversationRow
-                key={ch.id}
-                title={channelTitleOf(ch, users, ownerId)}
-                kind={uiKindOf(ch)}
-                preview={ch.latest?.text}
-                previewSender={ch.latest ? userNameOf(users, ch.latest.user) : undefined}
-                time={ch.latest ? formatSlackTs(ch.latest.ts) : undefined}
-                muted={muted}
-                unreadCount={unreadCount}
-                mentionCount={hasMention ? 1 : 0}
-                onSelect={() => onOpenChannel(activeWorkspace, chNum, ch)}
-              />
-            );
-          })}
+          <ChatList aria-label="Slack conversations" entries={entries} onSelect={openConversation} />
           {workspaces.can({ type: "loadMore" }) ? (
             <div className="flex justify-center pt-2">
               <Button variant="secondary" onClick={() => void workspaces.send({ type: "loadMore" })}>
@@ -728,85 +764,21 @@ function SlackWorkspaceListView({
 
 /** First-class multi-workspace Slack user-account screen driven strictly by the Slack spec machines. */
 export function SlackScreen({ runtime }: SlackScreenProps) {
-  const auth = useAuth(runtime);
-  const workspaces = useWorkspaces(runtime);
-  const conv = useConversation(runtime);
-  const composer = useTimed(runtime, useComposer);
-  const ledger = useSlackLedger(runtime);
+  const ledger = useMemo(() => ledgerOf(runtime), [runtime]);
+  const gate = useAuth(runtime, gateOf, shallow).state;
+  const listReady = useWorkspaces(runtime, present).state;
+  const channel = useConversation(runtime, openChannelOf).state;
+  const composerReady = useComposer(runtime, present).state;
 
-  const authState = auth.state;
-  const wsState = workspaces.state;
-  const convState = conv.state;
-  const compState = composer.state;
-
-  if (!authState || !wsState || !convState || !compState) {
+  if (!gate || !listReady || channel === undefined || !composerReady) {
     return (
       <Screen title="Slack">
         <Skeleton className="h-16 w-full" />
       </Screen>
     );
   }
-
-  const connectedMetas = ledger.connectedMetas(authState.connected.map((w) => w.workspace));
-  if (authState.connected.length === 0 || authState.step !== "Idle") {
-    return <SlackAuthView auth={auth} ledger={ledger} hasExistingWorkspaces={authState.connected.length > 0} />;
+  if (gate.connected === 0 || gate.step !== "Idle") {
+    return <SlackAuthView runtime={runtime} ledger={ledger} hasExistingWorkspaces={gate.connected > 0} />;
   }
-
-  const activeWorkspace = wsState.selected.workspace;
-  const activeMeta = ledger.workspaceMeta(activeWorkspace);
-  const users = ledger.usersOf(activeWorkspace);
-  const ownerId = activeMeta?.ownerUserId ?? "";
-  const rateNotice = ledger.rateLimitNotice();
-
-  if (convState.channel > 0) {
-    return (
-      <SlackChannelView
-        workspaces={workspaces}
-        conv={conv}
-        composer={composer}
-        ledger={ledger}
-        users={users}
-        ownerId={ownerId}
-        rateNotice={rateNotice}
-        onOpenThread={(threadTs) => {
-          if (conv.can({ type: "openThread", threadTs })) void conv.send({ type: "openThread", threadTs });
-          if (composer.can({ type: "openTarget", workspace: convState.workspace, channel: convState.channel, threadTs }, "Owner")) {
-            void composer.send({ type: "openTarget", workspace: convState.workspace, channel: convState.channel, threadTs }, "Owner");
-          }
-        }}
-        onCloseThread={() => {
-          if (conv.can({ type: "closeThread" })) void conv.send({ type: "closeThread" });
-          if (composer.can({ type: "openTarget", workspace: convState.workspace, channel: convState.channel, threadTs: 0 }, "Owner")) {
-            void composer.send({ type: "openTarget", workspace: convState.workspace, channel: convState.channel, threadTs: 0 }, "Owner");
-          }
-        }}
-        onCloseChannel={() => {
-          if (conv.can({ type: "closeChannel" })) void conv.send({ type: "closeChannel" });
-          if (composer.can({ type: "closeTarget" }, "Owner")) void composer.send({ type: "closeTarget" }, "Owner");
-        }}
-      />
-    );
-  }
-
-  return (
-    <SlackWorkspaceListView
-      auth={auth}
-      workspaces={workspaces}
-      ledger={ledger}
-      connectedMetas={connectedMetas}
-      activeMeta={activeMeta}
-      users={users}
-      ownerId={ownerId}
-      rateNotice={rateNotice}
-      onOpenChannel={(workspace, channelNum, summary) => {
-        const kind = summary ? convKindOf(summary) : "PublicChannel";
-        if (conv.can({ type: "openChannel", workspace, channel: channelNum, kind, front: true })) {
-          void conv.send({ type: "openChannel", workspace, channel: channelNum, kind, front: true });
-        }
-        if (composer.can({ type: "openTarget", workspace, channel: channelNum, threadTs: 0 }, "Owner")) {
-          void composer.send({ type: "openTarget", workspace, channel: channelNum, threadTs: 0 }, "Owner");
-        }
-      }}
-    />
-  );
+  return channel > 0 ? <SlackChannelView runtime={runtime} ledger={ledger} /> : <SlackWorkspaceListView runtime={runtime} ledger={ledger} />;
 }

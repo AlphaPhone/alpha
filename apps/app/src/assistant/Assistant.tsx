@@ -1,29 +1,24 @@
 // spec/app/assistant/index.md, "Story: Ask Alpha something"; spec/app/assistant/index.md, "Story: Stop a reply"; spec/app/assistant/chats.md, "Story: Find my conversations"; spec/app/assistant/composer.md, "Story: Send what I wrote"; spec/app/assistant/dock.md, "Focusing the composer on the bar raises Ask Alpha to typing"; spec/app/assistant/dock.md, "Sending from the bar opens the sheet, where the reply shows"; spec/app/assistant/dock.md, "Story: Drag Ask Alpha where I want it"; spec/app/assistant/dock.md, "Inside an app other than the Browser, Ask Alpha at rest is the pill; Type raises it to typing, where the whole bar shows, and a swipe up from it opens the sheet"; spec/app/assistant/search.md, "Story: Search my conversations"; spec/app/assistant/reply.md, "Story: Hear a brief acknowledgment and still get the whole answer"; spec/app/assistant/reply.md, "A recognized tool block outside a fence becomes its card; inside a fence every line stays code"
 import {
-  Alert, AssistantCard, AssistantCardFrame, AssistantDeviceReceipt, Button, AssistantConversation, AssistantGrabber, AssistantMessageDraftCard, AssistantNoticeCard, AssistantPhotoPreview, ConfirmDialog, Sheet, SheetContent, SmsReviewCard, Textarea,
-  type AssistantAttachment, type AssistantComposerProps, type AssistantPull, type AssistantDraftNoticeProps, type AssistantMessageProps, type AssistantTranscriptProps, type AssistantTurnNoteProps,
+  Alert, Button, AssistantConversation, AssistantGrabber, AssistantNoticeCard, AssistantPhotoPreview, ConfirmDialog,
+  type AssistantAttachment, type AssistantComposerProps, type AssistantPull, type AssistantDraftNoticeProps,
 } from "@repo/ui";
-import { Effect, Option, type ManagedRuntime } from "effect";
-import { FileText } from "lucide-react";
-import { type FormEvent, type ReactNode, type RefObject, useCallback, useId, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { type Conversation as Talking, Machine as ConversationMachine } from "../../gen/app__assistant.effect.vibe";
-import { askable, inFlight, pending } from "../../gen/app__assistant.ts";
+import { Effect, type ManagedRuntime } from "effect";
+import { type ReactNode, type RefObject, useCallback, useMemo, useRef } from "react";
+import { Machine as ConversationMachine } from "../../gen/app__assistant.effect.vibe";
+import { askable, inFlight } from "../../gen/app__assistant.ts";
 import { useMachine as useConversation } from "../../gen/app__assistant.react.ts";
 import { Machine as AttachmentMachine, canOpenPicker } from "../../gen/app__assistant__attachments.effect.vibe";
 import { useMachine as useAttachments } from "../../gen/app__assistant__attachments.react.ts";
 import type { Machine as ChatsMachine } from "../../gen/app__assistant__chats.effect.vibe";
-import { loading as pageLoading } from "../../gen/app__assistant__chats.ts";
-import { useMachine as useCards } from "../../gen/app__assistant__cards.react.ts";
-import { offerShown } from "../../gen/app__assistant__cards.ts";
 import { useMachine as useChats } from "../../gen/app__assistant__chats.react.ts";
-import { type Composer as Writing, type Event as ComposerEvent, Machine as ComposerMachine } from "../../gen/app__assistant__composer.effect.vibe";
-import { content, enabled as composerAllows, maxFiles, textLimit } from "../../gen/app__assistant__composer.ts";
+import { type Composer as Writing, Machine as ComposerMachine } from "../../gen/app__assistant__composer.effect.vibe";
+import { content, maxFiles, textLimit } from "../../gen/app__assistant__composer.ts";
 import { useMachine as useComposer } from "../../gen/app__assistant__composer.react.ts";
 import type { Machine as DockMachine } from "../../gen/app__assistant__dock.effect.vibe";
 import { browserFieldPull, composerLift, focused as dockFocused, isOpen as dockOpen, pill as dockPill, sent as dockSent } from "../../gen/app__assistant__dock.ts";
 import { useMachine as useDock } from "../../gen/app__assistant__dock.react.ts";
 import type { Machine as ReplyMachine } from "../../gen/app__assistant__reply.effect.vibe";
-import { live as replyLive, liveAddsToHistory } from "../../gen/app__assistant__reply.ts";
 import { useMachine as useReply } from "../../gen/app__assistant__reply.react.ts";
 import type { Machine as SearchMachine } from "../../gen/app__assistant__search.effect.vibe";
 import { useMachine as useSearch } from "../../gen/app__assistant__search.react.ts";
@@ -31,16 +26,18 @@ import { Machine as CommsMachine } from "../../gen/app__phone__comms.effect.vibe
 import { useMachine as useComms } from "../../gen/app__phone__comms.react.ts";
 import type { Machine as ContactMachine } from "../../gen/app__contacts.effect.vibe";
 import { useMachine as useContact } from "../../gen/app__contacts.react.ts";
-import { Machine as ShellMachine, showing } from "../../gen/app__shell.effect.vibe";
-import { Machine as CanvasMachine } from "../../gen/app__shell__keyboard.effect.vibe";
+import { Machine as ShellMachine } from "../../gen/app__shell.effect.vibe";
+import type { Machine as CanvasMachine } from "../../gen/app__shell__keyboard.effect.vibe";
+import { useMachineSelector as useCanvas } from "../../gen/app__shell__keyboard.react.ts";
 import type { Machine as LayersMachine } from "../../gen/app__shell__layers.effect.vibe";
 import { useMachine as useShell } from "../../gen/app__shell.react.ts";
 import { untimed } from "../runtime/index.vibe";
+import { shallow, useStore } from "../runtime/ui.tsx";
 import { acceptMailReview, MailQuestions, type MailQuestion } from "../inbox/mail-context.vibe";
-import { MessagingBridge, type MessagingBridgeApi, type MessagingDraftProposal } from "../messaging/bridge.vibe";
+import type { MessagingBridge } from "../messaging/bridge.vibe";
 import { type Backs, home } from "../shell/index.vibe";
 import { isCommsView } from "../shell/views.tsx";
-import { type MediaCard, type MediaNote, MediaReview, namedReviewQuery } from "./media-review.vibe";
+import type { MediaReview } from "./media-review.vibe";
 import type { Agent } from "../platform/index.vibe";
 import { native, type Device } from "../platform/index.vibe";
 import type { NoteStore } from "../platform/index.vibe";
@@ -50,27 +47,18 @@ import { AttachmentSources, type AttachmentSourceRow } from "./AttachmentSources
 import { AttachmentPicker, choosePickerRow, clearPickerChoice, importPickerFiles, openAttachmentPicker, openContactAttachmentPicker, pickSystemDocument, selectPickerVolume, upPickerFolder } from "./attachment-picker.vibe";
 import { askComms, freedom, holdAndSend, openChatSearch, restTyping, startAndSend } from "./assistant.vibe";
 import { contactChatActionsId } from "./contact-chat-id.ts";
-import { acceptedFiles, acceptedPhotos, attachmentAuthority, previewFile, removeContactFile, removeFile, retireTranscript, sameBinding } from "./attachments.vibe";
-import { chip, type MessageActions, useHistorySheets, useMessageRows } from "./history.tsx";
+import { acceptedFiles, acceptedPhotos, attachmentAuthority, pictureOf, previewFile, removeContactFile, removeFile, retireTranscript, sameBinding } from "./attachments.vibe";
+import { chip, type MessageActions, useHistorySheets, useSeen } from "./history.tsx";
 import { ChatScrim, DragStrip, useSheetFollow } from "./follow.tsx";
-import { holdMessagePress } from "./message-actions.vibe";
-import { ReplyFailure, UntoldSteps } from "./ReplyFailure.tsx";
-import {
-  actionsOf, actionUnits, type RecordingSummary, reviewRecordingSummary, saveRecordingSummary, summaryActions, summaryUnits,
-} from "./recording-summary.vibe";
 import { type Attached, type Board, type Line, type Seen, Talk } from "./talk.vibe";
+import { back, check, LiveTranscript } from "./transcript.tsx";
 import { CommsTarget, type CommsTargetServices } from "../comms/ui.tsx";
 import { CommsBriefing, commsViewOf } from "../comms/index.vibe";
-import { displayNumber } from "../comms/index.vibe";
-import { replyBlocks, wordsOf } from "./words.ts";
-import { handToMaps } from "../maps/handoff.ts";
-import { AskedRequest, asked, boundIn, filedBy } from "../calendar/asked.ts";
-import { shownInAskAlpha } from "../../gen/app__calendar__agent.ts";
-import type { MapsCard } from "@elizaos/plugin-maps-client";
+import { wordsOf } from "./words.ts";
 import { type DictationKeyboard, useTalkKeyboard } from "../voice/useTalkKeyboard.ts";
 
 export interface AssistantProps {
-  runtime: ManagedRuntime.ManagedRuntime<ConversationMachine | AttachmentMachine | ChatsMachine | ComposerMachine | SearchMachine | ReplyMachine | DockMachine | ShellMachine | CommsMachine | ContactMachine | CommsTargetServices | CommsBriefing | Talk | MailQuestions | MessagingBridge | LayersMachine | MediaReview | Documents | AttachmentPicker | Agent | Device | NoteStore | NotesMachine | Backs, unknown>;
+  runtime: ManagedRuntime.ManagedRuntime<ConversationMachine | AttachmentMachine | ChatsMachine | ComposerMachine | SearchMachine | ReplyMachine | DockMachine | ShellMachine | CanvasMachine | CommsMachine | ContactMachine | CommsTargetServices | CommsBriefing | Talk | MailQuestions | MessagingBridge | LayersMachine | MediaReview | Documents | AttachmentPicker | Agent | Device | NoteStore | NotesMachine | Backs, unknown>;
   messageActions?: MessageActions;
   speech?: Pick<AssistantComposerProps, "onTalk" | "onDictate" | "showUnavailableTalk" | "voiceNotice"> & {
     voicePanel?: (onKeyboard: DictationKeyboard) => ReactNode;
@@ -81,23 +69,6 @@ export interface AssistantProps {
   onBack?: () => void;
   /** Calendar's card for a change a reply filed (calendar/sheet.tsx). */
   calendarReview?: ReactNode;
-}
-
-function turnOf(talking: Talking, label: string, writing: boolean, live: boolean): AssistantTurnNoteProps["status"] | undefined {
-  const { turn, check } = talking;
-  if (turn.stopping) return "stopping";
-  if (check === "Aborting" || talking.recheck.status === "Loading") return "checking";
-  if (check === "Finished") return "finished";
-  if (check === "StoppedForSure") return "stopped";
-  if (check === "NotRecorded") return "neverArrived";
-  if (check === "LookLater") return "lookLater";
-  if (turn.send.outcome === "Recorded" || turn.send.outcome === "Sent") return "sending";
-  // spec/app/assistant/reply.md, "The planning label shows until the first settled text, and provisional text is neither shown nor spoken": a reply still being written with neither text shown nor a label shows as replying.
-  if (turn.reply === "Streaming") return label !== "" || (!writing && live) ? "replying" : undefined;
-  if (turn.reply === "Broken") return "cutOff";
-  if (turn.reply === "Stopped") return "stopped";
-  if (turn.send.outcome === "Unknown") return "unknown";
-  return undefined;
 }
 
 function noticeOf(writing: Writing): AssistantDraftNoticeProps["status"] | undefined {
@@ -123,63 +94,20 @@ function waiting(writing: Writing, files: readonly Attached[], transcriptTitle: 
 
 const detached = { mail: "Mail", shown: "Shown" } as const;
 
-const emptyLines: readonly Line[] = [];
-const settings = { type: "openView", view: "Settings" } as const;
-const maps = { type: "openView", view: "Maps" } as const;
-const back = { type: "goBack" } as const;
-const check = { type: "checkForReply" } as const;
+const quotes = new WeakMap<Line, { readonly text: string; readonly words: string }>();
+
+/** The words of a quoted message, read again only when its text changes. @throws {never} */
+function quotedWords(line: Line): string {
+  const known = quotes.get(line);
+  if (known?.text === line.text) return known.words;
+  const words = wordsOf(line);
+  quotes.set(line, { text: line.text, words });
+  return words;
+}
 
 function focusChatActions(field: HTMLTextAreaElement | null) {
   const trigger = field?.parentElement?.querySelector<HTMLButtonElement>('button[aria-label="Chat actions"]');
   if (trigger && !trigger.disabled && !trigger.closest("[inert], [hidden]")) trigger.focus({ preventScroll: true });
-}
-
-function DeviceReview({ runtime, card }: { runtime: AssistantProps["runtime"]; card: MediaCard }) {
-  const decide = (approve: boolean, confirmation?: "Tap") => void runtime.runPromise(Effect.flatMap(MediaReview, (review) => review.decide(card, approve, confirmation)));
-  const deciding = card.decision === "Deciding";
-  const unavailable = card.decision === "Unconfirmed";
-  const text = card.operation.type === "sms_send" ? { body: card.operation.body, recipients: card.operation.recipients }
-    : card.operation.type === "sms_compose" && card.composeLine !== undefined
-      ? { body: card.operation.body, recipients: card.phone?.tag === "Exact" ? [card.phone.selected.number]
-        : "target" in card.operation && card.operation.target.kind === "number" ? [card.operation.target.number] : [] }
-      : undefined;
-  const line = card.sms?.subscription ?? card.composeLine?.subscription;
-  const textCard = text !== undefined && card.phone?.tag !== "Choices" && card.phone?.tag !== "Unavailable" && card.notice === undefined;
-  const decisionCard = text === undefined && card.phone?.tag !== "Choices" && card.phone?.tag !== "Unavailable" && card.notice === undefined;
-  return (
-    <div className="grid gap-2" aria-busy={deciding}>
-      {card.phone?.tag === "Choices" ? (
-        <div role="group" aria-label="Choose a phone number" className="grid gap-2 rounded-sheet bg-secondary p-3">
-          <p className="font-semibold">Choose a number for {namedReviewQuery(card.operation)}</p>
-          {card.phone.options.map((choice, index) => (
-            <Button key={`${choice.contact}\n${choice.number}`} variant="ghost" className="h-auto min-h-11 justify-start text-left whitespace-normal" disabled={card.decision !== undefined}
-              onClick={() => void runtime.runPromise(Effect.flatMap(MediaReview, (review) => review.choosePhone(card, index)))}>
-              {choice.name} · {displayNumber(choice.number)}
-            </Button>
-          ))}
-          {card.phone.more && <p className="text-sm text-muted-foreground">More contacts matched. Use a more specific name if needed.</p>}
-        </div>
-      ) : card.phone?.tag === "Unavailable" ? (
-        <Alert role="status">{card.phone.reason}</Alert>
-      ) : card.notice !== undefined ? (
-        <Alert role="status">{`${card.title}: ${card.detail}. ${card.notice}`}</Alert>
-      ) : text !== undefined ? (
-        <SmsReviewCard review={card.id} body={text.body}
-          to={card.phone?.tag === "Exact" ? card.phone.selected.name : card.recipientName ?? text.recipients.map(displayNumber).join(", ")}
-          number={card.phone?.tag === "Exact" ? displayNumber(card.phone.selected.number) : card.recipientName !== undefined ? text.recipients.map(displayNumber).join(", ") : undefined}
-          note={line === undefined ? undefined : `SIM ${line.slot + 1} · ${line.displayName}`}
-          sendDisabled={deciding || unavailable} declineDisabled={deciding}
-          onSend={(event) => decide(true, event.nativeEvent.isTrusted ? "Tap" : undefined)} onDecline={unavailable ? undefined : () => decide(false)} />
-      ) : (
-        <AssistantCard card={{ kind: "decision", variant: "proposal", title: card.title, detail: card.detail, waiting: deciding, action: card.operation.type === "sms_compose" ? "Open draft" : card.operation.type === "browser_navigate" ? "Open" : "Approve",
-          ...(unavailable ? {} : { onDecline: () => decide(false), declineDisabled: deciding }) }}
-          onHandOn={unavailable ? undefined : () => decide(true)} />
-      )}
-      {unavailable
-        ? <Alert role="status">Alpha couldn’t confirm the decision. Check Activity before trying again.</Alert>
-        : !textCard && !decisionCard && <Button className="justify-self-end" variant="ghost" disabled={deciding} onClick={() => decide(false)}>Decline</Button>}
-    </div>
-  );
 }
 
 interface AssistantAttachmentsProps {
@@ -193,8 +121,13 @@ interface AssistantAttachmentsProps {
 
 function AssistantAttachments({ runtime, attachments, preview, notice, composerRef, route }: AssistantAttachmentsProps) {
   const board = useMemo(() => runtime.runSync(AttachmentPicker).board, [runtime]);
-  const view = useSyncExternalStore(board.subscribe, board.snapshot);
+  const view = useStore(board);
   const state = attachments.state;
+  const visit = state?.visit;
+  const rowsTicket = state?.rows.ticket;
+  const choose = useCallback((id: string) => {
+    if (visit !== undefined && rowsTicket !== undefined) void runtime.runPromise(choosePickerRow(id, visit, rowsTicket));
+  }, [rowsTicket, runtime, visit]);
   const active = state?.open && view.visit === state.visit;
   const currentRows = active && state.rows.status === "Loaded" && view.ticket === state.rows.ticket;
   const chooseMore = { type: "choosePhotoItems" } as const;
@@ -224,7 +157,7 @@ function AssistantAttachments({ runtime, attachments, preview, notice, composerR
     thumbnailFile: row.imageFile,
     bytes: row.bytes,
     selected: chosen?.has(row.id) === true,
-    onPress: row.available === false ? undefined : () => void runtime.runPromise(choosePickerRow(row.id, state.visit, state.rows.ticket)),
+    available: row.available !== false,
   })) : [];
   const location = currentRows && state.tab === "Documents" && view.location ? {
     label: view.location.name,
@@ -241,7 +174,7 @@ function AssistantAttachments({ runtime, attachments, preview, notice, composerR
       {preview !== undefined && <AssistantPhotoPreview
         open
         name={preview.name}
-        src={`data:${preview.mimeType};base64,${preview.data}`}
+        src={pictureOf(preview)}
         onOpenChange={(open) => { if (!open && attachments.can({ type: "closePreview" })) void attachments.send({ type: "closePreview" }); }}
       />}
       {state?.open && <AttachmentSources
@@ -250,6 +183,7 @@ function AssistantAttachments({ runtime, attachments, preview, notice, composerR
         accept={state.tab === "Photos" ? acceptedPhotos : acceptedFiles}
         query={state.query}
         rows={rows}
+        onChoose={choose}
         selected={state.selected}
         reading={state.reading.outcome === "Sent" || (active && view.preparing) === true}
         status={!active || view.availability === "checking" ? "Loading" : view.availability === "failed" ? "Failed" : state.rows.status}
@@ -299,76 +233,8 @@ function MailReviewDialogs({ open, review, attach, dismiss }: MailReviewDialogsP
   );
 }
 
-// spec/app/assistant/cards.md, "The owner reviews the summary before it can be saved"
-function RecordingSummaryReview({ runtime, offer }: { runtime: AssistantProps["runtime"]; offer: RecordingSummary }) {
-  const card = useCards(offer.runtime);
-  const formId = useId();
-  const headingId = useId();
-  const actionItemsId = useId();
-  const dismiss = { type: "dismissSummary" } as const;
-  const dismissReview = () => { if (card.can(dismiss)) void card.send(dismiss); };
-  const outcome = card.state?.save.outcome;
-  const message = card.state?.settled ? "Recording is unavailable. Ask about its current transcript again."
-    : outcome === "Confirmed" ? "Recording summary saved. No reminders scheduled."
-    : outcome === "Unknown" ? "Save is unconfirmed. Check Notes before trying again."
-    : outcome === "Sent" ? "Saving recording summary…"
-    : outcome === "Refused" ? "Recording summary could not be saved." : undefined;
-  const submit = (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
-    if (!card.can({ type: "saveToNotes" })) return;
-    const values = new FormData(event.currentTarget);
-    const summary = values.get("summary");
-    const actions = values.get("actions");
-    if (typeof summary !== "string" || typeof actions !== "string") return;
-    if (summary.trim() === "") {
-      const field = event.currentTarget.elements.namedItem("summary");
-      if (field instanceof HTMLTextAreaElement) {
-        field.setCustomValidity("Enter a summary.");
-        field.reportValidity();
-      }
-      return;
-    }
-    const field = event.currentTarget.elements.namedItem("actions");
-    const items = actionsOf(actions);
-    if (items.length > summaryActions || items.some((item) => item.length > actionUnits)) {
-      if (field instanceof HTMLTextAreaElement) {
-        field.setCustomValidity(`Use up to ${summaryActions} lines of ${actionUnits} characters each.`);
-        field.reportValidity();
-      }
-      return;
-    }
-    void runtime.runPromise(saveRecordingSummary(offer, summary, actions));
-  };
-  return <>
-    {card.state && <AssistantCardFrame icon={<FileText />} title="Review summary note" detail={offer.source.title}
-      settled={card.state.settled || outcome === "Confirmed" || outcome === "Unknown"}
-      onOpen={card.can({ type: "reviewSummary" }) ? () => void runtime.runPromise(reviewRecordingSummary(offer)) : undefined}>
-      {message && <p role="status" className="text-sm text-muted-foreground">{message}</p>}
-    </AssistantCardFrame>}
-    <Sheet open={card.state?.reviewing === true} onOpenChange={(open) => { if (!open) dismissReview(); }}>
-      <SheetContent title="Review recording summary" description={offer.source.title} actions={<>
-        <Button variant="secondary" onClick={dismissReview}>Cancel</Button>
-        <Button type="submit" form={formId} disabled={!card.can({ type: "saveToNotes" })}>Save recording summary</Button>
-      </>}>
-        <form id={formId} onSubmit={submit} className="grid gap-3">
-          <label htmlFor={headingId} className="grid gap-1.5 text-sm font-medium">
-            Summary
-            <Textarea id={headingId} aria-label="Summary" name="summary" defaultValue={offer.words} maxLength={summaryUnits} required
-              onInput={(event) => event.currentTarget.setCustomValidity("")} />
-          </label>
-          <label htmlFor={actionItemsId} className="grid gap-1.5 text-sm font-medium">
-            Action items
-            <Textarea id={actionItemsId} aria-label="Action items" name="actions" placeholder="One action per line" maxLength={summaryActions * (actionUnits + 1)}
-              onInput={(event) => event.currentTarget.setCustomValidity("")} />
-          </label>
-        </form>
-      </SheetContent>
-    </Sheet>
-  </>;
-}
-
 interface DockHandleProps {
-  dock: ReturnType<typeof useDock>;
+  send: ReturnType<typeof useDock>["send"];
   /** Alpha's mark on the resting bar or pill, or the handle of a sheet that is open or following the finger. */
   variant: "mark" | "handle";
   /** The press, drag, release and cancel of the handle, which the sheet follows. */
@@ -377,28 +243,18 @@ interface DockHandleProps {
   done: () => void;
 }
 
-function DockHandle({ dock, variant, gesture, done }: DockHandleProps) {
+function DockHandle({ send, variant, gesture, done }: DockHandleProps) {
   return (
     <AssistantGrabber
       variant={variant}
       {...gesture}
       onLift={() => {
         done();
-        void dock.send({ type: "lift", now: untimed });
+        void send({ type: "lift", now: untimed });
       }}
-      onTap={() => { void dock.send({ type: "click", now: untimed }); }}
+      onTap={() => { void send({ type: "click", now: untimed }); }}
     />
   );
-}
-
-function readCanvasMetrics(runtime: AssistantProps["runtime"]): { bar: number; lift: number } {
-  const held = runtime.runSyncExit(Effect.gen(function* () {
-    const found = yield* Effect.serviceOption(CanvasMachine);
-    if (Option.isNone(found)) return { bar: 0, lift: 0 };
-    const state = yield* found.value.get();
-    return { bar: state.bar, lift: state.covered ? Math.max(0, state.base.h - state.visible) : 0 };
-  }));
-  return held._tag === "Success" ? held.value : { bar: 0, lift: 0 };
 }
 
 function openLiveAttachments(
@@ -428,58 +284,6 @@ function openLiveAttachments(
   });
 }
 
-function draftMessageCards(
-  drafts: ReadonlyArray<MessagingDraftProposal>,
-  bridge: MessagingBridgeApi,
-  runSend: (id: string) => void,
-  runOpen: (draft: MessagingDraftProposal) => void,
-): (AssistantMessageProps & { id: string })[] {
-  return drafts.map((draft) => ({
-    id: `messaging-draft-${draft.id}`,
-    author: "alpha",
-    text: "",
-    children: (
-      <AssistantMessageDraftCard
-        platform={draft.platform}
-        target={draft.target}
-        replyContext={draft.replyContext}
-        body={draft.body}
-        onBodyChange={(body) => bridge.editDraft(draft.id, body)}
-        status={draft.status}
-        error={draft.error}
-        settled={draft.settled}
-        onSend={() => runSend(draft.id)}
-        onOpenInApp={() => runOpen(draft)}
-        onDecline={() => bridge.declineDraft(draft.id)}
-      />
-    ),
-  }));
-}
-
-function useMessagingDrafts(
-  runtime: AssistantProps["runtime"],
-  shell: ReturnType<typeof useShell>,
-): (AssistantMessageProps & { id: string })[] {
-  const bridge = useMemo(() => runtime.runSync(MessagingBridge), [runtime]);
-  const store = useMemo(() => ({ subscribe: (listener: () => void) => bridge.subscribe(listener), snapshot: () => bridge.snapshot() }), [bridge]);
-  const snap = useSyncExternalStore(store.subscribe, store.snapshot, store.snapshot);
-  return draftMessageCards(
-    snap.drafts,
-    bridge,
-    (id) => { void runtime.runPromise(bridge.sendDraft(id)); },
-    (draft) => {
-      void runtime.runPromise(bridge.openDraftInApp(draft.id));
-      const openView = { type: "openView", view: draft.platform } as const;
-      if (shell.can(openView)) void shell.send(openView);
-    },
-  );
-}
-
-function useExternal<T>(store: { readonly subscribe: (listener: () => void) => () => void; readonly snapshot: () => T }): T {
-  const bound = useMemo(() => ({ subscribe: (listener: () => void) => store.subscribe(listener), snapshot: () => store.snapshot() }), [store]);
-  return useSyncExternalStore(bound.subscribe, bound.snapshot);
-}
-
 /** The route and draft that own the composer during a dictation-to-keyboard request. */
 function keyboardScope(runtime: AssistantProps["runtime"]): string | undefined {
   const held = runtime.runSyncExit(Effect.gen(function* () {
@@ -496,7 +300,7 @@ function buildDraftNotice(
   notice: AssistantDraftNoticeProps["status"] | undefined,
   onComms: boolean,
   writing: Writing,
-  seen: Seen,
+  seen: Pick<Seen, "saved" | "typed">,
   board: Board,
   composer: ReturnType<typeof useComposer>,
   conversation: ReturnType<typeof useConversation>,
@@ -542,7 +346,7 @@ function removeAttachmentById(
 function useMailReview(runtime: AssistantProps["runtime"], board: Board, composer: ReturnType<typeof useComposer>, offeredAt: number | undefined,
   type: (text: string) => void, composerRef: RefObject<HTMLTextAreaElement | null>) {
   const mail = useMemo(() => runtime.runSync(MailQuestions), [runtime]);
-  const reviewed = useExternal(mail);
+  const reviewed = useStore(mail);
   const acceptingMailRef = useRef<MailQuestion | undefined>(undefined);
   const attachMail = () => {
     if (offeredAt === undefined) return;
@@ -575,156 +379,33 @@ function useMailReview(runtime: AssistantProps["runtime"], board: Board, compose
   return { mail, reviewed, attachMail, dismissMail };
 }
 
-interface TranscriptOptions extends Pick<AssistantProps, "runtime" | "messageActions" | "calendarReview"> {
-  board: Board;
-  seen: Seen;
-  conversation: ReturnType<typeof useConversation>;
-  chats: ReturnType<typeof useChats>;
-  writing: Writing | undefined;
-  shell: ReturnType<typeof useShell>;
-  free: ReturnType<typeof freedom>;
-  canReadAloud: boolean;
-  onPreview?: (file: Attached) => void;
-  open: boolean;
-  interim: ReactNode;
-  retry: () => void;
-  /** Whether the turn's reply is still being written: neither settled nor ended. */
-  writingNow: boolean;
-}
+/** The board's words the composer, the header and search show, and the pages a quote is read from: never the reply being written, so a streamed token leaves them alone. */
+const composerSeen = (seen: Seen) => ({
+  pages: seen.pages, typed: seen.typed, contactDraft: seen.contactDraft, saved: seen.saved, files: seen.files, filesBinding: seen.filesBinding,
+  transcript: seen.transcript, preview: seen.preview, attachmentNotice: seen.attachmentNotice, titles: seen.titles, hits: seen.hits,
+});
+const nothing = () => undefined;
+const dockSeen = (dock: ReturnType<typeof useDock>["state"]) => dock === undefined ? undefined : { tucked: dock.tucked, voice: dock.voice, placed: dock.placed, kept: dock.kept };
+const commsSeen = (comms: ReturnType<typeof useComms>["state"]) => comms === undefined ? undefined : { key: comms.key, briefed: comms.briefed, requests: comms.requests, stage: comms.stage };
+/** How far the keyboard covers the screen's foot, which the composer rises above while typing. */
+const keyboardCover = (canvas: ReturnType<typeof useCanvas>["state"]) => canvas?.covered ? Math.max(0, canvas.base.h - canvas.visible) : 0;
+const contactSeen = (contact: ReturnType<typeof useContact>["state"]) => contact === undefined ? undefined : { opened: contact.opened, form: contact.form, contact: contact.contact, card: contact.card.ticket };
 
-function useAssistantTranscript({ runtime, board, seen, conversation, chats, writing, shell, free, canReadAloud,
-  messageActions, onPreview, open, interim, retry, calendarReview, writingNow }: TranscriptOptions): AssistantTranscriptProps | undefined {
-  const [talking, shown] = [conversation.state, chats.state];
-  const calendar = useSyncExternalStore(asked.subscribe, asked.snapshot);
-  const draftCards = useMessagingDrafts(runtime, shell);
-  const holdMessage = useCallback((held: () => void) => {
-    const fiber = runtime.runFork(holdMessagePress(held));
-    return () => fiber.interruptUnsafe();
-  }, [runtime]);
-  const page = shown === undefined || (shown.page.status === "Idle" && shown.chosen === 0) ? undefined : seen.pages.get(shown.page.ticket);
-  const lines = page?.lines ?? emptyLines;
-  const later = page?.bounds?.later;
-  const onSettingsPage = shell.state && showing(shell.state, "Settings") && shell.state.assistant !== "Bar" && shell.can(back);
-  const settingsAction = shell.can(settings) ? settings : onSettingsPage ? back : undefined;
-  const onSettings = useCallback(() => {
-    if (settingsAction) void runtime.runPromiseExit(Effect.flatMap(ShellMachine, (machine) => machine.send(settingsAction)));
-  }, [runtime, settingsAction]);
-  // spec/app/maps/index.md, "A map card in the conversation opens its place on the phone's map once Maps is on screen, never over navigation": a search card hands Maps its search
-  const [opened, setOpened] = useState<ReadonlySet<number>>(() => new Set());
-  const onOpenMaps = useCallback((card: MapsCard, message: number) => {
-    setOpened((before) => new Set([...before, message]));
-    const query = card.kind === "places" || card.kind === "locate" ? card.query : undefined;
-    handToMaps(query !== undefined && query.trim() !== "" ? query : undefined);
-    void runtime.runPromiseExit(Effect.flatMap(ShellMachine, (machine) => machine.send(maps)));
-  }, [runtime]);
-  const mapsShowing = Boolean(shell.state && showing(shell.state, "Maps"));
-  // spec/app/maps/index.md, "Story: Let the agent help with Maps"
-  const answeredRef = useRef(new Set<string>());
-  const canAsk = talking === undefined ? undefined : askable(talking);
-  const onChoose = (choice: string, value: string) => {
-    if (canAsk === undefined || writing === undefined || answeredRef.current.has(choice) || board.snapshot().typed.trim() !== "") return;
-    const edit = { type: "edit", blank: false, long: value.length > textLimit } as const;
-    if (!composerAllows(writing, edit)) return;
-    answeredRef.current.add(choice);
-    board.type(value);
-    const answer = { type: "hold", askable: canAsk } as const;
-    const send = (event: ComposerEvent) => runtime.runPromiseExit(Effect.flatMap(ComposerMachine, (machine) => machine.send(event)));
-    void send(edit)
-      .then(() => {
-        board.hold(value);
-        board.type("");
-        return send(answer);
-      })
-      .then((outcome) => { if (outcome._tag !== "Success") answeredRef.current.delete(choice); });
-  };
-  const rows = useMessageRows({
-    runtime, board, lines, later, chats: shown, writing, ...free, actions: messageActions, canReadAloud,
-    settled: Boolean(talking && !inFlight(talking.turn) && !pending(talking)),
-    onSettings: settingsAction ? onSettings : undefined,
-    onPreview,
-    onOpenMaps: shell.can(maps) || mapsShowing ? onOpenMaps : undefined,
-    opened,
-    onChoose,
-  });
-  if (!talking || !shown || !writing) return undefined;
-  const checkable = conversation.can(check) && (talking.turn.send.outcome === "Unknown" || talking.turn.reply === "Stopped" || talking.check === "LookLater" || writing.unsettled);
-  // spec/app/assistant/chats.md, "Older or newer messages are read around a message of the conversation showing"
-  const earlier = page?.bounds?.earlier;
-  const readEarlier = { type: "scroll", around: board.numbered(earlier ?? "") } as const;
-  const readLater = { type: "scroll", around: board.numbered(later ?? "") } as const;
-  const replyWords = replyBlocks(seen.reply, true).words;
-  const status = turnOf(talking, seen.label, replyWords !== "", writingNow);
-  const onOpenLink = messageActions?.openLink;
-  // spec/app/assistant/reply.md, "Each step the agent marked untold draws Alpha's step notice under its reply, live and read again, and a reply with no text that marks one is answered, never declined"
-  const writingReply = replyWords !== "" || seen.replyUntold.length > 0 ? [{
-    id: "reply", author: "alpha", text: replyWords, onOpenLink,
-    ...(seen.replyUntold.length === 0 ? {} : { children: <UntoldSteps untold={seen.replyUntold} /> }),
-  } as const] : [];
-  // spec/app/assistant/reply.md, "A failed reply offers the fix the agent named, and a limit reached shows its live wait, never sending the message again"; spec/app/assistant/reply.md, "Out of funds is refused before any output, is never spoken, and offers only Manage plan"
-  const mediaCards = seen.media.filter((card) => !talking.context.sensitive && card.conversation === shown.chosen && card.revision === talking.context.revision).map((card) => ({
-    id: `media ${card.id}`, author: "alpha" as const, text: "", children: <DeviceReview runtime={runtime} card={card} />,
-  }));
-  // spec/app/calendar/agent.md, "The card shows in Ask Alpha too, under the reply that filed its request, typed or spoken"
-  const bound = boundIn(calendar, shown.chosen);
-  const latestFiled = calendar.filed.some((one) => one.conversation === shown.chosen && one.message === lines.at(-1)?.id);
-  const calendarCard = calendarReview !== undefined && !talking.context.sensitive && shownInAskAlpha(calendar.shown, bound !== undefined, latestFiled)
-    ? [{ id: `calendar review ${bound ?? ""}`, author: "alpha" as const, text: "",
-      children: <AskedRequest.Provider value={bound}>{calendarReview}</AskedRequest.Provider> }] : [];
-  // spec/app/calendar/agent.md, "The card shows in Ask Alpha too, under the reply that filed its request, typed or spoken": how a change ended draws under the reply that filed it, as v119 kept each reply's own card, so it never reads as a later reply's; a filing reply that draws no row here keeps the outcome at the foot so it is never lost.
-  const filer = calendar.shown === "ChangeEnded" ? filedBy(calendar, shown.chosen) : undefined;
-  const drawn = [...rows.messages, ...(rows.messagesAfterLater ?? [])];
-  const endedUnder = filer !== undefined && drawn.some((row) => row.id === filer) ? filer : undefined;
-  // spec/app/assistant/cards.md, "A phone step's result chip stands under the reply that offered it, and a reply that only offered the review gives way to it"
-  const notes = talking.context.sensitive ? [] : seen.mediaNotes.filter((note) => note.conversation === shown.chosen);
-  const offerDrawn = (note: MediaNote) => note.offer !== undefined && drawn.some((row) => row.id === note.offer?.reply);
-  const receipt = (note: MediaNote) => ({ id: `media result ${note.offer?.card ?? "latest"}`, author: "alpha" as const, text: "", children: <AssistantDeviceReceipt text={note.text} /> });
-  const under = (placed: typeof rows.messages) => placed.flatMap((row) => {
-    const chips = notes.filter((note) => offerDrawn(note) && note.offer?.reply === row.id);
-    const offer = chips.every((note) => note.offer === undefined || offerShown(note.offer.only, seen.media.some((card) => card.id === note.offer?.card), true));
-    return [...(offer ? [row] : []), ...chips.map(receipt), ...(row.id === endedUnder ? calendarCard : [])];
-  });
-  const offer = seen.recordingSummary;
-  const recordingSummary = offer !== undefined && !talking.context.sensitive && offer.conversation === shown.chosen
-    && lines.some((line) => !line.mine && line.id === offer.message)
-    ? [{ id: `recording summary ${offer.message}`, author: "alpha" as const, text: "",
-      children: <RecordingSummaryReview runtime={runtime} offer={offer} /> }] : [];
-  const mediaNote = notes.filter((note, at) => note.offer === undefined || (at === notes.length - 1 && !offerDrawn(note))).map(receipt);
-  const failure = seen.failure;
-  const liveFix = failure?.kind === "OutOfFunds" ? "FundingFix" : failure?.fix ?? "NoFix";
-  const readAgain = failure?.messageId !== undefined && lines.some((line) => line.id === failure.messageId && line.failure === failure.kind);
-  const failed = failure === undefined || (readAgain && !liveAddsToHistory(failure.kind, liveFix, failure.waitMs)) ? [] : [{ id: "failure", author: "alpha", text: "", children: <ReplyFailure kind={failure.kind} fix={liveFix} waitMs={failure.waitMs} cutOff={failure.cutOff} live onRetry={retry} onSettings={settingsAction ? onSettings : undefined} /> } as const];
-  return {
-    ...rows,
-    messages: under(rows.messages),
-    messagesAfterLater: rows.messagesAfterLater && under(rows.messagesAfterLater),
-    holdMessage: open ? holdMessage : undefined,
-    liveMessages: [...writingReply, ...draftCards, ...failed, ...mediaCards, ...(endedUnder === undefined ? calendarCard : []), ...mediaNote, ...recordingSummary],
-    interim: open && shown.around === 0 && !talking.context.sensitive ? interim : undefined,
-    position: { page: `${shown.chosen}/${shown.page.ticket}`, around: board.messageId(shown.around), earlier, later },
-    visible: open,
-    // spec/app/assistant/chats.md, "A conversation made new here shows what it holds while its page is read"
-    status: pageLoading(shown) ? "loading" : shown.page.status === "Failed" ? "failed" : "loaded",
-    turn: status === undefined ? undefined : { status, label: seen.label === "" ? undefined : seen.label, onCheck: checkable ? () => void conversation.send(check) : undefined },
-    onRetry: chats.can({ type: "reread" }) ? () => void chats.send({ type: "reread" }) : undefined,
-    onEarlier: earlier !== undefined && chats.can(readEarlier) ? () => void chats.send(readEarlier) : undefined,
-    onLater: later !== undefined && chats.can(readLater) ? () => void chats.send(readLater) : undefined,
-    onReturnToOriginal: chats.can({ type: "returnToOriginal", ...free }) ? () => void chats.send({ type: "returnToOriginal", ...free }) : undefined,
-  };
-}
 /** @model spec/app/assistant/index.md */
 export function Assistant({ runtime, messageActions, speech, canReadAloud = false, onBack, calendarReview }: AssistantProps) {
   const conversation = useConversation(runtime);
   const attachments = useAttachments(runtime);
   const chats = useChats(runtime);
   const composer = useComposer(runtime);
-  const reply = useReply(runtime);
+  const reply = useReply(runtime, nothing);
   const search = useSearch(runtime);
   const shell = useShell(runtime);
-  const dock = useDock(runtime);
-  const comms = useComms(runtime);
-  const contact = useContact(runtime).state;
+  const dock = useDock(runtime, dockSeen, shallow);
+  const comms = useComms(runtime, commsSeen, shallow);
+  const contact = useContact(runtime, contactSeen, shallow).state;
+  const keyboard = useCanvas(runtime, keyboardCover).state;
   const board = useMemo(() => runtime.runSync(Effect.map(Talk, (talk) => talk.board)), [runtime]);
-  const seen = useExternal(board);
+  const seen = useSeen(board, composerSeen);
   const composerRef = useRef<HTMLTextAreaElement>(null);
   const focusOnRevealRef = useRef(false);
   const { voice: renderVoice, voicePanel: renderDictation, interim, ...speechProps } = speech ?? {};
@@ -745,7 +426,7 @@ export function Assistant({ runtime, messageActions, speech, canReadAloud = fals
     takeFocus(element);
   }, [assistantDetent, compact, takeFocus]);
   const { drawn: live, underlay, leaving, style: sheetStyle, ref: sheetRef, gesture, done } = useSheetFollow({
-    dock, detent: assistantDetent, pill: compact, comms: onComms, voice: dock.state?.voice ?? false,
+    send: dock.send, kept: dock.state?.kept ?? 0, detent: assistantDetent, pill: compact, comms: onComms, voice: dock.state?.voice ?? false,
     canLand: (detent) => detent === assistantDetent || shell.can({ type: "raise", detent }) || shell.can({ type: "goBack" }),
   });
   const [talking, shown, writing, finding] = [conversation.state, chats.state, composer.state, search.state];
@@ -765,35 +446,37 @@ export function Assistant({ runtime, messageActions, speech, canReadAloud = fals
   const open = dockOpen(assistantDetent);
   const canPreview = attachments.can({ type: "preview", attachment: 1 });
   const preview = useCallback((file: Attached) => void runtime.runPromise(previewFile(file)), [runtime]);
-  const type = (text: string) => {
+  const { send: sendComms } = comms;
+  const { send: sendComposer } = composer;
+  const type = useCallback((text: string) => {
     if (subject !== undefined) {
-      void comms.send({ type: "requestTyped", about: subject, request: text }, "Owner");
+      void sendComms({ type: "requestTyped", about: subject, request: text }, "Owner");
       return;
     }
     board.type(text);
-    void composer.send({ type: "edit", blank: text.trim() === "", long: text.length > textLimit });
-  };
-  const retryLastSent = () => {
+    void sendComposer({ type: "edit", blank: text.trim() === "", long: text.length > textLimit });
+  }, [board, sendComms, sendComposer, subject]);
+  const retryLastSent = useCallback(() => {
     if (subject !== undefined || board.lastSent === "") return;
     const current = board.snapshot().typed;
     type(current.trim() === "" ? board.lastSent : `${current}\n${board.lastSent}`);
-  };
-  const transcript = useAssistantTranscript({
-    runtime, board, seen, conversation, chats, writing, shell, free, messageActions, canReadAloud, open, interim,
-    onPreview: canPreview ? preview : undefined, retry: retryLastSent, calendarReview,
-    writingNow: reply.state !== undefined && replyLive(reply.state),
-  });
+  }, [board, subject, type]);
+  const briefed = subject !== undefined && comms.state?.briefed === subject && currentView === "Phone";
+  const briefing = useMemo(() => {
+    const brief = subject !== undefined && briefed ? runtime.runSync(Effect.flatMap(CommsBriefing, (reading) => reading.forSubject(subject))) : "";
+    return brief === "" ? undefined : <AssistantNoticeCard key={`briefing:${subject}`} title="Phone" detail={brief} />;
+  }, [briefed, runtime, subject]);
+  const quotedLine = shown && writing ? board.line(shown.chosen, writing.editor.quote) : undefined;
+  const quoted = quotedLine === undefined ? undefined : quotedWords(quotedLine);
   const { mail, reviewed, attachMail, dismissMail } = useMailReview(runtime, board, composer, writing?.offeredAt, type, composerRef);
   if (conversation.cause || chats.cause || composer.cause || reply.cause) return <Alert variant="destructive" className="m-4">Alpha could not open Ask Alpha</Alert>;
-  if (!talking || !shown || !writing || !finding || !transcript) return null;
+  if (!talking || !shown || !writing || !finding) return null;
   const hold = { type: "hold", askable: askable(talking) } as const;
   const start = { type: "start", ...free } as const;
   const newChat = shown.chosen === 0;
-  const brief = subject !== undefined && comms.state?.briefed === subject && shell.state?.trail.at(-1) === "Phone"
-    ? runtime.runSync(Effect.flatMap(CommsBriefing, (reading) => reading.forSubject(subject))) : "";
   const request = subject === undefined ? "" : (comms.state?.requests.find((draft) => draft.about === subject)?.request ?? "");
   const selectedContact = currentView === "Contacts" && contact?.opened && contact.form === "Shut" ? contact.contact : undefined;
-  const contactDraft = seen.contactDraft?.target.about === subject && seen.contactDraft?.target.person === selectedContact && seen.contactDraft?.target.card === contact?.card.ticket
+  const contactDraft = seen.contactDraft?.target.about === subject && seen.contactDraft?.target.person === selectedContact && seen.contactDraft?.target.card === contact?.card
     && seen.contactDraft?.target.revision === talking.context.revision ? seen.contactDraft : undefined;
   const contactFiles = contactDraft?.files ?? [];
   const sendable = subject !== undefined
@@ -816,13 +499,10 @@ export function Assistant({ runtime, messageActions, speech, canReadAloud = fals
     }
     void runtime.runPromise(holdAndSend(hold));
   };
-  const quotedLine = board.line(shown.chosen, writing.editor.quote);
-  const quoted = quotedLine === undefined ? undefined : wordsOf(quotedLine);
   const view = talking.context.showing.tag === "App" ? talking.context.showing.view : "Home";
   const full = assistantDetent === "Full";
   const textAsk = shell.state?.textAsk.tag === "TextAskVisit";
-  const canvasMetrics = readCanvasMetrics(runtime);
-  const lift = assistantDetent === "Typing" ? composerLift(true, canvasMetrics.lift, 0) : 0;
+  const lift = assistantDetent === "Typing" ? composerLift(true, keyboard, 0) : 0;
   const raiseAll = (asks: ReturnType<typeof dockFocused>) => {
     for (const ask of asks) if (ask.tag === "Raise" && shell.can({ type: "raise", detent: ask.detent })) void shell.send({ type: "raise", detent: ask.detent });
   };
@@ -836,7 +516,7 @@ export function Assistant({ runtime, messageActions, speech, canReadAloud = fals
   };
   const draftEditable = composer.can({ type: "edit", blank: false, long: false });
   const pullFromField = shell.state && browserFieldPull(shell.state, seen.typed === "", draftEditable);
-  const handle = (variant: DockHandleProps["variant"]) => shell.state ? <DockHandle dock={dock} variant={variant} gesture={gesture} done={done} /> : undefined;
+  const handle = (variant: DockHandleProps["variant"]) => shell.state ? <DockHandle send={dock.send} variant={variant} gesture={gesture} done={done} /> : undefined;
   const grabber = handle(open ? "handle" : "mark");
   const scrim = !onComms && !live && !dock.state?.voice && currentView !== "Camera" && (assistantDetent === "Sheet" || assistantDetent === "Typing");
 
@@ -881,7 +561,8 @@ export function Assistant({ runtime, messageActions, speech, canReadAloud = fals
             </div>
           ) : undefined}
         attachmentNotice={onComms ? undefined : seen.attachmentNotice}
-        transcript={{ ...transcript, briefing: brief === "" ? undefined : <AssistantNoticeCard key={`briefing:${subject}`} title="Phone" detail={brief} /> }}
+        transcript={<LiveTranscript runtime={runtime} messageActions={messageActions} calendarReview={calendarReview} canReadAloud={canReadAloud}
+          onPreview={canPreview ? preview : undefined} open={open} interim={interim} retry={retryLastSent} briefing={briefing} />}
         composer={{
           ...speechProps,
           className: compact ? "[&>div]:pointer-events-auto [&>section]:pointer-events-auto" : undefined,

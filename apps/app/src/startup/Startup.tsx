@@ -11,9 +11,10 @@ import {
 } from "@repo/ui";
 import { Effect, type ManagedRuntime } from "effect";
 import { RefreshCw, X } from "lucide-react";
-import { useMemo, useSyncExternalStore } from "react";
+import { useMemo } from "react";
 import type { Machine as ShellMachine } from "../../gen/app__shell.effect.vibe";
-import { useMachine as useShell } from "../../gen/app__shell.react.ts";
+import type { Shell } from "../../gen/app__shell.ts";
+import { useMachineSelector as useShellSelector } from "../../gen/app__shell.react.ts";
 import type { Machine as StartupMachine } from "../../gen/app__startup.effect.vibe";
 import { useMachine as useStartup } from "../../gen/app__startup.react.ts";
 import { type Outcome, presentation, shows } from "../../gen/app__startup.ts";
@@ -29,10 +30,12 @@ import { useMachine as useRecovery } from "../../gen/app__startup__recovery.reac
 import { type Side, risky, sideOf } from "../../gen/app__startup__recovery.ts";
 import { type Key, word } from "../../gen/app__startup__steps.ts";
 import { type Agent, native, testMocks } from "../platform/index.vibe";
-import { useTimed } from "../runtime/ui.tsx";
+import { useStore, useTimed } from "../runtime/ui.tsx";
 import { untimed, Time } from "../runtime/index.vibe";
 import { StartupDesk, retryAgentConnection } from "./boot.vibe";
 import { AccessDesk } from "./settingsAccess.vibe";
+
+const onHomeOf = (shell: Shell | undefined) => shell !== undefined && shell.trail.length === 0;
 
 const ordered: readonly Key[] = ["Notifications", "Microphone", "Camera", "Location", "Calendar", "Photos", "Files"];
 
@@ -123,13 +126,13 @@ export function StartupOverlay({
   side?: Side;
   version?: string;
 }) {
-  const shell = useShell(runtime);
+  const onHome = useShellSelector(runtime, onHomeOf);
   const boot = useTimed(runtime, useStartup);
   const access = useTimed(runtime, useAccess);
   const recovery = useTimed(runtime, useRecovery);
   const desk = useMemo(() => runtime.runSync(Effect.flatMap(StartupDesk, (found) => Effect.succeed(found))), [runtime]);
   const accessDesk = useMemo(() => runtime.runSync(Effect.flatMap(AccessDesk, (found) => Effect.succeed(found))), [runtime]);
-  const host = useSyncExternalStore((listener) => desk.subscribe(listener), () => desk.snapshot(), () => desk.snapshot());
+  const host = useStore(desk);
 
   const bootState = boot.state;
   const accessState = access.state;
@@ -197,7 +200,6 @@ export function StartupOverlay({
 
   const showMark = bootState !== undefined && shows(bootState, "Mark");
   const accessPanel = accessState && accessDesk.hasHooks() ? panel(accessState) : "Hidden";
-  const onHome = shell.state !== undefined && shell.state.trail.length === 0;
   const connectionMessage = onHome && bootState && shows(bootState, "Home") && bootState.connection !== "Pending" && bootState.connection !== "Connected" && !host.agentHealthy
     ? connectionMessages[bootState.connection]
     : undefined;

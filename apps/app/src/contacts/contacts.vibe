@@ -6,7 +6,7 @@ import type { Machine as PhoneMachine } from "../../gen/app__phone.effect.vibe"
 import { Machine as Shell, showing } from "../../gen/app__shell.effect.vibe"
 import { SystemSettings } from "../platform/index.vibe"
 import { type Telephony, type TelephonyAbsent, TelephonyRefused, readAddressBook, telephony } from "../platform/index.vibe"
-import { type Job, answer, applying, reacting, run, together } from "../runtime/index.vibe"
+import { type Due, type Job, answer, applying, due, externalStore, reacting, run, together, untimed } from "../runtime/index.vibe"
 import { Time } from "../runtime/index.vibe"
 import { type Dialer, dialing, grantOf } from "../comms/index.vibe"
 import { Callers } from "../comms/index.vibe"
@@ -50,11 +50,13 @@ const empty: Book = { rows: [], next: undefined, sought: "", card: undefined, ed
 export service Rows {
   get(): Book!!
   set(change: Partial<Book>): void!!
+  /** The same book as a screen reads it, told of each change. */
+  readonly book: { readonly snapshot: () => Book; readonly subscribe: (listener: () => void) => () => void }
 }
 
 const rows = Layer.sync(Rows, () => {
-  let held = empty
-  return { get: () => sync(() => held), set: (change: Partial<Book>) => sync(() => { held = { ...held, ...change } }) }
+  const book = externalStore(empty)
+  return { get: () => sync(() => book.snapshot()), set: (change: Partial<Book>) => sync(() => { book.set({ ...book.snapshot(), ...change }) }), book }
 })
 
 /** What a contact has, as Contacts counts it: notes are counted only where the phone lets them be read and edited here. */
@@ -292,7 +294,12 @@ function carry(fx: Out): Job<Event, Telephony | Rows | Contacts.Machine | System
   }
 }
 
-const machine = reacting(Contacts, { carry })
+// spec/app/contacts/index.md, "Changing the filter chip starts a new list at once, and searching once typing pauses"
+function timers(state: Contacts.Contacts): ReadonlyArray<Due<Event, []>> {
+  return Contacts.searchWaits(state) ? [due<Event, []>("search", state.listWait.at, { type: "searchDue", now: untimed })] : []
+}
+
+const machine = reacting(Contacts, { carry, timers })
 
 const shown = visiting(on("Contacts"), Contacts.Machine, (showing): Event => (showing ? { type: "show" } : { type: "leave" }))
 

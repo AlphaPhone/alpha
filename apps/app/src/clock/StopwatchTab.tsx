@@ -2,9 +2,10 @@
 import { Button, Card } from "@repo/ui";
 import type { ManagedRuntime } from "effect";
 import { Pause, Play, Undo2 } from "lucide-react";
+import { memo } from "react";
 import type { Machine as StopwatchMachine } from "../../gen/app__clock__stopwatch.effect.vibe";
 import { useMachine as useStopwatch } from "../../gen/app__clock__stopwatch.react.ts";
-import { bestLapIndex, elapsedAt, lastLapTotal, worstLapIndex } from "../../gen/app__clock__stopwatch.ts";
+import { type Stopwatch, bestLapIndex, elapsedAt, lastLapTotal, worstLapIndex } from "../../gen/app__clock__stopwatch.ts";
 import { useTimed } from "../runtime/ui.tsx";
 import { untimed } from "../runtime/index.vibe";
 import type { Time } from "../runtime/index.vibe";
@@ -19,16 +20,8 @@ export interface StopwatchTabProps {
 /** Precision stopwatch with centisecond display, lap splits, and fastest/slowest highlights. */
 export function StopwatchTab({ runtime }: StopwatchTabProps) {
   const sw = useTimed(runtime, useStopwatch);
-  const tickNow = useStopwatchNow(runtime);
   const state = sw.state;
   if (!state) return null;
-
-  const anchorNow = tickNow > 0 ? tickNow : state.startedAt;
-  const totalElapsed = elapsedAt(state, anchorNow);
-  const currentSplit = Math.max(0, totalElapsed - lastLapTotal(state.laps));
-  const bestIdx = bestLapIndex(state.laps);
-  const worstIdx = worstLapIndex(state.laps);
-  const reversedLaps = [...state.laps].reverse();
 
   const startEvent = { type: "start", now: untimed } as const;
   const pauseEvent = { type: "pause", now: untimed } as const;
@@ -38,16 +31,7 @@ export function StopwatchTab({ runtime }: StopwatchTabProps) {
 
   return (
     <section aria-label="Stopwatch" className="flex flex-col gap-5">
-      <Card className="items-center gap-2 py-8 rounded-tile border-0 bg-secondary">
-        <span aria-label="Stopwatch elapsed time" className="font-mono text-4xl font-light tracking-tight tabular-nums text-foreground">
-          {formatStopwatch(totalElapsed)}
-        </span>
-        {state.laps.length > 0 && (
-          <span className="font-mono text-sm tabular-nums text-muted-foreground">
-            {`Lap ${state.laps.length + 1} · ${formatStopwatch(currentSplit)}`}
-          </span>
-        )}
-      </Card>
+      <StopwatchReadout runtime={runtime} />
 
       <div className="grid grid-cols-2 gap-3">
         {state.status === "Paused" ? (
@@ -81,32 +65,61 @@ export function StopwatchTab({ runtime }: StopwatchTabProps) {
         )}
       </div>
 
-      {reversedLaps.length > 0 && (
-        <Card className="gap-2 p-0 rounded-tile border-0 bg-secondary">
-          <div className="grid grid-cols-3 border-b border-border px-4 py-2 text-xs font-semibold text-muted-foreground">
-            <span>Lap</span>
-            <span className="text-right">Split</span>
-            <span className="text-right">Total</span>
-          </div>
-          <ul className="divide-y divide-border" aria-label="Recorded laps">
-            {reversedLaps.map((entry) => {
-              const idx = entry.number - 1;
-              const isBest = idx === bestIdx;
-              const isWorst = idx === worstIdx;
-              const toneClass = isBest ? "text-ok font-semibold" : isWorst ? "text-destructive font-semibold" : "text-foreground";
-              return (
-                <li key={entry.number} className="grid grid-cols-3 items-center px-4 py-2.5 text-sm">
-                  <span className={toneClass}>
-                    {`Lap ${entry.number}${isBest ? " · Fastest" : isWorst ? " · Slowest" : ""}`}
-                  </span>
-                  <span className={`text-right font-mono tabular-nums ${toneClass}`}>{formatStopwatch(entry.splitMs)}</span>
-                  <span className="text-right font-mono tabular-nums text-muted-foreground">{formatStopwatch(entry.totalMs)}</span>
-                </li>
-              );
-            })}
-          </ul>
-        </Card>
-      )}
+      <Laps laps={state.laps} />
     </section>
   );
 }
+
+/** The elapsed time and the lap under way: the only part of the stopwatch drawn on every tick. */
+function StopwatchReadout({ runtime }: StopwatchTabProps) {
+  const state = useStopwatch(runtime).state;
+  const tickNow = useStopwatchNow(runtime);
+  if (!state) return null;
+  const totalElapsed = elapsedAt(state, tickNow > 0 ? tickNow : state.startedAt);
+  const currentSplit = Math.max(0, totalElapsed - lastLapTotal(state.laps));
+  return (
+    <Card className="items-center gap-2 py-8 rounded-tile border-0 bg-secondary">
+      <span aria-label="Stopwatch elapsed time" className="font-mono text-4xl font-light tracking-tight tabular-nums text-foreground">
+        {formatStopwatch(totalElapsed)}
+      </span>
+      {state.laps.length > 0 && (
+        <span className="font-mono text-sm tabular-nums text-muted-foreground">
+          {`Lap ${state.laps.length + 1} · ${formatStopwatch(currentSplit)}`}
+        </span>
+      )}
+    </Card>
+  );
+}
+
+/** The laps recorded, newest first, with the fastest and slowest marked: drawn again only when a lap is added or the laps are reset. */
+const Laps = memo(function Laps({ laps }: { laps: Stopwatch["laps"] }) {
+  if (laps.length === 0) return null;
+  const bestIdx = bestLapIndex(laps);
+  const worstIdx = worstLapIndex(laps);
+  return (
+    <Card className="gap-2 p-0 rounded-tile border-0 bg-secondary">
+      <div className="grid grid-cols-3 border-b border-border px-4 py-2 text-xs font-semibold text-muted-foreground">
+        <span>Lap</span>
+        <span className="text-right">Split</span>
+        <span className="text-right">Total</span>
+      </div>
+      <ul className="divide-y divide-border" aria-label="Recorded laps">
+        {[...laps].reverse().map((entry) => {
+          const idx = entry.number - 1;
+          const isBest = idx === bestIdx;
+          const isWorst = idx === worstIdx;
+          const toneClass = isBest ? "text-ok font-semibold" : isWorst ? "text-destructive font-semibold" : "text-foreground";
+          return (
+            <li key={entry.number} className="grid grid-cols-3 items-center px-4 py-2.5 text-sm">
+              <span className={toneClass}>
+                {`Lap ${entry.number}${isBest ? " · Fastest" : isWorst ? " · Slowest" : ""}`}
+              </span>
+              <span className={`text-right font-mono tabular-nums ${toneClass}`}>{formatStopwatch(entry.splitMs)}</span>
+              <span className="text-right font-mono tabular-nums text-muted-foreground">{formatStopwatch(entry.totalMs)}</span>
+            </li>
+          );
+        })}
+      </ul>
+    </Card>
+  );
+});

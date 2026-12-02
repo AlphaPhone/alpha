@@ -9,7 +9,11 @@ module page {
 
   const pageHeader = "[data-host-chrome]:not([data-alpha-comms-dock]):not([data-host-chrome=bottom])"
 
-  /** Follow the mounted dock and headers. @throws {never} */
+  /**
+   * Follow the mounted dock and headers: the page's headers as they mount, Ask Alpha's dock as it is drawn or put away,
+   * and the headers inside it only while it is full, so what streams into Ask Alpha at its bar or sheet is not looked
+   * through. A dock dragged or sliding is measured once it rests. @throws {never}
+   */
   export function watchChrome(root: HTMLElement, heard: (event: Chrome) => void): () => void {
     const page = root.querySelector<HTMLElement>("[data-alpha-shell-page]")
     const assistant = root.querySelector<HTMLElement>("[data-alpha-assistant-host]")
@@ -37,7 +41,8 @@ module page {
         heard({ type: "headerMeasured", px: headerPx })
       }
       const dockBox = dock?.getBoundingClientRect()
-      if (dockBox && dockBox.height > 0 && dock?.dataset.alphaDragging !== "true") {
+      const resting = dock?.dataset.alphaDragging !== "true" && dock?.hasAttribute("data-alpha-sliding") !== true
+      if (dockBox && dockBox.height > 0 && resting) {
         const total = Math.max(0, Math.round((frame.bottom - dockBox.top) / scale))
         if (detent === "bar" && total > 0) rest = total
         const floor = Math.min(total, rest || Math.round(dockBox.height / scale))
@@ -50,7 +55,7 @@ module page {
       }
       const pageBox = page?.getBoundingClientRect()
       const beside = pageBox && dockBox && (dockBox.left >= pageBox.right || dockBox.right <= pageBox.left)
-      if (dock?.dataset.alphaDragging !== "true") {
+      if (resting) {
         const nextOverlap = dockBox && dockBox.height > 0 && pageBox && !beside ? Math.max(0, Math.round((pageBox.bottom - dockBox.top) / scale)) : 0
         if (nextOverlap !== overlap) {
           overlap = nextOverlap
@@ -86,11 +91,11 @@ module page {
         sizes?.observe(page)
         changes?.observe(page, { childList: true, subtree: true })
       }
-      if (assistant) changes?.observe(assistant, { childList: true, subtree: true, attributes: true, attributeFilter: ["hidden"] })
+      if (assistant) changes?.observe(assistant, { childList: true, attributes: true, attributeFilter: ["hidden"] })
       for (const header of headers) sizes?.observe(header)
       if (dock) {
         sizes?.observe(dock)
-        changes?.observe(dock, { attributes: true, attributeFilter: ["data-alpha-detent", "data-alpha-dragging"] })
+        changes?.observe(dock, { attributes: true, attributeFilter: ["data-alpha-detent", "data-alpha-dragging", "data-alpha-sliding"], childList: detent === "full", subtree: detent === "full" })
       }
     }
     observe()

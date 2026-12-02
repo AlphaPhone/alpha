@@ -4,7 +4,8 @@ import { useState } from "react";
 import { sends, shows, type Offer, type Trouble } from "../../gen/app__account__provider.ts";
 import { useMachine as useProvider } from "../../gen/app__account__provider.react.ts";
 import { untimed } from "../runtime/index.vibe";
-import { type AccountRuntime, useAccountTimed } from "./useAccount.ts";
+import { useTimed } from "../runtime/ui.tsx";
+import type { AccountRuntime } from "./useAccount.ts";
 
 const troubleText: Partial<Record<Trouble, string>> = {
   KeyRefused: "That API key was refused. Your saved keys were kept.",
@@ -27,7 +28,7 @@ function offerDescription(offer: Offer): string {
 
 /** AI provider selection, Cerebras text key, and independent voice key management UI. */
 export function ProviderView({ runtime }: { readonly runtime: AccountRuntime }) {
-  const provider = useAccountTimed(runtime, useProvider);
+  const provider = useTimed(runtime, useProvider);
   const [keyInput, setKeyInput] = useState("");
   const state = provider.state;
   if (!state) return null;

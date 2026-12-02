@@ -1,8 +1,8 @@
 // spec/app/maps/index.md, "Story: Move between the screen's modes"; spec/app/maps/index.md, "Story: Search for a place"; spec/app/maps/index.md, "Story: Look at a place"; spec/app/maps/index.md, "Story: Get directions"; spec/app/maps/index.md, "Story: Navigate"; spec/app/maps/index.md, "Story: Use my location"; spec/app/maps/index.md, "Story: Let the agent help with Maps"; spec/app/maps/credits.md, "Story: See the map for what I am looking at"
-import { Alert, cn, dockClearance, focusRing, Input, type MapCamera, MapsChip, MapsPillButton, MapsPlaceRow, MapsRoundButton, MapsSearchBar, MapsSheet, MapsStatusCard, type MapStyle, MapView, Spinner, Toast, ToastRegion } from "@repo/ui";
+import { Alert, cn, dockClearance, focusRing, glideBack, Input, type MapCamera, MapsChip, MapsPillButton, MapsPlaceRow, MapsRoundButton, MapsSearchBar, MapsSheet, MapsStatusCard, type MapStyle, MapView, Spinner, Toast, ToastRegion, useGlide } from "@repo/ui";
 import { Effect } from "effect";
 import { ArrowUpDown, Bike, Bus, Car, Check, ChevronLeft, Clock, Coffee, Dumbbell, ExternalLink, Footprints, Fuel, Globe, Info, Link, LocateFixed, Lock, type LucideIcon, Mail, MapPin, Navigation, Phone, RotateCw, Search, Settings, Share2, ShoppingCart, SquarePlus, Star, Utensils, X } from "lucide-react";
-import { type ReactNode, useRef, useState, useSyncExternalStore } from "react";
+import { type CSSProperties, type PointerEvent, type ReactNode, useRef, useState, useSyncExternalStore } from "react";
 import { Time } from "../runtime/index.vibe";
 import type { Resident, Shown } from "../runtime/ui.tsx";
 import { untimed } from "../runtime/index.vibe";
@@ -19,6 +19,7 @@ import { offers } from "../../gen/app__maps__navigation.ts";
 import type { Travel } from "../../gen/app__maps__navigation.ts";
 import { hasRoom, servedHere } from "../../gen/app__maps__places.ts";
 import { useMachine as useCanvas } from "../../gen/app__shell__keyboard.react.ts";
+import type { Canvas } from "../../gen/app__shell__keyboard.ts";
 import { Atlas, type AtlasStore, type Coverage, type Seen, type Spot, type Way } from "./atlas.vibe";
 import { degreesOf, normalizeLng, pointIn } from "./geometry.ts";
 import googleMaps from "./google-maps-attribution.svg";
@@ -70,7 +71,8 @@ const minutes = (seconds: number) => {
   return whole < 60 ? `${whole} min` : `${Math.floor(whole / 60)} h ${whole % 60} min`;
 };
 /** A distance as develop writes it: feet and miles in the United States, else 5 m steps below 100 m, 10 m below 1 km, then 0.1 km. */
-const distance = (length: number, locale = Intl.DateTimeFormat().resolvedOptions().locale) => {
+const phoneLocale = Intl.DateTimeFormat().resolvedOptions().locale;
+const distance = (length: number, locale = phoneLocale) => {
   if (/^en-US\b/i.test(locale)) {
     const feet = length / 0.3048;
     return feet < 1000 ? `${Math.round(feet / 10) * 10} ft` : `${(length / 1609.344).toFixed(1)} mi`;
@@ -94,6 +96,24 @@ const pinNameOf = (state: State) => (state.place !== 0 && state.place === state.
 /** A place's title: a pin not yet saved is the name the owner gave it, else "Dropped pin", as v119 named it (ui/maps/maps-screen.ts:658, 874-877). */
 const titleOf = (spot: Spot, kept: Kept | undefined, state: State) =>
   kept === undefined && pinNameOf(state) !== "" ? pinNameOf(state) : kept === undefined && spot.id === "" && pointIn(spot.name) !== undefined ? "Dropped pin" : shown(kept?.name ?? spot.name);
+
+const launcherOf = (canvas: Canvas | undefined) => canvas?.launcher ?? false;
+
+/** What the owner last typed into the search field, and the query Maps held when they typed it. */
+interface Field { readonly text: string; readonly query: string }
+/** The search field's text: the owner's, unless Maps has since searched something else, such as a query another app handed over. */
+const fieldText = (field: Field, query: string) =>
+  query === field.query || query === "" || query === field.text.trim() ? field.text : query;
+
+const degreeLines = new WeakMap<Way, ReadonlyArray<ReturnType<typeof degreesOf>>>();
+/** A route's line in degrees, made once per route, so the map redraws the line only when the route changes. */
+function lineOf(way: Way): ReadonlyArray<ReturnType<typeof degreesOf>> {
+  const known = degreeLines.get(way);
+  if (known !== undefined) return known;
+  const line = way.line.map(degreesOf);
+  degreeLines.set(way, line);
+  return line;
+}
 
 /** Where the world map first stands: North America, as develop opens it. */
 const northAmerica = { lat: 45, lng: -98 };
@@ -156,7 +176,7 @@ function cameraOf(state: State, seen: Seen, store: AtlasStore, following: boolea
   const results = state.place === 0 && state.search.status === "Loaded" ? seen.results.slice(0, state.results) : [];
   const aim = cameraAim(following, way !== undefined, true, spot !== undefined, true, true, results.length);
   if (aim === "FollowPhone" && seen.here !== undefined) return { kind: "follow", key: `here:${seen.here.at.lat}:${seen.here.at.lng}:${recentered}`, at: degreesOf(seen.here.at) };
-  if (aim === "FitRoute" && way !== undefined) return { kind: "fit", key: `route:${state.trip.route}:${state.chosen}`, points: way.line.map(degreesOf), maxZoom: routeMaxZoom };
+  if (aim === "FitRoute" && way !== undefined) return { kind: "fit", key: `route:${state.trip.route}:${state.chosen}`, points: lineOf(way), maxZoom: routeMaxZoom };
   if (aim === "CenterOnPlace" && spot !== undefined) return { kind: "centre", key: `place:${state.place}`, at: degreesOf(spot.at), zoom: placeZoom, lift: liftOver(bottom, launcher) };
   if (aim === "FitResults") {
     const points = results.flatMap((place) => store.spot(place)?.at ?? []).map(degreesOf);
@@ -184,11 +204,22 @@ function SheetGrabber({ screen, sheet, label }: { screen: Screen; sheet: Sheet; 
   const resizeTo = (target: Sheet) => {
     if (can({ type: "resize", sheet: target })) void send({ type: "resize", sheet: target });
   };
-  const endDrag = (clientY: number) => {
+  const sheetOf = (event: PointerEvent<HTMLButtonElement>) => event.currentTarget.closest("section");
+  const follow = (event: PointerEvent<HTMLButtonElement>) => {
+    const began = startYRef.current;
+    const sheet = sheetOf(event);
+    if (began !== undefined && sheet !== null) sheet.style.translate = `0 ${event.clientY - began}px`;
+  };
+  const letGo = (event: PointerEvent<HTMLButtonElement>) => {
+    const sheet = sheetOf(event);
+    if (sheet !== null) glideBack(sheet);
+  };
+  const endDrag = (event: PointerEvent<HTMLButtonElement>) => {
     const began = startYRef.current;
     startYRef.current = undefined;
     if (began === undefined) return;
-    const delta = clientY - began;
+    letGo(event);
+    const delta = event.clientY - began;
     const idx = sheetOrder.indexOf(sheet);
     const higher = sheetOrder[idx + 1];
     const lower = sheetOrder[idx - 1];
@@ -205,14 +236,20 @@ function SheetGrabber({ screen, sheet, label }: { screen: Screen; sheet: Sheet; 
         startYRef.current = event.clientY;
         try { event.currentTarget.setPointerCapture(event.pointerId); } catch { return; }
       }}
-      onPointerUp={(event) => endDrag(event.clientY)}
-      onPointerCancel={() => { startYRef.current = undefined; }}
-      onLostPointerCapture={() => { startYRef.current = undefined; }}
+      onPointerMove={follow}
+      onPointerUp={endDrag}
+      onPointerCancel={(event) => { startYRef.current = undefined; letGo(event); }}
+      onLostPointerCapture={(event) => { startYRef.current = undefined; letGo(event); }}
       className={cn(focusRing, "flex min-h-11 w-full shrink-0 touch-none items-center justify-center rounded-t-sheet")}
     >
       <span aria-hidden className="h-1 w-10 rounded-full bg-muted-foreground/40" />
     </button>
   );
+}
+
+/** A control floating over the map above the sheet, gliding with it when the sheet moves. */
+function Floating({ at, className, style, children }: { at: number; className: string; style: CSSProperties; children: ReactNode }) {
+  return <div ref={useGlide(at)} className={className} style={style}>{children}</div>;
 }
 
 function mapOverlays(state: State, store: AtlasStore, seen: Seen, now: ReturnType<typeof mode>) {
@@ -238,18 +275,15 @@ export function Maps({ runtime, alpha }: Shown<ScreenMachine | CreditsMachine | 
   const credits = useCredits(runtime);
   const store = runtime.runSync(Atlas);
   const seen = useSyncExternalStore(store.subscribe, store.snapshot, store.snapshot);
-  const [typed, setTyped] = useState("");
-  const [syncedQuery, setSyncedQuery] = useState("");
+  const [field, setField] = useState<Field>({ text: "", query: "" });
   const [recentered, setRecentered] = useState(0);
-  const launcher = useCanvas(alpha.runtime).state?.launcher ?? false;
+  const launcher = useCanvas(alpha.runtime, launcherOf).state;
   const { state, can, send } = screen;
-  if (state && state.query !== syncedQuery) {
-    setSyncedQuery(state.query);
-    if (state.query !== "" && state.query !== typed.trim()) setTyped(state.query);
-  }
+  const setTyped = (text: string) => setField({ text, query: state?.query ?? "" });
   if (screen.cause) return <Alert variant="destructive" className="m-4">Alpha could not open Maps</Alert>;
   const info = credits.state;
   if (!state || !info) return null;
+  const typed = fieldText(field, state.query);
   const now = mode(state);
   const spot: Spot | undefined = store.spot(state.place);
   const way = store.way(state.trip.route, state.chosen);
@@ -364,7 +398,7 @@ export function Maps({ runtime, alpha }: Shown<ScreenMachine | CreditsMachine | 
           style={style}
           pins={pins}
           here={seen.here === undefined ? undefined : degreesOf(seen.here.at)}
-          line={now === "Directions" || now === "Navigating" ? way?.line.map(degreesOf) : undefined}
+          line={(now === "Directions" || now === "Navigating") && way !== undefined ? lineOf(way) : undefined}
           camera={cameraOf(state, seen, store, following, recentered, floatBottom, launcher)}
           compass={(bearing, pitch) => compassShown(bearing, pitch, following)}
           onReady={(plane) => { if (can({ type: "reportMap", plane, ok: true })) void send({ type: "reportMap", plane, ok: true }); }}
@@ -433,13 +467,15 @@ export function Maps({ runtime, alpha }: Shown<ScreenMachine | CreditsMachine | 
       )}
 
       {now !== "Navigating" && now !== "Directions" && !hideFloatingForFullSheet && (
-        <MapsRoundButton tone="float" size="md" aria-label="Recenter" className="absolute right-4 z-10 transition-[bottom] duration-slow ease-standard motion-reduce:transition-none" style={{ bottom: `min(${floatBottom}px, calc(100% - 176px))` }} onClick={locate}><LocateFixed /></MapsRoundButton>
+        <Floating at={floatBottom} className="absolute right-4 z-10 flex" style={{ bottom: `min(${floatBottom}px, calc(100% - 176px))` }}>
+          <MapsRoundButton tone="float" size="md" aria-label="Recenter" onClick={locate}><LocateFixed /></MapsRoundButton>
+        </Floating>
       )}
       {now === "Navigating" && can({ type: "recenter" }) && (
         <MapsRoundButton tone="night" size="xl" aria-label="Recenter" className="absolute right-4 bottom-34 z-10" onClick={() => { setRecentered((n) => n + 1); void send({ type: "recenter" }); }}><LocateFixed /></MapsRoundButton>
       )}
       {now !== "Navigating" && !hideFloatingForFullSheet && (
-        <div className="absolute right-19 left-4 z-10 flex items-center gap-2 text-xs leading-normal text-foreground transition-[bottom] duration-slow ease-standard motion-reduce:transition-none" style={{ bottom: floatBottom }}>
+        <Floating at={floatBottom} className="absolute right-19 left-4 z-10 flex items-center gap-2 text-xs leading-normal text-foreground" style={{ bottom: floatBottom }}>
           {badgeOnly(state.link)
             ? credits.can({ type: "openInfo" }) && <button type="button" aria-label="Google Maps" className={cn(focusRing, "inline-flex min-h-11 items-center rounded-full bg-background/90 px-3 shadow-sm")} onClick={() => void credits.send({ type: "openInfo" })}><img src={googleMaps} alt="Google Maps" width={98} height={18} className="dark:invert" /></button>
             : (
@@ -468,7 +504,7 @@ export function Maps({ runtime, alpha }: Shown<ScreenMachine | CreditsMachine | 
               {coverage?.available && <p className="flex items-center gap-2"><Lock aria-hidden className="size-4 shrink-0" />Routes share selected points</p>}
             </div>
           )}
-        </div>
+        </Floating>
       )}
 
       {state.copyNotice !== "Uncopied" && <ToastRegion><Toast>{copies[state.copyNotice]}</Toast></ToastRegion>}

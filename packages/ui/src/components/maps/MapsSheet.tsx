@@ -1,7 +1,8 @@
-import type { ComponentProps } from "react";
+import { type ComponentProps, useCallback, useRef } from "react";
+import tokens from "@repo/design-system/tokens.json" with { type: "json" };
 import { cn } from "../../lib/cn.ts";
 
-export type MapsSheetProps = ComponentProps<"section"> & {
+export type MapsSheetProps = Omit<ComponentProps<"section">, "ref"> & {
   /** How tall the sheet stands from the foot of the screen: pixels, or a CSS length such as `calc(100% - 104px)`. */
   height: number | string;
   /** Whether `height` is the least the sheet stands, growing with what it holds up to under the search field and scrolling past it. */
@@ -11,18 +12,69 @@ export type MapsSheetProps = ComponentProps<"section"> & {
 /** The highest a sheet stands: under the search field. */
 const highest = "calc(100% - 104px)";
 
+/** The design system's slow standard motion, as a Web Animation's timing. */
+const glideTiming = { duration: Number.parseFloat(tokens.motion.duration.slow), easing: tokens.motion.ease.standard };
+
+const reducedMotion = () => typeof window !== "undefined" && window.matchMedia?.("(prefers-reduced-motion: reduce)").matches === true;
+
+/** How far `node` is drawn below where its layout puts it: a glide still on its way, or a finger dragging it. */
+const shifted = (node: HTMLElement) => Number.parseFloat(getComputedStyle(node).getPropertyValue("translate").split(" ")[1] ?? "") || 0;
+
+const glides = new WeakMap<Element, Animation>();
+
+/** Moves `node` from `offset` pixels below its place back into it, on the compositor; at once where motion is reduced. */
+function glideFrom(node: HTMLElement, offset: number): void {
+  glides.get(node)?.cancel();
+  node.style.translate = "";
+  if (offset === 0 || typeof node.animate !== "function" || reducedMotion()) return;
+  const motion = node.animate([{ translate: `0 ${offset}px` }, { translate: "0 0" }], glideTiming);
+  motion.finished.catch(() => undefined);
+  glides.set(node, motion);
+}
+
+/** Glides `node`, dragged by a finger that has let go, from where the finger left it back into its place. */
+export function glideBack(node: HTMLElement): void {
+  if (node.style.translate !== "") glideFrom(node, shifted(node));
+}
+
+/**
+ * A ref for an element standing over the foot of the map that glides to its new place whenever `at`, where it stands,
+ * changes: its height or offset is laid out once, and the move is played as a translate from where it was drawn, so
+ * the map under it is never laid out again while it moves.
+ */
+export function useGlide(at: unknown) {
+  const seen = useRef<{ readonly at: unknown; readonly rise: number } | undefined>(undefined);
+  return useCallback((node: HTMLElement | null) => {
+    if (node === null) return;
+    const parent = node.offsetParent;
+    const rise = () => (parent instanceof HTMLElement ? parent.clientHeight : 0) - node.offsetTop;
+    const before = seen.current;
+    const now = rise();
+    seen.current = { at, rise: now };
+    if (before !== undefined && before.at !== at && before.rise !== now) glideFrom(node, now - before.rise + shifted(node));
+    if (typeof ResizeObserver === "undefined") return;
+    const watcher = new ResizeObserver(() => { seen.current = { at, rise: rise() }; });
+    watcher.observe(node);
+    if (parent instanceof HTMLElement) watcher.observe(parent);
+    return () => watcher.disconnect();
+  }, [at]);
+}
+
 /** The sheet that rises over the foot of the map: the search, a place or its directions. */
-export function MapsSheet({ height, grows = false, className, style, ...props }: MapsSheetProps) {
+export function MapsSheet({ height, grows = false, className, style, children, ...props }: MapsSheetProps) {
   const size = typeof height === "number" ? `${height}px` : height;
+  const glide = useGlide(size);
   return (
     <section
+      ref={glide}
       style={{ ...style, ...(grows ? { minHeight: `min(${size}, ${highest})` } : { height }), maxHeight: highest }}
       className={cn(
-        "absolute inset-x-0 bottom-0 z-20 flex flex-col rounded-t-sheet border-t border-border/60 bg-popover text-popover-foreground shadow-sheet transition-[height] duration-slow ease-standard motion-safe:animate-rise motion-reduce:transition-none dark:border-border dark:shadow-sheet-dark",
-        grows && "overflow-y-auto overscroll-contain pb-[calc(--spacing(29)+var(--alpha-safe-bottom))]",
+        "absolute inset-x-0 bottom-0 z-20 flex flex-col rounded-t-sheet border-t border-border/60 bg-popover text-popover-foreground shadow-sheet motion-safe:animate-rise after:absolute after:inset-x-0 after:top-full after:h-dvh after:bg-popover dark:border-border dark:shadow-sheet-dark",
         className,
       )}
       {...props}
-    />
+    >
+      {grows ? <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain pb-[calc(--spacing(29)+var(--alpha-safe-bottom))]">{children}</div> : children}
+    </section>
   );
 }

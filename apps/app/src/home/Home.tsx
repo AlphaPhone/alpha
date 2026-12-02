@@ -1,17 +1,18 @@
 // spec/app/home/index.md, "Story: Open an app"; spec/app/home/index.md, "Story: Find an installed app in Apps"; spec/app/home/cards.md, "The row holds the agenda, Messages, Phone, Workflows, mail, Telegram, Slack and brief cards in that order, each only when drawn, and is not drawn when none is"; spec/app/home/index.md, "On the assistant alone Home shows no tile and no card"; spec/app/home/index.md, "Story: Edit Home"; spec/app/home/index.md, "Story: Pull down for notifications"
 import type { InstalledApp } from "@elizaos/os-bridges";
 import { AppsDrawer, type AppsDrawerProps, type DrawerApp, HomeScreen, type HomeTileItem, InstalledAppIcon } from "@repo/ui";
-import { useCallback, useState, useSyncExternalStore } from "react";
+import { useCallback, useMemo, useState, useSyncExternalStore } from "react";
 import * as Home from "../../gen/app__home.ts";
 import { useMachine as useHome } from "../../gen/app__home.react.ts";
 import { useMachine as useDrawer } from "../../gen/app__home__drawer.react.ts";
 import { type Tile, badged, ready, saving } from "../../gen/app__home__tiles.ts";
-import { adjacentAskSheet, type View } from "../../gen/app__shell.ts";
-import { useMachine as useLayers } from "../../gen/app__shell__layers.react.ts";
-import { pageInert } from "../../gen/app__shell__layers.ts";
+import { adjacentAskSheet, type Shell, type View } from "../../gen/app__shell.ts";
+import { useMachineSelector as useLayers } from "../../gen/app__shell__layers.react.ts";
+import { type Layers, pageInert } from "../../gen/app__shell__layers.ts";
 import { useMachine as useShell } from "../../gen/app__shell.react.ts";
-import { useMachine as useCanvas } from "../../gen/app__shell__keyboard.react.ts";
-import type { Resident, Shown } from "../runtime/ui.tsx";
+import type { Canvas } from "../../gen/app__shell__keyboard.ts";
+import { useMachineSelector as useCanvas } from "../../gen/app__shell__keyboard.react.ts";
+import { type Resident, type Shown, shallow, useStore } from "../runtime/ui.tsx";
 import { untimed } from "../runtime/index.vibe";
 import { homeEditFrame, landscapeHomeInput } from "../shell/index.vibe";
 import { feel } from "../shell/index.vibe";
@@ -20,14 +21,26 @@ import { useDayCards } from "./Cards.tsx";
 import { homeFrame } from "./firstFrame.ts";
 import { actOnAddHome, addLayerAt, openAddHome, reconcileAddHome } from "./addHome.vibe";
 import { catalog, labelOf } from "./catalog.vibe";
-import { type AppsInput, type HomeEditInput, actInApps, chooseApp, closeApps, editHome, openApps, openHomeFavorite, openOwnInApps, openOwnTile, told } from "./home.vibe";
-import { launcherHeld, openNotifications, phoneLocked, watchHomePull } from "./pull.vibe";
+import { type AppsInput, type HomeEditInput, actInApps, beginHomeEditing, chooseApp, closeApps, editHome, openApps, openHomeFavorite, openOwnInApps, openOwnTile, told } from "./home.vibe";
+import { launcherHeld, openNotifications, pullAdmitted, watchHomePull } from "./pull.vibe";
 import { waiting } from "./waiting.vibe";
 import type { HomeMachines } from "./index.tsx";
 
 const owner = "Owner" as const;
 const noop = () => undefined;
 const noSnapshot = () => null;
+
+/** What Home reads of the canvas: the frame's width and height above the keyboard only while Home is being edited, where they scope the tiles' gestures. */
+type HomeFrame = { readonly landscapeInput: boolean; readonly editFrame: boolean; readonly width?: number; readonly visible?: number };
+
+const frameAtRest = (canvas: Canvas | undefined): HomeFrame => ({ landscapeInput: landscapeHomeInput(canvas), editFrame: homeEditFrame(canvas) });
+const frameEditing = (canvas: Canvas | undefined): HomeFrame => ({ ...frameAtRest(canvas), width: canvas?.width, visible: canvas?.visible });
+
+/** What Home reads of the layers: whether the page under them takes no touch, and the layers themselves only while Add to Home is open. */
+type HomeLayers = { readonly inert: boolean; readonly adding?: Layers } | undefined;
+
+const layersAtRest = (layers: Layers | undefined): HomeLayers => layers && { inert: pageInert(layers) };
+const layersAdding = (layers: Layers | undefined): HomeLayers => layers && { inert: pageInert(layers), adding: layers };
 
 /** A tile's id on the screen: `view:<View>` for one of Alpha's own apps, `app:<key>` for an installed one. */
 const idOf = (tile: Tile): string => (tile.tag === "Own" ? `view:${tile.view}` : `app:${tile.app}`);
@@ -46,6 +59,13 @@ function drawerApp(id: string, app: InstalledApp): DrawerApp {
     profile: app.profile && profileNames[app.profile], locked: app.locked, user: app.user, image: imageOf(app) };
 }
 
+/** A press on a tile of one of Alpha's own apps fetches its screen at once. */
+const pressTile = (id: string) => { if (id.startsWith("view:")) homeFrame.want(id as `view:${View}`); };
+
+/** Home's tiles as shown, one per line: its id, then `!` for an installed tile that takes no touch. */
+const tilesKey = (h: Home.Home, s: Shell, beside: boolean): string => Home.tilesShown(h, s).map((tile) =>
+  idOf(tile) + (tile.tag === "Installed" && !h.editing && !Home.favoriteAt(h, tile.app, s, beside) ? "!" : "")).join("\n");
+
 function tileItem(tile: Tile, known: ReadonlyMap<string, InstalledApp>, said?: string, editing = false): HomeTileItem {
   if (tile.tag === "Own") {
     const Glyph = views[tile.view].icon;
@@ -58,36 +78,62 @@ function tileItem(tile: Tile, known: ReadonlyMap<string, InstalledApp>, said?: s
 /** Home: the day, its cards and the tiles kept on it, each control offered exactly when the rules allow its event. */
 export function HomePage({ runtime, alpha }: Shown<HomeMachines | Resident>) {
   const home = useHome(runtime);
-  const shell = useShell(alpha.runtime);
-  const canvas = useCanvas(alpha.runtime).state;
-  const layers = useLayers(alpha.runtime).state;
-  const drawer = useDrawer(runtime);
-  const known = useSyncExternalStore(catalog.subscribe, catalog.snapshot, catalog.snapshot);
-  const inline = useSyncExternalStore(told.subscribe, told.snapshot, told.snapshot);
-  const waits = useSyncExternalStore(waiting.subscribe, waiting.snapshot, waiting.snapshot);
   const h = home.state;
+  const shell = useShell(alpha.runtime);
+  const canvas = useCanvas(alpha.runtime, h?.editing ? frameEditing : frameAtRest, shallow);
+  const layers = useLayers(alpha.runtime, h?.adding ? layersAdding : layersAtRest, shallow);
+  const drawer = useDrawer(runtime);
+  const known = useStore(catalog);
+  const inline = useStore(told);
+  const waits = useStore(waiting);
   const s = shell.state;
-  const landscapePhone = landscapeHomeInput(canvas);
+  const landscapePhone = canvas.landscapeInput;
   const alongside = s !== undefined && Home.besideHomeSheet(s, landscapePhone);
   const { cards: day, settled } = useDayCards(runtime, s, alongside);
-  const canPull = s !== undefined && home.can({ type: "pullDown", shell: s, locked: phoneLocked(), now: untimed }, owner);
   const [mount, setMount] = useState<{ frame: HTMLElement; current: () => boolean }>();
   const homeScroller = useCallback((node: HTMLDivElement | null) => {
     const frame = node?.closest("main");
     if (!node || !frame) return;
     let live = true;
     setMount({ frame, current: () => live && node.isConnected && frame.isConnected });
-    const stopPull = canPull ? watchHomePull(node, () => { void runtime.runPromise(openNotifications()); }) : undefined;
+    const admits = () => {
+      const admitted = runtime.runSyncExit(pullAdmitted);
+      return admitted._tag === "Success" && admitted.value;
+    };
+    const stopPull = watchHomePull(node, admits, () => { void runtime.runPromise(openNotifications()); });
     return () => {
       live = false;
-      stopPull?.();
+      stopPull();
       void runtime.runPromiseExit(reconcileAddHome());
     };
-  }, [canPull, runtime]);
+  }, [runtime]);
   const hold = useCallback((held: () => void) => {
     const fiber = alpha.runtime.runFork(launcherHeld(held));
     return () => fiber.interruptUnsafe();
   }, [alpha]);
+  const route = s?.route;
+  const editingTiles = h?.editing === true;
+  const shownTiles = h !== undefined && s !== undefined && ready(h.tiles) ? tilesKey(h, s, alongside) : undefined;
+  const tiles = useMemo(() => shownTiles?.split("\n").filter(Boolean).map((entry) => {
+    const inert = entry.endsWith("!");
+    const tile = tileOf(inert ? entry.slice(0, -1) : entry);
+    return { ...tileItem(tile, known.apps, tile.tag === "Own" ? waits.get(tile.view) : undefined, editingTiles), inert };
+  }), [shownTiles, known.apps, waits, editingTiles]);
+  const openTile = useCallback((id: string) => {
+    if (route === undefined) return;
+    const tile = tileOf(id);
+    if (tile.tag === "Own") void runtime.runPromise(openOwnTile(tile.view, route, alongside));
+    else void runtime.runPromise(openHomeFavorite(tile.app, route, alongside));
+  }, [runtime, route, alongside]);
+  const openDrawer = useCallback(() => {
+    if (route !== undefined) void runtime.runPromise(openApps(route, alongside));
+  }, [runtime, route, alongside]);
+  const startEditing = useCallback(() => {
+    if (route === undefined) return;
+    void runtime.runPromise(beginHomeEditing(route, alongside)).then((accepted) => {
+      if (accepted) void alpha.runtime.runPromise(feel("LongPress"));
+    });
+  }, [runtime, alpha, route, alongside]);
   const whole = h !== undefined && s !== undefined && (h.host === "AssistantOnly" || (ready(h.tiles) && (!Home.showsCards(h) || settled)));
   const markWhole = useCallback(() => {
     if (whole) homeFrame.drawn();
@@ -96,13 +142,13 @@ export function HomePage({ runtime, alpha }: Shown<HomeMachines | Resident>) {
   useSyncExternalStore(markWhole, noSnapshot, noSnapshot);
   if (!h || !s || h.host === "AssistantOnly") return null;
   const can = (event: Home.Event) => home.can(event, owner);
-  const editVisible = Home.editSite(s, alongside) && homeEditFrame(canvas) && layers !== undefined && !pageInert(layers);
+  const editVisible = Home.editSite(s, alongside) && canvas.editFrame && layers !== undefined && !layers.inert;
   const editing = h.editing && editVisible;
   const notice = inline && inline.place === Home.noticeAt(h, s, alongside) ? inline.notice : undefined;
   const beginEditing = { type: "beginEditing", shell: s, beside: alongside } as const;
   const mayEdit = editing && !saving(h.tiles);
-  const addLayer = layers && h.adding && Home.editSite(s, alongside) && homeEditFrame(canvas)
-    && (!alongside || mount !== undefined) ? addLayerAt(layers, s.route, alongside) : undefined;
+  const addLayer = layers?.adding && h.adding && Home.editSite(s, alongside) && canvas.editFrame
+    && (!alongside || mount !== undefined) ? addLayerAt(layers.adding, s.route, alongside) : undefined;
   const add = { type: "showHidden", shell: s, beside: alongside } as const;
   const onShowHidden = editVisible && mount && can(add) ? () => {
     void runtime.runPromise(openAddHome(s.route, alongside, mount.current));
@@ -111,7 +157,7 @@ export function HomePage({ runtime, alpha }: Shown<HomeMachines | Resident>) {
   const offered = (event: HomeEditInput) => editVisible && can(event) ? () => { void actOnEdit(event); } : undefined;
   const showingApps = s.drawer && Home.onPhone(h);
   const paired = showingApps && adjacentAskSheet(s, landscapePhone);
-  const drawerActive = showingApps && layers !== undefined && !pageInert(layers) && s.textAsk.tag === "NoTextAsk"
+  const drawerActive = showingApps && layers !== undefined && !layers.inert && s.textAsk.tag === "NoTextAsk"
     && (s.assistant === "Bar" || paired);
   const catalogApps = showingApps ? h.installed.apps.flatMap((id) => {
     const app = known.apps.get(id);
@@ -147,27 +193,18 @@ export function HomePage({ runtime, alpha }: Shown<HomeMachines | Resident>) {
       launcher={h.host === "AsLauncher"}
       cards={Home.showsCards(h) ? day : []}
       appCards={Home.showsCards(h) && alpha.slot("home/cards")}
-      tiles={ready(h.tiles) ? Home.tilesShown(h, s).map((tile) => ({
-        ...tileItem(tile, known.apps, tile.tag === "Own" ? waits.get(tile.view) : undefined, h.editing),
-        inert: tile.tag === "Installed" && !h.editing && !Home.favoriteAt(h, tile.app, s, alongside),
-      })) : undefined}
+      tiles={tiles}
       cardsInert={s.assistant !== "Bar" && (!alongside || h.editing)}
       appCardsInert={s.assistant !== "Bar"}
       drawerInert={s.assistant !== "Bar" && !alongside}
       covered={h.editing && !editVisible}
       held={s.trail.length > 0}
       editing={editing || (h.editing && addLayer !== undefined)}
-      tileGestureScope={h.editing ? `${s.route}:${editVisible}:${editing}:${canvas?.width}:${canvas?.visible}` : "home"}
-      onPressTile={(id) => { if (id.startsWith("view:")) homeFrame.want(id as `view:${View}`); }}
-      onOpenTile={(id) => {
-        const tile = tileOf(id);
-        if (tile.tag === "Own") void runtime.runPromise(openOwnTile(tile.view, s.route, alongside));
-        else void runtime.runPromise(openHomeFavorite(tile.app, s.route, alongside));
-      }}
-      onOpenDrawer={Home.offersDrawer(h) ? () => { void runtime.runPromise(openApps(s.route, alongside)); } : undefined}
-      onBeginEditing={editVisible && can(beginEditing) ? () => { void actOnEdit(beginEditing).then((accepted) => {
-        if (accepted) void alpha.runtime.runPromise(feel("LongPress"));
-      }); } : undefined}
+      tileGestureScope={h.editing ? `${s.route}:${editVisible}:${editing}:${canvas.width}:${canvas.visible}` : "home"}
+      onPressTile={pressTile}
+      onOpenTile={openTile}
+      onOpenDrawer={Home.offersDrawer(h) ? openDrawer : undefined}
+      onBeginEditing={editVisible && can(beginEditing) ? startEditing : undefined}
       hold={hold}
       onRemoveTile={mayEdit ? (id) => offered({ type: "removeFromHome", tile: tileOf(id), shell: s, beside: alongside })?.() : undefined}
       onMoveTile={mayEdit ? ({ id, onto, behind }) => offered({ type: "moveTile", tile: tileOf(id), onto: tileOf(onto), behind, shell: s, beside: alongside })?.() : undefined}

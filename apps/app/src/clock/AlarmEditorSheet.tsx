@@ -29,7 +29,7 @@ import {
   nextAlarmFireAt,
   toggleDayBit,
 } from "./time.ts";
-import { useClockMeta, useClockNow } from "./useClockStore.ts";
+import { useClockMeta, useClockReading } from "./useClockStore.ts";
 
 export interface AlarmEditorSheetProps {
   /** Resident Clock runtime plus Toasts for undoable delete. */
@@ -45,11 +45,10 @@ interface AlarmEditorFormProps {
   readonly existing?: Alarm;
   readonly existingMeta?: AlarmMeta;
   readonly hour24: boolean;
-  readonly now: number;
   readonly onClose: () => void;
 }
 
-function AlarmEditorForm({ runtime, existing, existingMeta, hour24, now, onClose }: AlarmEditorFormProps) {
+function AlarmEditorForm({ runtime, existing, existingMeta, hour24, onClose }: AlarmEditorFormProps) {
   const alarms = useTimed(runtime, useAlarms);
   const view = useClockView(runtime);
 
@@ -63,8 +62,10 @@ function AlarmEditorForm({ runtime, existing, existingMeta, hour24, now, onClose
   const [saving, setSaving] = useState(false);
 
   const display = formatAlarmTime(hour, minute, hour24);
-  const previewFire = now > 0 ? nextAlarmFireAt(hour, minute, daysMask, now) : 0;
-  const countdownText = previewFire > 0 ? formatAlarmCountdown(previewFire, now) : undefined;
+  const countdownText = useClockReading(runtime, (now) => {
+    const previewFire = now > 0 ? nextAlarmFireAt(hour, minute, daysMask, now) : 0;
+    return previewFire > 0 ? formatAlarmCountdown(previewFire, now) : undefined;
+  });
 
   const canClose = view.can({ type: "closeSheet" });
   const canSave = existing !== undefined
@@ -248,7 +249,6 @@ function AlarmEditorForm({ runtime, existing, existingMeta, hour24, now, onClose
 export function AlarmEditorSheet({ runtime, alarmId, onClose }: AlarmEditorSheetProps) {
   const alarmsState = useAlarms(runtime).state;
   const meta = useClockMeta(runtime);
-  const now = useClockNow(runtime);
 
   if (alarmId !== undefined && alarmsState === undefined) {
     return (
@@ -285,7 +285,6 @@ export function AlarmEditorSheet({ runtime, alarmId, onClose }: AlarmEditorSheet
       existing={existing}
       existingMeta={existingMeta}
       hour24={meta.hour24}
-      now={now}
       onClose={onClose}
     />
   );

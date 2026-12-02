@@ -18,7 +18,8 @@ blank screen.
 
 ### What Contacts holds
 
-The list as last read, with its search and filter chip, and whether the
+The list as last read, with its search, a search waiting for typing to
+pause, and its filter chip, and whether the
 phone lets Alpha write contacts; the open contact as the phone holds it; the
 form; and the one change being written. A sheet
 counts what a contact has: a name, phone numbers, email addresses and
@@ -38,7 +39,7 @@ type Source = Listing | Card
 type Sheet = { names: int, phones: int, emails: int, notes: int, notable: bool }
 type Contacts = {
   front: bool, access: P::Permission,
-  list: R::Read, rows: int, more: bool, searching: bool, sought: bool, chip: Chip, editable: bool,
+  list: R::Read, rows: int, more: bool, searching: bool, sought: bool, chip: Chip, editable: bool, listWait: R::TypingPause,
   opened: bool, contact: str, card: R::Read, held: Sheet, confirming: bool,
   form: Form, sheet: Sheet, dirty: bool,
   write: A::Attempt, change: Change,
@@ -48,7 +49,7 @@ pure val blankSheet: Sheet = { names: 0, phones: 0, emails: 0, notes: 0, notable
 
 pure val initial: Contacts = {
   front: false, access: P::unasked,
-  list: R::unread, rows: 0, more: false, searching: false, sought: false, chip: Everyone, editable: false,
+  list: R::unread, rows: 0, more: false, searching: false, sought: false, chip: Everyone, editable: false, listWait: R::noTypingPause,
   opened: false, contact: "", card: R::unread, held: blankSheet, confirming: false,
   form: Shut, sheet: blankSheet, dirty: false,
   write: A::plan(0), change: Create,
@@ -89,6 +90,7 @@ pure val ticketValues = Set(1, 2, 3, 4)
 pure val contactValues = Set("", "7", "8")
 pure val idValues = Set(1, 2, 3)
 pure val countValues = Set(-1, 0, 1, 2, 33)
+pure val nowValues = Set(0, 300, 600)
 pure val seenValues = Set(
   blankSheet,
   { names: 1, phones: 2, emails: 1, notes: 1, notable: true },
@@ -145,10 +147,13 @@ pure def refresh(s: Contacts): Moved =
   { state: { ...s, list: list }, out: fetching(Listing, list.ticket, false) }
 ```
 
-### Searching or changing the filter chip starts a new list
+### Changing the filter chip starts a new list at once, and searching once typing pauses
 
 The header search and the closed Ask Alpha bar both filter on the phone
-while the owner types. Submitting the bar passes those words to Ask Alpha.
+while the owner types. Each key empties the list and asks afresh, so an
+answer to what was typed before is refused, but the phone is read only once
+[typing pauses](../../kit/read.md). Submitting the bar passes those words to
+Ask Alpha.
 
 ```quint
 pure def narrowed(s: Contacts): bool = s.sought or s.chip != Everyone
@@ -159,7 +164,21 @@ pure def relisted(sought: bool, chip: Chip, s: Contacts): Moved =
 
 pure def canSearch(s: Contacts, typed: bool): bool = readable(s) and (typed or s.sought)
 
-pure def search(s: Contacts, typed: bool): Moved = relisted(typed, s.chip, s)
+pure def search(s: Contacts, typed: bool, now: int): Moved =
+  val list = R::ask(s.list)
+  { state: { ...s, sought: typed, list: list, rows: 0, more: false, listWait: R::pauseTyping(list, now) }, out: List() }
+
+pure def searchWaits(s: Contacts): bool = readable(s) and R::pausedForTyping(s.listWait, s.list)
+
+pure def canSearchDue(s: Contacts, now: int): bool = readable(s) and R::typingPaused(s.listWait, s.list, now)
+
+pure def searchDue(s: Contacts, now: int): Moved =
+  { state: { ...s, listWait: R::noTypingPause }, out: fetching(Listing, s.list.ticket, false) }
+
+pure def stepTypingReadsNothingAtOnce(before: Contacts, via: str, after: Contacts, out: List[Effect]): bool =
+  via == "search" implies out == List()
+
+pure def sometimesASearchWaitsForTypingToPause(s: Contacts): bool = searchWaits(s) and s.sought
 
 pure def canPick(s: Contacts, chip: Chip): bool = readable(s) and chip != s.chip
 

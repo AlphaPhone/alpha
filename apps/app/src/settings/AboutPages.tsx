@@ -1,14 +1,14 @@
 // spec/app/settings/licences.md, "Story: Read the licences"; spec/app/settings/developer.md, "Story: Read the problem log"
 import { ConfirmDialog, SettingsLicenceDetail, SettingsLicencesPage, SettingsProblemLogPage, type SettingsProblemLogPageProps } from "@repo/ui";
 import type { ManagedRuntime } from "effect";
-import { useMemo, useSyncExternalStore } from "react";
+import { useCallback, useDeferredValue, useMemo } from "react";
 import * as DeveloperGen from "../../gen/app__settings__developer.ts";
 import { useMachine as useDeveloper } from "../../gen/app__settings__developer.react.ts";
 import type { Machine as DeveloperMachine } from "../../gen/app__settings__developer.effect.vibe";
 import { useMachine as useLicences } from "../../gen/app__settings__licences.react.ts";
 import type { Machine as LicencesMachine } from "../../gen/app__settings__licences.effect.vibe";
 import type { Alpha } from "../runtime/ui.tsx";
-import { useTimed } from "../runtime/ui.tsx";
+import { useStore, useTimed, useTyped } from "../runtime/ui.tsx";
 import { untimed } from "../runtime/index.vibe";
 import type { Time } from "../runtime/index.vibe";
 import { type Notice, type Notices, noticesShelf } from "./about.vibe";
@@ -33,15 +33,34 @@ const flags: Record<string, string> = {
   "proprietary-owned": "Proprietary, license held by owner", proprietary: "Proprietary, no license recorded",
 };
 
-const matches = (notice: Notice, query: string) => `${notice.name} ${notice.version} ${notice.license}`.toLowerCase().includes(query.trim().toLowerCase());
+/** The notices whose name, version and licence, lower-cased once, hold `query`. */
+const matching = (notices: readonly { readonly notice: Notice; readonly words: string }[], query: string) => {
+  const asked = query.trim().toLowerCase();
+  return notices.filter(({ words }) => words.includes(asked)).map(({ notice }) => notice);
+};
+
+const licenceItem = (notice: Notice) => ({ name: notice.name, licence: notice.license, version: notice.version, source: notice.source });
 
 /** The licences, searched; one opens from the list the search shows, and Back returns to the same search. */
 export function Licences({ runtime, common }: AboutProps) {
   const { state, send, can } = useTimed(runtime, useLicences);
   const shelf = useMemo(() => runtime.runSync(noticesShelf), [runtime]);
-  const notices = useSyncExternalStore(shelf.subscribe, shelf.snapshot, shelf.snapshot);
+  const notices = useStore(shelf);
+  const searched = useMemo(() => notices.map((notice) => ({ notice, words: `${notice.name} ${notice.version} ${notice.license}`.toLowerCase() })), [notices]);
+  const query = state?.query ?? "";
+  const listedQuery = useDeferredValue(query);
+  const shown = useMemo(() => matching(searched, query), [searched, query]);
+  const listed = useMemo(() => listedQuery === query ? shown : matching(searched, listedQuery), [searched, listedQuery, query, shown]);
+  const licences = useMemo(() => listed.map(licenceItem), [listed]);
+  const [typed, search] = useTyped(query, (text) => {
+    const asked = { type: "search", query: text, shown: matching(searched, text).length } as const;
+    return can(asked) ? send(asked) : undefined;
+  });
+  const onOpen = useCallback((index: number) => {
+    const licence = shown.findIndex((notice) => notice === listed[index]);
+    if (licence >= 0) void send({ type: "openLicence", licence });
+  }, [shown, listed, send]);
   if (!state) return null;
-  const shown = notices.filter((notice) => matches(notice, state.query));
   const open = state.licence >= 0 ? shown[state.licence] : undefined;
   if (open !== undefined) {
     return (
@@ -65,13 +84,10 @@ export function Licences({ runtime, common }: AboutProps) {
       onPlace={common.onPlace}
       load={status === "Loaded" ? "loaded" : status === "Failed" ? "failed" : "loading"}
       found={state.found}
-      query={state.query}
-      licences={shown.map((notice) => ({ name: notice.name, licence: notice.license, version: notice.version, source: notice.source }))}
-      onQuery={(query) => {
-        const search = { type: "search", query, shown: notices.filter((notice) => matches(notice, query)).length } as const;
-        if (can(search)) void send(search);
-      }}
-      onOpen={(licence) => void send({ type: "openLicence", licence })}
+      query={typed}
+      licences={licences}
+      onQuery={search}
+      onOpen={onOpen}
     />
   );
 }

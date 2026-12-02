@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { readFileSync, readdirSync, realpathSync } from "node:fs";
 import tailwindcss from "@tailwindcss/vite";
 import react from "@vitejs/plugin-react";
 import vibelang from "vibelang-vite";
@@ -68,6 +68,28 @@ function localOcr(): Plugin {
   };
 }
 
+/**
+ * The code every screen shares, each in one chunk: React, the primitives and icons the components are built on, and
+ * the shared components and helpers of `@repo/ui`. Left to itself the build gives each component and icon a chunk, and
+ * a phone's WebView reads each with a request of its own. An area's own components, and MapView with maplibre, stay with
+ * their area.
+ */
+const shared = [
+  { name: "react", priority: 3, test: /[\\/]node_modules[\\/](react|react-dom|scheduler)[\\/]/ },
+  { name: "ui-kit", priority: 2, test: /[\\/]node_modules[\\/](@radix-ui[\\/][^\\/]+|lucide-react|class-variance-authority|clsx|tailwind-merge)[\\/]/ },
+  { name: "ui", priority: 1, test: /[\\/]packages[\\/]ui[\\/]src[\\/](lib[\\/][^\\/]+\.tsx?|components[\\/](?!MapView\.)[A-Z][^\\/]*\.tsx)$/ },
+];
+
+/**
+ * eliza's packages declare no `sideEffects`, so the build would keep every module their barrels reach. Their modules
+ * have none that Alpha needs from a module it imports nothing of: one Alpha imports from keeps its own top-level code,
+ * such as the os-bridges plugin a module registers as it loads, and runs in the same order.
+ */
+const elizaModules = readdirSync(new URL("node_modules/@elizaos/", import.meta.url)).map((name) => ({
+  test: new RegExp(`^${RegExp.escape(realpathSync(new URL(`node_modules/@elizaos/${name}`, import.meta.url)))}[\\\\/]dist[\\\\/]`),
+  sideEffects: false,
+}));
+
 export default defineConfig({
   plugins: [vibelang(), react(), tailwindcss(), guarded, localOcr(), ...(faked ? [fakes(process.env.ALPHA_AGENT, process.env.ALPHA_FAKES === "phone")] : [eliza(), ...(phoned ? [fakePhone()] : [])])],
   /** eliza's clients are linked from their own checkout, whose Effect and Capacitor are this one's versions: one copy of each in the page. */
@@ -76,4 +98,5 @@ export default defineConfig({
   envPrefix: ["VITE_", "ELIZA_DEV_ALLOW_TEST_MOCKS"],
   // spec/app/settings/facts.md, "Facts hold the newest asking, which facts and accesses its answer reported, the roles, and Set as Home in flight": About names the version this build was made as where the phone names none.
   define: { "import.meta.env.VITE_ALPHA_VERSION": JSON.stringify(version) },
+  build: { rolldownOptions: { treeshake: { moduleSideEffects: elizaModules }, output: { codeSplitting: { groups: shared } } } },
 });

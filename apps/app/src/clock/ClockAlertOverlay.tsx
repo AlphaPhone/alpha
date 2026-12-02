@@ -14,7 +14,7 @@ import { alarmMetaOf, timerMetaOf } from "./records.ts";
 import type { ClockResident } from "./sync.vibe";
 import { formatAlarmTime } from "./time.ts";
 import { addTimerMinute, dismissTimer } from "./timers.vibe";
-import { useClockMeta, useClockNow } from "./useClockStore.ts";
+import { useClockMeta } from "./useClockStore.ts";
 
 export interface ClockAlertOverlayProps {
   /** Provides Clock's resident machines. */
@@ -30,7 +30,6 @@ export function ClockAlertOverlay({ runtime }: ClockAlertOverlayProps) {
   const alarms = useTimed(runtime, useAlarms);
   const timers = useTimed(runtime, useTimers);
   const meta = useClockMeta(runtime);
-  const now = useClockNow(runtime);
 
   if (!view.state) return null;
   const active = activeAlert(view.state);
@@ -45,7 +44,7 @@ export function ClockAlertOverlay({ runtime }: ClockAlertOverlayProps) {
     const display = formatAlarmTime(alarm.hour, alarm.minute, meta.hour24);
     const timeText = `${display.time}${display.period ? ` ${display.period}` : ""}`;
     const canSnooze = alarms.can({ type: "snooze", id: alarm.id, now: untimed });
-    const nextDismissFire = alarm.daysMask > 0 ? Math.max(now, alarm.fireAt, alarm.snoozeUntil, 1) + 31_536_000_000 : 0;
+    const nextDismissFire = alarm.daysMask > 0 ? Math.max(alarm.fireAt, alarm.snoozeUntil, 1) + 31_536_000_000 : 0;
     const canDismiss = alarms.can({ type: "dismiss", id: alarm.id, nextFireAt: nextDismissFire, now: untimed });
     return (
       <div role="alertdialog" aria-label="Ringing alarm" className="fixed inset-x-0 top-[var(--alpha-safe-top)] z-alert mx-auto max-w-md p-3">

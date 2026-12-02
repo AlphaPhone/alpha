@@ -22,6 +22,13 @@ export type ListRowProps = Omit<ComponentProps<"button">, "title"> & {
   children?: ReactNode;
 };
 
+const rowBase = "flex min-h-14.5 w-full items-center gap-3.5 py-2 pr-4 pl-4.5 text-left text-foreground";
+const pressableRow = [focusRing, "transition-colors duration-fast ease-standard motion-reduce:transition-none hover:bg-accent/60 focus-visible:-outline-offset-focus active:bg-accent disabled:pointer-events-none disabled:opacity-50 aria-disabled:pointer-events-none aria-disabled:opacity-50"];
+const rows = {
+  still: cn(rowBase), pressable: cn(rowBase, pressableRow),
+  stillSelected: cn(rowBase, "bg-accent"), pressableSelected: cn(rowBase, pressableRow, "bg-accent"),
+};
+
 const refuse = (event: MouseEvent) => {
   event.preventDefault();
   event.stopPropagation();
@@ -34,12 +41,8 @@ const refuse = (event: MouseEvent) => {
  */
 export function ListRow({ title, detail, leading, trailing, selected = false, asChild = false, disabled = false, className, children, ...props }: ListRowProps) {
   const pressable = asChild || disabled || Boolean(props.onClick ?? props.onPointerDown ?? props.onKeyDown);
-  const row = cn(
-    "flex min-h-14.5 w-full items-center gap-3.5 py-2 pr-4 pl-4.5 text-left text-foreground",
-    pressable && [focusRing, "transition-colors duration-fast ease-standard motion-reduce:transition-none hover:bg-accent/60 focus-visible:-outline-offset-focus active:bg-accent disabled:pointer-events-none disabled:opacity-50 aria-disabled:pointer-events-none aria-disabled:opacity-50"],
-    selected && "bg-accent",
-    className,
-  );
+  const look = rows[`${pressable ? "pressable" : "still"}${selected ? "Selected" : ""}` as const];
+  const row = className ? cn(look, className) : look;
   const content = (
     <>
       {leading ? <span aria-hidden className="flex shrink-0 items-center [&_svg:not([class*='size-'])]:size-5.5">{leading}</span> : null}

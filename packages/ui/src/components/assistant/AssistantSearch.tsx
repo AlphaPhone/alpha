@@ -21,8 +21,8 @@ export type AssistantSearchHit = {
 };
 
 export type AssistantSearchProps = Omit<ComponentProps<"div">, "children"> & {
-  /** The words searched for; the screen keeps them. */
-  words: string;
+  /** The words the field opens with. The field keeps what is typed, so it opens empty again with the sheet around it. */
+  words?: string;
   /** The hits shown, a page after a page, for the newest asking only. */
   hits: AssistantSearchHit[];
   /** The page is being read, was read, or could not be; a failed page keeps the hits already shown. */
@@ -45,7 +45,7 @@ export type AssistantSearchProps = Omit<ComponentProps<"div">, "children"> & {
 export function AssistantSearch({ words, hits, status = "idle", blocked = false, onWordsChange, onMore, onOpenHit, ...props }: AssistantSearchProps) {
   return (
     <div className="flex flex-col gap-4" {...props}>
-      <Input type="search" aria-label="Search chats" placeholder="Search messages" value={words} onChange={(event) => onWordsChange(event.target.value)} className="rounded-action border-0 px-4 text-base leading-plain [&::-webkit-search-cancel-button]:hidden" />
+      <Input type="search" aria-label="Search chats" placeholder="Search messages" defaultValue={words} onChange={(event) => onWordsChange(event.target.value)} className="rounded-action border-0 px-4 text-base leading-plain [&::-webkit-search-cancel-button]:hidden" />
       {blocked && hits.some((hit) => !hit.here) ? <Banner variant="info">Send or remove what you are writing to open another chat</Banner> : null}
       {hits.length ? (
         <section aria-label="Results">

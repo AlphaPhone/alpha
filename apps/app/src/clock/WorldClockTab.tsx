@@ -9,11 +9,32 @@ import { useMachine as useWorld } from "../../gen/app__clock__world.react.ts";
 import { type CityClockReading, cityById, formatCityClock, hostClockReference, localTimeZone, searchCities } from "./cities.ts";
 import type { ClockResident } from "./sync.vibe";
 import { formatLocalHero } from "./time.ts";
-import { useClockMeta, useClockNow } from "./useClockStore.ts";
+import { useClockMeta, useClockMinute, useClockReading } from "./useClockStore.ts";
 
 export interface WorldClockTabProps {
   /** Clock resident machines. */
   runtime: ManagedRuntime.ManagedRuntime<ClockResident | ClockViewMachine, unknown>;
+}
+
+const secondOf = (now: number) => Math.floor(now / 1000) * 1000;
+
+/** The local time with its seconds: the only part of World Clock drawn every second. */
+function LocalHero({ runtime, hour24 }: WorldClockTabProps & { hour24: boolean }) {
+  const now = useClockReading(runtime, secondOf);
+  const hostZone = localTimeZone();
+  const hero = now > 0 ? formatLocalHero(now, hour24, hostZone) : undefined;
+  return (
+    <Card className="items-center gap-1 py-6 rounded-tile border-0 bg-secondary">
+      <span className="text-xs font-semibold tracking-caps text-muted-foreground uppercase">Local time</span>
+      <div className="flex items-baseline gap-2">
+        <span className="text-4xl font-light tabular-nums text-foreground">{hero?.time ?? "--:--:--"}</span>
+        {hero?.period && <span className="text-base font-medium text-muted-foreground">{hero.period}</span>}
+      </div>
+      <span className="text-sm text-muted-foreground">
+        {hero ? `${hero.date} · ${hero.zone}` : hostZone}
+      </span>
+    </Card>
+  );
 }
 
 /** World Clock tab with local hero clock, pinned city cards, reordering, and city picker sheet. */
@@ -21,13 +42,11 @@ export function WorldClockTab({ runtime }: WorldClockTabProps) {
   const world = useWorld(runtime);
   const view = useClockView(runtime);
   const meta = useClockMeta(runtime);
-  const now = useClockNow(runtime);
+  const minuteNow = useClockMinute(runtime);
   const [query, setQuery] = useState("");
 
   const hostZone = localTimeZone();
   const cities = world.state?.cities ?? [];
-  const hero = now > 0 ? formatLocalHero(now, meta.hour24, hostZone) : undefined;
-  const minuteNow = now > 0 ? Math.floor(now / 60_000) * 60_000 : 0;
   const hostRef = useMemo(
     () => (minuteNow > 0 ? hostClockReference(minuteNow, hostZone) : undefined),
     [minuteNow, hostZone],
@@ -64,16 +83,7 @@ export function WorldClockTab({ runtime }: WorldClockTabProps) {
 
   return (
     <section aria-label="World Clock" className="flex flex-col gap-4">
-      <Card className="items-center gap-1 py-6 rounded-tile border-0 bg-secondary">
-        <span className="text-xs font-semibold tracking-caps text-muted-foreground uppercase">Local time</span>
-        <div className="flex items-baseline gap-2">
-          <span className="text-4xl font-light tabular-nums text-foreground">{hero?.time ?? "--:--:--"}</span>
-          {hero?.period && <span className="text-base font-medium text-muted-foreground">{hero.period}</span>}
-        </div>
-        <span className="text-sm text-muted-foreground">
-          {hero ? `${hero.date} · ${hero.zone}` : hostZone}
-        </span>
-      </Card>
+      <LocalHero runtime={runtime} hour24={meta.hour24} />
 
       <div className="flex items-center justify-between gap-2">
         <span className="text-sm font-medium text-muted-foreground">Pinned cities</span>

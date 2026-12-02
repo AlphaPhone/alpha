@@ -3,6 +3,7 @@ import * as Dialog from "@radix-ui/react-dialog";
 import { ChevronLeft, ChevronRight, X } from "lucide-react";
 import { cn, focusRing } from "../../lib/cn.ts";
 import { useLayerRef } from "../../lib/layers.tsx";
+import { pageMark } from "../../lib/pageMark.ts";
 import { overlay } from "../../lib/styles.ts";
 
 /** One day of the month grid. */
@@ -52,7 +53,7 @@ export function CalendarMonthPanel({ month, year, months, years, onMonth, onYear
   const select = cn(focusRing, "min-h-11 min-w-0 rounded-sm border-0 bg-transparent text-lead leading-plain text-foreground");
   const icon = cn(focusRing, "inline-flex size-11 shrink-0 items-center justify-center rounded-full active:bg-accent [&_svg]:size-5.5");
   return (
-    <div data-alpha-calendar-month="" data-alpha-covers-assistant="" className={cn("absolute inset-0 z-dialog", className)} {...props}>
+    <div ref={pageMark("alpha-covers-assistant")} data-alpha-calendar-month="" data-alpha-covers-assistant="" className={cn("absolute inset-0 z-dialog", className)} {...props}>
       <Dialog.Root open onOpenChange={(open) => { if (!open) onClose(); }}>
         <Dialog.Overlay className={cn(overlay, "absolute")} />
         <Dialog.Content ref={layerRef} aria-modal="true" aria-describedby={undefined}

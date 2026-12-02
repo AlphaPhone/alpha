@@ -8,7 +8,7 @@ import { NoteStore } from "../platform/index.vibe"
 import { type Agent } from "../platform/index.vibe"
 import { ownerAt } from "../platform/index.vibe"
 import { fresh } from "../runtime/index.vibe"
-import { type Job, answer, filledStore, reacting, run, started, together, untimed } from "../runtime/index.vibe"
+import { type Job, Time, answer, filledStore, reacting, run, started, together, untimed } from "../runtime/index.vibe"
 import { type Collection, type DraftWords, NoteContent, formatOf, fromSaved, hasContent, newWords, numberOf, wordsOf } from "./content.vibe"
 
 export type Fields = Pick<DraftWords, "title" | "body" | "items" | "kind" | "pinned">
@@ -99,6 +99,7 @@ export service NoteEditor {
   deleteWhenSaved(ready: boolean): void!!(Editor.Machine | NoteContent)
   pinWhenSaved(pinned: boolean): void!!(Editor.Machine | NoteContent)
   settled(initial: DraftWords, id: string, revision: number): void!!
+  keep(): void!!
 }
 
 const typing = Layer.effect(NoteEditor, effect {
@@ -109,9 +110,16 @@ const typing = Layer.effect(NoteEditor, effect {
   effect function commitEdit(next: DraftWords) {
     const current = try editor.get()
     if (!Editor.canEdit(current, "Owner")) return
-    const kept = try read.keepDraft(next)
-    const event: Editor.Event = next.kind === current.kind ? { type: "edit", kept } : { type: "formatNote", kind: next.kind, kept }
+    const event: Editor.Event = next.kind === current.kind ? { type: "edit" } : { type: "formatNote", kind: next.kind }
     try ignore(editor.send(event, "Owner"))
+  }
+
+  // spec/app/notes/editor.md, "The owner types, adds or ticks an item, and the phone keeps the draft within a second, and at once when the note closes, Notes is left or Alpha goes to the background"
+  effect function keep() {
+    const draft = try read.draft()
+    if (draft === undefined || !Editor.canDraftKept(try editor.get(), phone)) return
+    const ok = try read.keepDraft(draft)
+    try ignore(editor.send({ type: "draftKept", ok }, phone))
   }
 
   effect function letGo(current: Editor.Editor) {
@@ -127,7 +135,10 @@ const typing = Layer.effect(NoteEditor, effect {
     if (!Editor.canClose(current)) return
     const draft = try read.draft()
     const untouched = draft !== undefined && startedOnly(draft, try read.collection(), current)
-    if (!untouched) try saveDraft("Owner")
+    if (!untouched) {
+      try keep()
+      try saveDraft("Owner")
+    }
     const moved = (editor.send({ type: "close" }, "Owner") catch () => undefined)?.state
     if (moved !== undefined && untouched && Editor.waiting(moved)) try letGo(moved)
     else if (moved !== undefined && !Editor.waiting(moved)) try read.showDraft(undefined)
@@ -150,6 +161,7 @@ const typing = Layer.effect(NoteEditor, effect {
     autoSave: () => turn.withPermit(saveDraft("Phone")),
     close: () => turn.withPermit(close()),
     left: () => turn.withPermit(effect {
+      try keep()
       const moved = (editor.send({ type: "left" }, phone) catch () => undefined)?.state
       if (moved !== undefined && !Editor.waiting(moved)) try read.showDraft(undefined)
     }),
@@ -188,18 +200,15 @@ const typing = Layer.effect(NoteEditor, effect {
       const current = try editor.get()
       const draft = try read.draft()
       if (draft === undefined || !Editor.canPinNew(current, "Owner")) return
-      const next = { ...draft, pinned }
-      try read.showDraft(next)
-      const kept = try read.keepDraft(next)
-      const moved = editor.send({ type: "pinNew", kept }, "Owner") catch () => undefined
+      try read.showDraft({ ...draft, pinned })
+      const moved = editor.send({ type: "pinNew" }, "Owner") catch () => undefined
       if (moved !== undefined) try saveDraft("Owner")
     }),
     shareNew: () => turn.withPermit(effect {
       const current = try editor.get()
       const draft = try read.draft()
       if (draft === undefined || !Editor.canShareNew(current, "Owner")) return
-      const kept = Editor.waiting(current) || (try read.keepDraft(draft))
-      try ignore(editor.send({ type: "shareNew", kept }, "Owner"))
+      try ignore(editor.send({ type: "shareNew" }, "Owner"))
       try saveDraft("Owner")
     }),
     // spec/app/notes/editor.md, "More over a saved note stays offered while an edit waits to be saved or a save is on its way, and its Share and Delete wait for the save to land, as v119's did"
@@ -228,6 +237,7 @@ const typing = Layer.effect(NoteEditor, effect {
       if (current === initial) try ignore(read.dropDraft(initial.owner))
       else try ignore(read.keepDraft(saved))
     }),
+    keep: () => turn.withPermit(keep()),
   }
 })
 
@@ -286,6 +296,29 @@ const saving = started(effect {
   })
 }, "save drafts while Notes is open")
 
+// spec/app/notes/editor.md, "The owner types, adds or ticks an item, and the phone keeps the draft within a second, and at once when the note closes, Notes is left or Alpha goes to the background"
+/**
+ * The draft is kept on the phone once the first change it does not hold yet is `keepWithin` old, by Alpha's Time:
+ * while the owner types, at most once that long, and after a pause, what was typed.
+ */
+const keeping = started(effect {
+  const editor = try Editor.Machine
+  const writer = try NoteEditor
+  const time = try Time
+  let due = 0
+  const unkept = Stream.changes(Stream.map(editor.changes, (state) => (Editor.waiting(state) ? state.draft.edits : 0)))
+  const deadlines = Stream.changes(Stream.mapEffect(unkept, effect (edits) => {
+    if (edits === 0) due = 0
+    else if (due === 0) due = (try time.now()) + Editor.keepWithin
+    return due
+  }))
+  try Stream.runDrain(Stream.switchMap(deadlines, (at) => (at === 0 ? Stream.empty : Stream.fromEffect(effect {
+    try time.until(at)
+    due = 0
+    try writer.keep()
+  }))))
+}, "keep the draft on the phone as the owner types")
+
 // spec/app/notes/editor.md, "More over a saved note stays offered while an edit waits to be saved or a save is on its way, and its Share and Delete wait for the save to land, as v119's did"
 /**
  * A Delete the owner chose while the note was being saved goes to Recently deleted once the save lands, at the revision
@@ -335,4 +368,4 @@ function stored(key: string, start = Editor.initial) {
 }
 
 /** On leaving or reloading Notes, the saved words live in the phone vault, with only revision metadata in the machine. */
-export const editing = together(Layer.provideMerge(typing, reacting({ ...Editor, stored }, { keep: 1, open: [{ type: "restart", readable: true }, phone], carry })), saving, binning, pinning)
+export const editing = together(Layer.provideMerge(typing, reacting({ ...Editor, stored }, { keep: 1, open: [{ type: "restart", readable: true }, phone], carry })), saving, keeping, binning, pinning)

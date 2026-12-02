@@ -10,7 +10,7 @@ import { Machine as PhoneMachine } from "../../gen/app__phone.effect.vibe"
 import { Machine as VoicemailMachine, removing as removingVoicemail } from "../../gen/app__phone__voicemail.effect.vibe"
 import { type Telephony, readAddressBook, telephony } from "../platform/index.vibe"
 import { Device } from "../platform/index.vibe"
-import { contained } from "../runtime/index.vibe"
+import { contained, untimed } from "../runtime/index.vibe"
 import { Drafts, offerMessageDraft } from "../messages/composer.vibe"
 import { Conversations, Inbox, titleOf } from "../messages/messages.vibe"
 import { Dialer, prefilled } from "../comms/index.vibe"
@@ -178,7 +178,7 @@ effect function shown(query: string): unknown!!(Telephony | Rows | ContactsMachi
   if (current.value.value.opened) try ignore(machine.send({ type: "closeContact" }))
   if (current.value.value.chip !== "Everyone") try ignore(machine.send({ type: "pick", chip: "Everyone" }))
   try (try Rows).set({ sought: query, filteredBy: "Alpha" })
-  const search = machine.send({ type: "search", typed: true }) catch () => undefined
+  const search = machine.send({ type: "search", typed: true, now: untimed }) catch () => undefined
   if (search === undefined) return unavailable
   const ticket = search.state.list.ticket
   const answer = try Effect.timeoutOption(Stream.runHead(Stream.filter(machine.changes, (s) => !s.front ||

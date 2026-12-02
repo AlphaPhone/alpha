@@ -6,6 +6,7 @@ import { useState } from "react";
 import type { Machine as ClockViewMachine } from "../../gen/app__clock.effect.vibe";
 import { useMachine as useClockView } from "../../gen/app__clock.react.ts";
 import { useMachine as useTimers } from "../../gen/app__clock__timers.react.ts";
+import type { Timer } from "../../gen/app__clock__timers.ts";
 import { useTimed } from "../runtime/ui.tsx";
 import { untimed } from "../runtime/index.vibe";
 import { TIMER_PRESETS, timerMetaOf } from "./records.ts";
@@ -22,7 +23,7 @@ import {
   resumeTimer,
   startTimer,
 } from "./timers.vibe";
-import { useClockMeta, useClockNow } from "./useClockStore.ts";
+import { useClockMeta, useClockReading } from "./useClockStore.ts";
 
 export interface TimersTabProps {
   /** Clock resident machines. */
@@ -35,13 +36,33 @@ function clampField(raw: string, max: number): number {
   return Math.min(max, num);
 }
 
+/** A timer's time left, the only part of a card drawn on each tick, and only while the time shown changes; its bar fills on its own while the timer runs. */
+function TimerReadout({ runtime, item, title }: TimersTabProps & { item: Timer; title: string }) {
+  const remaining = useClockReading(runtime, (now) => liveRemainingMs(item, now > 0 ? now : item.startedAt));
+  const effectiveMax = Math.max(item.durationMs, remaining);
+  return (
+    <>
+      <div className="flex items-baseline justify-between gap-3">
+        <span className={`text-4xl font-light tabular-nums ${item.status === "Ringing" ? "text-destructive" : "text-foreground"}`}>
+          {formatTimerDuration(remaining)}
+        </span>
+        <span className="text-xs font-medium text-muted-foreground">
+          {item.status === "Ringing" ? "Time's up" : item.status}
+        </span>
+      </div>
+
+      <Progress value={Math.max(0, effectiveMax - remaining)} max={effectiveMax} aria-label={`${title} progress`}
+        running={item.status === "Running" ? { remainingMs: remaining, run: `${item.startedAt}:${item.endAt}` } : undefined} />
+    </>
+  );
+}
+
 /** Multi-timer tab with quick presets, custom H/M/S sheet, progress bars, and +1:00 extensions. */
 export function TimersTab({ runtime }: TimersTabProps) {
   const timers = useTimed(runtime, useTimers);
   const timersState = timers.state;
   const view = useClockView(runtime);
   const meta = useClockMeta(runtime);
-  const now = useClockNow(runtime);
 
   const [hours, setHours] = useState("0");
   const [minutes, setMinutes] = useState("5");
@@ -126,9 +147,6 @@ export function TimersTab({ runtime }: TimersTabProps) {
           {items.map((item) => {
             const record = timerMetaOf(meta, item.id);
             const title = record.label || `Timer ${item.id}`;
-            const remaining = liveRemainingMs(item, now > 0 ? now : item.startedAt);
-            const effectiveMax = Math.max(item.durationMs, remaining);
-            const elapsed = Math.max(0, effectiveMax - remaining);
             const statusKind = item.status === "Ringing" ? "error" : item.status === "Running" ? "ok" : item.status === "Paused" ? "warn" : "off";
             const canRemove = timers.can({ type: "remove", id: item.id });
             const canStart = timers.can({ type: "start", id: item.id, at: untimed });
@@ -155,16 +173,7 @@ export function TimersTab({ runtime }: TimersTabProps) {
                   </Button>
                 </div>
 
-                <div className="flex items-baseline justify-between gap-3">
-                  <span className={`text-4xl font-light tabular-nums ${item.status === "Ringing" ? "text-destructive" : "text-foreground"}`}>
-                    {formatTimerDuration(remaining)}
-                  </span>
-                  <span className="text-xs font-medium text-muted-foreground">
-                    {item.status === "Ringing" ? "Time's up" : item.status}
-                  </span>
-                </div>
-
-                <Progress value={elapsed} max={effectiveMax} aria-label={`${title} progress`} />
+                <TimerReadout runtime={runtime} item={item} title={title} />
 
                 <div className="flex flex-wrap items-center gap-2 pt-1">
                   {item.status === "Ready" && (

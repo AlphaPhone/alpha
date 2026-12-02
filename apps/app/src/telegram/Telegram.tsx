@@ -6,6 +6,10 @@ import {
   Banner,
   Button,
   ChatComposer,
+  ChatList,
+  type ChatListEntry,
+  ChatTimeline,
+  type ChatTimelineMessage,
   Chip,
   ConfirmDialog,
   type ConversationKind,
@@ -17,8 +21,6 @@ import {
   MenuContent,
   MenuItem,
   MenuTrigger,
-  MessageItem,
-  ReactionBar,
   Screen,
   SearchField,
   Skeleton,
@@ -26,10 +28,11 @@ import {
   Tabs,
   TabsList,
   TabsTrigger,
+  dateFormat,
 } from "@repo/ui";
 import { Effect, type ManagedRuntime } from "effect";
 import { ArrowLeft, Bell, BellOff, LogOut, MessageSquare, MoreVertical, RefreshCw } from "lucide-react";
-import { type ReactNode, useState, useSyncExternalStore } from "react";
+import { type ReactNode, memo, useCallback, useMemo, useState, useSyncExternalStore } from "react";
 import type { Machine as ChatListMachine } from "../../gen/app__telegram.effect.vibe";
 import { type Filter } from "../../gen/app__telegram.ts";
 import { useMachine as useChatList } from "../../gen/app__telegram.react.ts";
@@ -39,11 +42,11 @@ import { useMachine as useAuth } from "../../gen/app__telegram__auth.react.ts";
 import type { Machine as ComposerMachine } from "../../gen/app__telegram__composer.effect.vibe";
 import { useMachine as useComposer } from "../../gen/app__telegram__composer.react.ts";
 import type { Machine as ConversationMachine } from "../../gen/app__telegram__conversation.effect.vibe";
-import { composable } from "../../gen/app__telegram__conversation.ts";
+import { type Conversation, composable, enabled } from "../../gen/app__telegram__conversation.ts";
 import { useMachine as useConversation } from "../../gen/app__telegram__conversation.react.ts";
 import type { Machine as NoticesMachine } from "../../gen/app__telegram__notices.effect.vibe";
-import type { TelegramDialogSummary } from "../platform/index.vibe";
-import { useTimed } from "../runtime/ui.tsx";
+import type { TelegramChat, TelegramDialogSummary, TelegramMessage, TelegramUser } from "../platform/index.vibe";
+import { useTimed, useTyped } from "../runtime/ui.tsx";
 import { swapComposerTarget } from "../messaging/composer.ts";
 import { untimed } from "../runtime/index.vibe";
 import { Time } from "../runtime/index.vibe";
@@ -86,13 +89,68 @@ function withStore<A>(runtime: Runtime, fn: (store: TelegramStore["Service"]) =>
 
 function useTelegramSnapshot(runtime: Runtime): TelegramSnapshot {
   const store = withStore(runtime, (service) => Effect.succeed(service));
-  return useSyncExternalStore((listener) => store.subscribe(listener), () => store.snapshot(), () => store.snapshot());
+  const subscribe = useCallback((listener: () => void) => store.subscribe(listener), [store]);
+  const snapshot = useCallback(() => store.snapshot(), [store]);
+  return useSyncExternalStore(subscribe, snapshot, snapshot);
 }
 
 function formatUnixTime(seconds: number): string {
   if (seconds <= 0) return "";
-  return new Date(seconds * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  return dateFormat({ hour: "2-digit", minute: "2-digit" }).format(new Date(seconds * 1000));
 }
+
+const noMessages: ReadonlyArray<TelegramMessage> = [];
+const chatOf = (state: Conversation | undefined) => state?.chat ?? 0;
+type ConversationSend = ReturnType<typeof useConversation>["send"];
+
+/** The messages of one chat, as the conversation's state allows acting on them; typing in the composer draws none of it again. */
+const TelegramTimeline = memo(function TelegramTimeline({ messages, users, chats, peerKey, conversation, send, onStartEdit }: {
+  messages: ReadonlyArray<TelegramMessage>;
+  users: ReadonlyMap<number, TelegramUser>;
+  chats: ReadonlyMap<string, TelegramChat>;
+  peerKey: string;
+  conversation: Conversation;
+  send: ConversationSend;
+  onStartEdit: (id: number, body: string) => void;
+}) {
+  const byId = new Map(messages.map((msg) => [msg.id, msg]));
+  const rows = messages.map((msg): ChatTimelineMessage => {
+    const quoted = msg.reply_to_msg_id === undefined ? undefined : byId.get(msg.reply_to_msg_id);
+    const quick = msg.reactions.find((item) => item.emoticon === QUICK_REACTION);
+    return {
+      id: msg.id,
+      sender: senderNameOf(msg.from_id, users, chats, peerKey),
+      own: msg.out,
+      time: formatUnixTime(msg.date),
+      body: msg.message,
+      edited: msg.edit_date !== undefined,
+      quoteSender: quoted === undefined ? undefined : senderNameOf(quoted.from_id, users, chats, peerKey),
+      quoteExcerpt: quoted?.message,
+      reactions: msg.reactions.map((item) => ({ emoji: item.emoticon, count: item.count, reacted: item.chosen })),
+      canReply: enabled(conversation, { type: "setReply", msg: msg.id }),
+      canReact: enabled(conversation, { type: "toggleReact", msg: msg.id, emoji: QUICK_REACTION, add: !quick?.chosen }),
+      canEdit: msg.out && enabled(conversation, { type: "startEdit", msg: msg.id }),
+      canRemove: enabled(conversation, { type: "askDelete", msg: msg.id }),
+    };
+  });
+  const reply = useCallback((id: number) => { void send({ type: "setReply", msg: id }); }, [send]);
+  const react = useCallback((id: number, emoji: string, add: boolean) => { void send({ type: "toggleReact", msg: id, emoji, add }); }, [send]);
+  const askDelete = useCallback((id: number) => { void send({ type: "askDelete", msg: id }); }, [send]);
+  return (
+    <ChatTimeline
+      role="log"
+      aria-label="Telegram messages"
+      className="gap-1.5"
+      layout="bubble"
+      messages={rows}
+      quickReaction={QUICK_REACTION}
+      onReply={reply}
+      onReact={react}
+      onEdit={onStartEdit}
+      onDelete={askDelete}
+    />
+  );
+});
 
 function rowKindOf(dialog: TelegramDialogSummary): ConversationKind {
   if (dialog.peer._type === "peerUser") return "direct";
@@ -326,26 +384,38 @@ function ChatListView({
   canSignOut: boolean;
 }) {
   const list = useChatList(runtime);
-  const conv = useConversation(runtime);
+  const { can: canConverse, send: converse } = useConversation(runtime, chatOf);
   const snap = useTelegramSnapshot(runtime);
   const [searchInput, setSearchInput] = useState("");
+  const shownDialogs = list.state?.saved ? snap.savedDialogs : snap.dialogs;
+  const { historyByPeer, users, chats } = snap;
+  const entries = useMemo(() => shownDialogs.map((dialog): ChatListEntry => {
+    const timeline = historyByPeer.get(dialog.peer_key) ?? [];
+    const last = timeline.length > 0 ? timeline[timeline.length - 1] : undefined;
+    return {
+      id: dialog.peer_key,
+      title: dialogTitle(dialog, users, chats),
+      kind: rowKindOf(dialog),
+      online: dialog.peer._type === "peerUser" ? Boolean(users.get(dialog.peer.user_id)?.online) : false,
+      time: formatUnixTime(dialog.top_date),
+      preview: last?.message ?? "",
+      muted: isDialogMuted(dialog),
+      pinned: dialog.pinned,
+      unreadCount: dialog.unread_count,
+      mentionCount: dialog.unread_mentions_count,
+    };
+  }), [shownDialogs, historyByPeer, users, chats]);
+  const openPeerKey = useCallback((peerKey: string) => {
+    const current = withStore(runtime, (store) => store.get());
+    const found = current.dialogs.find((item) => item.peer_key === peerKey) ?? current.savedDialogs.find((item) => item.peer_key === peerKey);
+    const chatId = withStore(runtime, (store) => store.chatIdOf(peerKey));
+    const event = found === undefined
+      ? { type: "openChat", chat: chatId, kind: "DirectMessage" as const, canPost: true, front: true } as const
+      : { type: "openChat", chat: chatId, kind: chatKindOf(found, current.chats), canPost: found.can_post, front: true } as const;
+    if (canConverse(event)) void converse(event);
+  }, [runtime, canConverse, converse]);
   if (!list.state) return null;
   const { state, can, send } = list;
-
-  const openDialog = (dialog: TelegramDialogSummary) => {
-    const chatId = withStore(runtime, (store) => store.chatIdOf(dialog.peer_key));
-    const kind = chatKindOf(dialog, snap.chats);
-    const event = { type: "openChat", chat: chatId, kind, canPost: dialog.can_post, front: true } as const;
-    if (conv.can(event)) void conv.send(event);
-  };
-
-  const openPeerKey = (peerKey: string) => {
-    const found = snap.dialogs.find((item) => item.peer_key === peerKey);
-    if (found) { openDialog(found); return; }
-    const chatId = withStore(runtime, (store) => store.chatIdOf(peerKey));
-    const event = { type: "openChat", chat: chatId, kind: "DirectMessage" as const, canPost: true, front: true } as const;
-    if (conv.can(event)) void conv.send(event);
-  };
 
   const selectTab = (value: string) => {
     const tab = value as Filter;
@@ -363,7 +433,6 @@ function ChatListView({
     if (can(event)) void send(event);
   };
 
-  const shownDialogs = state.saved ? snap.savedDialogs : snap.dialogs;
   const isSearchMode = state.selected.query !== "";
   const isLoadingFirst = state.list.status === "Loading" && !state.further && shownDialogs.length === 0 && !isSearchMode;
 
@@ -453,31 +522,7 @@ function ChatListView({
       ) : shownDialogs.length === 0 ? (
         <EmptyState title="No chats in this view" icon={<MessageSquare />} />
       ) : (
-        <ul aria-label="Telegram chats" className="flex flex-col gap-1">
-          {shownDialogs.map((dialog) => {
-            const timeline = snap.historyByPeer.get(dialog.peer_key) ?? [];
-            const last = timeline.length > 0 ? timeline[timeline.length - 1] : undefined;
-            const title = dialogTitle(dialog, snap.users, snap.chats);
-            const muted = isDialogMuted(dialog);
-            const online = dialog.peer._type === "peerUser" ? Boolean(snap.users.get(dialog.peer.user_id)?.online) : false;
-            return (
-              <li key={dialog.peer_key}>
-                <ConversationRow
-                  title={title}
-                  kind={rowKindOf(dialog)}
-                  online={online}
-                  time={formatUnixTime(dialog.top_date)}
-                  preview={last?.message ?? ""}
-                  muted={muted}
-                  pinned={dialog.pinned}
-                  unreadCount={dialog.unread_count}
-                  mentionCount={dialog.unread_mentions_count}
-                  onSelect={() => { openDialog(dialog); }}
-                />
-              </li>
-            );
-          })}
-        </ul>
+        <ChatList aria-label="Telegram chats" entries={entries} onSelect={openPeerKey} />
       )}
       {can({ type: "loadMore" }) ? (
         <div className="flex justify-center pt-1">
@@ -505,23 +550,45 @@ function ConversationView({
   const snap = useTelegramSnapshot(runtime);
   const [editMessageId, setEditMessageId] = useState<number | undefined>();
   const [editText, setEditText] = useState("");
-  if (!conv.state || !composer.state || conv.state.chat === 0) return null;
+  const startEdit = useCallback((id: number, body: string) => { setEditMessageId(id); setEditText(body); }, []);
+  const chat = conv.state?.chat ?? 0;
+  const compState = composer.state;
+  const isAlphaBar = compState?.barTarget === "AlphaTarget";
+  const alphaDraftText = compState?.alphaRequests.find((item) => item.chat === chat)?.text ?? "";
+  const chatDraftText = snap.drafts.get(chat) ?? "";
+  const isEditing = editMessageId !== undefined;
+
+  const writeDraft = (next: string) => {
+    if (isEditing) {
+      setEditText(next);
+      return;
+    }
+    if (isAlphaBar) {
+      const event = { type: "typeAlphaRequest", chat, text: next } as const;
+      if (composer.can(event, "Owner")) return composer.send(event, "Owner");
+      return;
+    }
+    const event = { type: "typeDraft", empty: next.trim() === "" } as const;
+    if (!composer.can(event, "Owner")) return;
+    withStore(runtime, (store) => store.update((current) => {
+      const nextDrafts = new Map(current.drafts);
+      if (next === "") nextDrafts.delete(chat);
+      else nextDrafts.set(chat, next);
+      return { ...current, drafts: nextDrafts };
+    }));
+    return composer.send(event, "Owner");
+  };
+  const [activeInputValue, typeInput] = useTyped(isEditing ? editText : isAlphaBar ? alphaDraftText : chatDraftText, writeDraft);
+  const peerKey = chat === 0 ? undefined : withStore(runtime, (store) => store.peerKeyOf(chat));
+  const messages = peerKey === undefined ? noMessages : (snap.historyByPeer.get(peerKey) ?? noMessages);
+  if (!conv.state || !compState || chat === 0) return null;
 
   const { state, can, send } = conv;
-  const peerKey = withStore(runtime, (store) => store.peerKeyOf(state.chat));
   const dialog = peerKey === undefined ? undefined : snap.dialogs.find((item) => item.peer_key === peerKey);
   const title = dialog === undefined ? (peerKey ?? "Chat") : dialogTitle(dialog, snap.users, snap.chats);
-  const messages = peerKey === undefined ? [] : (snap.historyByPeer.get(peerKey) ?? []);
   const muted = dialog !== undefined ? isDialogMuted(dialog) : list.state?.mutedChats.includes(state.chat) ?? false;
   const toggleMuteEvent = { type: "toggleMute", chat: state.chat, muted: !muted } as const;
   const canPostHere = composable(state);
-
-  const compState = composer.state;
-  const isAlphaBar = compState.barTarget === "AlphaTarget";
-  const alphaDraftText = compState.alphaRequests.find((item) => item.chat === state.chat)?.text ?? "";
-  const chatDraftText = snap.drafts.get(state.chat) ?? "";
-  const isEditing = editMessageId !== undefined;
-  const activeInputValue = isEditing ? editText : isAlphaBar ? alphaDraftText : chatDraftText;
 
   const replyMessage = state.replyTo > 0 ? messages.find((item) => item.id === state.replyTo) : undefined;
   const composerContext = isEditing
@@ -533,27 +600,6 @@ function ConversationView({
         excerpt: replyMessage.message,
       }
       : undefined;
-
-  const writeDraft = (next: string) => {
-    if (isEditing) {
-      setEditText(next);
-      return;
-    }
-    if (isAlphaBar) {
-      const event = { type: "typeAlphaRequest", chat: state.chat, text: next } as const;
-      if (composer.can(event, "Owner")) void composer.send(event, "Owner");
-      return;
-    }
-    const event = { type: "typeDraft", empty: next.trim() === "" } as const;
-    if (!composer.can(event, "Owner")) return;
-    withStore(runtime, (store) => store.update((current) => {
-      const nextDrafts = new Map(current.drafts);
-      if (next === "") nextDrafts.delete(state.chat);
-      else nextDrafts.set(state.chat, next);
-      return { ...current, drafts: nextDrafts };
-    }));
-    void composer.send(event, "Owner");
-  };
 
   const sendMessage = () => {
     if (isEditing && editMessageId !== undefined) {
@@ -658,43 +704,7 @@ function ConversationView({
               Alpha could not confirm whether your last message was sent.
             </Banner>
           ) : null}
-          <div role="log" aria-label="Telegram messages" className="flex flex-col gap-1.5">
-            {messages.map((msg) => {
-              const quoted = msg.reply_to_msg_id === undefined ? undefined : messages.find((item) => item.id === msg.reply_to_msg_id);
-              const existingQuick = msg.reactions.find((item) => item.emoticon === QUICK_REACTION);
-              const toggleQuick = { type: "toggleReact", msg: msg.id, emoji: QUICK_REACTION, add: !existingQuick?.chosen } as const;
-              return (
-                <MessageItem
-                  key={msg.id}
-                  layout="bubble"
-                  sender={senderNameOf(msg.from_id, snap.users, snap.chats, peerKey ?? "")}
-                  own={msg.out}
-                  time={formatUnixTime(msg.date)}
-                  body={msg.message}
-                  edited={msg.edit_date !== undefined}
-                  replyTo={quoted === undefined ? undefined : {
-                    sender: senderNameOf(quoted.from_id, snap.users, snap.chats, peerKey ?? ""),
-                    excerpt: quoted.message,
-                  }}
-                  onReply={can({ type: "setReply", msg: msg.id }) ? () => { void send({ type: "setReply", msg: msg.id }); } : undefined}
-                  onEdit={msg.out && can({ type: "startEdit", msg: msg.id }) ? () => { setEditMessageId(msg.id); setEditText(msg.message); } : undefined}
-                  onDelete={can({ type: "askDelete", msg: msg.id }) ? () => { void send({ type: "askDelete", msg: msg.id }); } : undefined}
-                  onReact={can(toggleQuick) ? () => { void send(toggleQuick); } : undefined}
-                  reactions={msg.reactions.length > 0 ? (
-                    <ReactionBar
-                      reactions={msg.reactions.map((item) => ({ emoji: item.emoticon, count: item.count, reacted: item.chosen }))}
-                      onToggle={(emoji) => {
-                        if (typeof emoji !== "string") return;
-                        const found = msg.reactions.find((item) => item.emoticon === emoji);
-                        const reactEvent = { type: "toggleReact", msg: msg.id, emoji, add: !found?.chosen } as const;
-                        if (can(reactEvent)) void send(reactEvent);
-                      }}
-                    />
-                  ) : undefined}
-                />
-              );
-            })}
-          </div>
+          <TelegramTimeline messages={messages} users={snap.users} chats={snap.chats} peerKey={peerKey ?? ""} conversation={state} send={send} onStartEdit={startEdit} />
         </div>
       </main>
 
@@ -705,7 +715,7 @@ function ConversationView({
           targetAvatar={{ name: title }}
           onSwapTarget={swapTarget}
           value={activeInputValue}
-          onValueChange={writeDraft}
+          onValueChange={typeInput}
           placeholder={isEditing ? "Edit message" : isAlphaBar ? "Ask Alpha about this chat" : `Message ${title}`}
           label={isEditing ? "Edit message" : isAlphaBar ? "Ask Alpha" : "Message"}
           context={composerContext}
@@ -749,7 +759,7 @@ function ConversationView({
  */
 export function TelegramScreen({ runtime, onBack }: TelegramScreenProps) {
   const auth = useTimed(runtime, useAuth);
-  const conv = useConversation(runtime);
+  const chat = useConversation(runtime, chatOf).state;
   const [confirmSignOut, setConfirmSignOut] = useState(false);
   if (auth.cause) return <Alert variant="destructive" className="m-4">Alpha could not open Telegram</Alert>;
   if (!auth.state) return null;
@@ -759,8 +769,9 @@ export function TelegramScreen({ runtime, onBack }: TelegramScreenProps) {
   const canSignOut = auth.can({ type: "signOut" });
   return (
     <>
-      {conv.state && conv.state.chat > 0 ? (
+      {chat > 0 ? (
         <ConversationView
+          key={chat}
           runtime={runtime}
           canSignOut={canSignOut}
           onRequestSignOut={() => { setConfirmSignOut(true); }}

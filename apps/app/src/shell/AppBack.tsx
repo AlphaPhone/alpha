@@ -1,16 +1,32 @@
 // spec/app/shell/index.md, "Story: Move between Home and the apps"; spec/app/shell/index.md, "On the launcher the first page of Settings and of Workflows draws no Back, and Android's Back still leaves it"
 import { Button, cn } from "@repo/ui";
 import { ChevronLeft } from "lucide-react";
-import { drawsAppBack } from "../../gen/app__shell.ts";
-import { useMachine } from "../../gen/app__shell.react.ts";
-import { useMachine as useCanvas } from "../../gen/app__shell__keyboard.react.ts";
+import { type Shell, drawsAppBack } from "../../gen/app__shell.ts";
+import { useMachineSelector as useShellSelector } from "../../gen/app__shell.react.ts";
+import type { Canvas } from "../../gen/app__shell__keyboard.ts";
+import { useMachineSelector as useCanvasSelector } from "../../gen/app__shell__keyboard.react.ts";
 import type { Alpha } from "../runtime/ui.tsx";
+
+type Page = "FirstPage" | "InnerPage";
+
+const launcherOf = (canvas: Canvas | undefined) => canvas?.launcher ?? false;
+
+const drawsOn = (launcher: boolean, page: Page) => (shell: Shell | undefined) => shell !== undefined && drawsAppBack(shell, launcher, page);
+
+/** Whether Back is drawn, by whether Alpha is the launcher and which page asks: one selector each, so a header redraws only when its answer changes. */
+const drawsBack: Readonly<Record<"launcher" | "app", Readonly<Record<Page, (shell: Shell | undefined) => boolean>>>> = {
+  launcher: { FirstPage: drawsOn(true, "FirstPage"), InnerPage: drawsOn(true, "InnerPage") },
+  app: { FirstPage: drawsOn(false, "FirstPage"), InnerPage: drawsOn(false, "InnerPage") },
+};
+
+function useBack(alpha: Alpha, page: Page): boolean {
+  const launcher = useCanvasSelector(alpha.runtime, launcherOf);
+  return useShellSelector(alpha.runtime, drawsBack[launcher ? "launcher" : "app"][page]);
+}
 
 /** Whether an app's first page draws its Back: never while Alpha is the launcher (`drawsAppBack`, FirstPage). */
 export function useFirstPageBack(alpha: Alpha): boolean {
-  const { state } = useMachine(alpha.runtime);
-  const launcher = useCanvas(alpha.runtime).state?.launcher ?? false;
-  return state !== undefined && drawsAppBack(state, launcher, "FirstPage");
+  return useBack(alpha, "FirstPage");
 }
 
 /**
@@ -19,8 +35,6 @@ export function useFirstPageBack(alpha: Alpha): boolean {
  * app's own header names it otherwise.
  */
 export function AppBack({ alpha, className, firstPage = false, label = "Back" }: { alpha: Alpha; className?: string; firstPage?: boolean; label?: string }) {
-  const { state } = useMachine(alpha.runtime);
-  const launcher = useCanvas(alpha.runtime).state?.launcher ?? false;
-  if (!state || !drawsAppBack(state, launcher, firstPage ? "FirstPage" : "InnerPage")) return null;
+  if (!useBack(alpha, firstPage ? "FirstPage" : "InnerPage")) return null;
   return <Button variant="ghost" size="icon" aria-label={label} className={cn("rounded-lg", className)} onClick={() => void alpha.back()}><ChevronLeft /></Button>;
 }

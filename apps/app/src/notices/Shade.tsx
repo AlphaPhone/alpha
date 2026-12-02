@@ -2,7 +2,7 @@
 import { Banner, Button, Card, ConfirmDialog, EmptyState, ListGroup, ListRow, Sheet, SheetContent, Switch } from "@repo/ui";
 import { Effect, Layer, type ManagedRuntime } from "effect";
 import { Bell, MessageSquare, Trash2, X } from "lucide-react";
-import { useMemo, useSyncExternalStore } from "react";
+import { useMemo } from "react";
 import type { Machine as NoticesMachine } from "../../gen/app__notices.effect.vibe";
 import { useMachine as useNotices } from "../../gen/app__notices.react.ts";
 import type { Machine as CollectionMachine } from "../../gen/app__notices__collection.effect.vibe";
@@ -12,7 +12,7 @@ import type { Machine as PostingMachine } from "../../gen/app__notices__posting.
 import * as Layers from "../../gen/app__shell__layers.effect.vibe";
 import { useMachine as useLayers } from "../../gen/app__shell__layers.react.ts";
 import { top } from "../../gen/app__shell__layers.ts";
-import { type Resident, type Shown, area, useTimed } from "../runtime/ui.tsx";
+import { type Resident, type Shown, area, useStore, useTimed } from "../runtime/ui.tsx";
 import { contained, type Time } from "../runtime/index.vibe";
 import {
   ShadeShelf,
@@ -53,8 +53,8 @@ export function ShadeView({ runtime, open: forceOpen }: { runtime: ShadeRuntime;
   const taps = useTimed(runtime, useNotices);
   const shelf = useMemo(() => runtime.runSync(Effect.flatMap(ShadeShelf, (found) => Effect.succeed(found))), [runtime]);
   const desk = useMemo(() => runtime.runSync(Effect.flatMap(NoticeDesk, (found) => Effect.succeed(found))), [runtime]);
-  const shadeSnap = useSyncExternalStore((listener) => shelf.subscribe(listener), () => shelf.snapshot(), () => shelf.snapshot());
-  const tapSnap = useSyncExternalStore((listener) => desk.subscribe(listener), () => desk.snapshot(), () => desk.snapshot());
+  const shadeSnap = useStore(shelf);
+  const tapSnap = useStore(desk);
 
   const isOpen = forceOpen ?? (layers !== undefined && top(layers).id === shadeLayerId);
   const colState = col.state;

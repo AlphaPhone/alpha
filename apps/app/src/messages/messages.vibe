@@ -10,7 +10,7 @@ import { SystemSettings } from "../platform/index.vibe"
 import { Telephony, deletionRefused, readAddressBook, readNames, telephony } from "../platform/index.vibe"
 import type { Machine as Toasts } from "../../gen/app__notices__toasts.effect.vibe"
 import { type Said, offer, withdraw } from "../notices/index.vibe"
-import { type Job, answer, applying, contained, hearing, reacting, run, started, together } from "../runtime/index.vibe"
+import { type Due, type Job, answer, applying, contained, due, externalStore, hearing, reacting, run, started, together, untimed } from "../runtime/index.vibe"
 import { Time } from "../runtime/index.vibe"
 import { type Dialer, dialing, grantOf } from "../comms/index.vibe"
 import { type Machine as PhoneMachine } from "../../gen/app__phone.effect.vibe"
@@ -152,6 +152,8 @@ export service Inbox {
   get(): Texts!!
   set(change: Partial<Texts>): void!!
   readonly newRecipient: NewRecipientSnapshot
+  /** The same rows and search as a screen reads them, told of each change. */
+  readonly texts: { readonly snapshot: () => Texts; readonly subscribe: (listener: () => void) => () => void }
 }
 
 function sameNewRecipient(one: NewRecipientScope | undefined, other: NewRecipientScope | undefined): boolean {
@@ -159,7 +161,7 @@ function sameNewRecipient(one: NewRecipientScope | undefined, other: NewRecipien
 }
 
 const inbox = Layer.sync(Inbox, () => {
-  let held = empty
+  const texts = externalStore(empty)
   let title: NewRecipientTitle | undefined
   const listeners = new Set<() => void>()
   const newRecipient: NewRecipientSnapshot = {
@@ -174,7 +176,7 @@ const inbox = Layer.sync(Inbox, () => {
       for (const listener of listeners) listener()
     },
   }
-  return { get: () => sync(() => held), set: (change: Partial<Texts>) => sync(() => { held = { ...held, ...change } }), newRecipient }
+  return { get: () => sync(() => texts.snapshot()), set: (change: Partial<Texts>) => sync(() => { texts.set({ ...texts.snapshot(), ...change }) }), newRecipient, texts }
 })
 
 function replaceNames(previous: ReadonlyMap<string, string>, addresses: ReadonlyArray<string>, names: ReadonlyMap<string, string> | undefined): ReadonlyMap<string, string> {
@@ -458,7 +460,15 @@ const arrivals: Stream.Stream<Event, never, Telephony> = Stream.callback<Event, 
   (unsubscribe) => (unsubscribe === undefined ? Effect.void : ignore(tryPromise(() => unsubscribe()))),
 )))
 
-const machine = reacting(Messages, { carry })
+// spec/app/messages/index.md, "The filter chip starts a new list at once, the search once typing pauses, and Retry reads it again"; spec/app/messages/index.md, "A search starts the choices afresh, the one typed in To once typing pauses, and more are read only when the phone said there are more"
+function timers(state: Messages.Messages): ReadonlyArray<Due<Event, []>> {
+  return [
+    ...(Messages.searchWaits(state) ? [due<Event, []>("search", state.listWait.at, { type: "searchDue", now: untimed })] : []),
+    ...(Messages.choicesWait(state) ? [due<Event, []>("choices", state.pickerWait.at, { type: "choicesDue", now: untimed })] : []),
+  ]
+}
+
+const machine = reacting(Messages, { carry, timers })
 
 const shown = visiting(on("Messages"), Messages.Machine, (showing): Event => (showing ? { type: "show" } : { type: "leave" }))
 

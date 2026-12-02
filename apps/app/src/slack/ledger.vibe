@@ -14,6 +14,7 @@ import {
 import { Unreachable } from "../platform/index.vibe"
 import { type SlackChannelSummary, type SlackClient, type SlackMessage, type SlackSearchMatch, type SlackUser, Slack } from "../platform/index.vibe"
 import { contained } from "../runtime/index.vibe"
+import { dateFormat } from "@repo/ui"
 
 /** Metadata for one connected Slack workspace (strictly free of tokens, codes, or PKCE verifiers). */
 export interface WorkspaceMeta {
@@ -61,8 +62,9 @@ interface PendingAgentMutation {
 
 interface WorkspaceBucket {
   readonly channels: Map<string, SlackChannelSummary>
-  readonly users: Map<string, SlackUser>
+  users: ReadonlyMap<string, SlackUser>
   listOrder: string[]
+  conversations: ReadonlyArray<SlackChannelSummary>
   searchMatches: SlackSearchMatch[]
   readonly channelMessages: Map<string, SlackMessage[]>
   readonly threadMessages: Map<string, SlackMessage[]>
@@ -95,11 +97,24 @@ interface LedgerCore {
   notify(): void
 }
 
+const noUsers: ReadonlyMap<string, SlackUser> = new Map()
+const noChannels: ReadonlyArray<SlackChannelSummary> = []
+const noMessages: ReadonlyArray<SlackMessage> = []
+const noMatches: ReadonlyArray<SlackSearchMatch> = []
+
+function relist(bucket: WorkspaceBucket): void {
+  bucket.conversations = bucket.listOrder.flatMap((id) => {
+    const ch = bucket.channels.get(id)
+    return ch ? [ch] : []
+  })
+}
+
 function createBucket(): WorkspaceBucket {
   return {
     channels: new Map(),
-    users: new Map(),
+    users: noUsers,
     listOrder: [],
+    conversations: noChannels,
     searchMatches: [],
     channelMessages: new Map(),
     threadMessages: new Map(),
@@ -171,7 +186,7 @@ export function formatSlackTs(ts: string): string {
   const seconds = Number.parseFloat(ts)
   if (!Number.isFinite(seconds)) return ""
   const date = new Date(seconds * 1000)
-  return date.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
+  return dateFormat({ hour: "2-digit", minute: "2-digit" }).format(date)
 }
 
 /** Compare two Slack timestamp strings chronologically. */
@@ -223,10 +238,10 @@ function buildMessageOps(core: LedgerCore) {
       bucket.channelMessages.set(id, mergeMessages(prev, messages))
       core.notify()
     },
-    channelMessagesOf(workspace: number, num: number) {
+    channelMessagesOf(workspace: number, num: number): ReadonlyArray<SlackMessage> {
       const bucket = core.buckets.get(workspace)
       const id = bucket?.channelIds.get(num)
-      return id ? (bucket?.channelMessages.get(id) ?? []) : []
+      return id ? (bucket?.channelMessages.get(id) ?? noMessages) : noMessages
     },
     putThreadMessages(workspace: number, num: number, threadTs: number, messages: ReadonlyArray<SlackMessage>, appendOlder: boolean) {
       const bucket = core.bucketOf(workspace)
@@ -243,11 +258,11 @@ function buildMessageOps(core: LedgerCore) {
       bucket.threadMessages.set(key, mergeMessages(prev, messages))
       core.notify()
     },
-    threadMessagesOf(workspace: number, num: number, threadTs: number) {
+    threadMessagesOf(workspace: number, num: number, threadTs: number): ReadonlyArray<SlackMessage> {
       const bucket = core.buckets.get(workspace)
       const id = bucket?.channelIds.get(num)
       const threadStr = bucket?.tsStrs.get(`${num}:${threadTs}`)
-      return id && threadStr ? (bucket?.threadMessages.get(`${id}:${threadStr}`) ?? []) : []
+      return id && threadStr ? (bucket?.threadMessages.get(`${id}:${threadStr}`) ?? noMessages) : noMessages
     },
     upsertMessage(workspace: number, channelId: string, message: SlackMessage, incrementUnread: boolean) {
       const bucket = core.bucketOf(workspace)
@@ -273,6 +288,7 @@ function buildMessageOps(core: LedgerCore) {
         const prevUnread = existingCh.unread_count_display ?? existingCh.unread_count ?? 0
         const nextUnread = incrementUnread ? prevUnread + 1 : prevUnread
         bucket.channels.set(channelId, { ...existingCh, latest: message, unread_count: nextUnread, unread_count_display: nextUnread })
+        relist(bucket)
       }
       core.notify()
       return { channel: chNum, ts: msgTsNum, threadTs: tNum }
@@ -311,13 +327,15 @@ function buildConversationOps(core: LedgerCore) {
   return {
     putUsers(workspace: number, users: ReadonlyArray<SlackUser>) {
       const bucket = core.bucketOf(workspace)
+      const next = new Map(bucket.users)
       for (const user of users) {
-        bucket.users.set(user.id, user)
+        next.set(user.id, user)
         if (!bucket.userNums.has(user.id)) bucket.userNums.set(user.id, bucket.nextUserNum++)
       }
+      bucket.users = next
       core.notify()
     },
-    usersOf: (workspace: number) => core.buckets.get(workspace)?.users ?? new Map<string, SlackUser>(),
+    usersOf: (workspace: number): ReadonlyMap<string, SlackUser> => core.buckets.get(workspace)?.users ?? noUsers,
     putConversations(workspace: number, channels: ReadonlyArray<SlackChannelSummary>, append: boolean) {
       const bucket = core.bucketOf(workspace)
       const ids: string[] = append ? [...bucket.listOrder] : []
@@ -327,6 +345,7 @@ function buildConversationOps(core: LedgerCore) {
         if (!ids.includes(ch.id)) ids.push(ch.id)
       }
       bucket.listOrder = ids
+      relist(bucket)
       core.notify()
     },
     putSearchMatches(workspace: number, matches: ReadonlyArray<SlackSearchMatch>) {
@@ -339,15 +358,8 @@ function buildConversationOps(core: LedgerCore) {
       }
       core.notify()
     },
-    searchMatchesOf: (workspace: number) => core.buckets.get(workspace)?.searchMatches ?? [],
-    conversationsOf(workspace: number) {
-      const bucket = core.buckets.get(workspace)
-      if (!bucket) return []
-      return bucket.listOrder.flatMap((id) => {
-        const ch = bucket.channels.get(id)
-        return ch ? [ch] : []
-      })
-    },
+    searchMatchesOf: (workspace: number): ReadonlyArray<SlackSearchMatch> => core.buckets.get(workspace)?.searchMatches ?? noMatches,
+    conversationsOf: (workspace: number): ReadonlyArray<SlackChannelSummary> => core.buckets.get(workspace)?.conversations ?? noChannels,
     channelOf(workspace: number, num: number) {
       const bucket = core.buckets.get(workspace)
       const id = bucket?.channelIds.get(num)
@@ -373,6 +385,7 @@ function updateChannelEntry(
   const existing = id ? bucket?.channels.get(id) : undefined
   if (!bucket || !id || !existing) return
   bucket.channels.set(id, update(existing))
+  relist(bucket)
   core.notify()
 }
 
@@ -451,7 +464,6 @@ function buildDraftAndNoticeOps(core: LedgerCore) {
 export type SlackLedgerStore = ReturnType<typeof createSlackLedger>
 
 function createSlackLedger() {
-  let version = 0
   const listeners = new Set<() => void>()
   let oauth: PendingOAuth | undefined
   let nextTeamHint: string | undefined
@@ -459,13 +471,13 @@ function createSlackLedger() {
   let nextWorkspaceNum = 1
   const teamToNum = new Map<string, number>()
   const metas = new Map<number, WorkspaceMeta>()
+  let metaList: ReadonlyArray<WorkspaceMeta> = []
   const buckets = new Map<number, WorkspaceBucket>()
   const sendPayloads = new Map<number, { readonly target: TargetKey; readonly text: string }>()
   let pendingMutation: PendingAgentMutation | undefined
   const agentResults = new Map<number, unknown>()
 
   function notify() {
-    version += 1
     for (const listener of [...listeners]) listener()
   }
 
@@ -506,7 +518,6 @@ function createSlackLedger() {
     ...buildConversationOps(core),
     ...buildMessageOps(core),
     ...buildDraftAndNoticeOps(core),
-    snapshot: () => version,
     subscribe(listener: () => void) {
       listeners.add(listener)
       return () => { listeners.delete(listener) }
@@ -539,6 +550,7 @@ function createSlackLedger() {
       const prev = metas.get(num)
       const meta: WorkspaceMeta = { num, teamId, name, ownerUserId, ownerUserNum, credentialRev: prev?.credentialRev ?? 0 }
       metas.set(num, meta)
+      metaList = [...metas.values()]
       notify()
       return meta
     },
@@ -546,9 +558,11 @@ function createSlackLedger() {
       const meta = metas.get(workspace)
       if (!meta) return
       metas.set(workspace, { ...meta, credentialRev })
+      metaList = [...metas.values()]
       notify()
     },
     workspaceMeta: (workspace: number) => metas.get(workspace),
+    workspaceMetas: () => metaList,
     workspaceByTeamId(teamId: string) {
       const num = teamToNum.get(teamId)
       return num === undefined ? undefined : metas.get(num)
@@ -560,8 +574,10 @@ function createSlackLedger() {
       })
     },
     channelNum,
+    channelNumOf: (workspace: number, channelId: string) => buckets.get(workspace)?.channelNums.get(channelId) ?? 0,
     channelId: (workspace: number, num: number) => buckets.get(workspace)?.channelIds.get(num),
     tsNum,
+    tsNumOf: (workspace: number, channel: number, ts: string) => buckets.get(workspace)?.tsNums.get(`${channel}:${ts}`) ?? 0,
     tsStr: (workspace: number, channel: number, num: number) => buckets.get(workspace)?.tsStrs.get(`${channel}:${num}`),
     cursorNum(workspace: number, cursor: string) {
       if (cursor === "") return 0

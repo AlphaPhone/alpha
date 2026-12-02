@@ -1,7 +1,7 @@
 // spec/app/notes/index.md, "Story: See my notes"; spec/app/notes/index.md, "Story: Organise my notes"; spec/app/notes/editor.md, "Story: Write a note"; spec/app/notes/trash.md, "Story: Delete a note and get it back"
-import { Alert, AppHeader, Button, Chip, ConfirmDialog, Dialog, DialogContent, DialogDescription, DialogTitle, dockClearance, Input, LinkNoteView, Menu, MenuContent, MenuItem, MenuTrigger, NoteEditor as NoteForm, NoteMenu, NoteRow, cn, focusRing, noteMenuItem, noteMenuPanel, NotesList as NoteRows, Spinner, VoiceNoteView } from "@repo/ui";
+import { Alert, AppHeader, Button, Chip, ConfirmDialog, Dialog, DialogContent, DialogDescription, DialogTitle, dockClearance, Input, LinkNoteView, Menu, MenuContent, MenuItem, MenuTrigger, NoteBody, NoteChecklist, NoteEditor as NoteForm, type NoteEditorItem, NoteMenu, NoteRow, NoteTitle, cn, focusRing, noteMenuItem, noteMenuPanel, NotesList as NoteRows, Spinner, VoiceNoteView } from "@repo/ui";
 import { Copy, Download, Ellipsis, FileDown, Folder, FolderInput, ListChecks, Mail, Mic, Pin, Plus, Share2, Trash2 } from "lucide-react";
-import { memo, useCallback, useRef, useState, useSyncExternalStore, type FormEvent, type ReactNode } from "react";
+import { memo, useCallback, useMemo, useRef, useState, useSyncExternalStore, type FormEvent, type ReactNode } from "react";
 import * as Notes from "../../gen/app__notes.ts";
 import * as Editor from "../../gen/app__notes__editor.ts";
 import * as Trash from "../../gen/app__notes__trash.ts";
@@ -20,7 +20,7 @@ import { NoteDocuments } from "../platform/index.vibe";
 import { native } from "../platform/index.vibe";
 import { NoteDevice } from "../platform/index.vibe";
 import { unfinished } from "../../gen/app__notes__recording.ts";
-import type { Alpha } from "../runtime/ui.tsx";
+import { type Alpha, type Readable, shallow } from "../runtime/ui.tsx";
 import { fresh } from "../runtime/index.vibe";
 import { untimed } from "../runtime/index.vibe";
 import { AppBack } from "../shell/ui.tsx";
@@ -74,15 +74,80 @@ function TransferNotice({ runtime }: { readonly runtime: Runtime }) {
   </Alert>;
 }
 
+type Drafts = Readable<{ readonly draft: DraftWords | undefined }>;
+type Edit = (mutate: (draft: DraftWords) => DraftWords) => void;
+type FieldProps = { readonly drafts: Drafts; readonly edit: Edit; readonly locked: boolean };
+
+/** What `read` makes of the draft in the editor, drawn again only when that changes. */
+function useDraft<T>(drafts: Drafts, read: (draft: DraftWords | undefined) => T): T {
+  const now = () => read(drafts.snapshot().draft);
+  return useSyncExternalStore(drafts.subscribe, now, now);
+}
+
+const kindOfDraft = (draft: DraftWords | undefined) => draft?.kind;
+const pinnedOfDraft = (draft: DraftWords | undefined) => draft?.pinned === true;
+const hasDraftContent = (draft: DraftWords | undefined) => draft !== undefined && hasContent(draft);
+const unasked = () => false;
+const noItems: DraftWords["items"] = [];
+const titleOfDraft = (draft: DraftWords | undefined) => draft?.title ?? "";
+const bodyOfDraft = (draft: DraftWords | undefined) => draft?.body ?? "";
+const itemsOfDraft = (draft: DraftWords | undefined) => draft?.items ?? noItems;
+
+const editorState = (state: Editor.Editor | undefined) => state;
+const waitingOf = (state: Editor.Editor | undefined) => state !== undefined && Editor.waiting(state);
+
+/** Two editor states that differ at most in how many edits their draft counts, which nothing on screen shows. */
+function sameButCount(before: Editor.Editor | undefined, after: Editor.Editor | undefined): boolean {
+  if (before === undefined || after === undefined) return before === after;
+  const { draft: was, ...rest } = before;
+  const { draft: now, ...next } = after;
+  return was.sync === now.sync && was.base === now.base && shallow(rest, next);
+}
+
+/** The title as it is typed: what a key typed in it draws again. */
+const TitleField = memo(function TitleField({ drafts, edit, locked }: FieldProps) {
+  return <NoteTitle value={useDraft(drafts, titleOfDraft)} readOnly={locked} onChange={(event) => {
+    const title = event.currentTarget.value.slice(0, 240);
+    edit((draft) => ({ ...draft, title }));
+  }} />;
+});
+
+/** A text note's words as they are typed: what a key typed in them draws again. */
+const BodyField = memo(function BodyField({ drafts, edit, locked }: FieldProps) {
+  return <NoteBody value={useDraft(drafts, bodyOfDraft)} readOnly={locked} onChange={(event) => {
+    const body = event.currentTarget.value.slice(0, 20_000);
+    edit((draft) => ({ ...draft, body }));
+  }} />;
+});
+
+/** A checklist's items and the next one being typed: a key typed in an item draws that item again. */
+const ChecklistField = memo(function ChecklistField({ drafts, edit, locked, creation }: FieldProps & { readonly creation: string }) {
+  const items = useDraft(drafts, itemsOfDraft);
+  const [next, setNext] = useState("");
+  const shown = useMemo(() => items.map((item, index): NoteEditorItem => ({ key: item.id ?? `${creation}:${index}`, text: item.t, done: item.done })), [items, creation]);
+  const onItem = useCallback((index: number, item: NoteEditorItem) => {
+    const t = item.text.slice(0, 500);
+    edit((draft) => ({ ...draft, items: draft.items.map((old, at) => at === index ? { ...old, t, done: item.done } : old) }));
+  }, [edit]);
+  const onRemoveItem = useCallback((index: number) => edit((draft) => ({ ...draft, items: draft.items.filter((_, at) => at !== index) })), [edit]);
+  const onAddItem = () => {
+    const text = next.trim().slice(0, 500);
+    if (text === "") return;
+    edit((draft) => ({ ...draft, items: [...draft.items, { id: fresh(), t: text, done: false }] }));
+    setNext("");
+  };
+  return <NoteChecklist items={shown} next={next} locked={locked} onItem={onItem} onRemoveItem={onRemoveItem} onNext={setNext} onAddItem={onAddItem} />;
+});
+
 /**
  * Pin or Unpin for the open note, as v121's note menus held it, and Move to each other folder (Shaw's folders, which v121 did not have).
  * Each is sent covered while the editor still holds an unsaved draft, so the list refuses it as it refuses opening a row then.
  */
 function useOrganise(runtime: Runtime, note: number) {
   const list = useNotes(runtime);
-  const writing = useEditor(runtime).state;
-  const covered = writing !== undefined && Editor.waiting(writing);
-  const entry = list.state === undefined ? undefined : Notes.shown(list.state).find((row) => row.id === note);
+  const covered = useEditor(runtime, waitingOf).state;
+  const listed = list.state;
+  const entry = useMemo(() => (listed === undefined ? undefined : Notes.shown(listed).find((row) => row.id === note)), [listed, note]);
   const organise = (event: Notes.Event) => list.can(event, "Owner") ? () => void list.send(event, "Owner") : undefined;
   const pin = entry && organise({ type: "change", c: { ...Notes.nothing, note: entry.id, base: entry.revision, op: entry.pinned ? "Unpin" : "Pin" }, covered });
   const moves = entry === undefined || list.state === undefined ? [] : [{ id: 0, name: "No folder" }, ...list.state.folders].flatMap((folder) => {
@@ -92,31 +157,34 @@ function useOrganise(runtime: Runtime, note: number) {
   return { pinned: entry?.pinned === true, pin, moves };
 }
 
-function EditorScreen({ runtime, saved }: { readonly runtime: Runtime; readonly saved: DraftWords }) {
-  const writing = useEditor(runtime);
+/** The open note's editor: drawn again as its own draft and editor change, never because the list behind it did, and never for a key typed in it. */
+const EditorScreen = memo(function EditorScreen({ runtime, creation }: { readonly runtime: Runtime; readonly creation: string }) {
+  const content = useMemo(() => runtime.runSync(NoteContent), [runtime]);
+  const writer = useMemo(() => runtime.runSync(NoteEditor), [runtime]);
+  const kind = useDraft(content, kindOfDraft);
+  const pinnedNew = useDraft(content, pinnedOfDraft);
+  const writing = useEditor(runtime, editorState, sameButCount);
   const actions = useActions(runtime);
   const organised = useOrganise(runtime, writing.state?.note ?? 0);
   const bin = useTrash(runtime).state;
   const transfer = useTransfer(runtime);
   const hasDocuments = runtime.runSync(NoteDocuments).available;
-  const writer = runtime.runSync(NoteEditor);
-  const content = runtime.runSync(NoteContent);
-  const [next, setNext] = useState("");
+  const filled = useDraft(content, writing.state?.failed === true ? hasDraftContent : unasked);
   const [unboundMenu, setUnboundMenu] = useState(false);
   const moreRef = useRef<HTMLButtonElement>(null);
   const shareRef = useRef<HTMLDivElement>(null);
-  const current = writing.state;
-  if (!current?.showing) return null;
-  const owner = (event: Editor.Event) => writing.can(event, "Owner");
-  const send = (event: Editor.Event) => void writing.send(event, "Owner");
-  const edit = (mutate: (draft: DraftWords) => DraftWords) => {
+  const edit = useCallback((mutate: (draft: DraftWords) => DraftWords) => {
     const updated = content.updateDraft(mutate);
     if (updated !== undefined) void runtime.runPromise(writer.syncEdit(updated));
-  };
-  const action = (kind: "close" | "save" | "takeSaved" | "keepMine" | "keepAsNew") =>
-    void runtime.runPromise(writer[kind]());
+  }, [content, runtime, writer]);
+  const current = writing.state;
+  if (!current?.showing || kind === undefined) return null;
+  const owner = (event: Editor.Event) => writing.can(event, "Owner");
+  const send = (event: Editor.Event) => void writing.send(event, "Owner");
+  const action = (which: "close" | "save" | "takeSaved" | "keepMine" | "keepAsNew") =>
+    void runtime.runPromise(writer[which]());
   const close = owner({ type: "close" }) ? () => action("close") : undefined;
-  const checklist = saved.kind === "Checklist";
+  const checklist = kind === "Checklist";
   const ready = bin !== undefined && Trash.ready(bin);
   const deletion: Editor.Event = { type: "deleteNote", ready };
   const deletable = owner(deletion);
@@ -136,24 +204,24 @@ function EditorScreen({ runtime, saved }: { readonly runtime: Runtime; readonly 
     const event = { type: "shareText", destination } as const;
     if (reviewed && actions.can(event, "Owner")) void actions.send(event, "Owner");
   };
-  const editable = owner({ type: "edit", kept: true });
+  const editable = owner({ type: "edit" });
   const status = current.draft.sync === "Saving" ? "Saving…" : current.failed ? "Couldn't save the note"
     : current.full ? "There isn't room to keep your draft" : current.told === "WasUnknown" ? "Alpha couldn't confirm the deletion"
       : current.told === "WasRefused" ? "Couldn't delete the note" : current.told === "WasFull" ? "Recently deleted is full" : undefined;
   const discarding = owner({ type: "discardDraft" });
-  const pinningNew = owner({ type: "pinNew", kept: true });
-  const sharingNew = owner({ type: "shareNew", kept: true });
+  const pinningNew = owner({ type: "pinNew" });
+  const sharingNew = owner({ type: "shareNew" });
   const staying = (act: () => void) => (event: Event) => { event.preventDefault(); act(); };
   const run = (act: Parameters<Runtime["runPromise"]>[0]) => () => void runtime.runPromise(act);
   // spec/app/notes/editor.md, "Pin over a saved note stays offered while an edit waits to be saved or a save is on its way, and waits for the save to land, as v119's did"
   const pinAsked = current.pinning !== "Unasked";
-  const pinned = isFresh ? saved.pinned === true : pinAsked ? current.pinning === "ToPin" : organised.pinned;
+  const pinned = isFresh ? pinnedNew : pinAsked ? current.pinning === "ToPin" : organised.pinned;
   const pinWhenSaved = !isFresh && owner({ type: "pinWhenSaved", pinned: !organised.pinned });
   const shareChoice = isFresh ? sharingNew ? run(writer.shareNew()) : undefined
     : menuBound ? actions.can(reviewShare, "Owner") ? staying(() => void actions.send(reviewShare, "Owner")) : undefined
       : shareWhenSaved ? run(writer.shareWhenSaved())
         : actions.can(sharing, "Owner") ? staying(run(reviewSaved(sharing))) : undefined;
-  const pinChoice = isFresh ? pinningNew ? run(writer.pinNew(saved.pinned !== true)) : undefined
+  const pinChoice = isFresh ? pinningNew ? run(writer.pinNew(!pinnedNew)) : undefined
     : pinAsked ? undefined : organised.pin ?? (pinWhenSaved ? run(writer.pinWhenSaved(!organised.pinned)) : undefined);
   const deleteChoice = isFresh ? discarding ? run(writer.discard()) : undefined
     : deletable ? () => send(deletion) : deleteWhenSaved ? run(writer.deleteWhenSaved(ready)) : undefined;
@@ -178,26 +246,11 @@ function EditorScreen({ runtime, saved }: { readonly runtime: Runtime; readonly 
     <NoteForm
       className="relative inset-auto min-h-0 flex-1"
       data-alpha-subview="notes-editor"
-      title={saved.title}
-      body={saved.body}
+      title={<TitleField drafts={content} edit={edit} locked={!editable} />}
+      body={checklist ? <ChecklistField drafts={content} edit={edit} locked={!editable} creation={creation} /> : <BodyField drafts={content} edit={edit} locked={!editable} />}
       kind={checklist ? "list" : "text"}
-      items={saved.items.map((item, index) => ({ key: item.id ?? `${saved.creation}:${index}`, text: item.t, done: item.done }))}
-      next={next}
-      locked={!editable}
       status={status}
       menu={menu}
-      onTitle={(title) => edit((draft) => ({ ...draft, title: title.slice(0, 240) }))}
-      onBody={(body) => edit((draft) => ({ ...draft, body: body.slice(0, 20_000) }))}
-      onItem={(index, item) => edit((draft) => ({ ...draft, items: draft.items.map((old, at) => at === index ? { ...old, t: item.text.slice(0, 500), done: item.done } : old) }))}
-      onRemoveItem={(index) => edit((draft) => ({ ...draft, items: draft.items.filter((_, at) => at !== index) }))}
-      onNext={setNext}
-      onAddItem={() => {
-        const text = next.trim().slice(0, 500);
-        if (text !== "") {
-          edit((draft) => ({ ...draft, items: [...draft.items, { id: fresh(), t: text, done: false }] }));
-          setNext("");
-        }
-      }}
       onFormat={editable ? () => edit((draft) => draft.kind === "Checklist"
         ? { ...draft, kind: "Text", body: draft.items.map((row) => row.t).join("\n"), items: [] }
         : { ...draft, kind: "Checklist", items: draft.body.split("\n").filter((line) => line.trim() !== "").map((t) => ({ id: fresh(), t: t.slice(0, 500), done: false })), body: "" }) : undefined}
@@ -220,11 +273,11 @@ function EditorScreen({ runtime, saved }: { readonly runtime: Runtime; readonly 
             {owner({ type: "keepAsNew" }) && <Button size="sm" onClick={() => action("keepAsNew")}>Keep as a new note</Button>}
           </div>
         </Alert>}
-        {current.failed && owner({ type: "save" }) && hasContent(saved) && <Button className="self-start" size="sm" onClick={() => action("save")}>Try again</Button>}
+        {current.failed && owner({ type: "save" }) && filled && <Button className="self-start" size="sm" onClick={() => action("save")}>Try again</Button>}
       </>}
     />
   );
-}
+});
 
 function LinkedNote({ runtime, collection }: { readonly runtime: Runtime; readonly collection: Collection }) {
   const link = useLink(runtime);
@@ -487,7 +540,7 @@ const ListedNotes = memo(function ListedNotes({ runtime, collection, covered, hi
 
 function NotesList({ alpha, runtime }: { readonly alpha: Alpha; readonly runtime: Runtime }) {
   const list = useNotes(runtime);
-  const editor = useEditor(runtime);
+  const editor = useEditor(runtime, editorState, sameButCount);
   const links = useLink(runtime);
   const voice = useVoice(runtime);
   const bin = useTrash(runtime);
@@ -500,22 +553,27 @@ function NotesList({ alpha, runtime }: { readonly alpha: Alpha; readonly runtime
   const hasMic = noteDevice.available;
   const writer = runtime.runSync(NoteEditor);
   const content = runtime.runSync(NoteContent);
-  const data = useSyncExternalStore(content.subscribe, content.snapshot, content.snapshot);
+  const collectionNow = () => content.snapshot().collection;
+  const creationNow = () => content.snapshot().draft?.creation;
+  const writingShown = editor.state?.showing === true;
+  const waitingTitleNow = () => (writingShown ? undefined : content.snapshot().draft?.title);
+  const collection = useSyncExternalStore(content.subscribe, collectionNow, collectionNow);
+  const creation = useSyncExternalStore(content.subscribe, creationNow, creationNow);
+  const waitingTitle = useSyncExternalStore(content.subscribe, waitingTitleNow, waitingTitleNow);
   const [form, setForm] = useState<Form>();
   const [folderName, setFolderName] = useState("");
   const optionsRef = useRef<HTMLButtonElement>(null);
   const state = list.state;
   const writing = editor.state;
   if (state === undefined || writing === undefined) return <NotesOpening alpha={alpha} />;
-  const { collection, draft } = data;
   const listEvent = (event: Notes.Event) => void list.send(event, "Owner");
   const can = (event: Notes.Event) => list.can(event, "Owner");
   const over: { readonly key: string; readonly page: ReactNode } | undefined = previous.state?.showing ? { key: "previous", page: <Previous runtime={runtime} /> }
     : bin.state?.showing ? { key: "trash", page: <RecentlyDeleted runtime={runtime} collection={collection} /> }
     : links.state?.showing ? { key: "link", page: <LinkedNote runtime={runtime} collection={collection} /> }
     : voice.state?.showing ? { key: "voice", page: <VoiceNote runtime={runtime} collection={collection} /> }
-    : writing.showing && draft !== undefined ? { key: `note-${draft.creation}`, page: <>
-      <EditorScreen key={draft.creation} runtime={runtime} saved={draft} />
+    : writing.showing && creation !== undefined ? { key: `note-${creation}`, page: <>
+      <EditorScreen key={creation} runtime={runtime} creation={creation} />
       {bin.state?.question === "AskFull" && <RecentlyDeleted runtime={runtime} collection={collection} />}
     </> } : undefined;
   if (over === undefined && recorder.state !== undefined && unfinished(recorder.state)) return <Recording runtime={runtime} />;
@@ -609,7 +667,7 @@ function NotesList({ alpha, runtime }: { readonly alpha: Alpha; readonly runtime
           <Button type="button" variant="ghost" onClick={() => { setForm(undefined); optionsRef.current?.focus({ preventScroll: true }); }}>Cancel</Button>
         </form>}
         {draftWaiting && !writing.showing && <div className="mb-2 flex flex-wrap items-center gap-2 rounded-md bg-muted p-2">
-          <span className="mr-auto text-sm">{writing.unreadable ? "The unsaved draft could not be read back" : `Unsaved ${draft?.title.trim() || "note"}`}</span>
+          <span className="mr-auto text-sm">{writing.unreadable ? "The unsaved draft could not be read back" : `Unsaved ${waitingTitle?.trim() || "note"}`}</span>
           {writing.unreadable && hasDocuments && transfer.can(rescueDraft, "Owner") && <Button size="sm" onClick={() => void transfer.send(rescueDraft, "Owner")}>Save out draft</Button>}
           {editor.can({ type: "askDrop" }, "Owner") && <Button size="sm" variant="secondary" onClick={() => void editor.send({ type: "askDrop" }, "Owner")}>Discard draft</Button>}
           {writing.dropping && editor.can({ type: "cancelDrop" }, "Owner") && <Button size="sm" variant="secondary" onClick={() => void editor.send({ type: "cancelDrop" }, "Owner")}>Keep draft</Button>}

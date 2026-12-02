@@ -2,7 +2,7 @@
 import { ListGroup, ListRow, SettingsNavRow } from "@repo/ui";
 import { Effect } from "effect";
 import { Clock, Plus, RotateCw, Undo2 } from "lucide-react";
-import { useMemo, useState, useSyncExternalStore } from "react";
+import { useMemo, useState } from "react";
 import { useMachine as useConversation } from "../../gen/app__assistant.react.ts";
 import { making } from "../../gen/app__assistant__chats.ts";
 import { useMachine as useChats } from "../../gen/app__assistant__chats.react.ts";
@@ -11,8 +11,11 @@ import { Machine as ShellMachine, canRaise } from "../../gen/app__shell.effect.v
 import type { Area } from "../runtime/ui.tsx";
 import { type AssistantProps } from "./Assistant.tsx";
 import { freedom } from "./assistant.vibe";
+import { useSeen } from "./history.tsx";
 import assistant from "./index.tsx";
-import { Talk } from "./talk.vibe";
+import { type Seen, Talk } from "./talk.vibe";
+
+const titlesOf = (seen: Seen) => seen.titles;
 
 /**
  * Where Alpha's earlier build kept the conversations: on Agent activity, New starts one and History lists the saved
@@ -23,8 +26,7 @@ function ConversationActions({ runtime }: AssistantProps) {
   const chats = useChats(runtime);
   const composer = useComposer(runtime).state;
   const board = useMemo(() => runtime.runSync(Effect.map(Talk, (talk) => talk.board)), [runtime]);
-  const store = useMemo(() => ({ subscribe: (listener: () => void) => board.subscribe(listener), snapshot: () => board.snapshot() }), [board]);
-  const seen = useSyncExternalStore(store.subscribe, store.snapshot);
+  const titles = useSeen(board, titlesOf);
   const [listing, setListing] = useState(false);
   if (!conversation || !chats.state || !composer) return null;
   const shown = chats.state;
@@ -50,7 +52,7 @@ function ConversationActions({ runtime }: AssistantProps) {
         void chats.send({ type: "browse" });
       }} />
       {listed ? shown.ids.map((id) => {
-        const title = seen.titles.get(id) ?? "Ask Alpha";
+        const title = titles.get(id) ?? "Ask Alpha";
         const choose = { type: "choose", conversation: id, ...free } as const;
         return (
           <ListRow key={id} title={title} aria-label={`Restore conversation: ${title}`} selected={id === shown.chosen} leading={<Undo2 />} disabled={id !== shown.chosen && !chats.can(choose)} onClick={id === shown.chosen ? raise : () => {

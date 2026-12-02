@@ -9,16 +9,17 @@ import { useMachine as useCodes } from "../../gen/app__account__codes.react.ts";
 import { useMachine as useBilling } from "../../gen/app__account__billing.react.ts";
 import { useMachine as useSettings } from "../../gen/app__settings.react.ts";
 import { useMachine } from "../../gen/app__shell__layers.react.ts";
-import { listed, top } from "../../gen/app__shell__layers.ts";
+import { type Layers, listed, top } from "../../gen/app__shell__layers.ts";
 import { useMachine as useShell } from "../../gen/app__shell.react.ts";
 import { showing } from "../../gen/app__shell.ts";
-import { area, type Alpha, type Area, type Resident, type Shown } from "../runtime/ui.tsx";
+import { area, type Alpha, type Area, type Resident, type Shown, useStore } from "../runtime/ui.tsx";
 import { AccountPanel } from "./AccountPanel.tsx";
 import { accountMachines } from "./account.vibe";
 import { checkout, choosePurchase, recheckPlan, tierOf } from "./billing.vibe";
 import { accountAccess, checkCodePlan, codes, readReferral, referralCode, submitCode } from "./codes.vibe";
 import { managePlan } from "./change.vibe";
 import { ManagePlan } from "./ManagePlan.tsx";
+import type { AccountRuntime } from "./useAccount.ts";
 import { type AccountWrites, accountLayer, accountWrites, closeCatalog, openCatalog, type Profile, type ProfileShelf, profileLive, profileShelf, settingsIsInFront } from "./profile.vibe";
 
 const usd = new Intl.NumberFormat(undefined, { style: "currency", currency: "USD" });
@@ -272,6 +273,9 @@ function AccountCodes({ runtime }: Pick<Shown<Resident | CheckoutRuntime | CodeR
   );
 }
 
+/** Where the account sheet is: undefined while it is not listed, true on top, false under another layer. */
+const accountAt = (layers: Layers | undefined) => layers === undefined || !listed(layers, accountLayer) ? undefined : top(layers).id === accountLayer;
+
 function AccountSheetFrame({ open, onClose, children }: { open: boolean; onClose: () => void; children: ReactNode }) {
   return (
     <Sheet open={open} onOpenChange={(next) => { if (!next) onClose(); }}>
@@ -292,15 +296,10 @@ function AccountSheetFrame({ open, onClose, children }: { open: boolean; onClose
 export default {
   open(alpha, place) {
     const profile = alpha.runtime.runSync(profileShelf);
-    function AccountSheet({ runtime }: Shown<Resident | CheckoutRuntime | CodeRuntime | PlanRuntime>) {
-      const { state, can, send } = useMachine(runtime);
+    function AccountSheetBody({ runtime, open, onClose }: Pick<Shown<Resident | CheckoutRuntime | CodeRuntime | PlanRuntime>, "runtime"> & { open: boolean; onClose: () => void }) {
       const { state: settings } = useSettings(runtime);
       const { state: shell } = useShell(runtime);
-      const shown = useSyncExternalStore(profile.subscribe, profile.snapshot, profile.snapshot);
-      if (!state || !listed(state, accountLayer)) return null;
-      const close = { type: "closeLayer", id: accountLayer } as const;
-      const onClose = () => { if (can(close)) void send(close); };
-      const open = top(state).id === accountLayer;
+      const shown = useStore(profile);
       const settingsAccount = shell !== undefined && settings !== undefined && settingsIsInFront(shell, settings);
       if (settings?.told && !settings.phone && shown.tag !== "Read") {
         return <BrowserAccount open={open} reading={shown.tag === "Reading"} inbox={shell !== undefined && showing(shell, "Inbox")} retry={profile.refresh} close={onClose} />;
@@ -317,10 +316,22 @@ export default {
         </AccountSheetFrame>
       );
     }
+    function AccountSheet({ runtime }: Shown<Resident | CheckoutRuntime | CodeRuntime | PlanRuntime>) {
+      const { state: open, can, send } = useMachine(runtime, accountAt);
+      if (open === undefined) return null;
+      const close = { type: "closeLayer", id: accountLayer } as const;
+      return <AccountSheetBody runtime={runtime} open={open} onClose={() => { if (can(close)) void send(close); }} />;
+    }
     return area(Layer.provideMerge(profileLive(profile.publish, profile.publishCatalog, profile.refreshed, accountAccess),
       Layer.mergeAll(accountWrites, managePlan(profile.refresh), Layer.provideMerge(codes(profile.refresh), checkout(profile.refresh, profile.publishCatalog)))), AccountSheet).open(alpha, place);
   },
 } satisfies Area;
+
+/** The full Account panel, over the profile the shelf holds now. */
+function ShelvedPanel({ runtime, shelf }: { runtime: AccountRuntime; shelf: ProfileShelf }) {
+  const profile = useStore(shelf);
+  return <AccountPanel runtime={runtime} profile={profile} />;
+}
 
 const accountAreaMap = new WeakMap<Alpha, ReturnType<typeof area<Layer.Success<typeof accountMachines>, never>>>();
 
@@ -329,13 +340,12 @@ function accountAreaFor(alpha: Alpha) {
   if (!held) {
     const profile = alpha.runtime.runSync(profileShelf);
     held = area(accountMachines, ({ runtime }) => {
-      const layers = useMachine(runtime);
-      const shown = useSyncExternalStore(profile.subscribe, profile.snapshot, profile.snapshot);
-      if (!layers.state || !listed(layers.state, accountLayer)) return null;
+      const { state: open, can, send } = useMachine(runtime, accountAt);
+      if (open === undefined) return null;
       const close = { type: "closeLayer", id: accountLayer } as const;
       return (
-        <AccountSheetFrame open={top(layers.state).id === accountLayer} onClose={() => { if (layers.can(close)) void layers.send(close); }}>
-          <AccountPanel runtime={runtime} profile={shown} />
+        <AccountSheetFrame open={open} onClose={() => { if (can(close)) void send(close); }}>
+          <ShelvedPanel runtime={runtime} shelf={profile} />
         </AccountSheetFrame>
       );
     });
@@ -362,8 +372,7 @@ export const accountSettingsArea: Area = {
     const profile = alpha.runtime.runSync(profileShelf);
     const runtime = accountRuntime(alpha);
     return function AccountEmbedded() {
-      const shown = useSyncExternalStore(profile.subscribe, profile.snapshot, profile.snapshot);
-      return <AccountPanel runtime={runtime} profile={shown} />;
+      return <ShelvedPanel runtime={runtime} shelf={profile} />;
     };
   },
 };

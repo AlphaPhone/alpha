@@ -2,6 +2,7 @@
 import { together } from "../runtime/index.vibe"
 import { billingMachine, changeMachine, codesMachine, planMachine } from "./machines.vibe"
 import { accountShelfLive } from "./bridge.vibe"
+import { accountClock } from "./clock.vibe"
 import { accessMachine, googleMachine } from "./google.vibe"
 import { providerMachine } from "./provider.vibe"
 import { bindingMachine, recordsMachine, residentMachine } from "./resident.vibe"
@@ -14,6 +15,7 @@ import { sessionMachine, signInMachine } from "./session.vibe"
  */
 const accountResident = together(
   accountShelfLive,
+  accountClock,
   residentMachine,
   sessionMachine,
   signInMachine,

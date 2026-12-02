@@ -2,7 +2,7 @@
 @import "@repo/design-system/theme.css";
 @import "@repo/ui/styles.css";
 
-body:has([data-alpha-desktop-preview]) {
+:root[data-alpha-previewed] body {
   min-height: 100dvh;
   overflow: hidden;
   overscroll-behavior: none;

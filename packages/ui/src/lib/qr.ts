@@ -166,5 +166,6 @@ export function qrModules(text: string): boolean[][] | undefined {
     }
   }
   const drawn = masks.map((masked, mask) => formatted(dark.map((row, y) => row.map((on, x) => (at(fixed, x, y) ? on : on !== masked(x, y)))), mask));
-  return drawn.reduce((best, grid) => (penalty(grid) < penalty(best) ? grid : best));
+  const scores = drawn.map(penalty);
+  return drawn[scores.indexOf(Math.min(...scores))];
 }

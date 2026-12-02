@@ -1,20 +1,22 @@
 // spec/app/photos/index.md, "Story: Browse the library"; spec/app/photos/index.md, "Story: Select photos"; spec/app/photos/index.md, "Story: Change albums from what I am looking at"; spec/app/photos/albums.md, "Story: Keep albums"; spec/app/photos/changes.md, "Story: Change many photos at once"
 import { Effect } from "effect";
 import { Camera, ChevronLeft, ChevronRight, Ellipsis, Folder, Heart, Image, Images, ListChecks, Pencil, Plus, Search, Share2, Trash2, Video, X } from "lucide-react";
-import { useCallback, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { useCallback, useMemo, useRef, useState, type ReactNode } from "react";
 import { Alert, AppHeader, Button, Chip, ConfirmDialog, Dialog, DialogContent, DialogTitle, EmptyState, Input, ListRow, Menu, MenuContent, MenuItem, MenuTrigger, Sheet, SheetContent, Spinner, cn, dockClearance } from "@repo/ui";
 import { useMachine as useLibrary } from "../../gen/app__photos.react.ts";
 import { useMachine as useTrash } from "../../gen/app__photos__trash.react.ts";
 import { useMachine as useAgent } from "../../gen/app__photos__agent.react.ts";
 import { useMachine as useViewer } from "../../gen/app__photos__viewer.react.ts";
 import { useMachine as useShell } from "../../gen/app__shell.react.ts";
-import type { Event, Filter } from "../../gen/app__photos.ts";
+import type { Density, Event, Filter } from "../../gen/app__photos.ts";
 import type { Event as TrashEvent } from "../../gen/app__photos__trash.ts";
-import type { Shown, Resident } from "../runtime/ui.tsx";
+import { cameraBack, type Viewer as ViewerState } from "../../gen/app__photos__viewer.ts";
+import type { Shell } from "../../gen/app__shell.ts";
+import { shallow, useStore, type Shown, type Resident } from "../runtime/ui.tsx";
 import { Time } from "../runtime/index.vibe";
 import { Catalog } from "./catalog.vibe";
-import { returnsToCamera } from "./area.vibe";
-import { MediaGrid } from "./Grid.tsx";
+import { cameraBehind } from "./area.vibe";
+import { MediaGrid, startOfDay } from "./Grid.tsx";
 import { MediaViewer } from "./Viewer.tsx";
 import type { agentPhotos } from "./agent.vibe";
 import { consumeImageChoice, importImageChoice, openCameraAlbum, PhotoChooser, type library } from "./photos.vibe";
@@ -48,6 +50,19 @@ function ToolBar({ tools }: { tools: readonly Tool[] }) {
 }
 
 type PhotosProps = Shown<PhotosRuntime>;
+
+const noPhotos: readonly number[] = [];
+
+/** What the library reads of the viewer over it, so a playing video, a pinch or a pan in the viewer leaves the library still. */
+function viewerOver(view: ViewerState | undefined) {
+  return view === undefined ? undefined : {
+    open: view.open, status: view.read.status, ticket: view.read.ticket, gone: view.gone, editing: view.editing, revision: view.revision, cameraBack: cameraBack(view),
+  };
+}
+
+function cameraBehindPhotos(shell: Shell | undefined): boolean {
+  return shell !== undefined && cameraBehind(shell);
+}
 
 const imageTypes = "image/jpeg,image/png,image/webp";
 
@@ -142,12 +157,54 @@ function ImageChoice({ runtime, choice, canScan, close, focusTools }: ImageChoic
   </Dialog>;
 }
 
+type Library = ReturnType<typeof useLibrary>;
+type Bin = ReturnType<typeof useTrash>;
+type Opener = Pick<ReturnType<typeof useViewer>, "can" | "send">;
+
+/** What the grid asks of the library, kept the same between renders so the grid redraws only when what it shows changes. */
+function useGridActions({ library, trash, viewer, inTrash, selection, ids, secure, secureItems }: {
+  readonly library: Library;
+  readonly trash: Bin;
+  readonly viewer: Opener;
+  readonly inTrash: boolean;
+  readonly selection: boolean;
+  readonly ids: readonly number[];
+  readonly secure: boolean;
+  readonly secureItems: readonly number[];
+}) {
+  const { can: libraryCan, send: librarySend } = library;
+  const { can: trashCan, send: trashSend } = trash;
+  const { can: viewerCan, send: viewerSend } = viewer;
+  const talk = useCallback((event: Event) => { if (libraryCan(event, "Owner")) void librarySend(event, "Owner"); }, [libraryCan, librarySend]);
+  const binTalk = useCallback((event: TrashEvent) => { if (trashCan(event, "Owner")) void trashSend(event, "Owner"); }, [trashCan, trashSend]);
+  const open = useCallback((number: number) => {
+    if (selection) {
+      if (inTrash) binTalk({ type: "toggle", photo: number }); else talk({ type: "toggle", photo: number });
+      return;
+    }
+    const event = { type: "openItem" as const, photo: number, listed: ids.includes(number), secure, only: [...secureItems], reviewing: false, origin: "LibraryItem" as const };
+    if (viewerCan(event, "Owner")) void viewerSend(event, "Owner");
+  }, [selection, inTrash, ids, secure, secureItems, talk, binTalk, viewerCan, viewerSend]);
+  const startSelect = useCallback(async (photo: number): Promise<boolean> => {
+    if (inTrash) {
+      const sent = await trashSend({ type: "startSelect" }, "Owner");
+      return sent._tag === "Success" && (await trashSend({ type: "toggle", photo }, "Owner"))._tag === "Success";
+    }
+    const sent = await librarySend({ type: "startSelect" }, "Owner");
+    return sent._tag === "Success" && (await librarySend({ type: "toggle", photo }, "Owner"))._tag === "Success";
+  }, [inTrash, trashSend, librarySend]);
+  const startWith = useCallback((photo: number) => { void startSelect(photo); }, [startSelect]);
+  const more = useCallback(() => inTrash ? binTalk({ type: "loadMore" }) : talk({ type: "loadMore" }), [inTrash, talk, binTalk]);
+  const resize = useCallback((density: Density) => talk({ type: "setDensity", density }), [talk]);
+  return { talk, binTalk, open, startSelect, startWith, more, resize };
+}
+
 /** The Library, Albums and Recently deleted, with the viewer and edit surfaces over the grid. */
 export function Photos({ runtime, alpha }: PhotosProps) {
   const library = useLibrary(runtime);
   const trash = useTrash(runtime);
-  const viewer = useViewer(runtime);
-  const shell = useShell(alpha.runtime);
+  const viewer = useViewer(runtime, viewerOver, shallow);
+  const fromCamera = useShell(alpha.runtime, cameraBehindPhotos).state;
   const agent = useAgent(runtime);
   const scan = useScan(runtime);
   const scanInputRef = useRef<HTMLInputElement>(null);
@@ -164,62 +221,46 @@ export function Photos({ runtime, alpha }: PhotosProps) {
   }, [runtime]);
   const toolsRef = useRef<HTMLButtonElement>(null);
   const [name, setName] = useState("");
-  const catalogShelf = runtime.runSync(Effect.flatMap(Catalog, (catalog) => catalog.view()));
-  const content = useSyncExternalStore(catalogShelf.subscribe, catalogShelf.snapshot, catalogShelf.snapshot);
+  const catalogShelf = useMemo(() => runtime.runSync(Effect.flatMap(Catalog, (catalog) => catalog.view())), [runtime]);
+  const content = useStore(catalogShelf);
   const state = library.state;
   const bin = trash.state;
+  const inTrash = bin?.open === true;
+  const listed = inTrash ? bin.rows : state?.rows;
+  const ids = useMemo(() => [...(listed ?? noPhotos)].sort((a, b) => b - a), [listed]);
+  const rows = useMemo(() => ids.flatMap((number) => {
+    const row = content.rows.get(number);
+    return row === undefined ? [] : [{ number, row }];
+  }), [ids, content.rows]);
+  const selection = (inTrash ? bin.selecting : state?.selecting) === true;
+  const selected = (inTrash ? bin.selected : state?.selected) ?? noPhotos;
+  const selectedSet = useMemo(() => new Set(selected), [selected]);
+  const secure = state?.secure === true;
+  const { talk, binTalk, open, startSelect, startWith, more, resize } = useGridActions({ library, trash, viewer, inTrash, selection, ids, secure, secureItems: state?.only ?? noPhotos });
   if (library.cause || viewer.cause || trash.cause) return <Alert variant="destructive" className="m-4">Photos could not open.</Alert>;
   if (!state || !bin) return <section aria-label="Photos" aria-busy className={cn("relative flex min-h-0 flex-1 flex-col bg-background", launcherTop)}>
     <AppHeader title="Photos" className={cn("shrink-0", launcherFirstHeader)} leading={<AppBack alpha={alpha} firstPage label="Back to apps" />} />
   </section>;
-  const inTrash = bin.open;
-  const secure = state.secure;
-  const secureItems = state.only;
-  const selection = inTrash ? bin.selecting : state.selecting;
-  const selected = inTrash ? bin.selected : state.selected;
   const opened = viewer.state?.open ?? 0;
   const album = content.albums.get(state.album);
   const albumList = state.tab === "Albums" && state.album === 0 && !inTrash;
-  const ids = [...(inTrash ? bin.rows : state.rows)].sort((a, b) => b - a);
-  const rows = ids.flatMap((number) => {
-    const row = content.rows.get(number);
-    return row === undefined ? [] : [{ number, row }];
-  });
   const index = ids.indexOf(opened);
   const offPageCamera = opened > 0 && opened === state.cameraItem && !ids.includes(opened);
-  const canAddCamera = offPageCamera && viewer.state?.read.status === "Loaded" && !viewer.state.gone && !viewer.state.editing;
+  const canAddCamera = offPageCamera && viewer.state?.status === "Loaded" && !viewer.state.gone && !viewer.state.editing;
   const cameraAlbum = { type: "chooseCameraAlbum", photo: opened, revision: viewer.state?.revision ?? 0 } as const;
-  const backToCamera = viewer.state !== undefined && shell.state !== undefined && returnsToCamera(viewer.state, shell.state);
+  const backToCamera = viewer.state?.cameraBack === true && fromCamera;
   const starred = new Set(state.starred);
   const favourites = selected.length > 0 && selected.every((number) => starred.has(number));
   const allSelected = ids.length > 0 && selected.length === ids.length;
   const title = selection ? selected.length === 0 ? "Select items" : `${selected.length} selected` : inTrash ? "Recently deleted" : album?.title ?? (albumList ? "Albums" : "Photos");
   const owner = (event: Event) => library.can(event, "Owner");
   const binOwner = (event: TrashEvent) => trash.can(event, "Owner");
-  const talk = (event: Event) => { if (owner(event)) void library.send(event, "Owner"); };
-  const binTalk = (event: TrashEvent) => { if (binOwner(event)) void trash.send(event, "Owner"); };
   const openBin = { type: "enter", allowed: state.access.grant === "Granted" || state.access.grant === "Limited", secure: state.secure } satisfies TrashEvent;
   const narrow = (filter: Filter, words = "") => ({ type: "narrow", narrowing: filter, query: words } satisfies Event);
   const canStart = inTrash ? binOwner({ type: "startSelect" }) : owner({ type: "startSelect" });
   const canMore = inTrash ? binOwner({ type: "loadMore" }) : owner({ type: "loadMore" });
   const start = () => inTrash ? binTalk({ type: "startSelect" }) : talk({ type: "startSelect" });
-  const open = (number: number) => {
-    if (selection) {
-      if (inTrash) binTalk({ type: "toggle", photo: number }); else talk({ type: "toggle", photo: number });
-      return;
-    }
-    const event = { type: "openItem", photo: number, listed: ids.includes(number), secure, only: secureItems, reviewing: false, origin: "LibraryItem" } as const;
-    if (viewer.can(event, "Owner")) void viewer.send(event, "Owner");
-  };
-  const select = async (photo: number): Promise<boolean> => {
-    if (!canStart) return false;
-    if (inTrash) {
-      const sent = await trash.send({ type: "startSelect" }, "Owner");
-      return sent._tag === "Success" && (await trash.send({ type: "toggle", photo }, "Owner"))._tag === "Success";
-    }
-    const sent = await library.send({ type: "startSelect" }, "Owner");
-    return sent._tag === "Success" && (await library.send({ type: "toggle", photo }, "Owner"))._tag === "Success";
-  };
+  const select = (photo: number): Promise<boolean> => canStart ? startSelect(photo) : Promise.resolve(false);
   const viewerSelection = async (kind: "add" | "recover" | "delete") => {
     if (!ids.includes(opened) || !viewer.can({ type: "close" }, "Owner")) return;
     const closed = await viewer.send({ type: "close" }, "Owner");
@@ -289,6 +330,7 @@ export function Photos({ runtime, alpha }: PhotosProps) {
       </MenuContent></Menu>}
   </AppHeader>;
   const canConfirmForever = binOwner({ type: "confirmForever" });
+  const latest = runtime.runSync(Effect.flatMap(Time, (time) => time.latest()));
   return (
     <section aria-label="Photos" className="relative flex min-h-0 flex-1 flex-col bg-background">
       {!browser && <Input ref={scanPicker} type="file" accept={imageTypes} className="hidden" onChange={(event) => {
@@ -341,8 +383,8 @@ export function Photos({ runtime, alpha }: PhotosProps) {
           </button>}
         </div>}
         {!albumList && (rows.length > 0 || canMore) &&
-          <MediaGrid rows={rows} runtime={runtime} revision={inTrash ? bin.revision : state.revision} trash={inTrash} density={state.density} resize={(density) => talk({ type: "setDensity", density })} selection={selection ? new Set(selected) : undefined} grouped={!album && !inTrash} now={runtime.runSync(Effect.flatMap(Time, (time) => time.latest()))} open={open} start={!selection && canStart ? (number) => { void select(number); } : undefined}
-            more={canMore ? () => inTrash ? binTalk({ type: "loadMore" }) : talk({ type: "loadMore" }) : undefined} />}
+          <MediaGrid rows={rows} runtime={runtime} revision={inTrash ? bin.revision : state.revision} trash={inTrash} density={state.density} resize={resize} selection={selection ? selectedSet : undefined} grouped={!album && !inTrash}
+            day={startOfDay(latest)} now={inTrash ? latest : undefined} open={open} start={!selection && canStart ? startWith : undefined} more={canMore ? more : undefined} />}
         {status === "Loading" && <div role="status" aria-label="Loading photos" className="grid place-items-center p-5"><Spinner /></div>}
         {status === "Loaded" && !albumList && rows.length === 0 && <EmptyState className="gap-2.5 px-6 pt-35" icon={state.filter !== "Everything" && !inTrash ? <Search className="size-7" /> : <Image className="size-7" />} title={inTrash ? "Recently deleted is empty" : state.filter !== "Everything" ? "No matches" : "No photos"} />}
         {status === "Failed" && <EmptyState className="m-4" title={state.locked ? "Unlock the phone, then reopen Photos" : "Couldn’t load photos"}>
@@ -366,7 +408,7 @@ export function Photos({ runtime, alpha }: PhotosProps) {
         row={content.rows.get(opened)} before={index > 0 ? ids[index - 1] : undefined} after={index >= 0 ? ids[index + 1] : undefined} inTrash={inTrash}
         onAddToAlbum={!inTrash && state.shelf.write.outcome !== "Sent" && (offPageCamera ? canAddCamera && owner(cameraAlbum) : canStart && ids.includes(opened))
           ? () => {
-            if (offPageCamera && viewer.state !== undefined) void runtime.runPromiseExit(openCameraAlbum(opened, cameraAlbum.revision, viewer.state.read.ticket));
+            if (offPageCamera && viewer.state !== undefined) void runtime.runPromiseExit(openCameraAlbum(opened, cameraAlbum.revision, viewer.state.ticket));
             else void viewerSelection("add");
           } : undefined}
         onRecover={inTrash && bin.read.status === "Loaded" && canStart ? () => { void viewerSelection("recover"); } : undefined}

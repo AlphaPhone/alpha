@@ -102,7 +102,13 @@ module page {
     }
     const observer = typeof ResizeObserver === "undefined" ? undefined : new ResizeObserver(text)
     observer?.observe(probe)
-    const changed = new MutationObserver(text)
+    let ownSize = document.documentElement.style.fontSize
+    const changed = new MutationObserver(() => {
+      const next = document.documentElement.style.fontSize
+      if (next === ownSize) return
+      ownSize = next
+      text()
+    })
     changed.observe(document.documentElement, { attributes: true, attributeFilter: ["style"] })
     text()
     window.addEventListener("resize", resize)

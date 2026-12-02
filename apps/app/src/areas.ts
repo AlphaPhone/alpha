@@ -17,9 +17,14 @@ export interface Mount {
   readonly load: () => Promise<{ default: Area }>;
   /** The screen itself, where it ships in the first chunk and is drawn with the first paint. */
   readonly first?: Area;
+  /** Its chunk is large enough to stall a gesture while it is read, so it is fetched on a press on its tile or when first drawn, never in an idle moment. */
+  readonly heavy?: true;
 }
 
 export const at = (place: Place, load: Mount["load"]): Mount => ({ at: place, load });
+
+/** `mount`, fetched only when it is wanted: on a press on its tile, or when it is first drawn. */
+const heavy = (mount: Mount): Mount => ({ ...mount, heavy: true });
 
 /** `screen` at `place` in the first chunk, drawn with the first paint: for Home alone, which is what a launcher shows first. */
 export const first = (place: Place, screen: Area): Mount => ({ at: place, load: () => Promise.resolve({ default: screen }), first: screen });
@@ -35,8 +40,8 @@ export const mounts: readonly Mount[] = [
   at("view:Calendar", () => import("./calendar/index.tsx")),
   at("view:Camera", () => import("./camera/index.tsx")),
   at("view:Photos", () => import("./photos/index.tsx")),
-  at("view:Files", () => import("./files/index.tsx")),
-  at("view:Maps", () => import("./maps/index.tsx")),
+  heavy(at("view:Files", () => import("./files/index.tsx"))),
+  heavy(at("view:Maps", () => import("./maps/index.tsx"))),
   at("view:Phone", () => import("./phone/index.tsx")),
   at("view:Messages", () => import("./messages/index.tsx")),
   at("view:Telegram", () => import("./telegram/index.tsx")),
@@ -44,7 +49,7 @@ export const mounts: readonly Mount[] = [
   at("view:Contacts", () => import("./contacts/index.tsx")),
   at("view:Clock", () => import("./clock/index.tsx")),
   at("view:Reminders", () => import("./reminders/index.tsx")),
-  at("view:Workflows", () => import("./workflows/index.tsx")),
+  heavy(at("view:Workflows", () => import("./workflows/index.tsx"))),
   at("view:Notes", () => import("./notes/index.tsx")),
   at("overlay", () => import("./phone/strip.tsx")),
   at("overlay", () => import("./clock/alertOverlay.tsx")),
@@ -56,7 +61,7 @@ export const mounts: readonly Mount[] = [
   at("home/cards", () => import("./clock/cards.tsx")),
   at("settings/update", () => import("./update/index.tsx")),
   at("overlay", () => import("./update/overlay.tsx")),
-  at("view:Browser", () => import("./browser/index.tsx")),
+  heavy(at("view:Browser", () => import("./browser/index.tsx"))),
   at("overlay", () => import("./approvals/index.tsx")),
   at("overlay", () => import("./passwords/index.tsx")),
   at("overlay", () => import("./startup/index.tsx")),

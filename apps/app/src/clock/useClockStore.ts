@@ -94,15 +94,27 @@ export function useClockMeta<R, E>(runtime: ManagedRuntime.ManagedRuntime<R, E>)
   return useSyncExternalStore(store.subscribe, store.get, store.get);
 }
 
-/** Subscribe a React component to the runtime's scoped one-second Clock timestamp shelf. */
-export function useClockNow<R, E>(runtime: ManagedRuntime.ManagedRuntime<R, E>): number {
+/**
+ * Subscribe a React component to what `read` makes of the runtime's scoped one-second Clock timestamp, drawing it again
+ * only when that changes: a countdown in minutes draws once a minute, a paused timer never. `read` gives a string, a
+ * number or another value that is the same for the same time.
+ */
+export function useClockReading<R, E, T>(runtime: ManagedRuntime.ManagedRuntime<R, E>, read: (now: number) => T): T {
   const store = bindRuntimeShelf(
     clockNowStores,
     runtime,
     Effect.map(activeClockTicks(), (ticks) => ticks.clockNow),
     fallbackClockNow,
   );
-  return useSyncExternalStore(store.subscribe, store.get, store.get);
+  const reading = () => read(store.get());
+  return useSyncExternalStore(store.subscribe, reading, reading);
+}
+
+const minuteOf = (now: number) => Math.floor(now / 60_000) * 60_000;
+
+/** The Clock timestamp at the start of its minute, for what changes once a minute; 0 before the first tick. */
+export function useClockMinute<R, E>(runtime: ManagedRuntime.ManagedRuntime<R, E>): number {
+  return useClockReading(runtime, minuteOf);
 }
 
 /** Subscribe a React component to the runtime's scoped 50ms Stopwatch timestamp shelf. */

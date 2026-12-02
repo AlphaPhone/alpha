@@ -36,7 +36,7 @@ type ChatList = {
   list: R::Read, further: bool, failure: Failure,
   pages: int, total: int, cursor: int, spent: Set[int], saved: bool,
   kept: Selection, keptPages: int, keptTotal: int, keptCredential: int,
-  muteOp: A::Attempt, mutedChats: Set[int], count: Count,
+  muteOp: A::Attempt, mutedChats: Set[int], count: Count, searchPause: R::TypingPause,
 }
 
 type Effect =
@@ -52,12 +52,13 @@ pure val initial: ChatList = {
   list: R::unread, further: false, failure: Fine,
   pages: 0, total: 0, cursor: 0, spent: Set(), saved: false,
   kept: defaultSelection, keptPages: 0, keptTotal: 0, keptCredential: 0,
-  muteOp: A::plan(0), mutedChats: Set(), count: noCount,
+  muteOp: A::plan(0), mutedChats: Set(), count: noCount, searchPause: R::noTypingPause,
 }
 
 pure val credentialRevValues = Set(1, 2)
 pure val folderIdValues = Set(0, 1, 2)
 pure val queryValues = Set("", "alex")
+pure val nowValues = Set(0, 300, 600)
 pure val ticketValues = 1.to(20)
 pure val idValues = Set(1, 2, 3, 4, 5, 6, 7, 8, 9, 10)
 pure val chatValues = Set(1, 2)
@@ -78,15 +79,15 @@ pure val weight_muteAnswered = 2
 ```quint
 pure def readable(s: ChatList): bool = s.authenticated and s.credentialRev > 0 and s.failure != Revoked
 
+pure def reading(cursor: int, s: ChatList): Effect =
+  ReadChats({
+    ticket: s.list.ticket, tab: s.selected.tab, folderId: s.selected.folderId,
+    query: s.selected.query, cursor: cursor,
+  })
+
 pure def asking(cursor: int, s: ChatList): Moved =
-  val list = R::ask(s.list)
-  {
-    state: { ...s, list: list, further: cursor != 0 },
-    out: List(ReadChats({
-      ticket: list.ticket, tab: s.selected.tab, folderId: s.selected.folderId,
-      query: s.selected.query, cursor: cursor,
-    })),
-  }
+  val asked = { ...s, list: R::ask(s.list), further: cursor != 0 }
+  { state: asked, out: List(reading(cursor, asked)) }
 
 pure def turned(chosen: Selection, s: ChatList): ChatList =
   val restores = s.keptPages > 0 and s.kept == chosen and s.keptCredential == s.credentialRev
@@ -125,7 +126,11 @@ pure def stepSignOutWipesEverything(before: ChatList, via: str, after: ChatList)
   )
 ```
 
-### Choosing a filter, folder, search or refresh reads the first page under a new ticket
+### Choosing a filter, folder or refresh reads the first page under a new ticket at once, and a search once typing pauses
+
+Each key typed into the search, clearing it included, asks for the first
+page afresh under a new ticket, so an answer to what was typed before is
+refused, but the read goes out only once [typing pauses](../../kit/read.md).
 
 ```quint
 pure def validSelection(tab: Filter, folderId: int): bool =
@@ -141,8 +146,21 @@ pure def chooseFilter(s: ChatList, tab: Filter, folderId: int): Moved =
 pure def canSearch(s: ChatList, query: str): bool =
   readable(s) and query != s.selected.query
 
-pure def search(s: ChatList, query: str): Moved =
-  asking(0, turned({ ...s.selected, query: query }, s))
+pure def search(s: ChatList, query: str, now: int): Moved =
+  val asked = asking(0, turned({ ...s.selected, query: query }, s)).state
+  { state: { ...asked, searchPause: R::pauseTyping(asked.list, now) }, out: List() }
+
+pure def searchWaits(s: ChatList): bool = readable(s) and R::pausedForTyping(s.searchPause, s.list)
+
+pure def canSearchDue(s: ChatList, now: int): bool = readable(s) and R::typingPaused(s.searchPause, s.list, now)
+
+pure def searchDue(s: ChatList, now: int): Moved =
+  { state: { ...s, searchPause: R::noTypingPause }, out: List(reading(0, s)) }
+
+pure def stepTypingSearchesNothingAtOnce(before: ChatList, via: str, after: ChatList, out: List[Effect]): bool =
+  via == "search" implies out == List()
+
+pure def sometimesASearchWaitsForTypingToPause(s: ChatList): bool = searchWaits(s) and s.selected.query != ""
 
 pure def canRefresh(s: ChatList): bool = readable(s) and s.list.status != R::Loading
 

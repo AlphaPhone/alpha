@@ -2,7 +2,7 @@
 import { Alert, AppHeader, Button, Checkbox, Chip, cn, Dialog, DialogContent, DialogTitle, dockClearance, EmptyState, FilesCard, filesCardCancel, FilesRow, FilesSelectionBar, focusRing, Input, ListGroup, ListRow, Menu, MenuContent, MenuItem, MenuTrigger, Progress, SearchField, Sheet, SheetContent, Spinner } from "@repo/ui";
 import { Effect, Option, type Layer, type ManagedRuntime } from "effect";
 import { ArrowDown, ArrowUp, AudioLines, Calendar, Check, ChevronLeft, Copy, Download, Ellipsis, File, FileArchive, FileText, Folder, FolderInput, HardDrive, Image, Info, LayoutGrid, Menu as Rows, Pencil, Plus, RefreshCw, Search, Share2, Trash2, Type, Video, X, type LucideIcon } from "lucide-react";
-import { Fragment, useCallback, useMemo, useState } from "react";
+import { Fragment, memo, useCallback, useMemo, useState } from "react";
 import type { Event as FilesEvent, Files as FilesState, Machine, Order } from "../../gen/app__files.effect.vibe";
 import { ahead, backLayer, browse, chosen, detailed, grouped, empty, filled } from "../../gen/app__files.ts";
 import { useMachine } from "../../gen/app__files.react.ts";
@@ -24,7 +24,7 @@ import type { Machine as Shell } from "../../gen/app__shell.effect.vibe";
 import { useMachine as useRecent } from "../../gen/app__files__recent.react.ts";
 import { useMachine as useScan } from "../../gen/app__files__scan.react.ts";
 import { useMachine as usePreview } from "../../gen/app__files__preview.react.ts";
-import { showing as showingPreview } from "../../gen/app__files__preview.ts";
+import { showing as showingPreview, type Preview as PreviewState } from "../../gen/app__files__preview.ts";
 import type { Opened } from "./preview.vibe";
 import { Preview, RecentFiles } from "./Preview.tsx";
 import { Trash, Undo } from "./Trash.tsx";
@@ -94,6 +94,104 @@ function labelOf(runtime: FilesProps["runtime"], handle: number): string {
   return Option.getOrElse(runtime.runSync(Effect.flatMap(Handles, (handles) => handles.label(handle))), () => "…");
 }
 
+function parentOf(runtime: FilesProps["runtime"], item: Item) {
+  const spot = runtime.runSync(Effect.flatMap(Handles, (handles) => handles.spot(item.id)));
+  return Option.map(spot, ({ path }) => parentPath(path));
+}
+
+/** A listed item's line under its name: a folder's count, or a file's size, when it changed and, where asked, its folder. */
+function summaryOf(runtime: FilesProps["runtime"], item: Item, showFolder: boolean, today: Date): string {
+  if (item.kind === "Folder") return itemCount(item.children);
+  const folder = showFolder ? Option.map(parentOf(runtime, item), (path) => path || labelOf(runtime, item.volume)) : Option.none();
+  return [sized(item.bytes), changedOn(item.revision, today), Option.getOrUndefined(folder)].filter(Boolean).join(" · ");
+}
+
+const previewCovers = (preview: PreviewState | undefined) => preview !== undefined && showingPreview(preview);
+
+/** The start of the day `at` falls on: what the list's dates count from, which moves once a day. */
+const startOfDay = (at: number) => new Date(at).setHours(0, 0, 0, 0);
+
+/** What the filter form opens with: the filter in force, or nothing once cleared; `from` counts each opening. */
+interface FilterDraft {
+  readonly text: string;
+  readonly kind: Kind | undefined;
+  readonly from: number;
+}
+
+/** The filter's text and kind while the owner sets them: typing re-renders only this form, never the listing under it. */
+function FilterForm({ draft, search, close }: { readonly draft: FilterDraft; readonly search: (wanted: Filter) => void; readonly close: () => void }) {
+  const [text, setText] = useState(draft.text);
+  const [kind, setKind] = useState(draft.kind);
+  return (
+    <form className="flex shrink-0 flex-col gap-2 px-4 pb-2" onSubmit={(event) => { event.preventDefault(); search({ ...everything, text: text.trim(), kind: kind ?? "Other", anyKind: kind === undefined }); }}>
+      <div className="flex gap-2">
+        <SearchField aria-label="Filter" value={text} onValueChange={setText} className="flex-1" />
+        <Button type="submit" variant="outline">Filter</Button>
+        <Button type="button" variant="ghost" size="icon" aria-label="Close filter controls" onClick={close}><X /></Button>
+      </div>
+      <div role="group" aria-label="Kind" className="flex flex-wrap gap-1">
+        {kinds.map(([one, name]) => <Chip key={name} pressed={kind === one} onPressedChange={() => setKind(one)}>{name}</Chip>)}
+      </div>
+    </form>
+  );
+}
+
+type FilesMachine = ReturnType<typeof useMachine>;
+
+interface ListingProps {
+  readonly runtime: FilesProps["runtime"];
+  readonly state: FilesState;
+  readonly sorted: readonly Item[];
+  readonly marks: ReadonlySet<Item["id"]>;
+  readonly selecting: boolean;
+  /** The start of Alpha's today, which each file's date is written against. */
+  readonly day: number;
+  readonly can: FilesMachine["can"];
+  readonly send: FilesMachine["send"];
+  readonly hold: (held: () => void) => () => void;
+}
+
+/** What a folder or category lists, re-rendered only when the listing, the marks or the machine change, never for a draft or a dialog of Files. */
+const Listing = memo(function Listing({ runtime, state, sorted, marks, selecting, day, can, send, hold }: ListingProps) {
+  const owner = <E extends Parameters<typeof can>[0]>(event: E) => can(event, "Owner");
+  const tell = <E extends Parameters<typeof send>[0]>(event: E) => void send(event, "Owner");
+  const grid = state.layout === "Grid";
+  const today = new Date(day);
+  const showFolder = state.inCategory && state.category !== "Download";
+  return (
+    <div role="group" aria-label="Listed" className={grid ? "grid grid-cols-3 gap-2" : undefined}>
+      {sorted.map((item) => {
+        const toggle = { type: "toggle", target: item.id } as const;
+        const open = item.kind === "Folder" ? ({ type: "openFolder", target: item.id } as const) : ({ type: "view", file: item } as const);
+        const selectable = owner(toggle);
+        const selected = marks.has(item.id);
+        const { icon: Icon, name: kind } = kindOf(item);
+        const detail = summaryOf(runtime, item, showFolder, today);
+        const action = selecting ? toggle : open;
+        const onClick = owner(action) ? () => tell(action) : undefined;
+        return (
+          <div key={item.id} className={cn("group relative min-w-0", !grid && "[contain-intrinsic-size:auto_4rem] [content-visibility:auto] focus-within:[content-visibility:visible]")}>
+            <FilesRow
+              layout={grid ? "tile" : "row"}
+              aria-label={item.name}
+              aria-description={[kind, detail].filter(Boolean).join(" · ")}
+              name={item.name}
+              detail={detail}
+              icon={<Icon />}
+              chosen={selecting ? selected : undefined}
+              disabled={!onClick}
+              onClick={onClick}
+              hold={hold}
+              onHold={selectable ? () => void runtime.runPromise(selectListedFile(item.id)) : undefined}
+            />
+            {selectable && !selecting && <Checkbox aria-label={`Select ${item.name}`} checked={false} className={`pointer-events-none absolute right-3 min-h-6 min-w-6 rounded-full opacity-0 group-hover:pointer-events-auto group-hover:opacity-100 focus-visible:pointer-events-auto focus-visible:opacity-100 ${grid ? "top-3" : "top-1/2 -translate-y-1/2"}`} onCheckedChange={() => tell(toggle)} />}
+          </div>
+        );
+      })}
+    </div>
+  );
+});
+
 /**
  * Files: the top with its volumes and categories, a folder with its path, what it lists and the filter, a selection
  * and one change, each control offered exactly when the rules take it from the owner.
@@ -103,10 +201,9 @@ export function Files({ runtime, alpha }: FilesProps) {
   const { state, cause, can, send } = useMachine(runtime);
   const recent = useRecent(runtime);
   const scan = useScan(runtime);
-  const previewing = usePreview(runtime).state;
-  const [text, setText] = useState("");
+  const previewing = usePreview(runtime, previewCovers).state;
   const [naming, setNaming] = useState<Naming | undefined>(undefined);
-  const [kind, setKind] = useState<Kind | undefined>(undefined);
+  const [draft, setDraft] = useState<FilterDraft>({ text: "", kind: undefined, from: 0 });
   const [filtering, setFiltering] = useState(false);
   const hold = useCallback((held: () => void) => {
     const fiber = runtime.runFork(fileRowHeld(held));
@@ -157,48 +254,10 @@ export function Files({ runtime, alpha }: FilesProps) {
   const primary = state.volumes[0];
   const place = state.inCategory ? category : state.trail.length === 1 && state.trail[0] === primary?.id ? "All files" : label(state.trail.at(-1) ?? 0);
   const title = selecting ? `${marks.size} selected` : atTop ? "Files" : (place ?? "Files");
-  const wanted: Filter = { ...everything, text: text.trim(), kind: kind ?? "Other", anyKind: kind === undefined };
-  const today = new Date(runtime.runSync(Effect.flatMap(Time, (time) => time.latest())));
-  const parentOf = (item: Item) => {
-    const spot = runtime.runSync(Effect.flatMap(Handles, (handles) => handles.spot(item.id)));
-    return Option.map(spot, ({ path }) => parentPath(path));
-  };
+  const day = startOfDay(runtime.runSync(Effect.flatMap(Time, (time) => time.latest())));
   const location = (item: Item) => {
-    const folder = Option.getOrElse(parentOf(item), () => "");
+    const folder = Option.getOrElse(parentOf(runtime, item), () => "");
     return folderLocation(label(item.volume), folder);
-  };
-  const summary = (item: Item, showFolder: boolean) => {
-    if (item.kind === "Folder") return itemCount(item.children);
-    const folder = showFolder ? Option.map(parentOf(item), (path) => path || label(item.volume)) : Option.none();
-    return [sized(item.bytes), changedOn(item.revision, today), Option.getOrUndefined(folder)].filter(Boolean).join(" · ");
-  };
-  const row = (item: Item) => {
-    const toggle = { type: "toggle", target: item.id } as const;
-    const open = item.kind === "Folder" ? ({ type: "openFolder", target: item.id } as const) : ({ type: "view", file: item } as const);
-    const selectable = owner(toggle);
-    const selected = marks.has(item.id);
-    const { icon: Icon, name: kind } = kindOf(item);
-    const detail = summary(item, state.inCategory && state.category !== "Download");
-    const action = selecting ? toggle : open;
-    const onClick = owner(action) ? () => tell(action) : undefined;
-    return (
-      <div key={item.id} className={cn("group relative min-w-0", !grid && "[contain-intrinsic-size:auto_4rem] [content-visibility:auto] focus-within:[content-visibility:visible]")}>
-        <FilesRow
-          layout={grid ? "tile" : "row"}
-          aria-label={item.name}
-          aria-description={[kind, detail].filter(Boolean).join(" · ")}
-          name={item.name}
-          detail={detail}
-          icon={<Icon />}
-          chosen={selecting ? selected : undefined}
-          disabled={!onClick}
-          onClick={onClick}
-          hold={hold}
-          onHold={selectable ? () => void runtime.runPromise(selectListedFile(item.id)) : undefined}
-        />
-        {selectable && !selecting && <Checkbox aria-label={`Select ${item.name}`} checked={false} className={`pointer-events-none absolute right-3 min-h-6 min-w-6 rounded-full opacity-0 group-hover:pointer-events-auto group-hover:opacity-100 focus-visible:pointer-events-auto focus-visible:opacity-100 ${grid ? "top-3" : "top-1/2 -translate-y-1/2"}`} onCheckedChange={() => tell(toggle)} />}
-      </div>
-    );
   };
   const { change } = state;
   const ended = change.attempt.outcome;
@@ -208,7 +267,7 @@ export function Files({ runtime, alpha }: FilesProps) {
     : naming.place === placeKey || (atTop && primary !== undefined && naming.place === String(primary.id)) ? naming
     : undefined;
   const changeLayout = { type: "showAs", layout: grid ? "Rows" : "Grid" } as const;
-  const showFilter = owner({ type: "searchFor", wanted });
+  const showFilter = owner({ type: "searchFor", wanted: everything });
   const refresh = owner({ type: "refresh" });
   const rootFolder = atTop && primary ? { type: "openVolume", target: primary.id } as const : undefined;
   const makeFolder = rootFolder ? owner(rootFolder) : owner({ type: "begin", work: "NewFolder", name: unnamed });
@@ -236,7 +295,7 @@ export function Files({ runtime, alpha }: FilesProps) {
   const canDetails = firstPicked !== undefined && picked.length === 1 && owner({ type: "showDetails", target: firstPicked.id });
   return (
     <section aria-label="Files" className={cn("relative flex min-h-0 flex-1 flex-col", launcherTop)}>
-      <div key={atTop ? "top" : "folder"} inert={previewing !== undefined && showingPreview(previewing)} className={cn("flex min-h-0 flex-1 flex-col", !atTop && "motion-safe:animate-rise")}>
+      <div key={atTop ? "top" : "folder"} inert={previewing} className={cn("flex min-h-0 flex-1 flex-col", !atTop && "motion-safe:animate-rise")}>
         <AppHeader title={title} detail={selecting || !atTop} className={cn(selecting || !atTop ? cn("[&>h1]:ms-1.5 in-data-[alpha-title-row]:[&>h1]:ms-0", launcherInnerHeader) : launcherFirstHeader, selecting && "[&>h1]:font-display [&>h1]:text-2xl [&>h1]:font-light")} leading={selecting && (choosing || owner({ type: "cancelSelection" })) ? <Button variant="ghost" size="icon" aria-label="Cancel" onClick={endChoosing}><X /></Button> : atTop ? firstBack : back}>
           {selecting && canDetails && <Button variant="ghost" size="icon" aria-label="Details" onClick={() => tell({ type: "showDetails", target: firstPicked.id })}><Info /></Button>}
           {selecting && owner({ type: "selectAll" }) && <Button variant="ghost" className="h-11 px-3" onClick={() => tell({ type: "selectAll" })}>Select all</Button>}
@@ -256,7 +315,7 @@ export function Files({ runtime, alpha }: FilesProps) {
                   </MenuItem>
                 ))}
                 {!atTop && canChoose && <MenuItem className={sortRow} onSelect={() => setChoosingAt(here)}><Check className="size-5" /><span className="min-w-0 flex-1">Select</span></MenuItem>}
-                {showFilter && <MenuItem className={atTop ? topRow : optionRow} onSelect={() => { setText(state.search.filter.text); setKind(state.search.filter.anyKind ? undefined : state.search.filter.kind); setFiltering(true); }}>{!atTop && <Search />}Filter files</MenuItem>}
+                {showFilter && <MenuItem className={atTop ? topRow : optionRow} onSelect={() => { setDraft((was) => ({ text: state.search.filter.text, kind: state.search.filter.anyKind ? undefined : state.search.filter.kind, from: was.from + 1 })); setFiltering(true); }}>{!atTop && <Search />}Filter files</MenuItem>}
                 {refresh && <MenuItem className={atTop ? topRow : optionRow} onSelect={() => tell({ type: "refresh" })}>{!atTop && <RefreshCw />}Refresh</MenuItem>}
                 {showStorage && <MenuItem className={optionRow} onSelect={() => tell({ type: "openTop" })}><HardDrive />Browse storage</MenuItem>}
               </MenuContent>
@@ -273,18 +332,7 @@ export function Files({ runtime, alpha }: FilesProps) {
             })}
           </nav>
         )}
-        {filtering && showFilter && (
-          <form className="flex shrink-0 flex-col gap-2 px-4 pb-2" onSubmit={(event) => { event.preventDefault(); tell({ type: "searchFor", wanted }); }}>
-            <div className="flex gap-2">
-              <SearchField aria-label="Filter" value={text} onValueChange={setText} className="flex-1" />
-              <Button type="submit" variant="outline">Filter</Button>
-              <Button type="button" variant="ghost" size="icon" aria-label="Close filter controls" onClick={() => setFiltering(false)}><X /></Button>
-            </div>
-            <div role="group" aria-label="Kind" className="flex flex-wrap gap-1">
-              {kinds.map(([one, name]) => <Chip key={name} pressed={kind === one} onPressedChange={() => setKind(one)}>{name}</Chip>)}
-            </div>
-          </form>
-        )}
+        {filtering && showFilter && <FilterForm key={draft.from} draft={draft} search={(wanted) => tell({ type: "searchFor", wanted })} close={() => setFiltering(false)} />}
         <div className={cn("min-h-0 flex-1 touch-pan-y overflow-y-auto px-2", selecting ? "pb-[calc(--spacing(24)+max(var(--alpha-dock-overlap,5.75rem),var(--alpha-safe-bottom,0px)))]" : dockClearance)}>
           <div className="mb-2 flex flex-col gap-2 empty:hidden">
             {state.missing && <Alert variant="warn">That folder is no longer there</Alert>}
@@ -294,7 +342,7 @@ export function Files({ runtime, alpha }: FilesProps) {
           </div>
           {looked !== "NoFilter" && (
             <div className="flex flex-col gap-2">
-              <div className="px-2"><Chip onClear={owner({ type: "clearFilter" }) ? () => { tell({ type: "clearFilter" }); setText(""); setKind(undefined); } : undefined} clearLabel="Clear the filter" className="h-9 max-w-full gap-1.5 pr-1 pl-3.5 text-sm font-semibold">
+              <div className="px-2"><Chip onClear={owner({ type: "clearFilter" }) ? () => { tell({ type: "clearFilter" }); setDraft((was) => ({ text: "", kind: undefined, from: was.from + 1 })); } : undefined} clearLabel="Clear the filter" className="h-9 max-w-full gap-1.5 pr-1 pl-3.5 text-sm font-semibold">
                 {[state.search.filter.text === "" ? "" : `“${state.search.filter.text}”`, state.search.filter.anyKind ? "" : kinds.find(([one]) => one === state.search.filter.kind)?.[1] ?? "", dateRange(state.search.filter), looked === "Found" ? `${state.search.hits.length}${state.search.complete ? "" : "+"}` : ""].filter(Boolean).join(" · ") || "Everything"}
               </Chip></div>
               {looked === "Looking" && <p role="status" className="px-6 py-2 text-sm text-muted-foreground">Searching…</p>}
@@ -306,7 +354,7 @@ export function Files({ runtime, alpha }: FilesProps) {
                 <div role="group" aria-label="Found">
                   {state.search.hits.map((hit) => {
                     const { icon: Icon, name: kind } = kindOf(hit);
-                    const detail = summary(hit, true);
+                    const detail = summaryOf(runtime, hit, true, new Date(day));
                     return <FilesRow key={hit.id} aria-label={hit.name} aria-description={[kind, detail].filter(Boolean).join(" · ")} name={hit.name} icon={<Icon />} detail={detail} disabled={!owner({ type: "view", file: hit })} onClick={() => tell({ type: "view", file: hit })} />;
                   })}
                 </div>
@@ -332,7 +380,7 @@ export function Files({ runtime, alpha }: FilesProps) {
                   })}
                 </div>
               )}
-              {!groupedCategory && sorted.length > 0 && <div role="group" aria-label="Listed" className={grid ? "grid grid-cols-3 gap-2" : undefined}>{sorted.map(row)}</div>}
+              {!groupedCategory && sorted.length > 0 && <Listing runtime={runtime} state={state} sorted={sorted} marks={marks} selecting={selecting} day={day} can={can} send={send} hold={hold} />}
             </>
           ))}
         </div>
@@ -342,7 +390,7 @@ export function Files({ runtime, alpha }: FilesProps) {
         )}
       </div>
       <FileLayers state={state} destination={destination} onMoved={() => setDestination("move")} picked={picked} naming={activeNaming} setNaming={setNaming} owner={owner} tell={tell} label={label} location={location} />
-      <Preview runtime={runtime} today={today} />
+      <Preview runtime={runtime} day={day} />
       {scanner}
     </section>
   );

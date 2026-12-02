@@ -3,14 +3,15 @@ import type { TelephonyCallLogEntry } from "@elizaos/os-bridges";
 import { Alert, Button, Chip, Input, Spinner, Tabs, TabsContent, cn, focusRing } from "@repo/ui";
 import { Effect, type ManagedRuntime } from "effect";
 import { Phone as Handset } from "lucide-react";
-import { memo, useCallback, useRef } from "react";
+import { memo, useCallback, useMemo, useRef } from "react";
 import { Machine as PhoneMachine, type Tab } from "../../gen/app__phone.effect.vibe";
 import { dialable, historyFailed, logNeeded, noCalls, noMatchingCalls } from "../../gen/app__phone.ts";
 import { useMachine as usePhone } from "../../gen/app__phone.react.ts";
 import type { Machine as VoicemailMachine } from "../../gen/app__phone__voicemail.effect.vibe";
 import { useMachine as useVoicemail } from "../../gen/app__phone__voicemail.react.ts";
 import { useMachine as useShell } from "../../gen/app__shell.react.ts";
-import type { Alpha } from "../runtime/ui.tsx";
+import { type Shell, enabled } from "../../gen/app__shell.ts";
+import { type Alpha, shallow, useStore, useTyped } from "../runtime/ui.tsx";
 import { useFirstPageBack } from "../shell/ui.tsx";
 import { Time } from "../runtime/index.vibe";
 import { Dialer, type Dialing, keypadDigits } from "./phone.vibe";
@@ -31,10 +32,11 @@ const keys = [["1", ""], ["2", "ABC"], ["3", "DEF"], ["4", "GHI"], ["5", "JKL"],
 const missed = new Set(["missed", "rejected", "blocked"]);
 const contacts = { type: "openView", view: "Contacts" } as const;
 const stagedContacts = { type: "openCommsView", view: "Contacts" } as const;
+const shellOf = (shell: Shell | undefined) => shell && { sheet: shell.assistant === "Sheet", contacts: enabled(shell, contacts) };
 
-const RecentRow = memo(function RecentRow({ row, now, enabled, call, first }: {
+const RecentRow = memo(function RecentRow({ row, date, enabled, call, first }: {
   row: TelephonyCallLogEntry;
-  now: number;
+  date: string;
   enabled: boolean;
   call: (number: string) => void;
   first: boolean;
@@ -44,11 +46,10 @@ const RecentRow = memo(function RecentRow({ row, now, enabled, call, first }: {
   const outgoing = row.type === "outgoing";
   const Icon = outgoing ? CallOut : CallIn;
   const direction = took ? "missed" : outgoing ? "outgoing" : "incoming";
-  const date = shortWhen(row.date, now);
   const label = `${row.number ? "Call " : ""}${title}`;
   return (
     <button type="button" disabled={!enabled} aria-label={label} aria-description={`${direction} ${date}`} data-alpha-stage-last={first || undefined}
-      className={cn(focusRing, "flex min-h-16 w-full items-center gap-3 px-5 py-2 text-left focus-visible:-outline-offset-focus disabled:cursor-default")}
+      className={cn(focusRing, "flex min-h-16 w-full items-center gap-3 px-5 py-2 text-left [contain-intrinsic-size:auto_4rem] [content-visibility:auto] focus-visible:-outline-offset-focus disabled:cursor-default")}
       onClick={() => call(row.number)}>
       <CallAvatar name={title} />
       <span className="flex min-w-0 flex-1 flex-col gap-0.5">
@@ -62,7 +63,7 @@ const RecentRow = memo(function RecentRow({ row, now, enabled, call, first }: {
 /** Phone's icon tabs, recent calls and the owner's dial keypad. Calls are accepted by Android. @model spec/app/phone/index.md */
 export function Phone({ runtime, alpha }: PhoneProps) {
   const phone = usePhone(runtime);
-  const shell = useShell(runtime);
+  const shell = useShell(runtime, shellOf, shallow);
   const firstPageBack = useFirstPageBack(alpha);
   const voicemail = useVoicemail(runtime).state;
   const zeroDownRef = useRef<number | undefined>(undefined);
@@ -70,20 +71,20 @@ export function Phone({ runtime, alpha }: PhoneProps) {
   const dialRecent = useCallback((number: string) => {
     void runtime.runPromiseExit(Effect.flatMap(PhoneMachine, (machine) => machine.send({ type: "dialRecent", number })));
   }, [runtime]);
-  if (phone.cause) return <Alert variant="destructive" className="m-4">Alpha could not open Phone</Alert>;
   const { state, can, send } = phone;
-  if (!state) return null;
-  const dialer = runtime.runSync(Effect.flatMap(Dialer, (held) => held.get()));
-  const now = runtime.runSync(Effect.flatMap(Time, (time) => time.latest()));
+  const dialer = useStore(useMemo(() => runtime.runSync(Effect.map(Dialer, (held) => held.dialing)), [runtime]));
   const set = (change: Partial<Dialing>) => runtime.runSync(Effect.flatMap(Dialer, (held) => held.set(change)));
   const edit = (number: string) => {
     const digits = keypadDigits(number);
     const event = { type: "editNumber", digits: digits.length, typed: judge(digits) } as const;
-    if (can(event)) {
-      set({ digits });
-      void send(event);
-    }
+    if (!can(event)) return;
+    set({ digits });
+    return send(event);
   };
+  const [typedDigits, typeDigits] = useTyped(dialer.digits, edit);
+  if (phone.cause) return <Alert variant="destructive" className="m-4">Alpha could not open Phone</Alert>;
+  if (!state) return null;
+  const now = runtime.runSync(Effect.flatMap(Time, (time) => time.latest()));
   const changeDigit = (key?: string) => {
     const current = runtime.runSync(Effect.flatMap(Dialer, (held) => held.get())).digits;
     const digits = key === undefined ? current.slice(0, -1) : current + key;
@@ -111,12 +112,12 @@ export function Phone({ runtime, alpha }: PhoneProps) {
   };
   const match = { type: "dialMatched", number: dialer.matchedNumber } as const;
   const waiting = state.dial.status === "Loading";
-  const sheet = shell.state?.assistant === "Sheet";
+  const sheet = shell.state?.sheet ?? false;
   const rows = state.rows > 0 ? dialer.rows : [];
   return (
     <section aria-label="Phone" data-alpha-phone="" className="flex min-h-0 flex-1 flex-col">
       <Tabs value={state.tab} onValueChange={select} className="min-h-0 flex-1 gap-0">
-        <PhoneTabs title={state.tab} contacts={shell.can(contacts)} voicemail={state.voicemail} unheard={(voicemail?.unheard ?? 0) > 0}
+        <PhoneTabs title={state.tab} contacts={shell.state?.contacts ?? false} voicemail={state.voicemail} unheard={(voicemail?.unheard ?? 0) > 0}
           onBack={firstPageBack ? () => void alpha.back() : undefined} />
         {state.failedDial && <p role="status" className="mx-6 mb-2 text-center text-sm text-muted-foreground">Couldn’t open the dialer</p>}
         {state.unsureDial && <p role="status" className="mx-6 mb-2 text-center text-sm text-muted-foreground">Alpha cannot tell whether the call started</p>}
@@ -135,13 +136,13 @@ export function Phone({ runtime, alpha }: PhoneProps) {
           {noCalls(state) && <p role="status" className="m-5 text-center text-muted-foreground">{noMatchingCalls(state) ? "No matching calls" : state.chip === "MissedCalls" ? "No missed calls" : "No recent calls."}</p>}
           {state.chip === "MissedCalls" && can({ type: "pickChip", chip: "AllCalls" }) && <div className="px-4 pb-2"><Chip clearLabel="Show all calls" onClear={() => void send({ type: "pickChip", chip: "AllCalls" })}>Missed</Chip></div>}
           {rows.length > 0 && <div role="group" aria-label="Recent calls">{rows.map((row, index) => <RecentRow key={row.id} row={row}
-            now={now} enabled={can({ type: "dialRecent", number: row.number })} call={dialRecent} first={index === 0} />)}</div>}
+            date={shortWhen(row.date, now)} enabled={can({ type: "dialRecent", number: row.number })} call={dialRecent} first={index === 0} />)}</div>}
         </TabsContent>
         <TabsContent value="Keypad" data-alpha-phone-keypad="" className={cn("min-h-0 flex-1 overflow-y-auto rounded-none", sheet && "touch-pan-y overscroll-contain")}>
           <div className={cn("mx-auto flex min-h-full max-w-103 flex-col [--dial-key:clamp(3rem,18.93vw,4.875rem)]", sheet ? "h-full pb-5" : "pb-3.5")}>
             <div className={cn("flex flex-col items-center justify-center gap-1.5 px-6 py-1", sheet ? "min-h-18 flex-none" : "min-h-20 flex-1")}>
               <Input type="tel" inputMode="none" autoComplete="off" maxLength={40} aria-label="Phone number" data-alpha-phone-number=""
-                value={dialer.digits} onChange={(event) => edit(event.currentTarget.value)} disabled={waiting}
+                value={typedDigits} onChange={(event) => typeDigits(keypadDigits(event.currentTarget.value))} disabled={waiting}
                 className="h-11 rounded-none border-0 bg-transparent px-0.5 py-px text-center text-keypad-number font-medium tabular-nums shadow-none" />
               {state.matched && dialer.matched !== "" && (
                 <Button size="icon" variant="secondary" className="w-auto max-w-full gap-2 px-3.5 text-base font-normal" aria-label={`Call ${dialer.matched}`}

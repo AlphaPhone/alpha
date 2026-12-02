@@ -2,11 +2,12 @@
 import { Banner, Button, Card, ConfirmDialog, EmptyState, ListGroup, ListRow, SearchField, Sheet, SheetContent, Spinner, StatusDot } from "@repo/ui";
 import { Effect } from "effect";
 import { KeyRound, Lock, Plus, RefreshCw, ShieldAlert, Unlock, X } from "lucide-react";
-import { useMemo, useSyncExternalStore } from "react";
+import { useMemo } from "react";
+import { type Vault, enabled } from "../../gen/app__passwords.ts";
 import { useMachine as usePasswords } from "../../gen/app__passwords.react.ts";
 import { useMachine as useLayers } from "../../gen/app__shell__layers.react.ts";
-import { listed, top } from "../../gen/app__shell__layers.ts";
-import type { Resident, Shown } from "../runtime/ui.tsx";
+import { type Layers, listed, top } from "../../gen/app__shell__layers.ts";
+import { type Resident, type Shown, useStore, useTyped } from "../runtime/ui.tsx";
 import { EntryEditor } from "./EntryEditor.tsx";
 import { PasswordVault, matchingPasswords, passwordsLayer } from "./passwords.vibe";
 
@@ -29,12 +30,24 @@ const serviceLabel: Record<string, string> = {
   NoService: "No autofill service selected",
 };
 
+/** Where the Password manager's sheet is: undefined while it is not listed, true on top, false under another layer. */
+const passwordsAt = (layers: Layers | undefined) => layers === undefined || !listed(layers, passwordsLayer) ? undefined : top(layers).id === passwordsLayer;
+
+/** The site the Browser asks to fill, while the rules let it be filled; 0 while there is none. */
+const fillable = (vault: Vault | undefined) => vault !== undefined && enabled(vault, { type: "fill", origin: vault.field }) ? vault.field : 0;
+
+const useVault = (runtime: Shown<Resident>["runtime"]) => useMemo(() => runtime.runSync(Effect.flatMap(PasswordVault, (found) => Effect.succeed(found))), [runtime]);
+
 type PasswordsHook = ReturnType<typeof usePasswords>;
 
 function PasswordsBody({ runtime, machine }: { runtime: Shown<Resident>["runtime"]; machine: PasswordsHook }) {
   const { state, can, send } = machine;
-  const vault = useMemo(() => runtime.runSync(Effect.flatMap(PasswordVault, (found) => Effect.succeed(found))), [runtime]);
-  const snap = useSyncExternalStore((listener) => vault.subscribe(listener), () => vault.snapshot(), () => vault.snapshot());
+  const vault = useVault(runtime);
+  const snap = useStore(vault);
+  const [query, search] = useTyped(state?.query ?? "", (typed) => {
+    const asked = { type: "search", query: typed } as const;
+    return can(asked) ? send(asked) : undefined;
+  });
   if (!state) return null;
 
   const shownNotice = noticeText[state.notice];
@@ -132,8 +145,8 @@ function PasswordsBody({ runtime, machine }: { runtime: Shown<Resident>["runtime
             <>
               <SearchField
                 aria-label="Search passwords"
-                value={state.query}
-                onValueChange={(query) => { if (can({ type: "search", query })) void send({ type: "search", query }); }}
+                value={query}
+                onValueChange={search}
                 placeholder="Search passwords"
               />
               {state.count === 0 ? (
@@ -184,50 +197,51 @@ function PasswordsBody({ runtime, machine }: { runtime: Shown<Resident>["runtime
 
 /** Browser autofill bar offered strictly for the focused site's saved credentials. */
 export function AutofillPrompt({ runtime }: { runtime: Shown<Resident>["runtime"] }) {
-  const { state, can, send } = usePasswords(runtime);
-  const vault = useMemo(() => runtime.runSync(Effect.flatMap(PasswordVault, (found) => Effect.succeed(found))), [runtime]);
-  const snap = useSyncExternalStore((listener) => vault.subscribe(listener), () => vault.snapshot(), () => vault.snapshot());
-  if (!state || !state.browserFill || state.field === 0 || !state.foreground) return null;
-  const origin = state.field;
-  const host = snap.origins.get(origin) ?? `site #${origin}`;
-  const fillEv = { type: "fill", origin } as const;
-  if (!can(fillEv)) return null;
+  const { state: origin, send } = usePasswords(runtime, fillable);
+  return origin === 0 ? null : <AutofillBar runtime={runtime} origin={origin} onFill={() => void send({ type: "fill", origin })} />;
+}
+
+function AutofillBar({ runtime, origin, onFill }: { runtime: Shown<Resident>["runtime"]; origin: number; onFill: () => void }) {
+  const host = useStore(useVault(runtime)).origins.get(origin) ?? `site #${origin}`;
   return (
     <div role="region" aria-label="Password autofill" className="fixed inset-x-4 bottom-20 z-toast flex items-center justify-between gap-3 rounded-tile bg-card px-4 py-3 text-card-foreground shadow-md">
       <div className="flex items-center gap-2">
         <KeyRound className="size-4 text-primary" aria-hidden />
         <span className="text-sm">Fill password for {host}</span>
       </div>
-      <Button variant="primary" size="sm" onClick={() => void send(fillEv)}>Fill password</Button>
+      <Button variant="primary" size="sm" onClick={onFill}>Fill password</Button>
     </div>
+  );
+}
+
+/** The Password manager's sheet, once the vault's pages have a state to show. */
+function PasswordsSheet({ runtime, isTop, onClose }: { runtime: Shown<Resident>["runtime"]; isTop: boolean; onClose: () => void }) {
+  const machine = usePasswords(runtime);
+  if (!machine.state) return null;
+  return (
+    <Sheet open={isTop} onOpenChange={(open) => { if (!open) onClose(); }}>
+      <SheetContent
+        title="Password manager"
+        className="max-h-dvh max-w-105 gap-3 overflow-y-auto bg-background px-6 pt-8 pb-7 text-foreground"
+        actions={<Button variant="secondary" onClick={onClose}>Done</Button>}
+      >
+        <Button variant="ghost" size="icon" aria-label="Close Password manager" className="absolute top-6 right-5 size-10" onClick={onClose}>
+          <X />
+        </Button>
+        <PasswordsBody runtime={runtime} machine={machine} />
+      </SheetContent>
+    </Sheet>
   );
 }
 
 /** Overlay area for the Password Manager sheet and Browser autofill prompt. */
 export function PasswordsOverlay({ runtime }: Shown<Resident>) {
-  const layers = useLayers(runtime);
-  const passwordsMachine = usePasswords(runtime);
-  const isListed = layers.state ? listed(layers.state, passwordsLayer) : false;
-  const isTop = layers.state ? top(layers.state).id === passwordsLayer : false;
+  const { state: isTop, can, send } = useLayers(runtime, passwordsAt);
   const closeLayer = { type: "closeLayer", id: passwordsLayer } as const;
-  const onClose = () => { if (layers.can(closeLayer)) void layers.send(closeLayer); };
-
+  const onClose = () => { if (can(closeLayer)) void send(closeLayer); };
   return (
     <>
-      {isListed && passwordsMachine.state ? (
-        <Sheet open={isTop} onOpenChange={(open) => { if (!open) onClose(); }}>
-          <SheetContent
-            title="Password manager"
-            className="max-h-dvh max-w-105 gap-3 overflow-y-auto bg-background px-6 pt-8 pb-7 text-foreground"
-            actions={<Button variant="secondary" onClick={onClose}>Done</Button>}
-          >
-            <Button variant="ghost" size="icon" aria-label="Close Password manager" className="absolute top-6 right-5 size-10" onClick={onClose}>
-              <X />
-            </Button>
-            <PasswordsBody runtime={runtime} machine={passwordsMachine} />
-          </SheetContent>
-        </Sheet>
-      ) : null}
+      {isTop !== undefined ? <PasswordsSheet runtime={runtime} isTop={isTop} onClose={onClose} /> : null}
       <AutofillPrompt runtime={runtime} />
     </>
   );
