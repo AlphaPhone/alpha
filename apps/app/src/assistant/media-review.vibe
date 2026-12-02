@@ -308,12 +308,12 @@ function reviewFromReply(proposal: Proposal, opened: Session, actions: ReadonlyM
   return proposal.payload.requestMessageId === undefined && actions.get(proposal.id) === "Review" && fromThisEnrollment(proposal, opened)
 }
 
-/** Whether `type` opens at once as the owner asked: a page while `atOnce`, the owner's preferences letting Alpha act on the web without asking, and always the keypad and the new-contact form the owner finishes. */
+/** Whether `type` opens at once as the owner asked: a page while `atOnce`, the owner's preferences letting Alpha act on the web without asking, and always the keypad, the new-contact form and the new-event form the owner finishes. */
 function opensAtOnceAsAsked(type: DeviceOperation["type"] | undefined, atOnce: boolean): boolean {
   return type === "browser_navigate" ? atOnce : type === "phone_keypad" || type === "contact_create" || type === "calendar_create_local"
 }
 
-/** The reply to `message` offered this page, keypad or new-contact form as asked by the owner's message, to open at once on this enrollment. */
+/** The reply to `message` offered this page, keypad, new-contact or new-event form as asked by the owner's message, to open at once on this enrollment. */
 function askedOpen(proposal: Proposal, opened: Session, message: string, actions: ReadonlyMap<string, ReplyAction>, at: number, atOnce: boolean): boolean {
   const expires = Date.parse(proposal.expiresAt)
   return proposal.state === "pending" && proposal.payload.workflow === undefined && Number.isFinite(expires) && expires > at
