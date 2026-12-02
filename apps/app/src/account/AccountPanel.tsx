@@ -7,6 +7,7 @@ import { useMachine as useSession } from "../../gen/app__account__session.react.
 import { useMachine as useSignIn } from "../../gen/app__account__signIn.react.ts";
 import type { AiMode } from "../platform/index.vibe";
 import { untimed } from "../runtime/index.vibe";
+import { useTimed } from "../runtime/ui.tsx";
 import { BillingView } from "./BillingView.tsx";
 import { openBillingOffers } from "./machines.vibe";
 import { GoogleView } from "./GoogleView.tsx";
@@ -14,7 +15,7 @@ import type { Profile } from "./profile.vibe";
 import { ProviderView } from "./ProviderView.tsx";
 import { RecordsView } from "./RecordsView.tsx";
 import { SignInView } from "./SignInView.tsx";
-import { type AccountRuntime, currentMillis, setAccountAiMode, setAccountVoiceMode, useAccountShelf, useAccountTimed } from "./useAccount.ts";
+import { type AccountRuntime, setAccountAiMode, setAccountVoiceMode, useAccountShelf, useAccountTime } from "./useAccount.ts";
 
 const sessionTroubles: Partial<Record<SessionTrouble, string>> = {
   NotStored: "Couldn’t save sign-in",
@@ -63,16 +64,15 @@ export function AccountPanel({
   readonly profile: Profile;
   readonly onRefresh?: () => void;
 }) {
-  const session = useAccountTimed(runtime, useSession);
-  const signIn = useAccountTimed(runtime, useSignIn);
+  const session = useTimed(runtime, useSession);
+  const signIn = useTimed(runtime, useSignIn);
   const shelf = useAccountShelf(runtime);
   const tabsListRef = useRef<HTMLDivElement | null>(null);
 
   const sesState = session.state;
   const sigState = signIn.state;
-  const nowMs = currentMillis(runtime);
   const signedIn = sesState !== undefined && sesState.account > 0 && sesState.known;
-  const showRenew = sesState !== undefined && renewOffered(sesState, nowMs);
+  const showRenew = useAccountTime(runtime, (now) => sesState !== undefined && renewOffered(sesState, now));
   const troubleText = sesState ? sessionTroubles[sesState.trouble] : undefined;
   const beginEvent = { type: "begin", origin: "ByOwner" } as const;
   const localMode = shelf.aiMode === "local";

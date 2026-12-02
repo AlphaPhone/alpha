@@ -1,9 +1,9 @@
-import { type FormEvent, useCallback } from "react";
+import { type FormEvent, useCallback, useState } from "react";
 import { Search, X } from "lucide-react";
 import { Button } from "../Button.tsx";
 
 export type InboxSearchBarProps = {
-  /** What is typed; the parent keeps it. */
+  /** The search the parent holds. What is typed shows over it until the parent's search changes. */
   value: string;
   /** Called with the text as it is typed. */
   onValueChange: (value: string) => void;
@@ -20,8 +20,14 @@ export type InboxSearchBarProps = {
  *
  * @model spec/app/inbox/index.md
  */
-export function InboxSearchBar({ value, onValueChange, onSearch, focusOnOpen = false, onClose }: InboxSearchBarProps) {
+export function InboxSearchBar({ value: held, onValueChange, onSearch, focusOnOpen = false, onClose }: InboxSearchBarProps) {
   const focus = useCallback((field: HTMLInputElement | null) => { if (focusOnOpen) field?.focus(); }, [focusOnOpen]);
+  const [typed, setTyped] = useState({ text: held, over: held });
+  const value = typed.over === held ? typed.text : held;
+  const type = (text: string) => {
+    setTyped({ text, over: held });
+    onValueChange(text);
+  };
   const submit = (event: FormEvent) => {
     event.preventDefault();
     onSearch?.(value.trim());
@@ -30,7 +36,7 @@ export function InboxSearchBar({ value, onValueChange, onSearch, focusOnOpen = f
     <form role="search" aria-label="Search Gmail" onSubmit={submit} className="flex h-12 min-w-0 flex-1 items-center gap-2.5 rounded-panel bg-secondary pr-1 pl-4 text-secondary-foreground">
       <Search aria-hidden className="size-4.5 shrink-0 text-muted-foreground" />
       <input ref={focus} type="search" enterKeyHint="search" aria-label="Search mail" placeholder="Search mail" autoComplete="off" value={value} disabled={!onSearch}
-        onChange={(event) => onValueChange(event.target.value)}
+        onChange={(event) => type(event.target.value)}
         onKeyDown={(event) => {
           if (event.key === "Escape" && onClose) {
             event.preventDefault();
@@ -41,7 +47,7 @@ export function InboxSearchBar({ value, onValueChange, onSearch, focusOnOpen = f
         className="h-11 min-w-0 flex-1 border-0 bg-transparent p-0 text-md text-foreground outline-none placeholder:text-muted-foreground disabled:opacity-50 [&::-webkit-search-cancel-button]:appearance-none [&::-webkit-search-decoration]:appearance-none" />
       <Button type="button" variant="ghost" size="icon" aria-label="Clear search" disabled={!onSearch} className="size-10 min-w-10 [&_svg:not([class*='size-'])]:size-4.5"
         onClick={(event) => {
-          onValueChange("");
+          type("");
           event.currentTarget.parentElement?.querySelector("input")?.focus();
         }}><X /></Button>
     </form>

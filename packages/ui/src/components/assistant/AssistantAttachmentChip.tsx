@@ -28,7 +28,7 @@ const press = cn(focusRing, "relative flex min-h-10.5 min-w-0 items-center gap-1
 export function AssistantAttachmentChip({ attachment, onRemove, onPreview }: AssistantAttachmentChipProps) {
   const Icon = icons[attachment.kind];
   const face = attachment.kind === "image" && attachment.src
-    ? <img src={attachment.src} alt="" className="size-6.5 shrink-0 rounded-box object-cover" />
+    ? <img src={attachment.src} alt="" decoding="async" className="size-6.5 shrink-0 rounded-box object-cover" />
     : <Icon aria-hidden className="size-4 shrink-0" />;
   const label = <span className="truncate text-base">{attachment.name}</span>;
   return (

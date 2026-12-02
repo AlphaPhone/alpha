@@ -1,7 +1,7 @@
 // spec/app/inbox/drafts.md, "Story: Write a message"; spec/app/inbox/drafts.md, "Story: Set a draft aside or discard it"; spec/app/inbox/sending.md, "Story: Send a draft I reviewed"
 import { Button, InboxComposer, InboxDiscardDialog, InboxDraftReview, InboxFileOfferSheet, InboxSuggestionSheet, type InboxNoticeKind, type InboxSendOutcomeProps } from "@repo/ui";
 import { Effect, Exit, type ManagedRuntime } from "effect";
-import { useMemo, useSyncExternalStore } from "react";
+import { useCallback, useMemo, useSyncExternalStore } from "react";
 import { type Mailbox, accessOf } from "../../gen/app__inbox.ts";
 import type { Machine as Writing } from "../../gen/app__inbox__drafts.effect.vibe";
 import { type Composer, flushed, ready } from "../../gen/app__inbox__drafts.ts";
@@ -10,7 +10,7 @@ import { blank, canAttach, mayHaveGone } from "../../gen/app__inbox__letter.ts";
 import type { Machine as Adding } from "../../gen/app__inbox__adding.effect.vibe";
 import type { Refusal } from "../../gen/app__inbox__adding.ts";
 import { useMachine as useAdding } from "../../gen/app__inbox__adding.react.ts";
-import { available } from "../../gen/app__shell.ts";
+import { type Shell as ShellState, available } from "../../gen/app__shell.ts";
 import type { Machine as Shell } from "../../gen/app__shell.effect.vibe";
 import { useMachine as useShell } from "../../gen/app__shell.react.ts";
 import type { Machine as Offering } from "../../gen/app__inbox__suggestion.effect.vibe";
@@ -19,7 +19,7 @@ import { held } from "../../gen/app__inbox__shelf.ts";
 import type { Machine as Changes } from "../../gen/app__inbox__sending.effect.vibe";
 import type { Operations } from "../../gen/app__inbox__sending.ts";
 import { useMachine as useChanges } from "../../gen/app__inbox__sending.react.ts";
-import { useTimed } from "../runtime/ui.tsx";
+import { shallow, useTimed } from "../runtime/ui.tsx";
 import { untimed } from "../runtime/index.vibe";
 import type { Time } from "../runtime/index.vibe";
 import type { Telephony } from "../platform/index.vibe";
@@ -77,11 +77,15 @@ const notices: Partial<Record<Composer["notice"], InboxNoticeKind>> = {
   CopyDeleted: "copyDeleted", CopyNotDeleted: "copyNotDeleted",
 };
 
+const shellOf = (shell: ShellState | undefined) => shell && { route: shell.route, contacts: available(shell, "Contacts") };
+
 const keepingOf = (s: Composer) => (s.unkept ? (s.full ? "full" : "notKept") : s.write.status === "Loading" || s.pending ? "writing" : "kept");
 
 function useLettersStore(runtime: ComposeProps["runtime"]) {
   const store = useMemo(() => runtime.runSync(Effect.flatMap(Letters, (all) => Effect.succeed(all))), [runtime]);
-  useSyncExternalStore((listener) => store.subscribe(listener), () => store.version(), () => store.version());
+  const subscribe = useCallback((listener: () => void) => store.subscribe(listener), [store]);
+  const version = useCallback(() => store.version(), [store]);
+  useSyncExternalStore(subscribe, version, version);
   return store;
 }
 
@@ -95,7 +99,8 @@ export function Compose({ runtime, list }: ComposeProps) {
   const ops = useTimed(runtime, useChanges);
   const adding = useAdding(runtime);
   const lettersStore = useLettersStore(runtime);
-  const shell = useShell(runtime).state;
+  const shell = useShell(runtime, shellOf, shallow).state;
+  const mayUseContacts = shell?.contacts ?? false;
   const account = state?.letter.account;
   const recent = useMemo(() => list.selected.account === account
     ? correspondents(runtime.runSync(Mail).shown(list))
@@ -113,7 +118,6 @@ export function Compose({ runtime, list }: ComposeProps) {
   const contactTicket = contactState.people.ticket;
   const closeContacts = { type: "closePeople" } as const;
   const morePeople = { type: "morePeople", draft } as const;
-  const mayUseContacts = shell !== undefined && available(shell, "Contacts");
   const write = { type: "write", now: untimed } as const;
   const change = (next: Partial<Words>) => {
     if (!can(write, "Owner")) return;

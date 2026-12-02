@@ -198,6 +198,12 @@ export effect function editHome(input: HomeEditInput, route: number, beside: boo
   return accepted
 }
 
+/** Start editing Home from a long press on a tile, at the route Home was drawn under, over the shell as it is now. */
+export effect function beginHomeEditing(route: number, beside: boolean) {
+  const shell = try (try Shell.Machine).get()
+  return try editHome({ type: "beginEditing", shell, beside }, route, beside)
+}
+
 // spec/app/home/index.md, "Back closes one layer of Home's own: Add to Home, then editing; Done ends editing"
 export effect function finishHomeEditing() {
   return try contained((try Home.Machine).send({ type: "done" }, owner), "ending Home editing")

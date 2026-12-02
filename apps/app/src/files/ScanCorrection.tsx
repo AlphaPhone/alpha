@@ -28,7 +28,7 @@ export function ScanCorrection({ runtime }: Pick<Shown<Runtime>, "runtime">) {
   const { state, can, send } = useMachine(runtime);
   const assetsShelf = runtime.runSync(Effect.flatMap(ScanAssets, (assets) => assets.version()));
   useSyncExternalStore(assetsShelf.subscribe, assetsShelf.snapshot, assetsShelf.snapshot);
-  const [drag, setDrag] = useState<{ image: number; point: number; corner: ScanCorner } | undefined>();
+  const [drag, setDrag] = useState<{ image: number; point: number; corner: ScanCorner; box: DOMRect | undefined } | undefined>();
   if (!state?.image) return null;
   const image = state.image;
   const page = runtime.runSync(Effect.flatMap(ScanAssets, (assets) => assets.read(image)));
@@ -39,8 +39,7 @@ export function ScanCorrection({ runtime }: Pick<Shown<Runtime>, "runtime">) {
   const canCancel = can({ type: "cancel" }, "Owner");
   const canRetry = can({ type: "tryAgain" }, "Owner");
   const apply = (next: typeof draft) => { if (canMove) void runtime.runPromiseExit(setScanOutline(image, next)); };
-  const place = (event: PointerEvent<HTMLButtonElement>): ScanCorner | undefined => {
-    const box = event.currentTarget.parentElement?.getBoundingClientRect();
+  const place = (event: PointerEvent<HTMLButtonElement>, box: DOMRect | undefined): ScanCorner | undefined => {
     if (!box?.width || !box.height) return undefined;
     return unrotated((event.clientX - box.left) / box.width, (event.clientY - box.top) / box.height, draft.turns);
   };
@@ -70,17 +69,18 @@ export function ScanCorrection({ runtime }: Pick<Shown<Runtime>, "runtime">) {
                   onPointerDown={(event) => {
                     if (!canMove) return;
                     try { event.currentTarget.setPointerCapture?.(event.pointerId); } catch (cause) { void cause; }
-                    setDrag({ image, point, corner: { x, y } });
+                    setDrag({ image, point, corner: { x, y }, box: event.currentTarget.parentElement?.getBoundingClientRect() });
                   }}
                   onPointerMove={(event) => {
-                    const corner = place(event);
-                    if (drag?.image === image && drag.point === point && corner) setDrag({ image, point, corner });
+                    if (drag?.image !== image || drag.point !== point) return;
+                    const corner = place(event, drag.box);
+                    if (corner) setDrag({ ...drag, corner });
                   }}
                   onPointerCancel={() => setDrag(undefined)}
                   onLostPointerCapture={() => setDrag(undefined)}
                   onPointerUp={(event) => {
                     if (drag?.image !== image || drag.point !== point) return;
-                    const corner = place(event);
+                    const corner = place(event, drag.box);
                     setDrag(undefined);
                     if (corner) apply({ ...draft, corners: moved(draft.corners, point, corner) });
                   }}

@@ -5,6 +5,7 @@ import react from "@eslint-react/eslint-plugin"
 import tailwind from "eslint-plugin-better-tailwindcss"
 import boundaries from "eslint-plugin-boundaries"
 import reactHooks from "eslint-plugin-react-hooks"
+import refresh from "eslint-plugin-react-refresh"
 import { defineConfig, globalIgnores } from "eslint/config"
 import tseslint from "typescript-eslint"
 import vibelang from "vibelang/eslint"
@@ -201,6 +202,11 @@ export default withWorkspaceBarrels(defineConfig(
     ignores: ["vibestack/studio/src/page/**"],
     rules: { "no-restricted-imports": ["error", noReact] },
   },
+  ...(Array.isArray(refresh.configs.vite) ? refresh.configs.vite : [refresh.configs.vite]).map((entry) => ({
+    ...entry,
+    files: ["vibestack/studio/src/page/**/*.tsx"],
+    ignores: ["**/test/**"],
+  })),
   // eslint-plugin-react-hooks owns the rules both plugins ship; @eslint-react adds the rest.
   {
     files: ["**/*.tsx"],

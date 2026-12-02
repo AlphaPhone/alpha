@@ -17,6 +17,10 @@ export const meta: ComponentMeta<ReactionBarProps> = {
   examples: {
     "Empty with add": { reactions: [], onAdd },
     Disabled: { disabled: true },
+    "With wire value": {
+      reactions: [{ value: "white_check_mark", emoji: "✅", count: 2, reacted: false, label: "white check mark" }],
+      onToggle,
+    },
   },
   play: {
     Default: async ({ canvasElement }: { canvasElement: HTMLElement }) => {
@@ -28,6 +32,12 @@ export const meta: ComponentMeta<ReactionBarProps> = {
       await userEvent.click(thumbs);
       await userEvent.click(canvas.getByRole("button", { name: "Add reaction" }));
       await expect([onToggle.mock.calls, onAdd.mock.calls.length]).toEqual([[["👍"]], 1]);
+    },
+    "With wire value": async ({ canvasElement }: { canvasElement: HTMLElement }) => {
+      onToggle.mockClear();
+      const canvas = within(canvasElement);
+      await userEvent.click(canvas.getByRole("button", { name: "white check mark, 2" }));
+      await expect(onToggle.mock.calls).toEqual([["white_check_mark"]]);
     },
   },
 };

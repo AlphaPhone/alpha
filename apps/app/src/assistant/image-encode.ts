@@ -35,8 +35,8 @@ async function decodeImage(blob: Blob): Promise<DecodedImage | undefined> {
   }
 }
 
-/** Constrain a selected image to a JPEG the resident can accept. */
-export async function reencodeImage(blob: Blob, edges: readonly number[], qualities: readonly number[], cap: number): Promise<string | undefined> {
+/** Constrain a selected image to a JPEG the resident can accept: one whose base64 payload is at most `cap` long. */
+export async function reencodeImage(blob: Blob, edges: readonly number[], qualities: readonly number[], cap: number): Promise<Blob | undefined> {
   const decoded = await decodeImage(blob);
   if (!decoded) return undefined;
   try {
@@ -48,11 +48,7 @@ export async function reencodeImage(blob: Blob, edges: readonly number[], qualit
       context.drawImage(decoded.source, 0, 0, canvas.width, canvas.height);
       for (const quality of qualities) {
         const encoded = await canvas.convertToBlob({ type: "image/jpeg", quality: quality / 100 });
-        if (Math.ceil(encoded.size / 3) * 4 > cap) continue;
-        const bytes = new Uint8Array(await encoded.arrayBuffer());
-        let binary = "";
-        for (let at = 0; at < bytes.length; at += 32768) binary += String.fromCharCode(...bytes.subarray(at, at + 32768));
-        return btoa(binary);
+        if (Math.ceil(encoded.size / 3) * 4 <= cap) return encoded;
       }
     }
     return undefined;

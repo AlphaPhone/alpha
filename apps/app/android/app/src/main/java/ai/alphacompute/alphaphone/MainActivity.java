@@ -259,7 +259,7 @@ public class MainActivity extends BridgeActivity {
     return Bitmap.createBitmap(new int[] { Color.BLACK }, 1, 1, Bitmap.Config.ARGB_8888);
    }
   });
-  AlphaDevicePlugin.applyTextScale(this);
+  page.getSettings().setTextZoom(AlphaDevicePlugin.effectiveTextZoom(this, 100));
   followWindowInsets();
   getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
    @Override public void handleOnBackPressed() {

@@ -17,6 +17,7 @@ import type { Machine as ShareMachine } from "../../gen/app__browser__share.effe
 import type { Machine as SiteMachine } from "../../gen/app__browser__site.effect.vibe";
 import { useMachine as useShare } from "../../gen/app__browser__share.react.ts";
 import { useMachine as useShell } from "../../gen/app__shell.react.ts";
+import type { Shell as ShellState } from "../../gen/app__shell.ts";
 import type { Machine as Shell } from "../../gen/app__shell.effect.vibe";
 import { TabHost } from "../platform/index.vibe";
 import type { Alpha, Resident } from "../runtime/ui.tsx";
@@ -62,11 +63,14 @@ export function Browser({ runtime, alpha }: BrowserProps) {
   return <Tab key={state.selected} runtime={runtime} alpha={alpha} tabs={state} page={page} />;
 }
 
+/** Where Ask Alpha rests, which changes what of a page below Alpha is Alpha's to touch. */
+const assistantOf = (shell: ShellState | undefined) => shell?.assistant;
+
 function BrowserPagePlace({ runtime }: Pick<BrowserProps, "runtime">) {
   // spec/app/browser/index.md, "Story: Open, pick and close tabs"
   useSyncExternalStore(desktopPreview.subscribe, desktopPreview.snapshot, () => undefined);
   // spec/app/browser/address.md, "The find bar opens over a shown page": Ask Alpha rising or resting changes what of a page below Alpha is Alpha's to touch, so the page is placed again.
-  const { state: assistant } = useShell(runtime, (shell) => shell?.assistant);
+  const { state: assistant } = useShell(runtime, assistantOf);
   const attach = useCallback((place: HTMLDivElement | null) => {
     if (!place) return;
     const notify = () => { void runtime.runPromise(placed); };
@@ -80,23 +84,35 @@ function BrowserPagePlace({ runtime }: Pick<BrowserProps, "runtime">) {
     const root = place.ownerDocument;
     const below = () => root.documentElement.dataset.alphaBrowserUnder !== undefined;
     const sized = typeof ResizeObserver === "undefined" ? undefined : new ResizeObserver(() => { if (below()) notify(); });
+    const moved = typeof MutationObserver === "undefined" ? undefined : new MutationObserver(() => { if (below()) notify(); });
+    let carrying = new Set<Element>();
     const measureChrome = () => {
       sized?.disconnect();
-      for (const element of root.querySelectorAll(overPageChrome)) sized?.observe(element);
+      moved?.disconnect();
+      carrying = new Set();
+      for (const element of root.querySelectorAll(overPageChrome)) {
+        sized?.observe(element);
+        for (let node: Element | null = element; node && node !== root.body && !carrying.has(node); node = node.parentElement) {
+          carrying.add(node);
+          moved?.observe(node, { attributes: true, attributeFilter: ["class", "style"] });
+        }
+      }
     };
+    const holdsChrome = (node: Node) => node instanceof Element && (node.matches(overPageChrome) || node.querySelector(overPageChrome) !== null);
     const chromeIn = (node: Node) => node instanceof Element && (node.closest(overPageChrome) !== null || node.querySelector(overPageChrome) !== null);
     const changed = typeof MutationObserver === "undefined" ? undefined : new MutationObserver((records) => {
-      if (!records.some((record) => record.type === "attributes" ? chromeIn(record.target) : [...record.addedNodes, ...record.removedNodes].some(chromeIn))) return;
+      if (!records.some((record) => record.type === "attributes" ? chromeIn(record.target) : [...record.addedNodes, ...record.removedNodes].some(holdsChrome))) return;
       measureChrome();
       if (below()) notify();
     });
-    changed?.observe(root.body, { subtree: true, childList: true, attributes: true, attributeFilter: ["class", "style", "hidden", "inert", "aria-hidden"] });
+    changed?.observe(root.body, { subtree: true, childList: true, attributes: true, attributeFilter: ["hidden", "inert", "aria-hidden"] });
     measureChrome();
-    const settled = (event: Event) => { if (below() && event.target instanceof Node && chromeIn(event.target)) notify(); };
+    const settled = (event: Event) => { if (below() && event.target instanceof Element && carrying.has(event.target)) notify(); };
     for (const type of ["transitionend", "animationend"]) root.addEventListener(type, settled, true);
     return () => {
       observer?.disconnect();
       sized?.disconnect();
+      moved?.disconnect();
       changed?.disconnect();
       for (const type of ["transitionend", "animationend"]) root.removeEventListener(type, settled, true);
       viewport?.removeEventListener("resize", notify);

@@ -64,10 +64,22 @@ export function useMessageText(
     const origin = caretAt(document, transcript, x, y);
     let finger: number | undefined;
     let held = false;
+    const touchMoved = (touch: TouchEvent) => {
+      const point = touch.touches.length === 1 ? touch.touches[0] : undefined;
+      if (!point || (finger !== undefined && finger !== point.identifier)) {
+        finish();
+        return;
+      }
+      moved(point.clientX, point.clientY, () => { if (touch.cancelable) touch.preventDefault(); });
+    };
     const longPress = () => {
       if (signal.aborted || !selectable(text)) return;
       held = true;
       suppressClick.current = true;
+      if (pointerType === "touch") {
+        document.removeEventListener("touchmove", touchMoved);
+        document.addEventListener("touchmove", touchMoved, { passive: false, signal });
+      }
       open();
     };
     const cancelHold = hold(longPress);
@@ -92,14 +104,7 @@ export function useMessageText(
         if (touch.touches.length !== 1) finish();
         else finger = touch.touches[0]?.identifier;
       }, { passive: true, signal });
-      document.addEventListener("touchmove", (touch) => {
-        const point = touch.touches.length === 1 ? touch.touches[0] : undefined;
-        if (!point || (finger !== undefined && finger !== point.identifier)) {
-          finish();
-          return;
-        }
-        moved(point.clientX, point.clientY, () => { if (touch.cancelable) touch.preventDefault(); });
-      }, { passive: false, signal });
+      document.addEventListener("touchmove", touchMoved, { passive: true, signal });
       document.addEventListener("touchend", finish, { passive: true, signal });
       document.addEventListener("touchcancel", finish, { passive: true, signal });
     } else document.addEventListener("pointermove", (move) => {

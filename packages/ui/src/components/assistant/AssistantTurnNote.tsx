@@ -35,6 +35,16 @@ const notes: Record<AssistantTurnStatus, { status: StatusDotProps["status"]; lab
 
 const busy: Partial<Record<AssistantTurnStatus, string>> = { sending: "Sending", replying: "Replying", stopping: "Stopping", checking: "Checking" };
 const dotDelays = ["0ms", "200ms", "400ms"] as const;
+/**
+ * The agent's label, dimmed to the muted color by the sheet's own color laid over it, with a bright band crossing it as the
+ * veil moves: a transform on the compositor, so the label is never painted again while Alpha works.
+ */
+const shimmer = cn(
+  "relative self-start overflow-hidden py-1.5 text-base text-foreground motion-reduce:text-muted-foreground",
+  "before:absolute before:inset-y-0 before:left-0 before:w-[800%] before:bg-size-[50%_100%] before:bg-linear-to-r",
+  "before:from-popover/40 before:from-30% before:via-transparent before:via-37.5% before:to-popover/40 before:to-45%",
+  "dark:before:from-popover/46 dark:before:to-popover/46 motion-safe:before:animate-sweep motion-reduce:before:hidden",
+);
 
 /**
  * The state of the turn at the foot of the conversation: three pulsing dots while Alpha is at work, then a shape
@@ -49,7 +59,7 @@ export function AssistantTurnNote({ status, label, onCheck, className, ...props 
         {dotDelays.map((delay) => <span key={delay} aria-hidden className="size-1.75 rounded-full bg-primary motion-safe:animate-blink" style={{ animationDelay: delay }} />)}
       </div>
     ) : (
-      <div role="status" className={cn("self-start bg-linear-to-r from-muted-foreground from-40% via-foreground via-50% to-muted-foreground to-60% bg-size-[300%_100%] bg-clip-text py-1.5 text-base text-transparent motion-safe:animate-shimmer motion-reduce:text-muted-foreground", className)} {...props}>{label}</div>
+      <div role="status" className={cn(shimmer, className)} {...props}>{label}</div>
     );
   }
   const note = notes[status];
