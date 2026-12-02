@@ -7,7 +7,7 @@ import { Machine as Shell, showing } from "../../gen/app__shell.effect.vibe"
 import { retiredTelegramSignIn, telegramChatBehind, telegramNoticeOpens, telegramOffered, telegramShowsChats } from "../../gen/app__telegram.effect.vibe"
 import { waiting } from "../home/waiting.vibe"
 import { MessagingBridge, type MessagingContextSnapshot } from "../messaging/bridge.vibe"
-import { Agent, Device, type MessagingSlot, type NoticeLink, type Reached, Vault, agentRoute } from "../platform/index.vibe"
+import { Agent, Device, type MessagingSlot, type NoticeLinkFor, type Reached, Vault, agentRoute } from "../platform/index.vibe"
 import { type Shelf, createShelf, shelfChanges, started, together } from "../runtime/index.vibe"
 import { followAgentNotices } from "../shell/index.vibe"
 
@@ -236,7 +236,7 @@ const telling = started(effect {
 
 // spec/app/telegram/index.md, "A Telegram notice opens its chat while the account is signed in and the list holds the chat; any other opens the chats, above which the agent's proposal waits"
 /** Show what the Telegram notice the owner tapped is about, as the owner would open it. */
-effect function openNotice(desk: TelegramDesk.Shape, link: Extract<NoticeLink, { readonly app: "Telegram" }>): void!! {
+effect function openNotice(desk: TelegramDesk.Shape, link: NoticeLinkFor<"Telegram">): void!! {
   try desk.look()
   const { status, list, conversation } = desk.shown.get()
   const row = link.kind === "chat" ? list.chats.find((one) => one.chat === link.chat) : undefined

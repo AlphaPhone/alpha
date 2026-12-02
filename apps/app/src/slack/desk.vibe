@@ -8,7 +8,7 @@ import { Machine as Shell, showing } from "../../gen/app__shell.effect.vibe"
 import { retiredSlackSignIn, slackHandsBack, slackNoticeOpens, slackSeenThrough } from "../../gen/app__slack.effect.vibe"
 import { waiting } from "../home/waiting.vibe"
 import { MessagingBridge, type MessagingContextSnapshot, type MessagingHomeCardSnapshot } from "../messaging/bridge.vibe"
-import { Agent, Device, type MessagingSlot, type NoticeLink, Vault, agentHttp, agentOrigin, authorizeSlack, cancelSlackAuthorization } from "../platform/index.vibe"
+import { Agent, Device, type MessagingSlot, type NoticeLinkFor, Vault, agentHttp, agentOrigin, authorizeSlack, cancelSlackAuthorization } from "../platform/index.vibe"
 import { type Shelf, createShelf, shelfChanges, started, together } from "../runtime/index.vibe"
 import { followAgentNotices } from "../shell/index.vibe"
 import { builtSurface } from "../surface.ts"
@@ -510,7 +510,7 @@ const telling = started(effect {
 
 // spec/app/slack/index.md, "A Slack notice opens its conversation in its workspace, and its thread for a reply in one, while the agent holds that workspace; any other opens the list where the drafts wait"
 /** Show what the Slack notice the owner tapped is about, as the owner would open it. */
-effect function openNotice(desk: SlackDesk.Shape, link: Extract<NoticeLink, { readonly app: "Slack" }>): void!! {
+effect function openNotice(desk: SlackDesk.Shape, link: NoticeLinkFor<"Slack">): void!! {
   const holds = () => link.kind === "conversation" && desk.shown.get().accounts.some((account) => account.accountId === link.workspace)
   if (desk.shown.get().signIn === "unknown" || link.kind === "draft" || !holds()) try desk.reload()
   const opens = slackNoticeOpens(holds(), link.kind === "conversation", link.kind === "conversation" && link.thread !== undefined)
