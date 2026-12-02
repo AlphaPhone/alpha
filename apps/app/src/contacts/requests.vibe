@@ -59,7 +59,7 @@ function askOf(operation: Asking): { readonly ask: Ask; readonly number: string;
       return { ask: "Text", number: operation.recipients[0], search: "", text: operation.body, pictures: true }
     case "sms_compose": {
       const target = "target" in operation ? operation.target : { kind: "contact" as const, query: operation.query }
-      return { ask: "Text", number: target.kind === "number" ? target.number : "", search: target.kind === "contact" ? target.query : "", text: operation.body, pictures: false }
+      return { ask: "Text", number: target.kind === "number" ? target.number : "", search: target.kind === "contact" ? target.query : "", text: operation.body ?? "", pictures: false }
     }
     case "contact_update":
       return { ask: "ChangeContact", number: "", search: operation.query, text: "", pictures: false }

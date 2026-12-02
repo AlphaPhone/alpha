@@ -9,7 +9,7 @@ import { Machine as Shell, showing } from "../../gen/app__shell.effect.vibe"
 import { Device } from "../platform/index.vibe"
 import { type Telephony, telephony } from "../platform/index.vibe"
 import { contained } from "../runtime/index.vibe"
-import { currentPhoneContact, type ReviewedPhoneContact } from "../comms/index.vibe"
+import { currentPhoneContact, phoneContactChoices, pickPhoneContact, type ReviewedPhoneContact } from "../comms/index.vibe"
 import { Drafts, offerMessageDraft } from "./composer.vibe"
 import { Conversations, Inbox } from "./messages.vibe"
 
@@ -33,6 +33,11 @@ export function composeRecipient(operation: SmsCompose) {
 
 export function composeDraftOnly(operation: SmsCompose): boolean {
   return "draft" in operation && operation.draft === true
+}
+
+/** A draft with no text only opens the recipient's conversation. */
+export function composeOpensOnly(operation: SmsCompose): boolean {
+  return composeDraftOnly(operation) && operation.body === undefined
 }
 
 const refused = { kind: "refused", code: NOT_DISPATCHED } as const
@@ -167,10 +172,45 @@ effect function stage(body: string, thread: number, check: boolean!!Telephony, t
   return try offerMessageDraft(thread, body, current)
 }
 
+type ConversationStatus = "opened" | "not-found" | "ambiguous" | "unavailable"
+
+function conversationAnswer(operation: SmsCompose, status: ConversationStatus): unknown {
+  const result = readResult(operation, { kind: "sms-compose", status })
+  if (result === undefined) return undefined
+  return status === "opened" ? { kind: "applied", result } : { ...refused, result }
+}
+
+/** The one number the contacts named `query` hold on this phone, or why there is not exactly one. */
+effect function namedNumber(query: string): ({ readonly number: PhoneNumber } | { readonly status: ConversationStatus })!!Telephony {
+  const access = telephony("open", (client) => client.contacts.open()) catch () => undefined
+  if (access?.available !== true || !access.readable) return { status: "unavailable" }
+  const found = try phoneContactChoices(query)
+  if (found.tag !== "Choices") return { status: "not-found" }
+  const [first] = found.options
+  if (first === undefined || found.more || found.options.some((option) => option.number !== first.number)) return { status: "ambiguous" }
+  const picked = try pickPhoneContact(query, first)
+  return picked.tag === "Exact" ? { number: picked.selected.number } : { status: "unavailable" }
+}
+
+/** Open the conversation with the one number a written number or named contact has on this phone; nothing is written or sent. */
+effect function openConversation(operation: SmsCompose, current: () => Promise<boolean>): unknown!!(Device | Shell | Messages | Conversations | Telephony) {
+  const device = try Device
+  const live = effect { return (tryPromise(current) catch () => false) && (try device.showing()) }
+  if (!(try device.capabilities()).image || !(try live)) return refused
+  const recipient = composeRecipient(operation)
+  const written = recipient.kind === "number" ? normalizePhoneNumber(recipient.number) : null
+  const found = recipient.kind === "contact" ? try namedNumber(recipient.query.trim())
+    : written === null ? { status: "unavailable" } as const : { number: written }
+  if ("status" in found) return conversationAnswer(operation, found.status)
+  if (!(try live)) return refused
+  return (try addressed({ number: found.number })) === undefined ? refused : conversationAnswer(operation, "opened")
+}
+
 /** After the proposal is approved, an addressed draft may open only its exact Messages destination. */
 export effect function messageAction(operation: DeviceOperation, target: MessageDraftTarget | undefined, current: () => Promise<boolean>, continueDraft?: () => Promise<boolean>, contact?: ReviewedPhoneContact): unknown!!(Device | Shell | Messages | Composer | Conversations | Inbox | Drafts | Telephony) {
   if (operation.type !== "sms_reply_selected" && operation.type !== "sms_compose") return refused
-  const body = operation.body
+  if (operation.type === "sms_compose" && composeOpensOnly(operation)) return try openConversation(operation, current)
+  const body = operation.body ?? ""
   if (!body.trim() || body.length > MMS_MAX_BODY || body.includes("\0")) return refused
   const live = tryPromise(current) catch () => false
   const device = try Device

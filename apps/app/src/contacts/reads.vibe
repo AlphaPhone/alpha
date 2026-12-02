@@ -221,7 +221,7 @@ export effect function answerReading(operation: Reading): unknown!!(Telephony | 
     case "sms_reply_selected": return checked(operation, { kind: "sms-reply", status: try drafted(operation.body, undefined) }, { kind: "sms-reply", status: "unavailable" })
     case "sms_compose": {
       const number = "target" in operation && operation.target.kind === "number" ? operation.target.number : undefined
-      const status = try drafted(operation.body, number)
+      const status = operation.body === undefined ? "unavailable" : try drafted(operation.body, number)
       return checked(operation, { kind: "sms-compose", status: status === "drafted" ? "drafted" : status === "none-selected" ? "not-found" : "unavailable" }, { kind: "sms-compose", status: "unavailable" })
     }
   }

@@ -69,7 +69,7 @@ function DeviceReview({ runtime, card }: { runtime: AssistantProps["runtime"]; c
   const unavailable = card.decision === "Unconfirmed";
   const text = card.operation.type === "sms_send" ? { body: card.operation.body, recipients: card.operation.recipients }
     : card.operation.type === "sms_compose" && card.composeLine !== undefined
-      ? { body: card.operation.body, recipients: card.phone?.tag === "Exact" ? [card.phone.selected.number]
+      ? { body: card.operation.body ?? "", recipients: card.phone?.tag === "Exact" ? [card.phone.selected.number]
         : "target" in card.operation && card.operation.target.kind === "number" ? [card.operation.target.number] : [] }
       : undefined;
   const line = card.sms?.subscription ?? card.composeLine?.subscription;

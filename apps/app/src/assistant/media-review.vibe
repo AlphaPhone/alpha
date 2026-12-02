@@ -15,7 +15,7 @@ import * as Prefs from "../../gen/app__settings__preferences.effect.vibe"
 import { directOpenCapability } from "../../gen/app__browser.effect.vibe"
 import type { FileActionReport, FileReview, FilesReadContext } from "../files/agent.vibe"
 import { latestSenderResult, sameVoicemail, selectedVoicemail, type VoicemailReadContext, type VoicemailTarget } from "../contacts/reads.vibe"
-import { composeDraftOnly, composeRecipient, reviewedCompose, type MessageDraftTarget } from "../messages/agent.vibe"
+import { composeDraftOnly, composeOpensOnly, composeRecipient, reviewedCompose, type MessageDraftTarget } from "../messages/agent.vibe"
 import { composeLine, readAgentSms, type ComposeLine } from "../messages/agent-send.vibe"
 import { Inbox } from "../messages/messages.vibe"
 import { activeSmsSelection, currentSmsSelection, type MessageSmsRequest, type SmsSelection, type SmsSelectionContext } from "../messages/agent-sim.vibe"
@@ -308,17 +308,22 @@ function reviewFromReply(proposal: Proposal, opened: Session, actions: ReadonlyM
   return proposal.payload.requestMessageId === undefined && actions.get(proposal.id) === "Review" && fromThisEnrollment(proposal, opened)
 }
 
-/** Whether `type` opens at once as the owner asked: a page while `atOnce`, the owner's preferences letting Alpha act on the web without asking, and always the keypad, the new-contact form and the new-event form the owner finishes. */
-function opensAtOnceAsAsked(type: DeviceOperation["type"] | undefined, atOnce: boolean): boolean {
-  return type === "browser_navigate" ? atOnce : type === "phone_keypad" || type === "contact_create" || type === "calendar_create_local"
+/** Whether `operation` opens at once as the owner asked: a page while `atOnce`, the owner's preferences letting Alpha act on the web without asking, and always the keypad, a person's conversation, the new-contact form and the new-event form the owner finishes. */
+function opensAtOnceAsAsked(operation: DeviceOperation | undefined, atOnce: boolean): boolean {
+  switch (operation?.type) {
+    case "browser_navigate": return atOnce
+    case "phone_keypad": case "contact_create": case "calendar_create_local": return true
+    case "sms_compose": return composeOpensOnly(operation)
+    default: return false
+  }
 }
 
-/** The reply to `message` offered this page, keypad, new-contact or new-event form as asked by the owner's message, to open at once on this enrollment. */
+/** The reply to `message` offered this page, keypad, conversation, new-contact or new-event form as asked by the owner's message, to open at once on this enrollment. */
 function askedOpen(proposal: Proposal, opened: Session, message: string, actions: ReadonlyMap<string, ReplyAction>, at: number, atOnce: boolean): boolean {
   const expires = Date.parse(proposal.expiresAt)
   return proposal.state === "pending" && proposal.payload.workflow === undefined && Number.isFinite(expires) && expires > at
     && proposal.payload.requestMessageId === message && actions.get(proposal.id) === "Direct" && fromThisEnrollment(proposal, opened)
-    && opensAtOnceAsAsked(readOperation(proposal.payload.operation)?.operation.type, atOnce)
+    && opensAtOnceAsAsked(readOperation(proposal.payload.operation)?.operation, atOnce)
 }
 
 export function namedReviewQuery(operation: DeviceOperation): string | undefined {
@@ -570,7 +575,7 @@ function newContactWords(value: Extract<DeviceOperation, { type: "contact_create
 }
 
 function composeDetails(value: Extract<DeviceOperation, { type: "sms_compose" }>, recipient: string): string {
-  return `${recipient}\n${value.body}`
+  return value.body === undefined ? recipient : `${recipient}\n${value.body}`
 }
 
 /** The address a page card shows: its host and path, as the Browser's own card shows it. */
@@ -620,7 +625,8 @@ function words(value: NonNullable<ReturnType<typeof operation>>): { title: strin
     case "sms_compose": {
       const recipient = composeRecipient(value)
       const label = recipient.kind === "number" ? displayNumber(recipient.number) : recipient.query
-      return { title: composeDraftOnly(value) ? "Open an editable text draft" : "Review this text on your phone", detail: composeDetails(value, label) }
+      const title = composeOpensOnly(value) ? "Open this conversation in Messages" : composeDraftOnly(value) ? "Open an editable text draft" : "Review this text on your phone"
+      return { title, detail: composeDetails(value, label) }
     }
     case "camera_capture_photo": return { title: "Take a photo", detail: value.lens === undefined ? "Open the viewfinder to review the shot" : `Open the ${value.lens === "front" ? "front" : "rear"} camera to review the shot` }
     case "photos_filter": return { title: "Filter Photos", detail: value.text ?? "Show the requested photos in your library" }
@@ -663,7 +669,7 @@ export service MediaReview {
   hasSpokenReview(session: Session, message: string, reply: DeviceActionReply): boolean!!
   spokenFiles(session: Session, message: string, request: DirectFiles, actions: DeviceActionReply["actionResults"]): boolean!!
   spokenFilesFrom(session: Session, message: string, request: FilesContinuation, route: FilesRouteSteps, actions: DeviceActionReply["actionResults"]): boolean!!
-  /** Opens at once, through the approvals path, the one page, keypad or new-contact form the reply to `message` offered as asked by the owner's message, while `current`. */
+  /** Opens at once, through the approvals path, the one page, keypad, conversation or new-contact form the reply to `message` offered as asked by the owner's message, while `current`. */
   openAsked(session: Session, message: string, actions: DeviceActionReply["actionResults"], current: Effect.Effect<boolean>): boolean!!
   /** Whether the reply proposed a text to send (sms_send) for the owner's review on this enrollment, read from the proposals it names. */
   proposedText(session: Session, actions: DeviceActionReply["actionResults"]): boolean!!
@@ -823,7 +829,8 @@ function filesCompletion(outcome: FileActionReport, synced: boolean): string {
 function completion(op: DeviceOperation, synced: boolean): string {
   switch (op.type) {
     case "sms_send": return synced ? "Android accepted the text request." : "Android accepted the text request. Agent receipt pending."
-    case "sms_compose": return composeDraftOnly(op)
+    case "sms_compose": return composeOpensOnly(op) ? "The conversation is open in Messages."
+      : composeDraftOnly(op)
       ? (synced ? "Your editable draft is ready in Messages." : "Your draft is ready in Messages. Agent receipt pending.")
       : (synced ? "Android accepted the text request." : "Android accepted the text request. Agent receipt pending.")
     case "messages_read_selected": return synced ? "Shared the open messages with the agent." : "Open messages prepared. Agent receipt pending."
@@ -1022,7 +1029,7 @@ function askedOpens(context: AskedOpenContext): MediaReview.Shape["openAsked"] {
     const { id, digest } = offer
     const expiresAt = Date.parse(offer.expiresAt)
     return try lock.withPermits(1)(effect {
-      const active = effect { return isLatest(opened) && (try current) && opensAtOnceAsAsked(exact.operation.type, try atOnce) && (try enrollmentIsCurrent(opened)) && (try Clock.currentTimeMillis) < expiresAt }
+      const active = effect { return isLatest(opened) && (try current) && opensAtOnceAsAsked(exact.operation, try atOnce) && (try enrollmentIsCurrent(opened)) && (try Clock.currentTimeMillis) < expiresAt }
       if (!(try active)) return false
       scopes.set(id, { active })
       const done = (tryPromise(() => opened.execute.approve({ id, digest, expiresAt, operation: exact.operation }, {
