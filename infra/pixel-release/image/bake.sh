@@ -42,7 +42,7 @@ publish() {
 }
 
 inherit() {
-  local previous alpha
+  local previous alpha ubuntu
   previous=$(gcloud compute images describe-from-family "$family" --project="$project" --format=json)
   [[ $(jq -er .description <<< "$previous") =~ ^Pixel\ release\ host:\ Alpha\ ([0-9a-f]{40}),\ source\ snapshot\ ([1-9][0-9]*),\ OTA\ tools\ ([0-9a-f]{64}) ]]
   alpha=${BASH_REMATCH[1]} SNAPSHOT_ID=${BASH_REMATCH[2]} OTATOOLS_SHA256=${BASH_REMATCH[3]}
@@ -51,8 +51,12 @@ inherit() {
     echo "The Pixel source lock moved since $(jq -er .name <<< "$previous"): prepare a new input snapshot and OTA tools, then dispatch pixel-host with them" >&2
     exit 1
   }
-  UBUNTU_IMAGE_ID=$(jq -er .sourceImageId <<< "$previous")
-  UBUNTU_IMAGE=$(jq -er '.sourceImage | split("/") | last' <<< "$previous")
+  if [[ $(jq -er .description <<< "$previous") =~ ,\ Ubuntu\ (ubuntu-2404-[a-z0-9-]+)\ ([1-9][0-9]*), ]]; then
+    UBUNTU_IMAGE=${BASH_REMATCH[1]} UBUNTU_IMAGE_ID=${BASH_REMATCH[2]}
+  else
+    ubuntu=$(gcloud compute images describe-from-family ubuntu-2404-lts-amd64 --project=ubuntu-os-cloud --format=json)
+    UBUNTU_IMAGE=$(jq -er .name <<< "$ubuntu") UBUNTU_IMAGE_ID=$(jq -er .id <<< "$ubuntu")
+  fi
   SNAPSHOT=$(gcloud compute snapshots list --project="$project" --filter="id=$SNAPSHOT_ID" --format='value(name)')
 }
 
@@ -81,7 +85,7 @@ resolve() {
   emit plan "$(jq -cn --arg key "$key" --arg image "$image" --arg ubuntu "$UBUNTU_IMAGE" --arg ubuntuId "$UBUNTU_IMAGE_ID" \
     --arg snapshot "$SNAPSHOT" --arg snapshotId "$SNAPSHOT_ID" --arg tools "$OTATOOLS_SHA256" --arg commits "${commits[*]}" \
     '{$key, $image, $ubuntu, $ubuntuId, $snapshot, $snapshotId, $tools, $commits,
-      description: "Pixel release host: Alpha \(env.GITHUB_SHA), source snapshot \($snapshotId), OTA tools \($tools), key \($key)"}')"
+      description: "Pixel release host: Alpha \(env.GITHUB_SHA), source snapshot \($snapshotId), OTA tools \($tools), Ubuntu \($ubuntu) \($ubuntuId), key \($key)"}')"
   if found=$(existing "$image" "$key"); then publish "$found"; fi
 }
 

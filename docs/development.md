@@ -239,8 +239,8 @@ image with that key is reused; otherwise a bake VM on the bake network clones th
 snapshot read-only, installs the toolchain, builds `/srv/eliza` at the pin, fills the pnpm
 store for both lockfiles, verifies the snapshot against the SDK's physical-source lock, and
 proves an offline `guest.sh prepare` for each commit. Without new inputs from a dispatch,
-a bake keeps the Ubuntu image, snapshot and OTA tools of the newest image in the
-`alpha-pixel-release` family, and refuses with a request for a new snapshot when that
+a bake keeps the snapshot, OTA tools and recorded Ubuntu image of the newest image in the
+`alpha-pixel-release` family (the current Ubuntu 24.04 image when it records none), and refuses with a request for a new snapshot when that
 image's source lock differs from `main`'s. The release jobs boot the resolved image by name,
 check its numeric ID before and after allocation, and the signing job refuses a build made
 on any other image ID. Only one bake runs at a time; a bake keeps the three newest family
