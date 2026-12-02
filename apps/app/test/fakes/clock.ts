@@ -84,7 +84,6 @@ interface ClockLists<A extends Revised, T extends Revised, W, S extends Stamp = 
   readonly alarms: readonly A[];
   readonly timers: readonly T[];
   readonly world: readonly W[];
-  readonly stopwatch?: S;
   readonly deletedAlarmIds: readonly string[];
   readonly deletedTimerIds: readonly string[];
 }
@@ -119,7 +118,6 @@ export function syncedClock<A extends Revised, T extends Revised, W, S extends S
     ...(stopwatch === undefined ? {} : { stopwatch }),
     deletedAlarmIds: remembered([...current.deletedAlarmIds], [...(incoming.deletedAlarmIds ?? [])]),
     deletedTimerIds: remembered([...current.deletedTimerIds], [...(incoming.deletedTimerIds ?? [])]),
-    ...(stopwatch === undefined ? {} : { stopwatch }),
   };
 }
 

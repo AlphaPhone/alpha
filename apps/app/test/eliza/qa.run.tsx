@@ -11,7 +11,7 @@ import assistant from "../../src/assistant/index.tsx";
 import { type MediaCard, MediaReview } from "../../src/assistant/media-review.vibe";
 import { Talk } from "../../src/assistant/talk.vibe";
 import type { Alpha } from "../../src/runtime/area.tsx";
-import { button, closeAll, drawn, fill, heard as named, openOver, press, underAct, until } from "../alpha.tsx";
+import { button, closeAll, drawn, heard as named, openOver, press, typeInto, underAct, until } from "../alpha.tsx";
 import type { Scene } from "../fakes/scene.ts";
 import { type Exchange, forward } from "./forward.ts";
 import { seed, seededWorld, unmetOf } from "./qa/fixture.ts";
@@ -154,6 +154,24 @@ async function startOn(alpha: Alpha, startView: string): Promise<string[]> {
   return unmet;
 }
 
+/** The composer's field the owner can type in: shown, not the inert copy under the pill. */
+const composerField = () => [...document.querySelectorAll<HTMLTextAreaElement>("textarea[data-alpha-composer]")].find(shown);
+
+/** Type `text` in Ask Alpha as the owner does: where it rests as the pill, press Type to open the field first. */
+async function write(text: string) {
+  if (composerField() === undefined) {
+    const type = [...document.querySelectorAll<HTMLButtonElement>("[data-alpha-pill] button")].find((found) => shown(found) && named(found) === "Type");
+    if (type === undefined) throw new Error("neither the composer's field nor Type is shown");
+    await drawn(() => type.click());
+  }
+  await vi.waitFor(() => expect(composerField()).toBeDefined(), { timeout: 20_000 });
+  await drawn(() => {
+    const field = composerField();
+    if (field === undefined) throw new Error("the composer's field closed before typing");
+    typeInto(field, text);
+  });
+}
+
 interface Page { readonly alpha: Alpha; readonly chat: Chat; readonly world: Scene; readonly agent: StartedAgent; readonly heard: Exchange[]; readonly cloudHeard: Exchange[] }
 
 /** Say `one` to Ask Alpha as a typed turn on `page`, approve what it leaves for review, and record what was seen. */
@@ -171,7 +189,7 @@ async function say(page: Page, one: Planned, unmet: string[]) {
   try {
     unmet.push(...await startOn(alpha, one.startView));
     await within(30_000, "the composer opening", until(alpha, chat, Composer, (state) => state.slot === "Open" && state.away === "Free"));
-    await fill("Message Alpha", one.prompt);
+    await write(one.prompt);
     await vi.waitFor(() => expect(button("Send")?.disabled).toBe(false), { timeout: 20_000 });
     await press("Send");
     const stream = () => heard.slice(mark).find((exchange) => exchange.method === "POST" && /\/messages(\/stream)?$/u.test(exchange.path));
