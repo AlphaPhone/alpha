@@ -23,16 +23,10 @@ const signInChanger: Resident.Changer = "SignInChange"
 
 type SessionPorts = Cloud | AccountShelf | Time | Resident.Machine | Plan.Machine | Billing.Machine | Change.Machine | Codes.Machine | Google.Machine | Access.Machine
 
-effect function holdForSignIn(): void!!(Resident.Machine | Session.Machine) {
+effect function holdForSignIn(): void!!Resident.Machine {
   const resident = try Resident.Machine
-  const current = try resident.get()
-  if (Resident.canHold(current, signInChanger)) {
+  if (Resident.canHold(try resident.get(), signInChanger)) {
     try contained(resident.send({ type: "hold" }, signInChanger), "hold agent for sign-in")
-  } else if (current.forSignIn && (current.phase === "Down" || current.phase === "Review")) {
-    const session = try Session.Machine
-    if (Session.canAgentHeld(try session.get())) {
-      try contained(session.send({ type: "agentHeld", now: untimed }), "session agentHeld already held")
-    }
   }
 }
 

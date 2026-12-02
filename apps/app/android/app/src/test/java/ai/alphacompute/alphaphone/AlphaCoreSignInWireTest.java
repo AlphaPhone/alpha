@@ -2,12 +2,12 @@
 package ai.alphacompute.alphaphone;
 
 import static org.junit.Assert.assertEquals;
-import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
 import android.app.Application;
+import java.lang.reflect.Field;
 import org.json.JSONObject;
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -41,7 +41,9 @@ public final class AlphaCoreSignInWireTest {
         AlphaCoreSignInHost host = AlphaCoreSignInHost.shared(app);
         AutoCloseable sub = host.subscribe((eventName, data) -> {});
         try {
-            assertFalse(host.hasLoadedPluginForTest());
+            Field plugin = AlphaCoreSignInHost.class.getDeclaredField("plugin");
+            plugin.setAccessible(true);
+            assertNull(plugin.get(host));
         } finally {
             sub.close();
         }

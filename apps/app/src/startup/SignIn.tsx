@@ -62,7 +62,7 @@ export function useFirstRun(alpha: Alpha, ready: boolean) {
 }
 
 export function canLeaveSignInStep(read?: FirstRun, state?: State) {
-  return read?.stage === "Required" && state?.work === "Resting" && (state.step === "Code" || state.step === "Second" || state.step === "Browser");
+  return read?.stage === "Required" && state?.work === "Resting" && (state.step === "Code" || state.step === "Second");
 }
 
 export function SignIn({ alpha, read, state }: { alpha: Alpha; read?: FirstRun; state?: State }) {
@@ -113,7 +113,7 @@ export function SignIn({ alpha, read, state }: { alpha: Alpha; read?: FirstRun; 
   const onVerify = online && !busy && !state.spent && currentMs < state.expiresAt
     ? (code: string) => { alpha.runtime.runFork(verifySignInCode(code)); } : undefined;
   const method = state.method === "Phone" ? "phone" : "email";
-  if (state.step === "Browser") return <SignInScreen stage="Browser" connection={connection} onBack={onBack} />;
+  if (state.step === "Browser") return <SignInScreen stage="Browser" connection={connection} />;
   return (
     <div className="flex size-full flex-col bg-background" onPointerDownCapture={touch} onKeyDownCapture={touch}>
       <div className="min-h-0 flex-1">

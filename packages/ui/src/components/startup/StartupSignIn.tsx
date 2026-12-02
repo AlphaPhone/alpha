@@ -35,7 +35,7 @@ type Challenge = {
 );
 
 type Connection = { message: string; onOpen: () => Promise<boolean> };
-export type StartupSignInProps = (Choice | Challenge | { stage: "Browser"; message?: string; onBack?: () => void }) & { connection?: Connection };
+export type StartupSignInProps = (Choice | Challenge | { stage: "Browser"; message?: string }) & { connection?: Connection };
 
 const mainAction = "min-h-13 w-full rounded-list-icon text-base leading-tight font-medium";
 const textAction = "h-11 w-full text-base font-medium";
@@ -217,7 +217,6 @@ export function StartupSignIn(props: StartupSignInProps) {
             <div className="flex flex-col items-center gap-4">
               <Spinner className="size-7 text-alpha" label="Waiting for Google sign-in" />
               {props.message ? <p role="status">{props.message}</p> : null}
-              {props.onBack ? <Button variant="ghost" className={cn(textAction, "mt-2 text-muted-foreground")} onClick={props.onBack}>Back</Button> : null}
             </div>
           ) : <EnterCode key={`${props.stage}:${props.attempt}`} {...props} />}
         </div>
