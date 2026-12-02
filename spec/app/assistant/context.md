@@ -438,6 +438,10 @@ the ones described; and the visible text beside the controls, with the
 words of a frame Alpha draws itself (a formatted email in Inbox) but no
 control in it. A control with
 no name is not described, so a view names each control it wants reachable.
+Controls that would share a name (two “New note” buttons, or two fields
+both labeled “Name”) are told apart by their order on the screen: the
+first keeps its name and the second is described as “New note (2)”, so
+every control described can be named alone.
 
 Nothing hidden is described: not what is not drawn, what a page or sheet
 covers, the Home screen behind an open view, the content of a frame from
