@@ -10,6 +10,7 @@ import { pipeline } from "node:stream";
 import { Effect, Schema } from "effect";
 import { prepared } from "./checkout.ts";
 import { builtPack } from "./pack.ts";
+import { googleMapsFake, type MapsSeed } from "./providers/google-maps.ts";
 
 /** What the model answers next: the pieces of a reply, or one piece and then nothing until the caller gives up. */
 export type Reply =
@@ -376,7 +377,7 @@ function catalogued(route: string, authorization: string | undefined): [number, 
  * that model instead. An agent is told apart by its character's system prompt, which begins the system message eliza
  * sends, so journeys share one cloud.
  */
-async function startProvider(key: string, real: RealModel | undefined) {
+async function startProvider(key: string, real: RealModel | undefined, maps: ReturnType<typeof googleMapsFake> | undefined) {
   const replies = new Map<string, { readonly prompt?: string; readonly reply: Reply }[]>();
   const asked = new Map<string, Message[][]>();
   const listed = <A>(lists: Map<string, A[]>, system: string): A[] => {
@@ -450,6 +451,13 @@ async function startProvider(key: string, real: RealModel | undefined) {
   }
   const server = http.createServer((incoming, outgoing) => void (async () => {
     const url = new URL(incoming.url ?? "/", "http://provider");
+    if (maps !== undefined && url.pathname.startsWith("/maps/")) {
+      let text = "";
+      for await (const part of incoming.setEncoding("utf8")) text += part as string;
+      const answer = maps(incoming.method ?? "GET", new URL(url.pathname.slice("/maps".length) + url.search, url), incoming.headers, text);
+      if (answer === undefined) return json(outgoing, 404, { error: { code: 404, status: "NOT_FOUND" } });
+      return void outgoing.writeHead(answer.status, { "content-type": answer.type }).end(answer.body);
+    }
     if (url.pathname === "/operator/model") {
       const body = await read(incoming);
       const prompt = typeof body.prompt === "string" ? body.prompt : undefined;
@@ -559,18 +567,20 @@ async function signIn(local: string, email: string, signInReturn: string): Promi
  * command needs the database to itself, so every owner of a run is made before the cloud serves that run: the cloud
  * serves once to sign them in, stops, is funded, and serves again at the same address.
  */
-export async function startCloud(state: string, emails: readonly string[], credits: number, real?: RealModel, speech?: RealSpeech): Promise<Cloud> {
+export async function startCloud(state: string, emails: readonly string[], credits: number, real?: RealModel, speech?: RealSpeech, maps?: MapsSeed): Promise<Cloud> {
   const home = owned(path.join(state, "cloud"));
   const fixture = (name: string) => fs.readFileSync(path.join(prepared().cloud, "test/fixtures", name), "utf8");
   const file = (name: string, text: string) => { fs.writeFileSync(path.join(home, name), text, { mode: 0o600 }); return path.join(home, name); };
   const model = real?.model ?? scriptedModel;
   const providerKey = base64url(randomBytes(24));
-  const provider = await startProvider(providerKey, real);
+  const mapsKey = base64url(randomBytes(24));
+  const provider = await startProvider(providerKey, real, maps === undefined ? undefined : googleMapsFake(maps, mapsKey));
   const profile = JSON.parse(fixture("profile.json")) as { environments: { staging: { web: string } & Record<string, unknown> } };
   const { web } = profile.environments.staging;
   profile.environments.staging = {
     ...profile.environments.staging,
-    capabilities: speech === undefined ? ["inference", "billing"] : ["inference", "billing", "speech"],
+    capabilities: ["inference", "billing", ...(speech === undefined ? [] : ["speech"]), ...(maps === undefined ? [] : ["maps"])],
+    ...(maps === undefined ? {} : { maps: { provider: "google", baseUrl: `${provider.origin}/maps/{host}.googleapis.com`, apiKeyEnv: "MAPS_API_KEY", coverage: "global", datasetRevision: "qa" } }),
     ...(speech === undefined ? {} : { speech: speechSettings }),
     billing: {
       apiUrl: `${provider.origin}/stripe`, secretKeyEnv: "STRIPE_SECRET_KEY", webhookSecretEnv: "STRIPE_WEBHOOK_SECRET", publishableKey: "pk_test_local",
@@ -580,7 +590,7 @@ export async function startCloud(state: string, emails: readonly string[], credi
   };
   const signInReturn = `${web}/alphaphone/auth/callback`;
   const seed = { clients: [{ ...client, signInReturn, billingReturn: `${web}/alphaphone/billing/return` }], prices: [{ modelId: model, inputPer1K: 150, outputPer1K: 600 }] };
-  const secrets = file("secrets.env", `${fixture("secrets.env")}\nCLOUD_UPSTREAM_KEY=${providerKey}\nSTRIPE_SECRET_KEY=${paymentKey}\nSTRIPE_WEBHOOK_SECRET=whsec_local\n`);
+  const secrets = file("secrets.env", `${fixture("secrets.env")}\nCLOUD_UPSTREAM_KEY=${providerKey}\nSTRIPE_SECRET_KEY=${paymentKey}\nSTRIPE_WEBHOOK_SECRET=whsec_local\nMAPS_API_KEY=${mapsKey}\n`);
   const deployment = ["--profile", file("profile.json", JSON.stringify(profile)), "--environment", "staging", "--store", `pglite:${path.join(home, "cloud.pglite")}`];
   const port = await freePort();
   const local = `http://127.0.0.1:${port}`;

@@ -317,6 +317,11 @@ pure def sometimesAKeyReplacedBesideCloud(s: Provider): bool = s.text and s.mode
 > seeing what each sends, and to remove a key without Alpha quietly
 > sending my requests elsewhere.
 
+A direct, whole request from the owner in Ask Alpha may choose local or
+Alpha Cloud voice. It uses the same independent voice preference as Account
+AI. Selecting Cloud reports the selection, and a signed-out owner still
+needs to sign in before Cloud voice can be used.
+
 ### Choosing shows what that provider sends, from Account or from the assistant's card, and only a choice the owner confirmed for the provider as it is now is carried out
 
 ```quint
