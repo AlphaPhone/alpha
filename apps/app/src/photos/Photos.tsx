@@ -296,7 +296,6 @@ export function Photos({ runtime, alpha }: PhotosProps) {
   const agent = useAgent(runtime);
   const scan = useScan(runtime);
   const photoGraph = useMemoryGraph(runtime);
-  const [memoryOpen, setMemoryOpen] = useState(() => isIOS());
   const scanInputRef = useRef<HTMLInputElement>(null);
   const scanPicker = useCallback((node: HTMLInputElement | null) => {
     scanInputRef.current = node;
@@ -331,6 +330,8 @@ export function Photos({ runtime, alpha }: PhotosProps) {
     <AppHeader title="Photos" className={cn("shrink-0", launcherFirstHeader)} leading={<AppBack alpha={alpha} firstPage label="Back to apps" />} />
   </section>;
   const opened = viewer.state?.open ?? 0;
+  const memoryAvailable = isIOS() && !state.secure && !state.locked && photoGraph.state?.available === true;
+  const memoryOpen = memoryAvailable && state.memory;
   const album = content.albums.get(state.album);
   const albumList = state.tab === "Albums" && state.album === 0 && !inTrash;
   const index = ids.indexOf(opened);
@@ -343,6 +344,8 @@ export function Photos({ runtime, alpha }: PhotosProps) {
   const allSelected = ids.length > 0 && selected.length === ids.length;
   const title = selection ? selected.length === 0 ? "Select items" : `${selected.length} selected` : inTrash ? "Recently deleted" : album?.title ?? (albumList ? "Albums" : "Photos");
   const owner = (event: Event) => library.can(event, "Owner");
+  const hasSections = owner({ type: "showTab", tab: "Albums" })
+    || (state.tab === "Albums" && owner({ type: "showTab", tab: "Library" })) || memoryAvailable;
   const binOwner = (event: TrashEvent) => trash.can(event, "Owner");
   const openBin = { type: "enter", allowed: state.access.grant === "Granted" || state.access.grant === "Limited", secure: state.secure } satisfies TrashEvent;
   const canStart = inTrash ? binOwner({ type: "startSelect" }) : owner({ type: "startSelect" });
@@ -434,8 +437,8 @@ export function Photos({ runtime, alpha }: PhotosProps) {
       <Scan runtime={runtime} alpha={alpha} />
       <div key={album ? `album-${state.album}` : "photos"} inert={opened !== 0} aria-hidden={opened !== 0 || undefined} className={cn("flex min-h-0 flex-1 flex-col", launcherTop, album && "motion-safe:animate-rise")} data-alpha-subview="photos-list">
         {header}
-        {!selection && !inTrash && !album && (owner({ type: "showTab", tab: "Library" }) || owner({ type: "showTab", tab: "Albums" }) || Boolean(photoGraph.state?.available)) && <PhotosSectionTabs activeTab={state.tab} memoryOpen={memoryOpen} memoryAvailable={Boolean(photoGraph.state?.available)} hasPrompts={accessPrompts.length > 0} onSelectTab={(tab) => { setMemoryOpen(false); talk({ type: "showTab", tab }); }} onOpenMemory={() => setMemoryOpen(true)} />}
-        {memoryOpen && photoGraph.state?.available ? <PhotoGraphPanel runtime={runtime} /> : <>
+        {!selection && !inTrash && !album && hasSections && <PhotosSectionTabs activeTab={state.tab} memoryOpen={memoryOpen} memoryAvailable={memoryAvailable} hasPrompts={accessPrompts.length > 0} onSelectTab={(tab) => talk({ type: "showTab", tab })} onOpenMemory={() => talk({ type: "showMemory" })} />}
+        {memoryOpen ? <PhotoGraphPanel runtime={runtime} /> : <>
         {!inTrash && !selection && !album && !browser && state.tab === "Library" && accessPrompts.map(({ label, event }) => (
           <Button key={label} variant="secondary" aria-label={label} className="mx-4 mb-2 justify-start rounded-xl px-4" onClick={() => talk(event)}>
             <Image className="shrink-0 text-alpha" />{label}<ChevronRight className="ms-auto size-4.5 shrink-0 text-muted-foreground" />

@@ -3,19 +3,23 @@ import { DeviceExecution } from "@elizaos/agent";
 import { Effect, Layer } from "effect";
 import { TestClock } from "effect/testing";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { Machine as Conversation } from "../gen/app__assistant.effect.vibe";
+import { Machine as Composer } from "../gen/app__assistant__composer.effect.vibe";
 import { Machine } from "../gen/app__camera.effect.vibe";
 import { waitMs } from "../gen/app__camera__agent.ts";
 import { initial as initialFilm, maxBytes, nearLimit } from "../gen/app__camera__recording.ts";
 import * as CameraModel from "../gen/app__camera.ts";
 import { Machine as Library } from "../gen/app__photos.effect.vibe";
 import { Machine as Viewer } from "../gen/app__photos__viewer.effect.vibe";
+import { Machine as Preferences } from "../gen/app__settings__preferences.effect.vibe";
 import assistant from "../src/assistant/index.tsx";
 import { MediaReview } from "../src/assistant/media-review.vibe";
 import type { Place } from "../src/areas.ts";
 import { CameraAssets, requestCapture, type CaptureAnswer } from "../src/camera/camera.vibe";
 import camera from "../src/camera/index.tsx";
 import photosArea from "../src/photos/index.tsx";
-import { button, closeAll, drawn, hardware, later, only, open, openOver, press, seen, underAct, until } from "./alpha.tsx";
+import { button, closeAll, drawn, fill, hardware, later, only, open, openOver, press, seen, underAct, until } from "./alpha.tsx";
+import { prepared } from "./fakes/notes.ts";
 import { scene } from "./fakes/scene.ts";
 import { fakeWorld } from "./fakes/world.vibe";
 import { textReview } from "./fakes/text-review.ts";
@@ -69,6 +73,81 @@ function cameraWithFullPhotosAccess() {
 }
 
 describe("Camera on a phone", () => {
+  it('Waits for Camera to carry out each named setting (spec/app/camera/index.md, "Alpha confirms a Camera setting on the viewfinder that accepted its press"; spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls")', async () => {
+    const world = { ...scene(), phone: true, image: true };
+    world.telephony.textReview = textReview(world.notes.owner, "press-camera-initial", { type: "screen_press", label: "Flash on" });
+    const { alpha } = await open(world, only("home", "assistant", "view:Camera", "notice"));
+    const asking = assistant.runtime(alpha);
+    const runtime = camera.runtime(alpha);
+    await until(alpha, asking, Composer, (s) => s.slot === "Open");
+    await until(alpha, asking, Conversation, (s) => s.ready && s.observing);
+    await until(alpha, alpha.runtime, Preferences, (s) => s.document.read.status === "Loaded");
+    await press("Open conversation");
+
+    const send = async (text: string) => {
+      const composer = () => document.querySelector<HTMLTextAreaElement>("textarea[aria-label='Message Alpha']");
+      await drawn(() => vi.waitFor(() => expect(composer()).not.toBeNull()));
+      if (composer()?.hidden) await press("Type");
+      await fill("Message Alpha", text);
+      await until(alpha, asking, Composer, (s) => s.draft.sync === "Kept");
+      await press("Send");
+    };
+    world.ask.nextActions = (metadata) => typeof metadata === "object" && metadata !== null &&
+      "viewClientId" in metadata && typeof metadata.viewClientId === "string" ? [prepared(metadata.viewClientId, "camera", false)] : [];
+    world.ask.nextReplyChunks = ["Opening Camera."];
+    await send("Open camera");
+    await until(alpha, runtime, Machine, (s) => CameraModel.ready(s));
+    await until(alpha, asking, Conversation, (s) => s.context.showing.tag === "App" && s.context.showing.view === "Camera");
+
+    let command = 0;
+    const begin = async (text: string, label: string) => {
+      const review = textReview(world.notes.owner, `camera-press-${++command}`, { type: "screen_press", label });
+      world.telephony.textReview = review;
+      world.ask.nextReplyChunks = ["I'll try that."];
+      world.ask.nextActions = () => {
+        review.proposal.payload.requestMessageId = `m${world.ask.said.length}u`;
+        return [{ action: "PROPOSE_DEVICE_ACTION", data: { proposalId: review.proposal.id, state: "pending", executed: false, approvalRequired: false, awaitingDeviceExecution: true, directRequest: true } }];
+      };
+      await send(text);
+      return review;
+    };
+    const outcome = async (review: Awaited<ReturnType<typeof begin>>, applied = true) => {
+      await vi.waitFor(() => expect(review.receipts).toHaveLength(1), { timeout: 10_000 });
+      const receipt = expect.objectContaining({ outcome: "applied", operationId: review.proposal.id });
+      if (applied) expect(review.receipts[0]).toEqual(receipt);
+      else expect(review.receipts[0]).not.toEqual(receipt);
+      await until(alpha, asking, Conversation, (s) => s.turn.reply === "Complete");
+    };
+
+    const flash = Promise.withResolvers<void>();
+    world.camera.flashGate = flash.promise;
+    try {
+      const waiting = await begin("Turn on the flash", "Flash on");
+      await until(alpha, runtime, Machine, (s) => s.flash);
+      expect(waiting.receipts).toEqual([]);
+      await drawn(() => flash.resolve());
+      await outcome(waiting);
+      expect(world.camera.flashes.at(-1)).toBe("on");
+    } finally {
+      flash.resolve();
+      delete world.camera.flashGate;
+    }
+    await outcome(await begin("Turn off the flash", "Flash off"));
+    expect(world.camera.flashes.at(-1)).toBe("off");
+    await outcome(await begin("Swap the camera to front view", "Switch to front camera"));
+    expect(world.camera.preview?.direction).toBe("front");
+    await outcome(await begin("Swap the camera to back view", "Switch to back camera"));
+    expect(world.camera.preview?.direction).toBe("back");
+    await outcome(await begin("Switch to video mode", "Video mode"));
+    expect(world.camera.modes.at(-1)).toBe("video");
+    await outcome(await begin("Switch to photo mode", "Photo mode"));
+    expect(world.camera.modes.at(-1)).toBe("photo");
+    world.camera.refuseMode = true;
+    await outcome(await begin("Switch to video mode", "Video mode"), false);
+    expect(world.camera.modes.at(-1)).toBe("photo");
+    expect([world.camera.photos, world.camera.savedVideos]).toEqual([[], []]);
+  });
+
   it("Frame the shot and take photos and videos (spec/app/camera/index.md, \"Story: Frame the shot\")", async () => {
     const cameraSession = await onCamera();
     const { alpha, runtime, world } = cameraSession;

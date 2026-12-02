@@ -20,7 +20,7 @@ import { Machine as Phone } from "../gen/app__phone.effect.vibe";
 import { Machine as Preferences } from "../gen/app__settings__preferences.effect.vibe";
 import { Machine as Library } from "../gen/app__photos.effect.vibe";
 import { Machine as Viewer } from "../gen/app__photos__viewer.effect.vibe";
-import { Machine as Shell } from "../gen/app__shell.effect.vibe";
+import { Machine as Shell, showing } from "../gen/app__shell.effect.vibe";
 import { Machine as Voice } from "../gen/app__voice.effect.vibe";
 import * as Pages from "../gen/app__settings.effect.vibe";
 import type { Shell as ShellState } from "../gen/app__shell.ts";
@@ -204,30 +204,24 @@ it('Ask and stop a reply from Home through the real resident and cloud (spec/app
   expect(matching.map((text) => text.split("\n", 1)[0])).toEqual([prompt, next]);
 }, 300_000);
 
-it('Open Maps, Notes and Files with the resident agent (spec/app/assistant/index.md, "Story: Let Alpha open what it is talking about")', async () => {
-  const requests = [
-    { prompt: "Open maps", app: "Maps", view: "maps" },
-    { prompt: "Open notes", app: "Notes", view: "notes" },
-    { prompt: "Open files", app: "Files", view: "files" },
-  ] as const;
-
-  for (const { prompt, app, view } of requests) {
-    const { alpha } = await openOver(elizaWorld(mine), only("home", "assistant", `view:${app}`));
-    try {
-      const chat = assistant.runtime(alpha);
-      await raiseConversation(alpha, chat);
-      await until(alpha, chat, Composer, (state) => state.binding.owner > 0 && state.slot === "Open" && state.away === "Free");
-      await mine.script({ kind: "tool", name: "VIEWS", input: { view } }, prompt);
-      await mine.script({ kind: "text", parts: [`[answer] Opening ${app}.`] }, prompt);
-      await fill("Message Alpha", prompt);
-      await onScreen(() => expect(button("Send")?.disabled).toBe(false));
-      await press("Send");
-      await until(alpha, alpha.runtime, Shell, (state) => state.trail.at(-1) === app);
-      await until(alpha, chat, Conversation, (state) => state.opening.outcome === "Confirmed");
-    } finally {
-      await closeAll();
-    }
-  }
+it.each([
+  { prompt: "Open maps", name: "Maps", view: "maps" },
+  { prompt: "Open notes", name: "Notes", view: "notes" },
+  { prompt: "Open files", name: "Files", view: "files" },
+  { prompt: "Open my inbox", name: "Inbox", view: "inbox" },
+  { prompt: "Open Telegram", name: "Telegram", view: "telegram" },
+  { prompt: "Open Slack", name: "Slack", view: "slack" },
+] as const)('Open $name through Ask Alpha (spec/app/assistant/index.md, "Story: Let Alpha open what it is talking about"; spec/app/shell/index.md, "Agent navigation shows an admitted app or Home, lowering Ask Alpha only where it would hide it")', async ({ prompt, name, view }) => {
+  const { alpha } = await openOver(elizaWorld(mine), only("home", "assistant", "notice", `view:${name}`));
+  const chat = assistant.runtime(alpha);
+  await raiseConversation(alpha, chat);
+  await until(alpha, chat, Composer, (state) => state.binding.owner > 0 && state.slot === "Open" && state.away === "Free");
+  await mine.script({ kind: "tool", name: "VIEWS", input: { view } }, prompt);
+  await mine.script({ kind: "text", parts: [`[answer] Opening ${name}.`] }, prompt);
+  await fill("Message Alpha", prompt);
+  await onScreen(() => expect(button("Send")?.disabled).toBe(false));
+  await press("Send");
+  await until(alpha, alpha.runtime, Shell, (state) => showing(state, name));
 }, 300_000);
 
 function forward(origin: string, token: string): Answering {
@@ -298,8 +292,8 @@ it('Send one reviewed email as context to my resident agent (spec/app/inbox/mess
   });
   const review = () => document.querySelector("[role=alertdialog]")?.textContent ?? "";
   await waitForScreen(() => expect(review()).toContain(source.body));
-  const prompt = "Who owns the onboarding copy?";
-  const reply = "Maya owns the onboarding copy.";
+  const prompt = "Can you summarize this email?";
+  const reply = "The standup notes say Maya owns the onboarding copy.";
   // spec/app/assistant/context.md, "A reviewed email or voice-note transcript flag travels in structured turn context, never inside the owner's request text"
   const hostLead = `${prompt}\n\nNote from the agent host, not the person:\n`;
   const carrying = async () => (await mine.asked()).map((request) => request.findLast((message) => message.role === "user")?.content)
@@ -460,6 +454,52 @@ it('Ask my resident agent about one reviewed photo (spec/app/photos/viewer.md, "
       { data: ordinaryData, mimeType: "image/png", name: ordinary },
     ],
   })]);
+}, 300_000);
+
+it('Open Photos and switch between Albums and Library with the resident agent (spec/app/assistant/index.md, "Story: Let Alpha open what it is talking about"; spec/app/photos/index.md, "Switching between Library and Albums lists the new tab afresh and ends the selection")', async () => {
+  const world = { ...scene(), phone: true, image: true, now: Date.now() };
+  world.photos.access = { scope: "full", images: "full", videos: "full" };
+  world.photos.albums.push({ id: "summer", name: "Summer trip", revision: "1", count: 0, memberIds: [] });
+  const results: unknown[] = [];
+  const forwardAgent = forward(mine.agent.origin, mine.agent.token);
+  const { alpha } = await openOver(fakeWorld(world, {
+    agent: async (request) => {
+      if (new URL(request.url).pathname === "/api/views/interact-result") results.push(await request.clone().json());
+      return forwardAgent(request);
+    },
+    cloud: forward(mine.cloud.local, mine.key.token),
+  }), only("home", "assistant", "view:Photos", "notice"));
+  const chat = assistant.runtime(alpha);
+  const library = photos.runtime(alpha);
+  const composer = () => document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message Alpha"]');
+  const askFor = async (prompt: string, view: string, reply: string) => {
+    await mine.script({ kind: "tool", name: "VIEWS", input: { action: "show", view } }, prompt);
+    await mine.script({ kind: "text", parts: [`[answer] ${reply}`] }, prompt);
+    await onScreen(() => expect(composer()).not.toBeNull());
+    if (composer()?.hidden) await press("Type");
+    await onScreen(() => expect(composer()?.hidden).toBe(false));
+    const sent = await chat.runPromise(Conversation.use((machine) => machine.get()));
+    await fill("Message Alpha", prompt);
+    await onScreen(() => expect(button("Send")?.disabled).toBe(false));
+    await press("Send");
+    await until(alpha, chat, Conversation, (state) => state.turn.send.id > sent.turn.send.id && state.turn.reply === "Complete");
+  };
+
+  await raiseConversation(alpha, chat);
+  await askFor("Open photos", "photos", "Opening Photos.");
+  await until(alpha, library, Library, (state) => state.visible && state.library.status === "Loaded" && state.tab === "Library");
+  await onScreen(() => expect(button("Park.jpg")).toBeDefined());
+
+  await askFor("Show photo albums", "albums", "Opening Photo Albums.");
+  await until(alpha, library, Library, (state) => state.library.status === "Loaded" && state.tab === "Albums");
+  await onScreen(() => expect(button("Summer trip")).toBeDefined());
+
+  await askFor("Show photo library", "photo-library", "Opening Photo Library.");
+  await until(alpha, library, Library, (state) => state.library.status === "Loaded" && state.tab === "Library");
+  await onScreen(() => expect(button("Park.jpg")).toBeDefined());
+  await onScreen(() => expect(results).toEqual(["photos", "albums", "photo-library"].map((viewId) =>
+    expect.objectContaining({ viewId, success: true, result: { switched: true } }))));
+  expect(world.photos.promptCount).toBe(0);
 }, 300_000);
 
 it('Approve a photo requested by the resident agent (spec/app/camera/index.md, "Story: Let Alpha take a photo"); (spec/app/camera/agent.md, "A confirmed capture can be offered in the same draft for the owner to send")', async () => {

@@ -112,7 +112,7 @@ the phone holds the library.
 type Photos = {
   access: P::Permission, videos: bool, visible: bool, secure: bool, only: Set[int],
   library: R::Read, locked: bool, paging: bool, more: bool, revision: int,
-  tab: Tab, filter: Filter, query: str, album: int, density: Density,
+  tab: Tab, memory: bool, filter: Filter, query: str, album: int, density: Density,
   rows: Set[int], mine: Set[int], starred: Set[int], albums: Set[int], made: Set[int], cameraItem: int,
   selecting: bool, selected: Set[int], cameraAlbum: int, cameraAlbumTicket: int, choosingImage: bool, imageChoice: int,
   shelf: AL::Shelf, job: C::Run,
@@ -123,7 +123,7 @@ type Done = { state: Photos, out: List[Effect] }
 pure val initial: Photos = {
   access: P::unasked, videos: false, visible: true, secure: false, only: Set(),
   library: R::unread, locked: false, paging: false, more: false, revision: 0,
-  tab: Library, filter: Everything, query: "", album: 0, density: Regular,
+  tab: Library, memory: true, filter: Everything, query: "", album: 0, density: Regular,
   rows: Set(), mine: Set(), starred: Set(), albums: Set(), made: Set(), cameraItem: 0,
   selecting: false, selected: Set(), cameraAlbum: 0, cameraAlbumTicket: 0, choosingImage: false, imageChoice: 0,
   shelf: AL::initial, job: C::initial,
@@ -497,19 +497,33 @@ The two are drawn as tabs named Library and Albums, the chosen one marked
 selected, so a screen reader, and Alpha pressing one for the owner, is told
 which tab shows and presses the other by its name. When Alpha opens Photos
 on one of its tabs, from wherever the owner asked, the phone shows that tab
-as the owner's press would, once the library shows unlocked, and closes an
-album open on it; with a photo open over Photos or a dialog of Photos in the
-owner's hands it changes nothing and tells Alpha the tab did not show.
+as the owner's press would, once the library shows unlocked. An open album
+or active filter gives way to the requested section. With a viewer, trash,
+dialog or review open it changes nothing. The agent only gets whether the
+requested section finished loading.
+
+On a phone with Photo Graph, each visit starts on Memory. Selecting Library
+or Albums leaves Memory and the owner can return to it from the tab controls.
 
 ```quint
+pure def tabIsShown(s: Photos, tab: Tab): bool =
+  s.tab == tab and not(s.memory) and s.album == 0 and s.filter == Everything and not(s.selecting)
+
 pure def canShowTab(s: Photos, tab: Tab, by: Actor): bool =
-  by == Owner and unlocked(s) and tab != s.tab and s.shelf.dialog == AL::NoDialog
+  (by == Owner or by == Agent) and s.visible and not(s.secure) and not(s.locked)
+    and (unlocked(s) or (by == Owner and s.memory and tab == Library))
+    and not(tabIsShown(s, tab)) and s.shelf.dialog == AL::NoDialog
 
 pure def showTab(s: Photos, tab: Tab, by: Actor): Done =
   listing(List(), {
-    ...s, tab: tab, album: 0, filter: Everything, query: "",
+    ...s, tab: tab, memory: false, album: 0, filter: Everything, query: "",
     rows: Set(), mine: Set(), starred: Set(), selecting: false, selected: Set(),
   })
+
+pure def canShowMemory(s: Photos, by: Actor): bool =
+  by == Owner and s.visible and not(s.secure) and not(s.locked) and not(s.memory) and s.shelf.dialog == AL::NoDialog
+
+pure def showMemory(s: Photos, by: Actor): Photos = { ...s, memory: true }
 ```
 
 ### The owner, or the agent, narrows the Library to favourites, videos, or a search, without changing it
@@ -576,8 +590,8 @@ pure def canShowView(s: Photos, secure: bool, only: Set[int], by: Actor): bool =
 
 pure def showView(s: Photos, secure: bool, only: Set[int], by: Actor): Done =
   if (secure)
-    listing(List(), { ...s, visible: true, secure: true, only: only, tab: Library, album: 0, filter: Everything, query: "" })
-  else listing(List(), { ...s, visible: true, secure: false, only: Set() })
+    listing(List(), { ...s, visible: true, secure: true, only: only, tab: Library, memory: false, album: 0, filter: Everything, query: "" })
+  else listing(List(), { ...s, visible: true, secure: false, only: Set(), memory: true })
 
 pure def alwaysNothingShownWhileHidden(s: Photos): bool =
   not(s.visible) implies (s.rows.size() == 0 and not(s.selecting) and s.shelf.dialog == AL::NoDialog and s.job.left.size() == 0)

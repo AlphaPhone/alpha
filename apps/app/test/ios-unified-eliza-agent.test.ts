@@ -477,7 +477,7 @@ describe("Unified iOS @elizaos/core AgentRuntime with Apple FoundationModels pro
       viewClientId: "renderer-nav",
       voiceUi: {
         uiClientId: "renderer-nav",
-        uiViews: ["home", "notes", "photos", "reminders", "files", "downloads", "all-files", "documents", "files-trash"],
+        uiViews: ["home", "notes", "photos", "photo-library", "albums", "reminders", "files", "downloads", "all-files", "documents", "files-trash"],
       },
     };
 
@@ -502,7 +502,7 @@ describe("Unified iOS @elizaos/core AgentRuntime with Apple FoundationModels pro
     });
     expect((notesQuestionOffline.data as { actionResults: ReadonlyArray<Record<string, unknown>> }).actionResults).toEqual([]);
 
-    const directCases: ReadonlyArray<{ readonly prompt: string; readonly viewId: string; readonly expectedText: string }> = [
+    const directCases: ReadonlyArray<{ readonly prompt: string; readonly viewId: string; readonly expectedText?: string }> = [
       { prompt: "open notes", viewId: "notes", expectedText: "Opening Notes." },
       { prompt: "hey alpha can you open notes?", viewId: "notes", expectedText: "Opening Notes." },
       { prompt: "take me home", viewId: "home", expectedText: "Going Home." },
@@ -513,6 +513,8 @@ describe("Unified iOS @elizaos/core AgentRuntime with Apple FoundationModels pro
       { prompt: "Show me all files", viewId: "all-files", expectedText: "Opening All files." },
       { prompt: "Show me documents", viewId: "documents", expectedText: "Opening Documents." },
       { prompt: "Show me trash", viewId: "files-trash", expectedText: "Opening Files Trash." },
+      { prompt: "show photo albums", viewId: "albums" },
+      { prompt: "show photo library", viewId: "photo-library" },
     ];
     for (const item of directCases) {
       const res = await offlineHost.request({
@@ -524,7 +526,7 @@ describe("Unified iOS @elizaos/core AgentRuntime with Apple FoundationModels pro
         text: string;
         actionResults: Array<{ action: string; data: { values: { navigationBinding: { viewId: string } } } }>;
       };
-      expect(data.text).toBe(item.expectedText);
+      if (item.expectedText !== undefined) expect(data.text).toBe(item.expectedText);
       expect(data.actionResults[0]?.action).toBe("VIEWS");
       expect(data.actionResults[0]?.data.values.navigationBinding.viewId).toBe(item.viewId);
     }

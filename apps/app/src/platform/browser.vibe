@@ -28,7 +28,7 @@ module held {
     openFailedPage(options: BrowserPageGuard): Promise<void>
     setDesktopSite(options: { readonly session: string; readonly id: string; readonly enabled: boolean }): Promise<unknown>
     /** Puts `query` in the search field of the page tab `id` shows and submits it (`AlphaBrowserPlugin.searchSite`): whether it did, and whether the page's document had finished loading. */
-    searchSite(options: { readonly session: string; readonly id: string; readonly query: string }): Promise<unknown>
+    searchSite(options: BrowserPageGuard & { readonly query: string }): Promise<unknown>
     addListener(event: "showDownloads" | "openWebLink", listener: (raw: unknown) => void): Promise<BrowserTabHostListener>
   }
 
@@ -240,6 +240,7 @@ export effect function pageInFront(onBrowser: boolean, allowed: boolean, now: nu
   const plugin = host.plugin.value
   const asked = Effect.orElseSucceed(tryPromise(() => plugin.pageContext(host.session.guard(binding))), (): unknown => undefined)
   const read = try Effect.timeoutOption(asked, pageWait)
+  if (!host.session.current(binding, presented(host.session.session))) return undefined
   const answer = Option.isNone(read) ? undefined : read.value
   const decoded = typeof answer === "object" && answer !== null ? Option.getOrUndefined(readPage({ ...answer, tabId: selection.id, revision: selection.revision, capturedAt: Math.trunc(now) })) : undefined
   const page = normalizePage(decoded)

@@ -363,24 +363,24 @@ module bridge {
     }
   }
 
-  /** Listen for `alpha-intent` window events and visibility changes for a standalone app surface. @throws {never} */
+  /** Consume a handoff held during startup, then listen for `alpha-intent` and visibility changes. @throws {never} */
   export function attachAppListeners(
     onVisibility: (visible: boolean) => void,
     onIntent: (detail: AlphaIntentDetail) => void,
   ): () => void {
-    const holder = window as Window & { __alphaPendingAppIntent?: unknown }
+    const host = window as Window & { __alphaPendingAppIntent?: unknown }
     const handleVisibility = () => {
       onVisibility(document.visibilityState === "visible")
     }
-    const consume = (raw: unknown) => {
-      if (holder.__alphaPendingAppIntent === raw) delete holder.__alphaPendingAppIntent
+    const takeIntent = (raw: unknown) => {
+      if (host.__alphaPendingAppIntent === raw) delete host.__alphaPendingAppIntent
       const detail = parseIntentDetail(raw)
       if (detail !== undefined) onIntent(detail)
     }
-    const handleIntent = (event: Event) => consume((event as CustomEvent<unknown>).detail)
+    const handleIntent = (event: Event) => takeIntent((event as CustomEvent<unknown>).detail)
     document.addEventListener("visibilitychange", handleVisibility)
     window.addEventListener("alpha-intent", handleIntent)
-    consume(holder.__alphaPendingAppIntent)
+    if (host.__alphaPendingAppIntent !== undefined) takeIntent(host.__alphaPendingAppIntent)
     return () => {
       document.removeEventListener("visibilitychange", handleVisibility)
       window.removeEventListener("alpha-intent", handleIntent)

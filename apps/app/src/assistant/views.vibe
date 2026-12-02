@@ -48,6 +48,8 @@ schema PageAsked { readonly actionName: "BROWSER_OPEN"; readonly mode: "open"; r
 const pageAskedOf = Schema.decodeUnknownOption(PageAsked)
 const Claimed = Schema.Struct({ claimId: Schema.String, target: Schema.optionalKey(Schema.Struct({ kind: Schema.Literal("saved-note"), noteId: Schema.String })) })
 schema Answered { readonly ok: boolean }
+schema PhotoTabReceipt { readonly photoTab: string }
+const photoTabReceiptOf = Schema.decodeUnknownOption(Schema.fromJsonString(PhotoTabReceipt))
 const preparedOf = Schema.decodeUnknownOption(Prepared)
 
 /** A view prepared in answer to the owner's request numbered `asked`. */
@@ -298,37 +300,46 @@ function confirmedAccountOpen(resultJson: string | undefined, accountView: strin
  * Carry out `held`: claim it once, bring its place to the front as `front` does, open a saved note in Notes'
  * editor, and tell the agent whether the view switched and, for a note, that it is shown. Nothing is said on screen.
  */
-effect function carriedOut<R>(held: Held, front: boolean!!R, current: boolean!!) {
+effect function carriedOut<R>(held: Held, front: boolean!!R, atSource: boolean!!) {
   const binding = held.handoff.navigationBinding
+  const viewId = binding.viewId.toLowerCase()
+  const photoTab = photosTabs.get(viewId)
   const saved = held.handoff.subview === "saved-note-v1"
-  const filesPlace = filesPlaces.get(binding.viewId.toLowerCase())
+  const filesPlace = filesPlaces.get(viewId)
   const claim = ask(Agent, HttpClientRequest.post("/api/views/interact-claim") |> HttpClientRequest.bodyJsonUnsafe(%, { ...binding, ...(saved ? { targetProtocol: "saved-note-v1" } : {}) }), Claimed) catch () => undefined
   if (claim === undefined) return
+  const current = Effect.map((try Views).current(), (asked) => asked === held.asked)
   const target = claim.target
   let done: { readonly switched: boolean; readonly opened: boolean }
-  if (currentSurface().mode === "overlay") {
+  if (photoTab !== undefined && !(try current)) {
+    done = { switched: false, opened: false }
+  } else if (currentSurface().mode === "overlay") {
     const place = placeFor(held.handoff)
     if (place === "Home") {
       try dismissOverlayHost()
       done = { switched: true, opened: false }
-    } else if (place === undefined || (saved && target === undefined) || (filesPlace !== undefined && !(try current))) {
+    } else if (place === undefined || (saved && target === undefined) || (filesPlace !== undefined && !(try atSource))) {
       done = { switched: false, opened: false }
     } else {
-      const view = binding.viewId.toLowerCase()
-      const accountView = place === "Settings" && accountSections.has(view) ? view : undefined
+      const accountView = place === "Settings" && accountSections.has(viewId) ? viewId : undefined
       const payload = JSON.stringify({
         view: place,
+        ...(photoTab === undefined ? {} : { photoTab: viewId }),
         ...(held.handoff.subview === undefined ? {} : { subview: held.handoff.subview }),
         ...(target === undefined ? {} : { target }),
         ...(filesPlace === undefined ? {} : { filesPlace }),
         ...(accountView === undefined ? {} : { accountView }),
       })
-      const receipt = try openAppViaOverlayAndWait(`alpha://${place.toLowerCase()}/`, claim.claimId, payload, filesPlace === undefined ? undefined : 9_000)
+      const waitFor = filesPlace !== undefined ? 9_000 : photoTab !== undefined ? 20_000 : undefined
+      const receipt = try openAppViaOverlayAndWait(`alpha://${place.toLowerCase()}/`, claim.claimId, payload, waitFor)
       const switched = receipt.switched
         && (filesPlace === undefined || Option.getOrUndefined(filesPlaceReceipt(receipt.resultJson))?.filesPlace === filesPlace)
+        && (photoTab === undefined || Option.getOrUndefined(photoTabReceiptOf(receipt.resultJson))?.photoTab === viewId)
         && (accountView === undefined || confirmedAccountOpen(receipt.resultJson, accountView))
       done = { switched, opened: saved && switched && confirmedNoteOpen(receipt.resultJson) }
     }
+  } else if (photoTab !== undefined) {
+    done = { switched: (try front) && (try (try PhotosTabs).show(photoTab, current)), opened: false }
   } else {
     done = !saved ? { switched: try front, opened: false }
       : target === undefined ? { switched: false, opened: false }
@@ -339,7 +350,7 @@ effect function carriedOut<R>(held: Held, front: boolean!!R, current: boolean!!)
 }
 
 // spec/app/assistant/index.md, "A complete reply may open one view, once, while the screen it was asked from still shows"; spec/app/assistant/index.md, "A complete reply may take the owner Home, once, as it may open a view"; spec/app/browser/index.md, "A page the owner's whole message asked for opens at once, typed or spoken, and any other page waits for the owner's Open"; spec/app/notes/index.md, "The agent opens the one note the owner named, as the list last read it, once for the owner's current request, and is told whether it opened"
-/** Bring `handoff`'s place to the front as `front` does and, for one of Clock's tabs, show that tab, or for Reminders' New Reminder form, its blank form, or for a section of the account, that section over Settings, or for one of Photos' tabs, that tab; whether the view the handoff names shows. A sheet open over Clock keeps its tab. */
+/** Bring the held view to the front and open its Clock, Reminders, Files or Settings destination when named. */
 effect function inTab<R>(held: Held, front: boolean!!R) {
   if (!(try front)) return false
   const { handoff } = held
@@ -349,8 +360,6 @@ effect function inTab<R>(held: Held, front: boolean!!R) {
     const views = try Views
     return try (try FilesPlaces).show(filesPlace, Effect.map(views.current(), (now) => now === held.asked))
   }
-  const photosTab = photosTabs.get(handoff.navigationBinding.viewId.toLowerCase())
-  if (photosTab !== undefined) return try (try PhotosTabs).show(photosTab)
   const accountSection = accountSections.get(handoff.navigationBinding.viewId.toLowerCase())
   if (accountSection !== undefined) return try (try AccountSections).show(accountSection)
   const tab = clockTabs.get(handoff.navigationBinding.viewId.toLowerCase())
