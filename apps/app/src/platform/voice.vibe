@@ -1295,6 +1295,7 @@ effect function phonePlayback(
         return false
       }
       left = try stopPlaybackOf(left)
+      if (left.length === 0 && activePlaybackSession === 0) reference.clear()
       return left.length === 0
     }
   }
@@ -1731,6 +1732,7 @@ export const browserVoiceBridge = Layer.effect(VoiceBridge, effect {
       activeSession = 0
       speech.reset()
       try hush(0)
+      reference.clear()
     }
     const owner = cloudSpeech
     if (owner?.session !== session) return true

@@ -105,6 +105,14 @@ export class SpokenReference {
     this.#quietAt = Math.max(this.#quietAt, at + lastsMs)
   }
 
+  /** Clear remembered words and quiet window once a Talk session's audio is confirmed quiet. @throws {never} */
+  clear(): void {
+    this.#turn = 0
+    this.#current = []
+    this.#previous = []
+    if (this.#playing === 0) this.#quietAt = Number.NEGATIVE_INFINITY
+  }
+
   /** Whether Alpha is speaking now. */
   get speaking(): boolean {
     return this.#playing > 0
