@@ -30,7 +30,7 @@ import inbox from "../src/inbox/index.tsx";
 import { Offers } from "../src/inbox/suggestion.vibe";
 import { say } from "../src/notices/toasts.vibe";
 import { TabHost } from "../src/platform/browser.vibe";
-import { button, closeAll, drawn, fill, hardware, later, only, open, openOver, pick, press, pressOnTop, readInboxFirst, typeInto, underAct, until } from "./alpha.tsx";
+import { button, closeAll, drawn, fill, hardware, later, layOutNativePage, only, open, openOver, pick, press, pressOnTop, readInboxFirst, typeInto, underAct, until } from "./alpha.tsx";
 import { memoryIndexedDB } from "./fakes/indexeddb.ts";
 import { prepared } from "./fakes/notes.ts";
 import { publish } from "./fakes/platform.ts";
@@ -182,20 +182,6 @@ const placeNative = () => {
   if (!surface) throw new Error("Browser has no native page slot");
   Object.defineProperty(surface, "getBoundingClientRect", { value: () => new DOMRect(0, 104, 390, 650) });
 };
-
-/** Give native Browser pages a laid-out surface in the DOM fixture. */
-function layOutNativePage(rectangle: DOMRect | ((node: HTMLElement) => DOMRect | undefined)): void {
-  const measure: unknown = Reflect.get(HTMLElement.prototype, "getBoundingClientRect");
-  if (typeof measure !== "function") throw new Error("The DOM fixture cannot measure elements");
-  const laidOut = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
-    const custom = typeof rectangle === "function" ? rectangle(this) : this.hasAttribute("data-alpha-browser-page") ? rectangle : undefined;
-    if (custom !== undefined) return custom;
-    const measured: unknown = Reflect.apply(measure, this, []);
-    if (!(measured instanceof DOMRect)) throw new Error("The DOM fixture measured an invalid rectangle");
-    return measured;
-  });
-  onTestFinished(() => laidOut.mockRestore());
-}
 
 /** The time range history clears over, picked from the Select's list by the keyboard, as a person can. */
 const historyRange = async (label: string) => {

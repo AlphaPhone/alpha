@@ -41,6 +41,7 @@ export interface BrowserScene {
   reviewQuestion?: (page: BrowserPageGuard) => Promise<{ text: string }>;
   reviewReading?: BrowserTabHostPlugin["reviewReading"];
   pageContext?: (page: BrowserPageGuard) => Promise<Record<string, unknown>>;
+  pages?: ReadonlyMap<string, { readonly title: string; readonly markup: string }>;
   /** The address a page's own search field opens for the words, or none where the page at `url` has no search field; every page has one where this is not set. */
   siteSearch?: (url: string, query: string) => string | undefined;
   readingAvailable: boolean;
@@ -212,13 +213,15 @@ export function alphaBrowser(world: BrowserScene): Faked {
   }, TabEvents>((emit, onUnplug) => {
     let session = "";
     let active = true;
+    const markupOf = (url: string) => world.pages?.get(url)?.markup ?? drawn(url);
+    const documentTitle = (url: string) => world.pages?.get(url)?.title ?? titleOf(url);
     world.openWebLink = (url) => emit("openWebLink", { url });
     world.emitFindResult = (event) => emit("findResult", event);
     const stateOf = (tab: Held): BrowserTabState => {
       const url = tab.history[tab.at];
       return {
         session, id: tab.id, sequence: tab.sequence, navigation: String(tab.navigation),
-        ...(url === undefined ? {} : { url, title: world.pageTitle?.(url) ?? titleOf(url) }),
+        ...(url === undefined ? {} : { url, title: world.pageTitle?.(url) ?? documentTitle(url) }),
         loading: tab.loading, committed: tab.committed, progress: tab.loading ? 30 : 100,
         canBack: tab.at > 0, canForward: tab.at < tab.history.length - 1, private: tab.private, error: tab.error,
         ...(tab.elsewhere === "" ? {} : { elsewhereUrl: tab.elsewhere }),
@@ -249,7 +252,7 @@ export function alphaBrowser(world: BrowserScene): Faked {
       const page = document.createElement("div");
       page.setAttribute(surface, tab.id);
       page.setAttribute("style", style({ position: "fixed", left: `${shown.x}px`, top: `${shown.y}px`, width: `${shown.width}px`, height: `${shown.height}px`, "overflow-y": "auto", "z-index": "1", background: "var(--background)", color: "var(--foreground)", "font-family": "var(--font-sans)", "line-height": "normal" }));
-      page.innerHTML = drawn(url);
+      page.innerHTML = markupOf(url);
       page.addEventListener("click", (event) => {
         const anchor = (event.target as Element | null)?.closest("a");
         if (anchor === null || anchor === undefined) return;
@@ -356,7 +359,7 @@ export function alphaBrowser(world: BrowserScene): Faked {
         if (options.ticket !== undefined && (!Number.isSafeInteger(options.ticket) || options.ticket <= 0 || options.navigation !== navigation)) {
           return Promise.reject(rejection("Invalid find ticket or navigation"));
         }
-        const text = textOf(drawn(tab.history[tab.at] ?? "")).toLowerCase();
+        const text = textOf(markupOf(tab.history[tab.at] ?? "")).toLowerCase();
         const query = options.query.toLowerCase();
         if (query === "") {
           tab.findTicket = undefined;
@@ -445,8 +448,8 @@ export function alphaBrowser(world: BrowserScene): Faked {
         if (guardedPage(options) === undefined) return Promise.reject(rejection("The Browser page changed"));
         world.calls.push("pageContext");
         if (world.pageContext !== undefined) return world.pageContext(options);
-        const text = textOf(drawn(options.url)).replace(/\s+/g, " ").trim().slice(0, 6000);
-        return Promise.resolve({ url: options.url, title: titleOf(options.url), text, truncated: false });
+        const text = textOf(markupOf(options.url)).replace(/\s+/g, " ").trim().slice(0, 6000);
+        return Promise.resolve({ url: options.url, title: documentTitle(options.url), text, truncated: false });
       },
       /** AlphaBrowserPlugin.searchSite: the words go in the page's own search field, whose form opens the site's answer to them. */
       searchSite: (options) => {
