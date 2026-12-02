@@ -14,6 +14,8 @@
 //   entry *.schema, *.contract              imported by the tests vibestack/testing/generate.ts writes under .cache/
 //   design-system eslint, eslint-plugin-better-tailwindcss, typescript-eslint  loaded by name in vibestack/design/test/design.test.ts
 //   cloud wrangler                          run as an executable by apps/cloud/src/operator.vibe
+//   entry vibestack/remote/box.ts           copied to a remote box and run there by vibestack/remote/client.ts
+//   root alchemy, boat, systemd-run         run as executables by vibestack/doctor.ts and vibestack/remote/
 import vibelang from "vibelang/knip"
 
 const app = {
@@ -40,12 +42,19 @@ export default {
         "vibestack/design/cli.ts",
         "vibestack/stories/cli.ts",
         "vibestack/remote-cache.ts",
+        "vibestack/alchemy.ts",
+        "vibestack/remote/box.ts",
         "vibestack/*/test/*.test.ts",
         "vibestack/testing/test/fixture/*/src/*.{schema,contract}.{ts,vibe}"
       ],
       "project": [
         "vibestack/**/*.{ts,tsx,vibe,vibex}",
         "!vibestack/studio/**"
+      ],
+      "ignoreBinaries": [
+        "alchemy",
+        "boat",
+        "systemd-run"
       ],
       "ignoreDependencies": [
         "lemmascript",

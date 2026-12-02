@@ -4,7 +4,7 @@ import fs from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { manifest as readManifest, packageFiles, packageManager, workspacePackages, writeWhole } from "../util.ts";
+import { dependencyFiles, fileDigest, manifest as readManifest, packageFiles, packageManager, workspacePackages, writeWhole } from "../util.ts";
 import type * as PropertiesModule from "./properties.ts";
 
 export const VERSION = 1;
@@ -17,7 +17,6 @@ interface ManifestFileEntry { source: string; hash: string; tests: number; size?
 interface Manifest { generator: number; inputHash?: string; files: Record<string, ManifestFileEntry>; skipped: Skipped[] }
 
 const posix = (file: string) => file.split(path.sep).join("/");
-const sha = (...texts: string[]) => createHash("sha256").update(texts.join("\0")).digest("hex").slice(0, 16);
 const isFixture = (file: string) => /(?:^|\/)test\/fixtures?\//.test(file);
 
 function resolveTestingSpecifier(root: string): string | undefined {
@@ -31,13 +30,20 @@ function resolveTestingSpecifier(root: string): string | undefined {
 
 function generationFingerprint(root: string, testingPackage: string | undefined, testingEntry: string): { hash?: string; hasVibe: boolean } {
   const hash = createHash("sha256").update(JSON.stringify([
-    "gen-tests-v1", VERSION, process.versions.node, testingPackage ?? testingEntry,
+    "gen-tests-v2", VERSION, process.versions.node, testingPackage ?? testingEntry,
   ]));
   let hasVibe = false;
   let linkFound = false;
   const updateFile = (abs: string, label: string) => {
-    const bytes = fs.readFileSync(abs);
-    hash.update(`${label}\0${bytes.length}\0`).update(bytes);
+    hash.update(`${label}\0${fileDigest(abs)}\0`);
+  };
+  const scanFiles = (from: string, list: readonly string[]): boolean => {
+    for (const file of list) {
+      if (/\.vibex?$/.test(file)) hasVibe = true;
+      if (linkFound && hasVibe) return true;
+      if (!linkFound) updateFile(path.join(from, file), file);
+    }
+    return false;
   };
   for (const { directory: from, name } of workspacePackages(root)) {
     const pkg = readManifest(from);
@@ -50,20 +56,14 @@ function generationFingerprint(root: string, testingPackage: string | undefined,
     const keep = (file: string) => /\.(?:[cm]?[jt]sx?|vibex?|json)$/.test(file) && !/(?:^|\/)\.|\.d(?:\.vibe)?\.[cm]?ts$/.test(file) && (own
       ? (file === "package.json" || file === "tsconfig.json" || (file.startsWith("src/") && !isFixture(file)))
       : (!file.startsWith("test/") && !file.startsWith("spec/") && !file.startsWith("gen/")));
-    for (const file of packageFiles(from, keep, "", false)) {
-      if (/\.vibex?$/.test(file)) hasVibe = true;
-      if (!linkFound) updateFile(path.join(from, file), file);
-    }
+    if (scanFiles(from, own ? packageFiles(from, keep) : dependencyFiles(from, keep))) return { hash: undefined, hasVibe: true };
     const genDir = path.join(from, "gen");
     if (fs.existsSync(genDir)) {
       const top = fs.readdirSync(genDir, { withFileTypes: true })
         .filter((e) => e.isFile() && !e.name.endsWith(".qnt"))
         .map((e) => `gen/${e.name}`)
         .sort();
-      for (const file of top) {
-        if (/\.vibex?$/.test(file)) hasVibe = true;
-        if (!linkFound) updateFile(path.join(from, file), file);
-      }
+      if (scanFiles(from, top)) return { hash: undefined, hasVibe: true };
     }
   }
   if (!linkFound) {
@@ -105,7 +105,6 @@ export async function generateTests(packageDir: string): Promise<Generated> {
 
   const result: Generated = { written: [], unchanged: [], removed: [], skipped: [] };
   const glob = (pattern: string) => fs.globSync(pattern, { cwd: root }).map(posix).filter((file) => !isFixture(file)).sort();
-  const read = (file: string) => fs.readFileSync(path.join(root, file), "utf8");
   const files = new Map<string, ManifestFileEntry>();
 
   const emit = (file: string, source: string, hash: string, tests: number, lines: (from: From) => string[]) => {
@@ -146,12 +145,21 @@ export async function generateTests(packageDir: string): Promise<Generated> {
       }
     };
     const cacheBust = inputHash ?? String(Date.now());
-    for (const source of sources) {
-      const hash = sha(read(source));
+    const loadedSources = await Promise.all(sources.map(async (source) => {
+      const hash = fileDigest(path.join(root, source)).slice(0, 16);
+      try {
+        const module = await import(`${pathToFileURL(path.join(root, source)).href}?${cacheBust}`) as Record<string, unknown>;
+        return { source, hash, module, error: undefined };
+      } catch (error) {
+        return { source, hash, module: undefined, error };
+      }
+    }));
+    for (const { source, hash, module, error } of loadedSources) {
       const skip = (name: string, reason: string) => void result.skipped.push({ file: source, export: name, reason });
-      const module: Record<string, unknown> | undefined = await import(`${pathToFileURL(path.join(root, source)).href}?${cacheBust}`).catch((error) =>
-        skip("*", `the module does not load: ${error instanceof Error ? error.message : String(error)}`));
-      if (!module) continue;
+      if (!module) {
+        skip("*", `the module does not load: ${error instanceof Error ? error.message : String(error)}`);
+        continue;
+      }
       const names = Object.keys(module).sort(), testFile = `${source.replace(/\.\w+$/, "")}.test.ts`;
       const subject = (from: From) => importing(from, "* as subject", path.join(root, source));
       if (/\.schema\.\w+$/.test(source)) {

@@ -47,7 +47,7 @@ html:not([data-alpha-keyboard]) [tabindex="-1"]:focus-visible {
 
 :is(html[data-alpha-native-keyboard="true"], html[data-alpha-covered]) [data-alpha-surface="app"]:not([data-alpha-view="Camera"], [data-alpha-view="Maps"]) [data-alpha-shell-page],
 :is(html[data-alpha-native-keyboard="true"], html[data-alpha-covered]) [data-alpha-surface="app"] [role="dialog"] {
-  padding-bottom: 0;
+  padding-bottom: revert-layer;
 }
 
 :root[data-alpha-previewed] body {

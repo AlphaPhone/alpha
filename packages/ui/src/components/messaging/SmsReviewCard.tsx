@@ -10,9 +10,9 @@ export type SmsReviewCardProps = {
   body: string;
   /** A quieter line under the text, such as the SIM it goes from. */
   note?: string;
-  /** A quieter line under the buttons, such as what to say in Talk to send it. */
+  /** A quieter line under the note, such as a touch-confirmation hint. */
   hint?: string;
-  /** The review this card shows, set as `data-alpha-review` so a spoken Send finds this card's Send. */
+  /** The review identifier this card shows, set as `data-alpha-review`. */
   review?: string;
   /** Sends this exact text; offered only while the owner may approve it. */
   onSend?: (event: MouseEvent<HTMLButtonElement>) => void;
@@ -20,7 +20,7 @@ export type SmsReviewCardProps = {
   onDecline?: () => void;
   /** Send is shown but can't be pressed, such as while the decision is being made. */
   sendDisabled?: boolean;
-  /** Don’t send is shown but can't be pressed. */
+  /** Decline is shown but can't be pressed. */
   declineDisabled?: boolean;
   className?: string;
 };

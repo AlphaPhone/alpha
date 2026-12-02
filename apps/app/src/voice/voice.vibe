@@ -25,6 +25,7 @@ import { signedIn } from "./account.vibe"
 import { replyBlocks } from "../assistant/words.ts"
 import { replyWords } from "@repo/ui"
 import { dictationClock } from "./dictation-clock.vibe"
+import { normalizeSpokenDomains } from "./spoken-domain.ts"
 import { development } from "../settings/build.ts"
 
 interface SpokenNavigation {
@@ -347,7 +348,7 @@ effect function prepareInterim(session: number): (InterimCapture | undefined)!!I
     show(text) {
       const state = Effect.runSync(voice.get())
       if (state.phase !== "Listening" || state.mic !== "On" || !capture.current(state)) return
-      const words = text.trim()
+      const words = normalizeSpokenDomains(text.trim())
       memory.publishInterim(words === "" ? undefined : { session, turn: state.turn, text: words })
     },
     clear() {
@@ -1185,7 +1186,7 @@ function carryVoice(fx: Voice.Effect): Job<Voice.Event, Agent | Device | Layers.
       if (automatic && !(try dictationVisible())) return { type: "transcribed", ticket, failure: "AgentUnavailable" } as Voice.Event
       const result = try (try VoiceBridge).transcribe(ticket, network, automatic)
       if (result.kind === "lost") return { type: "clipLost", ticket }
-      const trimmed = result.kind === "recognized" ? result.text.trim() : ""
+      const trimmed = result.kind === "recognized" ? normalizeSpokenDomains(result.text.trim()) : ""
       const failure = result.kind === "obscured" ? "AgentUnavailable" : result.kind === "failed" ? "Recognition" : trimmed === "" ? "NoSpeech" : "NoFailure"
       const current = try (try Voice.Machine).get()
       if (Voice.canTranscribed(current, ticket, failure)) {
@@ -1322,9 +1323,10 @@ const bridgeEvents = hearing(
         const settled = try Stream.runHead(Stream.filter(voice.changes, (live) => !Voice.turnEndWaits(live, event.session)))
         const state = Option.isSome(settled) ? settled.value : try voice.get()
         if (Voice.canTurnEnded(state, event.session)) {
-          memory.setHeard({ session: state.session, turn: state.turn, text: event.text })
+          const text = normalizeSpokenDomains(event.text)
+          memory.setHeard({ session: state.session, turn: state.turn, text })
           // spec/app/voice/index.md, "What the owner said shows at once as their message, with Alpha's working dots and then its reply under it, until the conversation records it"
-          memory.publishSaid({ session: state.session, turn: state.turn, text: event.text.trim() })
+          memory.publishSaid({ session: state.session, turn: state.turn, text: text.trim() })
         }
       }
       if (event.kind === "ended") {

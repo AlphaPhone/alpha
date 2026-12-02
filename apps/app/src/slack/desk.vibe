@@ -4,12 +4,13 @@ import {
   type SlackAccountView, type SlackAgent, type SlackConversationView, type SlackDraftView, type SlackMessageView, type SlackScreen, type SlackScreenEffect,
   type SlackScreenEvent, type SlackSearchPage, type SlackSection, type SlackSectionName, type SlackSendOutcome, type SlackUserView,
 } from "@elizaos/plugin-slack-client"
-import { Machine as Shell, canOpenView, showing } from "../../gen/app__shell.effect.vibe"
+import { Machine as Shell, showing } from "../../gen/app__shell.effect.vibe"
 import { retiredSlackSignIn, slackHandsBack, slackNoticeOpens, slackSearchGoesOut, slackSearchWait, slackSeenThrough } from "../../gen/app__slack.effect.vibe"
 import { waiting } from "../home/waiting.vibe"
 import { MessagingBridge, type MessagingContextSnapshot, type MessagingHomeCardSnapshot } from "../messaging/bridge.vibe"
-import { Agent, AgentNoticeTaps, Device, type MessagingSlot, type NoticeLink, Vault, agentHttp, agentOrigin, authorizeSlack, cancelSlackAuthorization } from "../platform/index.vibe"
+import { Agent, Device, type MessagingSlot, type NoticeLinkFor, Vault, agentHttp, agentOrigin, authorizeSlack, cancelSlackAuthorization } from "../platform/index.vibe"
 import { type Shelf, createShelf, shelfChanges, started, together } from "../runtime/index.vibe"
+import { followAgentNotices } from "../shell/index.vibe"
 import { builtSurface } from "../surface.ts"
 
 /** What the Slack screen shows: eliza's screen machine, and what the agent answered for it. */
@@ -511,7 +512,7 @@ const telling = started(effect {
 
 // spec/app/slack/index.md, "A Slack notice opens its conversation in its workspace, and its thread for a reply in one, while the agent holds that workspace; any other opens the list where the drafts wait"
 /** Show what the Slack notice the owner tapped is about, as the owner would open it. */
-effect function openNotice(desk: SlackDesk.Shape, link: Extract<NoticeLink, { readonly app: "Slack" }>): void!! {
+effect function openNotice(desk: SlackDesk.Shape, link: NoticeLinkFor<"Slack">): void!! {
   const holds = () => link.kind === "conversation" && desk.shown.get().accounts.some((account) => account.accountId === link.workspace)
   if (desk.shown.get().signIn === "unknown" || link.kind === "draft" || !holds()) try desk.reload()
   const opens = slackNoticeOpens(holds(), link.kind === "conversation", link.kind === "conversation" && link.thread !== undefined)
@@ -531,19 +532,8 @@ effect function openNotice(desk: SlackDesk.Shape, link: Extract<NoticeLink, { re
 
 /** A tap on the agent's Slack notice opens Slack on what it is about, once. */
 const opening = started(effect {
-  const taps = try AgentNoticeTaps
   const desk = try SlackDesk
-  const shell = try Shell
-  try Stream.runForEach(taps.changed, effect () => {
-    const tap = try taps.pending()
-    if (tap === undefined || tap.link.app !== "Slack") return
-    const state = try shell.get()
-    if (canOpenView(state, "Slack")) {
-      shell.send({ type: "openView", view: "Slack" }) catch () => undefined
-    } else if (!showing(state, "Slack")) return
-    try openNotice(desk, tap.link)
-    try taps.consume(tap.token)
-  })
+  try followAgentNotices("Slack", (link) => openNotice(desk, link))
 }, "opening Slack notices")
 
 /** Slack's own step back: a thread closes first, then a conversation, then a search. */

@@ -129,7 +129,10 @@ async function ask(running: Awaited<ReturnType<typeof askingOnBrowser>>, text: s
   await vi.waitFor(() => expect(button("Send")?.disabled).toBe(false));
   await press("Send");
   await until(alpha, asking, Conversation, (c) => c.turn.reply === "Complete" && (world.ask.metadata?.length ?? 0) > 0);
-  return world.ask.metadata?.[0] as { observation?: { view?: string; selectedObject?: { kind?: string; id?: string; revision?: string } }; browserPage?: { url?: string; text?: string; tabId?: string; revision?: string } } | undefined;
+  return world.ask.metadata?.[0] as {
+    observation?: { view?: string; selectedObject?: { kind?: string; id?: string; revision?: string } };
+    browserPage?: { url?: string; title?: string; text?: string; withheld?: string; selection?: string; links?: readonly { text: string; url: string }[]; tabId?: string; revision?: string };
+  } | undefined;
 }
 
 async function committedAddress(runtime: ReturnType<typeof browser.runtime>, tabs: ReturnType<typeof scene>["browser"]["tabs"]) {
@@ -789,7 +792,7 @@ describe("The Browser on a phone", () => {
 
   it("Let my agent read the page I have open in Browser (spec/app/assistant/context.md, \"Story: Let my agent read the page I have open in Browser\")", async () => {
     const running = await askingOnBrowser();
-    const { alpha, runtime } = running;
+    const { alpha, runtime, world } = running;
     layOutNativePage(new DOMRect(0, 64, 412, 700));
     await go("news.example/on-device-agents");
     const tab = selectedTab(runtime);
@@ -804,6 +807,35 @@ describe("The Browser on a phone", () => {
     expect(selected?.id).toMatch(new RegExp(`:tab${tab}$`));
     expect(shown?.browserPage).toMatchObject({ url: "https://news.example/on-device-agents", tabId: selected?.id, revision: selected?.revision });
     expect(shown?.browserPage?.text).toContain("agent");
+
+    // spec/app/browser/reading.md, "The read hands over the text the owner can see, at most 6,000 characters, with the page's address and title, or its address and title alone where this phone cannot read the page"
+    // spec/app/browser/reading.md, "A page that may hold a password, a payment or a code hands over nothing, nor does a read that failed or came too late"
+    const url = "https://news.example/on-device-agents";
+    const replies: Record<string, unknown>[] = [
+      { url, title: "The case for on-device agents", text: "   \n\t ", truncated: false },
+      { url, title: "The case for on-device agents", text: "Hydrated article body", truncated: false },
+      { url, title: "The case for on-device agents", text: "", truncated: false, links: [{ text: "Read story", url: "https://news.example/story" }] },
+      { url: "https://news.example", title: "The case for on-device agents", withheld: "sensitive-page" },
+    ];
+    let reads = 0;
+    world.browser.pageContext = () => Promise.resolve(replies[reads++] ?? replies.at(-1)!);
+
+    const empty = await ask(running, "Summarize this page");
+    expect(empty?.browserPage).toMatchObject({ url, title: "The case for on-device agents", withheld: "unreadable" });
+    expect(empty?.browserPage?.text).toBeUndefined();
+
+    const hydrated = await ask(running, "Try summarizing again");
+    expect(hydrated?.browserPage).toMatchObject({ url, title: "The case for on-device agents", text: "Hydrated article body" });
+    expect(hydrated?.browserPage?.withheld).toBeUndefined();
+
+    const withLinks = await ask(running, "What links are here?");
+    expect(withLinks?.browserPage).toMatchObject({ url, links: [{ text: "Read story", url: "https://news.example/story" }] });
+    expect(withLinks?.browserPage?.withheld).toBeUndefined();
+
+    const sensitive = await ask(running, "Read this sign-in page");
+    expect(sensitive?.browserPage).toBeUndefined();
+    expect(reads).toBe(4);
+    world.browser.pageContext = undefined;
 
     // spec/app/browser/reading.md, "A question asked while Browser is the open screen reads the tab in front once, only when it is a normal tab whose HTTPS page has committed and Browser page for Alpha is on"
     await press("Menu");
@@ -1238,5 +1270,38 @@ describe("The Browser on a phone", () => {
     } finally {
       delete holder.__alphaPendingBrowserIntent;
     }
+  });
+
+  it('Ignores stale find-in-page tickets and mismatched navigations until the latest search answers (spec/app/browser/address.md, "Only the answer to the latest search counts")', async () => {
+    const { alpha, runtime, world } = await onHydratedBrowser();
+    const { tab, page } = await goSecure(alpha, runtime, "news.example/on-device-agents");
+    await press("Menu");
+    await press("Find in page");
+    await until(alpha, page, Page, (p) => p.finding);
+    await fill("Find in page", "agent");
+    await until(alpha, page, Page, (p) => p.find.status === "Loaded" && p.matches === 4);
+    const firstTicket = page.runSync(Page.use((m) => m.get())).find.ticket;
+
+    const host = runtime.runSync(Effect.map(TabHost, (h) => h));
+    const tabId = `tab${tab}`;
+    const navigation = host.session.info(tabId)?.navigation;
+    expect(navigation).toBeDefined();
+    world.browser.holdFindReply = true;
+    await fill("Find in page", "device");
+    await until(alpha, page, Page, (p) => p.find.status === "Loading" && p.find.ticket !== firstTicket);
+    const latestTicket = page.runSync(Page.use((m) => m.get())).find.ticket;
+
+    await drawn(() => {
+      world.browser.emitFindResult?.({ session: host.session.session, id: tabId, navigation, ticket: firstTicket, count: 4, index: 2, done: true });
+      world.browser.emitFindResult?.({ session: host.session.session, id: tabId, navigation: "9999", ticket: latestTicket, count: 9, index: 1, done: true });
+      world.browser.emitFindResult?.({ session: host.session.session, id: tabId, navigation, count: 9, index: 1, done: true });
+    });
+    expect(page.runSync(Page.use((m) => m.get())).find.status).toBe("Loading");
+
+    await drawn(() => {
+      world.browser.emitFindResult?.({ session: host.session.session, id: tabId, navigation, ticket: latestTicket, count: 2, index: 1, done: true });
+    });
+    await until(alpha, page, Page, (p) => p.find.status === "Loaded" && p.matches === 2 && p.position === 1);
+    expect(document.querySelector('[role="search"][aria-label="Find in page"] [role="status"]')?.textContent).toBe("1 of 2");
   });
 });

@@ -26,6 +26,7 @@ import org.json.JSONObject;
 public final class AlphaPageContext {
  private AlphaPageContext() {}
  public static final int TEXT_MAX = 6000, SELECTION_MAX = 1000, LINKS_MAX = 20, LINK_TEXT_MAX = 120, URL_MAX = 2048, TITLE_MAX = 300;
+ public static final long READ_DEADLINE_MS = 1000L, READ_RETRY_MS = 150L;
  public static final String SENSITIVE_PAGE = "sensitive-page", UNREADABLE = "unreadable";
  private static final Set<String> KEYS = Set.of("text", "truncated", "selection", "links", "withheld");
 
@@ -104,6 +105,19 @@ public final class AlphaPageContext {
   } catch (Exception error) {
    return null;
   }
+ }
+
+ /**
+  * Whether an accepted read holds visible content (text, selection or links) to hand to the agent.
+  * A hydrating page that has not rendered yet returns empty text with no selection or links;
+  * retrying within {@link #READ_DEADLINE_MS} avoids handing over a blank capture.
+  */
+ public static boolean hasReadableContent(JSONObject accepted) {
+  if (accepted == null || accepted.has("withheld")) return false;
+  if (!accepted.optString("text", "").trim().isEmpty()) return true;
+  if (!accepted.optString("selection", "").trim().isEmpty()) return true;
+  JSONArray links = accepted.optJSONArray("links");
+  return links != null && links.length() > 0;
  }
 
  /** The page-context script. Its JavaScript source is test/browser/page-context fixtures' subject. */

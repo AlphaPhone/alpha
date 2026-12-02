@@ -6,7 +6,7 @@ import { Machine as Shell } from "../gen/app__shell.effect.vibe";
 import { waiting } from "../src/home/waiting.vibe";
 import { MessagingBridge } from "../src/messaging/bridge.vibe";
 import { TelegramDesk } from "../src/telegram/desk.vibe";
-import { button, choose, closeAll, drawn, fill, goHome, later, only, open, pick, press, pressOnTop, shownText, underAct, until } from "./alpha.tsx";
+import { button, choose, closeAll, drawn, fill, goHome, hardware, later, only, open, pick, press, pressOnTop, shownText, underAct, until } from "./alpha.tsx";
 import { tapNotice } from "./fakes/messaging.ts";
 import { scene } from "./fakes/scene.ts";
 
@@ -97,8 +97,15 @@ describe('Telegram (spec/app/telegram/index.md, "Story: Use my Telegram account 
 
     // spec/app/telegram/index.md, "A Telegram notice opens its chat while the account is signed in and the list holds the chat; any other opens the chats, above which the agent's proposal waits"
     await goHome(alpha);
-    tapNotice(world.noticeTaps, "alphaphone://telegram/chats/user:2");
-    await until(alpha, alpha.runtime, Shell, (state) => state.trail.at(-1) === "Telegram");
+    world.settings.textAsk = { ticket: 1, canReturn: true, returned: [] };
+    await drawn(() => alpha.runtime.runPromise(Effect.flatMap(Shell, (shell) => shell.send({ type: "admit", image: true, contacts: false }))));
+    await drawn(() => window.dispatchEvent(new CustomEvent("alpha-text-ask")));
+    await until(alpha, alpha.runtime, Shell, (state) => state.textAsk.tag === "TextAskVisit");
+    await drawn(() => tapNotice(world.noticeTaps, "alphaphone://telegram/chats/channel:9"));
+    await drawn(() => tapNotice(world.noticeTaps, "alphaphone://telegram/chats/user:2"));
+    expect(world.noticeTaps.pending?.link).toBe("alphaphone://telegram/chats/user:2");
+    await hardware("back");
+    await until(alpha, alpha.runtime, Shell, (state) => state.textAsk.tag === "NoTextAsk" && state.trail.at(-1) === "Telegram");
     await vi.waitFor(() => expect({ chat: shownText().includes("Hi!"), waiting: world.noticeTaps.pending }).toEqual({ chat: true, waiting: undefined }));
     world.telegram.proposal = { id: 2, chat: "user:2", title: "Alex", text: "Leaving now", revision: 1 };
     await goHome(alpha);
@@ -113,7 +120,7 @@ describe('Telegram (spec/app/telegram/index.md, "Story: Use my Telegram account 
     expect(world.telegram.status.auth.stage).toBe("SignedOut");
   });
 
-  it("sends a number typed without its country code under the country picked, and one typed with its +code as typed", async () => {
+  it("uses the right country code and lets the owner retry when a QR code expires", async () => {
     const world = { ...scene(), phone: true, now: 1_700_000_200_000 };
     const { alpha } = await open(world, only("home", "view:Telegram"));
     await drawn(() => alpha.runtime.runPromise(Effect.flatMap(Shell, (shell) => shell.send({ type: "openView", view: "Telegram" }))));
@@ -138,7 +145,26 @@ describe('Telegram (spec/app/telegram/index.md, "Story: Use my Telegram account 
     expect(document.querySelector("#telegram-country-code")?.textContent).toContain("DE +49");
     await sent("+49 30 123456", "+4930123456");
 
-    await press("Sign in with QR");
-    await vi.waitFor(() => expect(shownText()).toContain("Scan with Telegram"));
+    const qrImage = () => document.querySelector('[role="img"][aria-label="Telegram sign-in QR code"]');
+    const qrProgress = () => document.querySelector('[role="status"][aria-label="Getting a sign-in code"]');
+    const reply = Promise.withResolvers<typeof world.telegram.status>();
+    world.telegram.qrReply = reply.promise;
+    try {
+      await press("Sign in with QR");
+      await vi.waitFor(() => expect(world.telegram.status.auth.work).toBe("PollingQr"));
+      await drawn(() => alpha.runtime.runPromise(Effect.flatMap(TelegramDesk, (desk) => desk.look())));
+      expect(qrProgress()).not.toBeNull();
+      expect(button("New code")?.disabled).toBe(true);
+    } finally {
+      const pending = world.telegram.status;
+      delete world.telegram.qrReply;
+      await drawn(() => reply.resolve({ ...pending, auth: { ...pending.auth, work: "Idle", trouble: "ExpiredCode" } }));
+    }
+
+    await vi.waitFor(() => expect(button("New code")?.disabled).toBe(false));
+    expect(qrProgress()).toBeNull();
+    await press("New code");
+    await vi.waitFor(() => expect(qrImage()).not.toBeNull());
+    expect(button("New code")).toBeUndefined();
   });
 });

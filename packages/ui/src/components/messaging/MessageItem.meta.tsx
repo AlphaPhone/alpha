@@ -1,4 +1,4 @@
-import { expect, fn, screen, userEvent, within } from "storybook/test";
+import { expect, fn, screen, userEvent, waitFor, within } from "storybook/test";
 import type { ComponentMeta } from "vibestack/stories";
 import type { MessageItemProps } from "./MessageItem.tsx";
 import { ReactionBar } from "./ReactionBar.tsx";
@@ -60,6 +60,25 @@ export const meta: ComponentMeta<MessageItemProps> = {
       time: "10:16",
       body: "Bot tokens are rejected at the boundary.",
     },
+    "With link": {
+      layout: "bubble",
+      sender: "Ana Lima",
+      own: false,
+      time: "14:25",
+      body: "Review https://alpha.phone/docs_(v2). and (https://example.org/spec)!",
+      onReply,
+      onReact,
+    },
+    "Highlighted target": {
+      layout: "bubble",
+      sender: "Ana Lima",
+      own: false,
+      time: "14:22",
+      highlighted: true,
+      body: "Can you review the updated specs before 3?",
+      onReply,
+      onReact,
+    },
   },
   play: {
     Default: async ({ canvasElement }: { canvasElement: HTMLElement }) => {
@@ -71,7 +90,21 @@ export const meta: ComponentMeta<MessageItemProps> = {
       await userEvent.click(await screen.findByRole("menuitem", { name: "Reply" }));
       await userEvent.click(trigger);
       await userEvent.click(await screen.findByRole("menuitem", { name: "React with Thumbs up" }));
+      await waitFor(async () => {
+        await expect(screen.queryByRole("menu")).toBeNull();
+      });
       await expect([onReply.mock.calls.length, onReact.mock.calls]).toEqual([1, [["👍"]]]);
+    },
+    "With link": async ({ canvasElement }: { canvasElement: HTMLElement }) => {
+      const canvas = within(canvasElement);
+      const docs = canvas.getByRole("link", { name: "https://alpha.phone/docs_(v2)" });
+      const spec = canvas.getByRole("link", { name: "https://example.org/spec" });
+      await expect([
+        docs.getAttribute("href"),
+        docs.getAttribute("target"),
+        docs.getAttribute("rel"),
+        spec.getAttribute("href"),
+      ]).toEqual(["https://alpha.phone/docs_(v2)", "_blank", "noopener noreferrer", "https://example.org/spec"]);
     },
     "Bubble failed": async ({ canvasElement }: { canvasElement: HTMLElement }) => {
       onRetry.mockClear();
