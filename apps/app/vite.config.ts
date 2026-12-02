@@ -90,7 +90,7 @@ const shared = [
  * such as the os-bridges plugin a module registers as it loads, and runs in the same order.
  */
 const elizaModules = readdirSync(new URL("node_modules/@elizaos/", import.meta.url)).map((name) => ({
-  test: new RegExp(`^${RegExp.escape(realpathSync(new URL(`node_modules/@elizaos/${name}`, import.meta.url)))}[\\\\/]dist[\\\\/]`),
+  test: new RegExp(`^${realpathSync(new URL(`node_modules/@elizaos/${name}`, import.meta.url)).replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}[\\\\/]dist[\\\\/]`),
   sideEffects: false,
 }));
 
