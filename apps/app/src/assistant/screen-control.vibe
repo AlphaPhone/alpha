@@ -2,7 +2,7 @@
 import { NOT_DISPATCHED, chooseScreenControl, screenControlRun, type DeviceOperation, type ScreenDescription } from "@elizaos/agent"
 import { Machine as Conversation, type Showing } from "../../gen/app__assistant.effect.vibe"
 import { describesScreen, screenStepAllowed, type ScreenView } from "../../gen/app__assistant__context.effect.vibe"
-import { cameraSettingOf, describeScreen, fillElement, frontDocument, pressElement, screenWithheld, seeScreen, type SeenControl } from "./screen-dom.ts"
+import { cameraSettingOf, describeScreen, fillElement, frontDocument, isScreenTargetProtected, pressElement, screenWithheld, seeScreen, type SeenControl } from "./screen-dom.ts"
 
 export type ScreenOperation = Extract<DeviceOperation, { type: "screen_press" | "screen_fill" }>
 
@@ -57,13 +57,13 @@ export function screenWords(operation: ScreenOperation): { readonly title: strin
 
 /** Presses or fills the one control `operation` names in the view in front, while the owner's request is still `current`: never on a sensitive or withheld view, and a consequential control only when `reviewed`. */
 export effect function screenAction(operation: ScreenOperation, current: () => Promise<boolean>, reviewed: boolean, confirmPress?: ConfirmedPress) {
+  const still = tryPromise(current) catch () => false
   const conversation = try Conversation
   const { context, turn } = try conversation.get()
   const view = viewNamed(context.showing)
-  const still = tryPromise(current) catch () => false
   if (!screenStepAllowed(context.sensitive, shownAs(view), still)) return refused
   const target = named(operation)
-  if (target === undefined || screenControlRun(target.control, reviewed) !== "ControlRunsNow") return refused
+  if (target === undefined || isScreenTargetProtected(target.element) || screenControlRun(target.control, reviewed) !== "ControlRunsNow") return refused
   const setting = operation.type === "screen_press" && view === "camera" ? cameraSettingOf(target.element) : null
   if (operation.type === "screen_fill") {
     if (!fillElement(target.element, operation.value)) return refused
@@ -71,7 +71,8 @@ export effect function screenAction(operation: ScreenOperation, current: () => P
     if (confirmPress === undefined) return refused
     const press = () => {
       const ready = named(operation)
-      if (ready?.element !== target.element || cameraSettingOf(ready.element) !== setting || screenControlRun(ready.control, reviewed) !== "ControlRunsNow") return false
+      if (ready?.element !== target.element || isScreenTargetProtected(ready.element) ||
+        cameraSettingOf(ready.element) !== setting || screenControlRun(ready.control, reviewed) !== "ControlRunsNow") return false
       pressElement(ready.element)
       return true
     }

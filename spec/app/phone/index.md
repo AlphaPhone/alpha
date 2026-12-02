@@ -238,15 +238,21 @@ seven days, or with no window the newest of any day), newest first, and
 where it asked for missed calls only those the owner missed, rejected or
 had blocked. Each call is named as Recents names it, by the contact's name
 or else by its number, with its direction, local time and length; a call
-that hides its number names neither. Without call-log access the agent is
-told access is denied, and a read that fails that it is unavailable. The
-agent's answer then follows in chat from what the phone shared.
+that hides its number names neither. The phone follows up to ten call-log
+pages to find those rows, stopping when it passes the start of the window
+or has enough to tell that only part of the result is shown. It reports
+truncation if it has not reached the end of the requested window. It checks
+that the request and call-log access still hold before sharing the rows.
+Without call-log access the agent is told access is denied, and a read
+that fails that it is unavailable. The agent's answer then follows in chat
+from what the phone shared.
 
 ```quint
 type CallKind = IncomingCall | OutgoingCall | MissedCall | RejectedCall | BlockedCall | VoicemailCall | OtherCall
 type CallWindow = AnyDay | Today | Yesterday | LastWeek
 
 pure val sharedCallsMost = 20
+pure val sharedCallPages = 10
 pure val dayLength = 86400000
 
 pure def unanswered(kind: CallKind): bool = kind == MissedCall or kind == RejectedCall or kind == BlockedCall
