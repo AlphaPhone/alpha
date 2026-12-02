@@ -17,7 +17,6 @@ import {
   type SettingsAndroidTold,
   SettingsAppPage,
   type SettingsAppPageProps,
-  SettingsAppsPage,
   SettingsBatteryPage,
   SettingsDeveloperPage,
   type SettingsDeviceRead,
@@ -25,6 +24,7 @@ import {
   SettingsFactRow,
   type SettingsFactReading,
   SettingsGeneralPage,
+  SettingsLayerPage,
   SettingsCarrierPage,
   type SettingsNeighbour,
   SettingsNotificationsPage,
@@ -68,7 +68,6 @@ import { useMachine as usePages, useMachineSelector as usePagesValue } from "../
 import type { Machine as PagesMachine } from "../../gen/app__settings.effect.vibe";
 import { useMachine as useDeveloper } from "../../gen/app__settings__developer.react.ts";
 import type { Machine as DeveloperMachine } from "../../gen/app__settings__developer.effect.vibe";
-import { useMachine as useShell } from "../../gen/app__shell.react.ts";
 import type { Machine as ShellMachine } from "../../gen/app__shell.effect.vibe";
 import { useMachine as useLayers, useMachineSelector as useLayersValue } from "../../gen/app__shell__layers.react.ts";
 import type { Machine as LayersMachine } from "../../gen/app__shell__layers.effect.vibe";
@@ -87,7 +86,7 @@ import { AccessReview } from "../startup/SettingsAccess.tsx";
 import { AppBack } from "../shell/ui.tsx";
 import { closeLayer, openLayer } from "../shell/index.vibe";
 import { Layers, Over, Under } from "../shell/ui.tsx";
-import { AccountSheetFrame, AccountStatus } from "../account/index.tsx";
+import { AccountStatus } from "../account/index.tsx";
 import { accountLayer } from "../account/profile.vibe";
 import { systemUpdaterShelf } from "../update/updates.vibe";
 import { CalendarAccount, type CalendarConnection } from "./calendar.vibe";
@@ -123,8 +122,8 @@ export interface Common {
 
 const pageNames: Record<Exclude<Page, "BrowserPasswordsPage" | "CarrierInfoPage" | "PrivacyNotifications">, SettingsPageName> = {
   Top: "top", General: "general", Display: "display", Sound: "sound", Notifications: "notifications", Battery: "battery",
-  NetworkPage: "network", CarrierPage: "carrier", PhonePage: "phone", Privacy: "privacy", Permissions: "permissions", Apps: "apps",
-  InboxApp: "inbox", WorkflowsApp: "workflows", CalendarApp: "calendar", CameraApp: "camera", PhotosApp: "photos", MapsApp: "maps", NotesApp: "notes", PasswordsPage: "passwords",
+  NetworkPage: "network", CarrierPage: "carrier", PhonePage: "phone", Privacy: "privacy", Permissions: "permissions",
+  InboxApp: "inbox", CalendarApp: "calendar", PasswordsPage: "passwords",
   About: "about", Activity: "activity", Licences: "licences", Developer: "developer", Problems: "problems",
 };
 const pagesNamed = Object.fromEntries(Object.entries(pageNames).map(([page, name]) => [name, page])) as Record<SettingsPageName, Page>;
@@ -140,7 +139,7 @@ const targetNames: Record<Exclude<AndroidGen.Target, "SystemUpdate">, SettingsAn
   MobileNetworks: "mobile-networks", AirplaneMode: "airplane-mode", ScreenLock: "screen-lock", DefaultApps: "default-apps",
   PasswordAutofill: "password-autofill", DisplaySettings: "display-settings", Brightness: "brightness", SoundSettings: "sound-settings", DoNotDisturb: "do-not-disturb",
   BatterySaver: "battery-saver", AlphaAlerts: "alpha-alerts", AlertChannel: "alert-channel", NotificationAccess: "notification-access",
-  WorkflowAlerts: "workflow-alerts", AppPermissions: "app-permissions", PhotoPermissions: "photo-permissions", AllFilesAccess: "all-files-access",
+  AppPermissions: "app-permissions", PhotoPermissions: "photo-permissions", AllFilesAccess: "all-files-access",
   LocationSettings: "location-settings", InternetPanel: "internet-panel", SimCards: "sim-cards", AccessPointNames: "access-point-names",
   AboutPhone: "about-phone", DeveloperOptions: "developer-options",
 };
@@ -451,7 +450,7 @@ function Passwords({ runtime, common, alpha }: PageProps) {
   const page = usePagesValue(runtime, pageOf);
   const canChoose = service.word === "reported" && (service.value === "None" || service.value === "Other");
   return (
-    <SettingsPage title="Password manager" onBack={common.onBack} backLabel={page === "BrowserPasswordsPage" ? "Back to Settings" : "Back to Apps"} told={common.told} actions={common.actions}>
+    <SettingsPage title="Password manager" onBack={common.onBack} backLabel={page === "BrowserPasswordsPage" ? "Back to Settings" : "Back to Privacy"} told={common.told} actions={common.actions}>
       {phone ? (
         <>
           <PasswordEntries runtime={runtime} />
@@ -470,22 +469,6 @@ function Passwords({ runtime, common, alpha }: PageProps) {
   );
 }
 
-function Apps({ runtime, common }: PageProps) {
-  const shell = useShell(runtime);
-  const image = usePagesValue(runtime, imageOf);
-  const appViews = { browser: "Browser", files: "Files", messages: "Messages" } as const;
-  return (
-    <SettingsAppsPage
-      {...common}
-      image={image}
-      onOpenApp={(app) => {
-        const open = { type: "openView", view: appViews[app] } as const;
-        if (shell.can(open)) void shell.send(open);
-      }}
-    />
-  );
-}
-
 const calendarStatuses: Record<CalendarConnection, NonNullable<SettingsAppPageProps["calendarStatus"]>> = {
   Checking: "checking", NoGrant: "not-connected", ReadOnly: "read-only", Writable: "connected", Unchecked: "unchecked",
 };
@@ -498,7 +481,7 @@ const inboxWatchPhases: Record<MailBackgroundStatus["status"], NonNullable<Setti
 const inboxCheckedAt = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
 const noInboxWatch: Readable<undefined> = { snapshot: () => undefined, subscribe: () => () => undefined };
 
-function App({ runtime, alpha, common, app }: PageProps & { app: "inbox" | "workflows" | "calendar" | "camera" | "photos" | "maps" | "notes" }) {
+function App({ runtime, alpha, common, app }: PageProps & { app: SettingsAppPageProps["app"] }) {
   const facts = useFacts(runtime).state;
   const phone = usePagesValue(runtime, phoneOf);
   const device = useDevice(runtime, alpha);
@@ -653,16 +636,10 @@ const drawn: Partial<Record<Page, Drawn>> = {
   PhonePage: Phone,
   Privacy,
   Permissions,
-  Apps,
   PasswordsPage: Passwords,
   BrowserPasswordsPage: Passwords,
   InboxApp: (props) => <App {...props} app="inbox" />,
-  WorkflowsApp: (props) => <App {...props} app="workflows" />,
   CalendarApp: (props) => <App {...props} app="calendar" />,
-  CameraApp: (props) => <App {...props} app="camera" />,
-  PhotosApp: (props) => <App {...props} app="photos" />,
-  MapsApp: (props) => <App {...props} app="maps" />,
-  NotesApp: (props) => <App {...props} app="notes" />,
   About,
   Activity,
   Developer,
@@ -758,12 +735,9 @@ export function Settings({ runtime, alpha, further }: { runtime: SettingsRuntime
       <Layers>{pagesTo(page).map(layer)}</Layers>
       <AccessReview runtime={runtime} />
       {accountPanel && account.state !== undefined ? (
-        <AccountSheetFrame
-          open={account.state}
-          onClose={() => { if (account.can(closeAccount)) void account.send(closeAccount); }}
-        >
+        <SettingsLayerPage title="Account" opener="[data-settings-row=account]" open={account.state} onBack={() => { if (account.can(closeAccount)) void account.send(closeAccount); }}>
           {accountPanel}
-        </AccountSheetFrame>
+        </SettingsLayerPage>
       ) : null}
     </section>
   );

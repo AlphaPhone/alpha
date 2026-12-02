@@ -23,8 +23,8 @@ access walkthrough and the crash journal (the startup area); collecting
 other apps' notifications, their history and recovering notification data
 (the notices area); Google Calendar and its saved-event backups (the
 calendar area); the conversations (Ask Alpha); and each phone action's custody (the
-approvals area). Browser, Files and Messages on the Apps page open the app itself
-through the [shell](../shell/). Messages is listed on an Alpha image.
+approvals area). Account opens over the first page as a page of its own, with
+Back in its header as every other page has, never as a sheet to drag.
 
 Each page rises over the one it was opened from, as Alpha's earlier build
 drew it, and the pages on the way to it stay under it; Back takes the page
@@ -41,21 +41,20 @@ knows its page, it shows the first page's header, never a blank screen.
 General holds Display, Notifications and Carrier & SIM setup. On a phone
 it also offers Sound, Battery and Network, and on an Alpha image, Phone.
 In a browser the carrier page gives setup guidance without reading the phone. Privacy
-holds Permissions. Apps holds a page for each app with something to set:
-Inbox, Workflows, Calendar, Camera, Photos, Maps, Notes and Passwords. About holds
+holds Permissions and the three apps with something of their own to set: Inbox,
+Calendar and Password manager. There is no page listing the apps. About holds
 Agent activity and the Licences. Developer and its Problem log hang from
 the first page.
 
 ```quint
 
-type Page = Top | General | Display | Sound | Notifications | Battery | NetworkPage | CarrierPage | CarrierInfoPage | PhonePage | Privacy | Permissions | PrivacyNotifications | Apps | InboxApp | WorkflowsApp | CalendarApp | CameraApp | PhotosApp | MapsApp | NotesApp | PasswordsPage | BrowserPasswordsPage | About | Activity | Licences | Developer | Problems
+type Page = Top | General | Display | Sound | Notifications | Battery | NetworkPage | CarrierPage | CarrierInfoPage | PhonePage | Privacy | Permissions | PrivacyNotifications | InboxApp | CalendarApp | PasswordsPage | BrowserPasswordsPage | About | Activity | Licences | Developer | Problems
 
 pure def passwordPage(page: Page): bool = page == PasswordsPage or page == BrowserPasswordsPage
 
 pure def parent(page: Page): Page =
   if (page == Display or page == Sound or page == Notifications or page == Battery or page == NetworkPage or page == CarrierPage or page == CarrierInfoPage or page == PhonePage) General
-  else if (page == Permissions or page == PrivacyNotifications) Privacy
-  else if (page == InboxApp or page == WorkflowsApp or page == CalendarApp or page == CameraApp or page == PhotosApp or page == MapsApp or page == NotesApp or page == PasswordsPage) Apps
+  else if (page == Permissions or page == PrivacyNotifications or page == InboxApp or page == CalendarApp or page == PasswordsPage) Privacy
   else if (page == Activity or page == Licences) About
   else if (page == Problems) Developer
   else Top
@@ -149,8 +148,8 @@ pure def open(s: Settings, page: Page): Settings = { ...s, page: page, places: s
 
 ### The owner can open Password manager from the Browser menu
 
-The shortcut opens the same Password manager as the Apps row. Its Back
-goes to the first Settings page. Back from the Apps row returns to Apps.
+The shortcut opens the same Password manager as the Privacy row. Its Back
+goes to the first Settings page. Back from the Privacy row returns to Privacy.
 In a browser build the page shows the provider information alone.
 
 ```quint
@@ -193,7 +192,7 @@ pure def sometimesNotificationsOpenedFromPermissions(s: Settings): bool =
 
 Opening Settings from Home shows the first page. A notice or Ask Alpha may
 open General, Display, Sound, Notifications, Battery, Privacy, Permissions,
-Apps, the Inbox, Workflows and Calendar pages, or About; the account
+the Inbox and Calendar pages, or About; the account
 section is the account area's. The developer pages, the Phone page,
 Network, Carrier & SIM setup, Passwords, Agent activity and the licences
 are never opened this way. Opening a page is all
@@ -203,8 +202,7 @@ the agent may do here: what it changes is the owner's to change
 ```quint
 pure def addressable(page: Page): bool =
   page == Top or page == General or page == Display or page == Sound or page == Notifications or page == Battery
-    or page == Privacy or page == Permissions or page == Apps or page == InboxApp or page == WorkflowsApp
-    or page == CalendarApp or page == About
+    or page == Privacy or page == Permissions or page == InboxApp or page == CalendarApp or page == About
 
 pure def canOpenSection(s: Settings, page: Page): bool = addressable(page)
 
@@ -302,14 +300,8 @@ pure def selectionOf(page: Page): str =
   else if (page == Battery) "battery"
   else if (page == Privacy) "settings-privacy"
   else if (page == Permissions) "settings-permissions"
-  else if (page == Apps) "settings-apps"
   else if (page == InboxApp) "settings-app-inbox"
-  else if (page == WorkflowsApp) "settings-app-workflows"
   else if (page == CalendarApp) "calendar"
-  else if (page == CameraApp) "settings-app-camera"
-  else if (page == PhotosApp) "photos"
-  else if (page == MapsApp) "settings-app-maps"
-  else if (page == NotesApp) "settings-app-notes"
   else if (page == About) "about"
   else ""
 

@@ -2,8 +2,8 @@ import type { StatusDotProps } from "../StatusDot.tsx";
 
 /** The pages of Settings, as `Page` in spec/app/settings/index.md names them. */
 export type SettingsPageName =
-  | "top" | "general" | "display" | "sound" | "notifications" | "battery" | "phone" | "privacy" | "permissions" | "apps"
-  | "inbox" | "workflows" | "calendar" | "camera" | "photos" | "maps" | "notes" | "about" | "activity" | "licences" | "developer" | "problems"
+  | "top" | "general" | "display" | "sound" | "notifications" | "battery" | "phone" | "privacy" | "permissions"
+  | "inbox" | "calendar" | "about" | "activity" | "licences" | "developer" | "problems"
   | "network" | "carrier" | "passwords";
 
 /** What another area owns, which a row hands over to: `Neighbour` in spec/app/settings/index.md. */
@@ -15,7 +15,7 @@ export type Neighbour =
 export type AndroidTarget =
   | "android-home" | "accounts-sync" | "wifi-networks" | "bluetooth-devices" | "mobile-networks" | "airplane-mode" | "screen-lock"
   | "default-apps" | "password-autofill" | "display-settings" | "brightness" | "sound-settings" | "do-not-disturb" | "battery-saver" | "alpha-alerts"
-  | "alert-channel" | "notification-access" | "workflow-alerts" | "app-permissions" | "photo-permissions" | "location-settings"
+  | "alert-channel" | "notification-access" | "app-permissions" | "photo-permissions" | "location-settings"
   | "about-phone" | "developer-options" | "all-files-access" | "internet-panel" | "sim-cards" | "access-point-names";
 
 /** A page of Android's settings to open; a channel's page names its channel. */
