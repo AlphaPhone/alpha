@@ -428,6 +428,30 @@ def published_artifact_record(job, action):
     return records[0]
 
 
+def published_artifact_record(job, action):
+    pattern = {
+        "download": r"- release-delivery-([1-9]\d*)-([1-9]\d*) "
+                    r"\(ID: ([1-9]\d*), Size: [0-9]+, Expected Digest: (sha256:[0-9a-f]{64})\)",
+        "upload": r"Artifact release-ledger\.zip successfully finalized\. Artifact ID ([1-9]\d*)",
+    }[action]
+    records = []
+    for step in job["steps"]:
+        if (step["status"] != "completed" or step["conclusion"] != "success" or
+                not re.fullmatch(rf"Run actions/{action}-artifact@[\w.-]+", step["name"])):
+            continue
+        number = step["number"]
+        require(type(number) is int and number > 0, "Invalid artifact step number")
+        endpoint = f"repos/{REPOSITORY}/actions/jobs/{job['id']}/steps/{number}/logs"
+        log = subprocess.run(["gh", "api", "-H", "X-GitHub-Api-Version: 2026-03-10", endpoint],
+                             check=True, capture_output=True, timeout=90).stdout
+        for line in log.decode("utf-8-sig").splitlines():
+            match = re.fullmatch(r"[0-9T:.Z-]+ " + pattern, line)
+            if match:
+                records.append(match.groups())
+    require(len(records) == 1, f"Expected one original {action}-artifact record in the completed step logs")
+    return records[0]
+
+
 def release_artifact(run, artifact_id, name, members, expected_digest=None):
     endpoint = f"repos/{REPOSITORY}/actions/artifacts/{artifact_id}"
     meta = gh_json(endpoint)
