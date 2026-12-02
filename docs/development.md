@@ -283,6 +283,11 @@ object reads only for the required production release files.
 
 **For each release**, promote the reviewed source to `main` and use the
 [launcher release procedure](../CONTRIBUTING.md#releasing).
+Land changes to release workflows on the repository's default branch, `develop`,
+before promoting them to `main`. GitHub can reject creation or publication
+of a release targeting a commit that changes workflows relative to the default
+branch. The built-in Actions token cannot receive the extra permission that
+GitHub requires in that case. [GitHub release API](https://docs.github.com/en/rest/releases/releases#create-a-release)
 
 1. The release push reserves the version. On a successful main-push CI run,
    the release workflow opens or resumes the private `alpha-v<version>` draft
@@ -401,11 +406,16 @@ byte length and SHA-256 against `.ota.bytes` and `.ota.sha256`. Android's OS
 updater continues to fetch one whole archive from its reviewed pilot manifest.
 [GitHub Releases](https://github.com/AlphaPhone/alpha/releases)
 
-A Pixel build can be dispatched on a reviewed main SHA with
+A Pixel build for an existing launcher publication can be dispatched with
 `gh workflow run release-pixel.yml --repo AlphaPhone/alpha --ref main -f publish_run="$PUBLISH_RUN" -f publish_attempt="$PUBLISH_ATTEMPT"`.
 Use a fresh run for a failed or partially stored release. Output writes are create-only.
-An OS-only release can reuse the currently published launcher when its publication is in
-the reviewed main history and its receipts are retained. For an earlier publication that
+For a versioned release, the Pixel build uses the launcher's verified source even if
+`main` advances during voice qualification. To cut an OS-only release with the
+currently published launcher, append `-f os_ci_run="$OS_CI_RUN" -f os_ci_attempt="$OS_CI_ATTEMPT"`.
+Use the successful main-push CI attempt for the selected OS commit. That commit must
+include the launcher's source and belong to the main history reviewed by the Pixel
+workflow. Keep the launcher publication and signing receipts available.
+For an earlier publication that
 only wrote the original `release-ledger`, add `-f delivery_run="$DELIVERY_RUN"`. Use the
 first, successful publication attempt and the matching private signed delivery. The
 workflow checks the live public APK digest, the published ledger and the exact delivery.

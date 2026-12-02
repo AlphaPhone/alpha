@@ -624,6 +624,13 @@ elif a[:3]==["api","-H","Accept: application/octet-stream"]:
 else:
     endpoint=urlsplit(a[1].split("AlphaPhone/alpha/")[1]).path
     if endpoint.startswith("actions/runs/20/attempts/"): emit(dict(state["ci"],run_attempt=int(endpoint.split("/")[-1])))
+    elif endpoint=="actions/runs/21/attempts/1": emit(state["osCI"])
+    elif endpoint.startswith("compare/"):
+        older,newer=endpoint.removeprefix("compare/").split("...")
+        history=state["history"]
+        if older in history and newer in history and history.index(older)<history.index(newer):
+            emit(dict(status="ahead", merge_base_commit=dict(sha=older)))
+        else: emit(dict(status="diverged",merge_base_commit=dict(sha=None)))
     elif endpoint in ("actions/runs/30","actions/runs/30/attempts/1"): emit(state["reservation"])
     elif endpoint=="actions/runs/30/attempts/1/jobs": emit(dict(total_count=1,jobs=[dict(name=state["reservationJob"],conclusion="success")]))
     elif endpoint=="actions/workflows/release.yml/runs":
@@ -646,8 +653,9 @@ file.write_text(json.dumps(state))
 `, { mode: 0o700 });
     const archive = join(directory, "candidate.zip");
     let buildAttempt = "1";
+    let controller = sha;
     const invoke = (...args: string[]) => execFileSync("python3", [place("../../scripts/ci/app_update_producer.py"), ...args], {
-      encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, GITHUB_SHA: sha, GITHUB_RUN_ID: "40", GITHUB_RUN_ATTEMPT: buildAttempt, GH_ARCHIVE: archive, GH_FIXTURE: path, PATH: `${directory}:${process.env.PATH}` },
+      encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, GITHUB_SHA: controller, GITHUB_RUN_ID: "40", GITHUB_RUN_ATTEMPT: buildAttempt, GH_ARCHIVE: archive, GH_FIXTURE: path, PATH: `${directory}:${process.env.PATH}` },
     });
     const cut = () => invoke("launcher-cut", "20", "1");
     const manual = (): unknown => JSON.parse(invoke("launcher-admit-build", "30", "1", "", "1"));
@@ -682,15 +690,33 @@ file.write_text(json.dumps(state))
       id: 88, name: "release-candidate-40-1", expired: false, size_in_bytes: statSync(archive).size, digest: `sha256:${digestOf(readFileSync(archive))}`,
       workflow_run: { id: 40, repository_id: repository.id, head_repository_id: repository.id, head_branch: "main", head_sha: sha },
     } };
-    const handoff = (candidateRunId: number, unsignedCandidate?: typeof unsignedReceipt) => invoke("launcher-delivery-era",
-      write(directory, "delivery.json", { number: 1410, candidateRunId, unsignedCandidate })).trim();
-    save({ ...prepared, reservationJob: "candidate" });
-    expect(handoff(30)).toBe("legacy");
-    save({ ...prepared, reservationJob: "queue-candidate" });
-    expect(handoff(40, unsignedReceipt)).toBe("legacy");
-    save(prepared);
-    expect(handoff(40, unsignedReceipt)).toBe("versioned");
+    const handoff = (candidateRunId: number, unsignedCandidate?: typeof unsignedReceipt, ciRun = "", ciAttempt = "", purpose = "release"): unknown =>
+      JSON.parse(invoke("launcher-pixel-source", write(directory, "delivery.json", { number: 1410, candidateRunId, unsignedCandidate }), purpose, ciRun, ciAttempt));
+    const osSource = "b".repeat(40);
+    controller = "c".repeat(40);
+    const osCI = { ...run(21, "ci", "push"), head_sha: osSource };
+    const published = { ...prepared, history: [sha, osSource, controller], osCI };
+    const legacy = { era: "legacy", launcher: sha, source: controller };
+    save({ ...published, reservationJob: "candidate" });
+    expect(handoff(30)).toEqual(legacy);
+    save({ ...published, reservationJob: "queue-candidate" });
+    expect(handoff(40, unsignedReceipt)).toEqual(legacy);
+    expect(() => handoff(40, unsignedReceipt, "21", "1")).toThrow(/versioned production release/);
+    save(published);
+    expect(handoff(40, unsignedReceipt)).toEqual({ era: "versioned", launcher: sha, source: sha });
+    expect(handoff(40, unsignedReceipt, "21", "1")).toEqual({ era: "versioned", launcher: sha, source: osSource });
+    expect(handoff(40, unsignedReceipt, "", "", "qualification")).toEqual({ ...legacy, era: "versioned" });
+    expect(() => handoff(40, unsignedReceipt, "21", "1", "qualification")).toThrow(/versioned production release/);
+    expect(() => handoff(40, unsignedReceipt, "21")).toThrow(/both OS CI coordinates/);
     expect(() => handoff(30)).toThrow(/Unexpected launcher receipt/);
+    save({ ...published, osCI: { ...osCI, status: "in_progress", conclusion: null } });
+    expect(() => handoff(40, unsignedReceipt, "21", "1")).toThrow(/has not completed/);
+    save({ ...published, osCI: { ...osCI, conclusion: "failure" } });
+    expect(() => handoff(40, unsignedReceipt, "21", "1")).toThrow(/did not succeed/);
+    save({ ...published, history: [sha, controller, osSource] });
+    expect(() => handoff(40, unsignedReceipt, "21", "1")).toThrow(/outside main history/);
+    controller = sha;
+    save(prepared);
     cut();
     expect(read().dispatched[1]).toMatchObject({ operation: "deliver", candidate: "40", "plan-sha256": planDigest });
     const delivered = read();
