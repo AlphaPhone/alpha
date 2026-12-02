@@ -145,23 +145,42 @@ service-account and workload identity administration, project and artifact-bucke
 network provisioning access in `alpha-aosp-lab-20261024` (project number `484320254111`).
 Use a project-authorized Google session and authenticated Terraform Application Default
 Credentials, for example `gcloud auth application-default login` on an administrator's
-workstation. Use an IAM-authorized shell with GitHub release-environment administration
-for the two image variables below. Runtime authentication uses GitHub OIDC. The existing
-five secrets in the protected GitHub `release` environment supply both enrolled identities.
-They stay out of Terraform, service-account JSON files, VM metadata, and the prepared image.
+workstation. Runtime authentication uses GitHub OIDC. The existing five secrets in the
+protected GitHub `release` environment supply both enrolled identities. They stay out of
+Terraform, service-account JSON files, VM metadata, and the host images.
 Run the [custody proof](../.github/workflows/release-custody-proof.yml) on the reviewed
 `main` commit and approve its `release` deployment to verify the public fingerprints.
 
-1. Prepare a private, reviewed **input snapshot** in the Alpha project. The bake mounts
-   the whole disk device directly. Use an ext4 filesystem starting at byte zero on a
-   dedicated data disk, with `aosp/` and `otatools.zip` at its root. The source tree
-   includes the pinned manifest Git repositories, exact project list and local manifests,
-   stock vendor inventory and declared overrides. Start from a clean source-only checkout
-   with self-contained Git objects and links, with neither build output nor a previous
-   `vendor/alphaphone` stage. Keep personal home directories, SSH keys, Git credentials and
-   other project data out of this disk. The source lock checks the required Soong patch.
-   Build and review the host OTA tools from the admitted source, then record the archive's
-   SHA-256 independently. It must unpack `bin/sign_target_files_apks`,
+1. Apply the release [Terraform module](../infra/pixel-release/main.tf) from either
+   computer using the existing private, versioned bucket `alpha-aosp-lab-20261024-pixel-tfstate`.
+   The default Terraform workspace stores shared state under `alpha/pixel-release`. After initialization, check
+   that the state lists the release network and service accounts. Review the plan before
+   applying it. The module configures the APIs, the private release network, a separate
+   bake network whose only way out is Cloud NAT, OS Login over IAP, main-workflow identity
+   federation and dedicated Google identities. The builder can read delivered APKs and
+   create build artifacts. The signer can read those artifacts and create private signed
+   releases. The release machines have no public address and no route out. The compiler
+   receives no signing secrets. The bake identity answers only to the main
+   [host workflow](../.github/workflows/pixel-host.yml) in the `release` environment; it can
+   create bake VMs without a service account and images named `alpha-pixel-`, which are the
+   only images the release workflow may boot. Set the optional Terraform variable
+   `qa_readers` to named Google users or groups responsible for voice and physical QA.
+   It grants read-by-name access to the delivered APK and signed physical artifacts.
+   A reviewer with the receipt can use `gcloud storage cp 'gs://BUCKET/OBJECT#GENERATION' FILE`
+   and compare the downloaded file against the receipt SHA-256.
+2. Prepare a private, reviewed **input snapshot** in the Alpha project whenever the Pixel
+   source lock (`sourceLock` in `apps/app/aosp/pixel10a-release.json`) moves, and dispatch
+   the host workflow on `main` with its name and ID, the OTA tools' SHA-256 and an Ubuntu
+   24.04 amd64 image name and ID from `ubuntu-os-cloud`. This is the one step a person
+   takes. The bake mounts the whole disk device directly. Use an ext4 filesystem starting
+   at byte zero on a dedicated data disk, with `aosp/` and `otatools.zip` at its root. The
+   source tree includes the pinned manifest Git repositories, exact project list and local
+   manifests, stock vendor inventory and declared overrides. Start from a clean source-only
+   checkout with self-contained Git objects and links, with neither build output nor a
+   previous `vendor/alphaphone` stage. Keep personal home directories, SSH keys, Git
+   credentials and other project data out of this disk. The source lock checks the required
+   Soong patch. Build and review the host OTA tools from the admitted source, then record
+   the archive's SHA-256 independently. It must unpack `bin/sign_target_files_apks`,
    `bin/ota_from_target_files` and `bin/img_from_target_files` with their supporting tools.
    Recover `.repo/manifest.xml` and `.repo/local_manifests/alpha-pins.xml` from the
    admitted source archive or a read-only clone of the retained builder's source tree.
@@ -170,36 +189,30 @@ Run the [custody proof](../.github/workflows/release-custody-proof.yml) on the r
    Check the three configuration files against `manifest.configuration` in
    `.eliza/packages/os/aosp/sources/pixel10a-stallion.json` before copying the source
    into the input disk. The bake verifies the complete locked inventory.
-2. From a clean reviewed Alpha `main` checkout, run the bake command below. Supply the
-   **name and numeric ID** of a specific Ubuntu 24.04 amd64 image in `ubuntu-os-cloud`
-   and of the source snapshot. Choose an existing `us-east1` bake subnet with outbound
-   access for public packages, GitHub, Android and Google's stock archive. The bake VM
-   uses no service account and mounts a private clone of the input snapshot read-only.
-   It verifies the SDK's physical-source lock and builds the offline Node/pnpm dependencies.
-   Allow quota for a temporary copy of the input disk and a 1,500 GB boot disk during
-   baking. Regular builds use a 64-vCPU N2 high-memory VM with a 1,500 GB disk. Signing
-   uses a separate 32-vCPU VM with a fresh disk from the same identified image.
-3. Apply the release [Terraform module](../infra/pixel-release/main.tf) from either
-   computer using the existing private, versioned bucket `alpha-aosp-lab-20261024-pixel-tfstate`.
-   The default Terraform workspace stores shared state under `alpha/pixel-release`. After initialization, check
-   that the state lists the release network and service accounts. Review the plan before
-   applying it. The module configures the APIs, private network,
-   OS Login over IAP, main-workflow identity federation and dedicated Google identities.
-   The builder can read delivered APKs and create build artifacts. The signer can read
-   those artifacts and create private signed releases. The release machines have no public
-   address. The compiler receives no signing secrets. Set the optional Terraform variable
-   `qa_readers` to named Google users or groups responsible for voice and physical QA.
-   It grants read-by-name access to the delivered APK and signed physical artifacts.
-   A reviewer with the receipt can use `gcloud storage cp 'gs://BUCKET/OBJECT#GENERATION' FILE`
-   and compare the downloaded file against the receipt SHA-256.
-4. Record the exact output image link and ID in the main-only `release` environment.
-   Preserve its required reviewers. When the AOSP/Eliza pin, the offline dependencies,
-   or trusted tools change, bake a new version and enroll the reviewed image.
-   Before approving a build on a new SDK pin, compare `eliza.lock.json` at the image's
-   recorded Alpha bake commit with the selected product and signing controller pins.
-   [Guest preparation](../.github/actions/pixel-vm/guest.sh) requires the exact SDK
-   commit already present in `/srv/eliza`. Confirm `PIXEL_RELEASE_IMAGE` and
-   `PIXEL_RELEASE_IMAGE_ID` match the new `READY` image and the reviewed Terraform outputs.
+
+**Host images bake themselves.** [The host workflow](../.github/workflows/pixel-host.yml)
+runs on every `main` push that touches an input of the image (`eliza.lock.json`,
+`pnpm-lock.yaml`, `package.json`, `.nvmrc`, the release descriptor, the
+[bake recipe](../infra/pixel-release/image/bake.sh) or
+[guest preparation](../.github/actions/pixel-vm/guest.sh)), and the Pixel release workflow
+calls it again for each run's admitted product and `main` controller before allocating a
+builder. It hashes everything the image holds into a key: the Ubuntu image, input snapshot
+and OTA tools, the source lock, the eliza commit, Node and pnpm, the recipe, guest
+preparation and the pnpm lockfiles of both commits. The image is `alpha-pixel-` followed by
+the key's first 40 hex digits, and its description ends with the whole key. A `READY`
+image with that key is reused; otherwise a bake VM on the bake network clones the input
+snapshot read-only, installs the toolchain, builds `/srv/eliza` at the pin, fills the pnpm
+store for both lockfiles, verifies the snapshot against the SDK's physical-source lock, and
+proves an offline `guest.sh prepare` for each commit. Without new inputs from a dispatch,
+a bake keeps the Ubuntu image, snapshot and OTA tools of the newest image in the
+`alpha-pixel-release` family, and refuses with a request for a new snapshot when that
+image's source lock differs from `main`'s. The release jobs boot the resolved image by name,
+check its numeric ID before and after allocation, and the signing job refuses a build made
+on any other image ID. Only one bake runs at a time; a bake keeps the three newest family
+images and any made in the last two days, and deletes older ones. Regular builds use a
+64-vCPU N2 high-memory VM with a 1,500 GB disk. Signing uses a separate 32-vCPU VM with a
+fresh disk from the same identified image. A bake uses a 32-vCPU N2 high-memory VM with a
+1,500 GB disk and a temporary copy of the input disk.
 
 On the Linux computer holding the source, set `INPUT_ROOT` to the mount point of
 the prepared ext4 disk and run this from the reviewed Alpha checkout. The first
@@ -229,41 +242,36 @@ gcloud compute snapshots create "$SOURCE_SNAPSHOT" --project=alpha-aosp-lab-2026
   --source-disk="$SOURCE_DISK" --source-disk-zone="$SOURCE_ZONE" --storage-location=us-east1
 SOURCE_SNAPSHOT_ID=$(gcloud compute snapshots describe "$SOURCE_SNAPSHOT" \
   --project=alpha-aosp-lab-20261024 --format='value(id)')
-```
-
-```bash
 ubuntu=$(gcloud compute images describe-from-family ubuntu-2404-lts-amd64 \
   --project=ubuntu-os-cloud --format=json)
-UBUNTU_IMAGE=$(jq -er '.name' <<< "$ubuntu")
-UBUNTU_IMAGE_ID=$(jq -er '.id' <<< "$ubuntu")
-bash infra/pixel-release/image/bake.sh "$(git rev-parse HEAD)" \
-  "$UBUNTU_IMAGE" "$UBUNTU_IMAGE_ID" "$SOURCE_SNAPSHOT" "$SOURCE_SNAPSHOT_ID" \
-  "$OTATOOLS_SHA256" "$BAKE_SUBNET" "$NEW_IMAGE_NAME"
+gh workflow run pixel-host.yml --repo AlphaPhone/alpha --ref main \
+  -f snapshot="$SOURCE_SNAPSHOT" -f snapshot_id="$SOURCE_SNAPSHOT_ID" \
+  -f otatools_sha256="$OTATOOLS_SHA256" \
+  -f ubuntu_image="$(jq -er .name <<< "$ubuntu")" -f ubuntu_image_id="$(jq -er .id <<< "$ubuntu")"
+```
 
+Apply the module with:
+
+```bash
 export TF_WORKSPACE=default GOOGLE_CLOUD_QUOTA_PROJECT=alpha-aosp-lab-20261024
 terraform -chdir=infra/pixel-release init -reconfigure -backend-config=bucket=alpha-aosp-lab-20261024-pixel-tfstate
 terraform -chdir=infra/pixel-release state list
-terraform -chdir=infra/pixel-release plan -var="image_name=$NEW_IMAGE_NAME" -out=pixel.tfplan
+terraform -chdir=infra/pixel-release plan -out=pixel.tfplan
 terraform -chdir=infra/pixel-release apply pixel.tfplan
-image_vars=$(terraform -chdir=infra/pixel-release output -json github_release_environment_variables)
-for name in PIXEL_RELEASE_IMAGE PIXEL_RELEASE_IMAGE_ID; do
-  gh variable set "$name" --repo AlphaPhone/alpha --env release \
-    --body "$(jq -er --arg name "$name" '.[$name]' <<< "$image_vars")"
-done
 ```
 
-**Recover an interrupted image bake.** The bake prints its instance name, input disk
-and source snapshot ID before allocation. It deletes the tagged input clone on exit.
-If the workstation is lost, the VM expires after 12 hours. Compute Engine retains a
+**Recover an interrupted image bake.** A bake's VM and input clone carry the run's
+`alpha-pixel-bake-RUN-ATTEMPT` name, and the workflow deletes both when the bake ends.
+If its runner is lost, the VM expires after 12 hours. Compute Engine retains a
 disk attached read-only when its VM disappears. After confirming the originating
-bake has ended, set `BAKE_INSTANCE` and `SOURCE_SNAPSHOT_ID` from its log and run
-the following on the other computer. It removes only the matching, unattached clone
-after the VM is gone. Repeating it on an already-cleaned bake succeeds.
+run has ended, set `BAKE_INSTANCE` from its log and `SOURCE_SNAPSHOT_ID` from its plan,
+and run the following. It removes only the matching, unattached clone after the VM is
+gone. Repeating it on an already-cleaned bake succeeds.
 
 ```bash
 (
   set -euo pipefail
-  [[ "$BAKE_INSTANCE" =~ ^alpha-pixel-bake-[1-9][0-9]*-([a-f0-9]{16})$ ]]
+  [[ "$BAKE_INSTANCE" =~ ^alpha-pixel-bake-([1-9][0-9]*-[1-9][0-9]*)$ ]]
   token=${BASH_REMATCH[1]}
   [[ "$SOURCE_SNAPSHOT_ID" =~ ^[1-9][0-9]*$ ]]
   clone="$BAKE_INSTANCE-input"
@@ -282,8 +290,8 @@ after the VM is gone. Repeating it on an already-cleaned bake succeeds.
 
 The Pixel project has the build, signing and read-only download publisher
 identities from [the GCP bootstrap](https://github.com/AlphaPhone/alpha/issues/672).
-On a handoff workstation, run `terraform plan` with the enrolled image name
-against the existing backend to see any outstanding changes. The publisher's
+On a handoff workstation, run `terraform plan` against the existing backend to see
+any outstanding changes. The publisher's
 GitHub identity is restricted to the main OS publication workflow in the
 protected `release` environment. Its storage grant permits reads of the
 delivered APK, signed OTA, fastboot image and public AVB key.
