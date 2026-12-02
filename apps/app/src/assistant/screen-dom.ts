@@ -17,15 +17,16 @@ export interface SeenScreen {
 }
 
 const withheldViews: ReadonlySet<string> = new Set(["passwords", "wallet", "approvals"]);
-const outside = "[data-alpha-assistant-host],[data-alpha-top-alerts],[data-screen-withheld],[data-alpha-review],[data-alpha-review-send]";
+const withheldView = "[data-screen-withheld-view]";
+const outside = "[data-alpha-assistant-host],[data-alpha-top-alerts],[data-screen-withheld],[data-screen-withheld-view],[data-alpha-review],[data-alpha-review-send]";
 const unseen = `${outside},[aria-hidden='true'],[hidden],script,style,template,noscript,iframe,svg,canvas,video,audio,object,embed`;
 const layers = "[role='dialog'],[role='alertdialog'],[role='menu'],[role='listbox']";
 const blocks = new Set(["ADDRESS", "ARTICLE", "ASIDE", "BLOCKQUOTE", "BR", "DD", "DIV", "DL", "DT", "FIELDSET", "FIGCAPTION", "FIGURE", "FOOTER", "FORM", "H1", "H2", "H3", "H4", "H5", "H6", "HEADER", "HR", "LI", "MAIN", "NAV", "OL", "P", "PRE", "SECTION", "TABLE", "TD", "TH", "TR", "UL", "LABEL"]);
 const typed = new Set(["", "text", "search", "email", "url", "tel", "number", "date", "time", "datetime-local", "month", "week"]);
 const pressed = new Set(["button", "submit", "reset", "image"]);
 const secretFill = /password|one-time-code|cc-number|cc-csc|cc-exp/i;
-const outwardWords = /^(?:send|call|dial|pay|buy|purchase|order|post|publish|share|forward|transfer|approve|allow|grant|authorize|submit|place call|reply all|invite|subscribe|upgrade|check ?out)\b/i;
-const destructiveWords = /^(?:delete|remove|erase|wipe|clear all|empty|trash|move to trash|discard|uninstall|sign out|log out|disconnect|revoke|reset|factory reset|block|unsend|end call|hang up|cancel subscription|forget)\b/i;
+const outwardWords = /^(?:send|call|dial|pay|buy|purchase|order|post|publish|share|forward|transfer|approve|allow|grant|authorize|submit|place call|reply all|invite|subscribe|upgrade|check ?out|open in (?:browser|another browser|external)|choose browser|leave private|unlock|reveal|copy password|export|redeem|add funds|finish payment|continue to stripe|verify code|confirm (?:send|call|pay|purchase|order|transfer|submit|sign in|second factor))\b/i;
+const destructiveWords = /^(?:delete|remove|erase|wipe|clear (?:all|data|browsing data|site data|history|cache|cookies)|empty|trash|move to trash|discard|uninstall|sign out|log out|disconnect|revoke|reset|factory reset|block|unsend|end call|hang up|cancel (?:subscription|plan)|forget|permanently delete|(?:confirm|yes,?) (?:delete|remove|sign out|clear|reset|erase|revoke|disconnect))\b/i;
 const labelUnits = 120;
 const valueUnits = 200;
 const textUnits = 2000;
@@ -35,6 +36,10 @@ const screenBytes = 8192;
 /** The document Alpha draws in, or nothing where there is none. @throws {never} */
 export function frontDocument(): Document | undefined {
   return typeof document === "undefined" ? undefined : document;
+}
+
+function frontShellPage(doc: Document): Element | undefined {
+  return doc.querySelector("[data-alpha-shell-page]") ?? undefined;
 }
 
 /** Whether `view` is one Alpha never describes or acts on for the agent. @throws {never} */
@@ -76,7 +81,7 @@ function wordsIn(node: Node): string {
   if (node.nodeType === 3) return node.nodeValue ?? "";
   if (node.nodeType !== 1) return "";
   const element = node as Element;
-  if (element.matches(unseen) || element.hasAttribute("inert")) return "";
+  if (element.matches(unseen) || element.hasAttribute("inert") || secret(element) || !rendered(element)) return "";
   if (element.tagName === "IMG") return element.getAttribute("alt") ?? "";
   return Array.from(element.childNodes, wordsIn).join(" ");
 }
@@ -87,8 +92,24 @@ function referenced(element: Element, attribute: string): string {
 }
 
 function secret(element: Element): boolean {
+  const inputType = element.tagName === "INPUT" ? (element.getAttribute("type") ?? "").toLowerCase() : "";
   return (element instanceof HTMLInputElement && (element.type === "password" || element.type === "hidden" || element.type === "file"))
-    || secretFill.test(element.getAttribute("autocomplete") ?? "") || element.hasAttribute("data-secret");
+    || inputType === "password" || inputType === "hidden" || inputType === "file"
+    || secretFill.test(element.getAttribute("autocomplete") ?? "")
+    || element.hasAttribute("data-secret")
+    || element.closest("[data-secret]") !== null;
+}
+
+/** Whether `element` is protected from screen automation (withheld, review surface, secret, or unrendered). @throws {never} */
+export function isScreenTargetProtected(element: HTMLElement): boolean {
+  const doc = element.ownerDocument;
+  const page = frontShellPage(doc);
+  if (page === undefined || page.querySelector(withheldView) !== null) return true;
+  if (element.closest(outside) !== null || secret(element) || !rendered(element)) return true;
+  for (let at: Element | null = element; at !== null && at !== page; at = at.parentElement) {
+    if (at.hasAttribute("inert") || at.hasAttribute("hidden") || at.getAttribute("aria-hidden") === "true") return true;
+  }
+  return false;
 }
 
 type Role = ScreenControl["role"];
@@ -195,8 +216,14 @@ function breakLine(reading: Reading): void {
 }
 
 function readFrame(frame: HTMLIFrameElement, reading: Reading, quiet: boolean): void {
-  const body = frame.contentDocument?.body;
-  if (quiet || body === null || body === undefined || frame.matches("[aria-hidden='true'],[hidden],[inert],[data-screen-withheld]") || !rendered(frame)) return;
+  if (quiet || frame.matches("[aria-hidden='true'],[hidden],[inert],[data-screen-withheld],[data-screen-withheld-view]") || secret(frame) || !rendered(frame)) return;
+  let body: HTMLElement | null | undefined;
+  try {
+    body = frame.contentDocument?.body;
+  } catch {
+    return;
+  }
+  if (body === null || body === undefined) return;
   breakLine(reading);
   reading.line += wordsIn(body);
   breakLine(reading);
@@ -228,10 +255,10 @@ function layerName(layer: Element): string {
   return cut(stated || plain(layer.querySelector("h1,h2,h3,[role='heading']")?.textContent ?? "") || (layer.getAttribute("role") === "menu" ? "Menu" : "Dialog"), labelUnits);
 }
 
-/** What the view in front of `doc` draws now, or nothing while no page is mounted. @throws {never} */
+/** What the view in front of `doc` draws now, or nothing while no page is mounted or the view is withheld. @throws {never} */
 export function seeScreen(doc: Document): SeenScreen | undefined {
-  const page = doc.querySelector("[data-alpha-shell-page]");
-  if (page === null) return undefined;
+  const page = frontShellPage(doc);
+  if (page === undefined || page.querySelector(withheldView) !== null) return undefined;
   const front = Array.from(doc.querySelectorAll(layers))
     .filter((layer) => !page.contains(layer) && layer.closest(outside) === null && layer.closest("[inert],[aria-hidden='true'],[hidden]") === null && rendered(layer)).at(-1);
   const root = front ?? page;

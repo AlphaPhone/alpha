@@ -92,6 +92,7 @@ function CodesCard({ runtime, signIn, elsewhere }: { readonly runtime: AccountRu
           <Label htmlFor="account-redeem-code">Redeem code</Label>
           <Input
             id="account-redeem-code"
+            data-secret=""
             placeholder="GIFT-XXXX"
             value={redeemInput}
             onChange={(event) => setRedeemInput(event.target.value)}
@@ -100,6 +101,7 @@ function CodesCard({ runtime, signIn, elsewhere }: { readonly runtime: AccountRu
         <Button
           type="submit"
           size="sm"
+          consequence="outward"
           loading={codeState.redeem.outcome === "Sent"}
           disabled={!codes.can(redeem)}
         >
@@ -121,6 +123,7 @@ function CodesCard({ runtime, signIn, elsewhere }: { readonly runtime: AccountRu
           <Label htmlFor="account-referral-code">Friend’s referral code</Label>
           <Input
             id="account-referral-code"
+            data-secret=""
             placeholder="FRIEND-2026"
             value={referralInput}
             onChange={(event) => setReferralInput(event.target.value)}
@@ -130,6 +133,7 @@ function CodesCard({ runtime, signIn, elsewhere }: { readonly runtime: AccountRu
           type="submit"
           size="sm"
           variant="secondary"
+          consequence="outward"
           loading={codeState.apply.outcome === "Sent"}
           disabled={!codes.can(applyReferral)}
         >
@@ -191,6 +195,7 @@ function OffersAndInvoices({
                 trailing={
                   <Button
                     size="sm"
+                    consequence="outward"
                     disabled={!billing.can(reviewEvent)}
                     onClick={() => { void billing.send(reviewEvent); }}
                   >
@@ -337,6 +342,7 @@ export function BillingView({ runtime }: { readonly runtime: AccountRuntime }) {
             <>
               <Button
                 size="sm"
+                consequence="outward"
                 disabled={!change.can({ type: "reviewChange", tier: otherTier, member: isMember, tierNow: planState.tier, revision: planState.revision, authorized: shelf.billingAuthorized, elsewhere: billingBusy || codesBusy })}
                 onClick={() => { void change.send({ type: "reviewChange", tier: otherTier, member: isMember, tierNow: planState.tier, revision: planState.revision, authorized: shelf.billingAuthorized, elsewhere: billingBusy || codesBusy }); }}
               >
@@ -345,6 +351,7 @@ export function BillingView({ runtime }: { readonly runtime: AccountRuntime }) {
               <Button
                 size="sm"
                 variant="ghost"
+                consequence="destructive"
                 disabled={!change.can({ type: "askCancel", member: isMember, ending: planState.ending, elsewhere: billingBusy || codesBusy })}
                 onClick={() => { void change.send({ type: "askCancel", member: isMember, ending: planState.ending, elsewhere: billingBusy || codesBusy }); }}
               >
@@ -415,6 +422,7 @@ export function BillingView({ runtime }: { readonly runtime: AccountRuntime }) {
             </Button>
             <Button
               size="sm"
+              consequence="outward"
               disabled={!billing.can(chooseReviewedEvent)}
               onClick={() => { void billing.send(chooseReviewedEvent); }}
             >
