@@ -12,7 +12,7 @@ import { defines } from "./review.ts";
 import { act } from "./action.ts";
 import type { Memory } from "./cache.ts";
 import { plainText } from "./scan.ts";
-import { codeDirOf, codeDirs, filesUnder, manifest, owner, readSrc, SIMULATIONS, tsApi, writeWhole, type SrcFile } from "./util.ts";
+import { codeDirOf, codeDirs, filesUnder, manifest, owner, readSrc, sha, SIMULATIONS, tsApi, writeWhole, type SrcFile } from "./util.ts";
 import { effectAdapter } from "./gen/vibe.ts";
 import { reactHook } from "./gen/react.ts";
 
@@ -23,15 +23,17 @@ const ANNOTATIONS = ["backend", "pure", "requires", "ensures", "invariant", "dec
  * watches gen/ hears of what changed alone; what the generation did not write is swept away (`mirrorGen`).
  */
 const generations = new Map<string, Set<string>>();
-function put(root: string, file: string, text: string, staged?: Map<string, string>) {
+function put(root: string, file: string, text: string, staged?: Map<string, string>): boolean {
   if (staged) {
     staged.set(file, text);
-    return;
+    return false;
   }
   generations.get(root)?.add(file);
   let was: string | undefined;
   try { was = fs.readFileSync(file, "utf8"); } catch { was = undefined; }
-  if (was !== text) fs.writeFileSync(file, text);
+  if (was === text) return false;
+  fs.writeFileSync(file, text);
+  return true;
 }
 
 /**
@@ -45,7 +47,11 @@ function genDir(root: string, staged?: Map<string, string>): string {
   return dir;
 }
 
-export function publishGen(root: string, staged: ReadonlyMap<string, string>) {
+/**
+ * Write what a generation staged, only the files whose text changed, and return them. gen/traces, the simulations'
+ * scratch (simulate.ts), is cleared only when a file changed: then a model may have, and what was simulated of it is stale.
+ */
+export function publishGen(root: string, staged: ReadonlyMap<string, string>): string[] {
   const changed = new Map<string, string | undefined>();
   const dir = path.join(root, "gen");
   const existed = fs.existsSync(dir);
@@ -66,7 +72,7 @@ export function publishGen(root: string, staged: ReadonlyMap<string, string>) {
       changed.set(file, saved);
       writeWhole(file, text);
     }
-    fs.rmSync(path.join(root, SIMULATIONS), { recursive: true, force: true });
+    if (changed.size) fs.rmSync(path.join(root, SIMULATIONS), { recursive: true, force: true });
   } catch (error) {
     for (const [file, previous] of changed) {
       if (previous) fs.renameSync(previous, file);
@@ -78,6 +84,7 @@ export function publishGen(root: string, staged: ReadonlyMap<string, string>) {
   }
   if (undo) fs.rmSync(undo, { recursive: true, force: true });
   generations.set(root, new Set(staged.keys()));
+  return [...changed.keys()];
 }
 
 /** Quint's errors, at their places in the Markdown: tangling keeps line numbers. */
@@ -138,10 +145,11 @@ function packageFaceInfo(dir: string): PackageFaceInfo {
  * Into `to`, the gen/ of the package in `dir`, what gen/<name>.ts (`text`) is for its shell: the Effect adapter, whose
  * `Machine` key carries the package's name, and the React hook where the package depends on react.
  */
-function writeFaces(root: string, dir: string, to: string, spec: Spec, text: string, staged?: Map<string, string>, info = packageFaceInfo(dir)) {
-  put(root, path.join(to, `${spec.name}.effect.vibe`), effectAdapter(spec.name, spec.file, text, info.ns), staged);
+function writeFaces(root: string, dir: string, to: string, spec: Spec, text: string, staged?: Map<string, string>, info = packageFaceInfo(dir)): string[] {
+  const faces = new Map([[path.join(to, `${spec.name}.effect.vibe`), effectAdapter(spec.name, spec.file, text, info.ns)]]);
   const hook = info.hasReact && reactHook(spec.name, spec.file, text);
-  if (hook) put(root, path.join(to, `${spec.name}.react.ts`), hook, staged);
+  if (hook) faces.set(path.join(to, `${spec.name}.react.ts`), hook);
+  return [...faces].filter(([file, face]) => put(root, file, face, staged)).map(([file]) => file);
 }
 
 /**
@@ -162,19 +170,24 @@ function namespace(dir: string, name: unknown): string {
  * Each owner's gen/, from the root's: the modules of its specs and of every spec they import, under the root's module
  * names, with the types their drivers are written to, so that a package imports only from its own gen/. The Effect
  * adapter and the React hook are written for the owner (`writeFaces`): that is the package the service runs in.
- * A module not generated, because its spec is not valid, is not there. This ends a generation: what it did not write,
- * in the root's gen/ or an owner's, is removed, so that nothing stale survives a rename; but for gen/traces, where this
- * check's simulations write what they run (simulate.ts), still running as this does, and which the next generation
- * begins by removing.
+ * A spec that is not valid keeps the modules its last generation wrote (`keepLast`). This ends a generation and returns
+ * the files it changed: what it did not write or keep, in the root's gen/ or an owner's, is removed, so that nothing
+ * stale survives a rename; but for gen/traces, where this check's simulations write what they run (simulate.ts), still
+ * running as this does, and which the next check begins by removing.
  */
-export function mirrorGen(root: string, specs: Spec[], scope?: { scratch: string; ownerDir: string }) {
+export function mirrorGen(root: string, specs: Spec[], scope?: { scratch: string; ownerDir: string }): string[] {
   const output = scope?.scratch ?? root;
+  const wrote: string[] = [];
   const written = generations.get(output) ?? new Set<string>();
   generations.set(output, written);
   written.add(path.join(output, SIMULATIONS));
   const sweep = (dir: string) => {
     if (!fs.existsSync(dir)) return;
-    for (const f of fs.readdirSync(dir)) if (!written.has(path.join(dir, f))) fs.rmSync(path.join(dir, f), { recursive: true, force: true });
+    for (const f of fs.readdirSync(dir)) {
+      if (written.has(path.join(dir, f))) continue;
+      fs.rmSync(path.join(dir, f), { recursive: true, force: true });
+      wrote.push(path.join(dir, f));
+    }
     if (!fs.readdirSync(dir).length) fs.rmSync(dir, { recursive: true });
   };
   const from = path.join(output, "gen");
@@ -194,25 +207,113 @@ export function mirrorGen(root: string, specs: Spec[], scope?: { scratch: string
       for (const f of [...files, "package.json", ...files.some((f) => f.endsWith(".conformance.ts")) ? ["_conformance.ts"] : []]) {
         const text = fs.readFileSync(path.join(from, f), "utf8");
         copied.set(f, text);
-        put(output, path.join(to, f), text);
+        if (put(output, path.join(to, f), text)) wrote.push(path.join(to, f));
       }
     }
     const ownerDir = path.join(root, dir);
     const info = files.length ? packageFaceInfo(ownerDir) : undefined;
     for (const spec of specs) {
       const tsText = copied.get(`${spec.name}.ts`);
-      if (tsText !== undefined) writeFaces(output, ownerDir, to, spec, tsText, undefined, info);
+      if (tsText !== undefined) wrote.push(...writeFaces(output, ownerDir, to, spec, tsText, undefined, info));
     }
     sweep(to);
   }
   generations.delete(output);
+  return wrote;
 }
 
 /**
- * Quint's typed IR of every spec, typechecked all at once and without blocking, or remembered: it depends only on the
- * Quint of the spec and of what it imports (action.ts). Each promise rejects with the errors of its spec. This begins a
- * generation of gen/ (`mirrorGen` ends it); gen/<name>.qnt is written for every spec, since the simulation harness
- * imports it.
+ * The modules a spec's last generation wrote to gen/, kept by the generation running now, which could not generate them
+ * again: the spec is not valid. An application running from gen/ keeps its last good module while the spec is edited,
+ * and no stage reads it, since a check stops at the model.
+ */
+export function keepLast(output: string, name: string) {
+  const dir = path.join(output, "gen");
+  const written = generations.get(output);
+  if (written && fs.existsSync(dir)) for (const f of fs.readdirSync(dir)) if (f.startsWith(`${name}.`)) written.add(path.join(dir, f));
+}
+
+/**
+ * What a module that imports this one reads of it when Quint typechecks the two: each top-level declaration without
+ * the body of a definition or an assumption, with the type and the effect Quint inferred for it, the variables each
+ * scheme quantifies renamed in the order they appear, and no ids, which shift with any edit above them. Undefined when
+ * Quint's output lacks the effects, or when the module declares a `const`, which an instance overrides with its own value.
+ */
+function signatureOf(output: any, name: string): string | undefined {
+  const module = output?.modules?.find((m: any) => m?.name === name);
+  if (!Array.isArray(module?.declarations) || !output.types || !output.effects || module.declarations.some((d: any) => d?.kind === "const")) return undefined;
+  const canonical = (value: unknown, bound: string[] = []) => {
+    const renamed = new Map<string, string>();
+    const walk = (v: unknown): unknown => {
+      if (Array.isArray(v)) return v.map(walk);
+      if (!v || typeof v !== "object") return v;
+      const node: Record<string, unknown> = Object.fromEntries(Object.entries(v).filter(([k]) => k !== "id").sort(([a], [b]) => (a < b ? -1 : 1)).map(([k, x]) => [k, walk(x)]));
+      if ((node.kind === "var" || node.kind === "variable") && typeof node.name === "string" && bound.includes(node.name)) {
+        if (!renamed.has(node.name)) renamed.set(node.name, `#${renamed.size}`);
+        node.name = renamed.get(node.name);
+      }
+      return node;
+    };
+    return JSON.stringify(walk(value)) ?? "";
+  };
+  return sha(...module.declarations.map((d: any) => {
+    const type = output.types[d.id];
+    const effect = output.effects[d.id];
+    return [
+      canonical({ ...d, expr: undefined, assumption: undefined }),
+      canonical(type?.type, [...type?.typeVariables ?? [], ...type?.rowVariables ?? []]),
+      canonical(effect?.effect, [...effect?.effectVariables ?? [], ...effect?.entityVariables ?? []]),
+    ].join("\0");
+  }).sort());
+}
+
+/** A spec as Quint typechecked it: its own module and the types of its expressions, and its `signatureOf` when known. */
+interface Typed { ir: { modules: unknown[]; types: Record<string, unknown> }; signature?: string }
+
+/**
+ * What is remembered of Quint's typecheck of the module `name` (`typecheckAll`): the module, the type of each of its
+ * nodes, and its `signatureOf`. A type keeps no ids, and Quint's fresh type variables (`_t<n>`) are numbered again in
+ * the order they appear: both count what Quint read before, the bodies of the modules imported too, while a typecheck
+ * is remembered under only their signatures, so it must be what any typecheck under them gives. Undefined when the
+ * output has errors or no such module.
+ */
+function projectionOf(output: any, name: string): Typed | undefined {
+  if (!Array.isArray(output?.modules) || !output.types || typeof output.types !== "object" || output.errors?.length) return undefined;
+  const module = output.modules.find((m: any) => m?.name === name);
+  if (!Array.isArray(module?.declarations)) return undefined;
+  const ids = new Set<number>();
+  const nodes: unknown[] = [module];
+  while (nodes.length) {
+    const node = nodes.pop();
+    if (!node || typeof node !== "object") continue;
+    if ("id" in node && typeof node.id === "number" && Object.hasOwn(output.types, node.id)) ids.add(node.id);
+    nodes.push(...Object.values(node));
+  }
+  const fresh = new Map<string, string>();
+  const renamed = (variable: string) => /^_t\d+$/.test(variable) ? fresh.get(variable) ?? fresh.set(variable, `_t${fresh.size}`).get(variable)! : variable;
+  const canonical = (value: unknown): unknown => {
+    if (Array.isArray(value)) return value.map(canonical);
+    if (!value || typeof value !== "object") return value;
+    const node = Object.fromEntries(Object.entries(value).flatMap(([k, v]) => k === "id" ? []
+      : [[k, (k === "typeVariables" || k === "rowVariables") && Array.isArray(v) ? v.map(renamed) : canonical(v)]]));
+    if (node.kind === "var" && typeof node.name === "string") node.name = renamed(node.name);
+    return node;
+  };
+  const types = Object.fromEntries([...ids].sort((a, b) => a - b).map((id) => [id, canonical(output.types[id])]));
+  return { ir: { modules: [module], types }, signature: signatureOf(output, name) };
+}
+
+/** What a remembered typecheck holds, by the code that makes it. */
+const PROJECTION = `model-module-v3 ${sha(projectionOf.toString(), signatureOf.toString())}`;
+
+/**
+ * Quint's typed IR of every spec, typechecked without blocking, or remembered: it depends only on the Quint of the
+ * spec and on the signature of each module it imports (`signatureOf`), or that module's Quint when it has none
+ * (action.ts). A spec is typechecked once the modules it imports are, when `specs` has each after them as `readSpecs`
+ * does, so an edit inside a body that leaves a module's signature alone typechecks that module only; what is simulated
+ * and proved is still keyed by the Quint itself (`projectionOf` keeps what is remembered to what that key decides). Each
+ * promise rejects with the errors of its spec. This begins a generation of gen/ (`mirrorGen` ends it); gen/<name>.qnt
+ * is written for every spec, since the simulation harness imports it.
  */
 export function typecheckAll(memory: Memory, specs: Spec[], output = memory.root, staged?: Map<string, string>): Map<string, Promise<any>> {
   if (!staged) {
@@ -221,41 +322,42 @@ export function typecheckAll(memory: Memory, specs: Spec[], output = memory.root
   }
   const dir = genDir(output, staged);
   for (const spec of specs) put(output, path.join(dir, `${spec.name}.qnt`), spec.qnt, staged);
-  return new Map(specs.map((spec) => {
-    const ir = (async () => {
-      let decoded: any;
+  const checked = new Map<string, Promise<Typed>>();
+  for (const spec of specs) {
+    const own = `${spec.name}.qnt`;
+    const inputs = modules(spec, specs);
+    const below = Object.keys(inputs).filter((f) => f !== own).map((f) => [f, checked.get(f.slice(0, -".qnt".length))] as const);
+    const typed = (async (): Promise<Typed> => {
+      for (const [file, imported] of below) {
+        const signature = await imported?.then((t) => t.signature, () => undefined);
+        if (signature) inputs[file] = { text: inputs[file].text, key: `signature ${signature}` };
+      }
+      let projected: Typed | undefined;
       const readIr = (text?: string) => {
         try { return text === undefined ? undefined : JSON.parse(text); } catch { return undefined; }
       };
       const encode = (value: unknown) => {
         if (!value || typeof value !== "object" || !("ok" in value) || value.ok !== true || !("files" in value) ||
             !value.files || typeof value.files !== "object" || !("ir.json" in value.files) || typeof value.files["ir.json"] !== "string") return undefined;
-        decoded = readIr(value.files["ir.json"]);
-        if (!Array.isArray(decoded?.modules) || !decoded.types || typeof decoded.types !== "object" || decoded.errors?.length) return undefined;
-        const module = decoded.modules.find((entry: unknown) => entry !== null && typeof entry === "object" && "name" in entry && entry.name === spec.name);
-        if (!Array.isArray(module?.declarations)) return undefined;
-        const types = new Map<string | number, unknown>();
-        const selected = decoded.types;
-        const nodes: unknown[] = [module];
-        while (nodes.length) {
-          const node = nodes.pop();
-          if (!node || typeof node !== "object") continue;
-          if ("id" in node && (typeof node.id === "number" || typeof node.id === "string") && Object.hasOwn(selected, node.id)) {
-            types.set(node.id, selected[node.id]);
-          }
-          for (const child of Object.values(node)) nodes.push(child);
-        }
-        decoded = { modules: [module], types: Object.fromEntries(types) };
-        return { ...value, files: { ...value.files, "ir.json": JSON.stringify(decoded) } };
+        projected = projectionOf(readIr(value.files["ir.json"]), spec.name);
+        if (!projected) return undefined;
+        const { signature } = projected;
+        return { ...value, files: { ...value.files, "ir.json": JSON.stringify(projected.ir), ...signature ? { signature } : {} } };
       };
-      const actionProjection = { version: "model-module-v1", encode };
-      const typed = await act({ ...memory, actionProjection }, "quint", ["typecheck", "--out", "ir.json", `${spec.name}.qnt`], { tempPrefix: "vibestack-typecheck-" }, modules(spec, specs));
-      const ir = decoded ?? readIr(typed.files["ir.json"]);
-      if (!typed.ok || !ir || ir.errors?.length) throw typeErrors(spec, ir, typed.out, specs);
-      return { modules: ir.modules, types: ir.types };
+      const actionProjection = { version: PROJECTION, encode };
+      const ran = await act({ ...memory, actionProjection }, "simulator", ["typecheck", "--out", "ir.json", own], { tempPrefix: "vibestack-typecheck-" }, inputs);
+      const said = projected ? undefined : readIr(ran.files["ir.json"]);
+      const kept = projected ?? projectionOf(said, spec.name);
+      if (!ran.ok || !kept) throw typeErrors(spec, said, ran.out, specs);
+      return { ir: kept.ir, signature: kept.signature ?? ran.files.signature };
     })();
+    typed.catch(() => {});
+    checked.set(spec.name, typed);
+  }
+  return new Map([...checked].map(([name, typed]) => {
+    const ir = typed.then((t) => t.ir);
     ir.catch(() => {}); // a spec that is not valid is reported in its turn, not as an unhandled rejection
-    return [spec.name, ir] as const;
+    return [name, ir] as const;
   }));
 }
 

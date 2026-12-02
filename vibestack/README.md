@@ -312,9 +312,18 @@ Configure Vibestack in an optional root `vibestack.json` (or under `"vibestack"`
     "owners": { "assistant": "packages/plugin-assistant" }
   },
   "cacheDir": ".spec-cache",
-  "stages": { "types": "vibelang", "tests": "vitest", "explore": "auto" }
+  "stages": { "types": "vibelang", "tests": "vitest", "explore": "auto" },
+  "signOff": false
 }
 ```
+
+`signOff` (default `false`) decides who records the review in `spec/lock.json`.
+Off, a `pnpm check` that passes every other stage, with every story given rules
+and every rule its Quint, records what moved itself and prints it under
+`review`. On, each changed story, rule and contract stays a failing `review`
+item until a person reads it and runs `pnpm accept`. Obligations that are
+simulated only are recorded by `pnpm accept unproved` in either case. Alpha
+sets `"signOff": true` in its root `package.json`.
 
 ## Commands
 
@@ -330,14 +339,18 @@ current one. Installed as a package, use `pnpm exec spec <command> [<dir>]`.
 | `pnpm verify` | Everything CI runs: build, types, tests, browser tests, checks, lint, Knip, Madge, jscpd and the selftest, for every workspace package |
 | `pnpm gen [<dir>]` | Generates `gen/` only |
 | `node vibestack/spec.ts watch [<dir>]` | Rechecks when any file the check reads changes |
-| `pnpm accept [<dir>]` | The user's sign-off: checks afresh and records what `review` lists, [all or nothing](../SPEC.md#review) |
+| `pnpm accept [<dir>] [--timings]` | With `"signOff": true`, the user's sign-off: checks again, rerunning only what changed since the last check, and records what `review` lists, [all or nothing](../SPEC.md#review); off, says the check records it |
 | `pnpm accept unproved` | Records the listed obligations as simulated only. The user's decision |
 | `pnpm new [<path>]` | Fills an empty root index or creates a child [starter spec](../SPEC.md#writing-a-spec) |
 | `node vibestack/spec.ts init [<dir>]` | Sets up an existing project ([above](#using-it-from-another-package)) |
 | `pnpm demo` | Runs the order example's scripted checkout session |
 | `pnpm selftest` | Breaks the pipeline one way at a time and checks each break is caught, checks what the documents name, and installs and checks every example, as five cached tasks |
 | `node vibestack/spec.ts link [<dir>]` | Creates or refreshes the ignored agent skill links and `CLAUDE.md` |
-| `node vibestack/spec.ts doctor [<dir>] [--install-dafny]` | Checks Node, pnpm, Dafny 4.11, Quint, Chromium, the skills and the manifest |
+| `node vibestack/spec.ts doctor [<dir>] [--install-dafny]` | Checks Node, pnpm, Dafny 4.11 and the Z3 a proof runs, Quint, Chromium, stale worktrees, the skills and the manifest |
+| `node vibestack/spec.ts worktrees [--json]` / `worktrees add <name> --purpose <text> [--base <ref>]` / `worktrees note <path> <purpose>` | Lists the repository's worktrees with class, age, size and purpose from the git-ignored `.worktrees.json`; adds one under `.worktrees/` on a branch of its own, or records why one exists |
+| `node vibestack/spec.ts clean [--json] [--apply] [--idle] [--orphans] [--machine] [--days <n>]` | Shows what merged, pruned and idle worktrees and agents' orphaned checkouts take, and with `--machine` what else fills the disk; `--apply` removes them |
+| `node vibestack/spec.ts cache why [<dir>] [--json]` | Says which part of each cache key changed where `check` produced a result again |
+| `node vibestack/spec.ts remote <command>` | Runs this repository's builds, tests, checks and dev servers on boat.dev or SSH boxes (`vibestack/remote/`); `remote setup` installs the `vibestack-remote` client and shims |
 | `node vibestack/spec.ts conformance [<module>] [--nightly]`, `node vibestack/spec.ts explore [<dir>] [--nightly]` | Runs one stage on its own: the drivers and traces, or Bombadil on each page |
 | `pnpm build` | Compiles the tools into `dist/`, the packaged `spec` command |
 

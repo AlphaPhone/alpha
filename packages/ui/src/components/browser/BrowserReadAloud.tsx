@@ -26,7 +26,7 @@ export function BrowserReadAloud({ origin, excerpt, pending, reading, blocked, s
       <DialogContent onOpenAutoFocus={(event) => { event.preventDefault(); fieldRef.current?.focus(); }}
         onInteractOutside={(event) => event.preventDefault()} aria-describedby={undefined}
         overlayClassName="bg-foreground/10 dark:bg-background/10"
-        className="inset-0 m-auto h-fit max-h-[calc(100dvh-2.375rem)] w-[min(27.5rem,calc(100vw-2.375rem))] max-w-none overflow-hidden rounded-action border border-border bg-background px-4 pt-7 pb-4 text-md leading-chat text-foreground motion-safe:animate-none">
+        className="inset-0 m-auto h-fit max-h-[calc(var(--alpha-viewport-height,100dvh)_-_var(--alpha-safe-top,0px)_-_2.375rem)] w-[min(27.5rem,calc(100vw-2.375rem))] max-w-none overflow-hidden rounded-action border border-border bg-background px-4 pt-7 pb-4 text-md leading-chat text-foreground motion-safe:animate-none">
         <section tabIndex={0} aria-label="Read page excerpt content" className="min-h-0 overflow-auto overscroll-contain wrap-anywhere">
           <DialogTitle className="mb-3 font-sans text-xl leading-chat font-bold">Read page excerpt</DialogTitle>
           <p className="my-4">{origin}</p>

@@ -1,8 +1,9 @@
 import type { ComponentProps, ReactNode } from "react";
-import { AlertCircle, Check, CheckCheck, CornerUpLeft, MessageSquare, Pencil, SmilePlus, Trash2 } from "lucide-react";
+import { AlertCircle, Check, CheckCheck, CornerUpLeft, Ellipsis, MessageSquare, Pencil, Trash2 } from "lucide-react";
 import { cn, focusRing } from "../../lib/cn.ts";
 import { Avatar } from "../Avatar.tsx";
 import { Button } from "../Button.tsx";
+import { Menu, MenuContent, MenuItem, MenuTrigger } from "../Menu.tsx";
 import { Spinner } from "../Spinner.tsx";
 
 /** Delivery state of an outgoing message. */
@@ -63,8 +64,8 @@ export type MessageItemProps = Omit<ComponentProps<"article">, "children"> & {
   onEdit?: () => void;
   /** Requests deletion of this message. */
   onDelete?: () => void;
-  /** Opens quick reaction selection for this message. */
-  onReact?: () => void;
+  /** Applies the chosen quick reaction emoji to this message. */
+  onReact?: (emoji: string) => void;
   /** Slot for a `ReactionBar` below the message body. */
   reactions?: ReactNode;
 };
@@ -95,31 +96,71 @@ function ReplyQuote({ replyTo }: { replyTo: MessageReplyQuote }) {
   return <div className={base}>{inner}</div>;
 }
 
-function MessageActions({ onReply, onReact, onEdit, onDelete }: Pick<MessageItemProps, "onReply" | "onReact" | "onEdit" | "onDelete">) {
-  const items = [
-    onReply ? { label: "Reply", icon: <CornerUpLeft aria-hidden className="size-4" />, onClick: onReply } : null,
-    onReact ? { label: "React", icon: <SmilePlus aria-hidden className="size-4" />, onClick: onReact } : null,
-    onEdit ? { label: "Edit", icon: <Pencil aria-hidden className="size-4" />, onClick: onEdit } : null,
-    onDelete ? { label: "Delete", icon: <Trash2 aria-hidden className="size-4" />, onClick: onDelete } : null,
-  ].filter((item) => item !== null);
-  if (items.length === 0) return null;
+const QUICK_REACTIONS = [
+  { emoji: "👍", label: "Thumbs up" },
+  { emoji: "❤️", label: "Heart" },
+  { emoji: "😂", label: "Laugh" },
+  { emoji: "🔥", label: "Fire" },
+  { emoji: "👀", label: "Eyes" },
+] as const;
+
+function MessageActions({
+  align,
+  onReply,
+  onReact,
+  onEdit,
+  onDelete,
+}: Pick<MessageItemProps, "onReply" | "onReact" | "onEdit" | "onDelete"> & { align: "start" | "end" }) {
+  if (!onReact && !onReply && !onEdit && !onDelete) return null;
   return (
-    <div className="flex items-center gap-0.5">
-      {items.map((item) => (
+    <Menu>
+      <MenuTrigger asChild>
         <button
-          key={item.label}
           type="button"
-          aria-label={item.label}
-          onClick={item.onClick}
+          aria-label="Message actions"
           className={cn(
             focusRing,
-            "inline-flex size-11 items-center justify-center rounded-full text-muted-foreground transition-colors duration-fast ease-standard motion-reduce:transition-none hover:bg-accent hover:text-foreground",
+            "inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-full text-muted-foreground/75 transition-colors duration-fast ease-standard motion-reduce:transition-none hover:bg-accent hover:text-foreground data-[state=open]:bg-accent data-[state=open]:text-foreground",
           )}
         >
-          {item.icon}
+          <Ellipsis aria-hidden className="size-4.5" />
         </button>
-      ))}
-    </div>
+      </MenuTrigger>
+      <MenuContent align={align}>
+        {onReact ? (
+          <div role="group" aria-label="Quick reactions" className="flex items-center justify-between gap-1 border-b border-border/60 px-2 py-1.5">
+            {QUICK_REACTIONS.map((reaction) => (
+              <MenuItem
+                key={reaction.emoji}
+                aria-label={`React with ${reaction.label}`}
+                onSelect={() => onReact(reaction.emoji)}
+                className="min-h-10 min-w-10 flex-1 justify-center rounded-full px-0 text-lg"
+              >
+                <span aria-hidden>{reaction.emoji}</span>
+              </MenuItem>
+            ))}
+          </div>
+        ) : null}
+        {onReply ? (
+          <MenuItem onSelect={onReply}>
+            <CornerUpLeft aria-hidden />
+            <span>Reply</span>
+          </MenuItem>
+        ) : null}
+        {onEdit ? (
+          <MenuItem onSelect={onEdit}>
+            <Pencil aria-hidden />
+            <span>Edit</span>
+          </MenuItem>
+        ) : null}
+        {onDelete ? (
+          <MenuItem destructive onSelect={onDelete}>
+            <Trash2 aria-hidden />
+            <span>Delete</span>
+          </MenuItem>
+        ) : null}
+      </MenuContent>
+    </Menu>
   );
 }
 
@@ -186,7 +227,15 @@ export function MessageItem({
       <DeliveryMark status={status} />
     </span>
   );
-  const actions = <MessageActions onReply={onReply} onReact={onReact} onEdit={onEdit} onDelete={onDelete} />;
+  const actions = (
+    <MessageActions
+      align={layout === "compact" || own ? "end" : "start"}
+      onReply={onReply}
+      onReact={onReact}
+      onEdit={onEdit}
+      onDelete={onDelete}
+    />
+  );
   if (layout === "compact") {
     return (
       <article aria-label={`${sender} at ${time}`} className={cn("flex items-start gap-3 px-4 py-1.5 text-foreground", className)} {...props}>
@@ -220,7 +269,7 @@ export function MessageItem({
   }
   return (
     <article aria-label={`${own ? "You" : sender} at ${time}`} className={cn("flex flex-col gap-1.5 px-3 py-1", own ? "items-end pl-10" : "items-start pr-10", className)} {...props}>
-      <div className={cn("flex max-w-full items-end gap-2", own && "flex-row-reverse")}>
+      <div className={cn("flex max-w-full items-end gap-1.5", own && "flex-row-reverse")}>
         {!own && !grouped ? <Avatar size="sm" name={sender} src={avatarSrc} aria-hidden /> : !own ? <span aria-hidden className="w-8 shrink-0" /> : null}
         <div className={cn("flex min-w-0 flex-col gap-1.5 rounded-tile px-3.5 py-2.5", own ? "bg-secondary text-secondary-foreground" : "border border-border bg-card text-card-foreground", failed && "border border-destructive")}>
           {!own && !grouped ? <span className="text-xs font-semibold text-primary">{sender}</span> : null}
@@ -228,11 +277,11 @@ export function MessageItem({
           <p className="text-base break-words whitespace-pre-line">{body}</p>
           <div className="flex items-center justify-end gap-2">{meta}</div>
         </div>
+        {actions}
       </div>
       {failed ? <FailureBar errorText={errorText} onRetry={onRetry} onDiscard={onDiscard} /> : null}
       {reactions}
       {thread ? <ThreadFooter thread={thread} /> : null}
-      {actions}
     </article>
   );
 }

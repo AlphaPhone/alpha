@@ -166,6 +166,26 @@ pure def lawAnIdNotGeneratedIsNeverWritten(kind: ViewStep, bodySmall: bool): boo
   not(fingerprintWritten(kind, false, bodySmall))
 ```
 
+### A route the phone's gate does not carry reads as the agent's own 404
+
+eliza's route gate on the phone refuses a route the agent's pack does not
+list before it reaches the agent (`RouteRefused`). Alpha reads that
+refusal as the answer the agent itself gives in a browser for a route it
+does not have, `404`, through eliza's agent client as through a plain
+request, so an area tells an agent without that plugin from an unreachable
+one. Such a request never left the phone, so what it asked is known not to
+have been done. Every answer keeps the agent's own status.
+
+```quint
+pure val noRouteStatus = 404
+
+pure def agentStatusOf(gateRefused: bool, status: int): int = if (gateRefused) noRouteStatus else status
+
+pure def lawARefusedRouteReadsAs404(status: int): bool = agentStatusOf(true, status) == 404
+
+pure def lawOtherwiseTheAgentsStatusStands(status: int): bool = agentStatusOf(false, status) == status
+```
+
 ## Story: Be told when to try again
 
 > As the owner, I want a request the agent or the cloud turned away for
@@ -453,6 +473,70 @@ pure def news(wasShowing: bool, nowShowing: bool): bool = wasShowing != nowShowi
 pure def lawASecondWordOfTheSameIsNoNews(showing: bool): bool = not(news(showing, showing))
 
 pure def lawAReturnIsHeardOnlyFromHidden(wasShowing: bool): bool = news(wasShowing, true) iff not(wasShowing)
+```
+
+## Story: Hear what my agent tells me on my phone
+
+> As the owner, I want what my agent tells me, such as a new Slack or
+> Telegram message or a draft waiting for my approval, to reach my phone's
+> notifications for the account I am signed in with, and tapping one to
+> open what it is about.
+
+### The phone shows the agent's notices only for the account signed in, and takes them all down before it shows another account's
+
+The phone mounts eliza's projection of the agent's notices
+(`NativeNotificationProjection`) for the account signed in, under a
+fingerprint of that account. Signing out, another account signing in, or
+the account's key expiring retires it: every notice it showed comes down,
+and the next account's notices are shown only once that is done. The phone
+keeps which account's notices may be up across restarts, so a start finds
+and takes down what an account no longer signed in left. A step that fails,
+taking notices down or showing them, is tried again at the next change of
+account and each time Alpha comes to the front. With no account signed in,
+nothing is shown.
+
+```quint
+pure def agentNoticesShownFor(shown: int, signedIn: int, retired: bool): int =
+  if (signedIn == shown) shown else if (retired) signedIn else 0
+
+pure def lawAgentNoticesShowOnlyTheAccountSignedIn(shown: int, signedIn: int, retired: bool): bool =
+  agentNoticesShownFor(shown, signedIn, retired) == 0 or agentNoticesShownFor(shown, signedIn, retired) == signedIn
+
+pure def lawAnotherAccountWaitsForTheRetirement(shown: int, signedIn: int): bool =
+  signedIn != shown implies agentNoticesShownFor(shown, signedIn, false) == 0
+```
+
+### The phone shows only the agent's notices that an app here opens from a tap: Slack's and Telegram's
+
+A notice of the agent reaches the shade only when its link names a
+conversation, thread or draft in Slack or a chat or proposal in Telegram,
+since those are the apps that open what a tap is about. Any other notice,
+such as a workflow's approval or result, which Workflows already shows
+with its own notice, or a reminder, task or chat reply, is not shown, so
+no tap opens nothing and nothing is announced twice.
+
+```quint
+type NoticeApp = NoticeForSlack | NoticeForTelegram | NoticeForNoApp
+
+pure def agentNoticeShown(app: NoticeApp): bool = app == NoticeForSlack or app == NoticeForTelegram
+
+pure def lawANoticeNoAppOpensIsNeverShown(app: NoticeApp): bool = agentNoticeShown(app) iff app != NoticeForNoApp
+```
+
+### A tap opens what its notice is about only when the phone showed that notice for the account signed in now
+
+eliza checks the tap before Alpha reads it: a notice the phone showed for
+another account, or one whose tap was already spent, opens nothing. A tap
+that passes names the app's view, and that app decides what it opens
+([Slack](../slack/index.md), "Story: Open Slack from its notice";
+[Telegram](../telegram/index.md), "Story: Open Telegram from its
+notice"). Alpha keeps only the newest tap until its app takes it.
+
+```quint
+pure def agentNoticeTapOpens(postedFor: int, signedIn: int, unspent: bool): bool = signedIn > 0 and postedFor == signedIn and unspent
+
+pure def lawATapOpensOnlyForTheAccountSignedIn(postedFor: int, signedIn: int, unspent: bool): bool =
+  agentNoticeTapOpens(postedFor, signedIn, unspent) implies (postedFor == signedIn and signedIn > 0)
 ```
 
 ## Story: Keep my phone's state across restarts

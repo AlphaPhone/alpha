@@ -454,9 +454,10 @@ export function planModel<S, E>(
       const stepped = applyPrepared(oracle, node.state, item, outputFlag);
       if (!acceptedByType.has(item.type)) acceptedByType.set(item.type, { nodeIndex: i, step: stepped });
       const nextConcrete = canonical(stepped.after, shape);
+      if (node.steps.length >= maxDepth || seenConcrete.has(nextConcrete)) continue;
       const nextAbstract = abstractKeyOf(stepped.after);
       const edgeKey = `${item.type}\0${nextAbstract}`;
-      if (node.steps.length >= maxDepth || seenConcrete.has(nextConcrete) || expanded.has(edgeKey)) continue;
+      if (expanded.has(edgeKey)) continue;
       expanded.add(edgeKey);
       const count = abstractCount.get(nextAbstract) ?? 0;
       if (count >= MAX_CONCRETE_PER_ABSTRACT) continue;
@@ -609,6 +610,10 @@ export async function check<S, E, V>(oracle: Oracle<S, E>, found: Found<E>, driv
     if (why) await fail(`model path "${modelPath.description}"`, trace, why);
   }
   const probes = driver.receive ? await probe(oracle, found, driver, keys[0], run, options.view, plan?.prefixForTransition) : 0;
+  const preparedWalkEvents = found.events.map((sent) => {
+    const { by, ...event } = sent as Sent<E> & Record<string, unknown>;
+    return { sent, event: event as E, by };
+  });
   const random = rng(seed);
   for (let w = 0; w < walks; w++) {
     const model = new Map<string, S>();
@@ -616,10 +621,9 @@ export async function check<S, E, V>(oracle: Oracle<S, E>, found: Found<E>, driv
     for (let i = 0; i < steps; i++) {
       const key = keys[Math.floor(random() * keys.length)];
       const state = model.get(key) ?? oracle.initial;
-      const allowed = found.events.filter(({ by, ...e }) => oracle.enabled(state, e as E, by));
-      const pool = allowed.length && random() < 0.75 ? allowed : found.events;
-      const sent = pool[Math.floor(random() * pool.length)];
-      const { by, ...event } = sent;
+      const allowed = preparedWalkEvents.filter(({ event, by }) => oracle.enabled(state, event, by));
+      const pool = allowed.length && random() < 0.75 ? allowed : preparedWalkEvents;
+      const { sent, event, by } = pool[Math.floor(random() * pool.length)];
       trace.push([key, sent]);
       const after = transition(oracle, found, state, event, by);
       if (typeof after === "string") throw new Error(after);
@@ -752,9 +756,9 @@ function runner<S, E, V>(oracle: Oracle<S, E>, found: Found<E>, driver: Driver<E
       model.set(key, after);
       for (const [k, state] of model) {
         const raw = await driver.observe(k);
-        const problem = compareObservation(oracle, found, state, raw, view);
+        const { problem, have } = compareObservationWithCanonical(oracle, found, state, raw, view);
         if (problem) return `${at}: ${k} ${problem}`;
-        seen.add(canonical(raw, view ? "scalar" : found.shape));
+        seen.add(have!);
       }
     }
     return model;
@@ -820,13 +824,18 @@ export function transition<S, E>(oracle: Oracle<S, E>, found: Found<E>, before: 
   return { event, allowed: oracle.enabled(before, event, by), after, out };
 }
 
+function compareObservationWithCanonical<S, E, V>(oracle: Oracle<S, E>, found: Found<E>, expected: S, raw: unknown, view?: (state: S) => V): { problem?: string; have?: string } {
+  const actual = view ? raw : oracle.parseState(raw);
+  if (actual === undefined) return { problem: `reads back as ${show(raw)}, which is not a state the spec allows` };
+  const shape = view ? "scalar" : found.shape;
+  const want = canonical(view ? view(expected) : expected, shape);
+  const have = canonical(actual, shape);
+  return want === have ? { have } : { problem: `should be ${want}, but the application has ${have}`, have };
+}
+
 /** Compare what the real application exposed, keeping sets independent of their iteration order. */
 export function compareObservation<S, E, V>(oracle: Oracle<S, E>, found: Found<E>, expected: S, raw: unknown, view?: (state: S) => V): string | undefined {
-  const actual = view ? raw : oracle.parseState(raw);
-  if (actual === undefined) return `reads back as ${show(raw)}, which is not a state the spec allows`;
-  const want = canonical(view ? view(expected) : expected, view ? "scalar" : found.shape);
-  const have = canonical(actual, view ? "scalar" : found.shape);
-  return want === have ? undefined : `should be ${want}, but the application has ${have}`;
+  return compareObservationWithCanonical(oracle, found, expected, raw, view).problem;
 }
 
 /** The first disagreement in a recorded trace. At least one real state must have been observed. */

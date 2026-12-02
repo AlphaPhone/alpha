@@ -889,7 +889,9 @@ function renderThinManifest(registry: SuiteRegistry, app: SuiteAppEntry): string
 
   const featureLines = renderOptionalFeatures(app.permissions);
   const queryLines = renderQueries(registry, app);
-  const extraFilters = app.intentFilters.map(renderIntentFilter);
+  const slackCallback = app.id === "slack" ? app.intentFilters.find((filter) =>
+    filter.scheme === "alphaphone" && filter.host === "slack" && filter.path === "/oauth/standalone") : undefined;
+  const extraFilters = app.intentFilters.filter((filter) => filter !== slackCallback).map(renderIntentFilter);
   const flavorComponents = renderFlavorComponents(app);
 
   return [
@@ -918,6 +920,17 @@ function renderThinManifest(registry: SuiteRegistry, app: SuiteAppEntry): string
     `            </intent-filter>`,
     ...extraFilters,
     `        </activity>`,
+    ...(slackCallback === undefined ? [] : [
+      `        <activity`,
+      `            android:name="ai.alphacompute.alphaphone.slack.AlphaSlackCallbackActivity"`,
+      `            android:exported="true"`,
+      `            android:taskAffinity=""`,
+      `            android:excludeFromRecents="true"`,
+      `            android:noHistory="true"`,
+      `            android:theme="@android:style/Theme.Translucent.NoTitleBar">`,
+      renderIntentFilter(slackCallback),
+      `        </activity>`,
+    ]),
     `        <activity`,
     `            android:name="ai.alphacompute.runtime.AlphaAgentOpenActivity"`,
     `            android:exported="true"`,
@@ -982,6 +995,7 @@ function renderFlavorsGradle(registry: SuiteRegistry): string {
   for (const app of thinApps) {
     const profile = FLAVOR_PLUGIN_PROFILES[app.id];
     if (!profile) continue;
+    if (app.id === "slack") dependencyLines.push("    slackImplementation 'androidx.browser:browser:1.9.0'");
     for (const moduleName of profile.modules) {
       dependencyLines.push(`    ${app.id}Implementation project('${moduleName}')`);
     }

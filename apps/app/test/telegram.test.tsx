@@ -6,7 +6,8 @@ import { Machine as Shell } from "../gen/app__shell.effect.vibe";
 import { waiting } from "../src/home/waiting.vibe";
 import { MessagingBridge } from "../src/messaging/bridge.vibe";
 import { TelegramDesk } from "../src/telegram/desk.vibe";
-import { choose, closeAll, drawn, fill, only, open, press, pressOnTop, shownText, underAct } from "./alpha.tsx";
+import { button, choose, closeAll, drawn, fill, goHome, only, open, pick, press, pressOnTop, shownText, underAct, until } from "./alpha.tsx";
+import { tapNotice } from "./fakes/messaging.ts";
 import { scene } from "./fakes/scene.ts";
 
 underAct();
@@ -15,12 +16,18 @@ afterEach(closeAll);
 const chat = (key: string, title: string, patch: Partial<TelegramChat> = {}): TelegramChat => ({
   chat: key, title, kind: "DirectMessage", unread: 0, mentions: 0, pinned: false, archived: false, muteUntil: 0, canPost: true, readInboxMaxId: 0, ...patch,
 });
+/** The sign-in step's own Back, not the header's. */
+const stepBack = () => drawn(() => {
+  const found = document.querySelector<HTMLButtonElement>('section button[aria-label="Back"]');
+  if (!found) throw new Error("no Back on the sign-in step");
+  found.click();
+});
 const message = (id: number, key: string, text: string, patch: Partial<TelegramMessage> = {}): TelegramMessage => ({
   id, chat: key, date: 1_700_000_000 + id, text, out: false, mentioned: false, reactions: [], fromName: "Alex", ...patch,
 });
 
-describe('Telegram (spec/app/telegram/index.md, "Story: Use my Telegram account on my phone"; spec/app/telegram/index.md, "Story: Sign in to Telegram again now that my agent holds it")', () => {
-  it("erases the phone's own session, signs in through the agent with a code and a password, reads, writes, decides the agent's proposal and signs out", async () => {
+describe('Telegram (spec/app/telegram/index.md, "Story: Use my Telegram account on my phone"; spec/app/telegram/index.md, "Story: Sign in to Telegram again now that my agent holds it"; spec/app/telegram/index.md, "Story: Open Telegram from its notice")', () => {
+  it("erases the phone's own session, signs in through the agent with a code and a password, reads, writes, decides the agent's proposal, opens what a notice is about and signs out", async () => {
     const world = { ...scene(), phone: true, now: 1_700_000_100_000 };
     world.secrets.set("messaging-sessions:telegram:v2", JSON.stringify("an old session"));
     world.telegram.password = "hunter2";
@@ -76,9 +83,69 @@ describe('Telegram (spec/app/telegram/index.md, "Story: Use my Telegram account 
     await press("Send");
     await vi.waitFor(() => expect(world.telegram.sent.at(-1)).toEqual({ chat: "user:2", text: "Running late", key: "proposal:1:1" }));
 
+    // spec/app/telegram/index.md, "A Telegram notice opens its chat while the account is signed in and the list holds the chat; any other opens the chats, above which the agent's proposal waits"
+    await goHome(alpha);
+    tapNotice(world.noticeTaps, "alphaphone://telegram/chats/user:2");
+    await until(alpha, alpha.runtime, Shell, (state) => state.trail.at(-1) === "Telegram");
+    await vi.waitFor(() => expect({ chat: shownText().includes("Hi!"), waiting: world.noticeTaps.pending }).toEqual({ chat: true, waiting: undefined }));
+    world.telegram.proposal = { id: 2, chat: "user:2", title: "Alex", text: "Leaving now", revision: 1 };
+    await goHome(alpha);
+    tapNotice(world.noticeTaps, "alphaphone://telegram/proposals/2");
+    await vi.waitFor(() => expect({ proposal: shownText().includes("Leaving now"), chat: shownText().includes("Hi!"), waiting: world.noticeTaps.pending }).toEqual({ proposal: true, chat: false, waiting: undefined }));
+    await press("Decline");
+    await vi.waitFor(() => expect(world.telegram.proposal).toBeUndefined());
+
     await choose("Telegram options", "Sign out");
     await pressOnTop("Sign out");
     await vi.waitFor(() => expect(shownText()).toContain("Sign in to Telegram"));
     expect(world.telegram.status.auth.stage).toBe("SignedOut");
+  });
+
+  it("uses the right country code and lets the owner retry when a QR code expires", async () => {
+    const world = { ...scene(), phone: true, now: 1_700_000_200_000 };
+    const { alpha } = await open(world, only("home", "view:Telegram"));
+    await drawn(() => alpha.runtime.runPromise(Effect.flatMap(Shell, (shell) => shell.send({ type: "openView", view: "Telegram" }))));
+    await vi.waitFor(() => expect(shownText()).toContain("Sign in to Telegram"));
+    expect(button("Send code")?.disabled).toBe(true);
+    for (const typed of ["---", "+"]) {
+      await fill("Phone number", typed);
+      expect(button("Send code")?.disabled).toBe(true);
+    }
+
+    const sent = async (typed: string, phone: string) => {
+      await fill("Phone number", typed);
+      await press("Send code");
+      await vi.waitFor(() => expect(shownText()).toContain(`Sent to ${phone}`));
+      await stepBack();
+      await vi.waitFor(() => expect(shownText()).toContain("Sign in to Telegram"));
+    };
+    await sent("(555) 010-1234", "+15550101234");
+    await pick(document.querySelector<HTMLElement>("#telegram-country-code"), /United Kingdom/);
+    await sent("07911 123456", "+447911123456");
+    await fill("Phone number", "+49 30 123456");
+    expect(document.querySelector("#telegram-country-code")?.textContent).toContain("DE +49");
+    await sent("+49 30 123456", "+4930123456");
+
+    const qrImage = () => document.querySelector('[role="img"][aria-label="Telegram sign-in QR code"]');
+    const qrProgress = () => document.querySelector('[role="status"][aria-label="Getting a sign-in code"]');
+    const reply = Promise.withResolvers<typeof world.telegram.status>();
+    world.telegram.qrReply = reply.promise;
+    try {
+      await press("Sign in with QR");
+      await vi.waitFor(() => expect(world.telegram.status.auth.work).toBe("PollingQr"));
+      await drawn(() => alpha.runtime.runPromise(Effect.flatMap(TelegramDesk, (desk) => desk.look())));
+      expect(qrProgress()).not.toBeNull();
+      expect(button("New code")?.disabled).toBe(true);
+    } finally {
+      const pending = world.telegram.status;
+      delete world.telegram.qrReply;
+      await drawn(() => reply.resolve({ ...pending, auth: { ...pending.auth, work: "Idle", trouble: "ExpiredCode" } }));
+    }
+
+    await vi.waitFor(() => expect(button("New code")?.disabled).toBe(false));
+    expect(qrProgress()).toBeNull();
+    await press("New code");
+    await vi.waitFor(() => expect(qrImage()).not.toBeNull());
+    expect(button("New code")).toBeUndefined();
   });
 });

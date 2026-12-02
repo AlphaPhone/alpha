@@ -194,28 +194,40 @@ describe("Ask Alpha dock", () => {
     expect(still.assistant).toBe("Bar");
   });
   // spec/app/assistant/dock.md, "Story: Drag Ask Alpha where I want it"; spec/app/assistant/dock.md, "A released drag lands on the bar, a sheet at a height, or the full screen"; spec/app/assistant/dock.md, "A sheet keeps the share of the screen it was left at"; spec/app/assistant/dock.md, "A drag released asks the shell once for where it landed, and keeps a sheet's height"
-  it("Reach every v119 height in order, up and down, by drag and by flick (spec/app/assistant/dock.md, \"Story: Drag Ask Alpha where I want it\")", async () => {
+  it("Drag and flick through v119 dock heights (spec/app/assistant/dock.md, \"Story: Drag Ask Alpha where I want it\")", async () => {
     await page.viewport(390, 844);
     const { runtime } = await mountDock({ view: "Home" });
     const section = () => document.querySelector<HTMLElement>("section[aria-label='Ask Alpha']");
     const height = () => Math.round(section()?.getBoundingClientRect().height ?? 0);
     const shell = async () => (await runtime.runPromise(Effect.flatMap(Shell, (m) => m.get()))).assistant;
-    const reaches = (detent: "Bar" | "Sheet" | "Full") => shellReaches(runtime, (s) => s.assistant === detent);
+    const reaches = (detent: "Bar" | "Sheet" | "Full", message: string) =>
+      expect.poll(async () => ({
+        shell: await shell(),
+        drawn: section()?.getAttribute("data-alpha-detent"),
+      }), { message, timeout: 5_000 }).toEqual({ shell: detent, drawn: detent.toLowerCase() });
     const pause = (ms: number) => Effect.runPromise(Effect.sleep(`${ms} millis`));
-    const finger = (type: string, target: Element | null | undefined, clientY: number) =>
-      target?.dispatchEvent(new PointerEvent(type, { bubbles: true, cancelable: true, clientY, pointerId: 11, pointerType: "touch", isPrimary: true }));
-    /** A drag of `by` points from the middle of `from`, its moves `gap` ms apart; a slow one is held still before it lifts, so it is not a flick. */
+    let lastSampleAt = 0;
+    const finger = (type: "pointerdown" | "pointermove" | "pointerup", target: Element | null | undefined, clientY: number, timeStamp: number) => {
+      lastSampleAt = timeStamp;
+      const event = new PointerEvent(type, { bubbles: true, cancelable: true, clientY, pointerId: 11, pointerType: "touch", isPrimary: true });
+      Object.defineProperty(event, "timeStamp", { value: timeStamp });
+      target?.dispatchEvent(event);
+    };
+    /** The pointer samples keep their intended timing while Chromium renders between moves. */
     const swipe = async (from: () => Element | null | undefined, by: number, { flick = false } = {}) => {
       const start = from();
       const box = start?.getBoundingClientRect();
       const y = Math.round((box?.top ?? 0) + (box?.height ?? 0) / 2);
-      finger("pointerdown", start, y);
+      const startAt = Math.max(performance.now(), lastSampleAt + 1);
+      const gap = flick ? 10 : 25;
+      const hold = flick ? 1 : 120;
+      finger("pointerdown", start, y, startAt);
       for (let step = 1; step <= 6; step++) {
-        await pause(flick ? 10 : 25);
-        finger("pointermove", from() ?? section(), y + Math.round((by * step) / 6));
+        await pause(gap);
+        finger("pointermove", from() ?? section(), y + Math.round((by * step) / 6), startAt + step * gap);
       }
-      if (!flick) await pause(120);
-      finger("pointerup", from() ?? section(), y + by);
+      if (!flick) await pause(hold);
+      finger("pointerup", from() ?? section(), y + by, lastSampleAt + hold);
     };
     const mark = () => document.querySelector("section[aria-label='Ask Alpha'] [aria-label='Open conversation']");
     const handle = () => document.querySelector("section[aria-label='Ask Alpha'] [aria-label='Resize chat']");
@@ -224,7 +236,7 @@ describe("Ask Alpha dock", () => {
     // spec/app/assistant/dock.md, "A released drag lands on the bar, a sheet at a height, or the full screen": pulled up from the bar and let go between the zones, the sheet stays at the height it was let go at
     const floor = (document.querySelector<HTMLElement>("[data-alpha-input-bar]")?.clientHeight ?? 62) + 28;
     await swipe(mark, -300);
-    await reaches("Sheet");
+    await reaches("Sheet", "Drag the bar up between detents");
     await near(floor + 300);
     // spec/app/assistant/dock.md, "A sheet keeps the share of the screen it was left at": dragged down and let go between the zones, it stays lower, and a second drag down takes it lower again
     await swipe(handle, 100);
@@ -235,28 +247,26 @@ describe("Ask Alpha dock", () => {
     expect(await shell()).toBe("Sheet");
     // spec/app/assistant/dock.md, "A released drag lands on the bar, a sheet at a height, or the full screen": near the top it fills the screen, and shrinking it again returns to the height it was left at
     await swipe(handle, -560);
-    await reaches("Full");
+    await reaches("Full", "Drag the sheet toward the top");
     await near(844);
     await page.getByRole("button", { name: "Shrink chat" }).click();
-    await reaches("Sheet");
+    await reaches("Sheet", "Shrink from full screen after dragging");
     await near(floor + 140);
     // spec/app/assistant/dock.md, "A released drag lands on the bar, a sheet at a height, or the full screen": near the floor it goes to the bar
     await swipe(handle, 120);
-    await reaches("Bar");
-    await expect.poll(() => section()?.getAttribute("data-alpha-detent")).toBe("bar");
+    await reaches("Bar", "Drag the sheet toward the bar");
 
     // spec/app/assistant/dock.md, "A flick of an open sheet goes by its direction alone": flicked up from the bar it opens at its fitted height, flicked up again it fills the screen, and flicked down it rests on the bar
     await swipe(mark, -160, { flick: true });
-    await reaches("Sheet");
-    await expect.poll(() => section()?.getAttribute("data-alpha-detent")).toBe("sheet");
+    await reaches("Sheet", "Flick up from the bar");
     await pause(500);
     await swipe(handle, -120, { flick: true });
-    await reaches("Full");
+    await reaches("Full", "Flick the open sheet up");
     await page.getByRole("button", { name: "Shrink chat" }).click();
-    await reaches("Sheet");
+    await reaches("Sheet", "Shrink from full screen after flicking");
     await pause(500);
     await swipe(handle, 120, { flick: true });
-    await reaches("Bar");
+    await reaches("Bar", "Flick the open sheet down");
   });
 
   // spec/app/assistant/dock.md, "Story: Drag Ask Alpha where I want it": a sheet put away never carries its black Talk onto the bar, whose own Talk is drawn in its own colours from the first frame

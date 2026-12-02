@@ -170,6 +170,11 @@ describe.each([["a browser", false], ["a phone", true]])("in %s", (_where, phone
     await hardware("back");
     await until(alpha, runtime, Ledger, (s) => !s.receiving);
     expect([(await ledger()).copy.status, (await alpha.runtime.runPromise(Effect.flatMap(Shell, (shell) => shell.get()))).trail]).toEqual(["Idle", ["Wallet"]]);
+    await press("Receive");
+    await until(alpha, runtime, Ledger, (s) => s.receiving);
+    await pressOnTop("Close receive");
+    await until(alpha, runtime, Ledger, (s) => !s.receiving);
+    expect((await alpha.runtime.runPromise(Effect.flatMap(Shell, (shell) => shell.get()))).trail).toEqual(["Wallet"]);
   });
 
   it("Send (spec/app/wallet/transfer.md, \"Story: Send\")", async () => {

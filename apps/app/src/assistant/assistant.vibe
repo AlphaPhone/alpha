@@ -18,24 +18,33 @@ import * as Timers from "../../gen/app__clock__timers.effect.vibe"
 import * as World from "../../gen/app__clock__world.effect.vibe"
 import * as Contacts from "../../gen/app__contacts.effect.vibe"
 import * as Messages from "../../gen/app__messages.effect.vibe"
+import * as Notes from "../../gen/app__notes.effect.vibe"
+import * as NotesEditor from "../../gen/app__notes__editor.effect.vibe"
+import * as NotesLink from "../../gen/app__notes__linkNote.effect.vibe"
+import * as NotesTrash from "../../gen/app__notes__trash.effect.vibe"
+import * as NotesVoice from "../../gen/app__notes__voice.effect.vibe"
 import * as Reminders from "../../gen/app__reminders.effect.vibe"
+import * as WorkflowsList from "../../gen/app__workflows__list.effect.vibe"
 import * as Comms from "../../gen/app__phone__comms.effect.vibe"
 import * as Voice from "../../gen/app__voice.effect.vibe"
 import { Machine as Speaker } from "../../gen/app__voice__output.effect.vibe"
 import { Machine as Shell, type Shell as Placed, type View, askAlphaDrawn, barApp, canAgentGoHome, canAgentShowInside, canAgentShowView, canReturnCommsView, showing } from "../../gen/app__shell.effect.vibe"
 import { Machine as Canvas } from "../../gen/app__shell__keyboard.effect.vibe"
 import { Machine as Layers } from "../../gen/app__shell__layers.effect.vibe"
-import { asked as calendarAsks, type Ran } from "../calendar/asked.ts"
+import { asked as calendarAsks, directCalendarChanged, type Ran } from "../calendar/asked.ts"
 import { CalendarReviews } from "../calendar/reviews.vibe"
 import { syncClockNow } from "../clock/sync.vibe"
 import { type CalendarObject, calendarSubjects, dateOfDay, subjectNow } from "../calendar/selection.ts"
 import type { Selected as MapsSelected } from "../maps/maps.vibe"
 import { type NoteTranscript, type NotesSelection, type RendererNote, noteSubjects, notesSelection, transcriptCurrent } from "../notes/selection.vibe"
+import { syncNotesNow } from "../notes/notes.vibe"
 import type { NoteStore } from "../platform/index.vibe"
 import { captureSmsSelection, type MessageSmsRequest, type SmsSelection, type SmsSelectionContext } from "../messages/agent-sim.vibe"
 import { Conversations } from "../messages/messages.vibe"
 import type { Telephony } from "../platform/index.vibe"
 import { syncRemindersNow } from "../reminders/reminders.vibe"
+import { WorkflowsApi } from "../workflows/api.vibe"
+import { Rows as WorkflowRows, syncWorkflowsNow } from "../workflows/list.vibe"
 import { Agent, type ActiveForegroundContext, attachOverlayEvents, dismissOverlayHost, getActiveForegroundContext, isCloudFundsRefusal, openAppViaOverlay, parseActiveForegroundContext } from "../platform/index.vibe"
 import { Device, native } from "../platform/index.vibe"
 import { Location } from "../platform/index.vibe"
@@ -56,7 +65,7 @@ import { MapsContext } from "./maps-context.vibe"
 import { MediaReview, mediaReview, noted, ranDirect, standing } from "./media-review.vibe"
 import { agentWarmUp } from "./warm-up.vibe"
 import { type ContactAttachmentScope, contactFileSendCurrent, contactFileTargetCurrent } from "./contact-attachments.vibe"
-import { type Attached, type Board, type CommsRequest, type DraftSeat, type HistoryBounds, type Line, type Mending, type PostedMessage, type StoredNotice, Talk, talk } from "./talk.vibe"
+import { type Attached, type Board, type CommsRequest, type DraftSeat, type HistoryBounds, type Line, type Mending, type PostedMessage, type StoredNotice, Talk, keepUpTo, talk } from "./talk.vibe"
 import { Views, carried, carriedAloud, delivery, handoffs, pageIn, preparedIn, resendWithoutMode } from "./views.vibe"
 import { attachmentAuthority, dropFiles, readFiles, rememberFiles, retireTranscript, sameBinding, stageFiles } from "./attachments.vibe"
 import { readMessage } from "./read-aloud.vibe"
@@ -587,20 +596,44 @@ effect function settleSpoken(board: Board, seat: DraftSeat, selected: number, re
   if (added.length === 0) return
   for (const line of added) board.messageNumber(line.id)
   board.putPage(page, selected, [...prior, ...added])
-  try ignore(chats.send({ type: "kept", messages: added.length }, (now) => board.draftSeat === seat
-    && now.chosen === selected && now.around === 0 && now.page.ticket === page))
+  try keepUpTo(board, added.length, (now) => board.draftSeat === seat
+    && now.chosen === selected && now.around === 0 && now.page.ticket === page)
 }
 
-// spec/app/calendar/agent.md, "The card shows in Ask Alpha too, under the reply that filed its request, typed or spoken"
-/** Bring the apps a reply's actions changed up to date: the clock, reminders, and Calendar's card for a request it filed in `reply`. */
+const readOnlyWorkflowOps = new Set(["list", "search", "get", "executions", "revisions", "eval_samples"])
+
+function mutatedWorkflows(actionResults: ReadonlyArray<Ran>): boolean {
+  return actionResults.some(({ action, data }) => {
+    if (action !== "WORKFLOW" && action !== "OWNER_ROUTINES" && action !== "OWNER_REMINDERS") return false
+    if (typeof data !== "object" || data === null) return false
+    const record = data as Record<string, unknown>
+    if (record.code !== undefined || record.outcome !== undefined || record.failedResult !== undefined || record.untold === true) return false
+    if (typeof record.op === "string" && readOnlyWorkflowOps.has(record.op)) return false
+    if (action === "WORKFLOW") {
+      if (Array.isArray(record.workflows) || Array.isArray(record.executions) || Array.isArray(record.revisions) || record.suite !== undefined) return false
+      return record.workflow !== undefined || record.receipt !== undefined || record.execution !== undefined
+    }
+    if (action === "OWNER_ROUTINES") {
+      return !Array.isArray(record.routines) && typeof record.routineId === "string" && record.routineId !== ""
+    }
+    return !Array.isArray(record.reminders)
+  })
+}
+
+// spec/app/calendar/agent.md, "The card shows in Ask Alpha too, under the reply that filed its request, typed or spoken"; spec/app/calendar/index.md, "A committed Calendar change in a reply reads the day again once, in front or not"; spec/app/workflows/list.md, "Story: Find a workflow"
+/** Bring the apps a reply's actions changed up to date: clock, reminders, notes, workflows, and Calendar. */
 effect function syncAlphaApps(actionResults: ReadonlyArray<Ran>, reply: { readonly conversation: number; readonly message: string }): void!!(Agent | KeyValueStore.KeyValueStore | Time) {
   const ranClock = actionResults.some((result) => result.action.startsWith("CLOCK_") || /clock|alarm|timer|world/i.test(result.action))
   const ranReminders = actionResults.some((result) => result.action === "REMINDERS_MANAGE" || result.action === "OWNER_REMINDERS" || /reminder/i.test(result.action))
+  const ranNotes = actionResults.some((result) => result.action.startsWith("NOTES_") && result.action !== "NOTES_LIST" && result.action !== "NOTES_GET")
+  const ranWorkflows = mutatedWorkflows(actionResults)
   const filed = calendarAsks.file(reply.conversation, reply.message, actionResults)
-  if (!ranClock && !ranReminders && !filed) return
+  const ranCalendar = directCalendarChanged(actionResults)
+  if (!ranClock && !ranReminders && !ranNotes && !ranWorkflows && !filed && !ranCalendar) return
   const ctx = try Effect.context<never>()
   const reviews = Context.getOption(ctx, CalendarReviews)
   if (filed && Option.isSome(reviews)) try reviews.value.relist()
+  if (ranCalendar && Option.isSome(reviews)) try reviews.value.syncNow()
   if (ranClock) {
     const alarms = Context.getOption(ctx, Alarms.Machine)
     const timers = Context.getOption(ctx, Timers.Machine)
@@ -617,6 +650,34 @@ effect function syncAlphaApps(actionResults: ReadonlyArray<Ran>, reply: { readon
     const reminders = Context.getOption(ctx, Reminders.Machine)
     if (Option.isSome(reminders)) {
       try ignore(Effect.provide(syncRemindersNow(), Layer.succeed(Reminders.Machine, reminders.value)))
+    }
+  }
+  if (ranNotes) {
+    const notes = Context.getOption(ctx, Notes.Machine)
+    const editor = Context.getOption(ctx, NotesEditor.Machine)
+    const trash = Context.getOption(ctx, NotesTrash.Machine)
+    const link = Context.getOption(ctx, NotesLink.Machine)
+    const voice = Context.getOption(ctx, NotesVoice.Machine)
+    if (Option.isSome(notes) && Option.isSome(editor) && Option.isSome(trash) && Option.isSome(link) && Option.isSome(voice)) {
+      try ignore(Effect.provide(syncNotesNow(), Layer.mergeAll(
+        Layer.succeed(Notes.Machine, notes.value),
+        Layer.succeed(NotesEditor.Machine, editor.value),
+        Layer.succeed(NotesTrash.Machine, trash.value),
+        Layer.succeed(NotesLink.Machine, link.value),
+        Layer.succeed(NotesVoice.Machine, voice.value),
+      )))
+    }
+  }
+  if (ranWorkflows) {
+    const workflows = Context.getOption(ctx, WorkflowsList.Machine)
+    const api = Context.getOption(ctx, WorkflowsApi)
+    const rows = Context.getOption(ctx, WorkflowRows)
+    if (Option.isSome(workflows) && Option.isSome(api) && Option.isSome(rows)) {
+      try ignore(Effect.provide(syncWorkflowsNow(), Layer.mergeAll(
+        Layer.succeed(WorkflowsList.Machine, workflows.value),
+        Layer.succeed(WorkflowsApi, api.value),
+        Layer.succeed(WorkflowRows, rows.value),
+      )))
     }
   }
 }
@@ -1211,7 +1272,7 @@ function giveBack(board: Board) {
   board.outgoing = ""
 }
 
-function carryTurn(fx: Conversation.Effect): Job<Conversation.Event, Views | Agent | KeyValueStore.KeyValueStore | Turns | Chats.Machine | Attachments.Machine | Composer.Machine | Conversation.Machine | Reply.Machine | ContactAttachmentScope | MailQuestions | MediaReview | ScreenContext | NoteStore, []> {
+function carryTurn(fx: Conversation.Effect): Job<Conversation.Event, Views | Agent | KeyValueStore.KeyValueStore | Turns | Talk | Chats.Machine | Attachments.Machine | Composer.Machine | Conversation.Machine | Reply.Machine | ContactAttachmentScope | MailQuestions | MediaReview | ScreenContext | NoteStore, []> {
   return match (fx) {
     when { tag: "CheckSupport", let support }: answer("support", supported(support), { type: "supported", ticket: support, ok: false, takes: false });
     when { tag: "Upload", let ticket, let attachments }: answer("upload", staged(ticket, attachments), { type: "uploaded", ticket, ok: false });
@@ -1224,7 +1285,10 @@ function carryTurn(fx: Conversation.Effect): Job<Conversation.Event, Views | Age
     when { tag: "ReadReply", let recheck }: answer("check", checked(recheck), { type: "reconcile", ticket: recheck, found: "Unread" });
     when { tag: "Settle", let hold, let sent }: run(`settle ${hold}`, settled(hold, sent));
     when { tag: "Prompted" }: run("prompted", Effect.void);
-    when { tag: "Kept", let messages }: run("kept", effect { try contained((try Chats.Machine).send({ type: "kept", messages }), "counting kept messages") });
+    when { tag: "Kept", let messages }: run("kept", effect {
+      const { board } = try Talk
+      try keepUpTo(board, messages)
+    });
     when { tag: "Reread" }: run("reread", effect { try contained((try Chats.Machine).send({ type: "reread" }), "reading again") });
     when { tag: "Arrived", let recorded }: run("arrived", arrived(recorded));
     // spec/app/shell/index.md, "Agent navigation shows an admitted app or Home, lowering Ask Alpha only where it would hide it"
@@ -1456,7 +1520,9 @@ effect function paged(conversation: number, around: number, ticket: number): Cha
       const picker = try Attachments.Machine
       try ignore(picker.send({ type: "closePreview" }, (state) => state.preview === preview && board.snapshot().preview === undefined))
     }
-    return { type: "paged", ticket, ok: true, messages: Math.max(0, ...numbers) }
+    const latestMessages = (try (try Chats.Machine).get()).messages
+    const pageNumbers = board.page(ticket).map((one) => board.numbered(one.id))
+    return { type: "paged", ticket, ok: true, messages: Math.max(0, latestMessages, ...numbers, ...pageNumbers) }
   } catch (failure) => (around === 0 && failure instanceof Refused && failure.status === 404 ? { type: "notFound", ticket } : { type: "paged", ticket, ok: false, messages: 0 })
 }
 
@@ -2287,7 +2353,18 @@ const rested = started(effect {
 export const restTyping = resting.withPermits(1)(effect {
   const shell = try Shell
   const current = try shell.get()
-  if (Dock.keyboardClosed(current.assistant).length > 0) try contained(shell.send({ type: "goBack" }), "resting Ask Alpha after typing")
+  if (Dock.keyboardClosed(current.assistant).length > 0) {
+    try contained(shell.send({ type: "goBack" }, (showing) => Dock.keyboardClosed(showing.assistant).length > 0), "resting Ask Alpha after typing")
+  }
+})
+
+/** Raises Ask Alpha to the conversation sheet under the resting semaphore so sending never races with typing blur or keyboard dismissal. */
+export const openDockSheet = resting.withPermits(1)(effect {
+  const shell = try Shell
+  const current = try shell.get()
+  for (const ask of Dock.sent(current.assistant)) {
+    if (ask.tag === "Raise") try contained(shell.send({ type: "raise", detent: ask.detent }), "opening Ask Alpha to send")
+  }
 })
 
 // spec/app/assistant/dock.md, "A keyboard closed while typing puts Ask Alpha back on the bar"

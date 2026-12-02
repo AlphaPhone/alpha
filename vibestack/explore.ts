@@ -5,11 +5,11 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import readline from "node:readline";
-import { installedPackages, toolScripts, toolsCode } from "./cache.ts";
+import { installedPackages, otherToolBuild, toolScripts, toolsCode } from "./cache.ts";
 import { chromiumForExplore } from "./chromium.ts";
 import { bin, exec, startGroup } from "./run.ts";
 import { profile, type TestProfile } from "./testing/profile.ts";
-import { appScript, COLOUR, COUNTEREXAMPLES, DRIVERS, filesUnder, indent, isTestFile, manifest, packageFiles, pnpmLockfile, servedAt, TRACES, tsApi, type Remember, type Reported } from "./util.ts";
+import { appScript, COLOUR, COUNTEREXAMPLES, dependencyFiles, DRIVERS, fileDigest, filesUnder, indent, isTestFile, manifest, NAMES_PATHS, packageFiles, pnpmLockfile, servedAt, TRACES, tsApi, type Remember, type Reported } from "./util.ts";
 
 const SPECIFICATION = "test/bombadil.ts";
 const SAVED = "test/__traces__/bombadil";
@@ -31,8 +31,6 @@ const pageOf = (root: string) => fs.existsSync(path.join(root, "index.html"))
 /** A package's files that only its checks read: its tests and their configuration, drivers, traces, counterexamples, contracts, proofs and spec/. */
 const checkedOnly = (file: string) => isTestFile(file) || /^vitest\.(?:config|workspace)\.[^/]+$|\.contract\.[^/.]+$|\.proof\.dfy$/.test(file)
   || [DRIVERS, TRACES, COUNTEREXAMPLES, "spec"].some((dir) => file.startsWith(`${dir}/`));
-/** A file that may name what else a page loads: a script, a style sheet, a page or a configuration. */
-const CODE = /\.(?:[cm]?[jt]sx?|vibex?|css|html?|json)$/;
 /** A quoted path or package name, without its query or fragment. */
 const QUOTED = /(["'`])([^"'`\s$?#]+)(?:[?#][^"'`\s]*)?\1/g;
 /** The package a bare module specifier names. */
@@ -44,15 +42,40 @@ const isFile = (file: string) => { try { return fs.statSync(file).isFile(); } ca
 const isDirectory = (dir: string) => { try { return fs.statSync(dir).isDirectory(); } catch { return false; } };
 
 /** The workspace package `name` as seen from `from`: its directory, or nothing for a package installed from a registry or not installed. */
-function workspacePackage(from: string, name: string): string | undefined {
-  for (let dir = path.dirname(from); ; dir = path.dirname(dir)) {
-    const at = path.join(dir, "node_modules", name);
-    if (fs.existsSync(path.join(at, "package.json"))) {
-      const real = fs.realpathSync(at);
-      return real.split(path.sep).includes("node_modules") ? undefined : real;
+function makeWorkspaceLookup() {
+  const dirEntries = new Map<string, Set<string> | null>();
+  const scopeEntries = new Map<string, Set<string> | null>();
+  const readDirSet = (dir: string, cache: Map<string, Set<string> | null>) => {
+    let entries = cache.get(dir);
+    if (entries !== undefined) return entries;
+    try { entries = new Set(fs.readdirSync(dir)); } catch { entries = null; }
+    cache.set(dir, entries);
+    return entries;
+  };
+  const hasEntry = (dir: string, name: string): boolean => {
+    const nm = path.join(dir, "node_modules");
+    const top = readDirSet(nm, dirEntries);
+    if (!top) return false;
+    if (!name.startsWith("@")) return top.has(name);
+    const slash = name.indexOf("/");
+    if (slash < 0) return false;
+    const scope = name.slice(0, slash);
+    if (!top.has(scope)) return false;
+    const scoped = readDirSet(path.join(nm, scope), scopeEntries);
+    return scoped !== null && scoped.has(name.slice(slash + 1));
+  };
+  return (from: string, name: string): string | undefined => {
+    for (let dir = path.dirname(from); ; dir = path.dirname(dir)) {
+      if (hasEntry(dir, name)) {
+        const at = path.join(dir, "node_modules", name);
+        if (fs.existsSync(path.join(at, "package.json"))) {
+          const real = fs.realpathSync(at);
+          return real.split(path.sep).includes("node_modules") ? undefined : real;
+        }
+      }
+      if (dir === path.dirname(dir)) return undefined;
     }
-    if (dir === path.dirname(dir)) return undefined;
-  }
+  };
 }
 
 /** The files a workspace package offers: what it exports, its entry points and its executables, or all it ships where it declares none. */
@@ -60,7 +83,7 @@ function offered(dir: string): string[] {
   const pkg = manifest(dir);
   const leaves = (value: unknown): string[] => typeof value === "string" ? [value] : value && typeof value === "object" ? Object.values(value).flatMap(leaves) : [];
   const entries = leaves([pkg.exports, pkg.main, pkg.module, pkg.browser, pkg.bin]);
-  if (!entries.length) return packageFiles(dir, (file) => !file.startsWith("spec/")).map((file) => path.join(dir, file));
+  if (!entries.length) return dependencyFiles(dir, (file) => !file.startsWith("spec/")).map((file) => path.join(dir, file));
   return entries.flatMap((entry) => {
     const wildcard = entry.indexOf("*");
     if (wildcard === -1) return [path.resolve(dir, entry)];
@@ -93,13 +116,16 @@ function isVitePublicBase(from: string, literal: RegExpMatchArray): boolean {
 /**
  * What the page of the package at `root` reads, which its exploration is remembered under: the package's files but
  * those only its checks read; each file its code or its scripts name by a path, and each directory, which Tailwind
- * scans as text; what each workspace package its code imports, or its scripts run, offers; and, in turn, what those
- * name, the generated modules it imports among them, or all of them where its code names none, as through an alias.
+ * scans as text, where it lies in `project`, the project being checked, or in a package the page reads; what each
+ * workspace package its code imports, or its scripts run, offers; and, in turn, what those name, the generated modules
+ * it imports among them, or all of them where its code names none, as through an alias.
  * A page that runs one of these tools may run any of them, as Studio's does, and reads the code of them all, as the
  * stages do (cache.ts). An unbounded enclosing directory has no reusable fingerprint.
  */
-export function pageInputs(root: string, mode: TestProfile = "normal"): string | undefined {
+export function pageInputs(root: string, mode: TestProfile = "normal", project?: string): string | undefined {
   const base = fs.realpathSync(root);
+  const top = project === undefined ? undefined : fs.realpathSync(project);
+  const workspacePackage = makeWorkspaceLookup();
   /** Each file the page reads, and whether it runs, so that what it names is read too, or is only scanned as text. */
   const reads = new Map<string, boolean>();
   const queue: string[] = [];
@@ -109,6 +135,11 @@ export function pageInputs(root: string, mode: TestProfile = "normal"): string |
     if (runs) queue.push(file);
   };
   const packages = new Set([base]);
+  const withinScope = (target: string) => top === undefined
+    || [top, ...packages].some((dir) => {
+      const rel = path.relative(dir, target);
+      return rel.split(path.sep)[0] !== ".." && !path.isAbsolute(rel);
+    });
   const found = new Map<string, string | undefined>();
   const offer = (dir: string) => {
     if (packages.has(dir)) return;
@@ -129,7 +160,6 @@ export function pageInputs(root: string, mode: TestProfile = "normal"): string |
       /(?:\bfrom|\bimport|@import|\b(?:import|require(?:\.resolve)?|URL|opendir(?:Sync)?|readdir(?:Sync)?|glob(?:Sync)?)\s*\()\s*$/.test(before);
     if (cssSource || bareDirectory || name.startsWith("./") || name.startsWith("../")) {
       const at = path.resolve(path.dirname(from), name);
-      const file = SUFFIXES.map((suffix) => at + suffix).find(isFile);
       if (isDirectory(at)) {
         const dir = fs.realpathSync(at);
         const toBase = path.relative(dir, base);
@@ -139,15 +169,20 @@ export function pageInputs(root: string, mode: TestProfile = "normal"): string |
           const publicBase = dir === base && /^vite\.config\.[cm]?[jt]s$/.test(path.basename(from)) && quoted
             && /\bbase\s*:\s*$/.test(before ?? "") && isVitePublicBase(from, quoted);
           if (!publicBase) complete = false;
-        } else {
+        } else if (withinScope(dir)) {
           for (const f of packageFiles(dir, () => true)) {
             const scanned = fs.realpathSync(path.join(dir, f));
+            if (!withinScope(scanned)) continue;
             const own = path.relative(base, scanned).split(path.sep).join("/");
             if (cssSource || own.startsWith("../") || !checkedOnly(own)) read(scanned, false);
           }
         }
       }
-      if (file) read(fs.realpathSync(file), true);
+      const file = [...SUFFIXES.map((suffix) => at + suffix), at.replace(/\.([cm]?)js(x?)$/, ".$1ts$2")].find(isFile);
+      if (file) {
+        const resolvedFile = fs.realpathSync(file);
+        if (withinScope(resolvedFile)) read(resolvedFile, true);
+      }
       return;
     }
     const pkg = name.match(BARE)?.[1];
@@ -157,7 +192,7 @@ export function pageInputs(root: string, mode: TestProfile = "normal"): string |
     const dir = found.get(looked);
     if (dir) offer(dir);
   };
-  for (const file of packageFiles(base, (file) => !checkedOnly(file) && !file.startsWith("gen/"), "", true)) read(path.join(base, file), true);
+  for (const file of packageFiles(base, (file) => !checkedOnly(file) && !file.startsWith("gen/"), { fixtures: true })) read(path.join(base, file), true);
   const own = manifest(base);
   const words = new Set(Object.values(own.scripts ?? {}).flatMap((script) => String(script).split(/\s+/)));
   for (const word of words) if (word.startsWith("./") || word.startsWith("../")) follow(path.join(base, "package.json"), word);
@@ -167,16 +202,14 @@ export function pageInputs(root: string, mode: TestProfile = "normal"): string |
     if (dir && (typeof bin === "string" ? [name.split("/").pop()!] : Object.keys(bin ?? {})).some((command) => words.has(command))) offer(dir);
   }
   const tools = new Set(toolScripts().map((tool) => fs.realpathSync(tool)));
-  const contentCache = new Map<string, Buffer>();
-  const readBytes = (file: string) => {
-    let bytes = contentCache.get(file);
-    if (!bytes) contentCache.set(file, bytes = fs.readFileSync(file));
-    return bytes;
-  };
+  // The other build of the same tools is not followed as page code either; the page reads all of it (cache.ts).
+  const other = otherToolBuild();
+  const built = other?.scripts ?? new Set<string>();
+  const isTool = (file: string) => tools.has(file) || built.has(file);
   let next = 0;
   const walk = () => {
-    for (; complete && next < queue.length; next++) if (!tools.has(queue[next]) && CODE.test(queue[next]) && path.basename(queue[next]) !== "package.json")
-      for (const match of readBytes(queue[next]).toString("utf8").matchAll(QUOTED)) follow(queue[next], match[2], match);
+    for (; complete && next < queue.length; next++) if (!isTool(queue[next]) && NAMES_PATHS.test(queue[next]) && path.basename(queue[next]) !== "package.json")
+      for (const match of fs.readFileSync(queue[next], "utf8").matchAll(QUOTED)) follow(queue[next], match[2], match);
   };
   walk();
   if (!complete) return undefined;
@@ -186,14 +219,16 @@ export function pageInputs(root: string, mode: TestProfile = "normal"): string |
     walk();
   }
   if (!complete) return undefined;
-  const runsTools = [...tools].some((tool) => reads.has(tool));
-  const hash = createHash("sha256").update(JSON.stringify(["page-v1", process.versions.node, process.platform, process.arch, profile(mode), runsTools && toolsCode()]));
-  for (const [name, file] of [...reads.keys()].filter((file) => !tools.has(file)).map((file) => [path.relative(base, file).split(path.sep).join("/"), file]).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) {
-    const bytes = readBytes(file);
-    hash.update(`${name}\0${bytes.length}\0`).update(bytes);
+  const runsBuilt = [...built].some((tool) => reads.has(tool));
+  const builtBytes = runsBuilt ? other!.digest() : undefined;
+  if (runsBuilt && builtBytes === undefined) return undefined;
+  const runsTools = runsBuilt || [...tools].some((tool) => reads.has(tool));
+  const hash = createHash("sha256").update(JSON.stringify(["page-v2", process.versions.node, process.platform, process.arch, profile(mode), runsTools && toolsCode(), ...builtBytes ? [builtBytes] : []]));
+  for (const [name, file] of [...reads.keys()].filter((file) => !isTool(file)).map((file) => [path.relative(base, file).split(path.sep).join("/"), file]).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) {
+    hash.update(`${name}\0${fileDigest(file)}\0`);
   }
   const lock = pnpmLockfile(root);
-  if (lock) hash.update(fs.readFileSync(lock));
+  if (lock) hash.update(fileDigest(lock));
   return hash.digest("hex");
 }
 
@@ -300,7 +335,7 @@ export async function explore(directory: string, remember: Remember, mode: TestP
       results.push([true, "explore", `${page}: the replay of ${SAVED} ${again.kind === "held" ? "breaks nothing now" : "no longer applies to the page"}, so it was removed`, "", page]);
     }
     const { explore: seconds } = profile(mode);
-    const fingerprint = pageInputs(root, mode);
+    const fingerprint = pageInputs(root, mode, resolved);
     const run = async (): Promise<Reported<"explore">> => {
       const output = path.join(scratch, "run");
       const fresh = await served(root, script, resolved, (origin) => bombadil(root, origin, { seconds }, output));

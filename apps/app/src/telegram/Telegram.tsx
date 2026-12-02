@@ -6,7 +6,7 @@ import {
   Banner,
   Button,
   ChatComposer,
-  Chip,
+  cn,
   ConfirmDialog,
   type ConversationKind,
   ConversationRow,
@@ -21,6 +21,10 @@ import {
   ReactionBar,
   Screen,
   SearchField,
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
   Sheet,
   SheetContent,
   Skeleton,
@@ -32,11 +36,19 @@ import {
 } from "@repo/ui";
 import { ConversationMachine, type ChatKind, type Status, type TelegramChat, type TelegramMessage } from "@elizaos/plugin-telegram-client";
 import type { ManagedRuntime } from "effect";
-import { Bell, BellOff, LogOut, MessageSquare, MoreVertical, SquarePen } from "lucide-react";
+import { Archive, Bell, BellOff, Check, ChevronDown, Ellipsis, Folder, LogOut, MessageSquare, SquarePen } from "lucide-react";
 import { type ReactNode, useMemo, useState, useSyncExternalStore } from "react";
 import { telegramShowsChats } from "../../gen/app__telegram.ts";
-import { backButton } from "../messaging/back.tsx";
+import { backButton, messagingComposerClearance } from "../messaging/back.tsx";
 import { TelegramDesk, type TelegramShown } from "./desk.vibe";
+import {
+  DEFAULT_TELEGRAM_COUNTRY,
+  TELEGRAM_COUNTRIES,
+  countryByCode,
+  matchTelegramCountry,
+  normalizeTelegramPhone,
+  stripCountryPrefix,
+} from "./phone.ts";
 
 /** The runtime the Telegram screen reads: the Telegram desk Alpha keeps from launch. */
 export type TelegramRuntime = ManagedRuntime.ManagedRuntime<TelegramDesk, unknown>;
@@ -49,13 +61,12 @@ export interface TelegramScreenProps {
 type Desk = TelegramDesk.Shape;
 type Filter = TelegramShown["list"]["state"]["selected"]["tab"];
 
-const FILTERS: ReadonlyArray<{ readonly value: Exclude<Filter, "FolderChats">; readonly label: string }> = [
+const PRIMARY_FILTERS: ReadonlyArray<{ readonly value: Exclude<Filter, "ArchivedChats" | "FolderChats">; readonly label: string }> = [
   { value: "AllChats", label: "All" },
   { value: "UnreadChats", label: "Unread" },
   { value: "PersonalChats", label: "Personal" },
   { value: "GroupChats", label: "Groups" },
   { value: "ChannelChats", label: "Channels" },
-  { value: "ArchivedChats", label: "Archived" },
 ];
 
 const TROUBLE: Partial<Record<Status["auth"]["trouble"], string>> = {
@@ -78,6 +89,18 @@ function timeOf(seconds: number): string {
   return seconds > 0 ? new Date(seconds * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "";
 }
 
+function chatTitle(chat: Pick<TelegramChat, "title"> | undefined, chatId: string, selfUserId: number | undefined, fallback?: string): string {
+  if (selfUserId !== undefined && selfUserId > 0 && chatId === `user:${selfUserId}`) return "Saved Messages";
+  return chat?.title ?? fallback ?? chatId;
+}
+
+function sameSender(previous: TelegramMessage | undefined, current: TelegramMessage): boolean {
+  if (previous === undefined || previous.out !== current.out) return false;
+  if (current.out) return true;
+  if (previous.from !== undefined || current.from !== undefined) return previous.from === current.from;
+  return previous.fromName === current.fromName;
+}
+
 function useDesk(runtime: TelegramRuntime): { desk: Desk; shown: TelegramShown } {
   const desk = useMemo(() => runtime.runSync(TelegramDesk), [runtime]);
   const shown = useSyncExternalStore(desk.shown.subscribe, desk.shown.snapshot, desk.shown.snapshot);
@@ -98,6 +121,7 @@ function Field({ id, label, children }: { id: string; label: string; children: R
 }
 
 function SignIn({ runtime, shown, onBack }: { runtime: TelegramRuntime; shown: TelegramShown; onBack?: (() => void) | undefined }) {
+  const [countryCode, setCountryCode] = useState(DEFAULT_TELEGRAM_COUNTRY.code);
   const [phone, setPhone] = useState("");
   const [code, setCode] = useState("");
   const [password, setPassword] = useState("");
@@ -116,6 +140,21 @@ function SignIn({ runtime, shown, onBack }: { runtime: TelegramRuntime; shown: T
   const wait = auth.floodUntil > status.now ? `Too many attempts — wait ${Math.max(1, Math.ceil((auth.floodUntil - status.now) / 1000))}s.` : undefined;
   const error = status.configured ? TROUBLE[auth.trouble] : "Telegram sign-in isn’t set up on this phone.";
   const back = () => run(runtime, (desk) => desk.step({ kind: "back" }));
+  const country = countryByCode(countryCode);
+  const normalizedPhone = normalizeTelegramPhone(country.dial, phone);
+  const submitPhone = () => {
+    if (busy || !status.configured || normalizedPhone === undefined) return;
+    run(runtime, (desk) => desk.step({ kind: "phone", phone: normalizedPhone }));
+  };
+  const handlePhoneChange = (next: string) => {
+    setPhone(next);
+    const matched = matchTelegramCountry(next);
+    if (matched !== undefined) setCountryCode(matched.code);
+  };
+  const handleCountryChange = (nextCode: string) => {
+    setPhone((current) => stripCountryPrefix(current, country.dial));
+    setCountryCode(nextCode);
+  };
   const frame = (content: Parameters<typeof AuthStepFrame>[0]) => (
     <Screen title="Telegram" leading={backButton(onBack)} data-alpha-sensitive="true" data-alpha-telegram-auth={auth.stage}>
       <AuthStepFrame {...content} />
@@ -128,7 +167,7 @@ function SignIn({ runtime, shown, onBack }: { runtime: TelegramRuntime; shown: T
       secondaryAction: auth.resendAt <= status.now ? { label: "Send a new code", disabled: busy, onClick: () => run(runtime, (desk) => desk.step({ kind: "resend" })) } : undefined,
       children: (
         <Field id="telegram-code" label="Code">
-          <Input id="telegram-code" aria-label="Code" inputMode="numeric" autoComplete="one-time-code" value={code} disabled={busy} onChange={(event) => setCode(event.target.value)} />
+          <Input id="telegram-code" aria-label="Code" inputMode="numeric" autoComplete="one-time-code" autoCorrect="off" autoCapitalize="none" spellCheck={false} value={code} disabled={busy} onChange={(event) => setCode(event.target.value)} />
         </Field>
       ),
     });
@@ -145,24 +184,63 @@ function SignIn({ runtime, shown, onBack }: { runtime: TelegramRuntime; shown: T
     });
   }
   if (auth.stage === "QrPending") {
+    const qr = status.qrUrl ? <WalletQr value={status.qrUrl} label="Telegram sign-in QR code" />
+      : auth.work === "PollingQr" ? <Spinner label="Getting a sign-in code" /> : undefined;
     return frame({
       platform: "Telegram", title: "Scan with Telegram", subtitle: "Settings › Devices › Link Desktop Device", error, waitNotice: wait, onBack: back,
       primaryAction: auth.qrExpiresAt <= status.now ? { label: "New code", disabled: busy, onClick: () => run(runtime, (desk) => desk.step({ kind: "qr" })) } : undefined,
       secondaryAction: { label: "Use phone number", onClick: back },
-      children: (
-        <div className="flex flex-col items-center gap-3 rounded-lg border border-border bg-secondary p-4">
-          {status.qrUrl ? <WalletQr value={status.qrUrl} label="Telegram sign-in QR code" /> : <Spinner label="Getting a sign-in code" />}
-        </div>
-      ),
+      children: qr && <div className="flex flex-col items-center gap-3 rounded-lg border border-border bg-secondary p-4">{qr}</div>,
     });
   }
   return frame({
-    platform: "Telegram", title: auth.stage === "SessionExpired" ? "Sign in again" : "Sign in to Telegram", accountNotice: "Your agent keeps this sign-in", error, waitNotice: wait,
-    primaryAction: { label: "Send code", loading: busy, disabled: busy || !status.configured || phone.trim() === "", onClick: () => run(runtime, (desk) => desk.step({ kind: "phone", phone: phone.trim() })) },
+    platform: "Telegram", title: auth.stage === "SessionExpired" ? "Sign in again" : "Sign in to Telegram", error, waitNotice: wait,
+    primaryAction: { label: "Send code", loading: busy, disabled: busy || !status.configured || normalizedPhone === undefined, onClick: submitPhone },
     secondaryAction: { label: "Sign in with QR", disabled: busy || !status.configured, onClick: () => run(runtime, (desk) => desk.step({ kind: "qr" })) },
     children: (
       <Field id="telegram-phone" label="Phone number">
-        <Input id="telegram-phone" aria-label="Phone number" type="tel" placeholder="+15550101234" value={phone} disabled={busy} onChange={(event) => setPhone(event.target.value)} />
+        <div className="flex items-center gap-2">
+          <Select value={country.code} disabled={busy} onValueChange={handleCountryChange}>
+            <SelectTrigger
+              id="telegram-country-code"
+              aria-label="Country code"
+              className="w-30 shrink-0 px-3 tabular-nums [&_[data-country-name]]:hidden"
+            />
+            <SelectContent className="max-h-72 min-w-60">
+              {TELEGRAM_COUNTRIES.map((option) => (
+                <SelectItem key={option.code} value={option.code} textValue={`${option.name} ${option.code} ${option.dial}`}>
+                  <span className="inline-flex items-center gap-2">
+                    <span className="font-medium tabular-nums">{option.code} {option.dial}</span>
+                    <span data-country-name className="text-muted-foreground">{option.name}</span>
+                  </span>
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+          <Input
+            id="telegram-phone"
+            name="phone"
+            aria-label="Phone number"
+            type="tel"
+            inputMode="tel"
+            autoComplete="tel-national"
+            autoCorrect="off"
+            autoCapitalize="none"
+            spellCheck={false}
+            enterKeyHint="send"
+            placeholder="555 010 1234"
+            className="min-w-0 flex-1 tabular-nums"
+            value={phone}
+            disabled={busy}
+            onChange={(event) => handlePhoneChange(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === "Enter" && !event.nativeEvent.isComposing) {
+                event.preventDefault();
+                submitPhone();
+              }
+            }}
+          />
+        </div>
       </Field>
     ),
   });
@@ -172,7 +250,7 @@ function AccountMenu({ onNewChat, onSignOut }: { onNewChat: () => void; onSignOu
   return (
     <Menu>
       <MenuTrigger asChild>
-        <Button variant="ghost" size="icon" aria-label="Telegram options"><MoreVertical /></Button>
+        <Button variant="ghost" size="icon" aria-label="Telegram options"><Ellipsis aria-hidden /></Button>
       </MenuTrigger>
       <MenuContent sideOffset={8}>
         <MenuItem onSelect={onNewChat}><SquarePen aria-hidden />New chat</MenuItem>
@@ -201,11 +279,11 @@ function Proposal({ runtime, shown }: { runtime: TelegramRuntime; shown: Telegra
   return null;
 }
 
-function ChatRow({ desk, runtime, chat, now }: { desk: Desk; runtime: TelegramRuntime; chat: TelegramChat; now: number }) {
+function ChatRow({ desk, runtime, chat, now, selfUserId }: { desk: Desk; runtime: TelegramRuntime; chat: TelegramChat; now: number; selfUserId: number | undefined }) {
   const opens = { type: "openChat", chat: chat.chat, kind: chat.kind, canPost: chat.canPost, front: true } as const;
   return (
     <ConversationRow
-      title={chat.title}
+      title={chatTitle(chat, chat.chat, selfUserId)}
       kind={kinds[chat.kind]}
       time={chat.lastMessage ? timeOf(chat.lastMessage.date) : undefined}
       preview={chat.lastMessage?.text}
@@ -218,6 +296,98 @@ function ChatRow({ desk, runtime, chat, now }: { desk: Desk; runtime: TelegramRu
   );
 }
 
+function ChatFilters({ runtime, desk, shown, onClearQuery }: { runtime: TelegramRuntime; desk: Desk; shown: TelegramShown; onClearQuery: () => void }) {
+  const { list } = shown;
+  const { selected } = list.state;
+  const archivedActive = selected.tab === "ArchivedChats";
+  const activeFolder = selected.tab === "FolderChats" ? list.folders.find((one) => one.id === selected.folderId) : undefined;
+  const moreSelected = archivedActive || selected.tab === "FolderChats";
+  const moreLabel = archivedActive ? "Archived" : selected.tab === "FolderChats" ? (activeFolder?.title ?? "Folder") : "More";
+  const choose = (tab: Filter, folderId = 0) => {
+    const event = { type: "chooseFilter", tab, folderId } as const;
+    onClearQuery();
+    if (desk.listCan(event)) run(runtime, (d) => d.list(event));
+  };
+  const archivedEvent = archivedActive ? { type: "chooseFilter", tab: "AllChats", folderId: 0 } as const : { type: "chooseFilter", tab: "ArchivedChats", folderId: 0 } as const;
+  return (
+    <div className="flex items-center gap-2">
+      <Tabs
+        className="min-w-0 flex-1"
+        value={moreSelected ? "" : selected.tab}
+        onValueChange={(next) => {
+          const tab = PRIMARY_FILTERS.find((one) => one.value === next);
+          if (tab !== undefined) choose(tab.value, 0);
+        }}
+      >
+        <TabsList
+          aria-label="Chat filters"
+          className="w-full touch-pan-x snap-x snap-proximity flex-nowrap overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+        >
+          {PRIMARY_FILTERS.map((tab) => (
+            <TabsTrigger
+              key={tab.value}
+              value={tab.value}
+              onClick={(event) => {
+                event.currentTarget.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+                const current = desk.shown.get().list.state.selected;
+                if (current.tab !== tab.value || current.folderId !== 0) choose(tab.value, 0);
+              }}
+              className="flex-none shrink-0 snap-start px-3.5 whitespace-nowrap"
+            >
+              {tab.label}
+            </TabsTrigger>
+          ))}
+        </TabsList>
+      </Tabs>
+      <Menu>
+        <MenuTrigger asChild>
+          <Button
+            variant="secondary"
+            size="sm"
+            aria-label={moreSelected ? `${moreLabel}, more filters` : "More filters"}
+            className={cn(
+              "h-12 max-w-36 shrink-0 gap-1.5 rounded-full px-3.5",
+              moreSelected && "bg-foreground text-background hover:bg-foreground active:bg-foreground",
+            )}
+          >
+            <span className="truncate">{moreLabel}</span>
+            <ChevronDown aria-hidden className="size-4 shrink-0" />
+          </Button>
+        </MenuTrigger>
+        <MenuContent sideOffset={8} aria-label="More chat filters" className="max-h-72 overflow-y-auto">
+          <MenuItem
+            role="menuitemradio"
+            aria-checked={archivedActive}
+            disabled={!desk.listCan(archivedEvent)}
+            onSelect={() => choose(archivedEvent.tab, 0)}
+          >
+            <Archive aria-hidden className="size-4.5" />
+            <span className="min-w-0 flex-1">Archived</span>
+            <Check aria-hidden className={cn("size-4.5", !archivedActive && "invisible")} />
+          </MenuItem>
+          {list.folders.map((folder) => {
+            const active = selected.tab === "FolderChats" && selected.folderId === folder.id;
+            const event = active ? { type: "chooseFilter", tab: "AllChats", folderId: 0 } as const : { type: "chooseFilter", tab: "FolderChats", folderId: folder.id } as const;
+            return (
+              <MenuItem
+                key={folder.id}
+                role="menuitemradio"
+                aria-checked={active}
+                disabled={!desk.listCan(event)}
+                onSelect={() => choose(event.tab, event.folderId)}
+              >
+                <Folder aria-hidden className="size-4.5" />
+                <span className="min-w-0 flex-1 truncate">{folder.title}</span>
+                <Check aria-hidden className={cn("size-4.5", !active && "invisible")} />
+              </MenuItem>
+            );
+          })}
+        </MenuContent>
+      </Menu>
+    </div>
+  );
+}
+
 function Chats({ runtime, desk, shown, onBack, onSignOut }: { runtime: TelegramRuntime; desk: Desk; shown: TelegramShown; onBack?: (() => void) | undefined; onSignOut: () => void }) {
   const [query, setQuery] = useState("");
   const [finding, setFinding] = useState(false);
@@ -225,12 +395,15 @@ function Chats({ runtime, desk, shown, onBack, onSignOut }: { runtime: TelegramR
   const { list } = shown;
   const { state } = list;
   const now = (shown.status?.now ?? 0);
+  const selfUserId = shown.status?.user?.id;
   const searching = state.selected.query !== "";
   return (
     <Screen
+      as="div"
       title="Telegram"
       leading={backButton(onBack)}
       actions={<AccountMenu onNewChat={() => setFinding(true)} onSignOut={onSignOut} />}
+      className="in-data-[alpha-launcher]:pt-[max(--spacing(11),var(--alpha-safe-top))]"
       data-alpha-telegram-list
     >
       <Proposal runtime={runtime} shown={shown} />
@@ -246,29 +419,7 @@ function Chats({ runtime, desk, shown, onBack, onSignOut }: { runtime: TelegramR
           run(runtime, (d) => d.searchMessages(next));
         }}
       />
-      <Tabs
-        value={state.selected.tab === "FolderChats" ? "AllChats" : state.selected.tab}
-        onValueChange={(next) => {
-          const tab = FILTERS.find((one) => one.value === next);
-          if (tab === undefined) return;
-          const event = { type: "chooseFilter", tab: tab.value, folderId: 0 } as const;
-          setQuery("");
-          if (desk.listCan(event)) run(runtime, (d) => d.list(event));
-        }}
-      >
-        <TabsList aria-label="Chat filters">
-          {FILTERS.map((tab) => <TabsTrigger key={tab.value} value={tab.value}>{tab.label}</TabsTrigger>)}
-        </TabsList>
-      </Tabs>
-      {list.folders.length > 0 ? (
-        <div role="group" aria-label="Folders" className="flex flex-wrap gap-1.5">
-          {list.folders.map((folder) => {
-            const active = state.selected.tab === "FolderChats" && state.selected.folderId === folder.id;
-            const event = active ? { type: "chooseFilter", tab: "AllChats", folderId: 0 } as const : { type: "chooseFilter", tab: "FolderChats", folderId: folder.id } as const;
-            return <Chip key={folder.id} onClick={desk.listCan(event) ? () => run(runtime, (d) => d.list(event)) : undefined}>{folder.title}</Chip>;
-          })}
-        </div>
-      ) : null}
+      <ChatFilters runtime={runtime} desk={desk} shown={shown} onClearQuery={() => setQuery("")} />
       {state.failure === "Offline" || state.failure === "Unreachable" ? (
         <Banner
           variant="destructive"
@@ -286,7 +437,7 @@ function Chats({ runtime, desk, shown, onBack, onSignOut }: { runtime: TelegramR
         <EmptyState title="No chats" icon={<MessageSquare />} />
       ) : (
         <ul aria-label="Telegram chats" className="flex flex-col gap-1">
-          {list.chats.map((chat) => <li key={chat.chat}><ChatRow desk={desk} runtime={runtime} chat={chat} now={now} /></li>)}
+          {list.chats.map((chat) => <li key={chat.chat}><ChatRow desk={desk} runtime={runtime} chat={chat} now={now} selfUserId={selfUserId} /></li>)}
         </ul>
       )}
       {searching && (shown.found?.messages.length ?? 0) > 0 ? (
@@ -297,7 +448,7 @@ function Chats({ runtime, desk, shown, onBack, onSignOut }: { runtime: TelegramR
             return (
               <li key={`${message.chat}:${message.id}`}>
                 <ConversationRow
-                  title={chat?.title ?? message.fromName ?? message.chat}
+                  title={chatTitle(chat, message.chat, selfUserId, message.fromName)}
                   preview={message.text}
                   time={timeOf(message.date)}
                   onSelect={desk.chatCan(opens) ? () => run(runtime, (d) => d.chat(opens)) : undefined}
@@ -339,18 +490,23 @@ function Chats({ runtime, desk, shown, onBack, onSignOut }: { runtime: TelegramR
   );
 }
 
-function Bubble({ runtime, desk, message, messages, title, onEdit }: {
-  runtime: TelegramRuntime; desk: Desk; message: TelegramMessage; messages: readonly TelegramMessage[]; title: string; onEdit: (message: TelegramMessage) => void;
+function Bubble({ runtime, desk, message, messages, title, grouped, onEdit }: {
+  runtime: TelegramRuntime; desk: Desk; message: TelegramMessage; messages: readonly TelegramMessage[]; title: string; grouped: boolean; onEdit: (message: TelegramMessage) => void;
 }) {
   const quoted = message.replyTo === undefined ? undefined : messages.find((one) => one.id === message.replyTo);
   const replying = { type: "setReply", msg: message.id } as const;
   const removing = { type: "askDelete", msg: message.id } as const;
   const reacting = { type: "react", msg: message.id, emoji: QUICK_REACTION } as const;
+  const reactWith = (emoji: string) => {
+    const event = { type: "react", msg: message.id, emoji } as const;
+    if (desk.chatCan(event)) run(runtime, (d) => d.chat(event));
+  };
   const sender = (one: TelegramMessage) => one.out ? "You" : one.fromName ?? title;
   return (
     <MessageItem
       layout="bubble"
       sender={sender(message)}
+      grouped={grouped}
       own={message.out}
       time={timeOf(message.date)}
       body={message.text}
@@ -359,15 +515,11 @@ function Bubble({ runtime, desk, message, messages, title, onEdit }: {
       onReply={desk.chatCan(replying) ? () => run(runtime, (d) => d.chat(replying)) : undefined}
       onEdit={message.out && desk.chatCan({ type: "edit", msg: message.id, text: message.text }) ? () => onEdit(message) : undefined}
       onDelete={desk.chatCan(removing) ? () => run(runtime, (d) => d.chat(removing)) : undefined}
-      onReact={desk.chatCan(reacting) ? () => run(runtime, (d) => d.chat(reacting)) : undefined}
+      onReact={desk.chatCan(reacting) ? reactWith : undefined}
       reactions={message.reactions.length > 0 ? (
         <ReactionBar
           reactions={message.reactions.map((reaction) => ({ emoji: reaction.emoji, count: reaction.count, reacted: reaction.chosen }))}
-          onToggle={(emoji) => {
-            if (typeof emoji !== "string") return;
-            const event = { type: "react", msg: message.id, emoji } as const;
-            if (desk.chatCan(event)) run(runtime, (d) => d.chat(event));
-          }}
+          onToggle={reactWith}
         />
       ) : undefined}
     />
@@ -380,7 +532,7 @@ function Chat({ runtime, desk, shown }: { runtime: TelegramRuntime; desk: Desk; 
   const { conversation, list } = shown;
   const { state } = conversation;
   const row = list.chats.find((one) => one.chat === state.chat);
-  const title = row?.title ?? state.chat;
+  const title = chatTitle(row, state.chat, shown.status?.user?.id);
   const muted = (row?.muteUntil ?? 0) * 1000 > (shown.status?.now ?? 0) || list.state.mutedChats.includes(state.chat);
   const muting = { type: "toggleMute", chat: state.chat, muted: !muted } as const;
   const messages = [...conversation.messages].reverse();
@@ -389,19 +541,30 @@ function Chat({ runtime, desk, shown }: { runtime: TelegramRuntime; desk: Desk; 
   const sending = editing !== undefined ? { type: "edit", msg: editing.id, text } as const : { type: "send", text } as const;
   const told = conversation.told;
   return (
-    <div data-alpha-telegram-conversation className="flex h-full min-h-0 flex-col bg-background pt-[env(safe-area-inset-top)] text-foreground">
+    <div
+      data-alpha-telegram-conversation
+      className="flex h-full min-h-0 flex-col bg-background pt-[var(--alpha-safe-top)] text-foreground in-data-[alpha-launcher]:pt-[max(--spacing(11),var(--alpha-safe-top))]"
+    >
       <AppHeader
         title={title}
         leading={desk.chatCan({ type: "closeChat" }) ? backButton(() => run(runtime, (d) => d.chat({ type: "closeChat" })), "Back to chats") : undefined}
         className="mx-auto w-full max-w-(--breakpoint-md) shrink-0"
       >
         {desk.listCan(muting) ? (
-          <Button variant="ghost" size="icon" aria-label={muted ? "Unmute chat" : "Mute chat"} onClick={() => run(runtime, (d) => d.list(muting))}>
-            {muted ? <BellOff /> : <Bell />}
-          </Button>
+          <Menu>
+            <MenuTrigger asChild>
+              <Button variant="ghost" size="icon" aria-label="Chat options"><Ellipsis aria-hidden /></Button>
+            </MenuTrigger>
+            <MenuContent sideOffset={8}>
+              <MenuItem onSelect={() => run(runtime, (d) => d.list(muting))}>
+                {muted ? <Bell aria-hidden /> : <BellOff aria-hidden />}
+                {muted ? "Unmute chat" : "Mute chat"}
+              </MenuItem>
+            </MenuContent>
+          </Menu>
         ) : null}
       </AppHeader>
-      <main aria-label={title} className="min-h-0 flex-1 overflow-y-auto px-3 py-2">
+      <div role="region" aria-label={title} className="min-h-0 flex-1 overflow-y-auto px-3 py-2">
         <div className="mx-auto flex w-full max-w-(--breakpoint-md) flex-col gap-2">
           {desk.chatCan({ type: "loadOlder" }) ? (
             <div className="flex justify-center">
@@ -414,7 +577,7 @@ function Chat({ runtime, desk, shown }: { runtime: TelegramRuntime; desk: Desk; 
           {told?.outcome === "not-delivered" ? <Banner variant="destructive">Not sent</Banner> : null}
           {told?.outcome === "unknown" ? <Banner variant="warn">Telegram didn’t confirm. Check the chat before trying again.</Banner> : null}
           <div role="log" aria-label="Telegram messages" className="flex flex-col gap-1.5">
-            {messages.map((message) => (
+            {messages.map((message, index) => (
               <Bubble
                 key={message.id}
                 runtime={runtime}
@@ -422,15 +585,16 @@ function Chat({ runtime, desk, shown }: { runtime: TelegramRuntime; desk: Desk; 
                 message={message}
                 messages={messages}
                 title={title}
+                grouped={sameSender(index > 0 ? messages[index - 1] : undefined, message)}
                 onEdit={(one) => { setEditing(one); setDraft(one.text); }}
               />
             ))}
           </div>
         </div>
-      </main>
+      </div>
       {ConversationMachine.composable(state) ? (
         <ChatComposer
-          className="pb-24"
+          className={messagingComposerClearance}
           targetAvatar={{ name: title }}
           value={draft}
           onValueChange={setDraft}

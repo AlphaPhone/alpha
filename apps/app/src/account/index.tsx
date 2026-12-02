@@ -451,7 +451,7 @@ export function AccountSheetFrame({ open, onClose, children }: { open: boolean; 
       <SheetContent
         title="Account"
         closeLabel="Close Account"
-        className="max-w-105 gap-2.5 bg-background px-6.5 pt-9 pb-[max(--spacing(7),var(--alpha-safe-bottom))] text-foreground [&_h2]:flex [&_h2]:min-h-12 [&_h2]:items-center [&_h2]:text-title"
+        className="max-w-105 gap-2.5 bg-background px-6.5 pt-9 pb-[max(--spacing(7),var(--alpha-safe-bottom))] text-foreground [&>div:first-child>h2]:flex [&>div:first-child>h2]:min-h-12 [&>div:first-child>h2]:items-center [&>div:first-child>h2]:text-title"
         actions={<Button variant="secondary" className="mt-2 rounded-lg" onClick={onClose}>Done</Button>}
       >
         {children}

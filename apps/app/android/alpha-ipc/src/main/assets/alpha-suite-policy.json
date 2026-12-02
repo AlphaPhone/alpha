@@ -117,6 +117,7 @@
         "/api/health",
         "/api/status",
         "/api/messages/reply-draft",
+        "/api/telegram/account/",
         "/api/views/",
         "/api/client-devices/"
       ],
@@ -135,6 +136,7 @@
         "/api/health",
         "/api/status",
         "/api/messages/reply-draft",
+        "/api/slack/",
         "/api/views/",
         "/api/client-devices/"
       ],
