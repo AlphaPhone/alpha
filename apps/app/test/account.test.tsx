@@ -25,7 +25,7 @@ import * as UpdatePage from "../gen/app__update__page.effect.vibe";
 import { AccountShelf } from "../src/account/bridge.vibe";
 import { AccountStatus, accountPanelOverlay, accountRuntime } from "../src/account/index.tsx";
 import { normalizePhoneNumber } from "../src/account/phone.ts";
-import { accountLayer, accountProfile, openAccount, profileShelf } from "../src/account/profile.vibe";
+import { accountLayer, accountProfile, openAccount, profileLive, profileShelf } from "../src/account/profile.vibe";
 import { AI_MODE_KEY, DEFAULT_LOCAL_MODEL_ID, LLM_MODE_KEY, LOCAL_MODEL_KEY, PINNED_LOCAL_MODELS, VOICE_MODE_KEY } from "../src/platform/index.vibe";
 import type { Platform } from "../src/platform/platform.vibe";
 import type { Alpha, Resident as RootResident } from "../src/runtime/area.tsx";
@@ -92,15 +92,21 @@ async function waitFor<I, S>(
   await drawn(() => runtime.runPromise(Effect.flatMap(key, (machine) => Stream.runHead(Stream.filter(machine.changes, predicate)))));
 }
 
-async function bootAccount(overrides: Partial<AccountScene> = {}) {
+async function bootAccount(overrides: Partial<AccountScene> = {}, options: { readonly liveProfile?: boolean } = {}) {
   const scene = accountScene(overrides);
   const platform = accountPlatform(scene);
+  const profileLayer = options.liveProfile
+    ? Layer.provideMerge(Layer.unwrap(Effect.map(profileShelf, (shelf) => profileLive(shelf))), accountProfile)
+    : accountProfile;
   const minimalRoot = Layer.provideMerge(
-    whole(together(Shell.machine(), Layers.machine(), Pages.machine(), UpdatePage.machine(), accountProfile)),
+    whole(together(Shell.machine(), Layers.machine(), Pages.machine(), UpdatePage.machine(), profileLayer)),
     platform,
   );
   const root = rooted(minimalRoot);
   await root.runtime.runPromise(Effect.void);
+  if (options.liveProfile) {
+    await root.runtime.runPromise(Shell.Machine.use((m) => m.send({ type: "openView", view: "Settings" })));
+  }
   const alpha: Alpha = {
     runtime: root.runtime as unknown as ManagedRuntime.ManagedRuntime<RootResident, unknown>,
     over: (layer) => root.over(layer as never),
@@ -116,7 +122,7 @@ async function bootAccount(overrides: Partial<AccountScene> = {}) {
   await drawn(async () => {
     reactRoot.render(
       <>
-        <AccountStatus alpha={alpha} />
+        <div data-testid="settings-status"><AccountStatus alpha={alpha} /></div>
         <OverlayScreen />
       </>,
     );
@@ -132,7 +138,26 @@ async function bootAccount(overrides: Partial<AccountScene> = {}) {
     scene.now += ms;
     await drawn(() => root.runtime.runPromise(TestClock.adjust(ms)));
   };
-  return { alpha, scene, runtime, root, advance };
+  return { alpha, scene, runtime, root, container, advance };
+}
+
+async function openAccountSheet(alpha: Alpha) {
+  await drawn(() => alpha.runtime.runPromise(openAccount()));
+  await waitFor(alpha.runtime, Layers.Machine, (l) => Layers.listed(l, accountLayer));
+}
+
+async function completeEmailOtpSignIn(runtime: ReturnType<typeof accountRuntime>, email: string, code: string) {
+  await press("Sign in");
+  await waitFor(runtime, SignIn.Machine, (s) => s.step === "Choose");
+  await submitInput("#account-signin-address", email);
+  await waitFor(runtime, SignIn.Machine, (s) => s.step === "Code" && s.work === "Resting");
+  await submitInput("#account-signin-code", code);
+}
+
+async function confirmPanelSignOut() {
+  await press("Sign out");
+  await vi.waitFor(() => expect(document.body.textContent).toContain("Confirm sign out"));
+  await pressOnTop("Confirm sign out");
 }
 
 /** A signed-out account whose owner opened sign-in and sees the ways `offered` describes. */
@@ -1158,5 +1183,87 @@ describe("Account", () => {
     expect(groupHeading).toBeDefined();
     expect(dialog?.firstElementChild?.contains(groupHeading ?? null)).toBe(false);
     expect(groupHeading?.className).toContain("text-caption");
+  });
+
+  it("completes interactive email OTP sign-in when native signInSettled fires before verify resolves, keeping Resident unheld for subsequent sign-out (spec/app/account/session.md, \"Story: Store a new sign-in\"; spec/app/account/session.md, \"Story: Sign out\")", async () => {
+    const { alpha, scene, runtime } = await bootAccount({
+      signedIn: false,
+      emitSignInSettledOnVerify: true,
+    });
+    await waitFor(runtime, Session.Machine, (s) => s.known && s.account === 0 && s.work === "Resting");
+    await openAccountSheet(alpha);
+
+    await completeEmailOtpSignIn(runtime, "owner@alpha.test", "123456");
+    await waitFor(runtime, SignIn.Machine, (s) => s.step === "Closed" && s.ended === "HandedOver");
+    await waitFor(runtime, Session.Machine, (s) => s.account > 0 && s.known && s.work === "Resting" && s.how === "Email");
+    await waitFor(runtime, Resident.Machine, (r) => r.phase === "Up" && !r.forSignIn);
+    expect((await runtime.runPromise(Session.Machine.use((m) => m.get()))).trouble).toBe("Fine");
+
+    await confirmPanelSignOut();
+    await waitFor(runtime, Session.Machine, (s) => s.account === 0 && s.notice === "SignedOut" && s.work === "Resting");
+    await waitFor(runtime, Resident.Machine, (r) => !r.forSignIn);
+    expect(scene.signOutCalls).toBe(1);
+  });
+
+  it("shows signing-out progress and refreshes AccountStatus and VerifiedProfileSummary after sign-out and sign-in settle (spec/app/account/session.md, \"Story: Sign out\"; spec/app/account/session.md, \"Story: Hold the account signed in\")", async () => {
+    const { alpha, scene, runtime, container } = await bootAccount(
+      { signedIn: true, emitSignInSettledOnVerify: true },
+      { liveProfile: true },
+    );
+    const statusText = () => container.querySelector('[data-testid="settings-status"]')?.textContent ?? "";
+    await waitFor(runtime, Session.Machine, (s) => s.account > 0 && s.known && s.work === "Resting");
+    await waitFor(runtime, Resident.Machine, (r) => r.phase === "Up");
+    await vi.waitFor(() => expect(statusText()).toContain("owner@alpha.test"));
+
+    await openAccountSheet(alpha);
+
+    const stopGate = Promise.withResolvers<void>();
+    scene.holdAgentStop = stopGate.promise;
+    await confirmPanelSignOut();
+    await waitFor(runtime, Session.Machine, (s) => s.work === "Leaving");
+    await vi.waitFor(() => expect(document.body.textContent).toContain("Signing out…"));
+
+    stopGate.resolve();
+    await waitFor(runtime, Session.Machine, (s) => s.account === 0 && s.notice === "SignedOut" && s.work === "Resting");
+    await vi.waitFor(() => {
+      const dialog = document.querySelector('[role="dialog"]')?.textContent ?? "";
+      expect(dialog).toContain("Alpha accountSigned out");
+      expect(dialog).not.toContain("owner@alpha.test");
+    });
+
+    await press("Close Account");
+    await waitFor(alpha.runtime, Layers.Machine, (l) => !Layers.listed(l, accountLayer));
+    await vi.waitFor(() => expect(statusText()).toContain("Signed out"));
+    expect(statusText()).not.toContain("owner@alpha.test");
+
+    await openAccountSheet(alpha);
+    await completeEmailOtpSignIn(runtime, "owner@alpha.test", "123456");
+    await waitFor(runtime, Session.Machine, (s) => s.account > 0 && s.known && s.work === "Resting");
+    await vi.waitFor(() => expect(document.querySelector('[role="dialog"]')?.textContent).toContain("owner@alpha.test"));
+
+    await press("Close Account");
+    await waitFor(alpha.runtime, Layers.Machine, (l) => !Layers.listed(l, accountLayer));
+    await vi.waitFor(() => expect(statusText()).toContain("owner@alpha.test"));
+  });
+
+  it("reconciles an external phone sign-out and sign-in on resume (spec/app/account/session.md, \"Story: Keep my sign-in across a restart\")", async () => {
+    const { scene, runtime } = await bootAccount({ signedIn: true });
+    await waitFor(runtime, Session.Machine, (s) => s.account > 0 && s.known && s.work === "Resting");
+
+    scene.online = false;
+    await runtime.runPromise(AccountShelf.use((s) => s.setOnline(false)));
+    scene.signedIn = false;
+    await seen(false);
+    await seen(true);
+    await waitFor(runtime, Session.Machine, (s) => s.account === 0 && s.known && s.work === "Resting");
+    expect(scene.signOutCalls).toBe(0);
+
+    scene.online = true;
+    await runtime.runPromise(AccountShelf.use((s) => s.setOnline(true)));
+    scene.signedIn = true;
+    await seen(false);
+    await seen(true);
+    await waitFor(runtime, Session.Machine, (s) => s.account > 0 && s.known && s.work === "Resting");
+    expect(scene.signOutCalls).toBe(0);
   });
 });

@@ -73,6 +73,7 @@ import { withoutTurnTags } from "./words.ts"
 import { type DraftAddress, exchangePhoneDraft, readPhoneDraft } from "./draft-device.vibe"
 import { adoptEarlierDraft } from "./earlier-draft.vibe"
 import { offerRecordingSummary } from "./recording-summary.vibe"
+import { From } from "../runtime/index.vibe"
 
 service Turns {
   readonly controller: TurnController
@@ -1043,7 +1044,7 @@ function posted(ticket: number, told: boolean, context: Conversation.Context): S
       const comms = try Comms.Machine
       const current = (try comms.get()).requests.find((one) => one.about === request.about)
       const sameDraft = contactDraft === undefined || board.snapshot().contactDraft === contactDraft
-      if (sameDraft && current?.request === request.text) try contained(comms.send({ type: "requestSent", about: request.about }, "Owner"), "clearing the accepted request")
+      if (sameDraft && current?.request === request.text) try contained(comms.send({ type: "requestSent", about: request.about }, From.owner), "clearing the accepted request")
       if (contactDraft !== undefined && board.snapshot().contactDraft === contactDraft) board.change({ contactDraft: undefined })
     }
     const finishing = Conversation.canFinish(try conversation.get(), ticket)
@@ -2528,7 +2529,7 @@ export const assistantBack = effect {
     const where = try shell.get()
     if (where.assistant === "Sheet" && canReturnCommsView(where, view)) {
       const fromSameRoute = () => Effect.runSync(shell.get()).route === where.route
-      const returned = try contained(comms.send({ type: "stageReturned" }, "Owner", (state) => {
+      const returned = try contained(comms.send({ type: "stageReturned" }, From.owner, (state) => {
         const entry = state.stage.at(-1)
         return fromSameRoute() && entry?.app === previous.app && entry.subject === previous.subject && entry.key === previous.key
       }), "returning to the earlier communications stage")

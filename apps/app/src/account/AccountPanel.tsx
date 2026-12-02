@@ -69,9 +69,13 @@ export function AccountPanel({
   const sigState = signIn.state;
   const known = sesState?.known === true;
   const signedIn = known && sesState.account > 0;
+  const signingOut = sesState?.work === "Leaving" || sesState?.work === "Removing";
+  const savingSignIn = sesState?.work === "Holding" || sesState?.work === "Storing";
   const showRenew = useAccountTime(runtime, (now) => sesState !== undefined && renewOffered(sesState, now));
   const troubleText = sesState ? sessionTroubles[sesState.trouble] : undefined;
   const beginEvent = { type: "begin", origin: "ByOwner" } as const;
+  const sessionDotStatus = signingOut || savingSignIn || !known ? "busy" : signedIn ? "ok" : "off";
+  const sessionDotLabel = signingOut ? "Signing out" : savingSignIn ? "Saving sign-in" : signedIn ? "Signed in" : known ? "Signed out" : "Checking sign-in";
   const chooseTab = (next: string) => {
     setTab(next);
     tabsListRef.current?.querySelector<HTMLElement>(`[data-tab="${next}"]`)
@@ -140,8 +144,14 @@ export function AccountPanel({
             <Card className="space-y-2 p-4">
               <div className="flex items-center justify-between gap-2">
                 <CardTitle>Alpha account</CardTitle>
-                <StatusDot status={signedIn ? "ok" : known ? "off" : "busy"} label={signedIn ? "Signed in" : known ? "Signed out" : "Checking sign-in"} showLabel />
+                <StatusDot status={sessionDotStatus} label={sessionDotLabel} showLabel />
               </div>
+              {signingOut || savingSignIn ? (
+                <div className="flex items-center gap-2 text-sm text-muted-foreground" role="status">
+                  <Spinner size="sm" label={signingOut ? "Signing out" : "Saving sign-in"} />
+                  <span>{signingOut ? "Signing out…" : "Saving sign-in…"}</span>
+                </div>
+              ) : null}
               {signedIn && profile.tag !== "SignInRequired" && shelf.identity ? (
                 <p className="text-sm text-muted-foreground">{shelf.identity.email || shelf.identity.phone || shelf.identity.userId}</p>
               ) : known && !signedIn ? (
@@ -154,7 +164,7 @@ export function AccountPanel({
                 {!signedIn || showRenew ? (
                   <Button
                     size="sm"
-                    disabled={!signIn.can(beginEvent)}
+                    disabled={!signIn.can(beginEvent) || savingSignIn || signingOut}
                     onClick={() => { void signIn.send(beginEvent); }}
                   >
                     {showRenew ? "Renew sign-in" : "Sign in"}
@@ -204,7 +214,7 @@ export function AccountPanel({
         cancelLabel="Keep signed in"
         destructive
         onConfirm={() => {
-          void session.send({ type: "confirmSignOut", busy: false, now: untimed }).then(() => { onRefresh?.(); });
+          void session.send({ type: "confirmSignOut", busy: false, now: untimed });
         }}
         onCancel={() => { void session.send({ type: "keepSignedIn" }); }}
       >

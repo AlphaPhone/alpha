@@ -2,6 +2,7 @@
 import * as Home from "../../gen/app__home.effect.vibe"
 import { Machine as Shell } from "../../gen/app__shell.effect.vibe"
 import { contained, untimed } from "../runtime/index.vibe"
+import { From } from "../runtime/index.vibe"
 
 module page {
   import { overflowPull, pullOpensShade, statusBand, travel } from "../../gen/app__shell__gestures.ts"
@@ -148,7 +149,7 @@ export effect function openNotifications(): void!!(Home.Machine | Shell) {
   const home = try Home.Machine
   const locked = phoneLocked()
   if (Home.canPullDown(try home.get(), shell, locked, "Owner")) {
-    try contained(home.send({ type: "pullDown", shell, locked, now: untimed }, "Owner"), "Android's notifications")
+    try contained(home.send({ type: "pullDown", shell, locked, now: untimed }, From.owner), "Android's notifications")
   }
 }
 

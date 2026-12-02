@@ -12,6 +12,7 @@ import { type Resident, type Shown, useStore, useTimed } from "../runtime/ui.tsx
 import { untimed } from "../runtime/index.vibe";
 import { ApprovalDesk, approvalLayer } from "./approvals.vibe";
 import { describeProposal } from "./operation.ts";
+import { From } from "../runtime/index.vibe";
 
 function OperationIcon({ operation }: { readonly operation: Operation }) {
   if (operation === "Show" || operation === "OpenPage") return <ExternalLink className="mt-0.5 size-5 shrink-0 text-primary" aria-hidden />;
@@ -77,7 +78,7 @@ function ApprovalSheet({ runtime, isTop }: Pick<Shown<Resident>, "runtime"> & { 
   return (
     <Sheet open={isTop} onOpenChange={(open) => {
       if (!open) {
-        if (can(declineEv, "Owner")) void send(declineEv, "Owner");
+        if (can(declineEv, "Owner")) void send(declineEv, From.owner);
         else if (layers.can(closeLayer)) void layers.send(closeLayer);
       }
     }}>
@@ -88,10 +89,10 @@ function ApprovalSheet({ runtime, isTop }: Pick<Shown<Resident>, "runtime"> & { 
         actions={(
           <div className="flex w-full gap-2">
             {can(declineEv, "Owner") ? (
-              <Button variant="secondary" className="flex-1" onClick={() => void send(declineEv, "Owner")}>Decline</Button>
+              <Button variant="secondary" className="flex-1" onClick={() => void send(declineEv, From.owner)}>Decline</Button>
             ) : null}
             {can(approveEv, "Owner") ? (
-              <Button variant={summary.danger ? "destructive" : "primary"} className="flex-1" onClick={() => void send(approveEv, "Owner")}>
+              <Button variant={summary.danger ? "destructive" : "primary"} className="flex-1" onClick={() => void send(approveEv, From.owner)}>
                 {summary.actionLabel}
               </Button>
             ) : null}

@@ -19,7 +19,7 @@ import { say, type Said } from "../notices/index.vibe"
 import { MailQuestions, reviewMail, sourceOf, type MailQuestion } from "./mail-context.vibe"
 import { Cloud } from "../platform/index.vibe"
 import type { Attempts } from "../runtime/index.vibe"
-import { type Job, answer, contained, following, hearing, reacting, run, started, stream, together, migratedStore } from "../runtime/index.vibe"
+import { type Job, answer, contained, following, hearing, reacting, run, started, stream, together, migratedStore, type SentBy } from "../runtime/index.vibe"
 import { Mail, asked, body, faultOf, relabel, revisionOf } from "./gmail.vibe"
 import { backFromDraft } from "./composer.vibe"
 import { InboxAhead, aheadKey, bodyPart } from "./ahead.vibe"
@@ -27,6 +27,7 @@ import { ownerChanges } from "./mailbox.vibe"
 import { prepareMessage } from "./mail-html.ts"
 import { type ThreadPages, locateThread, threadFault, threadMessage, threadPages } from "./thread.vibe"
 import { type AttachmentPreviews, attachmentPreviews, drawAttachmentPage, forgetPreview, handleAttachment } from "./attachment.vibe"
+import { From } from "../runtime/index.vibe"
 
 module web {
   /** Open `url` away from Alpha's page, with nothing of the page handed to it. @throws {never} */
@@ -187,12 +188,12 @@ effect function marked(attempt: number, account: number, message: number, unread
   return { type: "marked", attempt, done: ended.done, matches: ended.known, expired: ended.expired }
 }
 
-function carryMark(fx: MarkOut): Job<MarkEvent, Cloud | Mail | Inbox.Machine, [by: Actor]> {
+function carryMark(fx: MarkOut): Job<MarkEvent, Cloud | Mail | Inbox.Machine, SentBy<Actor>> {
   return match (fx) {
     when { tag: "MarkMessage", let attempt, let account, let message, let unread }:
-      answer(`mark ${attempt}`, marked(attempt, account, message, unread), { type: "markLost", attempt }, "World");
+      answer(`mark ${attempt}`, marked(attempt, account, message, unread), { type: "markLost", attempt }, From.world);
     // spec/app/inbox/marking.md, "The owner's own mark that finds the cloud sign-in expired has the accounts checked again"
-    when { tag: "CheckAccounts" }: run("check", effect { try ignore((try Inbox.Machine).send({ type: "checkAccess" })) }, "World");
+    when { tag: "CheckAccounts" }: run("check", effect { try ignore((try Inbox.Machine).send({ type: "checkAccess" })) }, From.world);
   }
 }
 
@@ -228,11 +229,11 @@ const access = started(effect {
 
 const sessions = together(
   hearing(ownerChanges, Message.Machine, (): Event => ({ type: "sessionChanged" })),
-  hearing(ownerChanges, Marking.Machine, (): MarkEvent => ({ type: "sessionChanged" }), "World"),
+  hearing(ownerChanges, Marking.Machine, (): MarkEvent => ({ type: "sessionChanged" }), From.world),
 )
 
 // spec/app/inbox/marking.md, "A list read afresh lets unconfirmed marks be tried again, and the owner can put the message away"
-const afresh = following(Inbox.Machine, (list) => (list.list.status === "Loaded" && !list.saved ? list.list.ticket : 0), Marking.Machine, (ticket): MarkEvent | undefined => (ticket === 0 ? undefined : { type: "refreshed" }), "World")
+const afresh = following(Inbox.Machine, (list) => (list.list.status === "Loaded" && !list.saved ? list.list.ticket : 0), Marking.Machine, (ticket): MarkEvent | undefined => (ticket === 0 ? undefined : { type: "refreshed" }), From.world)
 
 // spec/app/inbox/marking.md, "Opening an unread message marks it read once in a session, silently, and never again, even when it is not known to have worked"
 const openedUnread = started(effect {
@@ -250,7 +251,7 @@ const openedUnread = started(effect {
     if (!body.message.isUnread) return
     try ignore(marks.send({
       type: "openedUnread", access: accessOf(mailbox, state.account), account: state.account, message: state.message,
-    }, "World"))
+    }, From.world))
   })
 }, "marking the message on screen")
 
@@ -288,7 +289,7 @@ function stored(key: string, start = Message.initial) {
 }
 
 const viewing = reacting({ ...Message, stored }, { keep: 1, open: [{ type: "restart" }], carry })
-const marking = reacting(Marking, { keep: 1, open: [{ type: "restart" }, "World"], carry: carryMark })
+const marking = reacting(Marking, { keep: 1, open: [{ type: "restart" }, From.world], carry: carryMark })
 
 /** A message opened from the list, and its marks: kept across restarts, read through the owner's cloud, and told what the list knows of access. */
 export const reading = together(viewing, marking, access, sessions, afresh, openedUnread, threadPosition, threadPages, attachmentPreviews, forgetPreview)

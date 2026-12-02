@@ -28,6 +28,7 @@ import { Cloud } from "../src/platform/cloud.vibe";
 import { untimed } from "../src/runtime/reactor.vibe";
 import { type InboxNoticeScene, letter } from "./fakes/inbox.ts";
 import { type Scene, scene } from "./fakes/scene.ts";
+import * as From from "../src/runtime/senders.auth.vibe";
 
 underAct();
 afterEach(closeAll);
@@ -1290,7 +1291,7 @@ it(`Persists a suggestion inserted into a shelved draft across restart (spec/app
     const state = yield* (yield* Writing).get();
     const letter = letterNamed(state, shelvedId);
     const text = (yield* Offers).add("Appended from Alpha.", undefined);
-    return Exit.isSuccess(yield* Effect.exit((yield* Offering).send({ type: "suggest", text, draft: shelvedId, revision: letter.revision }, "Agent")));
+    return Exit.isSuccess(yield* Effect.exit((yield* Offering).send({ type: "suggest", text, draft: shelvedId, revision: letter.revision }, From.agent)));
   }));
   expect(offered).toBe(true);
   await press("Review email suggestion");
@@ -1394,8 +1395,8 @@ it(`Delivers draft HandOver, Ended, and Cleanup transitions in FIFO order withou
     const changes = yield* Changes;
     const mailbox = yield* (yield* List).get();
     const access = accessOf(mailbox, beforeStop.letter.account);
-    yield* changes.send({ type: "confirm", revision: beforeStop.letter.revision, access, now: untimed }, "Owner");
-    yield* changes.send({ type: "outdated", revision: beforeStop.letter.revision + 1 }, "World");
+    yield* changes.send({ type: "confirm", revision: beforeStop.letter.revision, access, now: untimed }, From.owner);
+    yield* changes.send({ type: "outdated", revision: beforeStop.letter.revision + 1 }, From.world);
   }));
   await until(alpha, runtime, Writing, (s) => s.write.ticket >= beforeStop.write.ticket + 2 && !s.pending && s.write.status === "Loaded");
   const afterStop = await runtime.runPromise(Effect.flatMap(Writing, (m) => m.get()));
@@ -1435,8 +1436,8 @@ it(`Delivers draft HandOver, Ended, and Cleanup transitions in FIFO order withou
       const changes = yield* Changes;
       const mailbox = yield* (yield* List).get();
       const access = accessOf(mailbox, shelvedLetter.account);
-      yield* changes.send({ type: "prepare", kind: "Send", access, letter: shelvedLetter, kept: true, again: false }, "Owner");
-      yield* changes.send({ type: "confirm", revision: shelvedLetter.revision, access, now: untimed }, "Owner");
+      yield* changes.send({ type: "prepare", kind: "Send", access, letter: shelvedLetter, kept: true, again: false }, From.owner);
+      yield* changes.send({ type: "confirm", revision: shelvedLetter.revision, access, now: untimed }, From.owner);
     }));
     await until(alpha, runtime, Changes, (s) => s.draft === shelvedId && s.attempt.outcome === "Sent");
     await until(alpha, runtime, Writing, (s) => letterNamed(s, shelvedId).sending !== 0);
@@ -1446,9 +1447,9 @@ it(`Delivers draft HandOver, Ended, and Cleanup transitions in FIFO order withou
       const changes = yield* Changes;
       const mailbox = yield* (yield* List).get();
       const access = accessOf(mailbox, openDraft.letter.account);
-      yield* changes.send({ type: "answered", attempt: inFlight.attempt.id, done: true, matches: true, gmail: 0 }, "World");
-      yield* changes.send({ type: "prepare", kind: "Send", access, letter: openDraft.letter, kept: true, again: false }, "Owner");
-      yield* changes.send({ type: "confirm", revision: openDraft.letter.revision, access, now: untimed }, "Owner");
+      yield* changes.send({ type: "answered", attempt: inFlight.attempt.id, done: true, matches: true, gmail: 0 }, From.world);
+      yield* changes.send({ type: "prepare", kind: "Send", access, letter: openDraft.letter, kept: true, again: false }, From.owner);
+      yield* changes.send({ type: "confirm", revision: openDraft.letter.revision, access, now: untimed }, From.owner);
     }));
 
     await until(alpha, runtime, Changes, (s) => s.draft === openDraft.letter.id && s.attempt.outcome === "Confirmed");

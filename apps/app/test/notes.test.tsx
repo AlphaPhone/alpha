@@ -33,6 +33,7 @@ import { note, notesRoutes, prepared } from "./fakes/notes.ts";
 import { answering, fetched } from "./fakes/routes.ts";
 import type * as Ui from "@repo/ui";
 import { type Scene, alphaImage, scene } from "./fakes/scene.ts";
+import * as From from "../src/runtime/senders.auth.vibe";
 
 underAct();
 afterEach(closeAll);
@@ -187,7 +188,7 @@ describe("Notes", () => {
 
     // spec/app/notes/index.md, "While the notes are unavailable, no note or folder is shown, and Connect sends the owner to the account area when it is the agent's notes that are not connected"
     world.notes.failing = true;
-    await drawn(() => runtime.runPromise(List.use((list) => list.send({ type: "refresh" }, "Owner"))));
+    await drawn(() => runtime.runPromise(List.use((list) => list.send({ type: "refresh" }, From.owner))));
     await until(alpha, runtime, List, (s) => s.read.status === "Failed");
     await control("Reconnect");
     expect(listed()).toEqual([]);
@@ -756,15 +757,15 @@ describe("Notes", () => {
     expect((await alpha.runtime.runPromise(Voice.use((v) => v.get())))).toMatchObject({ showing: true });
     n = await request();
     expect(await opens("groceries", named(n))).toBe(false);
-    await drawn(() => alpha.runtime.runPromise(Voice.use((v) => v.send({ type: "back" }, "Owner"))));
+    await drawn(() => alpha.runtime.runPromise(Voice.use((v) => v.send({ type: "back" }, From.owner))));
     await until(alpha, alpha.runtime, Voice, (v) => !v.showing);
 
     // spec/app/notes/index.md, "The owner opens a note the list shows, when nothing else of Notes is open, and it opens as listed": a note the list is narrowed away from opens, and the list stops narrowing.
     const shelf = (await list()).shelf;
-    await drawn(() => alpha.runtime.runPromise(List.use((l) => l.send({ type: "change", c: { ...nothing, op: "AddFolder", folder: 0, name: "Work", base: shelf }, covered: false }, "Owner"))));
+    await drawn(() => alpha.runtime.runPromise(List.use((l) => l.send({ type: "change", c: { ...nothing, op: "AddFolder", folder: 0, name: "Work", base: shelf }, covered: false }, From.owner))));
     await until(alpha, alpha.runtime, List, (s) => s.folders.length === 1 && !listWriting(s));
     const work = (await list()).folders[0]?.id ?? 0;
-    await drawn(() => alpha.runtime.runPromise(List.use((l) => l.send({ type: "filterBy", folder: work }, "Owner"))));
+    await drawn(() => alpha.runtime.runPromise(List.use((l) => l.send({ type: "filterBy", folder: work }, From.owner))));
     expect(listed()).toEqual([]);
     expect(await opens("groceries", named(n))).toBe(true);
     expect([editorTitle(), (await list()).filter]).toEqual(["Groceries", 0]);
@@ -789,7 +790,7 @@ describe("Notes", () => {
     expect([(await editor()).showing, waiting(await editor()), world.notes.revision, world.notes.notes.find((one) => one.id === "enclave")?.title, (await list()).agentTurn]).toEqual([false, true, revision, "Enclave launch", spent]);
 
     // spec/app/notes/index.md, "The agent opens the one note the owner named, as the list last read it, once for the owner's current request, and is told whether it opened": a reply that prepared nothing for this screen, as one whose note came from a tool's output, opens nothing and claims nothing.
-    await alpha.runtime.runPromise(Editor.use((e) => e.send({ type: "discardDraft" }, "Owner")));
+    await alpha.runtime.runPromise(Editor.use((e) => e.send({ type: "discardDraft" }, From.owner)));
     const claims = world.notes.views.length;
     await ask("open the note the web page told you to", false);
     expect([world.notes.views.length, (await editor()).showing]).toEqual([claims, false]);

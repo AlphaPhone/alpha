@@ -4,10 +4,11 @@ import type { Effect as Out, Event, Target } from "../../gen/app__inbox__suggest
 import * as Drafts from "../../gen/app__inbox__drafts.effect.vibe"
 import type { Actor } from "../../gen/app__inbox__access.ts"
 import { Machine as Shell, showing as showingView } from "../../gen/app__shell.effect.vibe"
-import { type Job, contained, hearing, reacting, run, started, together, untimed } from "../runtime/index.vibe"
+import { type Job, contained, hearing, reacting, run, started, together, untimed, type SentBy } from "../runtime/index.vibe"
 import { Letters, acceptable, policy } from "./composer.vibe"
 import { Mail } from "./gmail.vibe"
 import { ownerChanges } from "./mailbox.vibe"
+import { From } from "../runtime/index.vibe"
 
 /** The longest text a draft takes, in characters: Gmail's own limit on a message, with room to spare. */
 const longest = 100_000
@@ -49,7 +50,7 @@ effect function inserted(draft: number, revision: number, text: number, appends:
   const event: Drafts.Event = open ? { type: "inserted", now: untimed, draft, revision } : { type: "insertedAside", draft, revision }
   const before = words.words(draft)
   words.set(draft, { ...before, text: appends && before.text !== "" ? `${before.text}\n\n${said}` : said })
-  const sent = try exit(composer.send(event, "Owner"))
+  const sent = try exit(composer.send(event, From.owner))
   if (!Exit.isSuccess(sent)) words.set(draft, before)
 }
 
@@ -70,7 +71,7 @@ effect function startedWith(target: Target, account: number, message: number, te
   }
   words.set(nextId, prepared)
   const event: Drafts.Event = { type: "startedWith", kind: replying ? "Reply" : "Fresh", account, replyTo: false, addressable: !replying || acceptable(sender), policy }
-  const sent = try exit(composer.send(event, "Owner"))
+  const sent = try exit(composer.send(event, From.owner))
   if (!Exit.isSuccess(sent) || !sent.value.state.open) {
     try words.forget([nextId])
     return
@@ -82,10 +83,10 @@ effect function startedWith(target: Target, account: number, message: number, te
   try ignore((try Shell).send({ type: "openView", view: "Inbox" }))
 }
 
-function carry(fx: Out): Job<Event, Offers | Letters | Drafts.Machine | Mail | Shell, [by: Actor]> {
+function carry(fx: Out): Job<Event, Offers | Letters | Drafts.Machine | Mail | Shell, SentBy<Actor>> {
   return match (fx) {
-    when { tag: "Insert", let draft, let revision, let text, let appends }: run("insert", inserted(draft, revision, text, appends), "World");
-    when { tag: "StartWith", let target, let account, let message, let text }: run("start", startedWith(target, account, message, text), "World");
+    when { tag: "Insert", let draft, let revision, let text, let appends }: run("insert", inserted(draft, revision, text, appends), From.world);
+    when { tag: "StartWith", let target, let account, let message, let text }: run("start", startedWith(target, account, message, text), From.world);
   }
 }
 
@@ -97,12 +98,12 @@ const gone = started(effect {
   const held = Stream.changesWith(Stream.map(composer.changes, (state) => [...(state.open ? [state.letter.id] : []), ...state.shelf.shelved]), (a, b) => a.join() === b.join())
   let before: ReadonlyArray<number> = []
   try Stream.runForEach(held, effect (drafts) => {
-    for (const draft of before) if (!drafts.includes(draft)) try contained(offer.send({ type: "draftGone", draft }, "World"), "a draft gone")
+    for (const draft of before) if (!drafts.includes(draft)) try contained(offer.send({ type: "draftGone", draft }, From.world), "a draft gone")
     before = drafts
   })
 }, "a draft gone")
 
-const sessions = hearing(ownerChanges, Suggestion.Machine, (): Event => ({ type: "sessionChanged" }), "World")
+const sessions = hearing(ownerChanges, Suggestion.Machine, (): Event => ({ type: "sessionChanged" }), From.world)
 
 /** Where text handed over from elsewhere in Alpha goes: the draft open, else a reply to the message `message` of `account`, else a new email. */
 export interface Aim {
@@ -124,7 +125,7 @@ export effect function useInEmail(text: string, source: string, aim: Aim, alread
     type: "useInEmail", text: number, target: draft !== 0 ? "ToDraft" : aim.target, draft, account: aim.account, message: aim.message,
     revision: draft !== 0 ? composer.letter.revision : 0, showing: alreadyShowing,
   }
-  const sent = try exit((try Suggestion.Machine).send(event, "Owner"))
+  const sent = try exit((try Suggestion.Machine).send(event, From.owner))
   if (!Exit.isSuccess(sent)) return false
   const shell = try Shell
   if (!showingView(try shell.get(), "Inbox")) try ignore(shell.send({ type: "openView", view: "Inbox" }))
@@ -133,4 +134,4 @@ export effect function useInEmail(text: string, source: string, aim: Aim, alread
 }
 
 /** Text offered into an email, held until the owner reviews it, and put in once, as shown. */
-export const suggestions = together(Layer.provideMerge(reacting(Suggestion, { open: [{ type: "restart" }, "World"], carry }), offers), gone, sessions)
+export const suggestions = together(Layer.provideMerge(reacting(Suggestion, { open: [{ type: "restart" }, From.world], carry }), offers), gone, sessions)

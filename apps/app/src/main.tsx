@@ -2,7 +2,7 @@ import { Capacitor } from "@capacitor/core";
 import { Alert, StartupFailureScreen, StartupMark } from "@repo/ui";
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
-import { single } from "./runtime/single.ts";
+import { single, whenFree } from "./runtime/single.ts";
 import "./main.css";
 
 if (typeof URL.parse !== "function") {
@@ -38,10 +38,13 @@ if (await single()) {
       </StrictMode>,
     );
   }
-} else root.render(
-  <StrictMode>
-    <main className="flex min-h-dvh items-center justify-center bg-background p-6 pt-[max(--spacing(6),var(--alpha-safe-top))] pb-[max(--spacing(6),var(--alpha-safe-bottom))] text-foreground">
-      <Alert variant="warn" className="max-w-sm">Alpha is open in another window</Alert>
-    </main>
-  </StrictMode>,
-);
+} else {
+  root.render(
+    <StrictMode>
+      <main className="flex min-h-dvh items-center justify-center bg-background p-6 pt-[max(--spacing(6),var(--alpha-safe-top))] pb-[max(--spacing(6),var(--alpha-safe-bottom))] text-foreground">
+        <Alert variant="warn" className="max-w-sm">Alpha is open in another window</Alert>
+      </main>
+    </StrictMode>,
+  );
+  void whenFree().then(() => location.reload());
+}

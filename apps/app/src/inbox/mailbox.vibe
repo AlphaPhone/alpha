@@ -37,6 +37,7 @@ import type { GmailAuthorizationWindow } from "./authorization.vibe"
 import { Mail, asked, connections, failureOf, mail, page } from "./gmail.vibe"
 import { provider } from "./provider.vibe"
 import { savedBodies } from "./saved-bodies.vibe"
+import { From } from "../runtime/index.vibe"
 
 const owner = "alpha/inbox/owner"
 type Owner = { readonly stamp: string; readonly saved: string | undefined }
@@ -278,7 +279,7 @@ const signIns = Layer.effect(MailSignIn, effect {
     const started = effect {
       if (intent.kind === "Send") {
         const access = Inbox.accessOf(try mailbox.get(), account)
-        const moved = try operations.send({ type: "turnOnSending", access, account }, "Owner")
+        const moved = try operations.send({ type: "turnOnSending", access, account }, From.owner)
         if (!moved.out.some((emitted) => emitted.tag === "OpenGoogleAccess" && emitted.account === account)) return false
       }
       const owner = try currentOwner()

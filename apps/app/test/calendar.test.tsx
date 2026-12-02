@@ -37,6 +37,7 @@ import { asleep, button, closeAll, coverLifted, drawn, fill, hardware, later, on
 import { agentEvent, agentRequest } from "./fakes/calendar.ts";
 import { account } from "./fakes/cloud.ts";
 import { type Scene, scene } from "./fakes/scene.ts";
+import * as From from "../src/runtime/senders.auth.vibe";
 
 underAct();
 afterEach(async () => {
@@ -1597,7 +1598,7 @@ describe("on a phone", () => {
     };
     /** The owner declines in Calendar the request it holds; Calendar reads nothing again by hand. */
     const declineInCalendar = async () => {
-      await agent.runPromise(Effect.flatMap(Changes, (machine) => Effect.flatMap(machine.get(), (a) => machine.send({ type: "decline", filing: a.filing }, "Owner"))));
+      await agent.runPromise(Effect.flatMap(Changes, (machine) => Effect.flatMap(machine.get(), (a) => machine.send({ type: "decline", filing: a.filing }, From.owner))));
       await until(alpha, agent, Changes, (a) => a.result === "Declined");
     };
     return { alpha, agent, file, request, declineInCalendar, send };
@@ -2046,7 +2047,7 @@ describe("on a phone", () => {
     expect([askedCard(), button("Approve")]).toEqual(["", undefined]);
     const held = await agent.runPromise(Effect.flatMap(Changes, (machine) => machine.get()));
     const other = held.filing + 1;
-    const tried = await agent.runPromise(Effect.exit(Effect.flatMap(Changes, (machine) => machine.send({ type: "approve", filing: other }, "Owner"))));
+    const tried = await agent.runPromise(Effect.exit(Effect.flatMap(Changes, (machine) => machine.send({ type: "approve", filing: other }, From.owner))));
     await drawn(() => {});
     expect([tried._tag, (await agent.runPromise(Effect.flatMap(Changes, (machine) => machine.get()))).stage, world.calendar.writes]).toEqual(["Failure", "Awaiting", []]);
 

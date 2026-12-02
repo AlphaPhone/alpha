@@ -11,13 +11,14 @@ import { Machine as Shell, showing } from "../../gen/app__shell.effect.vibe"
 import { Device, native } from "../platform/index.vibe"
 import { duration as noticeDuration } from "../../gen/app__notices__toasts.effect.vibe"
 import { offer, say, withdraw } from "../notices/index.vibe"
-import { Time } from "../runtime/index.vibe"
+import { Time, type SentBy } from "../runtime/index.vibe"
 import { PhotosPort, saveBrowserCapture, type BrowserCapture, type PhotoHandoff } from "../platform/index.vibe"
 import type { BrowserEditFrame } from "../platform/index.vibe"
 import { answer, following, reacting, run, started, together, type Job } from "../runtime/index.vibe"
 import { Catalog, catalog, reviewed, taken, type Decided, type ListedAlbum, type Row } from "./catalog.vibe"
 import { checkPreviousPendingCopy } from "../camera/previous.ts"
 import { OpenedPhoto } from "./viewer.vibe"
+import { From } from "../runtime/index.vibe"
 
 /** One explicit image chooser belongs to the Photos entry that opened it. */
 export service PhotoChooser {
@@ -49,7 +50,7 @@ export effect function consumeImageChoice(choice: number): boolean!!(Library.Mac
   const device = try Device
   const shell = try Shell
   if (native() || !(try device.showing()) || !showing(try shell.get(), "Photos")) return false
-  return Exit.isSuccess(try exit(photos.send({ type: "closeImageChoice", choice }, "Owner")))
+  return Exit.isSuccess(try exit(photos.send({ type: "closeImageChoice", choice }, From.owner)))
 }
 
 /** Save the previewed browser copy to the same capture library the grid reads. */
@@ -503,7 +504,7 @@ effect function cameraAlbums(photo: number, ticket: number): void!!(PhotosPort |
     if (viewer.open !== photo || !Viewer.shown(viewer)) return
   }
   if (!Library.canCameraAlbumsLoaded(try machine.get(), photo, ticket, "Phone")) return
-  try ignore(machine.send({ type: "cameraAlbumsLoaded", photo, ticket, choices, made: try madeOf(choices) }, "Phone"))
+  try ignore(machine.send({ type: "cameraAlbumsLoaded", photo, ticket, choices, made: try madeOf(choices) }, From.phone))
 }
 
 // spec/app/photos/index.md, "The Viewer's favourite, share or delete of the item open is a change of that one item, at the revision it showed"
@@ -511,7 +512,7 @@ effect function revokeCamera(photo: number): void!!(Library.Machine | Viewer.Mac
   if ((try (try Library.Machine).get()).cameraItem === photo) return
   const viewer = try Viewer.Machine
   const showing = try viewer.get()
-  if (showing.open === photo && showing.origin === "CameraCapture") try ignore(viewer.send({ type: "revoked" }, "Phone"))
+  if (showing.open === photo && showing.origin === "CameraCapture") try ignore(viewer.send({ type: "revoked" }, From.phone))
 }
 
 // spec/app/photos/index.md, "The owner can add the Camera capture in the Viewer to an album"
@@ -520,11 +521,11 @@ export effect function openCameraAlbum(photo: number, revision: number, ticket: 
   const current = try viewer.get()
   if (current.open !== photo || current.revision !== revision || current.read.ticket !== ticket
     || current.origin !== "CameraCapture" || current.editing || !Viewer.shown(current)) return
-  if (current.info && Exit.isFailure(try exit(viewer.send({ type: "toggleInfo" }, "Owner")))) return
+  if (current.info && Exit.isFailure(try exit(viewer.send({ type: "toggleInfo" }, From.owner)))) return
   const after = try viewer.get()
   if (after.open !== photo || after.revision !== revision || after.read.ticket !== ticket
     || after.origin !== "CameraCapture" || after.info || after.editing || !Viewer.shown(after)) return
-  try ignore((try Library.Machine).send({ type: "chooseCameraAlbum", photo, revision }, "Owner"))
+  try ignore((try Library.Machine).send({ type: "chooseCameraAlbum", photo, revision }, From.owner))
 }
 
 type WriteAlbum = Extract<Library.Effect, { readonly tag: "WriteAlbum" }>
@@ -602,8 +603,8 @@ effect function revoke(dropAlbums = true) {
   const cache = try Catalog
   if (dropAlbums) try cache.clear()
   else try cache.clearRows()
-  try ignore((try Viewer.Machine).send({ type: "revoked" }, "Phone"))
-  try ignore((try Trash.Machine).send({ type: "leave" }, "Phone"))
+  try ignore((try Viewer.Machine).send({ type: "revoked" }, From.phone))
+  try ignore((try Trash.Machine).send({ type: "leave" }, From.phone))
 }
 
 effect function askPermission(): Access!!(PhotosPort | Library.Machine) {
@@ -616,20 +617,20 @@ effect function askPermission(): Access!!(PhotosPort | Library.Machine) {
 }
 
 type LibraryNeeds = PhotosPort | Catalog | Library.Machine | Viewer.Machine | Trash.Machine | Device | Shell | Effect.Services<ReturnType<typeof say>>
-function carry(fx: Library.Effect): Job<Library.Event, LibraryNeeds, [Actor]> {
+function carry(fx: Library.Effect): Job<Library.Event, LibraryNeeds, SentBy<Actor>> {
   return match (fx) {
-    when { tag: "Fetch" }: answer("library", fetched(fx), failedList(fx.ticket), "Phone");
-    when { tag: "ReadCameraAlbums", let photo, let ticket }: run("camera albums", cameraAlbums(photo, ticket), "Phone");
-    when { tag: "DropCamera", let photo }: run("drop camera", revokeCamera(photo), "Phone");
-    when { tag: "AskAccess" }: answer("access", askPermission(), denied, "Phone");
-    when { tag: "PickItems" }: answer("access", askPermission(), denied, "Phone");
+    when { tag: "Fetch" }: answer("library", fetched(fx), failedList(fx.ticket), From.phone);
+    when { tag: "ReadCameraAlbums", let photo, let ticket }: run("camera albums", cameraAlbums(photo, ticket), From.phone);
+    when { tag: "DropCamera", let photo }: run("drop camera", revokeCamera(photo), From.phone);
+    when { tag: "AskAccess" }: answer("access", askPermission(), denied, From.phone);
+    when { tag: "PickItems" }: answer("access", askPermission(), denied, From.phone);
     when { tag: "OpenSettings" }: run("settings", effect {
       const { phone } = try PhotosPort
       if (Option.isSome(phone)) try ignore(tryPromise(() => phone.value.openLibrarySettings()))
-    }, "Phone");
-    when { tag: "Revoke" }: run("privacy", revoke(true), "Phone");
-    when { tag: "ChangeItems" }: answer(`change:${fx.attempt}`, changed(fx.attempt, fx.change, fx.items), { type: "changed", attempt: fx.attempt, done: [], stale: [], declined: false, known: false }, "Phone");
-    when { tag: "WriteAlbum" }: answer(`album:${fx.attempt}`, albumWritten(fx), { type: "albumWritten", attempt: fx.attempt, confirmed: false, known: false }, "Phone");
+    }, From.phone);
+    when { tag: "Revoke" }: run("privacy", revoke(true), From.phone);
+    when { tag: "ChangeItems" }: answer(`change:${fx.attempt}`, changed(fx.attempt, fx.change, fx.items), { type: "changed", attempt: fx.attempt, done: [], stale: [], declined: false, known: false }, From.phone);
+    when { tag: "WriteAlbum" }: answer(`album:${fx.attempt}`, albumWritten(fx), { type: "albumWritten", attempt: fx.attempt, confirmed: false, known: false }, From.phone);
   }
 }
 
@@ -652,7 +653,7 @@ const lifecycle = started(effect {
       if (!front) try picker.finish()
       if (state.visible) {
         try takeHandoff()
-        try ignore(photos.send({ type: "hideView" }, "Phone"))
+        try ignore(photos.send({ type: "hideView" }, From.phone))
       }
       try revoke(false)
       if (Option.isSome(phone)) try ignore(tryPromise(() => phone.value.watchLibrary(false)))
@@ -662,17 +663,17 @@ const lifecycle = started(effect {
     const access = try permission()
     if (access !== undefined) {
       if (state.access.grant === "Granted" && access.grant === "Limited") try revoke(true)
-      try ignore(photos.send(access, "Phone"))
+      try ignore(photos.send(access, From.phone))
     }
     if (!state.visible) {
       const scope = handoffScope(try peekHandoff())
       const only = scope.secure ? try cache.lookup(scope.only) : []
-      try ignore(photos.send({ type: "showView", secure: scope.secure, only }, "Phone"))
-    } else if (access === undefined) try ignore(photos.send({ type: "libraryChanged" }, "Phone"))
+      try ignore(photos.send({ type: "showView", secure: scope.secure, only }, From.phone))
+    } else if (access === undefined) try ignore(photos.send({ type: "libraryChanged" }, From.phone))
     if (try hasHandoff()) {
       const current = try photos.get()
-      if (current.tab === "Albums") try ignore(photos.send({ type: "showTab", tab: "Library" }, "Owner"))
-      else if (current.filter !== "Everything") try ignore(photos.send({ type: "narrow", narrowing: "Everything", query: "" }, "Owner"))
+      if (current.tab === "Albums") try ignore(photos.send({ type: "showTab", tab: "Library" }, From.owner))
+      else if (current.filter !== "Everything") try ignore(photos.send({ type: "narrow", narrowing: "Everything", query: "" }, From.owner))
     }
     if (Option.isSome(phone)) try ignore(tryPromise(() => phone.value.watchLibrary(true)))
   })
@@ -696,7 +697,7 @@ const handoff = started(effect {
       return row?.kind === "phone" && row.item.owned === true && row.item.id === capture.ownedId
     })
     const photo = exact ?? owned
-    if (photo !== undefined) try ignore(viewer.send({ type: "openItem", photo, listed: true, secure: state.secure, only: state.only, reviewing: false, origin: "CameraCapture" }, "Owner"))
+    if (photo !== undefined) try ignore(viewer.send({ type: "openItem", photo, listed: true, secure: state.secure, only: state.only, reviewing: false, origin: "CameraCapture" }, From.owner))
   })
 }, "Camera photo handoff")
 
@@ -715,7 +716,7 @@ const libraryChanges = started(effect {
     if (writingCameraFlag && access?.grant === "Granted" && after.access.grant === "Granted" && access.videos === after.videos) return
     try cache.changed()
     if (access?.grant === "Limited" && before.access.grant === "Granted") try revoke(true)
-    try ignore(photos.send(access ?? { type: "libraryChanged" }, "Phone"))
+    try ignore(photos.send(access ?? { type: "libraryChanged" }, From.phone))
   })
 }, "Photos library changes")
 
@@ -739,22 +740,22 @@ const cameraUpdates = started(effect {
     if (row.item.identity !== media.item.identity || row.item.kind !== media.item.kind
       || row.item.width !== media.item.width || row.item.height !== media.item.height || row.item.size !== media.item.size
       || (row.item.contentRevision !== media.item.contentRevision && !confirmedFlag)) {
-      try ignore(viewer.send({ type: "revoked" }, "Phone"))
+      try ignore(viewer.send({ type: "revoked" }, From.phone))
       return
     }
-    if (row.item.trashed === true) { try ignore(viewer.send({ type: "deleted" }, "Phone")); return }
+    if (row.item.trashed === true) { try ignore(viewer.send({ type: "deleted" }, From.phone)); return }
     const favourite = row.item.favorite ?? viewing.favourite
     const revised = (row.item.mutationRevision ?? row.item.revision) !== (media.item.mutationRevision ?? media.item.revision)
     if (!revised && favourite === viewing.favourite && viewing.revision === state.revision) return
     if (revised || favourite !== viewing.favourite) try open.hold({ ...media, item: { ...media.item, ...row.item } })
-    try ignore(viewer.send({ type: "itemChanged", revision: state.revision, favourite }, "Phone"))
+    try ignore(viewer.send({ type: "itemChanged", revision: state.revision, favourite }, From.phone))
   })
 }, "refreshing the open Camera capture")
 
 const batchLimit = Changes.maxRequest
 const batches = following(Library.Machine, (state) => ({ job: state.job, visible: state.visible }), Library.Machine,
   ({ job, visible }): Library.Event | undefined => visible && job.left.length > 0 && job.request.outcome !== "Sent"
-    ? { type: "sendNext", items: job.change === "Share" ? job.left : job.left.slice(0, batchLimit) } : undefined, "Phone")
+    ? { type: "sendNext", items: job.change === "Share" ? job.left : job.left.slice(0, batchLimit) } : undefined, From.phone)
 
 // spec/app/photos/changes.md, "A request ends as the phone answers it, item by item"
 /** What the owner is told of the items a finished run left as they were, or nothing when every item it sent changed. */
@@ -781,7 +782,7 @@ const notices = started(effect {
   try Stream.runDrain(Stream.switchMap(outcomes, (state) => Stream.fromEffect(effect {
     if (previous > 0) {
       try withdraw("Photos", previous)
-      if (!state.visible && (try photos.get()).job.request.id === previous) try ignore(photos.send({ type: "undoLapsed" }, "Phone"))
+      if (!state.visible && (try photos.get()).job.request.id === previous) try ignore(photos.send({ type: "undoLapsed" }, From.phone))
       previous = 0
     }
     if (state.outcome === "Unknown" && state.attempt !== reportedUnknown) {
@@ -796,9 +797,9 @@ const notices = started(effect {
       previous = attempt
       const notice = done === 1 ? "Photo moved to Recently deleted" : `${done} photos moved to Recently deleted`
       const scale = Option.getOrElse(try device.timeoutScale(), () => 100)
-      try offer(notice, "Photos", attempt, ignore(photos.send({ type: "undoTrash" }, "Owner")))
+      try offer(notice, "Photos", attempt, ignore(photos.send({ type: "undoTrash" }, From.owner)))
       try time.until((try time.now()) + noticeDuration(notice.length, true, scale))
-      if ((try photos.get()).job.request.id === attempt) try ignore(photos.send({ type: "undoLapsed" }, "Phone"))
+      if ((try photos.get()).job.request.id === attempt) try ignore(photos.send({ type: "undoLapsed" }, From.phone))
       try withdraw("Photos", attempt)
       previous = 0
     }
@@ -813,7 +814,7 @@ const previousCopy = started(effect {
   const outcome = tryPromise(() => checkPreviousPendingCopy(phone.value)) catch () => "PendingUnknown" as const
   if (outcome === "PendingSaved") {
     try (try Catalog).changed()
-    try ignore((try Library.Machine).send({ type: "libraryChanged" }, "Phone"))
+    try ignore((try Library.Machine).send({ type: "libraryChanged" }, From.phone))
     try say("Saved copy found.", false)
   }
 }, "checking the earlier Alpha's saved copy")

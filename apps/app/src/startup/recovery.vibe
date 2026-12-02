@@ -7,9 +7,11 @@ import * as Recovery from "../../gen/app__startup__recovery.effect.vibe"
 import * as Startup from "../../gen/app__startup.effect.vibe"
 import { Machine as Canvas } from "../../gen/app__shell__keyboard.effect.vibe"
 import { Device, SystemSettings } from "../platform/index.vibe"
-import { type Job, answer, contained, reacting, run, started, together, untimed, Time } from "../runtime/index.vibe"
+import { type Job, answer, contained, reacting, run, started, together, untimed, Time, type SentBy } from "../runtime/index.vibe"
 import { Engagements } from "../update/activity.vibe"
 import { recordFailure } from "./journal.vibe"
+import { From } from "../runtime/index.vibe"
+import type { Sender } from "vibestack/machine"
 
 module page {
   /** Builds the page again: the only way Alpha has to rebuild a page, before the shell opened as after. @throws {never} */
@@ -42,7 +44,7 @@ const routeTargets: Record<Recovery.Route, Target> = {
 
 const recoveryHold = "startup-recovery"
 
-const alpha: Actor = "Alpha"
+const alpha = From.alpha
 
 const routes: ReadonlyArray<Recovery.Route> = ["Chooser", "DefaultApps", "AndroidSettings"]
 
@@ -74,7 +76,7 @@ const recoveryDesk = Layer.succeed(RecoveryDesk, {
 })
 
 // spec/app/startup/recovery.md, "Reload first asks every area holding a draft on that surface to put it on the phone, and rebuilds when they have"
-function carry(fx: Recovery.Effect): Job<Recovery.Event, RecoveryDesk | Journal.Machine | Layers.Machine | SystemSettings | Engagements | Time, [Actor]> {
+function carry(fx: Recovery.Effect): Job<Recovery.Event, RecoveryDesk | Journal.Machine | Layers.Machine | SystemSettings | Engagements | Time, SentBy<Actor>> {
   return match (fx) {
     when { tag: "Record", let kind }: run(`recovery-record-${kind}`, ignore(recordFailure(kind)), alpha);
     when { tag: "CancelDialogs", let side }: run(`recovery-cancel-${side}`, effect { try (try RecoveryDesk).cancelDialogs() }, alpha);
@@ -177,7 +179,7 @@ export effect function reportPageLost(side: Recovery.Side, crashed: boolean, dea
 
 // spec/app/startup/recovery.md, "Reload first asks every area holding a draft on that surface to put it on the phone, and rebuilds when they have"
 /** Request Reload for `side`, flushing drafts before rebuilding. Only the Owner may trigger it. */
-export effect function requestReload(side: Recovery.Side, by: Actor = "Owner"): boolean!!(Recovery.Machine | Time) {
+export effect function requestReload(side: Recovery.Side, by: Sender<Actor> = From.owner): boolean!!(Recovery.Machine | Time) {
   const recovery = try Recovery.Machine
   const now = try (try Time).now()
   if (!Recovery.canReload(try recovery.get(), side, by, now)) return false
@@ -186,7 +188,7 @@ export effect function requestReload(side: Recovery.Side, by: Actor = "Owner"): 
 
 // spec/app/startup/recovery.md, "Switch Home opens Android's choice of Home, then its default apps, then its Settings, from the failure screen or a phone without WebView, only where Alpha is Home"
 /** Request Switch Home from a stuck launcher Home surface. Only the Owner may trigger it. */
-export effect function requestSwitchHome(launcher: boolean, by: Actor = "Owner"): boolean!!Recovery.Machine {
+export effect function requestSwitchHome(launcher: boolean, by: Sender<Actor> = From.owner): boolean!!Recovery.Machine {
   const recovery = try Recovery.Machine
   if (!Recovery.canSwitchHome(try recovery.get(), by, launcher)) return false
   return try contained(recovery.send({ type: "switchHome", launcher }, by), "requesting switch Home")

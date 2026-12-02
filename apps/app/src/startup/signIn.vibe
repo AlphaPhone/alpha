@@ -317,15 +317,26 @@ function signInActions(flow: SignInFlow) {
     return Option.isSome(try flow.move({ type: "sent", ticket: state.ticket, accepted, now: try flow.nowMs }))
   })
 
-  const chooseGoogle = () => flow.exclusive(effect {
-    if (!(try flow.canAct) || !(try flow.current()).google) return false
-    const asked = try flow.move({ type: "chooseGoogle", now: try flow.nowMs, online: true })
-    if (Option.isNone(asked)) return false
-    try flow.ownerTouch()
+  const chooseGoogle = () => effect {
+    let tab: number | undefined
+    const opened = try flow.exclusive(effect {
+      if (!(try flow.canAct) || !(try flow.current()).google) return false
+      const asked = try flow.move({ type: "chooseGoogle", now: try flow.nowMs, online: true })
+      if (Option.isNone(asked)) return false
+      tab = asked.value.state.tab.number
+      try flow.ownerTouch()
+      return true
+    })
+    if (!opened || tab === undefined) return false
+    const activeTab = tab
     const receipt = tryPromise(() => signInAccounts().start({ method: "google", environment: CLOUD_ENVIRONMENT }))
       catch () => undefined
-    return try applyReceipt(receipt, undefined, asked.value.state.tab.number, true)
-  })
+    return try flow.exclusive(effect {
+      const current = try flow.signIn.get()
+      if (current.step !== "Browser" || !current.tab.open || current.tab.number !== activeTab) return false
+      return try applyReceipt(receipt, undefined, activeTab, true)
+    })
+  }
 
   const verify = (typed: string) => flow.exclusive(effect {
     const attempt = flow.getAttempt()

@@ -10,7 +10,7 @@ import type { Page } from "../../gen/app__files__scanDraft.ts"
 import { civilDay, dayStart, zone } from "../calendar/time.ts"
 import { Machine as Shell, showing } from "../../gen/app__shell.effect.vibe"
 import { Agent } from "../platform/index.vibe"
-import { Attempts } from "../runtime/index.vibe"
+import { Attempts, type SentBy } from "../runtime/index.vibe"
 import { Documents } from "../platform/index.vibe"
 import { Device, native } from "../platform/index.vibe"
 import { PhotosPort, saveBrowserCapture } from "../platform/index.vibe"
@@ -23,6 +23,7 @@ import { Opened } from "./preview.vibe"
 import { Time } from "../runtime/index.vibe"
 import { ScanEntry, ScanExports, type ScannedEvent } from "./scanEntry.vibe"
 import { changeDraft, copyText, drawPdf, readDraft, openLink, photoData, release, rotateImage, scanImage, source, writePdf, type ScanImage, type ScanWords, type StoredPage } from "./scanStore.vibe"
+import { From } from "../runtime/index.vibe"
 
 function fullPage(): ScanCorners {
   return [{ x: 0, y: 0 }, { x: 1, y: 0 }, { x: 1, y: 1 }, { x: 0, y: 1 }]
@@ -143,12 +144,12 @@ const visible = started(effect {
   try Stream.runForEach(Stream.zipLatest(shell.changes, entry.requests), effect ([front, asked]) => {
     const state = try scan.get()
     if (!showing(front, "Files")) {
-      if (state.open) try contained(scan.send({ type: "hidden", picking: false }, "Phone"), "leaving the scan")
+      if (state.open) try contained(scan.send({ type: "hidden", picking: false }, From.phone), "leaving the scan")
       return
     }
     if (asked) {
       const taken = try entry.take()
-      if (taken && Scan.canStart(state, "Owner")) try contained(scan.send({ type: "start" }, "Owner"), "opening the scanner")
+      if (taken && Scan.canStart(state, "Owner")) try contained(scan.send({ type: "start" }, From.owner), "opening the scanner")
     }
   })
 }, "Files scanner foreground")
@@ -186,7 +187,7 @@ export effect function addScanImage(blob: Blob, replacing: number, camera: boole
     if (!Scan.canAdd(state, next, replacing, camera, "Phone")) return
     if (!(try fitsScanBudget(state.pages, held, accepted.blob.size, replacing))) return
     try held.hold(next, accepted)
-    try contained(model.send({ type: "add", frame: next, replacing, camera }, "Phone"), "adding the scanned page")
+    try contained(model.send({ type: "add", frame: next, replacing, camera }, From.phone), "adding the scanned page")
   })
 }
 
@@ -208,7 +209,7 @@ export effect function scanSelectedImage(blob: Blob) {
     if (!current.visible || current.secure || current.library.ticket !== origin.library.ticket
       || !showing(try shell.get(), "Photos") || !(try device.showing()) || !Scan.canStartImage(state, frame, "Phone")) return
     try held.hold(frame, accepted)
-    if (!(try contained(model.send({ type: "startImage", frame }, "Phone"), "opening selected image text"))) {
+    if (!(try contained(model.send({ type: "startImage", frame }, From.phone), "opening selected image text"))) {
       try held.keep(new Set(state.pages.map((page) => page.image)))
     }
   })
@@ -368,7 +369,7 @@ export effect function editScanLine(image: number, index: number, value: string)
     const text = lines.map((line) => line.text).join("\n")
     const links = client.scannedLinks(text)
     try held.holdWords(image, page.edits + 1, { text, links, lines })
-    try contained(model.send({ type: "editText", image, links: links.length }, "Owner"), "correcting the text of a page")
+    try contained(model.send({ type: "editText", image, links: links.length }, From.owner), "correcting the text of a page")
   })
 }
 
@@ -459,13 +460,13 @@ export effect function confirmSearch(ticket: number, edits: readonly SearchLine[
     if (save) {
       if (!Scan.canSaveSearch(state, ticket, "Owner")) return
       try assets.review(ticket, staged)
-      try contained(model.send({ type: "saveSearch", ticket }, "Owner"), "saving the reviewed PDF")
+      try contained(model.send({ type: "saveSearch", ticket }, From.owner), "saving the reviewed PDF")
       return
     }
     const reviewed = try revisedSearch(state.pages, staged)
     if (reviewed === undefined || !Scan.canKeepSearch(state, ticket, reviewed, "Owner")) return
     try keepReviewed(reviewed, staged)
-    try contained(model.send({ type: "keepSearch", ticket, reviewed }, "Owner"), "keeping reviewed text")
+    try contained(model.send({ type: "keepSearch", ticket, reviewed }, From.owner), "keeping reviewed text")
   })
 }
 
@@ -478,11 +479,11 @@ effect function savedSearch(ticket: number): void!!(ScanAssets | Scan.Machine) {
     if (!Scan.currentSearch(state, ticket)) return
     const reviewed = staged === undefined ? undefined : try revisedSearch(state.pages, staged)
     if (staged === undefined || reviewed === undefined || !Scan.canFinishSearch(state, ticket, reviewed, "Phone")) {
-      if (Scan.canCancelSearch(state, ticket, "Phone")) try ignore(model.send({ type: "cancelSearch", ticket }, "Phone"))
+      if (Scan.canCancelSearch(state, ticket, "Phone")) try ignore(model.send({ type: "cancelSearch", ticket }, From.phone))
       return
     }
     try keepReviewed(reviewed, staged)
-    try contained(model.send({ type: "finishSearch", ticket, reviewed }, "Phone"), "keeping the saved PDF text")
+    try contained(model.send({ type: "finishSearch", ticket, reviewed }, From.phone), "keeping the saved PDF text")
   })
 }
 
@@ -593,7 +594,7 @@ export effect function retainScanExport(id: SelectionId) {
     const key = (try recent.get()).issued + 1
     const opened = try Opened
     try opened.give(key, { selection: id, key, name: description.name, mimeType: "application/pdf", revision: Math.max(0, Math.trunc(description.modified ?? 0)) })
-    if (try contained(recent.send({ type: "exported", key }, "Phone"), "listing the exported file")) return
+    if (try contained(recent.send({ type: "exported", key }, From.phone), "listing the exported file")) return
     try opened.take(key)
   }
   try ignore(tryPromise(() => client.forget(id)))
@@ -605,36 +606,36 @@ effect function recordExport(ticket: number) {
   try say("PDF saved.")
 }
 
-function carry(fx: Scan.Effect): Job<Scan.Event, Needs, [Scan.Actor]> {
+function carry(fx: Scan.Effect): Job<Scan.Event, Needs, SentBy<Scan.Actor>> {
   switch (fx.tag) {
-    case "Load": return answer("read the scan draft", load(fx.ticket), failedLoad(fx.ticket), "Phone")
-    case "Save": return answer("save the scan draft", store(fx.ticket, fx.base, fx.pages), { type: "draftSaved", ticket: fx.ticket, ok: false, landed: false, held: fx.base }, "Phone")
+    case "Load": return answer("read the scan draft", load(fx.ticket), failedLoad(fx.ticket), From.phone)
+    case "Save": return answer("save the scan draft", store(fx.ticket, fx.base, fx.pages), { type: "draftSaved", ticket: fx.ticket, ok: false, landed: false, held: fx.base }, From.phone)
     case "Discard": return answer("delete the scan draft", effect {
       const wrote = tryPromise(() => changeDraft(fx.base, undefined)) catch () => undefined
       return { type: "discarded", ticket: fx.ticket, confirmed: wrote?.landed === true, known: wrote !== undefined } as const
-    }, { type: "discarded", ticket: fx.ticket, confirmed: false, known: false }, "Phone")
-    case "Prepare": return answer("draw the scan", prepare(fx.ticket, fx.pages, fx.review), { type: "prepared", ticket: fx.ticket, ok: false, problem: "NotDrawn" }, "Phone")
-    case "Export": return answer("save the scan", write(fx.ticket), { type: "exported", ticket: fx.ticket, confirmed: false, known: false }, "Phone")
-    case "Keep": return answer("keep the capture", keep(fx.ticket, fx.image), { type: "kept", ticket: fx.ticket, confirmed: false, known: false }, "Phone")
-    case "Recognize": return answer("read text", recognize(fx.ticket, fx.image), unread(fx.ticket), "Phone")
-    case "SearchRead": return answer("read search text", readSearch(fx.ticket, fx.image), unreadSearch(fx.ticket, fx.image), "Phone")
-    case "SearchSaved": return run("keep the reviewed PDF text", savedSearch(fx.ticket), "Phone")
+    }, { type: "discarded", ticket: fx.ticket, confirmed: false, known: false }, From.phone)
+    case "Prepare": return answer("draw the scan", prepare(fx.ticket, fx.pages, fx.review), { type: "prepared", ticket: fx.ticket, ok: false, problem: "NotDrawn" }, From.phone)
+    case "Export": return answer("save the scan", write(fx.ticket), { type: "exported", ticket: fx.ticket, confirmed: false, known: false }, From.phone)
+    case "Keep": return answer("keep the capture", keep(fx.ticket, fx.image), { type: "kept", ticket: fx.ticket, confirmed: false, known: false }, From.phone)
+    case "Recognize": return answer("read text", recognize(fx.ticket, fx.image), unread(fx.ticket), From.phone)
+    case "SearchRead": return answer("read search text", readSearch(fx.ticket, fx.image), unreadSearch(fx.ticket, fx.image), From.phone)
+    case "SearchSaved": return run("keep the reviewed PDF text", savedSearch(fx.ticket), From.phone)
     case "OpenLink": return answer("open link", effect {
       const words = try (try ScanAssets).words(fx.image, fx.edits)
       const url = words?.links[fx.link - 1]
       const opened = url === undefined ? false : (Effect.try(() => openLink(url)) catch () => false)
       return { type: "linkOpened", ticket: fx.ticket, opened } as const
-    }, { type: "linkOpened", ticket: fx.ticket, opened: false }, "Phone")
-    case "Suggest": return answer("suggest event", suggested(fx.ticket, fx.image, fx.edits), { type: "eventSuggested", ticket: fx.ticket, ok: false, found: false }, "Phone")
-    case "Note": return answer("make note", noted(fx.ticket, fx.pages), { type: "noted", ticket: fx.ticket, confirmed: false, known: false }, "Phone")
-    case "ToRecent": return run("confirm scan export", recordExport(fx.ticket), "Phone")
+    }, { type: "linkOpened", ticket: fx.ticket, opened: false }, From.phone)
+    case "Suggest": return answer("suggest event", suggested(fx.ticket, fx.image, fx.edits), { type: "eventSuggested", ticket: fx.ticket, ok: false, found: false }, From.phone)
+    case "Note": return answer("make note", noted(fx.ticket, fx.pages), { type: "noted", ticket: fx.ticket, confirmed: false, known: false }, From.phone)
+    case "ToRecent": return run("confirm scan export", recordExport(fx.ticket), From.phone)
     case "CopyText": return run("copy scan text", effect {
       const words = try (try ScanAssets).words(fx.image, fx.edits)
       if (words === undefined) return
       const copied = (try (try Device).copyText(words.text))
         || (tryPromise(() => copyText(words.text).then(() => true)) catch () => false)
       if (!copied) try say("Could not copy scanned text.", true)
-    }, "Phone")
+    }, From.phone)
   }
 }
 
@@ -647,11 +648,11 @@ const edits = started(effect {
     const active = try model.get()
     const ticket = active.search.ticket
     if (Scan.canCancelSearch(active, ticket, "Phone") && !Scan.currentSearch(active, ticket)) {
-      try contained(model.send({ type: "cancelSearch", ticket }, "Phone"), "retiring stale searchable text")
+      try contained(model.send({ type: "cancelSearch", ticket }, From.phone), "retiring stale searchable text")
     }
     const search = (try model.get()).search
     try held.retireReview(search.ticket, search.stage === "SearchClosed")
-    if (Scan.canSaveDraft(state, "Phone")) try contained(model.send({ type: "saveDraft" }, "Phone"), "keeping the scan draft")
+    if (Scan.canSaveDraft(state, "Phone")) try contained(model.send({ type: "saveDraft" }, From.phone), "keeping the scan draft")
   })
 }, "keeping scan pages")
 
@@ -660,13 +661,13 @@ export const scanBack = effect {
   const model = try Scan.Machine
   const state = try model.get()
   const ticket = state.search.ticket
-  if (Scan.canCancelSearch(state, ticket, "Owner")) return try contained(model.send({ type: "cancelSearch", ticket }, "Owner"), "closing searchable text")
+  if (Scan.canCancelSearch(state, ticket, "Owner")) return try contained(model.send({ type: "cancelSearch", ticket }, From.owner), "closing searchable text")
   if (state.search.stage === "SearchSaving") return true
   const editing = try Correction.Machine
-  if (Correction.canCancel(try editing.get(), "Owner")) return try contained(editing.send({ type: "cancel" }, "Owner"), "closing the correction")
-  if (Scan.canCloseLinks(state, "Owner")) return try contained(model.send({ type: "closeLinks" }, "Owner"), "closing scanned links")
+  if (Correction.canCancel(try editing.get(), "Owner")) return try contained(editing.send({ type: "cancel" }, From.owner), "closing the correction")
+  if (Scan.canCloseLinks(state, "Owner")) return try contained(model.send({ type: "closeLinks" }, From.owner), "closing scanned links")
   if (!Scan.canClose(state, "Owner")) return false
-  return try contained(model.send({ type: "close" }, "Owner"), "closing the scan")
+  return try contained(model.send({ type: "close" }, From.owner), "closing the scan")
 }
 
 /** Replace a corner after the owner has moved it, or change the quarter-turns of the reviewed correction. */
@@ -677,7 +678,7 @@ export effect function setScanOutline(image: number, draft: ScanOutline) {
     const state = try model.get()
     if (state.image !== image || !Correction.canMoveCorner(state, "Owner")) return
     try held.outline(image, draft)
-    try contained(model.send({ type: "moveCorner" }, "Owner"), "showing the revised outline")
+    try contained(model.send({ type: "moveCorner" }, From.owner), "showing the revised outline")
   })
 }
 
@@ -725,21 +726,21 @@ effect function useCorrection(image: number) {
     if (!Scan.canCorrected(state, image, "Phone")) return
     if (!(try fitsScanBudget(state.pages, held, corrected.blob.size, image))) return
     try held.hold(state.images + 1, corrected)
-    try contained(model.send({ type: "corrected", image }, "Phone"), "replacing the corrected page")
+    try contained(model.send({ type: "corrected", image }, From.phone), "replacing the corrected page")
   })
 }
 
-function carryCorrection(fx: Correction.Effect): Job<Correction.Event, CorrectionNeeds, [Correction.Actor]> {
+function carryCorrection(fx: Correction.Effect): Job<Correction.Event, CorrectionNeeds, SentBy<Correction.Actor>> {
   switch (fx.tag) {
-    case "Outline": return answer("draw the scan outline", outline(fx.image, fx.revision, fx.detect), { type: "outlined", revision: fx.revision, ok: false }, "Phone")
-    case "Corrected": return run(`correct page ${fx.image}`, useCorrection(fx.image), "Phone")
+    case "Outline": return answer("draw the scan outline", outline(fx.image, fx.revision, fx.detect), { type: "outlined", revision: fx.revision, ok: false }, From.phone)
+    case "Corrected": return run(`correct page ${fx.image}`, useCorrection(fx.image), From.phone)
   }
 }
 
 const leavingCorrection = applying(Scan.Machine, (state) => state.open, effect (open: boolean) => {
   if (open) return
   const editing = try Correction.Machine
-  if (Correction.canCancel(try editing.get(), "Phone")) try contained(editing.send({ type: "cancel" }, "Phone"), "closing the page correction")
+  if (Correction.canCancel(try editing.get(), "Phone")) try contained(editing.send({ type: "cancel" }, From.phone), "closing the page correction")
 })
 
 const common = together(reacting(Correction, { carry: carryCorrection }), assets, edits, leavingCorrection)
@@ -751,7 +752,7 @@ const photosVisible = started(effect {
   try Stream.runForEach(Stream.zipLatest(shell.changes, photos.changes), effect ([front, library]) => {
     const state = try model.get()
     if ((!showing(front, "Photos") || library.secure) && Scan.canHidden(state, false, "Phone")) {
-      try contained(model.send({ type: "hidden", picking: false }, "Phone"), "leaving selected image text")
+      try contained(model.send({ type: "hidden", picking: false }, From.phone), "leaving selected image text")
     }
   })
 }, "Photos scan foreground")
@@ -800,4 +801,4 @@ function stored(key: string, start = Scan.initial) {
   })
 }
 
-export const scan = together(reacting({ ...Scan, stored }, { carry, keep: 1, open: [{ type: "restart" }, "Phone"] }), common, visible)
+export const scan = together(reacting({ ...Scan, stored }, { carry, keep: 1, open: [{ type: "restart" }, From.phone] }), common, visible)
