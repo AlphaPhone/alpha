@@ -1295,6 +1295,44 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
     );
   });
 
+  it("keeps a local-mode turn off Cloud when the phone gave the agent no local transport, and unpins in cloud mode (spec/agent/index.md, \"In local mode a text turn is answered on the phone or not at all\")", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "alpha-local-no-transport-"));
+    try {
+      const settings = new Map<string, string | boolean | null>();
+      const registered: { modelType: string; provider: string }[] = [];
+      let cloudCalls = 0;
+      const fakeRuntime = {
+        registerModel: (modelType: string, _handler: unknown, provider: string) => { registered.push({ modelType, provider }); },
+        setSetting: (key: string, value: string | boolean | null) => { settings.set(key, value); },
+        getSetting: (key: string) => settings.get(key),
+      };
+      fakeRuntime.registerModel("TEXT_SMALL", undefined, "eliza-cloud");
+      const dispatch = () => {
+        const pinned = String(settings.get("ELIZA_BRAIN_PROVIDER") ?? "").trim();
+        const candidates = registered.filter((entry) => entry.modelType === "TEXT_SMALL" && (pinned === "" || entry.provider === pinned));
+        if (candidates.length === 0) return Promise.reject(Object.assign(new Error(`The selected model provider "${pinned}" has no TEXT_SMALL handler`), { code: "MODEL_PROVIDER_PIN_UNAVAILABLE" }));
+        cloudCalls += 1;
+        return Promise.resolve("cloud-reply");
+      };
+
+      const { plugin } = createAlphaAppsPlugin({
+        stateDirectory: dir,
+        launchBackend: "cloud",
+        environment: { ALPHA_LLM_MODE: "local" },
+      });
+      await plugin.init?.({}, fakeRuntime as never);
+      expect([settings.get("ELIZA_BRAIN_PROVIDER"), registered.map(({ provider }) => provider)]).toEqual(["alpha-local-llm", ["eliza-cloud"]]);
+      await expect(dispatch()).rejects.toMatchObject({ code: "MODEL_PROVIDER_PIN_UNAVAILABLE" });
+      expect(cloudCalls).toBe(0);
+
+      const toCloud = await callRoute(plugin.routes!, "POST", "/api/alpha/local-llm/mode", { body: { mode: "cloud" } });
+      expect(toCloud.status).toBe(200);
+      expect([settings.get("ELIZA_BRAIN_PROVIDER"), await dispatch(), cloudCalls]).toEqual(["", "cloud-reply", 1]);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   // spec/agent/index.md, "Story: Run Alpha's agent on the phone"
   it("gives explicit ALPHA_LLM_MODE/ALPHA_LOCAL_MODEL env precedence over stale persisted state and syncs ELIZA_BRAIN_PROVIDER on activate", async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "alpha-local-precedence-"));

@@ -8,6 +8,8 @@ import { Machine as Drafts } from "../../gen/app__inbox__drafts.effect.vibe"
 import * as Sending from "../../gen/app__inbox__sending.effect.vibe"
 import type { Effect as Out, Event, Folder } from "../../gen/app__inbox.effect.vibe"
 import { Machine as Shell, showing } from "../../gen/app__shell.effect.vibe"
+import { Machine as Layers, listed } from "../../gen/app__shell__layers.effect.vibe"
+import { accountLayer } from "../account/profile.vibe"
 import { Time } from "../runtime/index.vibe"
 import { waiting } from "../home/waiting.vibe"
 import { civilDay } from "../calendar/time.ts"
@@ -181,7 +183,7 @@ effect function recheck(): void!!MailSession {
 }
 
 // spec/app/platform/index.md, "The owner's tap on a mail sign-in control starts the phone's one more sign-in for mail where the phone wants it, then reads again once"
-/** The owner's tap on Connect Eliza Cloud or Reconnect: the phone's sign-in for mail where it wants one, then one more check; `usual` where it wants none. */
+/** The owner's tap on Sign in or Reconnect: the phone's sign-in for mail where it wants one, then one more check; `usual` where it wants none. */
 effect function signInForMail(usual: () => void): void!!(Cloud | Mail | Inbox.Machine | KeyValueStore.KeyValueStore) {
   const next = afterMailSignIn(try mailSignIn())
   if (next === "ReadAgain") try recheck()
@@ -235,7 +237,7 @@ effect function openGoogleConsent(
 
 /** Inbox's sign-in for mail, for the list's own controls to ask. */
 export service MailSignIn {
-  /** The owner tapped Connect Eliza Cloud or Reconnect, whose action is otherwise `usual`. */
+  /** The owner tapped Sign in or Reconnect, whose action is otherwise `usual`. */
   signIn(usual: () => void): void!!
   retry(): void!!
   consent(intent: ConsentIntent, popup: GmailAuthorizationWindow | undefined): void!!
@@ -345,6 +347,15 @@ const session = started(effect {
   try Stream.runDrain(Stream.switchMap(checks, () => Stream.fromEffectDrain(recheck())))
 }, "the cloud session")
 
+// spec/app/inbox/index.md, "Opening Inbox, and every change to Google access, checks the accounts again, even while a check is out"
+const backFromAccount = started(effect {
+  const shell = try Shell
+  const layers = try Layers
+  const accountOpen = Stream.drop(Stream.changes(Stream.map(layers.changes, (state) => listed(state, accountLayer))), 1)
+  const closedOverInbox = Stream.filterEffect(accountOpen, (open) => effect { return !open && showing(try shell.get(), "Inbox") })
+  try Stream.runDrain(Stream.switchMap(closedOverInbox, () => Stream.fromEffectDrain(recheck())))
+}, "the cloud session after Account")
+
 // spec/app/inbox/index.md, "Story: See my mail"
 const liveRefresh = started(effect {
   const shell = try Shell
@@ -427,4 +438,4 @@ const home = started(effect {
 }, "telling Home")
 
 /** Gmail's list, from launch: kept across restarts, read through the owner's cloud, and checked again each time Inbox opens. */
-export const mailbox = together(Layer.provideMerge(kept, Layer.provide(mail, savedBodies)), session, liveRefresh, leaving, home, signIns, prefetch)
+export const mailbox = together(Layer.provideMerge(kept, Layer.provide(mail, savedBodies)), session, backFromAccount, liveRefresh, leaving, home, signIns, prefetch)

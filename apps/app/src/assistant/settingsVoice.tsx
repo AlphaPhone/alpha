@@ -8,7 +8,7 @@ import assistant from "./index.tsx";
 
 const ways: Record<Way, string> = {
   OnPhone: "On this phone",
-  ViaCloud: "Recordings, replies → Eliza Cloud",
+  ViaCloud: "Recordings, replies → Alpha Cloud",
   ViaOwnKey: "Recordings, replies → your own key",
 };
 
