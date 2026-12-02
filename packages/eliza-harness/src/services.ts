@@ -580,7 +580,7 @@ export async function startCloud(state: string, emails: readonly string[], credi
   profile.environments.staging = {
     ...profile.environments.staging,
     capabilities: ["inference", "billing", ...(speech === undefined ? [] : ["speech"]), ...(maps === undefined ? [] : ["maps"])],
-    ...(maps === undefined ? {} : { maps: { provider: "google", baseUrl: `${provider.origin}/maps/{host}.googleapis.com`, apiKeyEnv: "MAPS_API_KEY", coverage: "global", datasetRevision: "qa" } }),
+    ...(maps === undefined ? {} : { maps: { provider: "google", baseUrl: `${provider.origin}/maps/{host}.googleapis.com`, apiKeyEnv: "MAPS_API_KEY", coverage: "global", datasetRevision: "qa", funding: "included" } }),
     ...(speech === undefined ? {} : { speech: speechSettings }),
     billing: {
       apiUrl: `${provider.origin}/stripe`, secretKeyEnv: "STRIPE_SECRET_KEY", webhookSecretEnv: "STRIPE_WEBHOOK_SECRET", publishableKey: "pk_test_local",

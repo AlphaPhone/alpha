@@ -168,13 +168,16 @@ const carried = [/^as left by /i, /^the same /i, /of the case before/i];
 /**
  * What of a case's `fixture`, clause by clause, the lever did not set up: every clause but those the seeded phone
  * already meets, those a case it follows left behind, and the time of day it asks for, which is checked against the
- * real clock. `skip` says the clock does not allow the case now.
+ * real clock. `skip` says the local run cannot meet a required clock or billing condition.
  */
 export function unmetOf(fixture: string, follows: boolean, setup: Readonly<Record<string, unknown>>): { readonly unmet: string[]; readonly skip?: string } {
   const unmet: string[] = [];
   let skip: string | undefined;
   const seeded = Object.keys(setup).length > 0;
   for (const clause of fixture.split(";").map((one) => one.trim()).filter((one) => one !== "")) {
+    if (/^the owner's account on the free plan with zero credit balance$/i.test(clause)) {
+      return { unmet, skip: "the local QA account holds credits for inference, while this case requires a free plan with zero credits" };
+    }
     const timed = /local time is (before|after) (\d{1,2}):(\d{2}) ?([AP]M)/i.exec(clause);
     if (timed !== null) {
       const hour = (Number(timed[2]) % 12) + (timed[4]?.toUpperCase() === "PM" ? 12 : 0);
