@@ -151,7 +151,8 @@ release push's run number plus 1000.
    digest and plan digest with the draft and the CI run. Approve the queued
    protected delivery only for that plan. Delivery signs the original private
    APK and records the generation and digest of the signed object. Actions
-   retains the unsigned plan and receipt for one day. For manual recovery,
+   retains the unsigned plan and receipt for 90 days on a CI-cut build and
+   one day on a manually prepared build. For manual recovery,
    dispatch `operation=deliver` with the original prepare run, attempt and
    reviewed `plan-sha256`. Keep its private storage receipt for the Pixel build.
 2. Give the device operator scoped read access to that generation or a private authenticated

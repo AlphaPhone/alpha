@@ -638,7 +638,7 @@ else:
         emit(dict(total_count=len(items),workflow_runs=items))
     elif endpoint.startswith("git/matching-refs/"): emit(state["tags"])
     elif endpoint.startswith("commits/"): emit(dict(sha=state["tagSha"]))
-    elif endpoint=="releases": emit(state["releases"])
+    elif endpoint=="releases": emit([r for r in state["releases"] if not r["draft"] or state.get("canReadDrafts",True)])
     elif endpoint=="releases/77/assets": emit(state["assets"])
     elif endpoint=="actions/runs/40/attempts/1": emit(state["runs"][0])
     elif endpoint=="actions/runs/40/attempts/1/jobs": emit(dict(total_count=1,jobs=[dict(name="candidate",conclusion="success")]))
@@ -675,6 +675,7 @@ file.write_text(json.dumps(state))
     const waiting = { ...state, runs: [{ ...run(40, "release", "workflow_dispatch"), status: "in_progress", conclusion: null, display_title: "Launcher prepare for CI 20" }] };
     save(waiting); cut();
     expect(read().dispatched).toHaveLength(1);
+    save({ ...read(), canReadDrafts: false });
     invoke("launcher-auto-deliver", "30", "1", "20", "1", "40", "1", "d".repeat(64));
     expect(read().dispatched[1]).toEqual({ operation: "deliver", "ci-run": "20", "ci-attempt": "1", candidate: "40", attempt: "1", "plan-sha256": "d".repeat(64) });
     const planFile = write(directory, "plan.json", { number: 1410, attempt: 1 });
