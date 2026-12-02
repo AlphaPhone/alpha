@@ -1,5 +1,6 @@
 package ai.alphacompute.alphaphone.overlay;
 
+import ai.alphacompute.alphaphone.SpokenDomainNormalizer;
 import ai.eliza.voice.InferenceSession;
 import ai.eliza.voice.VoiceAssets;
 import android.Manifest;
@@ -197,7 +198,7 @@ public final class AlphaRecognitionService extends RecognitionService {
         try {
             InferenceSession inference = VoiceAssets.sharedInference(getApplicationContext());
             String transcript = inference.client().transcribe(audio);
-            String cleaned = transcript == null ? "" : transcript.trim();
+            String cleaned = transcript == null ? "" : SpokenDomainNormalizer.normalize(transcript.trim());
             if (session.cancelled.get()) return;
             if (cleaned.isEmpty()) {
                 deliverError(session.listener, SpeechRecognizer.ERROR_NO_MATCH);

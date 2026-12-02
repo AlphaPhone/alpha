@@ -6,7 +6,7 @@ interface TabEvents {
   stateChanged: BrowserTabState;
   tabOpened: { session: string; id: string; opener?: string; private?: boolean };
   tabClosed: { session: string; id: string };
-  findResult: { session: string; id: string; navigation?: string; cleared?: boolean; index?: number; count?: number; done?: boolean };
+  findResult: { session: string; id: string; navigation?: string; ticket?: number; cleared?: boolean; index?: number; count?: number; done?: boolean };
   showDownloads: { session: string };
   openWebLink: { url: string };
 }
@@ -28,6 +28,8 @@ interface Held {
   /** The matches of what is being found, and the one stood on. */
   matches: number;
   match: number;
+  findTicket: number | undefined;
+  findNavigation: string | undefined;
   /** Whether the tab currently requests the desktop site. */
   desktop: boolean;
 }
@@ -38,6 +40,7 @@ export interface BrowserScene {
   beforeSave?: (saved: BrowserSavedState) => Promise<void>;
   reviewQuestion?: (page: BrowserPageGuard) => Promise<{ text: string }>;
   reviewReading?: BrowserTabHostPlugin["reviewReading"];
+  pageContext?: (page: BrowserPageGuard) => Promise<Record<string, unknown>>;
   readingAvailable: boolean;
   pageTitle?: (url: string) => string | undefined;
   bookmarks: { url: string; title?: string }[];
@@ -59,6 +62,9 @@ export interface BrowserScene {
   readonly failing: Map<string, "unreachable" | "insecure">;
   /** The addresses `openFailedPage` opened in another browser. */
   readonly elsewhere: string[];
+  /** When true, `find`/`findNext` hold back their automatic `findResult` reply so tests can emit custom replies. */
+  holdFindReply?: boolean;
+  emitFindResult?: (event: TabEvents["findResult"]) => void;
 }
 
 /** develop's fixture photographs, served beside the fakes. */
@@ -202,6 +208,7 @@ export function alphaBrowser(world: BrowserScene): Faked {
     let session = "";
     let active = true;
     world.openWebLink = (url) => emit("openWebLink", { url });
+    world.emitFindResult = (event) => emit("findResult", event);
     const stateOf = (tab: Held): BrowserTabState => {
       const url = tab.history[tab.at];
       return {
@@ -212,10 +219,15 @@ export function alphaBrowser(world: BrowserScene): Faked {
         ...(tab.elsewhere === "" ? {} : { elsewhereUrl: tab.elsewhere }),
       };
     };
-    const found = (tab: Held) => void Promise.resolve().then(() => {
-      if (!active) return;
-      emit("findResult", { session, id: tab.id, navigation: String(tab.navigation), index: tab.match, count: tab.matches, done: true });
-    });
+    const found = (tab: Held) => {
+      if (world.holdFindReply) return;
+      const navigation = tab.findNavigation ?? String(tab.navigation);
+      const ticket = tab.findTicket;
+      void Promise.resolve().then(() => {
+        if (!active) return;
+        emit("findResult", { session, id: tab.id, navigation, ...(ticket === undefined ? {} : { ticket }), index: tab.match, count: tab.matches, done: true });
+      });
+    };
     const told = (tab: Held) => {
       if (!active) return;
       tab.sequence += 1;
@@ -245,6 +257,7 @@ export function alphaBrowser(world: BrowserScene): Faked {
       active = false;
       world.shown = undefined;
       delete world.openWebLink;
+      delete world.emitFindResult;
       if (typeof document !== "undefined") document.querySelector(`[${surface}]`)?.remove();
     });
     const commit = (tab: Held, navigation: number) => void Promise.resolve().then(() => {
@@ -262,16 +275,21 @@ export function alphaBrowser(world: BrowserScene): Faked {
       told(tab);
       draw();
     });
-    const go = (tab: Held, url: string) => {
-      tab.history.splice(tab.at + 1, Infinity, url);
-      tab.at = tab.history.length - 1;
+    const beginLoad = (tab: Held) => {
       tab.navigation += 1;
       tab.loading = true;
       tab.committed = false;
       tab.error = "";
       tab.elsewhere = "";
+      tab.findTicket = undefined;
+      tab.findNavigation = undefined;
       told(tab);
       commit(tab, tab.navigation);
+    };
+    const go = (tab: Held, url: string) => {
+      tab.history.splice(tab.at + 1, Infinity, url);
+      tab.at = tab.history.length - 1;
+      beginLoad(tab);
     };
     world.navigateFromPage = (id, url) => {
       const tab = world.tabs.get(id);
@@ -294,7 +312,7 @@ export function alphaBrowser(world: BrowserScene): Faked {
       create: ({ session: asked, id, private: privateTab }) => {
         world.calls.push("create");
         session = asked;
-        const tab: Held = { id, private: privateTab === true, history: [], at: -1, sequence: 0, navigation: 0, loading: false, committed: false, matches: 0, match: 0, desktop: false, error: "", elsewhere: "" };
+        const tab: Held = { id, private: privateTab === true, history: [], at: -1, sequence: 0, navigation: 0, loading: false, committed: false, matches: 0, match: 0, findTicket: undefined, findNavigation: undefined, desktop: false, error: "", elsewhere: "" };
         world.tabs.set(id, tab);
         return Promise.resolve(stateOf(tab));
       },
@@ -309,13 +327,7 @@ export function alphaBrowser(world: BrowserScene): Faked {
         if (tab.history.length === 0) return Promise.resolve(stateOf(tab));
         const step = options.command === "back" ? -1 : options.command === "forward" ? 1 : 0;
         tab.at = Math.max(0, Math.min(tab.history.length - 1, tab.at + step));
-        tab.navigation += 1;
-        tab.loading = true;
-        tab.committed = false;
-        tab.error = "";
-        tab.elsewhere = "";
-        told(tab);
-        commit(tab, tab.navigation);
+        beginLoad(tab);
         return Promise.resolve(stateOf(tab));
       },
       present: (options) => {
@@ -335,21 +347,37 @@ export function alphaBrowser(world: BrowserScene): Faked {
       },
       find: (options) => {
         const tab = held(options);
+        const navigation = String(tab.navigation);
+        if (options.ticket !== undefined && (!Number.isSafeInteger(options.ticket) || options.ticket <= 0 || options.navigation !== navigation)) {
+          return Promise.reject(rejection("Invalid find ticket or navigation"));
+        }
         const text = textOf(drawn(tab.history[tab.at] ?? "")).toLowerCase();
         const query = options.query.toLowerCase();
-        tab.matches = query === "" ? 0 : text.split(query).length - 1;
+        if (query === "") {
+          tab.findTicket = undefined;
+          tab.findNavigation = undefined;
+          tab.matches = 0;
+          tab.match = 0;
+          return Promise.resolve(stateOf(tab));
+        }
+        tab.findTicket = options.ticket;
+        tab.findNavigation = navigation;
+        tab.matches = text.split(query).length - 1;
         tab.match = tab.matches > 0 ? 1 : 0;
         found(tab);
         return Promise.resolve(stateOf(tab));
       },
       findNext: (options) => {
         const tab = held(options);
+        if (tab.findTicket === undefined && tab.findNavigation === undefined) return Promise.resolve(stateOf(tab));
         if (tab.matches > 0) tab.match = ((tab.match - 1 + (options.forward === false ? -1 : 1) + tab.matches) % tab.matches) + 1;
         found(tab);
         return Promise.resolve(stateOf(tab));
       },
       clearFind: (options) => {
         const tab = held(options);
+        tab.findTicket = undefined;
+        tab.findNavigation = undefined;
         tab.matches = 0;
         tab.match = 0;
         emit("findResult", { session, id: tab.id, navigation: String(tab.navigation), cleared: true });
@@ -411,6 +439,7 @@ export function alphaBrowser(world: BrowserScene): Faked {
       pageContext: (options: BrowserPageGuard) => {
         if (guardedPage(options) === undefined) return Promise.reject(rejection("The Browser page changed"));
         world.calls.push("pageContext");
+        if (world.pageContext !== undefined) return world.pageContext(options);
         const text = textOf(drawn(options.url)).replace(/\s+/g, " ").trim().slice(0, 6000);
         return Promise.resolve({ url: options.url, title: titleOf(options.url), text, truncated: false });
       },

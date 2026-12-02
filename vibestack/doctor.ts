@@ -6,6 +6,8 @@ import { dafnyVersion } from "./cache.ts";
 import { evaluatorIdentity } from "./installed.ts";
 import { cachedDafnyDir, exec, findBin, findDafny, onPath } from "./run.ts";
 import { GENERATED_AGENT_DIRECTORIES } from "./skill-links.ts";
+import { resolveSolver } from "./toolchain.ts";
+import { formatBytes, staleWorktrees } from "./worktrees.ts";
 
 export interface DoctorCheck {
   name: string;
@@ -77,6 +79,7 @@ export async function installDafny(): Promise<string> {
   const targetDir = cachedDafnyDir();
   const binName = process.platform === "win32" ? "dafny.exe" : "dafny";
   const targetBin = path.join(targetDir, binName);
+  console.log(`downloading Dafny ${DAFNY_VERSION}, which the proof stage runs, from ${url} into ${targetDir}`);
   const staging = fs.mkdtempSync(path.join(os.tmpdir(), "vibestack-dafny-"));
   const archive = path.join(staging, asset);
   const extracted = path.join(staging, "out");
@@ -183,6 +186,14 @@ async function checkDafny(install: boolean): Promise<DoctorCheck> {
   return { name: "dafny", status: "ok", detail: `${checked.version} (${dafny})` };
 }
 
+/** The Z3 a proof runs (toolchain.ts, `solverCandidates`), and how to get the one bundled with the managed Dafny when it is another. */
+async function checkSolver(): Promise<DoctorCheck> {
+  const managed = (fs.existsSync(cachedDafnyDir()) ? fs.realpathSync(cachedDafnyDir()) : cachedDafnyDir()) + path.sep;
+  return resolveSolver().then(
+    ({ path: chosen, version }) => ({ name: "z3", status: "ok", detail: `${version} (${chosen})${chosen.startsWith(managed) ? "" : `; \`vibestack doctor --install-dafny\` installs the Z3 bundled with Dafny ${DAFNY_VERSION}, which CI proves with`}` }),
+    (error: Error) => ({ name: "z3", status: "fail", detail: error.message }));
+}
+
 function checkQuint(root: string): DoctorCheck {
   const quint = findBin("quint", root);
   if (!quint) return { name: "quint", status: "fail", detail: "quint CLI not found; run pnpm install" };
@@ -257,26 +268,81 @@ function checkManifest(root: string): DoctorCheck {
   }
 }
 
+function hasAlchemyProject(root: string): boolean {
+  if (fs.existsSync(path.join(root, "alchemy.run.ts"))) return true;
+  const pkgPath = path.join(root, "package.json");
+  if (!fs.existsSync(pkgPath)) return false;
+  try {
+    const parsed = JSON.parse(fs.readFileSync(pkgPath, "utf8")) as {
+      dependencies?: Record<string, unknown>;
+      devDependencies?: Record<string, unknown>;
+    };
+    return Boolean(parsed.dependencies && "alchemy" in parsed.dependencies)
+      || Boolean(parsed.devDependencies && "alchemy" in parsed.devDependencies);
+  } catch {
+    return false;
+  }
+}
+
+export function checkAlchemy(root: string, env: Readonly<Record<string, string | undefined>> = process.env): DoctorCheck | undefined {
+  if (!hasAlchemyProject(root)) return undefined;
+  const alchemyBin = findBin("alchemy", root) ?? onPath("alchemy");
+  if (!alchemyBin) {
+    return {
+      name: "alchemy",
+      status: "warn",
+      detail: "Alchemy project detected, but `alchemy` CLI is not installed (run `pnpm install`)",
+    };
+  }
+  const hasEnvAuth = Boolean(env.CLOUDFLARE_API_TOKEN || (env.CLOUDFLARE_API_KEY && env.CLOUDFLARE_EMAIL));
+  const profilePath = path.join(os.homedir(), ".alchemy", "profiles.json");
+  const hasProfile = fs.existsSync(profilePath);
+  if (hasEnvAuth) {
+    return { name: "alchemy", status: "ok", detail: `CLI ready (${alchemyBin}), Cloudflare env auth detected` };
+  }
+  if (hasProfile) {
+    return { name: "alchemy", status: "ok", detail: `CLI ready (${alchemyBin}), profile found (${profilePath})` };
+  }
+  return {
+    name: "alchemy",
+    status: "warn",
+    detail: `CLI ready (${alchemyBin}); local \`alchemy dev\` works offline — run \`alchemy profile edit --add Cloudflare\` or set CLOUDFLARE_API_TOKEN for live deploys`,
+  };
+}
+
+async function checkWorktrees(root: string): Promise<DoctorCheck | undefined> {
+  const stale = await staleWorktrees(root).catch(() => undefined);
+  if (!stale) return undefined;
+  return stale.count
+    ? { name: "worktrees", status: "warn", detail: `${stale.count} stale worktrees, ${formatBytes(stale.bytes)} reclaimable (run \`vibestack clean\`)` }
+    : { name: "worktrees", status: "ok", detail: "none stale" };
+}
+
 export async function doctor(root: string, options: DoctorOptions = {}): Promise<DoctorReport> {
   const nodeMajor = Number(process.versions.node.split(".")[0]);
   const nodeCheck: DoctorCheck = nodeMajor >= MIN_NODE
     ? { name: "node", status: "ok", detail: `v${process.versions.node} (${process.execPath})` }
     : { name: "node", status: "fail", detail: `v${process.versions.node} found; requires Node >=${MIN_NODE}` };
 
-  const [pnpmCheck, dafnyCheck, chromiumCheck] = await Promise.all([
+  const [pnpmCheck, dafnyCheck, chromiumCheck, worktreesCheck] = await Promise.all([
     checkPnpm(root),
     checkDafny(Boolean(options.installDafny)),
     checkChromium(),
+    checkWorktrees(root),
   ]);
 
+  const alchemyCheck = checkAlchemy(root);
   const checks: DoctorCheck[] = [
     nodeCheck,
     pnpmCheck,
     dafnyCheck,
+    await checkSolver(),
     checkQuint(root),
     chromiumCheck,
     checkSkillLinks(root),
     checkManifest(root),
+    ...(alchemyCheck ? [alchemyCheck] : []),
+    ...(worktreesCheck ? [worktreesCheck] : []),
   ];
   return { ok: checks.every((c) => c.status !== "fail"), checks };
 }

@@ -99,8 +99,9 @@ export function agentNotices(scene: NoticeTapsScene): Faked {
     return {
       pendingTap: () => Promise.resolve(scene.pending ?? {}),
       consumeTap: ({ token }: { token: string }) => {
-        if (scene.pending?.token === token) scene.pending = undefined;
-        return Promise.resolve();
+        const taken = scene.pending?.token === token;
+        if (taken) scene.pending = undefined;
+        return Promise.resolve({ taken });
       },
     };
   };
@@ -255,6 +256,7 @@ export interface TelegramScene {
   served: boolean;
   configured: boolean;
   status: Status;
+  qrReply?: Promise<Status>;
   /** The code Telegram sends, and the two-step password where the account has one. */
   readonly code: string;
   password: string | undefined;
@@ -309,7 +311,14 @@ export function telegramRoutes(scene: TelegramScene, now: () => number): Route[]
           case "sign-in/code": return Response.json(body.code !== scene.code ? { ...at("CodePending"), auth: { ...scene.status.auth, trouble: "WrongCode" } }
             : scene.password === undefined ? at("Authenticated") : at("TwoFactorRequired", { passwordHint: "pet" }));
           case "sign-in/password": return Response.json(body.password === scene.password ? at("Authenticated") : { ...at("TwoFactorRequired"), auth: { ...scene.status.auth, trouble: "WrongPassword" } });
-          case "sign-in/qr": return Response.json(at("QrPending", { qrUrl: "tg://login?token=fake" }));
+          case "sign-in/qr": {
+            const reply = scene.qrReply;
+            const pending = auth("QrPending", scene.status.auth.credentialRev);
+            if (reply === undefined) return Response.json(at("QrPending", { auth: { ...pending, qrExpiresAt: now() + 30_000 }, qrUrl: "tg://login?token=fake" }));
+            at("QrPending", { auth: { ...pending, work: "PollingQr" } });
+            scene.status = await reply;
+            return Response.json(scene.status);
+          }
           case "sign-in/back": return Response.json(at("PhoneEntry"));
           case "sign-out": return Response.json(at("SignedOut"));
         }
