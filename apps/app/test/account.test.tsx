@@ -142,7 +142,7 @@ async function bootAccount(overrides: Partial<AccountScene> = {}, options: { rea
 }
 
 async function openAccountSheet(alpha: Alpha) {
-  await drawn(() => alpha.runtime.runPromise(openAccount()));
+  await drawn(() => alpha.runtime.runPromise(openAccount("Settings")));
   await waitFor(alpha.runtime, Layers.Machine, (l) => Layers.listed(l, accountLayer));
 }
 
@@ -272,7 +272,7 @@ async function onIosAccount(alpha: Alpha, detach: () => void, check: (statusHost
         statusRoot.render(<AccountStatus alpha={alpha} />);
       });
     }
-    await drawn(() => alpha.runtime.runPromise(openAccount()));
+    await drawn(() => alpha.runtime.runPromise(openAccount("Settings")));
     await waitFor(alpha.runtime, Layers.Machine, (l) => Layers.listed(l, accountLayer));
     await check(statusHost);
   } finally {
@@ -309,7 +309,7 @@ describe("Account", () => {
     expect(await runtime.runPromise(SignIn.Machine.use((m) => m.get()))).toMatchObject({
       step: "Closed", factor: "Totp", ticket: 41, attempt: 23,
     });
-    await drawn(() => alpha.runtime.runPromise(openAccount()));
+    await drawn(() => alpha.runtime.runPromise(openAccount("Settings")));
 
     // spec/app/account/session.md, "Alpha asks for a sign-in only when the phone has said none is saved and neither the owner's own key nor on-device AI is in use": signed out with the AI on the phone, Overview says the account is signed out and what needs it, offers Sign in, and names where the AI runs, with no second way to choose the model there.
     const panel = () => document.querySelector('[role="dialog"]')?.textContent ?? "";
@@ -569,7 +569,7 @@ describe("Account", () => {
   };
 
   const openAccountTab = async (alpha: Alpha, label: string) => {
-    await drawn(() => alpha.runtime.runPromise(openAccount()));
+    await drawn(() => alpha.runtime.runPromise(openAccount("Settings")));
     await waitFor(alpha.runtime, Layers.Machine, (l) => Layers.listed(l, accountLayer));
     await selectAccountTab(label);
   };
@@ -775,7 +775,7 @@ describe("Account", () => {
     expect(scene.agentState).toBe("running");
 
     // spec/app/account/index.md, "Story: Have the agent running"
-    await drawn(() => alpha.runtime.runPromise(openAccount()));
+    await drawn(() => alpha.runtime.runPromise(openAccount("Settings")));
     await waitFor(alpha.runtime, Layers.Machine, (l) => Layers.listed(l, accountLayer));
     expect(document.querySelector('[role="dialog"]')?.textContent).toContain("Account");
     expect(document.querySelector('[role="dialog"]')?.textContent).toContain("Alpha account");
@@ -2007,7 +2007,7 @@ describe("Account", () => {
   it("tapping the AI tab shows the AI settings without switching provider or asking to switch to Alpha Cloud", async () => {
     const { alpha, runtime } = await bootFreeAccount();
 
-    await drawn(() => alpha.runtime.runPromise(openAccount()));
+    await drawn(() => alpha.runtime.runPromise(openAccount("Settings")));
     await waitFor(alpha.runtime, Layers.Machine, (l) => Layers.listed(l, accountLayer));
 
     const modeBefore = runtime.runSync(AccountShelf.use((s) => Effect.succeed(s.snapshot()))).aiMode;
