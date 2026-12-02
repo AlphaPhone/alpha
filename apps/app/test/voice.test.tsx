@@ -580,6 +580,32 @@ describe("Voice Bug 1 & Bug 3 journeys", () => {
     expect(world.ask.said).toEqual(["How do I connect email?", "What time is it"]);
   });
 
+  // spec/app/voice/index.md, "When the whole reply has been heard, Alpha listens for the next turn"
+  it("returns to Listening instead of deadlocking when an appended local sentence resolves after its playback already ended", async () => {
+    const world = { ...scene(), phone: true, signedIn: false };
+    world.voice.appendToLastPlayback = true;
+    const runtime = await startListening(world);
+    const playing = Promise.withResolvers<void>();
+    const secondSynthesis = Promise.withResolvers<void>();
+    let synthCount = 0;
+    world.voice.playbackHold = () => playing.promise;
+    world.voice.synthesisGate = () => {
+      synthCount += 1;
+      return synthCount === 2 ? secondSynthesis.promise : Promise.resolve();
+    };
+    world.ask.nextReplyChunks = ["First sentence. ", "Second sentence."];
+
+    speakUtterance(world, "Read both");
+    await untilCondition(runtime, () => world.voice.spoken.length === 2, () => world.voice.spoken);
+    expect(world.voice.played.length).toBe(1);
+    playing.resolve();
+    for (let i = 0; i < 20; i += 1) await runtime.runPromise(Effect.yieldNow);
+    secondSynthesis.resolve();
+
+    await until(runtime, Voice.Machine, (s) => s.phase === "Listening" && s.mic === "On" && s.sent === 1 && s.turn === 2);
+    expect([world.voice.played.length, world.voice.spoken.map((one) => one.append)]).toEqual([1, [false, true]]);
+  });
+
   // spec/app/assistant/reply.md, "A spoken acknowledgment starts at once; a reply ready before it is audible drops it, and an audible one finishes before the reply, within 2.5 s"
   it("drops an acknowledgment the reply overtakes before it is heard, and never says it after", async () => {
     const world = { ...scene(), phone: true, signedIn: false };
@@ -714,18 +740,24 @@ describe("Voice Bug 1 & Bug 3 journeys", () => {
     const runtime = await startListening(world);
     const board = await (runtime as unknown as ManagedRuntime.ManagedRuntime<Talk, unknown>).runPromise(Effect.map(Talk, (talk) => talk.board));
 
-    world.ask.refusal = { failureKind: "provider_issue" };
+    board.lastSent = "Stale typed message";
+    world.ask.refusal = { failureKind: "provider_issue", planAction: "retry" };
     speakUtterance(world, "What's the weather");
     await until(runtime, Voice.Machine, (s) => s.phase === "Listening" && s.mic === "On" && s.sent === 1 && s.turn === 2);
-    expect(board.snapshot().failure?.kind).toBe("ProviderIssue");
+    expect([board.snapshot().failure?.kind, board.snapshot().failure?.fix, board.lastSent]).toEqual(["ProviderIssue", "RetryFix", "What's the weather"]);
     expect([...board.snapshot().pages.values()].flatMap((page) => page.lines).some((line) => line.mine && line.text === "What's the weather")).toBe(true);
+    for (let i = 0; i < 30; i += 1) await runtime.runPromise(Effect.yieldNow);
+    await press("Retry");
+    expect(board.snapshot().typed).toBe("What's the weather");
+    board.type("");
 
     world.ask.refusal = undefined;
     const keptConversation = world.ask.kept.get("c1");
     if (keptConversation !== undefined) world.ask.kept.delete("c1");
     speakUtterance(world, "Why can't you add a contact?");
     await until(runtime, Voice.Machine, (s) => s.phase === "Listening" && s.mic === "On" && s.sent === 2 && s.turn === 3);
-    expect(board.snapshot().failure?.kind).toBe("OtherFailure");
+    expect([board.snapshot().failure?.kind, board.lastSent]).toEqual(["OtherFailure", "Why can't you add a contact?"]);
+    expect([...board.snapshot().pages.values()].flatMap((page) => page.lines).some((line) => line.mine && line.text === "Why can't you add a contact?")).toBe(true);
     if (keptConversation !== undefined) world.ask.kept.set("c1", keptConversation);
 
     world.ask.refusal = { failureKind: "insufficient_credits", planAction: "funding" };

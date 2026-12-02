@@ -77,6 +77,8 @@ export interface VoiceScene {
   synthesisGate?: () => Promise<void>;
   /** While set, a local playback is reported ended only once this settles, as a long line plays out. */
   playbackHold?: () => Promise<void>;
+  /** When true, `synthesizeLocal(..., append: true)` appends onto the active `playbackId` and returns `appended: true`, as Android's `StreamingSpeechPlayback` does. */
+  appendToLastPlayback?: boolean;
   /** What the local speaker started playing, in order, and when. */
   readonly played: { readonly text: string; readonly at: number }[];
   readonly speakerGainRequests: boolean[];
@@ -211,10 +213,11 @@ export function alphaVoiceCloud(voice: VoiceScene): Faked {
       },
       synthesizeLocal: async ({ text, append, replace }: { requestId: string; text: string; append?: boolean; replace?: boolean }) => {
         voice.spoken.push({ text, append: append === true, replace: replace !== false, channel: "local" });
-        const playbackId = `pb-${++playbackSeq}`;
+        const appended = voice.appendToLastPlayback === true && append === true && playbackSeq > 0;
+        const playbackId = appended ? `pb-${playbackSeq}` : `pb-${++playbackSeq}`;
         texts.set(playbackId, text);
         await voice.synthesisGate?.();
-        return { playbackId };
+        return appended ? { playbackId, appended: true } : { playbackId };
       },
       synthesizeLocalBrowserReading: (reading: VoiceScene["spokenPages"][number]) => {
         const { readingToken, ownerId, sessionId, requestId } = reading;

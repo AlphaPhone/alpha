@@ -6,7 +6,7 @@ import { Agent } from "./agent.vibe"
 import { registered } from "./device.vibe"
 import { pageMicrophone, pageSpeechBase, pageSpeechRelay } from "./pageSpeech.ts"
 import { readInProcessSharedPreference } from "./sharedStore.vibe"
-import { SpokenReference, nowMs } from "./spokenReference.ts"
+import { SpokenReference, localSpeechLastsMs, nowMs } from "./spokenReference.ts"
 import { TurnGap } from "./turnGap.ts"
 
 export type VoiceGrant = "granted" | "denied" | "prompt" | "unknown"
@@ -1206,6 +1206,15 @@ effect function phonePlayback(
       settleRef()
       return undefined
     }
+    const boundMs = Math.max(30_000, localSpeechLastsMs(text) * 4)
+    if (prepared.appended === true) {
+      const existing = localPlaybacks.get(playbackId)
+      if (existing === undefined) {
+        settleRef()
+        return undefined
+      }
+      return () => Effect.ensuring(Effect.asVoid(Effect.timeoutOption(Deferred.await(existing), boundMs)), sync(settleRef))
+    }
     if (!append) finishLocalPlaybacksExcept(playbackId)
     let done = localPlaybacks.get(playbackId)
     const created = done === undefined
@@ -1213,24 +1222,25 @@ effect function phonePlayback(
       done = try Deferred.make<void>()
       localPlaybacks.set(playbackId, done)
     }
-    if (prepared.appended !== true) {
-      onInterrupt(
-        tryPromise({
-          try: () => localPlugin().play({ playbackId, replace: !append }),
-          catch: (cause) => new VoiceBridgeFailed({ method: "play", cause }),
-        }),
-        () => sync(() => {
-          if (created) finishLocalPlayback(playbackId)
-          settleRef()
-        }),
-      ) catch effect (failure) => {
+    onInterrupt(
+      tryPromise({
+        try: () => localPlugin().play({ playbackId, replace: !append }),
+        catch: (cause) => new VoiceBridgeFailed({ method: "play", cause }),
+      }),
+      () => sync(() => {
         if (created) finishLocalPlayback(playbackId)
         settleRef()
-        throw failure
-      }
+      }),
+    ) catch effect (failure) => {
+      if (created) finishLocalPlayback(playbackId)
+      settleRef()
+      throw failure
     }
     const completion = done
-    return () => Effect.ensuring(Deferred.await(completion), sync(settleRef))
+    return () => Effect.ensuring(effect {
+      const finished = try Effect.timeoutOption(Deferred.await(completion), boundMs)
+      if (Option.isNone(finished) && created) finishLocalPlayback(playbackId)
+    }, sync(settleRef))
   }
 
   // spec/app/assistant/reply.md, "A spoken acknowledgment starts at once; a reply ready before it is audible drops it, and an audible one finishes before the reply, within 2.5 s": audible is the first playback the speaker reports.

@@ -33,8 +33,10 @@ public class AlphaLocalSpeechPlugin extends LocalSpeechBridgePlugin {
  private static final String READ_VOICEMAIL = "com.android.voicemail.permission.READ_VOICEMAIL";
  private static final int WINDOW_SAMPLES = VoicemailPcm.SAMPLE_RATE * 60;
  private static final int TRANSCRIPT_LIMIT = 8_000;
+ private volatile boolean screenHeld;
  private final PasswordSurfaces.Listener secretSurface = visible -> {
   if (visible) {
+   screenHeld = false;
    keepScreenOn(false);
    stopVoicemailRead();
    retireSpeechAuthority();
@@ -96,16 +98,21 @@ public class AlphaLocalSpeechPlugin extends LocalSpeechBridgePlugin {
  void onOverlayDestroy() { handleOnDestroy(); }
 
  @Override @PluginMethod public void holdSpeechEngine(PluginCall call) {
-  if (!destroyed() && !PasswordSurfaces.visible()) keepScreenOn(true);
+  if (!destroyed() && !PasswordSurfaces.visible()) {
+   screenHeld = true;
+   keepScreenOn(true);
+  }
   super.holdSpeechEngine(call);
  }
 
  @Override @PluginMethod public void releaseSpeechEngineHold(PluginCall call) {
+  screenHeld = false;
   keepScreenOn(false);
   super.releaseSpeechEngineHold(call);
  }
 
  @Override public void removeAllListeners() {
+  screenHeld = false;
   keepScreenOn(false);
   super.removeAllListeners();
  }
@@ -243,6 +250,11 @@ public class AlphaLocalSpeechPlugin extends LocalSpeechBridgePlugin {
   call.resolve();
  }
 
+ @Override protected void handleOnResume() {
+  super.handleOnResume();
+  if (screenHeld && !destroyed() && !PasswordSurfaces.visible()) keepScreenOn(true);
+ }
+
  @Override protected void handleOnPause() {
   keepScreenOn(false);
   stopVoicemailRead();
@@ -250,6 +262,7 @@ public class AlphaLocalSpeechPlugin extends LocalSpeechBridgePlugin {
  }
 
  @Override protected void handleOnDestroy() {
+  screenHeld = false;
   keepScreenOn(false);
   PasswordSurfaces.removeListener(secretSurface);
   if (speechOwner != null) speechOwner.close();

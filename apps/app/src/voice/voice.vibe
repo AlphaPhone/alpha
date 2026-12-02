@@ -600,7 +600,7 @@ function spokenTurnFailure(result: TurnResult | undefined): {
   const rawKind = reply?.failureKind ?? (result?.kind === "AgentFailed" ? result.code : undefined)
   const kind = (rawKind !== undefined ? spokenFailures[rawKind] : undefined) ?? "OtherFailure"
   const planAction = reply?.planAction
-  const fix: Fix = planAction === "sign-in" ? "SignInFix" : planAction === "funding" ? "FundingFix" : "NoFix"
+  const fix: Fix = planAction === "sign-in" ? "SignInFix" : planAction === "funding" ? "FundingFix" : planAction === "retry" ? "RetryFix" : "NoFix"
   const waitMs = typeof reply?.retryAfterMs === "number" ? reply.retryAfterMs : -1
   const cutOff = replyCutOffOf(true, 0, 0, reply?.cutOffEffect === "applied")
   const messageId = reply?.messageId
@@ -712,15 +712,22 @@ function voiceTurnOutput({ session, turn, queue, memory }: VoiceOutput) {
   }
 }
 
-/** Settle a spoken turn's stored reply (or user message on agent failure), surface any live failure card, and retire the interim bubble. */
+/** Settle a spoken turn's stored reply (or user message on failure), surface any live failure card, and retire the interim bubble. */
 effect function settleSpokenOutcome(
   lease: SpokenChatLease,
   result: TurnResult | undefined,
   spoken: string,
   streamed: boolean,
-  chat: { readonly change: (patch: { readonly failure?: ReturnType<typeof spokenTurnFailure> }) => void } | undefined,
+  chat: {
+    lastSent: string
+    readonly page: (ticket: number) => ReadonlyArray<{ readonly id: string }>
+    readonly append: (ticket: number, conversation: number, line: { readonly id: string; readonly mine: boolean; readonly text: string }) => void
+    readonly change: (patch: { readonly failure?: ReturnType<typeof spokenTurnFailure> }) => void
+  } | undefined,
+  chats: Chats.Shape | undefined,
   memory: VoiceMemory,
 ): void!! {
+  const failedTurn = spokenTurnFailure(result)
   if (result?.kind === "Replied") {
     try lease.settle(result, spoken, !streamed)
   } else if (result?.kind === "AgentFailed" && result.reply?.userMessageId !== undefined && result.reply.userMessageId !== "") {
@@ -729,9 +736,19 @@ effect function settleSpokenOutcome(
       clientMessageId: result.clientMessageId,
       reply: { ...result.reply, messageId: "", text: "", actionResults: [], failureKind: result.reply.failureKind ?? result.code ?? "other_failure" },
     }, spoken, !streamed)
+  } else if (failedTurn !== undefined && chat !== undefined && chats !== undefined) {
+    const live = try chats.get()
+    if (live.chosen === lease.conversation && live.around === 0) {
+      const localId = `spoken-failed-${lease.session}-${lease.turn}`
+      if (!chat.page(live.page.ticket).some((line) => line.id === localId)) {
+        chat.append(live.page.ticket, lease.conversation, { id: localId, mine: true, text: spoken })
+      }
+    }
   }
-  const failedTurn = spokenTurnFailure(result)
-  if (failedTurn !== undefined && chat !== undefined) chat.change({ failure: failedTurn })
+  if (failedTurn !== undefined && chat !== undefined) {
+    chat.lastSent = spoken
+    chat.change({ failure: failedTurn })
+  }
   memory.retireSaid(lease.session, lease.turn)
 }
 
@@ -889,7 +906,7 @@ effect function postVoiceTurn({ session, turn, queue, lease, spoken }: VoicePost
     memory.lastReply = ""
     return try stopForFunds(session, turn, result?.kind === "AgentFailed" ? result.reply?.messageId : undefined)
   }
-  try settleSpokenOutcome(lease, result, spoken, streamed, chat, memory)
+  try settleSpokenOutcome(lease, result, spoken, streamed, chat, chats, memory)
   let filesReport: string | undefined
   let filesRan = false
   if (output.usedDirect && direct !== undefined && review !== undefined && output.awaitingFiles && streamed
