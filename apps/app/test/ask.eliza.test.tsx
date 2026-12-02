@@ -953,6 +953,7 @@ it('Call by short name, full name and a written number from Ask Alpha (spec/app/
 
 it('Ask Alpha which account is signed in and how much battery is left (spec/app/assistant/context.md, "A turn carries what the phone reads of itself as it is sent: the battery, the volumes, the appearance, the text size and the account signed in")', async () => {
   const world = { ...scene(), phone: true, image: true, now: Date.now() };
+  world.telephony.enrollment = { journal: new Map() };
   world.settings.facts = { ...world.settings.facts, batteryPercent: 43 };
   const { alpha } = await openOver(fakeWorld(world, {
     agent: forward(mine.agent.origin, mine.agent.token),
@@ -977,7 +978,7 @@ it('Ask Alpha which account is signed in and how much battery is left (spec/app/
   }
 }, 300_000);
 
-it('Switch my AI voice from typed and spoken Ask Alpha (spec/app/assistant/index.md, "An explicit voice mode command can answer on this phone"; spec/app/voice/index.md, "Story: Hold a spoken conversation"; spec/app/account/provider.md, "Story: See where my requests go")', async () => {
+it('Switch my AI voice from typed and spoken Ask Alpha (spec/app/assistant/index.md, "An explicit voice mode command can answer on this phone"; spec/app/voice/index.md, "Talk keeps what it sends in the selected Ask Alpha conversation"; spec/app/account/provider.md, "Story: See where my requests go")', async () => {
   const world = { ...scene(), phone: true, image: true, now: Date.now() };
   const forwardAgent = forward(mine.agent.origin, mine.agent.token);
   let posted = 0;
@@ -1019,5 +1020,7 @@ it('Switch my AI voice from typed and spoken Ask Alpha (spec/app/assistant/index
   }));
   await onScreen(() => expect(localStorage.getItem("alpha.voiceMode")).toBe("cloud"));
   await onScreen(() => expect([...document.querySelectorAll('[role="log"] article[aria-label="Alpha"]')].at(-1)?.textContent).toMatch(/cloud voice is selected/i));
+  await onScreen(() => expect([world.voice.activeMicSession, world.voice.played.map(({ text }) => text)])
+    .toEqual([undefined, [expect.stringMatching(/cloud voice is selected/i)]]));
   expect(posted).toBe(1);
 }, 300_000);

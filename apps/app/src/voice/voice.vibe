@@ -9,6 +9,7 @@ import { Machine as Phone, clear, liveCall } from "../../gen/app__phone.effect.v
 import * as Shell from "../../gen/app__shell.effect.vibe"
 import * as Layers from "../../gen/app__shell__layers.effect.vibe"
 import * as Voice from "../../gen/app__voice.effect.vibe"
+import type { Machine as Speaker } from "../../gen/app__voice__output.effect.vibe"
 import type { Field } from "../../gen/app__voice__dictation.ts"
 import { Agent, isCloudFundsRefusal } from "../platform/index.vibe"
 import { Device } from "../platform/index.vibe"
@@ -18,7 +19,7 @@ import { MediaReview, proposedReview, ranDirect, sameFiles } from "../assistant/
 import { Talk, type Attached, type DraftSeat } from "../assistant/talk.vibe"
 import { executeVoiceModeCommand, voiceModeCommand } from "../settings/voice-command.vibe"
 import type { MessageSmsRequest } from "../messages/agent-sim.vibe"
-import { SystemSettings, classifyVoiceFault, interruptedByCall, refusedForFunds, type NativePageSpeech, type VoiceEvent, type VoiceMode, type VoicePreview, VoiceBridge } from "../platform/index.vibe"
+import { SystemSettings, classifyVoiceFault, interruptedByCall, nativeReadingAvailable, refusedForFunds, type NativePageSpeech, type VoiceEvent, type VoiceMode, type VoicePreview, VoiceBridge } from "../platform/index.vibe"
 import { fresh } from "../runtime/index.vibe"
 import { type Job, Time, answer, applying, contained, due, filledStore, following, hearing, reacting, run, started, stream, together, untimed } from "../runtime/index.vibe"
 import { createShelf } from "../runtime/index.vibe"
@@ -55,10 +56,10 @@ export interface SpokenChatLease {
   readonly verified: boolean!!
   readonly retired: Stream.Stream<void>
   settle(result: Extract<TurnResult, { kind: "Replied" }>, spoken: string, resent: boolean): void!!
-  settleCommand(spoken: string, answer: string): void!!
+  settleCommand(spoken: string, answer: string, sourceCurrent: boolean!!, readAfterSwitch: boolean): boolean!!
 }
 
-export type SpokenChatContext = Agent | VoiceWords | Voice.Machine | Shell.Machine | Conversation | Chats | Phone | Views | Talk | MediaReview
+export type SpokenChatContext = Agent | Device | VoiceBridge | VoiceWords | Voice.Machine | Speaker | Shell.Machine | Conversation | Chats | Phone | Views | Talk | MediaReview
 
 interface SpokenChat {
   readonly context: Context.Context<SpokenChatContext>
@@ -98,7 +99,7 @@ type InterimContext = Device | Layers.Machine | Shell.Machine | Voice.Machine | 
 
 export type PageSpeech = {
   readonly item: number
-  readonly source?: "workflow" | "workflow-step"
+  readonly source?: "workflow" | "workflow-step" | "voice-confirmation"
   readonly words: string | NativePageSpeech
   readonly current: () => boolean!!
   readonly retire: (result: "Finished" | "Stopped") => void!!
@@ -687,17 +688,23 @@ effect function spokenCommand({ session, turn, queue, lease, spoken }: VoicePost
   const { memory } = try VoiceWords
   const voice = try Voice.Machine
   const shell = try Shell.Machine
+  const sourceCurrent = effect { return (try shell.get()).route === sourceRoute }
   const current = effect {
-    return (try shell.get()).route === sourceRoute && Voice.canSentence(try voice.get(), session, turn) && (try lease.verified)
+    return (try lease.verified) && (try sourceCurrent) && Voice.canSentence(try voice.get(), session, turn)
   }
   const finished: VoiceCompletion = { type: "replyEnds", session, turn, asks: false, says: true }
   if (!(try current)) return finished
-  const answer = try executeVoiceModeCommand(mode, current)
-  if (!(try current)) return undefined
-  try lease.settleCommand(spoken, answer)
+  const speaker = (try voice.get()).speaker
+  const canReadAfterSwitch = nativeReadingAvailable() && speaker !== "SpeakerOff" && speaker !== "SpeakerMuting"
+  const { text, reading } = try Effect.uninterruptible(effect {
+    const { text, changed } = try executeVoiceModeCommand(mode, current)
+    const reading = try lease.settleCommand(spoken, text, sourceCurrent, changed && canReadAfterSwitch)
+    return { text, reading }
+  })
+  if (reading || !(try current)) return undefined
   memory.retireSaid(session, turn)
-  memory.lastReply = answer
-  voiceTurnOutput({ session, turn, queue, memory }).finishSpeech(answer)
+  memory.lastReply = text
+  voiceTurnOutput({ session, turn, queue, memory }).finishSpeech(text)
   return finished
 }
 

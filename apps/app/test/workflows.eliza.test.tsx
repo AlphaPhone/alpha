@@ -1,4 +1,5 @@
 // @vitest-environment happy-dom
+import type { TurnContext } from "@elizaos/agent";
 import * as HttpClientRequest from "effect/http/HttpClientRequest";
 import { Effect, Schema } from "effect";
 import { afterEach, beforeAll, expect, it } from "vitest";
@@ -84,9 +85,11 @@ it("Runs Morning check-in end-to-end against the real resident agent and deliver
 it("Lists, runs, and schedules workflows from an owner conversation with the resident agent", async () => {
   const { conversation } = Schema.decodeUnknownSync(ResidentConversation)(await elizaHandle.agentSays<unknown>("/api/conversations", { title: "Workflow actions" }));
   const messages = `/api/conversations/${encodeURIComponent(conversation.id)}/messages`;
+  const timeZone = "America/New_York";
+  const metadata = { observation: { view: "home", revision: 1, sensitive: false, timeZone } } satisfies TurnContext;
   const workflow = async (text: string, input: Record<string, string>) => {
     await elizaHandle.script({ kind: "tool", name: "WORKFLOW", input }, text);
-    const reply = Schema.decodeUnknownSync(ResidentAnswer)(await elizaHandle.agentSays<unknown>(messages, { text }));
+    const reply = Schema.decodeUnknownSync(ResidentAnswer)(await elizaHandle.agentSays<unknown>(messages, { text, metadata }));
     const ran = reply.actionResults.find(({ action }) => action === "WORKFLOW");
     if (ran === undefined) throw new Error(`The resident agent did not run WORKFLOW for ${text}`);
     return ran.data;
@@ -106,9 +109,8 @@ it("Lists, runs, and schedules workflows from an owner conversation with the res
   }
   const listed = await workflow("Which workflows do I have?", { action: "list" });
   expect(listed).toMatchObject({ automations: expect.arrayContaining([expect.objectContaining({ id: before.taskId, name: "Morning check-in", on: true })]) });
-  const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
   const today = new Intl.DateTimeFormat("en-CA", { timeZone, year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date());
-  const morningSchedule = { name: "Morning check-in", times: ["8:00 AM"] };
+  const morningSchedule = { name: "Morning check-in", times: [new Intl.DateTimeFormat("en-US", { timeZone, hour: "numeric", minute: "2-digit" }).format(new Date(`${today}T08:00:00Z`)).replace(/\s+/gu, " ")] };
   const schedule = await workflow("Which workflows are scheduled today?", { action: "list" });
   expect(schedule).toMatchObject({ scheduled: { date: today, items: expect.arrayContaining([{ ...morningSchedule, kind: "scheduled task" }]) } });
 
