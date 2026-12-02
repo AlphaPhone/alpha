@@ -3,6 +3,7 @@ package ai.alphacompute.alphaphone;
 
 import android.app.Activity;
 import android.app.ActivityManager;
+import android.app.ActivityOptions;
 import android.app.role.RoleManager;
 import android.content.Context;
 import android.content.Intent;
@@ -13,17 +14,25 @@ import android.os.Bundle;
 import android.os.SystemClock;
 import android.util.Log;
 import android.view.ViewGroup;
+import android.widget.FrameLayout;
+import android.widget.ImageView;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import androidx.activity.OnBackPressedCallback;
 import androidx.core.splashscreen.SplashScreen;
 import androidx.core.view.ViewCompat;
 import androidx.core.view.WindowInsetsCompat;
+import com.getcapacitor.Bridge;
 import com.getcapacitor.BridgeActivity;
 import com.getcapacitor.BridgeWebChromeClient;
 import com.getcapacitor.CapConfig;
+import com.getcapacitor.Plugin;
+import com.getcapacitor.PluginLoadException;
+import com.getcapacitor.PluginManager;
 import com.getcapacitor.WebViewListener;
 import java.lang.ref.WeakReference;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicLong;
@@ -54,11 +63,23 @@ public class MainActivity extends BridgeActivity {
  private volatile boolean tornDown;
  private final AtomicLong composerVisit = new AtomicLong();
  private InsetsState insets;
+ private final List<Class<? extends Plugin>> plugins = new ArrayList<>();
+ private Bundle pageState;
+ private ViewGroup slot;
+ private ImageView still;
+ private Bitmap kept;
+ private boolean restarted;
  private volatile TextAsk textAsk;
  private int closedTextAsk;
 
  private record TextAsk(int ticket, boolean returnExternally) {}
  private record OfferedAsk(String nonce, TextAsk visit) {}
+
+ /** The launcher's Home window, which builds and owns the one page, while it lives. */
+ static MainActivity live() {
+  MainActivity live = livePage.get();
+  return live != null && !live.isFinishing() && !live.isDestroyed() ? live : null;
+ }
 
  static boolean isLive() {
   MainActivity live = livePage.get();
@@ -85,7 +106,7 @@ public class MainActivity extends BridgeActivity {
  /** Launches {@link MainActivity} into a nonce-verified Text Ask Alpha visit. */
  public static boolean openTextAsk(Context source) {
   if (source == null) return false;
-  MainActivity live = livePage.get();
+  MainActivity live = AlphaPage.launcher();
   boolean alreadyVisible = live != null && !live.isFinishing() && !live.isDestroyed()
     && live.getLifecycle().getCurrentState().isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED);
   OfferedAsk offer;
@@ -95,7 +116,9 @@ public class MainActivity extends BridgeActivity {
    offer = new OfferedAsk(UUID.randomUUID().toString(), new TextAsk(ticket, !alreadyVisible));
    offeringAsk = offer;
   }
-  Intent target = new Intent(source, MainActivity.class).setAction(TEXT_ASK)
+  Intent target = (live != null && live.isViewTask()
+    ? new Intent().setComponent(live.getComponentName()).setData(live.getIntent().getData()).addFlags(Intent.FLAG_ACTIVITY_NEW_DOCUMENT)
+    : new Intent(source, MainActivity.class)).setAction(TEXT_ASK)
     .putExtra(TEXT_ASK_NONCE, offer.nonce()).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_NO_ANIMATION);
   try {
    source.startActivity(target);
@@ -184,14 +207,18 @@ public class MainActivity extends BridgeActivity {
  }
 
  @Override public void onCreate(Bundle state) {
+  if (isViewTask()) {
+   super.onCreate(null);
+   holdPageHere();
+   return;
+  }
   SplashScreen.installSplashScreen(this);
-  if (!isViewTask() && AlphaViewTaskActivity.forward(this, getIntent())) setIntent(new Intent(this, MainActivity.class));
   Intent incoming = getIntent();
   BillingReturn.capture(incoming);
   if (incoming == null || !TEXT_ASK.equals(incoming.getAction())) HostedDigestDelivery.get().capture(incoming);
   InboxNoticeDelivery.get(this).capture(incoming);
   MainActivity live = livePage.get();
-  if (!isViewTask() && handoffOrRetireLive(incoming)) {
+  if (handoffOrRetireLive(incoming)) {
    handingOff = true;
    super.onCreate(null);
    endWebView();
@@ -252,11 +279,12 @@ public class MainActivity extends BridgeActivity {
    if (AlphaSenseAdmission.available(this)) registerPlugin(ai.eliza.plugins.system.SensePlugin.class);
   }
   AlphaLauncher.register(this, image);
+  pageState = state;
   super.onCreate(state);
   if (getBridge() == null) return;
   WebView page = getBridge().getWebView();
   if (page == null) return;
-  if (!isViewTask()) livePage = new WeakReference<>(this);
+  livePage = new WeakReference<>(this);
   WebView.setWebContentsDebuggingEnabled(BuildConfig.DEBUG);
   page.setFilterTouchesWhenObscured(true);
   page.getSettings().setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
@@ -267,33 +295,64 @@ public class MainActivity extends BridgeActivity {
    }
   });
   page.getSettings().setTextZoom(AlphaDevicePlugin.effectiveTextZoom(this, 100));
+  getBridge().addWebViewListener(new WebViewListener() {
+   @Override public void onPageStarted(WebView page) { composerVisit.incrementAndGet(); }
+
+   @Override public void onPageLoaded(WebView page) {
+    MainActivity shown = AlphaPage.launcher();
+    if (shown != null) shown.publishInsets();
+    signalNavigationOpen();
+   }
+  });
+  if (page.getParent() instanceof ViewGroup parent) {
+   slot = parent;
+   if (AlphaViewTaskActivity.enabled(this)) keepStillOver(parent);
+  }
   followWindowInsets();
+  followBack();
+ }
+
+ /** An app's own task holds no page: it keeps a place for the launcher's one page, and a still for while it is away. */
+ private void holdPageHere() {
+  WebView unused = findViewById(com.getcapacitor.android.R.id.webview);
+  FrameLayout place = new FrameLayout(this);
+  setContentView(place);
+  if (unused != null) unused.destroy();
+  slot = place;
+  keepStillOver(place);
+  followWindowInsets();
+  followBack();
+ }
+
+ private void keepStillOver(ViewGroup place) {
+  still = new ImageView(this);
+  still.setScaleType(ImageView.ScaleType.FIT_XY);
+  still.setVisibility(android.view.View.GONE);
+  place.addView(still, new ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+ }
+
+ private void followBack() {
   getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
    @Override public void handleOnBackPressed() {
     var bridge = getBridge();
     WebView view = bridge == null ? null : bridge.getWebView();
-    if (view == null) return;
+    if (view == null) {
+     if (isViewTask()) openHome();
+     return;
+    }
     boolean staysHome = !isViewTask() && holdsHomeRole();
     String script = "(() => { if (document.documentElement?.dataset.alphaCanGoBack === 'true') { "
       + BACK + "; return true; } " + (staysHome ? HOME + "; return true;" : "return false;") + " })()";
     view.evaluateJavascript(script, handled -> {
-     if (!staysHome && !"true".equals(handled) && !isFinishing() && !isDestroyed()) moveTaskToBack(true);
+     if (staysHome || "true".equals(handled) || isFinishing() || isDestroyed()) return;
+     if (isViewTask()) AlphaPage.showFront(null);
+     else moveTaskToBack(true);
     });
    }
   });
  }
 
  private void followWindowInsets() {
-  var bridge = getBridge();
-  if (bridge == null) return;
-  bridge.addWebViewListener(new WebViewListener() {
-   @Override public void onPageStarted(WebView page) { composerVisit.incrementAndGet(); }
-
-   @Override public void onPageLoaded(WebView page) {
-    if (insets != null) insets.publish(page);
-    signalNavigationOpen();
-   }
-  });
   var decor = getWindow().getDecorView();
   ViewCompat.setOnApplyWindowInsetsListener(decor, (view, incoming) -> {
    var bars = incoming.getInsets(WindowInsetsCompat.Type.systemBars() | WindowInsetsCompat.Type.displayCutout());
@@ -303,17 +362,131 @@ public class MainActivity extends BridgeActivity {
    var measured = new InsetsState(Math.round(bars.top / density), keyboard ? 0 : Math.round(bars.bottom / density), keyboard);
    if (!measured.equals(insets)) {
     insets = measured;
-    var currentBridge = getBridge();
-    WebView webView = currentBridge == null ? null : currentBridge.getWebView();
-    if (webView != null) measured.publish(webView);
+    if (AlphaPage.launcher() == this) publishInsets();
    }
    return ViewCompat.onApplyWindowInsets(view, incoming);
   });
   ViewCompat.requestApplyInsets(decor);
  }
 
+ void publishInsets() {
+  var bridge = getBridge();
+  WebView page = bridge == null ? null : bridge.getWebView();
+  if (insets != null && page != null) insets.publish(page);
+ }
+
+ /** The app this window holds the page for, or null for Home. */
+ String front() { return null; }
+
+ Bridge ownBridge() { return bridge; }
+
+ ViewGroup pageSlot() { return slot; }
+
+ boolean hasStill() { return kept != null; }
+
+ /** Whether this window keeps a still of the page when the page leaves it: only on a launcher of app tasks. */
+ boolean keepsStills() { return still != null; }
+
+ void keepStill(Bitmap shown) {
+  if (still == null) {
+   shown.recycle();
+   return;
+  }
+  Bitmap was = kept;
+  kept = shown;
+  still.setImageBitmap(shown);
+  if (was != null && was != shown) was.recycle();
+ }
+
+ /** Shows the still over the page's place, or takes it away and lets its bitmap go once the page is back. */
+ void showStill(boolean shown) {
+  if (still == null) return;
+  if (shown && kept != null) {
+   still.setVisibility(android.view.View.VISIBLE);
+   still.bringToFront();
+   return;
+  }
+  still.setVisibility(android.view.View.GONE);
+  if (shown) return;
+  still.setImageDrawable(null);
+  if (kept != null) kept.recycle();
+  kept = null;
+ }
+
+ boolean restarted() {
+  boolean was = restarted;
+  restarted = false;
+  return was;
+ }
+
+ /**
+  * Brings Home's window forward with no transition and no news of a Home press: the page already shows Home. Home that
+  * holds the phone's HOME role is reached as Android's Home, so the start lands on it rather than beside it.
+  */
+ boolean openHome() {
+  MainActivity live = live();
+  if (live != null && !live.homeTask && moveOwnTaskToFront(live.getTaskId())) return true;
+  boolean asHome = live != null ? live.homeTask : holdsHomeRole();
+  Intent home = (asHome ? new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME).setPackage(getPackageName()) : new Intent(this, MainActivity.class))
+    .putExtra(FRONT_START, FRONT_TOKEN).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+  try {
+   startActivity(home, ActivityOptions.makeCustomAnimation(this, 0, 0).toBundle());
+   return true;
+  } catch (RuntimeException unavailable) {
+   Log.w(TAG, "Home could not be brought forward", unavailable);
+   return false;
+  }
+ }
+
+ @Override public Bridge getBridge() {
+  if (bridge != null || !isViewTask()) return bridge;
+  MainActivity owner = live();
+  return owner == null ? null : owner.bridge;
+ }
+
+ @Override public void registerPlugin(Class<? extends Plugin> plugin) {
+  plugins.add(plugin);
+ }
+
+ private boolean hostsPage() { return !handingOff && (bridge != null || isViewTask()); }
+
+ private void quietly(Runnable lifecycle) {
+  Bridge own = bridge;
+  bridge = null;
+  try {
+   lifecycle.run();
+  } finally {
+   bridge = own;
+  }
+ }
+
+ @Override public void onStart() {
+  quietly(super::onStart);
+  if (hostsPage()) AlphaPage.hostStarted(this);
+ }
+
+ @Override public void onRestart() {
+  restarted = true;
+  quietly(super::onRestart);
+ }
+
+ @Override protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+  if (AlphaResults.REGISTRY.dispatchResult(requestCode, resultCode, data)) return;
+  if (isViewTask()) getActivityResultRegistry().dispatchResult(requestCode, resultCode, data);
+  else super.onActivityResult(requestCode, resultCode, data);
+ }
+
+ @Override public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grants) {
+  if (AlphaResults.REGISTRY.permissionsAnswered(requestCode, permissions, grants)) return;
+  if (isViewTask()) getActivityResultRegistry().dispatchResult(requestCode, RESULT_OK, new Intent()
+    .putExtra(androidx.activity.result.contract.ActivityResultContracts.RequestMultiplePermissions.EXTRA_PERMISSIONS, permissions)
+    .putExtra(androidx.activity.result.contract.ActivityResultContracts.RequestMultiplePermissions.EXTRA_PERMISSION_GRANT_RESULTS, grants));
+  else super.onRequestPermissionsResult(requestCode, permissions, grants);
+ }
+
  @Override protected void load() {
-  if (handingOff) return;
+  if (handingOff || isViewTask()) return;
+  if (AlphaViewTaskActivity.enabled(this)) borrowablePage();
   WebView page = findViewById(com.getcapacitor.android.R.id.webview);
   if (page != null) page.setFilterTouchesWhenObscured(true);
   if (telephonyAdmitted) {
@@ -322,12 +495,39 @@ public class MainActivity extends BridgeActivity {
     AlphaMessagesComposerPort.install(this, page);
    }
   }
-  super.load();
+  List<Class<? extends Plugin>> all = new ArrayList<>();
+  try {
+   all.addAll(new PluginManager(getAssets()).loadPluginClasses());
+  } catch (PluginLoadException unreadable) {
+   Log.e(TAG, "The page's plugins could not be listed", unreadable);
+  }
+  all.addAll(plugins);
+  AlphaResults.REGISTRY.restore(pageState);
+  bridge = AlphaPageBridge.create(this, all, config, pageState);
+  keepRunning = bridge.shouldKeepRunning();
+  onNewIntent(getIntent());
+ }
+
+ /**
+  * The page of a launcher that shows each app in its own task, built on a context its windows hand on as each takes it,
+  * so its dialogs, pickers and popups open in the window in front.
+  */
+ private void borrowablePage() {
+  WebView inflated = findViewById(com.getcapacitor.android.R.id.webview);
+  if (inflated == null || !(inflated.getParent() instanceof ViewGroup parent)) return;
+  com.getcapacitor.CapacitorWebView borrowable = new com.getcapacitor.CapacitorWebView(new android.content.MutableContextWrapper(this), null);
+  borrowable.setId(inflated.getId());
+  int at = parent.indexOfChild(inflated);
+  ViewGroup.LayoutParams placed = inflated.getLayoutParams();
+  parent.removeView(inflated);
+  inflated.destroy();
+  parent.addView(borrowable, at, placed);
  }
 
  @Override public void onSaveInstanceState(Bundle state) {
   super.onSaveInstanceState(state);
   state.putBoolean(HOME_TASK, homeTask);
+  if (bridge != null) AlphaResults.REGISTRY.save(state);
  }
 
  @Override public void onConfigurationChanged(Configuration newConfig) {
@@ -339,24 +539,31 @@ public class MainActivity extends BridgeActivity {
 
  @Override public void onResume() {
   composerVisit.incrementAndGet();
-  super.onResume();
+  quietly(super::onResume);
   resumed = true;
   windowFocused = hasWindowFocus();
   HostedDigestDelivery.get().refreshNotices();
   InboxNoticeDelivery.get(this).changed();
   if (livePage.get() == this) unansweredFrontStarts = 0;
+  if (isViewTask() && live() == null) {
+   AlphaPage.wantedBy(front());
+   openHome();
+  }
+  if (hostsPage()) AlphaPage.hostResumed(this);
  }
 
  @Override public void onPause() {
   resumed = false;
   composerVisit.incrementAndGet();
-  super.onPause();
+  quietly(super::onPause);
+  if (hostsPage()) AlphaPage.hostPaused(this);
  }
 
  @Override public void onDestroy() {
   tearDown();
+  if (hostsPage()) AlphaPage.hostDestroyed(this);
   super.onDestroy();
-  endWebView();
+  if (!isViewTask()) endWebView();
  }
 
  @Override public void onWindowFocusChanged(boolean focused) {
@@ -395,7 +602,8 @@ public class MainActivity extends BridgeActivity {
  @Override public void onStop() {
   volumeShutter = false;
   SmsDraftOpenRequest.retire(this);
-  super.onStop();
+  quietly(super::onStop);
+  if (hostsPage()) AlphaPage.hostStopped(this);
  }
 
  @Override public boolean dispatchKeyEvent(android.view.KeyEvent event) {
@@ -411,7 +619,11 @@ public class MainActivity extends BridgeActivity {
  }
 
  @Override protected void onNewIntent(Intent intent) {
-  if (!isViewTask() && AlphaViewTaskActivity.forward(this, intent)) return;
+  if (isViewTask()) {
+   super.onNewIntent(intent);
+   receiveTextAsk(intent);
+   return;
+  }
   AlphaAgentNoticesPlugin.opened(this, intent);
   if (receiveTextAsk(intent) || receiveSmsDraft(intent)) return;
   if (BillingReturn.capture(intent) && getBridge() != null) {
@@ -501,6 +713,10 @@ public class MainActivity extends BridgeActivity {
   if (page == null) page = findViewById(com.getcapacitor.android.R.id.webview);
   if (page == null) return;
   webViewEnded = true;
+  if (bridge instanceof AlphaPageBridge ending) {
+   ending.release();
+   AlphaPage.pageEnded();
+  }
   page.stopLoading();
   if (page.getParent() instanceof ViewGroup parent) parent.removeView(page);
   page.destroy();

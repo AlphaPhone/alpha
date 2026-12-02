@@ -7,11 +7,7 @@
   <item name="android:windowBackground">#FFFFFF</item>
  </style>
  <style name="AppTheme.NoActionBar" parent="AppTheme" />
- <!-- An app's own task opens see-through over Home, so its page can rise over Home as the monolith's apps do, then settles opaque. -->
  <style name="Theme.Alpha.ViewTask" parent="AppTheme">
-  <item name="android:windowIsTranslucent">true</item>
-  <item name="android:windowBackground">@android:color/transparent</item>
-  <item name="android:windowAnimationStyle">@null</item>
   <item name="android:windowDisablePreview">true</item>
  </style>
  <style name="Theme.Alpha.Translucent" parent="Theme.AppCompat.DayNight.NoActionBar">
