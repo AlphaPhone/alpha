@@ -214,9 +214,7 @@ function Timeline({ runtime, desk, messages, isThread, onEdit }: { runtime: Slac
             reactions={message.reactions.length > 0 ? (
               <ReactionBar
                 reactions={message.reactions.map((reaction) => ({ emoji: SLACK_REACTION_GLYPHS[reaction.name] ?? reaction.name, count: reaction.count, reacted: reaction.mine, label: reaction.name }))}
-                onToggle={(emoji) => {
-                  if (typeof emoji === "string") reactWith(emoji);
-                }}
+                onToggle={reactWith}
               />
             ) : undefined}
           />
