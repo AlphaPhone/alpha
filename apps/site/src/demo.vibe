@@ -6,9 +6,9 @@ const untimed = 0
 
 export const demo = Layer.provide(Layer.effect(Demo.Machine, effect {
   const inner = try Demo.Machine
-  effect function send(event: Event) {
+  effect function send<E extends Event>(event: E, isCurrent?: (state: Demo.Demo) => boolean) {
     const now = try Clock.currentTimeMillis
-    return try inner.send({ ...event, now })
+    return try inner.send({ ...event, now } as E, isCurrent)
   }
   const told = (event: Event) => ignore(send(event))
   const receive = (input: unknown) => flatMap(Demo.decodeEvent(input), send)

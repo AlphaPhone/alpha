@@ -64,6 +64,13 @@ async function backFromAccount(alpha: Awaited<ReturnType<typeof open>>["alpha"])
   expect(await page(alpha)).toBe("Top");
 }
 
+/** Account closes back to Settings' top page with focus restored to its Account row. */
+async function returnedToAccountRow(alpha: Awaited<ReturnType<typeof open>>["alpha"]) {
+  await until(alpha, alpha.runtime, Layers.Machine, (state) => !Layers.listed(state, "account"));
+  await vi.waitFor(() => expect(document.activeElement).toBe(titled("Account")));
+  expect(await page(alpha)).toBe("Top");
+}
+
 /** Alpha on a phone, its Settings open at the first page with the phone's facts read. */
 async function settingsOpen(world = { ...scene(), phone: true }, ...more: Place[]) {
   const running = await open(world, ...more);
@@ -120,9 +127,7 @@ describe("Settings", () => {
       await vi.waitFor(() => expect(document.activeElement).toBe(button("Back to Settings")));
       expect(document.activeElement?.closest('[data-settings-page="Account"]')).not.toBeNull();
       await leave();
-      await until(alpha, alpha.runtime, Layers.Machine, (state) => !Layers.listed(state, "account"));
-      await vi.waitFor(() => expect(document.activeElement).toBe(titled("Account")));
-      expect(await page(alpha)).toBe("Top");
+      await returnedToAccountRow(alpha);
     }
   });
 
@@ -144,9 +149,7 @@ describe("Settings", () => {
     await tap("Account");
     await vi.waitFor(() => expect(document.querySelector('[role="dialog"]')?.textContent).toContain("Unavailable"));
     await press("Back");
-    await until(alpha, alpha.runtime, Layers.Machine, (state) => !Layers.listed(state, "account"));
-    await vi.waitFor(() => expect(document.activeElement).toBe(titled("Account")));
-    expect(await page(alpha)).toBe("Top");
+    await returnedToAccountRow(alpha);
   });
 
   it(`On the launcher, Settings' and Workflows' first pages draw no Back and Android's Back still leaves them (spec/app/shell/index.md, "On the launcher the first page of Settings and of Workflows draws no Back, and Android's Back still leaves it")`, async () => {

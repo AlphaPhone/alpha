@@ -208,6 +208,11 @@ interface LiveTranscriptProps extends Pick<AssistantProps, "runtime" | "messageA
   standing: ReactNode;
 }
 
+/** The current send attempt and whether it brings this page back to the end. */
+function useFollowing(newest: boolean, id: number | undefined) {
+  return useMemo(() => id === undefined ? undefined : { id, resumesAfter: (previous: number) => sendResumesFollowing(newest, previous, id) }, [newest, id]);
+}
+
 /**
  * The conversation showing, with the reply being written and what stands under it. It reads only what it draws, so a
  * keystroke in the composer, which changes none of it, never draws it again. The reply grows at a lower priority than
@@ -222,7 +227,7 @@ export const LiveTranscript = memo(function LiveTranscript({ runtime, messageAct
   const board = useMemo(() => runtime.runSync(Effect.map(Talk, (talk) => talk.board)), [runtime]);
   const seen = useSeen(board, shownSeen);
   const streamed = useDeferredValue(seen.reply);
-  const reply = seen.reply.startsWith(streamed) ? streamed : seen.reply;
+  const reply = streamed !== "" && seen.reply.startsWith(streamed) ? streamed : seen.reply;
   const replyWords = useMemo(() => replyBlocks(reply, true).words, [reply]);
   const [talking, shown] = [conversation.state, chats.state];
   const free = talking && shown && writing ? freedom(talking, writing, shown.chosen) : { replying: true, holding: true };
@@ -234,10 +239,7 @@ export const LiveTranscript = memo(function LiveTranscript({ runtime, messageAct
   const page = shown === undefined || (shown.page.status === "Idle" && shown.chosen === 0) ? undefined : seen.pages.get(shown.page.ticket);
   const lines = page?.lines ?? emptyLines;
   const later = page?.bounds?.later;
-  const sendId = talking?.turn.send.id;
-  const newest = later === undefined;
-  const following = useMemo(() => sendId === undefined ? undefined
-    : { id: sendId, resumesAfter: (previous: number) => sendResumesFollowing(newest, previous, sendId) }, [newest, sendId]);
+  const following = useFollowing(later === undefined, talking?.turn.send.id);
   const onSettingsPage = shell.state && showing(shell.state, "Settings") && shell.state.assistant !== "Bar" && shell.can(back);
   const settingsAction = shell.can(settings) ? settings : onSettingsPage ? back : undefined;
   const onSettings = useCallback(() => {

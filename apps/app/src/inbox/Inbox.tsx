@@ -6,7 +6,7 @@ import {
 } from "@repo/ui";
 import type { MailCard } from "@elizaos/cloud";
 import { Effect, type ManagedRuntime } from "effect";
-import { type ReactNode, type RefObject, useCallback, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { type ReactNode, useCallback, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { type Folder, type Mailbox, accessOf, readable, searchOpen, searchableIn, showsAttachment } from "../../gen/app__inbox.ts";
 import { Machine as List } from "../../gen/app__inbox.effect.vibe";
 import { useMachine as useList } from "../../gen/app__inbox.react.ts";
@@ -147,52 +147,71 @@ interface RowActions {
   readonly swipe: () => void;
 }
 
+/** Last row opened per Inbox runtime, used to restore list focus when the reader closes. */
+const openingRows = new WeakMap<Runtime, number>();
+
+/** Binds each letter's callbacks once for the current list dependencies so rows keep stable handlers across renders. */
+function rowActionsBinder(
+  runtime: Runtime,
+  remote: boolean,
+  onUnopened: (account: number | undefined) => void,
+  can: ReturnType<typeof useList>["can"],
+  send: ReturnType<typeof useList>["send"],
+  openable: ReturnType<typeof useMessage>["can"],
+  show: ReturnType<typeof useMessage>["send"],
+  changeable: ReturnType<typeof useChanges>["can"],
+  change: ReturnType<typeof useChanges>["send"],
+): (letter: Letter) => RowActions {
+  const listed = () => runtime.runSync(Effect.flatMap(List, (list) => list.get()));
+  const bound = new WeakMap<Letter, RowActions>();
+  return (letter: Letter): RowActions => {
+    const known = bound.get(letter);
+    if (known) return known;
+    const { message: number, card, draftId } = letter;
+    const actions: RowActions = {
+      open: () => {
+        const opening = openingOf(listed(), number, remote, openable);
+        if (!opening) return;
+        openingRows.set(runtime, number);
+        void show(opening);
+      },
+      edit: () => {
+        if (draftId === undefined) return;
+        const account = listed().selected.account;
+        onUnopened(undefined);
+        void runtime.runPromise(openGmailDraft(account, draftId)).then((opened) => {
+          if (!opened) onUnopened(account);
+        });
+      },
+      choose: (chosen) => {
+        const event = chosen ? { type: "choose", message: number } as const : { type: "unchoose", message: number } as const;
+        if (can(event)) void send(event);
+      },
+      swipe: () => void send({ type: "swipe", message: number }).then((applied) => {
+        if (applied._tag !== "Success") return;
+        const archive = changeOf(applied.value.state, "Archive", [number], revisionOf(card));
+        if (changeable(archive, "Owner")) void change(archive, From.owner);
+      }),
+    };
+    bound.set(letter, actions);
+    return actions;
+  };
+}
+
 /**
  * Each letter's row actions, the same functions for as long as the letter is, so a row is drawn again only when what
  * it shows changes. Each builds its event from the machines as they are when it is pressed.
  */
-function useRowActions({ runtime, remote, openingRowRef, onUnopened, list: { can, send }, shown, changes }: {
-  runtime: Runtime; remote: boolean; openingRowRef: RefObject<number | undefined>; onUnopened: (account: number | undefined) => void;
+function useRowActions({ runtime, remote, onUnopened, list: { can, send }, shown, changes }: {
+  runtime: Runtime; remote: boolean; onUnopened: (account: number | undefined) => void;
   list: Pick<ReturnType<typeof useList>, "can" | "send">; shown: Pick<ReturnType<typeof useMessage>, "can" | "send">; changes: Pick<ReturnType<typeof useChanges>, "can" | "send">;
 }) {
   const { can: openable, send: show } = shown;
   const { can: changeable, send: change } = changes;
-  return useMemo(() => {
-    const listed = () => runtime.runSync(List.use((list) => list.get()));
-    const bound = new WeakMap<Letter, RowActions>();
-    return (letter: Letter): RowActions => {
-      const known = bound.get(letter);
-      if (known) return known;
-      const { message: number, card, draftId } = letter;
-      const actions: RowActions = {
-        open: () => {
-          const opening = openingOf(listed(), number, remote, openable);
-          if (!opening) return;
-          openingRowRef.current = number;
-          void show(opening);
-        },
-        edit: () => {
-          if (draftId === undefined) return;
-          const account = listed().selected.account;
-          onUnopened(undefined);
-          void runtime.runPromise(openGmailDraft(account, draftId)).then((opened) => {
-            if (!opened) onUnopened(account);
-          });
-        },
-        choose: (chosen) => {
-          const event = chosen ? { type: "choose", message: number } as const : { type: "unchoose", message: number } as const;
-          if (can(event)) void send(event);
-        },
-        swipe: () => void send({ type: "swipe", message: number }).then((applied) => {
-          if (applied._tag !== "Success") return;
-          const archive = changeOf(applied.value.state, "Archive", [number], revisionOf(card));
-          if (changeable(archive, "Owner")) void change(archive, From.owner);
-        }),
-      };
-      bound.set(letter, actions);
-      return actions;
-    };
-  }, [runtime, remote, openingRowRef, onUnopened, can, send, openable, show, changeable, change]);
+  return useMemo(
+    () => rowActionsBinder(runtime, remote, onUnopened, can, send, openable, show, changeable, change),
+    [runtime, remote, onUnopened, can, send, openable, show, changeable, change],
+  );
 }
 
 /** Archive, Trash or a restore of `messages` on the list's account, as the list's revision has them. */
@@ -483,18 +502,18 @@ function Opened({ runtime, list, onRefresh, onBegin }: { runtime: Runtime; list:
 
 const sizeOf = (bytes: number) => (bytes >= 1_000_000 ? `${(bytes / 1_000_000).toFixed(1)} MB` : bytes >= 1_000 ? `${Math.round(bytes / 1_000)} KB` : `${bytes} B`);
 
-function useInboxPaneFocus({ readerOpen, split, covered }: { readerOpen: boolean; split: boolean; covered: boolean }) {
+function useInboxPaneFocus({ runtime, readerOpen, split, covered }: { runtime: Runtime; readerOpen: boolean; split: boolean; covered: boolean }) {
   const lastPaneRef = useRef<"list" | "reader">(undefined);
-  const openingRowRef = useRef<number>(undefined);
   const wasReadingRef = useRef(false);
   const listPaneRef = useCallback((pane: HTMLDivElement | null) => {
     if (!pane || readerOpen || covered || !wasReadingRef.current) return;
     wasReadingRef.current = false;
     const focused = document.activeElement;
     if (focused !== document.body && !focused?.closest('[data-alpha-subview="inbox-detail"]')) return;
-    const row = openingRowRef.current === undefined ? null : pane.querySelector<HTMLButtonElement>(`[data-inbox-row="${openingRowRef.current}"] button`);
+    const openingRow = openingRows.get(runtime);
+    const row = openingRow === undefined ? null : pane.querySelector<HTMLButtonElement>(`[data-inbox-row="${openingRow}"] button`);
     (row ?? pane).focus({ preventScroll: true });
-  }, [covered, readerOpen]);
+  }, [covered, readerOpen, runtime]);
   const readerPaneRef = useCallback((pane: HTMLDivElement | null) => {
     if (!pane) return;
     wasReadingRef.current = true;
@@ -503,7 +522,7 @@ function useInboxPaneFocus({ readerOpen, split, covered }: { readerOpen: boolean
       pane.focus({ preventScroll: true });
     }
   }, [split]);
-  return { lastPaneRef, openingRowRef, listPaneRef, readerPaneRef };
+  return { lastPaneRef, listPaneRef, readerPaneRef };
 }
 
 /** Owner confirmation dialog shown when the phone needs a fresh session before opening Google OAuth consent. */
@@ -547,8 +566,8 @@ export function Inbox({ runtime, alpha }: InboxProps & { alpha: Alpha }) {
   const readerOpen = !composingNow && openMessage !== 0;
   const split = readerOpen && canvas.split;
   const covered = composingNow || (readerOpen && !split);
-  const { lastPaneRef, openingRowRef, listPaneRef, readerPaneRef } = useInboxPaneFocus({ readerOpen, split, covered });
-  const actionsOf = useRowActions({ runtime, remote, openingRowRef, onUnopened: setUnopenedDraft, list: { can, send }, shown: message, changes });
+  const { lastPaneRef, listPaneRef, readerPaneRef } = useInboxPaneFocus({ runtime, readerOpen, split, covered });
+  const actionsOf = useRowActions({ runtime, remote, onUnopened: setUnopenedDraft, list: { can, send }, shown: message, changes });
   if (cause) return <Alert variant="destructive" className="m-4">Couldn't open Inbox</Alert>;
   if (!state || !message.state || !drafts.state) return null;
   const mail = runtime.runSync(Mail);

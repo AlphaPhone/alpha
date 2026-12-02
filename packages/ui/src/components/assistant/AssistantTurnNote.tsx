@@ -42,7 +42,7 @@ const dotDelays = ["0ms", "200ms", "400ms"] as const;
 const shimmer = cn(
   "relative self-start overflow-hidden py-1.5 text-base text-foreground motion-reduce:text-muted-foreground",
   "before:absolute before:inset-y-0 before:left-0 before:w-[800%] before:bg-size-[50%_100%] before:bg-linear-to-r",
-  "before:from-popover/40 before:from-30% before:via-transparent before:via-37.5% before:to-popover/40 before:to-45%",
+  "before:from-popover/40 before:from-30% before:via-transparent before:via-[37.5%] before:to-popover/40 before:to-45%",
   "dark:before:from-popover/46 dark:before:to-popover/46 motion-safe:before:animate-sweep motion-reduce:before:hidden",
 );
 

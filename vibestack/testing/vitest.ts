@@ -11,6 +11,7 @@ export interface Project {
   root: string;
   tests?: string[];
   plugins?: PluginOption[];
+  generated?: boolean;
 }
 
 const GENERATED = ".cache/generated/tests";
@@ -37,7 +38,7 @@ function wantsBrowserProject(argv: readonly string[]): boolean {
 const builtDependencies = (root: string) => workspacePackages(root).slice(1)
   .map(({ directory }) => new RegExp(`^${escapeRegex(directory.split(path.sep).join("/"))}/dist/.*\\.[cm]?js$`));
 
-export const project = ({ root, tests = TESTS, plugins = [] }: Project): ReturnType<typeof defineConfig> =>
+export const project = ({ root, tests = TESTS, plugins = [], generated = true }: Project): ReturnType<typeof defineConfig> =>
   defineConfig(async ({ mode }) => {
     const browser = wantsBrowserProject(process.argv) && fs.globSync(BROWSER, { cwd: root }).length > 0;
     const selected = mode === "nightly" ? "nightly" : "normal", receipt = testReceipt(root, selected);
@@ -104,8 +105,8 @@ export const project = ({ root, tests = TESTS, plugins = [] }: Project): ReturnT
         projects: [
           {
             extends: true,
-            plugins: [generatedTests],
-            test: { name: "node", include: [...tests, `${GENERATED}/**/*.test.ts`], exclude: ["**/node_modules/**", ...BROWSER], environment: "node" },
+            plugins: generated ? [generatedTests] : [],
+            test: { name: "node", include: generated ? [...tests, `${GENERATED}/**/*.test.ts`] : tests, exclude: ["**/node_modules/**", ...BROWSER], environment: "node" },
           },
           ...browser ? [{
             extends: true,
