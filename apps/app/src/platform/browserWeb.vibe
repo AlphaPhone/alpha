@@ -14,6 +14,7 @@ module frames {
   }
 
   export type FramePlacement = {
+    readonly covered: boolean
     readonly id: string
     readonly x: number
     readonly y: number
@@ -145,7 +146,7 @@ module frames {
     present(placement: FramePlacement | null): void {
       const previous = this.placement
       if (previous === placement || (previous !== null && placement !== null
-        && previous.id === placement.id && previous.x === placement.x && previous.y === placement.y
+        && previous.id === placement.id && previous.covered === placement.covered && previous.x === placement.x && previous.y === placement.y
         && previous.width === placement.width && previous.height === placement.height)) return
       this.placement = placement
       this.publish()
