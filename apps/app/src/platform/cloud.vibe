@@ -41,6 +41,10 @@ export interface Account extends Remote {
 export service Cloud: Account {}
 
 module web {
+  /** A fresh `state` of 43 URL-safe characters, the one the cloud takes on a connect return. @throws {never} */
+  export function returnState(): string {
+    return btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(32)))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "")
+  }
   /** @throws {never} */
   export function answer(body: BodyInit | null, status: number, headers: Record<string, string>): Response {
     return new Response(status === 204 || status === 304 ? null : body, { status, headers })
@@ -90,7 +94,7 @@ module web {
     return { signal: merged.signal, release: () => { parent.removeEventListener("abort", relay); deadline.removeEventListener("abort", relay) } }
   }
 }
-import { answer, asked, boundedSignal, jsonBody, unauthorized } from web
+import { answer, asked, boundedSignal, jsonBody, returnState, unauthorized } from web
 export { boundedSignal }
 
 /** What fetch was asked for, as its parts, preserving Request method, headers and signal. */
@@ -283,6 +287,12 @@ effect function openStripe(url: string, host: "checkout.stripe.com" | "invoice.s
 /** Stripe pages must be the exact checkout or invoice the authenticated Cloud answered. */
 export const openCloudCheckout = (url: string) => openStripe(url, "checkout.stripe.com")
 export const openCloudInvoice = (url: string) => openStripe(url, "invoice.stripe.com")
+
+// spec/cloud/index.md, "Each return is on the environment's web origin, at the paths Alpha's App Links open, and a Google connection returns to Alpha's own connect return"
+/** Where the cloud sends the phone's owner once Google answers: Alpha's connect return on the App Link host of `CLOUD_ENVIRONMENT`, under a fresh state. */
+export effect function googleConnectReturn(): string!! {
+  return `https://cloud.alphaphone.dev/alphaphone/connect/return?state=${try sync(returnState)}`
+}
 
 /** Open the Google consent page returned by the authenticated Cloud. */
 export effect function openGoogleAuthorization(url: URL): boolean!! {
