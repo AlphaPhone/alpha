@@ -21,10 +21,12 @@ export type SettingsSwitchRowProps = {
   saving?: boolean;
   /** The value cannot be changed, as when the phone cannot say what it is: shown with a lock. */
   locked?: boolean;
+  /** Marks a switch whose change the agent makes only after the owner approves a review that names it: one that decides what leaves the phone or whether Alpha asks first. */
+  consequence?: "outward" | "destructive";
 };
 
 /** A row whose whole surface operates one switch, for a preference the owner changes and the phone keeps. */
-export function SettingsSwitchRow({ title, detail, icon, checked, onCheckedChange, reading = false, saving = false, locked = false }: SettingsSwitchRowProps) {
+export function SettingsSwitchRow({ title, detail, icon, checked, onCheckedChange, reading = false, saving = false, locked = false, consequence }: SettingsSwitchRowProps) {
   const id = useId();
   return (
     <ListRow
@@ -37,7 +39,7 @@ export function SettingsSwitchRow({ title, detail, icon, checked, onCheckedChang
         <>
           {saving ? <Spinner size="sm" label="Saving" /> : null}
           {locked ? <Lock role="img" aria-label="Locked" className="size-5" /> : null}
-          <Switch id={id} checked={checked} onCheckedChange={onCheckedChange} disabled={reading || saving || locked || !onCheckedChange} aria-busy={reading || saving || undefined} />
+          <Switch id={id} checked={checked} onCheckedChange={onCheckedChange} disabled={reading || saving || locked || !onCheckedChange} aria-busy={reading || saving || undefined} data-consequence={consequence} />
         </>
       }
     >

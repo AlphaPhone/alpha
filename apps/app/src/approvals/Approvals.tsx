@@ -53,6 +53,7 @@ function ApprovalSheet({ runtime, isTop }: Pick<Shown<Resident>, "runtime"> & { 
     return (
       <Sheet open={isTop} onOpenChange={(open) => { if (!open) dismiss(); }}>
         <SheetContent
+          data-screen-withheld=""
           title={detail?.title ?? "Emergency call"}
           className="max-w-105 gap-3 bg-background px-6 pt-8 pb-7 text-foreground"
           actions={<Button variant="secondary" onClick={dismiss}>Close</Button>}
@@ -83,6 +84,7 @@ function ApprovalSheet({ runtime, isTop }: Pick<Shown<Resident>, "runtime"> & { 
       }
     }}>
       <SheetContent
+        data-screen-withheld=""
         title={summary.title}
         closeLabel="Close approval"
         className="max-w-105 gap-3 bg-background px-6 pt-8 pb-7 text-foreground"

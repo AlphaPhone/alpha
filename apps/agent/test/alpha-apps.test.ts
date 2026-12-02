@@ -144,6 +144,20 @@ describe("Alpha product plugin: what the model may pass and what the owner sees"
     const added = await reminders.handler(makeFakeRuntime().runtime, emptyMessage("remind me to call the plumber at 6pm"), emptyState, { parameters: { op: "create", title: "Call the plumber", dueDate: "2026-11-24", dueMinute: 1080 } }, callback);
     expect(added?.success).toBe(true);
     expect(store.getReminders().items.map(({ title, dueDate, dueMinute }) => ({ title, dueDate, dueMinute }))).toEqual([{ title: "Call the plumber", dueDate: "2026-11-24", dueMinute: 1080 }]);
+    const remind = (parameters: Record<string, string | number>) => reminders.handler(makeFakeRuntime().runtime, emptyMessage(""), emptyState, { parameters }, callback);
+    const weekday = await remind({ op: "create", title: "Feed the cat", dueDate: "Thursday", dueMinute: 1020 });
+    await remind({ op: "create", title: "Feed the dog", dueDate: "December 10", dueMinute: 1080 });
+    await remind({ op: "create", title: "Stretch", dueMinute: 600 });
+    const unread = await remind({ op: "create", title: "Guess", dueDate: "someday soon", dueMinute: 600 });
+    const untitled = await remind({ op: "create" });
+    expect({ told: weekday?.text, unread: unread?.success, untitled: untitled?.text?.includes("New Reminder view") }).toEqual({
+      told: 'Added reminder "Feed the cat" due Thursday 2026-11-26 5:00 PM (UTC; pending).', unread: false, untitled: true,
+    });
+    expect(store.getReminders().items.slice(1).map(({ title, dueDate, dueMinute, alertMinutes }) => ({ title, dueDate, dueMinute, alertMinutes }))).toEqual([
+      { title: "Feed the cat", dueDate: "2026-11-26", dueMinute: 1020, alertMinutes: 0 },
+      { title: "Feed the dog", dueDate: "2026-12-10", dueMinute: 1080, alertMinutes: 0 },
+      { title: "Stretch", dueDate: "2026-11-25", dueMinute: 600, alertMinutes: 0 },
+    ]);
     expect(said).toEqual([]);
   });
 });
@@ -188,12 +202,16 @@ describe("Alpha product plugin: Clock acts only on what the model named", () => 
   it("reads repeat days in any case or short form, and refuses a day it cannot read without setting or changing anything", async () => {
     const { store, run } = clockOf();
     const capital = await run("CLOCK_ALARM", { action: "set", hour: 6, minute: 0, days: ["Monday", "wed"] });
-    const unknown = await run("CLOCK_ALARM", { action: "set", hour: 7, minute: 0, days: ["weekdays"] });
+    const unknown = await run("CLOCK_ALARM", { action: "set", hour: 7, minute: 0, days: ["workdays"] });
     const id = store.getClock().alarms[0]?.id ?? "";
     const badUpdate = await run("CLOCK_ALARM", { action: "update", id, days: ["someday"] });
     expect([capital?.success, unknown?.success, badUpdate?.success]).toEqual([true, false, false]);
     expect(store.getClock().alarms.map(({ hour, daysMask }) => ({ hour, daysMask }))).toEqual([{ hour: 6, daysMask: 10 }]);
     await run("CLOCK_ALARM", { action: "delete", id });
+    const grouped = await run("CLOCK_ALARM", { action: "set", hour: 16, minute: 0, days: ["weekdays"], label: "jog" });
+    expect({ told: grouped?.text, kept: store.getClock().alarms.map(({ hour, daysMask, label }) => ({ hour, daysMask, label })) }).toEqual({
+      told: "Alarm set for 4:00 PM (jog), every weekday, next rings Tue, Nov 24, 4:00 PM UTC.", kept: [{ hour: 16, daysMask: 62, label: "jog" }],
+    });
   });
 
   it("acts on the alarm the model named even while another rings, and on a timer only when it is named or the only one", async () => {
@@ -222,6 +240,10 @@ describe("Alpha product plugin: Clock acts only on what the model named", () => 
     const listed = await run("CLOCK_ALARM", { action: "list" });
     expect(listed?.text).toContain("7:30 AM idle, next rings Tue, Nov 24, 7:30 AM UTC");
     expect(listed?.text).toContain("6:00 AM idle, next rings Wed, Nov 25, 6:00 AM UTC");
+    const alarmsOff = await run("CLOCK_ALARM", { action: "disable_all" });
+    const timersPaused = await run("CLOCK_TIMER", { action: "pause_all" });
+    expect([alarmsOff?.text, timersPaused?.text, store.getClock().alarms.map(({ enabled }) => enabled), store.getClock().timers.map(({ status }) => status)])
+      .toEqual(["Turned off 2 alarms: 6:00 AM, 7:30 AM. They are kept, to turn on again.", "Paused 2 timers.", [false, false], ["paused", "paused"]]);
     const alarmsGone = await run("CLOCK_ALARM", { action: "delete_all" });
     const timersGone = await run("CLOCK_TIMER", { action: "cancel_all" });
     const nothingLeft = await run("CLOCK_TIMER", { action: "cancel_all" });
@@ -604,7 +626,7 @@ function createRemindersTestHarness(nowMs: number, initialTasks: Parameters<type
 
     const walk = await action.handler(runtime, emptyMessage("remind me to walk the dog at 8pm"), emptyState, { parameters: { op: "create", title: "Walk the dog", dueDate: "2026-11-24", dueMinute: 1200 } });
     const listed = await action.handler(runtime, emptyMessage("what reminders do I have"), emptyState, { parameters: { op: "list" } });
-    expect({ receipt: walk?.effectReceipts?.[0]?.outcome, listed: listed?.text?.includes("Walk the dog due 2026-11-24 8:00 PM (UTC; pending)"), listReceipts: listed?.effectReceipts }).toEqual({ receipt: "applied", listed: true, listReceipts: undefined });
+    expect({ receipt: walk?.effectReceipts?.[0]?.outcome, listed: listed?.text?.includes("Walk the dog due Tuesday 2026-11-24 8:00 PM (UTC; pending)"), listReceipts: listed?.effectReceipts }).toEqual({ receipt: "applied", listed: true, listReceipts: undefined });
     const walkGone = await action.handler(runtime, emptyMessage("delete it"), emptyState, { parameters: { op: "delete", title: "Walk the dog" } });
     expect({ success: walkGone?.success, receipt: walkGone?.effectReceipts?.[0]?.operation, left: await named("Walk the dog") }).toEqual({ success: true, receipt: "alpha.reminder.delete", left: undefined });
 

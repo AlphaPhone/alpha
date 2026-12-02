@@ -1,0 +1,62 @@
+// spec/app/messages/index.md, "The agent reads only the recent texts the owner asked about, and changes nothing"
+import { NOT_DISPATCHED } from "@elizaos/agent"
+import { type DeviceOperation, type OperationResultOf, readResult } from "@elizaos/agent"
+import type { PhoneNumber } from "@elizaos/os-bridges"
+import { Device } from "../platform/index.vibe"
+import { type Telephony, namesOf, telephony } from "../platform/index.vibe"
+import { namedNumber } from "./agent.vibe"
+import { titleOf } from "./messages.vibe"
+import { localMinute } from "../comms/index.vibe"
+import { askedTexts, askedThreads, sharedParticipant, soleNumber, windowStart } from "./recent-texts.ts"
+
+type RecentTexts = Extract<DeviceOperation, { type: "messages_read_recent" }>
+type Shared = Extract<OperationResultOf<"messages_read_recent">, { status: "read" }>
+
+const refused = { kind: "refused", code: NOT_DISPATCHED } as const
+/** Leave room for metadata in the native journal's 64 KiB entry. */
+const maxWireBytes = 40 * 1024
+
+function answered(operation: RecentTexts, raw: unknown): unknown {
+  const result = readResult<"messages_read_recent">(operation, raw)
+  return result === undefined || result.status === "unavailable" ? refused : { kind: "applied", result }
+}
+
+/** The texts of the asked span, of every conversation or of the one person named, as the phone holds them now. Nothing is sent, written or marked read. */
+export effect function readRecentTexts(operation: RecentTexts, current: () => Promise<boolean>): unknown!!(Device | Telephony) {
+  const device = try Device
+  const live = effect { return (tryPromise(current) catch () => false) && (try device.showing()) }
+  if (!(try device.capabilities()).image || !(try live)) return refused
+  const status = telephony("recent texts permission", (client) => client.messages.status()) catch () => undefined
+  if (status?.permissions.sms !== "granted") return refused
+  let only: PhoneNumber | undefined
+  if (operation.person !== undefined) {
+    const found = try namedNumber(operation.person.trim())
+    if ("status" in found) return answered(operation, { kind: "messages-recent", status: found.status })
+    only = found.number
+  }
+  const person = only
+  const now = try Clock.currentTimeMillis
+  const since = windowStart(operation.window, now)
+  const unreadOnly = operation.unreadOnly === true
+  const page = telephony("recent conversations", (client) => client.messages.threadPage()) catch () => undefined
+  if (page === undefined || !(try live)) return refused
+  const sole = person === undefined ? undefined : (addresses: ReadonlyArray<string>) => soleNumber(addresses, person)
+  const asked = askedThreads(page.rows, page.next !== null, since, unreadOnly, sole)
+  const names = try namesOf("messages", asked.threads.flatMap((thread) => thread.addresses))
+  const conversations: Shared["conversations"][number][] = []
+  let more = asked.more
+  let remaining = maxWireBytes
+  for (const thread of asked.threads) {
+    const read = telephony("recent texts", (client) => client.messages.messagePage(thread.id)) catch () => undefined
+    if (read === undefined) return refused
+    const found = askedTexts(read.rows, read.next !== null, since, unreadOnly, remaining)
+    remaining -= found.bytes
+    if (found.texts.length === 0) {
+      more ||= found.more
+      continue
+    }
+    conversations.push({ participant: sharedParticipant(titleOf(thread.addresses, names)), texts: found.texts, more: found.more })
+  }
+  if (!(try live)) return refused
+  return answered(operation, { kind: "messages-recent", status: "read", now: localMinute(now), since: since === undefined ? null : localMinute(since), conversations, more })
+}

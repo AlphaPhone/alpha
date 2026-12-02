@@ -190,7 +190,7 @@ export async function anonymousHttpsFetch(options: {
   throw new Error(`${options.url} exceeded redirect limit ${options.maxRedirects}`);
 }
 
-interface LauncherRow {
+export interface LauncherRow {
   readonly schema: "alpha-update/v1";
   readonly versionCode: number;
   readonly versionName?: string;
@@ -214,7 +214,8 @@ function isLauncherRow(value: unknown): value is LauncherRow {
     && typeof row.sizeBytes === "number" && Number.isSafeInteger(row.sizeBytes) && row.sizeBytes > 0 && row.sizeBytes <= MAX_LAUNCHER_BYTES;
 }
 
-function selectLauncherRelease(raw: unknown, expectedSigner: string | undefined): { readonly row?: LauncherRow; readonly error?: string } {
+/** The releases of a launcher manifest, one per variant and signing root, or why the manifest is not complete. */
+export function launcherReleases(raw: unknown): { readonly rows?: readonly LauncherRow[]; readonly error?: string } {
   if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
     return { error: "Launcher manifest is not a JSON object" };
   }
@@ -234,6 +235,12 @@ function selectLauncherRelease(raw: unknown, expectedSigner: string | undefined)
     seenKinds.add(key);
     rows.push(item);
   }
+  return { rows };
+}
+
+function selectLauncherRelease(raw: unknown, expectedSigner: string | undefined): { readonly row?: LauncherRow; readonly error?: string } {
+  const { rows, error } = launcherReleases(raw);
+  if (rows === undefined) return { error: error ?? "Invalid launcher manifest" };
   const match = rows.find((row) => row.variant === "launcher" && (expectedSigner === undefined || row.signerSha256 === expectedSigner));
   if (!match) {
     return { error: `No launcher release found matching enrolled signer ${expectedSigner ?? "(any)"}` };
@@ -471,6 +478,23 @@ async function verifyOsChannel(options: {
   });
 }
 
+/** The public launcher manifest every release build of Alpha reads. */
+export const launcherManifestUrl = "https://github.com/AlphaPhone/alpha/releases/download/app-stable-alphacompute/alpha-update-stable.json";
+
+/** The OS manifest an enrolled image reads: the pilot enrollment's, or the pilot channel's own address. */
+export function osManifestUrl(rootDir: string): string {
+  const enrollment = loadJsonObject(path.join(rootDir, "apps/app/aosp/pilot-system-update-enrollment.json"));
+  return typeof enrollment?.manifestUrl === "string"
+    ? enrollment.manifestUrl
+    : "https://github.com/AlphaPhone/alpha/releases/download/os-pilot/alpha-os-update.json";
+}
+
+/** Reads a channel's manifest anonymously, as a phone does, and returns its JSON or why it could not be read. */
+export async function readChannelManifest(kind: "launcher" | "os", manifestUrl: string): Promise<{ readonly parsed?: unknown; readonly error?: string }> {
+  const loaded = await fetchManifestJson({ kind, manifestUrl, maxRedirects: kind === "launcher" ? LAUNCHER_MAX_REDIRECTS : OS_MAX_REDIRECTS, download: false });
+  return loaded.ok ? { parsed: loaded.parsed } : { error: loaded.report.errors.join("; ") };
+}
+
 /** Verifies launcher and/or AOSP OS OTA channels anonymously over HTTPS as a phone does. */
 export async function runVerifyChannel(options: {
   readonly rootDir: string;
@@ -482,22 +506,17 @@ export async function runVerifyChannel(options: {
   const ca = options.caCertPath !== undefined ? fs.readFileSync(options.caCertPath) : undefined;
   const reports: ChannelCheckReport[] = [];
   if (options.kind === "launcher" || options.kind === "all") {
-    const defaultLauncher = "https://github.com/AlphaPhone/alpha/releases/download/app-stable-alphacompute/alpha-update-stable.json";
     reports.push(await verifyLauncherChannel({
       rootDir: options.rootDir,
-      manifestUrl: options.kind === "launcher" && options.manifestUrlOverride ? options.manifestUrlOverride : defaultLauncher,
+      manifestUrl: options.kind === "launcher" && options.manifestUrlOverride ? options.manifestUrlOverride : launcherManifestUrl,
       download: options.download,
       ca,
     }));
   }
   if (options.kind === "os" || options.kind === "all") {
-    const enrollment = loadJsonObject(path.join(options.rootDir, "apps/app/aosp/pilot-system-update-enrollment.json"));
-    const defaultOs = typeof enrollment?.manifestUrl === "string"
-      ? enrollment.manifestUrl
-      : "https://github.com/AlphaPhone/alpha/releases/download/os-pilot/alpha-os-update.json";
     reports.push(await verifyOsChannel({
       rootDir: options.rootDir,
-      manifestUrl: options.kind === "os" && options.manifestUrlOverride ? options.manifestUrlOverride : defaultOs,
+      manifestUrl: options.kind === "os" && options.manifestUrlOverride ? options.manifestUrlOverride : osManifestUrl(options.rootDir),
       download: options.download,
       ca,
     }));

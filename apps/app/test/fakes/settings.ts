@@ -1,5 +1,5 @@
 // spec/app/settings/index.md, "Story: Find a setting and come back"
-import type { DataResetPlugin, AndroidRoleStatus, ElizaPasswordsPlugin, ListenerStatus, PasswordEditorInput, PasswordEntrySummary, PasswordsStatus, LaunchTarget, LauncherAppsChange, MirrorChoice, MirrorHistoryRow, MirrorPolicyChange, MirrorStatus, NativeCrashEntry, SystemFacts, SystemHostPlugin, SystemPlugin, SystemSettingsPage, ApprovedJoinResult, ConnectOptions, ConnectivityResult, WiFiNetwork, WiFiPlugin } from "@elizaos/os-bridges";
+import type { DataResetPlugin, AndroidRoleStatus, ElizaPasswordsPlugin, ListenerStatus, PasswordEditorInput, PasswordEntrySummary, PasswordsStatus, LaunchTarget, LauncherAppsChange, MirrorChoice, MirrorHistoryRow, MirrorPolicyChange, MirrorStatus, NativeCrashEntry, SystemFacts, SystemHostPlugin, SystemPlugin, SystemSettingsPage, SystemVolumeStatus, ApprovedJoinResult, ConnectOptions, ConnectivityResult, WiFiNetwork, WiFiPlugin } from "@elizaos/os-bridges";
 import type { PasswordProvider, PasswordProviderAction } from "../../src/platform/systemSettings.vibe";
 import type { PermissionState } from "@capacitor/core";
 import type { LauncherScene } from "./launcher.ts";
@@ -26,6 +26,10 @@ export interface ListenerScene {
 /** What the fake phone holds for Settings, and how it behaves; a journey changes it between steps. */
 export interface SettingsScene {
   facts: SystemFacts;
+  /** Android's audio streams, each at its own level; a volume asked for is clamped to the stream, and an alarm stays audible, as `AudioManager` keeps them. */
+  volumes: SystemVolumeStatus[];
+  /** Each level Alpha asked Android for, oldest first. */
+  readonly volumeAsks: Array<{ stream: string; volume: number }>;
   recovery?: RecoveryScene;
   listener?: ListenerScene;
   textAsk?: { ticket: number; canReturn: boolean; returned: number[] };
@@ -83,6 +87,11 @@ export interface SettingsScene {
 export function settingsScene(): SettingsScene {
   return {
     facts: { wifiEnabled: true, mobileDataEnabled: false, locationEnabled: true, batteryPercent: 80, charging: true, interruptionFilter: "all" },
+    volumes: [
+      { stream: "music", current: 10, max: 25 }, { stream: "ring", current: 5, max: 7 }, { stream: "alarm", current: 4, max: 7 },
+      { stream: "notification", current: 5, max: 7 }, { stream: "system", current: 5, max: 7 }, { stream: "voiceCall", current: 4, max: 7 },
+    ],
+    volumeAsks: [],
     roles: [
       { role: "home", androidRole: "android.app.role.HOME", held: false, holders: ["com.android.launcher3"], available: true },
       { role: "assistant", androidRole: "android.app.role.ASSISTANT", held: false, holders: [], available: true },
@@ -137,9 +146,15 @@ export function elizaSystem(home: LauncherScene, scene: SettingsScene): Faked {
       },
       openSettings: () => page(scene, "home"),
       openNetworkSettings: () => page(scene, "network"),
-      getDeviceSettings: () => Promise.resolve({ brightness: 50, brightnessMode: "manual", canWriteSettings: false, volumes: [] }),
+      getDeviceSettings: () => Promise.resolve({ brightness: 50, brightnessMode: "manual", canWriteSettings: false, volumes: scene.volumes.map((volume) => ({ ...volume })) }),
       setScreenBrightness: () => Promise.reject(rejection("unsupported")),
-      setVolume: () => Promise.reject(rejection("unsupported")),
+      setVolume({ stream, volume }) {
+        const held = scene.volumes.find((one) => one.stream === stream);
+        if (held === undefined) return Promise.reject(rejection("unsupported"));
+        scene.volumeAsks.push({ stream, volume });
+        held.current = Math.min(held.max, Math.max(stream === "alarm" ? 1 : 0, volume));
+        return Promise.resolve({ ...held });
+      },
       setFlashlight: () => Promise.resolve({ available: false, enabled: false }),
       openWriteSettings: () => page(scene, "write-settings"),
       openDisplaySettings: () => page(scene, "display"),

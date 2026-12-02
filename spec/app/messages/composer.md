@@ -347,8 +347,11 @@ conversation open it is told none is selected. A draft with no text
 only opens a conversation, at once and with no card, as the owner asked
 ("open my messages with Sam"): the conversation of a number the owner
 wrote, or of the one number the contacts the owner named hold on the
-phone. Nothing is written into it. When no contact matches, or the
-matches hold several numbers, nothing opens and the agent is told which.
+phone, or, when they hold several, of the one of them the phone already
+has a conversation with alone. Nothing is written into it. When no
+contact matches, or the matches hold several numbers and the phone has
+such a conversation with none or more than one of them, nothing opens
+and the agent is told which.
 
 ```quint
 pure def canAgentDrafted(c: Composer, thread: int): bool = c.thread > 0 and thread == c.thread

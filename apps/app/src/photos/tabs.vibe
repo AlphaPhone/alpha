@@ -1,0 +1,34 @@
+// spec/agent/index.md, "The launch names Home and every Alpha app but Notes and Browser as a view the agent may show, by the id the phone opens it by"; spec/app/photos/index.md, "Switching between Library and Albums lists the new tab afresh and ends the selection"
+import * as Library from "../../gen/app__photos.effect.vibe"
+import * as Viewer from "../../gen/app__photos__viewer.effect.vibe"
+import { From } from "../runtime/index.vibe"
+
+/** The Photos tab each of Photos' tab views opens on, by the id the launch declares it by. */
+export const photosTabs: ReadonlyMap<string, Library.Tab> = new Map([["photo-library", "Library"], ["albums", "Albums"]])
+
+/** Shows a tab of the retained Photos area once Photos is in front, and says whether it shows. Where no Photos area is given, nothing shows. */
+export service PhotosTabs {
+  show(tab: Library.Tab): boolean!!
+  static readonly defaultValue = () => ({ show: () => succeed(false) })
+}
+
+/** Send the owner's `event` to Photos; whether its rules took it. */
+effect function stepped(event: Library.Event): boolean!!Library.Machine {
+  const machine = try Library.Machine
+  return effect { try machine.send(event, From.owner); return true } catch () => false
+}
+
+/**
+ * Show `tab` of Photos as the owner's own press of it would, once Photos shows the library unlocked, with no album
+ * open on it, and only while no photo is open over Photos and no dialog of Photos is in the owner's hands. Whether
+ * the tab shows.
+ */
+export effect function showTab(tab: Library.Tab): boolean!!(Library.Machine | Viewer.Machine) {
+  const machine = try Library.Machine
+  const now = try machine.get()
+  const found = Library.unlocked(now) ? Option.some(Option.some(now)) : try Effect.timeoutOption(Stream.runHead(Stream.filter(machine.changes, Library.unlocked)), "8 seconds")
+  const shown = Option.getOrUndefined(Option.flatten(found))
+  if (shown === undefined || (try (try Viewer.Machine).get()).open !== 0 || shown.shelf.dialog !== "NoDialog") return false
+  if (shown.tab !== tab) return try stepped({ type: "showTab", tab })
+  return shown.album === 0 || (try stepped({ type: "closeAlbum" }))
+}

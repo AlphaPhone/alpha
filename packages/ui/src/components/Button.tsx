@@ -35,6 +35,8 @@ export type ButtonProps = ComponentProps<"button"> &
     loading?: boolean;
     /** Renders the single child element with the button's styles, for a link that looks like a button. */
     asChild?: boolean;
+    /** What pressing it does that cannot be taken back: `outward` sends, calls, pays or shares, `destructive` deletes or signs out. The agent presses such a button only after the owner approves a review that names it; a `destructive` variant is destructive unless said otherwise. */
+    consequence?: "outward" | "destructive";
   };
 
 const refuse = (event: MouseEvent) => {
@@ -43,12 +45,12 @@ const refuse = (event: MouseEvent) => {
 };
 
 /** An action a person can take: 48px tall, 36px at `sm` with a 44px target. Give one without text, such as an icon, an `aria-label`. */
-export function Button({ variant, size, loading = false, asChild = false, disabled, className, children, ...props }: ButtonProps) {
+export function Button({ variant, size, loading = false, asChild = false, disabled, consequence = variant === "destructive" ? "destructive" : undefined, className, children, ...props }: ButtonProps) {
   const Comp = asChild ? Slot : "button";
   const refused = { "aria-disabled": true, onClickCapture: refuse };
   const state = asChild ? (disabled || loading) && { ...refused, tabIndex: -1 } : { disabled, ...(loading && !disabled && refused) };
   return (
-    <Comp type={asChild ? undefined : "button"} aria-busy={loading || undefined} className={cn(buttonVariants({ variant, size }), className)} {...props} {...state}>
+    <Comp type={asChild ? undefined : "button"} aria-busy={loading || undefined} data-consequence={consequence} className={cn(buttonVariants({ variant, size }), className)} {...props} {...state}>
       {loading && <Spinner size="sm" aria-hidden />}
       {loading && size === "icon" && !asChild ? null : <Slottable>{children}</Slottable>}
     </Comp>

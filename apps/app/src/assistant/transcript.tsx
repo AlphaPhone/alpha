@@ -25,6 +25,7 @@ import { shownInAskAlpha } from "../../gen/app__calendar__agent.ts";
 import { AskedRequest, asked, boundIn, filedBy } from "../calendar/asked.ts";
 import { displayNumber } from "../comms/index.vibe";
 import { handToMaps } from "../maps/handoff.ts";
+import { cardPlaceShown } from "./maps-context.vibe";
 import type { EmailDraftOffer } from "../inbox/handoff.vibe";
 import { shallow, useStore } from "../runtime/ui.tsx";
 import type { AssistantProps } from "./Assistant.tsx";
@@ -161,7 +162,7 @@ const RecordingSummaryReview = memo(function RecordingSummaryReview({ runtime, o
       {message && <p role="status" className="text-sm text-muted-foreground">{message}</p>}
     </AssistantCardFrame>}
     <Sheet open={card.state?.reviewing === true} onOpenChange={(open) => { if (!open) dismissReview(); }}>
-      <SheetContent title="Review recording summary" description={offer.source.title} actions={<>
+      <SheetContent data-screen-withheld="" title="Review recording summary" description={offer.source.title} actions={<>
         <Button variant="secondary" onClick={dismissReview}>Cancel</Button>
         <Button type="submit" form={formId} disabled={!card.can({ type: "saveToNotes" })}>Save recording summary</Button>
       </>}>
@@ -297,6 +298,7 @@ export const LiveTranscript = memo(function LiveTranscript({ runtime, messageAct
       if (opened._tag !== "Success") return;
       handToMaps(mapsCardQuery(card));
       if (mapsAction) void runtime.runPromiseExit(Effect.flatMap(ShellMachine, (machine) => machine.send(mapsAction)));
+      void runtime.runPromiseExit(cardPlaceShown(card));
     });
   }, [mapsAction, runtime, sendChats]);
   // spec/app/maps/index.md, "Story: Let the agent help with Maps"; spec/app/assistant/chats.md, "A question of Alpha's is answered once, and again only when its answer could not be sent"
@@ -345,7 +347,7 @@ export const LiveTranscript = memo(function LiveTranscript({ runtime, messageAct
   const told = turnOf(talking, seen.label, replyWords !== "", writingNow);
   const status = writing.unsettled && (told === "checking" || told === "lookLater") ? undefined : told;
   // spec/app/assistant/reply.md, "A failed reply offers the fix the agent named, and a limit reached shows its live wait, never sending the message again"; spec/app/assistant/reply.md, "Out of funds is refused before any output, is never spoken, and offers only Manage plan"
-  const mediaCards = seen.media.filter((card) => !talking.context.sensitive && card.conversation === shown.chosen && card.revision === talking.context.revision).map((card) => ({
+  const mediaCards = seen.media.filter((card) => !talking.context.sensitive && card.asked !== true && card.conversation === shown.chosen && card.revision === talking.context.revision).map((card) => ({
     id: `media ${card.id}`, author: "alpha" as const, text: "", children: <DeviceReview runtime={runtime} card={card} />,
   }));
   // spec/app/calendar/agent.md, "The card shows in Ask Alpha too, under the reply that filed its request, typed or spoken"

@@ -5,7 +5,8 @@ battery, sound, Alpha's alerts and their channels, whether location is on,
 the storage used, each access Alpha holds, the Home and Assistant roles, and the versions of
 Alpha and Android. Alpha cannot change any of them here. It reads them,
 says what the phone reported, and hands over to Android's own settings for
-the rest ([Android](./android.md)). The one request it makes is Set as
+the rest ([Android](./android.md)). A volume alone is changed from Ask
+Alpha, as a step the owner asked the agent for. The one request it makes is Set as
 Home. Asking for an access is the access walkthrough's, in the startup
 area ([Settings](./index.md)).
 
@@ -600,4 +601,60 @@ pure def providerExtra(install: ProviderInstall): ProviderExtra =
 pure def lawUnverifiedProviderOffersNoLaunch(install: ProviderInstall): bool =
   (providerExtra(install) == OpenProvider iff install == ProviderInstalled)
     and (providerExtra(install) == InstallProvider iff install == ProviderAbsent)
+```
+
+## Story: Ask Alpha to change a volume
+
+> As the owner, I want to tell Ask Alpha to turn the media, ring or alarm
+> volume up or down, to its maximum, or off and on again, and to be told the
+> level Android applied.
+
+### A volume step is taken on the stream's own levels, stays within them, and an unmute brings back the level it had
+
+Android counts each stream in its own levels, from zero to the stream's
+most. Ask Alpha names a step (to maximum, up, down, mute or unmute) or a
+percentage; Alpha turns either into one of the stream's levels and asks
+Android for it. A step up or down moves about a seventh of the stream, and at
+least one level. Mute asks for zero and keeps the level the stream had, so
+unmute brings it back; an unmute with nothing kept asks for half the stream,
+and an unmute of a stream that is already audible changes nothing. What
+Alpha then says and reports to the agent is the level Android read back,
+as a percentage of the stream, never the level asked: Android keeps an
+alarm audible, so a muted alarm reads back its lowest level and not zero.
+
+```quint
+type VolumeStep = ToMaximum | TurnUp | TurnDown | MuteStream | UnmuteStream
+
+pure def within(level: int, most: int): int = if (level < 0) 0 else if (level > most) most else level
+
+pure def stride(most: int): int = if (most < 7) 1 else most / 7
+
+pure def levelAfter(asked: VolumeStep, level: int, most: int, kept: int): int = match asked {
+  | ToMaximum => most
+  | TurnUp => within(level + stride(most), most)
+  | TurnDown => within(level - stride(most), most)
+  | MuteStream => 0
+  | UnmuteStream => if (level > 0) within(level, most) else if (kept > 0) within(kept, most) else within((most + 1) / 2, most)
+}
+
+pure def levelOfPercent(percent: int, most: int): int = within((percent * most + 50) / 100, most)
+
+pure def percentOfLevel(level: int, most: int): int = if (most <= 0) 0 else within((level * 100 + most / 2) / most, 100)
+
+pure val levelValues = Set(0, 1, 4, 7, 25)
+pure val mostValues = Set(0, 1, 7, 25)
+pure val keptValues = Set(0, 3, 30)
+pure val percentValues = Set(0, 1, 50, 99, 100)
+
+pure def lawAVolumeStepStaysWithinTheStream(asked: VolumeStep, level: int, most: int, kept: int): bool =
+  most >= 0 implies (levelAfter(asked, level, most, kept) >= 0 and levelAfter(asked, level, most, kept) <= most)
+
+pure def lawMuteAsksForZeroAndMaximumForTheStreamsMost(level: int, most: int, kept: int): bool =
+  levelAfter(MuteStream, level, most, kept) == 0 and levelAfter(ToMaximum, level, most, kept) == most
+
+pure def lawAnUnmuteOfAnAudibleStreamChangesNothing(level: int, most: int, kept: int): bool =
+  (level > 0 and level <= most) implies levelAfter(UnmuteStream, level, most, kept) == level
+
+pure def lawAPercentageIsALevelOfTheStream(percent: int, most: int): bool =
+  most >= 0 implies (levelOfPercent(percent, most) >= 0 and levelOfPercent(percent, most) <= most)
 ```

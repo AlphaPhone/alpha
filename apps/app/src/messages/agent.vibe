@@ -9,7 +9,7 @@ import { Machine as Shell, showing } from "../../gen/app__shell.effect.vibe"
 import { Device } from "../platform/index.vibe"
 import { type Telephony, telephony } from "../platform/index.vibe"
 import { contained } from "../runtime/index.vibe"
-import { currentPhoneContact, phoneContactChoices, pickPhoneContact, type ReviewedPhoneContact } from "../comms/index.vibe"
+import { currentPhoneContact, phoneContactChoices, pickPhoneContact, sameNumber, type ReviewedPhoneContact } from "../comms/index.vibe"
 import { Drafts, offerMessageDraft } from "./composer.vibe"
 import { Conversations, Inbox } from "./messages.vibe"
 
@@ -183,15 +183,26 @@ function conversationAnswer(operation: SmsCompose, status: ConversationStatus): 
   return status === "opened" ? { kind: "applied", result } : { ...refused, result }
 }
 
-/** The one number the contacts or existing SMS threads named `query` hold on this phone, or why there is not exactly one. */
-effect function namedNumber(query: string): (DraftDestination | { readonly status: ConversationStatus })!!Telephony {
+/** Of `numbers`, the ones this phone's recent conversations hold a one-person conversation with. */
+effect function talkedWith(numbers: ReadonlyArray<string>): ReadonlyArray<string>!!Telephony {
+  const page = telephony("recent conversations", (client) => client.messages.threadPage()) catch () => undefined
+  if (page === undefined) return []
+  const sole = page.rows.flatMap((row) => ("incomplete" in row || row.addresses.length !== 1 ? [] : row.addresses))
+  return numbers.filter((number) => sole.some((address) => sameNumber(address, number)))
+}
+
+/** The one number the contacts or existing SMS threads named `query` hold on this phone, or, when they hold several, the one of them this phone already has a conversation with; otherwise why there is not exactly one. */
+export effect function namedNumber(query: string): (DraftDestination | { readonly status: ConversationStatus })!!Telephony {
   const access = telephony("open", (client) => client.contacts.open()) catch () => undefined
   if (access?.available !== true || !access.readable) return { status: "unavailable" }
   const found = try phoneContactChoices(query, true)
   if (found.tag !== "Choices") return { status: found.tag === "Unavailable" ? (found.status ?? "not-found") : "unavailable" }
-  const [first] = found.options
-  if (first === undefined || found.more || found.options.some((option) => option.number !== first.number)) return { status: "ambiguous" }
-  const picked = try pickPhoneContact(query, first)
+  const numbers = [...new Set(found.options.map((option) => option.number))]
+  const talked = numbers.length > 1 && !found.more ? try talkedWith(numbers) : []
+  const only = numbers.length === 1 && !found.more ? numbers[0] : talked.length === 1 ? talked[0] : undefined
+  const chosen = found.options.find((option) => option.number === only)
+  if (chosen === undefined) return { status: "ambiguous" }
+  const picked = try pickPhoneContact(query, chosen)
   if (picked.tag !== "Exact") return { status: "unavailable" }
   return picked.selected.source === "thread"
     ? { number: picked.selected.number, provider: picked.selected.contact }

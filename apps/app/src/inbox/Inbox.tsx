@@ -33,7 +33,6 @@ import type { Machine as Preferences } from "../../gen/app__settings__preference
 import { useMachine as usePreferences } from "../../gen/app__settings__preferences.react.ts";
 import { loadsImages } from "../../gen/app__settings__preferences.ts";
 import type { Alpha } from "../runtime/ui.tsx";
-import { OwnerReauthDialog } from "../account/OwnerReauthDialog.tsx";
 import { openInboxAccount } from "../account/profile.vibe";
 import { shallow, useTimed } from "../runtime/ui.tsx";
 import type { Cloud } from "../platform/index.vibe";
@@ -500,24 +499,6 @@ function useInboxPaneFocus({ readerOpen, split, covered }: { readerOpen: boolean
   return { lastPaneRef, openingRowRef, listPaneRef, readerPaneRef };
 }
 
-/** Owner confirmation dialog shown when the phone needs a fresh session before opening Google OAuth consent. */
-function MailReauthDialog({ runtime }: { runtime: Runtime }) {
-  const signIn = runtime.runSync(MailSignIn);
-  const subscribe = useCallback((listener: () => void) => signIn.subscribeReauth(listener), [signIn]);
-  const snapshot = useCallback(() => signIn.reauthSnapshot(), [signIn]);
-  const reauth = useSyncExternalStore(subscribe, snapshot, snapshot);
-  return (
-    <OwnerReauthDialog
-      reauth={reauth}
-      target="Gmail"
-      onVerify={(entered, factor) => { void runtime.runPromise(signIn.verifyReauth(entered, factor)); }}
-      onSendSms={() => { void runtime.runPromise(signIn.sendReauthSms()); }}
-      onResend={() => { void runtime.runPromise(signIn.resendReauth()); }}
-      onCancel={() => { void runtime.runPromise(signIn.cancelReauth()); }}
-    />
-  );
-}
-
 /**
  * Inbox: the list of the account, folder and search chosen, saved on the phone while Gmail cannot be reached, and the
  * message opened from it, with the review and Undo of a change. Each control is offered exactly when its machine takes
@@ -749,7 +730,6 @@ export function Inbox({ runtime, alpha }: InboxProps & { alpha: Alpha }) {
       <Suggested runtime={runtime} />
       <EarlierSend runtime={runtime} />
       <ChangeReview runtime={runtime} list={state} cards={cards} selecting={selecting} />
-      <MailReauthDialog runtime={runtime} />
     </>
   );
 }

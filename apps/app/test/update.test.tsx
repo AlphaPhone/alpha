@@ -75,7 +75,7 @@ describe("Updates", () => {
     const world = phoneWith([release(121, { notes: "Fixes the clock." }), release(122, { signerSha256: "d".repeat(64) })]);
     world.update.permission = "permission-required";
     const { alpha } = await open(world);
-    // spec/app/update/index.md, "Alpha checks on its own only while on screen, when a check is due, and never during another check or an install": the first check runs at once.
+    // spec/app/update/index.md, "Alpha checks on its own only while on screen, once the phone has reported its signing root, when a check is due, and never during another check or an install": the first check runs at once.
     await until(alpha, alpha.runtime, Updates.Machine, (s) => s.checked === "Fine" && s.installed === 120);
     // spec/app/update/index.md, "Of a complete manifest, Alpha keeps only the well-formed launcher release signed by the phone's own signing root"
     expect((await updatesOf(alpha)).offer.release.version).toBe(121);
@@ -108,6 +108,12 @@ describe("Updates", () => {
     expect(world.update.installs).toEqual([{ apkUrl: "https://releases.alphacompute.cc/alpha-121.apk", sha256: apk, sizeBytes: 4096, versionCode: 121 }]);
     // spec/app/update/index.md, "After Install update, Settings says whether Android took the update, the offer is gone, Android's permission is missing, or it could not start"
     expect(document.body.textContent).toContain("Android is installing the update.");
+    // spec/app/update/index.md, "An install Android took is not started again automatically before a new check": back at rest on Home, Alpha hands Android nothing more.
+    await alpha.back();
+    await alpha.back();
+    await until(alpha, alpha.runtime, Updates.Machine, (s) => s.activity.home && !s.activity.open);
+    await later(alpha, 60_000);
+    expect(world.update.installs.length).toBe(1);
   });
 
   it("Install update that Android refuses says why at once (spec/app/update/index.md, \"Story: Install an update\")", async () => {
@@ -190,6 +196,10 @@ describe("Updates", () => {
     // spec/app/update/index.md, "A version name is shown only when it has 1 to 64 characters, and notes only when they have at most 500": a name with a control character counts as none.
     expect(await checking(release(122, { versionName: "1.122\u0007" }))).toMatchObject({ note: "Ready", offer: { release: { version: 122, name: 0, versionName: "" } } });
     expect([document.body.textContent?.includes("Version 1.122"), document.body.textContent?.includes("122")]).toEqual([false, true]);
+    // spec/app/update/index.md, "Alpha notes the newest launcher release a complete manifest offers builds signed by another root"; spec/app/update/index.md, "After a check from Settings, the status row says what it found": a newer release signed by another key is not offered, and Settings says why.
+    expect(await checking(release(123, { signerSha256: "d".repeat(64) }))).toMatchObject({ note: "NothingNew", others: 123, offer: { release: { version: 0 } } });
+    expect([document.body.textContent?.includes("signed with a different key than this build of Alpha"), button("Install update")]).toEqual([true, undefined]);
+    expect(await checking(release(122))).toMatchObject({ note: "Ready", others: 0, offer: { release: { version: 122 } } });
     // spec/app/update/index.md, "Every check and every install ends, so Settings never waits on one for ever": a check the channel never answers is unreadable after a minute.
     world.update.checkHeld = new Promise<void>(() => {});
     const before = world.update.checks.length;
@@ -247,7 +257,7 @@ describe("Updates", () => {
     await first.close();
     world.now += 60_000;
     const { alpha } = await open(world);
-    // spec/app/update/index.md, "A restart keeps the installed version, the signing root, the saved offer, the last check, the failed checks and the deferrals, and forgets the permission, the owner's activity, a check or install under way, and the note"
+    // spec/app/update/index.md, "A restart keeps the saved offer, the last check, the failed checks and the deferrals, reads the installed version, the signing root and the permission again, and forgets the owner's activity, a check or install under way, the note and what the channel offered other builds"
     await until(alpha, alpha.runtime, Updates.Machine, (s) => s.installed === 120 && s.permission === "Required");
     expect([(await updatesOf(alpha)).offer.release.version, world.update.checks.length]).toEqual([121, 1]);
   });
@@ -265,7 +275,7 @@ describe("Updates", () => {
     expect(world.update.installs).toEqual([{ apkUrl: "https://releases.alphacompute.cc/alpha-121.apk", sha256: apk, sizeBytes: 4096, versionCode: 121, automatic: true, manifestSha256: manifestDigest }]);
   });
 
-  it('Coming Home while the scheduler reads its clock starts the due check (spec/app/update/index.md, "Alpha checks on its own only while on screen, when a check is due, and never during another check or an install")', async () => {
+  it('Coming Home while the scheduler reads its clock starts the due check (spec/app/update/index.md, "Alpha checks on its own only while on screen, once the phone has reported its signing root, when a check is due, and never during another check or an install")', async () => {
     const checking = await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
       const updates = yield* Updates.Machine;
       const reading = yield* Deferred.make<void>();
@@ -279,6 +289,7 @@ describe("Updates", () => {
         now: () => now, latest: () => Effect.succeed(1000), until: () => Effect.never,
       }));
       yield* Deferred.await(reading);
+      yield* updates.send({ type: "observePhone", installed: 120, signer: 1, permission: "Supported" });
       yield* updates.send({ type: "show", visible: true });
       yield* Deferred.succeed(released, undefined);
       const due = Stream.runHead(Stream.filter(updates.changes, (state) => state.check.status === "Loading"));
@@ -348,9 +359,13 @@ describe("Updates", () => {
     const { alpha } = await open(world);
     await until(alpha, alpha.runtime, Page.Machine, (s) => s.mount === "Mounted");
     await until(alpha, alpha.runtime, Updates.Machine, (s) => !s.installing && world.update.installs.length === 1);
+    // spec/app/update/index.md, "A page lets a hands-off update go ahead while the owner is idle with no call and normal audio, on screen or asleep": asleep on Home, the page lets Android's background update go ahead.
+    await seen(false);
     world.update.state = { pending: true, phase: "preparing", activationId: "a9", bridgeId: "b9", automatic: true };
     tell(world.update, "alphaUpdateReady");
     await until(alpha, alpha.runtime, Page.Machine, (s) => s.reply === "Readied");
+    expect(world.update.answers).toEqual([{ activationId: "a9", ready: true }]);
+    await seen(true);
     world.update.state = { ...world.update.state, phase: "paused", canContinue: true };
     await later(alpha, 1_000);
     await until(alpha, alpha.runtime, Page.Machine, (s) => s.canContinue);

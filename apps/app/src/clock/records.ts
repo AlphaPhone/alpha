@@ -1,7 +1,9 @@
 // spec/app/clock/alarms.md, "Story: Manage my alarms"; spec/app/clock/timers.md, "Story: Run multiple countdown timers"
 import type { ClockSound } from "@repo/launcher-records";
 import { Option, Schema } from "effect";
+import { initial as stopwatchInitial } from "../../gen/app__clock__stopwatch.ts";
 import { remembered } from "../../gen/kit__merge.ts";
+import { shownOf } from "./shown.ts";
 import { createShelf } from "../runtime/store.ts";
 
 const ClockSoundSchema = Schema.Literals(["radar", "chime", "pulse", "gentle", "classic"]);
@@ -45,6 +47,16 @@ export interface TimerMeta {
   readonly updatedAtMs: number;
 }
 
+/** The stamp the stopwatch was last sent or taken with, and the stopwatch it was given to, as its fingerprint. */
+export interface StopwatchStamp {
+  readonly revision: number;
+  readonly updatedAtMs: number;
+  readonly shown: string;
+}
+
+/** The stamp of a stopwatch never sent or taken: revision 0 on the reset stopwatch, so any stopwatch the agent was given supersedes it. */
+export const freshStopwatchStamp: StopwatchStamp = { revision: 0, updatedAtMs: 0, shown: shownOf(stopwatchInitial) };
+
 /** External store snapshot consumed by React via `useSyncExternalStore`. */
 export interface ClockMetaState {
   readonly alarms: ReadonlyMap<number, AlarmMeta>;
@@ -57,6 +69,7 @@ export interface ClockMetaState {
   readonly hour24: boolean;
   readonly dirty: boolean;
   readonly localSeq: number;
+  readonly stopwatchStamp: StopwatchStamp;
 }
 
 interface PersistedMeta {
@@ -68,6 +81,7 @@ interface PersistedMeta {
   readonly pendingTimerIds: ReadonlyArray<string>;
   readonly version: number;
   readonly dirty: boolean;
+  readonly stopwatchStamp: StopwatchStamp;
 }
 
 const PersistedAlarmEntrySchema = Schema.Tuple([
@@ -99,6 +113,7 @@ const PersistedMetaSchema = Schema.fromJsonString(
     pendingTimerIds: Schema.optionalKey(Schema.Array(Schema.String)),
     version: Schema.optionalKey(Schema.Finite),
     dirty: Schema.optionalKey(Schema.Boolean),
+    stopwatchStamp: Schema.optionalKey(Schema.Struct({ revision: Schema.Finite, updatedAtMs: Schema.Finite, shown: Schema.String })),
   }),
 );
 
@@ -155,6 +170,7 @@ export function emptyClockMeta(hour24 = false): ClockMetaState {
     hour24,
     dirty: false,
     localSeq: 0,
+    stopwatchStamp: freshStopwatchStamp,
   };
 }
 
@@ -194,6 +210,8 @@ export interface ClockRecordsStore {
   readonly acknowledge: (seq: number, alarmIds: readonly string[], timerIds: readonly string[], held: string | undefined) => void;
   /** @throws {never} */
   readonly localSeq: () => number;
+  /** @throws {never} */
+  readonly setStopwatchStamp: (stamp: StopwatchStamp) => void;
   /** @throws {never} */
   readonly setVersion: (version: number) => void;
   /** @throws {never} */
@@ -318,6 +336,9 @@ export function createClockRecords(initialHour24 = false): ClockRecordsStore {
       shelf.set({ ...state, pendingAlarmIds, pendingTimerIds, dirty });
     },
     localSeq: (): number => shelf.get().localSeq,
+    setStopwatchStamp: (stopwatchStamp: StopwatchStamp): void => {
+      shelf.set({ ...shelf.get(), stopwatchStamp });
+    },
     setVersion: (version: number): void => {
       const state = shelf.get();
       if (version <= state.version) return;
@@ -348,6 +369,7 @@ export function createClockRecords(initialHour24 = false): ClockRecordsStore {
         pendingTimerIds: state.pendingTimerIds,
         version: state.version,
         dirty: state.dirty,
+        stopwatchStamp: state.stopwatchStamp,
       };
       return JSON.stringify(payload);
     },
@@ -385,6 +407,7 @@ export function createClockRecords(initialHour24 = false): ClockRecordsStore {
         pendingTimerIds: remembered([...(parsed.pendingTimerIds ?? (parsed.dirty ? parsed.deletedTimerIds : []) ?? [])], []),
         version: parsed.version !== undefined && parsed.version >= 0 ? Math.floor(parsed.version) : 0,
         dirty: parsed.dirty ?? false,
+        stopwatchStamp: parsed.stopwatchStamp ?? freshStopwatchStamp,
       });
     },
   };

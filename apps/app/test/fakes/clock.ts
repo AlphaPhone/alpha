@@ -80,6 +80,7 @@ interface Revised extends Stamp {
 
 interface ClockLists<A extends Revised, T extends Revised, W, S extends Stamp = ClockStopwatchRecord> {
   readonly version: number;
+  readonly stopwatch?: S;
   readonly alarms: readonly A[];
   readonly timers: readonly T[];
   readonly world: readonly W[];
@@ -118,6 +119,7 @@ export function syncedClock<A extends Revised, T extends Revised, W, S extends S
     ...(stopwatch === undefined ? {} : { stopwatch }),
     deletedAlarmIds: remembered([...current.deletedAlarmIds], [...(incoming.deletedAlarmIds ?? [])]),
     deletedTimerIds: remembered([...current.deletedTimerIds], [...(incoming.deletedTimerIds ?? [])]),
+    ...(stopwatch === undefined ? {} : { stopwatch }),
   };
 }
 

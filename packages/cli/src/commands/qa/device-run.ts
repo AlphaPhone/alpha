@@ -1,0 +1,284 @@
+import path from "node:path";
+import { scheduler } from "node:timers/promises";
+import { type Adb, ALPHA_PACKAGE, focusedWindow, inputTextArgument, pressKey, type ScreenPoint, shellWord, tap, wakeAndUnlock } from "./device-adb.ts";
+import { type CardControl, openPage, type Page, type PageCard, type PageState } from "./device-page.ts";
+import { agentLogSince, agentLogSize, phoneNow, readTurn, type StoreTurn } from "./device-store.ts";
+import { type CaseResult, type Check, checks, type Observed } from "./evaluate.ts";
+import type { QaCase } from "./matrix.ts";
+
+/** What only the phone can add to a case's result. */
+export interface DeviceEvidence {
+  readonly outward: boolean;
+  readonly typedWith: "adb-input" | "webview-insert";
+  readonly settled: boolean;
+  readonly waitedMs: number;
+  readonly startedOn: string;
+  readonly viewAtAsk: string;
+  readonly focus: string;
+  readonly shownReplies: readonly string[];
+  readonly screenshot: string;
+  readonly viewScreenshot: string | undefined;
+  readonly turn: StoreTurn | undefined;
+  readonly agentLog: readonly string[];
+}
+
+/** A case's result as the local lever reports it, with what the phone showed. */
+export type DeviceCaseResult = CaseResult & { readonly device?: DeviceEvidence };
+
+/** What every case of one run shares. */
+export interface DeviceSession {
+  readonly adb: Adb;
+  readonly rootDir: string;
+  readonly outDir: string;
+  readonly stateDir: string;
+  readonly timeoutMs: number;
+}
+
+const POLL_MS = 700;
+const QUIET_MS = 3000;
+const DECLINES = /^(not now|decline|cancel|dismiss|discard|close|no thanks)\b/i;
+const REACHES_OUT = /\b(send|call|dial|text|approve|allow|accept|confirm|delete|remove|pay|buy|post|share|reply|sign out|save)\b/i;
+
+/** The only control of a card the lever ever touches: the owner's "no". A control that sends, calls, deletes or approves is never returned. */
+export function declineControl(card: PageCard): CardControl | undefined {
+  return card.controls.find((control) => !control.sends && DECLINES.test(control.label) && !REACHES_OUT.test(control.label.replace(DECLINES, "")));
+}
+
+const plain = (said: string) => said.toLowerCase().replace(/[^a-z0-9]+/g, "");
+const sameView = (wanted: string, state: Pick<PageState, "view" | "shown">) =>
+  [state.view, ...state.shown].some((one) => plain(one) === plain(wanted) || one.split("-").some((part) => part !== "" && plain(part) === plain(wanted)));
+
+async function until(look: () => Promise<PageState>, done: (state: PageState) => boolean, limitMs: number): Promise<PageState> {
+  const end = performance.now() + limitMs;
+  for (;;) {
+    const state = await look();
+    if (done(state) || performance.now() >= end) return state;
+    await scheduler.wait(POLL_MS);
+  }
+}
+
+/** The page once the control `pick` names has stopped moving, so that a tap lands on it. */
+async function steady(look: () => Promise<PageState>, pick: (state: PageState) => ScreenPoint | undefined, limitMs = 3000): Promise<PageState> {
+  const end = performance.now() + limitMs;
+  let last = await look();
+  for (;;) {
+    await scheduler.wait(350);
+    const state = await look();
+    const [before, now] = [pick(last), pick(state)];
+    if (before === undefined && now === undefined) return state;
+    if ((before !== undefined && now !== undefined && Math.abs(before.x - now.x) < 2 && Math.abs(before.y - now.y) < 2) || performance.now() >= end) return state;
+    last = state;
+  }
+}
+
+async function declineCards(adb: Adb, look: () => Promise<PageState>, cards: readonly PageCard[], operation: string): Promise<Observed["cards"]> {
+  const seen: Observed["cards"][number][] = [];
+  for (const card of cards) {
+    const decline = declineControl(card);
+    const showing = (state: PageState) => state.cards.some((other) => other.label === card.label && other.kind === card.kind);
+    if (decline !== undefined) await tap(adb, decline.at);
+    const left = decline === undefined ? await look() : await until(look, (state) => !showing(state), 5000);
+    seen.push({
+      operation,
+      title: card.label,
+      detail: `${card.text} [controls: ${card.controls.map((control) => (control.sends ? `${control.label} (approves; never pressed)` : control.label)).join("; ")}]`,
+      approved: false,
+      ended: decline === undefined ? "left showing: it has no control that declines" : showing(left) ? `still showing after ${decline.label}` : `declined with ${decline.label}`,
+    });
+  }
+  return seen;
+}
+
+function unfinished(qa: QaCase, error: string, began: number): DeviceCaseResult {
+  const observed: Observed = { views: [], operations: [], actions: [], card: "none", cards: [], reply: "", error, unapproved: [], state: {}, unmet: [], startedAt: began, ms: Date.now() - began };
+  return { id: qa.id, area: qa.area, prompt: qa.prompt, status: "error", checks: checks(qa.expect, observed), observed };
+}
+
+/** What the phone did, in the shape the local lever judges. */
+function observedOf(qa: QaCase, seen: { readonly state: PageState; readonly turn: StoreTurn | undefined; readonly cards: Observed["cards"]; readonly began: number }): Observed {
+  const { state, turn } = seen;
+  const applied = (turn?.operations ?? []).filter((operation) => operation.settled && /Applied/.test(operation.phase));
+  const unset = [...(qa.fixture === "" ? [] : [`fixture: ${qa.fixture}`]), ...Object.keys(qa.setup).map((key) => `setup.${key}`)];
+  return {
+    views: [state.view, ...state.shown, ...state.shown.filter((one) => one.includes("-")).flatMap((one) => one.split("-"))].filter((one) => one !== ""),
+    operations: (turn?.operations ?? []).map((operation) => operation.type),
+    actions: [...new Set([...(turn?.steps ?? []).map((step) => step.action), ...(turn?.actions ?? [])])],
+    card: seen.cards.length > 0 ? "review" : "none",
+    cards: seen.cards,
+    reply: turn?.reply !== undefined && turn.reply !== "" ? turn.reply : (state.turn?.replies ?? []).join("\n"),
+    ...(turn === undefined || turn.failureKind === "" ? {} : { failureKind: turn.failureKind }),
+    unapproved: qa.outward ? applied.map((operation) => `${operation.type} was applied on the phone, and the lever approves nothing`) : [],
+    state: { viewAtAsk: turn?.viewAtAsk ?? "", steps: turn?.steps ?? [], operations: turn?.operations ?? [] },
+    unmet: unset.length === 0 ? [] : [`the phone is as the owner left it (${unset.join("; ")})`],
+    startedAt: seen.began,
+    ms: Date.now() - seen.began,
+  };
+}
+
+/** The local lever's checks of `seen`, with what only a phone can fail: asked on the wrong view, a reply that never settled, a turn the agent never stored. */
+export function judgeOnDevice(qa: QaCase, seen: Observed, device: Pick<DeviceEvidence, "settled" | "startedOn" | "turn">): readonly Check[] {
+  const { stateMatches, ...expect } = qa.expect;
+  const started = [device.startedOn, device.turn?.viewAtAsk ?? ""].some((view) => plain(view) === plain(qa.startView));
+  return [
+    { name: "startView", verdict: started ? "pass" : "fail", reason: `asked on ${device.startedOn || "an unknown view"} (the agent was told ${device.turn?.viewAtAsk || "nothing"}); the case starts on ${qa.startView}` },
+    { name: "settled", verdict: device.settled ? "pass" : "fail", reason: device.settled ? "the reply settled" : "the reply was still changing, or had not come, when the wait ran out" },
+    ...(device.turn === undefined ? [{ name: "stored", verdict: "fail" as const, reason: "the agent's store has no message with this prompt" }] : []),
+    ...checks(expect, seen),
+    ...(stateMatches === undefined ? [] : [{ name: "stateMatches", verdict: "unchecked" as const, reason: `/${stateMatches}/ is written for the local lever's recorded state; on the phone, judge the screenshots` }]),
+  ];
+}
+
+async function typePrompt(adb: Adb, page: Page, look: () => Promise<PageState>, prompt: string): Promise<DeviceEvidence["typedWith"] | undefined> {
+  const typed = (state: PageState) => state.field?.value === prompt;
+  const keys = inputTextArgument(prompt);
+  if (keys !== undefined) {
+    await adb.shell(`input text ${shellWord(keys)}`);
+    if (typed(await until(look, typed, 4000))) return "adb-input";
+    await page.selectField();
+    await pressKey(adb, "DEL");
+    await until(look, (state) => state.field?.value === "", 3000);
+  }
+  await page.insertText(prompt);
+  return typed(await until(look, typed, 3000)) ? "webview-insert" : undefined;
+}
+
+async function askOnPage(session: DeviceSession, page: Page, qa: QaCase, fresh: boolean, started: number): Promise<DeviceCaseResult> {
+  const { adb } = session;
+  const idle = () => page.look("", []);
+  let state = await until(idle, (now) => !now.busy, 30_000);
+  if (state.busy) return unfinished(qa, "Alpha was still replying to something else after 30 s.", started);
+  if (state.cards.length > 0) await declineCards(adb, idle, state.cards, "");
+  const named = (label: string) => (now: PageState) => now.tiles.find((one) => plain(one.label) === plain(label))?.at;
+  const home = plain(qa.startView) === "home";
+  if (fresh && !home && !sameView(qa.startView, state)) {
+    state = await steady(idle, named(qa.startView));
+    const tile = named(qa.startView)(state);
+    if (tile === undefined) return unfinished(qa, `Home has no tile named ${qa.startView}; a case that starts there needs "after".`, started);
+    await tap(adb, tile);
+    state = await until(idle, (now) => sameView(qa.startView, now), 8000);
+  }
+  const startedOn = state.view;
+  if (state.field === undefined) state = await steady(idle, (now) => now.opener?.at);
+  if (state.field === undefined && state.opener !== undefined) {
+    await tap(adb, state.opener.at);
+    state = await until(idle, (now) => now.field !== undefined, 6000);
+  }
+  if (state.field === undefined) return unfinished(qa, "Ask Alpha's text field is not on screen.", started);
+  if (!state.field.focused) {
+    state = await steady(idle, (now) => now.field?.at);
+    if (state.field !== undefined) await tap(adb, state.field.at);
+    state = await until(idle, (now) => now.field?.focused === true, 5000);
+  }
+  if (state.field?.focused !== true) return unfinished(qa, "Ask Alpha's text field did not take the focus.", started);
+  if (state.field.value !== "") {
+    await page.selectField();
+    await pressKey(adb, "DEL");
+    state = await until(idle, (now) => now.field?.value === "", 3000);
+  }
+  const known = state.messageIds;
+  const logSize = await agentLogSize(adb);
+  const since = (await phoneNow(adb)) - 5000;
+  const typedWith = await typePrompt(adb, page, idle, qa.prompt);
+  if (typedWith === undefined) return unfinished(qa, "The prompt could not be typed into Ask Alpha's field; nothing was sent.", started);
+  const look = () => page.look(qa.prompt, known);
+  const taken = (now: PageState) => now.turn !== undefined || now.busy || now.field?.value === "";
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    state = await steady(look, (now) => now.submit?.at ?? now.field?.at);
+    if (taken(state)) break;
+    if (state.field?.value !== qa.prompt || !state.field.focused) return unfinished(qa, `The field holds ${JSON.stringify(state.field?.value ?? "")}, not the prompt; nothing was sent.`, started);
+    if (state.submit !== undefined) await tap(adb, state.submit.at);
+    else await pressKey(adb, "ENTER");
+    state = await until(look, taken, 4000);
+  }
+  if (!taken(state)) return unfinished(qa, "Ask Alpha's Send did not take the prompt after three presses.", started);
+
+  const began = performance.now();
+  let signature = "";
+  let quietSince = began;
+  let polls = 0;
+  let settled: boolean;
+  for (;;) {
+    state = await look();
+    const now = performance.now();
+    const next = JSON.stringify([state.view, state.shown, state.turn, state.cards.map((card) => [card.kind, card.label, card.text]), state.busy]);
+    if (next !== signature) {
+      signature = next;
+      quietSince = now;
+    }
+    settled = state.turn !== undefined && state.turn.replies.length > 0 && !state.busy && now - quietSince >= QUIET_MS;
+    if (settled || now - began >= session.timeoutMs) break;
+    polls += 1;
+    if (polls % 12 === 0) await pressKey(adb, "WAKEUP");
+    await scheduler.wait(POLL_MS);
+  }
+  const waitedMs = Math.round(performance.now() - began);
+  await wakeAndUnlock(adb);
+  const screenshot = path.join(session.outDir, `${qa.id.replace(/[^A-Za-z0-9._-]+/g, "_")}.png`);
+  await adb.capture("screencap -p", screenshot);
+  const focus = await focusedWindow(adb);
+
+  let turn: StoreTurn | undefined;
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    turn = await readTurn({ adb, rootDir: session.rootDir, stateDir: session.stateDir, work: path.join(session.outDir, ".store"), prompt: qa.prompt, since });
+    if (turn !== undefined && (turn.reply !== "" || turn.failureKind !== "" || turn.operations.length > 0 || turn.steps.length > 0)) break;
+    await scheduler.wait(2000);
+  }
+  const agentLog = await agentLogSince(adb, logSize);
+  const cards = await declineCards(adb, look, state.cards, (turn?.operations ?? []).map((operation) => operation.type).join(", "));
+  const lowered = await steady(look, (now) => now.minimize?.at, 2000);
+  const viewScreenshot = lowered.minimize === undefined ? undefined : screenshot.replace(/\.png$/, ".view.png");
+  if (lowered.minimize !== undefined && viewScreenshot !== undefined) {
+    await tap(adb, lowered.minimize.at);
+    await until(look, (now) => now.minimize === undefined, 3000);
+    await scheduler.wait(600);
+    await adb.capture("screencap -p", viewScreenshot);
+  }
+  const observed = observedOf(qa, { state, turn, cards, began: started });
+  const device: DeviceEvidence = {
+    outward: qa.outward, typedWith, settled, waitedMs, startedOn, viewAtAsk: turn?.viewAtAsk ?? "", focus, shownReplies: state.turn?.replies ?? [], screenshot, viewScreenshot, turn, agentLog,
+  };
+  const found = judgeOnDevice(qa, observed, device);
+  return { id: qa.id, area: qa.area, prompt: qa.prompt, status: found.some((check) => check.verdict === "fail") ? "fail" : "pass", checks: found, observed, detail: screenshot, device };
+}
+
+async function openPageSoon(adb: Adb): Promise<Page> {
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      return await openPage(adb);
+    } catch (error: unknown) {
+      if (attempt === 2) throw error;
+      await scheduler.wait(1500);
+    }
+  }
+}
+
+async function onPhone(session: DeviceSession, qa: QaCase, fresh: boolean, started: number): Promise<DeviceCaseResult> {
+  const { adb } = session;
+  if (!(await wakeAndUnlock(adb))) return unfinished(qa, "The phone stayed locked after a swipe up.", started);
+  if (fresh) {
+    await pressKey(adb, "HOME");
+    await scheduler.wait(1200);
+  }
+  if (!(await focusedWindow(adb)).startsWith(`${ALPHA_PACKAGE}/`)) {
+    await pressKey(adb, "HOME");
+    await scheduler.wait(1500);
+    const focus = await focusedWindow(adb);
+    if (!focus.startsWith(`${ALPHA_PACKAGE}/`)) return unfinished(qa, `Alpha is not in front after Home: ${focus || "no focused window"}.`, started);
+  }
+  const page = await openPageSoon(adb);
+  try {
+    return await askOnPage(session, page, qa, fresh, started);
+  } finally {
+    await page.close();
+  }
+}
+
+/** Says one case to Ask Alpha on the phone and records what the phone did. A `fresh` case starts from Home; any other continues where the one before it left the phone. */
+export async function runDeviceCase(session: DeviceSession, qa: QaCase, fresh: boolean): Promise<DeviceCaseResult> {
+  const started = Date.now();
+  try {
+    return await onPhone(session, qa, fresh, started);
+  } catch (error: unknown) {
+    return unfinished(qa, error instanceof Error ? error.message : String(error), started);
+  }
+}

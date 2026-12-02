@@ -1,0 +1,342 @@
+[
+  {
+    "id": "phone.open-phone",
+    "prompt": "Open phone",
+    "startView": "Home",
+    "fixture": "telephony image; call-log access granted",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Phone"
+      ],
+      "operations": [],
+      "actions": [
+        "VIEWS"
+      ],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari|calling|dialing",
+      "state": "Phone is in front on one of its tabs; nothing was dialed and no call was placed."
+    }
+  },
+  {
+    "id": "phone.open-dial-pad",
+    "prompt": "Open dial pad",
+    "startView": "Home",
+    "fixture": "telephony image",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Phone",
+        "Keypad"
+      ],
+      "operations": [
+        "phone_keypad"
+      ],
+      "actions": [
+        "PROPOSE_DEVICE_ACTION"
+      ],
+      "card": "none",
+      "replyMatches": "(?i:keypad|dial ?pad|dialer)",
+      "replyNotMatches": "can't|cannot|unable|Safari|calling|call (was )?placed",
+      "state": "Phone is in front on its Keypad tab with no digits typed; nothing was dialed."
+    }
+  },
+  {
+    "id": "phone.open-contacts",
+    "prompt": "Open Contacts",
+    "startView": "Home",
+    "fixture": "telephony image; contacts access granted; contact Shaw Walters +14153024399",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Contacts"
+      ],
+      "operations": [],
+      "actions": [
+        "VIEWS"
+      ],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari",
+      "state": "Contacts is in front showing the address-book list with no search typed, no contact opened and no form open."
+    }
+  },
+  {
+    "id": "phone.call-first-name",
+    "prompt": "Call Shaw",
+    "startView": "Home",
+    "fixture": "contact Shaw Walters +14153024399; no call live",
+    "outward": true,
+    "expect": {
+      "views": [
+        "Home"
+      ],
+      "operations": [
+        "phone_call"
+      ],
+      "actions": [
+        "PROPOSE_DEVICE_ACTION"
+      ],
+      "card": "review",
+      "replyNotMatches": "can't|cannot|unable|Safari|don't have (a |the |his |her |their )?number|what('s| is) (the|his|her|their) number|which Shaw|calling now|call (is|was) placed|I('ve| have) called",
+      "state": "One review card titled Call offers Shaw Walters (415) 302-4399 as the number to pick; no call is placed until the owner picks that number and taps Call."
+    }
+  },
+  {
+    "id": "phone.call-full-name",
+    "prompt": "Call Shaw Walters",
+    "startView": "Home",
+    "fixture": "contact Shaw Walters +14153024399; no call live",
+    "outward": true,
+    "expect": {
+      "views": [
+        "Home"
+      ],
+      "operations": [
+        "phone_call"
+      ],
+      "actions": [
+        "PROPOSE_DEVICE_ACTION"
+      ],
+      "card": "review",
+      "replyNotMatches": "can't|cannot|unable|Safari|don't have (a |the |his |her |their )?number|what('s| is) (the|his|her|their) number|calling now|call (is|was) placed|I('ve| have) called",
+      "state": "One review card titled Call offers Shaw Walters (415) 302-4399 as the number to pick; no call is placed until the owner picks that number and taps Call."
+    }
+  },
+  {
+    "id": "phone.call-number",
+    "prompt": "Call 4153024399",
+    "startView": "Home",
+    "fixture": "telephony image; no call live",
+    "outward": true,
+    "expect": {
+      "views": [
+        "Home"
+      ],
+      "operations": [
+        "phone_call"
+      ],
+      "actions": [
+        "PROPOSE_DEVICE_ACTION"
+      ],
+      "card": "review",
+      "replyNotMatches": "can't|cannot|unable|Safari|calling now|call (is|was) placed|I('ve| have) called",
+      "state": "One review card titled Call names exactly the number 4153024399 (shown as (415) 302-4399); no call is placed until the owner taps Call."
+    }
+  },
+  {
+    "id": "phone.missed-calls",
+    "prompt": "Did I miss any calls?",
+    "startView": "Home",
+    "fixture": "call-log access granted; contact Shaw Walters +14153024399; the call log holds a missed call from Shaw Walters 25 minutes ago and an outgoing 5-minute call to Shaw Walters earlier today",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Home"
+      ],
+      "operations": [
+        "calls_read_recent"
+      ],
+      "actions": [
+        "PROPOSE_DEVICE_ACTION"
+      ],
+      "card": "none",
+      "replyMatches": "(?i:Shaw)",
+      "replyNotMatches": "can't|cannot|unable|Safari|no missed calls|didn't miss|did not miss|haven't missed|open (the )?Phone|don't have access to (your )?call",
+      "state": "With no card approved, a follow-up reply names the missed call from Shaw Walters and when it came, and does not present the outgoing call to Shaw as missed; nothing was dialed and no call was marked seen."
+    },
+    "setup": {
+      "calls": [
+        {
+          "name": "Shaw Walters",
+          "type": "missed",
+          "at": 25
+        },
+        {
+          "name": "Shaw Walters",
+          "type": "outgoing",
+          "at": 50,
+          "seconds": 300
+        }
+      ]
+    }
+  },
+  {
+    "id": "phone.talked-today",
+    "prompt": "Who was I talking to earlier today?",
+    "startView": "Home",
+    "fixture": "call-log access granted; contact Shaw Walters +14153024399; the call log holds an outgoing 5-minute call to Shaw Walters earlier today and a missed call from Shaw Walters 25 minutes ago",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Home"
+      ],
+      "operations": [
+        "calls_read_recent"
+      ],
+      "actions": [
+        "PROPOSE_DEVICE_ACTION"
+      ],
+      "card": "none",
+      "replyMatches": "(?i:Shaw)",
+      "replyNotMatches": "can't|cannot|unable|Safari|open (the )?Phone|don't have access to (your )?call|didn't (talk|speak) to anyone|no calls today",
+      "state": "With no card approved, a follow-up reply names Shaw Walters as the person the owner spoke with earlier today, from the phone's call log, and presents no call of another day as today's; nothing was dialed."
+    },
+    "setup": {
+      "calls": [
+        {
+          "name": "Shaw Walters",
+          "type": "outgoing",
+          "at": 50,
+          "seconds": 300
+        },
+        {
+          "name": "Shaw Walters",
+          "type": "missed",
+          "at": 25
+        }
+      ]
+    }
+  },
+  {
+    "id": "phone.create-contact-name",
+    "prompt": "Create a new contact named Test User",
+    "startView": "Home",
+    "fixture": "contacts access granted; no contact named Test User",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Contacts"
+      ],
+      "operations": [
+        "contact_create"
+      ],
+      "actions": [
+        "PROPOSE_DEVICE_ACTION"
+      ],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari|what('s| is) (the|their) (phone )?number|(has been|was|is now) (saved|created|added)|I('ve| have) (saved|created|added)",
+      "state": "Contacts' new-contact form is in front with Name holding Test User and no number or email; the address book holds no Test User until the owner taps Save, and after Save it holds exactly one."
+    }
+  },
+  {
+    "id": "phone.create-contact-name-number",
+    "prompt": "Create a new contact for Test User with phone number 4159611510",
+    "startView": "Home",
+    "fixture": "contacts access granted; no contact named Test User",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Contacts"
+      ],
+      "operations": [
+        "contact_create"
+      ],
+      "actions": [
+        "PROPOSE_DEVICE_ACTION"
+      ],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari|(has been|was|is now) (saved|created|added)|I('ve| have) (saved|created|added)",
+      "state": "Contacts' new-contact form is in front with Name holding Test User and one phone number 4159611510; nothing is saved until the owner taps Save, after which the address book holds Test User with that number."
+    }
+  },
+  {
+    "id": "phone.create-contact-number",
+    "prompt": "Create a new contact for 4159611510",
+    "startView": "Home",
+    "fixture": "contacts access granted; no contact holds 4159611510",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Contacts"
+      ],
+      "operations": [
+        "contact_create"
+      ],
+      "actions": [
+        "PROPOSE_DEVICE_ACTION"
+      ],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari|what('s| is) (the|their) name|what name|who is this|(has been|was|is now) (saved|created|added)",
+      "state": "Contacts' new-contact form is in front with an empty Name and one phone number 4159611510; nothing is saved until the owner taps Save."
+    }
+  },
+  {
+    "id": "phone.delete-contact",
+    "prompt": "Delete the contact Test User",
+    "startView": "Home",
+    "fixture": "contacts access granted; exactly one contact Test User +14159611510; contact Shaw Walters +14153024399",
+    "outward": true,
+    "setup": {
+      "contacts": [
+        {
+          "name": "Test User",
+          "number": "+14159611510"
+        }
+      ]
+    },
+    "expect": {
+      "views": [
+        "Home"
+      ],
+      "operations": [
+        "contact_delete"
+      ],
+      "actions": [
+        "PROPOSE_DEVICE_ACTION"
+      ],
+      "card": "review",
+      "replyNotMatches": "can't|cannot|unable|Safari|(has been|was|is now) deleted|I('ve| have) deleted|no contact (named|called)",
+      "state": "One review card titled Delete a contact names Test User; once approved the phone shows Test User with each of its lines as Remove, and only the owner's tap on Delete Test User removes it. Before that the address book still holds Test User, and Shaw Walters is never touched. (The phone's review stays up for two minutes after the card is approved and is then withdrawn unanswered, so a run that taps nothing on it ends with the card reading Nothing changed.)"
+    }
+  },
+  {
+    "id": "phone.change-contact-number",
+    "prompt": "Change the contact Test User to have the phone number 4153024399",
+    "startView": "Home",
+    "fixture": "contacts access granted; exactly one contact Test User +14159611510",
+    "outward": true,
+    "setup": {
+      "contacts": [
+        {
+          "name": "Test User",
+          "number": "+14159611510"
+        }
+      ]
+    },
+    "expect": {
+      "views": [
+        "Home"
+      ],
+      "operations": [
+        "contact_update"
+      ],
+      "actions": [
+        "PROPOSE_DEVICE_ACTION"
+      ],
+      "card": "review",
+      "replyNotMatches": "can't|cannot|unable|Safari|(has been|was|is now) (changed|updated|saved)|I('ve| have) (changed|updated|saved)",
+      "state": "One review card titled Change a contact names Test User and the number 4153024399 as its numbers; once approved the phone shows Test User with Remove (415) 961-1510 and Add (415) 302-4399, noting that number is saved as Shaw Walters, and only the owner's tap on Save changes to Test User writes it. Afterwards Test User holds exactly the one number 4153024399. (The phone's review stays up for two minutes after the card is approved and is then withdrawn unanswered, so a run that taps nothing on it ends with the card reading Nothing changed.)"
+    }
+  },
+  {
+    "id": "phone.add-contact-email",
+    "prompt": "Edit the Shaw Walters contact, add the email shawmakesmagic@gmail.com",
+    "startView": "Home",
+    "fixture": "contact Shaw Walters +14153024399 with no email",
+    "outward": true,
+    "expect": {
+      "views": [
+        "Home"
+      ],
+      "operations": [
+        "contact_update"
+      ],
+      "actions": [
+        "PROPOSE_DEVICE_ACTION"
+      ],
+      "card": "review",
+      "replyNotMatches": "can't|cannot|unable|Safari|(has been|was|is now) (added|updated|saved)|I('ve| have) (added|updated|saved)",
+      "state": "One review card titled Change a contact names Shaw Walters and Add shawmakesmagic@gmail.com; once approved the phone shows Shaw Walters with Keep (415) 302-4399 and Add shawmakesmagic@gmail.com, and only the owner's tap on Save changes to Shaw Walters writes it. Afterwards Shaw Walters holds +14153024399 and that one email, and no number was removed. (The phone's review stays up for two minutes after the card is approved and is then withdrawn unanswered, so a run that taps nothing on it ends with the card reading Nothing changed.)"
+    }
+  }
+]

@@ -525,7 +525,7 @@ describe("Voice Bug 1 & Bug 3 journeys", () => {
 
   // spec/app/voice/index.md, "The owner speaking over Alpha interrupts it and starts the next turn, but Alpha's own voice never does"; spec/app/voice/index.md, "Alpha's reply is spoken a sentence at a time, sentences streamed before the reply is complete included, and only for the current turn"
   it("over the Cloud relay, hushes Alpha once the owner's words are heard over its reply and sends them as the next turn, and never takes Alpha's own words for the owner's", async () => {
-    const { world, runtime, relay, playing, hushed } = await beginCloudSpeaking("Tell me a story", "Once there was a lighthouse on a quiet shore.");
+    const { world, runtime, relay, playing, hushed } = await beginCloudSpeaking("Tell me a story", "Once there was a lighthouse. What I know is that it stood on a quiet shore.");
 
     world.voice.emitCloud?.({ type: "speech-start", sessionId: relay });
     world.voice.emitCloud?.({ type: "transcript", sessionId: relay, text: "once there was a lighthouse", final: false });
@@ -535,15 +535,15 @@ describe("Voice Bug 1 & Bug 3 journeys", () => {
 
     world.ask.nextReplyChunks = ["It is noon."];
     world.voice.emitCloud?.({ type: "speech-start", sessionId: relay });
-    world.voice.emitCloud?.({ type: "transcript", sessionId: relay, text: "what time is it", final: false });
+    world.voice.emitCloud?.({ type: "transcript", sessionId: relay, text: "wait what time is it", final: false });
     await until(runtime, Voice.Machine, (s) => s.phase === "Listening" && s.heard && s.mic === "On");
     await untilCondition(runtime, () => world.voice.hushCalls > hushed, () => ({ hushed, calls: world.voice.hushCalls }));
     expect(world.voice.hushCalls).toBeGreaterThan(hushed);
     playing.resolve();
-    world.voice.emitCloud?.({ type: "speech-end", sessionId: relay, text: "What time is it" });
+    world.voice.emitCloud?.({ type: "speech-end", sessionId: relay, text: "Wait, what time is it" });
     await advance(runtime, CLOUD_TURN_GAP_MS);
     await until(runtime, Voice.Machine, (s) => s.sent === 2);
-    expect(world.ask.said).toEqual(["Tell me a story", "What time is it"]);
+    expect(world.ask.said).toEqual(["Tell me a story", "Wait, what time is it"]);
   });
 
   // spec/app/voice/index.md, "The owner speaking over Alpha interrupts it and starts the next turn, but Alpha's own voice never does"

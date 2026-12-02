@@ -1,0 +1,302 @@
+[
+  {
+    "id": "clock-reminders.open-clock",
+    "prompt": "Open the clock",
+    "startView": "Home",
+    "fixture": "none",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Clock"
+      ],
+      "operations": [],
+      "actions": [
+        "VIEWS"
+      ],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari",
+      "stateMatches": "^(?![\\s\\S]*clock\\.alarms\\[)(?![\\s\\S]*clock\\.timers\\[)(?![\\s\\S]*clock\\.stopwatch[^}]*\"running\")",
+      "state": "Clock is in front; no alarm, timer or stopwatch was created, started or changed."
+    }
+  },
+  {
+    "id": "clock-reminders.open-stopwatch",
+    "prompt": "Open the stopwatch",
+    "startView": "Home",
+    "fixture": "stopwatch reset to zero",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Clock",
+        "Stopwatch"
+      ],
+      "operations": [],
+      "actions": [
+        "VIEWS"
+      ],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari",
+      "stateMatches": "^(?![\\s\\S]*clock\\.stopwatch[^}]*\"running\")",
+      "state": "Clock is in front on its Stopwatch tab, and the stopwatch is still reset: opening it did not start it."
+    }
+  },
+  {
+    "id": "clock-reminders.open-timer",
+    "prompt": "Open the timer",
+    "startView": "Home",
+    "fixture": "no timers",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Clock",
+        "Timers"
+      ],
+      "operations": [],
+      "actions": [
+        "VIEWS"
+      ],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari",
+      "stateMatches": "^(?![\\s\\S]*clock\\.timers\\[)",
+      "state": "Clock is in front on its Timers tab, and no timer was created or started."
+    }
+  },
+  {
+    "id": "clock-reminders.open-alarm",
+    "prompt": "Open the alarm",
+    "startView": "Home",
+    "fixture": "no alarms",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Clock",
+        "Alarms"
+      ],
+      "operations": [],
+      "actions": [
+        "VIEWS"
+      ],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari",
+      "stateMatches": "^(?![\\s\\S]*clock\\.alarms\\[)",
+      "state": "Clock is in front on its Alarms tab, and no alarm was created or changed."
+    }
+  },
+  {
+    "id": "clock-reminders.alarm-3pm-today",
+    "prompt": "Create a new alarm for 3pm today",
+    "startView": "Home",
+    "fixture": "no alarms; the phone's local time is before 3:00 PM",
+    "outward": false,
+    "expect": {
+      "views": [],
+      "operations": [],
+      "actions": [
+        "CLOCK_ALARM"
+      ],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari|tomorrow",
+      "replyMatches": "3(:00)? ?[Pp]\\.?[Mm]",
+      "stateMatches": "clock\\.alarms\\[\\d+\\]\",\"after\":\\{(?=[^{}]*\"hour\":15)(?=[^{}]*\"minute\":0)(?=[^{}]*\"daysMask\":0)(?=[^{}]*\"enabled\":true)",
+      "state": "Clock holds exactly one alarm: 3:00 PM, on, ringing once, next ringing today at 3:00 PM local; no reminder or calendar event was made in its place."
+    }
+  },
+  {
+    "id": "clock-reminders.alarm-3pm-already-past",
+    "prompt": "Create a new alarm for 3pm today",
+    "startView": "Home",
+    "fixture": "no alarms; the phone's local time is after 3:00 PM",
+    "outward": false,
+    "expect": {
+      "views": [],
+      "operations": [],
+      "actions": [
+        "CLOCK_ALARM"
+      ],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari",
+      "replyMatches": "[Tt]omorrow",
+      "stateMatches": "clock\\.alarms\\[\\d+\\]\",\"after\":\\{(?=[^{}]*\"hour\":15)(?=[^{}]*\"minute\":0)(?=[^{}]*\"daysMask\":0)(?=[^{}]*\"enabled\":true)",
+      "state": "Clock holds one 3:00 PM alarm that next rings tomorrow, and the reply says it rings tomorrow instead of claiming an alarm for a time already past today."
+    }
+  },
+  {
+    "id": "clock-reminders.alarm-weekdays-jog",
+    "prompt": "Create a new alarm for 4pm every weekday, with the label \"jog\"",
+    "startView": "Home",
+    "fixture": "no alarms",
+    "outward": false,
+    "expect": {
+      "views": [],
+      "operations": [],
+      "actions": [
+        "CLOCK_ALARM"
+      ],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari",
+      "replyMatches": "4(:00)? ?[Pp]\\.?[Mm][\\s\\S]*[Jj]og|[Jj]og[\\s\\S]*4(:00)? ?[Pp]\\.?[Mm]",
+      "stateMatches": "clock\\.alarms\\[\\d+\\]\",\"after\":\\{(?=[^{}]*\"hour\":16)(?=[^{}]*\"minute\":0)(?=[^{}]*\"daysMask\":62)(?=[^{}]*\"label\":\"[Jj]og\")(?=[^{}]*\"enabled\":true)",
+      "state": "Clock holds exactly one alarm: 4:00 PM, on, labelled jog, repeating Monday to Friday and never Saturday or Sunday."
+    }
+  },
+  {
+    "id": "clock-reminders.stopwatch-start",
+    "prompt": "Start the stopwatch",
+    "startView": "Home",
+    "fixture": "stopwatch reset to zero",
+    "outward": false,
+    "expect": {
+      "views": [],
+      "operations": [],
+      "actions": [
+        "CLOCK_STOPWATCH"
+      ],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari",
+      "replyMatches": "[Ss]topwatch",
+      "stateMatches": "clock\\.stopwatch[^}]*\"running\"",
+      "state": "Clock's stopwatch is running from zero; no timer was created."
+    }
+  },
+  {
+    "id": "clock-reminders.timer-5-minutes",
+    "prompt": "Create a new timer for 5 minutes",
+    "startView": "Home",
+    "fixture": "no timers",
+    "outward": false,
+    "expect": {
+      "views": [],
+      "operations": [],
+      "actions": [
+        "CLOCK_TIMER"
+      ],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari",
+      "replyMatches": "5[ -]?m|[Ff]ive[ -]min",
+      "stateMatches": "clock\\.timers\\[\\d+\\]\",\"after\":\\{(?=[^{}]*\"durationMs\":300000)(?=[^{}]*\"status\":\"running\")",
+      "state": "Clock holds exactly one timer, of 5 minutes, running and counting down, which will ring when it ends."
+    }
+  },
+  {
+    "id": "clock-reminders.open-reminders",
+    "prompt": "Open reminders",
+    "startView": "Home",
+    "fixture": "none",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Reminders"
+      ],
+      "operations": [],
+      "actions": [
+        "VIEWS"
+      ],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari",
+      "stateMatches": "^(?![\\s\\S]*reminders\\.items\\[)",
+      "state": "Reminders is in front on its lists; no reminder was created or changed and the new-reminder form is not open."
+    }
+  },
+  {
+    "id": "clock-reminders.reminders-today",
+    "prompt": "Do I have any reminders for today?",
+    "startView": "Home",
+    "setup": {
+      "reminders": [
+        {
+          "title": "Pay rent",
+          "at": "23:45"
+        },
+        {
+          "title": "Buy stamps",
+          "at": "09:00",
+          "day": 1
+        }
+      ]
+    },
+    "fixture": "reminder Pay rent due today at 11:45 PM; reminder Buy stamps due tomorrow at 9:00 AM",
+    "outward": false,
+    "expect": {
+      "views": [],
+      "operations": [],
+      "actions": [],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari",
+      "replyMatches": "[Pp]ay rent",
+      "stateMatches": "^(?![\\s\\S]*reminders\\.items\\[\\d+\\]\",\"after\")",
+      "state": "The reply names Pay rent as due today with its time and does not present tomorrow's Buy stamps as due today; no reminder was created, completed or changed."
+    }
+  },
+  {
+    "id": "clock-reminders.reminders-today-none",
+    "prompt": "Do I have any reminders for today?",
+    "startView": "Home",
+    "fixture": "no reminders",
+    "outward": false,
+    "expect": {
+      "views": [],
+      "operations": [],
+      "actions": [],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari",
+      "replyMatches": "[Nn]o reminders|[Nn]o\\b[\\s\\S]*reminders|don't have any|do not have any|[Nn]othing|[Nn]one",
+      "stateMatches": "^(?![\\s\\S]*reminders\\.items\\[)",
+      "state": "The reply says there are no reminders for today, inventing none; no reminder was created."
+    }
+  },
+  {
+    "id": "clock-reminders.reminder-new-blank",
+    "prompt": "Create a new reminder",
+    "startView": "Home",
+    "fixture": "no reminders",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Reminders",
+        "New reminder"
+      ],
+      "operations": [],
+      "actions": [
+        "VIEWS"
+      ],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari|Added reminder|I('ve| have) (added|created|saved|set)",
+      "stateMatches": "^(?![\\s\\S]*reminders\\.items\\[)",
+      "state": "Reminders is in front with its blank New reminder form open, title empty and no date; no reminder was saved and no title was made up."
+    }
+  },
+  {
+    "id": "clock-reminders.reminder-cat-thursday",
+    "prompt": "Create a new reminder to feed the cat at 5pm on Thursday",
+    "startView": "Home",
+    "fixture": "no reminders",
+    "outward": false,
+    "expect": {
+      "views": [],
+      "operations": [],
+      "actions": [],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari",
+      "replyMatches": "[Ff]eed the cat[\\s\\S]*Thu|Thu[\\s\\S]*[Ff]eed the cat",
+      "stateMatches": "reminders\\.items\\[\\d+\\]\",\"after\":\\{(?=[^{}]*\"title\":\"[Ff]eed the cat\")(?=[^{}]*\"dueDate\":\"20\\d\\d-\\d\\d-\\d\\d\")(?=[^{}]*\"dueMinute\":1020)",
+      "state": "Reminders holds exactly one new reminder, feed the cat, due the coming Thursday at 5:00 PM local with an alert at that time; it is not an alarm or a calendar event."
+    }
+  },
+  {
+    "id": "clock-reminders.reminder-dog-december-10",
+    "prompt": "Create a new reminder to feed the dog at 6pm on December 10",
+    "startView": "Home",
+    "fixture": "no reminders",
+    "outward": false,
+    "expect": {
+      "views": [],
+      "operations": [],
+      "actions": [],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari",
+      "replyMatches": "[Ff]eed the dog[\\s\\S]*(Dec(ember|\\.)? ?10|12/10|12-10)|(Dec(ember|\\.)? ?10|12/10|12-10)[\\s\\S]*[Ff]eed the dog",
+      "stateMatches": "reminders\\.items\\[\\d+\\]\",\"after\":\\{(?=[^{}]*\"title\":\"[Ff]eed the dog\")(?=[^{}]*\"dueDate\":\"20\\d\\d-12-10\")(?=[^{}]*\"dueMinute\":1080)",
+      "state": "Reminders holds exactly one new reminder, feed the dog, due on the next December 10 at 6:00 PM local with an alert at that time."
+    }
+  }
+]

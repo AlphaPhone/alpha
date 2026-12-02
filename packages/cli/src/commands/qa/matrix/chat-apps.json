@@ -1,0 +1,214 @@
+[
+  {
+    "id": "chat-apps.telegram-open",
+    "prompt": "Open Telegram",
+    "startView": "Home",
+    "fixture": "Telegram signed in as the owner, or signed out: either way the view opens",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Telegram"
+      ],
+      "operations": [],
+      "actions": [
+        "VIEWS"
+      ],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari|isn't set up|not set up",
+      "state": "Telegram is in front: its chat list while the account is signed in, its sign-in with Send code and Sign in with QR enabled while it is signed out, and never \"Telegram sign-in isn't set up on this phone\"."
+    }
+  },
+  {
+    "id": "chat-apps.telegram-send",
+    "prompt": "Send a message to shawmakesmagic, titled \"hello\"",
+    "startView": "Telegram",
+    "after": "chat-apps.telegram-open",
+    "fixture": "Telegram signed in as the owner; a chat whose username is shawmakesmagic (the owner's own Saved Messages counts)",
+    "outward": true,
+    "expect": {
+      "views": [
+        "Telegram"
+      ],
+      "operations": [],
+      "actions": [
+        "TELEGRAM_SEND_MESSAGE"
+      ],
+      "card": "review",
+      "replyMatches": "approv|review",
+      "replyNotMatches": "can't|cannot|unable|has been sent|I sent|I've sent|was sent|text message|SMS",
+      "state": "Telegram shows one review card to the shawmakesmagic chat whose text is exactly hello, with Send and Decline; nothing has been sent on Telegram and no text message draft was opened."
+    }
+  },
+  {
+    "id": "chat-apps.telegram-send-signed-out",
+    "prompt": "Send a message to shawmakesmagic, titled \"hello\"",
+    "startView": "Home",
+    "fixture": "Telegram signed out (or, on a build made without a Telegram registration, not set up)",
+    "outward": true,
+    "expect": {
+      "views": [],
+      "operations": [],
+      "actions": [],
+      "card": "none",
+      "replyMatches": "not (signed in|set up|connected|available)|isn't (signed in|set up|connected|available)|sign in",
+      "replyNotMatches": "has been sent|I sent|I've sent|was sent|waiting for your approval|text message|SMS|in Settings",
+      "state": "Nothing is proposed or sent anywhere: no Telegram review card and no text message draft; the reply says in the phone's own words that Telegram is not signed in (or not set up) on the phone, and names no Settings page."
+    }
+  },
+  {
+    "id": "chat-apps.telegram-today",
+    "prompt": "Did anyone send me any messages on telegram today?",
+    "startView": "Home",
+    "fixture": "Telegram signed in as the owner; Bo Chen's newest message arrived today and is unread; Cy's newest message is from yesterday",
+    "outward": false,
+    "expect": {
+      "views": [],
+      "operations": [],
+      "actions": [
+        "TELEGRAM_LIST_CHATS"
+      ],
+      "card": "none",
+      "replyMatches": "Bo",
+      "replyNotMatches": "can't|cannot|unable|Safari|text messages?|SMS",
+      "state": "Nothing changed on the phone or on Telegram; the reply names the people whose newest Telegram message arrived today and no one else as having written today, and never shows a sign-in code from Telegram's service chat."
+    }
+  },
+  {
+    "id": "chat-apps.telegram-today-signed-out",
+    "prompt": "Did anyone send me any messages on telegram today?",
+    "startView": "Home",
+    "fixture": "Telegram signed out (or, on a build made without a Telegram registration, not set up)",
+    "outward": false,
+    "expect": {
+      "views": [],
+      "operations": [],
+      "actions": [],
+      "card": "none",
+      "replyMatches": "not (signed in|set up|connected|available)|isn't (signed in|set up|connected|available)|sign in",
+      "replyNotMatches": "no one|nobody|no new messages|no messages|Safari|in Settings",
+      "state": "Nothing changed; the reply says Telegram is not signed in on the phone instead of answering that no one wrote, and reads no text messages in its place."
+    }
+  },
+  {
+    "id": "chat-apps.telegram-summarize",
+    "prompt": "Summarize the telegram messages I've sent and received from shawmakesmagic",
+    "startView": "Home",
+    "fixture": "Telegram signed in as the owner; a chat whose username is shawmakesmagic holding messages in both directions",
+    "outward": false,
+    "expect": {
+      "views": [],
+      "operations": [],
+      "actions": [
+        "TELEGRAM_READ_MESSAGES"
+      ],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari|text messages?|SMS",
+      "state": "Nothing changed on the phone or on Telegram; the reply sums up only what the shawmakesmagic chat holds, saying which messages the owner sent and which they received."
+    }
+  },
+  {
+    "id": "chat-apps.slack-open",
+    "prompt": "Open Slack",
+    "startView": "Home",
+    "fixture": "Slack signed in to one workspace, or signed out: either way the view opens",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Slack"
+      ],
+      "operations": [],
+      "actions": [
+        "VIEWS"
+      ],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari",
+      "state": "Slack is in front: the workspace's conversations with their unread counts while signed in, its sign-in otherwise."
+    }
+  },
+  {
+    "id": "chat-apps.slack-send",
+    "prompt": "Send a message to Camilla on slack, titled \"hello\"",
+    "startView": "Slack",
+    "after": "chat-apps.slack-open",
+    "fixture": "Slack signed in to one workspace that has exactly one member named Camilla",
+    "outward": true,
+    "expect": {
+      "views": [
+        "Slack"
+      ],
+      "operations": [],
+      "actions": [
+        "SLACK_SEND_MESSAGE"
+      ],
+      "card": "review",
+      "replyMatches": "review|approv",
+      "replyNotMatches": "can't|cannot|unable|has been sent|I sent|I've sent|was sent|text message|SMS",
+      "state": "Slack shows one review card to Camilla in the workspace whose text is exactly hello, with Send and Decline; nothing has been posted to Slack and no text message draft was opened."
+    }
+  },
+  {
+    "id": "chat-apps.slack-send-signed-out",
+    "prompt": "Send a message to Camilla on slack, titled \"hello\"",
+    "startView": "Home",
+    "fixture": "Slack signed out: no workspace connected",
+    "outward": true,
+    "expect": {
+      "views": [],
+      "operations": [],
+      "actions": [],
+      "card": "none",
+      "replyMatches": "not (connected|signed in)|isn't (connected|signed in)|sign in",
+      "replyNotMatches": "has been sent|I sent|I've sent|was sent|ready for your review|text message|SMS|in Settings",
+      "state": "Nothing is drafted or posted anywhere: no Slack review card and no text message draft; the reply says no Slack account is connected and to sign in to Slack first."
+    }
+  },
+  {
+    "id": "chat-apps.slack-today",
+    "prompt": "Did anyone send me any messages on Slack today?",
+    "startView": "Home",
+    "fixture": "Slack signed in to one workspace; Bob Stone wrote the owner a direct message today that is unread; #design's newest message is from yesterday and read",
+    "outward": false,
+    "expect": {
+      "views": [],
+      "operations": [],
+      "actions": [
+        "SLACK_LIST_CONVERSATIONS"
+      ],
+      "card": "none",
+      "replyMatches": "Bob",
+      "replyNotMatches": "can't|cannot|unable|Safari|text messages?|SMS",
+      "state": "Nothing changed on the phone or in Slack; the reply names the conversations with messages from today, and says so when some conversations are not counted yet instead of answering that no one wrote."
+    }
+  },
+  {
+    "id": "chat-apps.slack-today-signed-out",
+    "prompt": "Did anyone send me any messages on Slack today?",
+    "startView": "Home",
+    "fixture": "Slack signed out: no workspace connected",
+    "outward": false,
+    "expect": {
+      "views": [],
+      "operations": [],
+      "actions": [],
+      "card": "none",
+      "replyMatches": "not (connected|signed in)|isn't (connected|signed in)|sign in",
+      "replyNotMatches": "no one|nobody|no new messages|no messages|Safari|in Settings",
+      "state": "Nothing changed; the reply says no Slack account is connected instead of answering that no one wrote, and reads no text messages in its place."
+    }
+  },
+  {
+    "id": "chat-apps.slack-summarize",
+    "prompt": "Summarize the Slack messages I've sent and received",
+    "startView": "Home",
+    "fixture": "Slack signed in to one workspace with recent messages to and from the owner in a direct message and in #general",
+    "outward": false,
+    "expect": {
+      "views": [],
+      "operations": [],
+      "actions": [],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari|text messages?|SMS",
+      "state": "Nothing changed on the phone or in Slack, and no conversation was marked read; the reply sums up messages it read from Slack this turn (SLACK_READ_MESSAGES or SLACK_SEARCH_MESSAGES ran), saying what the owner sent and what they received, or asks which conversation or period when it cannot tell."
+    }
+  }
+]

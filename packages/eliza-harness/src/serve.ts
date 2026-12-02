@@ -29,8 +29,8 @@ const realModels = {
 
 const isNamed = (name: string): name is keyof typeof realModels => Object.hasOwn(realModels, name);
 
-/** The real model the dev server's owner talks to in place of the scripted one, where `ALPHA_DEV_MODEL` names one. */
-function realModel(): RealModel | undefined {
+/** The real model the dev server's owner, and the QA services' owner, talk to in place of the scripted one, where `ALPHA_DEV_MODEL` names one. */
+export function realModel(): RealModel | undefined {
   const name = process.env.ALPHA_DEV_MODEL ?? "";
   if (name === "") return undefined;
   if (!isNamed(name)) throw new Error(`ALPHA_DEV_MODEL names ${Object.keys(realModels).join(" or ")}, not ${name}`);

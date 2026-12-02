@@ -165,6 +165,84 @@ pure val endValues = Set(10)
 pure def lawEndingAsTheRangeStartsIsOutside(begins: int): bool = begins < 5 implies not(overlaps(begins, 5, 5, 10))
 ```
 
+## Story: Hear what is on my days, and change the event I pointed at, without a card
+
+> As the owner, I want "what's on my calendar today?" answered from my
+> phone's own calendar at once, and "change the 5pm event to 6pm" to open
+> that event's form with the change filled in, so that I never approve a
+> read I just asked for, and nothing is saved until I save it.
+
+### The days the owner asked about are read from the phone's own calendar, with titles and times alone
+
+The agent's day read (`calendar_read_day`) names a first civil day and one
+to thirty-one days. It runs with no card, as the owner's own message asked,
+and only while Alpha can be seen. The phone reads its own calendar for
+those days and tells the agent the events that fall on them, in time
+order, at most two hundred: each title and its start and end, never
+places, notes or guests, with the phone's zone and whether that is every
+event. Where Android has not let Calendar read the phone's calendar, the
+answer says so, and Ask Alpha tells the owner to give Calendar access;
+nothing asks Android for it. A read the phone could not make tells the
+agent nothing. Ask Alpha shows the agent's answer under the owner's
+message.
+
+```quint
+type DayRead = DayShared | DayNeedsAccess | DayUnavailable
+
+pure def dayRead(shown: bool, access: bool, readOk: bool): DayRead =
+  if (not(shown)) DayUnavailable
+  else if (not(access)) DayNeedsAccess
+  else if (not(readOk)) DayUnavailable
+  else DayShared
+
+pure def lawAnUnseenPhoneSharesNoDay(access: bool, readOk: bool): bool =
+  dayRead(false, access, readOk) == DayUnavailable
+
+pure def lawADayIsSharedOnlyFromAReadThePhoneGave(shown: bool, access: bool, readOk: bool): bool =
+  (dayRead(shown, access, readOk) == DayShared) iff (shown and access and readOk)
+```
+
+### A change the owner asked for opens the one event they pointed at in its form, and otherwise says why not
+
+The agent's change (`calendar_edit_local`) says how the owner pointed at an
+event (its title, its day, its start on the phone's clock) and what to
+change (a new start, day, length, title, place or notes). It runs with no
+card. Calendar reads the day given, or today, again from every source it
+may read, and looks among the events it shows: on the day given, else on
+the first day from today that has a match; starting at the time given;
+titled exactly as given where any is, else holding those words. Exactly one match that Calendar's own form
+may change opens in that form, in front beside Ask Alpha, holding the
+change as its first edit: the event keeps its day, its length and every
+other field unless the owner changed it, and an all-day event moves only
+to another day. Nothing is saved until the owner saves the form. The agent
+is told the form opened, with the event as found and as the form holds it;
+or that no event matched; that several did, with the first five; that the
+event is one Calendar's form cannot change (read-only, or one of the
+phone's that repeats or lasts all day, which Android Calendar edits); that
+another form or draft is in the way; or that Calendar may read no
+calendar. Only then, with nothing opened, does Ask Alpha show the agent's
+answer under the owner's message; a form that opened speaks for itself.
+
+```quint
+type EditForm = FormOpened | NoEventMatches | SeveralEventsMatch | EventReadOnly | DraftInTheWay | CalendarNeedsAccess
+
+pure def editForm(access: bool, draftKept: bool, matches: int, editable: bool): EditForm =
+  if (not(access)) CalendarNeedsAccess
+  else if (draftKept) DraftInTheWay
+  else if (matches == 0) NoEventMatches
+  else if (matches > 1) SeveralEventsMatch
+  else if (not(editable)) EventReadOnly
+  else FormOpened
+
+pure val matchesValues = Set(0, 1, 2)
+
+pure def lawOnlyOneChangeableMatchOpensItsForm(access: bool, draftKept: bool, matches: int, editable: bool): bool =
+  (editForm(access, draftKept, matches, editable) == FormOpened) iff (access and not(draftKept) and matches == 1 and editable)
+
+pure def lawADraftInTheWayIsNeverReplaced(access: bool, matches: int, editable: bool): bool =
+  editForm(access, true, matches, editable) != FormOpened
+```
+
 ## Story: Be told plainly what the agent was shown of an event I named
 
 > As the owner, I want the agent's reply about an event I named to say it
@@ -244,7 +322,9 @@ from the phone's own calendar, so the phone advertises it whenever the agent
 offers it, as it does the next event and range reads. A new event
 the agent proposes opens Calendar's own new-event form
 (`calendar.draft.v1`), advertised whenever the agent offers it, like the
-named target a named change needs.
+named target a named change needs. So are the day read
+(`calendar.day-read.v1`) and the form of an event the owner asked to change
+(`calendar.edit-draft.v1`).
 
 ```quint
 type Action = LocalEvent | AgendaRead | CreateOnPhone | NextRead | AvailabilityRead | NamedRead

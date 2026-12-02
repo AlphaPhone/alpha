@@ -56,8 +56,6 @@ export interface AccountScene {
   googleAccounts: FakeGoogleEntry[];
   googleConnectAuthUrl: string;
   googleConnectRedirectUrls: Array<string | undefined>;
-  googleConnectReauthRequired: boolean;
-  googleDisconnectReauthRequired: boolean;
   googleConnectStatus: number;
   googleStartFails: boolean;
   /** Whether the phone's own sign-in plugin is there: a plain browser page has none. */
@@ -200,8 +198,6 @@ export function accountScene(overrides: Partial<AccountScene> = {}): AccountScen
     ],
     googleConnectAuthUrl: "https://accounts.google.com/o/oauth2/v2/auth?state=alpha-account-test",
     googleConnectRedirectUrls: [],
-    googleConnectReauthRequired: false,
-    googleDisconnectReauthRequired: false,
     googleConnectStatus: 200,
     googleStartFails: false,
     phoneSignIn: true,
@@ -436,8 +432,6 @@ function accountPlugins(scene: AccountScene): Record<string, Faked> {
           requestCounter += 1;
           attemptCounter += 1;
           if (scene.googleReauthOutcome === "confirmed") {
-            scene.googleConnectReauthRequired = false;
-            scene.googleDisconnectReauthRequired = false;
             return Promise.resolve({ request: requestCounter, attempt: attemptCounter, verdict: "account-confirmed" });
           }
           if (scene.googleReauthOutcome === "cancelled") {
@@ -454,8 +448,6 @@ function accountPlugins(scene: AccountScene): Record<string, Faked> {
         if (!entry) return Promise.resolve({ request: requestCounter, attempt, verdict: "try-again", retry: "expired" });
         const settleConfirmed = () => {
           if (entry.reauth) {
-            scene.googleConnectReauthRequired = false;
-            scene.googleDisconnectReauthRequired = false;
             return Promise.resolve({ request: requestCounter, attempt, verdict: "account-confirmed" as const });
           }
           scene.signedIn = true;
@@ -515,12 +507,6 @@ function accountPlugins(scene: AccountScene): Record<string, Faked> {
       if (!scene.signedIn) throw rejection("sign-in-required");
       if (method === "GET" && target.startsWith("/api/v1/billing/invoices?")) {
         throw rejection("not-listed");
-      }
-      if (method === "POST" && target === "/api/v1/eliza/google/connect/initiate" && scene.googleConnectReauthRequired) {
-        throw rejection("reauth-required");
-      }
-      if (method === "POST" && target === "/api/v1/eliza/google/disconnect" && scene.googleDisconnectReauthRequired) {
-        throw rejection("reauth-required");
       }
       const response = await cloudAnswer(new Request(new URL(target, "http://cloud.phone"), {
         method,

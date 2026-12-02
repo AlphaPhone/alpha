@@ -1,0 +1,13 @@
+// spec/app/files/index.md, "The owner opens a volume, a category, a listed folder, a step of the path, or goes back to the top; a category lists exactly the files of its kind"; spec/app/files/index.md, "The top offers the Trash, which shows until the owner goes back or anywhere else"; spec/app/files/index.md, "Another area opens Files at Downloads: the Download folder of the main volume where the phone has one, else the Downloads category; the owner's own move to the top, a volume or a category ends that walk"
+
+/** A place of Files the owner asks Alpha for by name: the downloads, the main volume, the Documents category, or the Trash. */
+export type FilesPlace = "Downloads" | "AllFiles" | "Documents" | "Trash"
+
+/** The place each of Files' place views opens, by the id the launch declares it by (spec/agent/index.md, "The launch names Home and every Alpha app but Notes and Browser as a view the agent may show, by the id the phone opens it by"). */
+export const filesPlaces: ReadonlyMap<string, FilesPlace> = new Map([["downloads", "Downloads"], ["all-files", "AllFiles"], ["documents", "Documents"], ["files-trash", "Trash"]])
+
+/** Shows a place of the retained Files area once Files is in front, and says whether it shows. Where no Files area is given, nothing shows. */
+export service FilesPlaces {
+  show(place: FilesPlace): boolean!!
+  static readonly defaultValue = () => ({ show: () => succeed(false) })
+}

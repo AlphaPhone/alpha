@@ -1001,6 +1001,10 @@ const openStepsBuilder = async (alpha: Awaited<ReturnType<typeof open>>["alpha"]
     await vi.waitFor(() => expect(visible("Morning brief")).toEqual(["Morning brief"]));
     expect(fromAreas.snapshot().flows.rows).toContainEqual({ title: "Morning brief", detail: "Enabled" });
 
+    const ticketBeforePrompt = (await readList()).list.ticket;
+    await askFlow("Summarize my day every day at 10pm", [{ action: "WORKFLOW", data: { automation: { id: "prompt-1", name: "Daily summary", kind: "scheduled prompt", on: true } } }]);
+    await until(alpha, area, Listing, (state) => state.list.ticket > ticketBeforePrompt && state.list.status === "Loaded");
+
     await drawn(() => ask.runPromise(Effect.flatMap(Shell, (shell) => shell.send({ type: "goBack" }))));
     await until(alpha, ask, Shell, (state) => state.assistant === "Bar");
     await drawn(() => area.runPromise(Effect.flatMap(Listing, (machine) => machine.send({ type: "openAdd" }))));

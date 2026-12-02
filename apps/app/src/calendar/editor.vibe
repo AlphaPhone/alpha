@@ -1,5 +1,5 @@
 // spec/app/calendar/editor.md, "Story: Write an event"; spec/app/calendar/editor.md, "Story: Keep my draft through a restart"; spec/app/calendar/editor.md, "Story: Never create an event twice"; spec/app/calendar/editor.md, "Story: Delete an event, or answer an invitation"
-import type { DeviceOperation } from "@elizaos/agent"
+import { NOT_DISPATCHED, readResult, type DeviceOperation } from "@elizaos/agent"
 import type { ReminderItemRecord } from "@repo/launcher-records"
 import * as KeyValueStore from "effect/persistence/KeyValueStore"
 import { ScanEntry } from "../files/scanEntry.vibe"
@@ -10,6 +10,8 @@ import type { Effect as Out, Event, Scope, Write } from "../../gen/app__calendar
 import * as View from "../../gen/app__calendar.effect.vibe"
 import * as Held from "../../gen/app__calendar__deletions.effect.vibe"
 import { loadedReads } from "./deletions.vibe"
+import { editForm } from "../../gen/app__calendar__sharing.effect.vibe"
+import { allows } from "../../gen/kit__permission.effect.vibe"
 import { type Readback, type WriteKind, agentCalendarAccepts, answerReadback, defaultStart, deviceRoute, newEventTarget, readbackSeen } from "../../gen/app__calendar__writing.effect.vibe"
 import { Agent, draftOpened } from "../platform/index.vibe"
 import { Device } from "../platform/index.vibe"
@@ -27,6 +29,7 @@ import { Time } from "../runtime/index.vibe"
 import { calendarInFront } from "./calendar.vibe"
 import { type Target, eventKey, originOwner, storeOrigin } from "./noteOrigin.vibe"
 import { OwnerReady } from "./owner.vibe"
+import { type EventEdit, candidates, civilOf, pointedAt, retimed, sharedEvent } from "./pointed.ts"
 import { type Row, androidWindowOf, deletionScope, pickOf } from "./shown.ts"
 import { Shown } from "./stores.vibe"
 import { civilDay, feedParams, readHolds, utcStart, wallDateTime, zone } from "./time.ts"
@@ -238,8 +241,8 @@ function draftFields({ fields }: NewEvent, now: number): Fields {
   }
 }
 
-/** Bring Calendar to the front, beside Ask Alpha, with the new-event form holding `fields`; whether it opened. */
-effect function openDraft(fields: Fields, current: () => Promise<boolean>): boolean!!(Device | Shell.Machine | Editor.Machine | KeyValueStore.KeyValueStore) {
+/** Bring Calendar to the front, beside Ask Alpha, while the owner's request still stands and Alpha is in sight; whether it shows. */
+effect function calendarForward(current: () => Promise<boolean>): boolean!!(Device | Shell.Machine) {
   const approved = tryPromise(current) catch () => false
   if (!approved || !(try (try Device).showing())) return false
   const ready = Context.getOption(try Effect.context<never>(), OwnerReady)
@@ -247,16 +250,104 @@ effect function openDraft(fields: Fields, current: () => Promise<boolean>): bool
   const still = tryPromise(current) catch () => false
   if (!still || !(try (try Device).showing())) return false
   const shell = try Shell.Machine
-  if (!Shell.showing(try shell.get(), "Calendar") && !(try contained(shell.send({ type: "agentOpenView", view: "Calendar" }), "opening Calendar for the new event"))) return false
-  if ((try shell.get()).assistant === "Full" && !(try contained(shell.send({ type: "goBack" }), "showing the new event beside Ask Alpha"))) return false
-  return Shell.showing(try shell.get(), "Calendar") && (try fromNote(fields, civilDay(fields.begin)))
+  if (!Shell.showing(try shell.get(), "Calendar") && !(try contained(shell.send({ type: "agentOpenView", view: "Calendar" }), "opening Calendar for the agent's form"))) return false
+  if ((try shell.get()).assistant === "Full" && !(try contained(shell.send({ type: "goBack" }), "showing the form beside Ask Alpha"))) return false
+  return Shell.showing(try shell.get(), "Calendar")
+}
+
+/** Bring Calendar to the front, beside Ask Alpha, with the new-event form holding `fields`; whether it opened. */
+effect function openDraft(fields: Fields, current: () => Promise<boolean>): boolean!!(Device | Shell.Machine | Editor.Machine | KeyValueStore.KeyValueStore) {
+  return (try calendarForward(current)) && (try fromNote(fields, civilDay(fields.begin)))
 }
 
 // spec/app/calendar/editor.md, "A note or a scan opens a new event already filled in, as edits to review, only when no other draft is kept"
 /** The agent's new event: Calendar's new-event form opens holding what the owner gave, and the owner saves it there. */
 export effect function draftEvent(operation: NewEvent, current: () => Promise<boolean>) {
-  return draftOpened(operation, "calendar-draft", try openDraft(draftFields(operation, try (try Time).latest()), current))
+  const opened = try openDraft(draftFields(operation, try (try Time).latest()), current)
+  if (!opened && !Editor.canFromNote(try (try Editor.Machine).get()) && (tryPromise(current) catch () => false)) {
+    try say("Save or discard the event open in Calendar first", true)
+  }
+  return draftOpened(operation, "calendar-draft", opened)
 }
+
+const readsSettleWithin = "10 seconds"
+const accessToldWithin = "5 seconds"
+
+/** Whether Calendar may read a calendar: as its view says, once it was told the access Android already gave, which a Calendar just built has yet to hear. */
+effect function calendarReadable() {
+  const view = try View.Machine
+  if (View.canRefresh(try view.get())) return true
+  const phone = try PhoneCalendar
+  if (!phone.present || (try phone.grant()) !== "Granted") return false
+  const told = timeout(Stream.runHead(Stream.filter(view.changes, View.canRefresh)), accessToldWithin) catch () => Option.none<View.Calendar>()
+  return Option.isSome(told)
+}
+
+/** The events Calendar shows around `day`, read again now from every source it may read; none where no source may be read or a read did not end in time. */
+effect function rowsAround(day: number) {
+  const view = try View.Machine
+  const before = try view.get()
+  if (!View.canRefresh(before) || !View.canOpenOn(before, day) || !(try contained(view.send({ type: "openOn", day }), "reading the day of the event to change"))) return undefined
+  const settled = (state: View.Calendar) => (!allows(state.access) || state.phone.status !== "Loading") && (!state.connected || state.google.status !== "Loading")
+  const read = timeout(Stream.runHead(Stream.filter(view.changes, settled)), readsSettleWithin) catch () => Option.none<View.Calendar>()
+  if (Option.isNone(read)) return undefined
+  const rows: ReadonlyArray<Row> = (try Shown).visible(read.value.hidden, allows(read.value.access), read.value.connected)
+  return rows
+}
+
+/** Whether Calendar's own form may change `row`: an event Alpha writes, which the phone saves without Android Calendar's editor. */
+function formChanges(row: Row): boolean {
+  return row.editable && (row.source !== "Phone" || deviceRoute(true, false, false, false, row.allDay, false, row.recurring) === "DirectSave")
+}
+
+/** Open `row`'s form holding `fields` as its first edit, with Calendar in front beside Ask Alpha; whether it opened. */
+effect function openChange(row: Row, fields: Fields, current: () => Promise<boolean>) {
+  const editor = try Editor.Machine
+  const edit: Event = { type: "editEvent", id: row.id, revision: row.revision, day: civilDay(row.begin), repeats: row.recurring }
+  if (!Editor.enabled(try editor.get(), edit) || !(try calendarForward(current)) || !(try keep(fields, try owner()))) return false
+  if (!(try contained(editor.send(edit), "opening the event to change"))) return false
+  const moved = fields.begin !== row.begin || fields.end !== row.end
+  try typed(fields, moved ? { type: "setTiming", start: fields.begin, end: fields.end } : { type: "editTitle", blank: fields.title.trim() === "" })
+  return (try editor.get()).shown
+}
+
+// spec/app/calendar/sharing.md, "A change the owner asked for opens the one event they pointed at in its form, and otherwise says why not"; spec/app/calendar/editor.md, "A new form opens for a day, and an event opens for editing at the revision read, only when no other draft is kept"
+/** The agent's change to an event the owner pointed at: Calendar finds it among the events it shows and opens its form holding the change, which the owner saves there; otherwise the agent is told why no form opened. */
+export effect function draftChange(operation: EventEdit, current: () => Promise<boolean>) {
+  const approved = tryPromise(current) catch () => false
+  if (!approved || !(try (try Device).showing())) return unopened
+  const form = try (try Editor.Machine).get()
+  const inTheWay = form.form !== "NoForm" || form.banner !== "NoBanner" || form.unreadable
+  const now = try (try Time).latest()
+  const today = civilDay(now)
+  const access = try calendarReadable()
+  const rows = access && !inTheWay ? try rowsAround(operation.event.date === undefined ? today : civilOf(operation.event.date)) : []
+  if (rows === undefined) return unopened
+  const found = pointedAt(rows, operation.event, today)
+  const [row] = found
+  const answer = (status: "opened" | "no-match" | "several" | "read-only" | "draft-open" | "permission-required", events: ReadonlyArray<Row>, shown?: Fields) => {
+    const result = readResult(operation, {
+      version: 1, kind: "calendar_edit_local", status, timeZone: zone(), events: candidates(events),
+      ...(shown === undefined ? {} : { shown: sharedEvent({ title: shown.title, begin: shown.begin, end: shown.end, allDay: shown.allDay }) }),
+    })
+    return result === undefined ? unopened : { kind: "applied", result } as const
+  }
+  switch (editForm(access, inTheWay, found.length, row !== undefined && formChanges(row))) {
+    case "CalendarNeedsAccess": return answer("permission-required", [])
+    case "DraftInTheWay": return answer("draft-open", [])
+    case "NoEventMatches": return answer("no-match", [])
+    case "SeveralEventsMatch": return answer("several", found)
+    case "EventReadOnly": return answer("read-only", found)
+    case "FormOpened": {
+      if (row === undefined) return unopened
+      const { change } = operation
+      const fields: Fields = { ...rowFields(row), title: change.title ?? row.title, place: change.location ?? row.place, notes: change.description ?? row.notes, ...retimed(row, change) }
+      return (try openChange(row, fields, current)) ? answer("opened", [row], fields) : unopened
+    }
+  }
+}
+
+const unopened = { kind: "refused", code: NOT_DISPATCHED } as const
 
 function fieldsOf(fields: Fields): AndroidCalendarEditorFields {
   return { title: fields.title.trim(), body: fields.notes, location: fields.place, begin: fields.begin, end: fields.end }

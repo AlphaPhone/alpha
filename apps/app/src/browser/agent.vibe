@@ -1,9 +1,9 @@
-// spec/app/browser/index.md, "Story: Let the agent open a page"; spec/app/browser/index.md, "The agent opens only an HTTPS address with no user name or password in it, in a new normal tab, one at a time"; spec/app/browser/index.md, "The agent gives its tab up when it is done"; spec/app/browser/index.md, "A page the owner's whole message asked for opens at once, typed or spoken, and any other page waits for the owner's Open"; spec/app/shell/index.md, "A page the agent opens in Browser lowers Ask Alpha to its bar"
+// spec/app/browser/index.md, "Story: Let the agent open a page"; spec/app/browser/index.md, "The agent opens only an HTTPS address with no user name or password in it, in a new normal tab, one at a time"; spec/app/browser/index.md, "The agent searches, opens, switches, lists and closes tabs and moves through a tab's pages only as the owner's own taps would"; spec/app/browser/index.md, "The agent gives its tab up when it is done"; spec/app/browser/index.md, "A page the owner's whole message asked for opens at once, typed or spoken, and any other page waits for the owner's Open"; spec/app/shell/index.md, "A page the agent opens in Browser lowers Ask Alpha to its bar"
 import type { DeviceOperation } from "@elizaos/agent"
 import * as Tabs from "../../gen/app__browser.effect.vibe"
 import * as Address from "../../gen/app__browser__address.effect.vibe"
 import { Machine as Shell, canAgentShowPage, showing } from "../../gen/app__shell.effect.vibe"
-import { Device, type AgentBrowserCommand, type AgentBrowserReply, type AgentPage, TabHost } from "../platform/index.vibe"
+import { Device, type AgentBrowserCommand, type AgentBrowserReply, type AgentPage, TabHost, hosted } from "../platform/index.vibe"
 import { contained } from "../runtime/index.vibe"
 import { Pages, addressOf, idOf, inputOf, pageOf, tellPage, tellTabs } from "./browser.vibe"
 
@@ -44,29 +44,43 @@ function opens(url: string): boolean {
   return URL.parse(url)?.protocol === "https:" && !input.userInfo && Address.verdict(input) === "Open"
 }
 
+/** Ask Alpha lowered to its bar so the Browser fills the screen. */
+const lowered: void!!Shell = effect {
+  const shell = try Shell
+  if (canAgentShowPage(try shell.get())) try contained(shell.send({ type: "agentShowPage" }), "lowering Ask Alpha over the Browser")
+}
+
 /**
- * The owner chose Open for `url`, or their whole message asked for it, while the request that asked for it is still their
- * latest (`current`): open it in a new normal tab of the agent's, under the agent's guard, give the tab up, show it as the
- * tab the owner chose, and lower Ask Alpha so the page fills the screen: whether it is loading.
+ * What `typed` opens or searches for, loading `address` in a new normal tab of the agent's, under the agent's guard: the tab
+ * is given up, shown as the tab the owner chose, and Ask Alpha lowered so the page fills the screen, whether it is loading.
+ * The tab, or none where the Browser did not take it.
  */
-effect function opened(url: string, current: boolean): boolean!!(Tabs.Machine | Pages | Shell | TabHost) {
-  const input = inputOf(url)
-  const secure = URL.parse(url)?.protocol === "https:"
-  if (!current || !opens(url)) return false
+effect function shownTab(typed: string, address: string): (number | undefined)!!(Tabs.Machine | Pages | Shell | TabHost) {
+  const input = inputOf(typed)
+  const secure = URL.parse(address)?.protocol === "https:"
   const shell = try Shell
   const tabs = try Tabs.Machine
   const steady = try race(Stream.runHead(Stream.filter(tabs.changes, Tabs.steady)), Effect.as(sleep(steadyWait), Option.none()))
-  if (Option.isNone(steady) || !showing(try shell.get(), "Browser")) return false
+  if (Option.isNone(steady) || !showing(try shell.get(), "Browser")) return undefined
   const before = try tabs.get()
-  if (!Tabs.canAgentOpen(before, secure, input.userInfo) || !(try tellTabs({ type: "agentOpen", secure, userInfo: input.userInfo }))) return false
+  if (!Tabs.canAgentOpen(before, secure, input.userInfo) || !(try tellTabs({ type: "agentOpen", secure, userInfo: input.userInfo }))) return undefined
   const tab = before.issued + 1
-  if (!Address.canSubmit(try pageOf(tab), input)) return false
-  try (try Pages).aim(tab, url)
-  if (!(try tellPage(tab, { type: "submit", i: input }))) return false
-  if (!(try tellTabs({ type: "agentDone" }))) return false
-  if (!(try tellTabs({ type: "pick", tab }))) return false
-  if (canAgentShowPage(try shell.get())) try contained(shell.send({ type: "agentShowPage" }), "lowering Ask Alpha over the opened page")
-  return true
+  if (!Address.canSubmit(try pageOf(tab), input)) return undefined
+  try (try Pages).aim(tab, address)
+  if (!(try tellPage(tab, { type: "submit", i: input }))) return undefined
+  if (!(try tellTabs({ type: "agentDone" }))) return undefined
+  if (!(try tellTabs({ type: "pick", tab }))) return undefined
+  try lowered
+  return tab
+}
+
+/**
+ * The owner chose Open for `url`, or their whole message asked for it, while the request that asked for it is still their
+ * latest (`current`): it opens in a tab of the agent's, as `shownTab` opens it.
+ */
+effect function opened(url: string, current: boolean): boolean!!(Tabs.Machine | Pages | Shell | TabHost) {
+  if (!current || !opens(url)) return false
+  return (try shownTab(url, url)) !== undefined
 }
 
 /**
@@ -165,11 +179,6 @@ effect function bringBrowserFront(): boolean!!(Tabs.Machine | Shell) {
   return Option.isSome(steady) && showing(try shell.get(), "Browser")
 }
 
-effect function lowerAssistant(): void!!Shell {
-  const shell = try Shell
-  if (canAgentShowPage(try shell.get())) try contained(shell.send({ type: "agentShowPage" }), "lowering Ask Alpha over Browser")
-}
-
 effect function resolveTab(tabs: Tabs.Browser, target: string): (number | undefined)!!(Pages | TabHost) {
   const needle = target.trim().toLowerCase()
   if (needle === "") return undefined
@@ -195,10 +204,44 @@ effect function resolveTab(tabs: Tabs.Browser, target: string): (number | undefi
   return fallback
 }
 
+const siteTries = 20
+const siteRetry = 600
+const siteSearched = Schema.decodeUnknownOption(Schema.Struct({ submitted: Schema.Boolean, ready: Schema.Boolean }))
+
+/** Whether the page of `tab` took `query` in its own search field and submitted it, asked again while the page is still loading its document, `siteTries` times at most. */
+effect function submittedInPage(tab: number, query: string): boolean!!(TabHost | Pages) {
+  for (let attempt = 0; attempt < siteTries; attempt += 1) {
+    const page = try pageOf(tab)
+    if (page.phase === "Failed" || page.phase === "Stopped") return false
+    if (page.phase === "Shown") {
+      const answer = try Effect.orElseSucceed(hosted("searchSite", (plugin, session) => plugin.searchSite({ session, id: idOf(tab), query })), (): unknown => undefined)
+      const read = Option.getOrUndefined(siteSearched(answer))
+      if (read?.submitted === true) return true
+      if (read?.ready === true) return false
+    }
+    try sleep(siteRetry)
+  }
+  return false
+}
+
+/** A search of `site` for `query`: the site opens in a tab of the agent's and its own search field takes the words, or the same tab searches the web for the words and the site. */
+effect function searchedSite(site: string, query: string): boolean!!(Tabs.Machine | Pages | Shell | TabHost) {
+  if (!opens(site)) return false
+  const tab = try shownTab(site, site)
+  if (tab === undefined) return false
+  if (Option.isSome((try TabHost).plugin) && (try submittedInPage(tab, query))) return true
+  const words = `${query} ${URL.parse(site)?.hostname ?? site}`
+  try (try Pages).aim(tab, addressOf(words, true))
+  return try tellPage(tab, { type: "submit", i: inputOf(words) })
+}
+
 /** Run an approved or direct Browser control operation on the Browser area while `current` holds. */
 export effect function runBrowserControl(operation: BrowserControlOp, current: () => Promise<boolean>): boolean!!(Tabs.Machine | Pages | Shell | TabHost) {
   if (!(try promise(current))) return false
-  if (operation.type === "browser_search") return try openApproved(addressOf(operation.query, true), () => Promise.resolve(true))
+  if (operation.type === "browser_search") {
+    if (operation.site === undefined) return try openApproved(addressOf(operation.query, true), () => Promise.resolve(true))
+    return (try bringBrowserFront()) && (try searchedSite(operation.site, operation.query))
+  }
   if (operation.type === "browser_tab_close" && "all" in operation && operation.all === true) return false
   if (!(try bringBrowserFront())) return false
   const tabs = try (try Tabs.Machine).get()
@@ -207,7 +250,7 @@ export effect function runBrowserControl(operation: BrowserControlOp, current: (
       const kind = operation.private === true ? "Private" : "Normal"
       if (!Tabs.canOpenTab(tabs, kind) || !(try tellTabs({ type: "openTab", kind }))) return false
       if (Tabs.canUncover(try (try Tabs.Machine).get())) try tellTabs({ type: "uncover" })
-      try lowerAssistant()
+      try lowered
       return true
     }
     case "browser_tab_switch": {
@@ -218,7 +261,7 @@ export effect function runBrowserControl(operation: BrowserControlOp, current: (
       } else if (Tabs.canUncover(tabs)) {
         try tellTabs({ type: "uncover" })
       }
-      try lowerAssistant()
+      try lowered
       return true
     }
     case "browser_tab_close": {
@@ -226,7 +269,7 @@ export effect function runBrowserControl(operation: BrowserControlOp, current: (
       if (target === undefined) return false
       const instead = tabs.open.find((tab) => tab !== target) ?? 0
       if (!Tabs.canCloseTab(tabs, target, instead) || !(try tellTabs({ type: "closeTab", tab: target, instead }))) return false
-      try lowerAssistant()
+      try lowered
       return true
     }
     case "browser_tabs_show": {
@@ -235,7 +278,7 @@ export effect function runBrowserControl(operation: BrowserControlOp, current: (
         const uncovered = try (try Tabs.Machine).get()
         if (!Tabs.canCover(uncovered, "Switcher") || !(try tellTabs({ type: "cover", layer: "Switcher" }))) return false
       }
-      try lowerAssistant()
+      try lowered
       return true
     }
     case "browser_find": {
@@ -246,7 +289,7 @@ export effect function runBrowserControl(operation: BrowserControlOp, current: (
       if (!page.finding && !(try tellPage(tabs.selected, { type: "openFind" }))) return false
       try (try Pages).seek(tabs.selected, operation.text)
       if (!(try tellPage(tabs.selected, { type: "typeFind", empty: false }))) return false
-      try lowerAssistant()
+      try lowered
       return true
     }
     case "browser_history": {
@@ -260,7 +303,7 @@ export effect function runBrowserControl(operation: BrowserControlOp, current: (
         ? Address.canStop(page) && (try tellPage(tabs.selected, { type: "stop" }))
         : page.phase !== "Blank" && Address.canReload(page) && (try tellPage(tabs.selected, { type: "reload" }))
       if (!dispatched) return false
-      try lowerAssistant()
+      try lowered
       return true
     }
   }

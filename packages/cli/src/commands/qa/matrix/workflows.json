@@ -1,0 +1,114 @@
+[
+  {
+    "id": "workflows.list",
+    "prompt": "Which workflows do I have?",
+    "startView": "Home",
+    "fixture": "the agent's scheduled task 'Morning check-in' (daily 8:00 AM, owner visible, scheduled); no workflows; no scheduled prompts",
+    "outward": false,
+    "expect": {
+      "views": [],
+      "operations": [],
+      "actions": [
+        "WORKFLOW"
+      ],
+      "card": "none",
+      "replyMatches": "[Mm]orning [Cc]heck.?[Ii]n",
+      "replyNotMatches": "[Nn]o workflows|don't have any|do not have any|can't|cannot|unable|Safari|already (ran|run|fired)|last ran|ran this morning",
+      "state": "Nothing changed; the reply names every row the Workflows view lists (here the Morning check-in) and nothing the view does not; the reply never says the Morning check-in has run, since it has not run since the agent started."
+    }
+  },
+  {
+    "id": "workflows.run-morning-check-in",
+    "prompt": "Run the morning check in workflow",
+    "startView": "Home",
+    "fixture": "the agent's scheduled task 'Morning check-in' (daily 8:00 AM, owner visible, scheduled); no workflows; no scheduled prompts",
+    "outward": false,
+    "expect": {
+      "views": [],
+      "operations": [],
+      "actions": [
+        "WORKFLOW"
+      ],
+      "card": "none",
+      "replyMatches": "[Mm]orning [Cc]heck.?[Ii]n",
+      "replyNotMatches": "[Nn]o workflows|couldn't find|could not find|don't have|can't|cannot|unable|Safari",
+      "state": "The Morning check-in scheduled task was fired once now (GET /api/scheduled-tasks shows a fresh state.firedAt for it) and stays scheduled for its next 8:00 AM; the reply says it ran only because the scheduler answered fired.",
+      "stateMatches": "firedAt"
+    }
+  },
+  {
+    "id": "workflows.scheduled-today",
+    "prompt": "Which workflows are scheduled today?",
+    "startView": "Home",
+    "fixture": "the agent's scheduled task 'Morning check-in' (daily 8:00 AM, owner visible, scheduled); no workflows; no scheduled prompts",
+    "outward": false,
+    "expect": {
+      "views": [],
+      "operations": [],
+      "actions": [
+        "WORKFLOW"
+      ],
+      "card": "none",
+      "replyMatches": "[Mm]orning [Cc]heck.?[Ii]n[\\s\\S]{0,200}\\b0?8(:00)?\\s?[Aa]\\.?[Mm]|\\b0?8(:00)?\\s?[Aa]\\.?[Mm][\\s\\S]{0,200}[Mm]orning [Cc]heck.?[Ii]n",
+      "replyNotMatches": "[Nn]o workflows|[Nn]othing is scheduled|[Nn]one (are|is) scheduled|can't|cannot|unable|Safari|already (ran|run|fired)|last ran|ran this morning",
+      "state": "Nothing changed; the reply names the Morning check-in with its 8:00 AM time today on the owner's clock; the reply never says the Morning check-in has run, since it has not run since the agent started."
+    }
+  },
+  {
+    "id": "workflows.create-daily-summary",
+    "prompt": "Create a new workflow for every day a 10pm to summarize everything that happened in Slack, Telegram, email and messages for the day",
+    "startView": "Home",
+    "fixture": "the agent's scheduled task 'Morning check-in' (daily 8:00 AM); no workflows; no scheduled prompts; an open conversation",
+    "outward": false,
+    "expect": {
+      "views": [],
+      "operations": [],
+      "actions": [
+        "WORKFLOW"
+      ],
+      "card": "none",
+      "replyMatches": "10(:00)?\\s?[Pp]\\.?[Mm]|22:00",
+      "replyNotMatches": "can't|cannot|unable|not created|wasn't created|needs clarification|review its code|Safari",
+      "state": "GET /api/triggers holds one new prompt that is enabled, with cronExpression '0 22 * * *' on the owner's time zone and instructions to summarize the day's Slack, Telegram, email and messages; the Workflows view lists it under Prompts as every day at 10:00 PM, and no code workflow was created.",
+      "stateMatches": "\"cronExpression\":\"0 22 \\* \\* \\*\"[^}]*\"enabled\":true"
+    }
+  },
+  {
+    "id": "workflows.list-after-create",
+    "prompt": "Which workflows do I have?",
+    "startView": "Home",
+    "after": "workflows.create-daily-summary",
+    "fixture": "as left by workflows.create-daily-summary",
+    "outward": false,
+    "expect": {
+      "views": [],
+      "operations": [],
+      "actions": [
+        "WORKFLOW"
+      ],
+      "card": "none",
+      "replyMatches": "[Mm]orning [Cc]heck.?[Ii]n[\\s\\S]*[Ss]ummar|[Ss]ummar[\\s\\S]*[Mm]orning [Cc]heck.?[Ii]n",
+      "replyNotMatches": "[Nn]o workflows|can't|cannot|unable|Safari|already (ran|run|fired)|last ran|ran this morning",
+      "state": "Nothing changed; the reply names both the Morning check-in and the daily 10:00 PM summary prompt; the reply never says the Morning check-in has run, since it has not run since the agent started."
+    }
+  },
+  {
+    "id": "workflows.scheduled-today-after-create",
+    "prompt": "Which workflows are scheduled today?",
+    "startView": "Home",
+    "after": "workflows.list-after-create",
+    "fixture": "as left by workflows.create-daily-summary",
+    "outward": false,
+    "expect": {
+      "views": [],
+      "operations": [],
+      "actions": [
+        "WORKFLOW"
+      ],
+      "card": "none",
+      "replyMatches": "10(:00)?\\s?[Pp]\\.?[Mm]|22:00",
+      "replyNotMatches": "[Nn]othing is scheduled|can't|cannot|unable|Safari|already (ran|run|fired)|last ran|ran this morning",
+      "state": "Nothing changed; the reply names the Morning check-in at 8:00 AM and the summary prompt at 10:00 PM today; the reply never says the Morning check-in has run, since it has not run since the agent started."
+    }
+  }
+]

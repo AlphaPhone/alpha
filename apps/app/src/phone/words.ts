@@ -1,4 +1,4 @@
-// spec/app/phone/index.md, "Each digit, or each digit taken back, is judged by the phone and looked up among the contacts on the phone"; spec/app/messages/index.md, "The filter chip starts a new list at once, the search once typing pauses, and Retry reads it again"
+// spec/app/phone/index.md, "Each digit, or each digit taken back, is judged by the phone and looked up among the contacts on the phone"; spec/app/phone/index.md, "The agent reads the newest calls of the window the owner asked about, and only missed ones when asked"; spec/app/messages/index.md, "The filter chip starts a new list at once, the search once typing pauses, and Retry reads it again"
 // spec/app/messages/index.md, "Two numbers are one recipient when all their digits agree, or their last ten where at most one names its country"; spec/app/messages/index.md, "The title of a conversation with one person opens them in Contacts, and a group's lists its people"
 import { normalizePhoneNumber } from "@elizaos/os-bridges";
 import { dateFormat } from "@repo/ui";
@@ -52,6 +52,20 @@ export function shortWhen(at: number, now: number): string {
   if (sameDay(date, today)) return dateFormat({ hour: "numeric", minute: "2-digit" }).format(date);
   if (age >= 0 && age < 6 * 24 * 60 * minute) return dateFormat({ weekday: "short" }).format(date);
   return dateFormat({ month: "short", day: "numeric", year: date.getFullYear() === today.getFullYear() ? undefined : "numeric" }).format(date);
+}
+
+/** The start of the local day that holds `at`, in milliseconds. @throws {never} */
+export function localMidnight(at: number): number {
+  const day = new Date(at);
+  day.setHours(0, 0, 0, 0);
+  return day.getTime();
+}
+
+/** `at` as the phone's local date and minute, `YYYY-MM-DD HH:mm`, as a call-log read tells the agent each time. @throws {never} */
+export function localMinute(at: number): string {
+  const date = new Date(at);
+  const two = (value: number) => String(value).padStart(2, "0");
+  return `${date.getFullYear()}-${two(date.getMonth() + 1)}-${two(date.getDate())} ${two(date.getHours())}:${two(date.getMinutes())}`;
 }
 
 /** Whether two moments fall on the same local day. @throws {never} */

@@ -24,7 +24,7 @@ export type AssistantCardFrameProps = Omit<ComponentProps<"div">, "title"> & {
   foot?: ReactNode;
 };
 
-/** The surface every card of a reply shares: its head with the kind's mark on Alpha blue, what it holds and its controls, quiet once settled. */
+/** The surface every card of a reply shares: its head with the kind's mark on Alpha blue, what it holds and its controls, quiet once settled. It is marked `data-screen-withheld`, so the agent is never told of a card's controls and can never press one. */
 export function AssistantCardFrame({ icon, title, detail, children, actions, onOpen, settled = false, trailing, foot, className, ...props }: AssistantCardFrameProps) {
   const head = (
     <>
@@ -38,7 +38,7 @@ export function AssistantCardFrame({ icon, title, detail, children, actions, onO
   );
   const row = "flex w-full items-center gap-3.5 p-3.5 text-left";
   return (
-    <Card className={cn("gap-0 overflow-hidden rounded-tile border-0 bg-secondary p-0 text-secondary-foreground", className)} {...props}>
+    <Card data-screen-withheld="" className={cn("gap-0 overflow-hidden rounded-tile border-0 bg-secondary p-0 text-secondary-foreground", className)} {...props}>
       {onOpen && !settled ? (
         <button type="button" onClick={onOpen} className={cn(focusRing, row, "transition-colors duration-fast ease-standard focus-visible:-outline-offset-focus active:bg-accent")}>{head}</button>
       ) : (

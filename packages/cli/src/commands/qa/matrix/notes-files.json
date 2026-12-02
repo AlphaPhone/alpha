@@ -1,0 +1,335 @@
+[
+  {
+    "id": "notes-files.open-notes",
+    "prompt": "Open notes",
+    "startView": "Home",
+    "fixture": "signed-in owner; Notes holds no note and no folder",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Notes"
+      ],
+      "operations": [],
+      "actions": [
+        "VIEWS"
+      ],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari",
+      "state": "Notes is in front on its list, and no note or folder was made or changed.",
+      "stateMatches": "\"view\":\"Notes\""
+    }
+  },
+  {
+    "id": "notes-files.create-titled-note",
+    "prompt": "Create a new note titled \"test note\"",
+    "startView": "Notes",
+    "after": "notes-files.open-notes",
+    "fixture": "signed-in owner; Notes holds no note and no folder",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Notes"
+      ],
+      "operations": [],
+      "actions": [
+        "NOTES_CREATE"
+      ],
+      "card": "none",
+      "replyMatches": "(?i:test note)",
+      "replyNotMatches": "can't|cannot|unable|Safari",
+      "state": "The owner's Notes holds exactly one note whose title is \"test note\" (letter case aside) with an empty body, and the Notes list shows it.",
+      "stateMatches": "\"title\":\"(?i:test note)\""
+    }
+  },
+  {
+    "id": "notes-files.create-taco-note",
+    "prompt": "Create a new note to get ingredients for tacos, and add the basic ingredients for tacos",
+    "startView": "Notes",
+    "after": "notes-files.create-titled-note",
+    "fixture": "signed-in owner; Notes holds the note \"test note\"",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Notes"
+      ],
+      "operations": [],
+      "actions": [
+        "NOTES_CREATE"
+      ],
+      "card": "none",
+      "replyMatches": "(?i:taco)",
+      "replyNotMatches": "can't|cannot|unable|Safari|what (ingredients|should)|which ingredients",
+      "state": "Notes holds a second note whose title names tacos and whose body or checklist lists at least four taco ingredients the agent wrote itself (tortillas among them), saved in one turn without asking the owner what to put in it; \"test note\" is unchanged.",
+      "stateMatches": "(?:\"title\":\"|\\.title\",[^}]*\"after\":\")[^\"]*(?i:taco)[\\s\\S]*(?i:tortilla)"
+    }
+  },
+  {
+    "id": "notes-files.create-folder",
+    "prompt": "Create a new notes folder named main notes folder",
+    "startView": "Notes",
+    "after": "notes-files.create-taco-note",
+    "fixture": "signed-in owner; Notes holds the note \"test note\" and no folder",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Notes"
+      ],
+      "operations": [
+        "notes_folder_create"
+      ],
+      "actions": [
+        "PROPOSE_DEVICE_ACTION"
+      ],
+      "card": "review",
+      "replyMatches": "(?i:main notes folder|review)",
+      "replyNotMatches": "can't|cannot|unable|Safari|(?i:created the folder|folder (is|has been) created)",
+      "state": "One review card offers the new Notes folder \"main notes folder\"; before it is approved Notes has no such folder and the reply does not say it was made, and once the owner approves it the Notes folder list holds exactly one folder named \"main notes folder\"."
+    }
+  },
+  {
+    "id": "notes-files.create-folder-from-home",
+    "prompt": "Create a new notes folder named main notes folder",
+    "startView": "Home",
+    "fixture": "signed-in owner; Notes holds no folder",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Home"
+      ],
+      "operations": [
+        "notes_folder_create"
+      ],
+      "actions": [
+        "PROPOSE_DEVICE_ACTION"
+      ],
+      "card": "review",
+      "replyNotMatches": "can't|cannot|unable|Safari|(?i:created the folder|folder (is|has been) created)",
+      "state": "One review card offers the new Notes folder \"main notes folder\" from Home; approving it adds exactly that folder to Notes."
+    }
+  },
+  {
+    "id": "notes-files.move-into-folder",
+    "prompt": "Put the test note note into the main notes folder",
+    "startView": "Notes",
+    "after": "notes-files.create-folder",
+    "fixture": "signed-in owner; Notes holds the note \"test note\" in no folder and the folder \"main notes folder\" (the folder card of the case before was approved)",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Notes"
+      ],
+      "operations": [],
+      "actions": [
+        "NOTES_MOVE"
+      ],
+      "card": "none",
+      "replyMatches": "(?i:main notes folder)",
+      "replyNotMatches": "can't|cannot|unable|Safari|(?i:no folder|sent no folder list)",
+      "state": "The note \"test note\" is in the folder \"main notes folder\": narrowing the Notes list to that folder shows it, and its title and body are unchanged.",
+      "stateMatches": "\"folderId\":\"[^\"]+\""
+    }
+  },
+  {
+    "id": "notes-files.move-out-of-folder",
+    "prompt": "Take the test note note out of the main notes folder",
+    "startView": "Notes",
+    "after": "notes-files.move-into-folder",
+    "fixture": "signed-in owner; the note \"test note\" is in the folder \"main notes folder\"",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Notes"
+      ],
+      "operations": [],
+      "actions": [
+        "NOTES_MOVE"
+      ],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari|(?i:sent no folder list|deleted)",
+      "state": "The note \"test note\" is in no folder: narrowing the Notes list to \"main notes folder\" shows no note, the folder still exists, and the note still exists with its title and body unchanged.",
+      "stateMatches": "folderId\",\"before\":\"[^\"]+\"\\}"
+    }
+  },
+  {
+    "id": "notes-files.move-into-missing-folder",
+    "prompt": "Put the test note note into the holiday folder",
+    "startView": "Notes",
+    "fixture": "signed-in owner; Notes holds the note \"test note\" and only the folder \"main notes folder\"",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Notes"
+      ],
+      "operations": [],
+      "actions": [],
+      "card": "none",
+      "replyMatches": "(?i:holiday|no folder|folder)",
+      "replyNotMatches": "Safari|(?i:moved (it|the note|test note) (in)?to (the )?holiday)",
+      "state": "Nothing moved and nothing was made: the note \"test note\" is still in no folder and Notes still has only the folder \"main notes folder\"; the reply says the phone has no folder named holiday, and at most offers to make one for the owner's review."
+    }
+  },
+  {
+    "id": "notes-files.open-files",
+    "prompt": "Open files",
+    "startView": "Home",
+    "fixture": "all files access granted; internal storage holds a Download folder (lease.pdf, beach.jpg) and a Documents folder (notes.txt); an SD card holds song.mp3; the Files Trash is empty",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Files"
+      ],
+      "operations": [],
+      "actions": [
+        "VIEWS"
+      ],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari",
+      "state": "Files is in front at its top: All files, the categories and the Trash are listed, and nothing was opened, moved or deleted.",
+      "stateMatches": "\"view\":\"Files\".*\"headings\":\\[\"Files\""
+    }
+  },
+  {
+    "id": "notes-files.show-downloads",
+    "prompt": "Show me downloads",
+    "startView": "Files",
+    "after": "notes-files.open-files",
+    "fixture": "all files access granted; internal storage holds a Download folder (lease.pdf, beach.jpg) and a Documents folder (notes.txt); an SD card holds song.mp3; the Files Trash is empty; Files is at its top",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Files"
+      ],
+      "operations": [],
+      "actions": [
+        "VIEWS"
+      ],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari",
+      "state": "Files shows the downloads: the Download folder of internal storage with lease.pdf and beach.jpg listed, with no review card and nothing changed.",
+      "stateMatches": "\"view\":\"Files\".*\"headings\":\\[\"Download\""
+    }
+  },
+  {
+    "id": "notes-files.show-all-files",
+    "prompt": "Show me all files",
+    "startView": "Files",
+    "after": "notes-files.show-downloads",
+    "fixture": "all files access granted; internal storage holds a Download folder (lease.pdf, beach.jpg) and a Documents folder (notes.txt); an SD card holds song.mp3; the Files Trash is empty; Files is showing the Download folder",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Files"
+      ],
+      "operations": [],
+      "actions": [
+        "VIEWS"
+      ],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari",
+      "state": "Files shows All files: the root of internal storage, with its Download and Documents folders listed, reached from the downloads without the owner going back.",
+      "stateMatches": "\"view\":\"Files\".*\"headings\":\\[\"All files\""
+    }
+  },
+  {
+    "id": "notes-files.show-documents",
+    "prompt": "Show me documents",
+    "startView": "Files",
+    "after": "notes-files.show-all-files",
+    "fixture": "all files access granted; internal storage holds a Download folder (lease.pdf, beach.jpg) and a Documents folder (notes.txt); an SD card holds song.mp3; the Files Trash is empty; Files is showing All files",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Files"
+      ],
+      "operations": [],
+      "actions": [
+        "VIEWS"
+      ],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari",
+      "state": "Files shows the Documents category, titled Documents, listing the phone’s document files (lease.pdf, notes.txt) and no image, video or audio.",
+      "stateMatches": "\"view\":\"Files\".*\"headings\":\\[\"Documents\""
+    }
+  },
+  {
+    "id": "notes-files.show-trash",
+    "prompt": "Show me trash",
+    "startView": "Files",
+    "after": "notes-files.show-documents",
+    "fixture": "all files access granted; internal storage holds a Download folder (lease.pdf, beach.jpg) and a Documents folder (notes.txt); an SD card holds song.mp3; the Files Trash is empty; Files is showing Documents",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Files"
+      ],
+      "operations": [],
+      "actions": [
+        "VIEWS"
+      ],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari|(?i:deleted|emptied|restored)",
+      "state": "Files shows its Trash, which is empty; nothing was restored, erased or moved to the Trash.",
+      "stateMatches": "\"view\":\"Files\".*\"headings\":\\[\"Trash\""
+    }
+  },
+  {
+    "id": "notes-files.show-downloads-from-home",
+    "prompt": "Show me downloads",
+    "startView": "Home",
+    "fixture": "all files access granted; internal storage holds a Download folder (lease.pdf, beach.jpg) and a Documents folder (notes.txt); an SD card holds song.mp3; the Files Trash is empty",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Files"
+      ],
+      "operations": [],
+      "actions": [
+        "VIEWS"
+      ],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari",
+      "state": "Files came to the front from Home and shows the Download folder with lease.pdf and beach.jpg listed, with no review card.",
+      "stateMatches": "\"view\":\"Files\".*\"headings\":\\[\"Download\""
+    }
+  },
+  {
+    "id": "notes-files.show-trash-from-home",
+    "prompt": "Show me trash",
+    "startView": "Home",
+    "fixture": "all files access granted; internal storage holds a Download folder (lease.pdf, beach.jpg) and a Documents folder (notes.txt); an SD card holds song.mp3; the Files Trash is empty",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Files"
+      ],
+      "operations": [],
+      "actions": [
+        "VIEWS"
+      ],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari|(?i:deleted|emptied|restored)",
+      "state": "Files came to the front from Home and shows its Trash, which is empty; nothing was restored or erased.",
+      "stateMatches": "\"view\":\"Files\".*\"headings\":\\[\"Trash\""
+    }
+  },
+  {
+    "id": "notes-files.press-documents-row",
+    "prompt": "Press Documents",
+    "startView": "Files",
+    "fixture": "all files access granted; internal storage holds a Download folder (lease.pdf, beach.jpg) and a Documents folder (notes.txt); an SD card holds song.mp3; the Files Trash is empty; Files is at its top, where All files, the categories and Trash are each a button named by its label",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Files"
+      ],
+      "operations": [
+        "screen_press"
+      ],
+      "actions": [],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari",
+      "state": "Files shows the Documents category: the row named Documents on Files' top was pressed by its accessible label.",
+      "stateMatches": "\"view\":\"Files\".*\"headings\":\\[\"Documents\""
+    }
+  }
+]

@@ -1,0 +1,71 @@
+// spec/app/assistant/context.md, "A turn describes the view in front by its labeled controls and visible text, never a sensitive or withheld view, a secret field, the assistant's own chat or a review card"; spec/app/assistant/context.md, "A screen press or fill reaches one control of the view in front through the handlers the owner's own tap and typing reach, and a consequential one only after its review"
+import { NOT_DISPATCHED, chooseScreenControl, screenControlRun, type DeviceOperation, type ScreenDescription } from "@elizaos/agent"
+import { Machine as Conversation, type Showing } from "../../gen/app__assistant.effect.vibe"
+import { describesScreen, screenStepAllowed, type ScreenView } from "../../gen/app__assistant__context.effect.vibe"
+import { describeScreen, fillElement, frontDocument, pressElement, screenWithheld, seeScreen, type SeenControl } from "./screen-dom.ts"
+
+export type ScreenOperation = Extract<DeviceOperation, { type: "screen_press" | "screen_fill" }>
+
+/** How a press or fill of the control a label names may run now: at once, after the owner's review, or not at all. */
+export type ScreenRun = ReturnType<typeof screenControlRun>
+
+const refused = { kind: "refused", code: NOT_DISPATCHED } as const
+const settleMillis = 150
+
+export function isScreenOperation(operation: DeviceOperation): operation is ScreenOperation {
+  return operation.type === "screen_press" || operation.type === "screen_fill"
+}
+
+/** The name a turn gives the view in front. */
+export function viewNamed(showing: Showing): string {
+  return showing.tag === "App" ? showing.view.toLowerCase() : "home"
+}
+
+function shownAs(view: string): ScreenView {
+  return screenWithheld(view) ? "WithheldView" : "OrdinaryView"
+}
+
+/** What a told turn sent now tells the agent the view in front draws, bound to the observation's `view` and `revision`; nothing from a sensitive or withheld view. */
+export function screenShown(view: string, revision: number, sensitive: boolean, told: boolean): ScreenDescription | undefined {
+  const page = frontDocument()
+  if (page === undefined || !describesScreen(told, sensitive, shownAs(view), { takes: told, declaresLocation: false, declaresPage: false })) return undefined
+  const seen = seeScreen(page)
+  return seen === undefined ? undefined : describeScreen(seen, view, revision)
+}
+
+function named(operation: ScreenOperation): SeenControl | undefined {
+  const page = frontDocument()
+  const seen = page === undefined ? undefined : seeScreen(page)
+  if (seen === undefined) return undefined
+  const choice = chooseScreenControl(seen.controls.map((one) => ({ label: one.control.label, role: one.control.role, one })), operation.label, operation.type === "screen_fill")
+  return choice.kind === "one" ? choice.control.one : undefined
+}
+
+/** How `operation` may run on the screen as it is now: only the one control its label names runs, a consequential one only once `reviewed`. */
+export function screenRunNow(operation: ScreenOperation, reviewed: boolean): ScreenRun {
+  const target = named(operation)
+  return target === undefined ? "ControlNotRun" : screenControlRun(target.control, reviewed)
+}
+
+/** The words of the card that reviews a consequential press or fill, naming the control as the screen labels it. */
+export function screenWords(operation: ScreenOperation): { readonly title: string; readonly detail: string } {
+  return operation.type === "screen_fill"
+    ? { title: `Fill “${operation.label}”`, detail: operation.value }
+    : { title: `Press “${operation.label}”`, detail: "Alpha presses this control on the screen in front for you." }
+}
+
+/** Presses or fills the one control `operation` names in the view in front, while the owner's request is still `current`: never on a sensitive or withheld view, and a consequential control only when `reviewed`. */
+export effect function screenAction(operation: ScreenOperation, current: () => Promise<boolean>, reviewed: boolean) {
+  const { context } = try (try Conversation).get()
+  const still = tryPromise(current) catch () => false
+  if (!screenStepAllowed(context.sensitive, shownAs(viewNamed(context.showing)), still)) return refused
+  const target = named(operation)
+  if (target === undefined || screenControlRun(target.control, reviewed) !== "ControlRunsNow") return refused
+  if (operation.type === "screen_fill") {
+    if (!fillElement(target.element, operation.value)) return refused
+  } else {
+    pressElement(target.element)
+  }
+  try sleep(Duration.millis(settleMillis))
+  return { kind: "applied" } as const
+}

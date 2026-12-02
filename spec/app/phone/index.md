@@ -219,6 +219,54 @@ pure def sometimesLogNeeded(s: Phone): bool = logNeeded(s) and s.log.asked
 pure def sometimesMissedCallsShown(s: Phone): bool = s.rows > 0 and s.chip == MissedCalls
 ```
 
+## Story: Let the agent answer about my calls
+
+> As the owner, I want "did I miss any calls?" and "who was I talking to
+> earlier today?" answered from my call log, so that I hear what the phone
+> really holds and nothing is dialed or marked seen.
+
+### The agent reads the newest calls of the window the owner asked about, and only missed ones when asked
+
+A read of the recent calls the agent asked for (`calls_read_recent`) runs
+at once, with no card to approve in Ask Alpha, once the reply that offered
+it is complete and only while that request is still the one in front; where
+the owner asked to approve it first it waits on its card. It asks the phone
+for the call log afresh, whatever view is showing, and changes nothing: no
+call is marked seen. It shares at most the newest twenty calls of the
+window the agent named (today since local midnight, yesterday, the last
+seven days, or with no window the newest of any day), newest first, and
+where it asked for missed calls only those the owner missed, rejected or
+had blocked. Each call is named as Recents names it, by the contact's name
+or else by its number, with its direction, local time and length; a call
+that hides its number names neither. Without call-log access the agent is
+told access is denied, and a read that fails that it is unavailable. The
+agent's answer then follows in chat from what the phone shared.
+
+```quint
+type CallKind = IncomingCall | OutgoingCall | MissedCall | RejectedCall | BlockedCall | VoicemailCall | OtherCall
+type CallWindow = AnyDay | Today | Yesterday | LastWeek
+
+pure val sharedCallsMost = 20
+pure val dayLength = 86400000
+
+pure def unanswered(kind: CallKind): bool = kind == MissedCall or kind == RejectedCall or kind == BlockedCall
+
+pure def windowStart(window: CallWindow, midnight: int): int =
+  if (window == Today) midnight else if (window == Yesterday) midnight - dayLength
+  else if (window == LastWeek) midnight - 6 * dayLength else 0
+
+pure def windowEnd(window: CallWindow, midnight: int, now: int): int = if (window == Yesterday) midnight else now + 1
+
+pure def callShared(kind: CallKind, missedOnly: bool, at: int, window: CallWindow, midnight: int, now: int): bool =
+  (not(missedOnly) or unanswered(kind)) and at >= windowStart(window, midnight) and at < windowEnd(window, midnight, now)
+
+pure def lawAMissedOnlyReadSharesNoAnsweredCall(kind: CallKind, at: int, window: CallWindow, midnight: int, now: int): bool =
+  callShared(kind, true, at, window, midnight, now) implies unanswered(kind)
+
+pure def lawYesterdaysReadSharesNoCallOfToday(kind: CallKind, missedOnly: bool, at: int, midnight: int, now: int): bool =
+  callShared(kind, missedOnly, at, Yesterday, midnight, now) implies at < midnight
+```
+
 ## Story: Give Alpha the call log
 
 > As the owner, I want Alpha to ask for the call log once, from a control I

@@ -7,6 +7,8 @@ import os from "node:os";
 import path from "node:path";
 import { scheduler } from "node:timers/promises";
 import { promisify } from "node:util";
+import { resolveAndroidAvdHome } from "../alpha-next-emulator.ts";
+import { resolveAndroidSdkRoot } from "../alpha-next-validate.ts";
 
 export type E2eMode = "silent" | "background" | "prompt" | "negative" | "all";
 
@@ -56,17 +58,13 @@ function sha256File(filePath: string): string {
   return hash.digest("hex");
 }
 
-function androidSdkDir(): string {
-  return process.env.ANDROID_HOME ?? process.env.ANDROID_SDK_ROOT ?? path.join(os.homedir(), "Library/Android/sdk");
-}
-
 function buildTool(name: string): string {
-  const tool = path.join(androidSdkDir(), "build-tools/36.0.0", name);
+  const tool = path.join(resolveAndroidSdkRoot(), "build-tools/36.0.0", name);
   return fs.existsSync(tool) ? tool : name;
 }
 
 function adbBin(): string {
-  const sdkAdb = path.join(androidSdkDir(), "platform-tools/adb");
+  const sdkAdb = path.join(resolveAndroidSdkRoot(), "platform-tools/adb");
   return fs.existsSync(sdkAdb) ? sdkAdb : (process.env.ADB ?? "adb");
 }
 
@@ -78,7 +76,8 @@ function opensslBin(): string {
   return "openssl";
 }
 
-async function adb(serial: string, args: readonly string[], timeout = 120_000): Promise<string> {
+/** Runs one adb command against `serial` and returns what it printed. */
+export async function adb(serial: string, args: readonly string[], timeout = 120_000): Promise<string> {
   const { stdout } = await execFileAsync(adbBin(), ["-s", serial, ...args], {
     encoding: "utf8",
     timeout,
@@ -87,7 +86,7 @@ async function adb(serial: string, args: readonly string[], timeout = 120_000): 
   return stdout;
 }
 
-interface ApkMeta {
+export interface ApkMeta {
   readonly versionCode: number;
   readonly versionName: string;
   readonly signerSha256: string;
@@ -95,7 +94,8 @@ interface ApkMeta {
   readonly sha256: string;
 }
 
-function inspectApk(filePath: string): ApkMeta {
+/** Reads an Alpha launcher APK's version, the SHA-256 of its signing certificate, its size and its digest. */
+export function inspectApk(filePath: string): ApkMeta {
   const badging = execFileSync(buildTool("aapt"), ["dump", "badging", filePath], { encoding: "utf8", maxBuffer: 32 * 1024 * 1024 });
   const match = /^package: name='([^']+)' versionCode='(\d+)' versionName='([^']*)'/m.exec(badging);
   if (!match || match[1] !== PACKAGE) {
@@ -279,7 +279,8 @@ export async function startLocalOtaServer(options: {
   };
 }
 
-async function listConnectedDevices(): Promise<readonly string[]> {
+/** The serials adb reports as connected and authorized. */
+export async function listConnectedDevices(): Promise<readonly string[]> {
   const { stdout } = await execFileAsync(adbBin(), ["devices"], { encoding: "utf8", timeout: 15_000 });
   return stdout
     .split(/\r?\n/)
@@ -314,11 +315,12 @@ async function resolveOrBootEmulator(serial: string | undefined, avd: string | u
     throw new Error("No booted Android emulator found; pass --serial <id> or --avd <name>");
   }
   const before = new Set(emulators);
-  const emulatorBin = path.join(androidSdkDir(), "emulator/emulator");
+  const emulatorBin = path.join(resolveAndroidSdkRoot(), "emulator/emulator");
   const gpuMode = process.platform === "darwin" ? "host" : "swiftshader_indirect";
   const child = spawn(emulatorBin, ["-avd", avd, "-no-window", "-no-audio", "-no-boot-anim", "-no-snapshot", "-gpu", gpuMode], {
     detached: true,
     stdio: "ignore",
+    env: { ...process.env, ANDROID_AVD_HOME: resolveAndroidAvdHome(process.env, avd) },
   });
   child.unref();
   for (let attempt = 0; attempt < 240; attempt++) {
@@ -459,11 +461,17 @@ async function installEphemeralUserCa(serial: string, caCertPath: string): Promi
   if (!/^[0-9a-f]{8}$/i.test(hash)) {
     throw new Error(`Failed to compute OpenSSL subject_hash_old for ${caCertPath}`);
   }
-  await adb(serial, ["root"], 20_000);
-  await adb(serial, ["wait-for-device"], 30_000);
-  const identity = await adb(serial, ["shell", "id"], 10_000);
-  if (!identity.includes("uid=0")) {
-    throw new Error(`Emulator ${serial} did not grant adb root (${identity.trim()}); cannot install ephemeral local CA`);
+  const rooted = await waitUntil(async () => {
+    try {
+      await adb(serial, ["root"], 20_000);
+      await adb(serial, ["wait-for-device"], 30_000);
+      return (await adb(serial, ["shell", "id"], 10_000)).includes("uid=0");
+    } catch {
+      return false;
+    }
+  }, 60);
+  if (!rooted) {
+    throw new Error(`Emulator ${serial} did not grant adb root within a minute of booting; cannot install ephemeral local CA`);
   }
   const remotePath = `/data/misc/user/0/cacerts-added/${hash}.0`;
   await adb(serial, ["shell", "mkdir", "-p", "/data/misc/user/0/cacerts-added"]);
@@ -607,6 +615,25 @@ async function shutdownEmulator(serial: string, spawnedPid: number | null): Prom
   }
 }
 
+async function clearLogcat(serial: string): Promise<void> {
+  try {
+    await adb(serial, ["logcat", "-c"], 15_000);
+  } catch {
+    void 0;
+  }
+}
+
+/** Keeps the phone's log of a scenario that failed, and returns where; nothing when the log could not be read. */
+async function saveLogcat(serial: string, label: string): Promise<string | undefined> {
+  try {
+    const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "alpha-ota-e2e-log-")), `${label}.txt`);
+    fs.writeFileSync(file, await adb(serial, ["logcat", "-d", "-v", "time"], 60_000));
+    return file;
+  } catch {
+    return undefined;
+  }
+}
+
 interface ScenarioContext {
   readonly serial: string;
   readonly server: LocalOtaServer;
@@ -618,8 +645,8 @@ interface ScenarioContext {
   readonly userCaInstalled: boolean;
 }
 
-async function settleUpgradeSnapshot(ctx: ScenarioContext, wakeFirst: boolean) {
-  const upgraded = await waitUntil(async () => (await readVersionCode(ctx.serial)) === ctx.v2.versionCode, 300);
+async function settleUpgradeSnapshot(ctx: ScenarioContext, wakeFirst: boolean, maxWaitSeconds = 300) {
+  const upgraded = await waitUntil(async () => (await readVersionCode(ctx.serial)) === ctx.v2.versionCode, maxWaitSeconds);
   if (wakeFirst) await wakeAndUnlock(ctx.serial);
   if (upgraded) {
     await adb(ctx.serial, ["shell", "am", "start", "-W", "-n", `${PACKAGE}/.MainActivity`]);
@@ -628,6 +655,24 @@ async function settleUpgradeSnapshot(ctx: ScenarioContext, wakeFirst: boolean) {
   const after = await readPackageSnapshot(ctx.serial);
   const traffic = ctx.server.stats();
   return { upgraded, pauseCleared, after, traffic };
+}
+
+/**
+ * Runs the pending background worker again every twenty seconds until the phone runs v2 or the wait is over, and
+ * returns how many runs that took. The updater puts a commit off while Alpha's page is still starting or connecting
+ * to its agent, and WorkManager would run it again minutes later; this compresses that backoff, as the first run's
+ * trigger compresses the worker's schedule.
+ */
+async function rerunWorkerUntilUpgraded(ctx: ScenarioContext, maxWaitSeconds: number): Promise<number> {
+  const deadline = Date.now() + maxWaitSeconds * 1_000;
+  const upgraded = async () => (await readVersionCode(ctx.serial)) === ctx.v2.versionCode;
+  let runs = 0;
+  while (Date.now() < deadline && !(await upgraded())) {
+    await triggerWorkManagerJobs(ctx.serial);
+    runs++;
+    await waitUntil(upgraded, 20);
+  }
+  return runs;
 }
 
 async function armBackgroundScenario(ctx: ScenarioContext, selfInstaller: boolean) {
@@ -678,8 +723,8 @@ async function runBackgroundRangeScenario(ctx: ScenarioContext): Promise<Scenari
     45,
   );
   await sleepMs(3_000);
-  const secondJobs = await triggerWorkManagerJobs(ctx.serial);
-  const { upgraded, pauseCleared, after, traffic } = await settleUpgradeSnapshot(ctx, true);
+  const laterRuns = await rerunWorkerUntilUpgraded(ctx, 300);
+  const { upgraded, pauseCleared, after, traffic } = await settleUpgradeSnapshot(ctx, true, 10);
   const passed = asleep
     && partialWritten
     && upgraded
@@ -694,10 +739,27 @@ async function runBackgroundRangeScenario(ctx: ScenarioContext): Promise<Scenari
     scenario: "background-worker-range-silent-update",
     ok: passed,
     detail: passed
-      ? `Screen-off LauncherUpdateWorker resumed partial via HTTP 206 (${traffic.rangeRequests} Range req) and silently upgraded v${before.versionCode}->v${after.versionCode}`
-      : `Background worker failed: asleep=${String(asleep)}, partial=${String(partialWritten)}, rangeReqs=${traffic.rangeRequests}, v=${after.versionCode}, pauseCleared=${String(pauseCleared)}`,
-    observed: { before, after, asleep, partialWritten, pauseCleared, firstJobs, secondJobs, traffic },
+      ? `Screen-off LauncherUpdateWorker resumed partial via HTTP 206 (${traffic.rangeRequests} Range req) and silently upgraded v${before.versionCode}->v${after.versionCode} on worker run ${laterRuns + 1}`
+      : `Background worker failed: asleep=${String(asleep)}, partial=${String(partialWritten)}, rangeReqs=${traffic.rangeRequests}, v=${after.versionCode}, pauseCleared=${String(pauseCleared)}, workerRuns=${laterRuns + 1}`,
+    observed: { before, after, asleep, partialWritten, pauseCleared, firstJobs, laterRuns, traffic },
   };
+}
+
+/**
+ * How Android ended an update Alpha committed in front without owning its own install record: it asked the owner, or
+ * it installed it. Android documents that an installer updating itself needs no confirmation once the owner allowed
+ * its installs, so either ending is Android's to choose; the phone must end in one of them.
+ */
+type ForegroundEnding = "asked" | "installed" | "neither";
+
+async function foregroundEnding(ctx: ScenarioContext, maxWaitSeconds: number): Promise<ForegroundEnding> {
+  const deadline = Date.now() + maxWaitSeconds * 1_000;
+  while (Date.now() < deadline) {
+    if (await hasPrivateFile(ctx.serial, "no_backup/app-update-confirmation")) return "asked";
+    if ((await readVersionCode(ctx.serial)) === ctx.v2.versionCode) return "installed";
+    await sleepMs(2_000);
+  }
+  return "neither";
 }
 
 async function runPromptScenario(ctx: ScenarioContext): Promise<ScenarioResult> {
@@ -714,29 +776,30 @@ async function runPromptScenario(ctx: ScenarioContext): Promise<ScenarioResult> 
   await clearWebViewState(ctx.serial);
   await wakeAndUnlock(ctx.serial);
   await adb(ctx.serial, ["shell", "am", "start", "-W", "-n", `${PACKAGE}/.MainActivity`]);
-  const confirmationCaptured = await waitUntil(
-    () => hasPrivateFile(ctx.serial, "no_backup/app-update-confirmation"),
-    120,
-  );
+  const foreground = await foregroundEnding(ctx, 120);
   await sleepMs(4_000);
   const after = await readPackageSnapshot(ctx.serial);
   const traffic = ctx.server.stats();
+  const finished = foreground === "asked"
+    ? after.versionCode === ctx.v1.versionCode
+    : foreground === "installed" && after.versionCode === ctx.v2.versionCode && after.apkSha256 === ctx.v2.sha256;
   const stayedSafe = asleep
     && backgroundCached
     && pauseAbsentAfterBg
     && afterBg.versionCode === ctx.v1.versionCode
-    && confirmationCaptured
+    && finished
     && traffic.manifestRequests > 0
     && traffic.apkRequests > 0
-    && after.versionCode === ctx.v1.versionCode
     && after.uid === before.uid;
   return {
-    scenario: "prompt-fallback-without-installer-ownership",
+    scenario: "background-cache-then-foreground-without-installer-ownership",
     ok: stayedSafe,
     detail: stayedSafe
-      ? `Background worker cached verified v${ctx.v2.versionCode} without pausing agent; foreground entered STATUS_PENDING_USER_ACTION with confirmation receipt while v${ctx.v1.versionCode} stayed installed`
-      : `Prompt fallback failed: asleep=${String(asleep)}, backgroundCached=${String(backgroundCached)}, pauseAbsentAfterBg=${String(pauseAbsentAfterBg)}, confirmationCaptured=${String(confirmationCaptured)}, v=${after.versionCode}`,
-    observed: { before, afterBg, after, asleep, backgroundCached, pauseAbsentAfterBg, confirmationCaptured, bgJobs, traffic },
+      ? `Background worker cached verified v${ctx.v2.versionCode} without pausing agent or committing; in front, ${foreground === "asked"
+        ? `Android asked the owner (STATUS_PENDING_USER_ACTION, confirmation receipt) and v${ctx.v1.versionCode} stayed installed`
+        : `Android took Alpha's update of itself without asking and v${ctx.v2.versionCode} is installed in place`}`
+      : `Foreground finish failed: asleep=${String(asleep)}, backgroundCached=${String(backgroundCached)}, pauseAbsentAfterBg=${String(pauseAbsentAfterBg)}, foreground=${foreground}, v=${after.versionCode}`,
+    observed: { before, afterBg, after, asleep, backgroundCached, pauseAbsentAfterBg, foreground, bgJobs, traffic },
   };
 }
 
@@ -844,9 +907,11 @@ export async function runEmulatorE2e(options: {
     const want = (name: "silent" | "background" | "prompt" | "negative") => options.mode === "all" || options.mode === name;
     const runTracked = async (label: string, runner: () => Promise<ScenarioResult>) => {
       process.stderr.write(`[ota-e2e] starting ${label} on ${emulatorSerial}...\n`);
+      await clearLogcat(emulatorSerial);
       const result = await runner();
-      process.stderr.write(`[ota-e2e] ${result.scenario}: ${result.ok ? "PASS" : "FAIL"} (${result.detail})\n`);
-      scenarios.push(result);
+      const logcat = result.ok ? undefined : await saveLogcat(emulatorSerial, label);
+      process.stderr.write(`[ota-e2e] ${result.scenario}: ${result.ok ? "PASS" : "FAIL"} (${result.detail})${logcat === undefined ? "" : ` logcat: ${logcat}`}\n`);
+      scenarios.push(logcat === undefined ? result : { ...result, observed: { ...result.observed, logcat } });
     };
     if (want("silent")) await runTracked("silent", () => runSilentScenario(ctx));
     if (want("background")) await runTracked("background", () => runBackgroundRangeScenario(ctx));

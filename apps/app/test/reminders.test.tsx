@@ -22,7 +22,8 @@ import { pagePlatform } from "../src/platform/platform.vibe";
 import { PhoneReminders, RemindersUnread } from "../src/platform/reminders.vibe";
 import { syncAlertsWithSnapshot } from "../src/reminders/alerts.vibe";
 import alertOverlayArea from "../src/reminders/alertOverlay.tsx";
-import { beginEditReminder, updateEditorDraft } from "../src/reminders/editor.vibe";
+import { agentNewReminder } from "../src/reminders/agent.vibe";
+import { backFromReminderEditor, beginEditReminder, updateEditorDraft } from "../src/reminders/editor.vibe";
 import remindersArea from "../src/reminders/index.tsx";
 import { advanceDueDate, civilDateAt, dueInstantMs, formatCivilDate, formatRelativeDue } from "../src/reminders/recurrence.ts";
 import {
@@ -844,8 +845,18 @@ describe("Reminders full journeys", () => {
     await until(alpha, runtime, RemindersMachine.Machine, (s) => s.write.outcome === "Confirmed");
     if (!created) throw new Error("expected created reminder");
 
+    // spec/app/reminders/editor.md, "Opening the editor for a new or existing reminder shows its form and resets its draft onto that item's base revision": the agent's New Reminder view opens the blank form, and never in place of a saved reminder the owner has open.
+    const editorNow = () => runtime.runPromise(EditorMachine.Machine.use((m) => m.get()));
+    const shown: boolean[] = [];
+    await drawn(async () => { shown.push(await runtime.runPromise(agentNewReminder())); });
+    expect([(await editorNow()).open, (await editorNow()).itemId, document.querySelector<HTMLInputElement>("input[aria-label='Title']")?.value]).toEqual([true, 0, ""]);
+    await drawn(() => runtime.runPromise(backFromReminderEditor()));
+
     await drawn(() => runtime.runPromise(beginEditReminder(created)));
     await until(alpha, runtime, EditorMachine.Machine, (e) => e.open && e.draft.sync === "Kept");
+    const kept = (await editorNow()).itemId;
+    await drawn(async () => { shown.push(await runtime.runPromise(agentNewReminder())); });
+    expect([shown, (await editorNow()).itemId === kept, kept > 0]).toEqual([[true, false], true, true]);
     await drawn(() => runtime.runPromise(updateEditorDraft({ recurrence: "weekly" })));
     const afterRecurrence = await runtime.runPromise(EditorMachine.Machine.use((m) => m.get()));
     expect(afterRecurrence.draft.sync).toBe("Edited");

@@ -1,17 +1,18 @@
 // spec/app/account/session.md, "Story: Hold the account signed in"; spec/app/account/session.md, "Story: Sign out"; spec/app/account/session.md, "Story: Renew my sign-in"; spec/app/account/session.md, "Alpha asks for a sign-in only when the phone has said none is saved and neither the owner's own key nor on-device AI is in use"
 import { Banner, Button, Card, CardTitle, ConfirmDialog, ListRow, Spinner, StatusDot, Tabs, TabsContent, TabsList, TabsTrigger } from "@repo/ui";
 import { Cpu } from "lucide-react";
-import { useRef, useState } from "react";
+import { useRef } from "react";
 import { renewOffered, type Trouble as SessionTrouble } from "../../gen/app__account__session.ts";
 import { useMachine as useSession } from "../../gen/app__account__session.react.ts";
 import { useMachine as useSignIn } from "../../gen/app__account__signIn.react.ts";
 import { type AiMode, iosOnDeviceEngine, isIOS } from "../platform/index.vibe";
 import { untimed } from "../runtime/index.vibe";
-import { useTimed } from "../runtime/ui.tsx";
+import { useStore, useTimed } from "../runtime/ui.tsx";
 import { BillingView } from "./BillingView.tsx";
 import { openBillingOffers } from "./machines.vibe";
 import { GoogleView } from "./GoogleView.tsx";
 import type { Profile } from "./profile.vibe";
+import { type AccountSection, shownSection } from "./sections.vibe";
 import { ProviderView, useIosLiveAiSummary } from "./ProviderView.tsx";
 import { RecordsView } from "./RecordsView.tsx";
 import { SignInView } from "./SignInView.tsx";
@@ -23,6 +24,8 @@ const sessionTroubles: Partial<Record<SessionTrouble, string>> = {
   NotRead: "Couldn’t read sign-in",
   Unconfirmed: "Rechecking sign-in…",
 };
+
+const sections: ReadonlyArray<AccountSection> = ["overview", "billing", "provider", "google"];
 
 /** Where the agent's language model runs, as Account names it beside the sign-in. */
 const modelRunsOn: Record<AiMode, string> = { local: "This phone", cloud: "Alpha Cloud", "own-key": "Your key" };
@@ -63,7 +66,7 @@ export function AccountPanel({
   const tabsListRef = useRef<HTMLDivElement | null>(null);
   const onIOS = isIOS();
   const iosAiSummary = useIosLiveAiSummary(shelf.aiMode === "cloud" && shelf.providerMode === "CloudAi");
-  const [tab, setTab] = useState(onIOS ? "provider" : "overview");
+  const tab = useStore(shownSection) ?? (onIOS ? "provider" : "overview");
 
   const sesState = session.state;
   const sigState = signIn.state;
@@ -76,8 +79,8 @@ export function AccountPanel({
   const beginEvent = { type: "begin", origin: "ByOwner" } as const;
   const sessionDotStatus = signingOut || savingSignIn || !known ? "busy" : signedIn ? "ok" : "off";
   const sessionDotLabel = signingOut ? "Signing out" : savingSignIn ? "Saving sign-in" : signedIn ? "Signed in" : known ? "Signed out" : "Checking sign-in";
-  const chooseTab = (next: string) => {
-    setTab(next);
+  const chooseTab = (next: AccountSection) => {
+    shownSection.set(next);
     if (!onIOS) {
       tabsListRef.current?.querySelector<HTMLElement>(`[data-tab="${next}"]`)
         ?.scrollIntoView?.({ block: "nearest", inline: "nearest", container: "nearest" } as ScrollIntoViewOptions);
@@ -133,7 +136,7 @@ export function AccountPanel({
         <Tabs
           value={tab}
           className={onIOS ? "gap-2.5" : "space-y-3"}
-          onValueChange={chooseTab}
+          onValueChange={(next) => { const section = sections.find((one) => one === next); if (section !== undefined) chooseTab(section); }}
         >
           {onIOS ? (
             <TabsList className="grid w-full grid-cols-4">

@@ -1,8 +1,12 @@
-// spec/app/ask/index.md, "Story: Talk to my agent"
+// spec/app/ask/index.md, "Story: Talk to my agent"; spec/app/shell/index.md, "Phone and Messages exist only on an Alpha image, and Contacts only where that image admits it"
 import * as NodeHttpClient from "@effect/platform-node/NodeHttpClient"
 import { agentAt } from "../../src/platform/agent.vibe"
 import { cloudAt } from "../../src/platform/cloud.vibe"
-import { type Platform, pagePlatform } from "../../src/platform/platform.vibe"
+import { type Platform, pagePlatform, phonePlatform } from "../../src/platform/platform.vibe"
+import { plugIn } from "../fakes/phone.ts"
+import { plugins } from "../fakes/plugins.ts"
+import type { Answering } from "../fakes/routes.ts"
+import type { Scene } from "../fakes/scene.ts"
 
 /** Where the services of `@repo/eliza-harness/services` answer: the agent with this launch's token, and the cloud's loopback origin with the owner's device key. */
 export interface Running {
@@ -24,4 +28,13 @@ export function elizaWorld(running: Running): Layer.Layer<Platform> {
     Layer.provide(agentAt(running.agent.origin), bearing(running.agent.token)),
     Layer.provide(cloudAt(running.cloud.local), bearing(running.key.token)),
   )
+}
+
+/**
+ * The world the QA lever runs a case in: Alpha's own phone platform over the fake phone's plugins, as an Alpha image's
+ * host registers them over `world`, whose agent and cloud plugins reach what `services` answer, eliza's real agent and
+ * cloud, on the real clock, as the phone runs.
+ */
+export function phoneWorld(world: Scene, services: { readonly agent: Answering; readonly cloud: Answering }): Layer.Layer<Platform> {
+  return Layer.provide(phonePlatform(), Layer.effectDiscard(acquireRelease(sync(() => plugIn(plugins(world, services))), (unplug) => sync(unplug))))
 }

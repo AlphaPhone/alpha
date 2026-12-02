@@ -204,9 +204,20 @@ function formatDuration(ms: number): string {
 const dayBits = new Map(Object.entries({
   sunday: 1, monday: 2, tuesday: 4, wednesday: 8, thursday: 16, friday: 32, saturday: 64,
   sun: 1, mon: 2, tue: 4, wed: 8, thu: 16, fri: 32, sat: 64,
+  weekdays: 62, weekday: 62, weekends: 65, weekend: 65, daily: 127, everyday: 127, "every day": 127,
 }));
 
-/** The repeat days the model named, as a mask; any day it named that is not a weekday is returned for it to correct. */
+const dayNames = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"] as const;
+
+/** The days a mask repeats on, as the owner reads them: every day, weekdays, weekends, or each day named. */
+function repeatDays(mask: number): string {
+  if (mask === 127) return "every day";
+  if (mask === 62) return "every weekday";
+  if (mask === 65) return "every weekend";
+  return `every ${dayNames.filter((_, day) => (mask & (1 << day)) !== 0).join(", ")}`;
+}
+
+/** The repeat days the model named, each by its name or as weekdays, weekends or daily, as a mask; any name that is no day is returned for it to correct. */
 function parseDaysMask(input: unknown): { readonly mask: number } | { readonly unknown: readonly string[] } {
   if (typeof input === "number" && Number.isFinite(input)) return { mask: Math.max(0, Math.min(127, Math.trunc(input))) };
   const values: readonly unknown[] = Array.isArray(input) ? input : input === undefined || input === null ? [] : [input];
@@ -222,7 +233,7 @@ function parseDaysMask(input: unknown): { readonly mask: number } | { readonly u
 }
 
 const unknownDays = (unknown: readonly string[]) =>
-  ({ success: false, text: `Not a day of the week: ${unknown.join(", ")}. Name each repeat day, sunday to saturday, or leave days out for an alarm that rings once.` });
+  ({ success: false, text: `Not a day of the week: ${unknown.join(", ")}. Name each repeat day, sunday to saturday, or weekdays, weekends or daily, or leave days out for an alarm that rings once.` });
 
 function parseAlarmTime(params: Record<string, unknown>): { readonly hour: number; readonly minute: number } | undefined {
   const hourParam = readNumber(params, "hour");
@@ -291,9 +302,14 @@ function inferWorldOp(params: Record<string, unknown>): string {
 }
 
 
-/** One alarm as the model reads it: its time, label, state, when it next rings, and its id. */
+/** One alarm as the model reads it: its time, label, repeat days, state, when it next rings, and its id. */
 function alarmLine(alarm: ClockAlarmRecord, timeZone: string): string {
-  return `${formatHourMinute(alarm.hour, alarm.minute)}${alarm.label ? ` "${alarm.label}"` : ""} ${alarm.enabled ? alarm.phase : "off"}${nextRing(alarm, timeZone)} [${alarm.id}]`;
+  return `${formatHourMinute(alarm.hour, alarm.minute)}${alarm.label ? ` "${alarm.label}"` : ""}${repeating(alarm)} ${alarm.enabled ? alarm.phase : "off"}${nextRing(alarm, timeZone)} [${alarm.id}]`;
+}
+
+/** The days an alarm repeats on, or nothing for one that rings once. */
+function repeating(alarm: ClockAlarmRecord): string {
+  return alarm.daysMask === 0 ? "" : `, ${repeatDays(alarm.daysMask)}`;
 }
 
 /** When an enabled alarm next rings, in the owner's zone, so a question about today or tomorrow is answered from it. */
@@ -315,6 +331,12 @@ function handleClockAlarm(store: AlphaAppsStore, timeZone: string, params: Recor
     const told = removed.length === 0 ? "There were no alarms to delete." : `Deleted ${removed.length} alarm${removed.length === 1 ? "" : "s"}: ${removed.map((alarm) => formatHourMinute(alarm.hour, alarm.minute)).join(", ")}.`;
     return { success: left === 0, text: left === 0 ? told : `${told} ${left} could not be deleted.`, data: { op, alarms: removed } };
   }
+  if (op === "disable_all") {
+    const turnedOff = snapshot.alarms.filter((alarm) => alarm.enabled).flatMap((alarm) => store.updateAlarm(alarm.id, { enabled: false, timeZone }) ?? []);
+    const left = store.getClock().alarms.filter((alarm) => alarm.enabled).length;
+    const told = turnedOff.length === 0 ? "Every alarm was already off." : `Turned off ${turnedOff.length} alarm${turnedOff.length === 1 ? "" : "s"}: ${turnedOff.map((alarm) => formatHourMinute(alarm.hour, alarm.minute)).join(", ")}. They are kept, to turn on again.`;
+    return { success: left === 0, text: left === 0 ? told : `${told} ${left} could not be turned off.`, data: { op, alarms: turnedOff } };
+  }
   if (op === "set" || op === "create") {
     const parsed = parseAlarmTime(params);
     if (parsed === undefined) return { success: false, text: "Please specify an alarm time (for example, 7:30 AM)." };
@@ -332,7 +354,7 @@ function handleClockAlarm(store: AlphaAppsStore, timeZone: string, params: Recor
         snoozeMinutes: readNumber(params, "snoozeMinutes") ?? DEFAULT_SNOOZE_MINUTES,
         timeZone,
       });
-      return { success: true, text: `Alarm set for ${formatHourMinute(created.hour, created.minute)}${created.label ? ` (${created.label})` : ""}.`, data: { op: "set", alarm: created } };
+      return { success: true, text: `Alarm set for ${formatHourMinute(created.hour, created.minute)}${created.label ? ` (${created.label})` : ""}${repeating(created)}${created.enabled ? "" : ", turned off"}${nextRing(created, timeZone)}.`, data: { op: "set", alarm: created } };
     } catch (error) {
       if (error instanceof AlphaStoreCapacityError) return { success: false, text: error.message };
       throw error;
@@ -377,7 +399,7 @@ function handleClockAlarm(store: AlphaAppsStore, timeZone: string, params: Recor
     snoozeMinutes: readNumber(params, "snoozeMinutes"),
     timeZone,
   });
-  return { success: true, text: `Updated alarm ${formatHourMinute(updated?.hour ?? target.hour, updated?.minute ?? target.minute)}.`, data: { op: "update", alarm: updated } };
+  return { success: true, text: `Updated alarm ${formatHourMinute(updated?.hour ?? target.hour, updated?.minute ?? target.minute)}${updated === undefined ? "" : `${repeating(updated)}${nextRing(updated, timeZone)}`}.`, data: { op: "update", alarm: updated } };
 }
 
 function handleClockTimer(store: AlphaAppsStore, params: Record<string, unknown>) {
@@ -392,6 +414,12 @@ function handleClockTimer(store: AlphaAppsStore, params: Record<string, unknown>
     const left = store.getClock().timers.length;
     const told = removed.length === 0 ? "There were no timers to cancel." : `Cancelled ${removed.length} timer${removed.length === 1 ? "" : "s"}.`;
     return { success: left === 0, text: left === 0 ? told : `${told} ${left} could not be cancelled.`, data: { op, timers: removed } };
+  }
+  if (op === "pause_all") {
+    const paused = snapshot.timers.filter((timer) => timer.status === "running").flatMap((timer) => store.updateTimer(timer.id, { action: "pause" }) ?? []);
+    const left = store.getClock().timers.filter((timer) => timer.status === "running").length;
+    const told = paused.length === 0 ? "No timer was running." : `Paused ${paused.length} timer${paused.length === 1 ? "" : "s"}.`;
+    return { success: left === 0, text: left === 0 ? told : `${told} ${left} could not be paused.`, data: { op, timers: paused } };
   }
   if (op === "start" || op === "create") {
     const durationMs = parseTimerDurationMs(params);
@@ -557,12 +585,12 @@ export function clockActions(store: AlphaAppsStore, timeZone: string): AgentActi
     makeClockAction(
       "CLOCK_ALARM",
       ["SET_ALARM", "MANAGE_ALARM", "SNOOZE_ALARM", "DISMISS_ALARM"],
-      "Alarms in Alpha Clock, which ring at a clock time. Being woken up is an alarm, and a reminder never stands in for an alarm. list names when each alarm next rings; delete_all deletes every alarm, only when the owner asks for all of them.",
+      "Alarms in Alpha Clock, which ring at a clock time. Being woken up is an alarm, and a reminder never stands in for an alarm. set makes a new alarm at once from the time the owner gave, with no review, and answers with when it next rings: tell the owner that time, and also show the Alarms view with VIEWS. list names when each alarm next rings. disable_all turns every alarm off and keeps them: it is the op for turning off, silencing or disabling all alarms. delete_all deletes every alarm for good, only when the owner asks to delete, remove or clear all of them.",
       [
-        { name: "action", description: "Op.", required: true, schema: { type: "string", enum: ["set", "update", "toggle", "snooze", "dismiss", "delete", "delete_all", "list"] } },
+        { name: "action", description: "Op.", required: true, schema: { type: "string", enum: ["set", "update", "toggle", "snooze", "dismiss", "delete", "disable_all", "delete_all", "list"] } },
         { name: "hour", description: "24h hour.", required: false, schema: { type: "integer", minimum: 0, maximum: 23 } },
         { name: "minute", description: "Minute.", required: false, schema: { type: "integer", minimum: 0, maximum: 59 } },
-        { name: "days", description: "Repeat days (omit for one-time).", required: false, schema: { type: "array", items: { type: "string" } } },
+        { name: "days", description: "Repeat days, each by name (monday), or weekdays, weekends, daily. Omit for one-time.", required: false, schema: { type: "array", items: { type: "string" } } },
         labelParameter(),
         { name: "enabled", description: "On/off.", required: false, schema: { type: "boolean" } },
         { name: "snoozeMinutes", description: "Snooze min.", required: false, schema: { type: "integer", minimum: 1 } },
@@ -573,9 +601,9 @@ export function clockActions(store: AlphaAppsStore, timeZone: string): AgentActi
     makeClockAction(
       "CLOCK_TIMER",
       ["START_TIMER", "SET_TIMER", "PAUSE_TIMER", "CANCEL_TIMER"],
-      "Alpha Clock countdown timers. cancel_all cancels every timer, only when the owner asks for all of them. The stopwatch is no timer: CLOCK_STOPWATCH runs it.",
+      "Alpha Clock countdown timers. start makes a new timer of the length the owner gave and runs it at once, with no review: also show the Timers view with VIEWS. pause_all pauses every running timer, for pausing all of them. cancel_all cancels every timer for good, only when the owner asks to cancel, delete or clear all of them. The stopwatch is no timer: CLOCK_STOPWATCH runs it.",
       [
-        { name: "action", description: "Op.", required: true, schema: { type: "string", enum: ["start", "pause", "resume", "add_time", "reset", "cancel", "cancel_all", "dismiss", "list"] } },
+        { name: "action", description: "Op.", required: true, schema: { type: "string", enum: ["start", "pause", "pause_all", "resume", "add_time", "reset", "cancel", "cancel_all", "dismiss", "list"] } },
         { name: "durationSeconds", description: "Sec (start/add_time).", required: false, schema: { type: "integer", minimum: 1 } },
         labelParameter(),
         idParameter(),

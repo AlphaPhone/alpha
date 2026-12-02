@@ -353,6 +353,14 @@ pure def sometimesTheCategoriesAreCounted(s: Files): bool = browse(s) == AtTop a
 
 ### The owner opens a volume, a category, a listed folder, a step of the path, or goes back to the top; a category lists exactly the files of its kind
 
+A place the owner asks Alpha for by name, Downloads, All files, Documents
+or the Trash, opens by the owner's own steps from wherever Files is: out of
+the Trash, back to the top, then into the place, and Downloads as another
+area opens it. It opens once Files is in front and its storage is read,
+while no file is open over Files and no selection, sheet, question or
+change is in the owner's hands; otherwise Files stays as it is and the agent
+is told the place did not open.
+
 ```quint
 pure def canOpenVolume(s: Files, target: int, by: Actor): bool =
   by == Owner and browse(s) == AtTop and s.volumes.some(v => v.id == target)

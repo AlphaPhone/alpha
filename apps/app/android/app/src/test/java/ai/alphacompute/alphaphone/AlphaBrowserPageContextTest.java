@@ -89,6 +89,7 @@ public final class AlphaBrowserPageContextTest {
   Runnable onEvaluate;
 
   @Override public boolean available() { return available; }
+  @Override public boolean isolated() { return true; }
   @Override public boolean ready() {
    readyChecks++;
    return ready && readyChecks >= readyOnCheck;

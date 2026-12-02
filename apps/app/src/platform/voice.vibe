@@ -47,6 +47,7 @@ interface LiveCapture {
   requested: boolean
   openingStop: Promise<{ captureId: string; serverClosed: boolean }> | undefined
   echoCancelled: boolean
+  heardOverAlpha: boolean
 }
 
 interface DictationClip extends RecordedClip {
@@ -443,15 +444,18 @@ function makeNativeEvents(
             }
             const text = asString(asRecord(data.final)?.text).trim()
             // spec/app/voice/index.md, "The owner speaking over Alpha interrupts it and starts the next turn, but Alpha's own voice never does"
-            if (text === "" || (reference.near(nowMs()) && reference.echoes(text))) {
+            const nearAlpha = live.heardOverAlpha || reference.nearFinal(nowMs())
+            live.heardOverAlpha = false
+            if (text === "" || (nearAlpha && reference.echoes(text))) {
               live.preview?.clear()
               return []
             }
             retireNativePreview(live)
             return [{ kind: "speechStart", session }, { kind: "speechEnd", session, text }]
           }),
-          register("liveCaptureBargeIn", (_data, { session, echoCancelled }) => {
-            return [{ kind: "bargeIn", session, echo: !echoCancelled }]
+          register("liveCaptureBargeIn", (_data, live) => {
+            live.heardOverAlpha = true
+            return [{ kind: "bargeIn", session: live.session, echo: !live.echoCancelled }]
           }),
           register("liveCaptureEnded", (data, live) => {
             retireNativePreview(live)
@@ -1302,7 +1306,7 @@ function phoneNativeCapture(
     if (nativeCapture !== undefined) retireNativePreview(nativeCapture)
     const capture: LiveCapture = {
       session, captureId: fresh(), preview, stopPreview: undefined, phase: "Opening",
-      requested: false, openingStop: undefined, echoCancelled: false,
+      requested: false, openingStop: undefined, echoCancelled: false, heardOverAlpha: false,
     }
     nativeCapture = capture
     const start = effect {

@@ -1,5 +1,5 @@
 // spec/app/contacts/agent.md, "Story: Let the agent ask for a call or a contact change"; spec/app/contacts/agent.md, "Story: Approve what the agent asked"; spec/app/contacts/agent.md, "Story: Learn how the request ended"
-import type { DeviceOperation } from "@elizaos/agent"
+import { NOT_DISPATCHED, readResult, type DeviceOperation } from "@elizaos/agent"
 import type { AddressBookContact, ContactDetail, DirectSmsReview, OperationId, PhoneNumber, SmsSendResult } from "@elizaos/os-bridges"
 import * as Agent from "../../gen/app__contacts__agent.effect.vibe"
 import { Machine as ContactsMachine, canBookChanged } from "../../gen/app__contacts.effect.vibe"
@@ -110,6 +110,57 @@ export effect function withdrawn(): boolean!!Agent.Machine {
   const machine = try Agent.Machine
   const { request } = try machine.get()
   return try contained(machine.send({ type: "withdraw", request }, From.device), "withdrawing the agent's request")
+}
+
+/** A contact change or deletion the agent asked for. */
+export type ContactChange = Extract<Asking, { type: "contact_update" | "contact_delete" }>
+
+/** How long the phone keeps a contact change's review open for the owner before withdrawing it. */
+const reviewWindow = 120_000
+
+const notDispatched = { kind: "refused", code: NOT_DISPATCHED } as const
+
+type ContactWriteStatus = "saved" | "deleted" | "not-found" | "unchanged" | "cancelled" | "failed" | "unavailable"
+
+/** The status the agent is told for a contact change that ended as `ending`, or none while its outcome is unsure. */
+function contactStatus(operation: ContactChange, ending: Ending): ContactWriteStatus | undefined {
+  switch (ending) {
+    case "Done": return operation.type === "contact_delete" ? "deleted" : "saved"
+    case "NotFound": return "not-found"
+    case "Unchanged": return "unchanged"
+    case "Declined": case "Withdrawn": return "cancelled"
+    case "NotDone": return "failed"
+    case "Unsure": return undefined
+    case "Unavailable": case "EmergencyRefused": case "NotWritten": return "unavailable"
+  }
+}
+
+/** What the agent is told of a contact change that ended as `ending`: only a done change is applied, and an unsure one is left unsettled. */
+function contactOutcome(operation: ContactChange, ending: Ending): unknown {
+  const status = contactStatus(operation, ending)
+  if (status === undefined) return undefined
+  const result = readResult(operation, { kind: "contact-write", status })
+  if (result === undefined) return notDispatched
+  return ending === "Done" ? { kind: "applied", result } : { ...notDispatched, result }
+}
+
+// spec/app/contacts/agent.md, "Story: Let the agent ask for a call or a contact change"; spec/app/contacts/agent.md, "Only the owner approves, only what is shown as it is now, and only when the phone has ruled out an emergency call"; spec/app/contacts/agent.md, "The owner can decline, and a review Alpha stops showing is withdrawn"
+/**
+ * The contact change the owner approved in chat, handed to the phone as its request: the phone finds the contact,
+ * shows the exact change line by line, and writes only what the owner approves there. Answers as the request ended.
+ */
+export effect function contactAction(operation: ContactChange, current: () => Promise<boolean>): unknown!!(Requested | Agent.Machine | Telephony | Time) {
+  const machine = try Agent.Machine
+  const time = try Time
+  const stillCurrent = tryPromise(current) catch () => false
+  if (!stillCurrent || !(try propose(operation, true))) return notDispatched
+  const { request } = try machine.get()
+  const over = (state: Request) => state.request !== request || state.stage === "Ended"
+  try.race [Effect.asVoid(Stream.runHead(Stream.filter(machine.changes, over))), time.until((try time.now()) + reviewWindow)]
+  if (!over(try machine.get())) try withdrawn()
+  const last = try machine.get()
+  if (last.request !== request || last.stage !== "Ended") return undefined
+  return contactOutcome(operation, last.ending)
 }
 
 /** The contact as the request would leave it: `before` with the change applied. */

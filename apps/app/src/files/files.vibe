@@ -25,6 +25,7 @@ import type { Documents } from "../platform/index.vibe"
 import { type Opened, preview, taken, view } from "./preview.vibe"
 import { Answers, type Receipt, type ReviewedBatch, answers } from "./agent.vibe"
 import { From } from "../runtime/index.vibe"
+import type { FilesPlace } from "./places.vibe"
 
 module names {
   /** Whether `name` contains `text`, as the owner reads it: letters compared without their case. @throws {never} */
@@ -815,18 +816,68 @@ export const showDownloads = downloadsAt(false)
 
 export const showBrowserDownloads = downloadsAt(true)
 
-effect function downloadsAt(fromBrowser: boolean): void!!(Files | Handles | Browser.Machine | Shell) {
-  const shell = try Shell
-  if (fromBrowser && !showing(try shell.get(), "Browser")) return
+/** The path to the Download folder of the main volume, by Files' numbers, or no path where the phone has no such folder. */
+effect function downloadsTrail(): number[]!!(Files | Handles) {
   const numbered = try Handles
   const state = called("storageState", (plugin) => plugin.storageState()) catch () => undefined
   const main = (state?.volumes ?? []).find((volume) => volume.primary)?.id ?? primary
   const root = called("storageList", (plugin) => plugin.storageList({ volume: main, path: "" })) catch () => undefined
   const folder = root?.status === "ready" ? (root.entries ?? []).find((entry) => entry.directory && entry.path === "Download") : undefined
-  const trail = folder === undefined ? [] : [try numbered.of({ volume: main, path: "" }), try numbered.of({ volume: main, path: folder.path })]
+  return folder === undefined ? [] : [try numbered.of({ volume: main, path: "" }), try numbered.of({ volume: main, path: folder.path })]
+}
+
+effect function downloadsAt(fromBrowser: boolean): void!!(Files | Handles | Browser.Machine | Shell) {
+  const shell = try Shell
+  if (fromBrowser && !showing(try shell.get(), "Browser")) return
+  const trail = try downloadsTrail()
   if (fromBrowser && !showing(try shell.get(), "Browser")) return
   try ignore((try Browser.Machine).send({ type: "showDownloads", trail }, From.phone))
   try ignore(shell.send({ type: "openView", view: "Files" }))
+}
+
+/** Files as it is once `ready` holds, or nothing where it does not within a few seconds. */
+effect function filesOnce(ready: (state: Browser.Files) => boolean): (Browser.Files | undefined)!!Browser.Machine {
+  const machine = try Browser.Machine
+  const now = try machine.get()
+  if (ready(now)) return now
+  const found = try Effect.timeoutOption(Stream.runHead(Stream.filter(machine.changes, ready)), "8 seconds")
+  return Option.isSome(found) ? Option.getOrUndefined(found.value) : undefined
+}
+
+/** Send the owner's `event` to Files; whether its rules took it. */
+effect function stepped(event: Event): boolean!!Browser.Machine {
+  const machine = try Browser.Machine
+  return effect { try machine.send(event, From.owner); return true } catch () => false
+}
+
+// spec/app/files/index.md, "The owner opens a volume, a category, a listed folder, a step of the path, or goes back to the top; a category lists exactly the files of its kind"; spec/app/files/index.md, "The top offers the Trash, which shows until the owner goes back or anywhere else"; spec/app/files/index.md, "Another area opens Files at Downloads: the Download folder of the main volume where the phone has one, else the Downloads category; the owner's own move to the top, a volume or a category ends that walk"
+/**
+ * Show `place` in Files, already in front, for the owner who asked Alpha for it by name: the steps the owner would
+ * take from wherever Files is, once the storage is read, and only while no file is open over Files and no selection,
+ * sheet, question or change of Files is in the owner's hands. Whether the place shows.
+ */
+export effect function showPlace(place: FilesPlace): boolean!!(Files | Handles | Browser.Machine | Shown.Machine | Bin.Machine) {
+  const opened = try filesOnce(Browser.readyForFilesContinuation)
+  if (opened === undefined || Shown.showing(try (try Shown.Machine).get())) return false
+  if (opened.trash) {
+    if (place === "Trash") return true
+    const bin = try (try Bin.Machine).get()
+    if (Bin.canKeepThem(bin, "Owner") || Bin.canCloseItemDetails(bin, "Owner") || !(try stepped({ type: "closeTrash" }))) return false
+  }
+  const free = try filesOnce(Browser.freeForDirectRead)
+  if (free === undefined) return false
+  if (place === "Downloads") {
+    const trail = try downloadsTrail()
+    return effect { try (try Browser.Machine).send({ type: "showDownloads", trail }, From.phone); return true } catch () => false
+  }
+  const main = free.volumes[0]
+  if (place === "AllFiles" && main === undefined) return false
+  if (place === "AllFiles" && !free.inCategory && free.trail.length === 1 && free.trail[0] === main?.id) return true
+  if (place === "Documents" && free.inCategory && free.category === "Document") return true
+  if (!Browser.atTop(free) && !(try stepped({ type: "openTop" }))) return false
+  if (place === "AllFiles") return main !== undefined && (try stepped({ type: "openVolume", target: main.id }))
+  if (place === "Documents") return try stepped({ type: "openCategory", kind: "Document" })
+  return try stepped({ type: "openTrash" })
 }
 
 // spec/app/files/index.md, "The owner selects items of the place showing, all of them, or none, and a changed selection closes the sheets, telling the owner a share sheet sent nothing, and voids the delete confirmation"

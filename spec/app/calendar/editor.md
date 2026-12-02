@@ -89,7 +89,10 @@ pure def withoutForm(write: A::Attempt, s: Editor): Editor =
 
 A kept draft is restored or discarded first, so it is never replaced
 unseen. A new form reads the phone's creation receipts at once: a create is
-sent only after they were read.
+sent only after they were read. A change the agent proposes to an event the
+owner pointed at opens that event's form the same way, at the revision
+Calendar just read, with the change as its first edit
+([sharing](./sharing.md)): nothing is saved until the owner saves it.
 
 ```quint
 pure def opened(day: int, s: Editor): Editor =
@@ -138,7 +141,9 @@ stays as it was and says Calendar did not take it. A new event the agent
 proposes opens the same way, with no card: Calendar comes to the front,
 beside Ask Alpha, with the form holding only what the owner gave (any of
 title, time, place and notes, or none). The agent is told only that the form
-opened, or that it could not, never that an event was saved.
+opened, or that it could not, never that an event was saved. Where another
+form or draft is in the way, Calendar says to save or discard it first, so
+the owner is never left with a reply that promised a form and none.
 
 ```quint
 pure def canFromNote(s: Editor): bool = s.form == NoForm and not(s.unreadable)

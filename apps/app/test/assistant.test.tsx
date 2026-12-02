@@ -12,7 +12,7 @@ import { Machine as Reply } from "../gen/app__assistant__reply.effect.vibe";
 import { Machine as Search } from "../gen/app__assistant__search.effect.vibe";
 import * as Pages from "../gen/app__settings.effect.vibe";
 import * as Prefs from "../gen/app__settings__preferences.effect.vibe";
-import { Machine as Shell } from "../gen/app__shell.effect.vibe";
+import { Machine as Shell, showing } from "../gen/app__shell.effect.vibe";
 import type { Detent, Event as ShellEvent } from "../gen/app__shell.ts";
 import { Machine as Layers } from "../gen/app__shell__layers.effect.vibe";
 import { Machine as Speaker } from "../gen/app__voice__output.effect.vibe";
@@ -347,6 +347,33 @@ it("Hear a brief acknowledgment and still get the whole answer: the replying dot
   await until(alpha, runtime, Conversation, (s) => s.turn.reply === "Complete");
 });
 
+it('Let my agent see the screen in front and work its controls: a press my message asked for reaches Home\'s own control at once, with no card (spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls")', async () => {
+  const world = { ...scene(), phone: true, image: true };
+  const review = textReview(world.notes.owner, "press-notes", { type: "screen_press", label: "Notes" });
+  world.telephony.textReview = review;
+  const { alpha } = await open(world, [...mounts, { at: "home", load: () => import("../src/home/index.tsx") }]);
+  const runtime = assistant.runtime(alpha);
+  await until(alpha, runtime, Composer, (s) => s.slot === "Open");
+  await until(alpha, runtime, Conversation, (s) => s.ready);
+  await until(alpha, alpha.runtime, Prefs.Machine, (s) => s.document.read.status === "Loaded");
+  await until(alpha, alpha.runtime, Shell, (s) => s.image);
+  world.ask.metadata = [];
+  world.ask.nextReplyChunks = ["Opening Notes."];
+  world.ask.nextActions = () => {
+    review.proposal.payload.requestMessageId = `m${world.ask.said.length}u`;
+    return [{ action: "PROPOSE_DEVICE_ACTION", data: { proposalId: review.proposal.id, state: "pending", executed: false, approvalRequired: false, awaitingDeviceExecution: true, directRequest: true } }];
+  };
+  write("Press Notes");
+  await until(alpha, runtime, Composer, (s) => s.draft.sync === "Kept");
+  await press("Send");
+  // spec/app/assistant/context.md, "A turn describes the view in front by its labeled controls and visible text, never a sensitive or withheld view, a secret field, the assistant's own chat or a review card": the turn named the tile the reply then pressed.
+  await vi.waitFor(() => expect((world.ask.metadata?.[0] as { screen?: { controls: ReadonlyArray<{ label: string }> } } | undefined)?.screen?.controls.map(({ label }) => label)).toContain("Notes"));
+  // spec/app/assistant/context.md, "A screen press or fill reaches one control of the view in front through the handlers the owner's own tap and typing reach, and a consequential one only after its review"
+  await vi.waitFor(() => expect(review.receipts).toEqual([expect.objectContaining({ outcome: "applied", operationId: "press-notes" })]), { timeout: 10_000 });
+  await until(alpha, alpha.runtime, Shell, (s) => showing(s, "Notes"));
+  expect(document.querySelector("section[aria-label='Ask Alpha'] [data-screen-withheld]")).toBeNull();
+});
+
 it('Read aloud and New chat from here stay on every reply across chats (spec/app/assistant/chats.md, "Read aloud hands a message of Alpha\'s in the conversation showing to the voice area"; spec/app/assistant/chats.md, "A fork is asked for from a message of the conversation showing")', async () => {
   const world = { ...scene(), phone: true };
   const opened = await openAssistant(world);
@@ -421,6 +448,9 @@ describe.each([["a browser", false], ["a phone", true]])("in %s", (_where, phone
     await until(alpha, runtime, Chats, (s) => s.page.status === "Loaded");
     // spec/app/assistant/index.md, "The agent is told the view, the time zone, the day only from Calendar, and whether something is selected"
     expect(world.ask.metadata).toMatchObject([{ observation: { view: "home", sensitive: false } }]);
+    // spec/app/assistant/context.md, "A turn describes the view in front by its labeled controls and visible text, never a sensitive or withheld view, a secret field, the assistant's own chat or a review card": Home's own controls are named, and the composer's Send is not.
+    const described = (world.ask.metadata[0] as { screen?: { view: string; revision: number; controls: ReadonlyArray<{ role: string; label: string }> } }).screen;
+    expect([described?.view, described?.controls.some(({ label }) => label === "Send" || label === "Message Alpha")]).toEqual(["home", false]);
     // spec/app/browser/reading.md, "Only the committed page of a normal tab in front, while Browser is the open screen and Browser page for Alpha is on, is ever handed over": a turn asked on Home takes no page.
     expect(world.ask.metadata[0]).not.toHaveProperty("browserPage");
     // spec/app/assistant/context.md, "The locator holds whether the owner allows it, the time last told, the last GPS fix and the last network answer, each read once under its ticket, and when each may be read again": a cold turn never waits for a fix, and starts one read behind it.
@@ -1286,6 +1316,8 @@ describe.each([["a browser", false], ["a phone", true]])("in %s", (_where, phone
     await press("Send");
     await until(alpha, runtime, Conversation, (s) => s.turn.send.id === 2 && s.turn.reply === "Complete");
     expect(world.ask.metadata?.at(-1)).toMatchObject({ observation: { view: "telegram", sensitive: true } });
+    // spec/app/assistant/context.md, "A turn describes the view in front by its labeled controls and visible text, never a sensitive or withheld view, a secret field, the assistant's own chat or a review card": a sensitive screen sends no description.
+    expect(world.ask.metadata?.at(-1)).not.toHaveProperty("screen");
     expect((world.ask.metadata?.at(-1) as Record<string, unknown> | undefined)?.messagingContext).toBeUndefined();
   });
 

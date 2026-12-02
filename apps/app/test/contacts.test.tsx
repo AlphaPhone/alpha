@@ -11,7 +11,7 @@ import { Machine as Contacts } from "../gen/app__contacts.effect.vibe";
 import { Machine as Agent } from "../gen/app__contacts__agent.effect.vibe";
 import { Machine as Phone } from "../gen/app__phone.effect.vibe";
 import * as Voice from "../gen/app__voice.effect.vibe";
-import { type Asking, propose, withdrawn } from "../src/contacts/requests.vibe";
+import { type Asking, contactAction, propose, withdrawn } from "../src/contacts/requests.vibe";
 import { draftContact, sheetOf } from "../src/contacts/contacts.vibe";
 import { type Reading, answerReading } from "../src/contacts/reads.vibe";
 import { Machine as Messages } from "../gen/app__messages.effect.vibe";
@@ -439,6 +439,18 @@ describe("Contacts on an Alpha image", () => {
     await press("Delete Ben Ortiz");
     await until(alpha, alpha.runtime, Agent, (s) => s.stage === "Ended" && s.ending === "Done");
     expect(world.telephony.people).not.toContain(ben);
+
+    // spec/app/contacts/agent.md, "Story: Learn how the request ended": a change approved in chat answers the agent as the phone's request ended.
+    expect(await alpha.runtime.runPromise(contactAction({ type: "contact_delete", query: "Nobody Here" }, async () => true)))
+      .toEqual({ kind: "refused", code: "DEVICE_NOT_DISPATCHED", result: { kind: "contact-write", status: "not-found" } });
+    let answered: unknown;
+    const changing = alpha.runtime.runPromise(contactAction({ type: "contact_update", query: "5550177", add: { emailAddresses: ["maya@example.com"] } }, async () => true)).then((answer) => { answered = answer; });
+    await until(alpha, alpha.runtime, Agent, (s) => s.stage === "Shown" && s.ask === "ChangeContact");
+    expect(document.querySelector("[role=dialog]")?.textContent).toContain("Add maya@example.com");
+    await press("Save changes to Maya Chen");
+    await drawn(() => changing);
+    expect(answered).toEqual({ kind: "applied", result: { kind: "contact-write", status: "saved" } });
+    expect(world.telephony.people.find((one) => one.phoneNumbers.some((phone) => phone.number === "+14155550177"))?.emailAddresses.map((email) => email.address)).toEqual(["maya@example.com"]);
   });
 
   it("Let the agent read what I have open, and draft a reply that never sends (spec/app/contacts/agent.md, \"Story: Let the agent read what I have open\"; spec/app/messages/composer.md, \"Story: Let Alpha suggest a draft\")", async () => {

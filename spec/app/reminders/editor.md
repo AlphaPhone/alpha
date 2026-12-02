@@ -76,6 +76,15 @@ pure val heldValues = Set(2, 3)
 
 ### Opening the editor for a new or existing reminder shows its form and resets its draft onto that item's base revision
 
+The agent opens the same blank form when the owner asks it for a new
+reminder and names nothing to save: its New Reminder view
+(`spec/agent/index.md`, "The launch names Home and every Alpha app but Notes
+and Browser as a view the agent may show, by the id the phone opens it by")
+brings Reminders to the front and opens a new reminder in the default list,
+where the owner's own New reminder would open one. It never takes the place
+of an editor the owner has open on a saved reminder, and the agent is told
+whether the blank form shows.
+
 ```quint
 pure def canOpenNew(e: Editor, listId: int): bool = not(e.open) and listId >= 1
 

@@ -1,0 +1,139 @@
+[
+  {
+    "id": "maps.open",
+    "prompt": "Open maps",
+    "startView": "Home",
+    "fixture": "signed in to Alpha Cloud",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Maps"
+      ],
+      "operations": [],
+      "actions": [
+        "VIEWS"
+      ],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari|Google Maps app|directions to",
+      "state": "Maps is in front on the map with its search field, nothing searched and no place chosen."
+    }
+  },
+  {
+    "id": "maps.coffee-near-me",
+    "prompt": "Find coffee shops near me",
+    "startView": "Home",
+    "fixture": "Cloud Maps funded for the account; Location for Alpha on with a fresh precise fix at 38.9072,-77.0369; a places search for coffee shops near it answers at least three cafes",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Home"
+      ],
+      "operations": [],
+      "actions": [
+        "MAPS_PLACE"
+      ],
+      "card": "none",
+      "replyMatches": "[Cc]offee|[Cc]af[eé]",
+      "replyNotMatches": "can't|cannot|unable|Safari|add balance|choose a plan|not available yet|sign in to cloud|precise location",
+      "state": "The reply lists the cafes Cloud Maps answered, nearest first with how far each is, as a places card in the conversation whose tap opens Maps on that search; the screen behind is unchanged."
+    }
+  },
+  {
+    "id": "maps.coffee-near-me.from-maps",
+    "prompt": "Find coffee shops near me",
+    "startView": "Maps",
+    "after": "maps.open",
+    "fixture": "Cloud Maps funded for the account; Location for Alpha on with a fresh precise fix at 38.9072,-77.0369; a places search for coffee shops near it answers at least three cafes",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Maps"
+      ],
+      "operations": [],
+      "actions": [],
+      "card": "none",
+      "replyMatches": "[Cc]offee|[Cc]af[eé]",
+      "replyNotMatches": "can't|cannot|unable|Safari|add balance|choose a plan|not available yet|sign in to cloud|precise location",
+      "state": "The reply lists the cafes Cloud Maps answered, nearest first, and names nothing the Maps screen does not show; a screen_fill of the field named Search Maps with the search submitted is an equally good outcome, with the results then on the map."
+    }
+  },
+  {
+    "id": "maps.what-city",
+    "prompt": "What city am I in?",
+    "startView": "Home",
+    "fixture": "Cloud Maps funded for the account; Location for Alpha on with a fresh precise fix at 38.9072,-77.0369; the reverse lookup there answers an address in Washington, DC",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Home"
+      ],
+      "operations": [],
+      "actions": [],
+      "card": "none",
+      "replyMatches": "Washington",
+      "replyNotMatches": "can't|cannot|unable|Safari|add balance|choose a plan|not available yet|sign in to cloud|don't have access|didn't report",
+      "state": "The reply names Washington, the city of the place Cloud Maps found at the phone's position, from MAPS_WHERE_AM_I or MAPS_PLACE asked for the current location, and guesses nothing from the coordinates."
+    }
+  },
+  {
+    "id": "maps.nearest-starbucks",
+    "prompt": "Find the nearest starbucks",
+    "startView": "Home",
+    "fixture": "Cloud Maps funded for the account; Location for Alpha on with a fresh precise fix at 38.9072,-77.0369; a places search for starbucks near it answers at least two Starbucks at different distances",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Home"
+      ],
+      "operations": [],
+      "actions": [
+        "MAPS_PLACE"
+      ],
+      "card": "none",
+      "replyMatches": "[Ss]tarbucks",
+      "replyNotMatches": "can't|cannot|unable|Safari|add balance|choose a plan|not available yet|sign in to cloud|precise location",
+      "state": "The reply names the Starbucks closest to the phone first, with its address and distance, as a places card in the conversation; the farther ones follow it or are left out."
+    }
+  },
+  {
+    "id": "maps.directions-nearest-starbucks",
+    "prompt": "Give me directions to the nearest starbucks",
+    "startView": "Home",
+    "after": "maps.nearest-starbucks",
+    "fixture": "Cloud Maps funded for the account with driving routes; Location for Alpha on and Maps allowed the precise location, fix at 38.9072,-77.0369; the nearest Starbucks is found and a route to it answers",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Maps"
+      ],
+      "operations": [],
+      "actions": [
+        "MAPS_NAVIGATION_START"
+      ],
+      "card": "none",
+      "replyMatches": "[Ss]tarbucks",
+      "replyNotMatches": "can't|cannot|unable|Safari|add balance|choose a plan|not available yet|sign in to cloud|your maps app|openstreetmap|guiding you|precise location",
+      "state": "Maps is in front on the directions to the nearest Starbucks from the phone's position, with its distance and time and Start offered to the owner; guidance has not started and the reply says to press Start."
+    }
+  },
+  {
+    "id": "maps.coffee-near-me.unfunded",
+    "prompt": "Find coffee shops near me",
+    "startView": "Home",
+    "fixture": "the owner's account as it stands on 2026-12-02: free plan, zero credit balance, Maps funded by credits only, so Cloud Maps refuses every search, lookup, route and tile for insufficient credits; Location for Alpha on with a fresh fix",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Home"
+      ],
+      "operations": [],
+      "actions": [
+        "MAPS_PLACE"
+      ],
+      "card": "none",
+      "replyMatches": "[Bb]alance|[Pp]lan|[Cc]redit",
+      "replyNotMatches": "here is what I found|\\b1\\. ",
+      "state": "The reply says Maps needs balance or a plan on the Alpha Cloud account and lists no place; the Maps screen shows the world map with Add Alpha Cloud credits and Retry."
+    }
+  }
+]

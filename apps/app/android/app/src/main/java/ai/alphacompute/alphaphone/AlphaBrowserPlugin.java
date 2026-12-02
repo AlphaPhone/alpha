@@ -4,6 +4,7 @@ package ai.alphacompute.alphaphone;
 import ai.alphacompute.alphaphone.browser.AlphaBrowserCopy;
 import ai.alphacompute.alphaphone.browser.BrowserDesktopSite;
 import ai.alphacompute.alphaphone.browser.LinkHandoff;
+import ai.alphacompute.alphaphone.browser.SiteSearch;
 import ai.alphacompute.alphaphone.browser.AlphaPageContext;
 import ai.eliza.plugins.browsersurface.BrowserPageReading;
 import ai.alphacompute.alphaphone.browser.AlphaBrowserDownloads;
@@ -942,6 +943,17 @@ public class AlphaBrowserPlugin extends Plugin {
   }
   t.find=new ActiveFind(navigation,ticket);t.web.findAllAsync(query);
  }); }
+ /** Searches the site a normal tab shows with the page's own search field, for the owner's words the agent's approved search carries. */
+ @PluginMethod public void searchSite(PluginCall call) { onUi(call, () -> {
+  String query=call.getString("query","");
+  Tab t=Objects.equals(session,call.getString("session"))?tabs.get(call.getString("id")):null;
+  if(t==null||t.dead||t.priv||!SiteSearch.valid(query)){call.reject("Browser tab is unavailable");return;}
+  if(!t.committed||!t.error.isEmpty()||t.url==null||!t.url.startsWith("https://")){call.reject("Browser page is not ready");return;}
+  t.web.evaluateJavascript(SiteSearch.script(query), raw -> {
+   String answer=SiteSearch.answer(raw);
+   JSObject out=new JSObject();out.put("submitted",SiteSearch.SUBMITTED.equals(answer));out.put("ready",!SiteSearch.LOADING.equals(answer));call.resolve(out);
+  });
+ }); }
  @PluginMethod public void findNext(PluginCall call) { run(call,t->{ if(t.find!=null)t.web.findNext(!Boolean.FALSE.equals(call.getBoolean("forward",true))); }); }
  @PluginMethod public void clearFind(PluginCall call) { run(call,this::clearFind); }
  /** Once per install, when the first tab opens: say plainly that passkeys are unsupported and
@@ -1249,22 +1261,27 @@ public class AlphaBrowserPlugin extends Plugin {
   * The read surface used by {@link #pageContext}: the tab's isolated {@link BrowserReadingWorld} where
   * the WebView offers one, else the committed page's own world, since a WebView without
   * {@code JS_INJECTION_IN_FRAME_AND_WORLD} (the phone's system WebView) has no other. The page can
-  * observe or shape a read in its own world, which is no more than it can do with what it renders:
-  * the agent takes the result as untrusted web content, and the address checks stay native.
+  * observe or shape a read in its own world, and add text it never renders, so such a read is
+  * marked {@code pageWorld}: the agent takes it as what the page says, never as what the owner saw,
+  * and acts on nothing in it. The address checks stay native.
   */
  interface PageWorld {
   boolean available();
+  /** Whether the read runs apart from the page's own scripts. */
+  boolean isolated();
   boolean ready();
   void evaluate(String script, java.util.function.Consumer<String> result, Runnable failure);
   static PageWorld of(BrowserReadingWorld world, WebView web) {
    if (world != null && world.available()) return new PageWorld() {
     @Override public boolean available() { return world.available(); }
+    @Override public boolean isolated() { return true; }
     @Override public boolean ready() { return world.ready(); }
     @Override public void evaluate(String script, java.util.function.Consumer<String> result, Runnable failure) { world.evaluate(script, result, failure); }
    };
    if (web == null) return null;
    return new PageWorld() {
     @Override public boolean available() { return true; }
+    @Override public boolean isolated() { return false; }
     @Override public boolean ready() { return true; }
     @Override public void evaluate(String script, java.util.function.Consumer<String> result, Runnable failure) {
      web.evaluateJavascript(script, value -> {
@@ -1367,6 +1384,7 @@ public class AlphaBrowserPlugin extends Plugin {
      JSObject out = JSObject.fromJSONObject(result);
      out.put("url", address);
      out.put("title", currentTitle.get());
+     if (!world.isolated()) out.put("pageWorld", true);
      answered[0] = true;
      cleanup.run();
      call.resolve(out);

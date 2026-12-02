@@ -1,0 +1,126 @@
+// spec/app/settings/facts.md, "A volume step is taken on the stream's own levels, stays within them, and an unmute brings back the level it had"; spec/app/settings/preferences.md, "The owner changes a preference, the agent only the appearance and the text size, and the phone none"; spec/app/settings/preferences.md, "Asked to change the appearance, the agent chooses it as the owner would, and never the legible text"; spec/app/settings/preferences.md, "Text is 75, 100, 115, 130 or 150 percent, applied by the phone, one change or read at a time"
+import * as KeyValueStore from "effect/persistence/KeyValueStore"
+import { NOT_DISPATCHED, readResult, type DeviceOperation } from "@elizaos/agent"
+import type { SystemVolumeStream } from "@elizaos/os-bridges"
+import { levelAfter, levelOfPercent, percentOfLevel, type VolumeStep } from "../../gen/app__settings__facts.effect.vibe"
+import * as Prefs from "../../gen/app__settings__preferences.effect.vibe"
+import { say } from "../notices/index.vibe"
+import { registered, systemOf } from "../platform/index.vibe"
+import { From, contained, untimed } from "../runtime/index.vibe"
+
+type Volume = Extract<DeviceOperation, { type: "system_volume" }>
+type Appearance = Extract<DeviceOperation, { type: "system_appearance" }>
+type TextSize = Extract<DeviceOperation, { type: "system_text_size" }>
+
+/** A change of the phone's own volume, appearance or text size the agent proposed. */
+export type SystemOperation = Volume | Appearance | TextSize
+
+const refused = { kind: "refused", code: NOT_DISPATCHED } as const
+
+const streams = { media: "music", ring: "ring", alarm: "alarm" } as const satisfies Record<Volume["stream"], SystemVolumeStream>
+const steps = { max: "ToMaximum", up: "TurnUp", down: "TurnDown", mute: "MuteStream", unmute: "UnmuteStream" } as const satisfies Record<NonNullable<Volume["change"]>, VolumeStep>
+const streamWords = { media: "Media volume", ring: "Ring volume", alarm: "Alarm volume" } as const satisfies Record<Volume["stream"], string>
+const themes = { light: "Light", dark: "Dark", system: "System" } as const satisfies Record<Appearance["theme"], Prefs.Theme>
+const themeNames = { Light: "light", Dark: "dark", System: "system" } as const satisfies Record<Prefs.Theme, Appearance["theme"]>
+
+/** Where the level a stream had before Ask Alpha muted it is kept, so an unmute brings it back. */
+const keptLevelKey = (stream: Volume["stream"]) => `alpha/settings/volume-before-mute/${stream}@1`
+
+/** Whether `operation` changes the phone's own volume, appearance or text size. */
+export function systemOperation(operation: DeviceOperation): operation is SystemOperation {
+  return operation.type === "system_volume" || operation.type === "system_appearance" || operation.type === "system_text_size"
+}
+
+effect function keptLevel(stream: Volume["stream"]): number!!KeyValueStore.KeyValueStore {
+  const store = try KeyValueStore.KeyValueStore
+  const kept = store.get(keptLevelKey(stream)) catch () => undefined
+  const level = Number(kept ?? "")
+  return Number.isSafeInteger(level) && level > 0 ? level : 0
+}
+
+/** Ask Android for the level `operation` names on its stream, and report the level Android read back. */
+effect function changeVolume(operation: Volume) {
+  const words = streamWords[operation.stream]
+  if (!registered("ElizaSystem")) return refused
+  const system = tryPromise(() => systemOf()) catch () => undefined
+  const settings = system === undefined ? undefined : (tryPromise(() => system.getDeviceSettings()) catch () => undefined)
+  const name = streams[operation.stream]
+  const before = settings?.volumes.find((one) => one.stream === name)
+  if (system === undefined || before === undefined || before.max <= 0 || before.current < 0 || before.current > before.max) {
+    try say(`${words} is unavailable`, true)
+    return refused
+  }
+  const target = operation.percent !== undefined ? levelOfPercent(operation.percent, before.max)
+    : operation.change === undefined ? before.current
+    : levelAfter(steps[operation.change], before.current, before.max, try keptLevel(operation.stream))
+  if (operation.change === "mute" && before.current > 0) {
+    const store = try KeyValueStore.KeyValueStore
+    try ignore(store.set(keptLevelKey(operation.stream), String(before.current)))
+  }
+  const changed = tryPromise(() => system.setVolume({ stream: name, volume: target, showUi: true })) catch () => undefined
+  if (changed === undefined || changed.reading.kind === "unknown") return undefined
+  if (changed.reading.kind !== "reported") {
+    try say(`Android didn’t change the ${words.toLowerCase()}`, true)
+    return refused
+  }
+  const level = changed.reading.level
+  const percent = percentOfLevel(level, before.max)
+  if (level !== target) try say(`${words} is at ${percent}%, where Android keeps it`)
+  const result = readResult(operation, { kind: "system_volume", stream: operation.stream, percent, muted: level === 0 })
+  return result === undefined ? undefined : { kind: "applied", result }
+}
+
+/** Choose the appearance `operation` names as the owner's tap in Display does, and report the one the phone kept. */
+effect function changeAppearance(operation: Appearance) {
+  const prefs = try Prefs.Machine
+  const theme = themes[operation.theme]
+  const before = try prefs.get()
+  if (before.theme !== theme || before.keeping.read.status === "Loading") {
+    if (!Prefs.canChooseTheme(before, theme, 0, "Agent")) return refused
+    if (!(try contained(prefs.send({ type: "chooseTheme", theme, at: untimed }, From.agent), "choosing the appearance Ask Alpha was asked for"))) return refused
+  }
+  const settled = try Stream.runHead(Stream.filter(prefs.changes, (state) => state.keeping.read.status !== "Loading"))
+  if (Option.isNone(settled)) return undefined
+  if (settled.value.kept !== theme) return refused
+  const result = readResult(operation, { kind: "system_appearance", theme: themeNames[settled.value.kept] })
+  return result === undefined ? undefined : { kind: "applied", result }
+}
+
+/** The size `operation` asks for from `size`: a named percentage as the nearest size the phone has, else one step; the same size where there is no further step. */
+function wantedSize(operation: TextSize, size: number): number {
+  if (operation.percent !== undefined) return Prefs.nearest(operation.percent)
+  const next = operation.change === "smaller" ? Prefs.smaller(size) : Prefs.larger(size)
+  return next === 0 ? size : next
+}
+
+/** Choose the text size `operation` names as the owner's tap in Display does, and report the size the phone applied. */
+effect function changeTextSize(operation: TextSize) {
+  const prefs = try Prefs.Machine
+  const before = try prefs.get()
+  if (before.size === 0 || before.sizing.read.status === "Loading") {
+    try say("Text size is unavailable right now", true)
+    return refused
+  }
+  const wanted = wantedSize(operation, before.size)
+  if (wanted === before.size) {
+    if (operation.percent === undefined) try say(operation.change === "smaller" ? "Text is already at its smallest size" : "Text is already at its largest size")
+  } else {
+    if (!Prefs.canChooseSize(before, wanted, 0, "Agent")) return refused
+    if (!(try contained(prefs.send({ type: "chooseSize", percent: wanted, at: untimed }, From.agent), "choosing the text size Ask Alpha was asked for"))) return refused
+  }
+  const settled = try Stream.runHead(Stream.filter(prefs.changes, (state) => state.sizing.read.status !== "Loading"))
+  if (Option.isNone(settled) || settled.value.size === 0) return undefined
+  const result = readResult(operation, { kind: "system_text_size", percent: settled.value.size })
+  return result === undefined ? undefined : { kind: "applied", result }
+}
+
+/** Carry out a change of the phone's volume, appearance or text size the owner asked Ask Alpha for, while `current` says the request still stands. */
+export effect function systemAction(operation: SystemOperation, current: () => Promise<boolean>) {
+  const stands = tryPromise(current) catch () => false
+  if (!stands) return refused
+  switch (operation.type) {
+    case "system_volume": return try changeVolume(operation)
+    case "system_appearance": return try changeAppearance(operation)
+    case "system_text_size": return try changeTextSize(operation)
+  }
+}

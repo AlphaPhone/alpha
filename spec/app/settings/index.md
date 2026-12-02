@@ -195,8 +195,9 @@ open General, Display, Sound, Notifications, Battery, Privacy, Permissions,
 the Inbox and Calendar pages, or About; the account
 section is the account area's. The developer pages, the Phone page,
 Network, Carrier & SIM setup, Passwords, Agent activity and the licences
-are never opened this way. Opening a page is all
-the agent may do here: what it changes is the owner's to change
+are never opened this way. Beside opening a page, the agent changes here
+only the appearance and the text size, as a step the owner asked it for;
+every other setting is the owner's to change
 ([Preferences](./preferences.md)).
 
 ```quint

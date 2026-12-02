@@ -1325,28 +1325,16 @@ it(`Dispatches a held Archive after restart once accounts restore its grant (spe
   }, { timeout: 5_000 });
 });
 
-it(`Reauthenticates via email confirmation when Connect Gmail requires a fresh phone session (spec/app/inbox/index.md, "Story: Connect Gmail and keep to its grant")`, async () => {
+it(`Connect Gmail opens Google's consent at once under the phone's device key, with no code asked of the owner first (spec/app/inbox/index.md, "Story: Connect Gmail and keep to its grant")`, async () => {
   const world = { ...scene(), phone: true };
-  const consent = { authUrl: "https://accounts.google.com/o/oauth2/v2/auth?state=alpha-reauth", reauthRequired: true, requests: [] as string[][], returns: [] as Array<string | undefined>, opened: [] as string[] };
+  const consent = { authUrl: "https://accounts.google.com/o/oauth2/v2/auth?state=alpha-connect", requests: [] as string[][], returns: [] as Array<string | undefined>, opened: [] as string[] };
   world.inbox.consent = consent;
   world.inbox.google = undefined;
-  const emailed: string[] = [];
-  const cancelled: number[] = [];
-  let attemptSeq = 0;
+  const confirmations: string[] = [];
   world.voice.startupSignIn = {
     reauthenticate: (options) => {
-      attemptSeq += 1;
-      emailed.push("email" in options ? options.email : "");
-      return Promise.resolve({ request: attemptSeq, attempt: attemptSeq, verdict: "code-on-its-way", expiresAt: world.now + 60_000, resendAt: world.now + 10_000 });
-    },
-    verify: ({ attempt, code }) => {
-      if (code !== "123456") return Promise.resolve({ request: attempt, attempt, verdict: "try-again", retry: "wrong-code" });
-      consent.reauthRequired = false;
-      return Promise.resolve({ request: attempt, attempt, verdict: "account-confirmed" });
-    },
-    cancel: ({ attempt }) => {
-      cancelled.push(attempt);
-      return Promise.resolve({ attempt });
+      confirmations.push(options.method);
+      return Promise.reject(new Error("Connecting Gmail asks the owner for no confirmation"));
     },
   };
   const { alpha } = await open(world, inboxAccountMounts);
@@ -1356,23 +1344,8 @@ it(`Reauthenticates via email confirmation when Connect Gmail requires a fresh p
 
   // spec/app/inbox/index.md, "The owner authorizes Gmail in Google and Inbox checks access on return"
   await press("Connect Gmail");
-  await afterDraw(() => expect(document.querySelector("[role=dialog]")?.textContent).toContain("Confirm it’s you"));
-  expect([emailed, consent.opened, told().includes("Gmail authorization could not be opened")]).toEqual([["owner@alpha.test"], [], false]);
-
-  await confirm("Not now");
-  await afterDraw(() => expect(document.querySelector("[role=dialog]")).toBeNull());
-  expect([cancelled, told().includes("Gmail authorization could not be opened")]).toEqual([[1], false]);
-
-  await press("Connect Gmail");
-  await afterDraw(() => expect(document.querySelector("[role=dialog]")?.textContent).toContain("owner@alpha.test"));
-  await fill("Confirmation code", "000000");
-  await confirm("Verify code");
-  await afterDraw(() => expect(document.querySelector("[role=dialog]")?.textContent).toContain("Check the code and try again."));
-
-  await fill("Confirmation code", "123456");
-  await confirm("Verify code");
-  await afterDraw(() => expect([document.querySelector("[role=dialog]"), consent.opened]).toEqual([null, [consent.authUrl]]));
-  expect(told().includes("Gmail authorization could not be opened")).toBe(false);
+  await afterDraw(() => expect(consent.opened).toEqual([consent.authUrl]));
+  expect([confirmations, document.querySelector("[role=dialog]"), told().includes("Gmail authorization could not be opened")]).toEqual([[], null, false]);
 
   // spec/cloud/index.md, "Each return is on the environment's web origin, at the paths Alpha's App Links open, and a Google connection returns to Alpha's own connect return"; spec/app/inbox/index.md, "The answer names the connected accounts, their credentials and grants; the account chosen stays selected while it is connected, else the one account that may be read, else none and the owner chooses": the phone asks Google's answer back to Alpha's connect return; Google grants the mail, the return brings Alpha to the front on Inbox, and the list is read with no further tap.
   expect(consent.returns).toEqual([expect.stringMatching(/^https:\/\/cloud\.alphaphone\.dev\/alphaphone\/connect\/return\?state=[A-Za-z0-9_-]{43}$/)]);

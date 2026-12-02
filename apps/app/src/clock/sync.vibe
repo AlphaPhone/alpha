@@ -22,10 +22,11 @@ import {
   type AlarmMeta,
   type ClockMetaState,
   type ClockRecordsStore,
+  type StopwatchStamp,
   type TimerMeta,
   normalizeSound,
 } from "./records.ts"
-import { ClockRecords, ClockSyncState, ClockTicks, type StopwatchStamp, type SyncCoordinator, activeClockRecords, activeSyncCoordinator, confirmClockSnapshot, clockRecordsLayer, clockSyncStateLayer, clockTicksLayer } from "./shelf.vibe"
+import { ClockRecords, ClockSyncState, ClockTicks, type SyncCoordinator, activeClockRecords, activeSyncCoordinator, confirmClockSnapshot, clockRecordsLayer, clockSyncStateLayer, clockTicksLayer } from "./shelf.vibe"
 import { stopwatch } from "./stopwatch.vibe"
 import { residentClockTick } from "./ticker.vibe"
 import { nextAlarmFireAt, ringsAtItsWallTime } from "./time.ts"
@@ -166,8 +167,8 @@ function toWireTimer(records: ClockRecordsStore, item: Timer): ClockTimerRecord 
 }
 
 /** The stamp `state` goes out with: the one it was last sent or taken with, or the next one at `now` once the owner has changed it since. */
-function stopwatchStampFor(coordinator: SyncCoordinator, state: Stopwatch.Stopwatch, now: number): StopwatchStamp {
-  const kept = coordinator.stopwatchStamp()
+function stopwatchStampFor(records: ClockRecordsStore, state: Stopwatch.Stopwatch, now: number): StopwatchStamp {
+  const kept = records.snapshot().stopwatchStamp
   if (kept.shown === undefined && state.status === "Reset" && state.accumulatedMs === 0 && state.laps.length === 0) {
     return kept
   }
@@ -201,15 +202,14 @@ function takenStamp(remote: StopwatchRecordSchema, state: Stopwatch.Stopwatch): 
 }
 
 /** Take the agent's stopwatch when its stamp is newer than the one this phone's stopwatch carries and it keeps every stopwatch rule; whether it was taken. */
-effect function takeStopwatch(coordinator: SyncCoordinator, remote: StopwatchRecordSchema | undefined, now: number): boolean!!Stopwatch.Machine {
+effect function takeStopwatch(records: ClockRecordsStore, remote: StopwatchRecordSchema | undefined, now: number): boolean!!Stopwatch.Machine {
   if (remote === undefined) return false
   const machine = try Stopwatch.Machine
   const local = try machine.get()
   const synced = fromWireStopwatch(remote)
-  if (!newerStamp(remote, stopwatchStampFor(coordinator, local, now)) || !Stopwatch.canApplySync(local, synced)) return false
+  if (!newerStamp(remote, stopwatchStampFor(records, local, now)) || !Stopwatch.canApplySync(local, synced)) return false
   if (!(try contained(machine.send({ type: "applySync", synced }), "applying the synced stopwatch"))) return false
-  const stamp = takenStamp(remote, try machine.get())
-  coordinator.setStopwatchStamp(stamp)
+  records.setStopwatchStamp(takenStamp(remote, try machine.get()))
   return true
 }
 
@@ -300,8 +300,8 @@ effect function pushClockSnapshotLocked(
     const timerState = try (try Timers.Machine).get()
     const worldState = try (try World.Machine).get()
     const stopwatchState = try (try Stopwatch.Machine).get()
-    const stamp = stopwatchStampFor(coordinator, stopwatchState, now)
-    coordinator.setStopwatchStamp(stamp)
+    const stamp = stopwatchStampFor(records, stopwatchState, now)
+    records.setStopwatchStamp(stamp)
     const meta = records.snapshot()
     const held = alarmState.hasHidden ? records.alarm(alarmState.hidden.id).remoteId : undefined
     const payload: ClockSnapshot = {
@@ -522,7 +522,7 @@ export effect function syncClockNow(): boolean!!(Agent | Alarms.Machine | Timers
     }
 
     const now = try (try Time).now()
-    try takeStopwatch(coordinator, remote.stopwatch, now)
+    try takeStopwatch(records, remote.stopwatch, now)
     const mergedAlarms = currentAlarms.hasHidden ? undefined : mergeAlarms(remote, currentAlarms, metaSnap, now)
     const mergedTimers = mergeTimers(remote, currentTimers, metaSnap, now)
 

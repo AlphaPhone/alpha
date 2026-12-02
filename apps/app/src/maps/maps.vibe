@@ -105,7 +105,7 @@ function offerOf(coverage: Coverage): Offer {
   return { drive: modes.includes("drive"), transit: modes.includes("transit"), walk: modes.includes("walk"), bicycle: modes.includes("bicycle") }
 }
 
-function isGoogle(coverage: Coverage): boolean {
+export function isGoogle(coverage: Coverage): boolean {
   return coverage.available && (isGoogleProvider(coverage.providerId) || coverage.sources.data === "Google Maps")
 }
 
@@ -275,7 +275,7 @@ function located(session: number, once: boolean): Stream.Stream<Ev, never, Locat
       |> Stream.mapEffect(%, ({ fix, ageMs, fresh }) => effect {
         const at: Point = { lat: fix.lat, lng: fix.lng }
         if (once || (fresh && (fix.accuracy <= 250 || store.snapshot().here === undefined))) {
-          store.located({ at, accuracy: fix.accuracy, approximate: !fix.precise })
+          store.located({ at, accuracy: fix.accuracy, approximate: !fix.precise }, fix.taken)
         }
         if (once) return { type: "locationFix", session, fix: "Along" } satisfies Ev
         const { trip, chosen } = try screen.get()

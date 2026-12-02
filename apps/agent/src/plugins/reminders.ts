@@ -145,6 +145,61 @@ async function notifyReminder(runtime: AgentRuntimeLike | undefined, title: stri
   }
 }
 
+const weekdayNumbers = new Map(Object.entries({
+  sunday: 0, monday: 1, tuesday: 2, wednesday: 3, thursday: 4, friday: 5, saturday: 6,
+  sun: 0, mon: 1, tue: 2, tues: 2, wed: 3, thu: 4, thur: 4, thurs: 4, fri: 5, sat: 6,
+}));
+
+const monthNumbers = new Map(Object.entries({
+  january: 1, february: 2, march: 3, april: 4, may: 5, june: 6, july: 7, august: 8, september: 9, october: 10, november: 11, december: 12,
+  jan: 1, feb: 2, mar: 3, apr: 4, jun: 6, jul: 7, aug: 8, sep: 9, sept: 9, oct: 10, nov: 11, dec: 12,
+}));
+
+const weekdayNames = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"] as const;
+
+function weekdayOf(date: string): number {
+  const parsed = parseCivilDate(date);
+  return parsed === undefined ? 0 : new Date(Date.UTC(parsed.year, parsed.month - 1, parsed.day)).getUTCDay();
+}
+
+/** The civil date of `month` and `day` in `year`, or of the first year from `today`'s on that has it ahead when no year is given. */
+function monthDay(month: number | undefined, day: number, year: number | undefined, today: string): string | undefined {
+  if (month === undefined) return undefined;
+  const dated = (inYear: number) => `${String(inYear).padStart(4, "0")}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
+  if (year !== undefined) return parseCivilDate(dated(year)) === undefined ? undefined : dated(year);
+  const thisYear = Number(today.slice(0, 4));
+  return [thisYear, thisYear + 1, thisYear + 2, thisYear + 3, thisYear + 4].map(dated).find((date) => parseCivilDate(date) !== undefined && date >= today);
+}
+
+/**
+ * The civil date the model named, in the owner's zone: YYYY-MM-DD or an instant that starts with one, today, tonight,
+ * tomorrow, next week, a weekday (the next such day, today included; with next, never today), or a month and day with
+ * or without a year (the next such date). Undefined for anything else, which no date is guessed from.
+ */
+function readDueDate(raw: string, nowMs: number, timeZone: string): string | undefined {
+  const today = todayCivilDate(nowMs, timeZone);
+  const said = raw.trim().toLowerCase().replace(/^(?:on|this|coming)\s+/u, "").replace(/[.,]/gu, " ").replace(/\s+/gu, " ").trim();
+  if (said === "today" || said === "tonight") return today;
+  if (said === "tomorrow") return addCivilDays(today, 1);
+  if (said === "next week") return addCivilDays(today, 7);
+  if (parseCivilDate(said) !== undefined) return said;
+  if (/^\d{4}-\d{2}-\d{2}t/u.test(said)) {
+    const instant = Date.parse(raw.trim());
+    return Number.isFinite(instant) ? todayCivilDate(instant, timeZone) : undefined;
+  }
+  const weekday = /^(next )?([a-z]+)$/u.exec(said);
+  const dayNumber = weekday === null ? undefined : weekdayNumbers.get(weekday[2] ?? "");
+  if (weekday !== null && dayNumber !== undefined) {
+    const ahead = (dayNumber - weekdayOf(today) + 7) % 7;
+    return addCivilDays(today, ahead === 0 && weekday[1] !== undefined ? 7 : ahead);
+  }
+  const named = /^([a-z]+) (\d{1,2})(?:st|nd|rd|th)?(?: (\d{4}))?$/u.exec(said) ?? undefined;
+  if (named !== undefined) return monthDay(monthNumbers.get(named[1] ?? ""), Number(named[2]), named[3] === undefined ? undefined : Number(named[3]), today);
+  const dayFirst = /^(\d{1,2})(?:st|nd|rd|th)?(?: of)? ([a-z]+)(?: (\d{4}))?$/u.exec(said) ?? undefined;
+  if (dayFirst !== undefined) return monthDay(monthNumbers.get(dayFirst[2] ?? ""), Number(dayFirst[1]), dayFirst[3] === undefined ? undefined : Number(dayFirst[3]), today);
+  return undefined;
+}
+
 function extractIsoDueMinute(raw: string, timeZone: string): number | undefined {
   if (!/[T ]\d{1,2}:\d{2}/.test(raw)) return undefined;
   const parsed = Date.parse(raw);
@@ -165,16 +220,22 @@ function extractIsoDueMinute(raw: string, timeZone: string): number | undefined 
 function parseDueDateParam(params: Record<string, unknown>, nowMs: number, timeZone: string): string | null | undefined {
   if (params.dueDate === null) return null;
   const raw = readString(params, "dueDate") ?? readString(params, "due");
-  if (raw === undefined) return undefined;
-  const lower = raw.toLowerCase();
+  return raw === undefined ? undefined : readDueDate(raw, nowMs, timeZone);
+}
+
+/** What a call gave as its due date when that is no date this reads, so the call is refused and nothing is saved without its date. */
+function unreadDueDate(params: Record<string, unknown>, nowMs: number, timeZone: string): string | undefined {
+  const raw = readString(params, "dueDate") ?? readString(params, "due");
+  return raw === undefined || readDueDate(raw, nowMs, timeZone) !== undefined ? undefined : raw;
+}
+
+const unreadDate = (unread: string) =>
+  ({ success: false, text: `"${unread}" is not a date this can read, so nothing was saved. Give dueDate as YYYY-MM-DD, today, tomorrow, a weekday name, or a month and day.` });
+
+/** The day a time given with no date falls on: today while that time is still ahead, else tomorrow. */
+function nextDayAt(dueMinute: number, nowMs: number, timeZone: string): string {
   const today = todayCivilDate(nowMs, timeZone);
-  if (lower === "today") return today;
-  if (lower === "tomorrow") return addCivilDays(today, 1);
-  if (lower === "next week") return addCivilDays(today, 7);
-  if (parseCivilDate(raw) !== undefined) return raw;
-  const parsed = Date.parse(raw);
-  if (Number.isFinite(parsed)) return todayCivilDate(parsed, timeZone);
-  return undefined;
+  return (civilToEpochMs(today, dueMinute, timeZone) ?? 0) > nowMs ? today : addCivilDays(today, 1);
 }
 
 function parseDueMinuteParam(params: Record<string, unknown>, timeZone?: string): number | null | undefined {
@@ -322,12 +383,13 @@ function isItemOverdue(item: ReminderItemRecord, nowMs: number, timeZone: string
 function formatDueSummary(item: ReminderItemRecord, nowMs: number, timeZone: string): string {
   const state = item.completed ? "completed" : isItemOverdue(item, nowMs, timeZone) ? "overdue" : "pending";
   if (item.dueDate === null) return ` (${state}, no due time)`;
-  if (item.dueMinute === null) return ` due ${item.dueDate} (${timeZone}; ${state})`;
+  const day = `${weekdayNames[weekdayOf(item.dueDate)] ?? ""} ${item.dueDate}`;
+  if (item.dueMinute === null) return ` due ${day} (${timeZone}; ${state})`;
   const hour = Math.floor(item.dueMinute / 60);
   const minute = item.dueMinute % 60;
   const suffix = hour >= 12 ? "PM" : "AM";
   const displayHour = hour % 12 === 0 ? 12 : hour % 12;
-  return ` due ${item.dueDate} ${displayHour}:${String(minute).padStart(2, "0")} ${suffix} (${timeZone}; ${state})`;
+  return ` due ${day} ${displayHour}:${String(minute).padStart(2, "0")} ${suffix} (${timeZone}; ${state})`;
 }
 
 function queryReminders(store: AlphaAppsStore, params: Record<string, unknown>, timeZone: string): readonly ReminderItemRecord[] {
@@ -431,16 +493,17 @@ async function handleRemindersManage(
   }
   if (op === "create") {
     const title = readString(params, "title");
-    if (title === undefined) return { success: false, text: "A reminder needs a title: pass it as title." };
+    if (title === undefined) return { success: false, text: "A reminder needs a title, and the owner gave none, so nothing was saved. Show the New Reminder view with VIEWS for the owner to fill in, and never make a title up." };
     const hasListParam = params.listId !== undefined || params.listName !== undefined || params.list !== undefined;
     const listId = hasListParam ? findListId(store, params) : resolveListId(store, params);
     if (hasListParam && listId === undefined) {
       return { success: false, text: `Reminder list not found. Available lists: ${availableListNames(store)}.` };
     }
-    const parsedDate = parseDueDateParam(params, store.now(), timeZone);
-    const dueDate = parsedDate ?? null;
-    const parsedMinute = parseDueMinuteParam(params, timeZone);
-    const dueError = validateDueParams(params, parsedDate, parsedMinute, dueDate);
+    const unread = unreadDueDate(params, store.now(), timeZone);
+    if (unread !== undefined) return unreadDate(unread);
+    const dueMinute = parseDueMinuteParam(params, timeZone);
+    const dueDate = parseDueDateParam(params, store.now(), timeZone) ?? (typeof dueMinute === "number" ? nextDayAt(dueMinute, store.now(), timeZone) : null);
+    const dueError = validateDueParams(params, dueDate, dueMinute, dueDate);
     if (dueError !== undefined) return { success: false, text: dueError };
     const alertMinutes = dueDate === null
       ? null
@@ -452,7 +515,7 @@ async function handleRemindersManage(
       title,
       notes: readRawString(params, "notes") ?? "",
       dueDate,
-      dueMinute: parsedMinute ?? null,
+      dueMinute: dueMinute ?? null,
       alertMinutes,
       recurrence: normalizeRecurrence(params.recurrence),
       priority: normalizePriority(params.priority),
@@ -551,8 +614,11 @@ async function handleRemindersManage(
   const hasListParam = params.listId !== undefined || params.listName !== undefined || params.list !== undefined;
   const targetListId = hasListParam ? findListId(store, params) : undefined;
   if (hasListParam && targetListId === undefined) return { success: false, text: `Reminder list not found. Available lists: ${availableListNames(store)}.` };
-  const dueDate = parseDueDateParam(params, store.now(), timeZone);
+  const unread = unreadDueDate(params, store.now(), timeZone);
+  if (unread !== undefined) return unreadDate(unread);
   const dueMinute = parseDueMinuteParam(params, timeZone);
+  const named = parseDueDateParam(params, store.now(), timeZone);
+  const dueDate = named === undefined && target.dueDate === null && typeof dueMinute === "number" ? nextDayAt(dueMinute, store.now(), timeZone) : named;
   const nextDueDate = dueDate === undefined ? target.dueDate : dueDate;
   const dueError = validateDueParams(params, dueDate, dueMinute, nextDueDate);
   if (dueError !== undefined) return { success: false, text: dueError };
@@ -591,7 +657,7 @@ export function remindersAction(store: AlphaAppsStore, timeZone: string): AgentA
   const action: AgentAction = {
     name: "REMINDERS_MANAGE",
     similes: ["MANAGE_REMINDERS", "ALPHA_REMINDERS", "REMINDER_LISTS"],
-    description: "Primary tool for all reminders, to-dos, and task lists in the Alpha Reminders app (due reminders fire on time, custom lists, subtasks, flags, priorities, smart views). Prefer REMINDERS_MANAGE over TODO or OWNER_REMINDERS unless explicitly asked for follow-up escalation nudges or quiet hours.",
+    description: "Primary tool for all reminders, to-dos, and task lists in the Alpha Reminders app (due reminders fire on time, custom lists, subtasks, flags, priorities, smart views). Prefer REMINDERS_MANAGE over TODO or OWNER_REMINDERS unless explicitly asked for follow-up escalation nudges or quiet hours. create saves the reminder at once from the title and time the owner gave, with no review, and answers with the day and time it is due: tell the owner those. When the owner asks for a new reminder and gives no title, show the New Reminder view with VIEWS instead of create. list with view=today answers what is due today.",
     parameters: [
       {
         name: "op", description: "Op.", required: true,
@@ -601,8 +667,8 @@ export function remindersAction(store: AlphaAppsStore, timeZone: string): AgentA
       { name: "id", description: "ID from a prior list call.", required: false, schema: { type: "string" } },
       { name: "newTitle", description: "New title (update).", required: false, schema: { type: "string" } },
       { name: "notes", description: "Notes.", required: false, schema: { type: "string" } },
-      { name: "dueDate", description: "Due YYYY-MM-DD (owner zone).", required: false, schema: { type: "string" } },
-      { name: "dueMinute", description: "Min past midnight, owner zone (18:00=1080).", required: false, schema: { type: "integer", minimum: 0, maximum: 1439 } },
+      { name: "dueDate", description: "Due day, owner zone: YYYY-MM-DD, today, tomorrow, a weekday name (thursday), or month and day (december 10).", required: false, schema: { type: "string" } },
+      { name: "dueMinute", description: "Min past midnight, owner zone (18:00=1080). Given with no dueDate, the next time it comes.", required: false, schema: { type: "integer", minimum: 0, maximum: 1439 } },
       { name: "alertMinutes", description: "Minutes before due to alert (0=at due, default 0 for dated; null=no alert).", required: false, schema: { anyOf: [{ type: "integer", minimum: 0, maximum: 1440 }, { type: "null" }] } },
       { name: "recurrence", description: "Repeat.", required: false, schema: { type: "string", enum: ["none", "daily", "weekdays", "weekends", "weekly", "biweekly", "monthly", "quarterly", "halfyearly", "yearly"] } },
       { name: "priority", description: "Priority.", required: false, schema: { type: "string", enum: ["none", "low", "medium", "high"] } },
