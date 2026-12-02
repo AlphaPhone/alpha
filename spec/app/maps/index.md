@@ -1802,11 +1802,11 @@ pure def sometimesRouteFromThePhoneShownAsItsPlace(m: Maps): bool =
 
 From the phone only with location already allowed: the agent never makes
 Android ask, and a request it cannot locate for ends as denied. The route is
-then asked from the phone's own fix. In the launcher, when Maps is already
-on screen, the agent's requests reach it over eliza's Maps relay while the
-turn runs. From another launcher screen, a completed typed reply with
-directions opens Maps under the reply's view request and prepares its route. A
-directions card opens the same route when tapped. The phone waits up to
+then asked from the phone's own fix. During a typed turn with Maps already
+on screen, the agent's requests reach it over eliza's Maps relay. A typed
+or spoken reply that returns a directions handoff opens Maps under the
+reply's view request and prepares its route. A directions card opens the
+same route when tapped. The phone waits up to
 fifteen seconds for a provider to work and reports where the screen
 stands. With location not allowed, it shows the destination and waits for
 a starting point. Only the owner's Start begins guidance.

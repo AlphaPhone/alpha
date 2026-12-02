@@ -62,16 +62,17 @@ export interface PageHeld {
   readonly page: AgentPage
 }
 
-type TypedHeld = Held | PageHeld
+type HeldReply = Held | PageHeld | { readonly asked: number; readonly directions: MapsStart }
+
+type TypedHeld = HeldReply
   | { readonly asked: number; readonly continueFiles: Effect.Effect<void> }
   | { readonly asked: number; readonly openAsked: Effect.Effect<void> }
-  | { readonly asked: number; readonly directions: MapsStart }
 
 /** Where an agent's view goes: Home, or one of Alpha's apps. */
 type Place = View | "Home"
 
 interface SpokenView {
-  readonly held: Held | PageHeld
+  readonly held: HeldReply
   readonly current: Effect.Effect<boolean>
   readonly front: (place: Place, inside: boolean) => Effect.Effect<boolean>
   readonly completed: Deferred.Deferred<void>
@@ -120,7 +121,7 @@ export service Views {
   current(): number!!
   hold(ticket: number, held: TypedHeld): void!!
   take(ticket: number): Option.Option<TypedHeld>!!
-  spoken(held: Held | PageHeld, current: Effect.Effect<boolean>, front: (place: Place, inside: boolean) => Effect.Effect<boolean>): void!!
+  spoken(held: HeldReply, current: Effect.Effect<boolean>, front: (place: Place, inside: boolean) => Effect.Effect<boolean>): void!!
   /** The ids of the views this screen can show now: Home and every app the shell has here. */
   shown(): readonly string[]!!
   readonly heard: Queue.Dequeue<SpokenView>
@@ -158,7 +159,7 @@ export const handoffs = Layer.effect(Views, effect {
       typed = undefined
       return Option.some(found)
     }),
-    spoken: effect (held: Held | PageHeld, current: Effect.Effect<boolean>, front: (place: Place, inside: boolean) => Effect.Effect<boolean>) => {
+    spoken: effect (held: HeldReply, current: Effect.Effect<boolean>, front: (place: Place, inside: boolean) => Effect.Effect<boolean>) => {
       const completed = try Deferred.make<void>()
       try Queue.offer(heard, { held, current, front, completed })
       try Deferred.await(completed)
@@ -341,6 +342,14 @@ effect function inTab<R>(held: Held, front: boolean!!R) {
   return try contained(view.value.send({ type: "selectTab", tab }), "showing the Clock tab a reply named")
 }
 
+// spec/app/maps/index.md, "The agent may propose a route to a place from coordinates, another place or the phone, which is put to the owner when it arrives"
+/** Prepare directions on the in-process Maps screen after the reply's own navigation brought it forward. */
+effect function openDirections<R>(directions: MapsStart, front: boolean!!R) {
+  if (currentSurface().mode === "overlay") return
+  const navigate = (try MapsContext).navigate
+  if (navigate !== undefined && (try front)) try navigate(directions, true)
+}
+
 /** Carry out the view the complete reply of `ticket` prepared for this screen, if Alpha has that view or it is Home. */
 effect function openPrepared(ticket: number) {
   const views = try Views
@@ -348,12 +357,7 @@ effect function openPrepared(ticket: number) {
   if (Option.isNone(held) || held.value.asked !== (try views.current())) return
   if ("continueFiles" in held.value) return try held.value.continueFiles
   if ("openAsked" in held.value) return try held.value.openAsked
-  if ("directions" in held.value) {
-    if (currentSurface().mode === "overlay") return
-    const navigate = (try MapsContext).navigate
-    if (navigate !== undefined && (try navigated(ticket, "Maps"))) try navigate(held.value.directions, true)
-    return
-  }
+  if ("directions" in held.value) return try openDirections(held.value.directions, navigated(ticket, "Maps"))
   if ("page" in held.value) {
     const allowed = try asAllowed(held.value.page)
     if (try navigated(ticket, "Browser", !allowed.atOnce)) try (try AgentPages).open(allowed, Effect.map(views.current(), (now) => now === held.value.asked))
@@ -451,6 +455,7 @@ export const carriedAloud = started(effect {
   try Stream.runForEach(Stream.fromQueue(views.heard), (work) => Effect.ensuring(effect {
     const held = work.held
     if (held.asked !== (try views.current()) || !(try work.current)) return
+    if ("directions" in held) return try openDirections(held.directions, work.front("Maps", false))
     if ("page" in held) {
       const allowed = try asAllowed(held.page)
       if (try work.front("Browser", !allowed.atOnce)) try (try AgentPages).open(allowed, Effect.map(views.current(), (now) => now === held.asked))

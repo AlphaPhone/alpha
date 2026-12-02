@@ -1174,9 +1174,10 @@ pure def sometimesSecondQuietRetry(v: Voice): bool = v.retries == 2 and v.retryA
 ### An active voice conversation may ask the shell to open Home or any admitted screen
 
 Place 1 names Home and every higher place names an admitted app. A
-completed reply moves the shell only by what its actions prepared, a view or
-a page, never by the words of the reply. A streaming preview cannot move the
-shell. An admitted navigation
+completed reply moves the shell only by what its actions prepared, a view,
+a page or directions, never by the words of the reply. The launcher opens
+the prepared directions in Maps and waits for the owner's Start.
+A streaming preview cannot move the shell. An admitted navigation
 belongs to the current voice turn and the source route that it was sent
 from. Once admitted, its claim remains until the shell's route is observed
 or the shell declines to move.
