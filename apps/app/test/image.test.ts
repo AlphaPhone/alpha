@@ -600,7 +600,7 @@ describe("Build a candidate and sign it (spec/release/index.md, \"Story: Build a
     });
     const path = write(directory, "github.json", {
       ci: run(20, "ci", "push"), reservation: { ...run(30, "release", "push"), run_number: 410 },
-      releases: [], assets: [], dispatched: [], runs: [], tags: [], marker: "", reservationJob: "reserve-version",
+      releases: [], assets: [], dispatched: [], runs: [], tags: [], marker: "", reservationJob: "reserve-version", canReadDrafts: false,
     });
     const row = Schema.Record(Schema.String, Schema.Unknown);
     const stateOf = Schema.decodeUnknownSync(Schema.StructWithRest(Schema.Struct({
@@ -617,9 +617,21 @@ state=json.loads(file.read_text())
 a=sys.argv[1:]
 def emit(x):
     print(json.dumps(x))
-if a[:2]==["release","upload"]:
-    assert a[2]=="alpha-v1410"
-    data=Path(a[3]).read_bytes()
+if a[:2]==["api","graphql"]:
+    assert "orderBy: {field: CREATED_AT, direction: DESC}" in a[-1]
+    tag=next(field.removeprefix("tag=") for field in a if field.startswith("tag="))
+    def node(release):
+        return dict(databaseId=release["id"],tagName=release["tag_name"])
+    release=next((node(r) for r in state["releases"] if r["tag_name"]==tag),None)
+    rows=[node(r) for r in state.get("releaseIndex",state["releases"])]
+    pages=[rows[:1],rows[1:]] if len(rows)>1 else [rows]
+    emit([dict(data=dict(repository=dict(databaseId=1396333361,release=release,releases=dict(
+        totalCount=state.get("releaseIndexTotal",len(rows)),nodes=page,pageInfo=dict(hasNextPage=i+1<len(pages))))))
+        for i,page in enumerate(pages)])
+elif a[:4]==["api","--method","POST","https://uploads.github.com/repos/AlphaPhone/alpha/releases/77/assets?name=alpha-release-source.json"]:
+    data=sys.stdin.buffer.read()
+    assert a[4:]==["-H","Content-Type: application/json","-H",f"Content-Length: {len(data)}","--input","-","--silent"]
+    assert any(r["id"]==77 and r["draft"] for r in state["releases"])
     state["marker"]=data.decode()
     state["assets"].append(dict(id=99,name="alpha-release-source.json",state="uploaded",size=len(data),digest="sha256:"+hashlib.sha256(data).hexdigest()))
 elif a[:3]==["api","--method","POST"]:
@@ -653,6 +665,7 @@ else:
     elif endpoint.startswith("git/matching-refs/"): emit(state["tags"])
     elif endpoint.startswith("commits/"): emit(dict(sha=state["tagSha"]))
     elif endpoint=="releases": emit([r for r in state["releases"] if not r["draft"] or state.get("canReadDrafts",True)])
+    elif endpoint=="releases/77": emit(next(r for r in state["releases"] if r["id"]==77))
     elif endpoint=="releases/77/assets": emit(state["assets"])
     elif endpoint=="actions/runs/40/attempts/1": emit(state["runs"][0])
     elif endpoint=="actions/runs/40/attempts/1/jobs": emit(dict(total_count=1,jobs=[dict(name="candidate",conclusion="success")]))
@@ -690,6 +703,13 @@ file.write_text(json.dumps(state))
     expect([JSON.parse(registered), JSON.parse(state.marker)]).toEqual([proof, proof]);
     expect(JSON.parse(invoke("launcher-verify-release-source", write(directory, "source.json", proof)))).toEqual(proof);
     expect(state.dispatched).toEqual([{ operation: "prepare", "ci-run": "20", "ci-attempt": "1", candidate: "30", attempt: "1" }]);
+    save({ ...state, releaseIndexTotal: 2 });
+    expect(register).toThrow(/Incomplete GitHub release index/);
+    save({ ...state, releaseIndex: [] });
+    expect(register).toThrow(/disagrees with its index/);
+    save({ ...state, releases: [...state.releases, { ...state.releases[0], id: 78 }] });
+    expect(register).toThrow(/More than one release has the versioned tag/);
+    expect([read().releases.length, read().dispatched]).toEqual([2, state.dispatched]);
     const waiting = { ...state, runs: [{ ...run(40, "release", "workflow_dispatch"), status: "in_progress", conclusion: null, display_title: "Launcher prepare for CI 20" }] };
     save(waiting); resume();
     expect(read().dispatched).toHaveLength(1);
