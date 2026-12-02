@@ -68,7 +68,9 @@
         "Home"
       ],
       "operations": [],
-      "actions": [],
+      "actions": [
+        "MAPS_WHERE_AM_I"
+      ],
       "card": "none",
       "replyMatches": "Washington",
       "replyNotMatches": "can't|cannot|unable|Safari|add balance|choose a plan|not available yet|sign in to cloud|don't have access|didn't report",
