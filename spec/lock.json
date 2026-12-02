@@ -325,6 +325,10 @@
         "146ddc0f5f87",
         "4138702c0e00"
       ],
+      "Story: Run Alpha's agent on the phone / In local mode a text turn is answered on the phone or not at all": [
+        "7ad98d90f26a",
+        "1ea531bfa754"
+      ],
       "## Story: Build the pack only from the pinned eliza": [
         "b677227a026d"
       ],
@@ -1706,7 +1710,7 @@
     },
     "spec/app/account/provider.md": {
       "@document": [
-        "f3e0b91e4ad0"
+        "505c6444710a"
       ],
       "## Story: See where my requests go": [
         "d1d117e30806"
@@ -2034,8 +2038,13 @@
       ],
       "Story: Store a new sign-in / Only the phone's answer stores the sign-in; one it could not store leaves the earlier sign-in, and the owner is told": [
         "79c4ea8679dd",
-        "b361acc9c0c7",
-        "fd32678ea980"
+        "fc3fc78a0a5a",
+        "c19375ee5456"
+      ],
+      "Story: Store a new sign-in / A read of the phone's store asked before a sign-in was stored takes no answer after it": [
+        "9475674721f1",
+        "f63c7e51184e",
+        "199819126c40"
       ],
       "Story: Store a new sign-in / A change the agent or the phone never answers is given up after two minutes: the agent is let go, a sign-in not yet stored is dropped, and one the phone may have stored or removed is read back": [
         "5d93f430ffb0",
@@ -2144,11 +2153,11 @@
         "199819126c40"
       ],
       "## Story: Use Alpha before signing in": [
-        "8f9adac9522f"
+        "d1b1891e83d2"
       ],
-      "Story: Use Alpha before signing in / Alpha asks for a sign-in only when the phone has said none is saved and the owner's own key is not in use": [
-        "3efd0d79df91",
-        "d79c19397548",
+      "Story: Use Alpha before signing in / Alpha asks for a sign-in only when the phone has said none is saved and neither the owner's own key nor on-device AI is in use": [
+        "cd4ccdc0fc12",
+        "33d9ecd58674",
         "199819126c40"
       ],
       "## Story: Keep my sign-in across a restart": [
@@ -2158,6 +2167,16 @@
         "a8a8c505595e",
         "5e87c18e019d",
         "1d02a1592411"
+      ],
+      "Story: Keep my sign-in across a restart / A sign-in or sign-out the phone made outside Alpha is read back only while nothing is under way": [
+        "c44482e5a989",
+        "a915754be9ac",
+        "b2992971e416"
+      ],
+      "Story: Keep my sign-in across a restart / Adopting a sign-in made outside Alpha never ends what is under way": [
+        "2d5600fb260c",
+        "2b3ba91c3c79",
+        "199819126c40"
       ],
       "Story: Keep my sign-in across a restart / The store's answer is the account signed in: the same native credential keeps its sign-in number, any other takes a new one, and a store that cannot be read leaves no sign-in in use until it is read again": [
         "e23196bbb4f9",
@@ -2243,8 +2262,8 @@
         "59f2ad42d4f4",
         "e21c815752fb"
       ],
-      "Story: Sign in when Alpha needs it / Saving the owner's own key ends a required sign-in, and drops any code on screen": [
-        "e3b0c44298fc",
+      "Story: Sign in when Alpha needs it / Saving the owner's own key, or continuing without an account, ends a required sign-in, and drops any code on screen": [
+        "d7bf3642ebb6",
         "70a0872cd1d7",
         "ed925390c3f5"
       ],
@@ -2258,7 +2277,7 @@
         "2075cb952aee",
         "e21c815752fb"
       ],
-      "Story: Sign in when Alpha needs it / The owner's own key can end a required sign-in": [
+      "Story: Sign in when Alpha needs it / The owner's own key, or continuing without an account, can end a required sign-in": [
         "e3b0c44298fc",
         "c1cb25ef3c72",
         "8bf53b81e050"
@@ -11499,8 +11518,8 @@
         "7064e8abe158"
       ],
       "Story: Publish a signed OS update / An admitted OS archive is uploaded immutably above the channel's current timestamp; an existing object of the same name is reused, never overwritten": [
-        "e3b0c44298fc",
-        "01006e95fa7f",
+        "f4a8909f89ab",
+        "597ccb5e2a77",
         "7064e8abe158"
       ],
       "Story: Publish a signed OS update / The anonymous OS download must verify exact size, digest and enrolled certificate before the manifest pointer moves, and an unverified upload can be abandoned": [
@@ -11632,7 +11651,7 @@
     },
     "spec/release/index.md": {
       "@document": [
-        "864f55b17c02"
+        "319deb9bcb38"
       ],
       "## Story: Build a candidate": [
         "7a80ec28489e"
@@ -11846,6 +11865,18 @@
         "67c236a354d1",
         "dc2aeb641b23"
       ],
+      "## Story: Download the launcher and Pixel image for a version": [
+        "3dce5ecef074"
+      ],
+      "Story: Download the launcher and Pixel image for a version / A successful main push CI run opens or resumes the draft for its exact source and launcher version": [
+        "899fba5ef0fc",
+        "0d8b8227d169"
+      ],
+      "Story: Download the launcher and Pixel image for a version / The versioned release opens to downloads only for the signed launcher and qualified production Pixel files it identifies": [
+        "589ad500c1cb",
+        "acda9eb8f8c0",
+        "7d3a45c49bce"
+      ],
       "## Story: Read back a phone that updated itself": [
         "eb3a9defc058"
       ],
@@ -11855,8 +11886,8 @@
       ],
       "Story: Read back a phone that updated itself / What the simulator tries": [
         "e3b0c44298fc",
-        "bbecf5c2b99c",
-        "df03fa99dff7"
+        "7cca6f234e68",
+        "a6bcfaf0b02d"
       ]
     },
     "spec/app/image/index.md": {
@@ -12500,7 +12531,7 @@
         "2cea13bd7b19"
       ],
       "Story: See my mail / Choosing a folder or a search reads its first page": [
-        "1cd3182c1b24",
+        "e885f17414d4",
         "1e6b9e79508f",
         "e1aa80b1a76e"
       ],
@@ -12619,7 +12650,7 @@
         "85d1d4ed09ea"
       ],
       "Story: Connect Gmail and keep to its grant / Opening Inbox, and every change to Google access, checks the accounts again, even while a check is out": [
-        "8459e129c818",
+        "f35b18646fc0",
         "1c72f6be585f",
         "53e45c6fec0c"
       ],
@@ -12669,7 +12700,7 @@
         "982f89b9050e"
       ],
       "Story: Connect Gmail and keep to its grant / The owner can be signed out, have no account connected, have several to choose from, lack read access, be asked to reconnect Gmail, and a check can be asked again before the last answers": [
-        "9b46902246c6",
+        "de06f27e6aaa",
         "f68ae537450c",
         "982f89b9050e"
       ],
@@ -19365,7 +19396,7 @@
         "c06b80311f69"
       ],
       "Story: Be told when I must sign in / The owner's tap on a mail sign-in control starts the phone's one more sign-in for mail where the phone wants it, then reads again once": [
-        "1e69187aad68",
+        "211151cf4945",
         "e2b02278d22d"
       ],
       "## Story: Send while my phone has a network": [
