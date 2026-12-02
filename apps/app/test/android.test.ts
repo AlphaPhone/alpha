@@ -445,6 +445,56 @@ describe("Reach the phone's native capabilities", () => {
   it.skipIf(!jdk)("answers a plugin call its stopped or full worker refuses instead of throwing on the bridge thread", () => {
     expect(runJava(["PluginWorkers.java"], WORKERS_DRIVER, [])).toEqual(["live true true 0", "stopped false false 1", "stopped now false 2", "full true true false 3 true"]);
   });
+
+  // spec/app/platform/index.md, "The phone shows the agent's notices only for the account signed in, and takes them all down before it shows another account's"
+  it.skipIf(!jdk)("routes AlphaAgentNoticesPlugin notification pages through the renderer gate that admits apps/agent/host/routes.jsonl /api/notifications", () => {
+    const noticesPlugin = readFileSync(join(host, "AlphaAgentNoticesPlugin.java"), "utf8");
+    expect(noticesPlugin).toContain("channel.request(ChannelPolicy.CallerKind.RENDERER, \"GET\", path, null)");
+    expect(noticesPlugin).not.toContain("AgentService.request(\"GET\", path, null)");
+
+    const elizaAgentJava = join(import.meta.dirname, "../../../.eliza/packages/os/android/agent-service/src/main/java/ai/eliza/os/agent");
+    if (!existsSync(join(elizaAgentJava, "ChannelPolicy.java"))) return;
+
+    const routes = readFileSync(join(import.meta.dirname, "../../agent/host/routes.jsonl"), "utf8")
+      .split("\n")
+      .filter((line) => line.trim() !== "");
+    const rendererTable = `[${routes.join(",")}]`;
+    const nativeTable = JSON.stringify([{ method: "GET", path: "/api/alpha-runtime/scope" }]);
+    const classes = mkdtempSync(join(tmpdir(), "alpha-notice-route-jvm-"));
+    try {
+      const driver = join(classes, "NoticeRouteDriver.java");
+      writeFileSync(driver, `package ai.eliza.os.agent;
+import java.nio.file.*;
+import java.util.*;
+public final class NoticeRouteDriver {
+ public static void main(String[] args) throws Exception {
+  ChannelPolicy policy = new ChannelPolicy();
+  boolean loadedR = policy.loadRouteTable(ChannelPolicy.CallerKind.RENDERER, Files.readString(Path.of(args[0])));
+  boolean loadedN = policy.loadRouteTable(ChannelPolicy.CallerKind.NATIVE, Files.readString(Path.of(args[1])));
+  policy.open(1, "tok");
+  String p1 = "/api/notifications?nativeTransport=true&afterSequence=0&limit=128";
+  String p2 = "/api/notifications?nativeTransport=true&afterSequence=5&nativeEpoch=00000000-0000-4000-8000-000000000001&throughSequence=10&limit=128";
+  System.out.println("loaded " + loadedR + " " + loadedN);
+  System.out.println("r1 " + policy.ask(ChannelPolicy.CallerKind.RENDERER, "native", "c1", "GET", p1, false, null, List.of()).out().get(0).getClass().getSimpleName());
+  System.out.println("r2 " + policy.ask(ChannelPolicy.CallerKind.RENDERER, "native", "c2", "GET", p2, false, null, List.of()).out().get(0).getClass().getSimpleName());
+  var n1 = (ChannelPolicy.Refused) policy.ask(ChannelPolicy.CallerKind.NATIVE, "native", "c3", "GET", p1, false, null, List.of()).out().get(0);
+  System.out.println("n1 " + n1.code());
+ }
+}
+`);
+      const rFile = join(classes, "renderer.json");
+      const nFile = join(classes, "native.json");
+      writeFileSync(rFile, rendererTable);
+      writeFileSync(nFile, nativeTable);
+      execFileSync(javac, ["-d", classes, join(elizaAgentJava, "RouteGate.java"), join(elizaAgentJava, "ChannelPolicy.java"), driver], { stdio: ["ignore", "pipe", "pipe"] });
+      const lines = execFileSync(java, ["-cp", classes, "ai.eliza.os.agent.NoticeRouteDriver", rFile, nFile], { encoding: "utf8" })
+        .split("\n")
+        .filter((line) => line !== "");
+      expect(lines).toEqual(["loaded true true", "r1 Accepted", "r2 Accepted", "n1 ROUTE_REFUSED"]);
+    } finally {
+      rmSync(classes, { recursive: true, force: true });
+    }
+  });
 });
 
 // spec/app/update/index.md, "Story: Install an update"; spec/app/update/index.md, "Story: Read the update channel"; spec/app/update/index.md, "Story: Start again where Alpha left off"
@@ -546,54 +596,5 @@ describe("Native launcher OTA policy, staging, quarantine, barrier and durable p
 
     const endpoint = readFileSync(join(host, "LauncherUpdateEndpoint.java"), "utf8");
     expect(endpoint).toContain("if (!BuildConfig.DEBUG) return BuildConfig.ALPHA_UPDATE_MANIFEST_URL;");
-  });
-
-  it.skipIf(!jdk)("routes AlphaAgentNoticesPlugin notification pages through the renderer gate that admits apps/agent/host/routes.jsonl /api/notifications", () => {
-    const noticesPlugin = readFileSync(join(host, "AlphaAgentNoticesPlugin.java"), "utf8");
-    expect(noticesPlugin).toContain("channel.request(ChannelPolicy.CallerKind.RENDERER, \"GET\", path, null)");
-    expect(noticesPlugin).not.toContain("AgentService.request(\"GET\", path, null)");
-
-    const elizaAgentJava = join(import.meta.dirname, "../../../.eliza/packages/os/android/agent-service/src/main/java/ai/eliza/os/agent");
-    if (!existsSync(join(elizaAgentJava, "ChannelPolicy.java"))) return;
-
-    const routes = readFileSync(join(import.meta.dirname, "../../agent/host/routes.jsonl"), "utf8")
-      .split("\n")
-      .filter((line) => line.trim() !== "");
-    const rendererTable = `[${routes.join(",")}]`;
-    const nativeTable = JSON.stringify([{ method: "GET", path: "/api/alpha-runtime/scope" }]);
-    const classes = mkdtempSync(join(tmpdir(), "alpha-notice-route-jvm-"));
-    try {
-      const driver = join(classes, "NoticeRouteDriver.java");
-      writeFileSync(driver, `package ai.eliza.os.agent;
-import java.nio.file.*;
-import java.util.*;
-public final class NoticeRouteDriver {
- public static void main(String[] args) throws Exception {
-  ChannelPolicy policy = new ChannelPolicy();
-  boolean loadedR = policy.loadRouteTable(ChannelPolicy.CallerKind.RENDERER, Files.readString(Path.of(args[0])));
-  boolean loadedN = policy.loadRouteTable(ChannelPolicy.CallerKind.NATIVE, Files.readString(Path.of(args[1])));
-  policy.open(1, "tok");
-  String p1 = "/api/notifications?nativeTransport=true&afterSequence=0&limit=128";
-  String p2 = "/api/notifications?nativeTransport=true&afterSequence=5&nativeEpoch=00000000-0000-4000-8000-000000000001&throughSequence=10&limit=128";
-  System.out.println("loaded " + loadedR + " " + loadedN);
-  System.out.println("r1 " + policy.ask(ChannelPolicy.CallerKind.RENDERER, "native", "c1", "GET", p1, false, null, List.of()).out().get(0).getClass().getSimpleName());
-  System.out.println("r2 " + policy.ask(ChannelPolicy.CallerKind.RENDERER, "native", "c2", "GET", p2, false, null, List.of()).out().get(0).getClass().getSimpleName());
-  var n1 = (ChannelPolicy.Refused) policy.ask(ChannelPolicy.CallerKind.NATIVE, "native", "c3", "GET", p1, false, null, List.of()).out().get(0);
-  System.out.println("n1 " + n1.code());
- }
-}
-`);
-      const rFile = join(classes, "renderer.json");
-      const nFile = join(classes, "native.json");
-      writeFileSync(rFile, rendererTable);
-      writeFileSync(nFile, nativeTable);
-      execFileSync(javac, ["-d", classes, join(elizaAgentJava, "RouteGate.java"), join(elizaAgentJava, "ChannelPolicy.java"), driver], { stdio: ["ignore", "pipe", "pipe"] });
-      const lines = execFileSync(java, ["-cp", classes, "ai.eliza.os.agent.NoticeRouteDriver", rFile, nFile], { encoding: "utf8" })
-        .split("\n")
-        .filter((line) => line !== "");
-      expect(lines).toEqual(["loaded true true", "r1 Accepted", "r2 Accepted", "n1 ROUTE_REFUSED"]);
-    } finally {
-      rmSync(classes, { recursive: true, force: true });
-    }
   });
 });
