@@ -983,10 +983,44 @@ describe("Account", () => {
     await drawn(() => startupRoot.runtime.runPromise(Effect.repeat(Effect.yieldNow, { times: 5 })));
 
     await advance(600_000);
-    await vi.waitFor(() => {
-      expect(findVerifyButton()?.disabled).toBe(true);
+    await vi.waitFor(async () => {
+      const expired = await startupRoot.runtime.runPromise(SignIn.Machine.use((m) => m.get()));
+      expect([expired.spent, expired.trouble, findVerifyButton()?.disabled]).toEqual([true, "CodeSpent", true]);
     });
     expect(await startupRoot.runtime.runPromise(StartupSignIn.use((s) => s.verify("123456")))).toBe(false);
+
+    // spec/app/account/signIn.md, "A code whose ten minutes are over is spent": resend after native attempt expiry starts a fresh code.
+    scene.signInResendRefusal = "expired";
+    const emailsBeforeFreshResend = scene.sentEmails.length;
+    let recovered = false;
+    await drawn(async () => {
+      recovered = await startupRoot.runtime.runPromise(StartupSignIn.use((s) => s.resend()));
+    });
+    expect(recovered).toBe(true);
+    const afterRecovered = await startupRoot.runtime.runPromise(SignIn.Machine.use((m) => m.get()));
+    expect([afterRecovered.attempt, afterRecovered.spent, afterRecovered.trouble, scene.sentEmails.length]).toEqual([3, false, "Fine", emailsBeforeFreshResend + 1]);
+    await vi.waitFor(() => {
+      expect(findVerifyButton()?.disabled).toBe(false);
+    });
+
+    // spec/app/account/signIn.md, "Story: Change my mind": Back still leaves Enter code after a resend error even when native cancel returns false.
+    await advance(60_000);
+    scene.signInResendRefusal = "unavailable";
+    scene.signInCancelReturnsFalse = true;
+    await drawn(async () => {
+      await startupRoot.runtime.runPromise(StartupSignIn.use((s) => s.resend()));
+    });
+    await vi.waitFor(async () => {
+      const afterNotResent = await startupRoot.runtime.runPromise(SignIn.Machine.use((m) => m.get()));
+      expect([afterNotResent.step, afterNotResent.trouble, container.textContent?.includes("Couldn’t resend code")]).toEqual(["Code", "NotResent", true]);
+    });
+    const backButton = Array.from(container.querySelectorAll("button")).find((btn) => btn.textContent === "Back");
+    expect(backButton).toBeDefined();
+    await drawn(() => { backButton?.click(); });
+    await vi.waitFor(async () => {
+      const afterBack = await startupRoot.runtime.runPromise(SignIn.Machine.use((m) => m.get()));
+      expect([afterBack.step, afterBack.prefill, afterBack.address]).toEqual(["Choose", true, "owner@alpha.test"]);
+    });
   });
 
   it("exposes 3-way AI mode switcher, Gemma 4 catalog, and Billing review-to-Stripe checkout inside AccountPanel (spec/app/account/billing.md, \"Story: Pay in the browser\")", async () => {

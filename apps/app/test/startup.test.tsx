@@ -174,6 +174,21 @@ describe("startup", () => {
     await press("Skip");
     // spec/app/startup/access.md, "Every step passed is saved"
     await until(first.alpha, first.alpha.runtime, Access, (s) => AccessGen.nextKey(s) === "Camera" && s.store.status === "Loaded");
+    // spec/app/startup/access.md, "Story: Look at access again": an earlier passed step can be reopened from the walkthrough and closed back to the current step.
+    const reviewMic = [...document.querySelectorAll<HTMLButtonElement>('[role="dialog"] li button')]
+      .find((btn) => btn.textContent?.includes("Microphone"));
+    expect(reviewMic).toBeDefined();
+    await drawn(() => { reviewMic?.click(); });
+    await until(first.alpha, first.alpha.runtime, Access, (s) => AccessGen.panel(s) === "Review" && s.look === "AtOne" && s.target === "Microphone");
+    expect(document.querySelector('[role="dialog"] [aria-current="step"]')?.textContent).toContain("Microphone");
+    await press("Done");
+    await until(first.alpha, first.alpha.runtime, Access, (s) => walking(s) && AccessGen.nextKey(s) === "Camera");
+    // spec/app/startup/steps.md, "Each row says Allowed, or how far, or Off, Ask, Checking or Couldn't check": native rows show their Android access level.
+    expect([
+      document.body.textContent?.includes("Only while using"),
+      document.body.textContent?.includes("Precise · while using"),
+      document.body.textContent?.includes("All files"),
+    ]).toEqual([true, true, true]);
     await first.close();
 
     // spec/app/startup/access.md, "A restart keeps exactly the choices that were saved and every asking Android showed, and reads every access again"

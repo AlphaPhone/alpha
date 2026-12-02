@@ -65,7 +65,7 @@ export effect function actOnAccess(event: AccessInput, visit: AccessVisit) {
     const where = Effect.runSync(shell.get())
     return where.route === visit.route && !covered(where) && state.since === visit.since
       && Access.panel(state) === visit.panel && state.look === visit.look && Access.shownKey(state) === visit.key
-      && (visit.panel === "Review" ? showing(where, "Settings") : Effect.runSync(confirmed))
+      && (visit.panel === "Review" ? (showing(where, "Settings") || (Effect.runSync(confirmed) && !Access.completed(state))) : Effect.runSync(confirmed))
   }
   if (current(try access.get())) try ignore(access.send(event, From.owner, current))
 }
@@ -76,7 +76,7 @@ effect function canHandoff(key: Steps.Key, ticket: number): boolean!!(Device | A
   if (state.covered || !Access.setUp(state) || Access.shownKey(state) !== key || !Access.canAnswered(state, key, ticket)) return false
   const shell = try (try Shell).get()
   const covered = try accessCover()
-  return !covered(shell) && (state.look === "AtOne" ? showing(shell, "Settings") : Access.panel(state) === "Walkthrough")
+  return !covered(shell) && (state.look === "AtOne" ? (showing(shell, "Settings") || !Access.completed(state)) : Access.panel(state) === "Walkthrough")
 }
 
 effect function check(key: Steps.Key, ticket: number, work: "Check" | "OpenSettings" | "Ask"): Access.Event!!AccessWorld {
@@ -201,9 +201,12 @@ const revisiting = started(effect {
   const shown = Stream.map(shell.changes, (state) => showing(state, "Settings"))
   const foreground = Stream.concat(Stream.fromEffect(device.showing()), device.visible)
   const visits = Stream.changes(Stream.zipLatest(shown, foreground))
+  let wasSettings = false
   try Stream.runForEach(visits, effect ([settings, visible]) => {
     const state = try access.get()
-    if (state.look !== "NotLooking" && !settings) {
+    const leftSettings = wasSettings && !settings
+    wasSettings = settings
+    if (state.look !== "NotLooking" && (leftSettings || (!settings && Access.completed(state)))) {
       try ignore(access.send({ type: "leave", now: untimed }, From.owner))
     } else if (visible && (state.look !== "NotLooking" || (Access.setUp(state) && !Access.completed(state)))) try refreshed()
   })
