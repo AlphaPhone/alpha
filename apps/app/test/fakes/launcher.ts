@@ -32,6 +32,10 @@ export interface LauncherScene {
   readonly drawn: number[];
   /** Bring a window forward as Android's Recents does, and the page goes to it. */
   bringForward: (view: string | undefined) => void;
+  /** The standalone Clock is installed and opens when asked; set before the page starts for its alerts to be there. */
+  standalone: boolean;
+  /** Each app of its own the page opened. */
+  readonly siblings: string[];
   shades: number;
   /** Tell the page the apps changed, as Android's package listener does. */
   changed: () => void;
@@ -39,7 +43,7 @@ export interface LauncherScene {
 
 export function launcherScene(): LauncherScene {
   return {
-    launcher: true, assistant: false, unlisted: false, refusing: new Map(), shade: "opened", opened: [], infos: [], fronts: [], drawn: [], bringForward: () => {}, shades: 0, changed: () => {},
+    launcher: true, assistant: false, unlisted: false, refusing: new Map(), shade: "opened", opened: [], infos: [], fronts: [], drawn: [], bringForward: () => {}, standalone: false, siblings: [], shades: 0, changed: () => {},
     apps: [
       { packageName: "org.fixture.clock", activityName: "org.fixture.clock.Main", label: "Clock" },
       { packageName: "org.fixture.mail", activityName: "org.fixture.mail.Main", label: "Mail" },
