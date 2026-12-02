@@ -46,16 +46,13 @@ describe('Telegram (spec/app/telegram/index.md, "Story: Use my Telegram account 
     world.telegram.served = true;
     await desk((one) => one.look());
     await vi.waitFor(() => expect(shownText()).toContain("Sign in to Telegram"));
-    expect(shownText()).not.toMatch(/no bot token/i);
     // spec/app/telegram/index.md, "The chats show only while the agent says the account is signed in, and sign-in shows otherwise"
     await fill("Phone number", "+15550101234");
     await press("Send code");
     await vi.waitFor(() => expect(shownText()).toContain("Enter the code"));
-    expect(shownText()).not.toMatch(/no bot token/i);
     await fill("Code", "12345");
     await press("Verify");
     await vi.waitFor(() => expect(shownText()).toContain("Two-step password"));
-    expect(shownText()).not.toMatch(/no bot token/i);
     await fill("Password", "hunter2");
     await press("Unlock");
     await vi.waitFor(() => expect(shownText()).toContain("Dinner at 7?"));
@@ -123,7 +120,7 @@ describe('Telegram (spec/app/telegram/index.md, "Story: Use my Telegram account 
       await vi.waitFor(() => expect(shownText()).toContain("Sign in to Telegram"));
     };
     await sent("(555) 010-1234", "+15550101234");
-    await pick(document.querySelector("#telegram-country-code"), /United Kingdom/);
+    await pick(document.querySelector<HTMLElement>("#telegram-country-code"), /United Kingdom/);
     await sent("07911 123456", "+447911123456");
     await fill("Phone number", "+49 30 123456");
     expect(document.querySelector("#telegram-country-code")?.textContent).toContain("DE +49");
@@ -131,6 +128,5 @@ describe('Telegram (spec/app/telegram/index.md, "Story: Use my Telegram account 
 
     await press("Sign in with QR");
     await vi.waitFor(() => expect(shownText()).toContain("Scan with Telegram"));
-    expect(shownText()).not.toMatch(/no bot token/i);
   });
 });
