@@ -383,7 +383,8 @@ import app_update_producer as producer
 stamp = "2026-12-01T10:55:18.3495408Z "
 digest = "sha256:" + "a" * 64
 delivery = stamp + f"- release-delivery-42-2 (ID: 70, Size: 1647, Expected Digest: {digest})"
-downloaded = delivery + "\r\n" + stamp + "SHA256 digest of downloaded artifact is " + "a" * 64
+measured = stamp + "SHA256 digest of downloaded artifact is " + "a" * 64
+downloaded = delivery + "\r\n" + measured
 ledger = stamp + "Artifact release-ledger.zip successfully finalized. Artifact ID 71"
 def step(number, action, outcome):
     return {"number": number, "name": f"Run actions/{action}-artifact@v5", "status": "completed", "conclusion": outcome}
@@ -400,11 +401,21 @@ with patch("subprocess.run", side_effect=github):
         try: producer.published_artifact_record(job, "upload")
         except ValueError: pass
         else: raise AssertionError("Invalid original publication ledger admitted")
-    for bad_download in (delivery, downloaded[:-1] + "b"):
+    for bad_download in (delivery, downloaded[:-1] + "b", downloaded + "\r\n" + measured):
         logs[prefix + "6/logs"] = bad_download
         try: producer.published_artifact_record(job, "download")
         except ValueError: pass
         else: raise AssertionError("Unverified original publication delivery admitted")
+    siblings = {**job, "steps": [*job["steps"], step(15, "download", "success")]}
+    for first, second in ((delivery, measured), (delivery, downloaded), (downloaded, downloaded)):
+        logs[prefix + "6/logs"] = first
+        logs[prefix + "15/logs"] = second
+        try: producer.published_artifact_record(siblings, "download")
+        except ValueError: pass
+        else: raise AssertionError("Split or competing download evidence admitted")
+    logs[prefix + "6/logs"] = downloaded
+    logs[prefix + "15/logs"] = stamp + "- unrelated (ID: 72, Size: 1)" + "\r\n" + measured[:-1] + "b"
+    assert producer.published_artifact_record(siblings, "download") == ("42", "2", "70", digest)
 `], { cwd: place("../..") });
     const delayed = qualified(141);
     const previous = channel.assets["alpha-update-stable.json"];
