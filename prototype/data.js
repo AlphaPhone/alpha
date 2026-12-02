@@ -231,7 +231,10 @@ function createInitialState() {
     googleAccounts: [
       { email: "alex@alphacompute.ai", mailRead: true, mailDraft: true, calWrite: true, connected: true },
     ],
-    prefs: { textSize: "100%", autoUpdate: true, haptics: true, remoteImages: false, wakeWord: true },
+    prefs: {
+      textSize: "100%", voice: "cloud", autoUpdate: true, haptics: true, remoteImages: false, wakeWord: true,
+      volumes: { sound: { level: 8, max: 15 }, ring: { level: 4, max: 7 }, alarm: { level: 3, max: 7 } },
+    },
 
     phoneTab: "Recents",
     phoneNumber: "",
@@ -250,8 +253,8 @@ function createInitialState() {
       { id: "r3", title: "Order extra SIM ejector pins", due: "Fri", priority: "Low", done: true },
     ],
     workflows: [
-      { id: "w1", name: "Daily Morning Brief", schedule: "Every day · 7:30 AM", status: "Finished 7:30 AM", enabled: true },
-      { id: "w2", name: "Triaged Inbox Summary", schedule: "Weekdays · 12:00 PM", status: "Scheduled", enabled: true },
+      { id: "w1", name: "Morning check-in", schedule: "Every day · 8:00 AM", time: "8:00 AM", cadence: "daily", status: "Scheduled", enabled: true },
+      { id: "w2", name: "Triaged Inbox Summary", schedule: "Weekdays · 12:00 PM", time: "12:00 PM", cadence: "weekdays", status: "Scheduled", enabled: true },
       { id: "w3", name: "Expense Receipt Filing", schedule: "On demand · Requires approval", status: "1 pending review", enabled: true },
     ],
     wallet: { enabled: true, address: "0x71C...94A2", balance: "$1,420.50", eth: "0.42 ETH", pendingTx: { to: "forma.eth", amount: "$85.00", memo: "Typeface license" } },

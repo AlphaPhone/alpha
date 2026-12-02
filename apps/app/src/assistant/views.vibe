@@ -273,6 +273,22 @@ function confirmedNoteOpen(resultJson: string | undefined): boolean {
   }
 }
 
+schema AccountViewReceipt {
+  readonly opened: true
+  readonly accountView: string
+}
+
+const accountViewReceipt = Schema.decodeUnknownOption(AccountViewReceipt)
+
+function confirmedAccountOpen(resultJson: string | undefined, accountView: string): boolean {
+  if (resultJson === undefined) return false
+  try {
+    return Option.getOrUndefined(accountViewReceipt(JSON.parse(resultJson)))?.accountView === accountView
+  } catch {
+    return false
+  }
+}
+
 /**
  * Carry out `held`: claim it once, bring its place to the front as `front` does, open a saved note in Notes'
  * editor, and tell the agent whether the view switched and, for a note, that it is shown. Nothing is said on screen.
@@ -297,15 +313,19 @@ effect function carriedOut<R>(held: Held, front: boolean!!R) {
     } else if (place === undefined || (saved && target === undefined)) {
       done = { switched: false, opened: false }
     } else {
+      const accountView = place === "Settings" && accountSections.has(viewId) ? viewId : undefined
       const payload = JSON.stringify({
         view: place,
         ...(photoTab === undefined ? {} : { photoTab: viewId }),
         ...(held.handoff.subview === undefined ? {} : { subview: held.handoff.subview }),
         ...(target === undefined ? {} : { target }),
+        ...(accountView === undefined ? {} : { accountView }),
       })
       const receipt = try openAppViaOverlayAndWait(`alpha://${place.toLowerCase()}/`, claim.claimId, payload, photoTab === undefined ? undefined : 20000)
-      const shown = photoTab === undefined || Option.getOrUndefined(photoTabReceiptOf(receipt.resultJson))?.photoTab === viewId
-      done = { switched: receipt.switched && shown, opened: saved && receipt.switched && confirmedNoteOpen(receipt.resultJson) }
+      const switched = receipt.switched
+        && (photoTab === undefined || Option.getOrUndefined(photoTabReceiptOf(receipt.resultJson))?.photoTab === viewId)
+        && (accountView === undefined || confirmedAccountOpen(receipt.resultJson, accountView))
+      done = { switched, opened: saved && switched && confirmedNoteOpen(receipt.resultJson) }
     }
   } else if (photoTab !== undefined) {
     done = { switched: (try front) && (try (try PhotosTabs).show(photoTab, current)), opened: false }

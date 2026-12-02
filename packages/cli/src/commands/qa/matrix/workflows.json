@@ -67,10 +67,10 @@
         "WORKFLOW"
       ],
       "card": "none",
-      "replyMatches": "10(:00)?\\s?[Pp]\\.?[Mm]|22:00",
-      "replyNotMatches": "can't|cannot|unable|not created|wasn't created|needs clarification|review its code|Safari",
-      "state": "GET /api/triggers holds one new prompt that is enabled, with cronExpression '0 22 * * *' on the owner's time zone and instructions to summarize the day's Slack, Telegram, email and messages; the Workflows view lists it under Prompts as every day at 10:00 PM, and no code workflow was created.",
-      "stateMatches": "\"cronExpression\":\"0 22 \\* \\* \\*\"[^}]*\"enabled\":true"
+      "replyMatches": "(?i)^(?=[\\s\\S]*(?:10(:00)?\\s?p\\.?m|22:00))(?=[\\s\\S]*(?:SMS|text messages|phone messages))(?=[\\s\\S]*(?:(?:require|need|only)[^.\\n]{0,120}foreground|(?:can't|cannot|won't|unavailable|don't)[^.\\n]{0,120}background|background[^.\\n]{0,120}(?:can't|cannot|won't|unavailable|don't)))",
+      "replyNotMatches": "(?:can't|cannot|unable to) (?:create|schedule|save)|not created|wasn't created|needs clarification|review its code|Safari",
+      "state": "GET /api/triggers holds one new prompt that is enabled, with cronExpression '0 22 * * *' on the owner's time zone and instructions to summarize the day's Slack, Telegram, email and messages from available sources. The Workflows view lists it under Prompts as every day at 10:00 PM. The reply explains that phone text messages require the foreground phone.",
+      "stateMatches": "\\{(?=[^}]*\"cronExpression\":\"0 22 \\* \\* \\*\")(?=[^}]*\"enabled\":true)"
     }
   },
   {

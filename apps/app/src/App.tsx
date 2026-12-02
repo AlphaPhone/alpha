@@ -17,6 +17,7 @@ import { type Access, completed as accessCompleted, coveredAt as accessCoveredAt
 import { barHeight, edge, swipe } from "../gen/app__shell__gestures.ts";
 import { useMachineSelector as usePage } from "../gen/app__update__page.react.ts";
 import { type Page, dialogShown, editorsMounted } from "../gen/app__update__page.ts";
+import { accountSections } from "./account/sections.vibe";
 import { BrowserFrames } from "./browser/BrowserFrames.tsx";
 import { OverlayControlBanner } from "./control/ControlBanner.tsx";
 import { addLayerAt } from "./home/addHome.vibe";
@@ -427,6 +428,13 @@ async function handleAppViewIntent(
     return { switched, result: { view, uri: detail.uri, ...(switched ? { photoTab } : {}) } };
   }
   if (view === "Settings") {
+    const accountView = typeof payload.accountView === "string" ? payload.accountView : undefined;
+    const accountSection = accountView === undefined ? undefined : accountSections.get(accountView);
+    if (accountSection !== undefined) {
+      const [{ accountRuntime }, { showSection }] = await Promise.all([import("./account/index.tsx"), import("./account/agent.vibe")]);
+      const opened = await accountRuntime(alpha).runPromise(showSection(accountSection));
+      return { switched: opened, result: { view, uri: detail.uri, opened, accountView } };
+    }
     const section = typeof payload.section === "string" ? payload.section : undefined;
     if (section !== undefined && section.length > 0) {
       const parsed = Pages.parseEvent({ type: "openSection", page: section });

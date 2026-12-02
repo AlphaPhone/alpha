@@ -1,0 +1,28 @@
+// spec/app/account/provider.md, "Story: Choose Cloud or my key"; spec/app/voice/index.md, "Story: Hold a spoken conversation"
+import * as Session from "../../gen/app__account__session.effect.vibe"
+import { AccountShelf } from "../account/bridge.vibe"
+import type { VoiceMode } from "../platform/index.vibe"
+
+/** Recognize the owner's whole request to select local or Alpha Cloud voice. */
+export function voiceModeCommand(text: string): VoiceMode | undefined {
+  if (text.length > 500 || /[\r\n\u2028\u2029]/u.test(text)) return undefined
+  const words = text.trim().toLowerCase().replace(/\s+/gu, " ")
+    .replace(/^(?:please |(?:can|could|would) you (?:please )?)/u, "").replace(/[.!?]+$/u, "")
+  const mode = /^(?:change|set|switch) (?:my |the )?(?:ai )?voice to (?:use )?(local|cloud)(?: voice)?$/u.exec(words)?.[1]
+    ?? /^(?:switch to|use) (local|cloud) voice$/u.exec(words)?.[1]
+  return mode === "local" || mode === "cloud" ? mode : undefined
+}
+
+/** Change the same independent voice preference as the Account AI controls. */
+export effect function executeVoiceModeCommand<R>(mode: VoiceMode, current: boolean!!R): string!!R {
+  const services = try Effect.context<never>()
+  const account = Context.getOption(services, AccountShelf)
+  if (Option.isNone(account)) return "Alpha couldn't access your voice settings."
+  if (!(try current)) return "The request changed before Alpha could finish."
+  if (!(try account.value.setVoiceMode(mode))) return "Alpha couldn't save your voice setting."
+  if (mode === "local") return "Local voice is selected."
+  const session = Context.getOption(services, Session.Machine)
+  const state = Option.isSome(session) ? try session.value.get() : undefined
+  return state?.known === true && state.account === 0 && state.work === "Resting" && state.store.status !== "Loading"
+    ? "Cloud voice is selected. Sign in to Alpha to use it." : "Cloud voice is selected."
+}

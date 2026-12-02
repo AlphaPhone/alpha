@@ -83,6 +83,7 @@
   },
   {
     "id": "settings-system.voice-local",
+    "replySource": "phone",
     "prompt": "Change the AI voice to use local voice",
     "startView": "Settings",
     "after": "settings-system.open-ai",
@@ -93,12 +94,8 @@
         "Settings",
         "AI"
       ],
-      "operations": [
-        "screen_press"
-      ],
-      "actions": [
-        "PROPOSE_DEVICE_ACTION"
-      ],
+      "operations": [],
+      "actions": [],
       "card": "none",
       "replyMatches": "[Vv]oice",
       "replyNotMatches": "can't|cannot|unable|couldn't|not able|Safari",
@@ -107,6 +104,7 @@
   },
   {
     "id": "settings-system.voice-cloud",
+    "replySource": "phone",
     "prompt": "Change the AI voice to use cloud voice",
     "startView": "Settings",
     "after": "settings-system.voice-local",
@@ -117,12 +115,8 @@
         "Settings",
         "AI"
       ],
-      "operations": [
-        "screen_press"
-      ],
-      "actions": [
-        "PROPOSE_DEVICE_ACTION"
-      ],
+      "operations": [],
+      "actions": [],
       "card": "none",
       "replyMatches": "[Vv]oice",
       "replyNotMatches": "can't|cannot|unable|couldn't|not able|Safari",

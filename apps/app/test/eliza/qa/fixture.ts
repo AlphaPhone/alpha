@@ -17,7 +17,8 @@ function todayAt(now: number, hour: number, minutes = 0): number {
  * The fake phone a QA case starts on: an Alpha image whose clock is the real one, holding the reference people, calls,
  * voicemail and conversations (`developTelephony`) with the owner's own contact "Shaw Walters" among them, a
  * conversation with Shaw from today, a call with Shaw earlier today and one missed, the phone's own calendar granted
- * with a "test event" at 5 PM today, and its photos, files and location granted. Nothing here calls, texts or writes
+ * with a "test event" at 5 PM today, its photos, files and location granted, and a precise fix in Washington, DC, where
+ * the lever's cloud seeds its Maps places (`qaMaps` of `@repo/eliza-harness`). Nothing here calls, texts or writes
  * anything outside the run.
  */
 export function seededWorld(): Scene {
@@ -48,6 +49,7 @@ export function seededWorld(): Scene {
   ];
   world.photos.access = { scope: "full", images: "full", videos: "full" };
   world.files.drawsPages = true;
+  world.maps.here = { latitude: 38.9072, longitude: -77.0369, accuracy: 8 };
   world.files.now = now;
   world.files.stored.forEach((one, at) => { one.modified = now - at * 26 * 3_600_000; });
   return world;
@@ -168,6 +170,8 @@ const met = [
   /^no (alarms|timers|reminders|workflows|scheduled prompts)$/i, /^stopwatch reset to zero$/i, /^signed[- ]in( owner| to Alpha Cloud)$/i, /^no contact (named Test User|holds 4159611510)$/i,
   /^Notes holds no (note and no folder|folder)$/i, /^an open conversation$/i, /^no draft open/i, /^(Telegram|Slack) signed out$/i, /signed out: either way the view opens$/i,
   /^no Gmail account connected$/i, /^the agent's scheduled task 'Morning check-in'/i, /^Location for Alpha on/i,
+  /^Cloud Maps funded for the account/i, /^a places search for (coffee shops|starbucks) near it answers/i, /^the reverse lookup there answers an address in Washington, DC$/i,
+  /^the nearest Starbucks is found and a route to it answers$/i,
 ];
 
 /** A clause a case carries over from the case it follows, in the same conversation. */

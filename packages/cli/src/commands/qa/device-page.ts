@@ -145,6 +145,11 @@ function stateOf(value: unknown): PageState {
   };
 }
 
+/** Whether a WebView page is Alpha's own launcher page, served from the app's local origin, rather than a site the Browser has open. */
+function isAlphaPage(url: string): boolean {
+  return /^https:\/\/localhost(\/|$)/.test(url);
+}
+
 /** Opens Alpha's page on the phone through the debugging socket its WebView offers on a userdebug build. */
 export async function openPage(adb: Adb): Promise<Page> {
   const pid = (await adb.shell(`pidof ${ALPHA_PACKAGE}`)).trim().split(/\s+/)[0] ?? "";
@@ -152,7 +157,7 @@ export async function openPage(adb: Adb): Promise<Page> {
   const port = count(Number((await adb.host(["forward", "tcp:0", `localabstract:webview_devtools_remote_${pid}`])).trim()));
   if (port === 0) throw new Error("adb did not forward the WebView debugging socket; it needs a userdebug build or a debuggable app.");
   const targets: unknown = await (await fetch(`http://127.0.0.1:${String(port)}/json`)).json();
-  const address = list(targets).map(record).filter((target) => target.type === "page").map((target) => text(target.webSocketDebuggerUrl)).find((url) => url !== "");
+  const address = list(targets).map(record).filter((target) => target.type === "page" && isAlphaPage(text(target.url))).map((target) => text(target.webSocketDebuggerUrl)).find((url) => url !== "");
   if (address === undefined) throw new Error("Alpha's WebView lists no page to inspect.");
   const socket = new WebSocket(address);
   await new Promise<void>((resolve, reject) => {
@@ -193,7 +198,9 @@ export async function openPage(adb: Adb): Promise<Page> {
     },
     close: async () => {
       socket.close();
-      await adb.host(["forward", "--remove", `tcp:${String(port)}`]);
+      await adb.host(["forward", "--remove", `tcp:${String(port)}`]).catch((failure: unknown) => {
+        if (!String(failure).includes("not found")) throw failure;
+      });
     },
   };
 }
