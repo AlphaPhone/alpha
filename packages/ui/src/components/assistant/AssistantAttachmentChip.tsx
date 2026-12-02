@@ -1,12 +1,12 @@
-import { File, FileText, Image as ImageIcon, Mail, X } from "lucide-react";
+import { File, FileText, Globe, Image as ImageIcon, Mail, X } from "lucide-react";
 import { cn, focusRing } from "../../lib/cn.ts";
 
 export type AssistantAttachment = {
   /** Keeps the attachment in place while others come and go. */
   id: string;
-  /** A photo or a file picked by the owner, the mail open in Inbox, or a transcript handed over by "Ask Alpha about this". */
-  kind: "image" | "file" | "mail" | "transcript";
-  /** What the owner calls it: the file name, the mail's subject, the transcript's title. */
+  /** A photo or a file picked by the owner, the mail open in Inbox, a transcript, or a Browser page attached via Ask. */
+  kind: "image" | "file" | "mail" | "transcript" | "page";
+  /** What the owner calls it: the file name, the mail's subject, the transcript's title, or the page title and host. */
   name: string;
   /** The picture of an image. */
   src?: string;
@@ -21,7 +21,7 @@ export type AssistantAttachmentChipProps = {
   onPreview?: () => void;
 };
 
-const icons = { image: ImageIcon, file: File, mail: Mail, transcript: FileText };
+const icons = { image: ImageIcon, file: File, mail: Mail, transcript: FileText, page: Globe };
 const press = cn(focusRing, "relative flex min-h-10.5 min-w-0 items-center gap-1.5 rounded-action px-2.5 py-1 text-left");
 
 /** One attachment as a pill: a thumbnail or an icon and its name, with a control to remove it before it is sent, or to look at an image. */
