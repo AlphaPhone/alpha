@@ -1,6 +1,6 @@
 // spec/app/inbox/drafts.md, "Story: Write a message"; spec/app/inbox/sending.md, "Story: Send a draft I reviewed"
 import { Effect, Exit, type ManagedRuntime } from "effect";
-import { useMemo, useState } from "react";
+import { memo, useMemo, useState } from "react";
 import type { Machine as InboxMachine } from "../../gen/app__inbox.effect.vibe";
 import { useMachine as useInbox } from "../../gen/app__inbox.react.ts";
 import type { Machine as DraftsMachine } from "../../gen/app__inbox__drafts.effect.vibe";
@@ -52,7 +52,7 @@ function Recipients({ addresses }: { addresses: readonly string[] }) {
  * Settled cards stay with their conversation showing the drafted content and honest status (`Opened in Inbox.` or `Not sent.`).
  * Nothing is ever sent from this card; sending stays with the owner in Inbox.
  */
-export function EmailDraftReview({ runtime, board, offer }: EmailDraftReviewProps) {
+export const EmailDraftReview = memo(function EmailDraftReview({ runtime, board, offer }: EmailDraftReviewProps) {
   const inbox = useInbox(runtime).state;
   const drafts = useDrafts(runtime).state;
   const mail = useMemo(() => runtime.runSync(Mail), [runtime]);
@@ -153,4 +153,4 @@ export function EmailDraftReview({ runtime, board, offer }: EmailDraftReviewProp
       </div>
     </section>
   );
-}
+});

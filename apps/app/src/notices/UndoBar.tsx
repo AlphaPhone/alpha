@@ -6,10 +6,10 @@ import { useMemo } from "react";
 import { visible as deletionVisible } from "../../gen/app__notices__deletion.ts";
 import type { Machine as DeletionsMachine } from "../../gen/app__notices__deletions.effect.vibe";
 import { useMachine as useDeletions } from "../../gen/app__notices__deletions.react.ts";
-import { canDismiss, canRefresh, canResume, canUndo, held, statusUnavailable } from "../../gen/app__notices__deletions.ts";
+import { canDismiss, canRefresh, canResume, held, statusUnavailable } from "../../gen/app__notices__deletions.ts";
 import type { Machine as ToastsMachine } from "../../gen/app__notices__toasts.effect.vibe";
 import { type Resident, type Shown, area, useStore, useTimed } from "../runtime/ui.tsx";
-import { Time } from "../runtime/index.vibe";
+import { type Time, untimed } from "../runtime/index.vibe";
 import {
   DELETION_NOTICE_TEXT,
   DeletionDesk,
@@ -26,12 +26,11 @@ export type UndoBarRuntime = ManagedRuntime.ManagedRuntime<
 
 /** Notice bar displaying every active deferred deletion visible to the signed-in owner. */
 export function UndoBarView({ runtime }: { runtime: UndoBarRuntime }) {
-  const { state } = useTimed(runtime, useDeletions);
+  const { state, can } = useTimed(runtime, useDeletions);
   const desk = useMemo(() => runtime.runSync(Effect.flatMap(DeletionDesk, (found) => Effect.succeed(found))), [runtime]);
   const snap = useStore(desk);
   if (!state) return null;
 
-  const now = runtime.runSync(Effect.flatMap(Time, (clock) => clock.now()));
   const rows = state.numbers
     .map((number) => ({ number, entry: held(state, number), detail: snap.details.get(number) }))
     .filter(({ entry }) => deletionVisible(entry, state.viewer));
@@ -72,7 +71,7 @@ export function UndoBarView({ runtime }: { runtime: UndoBarRuntime }) {
             ? "warn" as const
             : "ok" as const;
 
-        const showUndo = canUndo(state, number, now);
+        const showUndo = can({ type: "undo", number, now: untimed });
         const showResume = canResume(state, number, Math.max(1, label.length), 100);
         const showRefresh = canRefresh(state, number);
         const showDismiss = canDismiss(state, number);

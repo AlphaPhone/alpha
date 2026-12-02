@@ -1,4 +1,4 @@
-import { createContext, type ReactNode, type Ref, use, useCallback, useId, useRef } from "react";
+import { createContext, type ReactNode, type Ref, use, useCallback, useId, useRef, useSyncExternalStore } from "react";
 
 /** The kind of floating layer registered with the host shell. */
 export type LayerKind = "SheetLayer" | "DialogLayer" | "MenuLayer";
@@ -45,6 +45,31 @@ export function LayerObserverProvider({ onLayerChange, children }: LayerObserver
   return <LayerObserverContext value={onLayerChange}>{children}</LayerObserverContext>;
 }
 
+const dialogs: HTMLElement[] = [];
+const dialogWatchers = new Set<() => void>();
+
+/** Adds or removes the element of an open dialog layer, in the order the dialogs opened, and tells whoever watches. */
+function drawDialog(node: HTMLElement, open: boolean) {
+  const at = dialogs.indexOf(node);
+  if (open && at < 0) dialogs.push(node);
+  else if (!open && at >= 0) dialogs.splice(at, 1);
+  else return;
+  for (const watcher of dialogWatchers) watcher();
+}
+
+function watchDialogs(watcher: () => void) {
+  dialogWatchers.add(watcher);
+  return () => { dialogWatchers.delete(watcher); };
+}
+
+const dialogOnTop = () => dialogs.at(-1);
+const noDialog = () => undefined;
+
+/** The element of the dialog layer drawn last of those still open, which a toast shown over a dialog is drawn into. */
+export function useDialogOnTop(): HTMLElement | undefined {
+  return useSyncExternalStore(watchDialogs, dialogOnTop, noDialog);
+}
+
 /** Returns true when an event target lies inside a `ToastRegion`. */
 function isInToastRegion(target: EventTarget | null): boolean {
   return target instanceof Element && target.closest("[data-alpha-toast-region]") !== null;
@@ -71,6 +96,7 @@ export function useLayerRef<T extends HTMLElement>(kind: LayerKind, forwarded?: 
     if (node === current?.node) return;
     if (current) {
       activeRef.current = null;
+      if (kind === "DialogLayer") drawDialog(current.node, false);
       onLayerChange?.({ id, kind, open: false, dismiss: current.dismiss });
       current.cleanup?.();
     }
@@ -84,6 +110,7 @@ export function useLayerRef<T extends HTMLElement>(kind: LayerKind, forwarded?: 
       node.dispatchEvent(event);
     };
     activeRef.current = { node, dismiss, cleanup };
+    if (kind === "DialogLayer") drawDialog(node, true);
     onLayerChange?.({ id, kind, open: true, dismiss, active: () => node.isConnected });
   }, [id, kind, onLayerChange, forwarded]);
 }

@@ -61,21 +61,53 @@ export function useStore<T, S>(store: Readable<T>, select?: (value: T) => S): T 
   return useSyncExternalStore(store.subscribe, read, read);
 }
 
+type TypedStore = {
+  pending: number;
+  typed: string;
+  readonly subscribe: (listener: () => void) => () => void;
+  readonly notify: () => void;
+};
+
 /**
  * A text field over machine state: what was typed shows at once, and the machine's own text shows again once every
  * edit sent from here has been answered. A machine answers after the change event that sent it, so a field that
  * showed only the machine's text would put back the text it had before each keystroke, moving the caret and losing
  * fast keys. `send` returns nothing for an edit it does not send, such as one the rules refuse: that text never shows.
+ * A keystroke draws the field once for what was typed and once for the machine's change; an answer draws it again only
+ * when the machine's text is not what the field already shows, as when the rules normalize or refuse it.
  */
 export function useTyped(value: string, send: (text: string) => Promise<unknown> | undefined): readonly [string, (text: string) => void, () => void] {
-  const [typed, setTyped] = useState({ text: value, pending: 0 });
-  const settle = () => setTyped((was) => ({ ...was, pending: Math.max(0, was.pending - 1) }));
+  const [store] = useState<TypedStore>(() => {
+    const listeners = new Set<() => void>();
+    return {
+      pending: 0,
+      typed: value,
+      subscribe: (listener) => {
+        listeners.add(listener);
+        return () => { listeners.delete(listener); };
+      },
+      notify: () => {
+        for (const listener of listeners) listener();
+      },
+    };
+  });
+  const read = () => (store.pending > 0 ? store.typed : value);
+  const shown = useSyncExternalStore(store.subscribe, read, read);
+  const settle = () => {
+    store.pending = Math.max(0, store.pending - 1);
+    if (store.pending === 0) store.notify();
+  };
   const type = (text: string) => {
     const sent = send(text);
     if (sent === undefined) return;
-    setTyped((was) => ({ text, pending: was.pending + 1 }));
+    store.pending += 1;
+    store.typed = text;
+    store.notify();
     void sent.then(settle, settle);
   };
-  const clear = useCallback(() => setTyped((was) => ({ ...was, text: "" })), []);
-  return [typed.pending > 0 ? typed.text : value, type, clear] as const;
+  const clear = useCallback(() => {
+    store.typed = "";
+    store.notify();
+  }, [store]);
+  return [shown, type, clear] as const;
 }

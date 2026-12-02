@@ -1,5 +1,5 @@
 // spec/app/notices/toasts.md, "Story: Read a toast before it goes"; spec/app/notices/toasts.md, "Story: Keep an Undo in reach"; spec/app/notices/toasts.md, "Story: Keep what I must not miss"; spec/app/notices/toasts.md, "Story: See a toast over a dialog"
-import { Button, Toast, ToastRegion } from "@repo/ui";
+import { Button, Toast, ToastRegion, useDialogOnTop } from "@repo/ui";
 import { Effect, Layer } from "effect";
 import { X } from "lucide-react";
 import { useMemo } from "react";
@@ -8,16 +8,14 @@ import { useMachine } from "../../gen/app__notices__toasts.react.ts";
 import { type Resident, type Shown, area } from "../runtime/ui.tsx";
 import { Said, nameOf } from "./toasts.vibe";
 
-const modalDialogSelector =
-  "[role=dialog]:not([data-alpha-apps-drawer]):not([data-alpha-alert-banner]):not([data-alpha-clock-alert]), [role=alertdialog]:not([data-alpha-alert-banner]):not([data-alpha-clock-alert])";
-
 /** The toast showing and the notices kept, over every screen: a failure is announced at once, news politely. */
 function Toasts({ runtime }: Shown<Resident>) {
   const { state, can, send } = useMachine(runtime);
   const said = useMemo(() => runtime.runSync(Effect.flatMap(Said, (found) => Effect.succeed(found))), [runtime]);
+  const onTop = useDialogOnTop();
   if (!state) return null;
   const words = state.showing ? said.toasts.get(state.current.number) : undefined;
-  const dialog = state.shownIn > 0 ? [...document.querySelectorAll(modalDialogSelector)].at(-1) : undefined;
+  const dialog = state.shownIn > 0 ? onTop : undefined;
   const region = (
     <ToastRegion
       data-alpha-toast-region=""

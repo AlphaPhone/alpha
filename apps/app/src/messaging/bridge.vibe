@@ -185,5 +185,20 @@ export function createMessagingBridge() {
 /** Shape of the `MessagingBridge` service for helper parameters. */
 export type MessagingBridgeApi = ReturnType<typeof createMessagingBridge>
 
+/**
+ * A screen's teller of its platform's context: it tells the bridge only when what the screen shows of it has changed
+ * since it last told it, so a list or an unread count read again neither wakes Ask Alpha nor tells it again what it
+ * already knows.
+ */
+export function contextTeller(bridge: Pick<MessagingBridgeApi, "publishContext">, platform: MessagingPlatform): (context: MessagingContextSnapshot) => void {
+  let told = ""
+  return (context) => {
+    const seen = JSON.stringify(context)
+    if (seen === told) return
+    told = seen
+    bridge.publishContext(platform, context)
+  }
+}
+
 /** Default in-memory `MessagingBridge` layer for resident runtimes and tests. */
 export const defaultMessagingBridge: Layer.Layer<MessagingBridge> = Layer.sync(MessagingBridge, createMessagingBridge)

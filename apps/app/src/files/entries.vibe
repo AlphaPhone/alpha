@@ -22,12 +22,12 @@ export function childrenOf(entry: { readonly directory: boolean; readonly childr
 }
 
 module presentation {
-  import type * as FilesClient from "@elizaos/plugin-files-client";
+  import type * as FilesClient from "./filesClient.ts";
   let filesClientPromise: Promise<typeof FilesClient> | undefined;
 
-  /** Load `@elizaos/plugin-files-client` lazily so heavy PDF/OCR code stays off cold Files/Camera/Photos navigation. */
+  /** Load what Alpha uses of `@elizaos/plugin-files-client` lazily so heavy PDF/OCR code stays off cold Files/Camera/Photos navigation. */
   export function loadFilesClient(): Promise<typeof FilesClient> {
-    return (filesClientPromise ??= import("@elizaos/plugin-files-client"));
+    return (filesClientPromise ??= import("./filesClient.ts"));
   }
 
   // eslint-disable-next-line no-control-regex -- rejects path separators and ASCII control characters in filenames

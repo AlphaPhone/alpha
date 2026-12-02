@@ -29,8 +29,8 @@ function useHeard(runtime: Props["runtime"]) {
 }
 
 function Position({ runtime, length, enabled }: Pick<Props, "runtime"> & { length: number; enabled: boolean }) {
-  const player = runtime.runSync(Effect.flatMap(Player, (service) => service.controls()));
-  const position = useSyncExternalStore((wake) => player.subscribe(wake), () => player.position(), () => 0);
+  const player = useMemo(() => runtime.runSync(Effect.flatMap(Player, (service) => service.controls())), [runtime]);
+  const position = useSyncExternalStore(player.subscribe, player.position, () => 0);
   return (
     <>
       <Slider variant="playback" aria-label="Position" aria-valuetext={clockLength(position)} className="min-w-0 flex-1"

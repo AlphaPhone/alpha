@@ -47,7 +47,7 @@ export type ChatTimelineMessage = {
 type ChatTimelineHandlers = {
   /** Starts a reply to the message. */
   onReply: (id: number) => void;
-  /** Adds (`add`) or removes the current user's `emoji` reaction. */
+  /** Adds (`add`) or removes the current user's reaction, named by its `value` when it has one and its emoji otherwise. */
   onReact: (id: number, emoji: string, add: boolean) => void;
   /** Starts editing the message. */
   onEdit: (id: number) => void;

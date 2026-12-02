@@ -3,6 +3,7 @@ import { Button, Dialog, DialogContent, DialogTitle, Input, SearchField, Skeleto
 import { Check, ChevronLeft, ChevronRight, File as FileIcon, Folder, Image, X } from "lucide-react";
 import { memo, useCallback, useRef } from "react";
 import type { Tab } from "../../gen/app__assistant__attachments.ts";
+import { native } from "../platform/index.vibe";
 
 /** A source row already admitted by the picker for this view. */
 export interface AttachmentSourceRow {
@@ -118,7 +119,7 @@ export function AttachmentSources({
         overlayClassName="bg-black/28"
         style={{ top: "8dvh" }}
         className={cn("inset-x-0 bottom-0 max-h-none max-w-103 translate-y-0 gap-0 overflow-hidden rounded-t-sheet rounded-b-none border-t border-border bg-background p-0 text-foreground",
-          "in-[body:has(main[data-alpha-native])]:max-w-none")}
+          native() && "max-w-none")}
         onOpenAutoFocus={(event) => { event.preventDefault(); openerRef.current?.focus(); }}
         onCloseAutoFocus={(event) => { event.preventDefault(); onReturnFocus(); }}
       >

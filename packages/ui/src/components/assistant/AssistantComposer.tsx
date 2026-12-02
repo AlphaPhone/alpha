@@ -1,4 +1,4 @@
-import { type ComponentProps, type MouseEvent, type PointerEvent, type ReactNode, type Ref, useCallback, useRef, useState } from "react";
+import { type ComponentProps, type KeyboardEvent, type MouseEvent, type PointerEvent, type ReactNode, type Ref, useCallback, useRef, useState, useSyncExternalStore } from "react";
 import { ArrowUp, Keyboard, Mic } from "lucide-react";
 import { cn } from "../../lib/cn.ts";
 import { Button } from "../Button.tsx";
@@ -22,11 +22,32 @@ const rise = (() => {
   };
 })();
 
+/**
+ * Text that changes as it is typed, read where it is drawn: the field shows it, and the composer around the field reads
+ * only whether it is empty or blank, so a keystroke draws the field and nothing else.
+ */
+export interface AssistantText {
+  readonly subscribe: (listener: () => void) => () => void;
+  readonly snapshot: () => string;
+}
+
+const unchanging = () => () => undefined;
+
+/** `pick` of the text now, drawn again only when what it picks changes. @throws {never} */
+function useText<T>(text: string | AssistantText, pick: (value: string) => T): T {
+  const read = () => pick(typeof text === "string" ? text : text.snapshot());
+  return useSyncExternalStore(typeof text === "string" ? unchanging : text.subscribe, read, read);
+}
+
+const itself = (value: string) => value;
+const isEmpty = (value: string) => value.length === 0;
+const isBlank = (value: string) => value.trim() === "";
+
 export type AssistantComposerProps = Omit<ComponentProps<"div">, "children" | "onChange"> & {
   /** Where the composer sits: in the Ask Alpha bar, raised on its own, or at the foot of the conversation sheet. */
   variant?: "bar" | "sheet";
-  /** The text being written. */
-  value: string;
+  /** The text being written, or where it is kept as it is typed, which the field alone reads. */
+  value: string | AssistantText;
   /** Called with the text as it is typed. */
   onValueChange: (value: string) => void;
   /** The draft's slot is not open yet, or could not be: the field takes no typing. */
@@ -94,6 +115,17 @@ const reasons = { away: "Alpha cannot be reached", sensitive: "This screen is pr
 /** Interactive controls inside the composer other than the text field itself. */
 const composerControl = "button:not(:disabled), a, [role='button']:not([aria-disabled='true']), [role='menuitem']";
 
+/** The field of the composer, which alone reads the text as it is typed. */
+function ComposerField({ text, fieldRef, onKeyDown, onValueChange, ...props }: Omit<ComponentProps<typeof Textarea>, "value" | "onChange" | "ref" | "onKeyDown"> & {
+  text: string | AssistantText;
+  fieldRef?: Ref<HTMLTextAreaElement>;
+  onKeyDown: (event: KeyboardEvent<HTMLTextAreaElement>) => void;
+  onValueChange: (value: string) => void;
+}) {
+  const value = useText(text, itself);
+  return <Textarea ref={fieldRef} value={value} onChange={(event) => onValueChange(event.target.value)} onKeyDown={onKeyDown} {...props} />;
+}
+
 function keepComposerFocus(event: PointerEvent<HTMLButtonElement> | MouseEvent<HTMLButtonElement>) {
   event.stopPropagation();
   if (event.button === 0 && event.currentTarget.ownerDocument.activeElement?.matches("textarea[data-alpha-composer]")) event.preventDefault();
@@ -110,9 +142,9 @@ export function AssistantComposer({
   onSend, onStop, stopping = false, onAttach, onSearch, onTalk, onDictate, showUnavailableTalk = false, voice, onOpen, onType, leading, opener, placeholder, onFocusField, fieldRef, fieldPull, onRemoveAttachment, onPreviewAttachment, onUnquote, onStopEditing,
   onBlur, onPointerDownCapture, onMouseDownCapture, onTouchStartCapture, onPointerCancelCapture, onClickCapture, onFocusCapture, className, ...props
 }: AssistantComposerProps) {
-  const written = value.trim() !== "" || attachments.length > 0;
+  const written = !useText(value, isBlank) || attachments.length > 0;
   // spec/app/assistant/dock.md, "A press does one thing: a tap is never also a drag, and a late click never taps"
-  const draggable = value.length === 0;
+  const draggable = useText(value, isEmpty);
   const bar = variant === "bar";
   const compact = bar && onType !== undefined;
   const targeting = !bar && placeholder !== undefined;
@@ -250,16 +282,16 @@ export function AssistantComposer({
         {compact ? <Button variant="ghost" size="icon" aria-label="Type" disabled={closed} onClick={onType}><Keyboard aria-hidden /></Button> : (
           <AssistantChatActions placement={bar ? "bar" : "sheet"} disabled={closed} onAttach={onAttach} onSearch={onSearch} />
         )}
-        <Textarea
-          ref={fieldRef}
+        <ComposerField
+          fieldRef={fieldRef}
           data-alpha-composer=""
           aria-label={targeting ? placeholder : "Message Alpha"}
           placeholder={placeholder ?? (bar ? "Ask Alpha" : "Message Alpha")}
           rows={1}
           hidden={compact}
-          value={value}
+          text={value}
           disabled={closed}
-          onChange={(event) => onValueChange(event.target.value)}
+          onValueChange={onValueChange}
           onFocus={onFocusField}
           data-alpha-pull={fieldPull ? "" : undefined}
           {...pull}

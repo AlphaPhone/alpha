@@ -162,6 +162,33 @@ const selectLayout = (c: Canvas | undefined) => (c === undefined ? undefined : {
 const coveringOn = (day: number) => (e: Editor.Editor | undefined) => (e === undefined ? undefined
   : { shown: e.shown, filed: e.filed, starts: Editor.enabled(e, { type: "newEvent", day }) });
 
+/** Resetting a slot the phone cannot read, as this build may: only a development build resets it. */
+const slotReset = (): Editor.Event => ({ type: "resetSlot", development: testMocks() });
+
+/** What the draft banner draws, and each of its actions the editor allows now: none of what the owner types into the form. */
+const draftsShown = (e: Editor.Editor | undefined) => (e === undefined ? undefined : {
+  unreadable: e.unreadable, banner: e.banner, form: e.form, day: e.day, revision: e.revision,
+  reset: Editor.enabled(e, slotReset()), restore: Editor.enabled(e, { type: "restore", revision: e.revision }),
+  askDiscard: Editor.enabled(e, { type: "askDiscard" }), discard: Editor.enabled(e, { type: "discard" }), callOff: Editor.enabled(e, { type: "callOff" }),
+});
+
+/** What an open event can ask of the editor: Edit, a delete at each reach, and the answers Going and Maybe, and `all` of them. */
+function eventAsks(row: Row) {
+  const edit: Editor.Event = { type: "editEvent", id: row.id, revision: row.revision, day: civilDay(row.begin), repeats: row.recurring };
+  const deleteAt = (scope: Editor.Scope): Editor.Event => ({ type: "deleteEvent", id: row.id, revision: row.revision, scope, repeating: row.recurring });
+  const deletes: Readonly<Record<Reach, Editor.Event>> = { OneEvent: deleteAt("ThisOne"), FromThisOn: deleteAt("ThisAndFollowing"), WholeSeries: deleteAt("WholeSeries") };
+  const respond = (going: boolean, offered: boolean): Editor.Event => ({ type: "respond", id: row.id, revision: row.revision, going, offered });
+  const going = respond(true, goingOffered(row.answer, row.answerable));
+  const maybe = respond(false, maybeOffered(row.answer, row.answerable));
+  return { edit, deletes, going, maybe, all: [edit, deletes.OneEvent, deletes.FromThisOn, deletes.WholeSeries, going, maybe] };
+}
+
+/** Whether the editor holds the event `id` as unconfirmed, undefined while it has no state. */
+const latchedOn = (id: Row["id"]) => (e: Editor.Editor | undefined) => e?.latched.includes(id);
+
+/** Whether the editor allows each of `events` now, none while it has no state: a slice that changes only when one of the answers does. */
+const enabledOf = (events: ReadonlyArray<Editor.Event>) => (e: Editor.Editor | undefined): ReadonlyArray<boolean> => events.map((event) => e !== undefined && Editor.enabled(e, event));
+
 // spec/app/calendar/deletions.md, "A deletion hides its event, the series from this occurrence on, or the whole series, and only rows of the same source"
 /** Whether a deletion waiting, being sent or awaiting its read hides a row, preserving its phase-specific reach. */
 function hiddenBy(d: Hiding | undefined, shown: ShownStore): (row: Row) => boolean {
@@ -596,19 +623,20 @@ const Days = memo(function Days({ rows, today, from, open, empty }: { rows: Read
 // spec/app/calendar/writing.md, "An invitee answers Going or Maybe from the invitation; Decline stays the deletion's decline"
 /** An invitation waiting over the days: decline it, or answer Going. */
 function Invite({ runtime, row, today, onOpen }: CalendarProps & { row: Row; today: number; onOpen?: () => void }) {
-  const editor = useEditor(runtime);
+  const going = useMemo<Editor.Event>(() => ({ type: "respond", id: row.id, revision: row.revision, going: true, offered: goingOffered(row.answer, row.answerable) }), [row.id, row.revision, row.answer, row.answerable]);
+  const deleteOne = useMemo<Editor.Event>(() => ({ type: "deleteEvent", id: row.id, revision: row.revision, scope: "ThisOne", repeating: row.recurring }), [row.id, row.revision, row.recurring]);
+  const editor = useEditor(runtime, useMemo(() => enabledOf([going, deleteOne]), [going, deleteOne]), shallow);
+  const [accepts, deletes] = editor.state;
   const held = useHeld(runtime);
   const organizer = row.people.find((person) => person.organizer);
-  const going: Editor.Event = { type: "respond", id: row.id, revision: row.revision, going: true, offered: goingOffered(row.answer, row.answerable) };
   // spec/app/calendar/deletions.md, "Delete asks first, over the open event: what goes, from which calendar, when, which occurrences, and that no guest is told": Decline opens the review over the event.
   const decline = { type: "askDelete", id: row.id, reach: "OneEvent", revision: row.revision } as const;
-  const declinable = row.cancel === "DeclineInvitation" && row.editable && managedDeleteOffered(row.managed) && held.can(decline)
-    && editor.can({ type: "deleteEvent", id: row.id, revision: row.revision, scope: "ThisOne", repeating: row.recurring });
+  const declinable = row.cancel === "DeclineInvitation" && row.editable && managedDeleteOffered(row.managed) && held.can(decline) && deletes;
   const onDecline = declinable && onOpen ? () => void held.send(decline).then(() => onOpen?.()) : undefined;
   return (
     <CalendarInvite initials={initials(organizer?.name ?? row.title)} title={row.title || "Untitled event"}
       when={`${dayName(civilDay(row.begin), today)} · ${row.allDay ? "All day" : hourMinute.format(row.begin)}`} onOpen={onOpen}
-      onDecline={onDecline} onAccept={editor.can(going) ? () => void editor.send(going) : undefined} />
+      onDecline={onDecline} onAccept={accepts ? () => void editor.send(going) : undefined} />
   );
 }
 
@@ -720,31 +748,28 @@ function Access({ runtime }: CalendarProps) {
 /** An open event over the days: its time, day and calendar, video call, place, people and notes, and what can be done with it. */
 function EventPage({ runtime, row, today, inert }: CalendarProps & { row: Row; today: number; inert?: boolean }) {
   const view = useView(runtime);
-  const editor = useEditor(runtime);
+  const asks = useMemo(() => eventAsks(row), [row]);
+  const editor = useEditor(runtime, useMemo(() => enabledOf(asks.all), [asks]), shallow);
+  const uncertain = useEditor(runtime, useMemo(() => latchedOn(row.id), [row.id])).state;
   const held = useHeld(runtime);
   const shown = useShown(runtime);
   const s = view.state;
-  if (!s || !editor.state || !held.state) return null;
+  if (!s || uncertain === undefined || !held.state) return null;
   const close = () => void view.send({ type: "closeEvent" });
-  const edit: Editor.Event = { type: "editEvent", id: row.id, revision: row.revision, day: civilDay(row.begin), repeats: row.recurring };
+  const { edit, going, maybe } = asks;
+  const allowed = (event: Editor.Event) => editor.state[asks.all.indexOf(event)] === true;
   const deletable = row.editable && managedDeleteOffered(row.managed) && row.cancel !== "NoCancellation";
   const remove = (reach: Reach) => {
     const asked = { type: "askDelete", id: row.id, reach, revision: row.revision } as const;
-    const scope: Editor.Scope = reach === "WholeSeries" ? "WholeSeries" : reach === "FromThisOn" ? "ThisAndFollowing" : "ThisOne";
-    return deletable && held.can(asked) && editor.can({ type: "deleteEvent", id: row.id, revision: row.revision, scope, repeating: row.recurring })
-      ? () => void held.send(asked) : undefined;
+    return deletable && held.can(asked) && allowed(asks.deletes[reach]) ? () => void held.send(asked) : undefined;
   };
-  const respond = (going: boolean, offered: boolean): Editor.Event => ({ type: "respond", id: row.id, revision: row.revision, going, offered });
-  const going = respond(true, goingOffered(row.answer, row.answerable));
-  const maybe = respond(false, maybeOffered(row.answer, row.answerable));
-  const uncertain = editor.state.latched.includes(row.id);
   const one = remove("OneEvent");
   const following = row.recurring && row.source === "Google" ? remove("FromThisOn") : undefined;
   const series = row.recurring ? remove("WholeSeries") : undefined;
   const decline = row.cancel === "DeclineInvitation" ? one : undefined;
   const androidView = { type: "openInAndroidCalendar" } as const;
   const editingInAndroid = row.source === "Phone" && deviceRoute(true, false, false, false, row.allDay, false, row.recurring) !== "DirectSave";
-  const editing = row.editable && !editingInAndroid && editor.can(edit);
+  const editing = row.editable && !editingInAndroid && allowed(edit);
   const deletes: ReadonlyArray<{ label: string; act: (() => void) | undefined }> = row.cancel === "DeclineInvitation" ? [] : [
     { label: row.recurring ? "Delete this one" : "Delete", act: one },
     { label: "Delete this and following", act: following },
@@ -775,8 +800,8 @@ function EventPage({ runtime, row, today, inert }: CalendarProps & { row: Row; t
       {!isIOS() && view.can(androidView) ? <CalendarEventAction aria-label="Open in Android Calendar" onClick={() => void view.send(androidView)}><CalendarIcon aria-hidden />Open in Android Calendar</CalendarEventAction> : null}
       {invited && (row.answerable || decline) ? (
         <CalendarAnswers initials={initials(organizer?.name ?? "")}>
-          <CalendarAnswer chosen={row.answer === "AnsweredGoing" ? "going" : undefined} disabled={!editor.can(going)} onClick={() => void editor.send(going)}>Going</CalendarAnswer>
-          <CalendarAnswer chosen={row.answer === "AnsweredMaybe" ? "going" : undefined} disabled={!editor.can(maybe)} onClick={() => void editor.send(maybe)}>Maybe</CalendarAnswer>
+          <CalendarAnswer chosen={row.answer === "AnsweredGoing" ? "going" : undefined} disabled={!allowed(going)} onClick={() => void editor.send(going)}>Going</CalendarAnswer>
+          <CalendarAnswer chosen={row.answer === "AnsweredMaybe" ? "going" : undefined} disabled={!allowed(maybe)} onClick={() => void editor.send(maybe)}>Maybe</CalendarAnswer>
           <CalendarAnswer chosen={row.answer === "AnsweredDeclined" ? "declined" : undefined} disabled={!decline} onClick={decline}>No</CalendarAnswer>
         </CalendarAnswers>
       ) : null}
@@ -888,26 +913,23 @@ function Searching({ runtime, rows, from, until, disconnected }: CalendarProps &
 
 // spec/app/calendar/editor.md, "Story: Keep my draft through a restart"; spec/app/calendar/editor.md, "A slot the phone cannot read is kept and explained; only a development build resets it, and only as it was when the owner confirmed"
 function Drafts({ runtime, day }: CalendarProps & { day: number }) {
-  const editor = useEditor(runtime);
-  const e = editor.state;
-  const reset: Editor.Event = { type: "resetSlot", development: testMocks() };
-  if (e?.unreadable) {
+  const { state: d, send } = useEditor(runtime, draftsShown, shallow);
+  if (d?.unreadable) {
     return (
-      <CalendarNotice tone="caution" actions={editor.can(reset) ? <CalendarNoticeAction onClick={() => void editor.send(reset)}>Reset draft</CalendarNoticeAction> : null}>
+      <CalendarNotice tone="caution" actions={d.reset ? <CalendarNoticeAction onClick={() => void send(slotReset())}>Reset draft</CalendarNoticeAction> : null}>
         Saved draft unreadable
       </CalendarNotice>
     );
   }
-  if (!e || e.banner !== "Available") return null;
-  const restore: Editor.Event = { type: "restore", revision: e.revision };
+  if (!d || d.banner !== "Available") return null;
   return (
     <CalendarNotice actions={<>
-      {editor.can(restore) ? <CalendarNoticeAction aria-label="Resume event draft" onClick={() => void editor.send(restore)}>Resume</CalendarNoticeAction> : null}
-      {editor.can({ type: "askDiscard" }) ? <CalendarNoticeAction aria-label="Discard event draft" onClick={() => void editor.send({ type: "askDiscard" })}><X aria-hidden /></CalendarNoticeAction> : null}
-      {editor.can({ type: "discard" }) ? <CalendarNoticeAction onClick={() => void editor.send({ type: "discard" })}>Discard it</CalendarNoticeAction> : null}
-      {editor.can({ type: "callOff" }) ? <CalendarNoticeAction onClick={() => void editor.send({ type: "callOff" })}>Keep it</CalendarNoticeAction> : null}
+      {d.restore ? <CalendarNoticeAction aria-label="Resume event draft" onClick={() => void send({ type: "restore", revision: d.revision })}>Resume</CalendarNoticeAction> : null}
+      {d.askDiscard ? <CalendarNoticeAction aria-label="Discard event draft" onClick={() => void send({ type: "askDiscard" })}><X aria-hidden /></CalendarNoticeAction> : null}
+      {d.discard ? <CalendarNoticeAction onClick={() => void send({ type: "discard" })}>Discard it</CalendarNoticeAction> : null}
+      {d.callOff ? <CalendarNoticeAction onClick={() => void send({ type: "callOff" })}>Keep it</CalendarNoticeAction> : null}
     </>}>
-      {`Unsaved ${e.form === "EditReminder" ? "reminder change" : e.form === "EditEvent" ? "event change" : "event"} from ${shortDate.format(dateOf(e.day || day))}`}
+      {`Unsaved ${d.form === "EditReminder" ? "reminder change" : d.form === "EditEvent" ? "event change" : "event"} from ${shortDate.format(dateOf(d.day || day))}`}
     </CalendarNotice>
   );
 }

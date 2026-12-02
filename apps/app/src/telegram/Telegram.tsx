@@ -715,7 +715,7 @@ export function TelegramScreen({ runtime, onBack }: TelegramScreenProps) {
   return (
     <>
       {shown.conversation.state.chat !== ""
-        ? <Chat runtime={runtime} desk={desk} shown={shown} photos={photos} />
+        ? <Chat key={shown.conversation.state.chat} runtime={runtime} desk={desk} shown={shown} photos={photos} />
         : <Chats runtime={runtime} desk={desk} shown={shown} photos={photos} onBack={onBack} onSignOut={() => setLeaving(true)} />}
       <ConfirmDialog
         open={leaving}

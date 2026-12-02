@@ -1,12 +1,12 @@
 // spec/app/settings/licences.md, "Story: Read the licences"; spec/app/settings/developer.md, "Story: Read the problem log"
 import { ConfirmDialog, SettingsLicenceDetail, SettingsLicencesPage, SettingsProblemLogPage, type SettingsProblemLogPageProps } from "@repo/ui";
-import type { ManagedRuntime } from "effect";
+import { Effect, type ManagedRuntime } from "effect";
 import { useCallback, useDeferredValue, useMemo } from "react";
 import * as DeveloperGen from "../../gen/app__settings__developer.ts";
 import { useMachine as useDeveloper } from "../../gen/app__settings__developer.react.ts";
 import type { Machine as DeveloperMachine } from "../../gen/app__settings__developer.effect.vibe";
 import { useMachine as useLicences } from "../../gen/app__settings__licences.react.ts";
-import type { Machine as LicencesMachine } from "../../gen/app__settings__licences.effect.vibe";
+import { Machine as LicencesMachine } from "../../gen/app__settings__licences.effect.vibe";
 import type { Alpha } from "../runtime/ui.tsx";
 import { useStore, useTimed, useTyped } from "../runtime/ui.tsx";
 import { untimed } from "../runtime/index.vibe";
@@ -49,17 +49,20 @@ export function Licences({ runtime, common }: AboutProps) {
   const searched = useMemo(() => notices.map((notice) => ({ notice, words: `${notice.name} ${notice.version} ${notice.license}`.toLowerCase() })), [notices]);
   const query = state?.query ?? "";
   const listedQuery = useDeferredValue(query);
-  const shown = useMemo(() => matching(searched, query), [searched, query]);
-  const listed = useMemo(() => listedQuery === query ? shown : matching(searched, listedQuery), [searched, listedQuery, query, shown]);
+  const listed = useMemo(() => matching(searched, listedQuery), [searched, listedQuery]);
+  const shown = useMemo(() => listedQuery === query ? listed : matching(searched, query), [searched, listedQuery, query, listed]);
   const licences = useMemo(() => listed.map(licenceItem), [listed]);
   const [typed, search] = useTyped(query, (text) => {
     const asked = { type: "search", query: text, shown: matching(searched, text).length } as const;
     return can(asked) ? send(asked) : undefined;
   });
   const onOpen = useCallback((index: number) => {
-    const licence = shown.findIndex((notice) => notice === listed[index]);
-    if (licence >= 0) void send({ type: "openLicence", licence });
-  }, [shown, listed, send]);
+    const tapped = listed[index];
+    void runtime.runPromise(Effect.flatMap(LicencesMachine, (machine) => machine.get())).then((current) => {
+      const licence = matching(searched, current.query).indexOf(tapped);
+      if (licence >= 0) void send({ type: "openLicence", licence });
+    });
+  }, [listed, searched, runtime, send]);
   if (!state) return null;
   const open = state.licence >= 0 ? shown[state.licence] : undefined;
   if (open !== undefined) {

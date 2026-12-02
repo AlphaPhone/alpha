@@ -1,5 +1,6 @@
 // spec/app/assistant/reply.md, "A failed reply offers the fix the agent named, and a limit reached shows its live wait, never sending the message again"; spec/app/assistant/reply.md, "Each step the agent marked untold draws Alpha's step notice under its reply, live and read again, and a reply with no text that marks one is answered, never declined"; spec/app/assistant/reply.md, "A reply cut off after an action took effect says it was done, or that it needs approval when all it did was ask for approval"
 import { AssistantCard } from "@repo/ui";
+import { memo } from "react";
 import type { CutOff, Failure, Fix } from "../../gen/app__assistant__reply.effect.vibe";
 import { fixShown, managesPlan, showsWait, waitSeconds } from "../../gen/app__assistant__reply.ts";
 
@@ -41,7 +42,7 @@ interface ReplyFailureProps {
 }
 
 /** The agent's reason a reply stopped and the action available for it. */
-export function ReplyFailure({ kind, fix = "NoFix", waitMs = -1, live = false, cutOff = "NotCutOff", onRetry, onSettings }: ReplyFailureProps) {
+export const ReplyFailure = memo(function ReplyFailure({ kind, fix = "NoFix", waitMs = -1, live = false, cutOff = "NotCutOff", onRetry, onSettings }: ReplyFailureProps) {
   const action = actionOf(kind, fix);
   const wait = showsWait(kind, waitMs) ? `Try again in about ${about(waitMs)}` : !live && kind === "LimitReached" ? "Wait a moment, then try again" : undefined;
   const detail = [cutOffs[cutOff], wait].filter((part): part is string => part !== undefined).join(". ") || undefined;
@@ -52,7 +53,7 @@ export function ReplyFailure({ kind, fix = "NoFix", waitMs = -1, live = false, c
       : { kind: "action", action, title, ...(detail === undefined ? {} : { detail }), ...(action === "funding" ? { label: "Manage plan" } : {}) }}
     onAct={action === "retry" ? onRetry : action !== undefined ? onSettings : undefined}
   />;
-}
+});
 
 /** A step's action as Alpha names it in its notice: `BOOK_TABLE` reads "Book table". */
 function stepName(action: string): string {
@@ -61,7 +62,7 @@ function stepName(action: string): string {
 }
 
 /** Alpha's notice, in the failed reply's style, for each step of a reply the agent marked untold. */
-export function UntoldSteps({ untold }: { untold: readonly string[] }) {
+export const UntoldSteps = memo(function UntoldSteps({ untold }: { untold: readonly string[] }) {
   const steps = untold.map((action, at) => ({ action, earlier: untold.slice(0, at).filter((one) => one === action).length }));
   return steps.map(({ action, earlier }) => <AssistantCard key={`${action} ${earlier}`} card={{ kind: "plain", text: `${stepName(action)} did not complete` }} />);
-}
+});

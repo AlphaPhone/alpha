@@ -1047,7 +1047,7 @@ const remindersNowTicker = started(effect {
     { concurrency: "unbounded" },
   )
     |> Stream.mapEffect(%, () => effect {
-      return Shell.showing(try shell.get(), "Reminders") || (try alerts.get()).bannerId > 0
+      return (try device.showing()) && (Shell.showing(try shell.get(), "Reminders") || (try alerts.get()).bannerId > 0)
     })
     |> Stream.changes(%)
   try Stream.runDrain(Stream.switchMap(wanted, (ticking) => ticking ? Stream.fromEffectDrain(effect {

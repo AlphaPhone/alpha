@@ -1,11 +1,14 @@
-import type { ComponentProps, ReactNode } from "react";
+import { type ComponentProps, type ReactNode, type RefCallback, useCallback } from "react";
 import { cn } from "../../lib/cn.ts";
+import { pageMark } from "../../lib/pageMark.ts";
 import { Alert } from "../Alert.tsx";
 import { AssistantChatHeader, type AssistantChatHeaderProps } from "./AssistantChatHeader.tsx";
 import { AssistantComposer, type AssistantComposerProps } from "./AssistantComposer.tsx";
 import { type AssistantBarDrag, useAssistantBarDrag } from "./assistant-pull.ts";
 
-export type AssistantConversationProps = Omit<ComponentProps<"section">, "children"> & {
+export type AssistantConversationProps = Omit<ComponentProps<"section">, "children" | "ref"> & {
+  /** Given the section while it is drawn. */
+  ref?: RefCallback<HTMLElement>;
   /** The top of the sheet: handle, name, context and the ways to find or start a conversation. */
   header: AssistantChatHeaderProps;
   /** An action for the open context directly below the chat header. */
@@ -34,6 +37,21 @@ export type AssistantConversationProps = Omit<ComponentProps<"section">, "childr
 
 const scrimClass = "fixed inset-0 z-assistant-sheet bg-foreground/15 transition-opacity duration-fast ease-standard motion-safe:animate-fade motion-reduce:transition-none dark:bg-background/50";
 const noop = () => undefined;
+const detentDrawn = pageMark("alpha-detent-drawn");
+
+/** The section's ref: it marks the page while the sheet is drawn, for `aboveDock`, and hands the section to the caller's ref. */
+function useDrawnRef(ref: RefCallback<HTMLElement> | undefined) {
+  return useCallback((node: HTMLElement | null) => {
+    const unmark = detentDrawn(node);
+    const forget = ref?.(node);
+    return () => {
+      unmark?.();
+      if (forget) forget();
+      else ref?.(null);
+    };
+  }, [ref]);
+}
+
 /** While the sheet slides, its header rides the edge over the conversation laid out where it will rest, covering what lies under and above it with the sheet's own color. */
 const ridingHeader = "in-data-alpha-sliding:relative in-data-alpha-sliding:z-10 in-data-alpha-sliding:bg-popover in-data-alpha-sliding:before:absolute in-data-alpha-sliding:before:inset-x-0 in-data-alpha-sliding:before:bottom-full in-data-alpha-sliding:before:h-dvh in-data-alpha-sliding:before:bg-popover";
 
@@ -42,11 +60,12 @@ const ridingHeader = "in-data-alpha-sliding:relative in-data-alpha-sliding:z-10 
  * Keeping the composer mounted in one slot across detents preserves focus and the native keyboard session on tap.
  * @model spec/app/assistant/index.md
  */
-export function AssistantConversation({ header, contextAction, attachmentNotice, transcript, voicePanel, composer, detent = "sheet", onDismiss, barDrag, underlay, className, ...props }: AssistantConversationProps) {
+export function AssistantConversation({ header, contextAction, attachmentNotice, transcript, voicePanel, composer, detent = "sheet", onDismiss, barDrag, underlay, className, ref, ...props }: AssistantConversationProps) {
   const resting = detent === "bar";
   const sheet = detent === "sheet";
   const full = detent === "full";
   const dragging = useAssistantBarDrag(barDrag ?? {});
+  const sectionRef = useDrawnRef(ref);
   const panel = resting ? undefined : voicePanel;
   return (
     <>
@@ -59,12 +78,13 @@ export function AssistantConversation({ header, contextAction, attachmentNotice,
         <button type="button" aria-hidden tabIndex={-1} data-alpha-assistant-scrim="" onClick={onDismiss} className={cn(scrimClass, "cursor-default")} />
       ) : null}
       <section
+        ref={sectionRef}
         aria-label="Ask Alpha"
         data-host-chrome=""
         data-alpha-detent={detent}
         className={cn(
           "relative flex flex-col text-foreground",
-          resting ? "z-dock in-[body:has([data-covers-dock])]:invisible in-data-[alpha-field-keyboard]:not-data-[alpha-typing]:invisible" : "z-assistant-sheet overflow-hidden contain-content bg-popover text-popover-foreground",
+          resting ? "z-dock in-data-[alpha-covers-dock]:invisible in-data-[alpha-field-keyboard]:not-data-[alpha-typing]:invisible" : "z-assistant-sheet overflow-hidden contain-content bg-popover text-popover-foreground",
           full
             ? "h-full rounded-none pt-[calc(var(--alpha-safe-top)+--spacing(1))] in-data-[alpha-native]:pt-[calc(var(--alpha-safe-top)+--spacing(4))]"
             : resting ? null : cn("rounded-t-chat border-t border-border/60 pt-2 shadow-sheet dark:border-border", props.style?.height ? "max-h-full" : "min-h-[38dvh] max-h-[60dvh] in-data-[alpha-covered]:min-h-[min(var(--alpha-viewport-height,100dvh),max(20rem,calc(var(--alpha-viewport-height,100dvh)*0.58)))] in-data-[alpha-covered]:max-h-[calc(var(--alpha-viewport-height,100dvh)*0.85)]"),
