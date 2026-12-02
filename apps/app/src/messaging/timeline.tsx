@@ -27,28 +27,36 @@ function isNearBottom(scroller: HTMLElement): boolean {
   return scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight <= BOTTOM_THRESHOLD_PX;
 }
 
-function waitForScrollEnd(scroller: HTMLElement, runtime: TimelineRuntime, registerFiber: (fiber: Fiber.Fiber<void, unknown> | undefined) => void): Promise<void> {
+function waitForScrollEnd(scroller: HTMLElement, runtime: TimelineRuntime, registerCancel: (cancel: (() => void) | undefined) => void): Promise<void> {
   return new Promise((resolve) => {
     let idleFiber: Fiber.Fiber<void, unknown> | undefined;
+    let active = true;
     const stopIdle = () => {
       idleFiber?.interruptUnsafe();
       idleFiber = undefined;
-      registerFiber(undefined);
     };
-    const finish = () => {
+    const detach = () => {
+      if (!active) return;
+      active = false;
       stopIdle();
       scroller.removeEventListener("scrollend", finish);
       scroller.removeEventListener("scroll", onScroll);
+      registerCancel(undefined);
+    };
+    const finish = () => {
+      if (!active) return;
+      detach();
       resolve();
     };
     const scheduleIdle = () => {
+      if (!active) return;
       stopIdle();
       idleFiber = runtime.runFork(Effect.andThen(Effect.sleep(SCROLL_IDLE_DURATION), Effect.sync(finish)));
-      registerFiber(idleFiber);
     };
     const onScroll = () => {
       scheduleIdle();
     };
+    registerCancel(detach);
     scroller.addEventListener("scrollend", finish, { once: true });
     scroller.addEventListener("scroll", onScroll, { passive: true });
     scheduleIdle();
@@ -60,19 +68,19 @@ function scrollIntoViewAsync(
   options: ScrollIntoViewOptions,
   scroller: HTMLElement | null,
   runtime: TimelineRuntime,
-  registerFiber: (fiber: Fiber.Fiber<void, unknown> | undefined) => void,
+  registerCancel: (cancel: (() => void) | undefined) => void,
 ): Promise<void> {
   const result: unknown = element.scrollIntoView?.(options);
   if (result instanceof Promise) return result.then(() => undefined);
   if (scroller === null || scroller.scrollHeight <= scroller.clientHeight || options.behavior !== "smooth") return Promise.resolve();
-  return waitForScrollEnd(scroller, runtime, registerFiber);
+  return waitForScrollEnd(scroller, runtime, registerCancel);
 }
 
 function scrollToBottomAsync(
   scroller: HTMLElement,
   behavior: ScrollBehavior,
   runtime: TimelineRuntime,
-  registerFiber: (fiber: Fiber.Fiber<void, unknown> | undefined) => void,
+  registerCancel: (cancel: (() => void) | undefined) => void,
 ): Promise<void> {
   if (typeof scroller.scrollTo === "function") {
     const result: unknown = scroller.scrollTo({ top: scroller.scrollHeight, behavior });
@@ -81,7 +89,7 @@ function scrollToBottomAsync(
       scroller.scrollTop = scroller.scrollHeight;
       return Promise.resolve();
     }
-    return waitForScrollEnd(scroller, runtime, registerFiber);
+    return waitForScrollEnd(scroller, runtime, registerCancel);
   }
   scroller.scrollTop = scroller.scrollHeight;
   return Promise.resolve();
@@ -97,7 +105,7 @@ export function useReplyJump(runtime: TimelineRuntime, conversationKey: string) 
   const [announcement, setAnnouncement] = useState("");
   const scrollerRef = useRef<HTMLElement | null>(null);
   const scrollTokenRef = useRef(0);
-  const scrollFiberRef = useRef<Fiber.Fiber<void, unknown> | undefined>(undefined);
+  const cancelScrollRef = useRef<(() => void) | undefined>(undefined);
   const highlightFiberRef = useRef<Fiber.Fiber<void, unknown> | undefined>(undefined);
 
   if (seen !== conversationKey) {
@@ -106,9 +114,10 @@ export function useReplyJump(runtime: TimelineRuntime, conversationKey: string) 
     setAnnouncement("");
   }
 
-  const stopFibers = useCallback(() => {
-    scrollFiberRef.current?.interruptUnsafe();
-    scrollFiberRef.current = undefined;
+  const stopPending = useCallback(() => {
+    const cancel = cancelScrollRef.current;
+    cancelScrollRef.current = undefined;
+    cancel?.();
     highlightFiberRef.current?.interruptUnsafe();
     highlightFiberRef.current = undefined;
   }, []);
@@ -118,20 +127,20 @@ export function useReplyJump(runtime: TimelineRuntime, conversationKey: string) 
     if (!element) return;
     return () => {
       scrollTokenRef.current += 1;
-      stopFibers();
+      stopPending();
       scrollerRef.current = null;
     };
-  }, [stopFibers]);
+  }, [stopPending]);
 
   const jumpTo = useCallback((id: number, sender: string) => {
     const scroller = scrollerRef.current;
     const target = scroller?.querySelector<HTMLElement>(`[data-message-id="${id}"]`) ?? null;
     if (!target) return;
     const token = ++scrollTokenRef.current;
-    stopFibers();
+    stopPending();
     setHighlightedId(undefined);
     const behavior: ScrollBehavior = reducedMotion() ? "auto" : "smooth";
-    void scrollIntoViewAsync(target, { behavior, block: "center" }, scroller, runtime, (fiber) => { scrollFiberRef.current = fiber; }).then(() => {
+    void scrollIntoViewAsync(target, { behavior, block: "center" }, scroller, runtime, (cancel) => { cancelScrollRef.current = cancel; }).then(() => {
       if (token !== scrollTokenRef.current || !target.isConnected) return;
       setHighlightedId(id);
       setAnnouncement(`Jumped to message from ${sender}`);
@@ -146,7 +155,7 @@ export function useReplyJump(runtime: TimelineRuntime, conversationKey: string) 
         ),
       );
     });
-  }, [runtime, stopFibers]);
+  }, [runtime, stopPending]);
 
   return { highlightedId, announcement, jumpTo, bindJumpScroller };
 }
@@ -160,13 +169,20 @@ export function useChatScroll(runtime: TimelineRuntime, conversationKey: string)
   const [awayFromBottom, setAwayFromBottom] = useState(false);
   const scrollerRef = useRef<HTMLElement | null>(null);
   const nearBottomRef = useRef(true);
-  const scrollFiberRef = useRef<Fiber.Fiber<void, unknown> | undefined>(undefined);
+  const scrollTokenRef = useRef(0);
+  const cancelScrollRef = useRef<(() => void) | undefined>(undefined);
   const cssScrollState = supportsScrollState();
 
   if (seen !== conversationKey) {
     setSeen(conversationKey);
     setAwayFromBottom(false);
   }
+
+  const cancelPendingScroll = useCallback(() => {
+    const cancel = cancelScrollRef.current;
+    cancelScrollRef.current = undefined;
+    cancel?.();
+  }, []);
 
   const bindScroll = useCallback((element: HTMLElement | null) => {
     scrollerRef.current = element;
@@ -204,28 +220,29 @@ export function useChatScroll(runtime: TimelineRuntime, conversationKey: string)
       observer.observe(sentinel);
     }
     return () => {
+      scrollTokenRef.current += 1;
       element.removeEventListener("scroll", syncAway);
       resize?.disconnect();
       observer?.disconnect();
-      scrollFiberRef.current?.interruptUnsafe();
-      scrollFiberRef.current = undefined;
+      cancelPendingScroll();
       scrollerRef.current = null;
     };
-  }, [cssScrollState]);
+  }, [cancelPendingScroll, cssScrollState]);
 
   const jumpToBottom = useCallback(() => {
     const scroller = scrollerRef.current;
     if (!scroller) return;
-    scrollFiberRef.current?.interruptUnsafe();
+    const token = ++scrollTokenRef.current;
+    cancelPendingScroll();
     const behavior: ScrollBehavior = reducedMotion() ? "auto" : "smooth";
-    void scrollToBottomAsync(scroller, behavior, runtime, (fiber) => { scrollFiberRef.current = fiber; }).then(() => {
-      if (!scroller.isConnected) return;
+    void scrollToBottomAsync(scroller, behavior, runtime, (cancel) => { cancelScrollRef.current = cancel; }).then(() => {
+      if (token !== scrollTokenRef.current || !scroller.isConnected) return;
       scroller.scrollTop = scroller.scrollHeight;
       nearBottomRef.current = true;
       setAwayFromBottom(false);
       scroller.focus?.({ preventScroll: true });
     });
-  }, [runtime]);
+  }, [cancelPendingScroll, runtime]);
 
   const handleJumpBlur = useCallback<FocusEventHandler<HTMLButtonElement>>((event) => {
     if (event.relatedTarget !== null) return;
