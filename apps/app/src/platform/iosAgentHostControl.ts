@@ -1,6 +1,5 @@
 // spec/app/platform/index.md, "Story: Talk to the resident agent"
 import { plugin as capacitorPlugin } from "./capacitor.ts";
-import { getSharedIosElizaAgentHost } from "./iosAgentRuntime.ts";
 import {
   loadIosAgentHostConfig,
   saveIosAgentHostConfig,
@@ -20,17 +19,6 @@ export interface IosNativeAgentProxyPlugin {
     readonly remoteUrl: string;
     readonly token?: string;
   }): Promise<{ readonly ok: boolean; readonly status: number; readonly latencyMs: number; readonly error?: string }>;
-}
-
-/** Snapshot displayed in Settings → AI Provider on iOS showing the unified ElizaOS runtime and host mode. */
-export interface IosAgentOverview {
-  readonly host: IosAgentHostConfig;
-  readonly modelProvider: string;
-  readonly modelAvailable: boolean;
-  readonly modelEngine: string;
-  readonly plugins: readonly string[];
-  readonly actions: readonly string[];
-  readonly providers: readonly string[];
 }
 
 function hasNativeAgentProxy(): boolean {
@@ -139,21 +127,4 @@ export async function testIosRemoteAgentHost(remoteUrl: string, token?: string):
       error: cause instanceof Error ? cause.message : String(cause),
     };
   }
-}
-
-/** Read a combined overview of the iOS unified ElizaOS runtime, registered model provider, and remote host pairing. */
-export async function loadIosAgentOverview(): Promise<IosAgentOverview> {
-  const [host, diag] = await Promise.all([
-    readIosAgentHostConfig(),
-    getSharedIosElizaAgentHost().diagnostics(),
-  ]);
-  return {
-    host,
-    modelProvider: diag.modelProvider,
-    modelAvailable: diag.modelAvailable,
-    modelEngine: diag.modelEngine,
-    plugins: diag.plugins,
-    actions: diag.actions,
-    providers: diag.providers,
-  };
 }

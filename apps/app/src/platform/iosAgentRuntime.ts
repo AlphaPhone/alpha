@@ -257,16 +257,6 @@ export interface ElizaLocalLlmStatusResponse {
   readonly error: string | null;
 }
 
-/** Progress event payload emitted by `ElizaLocalLlm` during resumable GGUF downloads. */
-export interface ElizaLocalLlmDownloadProgressEvent {
-  readonly modelId: string;
-  readonly downloadedBytes: number;
-  readonly totalBytes: number;
-  readonly progress: number;
-  readonly phase: string;
-  readonly error?: string | null;
-}
-
 /** Native Apple Metal `llama.cpp` GGUF inference Capacitor bridge (`ElizaLocalLlm`). */
 export interface ElizaLocalLlmPlugin {
   getCatalog(): Promise<ElizaLocalLlmCatalogResponse>;
