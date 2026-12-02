@@ -7,6 +7,7 @@ import { Machine as Shell } from "../gen/app__shell.effect.vibe";
 import home from "../src/home/index.tsx";
 import { waiting } from "../src/home/waiting.vibe";
 import { MessagingBridge } from "../src/messaging/bridge.vibe";
+import { SlackDesk } from "../src/slack/desk.vibe";
 import { button, choose, closeAll, drawn, fill, goHome, only, open, press, pressOnTop, shownText, underAct, until } from "./alpha.tsx";
 import { slackChanged, slackScene, tapNotice } from "./fakes/messaging.ts";
 import { scene } from "./fakes/scene.ts";
@@ -89,6 +90,20 @@ describe('Slack (spec/app/slack/index.md, "Story: Connect a Slack workspace from
     await vi.waitFor(() => expect(shownText()).toContain("Can you review the mockups?"));
     expect(shownText()).toContain("Specs (https://alpha.phone/specs) & ping @here");
     expect(world.slack.marked).toEqual(["C1@1700000002.000100"]);
+    const slackScroller = document.querySelector<HTMLElement>('[role="region"][aria-label="#design messages"]');
+    expect(slackScroller).not.toBeNull();
+    if (slackScroller) {
+      Object.defineProperty(slackScroller, "scrollHeight", { configurable: true, value: 1000 });
+      Object.defineProperty(slackScroller, "clientHeight", { configurable: true, value: 400 });
+      slackScroller.scrollTop = 0;
+      await drawn(() => slackScroller.dispatchEvent(new Event("scroll")));
+      expect(slackScroller.getAttribute("data-away-from-bottom")).toBe("true");
+      await press("Jump to latest");
+      await drawn(() => slackScroller.dispatchEvent(new Event("scrollend")));
+      await vi.waitFor(() => expect(slackScroller.scrollTop).toBe(1000));
+      expect(slackScroller.getAttribute("data-away-from-bottom")).toBeNull();
+      expect(document.activeElement).toBe(slackScroller);
+    }
     const muted = () => world.slack.conversations.get("T1")?.find((one) => one.id === "C1")?.muted;
     await choose("Conversation options", "Mute conversation");
     await vi.waitFor(() => expect(muted()).toBe(true));
@@ -129,6 +144,7 @@ describe('Slack (spec/app/slack/index.md, "Story: Connect a Slack workspace from
     const headsUp = "Heads up <!here>, see <https://alpha.phone/specs|Specs>";
     world.slack.drafts = [...world.slack.drafts, { id: "d2", accountId: "T1", teamName: "Acme", channel: "C1", destination: "#design", text: headsUp, revision: 1, phase: "open" }];
     slackChanged(world.slack, { kind: "draft", accountId: "T1" });
+    await drawn(() => alpha.runtime.runPromise(Effect.flatMap(SlackDesk, (desk) => desk.look())));
     await vi.waitFor(() => expect(shownText()).toContain("Heads up @here"));
     await press("Send");
     await vi.waitFor(() => expect(world.slack.drafts.find((one) => one.id === "d2")?.phase).toBe("sent"));

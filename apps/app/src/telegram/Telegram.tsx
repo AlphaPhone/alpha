@@ -41,7 +41,9 @@ import { Archive, Bell, BellOff, Check, ChevronDown, Ellipsis, Folder, LogOut, M
 import { type ReactNode, memo, useCallback, useMemo, useState } from "react";
 import { telegramShowsChats } from "../../gen/app__telegram.ts";
 import { backButton, messagingComposerClearance } from "../messaging/back.tsx";
+import { JumpToLatestButton, useChatScroll, useReplyJump } from "../messaging/timeline.tsx";
 import { useStore } from "../runtime/ui.tsx";
+import { launcherTop } from "../shell/ui.tsx";
 import { TelegramDesk, type TelegramShown } from "./desk.vibe";
 import {
   DEFAULT_TELEGRAM_COUNTRY,
@@ -99,6 +101,13 @@ function chatTitle(chat: Pick<TelegramChat, "title"> | undefined, chatId: string
   return chat?.title ?? fallback ?? chatId;
 }
 
+function chatHandle(chat: Pick<TelegramChat, "chat" | "username"> | undefined, selfUserId: number | undefined): string | undefined {
+  if (!chat?.username) return undefined;
+  if (selfUserId !== undefined && selfUserId > 0 && chat.chat === `user:${selfUserId}`) return undefined;
+  const clean = chat.username.trim().replace(/^@+/u, "");
+  return clean === "" ? undefined : `@${clean}`;
+}
+
 function sameSender(previous: TelegramMessage | undefined, current: TelegramMessage): boolean {
   if (previous === undefined || previous.out !== current.out) return false;
   if (current.out) return true;
@@ -132,7 +141,7 @@ function SignIn({ runtime, shown, onBack }: { runtime: TelegramRuntime; shown: T
   const status = shown.status;
   if (status === undefined) {
     return (
-      <Screen title="Telegram" leading={backButton(onBack)}>
+      <Screen as="div" title="Telegram" leading={backButton(onBack)} className={launcherTop}>
         {shown.absent
           ? <EmptyState title="Telegram isn’t on this phone yet" icon={<MessageSquare />} />
           : <div className="flex justify-center py-8"><Spinner label="Loading Telegram" /></div>}
@@ -160,7 +169,7 @@ function SignIn({ runtime, shown, onBack }: { runtime: TelegramRuntime; shown: T
     setCountryCode(nextCode);
   };
   const frame = (content: Parameters<typeof AuthStepFrame>[0]) => (
-    <Screen title="Telegram" leading={backButton(onBack)} data-alpha-sensitive="true" data-alpha-telegram-auth={auth.stage}>
+    <Screen as="div" title="Telegram" leading={backButton(onBack)} className={launcherTop} data-alpha-sensitive="true" data-alpha-telegram-auth={auth.stage}>
       <AuthStepFrame {...content} />
     </Screen>
   );
@@ -296,7 +305,7 @@ const ChatRow = memo(function ChatRow({ runtime, chat, muted, selfUserId, select
       title={chatTitle(chat, chat.chat, selfUserId)}
       kind={kinds[chat.kind]}
       time={chat.lastMessage ? timeOf(chat.lastMessage.date) : undefined}
-      preview={chat.lastMessage?.text}
+      preview={chat.lastMessage?.text || chatHandle(chat, selfUserId)}
       muted={muted}
       pinned={chat.pinned}
       unreadCount={chat.unread}
@@ -413,7 +422,7 @@ function Chats({ runtime, desk, shown, onBack, onSignOut }: { runtime: TelegramR
       title="Telegram"
       leading={backButton(onBack)}
       actions={<AccountMenu onNewChat={() => setFinding(true)} onSignOut={onSignOut} />}
-      className="in-data-[alpha-launcher]:pt-[max(--spacing(11),var(--alpha-safe-top))]"
+      className={launcherTop}
       data-alpha-telegram-list
     >
       <Proposal runtime={runtime} shown={shown} />
@@ -445,6 +454,8 @@ function Chats({ runtime, desk, shown, onBack, onSignOut }: { runtime: TelegramR
         </div>
       ) : list.chats.length === 0 && !searching ? (
         <EmptyState title="No chats" icon={<MessageSquare />} />
+      ) : list.chats.length === 0 && searching && (shown.found?.messages.length ?? 0) === 0 ? (
+        <EmptyState title="No results" icon={<MessageSquare />} />
       ) : (
         <ul aria-label="Telegram chats" className="flex flex-col gap-1">
           {list.chats.map((chat) => (
@@ -480,6 +491,7 @@ function Chats({ runtime, desk, shown, onBack, onSignOut }: { runtime: TelegramR
       <Sheet open={finding} onOpenChange={setFinding}>
         <SheetContent
           title="New chat"
+          closeLabel="Close new chat"
           actions={(
             <Button
               variant="primary"
@@ -504,8 +516,10 @@ function Chats({ runtime, desk, shown, onBack, onSignOut }: { runtime: TelegramR
   );
 }
 
-function Bubble({ runtime, desk, state, message, messages, title, grouped, onEdit }: {
-  runtime: TelegramRuntime; desk: Desk; state: ChatState; message: TelegramMessage; messages: readonly TelegramMessage[]; title: string; grouped: boolean; onEdit: (message: TelegramMessage) => void;
+function Bubble({ runtime, desk, state, message, messages, title, grouped, highlighted, onEdit, onJump }: {
+  runtime: TelegramRuntime; desk: Desk; state: ChatState; message: TelegramMessage; messages: readonly TelegramMessage[]; title: string; grouped: boolean; highlighted: boolean;
+  onEdit: (message: TelegramMessage) => void;
+  onJump: (id: number, sender: string) => void;
 }) {
   const quoted = message.replyTo === undefined ? undefined : messages.find((one) => one.id === message.replyTo);
   const replying = { type: "setReply", msg: message.id } as const;
@@ -516,8 +530,11 @@ function Bubble({ runtime, desk, state, message, messages, title, grouped, onEdi
     if (desk.chatCan(event)) run(runtime, (d) => d.chat(event));
   };
   const sender = (one: TelegramMessage) => one.out ? "You" : one.fromName ?? title;
+  const quotedSender = quoted === undefined ? undefined : sender(quoted);
   return (
     <MessageItem
+      data-message-id={message.id}
+      tabIndex={-1}
       layout="bubble"
       sender={sender(message)}
       grouped={grouped}
@@ -525,7 +542,10 @@ function Bubble({ runtime, desk, state, message, messages, title, grouped, onEdi
       time={timeOf(message.date)}
       body={message.text}
       edited={message.editDate !== undefined}
-      replyTo={quoted === undefined ? undefined : { sender: sender(quoted), excerpt: quoted.text }}
+      highlighted={highlighted}
+      replyTo={quoted === undefined || quotedSender === undefined
+        ? undefined
+        : { sender: quotedSender, excerpt: quoted.text, onJump: () => onJump(quoted.id, quotedSender) }}
       onReply={ConversationMachine.enabled(state, replying) ? () => run(runtime, (d) => d.chat(replying)) : undefined}
       onEdit={message.out && ConversationMachine.enabled(state, { type: "edit", msg: message.id, text: message.text }) ? () => onEdit(message) : undefined}
       onDelete={ConversationMachine.enabled(state, removing) ? () => run(runtime, (d) => d.chat(removing)) : undefined}
@@ -541,8 +561,10 @@ function Bubble({ runtime, desk, state, message, messages, title, grouped, onEdi
 }
 
 /** A chat's messages, as the conversation's `state` allows acting on them; typing in the composer draws none of it again. */
-const Timeline = memo(function Timeline({ runtime, desk, state, messages, title, onEdit }: {
-  runtime: TelegramRuntime; desk: Desk; state: ChatState; messages: readonly TelegramMessage[]; title: string; onEdit: (message: TelegramMessage) => void;
+const Timeline = memo(function Timeline({ runtime, desk, state, messages, title, highlightedId, onEdit, onJump }: {
+  runtime: TelegramRuntime; desk: Desk; state: ChatState; messages: readonly TelegramMessage[]; title: string; highlightedId: number | undefined;
+  onEdit: (message: TelegramMessage) => void;
+  onJump: (id: number, sender: string) => void;
 }) {
   return (
     <div role="log" aria-label="Telegram messages" className="flex flex-col gap-1.5">
@@ -556,7 +578,9 @@ const Timeline = memo(function Timeline({ runtime, desk, state, messages, title,
           messages={messages}
           title={title}
           grouped={sameSender(index > 0 ? messages[index - 1] : undefined, message)}
+          highlighted={highlightedId === message.id}
           onEdit={onEdit}
+          onJump={onJump}
         />
       ))}
     </div>
@@ -570,10 +594,21 @@ function Chat({ runtime, desk, shown }: { runtime: TelegramRuntime; desk: Desk; 
   const { state } = conversation;
   const row = list.chats.find((one) => one.chat === state.chat);
   const title = chatTitle(row, state.chat, shown.status?.user?.id);
+  const handle = chatHandle(row, shown.status?.user?.id);
   const muted = (row?.muteUntil ?? 0) * 1000 > (shown.status?.now ?? 0) || list.state.mutedChats.includes(state.chat);
   const muting = { type: "toggleMute", chat: state.chat, muted: !muted } as const;
   const messages = useMemo(() => [...conversation.messages].reverse(), [conversation.messages]);
   const startEdit = useCallback((one: TelegramMessage) => { setEditing(one); setDraft(one.text); }, []);
+  const { highlightedId, announcement, jumpTo, bindJumpScroller } = useReplyJump(runtime, state.chat);
+  const { awayFromBottom, bindScroll, jumpToBottom, handleJumpBlur } = useChatScroll(runtime, state.chat);
+  const bindScroller = useCallback((element: HTMLDivElement | null) => {
+    const cleanScroll = bindScroll(element);
+    const cleanJump = bindJumpScroller(element);
+    return () => {
+      cleanScroll?.();
+      cleanJump?.();
+    };
+  }, [bindScroll, bindJumpScroller]);
   const replying = state.replyTo > 0 ? messages.find((one) => one.id === state.replyTo) : undefined;
   const text = draft.trim();
   const sending = editing !== undefined ? { type: "edit", msg: editing.id, text } as const : { type: "send", text } as const;
@@ -581,13 +616,16 @@ function Chat({ runtime, desk, shown }: { runtime: TelegramRuntime; desk: Desk; 
   return (
     <div
       data-alpha-telegram-conversation
-      className="flex h-full min-h-0 flex-col bg-background pt-[var(--alpha-safe-top)] text-foreground in-data-[alpha-launcher]:pt-[max(--spacing(11),var(--alpha-safe-top))]"
+      className={`flex h-full min-h-0 flex-col bg-background text-foreground ${launcherTop}`}
     >
+      <span role="status" aria-live="polite" className="sr-only">{announcement}</span>
       <AppHeader
         title={title}
+        detail
         leading={desk.chatCan({ type: "closeChat" }) ? backButton(() => run(runtime, (d) => d.chat({ type: "closeChat" })), "Back to chats") : undefined}
         className="mx-auto w-full max-w-(--breakpoint-md) shrink-0"
       >
+        {handle ? <span className="max-w-32 truncate text-xs text-muted-foreground">{handle}</span> : null}
         {desk.listCan(muting) ? (
           <Menu>
             <MenuTrigger asChild>
@@ -602,8 +640,17 @@ function Chat({ runtime, desk, shown }: { runtime: TelegramRuntime; desk: Desk; 
           </Menu>
         ) : null}
       </AppHeader>
-      <div role="region" aria-label={title} className="min-h-0 flex-1 overflow-y-auto px-3 py-2">
-        <div className="mx-auto flex w-full max-w-(--breakpoint-md) flex-col gap-2">
+      <div
+        key={state.chat}
+        ref={bindScroller}
+        role="region"
+        aria-label={title}
+        tabIndex={-1}
+        data-alpha-chat-scroller=""
+        data-away-from-bottom={awayFromBottom ? "true" : undefined}
+        className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-3 py-2"
+      >
+        <div className="mx-auto flex w-full max-w-(--breakpoint-md) flex-col gap-2 pb-12">
           {desk.chatCan({ type: "loadOlder" }) ? (
             <div className="flex justify-center">
               <Button size="sm" variant="secondary" onClick={() => run(runtime, (d) => d.chat({ type: "loadOlder" }))}>Load older messages</Button>
@@ -614,8 +661,10 @@ function Chat({ runtime, desk, shown }: { runtime: TelegramRuntime; desk: Desk; 
           {!ConversationMachine.composable(state) ? <Banner variant="warn">Read-only channel</Banner> : null}
           {told?.outcome === "not-delivered" ? <Banner variant="destructive">Not sent</Banner> : null}
           {told?.outcome === "unknown" ? <Banner variant="warn">Telegram didn’t confirm. Check the chat before trying again.</Banner> : null}
-          <Timeline runtime={runtime} desk={desk} state={state} messages={messages} title={title} onEdit={startEdit} />
+          <Timeline runtime={runtime} desk={desk} state={state} messages={messages} title={title} highlightedId={highlightedId} onEdit={startEdit} onJump={jumpTo} />
+          <div data-alpha-scroll-sentinel="" aria-hidden className="h-0 w-0 shrink-0" />
         </div>
+        {messages.length > 0 ? <JumpToLatestButton onClick={jumpToBottom} onBlur={handleJumpBlur} /> : null}
       </div>
       {ConversationMachine.composable(state) ? (
         <ChatComposer

@@ -37,6 +37,7 @@ import type { ManagedRuntime } from "effect";
 import { Bell, BellOff, Ellipsis, Hash, LogOut, MessageSquare, Plus, SquarePen } from "lucide-react";
 import { memo, useCallback, useMemo, useState } from "react";
 import { backButton, messagingComposerClearance } from "../messaging/back.tsx";
+import { JumpToLatestButton, useChatScroll } from "../messaging/timeline.tsx";
 import { useStore } from "../runtime/ui.tsx";
 import { launcherTop } from "../shell/ui.tsx";
 import { SlackDesk, type SlackShown, sectionCounts } from "./desk.vibe";
@@ -263,6 +264,8 @@ function Conversation({ runtime, desk, shown }: { runtime: SlackRuntime; desk: D
   const closing: SlackScreenEvent = isThread ? { type: "closeThread" } : { type: "closeConversation" };
   const sendable = draft.trim() !== "" && (editing !== undefined || desk.can({ type: "send" }));
   const people = useMemo(() => new Map(shown.people.map((person) => [person.id, person.realName || person.name])), [shown.people]);
+  const conversationKey = `${open?.id ?? ""}:${screen.thread}`;
+  const { awayFromBottom, bindScroll, jumpToBottom, handleJumpBlur } = useChatScroll(runtime, conversationKey);
   const startEdit = useCallback((message: SlackMessageView) => {
     setEditing({ ts: message.ts, original: formatSlackText(message.text, people) });
     setDraft(message.text);
@@ -274,6 +277,7 @@ function Conversation({ runtime, desk, shown }: { runtime: SlackRuntime; desk: D
     >
       <AppHeader
         title={isThread ? `Thread · ${title}` : title}
+        detail
         leading={desk.can(closing) ? backButton(() => { setEditing(undefined); run(runtime, (d) => d.act(closing)); }, isThread ? "Back to channel" : "Back to conversations") : undefined}
         className="mx-auto w-full max-w-(--breakpoint-md) shrink-0"
       >
@@ -291,8 +295,17 @@ function Conversation({ runtime, desk, shown }: { runtime: SlackRuntime; desk: D
           </Menu>
         ) : null}
       </AppHeader>
-      <div role="region" aria-label={isThread ? `Thread in ${title}` : `${title} messages`} className="min-h-0 flex-1 overflow-y-auto px-2 py-2">
-        <div className="mx-auto flex w-full max-w-(--breakpoint-md) flex-col">
+      <div
+        key={conversationKey}
+        ref={bindScroll}
+        role="region"
+        aria-label={isThread ? `Thread in ${title}` : `${title} messages`}
+        tabIndex={-1}
+        data-alpha-chat-scroller=""
+        data-away-from-bottom={awayFromBottom ? "true" : undefined}
+        className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-2 py-2"
+      >
+        <div className="mx-auto flex w-full max-w-(--breakpoint-md) flex-col pb-12">
           {shown.told?.kind === "not_sent" ? <Banner variant="destructive" className="mb-2">Not sent</Banner> : null}
           {shown.told?.kind === "unconfirmed" ? <Banner variant="warn" className="mb-2">Slack didn’t confirm the message. Check before sending again.</Banner> : null}
           {!isThread && shown.older !== undefined ? (
@@ -310,7 +323,9 @@ function Conversation({ runtime, desk, shown }: { runtime: SlackRuntime; desk: D
           ) : (
             <Timeline runtime={runtime} desk={desk} screen={screen} messages={messages} people={people} isThread={isThread} onEdit={startEdit} />
           )}
+          <div data-alpha-scroll-sentinel="" aria-hidden className="h-0 w-0 shrink-0" />
         </div>
+        {messages.length > 0 ? <JumpToLatestButton onClick={jumpToBottom} onBlur={handleJumpBlur} /> : null}
       </div>
       <ChatComposer
         className={messagingComposerClearance}
