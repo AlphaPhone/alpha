@@ -2440,13 +2440,13 @@ describe("the agent on a phone", () => {
     const { world, alpha, runtime } = await onGrantedPhone();
 
     // spec/app/calendar/index.md, "The assistant is given the open event only while it shows, and the day shown only on a plain, current day"
-    await vi.waitFor(() => expect(subjectNow()).toEqual({ day: world.today, event: undefined }));
+    await vi.waitFor(() => expect(subjectNow()).toEqual({ day: world.today, event: undefined, agenda: { sourceId: "local", sourceRevision: "0".repeat(64) } }));
     await tap("Standup");
     await until(alpha, runtime, View, (s) => s.open !== 0 && s.detail === "Showing");
     await vi.waitFor(() => expect(subjectNow()).toEqual({ day: 0, event: { kind: "canonical-calendar-event", id: "ev-standup", revision: "1" } }));
     await hardware("back");
     await until(alpha, runtime, View, (s) => s.open === 0);
-    await vi.waitFor(() => expect(subjectNow()).toEqual({ day: world.today, event: undefined }));
+    await vi.waitFor(() => expect(subjectNow()).toEqual({ day: world.today, event: undefined, agenda: { sourceId: "local", sourceRevision: "0".repeat(64) } }));
   });
 
   it("Let the agent change my phone's calendar only through my reviews (spec/app/calendar/actions.md, \"Story: Let the agent change my phone's calendar only through my reviews\"; spec/app/calendar/sharing.md, \"Story: Let a reviewed step read my phone's calendars for the range I approved\"; spec/app/calendar/sharing.md, \"Story: Be told plainly what the agent was shown of an event I named\")", async () => {

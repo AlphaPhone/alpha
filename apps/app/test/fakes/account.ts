@@ -55,6 +55,7 @@ export interface AccountScene {
   applyReferralStatus: number;
   googleAccounts: FakeGoogleEntry[];
   googleConnectAuthUrl: string;
+  googleConnectRedirectUrls: Array<string | undefined>;
   googleConnectReauthRequired: boolean;
   googleDisconnectReauthRequired: boolean;
   googleConnectStatus: number;
@@ -198,6 +199,7 @@ export function accountScene(overrides: Partial<AccountScene> = {}): AccountScen
       },
     ],
     googleConnectAuthUrl: "https://accounts.google.com/o/oauth2/v2/auth?state=alpha-account-test",
+    googleConnectRedirectUrls: [],
     googleConnectReauthRequired: false,
     googleDisconnectReauthRequired: false,
     googleConnectStatus: 200,
@@ -358,7 +360,14 @@ function accountCloudRoutes(scene: AccountScene): Route[] {
     (req, url) => {
       if (req.method !== "POST" || url.pathname !== "/api/v1/eliza/google/connect/initiate") return undefined;
       if (scene.googleConnectStatus !== 200) return Response.json({ error: { code: "unavailable" } }, { status: scene.googleConnectStatus });
-      return Response.json({ authUrl: scene.googleConnectAuthUrl });
+      return req.json().catch(() => ({})).then((raw: unknown) => {
+        const redirectUrl = typeof raw === "object" && raw !== null && "redirectUrl" in raw ? raw.redirectUrl : undefined;
+        if (redirectUrl !== undefined && (typeof redirectUrl !== "string" || !/^https:\/\/cloud\.alphaphone\.dev\/alphaphone\/connect\/return\?state=[A-Za-z0-9_-]{43}$/.test(redirectUrl))) {
+          return Response.json({ error: { code: "invalid_request" } }, { status: 400 });
+        }
+        scene.googleConnectRedirectUrls.push(redirectUrl);
+        return Response.json({ authUrl: scene.googleConnectAuthUrl });
+      });
     },
     (req, url) => {
       if (req.method !== "POST" || url.pathname !== "/api/v1/eliza/google/disconnect") return undefined;

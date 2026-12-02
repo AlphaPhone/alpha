@@ -197,7 +197,7 @@ describe("the shell", () => {
     history.replaceState(null, "", "/?surface=task&view=Notes");
     try {
       const task = await openOver(fakeWorld(world), mountsFor(currentSurface(), every), { world });
-      const trail = () => task.alpha.runtime.runPromise(Shell.use((s) => s.get())).then((s) => s.trail);
+      const trail = () => task.alpha.runtime.runPromise(Effect.flatMap(Shell, (s) => s.get())).then((s) => s.trail);
       await until(task.alpha, task.alpha.runtime, Shell, (s) => s.trail.join() === "Notes");
       const rising = document.querySelector("[data-alpha-home-layer]")?.nextElementSibling;
       expect([document.querySelector("main")?.classList.contains("bg-transparent"), world.launcher.settledTasks]).toEqual([true, 0]);

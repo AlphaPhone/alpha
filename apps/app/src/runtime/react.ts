@@ -1,5 +1,5 @@
 import type { ManagedRuntime } from "effect";
-import { useState, useSyncExternalStore } from "react";
+import { useCallback, useState, useSyncExternalStore } from "react";
 import { stamped } from "./reactor.vibe";
 import { Time } from "./time.vibe";
 
@@ -76,7 +76,7 @@ type TypedStore = {
  * A keystroke draws the field once for what was typed and once for the machine's change; an answer draws it again only
  * when the machine's text is not what the field already shows, as when the rules normalize or refuse it.
  */
-export function useTyped(value: string, send: (text: string) => Promise<unknown> | undefined): readonly [string, (text: string) => void] {
+export function useTyped(value: string, send: (text: string) => Promise<unknown> | undefined): readonly [string, (text: string) => void, () => void] {
   const [store] = useState<TypedStore>(() => {
     const listeners = new Set<() => void>();
     return {
@@ -94,7 +94,7 @@ export function useTyped(value: string, send: (text: string) => Promise<unknown>
   const read = () => (store.pending > 0 ? store.typed : value);
   const shown = useSyncExternalStore(store.subscribe, read, read);
   const settle = () => {
-    store.pending -= 1;
+    store.pending = Math.max(0, store.pending - 1);
     if (store.pending === 0) store.notify();
   };
   const type = (text: string) => {
@@ -105,5 +105,9 @@ export function useTyped(value: string, send: (text: string) => Promise<unknown>
     store.notify();
     void sent.then(settle, settle);
   };
-  return [shown, type] as const;
+  const clear = useCallback(() => {
+    store.typed = "";
+    store.notify();
+  }, [store]);
+  return [shown, type, clear] as const;
 }
