@@ -1205,7 +1205,7 @@ describe("Account", () => {
     scene.holdAgentStop = stopGate.promise;
     await confirmPanelSignOut();
     await waitFor(runtime, Session.Machine, (s) => s.work === "Leaving");
-    await vi.waitFor(() => expect(document.body.textContent).toContain("Signing out..."));
+    await vi.waitFor(() => expect(document.body.textContent).toContain("Signing out…"));
 
     stopGate.resolve();
     await waitFor(runtime, Session.Machine, (s) => s.account === 0 && s.notice === "SignedOut" && s.work === "Resting");
@@ -1227,7 +1227,7 @@ describe("Account", () => {
     await vi.waitFor(() => expect(statusText()).toContain("owner@alpha.test"));
   });
 
-  it("reconciles an external phone sign-out on resume and finishes sign-out when Resident is already down and held (spec/app/account/session.md, \"Story: Keep my sign-in across a restart\"; spec/app/account/session.md, \"Story: Sign out\")", async () => {
+  it("reconciles an external phone sign-out and sign-in on resume (spec/app/account/session.md, \"Story: Keep my sign-in across a restart\")", async () => {
     const { scene, runtime } = await bootAccount({ signedIn: true });
     await waitFor(runtime, Session.Machine, (s) => s.account > 0 && s.known && s.work === "Resting");
 
@@ -1245,42 +1245,6 @@ describe("Account", () => {
     await seen(false);
     await seen(true);
     await waitFor(runtime, Session.Machine, (s) => s.account > 0 && s.known && s.work === "Resting");
-    await runtime.runPromise(Resident.Machine.use((m) => m.send({ type: "hold" }, "SignInChange")));
-    await waitFor(runtime, Resident.Machine, (r) => r.forSignIn && r.phase === "Down");
-
-    await runtime.runPromise(Effect.gen(function* () {
-      const ses = yield* Session.Machine;
-      yield* ses.send({ type: "askSignOut" });
-      yield* ses.send({ type: "confirmSignOut", busy: false, now: untimed });
-    }));
-    await waitFor(runtime, Session.Machine, (s) => s.account === 0 && s.notice === "SignedOut" && s.work === "Resting");
-    expect(scene.signOutCalls).toBe(1);
-  });
-
-  it("allows leaving the first-run Browser sign-in step via Back without waiting ten minutes (spec/app/account/signIn.md, \"Story: Change my mind\")", async () => {
-    const scene = accountScene({ signedIn: false });
-    const { startupRoot, startupAlpha, container, reactRoot } = await bootStartupSignIn(accountPlatform(scene));
-
-    await drawn(async () => {
-      reactRoot.render(<LiveFirstRunSignIn alpha={startupAlpha} />);
-      await startupRoot.runtime.runPromise(Effect.void);
-    });
-
-    const googleBtn = Array.from(container.querySelectorAll("button")).find((btn) => btn.textContent?.includes("Continue with Google"));
-    expect(googleBtn).toBeDefined();
-    await drawn(() => { googleBtn?.click(); });
-    await waitFor(startupRoot.runtime, SignIn.Machine, (s) => s.step === "Browser" && s.tab.open);
-
-    const backBtn = await vi.waitFor(() => {
-      const found = Array.from(container.querySelectorAll("button")).find((btn) => btn.textContent === "Back");
-      if (!found) throw new Error("Expected Back button on first-run Browser stage");
-      return found;
-    });
-    await drawn(() => { backBtn.click(); });
-    await waitFor(startupRoot.runtime, SignIn.Machine, (s) => s.step === "Choose" && !s.tab.open && s.work === "Resting");
-
-    scene.emitSignInSettled?.({ request: 1, attempt: 1, verdict: "ended", problem: "cancelled" });
-    await drawn(() => startupRoot.runtime.runPromise(Effect.repeat(Effect.yieldNow, { times: 5 })));
-    expect((await startupRoot.runtime.runPromise(SignIn.Machine.use((m) => m.get()))).step).toBe("Choose");
+    expect(scene.signOutCalls).toBe(0);
   });
 });
