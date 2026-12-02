@@ -54,7 +54,7 @@ export type AuthStepFrameProps = Omit<ComponentProps<"section">, "title"> & {
 
 /**
  * Token-styled authentication step card shared by Telegram Phone / OTP / 2FA / QR sign-in and Slack OAuth2 user
- * scope consent, surfacing user-account guarantees, error or flood-wait banners and step actions.
+ * scope consent, surfacing optional account notices, error or flood-wait banners and step actions.
  */
 export function AuthStepFrame({
   platform,
