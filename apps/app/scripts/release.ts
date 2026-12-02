@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 // spec/release/index.md, "Story: Build a candidate"; spec/release/index.md, "Story: Sign a release"; spec/release/index.md, "Story: Publish a release"; spec/release/index.md, "A build is a candidate only when its verification recorded it distributable: no test mocks, the production bundle audit passed, Alpha's one signer, the runtime packaged with its notices, an on-device voice slot, and for an image its platform certificate"; spec/release/index.md, "An APK is admitted to the channel only as Alpha's launcher, first signed by Alpha's one key, at the candidate's version, not debuggable, of at most 2 GiB, and with only the entries a release may hold"; spec/release/index.md, "Phones read the launcher channel from the stable release of Alpha's repository, AlphaPhone/alpha, known by its permanent id; APKs kept under the repository's earlier names stay valid"; spec/release/index.md, "The anonymous download must return the exact size and digest before anything else moves"; spec/release/index.md, "The manifest is moved only after the download was verified, with the APK still in the channel's final inventory, the channel unchanged since publishing began, and the version above the floor and the published version as they are then"; spec/release/pilot.md, "Story: Update a pilot phone by cable"; spec/release/index.md, "Story: Read back a phone that updated itself"; spec/release/index.md, "A candidate is built only from an eliza pin that the branch its lock names reaches, by a compare made for exactly that pin"; spec/release/index.md, "The protected keys are proven to be the enrolled ones: each of the nine OS certificates, the two verified-boot keys and Alpha's app key pairs with its committed public identity, none is a test key, and no two are the same"; spec/release/os.md, "Story: Sign a preserving OS update"; spec/release/os.md, "Story: Publish a signed OS update"; spec/release/os.md, "Story: Recover an image"
+import { admitPixelArchiveLayout, admittedPixelToolArguments } from "./pixel-archive.ts";
 import { execFileSync, spawnSync } from "node:child_process";
 import { constants as cryptoConstants, createHash, createPrivateKey, randomBytes, sign as signBytes, verify as verifyBytes, X509Certificate } from "node:crypto";
 import { closeSync, constants, copyFileSync, createWriteStream, existsSync, fstatSync, linkSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync, writeSync } from "node:fs";
@@ -1765,6 +1766,10 @@ function pixelSigningRequest(file: string, scratch: string) {
     || readFileSync("/proc/sys/kernel/core_pattern", "utf8").trim().startsWith("|")) {
     return refuse("Pixel signing requires disabled swap and core dumps");
   }
+  for (const directory of [scratch, "/tmp", "/var/tmp"]) {
+    const options = execFileSync("findmnt", ["-n", "-o", "VFS-OPTIONS", "-T", directory], { encoding: "utf8" }).trim().split(",");
+    if (!options.includes("nosymfollow")) return refuse("Pixel archive extraction needs a private no-follow filesystem");
+  }
   const request: unknown = JSON.parse(readFileSync(file, "utf8"));
   if (request === null || typeof request !== "object" || Array.isArray(request)
     || ["keysDir", "managed", "apksigner", "incrementalFrom", "descriptor", "product", "channel", "keyManifest"].some((field) => Object.hasOwn(request, field))
@@ -1919,6 +1924,7 @@ const osArchiveNames = (zip: string) => execFileSync("unzip", ["-Z1", zip], {
 export function admitPixelTargetFiles(zip: string) {
   return releaseArchiveEntries(zip).pipe(
     Effect.mapError((cause) => new ReleaseRefused({ message: cause._tag === "SigningRefused" ? cause.reason : cause.message })),
+    Effect.tap((names) => Effect.tryPromise({ try: () => admitPixelArchiveLayout(zip, names), catch: refused })),
     Effect.flatMap((names) => attempt(() => {
       if (names.some((name) => name !== "META/liblz4.so" && /^META\/.*\.(?:py[co]?|sh|so|jar|zip)$/i.test(name))) {
         return refuse("the Pixel archive carries executable signing metadata");
@@ -1926,6 +1932,8 @@ export function admitPixelTargetFiles(zip: string) {
       const misc = fieldsOf(unzipText(zip, "META/misc_info.txt").split(/\r?\n/).map((line) => line.trim().replace(/\s*=\s*/, "=")).join("\n"));
       const extension = misc.tool_extensions ?? "";
       if ((extension !== "" && extension !== "vendor/google_devices/stallion/../common") || misc.avb_avbtool !== "avbtool"
+        || (misc.ext_mkuserimg !== undefined && misc.ext_mkuserimg !== "mkuserimg_mke2fs")
+        || Object.entries(misc).some(([name, value]) => name.endsWith("_args") && !admittedPixelToolArguments(name, value))
         || Object.entries(misc).some(([name, value]) => /signing[_-]helper|payload[_-]signer|extra[_-]signapk|enable[_-]lz4diff/.test(`${name}=${value}`.replace(/["'\\]/g, "")))) {
         return refuse("the Pixel archive selects an unreviewed signing tool or hook");
       }
