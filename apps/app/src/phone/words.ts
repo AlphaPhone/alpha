@@ -1,4 +1,4 @@
-// spec/app/phone/index.md, "Each digit, or each digit taken back, is judged by the phone and looked up among the contacts on the phone"; spec/app/messages/index.md, "The filter chip and the search start a new list, and Retry reads it again"
+// spec/app/phone/index.md, "Each digit, or each digit taken back, is judged by the phone and looked up among the contacts on the phone"; spec/app/messages/index.md, "The filter chip starts a new list at once, the search once typing pauses, and Retry reads it again"
 // spec/app/messages/index.md, "Two numbers are one recipient when all their digits agree, or their last ten where at most one names its country"; spec/app/messages/index.md, "The title of a conversation with one person opens them in Contacts, and a group's lists its people"
 import { normalizePhoneNumber } from "@elizaos/os-bridges";
 import { dateFormat } from "@repo/ui";

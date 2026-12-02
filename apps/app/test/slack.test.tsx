@@ -45,6 +45,8 @@ describe('Slack (spec/app/slack/index.md, "Story: Connect a Slack workspace from
         reactions: [
           { name: "white_check_mark", count: 2, mine: false },
           { name: "+1::skin-tone-3", count: 1, mine: true },
+          { name: "+1", count: 2, mine: true },
+          { name: "thumbsup", count: 3, mine: true },
           { name: "constructor", count: 1, mine: false },
           { name: "__proto__", count: 1, mine: false },
         ],
@@ -91,6 +93,18 @@ describe('Slack (spec/app/slack/index.md, "Story: Connect a Slack workspace from
     await vi.waitFor(() => expect(card()).toEqual({ connected: true, unread: 2, mentions: 1, rows: [{ title: "#design", detail: "1 mentioned you" }], current: true }));
     expect(waiting.snapshot().get("Slack")).toBe("2 unread");
 
+    // spec/app/slack/index.md, "A search goes to the agent once typing pauses, and clearing it shows the conversations at once"
+    await fill("Search Slack", "mock");
+    await fill("Search Slack", "mockups");
+    await later(alpha, 200);
+    expect(world.slack.searched).toEqual([]);
+    await later(alpha, 300);
+    await vi.waitFor(() => expect(document.querySelector('[aria-label="Messages"]')?.textContent).toContain("Can you review the mockups?"));
+    expect(world.slack.searched).toEqual(["mockups"]);
+    await fill("Search Slack", "");
+    await vi.waitFor(() => expect(shownText()).toContain("#design"));
+    expect({ searched: world.slack.searched, matches: document.querySelector('[aria-label="Messages"]') }).toEqual({ searched: ["mockups"], matches: null });
+
     await press(/^#design/);
     await vi.waitFor(() => expect(shownText()).toContain("Can you review the mockups?"));
     expect(shownText()).toContain("Specs (https://alpha.phone/specs) & ping @here");
@@ -136,11 +150,16 @@ describe('Slack (spec/app/slack/index.md, "Story: Connect a Slack workspace from
     await vi.waitFor(() => expect(reactionsOn()?.find((one) => one.name === "white_check_mark")?.mine).toBe(true));
     await press("thumbs up, 1");
     await vi.waitFor(() => expect(reactionsOn()?.some((one) => one.name === "+1::skin-tone-3")).toBe(false));
+    await press("thumbsup, 3");
+    await vi.waitFor(() => expect(reactionsOn()?.filter((one) => one.name === "+1" || one.name === "thumbsup")).toEqual([
+      { name: "+1", count: 2, mine: true },
+    ]));
     await drawn(() => document.querySelector('article[aria-label^="owner at "] button[aria-label="Message actions"]')?.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })));
     await drawn(() => [...document.querySelectorAll<HTMLElement>("[role=menuitem]")].find((one) => one.textContent === "Edit")?.click());
     expect(document.querySelector<HTMLTextAreaElement>("[data-alpha-slack-conversation] textarea")?.value).toBe("Thanks @Ana Lima, see <https://alpha.phone/specs|Specs>");
+    await fill("Message #design", "Thanks again @Ana Lima, see <https://alpha.phone/specs|Specs>");
     await press("Save edit");
-    await vi.waitFor(() => expect(world.slack.messages.get("T1/C1")?.find((one) => one.ts === "1700000001.600000")).toMatchObject({ text: "Thanks <@U2>, see <https://alpha.phone/specs|Specs>", edited: true }));
+    await vi.waitFor(() => expect(world.slack.messages.get("T1/C1")?.find((one) => one.ts === "1700000001.600000")).toMatchObject({ text: "Thanks again <@U2>, see <https://alpha.phone/specs|Specs>", edited: true }));
     await fill("Message #design", "Looking now");
     await press("Send");
     await vi.waitFor(() => expect(world.slack.posted).toEqual([{ channel: "C1", text: "Looking now" }]));
