@@ -776,7 +776,7 @@ pure def sometimesACheckSaysLookLater(c: Conversation): bool = c.check == LookLa
 
 ### The agent is told the view, the time zone, the day only from Calendar, and whether something is selected
 
-An ordinary Settings section supplies only its fixed [section name](../settings/index.md), and changing sections takes a new screen revision. A section name is kept only while Settings is the view; a sensitive section carries no selection.
+The day comes with the phone's own calendar Calendar names for it, as the turn's `clientDevice.calendarAgendaSource`, and goes or stays with it. An ordinary Settings section supplies only its fixed [section name](../settings/index.md), and changing sections takes a new screen revision. A section name is kept only while Settings is the view; a sensitive section carries no selection.
 
 ```quint
 pure def onCalendar(showing: Showing): bool =
