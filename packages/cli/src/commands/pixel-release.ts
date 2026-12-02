@@ -167,6 +167,17 @@ function runCommand(program: string, args: readonly string[], cwd: string, optio
   execFileSync(program, args, { cwd, env: { ...environment(), ...env }, stdio: [stdin, 2, 2] });
 }
 
+function runPixelArchiveTool(program: string, args: readonly string[], cwd: string, stdin?: 0) {
+  runCommand("unshare", ["--net", "--mount", "--propagation", "private", "--", "bash", "-e", "-c", [
+    "exec 3<&0 </dev/null",
+    "ulimit -c 0",
+    'for scratch in /tmp /var/tmp /dev/shm; do',
+    '  mount -t tmpfs -o mode=1777,nosuid,nodev,nosymfollow tmpfs "$scratch" 3<&-',
+    'done',
+    'exec setpriv --no-new-privs --bounding-set=-all --inh-caps=-all --ambient-caps=-all "$@" <&3 3<&-',
+  ].join("\n"), "pixel-archive", program, ...args], cwd, { env: { TMPDIR: "/tmp", TMP: "/tmp", TEMP: "/tmp" }, stdin });
+}
+
 async function digest(file: string): Promise<string> {
   const hash = createHash("sha256");
   for await (const data of (await openAsBlob(file)).stream()) hash.update(data);
@@ -531,14 +542,8 @@ async function sign(guest: Guest, run: Run, controllerCommit: string, built: Bui
     keyMap: mapping.keyMap, apexKeys: mapping.apexKeys,
   }), { flag: "wx", mode: 0o600 });
   verifyPixelLauncher(targetFiles, built.launcherSha256, work);
-  runCommand("unshare", ["--net", "--mount", "--propagation", "private", "--", "bash", "-e", "-c", [
-    "exec 3<&0 </dev/null",
-    "ulimit -c 0",
-    "mount -t tmpfs -o mode=1777,nosuid,nodev tmpfs /tmp 3<&-",
-    "mount -t tmpfs -o mode=1777,nosuid,nodev tmpfs /var/tmp 3<&-",
-    'exec setpriv --no-new-privs --bounding-set=-all --inh-caps=-all --ambient-caps=-all "$@" <&3 3<&-',
-  ].join("\n"), "pixel-sign", process.execPath, path.join(guest.app, "scripts/release.ts"),
-  "pixel-sign", "--request", request, "--scratch", "/dev/shm", ...(signer ? ["--signal-ready"] : [])], guest.app, { stdin: 0 });
+  runPixelArchiveTool(process.execPath, [path.join(guest.app, "scripts/release.ts"), "pixel-sign", "--request", request,
+    "--scratch", "/dev/shm", ...(signer ? ["--signal-ready"] : [])], guest.app, 0);
 
   const signedFiles = path.join(output, "signed-target_files.zip");
   const launcherSha256 = verifyPixelLauncher(signedFiles, built.launcherSha256, work);
@@ -549,7 +554,7 @@ async function sign(guest: Guest, run: Run, controllerCommit: string, built: Bui
   const fingerprint = stringFrom(releaseBuild.fingerprint, /^Alpha\/alpha_stallion_phone\/stallion:17\/\S+:user\/release-keys$/, "signed production fingerprint");
   if (releaseBuild.incremental !== built.buildNumber) throw new Error("Signed OS build number differs from the build receipt");
   const signedImage = path.join(output, "fastboot-image.zip");
-  runCommand(path.join(tools, "bin/img_from_target_files"), [signedFiles, signedImage], work);
+  runPixelArchiveTool(path.join(tools, "bin/img_from_target_files"), [signedFiles, signedImage], work);
   const attemptKey = createHash("sha256").update(`${run.run}:${run.attempt}`).digest("hex").slice(0, 32);
   const ota = path.join(output, "ota.zip");
   const otaSha256 = await digest(ota);
