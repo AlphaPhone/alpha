@@ -13,16 +13,6 @@ terraform {
   }
 }
 
-variable "image_name" {
-  type        = string
-  description = "Name of the reviewed, prepared Linux image in the Alpha release project."
-
-  validation {
-    condition     = can(regex("^[a-z]([-a-z0-9]{0,61}[a-z0-9])?$", var.image_name))
-    error_message = "Use a Compute Engine image name."
-  }
-}
-
 variable "qa_readers" {
   type        = set(string)
   description = "Google IAM user or group members allowed to fetch named APK and signed Pixel QA objects."
@@ -71,7 +61,9 @@ locals {
   repository_id   = "1396333361"
   owner_id        = "361904485"
   workflow_ref    = "AlphaPhone/alpha/.github/workflows/release-pixel.yml@refs/heads/main"
+  host_workflow   = "AlphaPhone/alpha/.github/workflows/pixel-host.yml@refs/heads/main"
   name            = "alpha-pixel-release"
+  bake            = "alpha-pixel-bake"
   subnet_cidr     = "10.209.0.0/28"
   guest_ips = {
     build = cidrhost(local.subnet_cidr, 2)
@@ -114,12 +106,6 @@ resource "google_project_service" "release" {
   }
 }
 
-data "google_compute_image" "release" {
-  project    = local.project
-  name       = var.image_name
-  depends_on = [google_project_service.release]
-}
-
 resource "google_compute_network" "release" {
   project                 = local.project
   name                    = local.name
@@ -136,6 +122,37 @@ resource "google_compute_subnetwork" "release" {
   private_ip_google_access = true
 }
 
+resource "google_compute_network" "bake" {
+  project                 = local.project
+  name                    = local.bake
+  auto_create_subnetworks = false
+  depends_on              = [google_project_service.release]
+}
+
+resource "google_compute_subnetwork" "bake" {
+  project       = local.project
+  name          = local.bake
+  region        = local.region
+  network       = google_compute_network.bake.id
+  ip_cidr_range = "10.209.1.0/28"
+}
+
+resource "google_compute_router" "bake" {
+  project = local.project
+  name    = local.bake
+  region  = local.region
+  network = google_compute_network.bake.id
+}
+
+resource "google_compute_router_nat" "bake" {
+  project                            = local.project
+  name                               = local.bake
+  router                             = google_compute_router.bake.name
+  region                             = local.region
+  nat_ip_allocate_option             = "AUTO_ONLY"
+  source_subnetwork_ip_ranges_to_nat = "ALL_SUBNETWORKS_ALL_IP_RANGES"
+}
+
 resource "google_compute_firewall" "iap_ssh" {
   project                 = local.project
   name                    = "${local.name}-iap-ssh"
@@ -150,14 +167,6 @@ resource "google_compute_firewall" "iap_ssh" {
   }
 }
 
-output "github_release_environment_variables" {
-  description = "Exact reviewed image identity to record as GitHub release environment variables."
-  value = {
-    PIXEL_RELEASE_IMAGE    = data.google_compute_image.release.self_link
-    PIXEL_RELEASE_IMAGE_ID = tostring(data.google_compute_image.release.image_id)
-  }
-}
-
 output "pixel_release" {
   description = "Private builder and signer parameters for the workflow."
   value = {
@@ -166,9 +175,11 @@ output "pixel_release" {
     artifact_bucket            = local.artifact_bucket
     instance_name_prefix       = "${local.name}-"
     subnet                     = google_compute_subnetwork.release.name
+    bake_subnet                = google_compute_subnetwork.bake.name
     guest_ips                  = local.guest_ips
     workload_identity_provider = google_iam_workload_identity_pool_provider.github.name
     dispatcher_service_account = google_service_account.dispatch.email
+    bake_service_account       = google_service_account.bake.email
     guest_service_accounts     = { for lane, account in google_service_account.guest : lane => account.email }
   }
 }
