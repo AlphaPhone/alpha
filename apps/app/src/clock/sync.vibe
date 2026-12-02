@@ -192,6 +192,11 @@ function fromWireStopwatch(record: StopwatchRecordSchema): Stopwatch.Stopwatch {
   }
 }
 
+/** The stamp a taken stopwatch keeps: the agent's revision and time, and the state now shown. */
+function takenStamp(remote: StopwatchRecordSchema, state: Stopwatch.Stopwatch): StopwatchStamp {
+  return { revision: remote.revision, updatedAtMs: remote.updatedAtMs, shown: JSON.stringify(state) }
+}
+
 /** Take the agent's stopwatch when its stamp is newer than the one this phone's stopwatch carries and it keeps every stopwatch rule; whether it was taken. */
 effect function takeStopwatch(coordinator: SyncCoordinator, remote: StopwatchRecordSchema | undefined, now: number): boolean!!Stopwatch.Machine {
   if (remote === undefined) return false
@@ -200,7 +205,8 @@ effect function takeStopwatch(coordinator: SyncCoordinator, remote: StopwatchRec
   const synced = fromWireStopwatch(remote)
   if (!supersedes(remote, stopwatchStampFor(coordinator, local, now)) || !Stopwatch.canApplySync(local, synced)) return false
   if (!(try contained(machine.send({ type: "applySync", synced }), "applying the synced stopwatch"))) return false
-  coordinator.setStopwatchStamp({ revision: remote.revision, updatedAtMs: remote.updatedAtMs, shown: JSON.stringify(try machine.get()) })
+  const stamp = takenStamp(remote, try machine.get())
+  coordinator.setStopwatchStamp(stamp)
   return true
 }
 

@@ -104,7 +104,7 @@ module capacitor {
   }
 
   let made: LocalVoicePlugin | undefined
-  /** @throws {never} */
+  /** */
   export function localPlugin(): LocalVoicePlugin {
     return (made ??= registerPlugin<LocalVoicePlugin>("AlphaVoiceCloud"))
   }
@@ -145,13 +145,13 @@ module capacitor {
   }
 
   let relay: CloudRelay | undefined
-  /** @throws {never} */
+  /** */
   export function relayPlugin(): CloudRelay {
     return (relay ??= registerPlugin<CloudRelay>("ElizaCloudSpeech"))
   }
 
   let signIn: SignInClient | undefined
-  /** eliza's client of the phone's sign-in, made once. @throws {never} */
+  /** eliza's client of the phone's sign-in, made once. */
   export function signInAccounts(): SignInClient {
     return (signIn ??= signInClient())
   }
@@ -161,12 +161,12 @@ module capacitor {
   }
 
   let sharedPrefs: SharedPrefsPlugin | undefined
-  /** @throws {never} */
+  /** */
   export function sharedPrefsPlugin(): SharedPrefsPlugin {
     return (sharedPrefs ??= registerPlugin<SharedPrefsPlugin>("AlphaPreferences"))
   }
 
-  /** @throws {never} */
+  /** */
   export function readLocalStorageKey(key: string): string | undefined {
     try {
       return typeof localStorage !== "undefined" ? (localStorage.getItem(key) ?? undefined) : undefined
@@ -175,12 +175,12 @@ module capacitor {
     }
   }
 
-  /** @throws {never} */
+  /** */
   export function makeAbort(): AbortController {
     return new AbortController()
   }
 
-  /** @throws {never} */
+  /** */
   export function makeSessionGuard(current: () => number, expected: number): () => void {
     return () => {
       if (current() !== expected) throw new Error("session-changed")
@@ -862,12 +862,12 @@ interface CloudMicPreview {
   readonly outlet: VoicePreview | undefined
 }
 
-/** The time now, for comparing when speech began with when Alpha's audio ended. @throws {never} */
+/** The time now, for comparing when speech began with when Alpha's audio ended. */
 function nowMs(): number {
   return Effect.runSync(Clock.currentTimeMillis)
 }
 
-/** About how long the phone's own voice takes to say `text`, with a moment for its player to start: it does not report its end. @throws {never} */
+/** About how long the phone's own voice takes to say `text`, with a moment for its player to start: it does not report its end. */
 function localSpeechLastsMs(text: string): number {
   return 1000 + text.length * 75
 }
