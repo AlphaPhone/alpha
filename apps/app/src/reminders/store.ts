@@ -1,9 +1,8 @@
 // spec/app/reminders/index.md, "Story: Organize reminders across smart views and custom lists"
-import type { ReminderItemRecord, ReminderListRecord, ReminderPriority, ReminderRecurrence, RemindersSnapshot } from "@repo/launcher-records";
+import type { ReminderItemRecord, ReminderListRecord, ReminderPriority, RemindersSnapshot } from "@repo/launcher-records";
 import { type Clock, type ItemEntry, inSmartView, isOverdue, type Priority, type SmartView, smartCount, type SortKey } from "../../gen/app__reminders.ts";
-import type { Repeat } from "../../gen/app__reminders__recurrence.ts";
 import type { Shelf } from "../runtime/store.ts";
-import { civilDayFromString, civilDayNumber, dueInstantMs, dueSortInstantMs, nextFutureOccurrence } from "./recurrence.ts";
+import { civilDayFromString, civilDayNumber, dueInstantMs, dueSortInstantMs, nextFutureOccurrence, recurrenceToSpec } from "./recurrence.ts";
 
 function withReminderCompletion(item: ReminderItemRecord, completedAtMs: number, skippedDates = 0): ReminderItemRecord {
   const dueAtMs = dueInstantMs(item.dueDate, item.dueMinute);
@@ -29,7 +28,6 @@ export function completeReminderOccurrence(item: ReminderItemRecord, now: number
 /** Filter parameters applied to a reminder list view. */
 export interface ReminderFilterState {
   readonly showCompleted: boolean;
-  readonly flaggedOnly: boolean;
   readonly priority: ReminderPriority;
 }
 
@@ -78,18 +76,6 @@ export function specToPriority(priority: Priority): ReminderPriority {
   }
 }
 
-/** Convert wire recurrence to spec repeat. @throws {never} */
-export function recurrenceToSpec(recurrence: ReminderRecurrence): Repeat {
-  switch (recurrence) {
-    case "daily": return "Daily";
-    case "weekdays": return "Weekdays";
-    case "weekly": return "Weekly";
-    case "monthly": return "Monthly";
-    case "yearly": return "Yearly";
-    default: return "NoRepeat";
-  }
-}
-
 const priorityRank: Readonly<Record<ReminderPriority, number>> = {
   high: 3,
   medium: 2,
@@ -116,7 +102,6 @@ export function itemEntryOf(item: ReminderItemRecord, { id, listId, nowMs }: { r
     dueMinute: hasDueTime ? (item.dueMinute ?? 0) : 0,
     repeat: hasDue ? recurrenceToSpec(item.recurrence) : "NoRepeat",
     priority: priorityToSpec(item.priority),
-    flagged: item.flagged,
     completed: item.completed,
     snoozedUntil: item.snoozedUntilMs ?? 0,
     revision: Math.max(1, item.revision),
@@ -140,7 +125,7 @@ export function scheduledBucketOf(item: ReminderItemRecord, nowMs: number): Sche
   return "Upcoming";
 }
 
-/** Compute live counts for all six built-in smart lists. */
+/** Compute live counts for all five built-in smart lists. */
 export function computeSmartCounts(items: readonly ReminderItemRecord[], hiddenIds: ReadonlySet<string>, nowMs: number): Readonly<Record<SmartView, number>> {
   const shown = items.filter((item) => !hiddenIds.has(item.id)).map((item) => shownEntryOf(item, nowMs));
   const clock = clockAt(nowMs);
@@ -149,7 +134,6 @@ export function computeSmartCounts(items: readonly ReminderItemRecord[], hiddenI
     TodayView: count("TodayView"),
     ScheduledView: count("ScheduledView"),
     AllView: count("AllView"),
-    FlaggedView: count("FlaggedView"),
     OverdueView: count("OverdueView"),
     CompletedView: count("CompletedView"),
   };
@@ -178,15 +162,13 @@ export function sortReminders(items: readonly ReminderItemRecord[], sortKey: Sor
   return copy;
 }
 
-/** Search across reminder title, notes, and subtask titles (case-insensitive substring match). */
+/** Search across reminder title and notes (case-insensitive substring match). */
 export function searchReminders(items: readonly ReminderItemRecord[], query: string, hiddenIds: ReadonlySet<string>): ReminderItemRecord[] {
   const needle = query.trim().toLowerCase();
   if (!needle) return [];
   return items.filter((item) => {
     if (hiddenIds.has(item.id)) return false;
-    if (item.title.toLowerCase().includes(needle)) return true;
-    if (item.notes.toLowerCase().includes(needle)) return true;
-    return item.subtasks.some((sub) => sub.title.toLowerCase().includes(needle));
+    return item.title.toLowerCase().includes(needle) || item.notes.toLowerCase().includes(needle);
   });
 }
 
@@ -209,7 +191,6 @@ export function selectViewItems(
       if (item.listId !== view.listId) return false;
       if (item.completed && !filter.showCompleted) return false;
     }
-    if (filter.flaggedOnly && !item.flagged) return false;
     if (filter.priority !== "none" && item.priority !== filter.priority) return false;
     return true;
   });

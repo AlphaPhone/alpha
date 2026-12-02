@@ -57,7 +57,7 @@ import { CommsPrompts, commsViewOf } from "../comms/index.vibe"
 import { MailQuestions, reviewedMail, type MailQuestion } from "../inbox/mail-context.vibe"
 import { emailDraftIn, type EmailDraftHandoff } from "../inbox/handoff.vibe"
 import { MessagingBridge, type MessagingBridgeApi, type MessagingPlatform, boundedMessagingContext } from "../messaging/bridge.vibe"
-import { type Job, answer, applying, asides, contained, filledStore, following, reacting, run, started, stream, together, untimed, withFields, withoutFields } from "../runtime/index.vibe"
+import { type Job, answer, applying, asides, contained, fieldsOf, filledStore, following, reacting, run, started, stream, together, untimed, withFields, withoutFields } from "../runtime/index.vibe"
 import { Time } from "../runtime/index.vibe"
 import { type SpokenChatContext, type SpokenChatLease, type TalkTurnGuard, VoiceWords, noteTalkTurn } from "../voice/voice.vibe"
 import { FileContext, documentObservation } from "./file-context.vibe"
@@ -2550,10 +2550,14 @@ export const assistantBack = effect {
 }
 
 // spec/app/platform/index.md, "A state kept in a shape an earlier build wrote is read in today's shape, with what the owner kept in it"
-/** A conversation kept before its context named the section shown: read as at the top. */
+/** Settings pages an earlier build had and this one does not: Apps and the pages of the apps it listed. */
+const removedSections: ReadonlyArray<unknown> = ["Apps", "WorkflowsApp", "CameraApp", "PhotosApp", "MapsApp", "NotesApp"]
+
+/** A conversation kept before its context named the section shown, or while it named a Settings page since removed: read as at the top. */
 function storedConversation(key: string, start = Conversation.initial) {
   const { section } = Conversation.initial.context
-  return Layer.provide(Conversation.stored(key, start), filledStore(key, (kept) => ({ ...kept, context: withFields(kept.context, { section }) }), Conversation.parseState))
+  const current = (context: unknown) => removedSections.includes(fieldsOf(context)?.section) ? withoutFields(context, ["section"]) : context
+  return Layer.provide(Conversation.stored(key, start), filledStore(key, (kept) => ({ ...kept, context: withFields(current(kept.context), { section }) }), Conversation.parseState))
 }
 
 // spec/app/platform/index.md, "A state kept in a shape an earlier build wrote is read in today's shape, with what the owner kept in it"

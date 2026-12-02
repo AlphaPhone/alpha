@@ -326,9 +326,10 @@ public class MainActivity extends BridgeActivity {
   var decor = getWindow().getDecorView();
   ViewCompat.setOnApplyWindowInsetsListener(decor, (view, incoming) -> {
    var bars = incoming.getInsets(WindowInsetsCompat.Type.systemBars() | WindowInsetsCompat.Type.displayCutout());
+   boolean keyboard = incoming.isVisible(WindowInsetsCompat.Type.ime());
+   view.setPadding(0, 0, 0, keyboard ? incoming.getInsets(WindowInsetsCompat.Type.ime()).bottom : 0);
    float density = getResources().getDisplayMetrics().density;
-   var measured = new InsetsState(Math.round(bars.top / density), Math.round(bars.bottom / density),
-     incoming.isVisible(WindowInsetsCompat.Type.ime()));
+   var measured = new InsetsState(Math.round(bars.top / density), keyboard ? 0 : Math.round(bars.bottom / density), keyboard);
    if (!measured.equals(insets)) {
     insets = measured;
     var currentBridge = getBridge();

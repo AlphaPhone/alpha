@@ -1,17 +1,17 @@
 // spec/app/reminders/editor.md, "Story: Create and edit a reminder safely"
 import type { ReminderItemRecord } from "@repo/launcher-records"
 import * as KeyValueStore from "effect/persistence/KeyValueStore"
+import { morningMinute } from "../../gen/app__reminders.effect.vibe"
 import * as Editor from "../../gen/app__reminders__editor.effect.vibe"
-import { contained, reacting, started, together } from "../runtime/index.vibe"
-import { civilDayFromString } from "./recurrence.ts"
-import { EditorDraftShelf, type ReminderEditorFields, RemindersShelf, blankEditorFields } from "./shelf.vibe"
+import { contained, fieldsOf, filledStore, reacting, started, together, withoutFields } from "../runtime/index.vibe"
+import { civilDateAt, civilDayFromString, formatCivilDate, reminderRecurrences } from "./recurrence.ts"
+import { EditorDraftShelf, type ReminderEditorFields, RemindersNowShelf, RemindersShelf, blankEditorFields } from "./shelf.vibe"
 import { DEFAULT_LIST_ID } from "./store.ts"
 
 export type { ReminderEditorFields }
 
 const draftKey = "alpha.reminders.editorDraft@1"
 
-const SubtaskSchema = Schema.Struct({ id: Schema.String, title: Schema.String, done: Schema.Boolean })
 const DraftSchema = Schema.fromJsonString(Schema.Struct({
   itemId: Schema.NullOr(Schema.String),
   title: Schema.String,
@@ -20,10 +20,8 @@ const DraftSchema = Schema.fromJsonString(Schema.Struct({
   dueDate: Schema.NullOr(Schema.String),
   dueMinute: Schema.NullOr(Schema.Int),
   alertMinutes: Schema.NullOr(Schema.Int),
-  recurrence: Schema.Literals(["none", "daily", "weekdays", "weekly", "monthly", "yearly"]),
+  recurrence: Schema.Literals(reminderRecurrences),
   priority: Schema.Literals(["none", "low", "medium", "high"]),
-  flagged: Schema.Boolean,
-  subtasks: Schema.Array(SubtaskSchema),
   revision: Schema.Int,
 }))
 
@@ -38,8 +36,6 @@ function fieldsFromItem(item: ReminderItemRecord): ReminderEditorFields {
     alertMinutes: item.alertMinutes,
     recurrence: item.recurrence,
     priority: item.priority,
-    flagged: item.flagged,
-    subtasks: item.subtasks.map((sub) => ({ ...sub })),
     revision: item.revision,
   }
 }
@@ -57,13 +53,21 @@ export effect function clearPersistedDraft(): void!!(KeyValueStore.KeyValueStore
   try ignore((try KeyValueStore.KeyValueStore).remove(draftKey))
 }
 
-/** Close the editor sheet cleanly and discard any persisted draft in `KeyValueStore`. */
+/** Close the editor page cleanly and discard any persisted draft in `KeyValueStore`. */
 export effect function closeReminderEditor(): boolean!!(Editor.Machine | KeyValueStore.KeyValueStore | EditorDraftShelf) {
   const editor = try Editor.Machine
   const state = try editor.get()
   if (!Editor.canClose(state)) return false
   try contained(editor.send({ type: "close" }), "closing reminder editor")
   try clearPersistedDraft()
+  return true
+}
+
+/** Back from the editor: from a page of choices to the form, and from the form out of the editor. */
+export effect function backFromReminderEditor(): boolean!!(Editor.Machine | KeyValueStore.KeyValueStore | EditorDraftShelf) {
+  const editor = try Editor.Machine
+  if (!Editor.canClosePage(try editor.get())) return try closeReminderEditor()
+  try contained(editor.send({ type: "closePage" }), "returning to the reminder form")
   return true
 }
 
@@ -92,12 +96,16 @@ export effect function takeSavedReminderDraft(): boolean!!(Editor.Machine | KeyV
   return try resolveConflictDraft("takeSaved", (_current, latest) => fieldsFromItem(latest))
 }
 
-/** Apply field edits to the active draft: shown at once, then the verified Editor machine advanced and the draft persisted. */
-export effect function updateEditorDraft(patch: Partial<ReminderEditorFields>): void!!(Editor.Machine | KeyValueStore.KeyValueStore | EditorDraftShelf | RemindersShelf) {
+// spec/app/reminders/editor.md, "Editing any field marks the draft edited and keeps the time and repeat dependent on a date"
+/** Apply field edits to the active draft: shown at once, then the verified Editor machine advanced and the draft persisted. A time set with no date dates it today. */
+export effect function updateEditorDraft(patch: Partial<ReminderEditorFields>): void!!(Editor.Machine | KeyValueStore.KeyValueStore | EditorDraftShelf | RemindersShelf | RemindersNowShelf) {
   const draftShelf = (try EditorDraftShelf).shelf
   const store = (try RemindersShelf).store
+  const today = formatCivilDate(civilDateAt((try RemindersNowShelf).shelf.snapshot()))
   const prev = draftShelf.snapshot()
-  const next: ReminderEditorFields = { ...prev, ...patch }
+  const merged: ReminderEditorFields = { ...prev, ...patch }
+  const datedByTime = merged.dueDate === null && merged.dueMinute !== null
+  const next: ReminderEditorFields = datedByTime ? { ...merged, dueDate: today, alertMinutes: merged.alertMinutes ?? 0 } : merged
   draftShelf.set(next)
   const editor = try Editor.Machine
   if (patch.title !== undefined && patch.title !== prev.title) {
@@ -125,10 +133,11 @@ export effect function updateEditorDraft(patch: Partial<ReminderEditorFields>): 
   }
   if (patch.dueMinute !== undefined && patch.dueMinute !== prev.dueMinute) {
     const on = patch.dueMinute !== null
-    const dueMinute = patch.dueMinute ?? 540
+    const dueMinute = patch.dueMinute ?? morningMinute
+    const dueDay = civilDayFromString(next.dueDate) ?? 0
     const state = try editor.get()
     if (on !== state.hasDueTime && Editor.canToggleDueTime(state, on)) {
-      try contained(editor.send({ type: "toggleDueTime", on, dueMinute }), "toggling reminder due time")
+      try contained(editor.send({ type: "toggleDueTime", on, dueMinute, dueDay }), "toggling reminder due time")
     } else if (on && Editor.canSetDueMinute(state, dueMinute)) {
       try contained(editor.send({ type: "setDueMinute", dueMinute }), "setting reminder due minute")
     }
@@ -142,19 +151,8 @@ export effect function updateEditorDraft(patch: Partial<ReminderEditorFields>): 
       try contained(editor.send({ type: "editDetails" }), "changing reminder recurrence")
     }
   }
-  if (patch.subtasks !== undefined) {
-    const state = try editor.get()
-    if (patch.subtasks.length > prev.subtasks.length && Editor.canAddSubtask(state)) {
-      try contained(editor.send({ type: "addSubtask" }), "adding reminder subtask")
-    } else if (patch.subtasks.length < prev.subtasks.length && Editor.canRemoveSubtask(state)) {
-      try contained(editor.send({ type: "removeSubtask" }), "removing reminder subtask")
-    } else if (Editor.canEditDetails(state)) {
-      try contained(editor.send({ type: "editDetails" }), "marking subtask edit dirty")
-    }
-  }
   if (
     (patch.priority !== undefined && patch.priority !== prev.priority)
-    || (patch.flagged !== undefined && patch.flagged !== prev.flagged)
     || (patch.alertMinutes !== undefined && patch.alertMinutes !== prev.alertMinutes)
   ) {
     const state = try editor.get()
@@ -163,10 +161,10 @@ export effect function updateEditorDraft(patch: Partial<ReminderEditorFields>): 
   try persistEditorDraft(next)
 }
 
-/** Open the editor for a new reminder in `listId` with optional preset due date and flag. */
+/** Open the editor for a new reminder in `listId` with an optional preset due date. */
 export effect function beginNewReminder(
   listId = DEFAULT_LIST_ID,
-  presets: { readonly dueDate?: string | null; readonly flagged?: boolean } = {},
+  presets: { readonly dueDate?: string | null } = {},
 ): void!!(Editor.Machine | KeyValueStore.KeyValueStore | EditorDraftShelf | RemindersShelf) {
   const editor = try Editor.Machine
   const store = (try RemindersShelf).store
@@ -178,7 +176,6 @@ export effect function beginNewReminder(
   const initial: ReminderEditorFields = {
     ...blankEditorFields(listId),
     dueDate: presetDueDate,
-    flagged: presets.flagged ?? false,
   }
   if (presetDueDate !== null) {
     const dueDay = civilDayFromString(presetDueDate) ?? 0
@@ -200,7 +197,6 @@ export effect function beginEditReminder(item: ReminderItemRecord): void!!(Edito
   const hasDueTime = hasDueDate && item.dueMinute !== null
   const dueMinute = hasDueTime ? (item.dueMinute ?? 540) : 0
   const hasRepeat = hasDueDate && item.recurrence !== "none"
-  const subtaskCount = Math.min(Editor.maxSubtasks, item.subtasks.length)
   try contained(editor.send({
     type: "openExisting",
     itemId: itemSpecId,
@@ -211,7 +207,6 @@ export effect function beginEditReminder(item: ReminderItemRecord): void!!(Edito
     hasDueTime,
     dueMinute,
     hasRepeat,
-    subtaskCount,
   }), "opening reminder editor")
   try persistEditorDraft(fieldsFromItem(item))
 }
@@ -221,17 +216,17 @@ const restoredDraft = started(effect {
   const raw = (try KeyValueStore.KeyValueStore).get(draftKey) catch () => undefined
   if (raw === undefined) return
   const decoded = Schema.decodeUnknownOption(DraftSchema)(raw)
-  if (Option.isSome(decoded)) {
-    const value = decoded.value
-    draftShelf.set({
-      ...value,
-      subtasks: value.subtasks.map((sub) => ({ ...sub })),
-    })
-  }
+  if (Option.isSome(decoded)) draftShelf.set(decoded.value)
 }, "restoring reminder editor draft")
+
+// spec/app/platform/index.md, "A state kept in a shape an earlier build wrote is read in today's shape, with what the owner kept in it"
+/** An editor kept before it showed its choices as pages, or while it counted subtasks, is read on its form. */
+function stored(key: string, start = Editor.initial) {
+  return Layer.provide(Editor.stored(key, start), filledStore(key, (kept) => ({ page: Editor.initial.page, ...fieldsOf(withoutFields(kept, ["subtaskCount"])) }), Editor.parseState))
+}
 
 /** Draft-backed reminder editor machine, kept across restarts. */
 export const reminderEditor = together(
-  reacting(Editor, { keep: 1, open: [{ type: "reopen" }] }),
+  reacting({ ...Editor, stored }, { keep: 1, open: [{ type: "reopen" }] }),
   restoredDraft,
 )

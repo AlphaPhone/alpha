@@ -1,9 +1,13 @@
 # Clock
 
-Alpha's built-in Clock: [Alarms](./alarms.md), [Timers](./timers.md),
-[Stopwatch](./stopwatch.md) and [World Clock](./world.md). This spec owns the
-screen's navigation between its four tabs, the editor or picker sheet over it,
-Back priority, and the ringing alert priority between alarms and timers.
+Alpha's built-in Clock: [World Clock](./world.md), [Alarms](./alarms.md),
+[Timers](./timers.md) and [Stopwatch](./stopwatch.md), in that order, and
+Clock opens on World, the first of its tabs. This spec owns the screen's
+navigation between its four tabs, the editor or picker over it, Back
+priority, and the ringing alert priority between alarms and timers. A new
+timer is set on a page of its own that takes the whole screen, with Back at
+the left of its header; the alarm editor and the city picker open over the
+tabs.
 
 The alarms, timers and cities live with the resident agent, which the owner
 can also ask to change them. Alpha reads them from the agent when it starts,
@@ -16,14 +20,14 @@ screen.
 
 ## Story: Move between Clock tabs and sheets
 
-> As the owner, I want to switch cleanly between Alarms, Timers, Stopwatch and
-> World Clock, open one editor sheet at a time, and have Back close the sheet
-> before leaving Clock.
+> As the owner, I want Clock to open on World Clock, switch cleanly between
+> World Clock, Alarms, Timers and Stopwatch, open one editor at a time, and
+> have Back close it before leaving Clock.
 
-### Clock holds its active tab, the sheet showing over it, any ringing alarm or timer, and whether alert audio is active
+### Clock holds its active tab, starting on World, the sheet showing over it, any ringing alarm or timer, and whether alert audio is active
 
 ```quint
-type Tab = Alarms | Timers | Stopwatch | World
+type Tab = World | Alarms | Timers | Stopwatch
 type Sheet = NoSheet | NewAlarm | EditAlarm({ alarmId: int }) | NewTimer | AddCity
 type AlertKind = NoAlert | AlarmRing({ id: int }) | TimerRing({ id: int })
 type ClockView = {
@@ -31,10 +35,10 @@ type ClockView = {
 }
 
 pure val initial: ClockView = {
-  tab: Alarms, sheet: NoSheet, ringingAlarm: 0, ringingTimer: 0, soundOn: false, muted: false,
+  tab: World, sheet: NoSheet, ringingAlarm: 0, ringingTimer: 0, soundOn: false, muted: false,
 }
 
-pure val tabValues = Set(Alarms, Timers, Stopwatch, World)
+pure val tabValues = Set(World, Alarms, Timers, Stopwatch)
 pure val sheetValues = Set(NoSheet, NewAlarm, EditAlarm({ alarmId: 1 }), NewTimer, AddCity)
 pure val alarmIdValues = Set(0, 1, 2)
 pure val timerIdValues = Set(0, 1, 2)

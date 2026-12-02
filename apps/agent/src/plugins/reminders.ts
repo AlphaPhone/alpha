@@ -537,7 +537,7 @@ export function remindersAction(store: AlphaAppsStore, timeZone: string): AgentA
       { name: "dueDate", description: "Due YYYY-MM-DD (owner zone).", required: false, schema: { type: "string" } },
       { name: "dueMinute", description: "Min past midnight, owner zone (18:00=1080).", required: false, schema: { type: "integer", minimum: 0, maximum: 1439 } },
       { name: "alertMinutes", description: "Minutes before due to alert (0=at due, default 0 for dated; null=no alert).", required: false, schema: { anyOf: [{ type: "integer", minimum: 0, maximum: 1440 }, { type: "null" }] } },
-      { name: "recurrence", description: "Repeat.", required: false, schema: { type: "string", enum: ["none", "daily", "weekdays", "weekly", "monthly", "yearly"] } },
+      { name: "recurrence", description: "Repeat.", required: false, schema: { type: "string", enum: ["none", "daily", "weekdays", "weekends", "weekly", "biweekly", "monthly", "quarterly", "halfyearly", "yearly"] } },
       { name: "priority", description: "Priority.", required: false, schema: { type: "string", enum: ["none", "low", "medium", "high"] } },
       { name: "flagged", description: "Flagged.", required: false, schema: { type: "boolean" } },
       { name: "listName", description: "List name (create/list/move/rename_list/delete_list).", required: false, schema: { type: "string" } },

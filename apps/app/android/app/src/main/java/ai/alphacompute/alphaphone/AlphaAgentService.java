@@ -292,6 +292,7 @@ public final class AlphaAgentService extends AgentService {
       } catch (Exception ignored) {
       }
     }
+    manager.fetchSelectedWhenLocal();
     variables.put(AI_MODE_ENV, llmMode);
     variables.put(LLM_MODE_ENV, llmMode);
     variables.put(VOICE_MODE_ENV, voiceMode);
@@ -350,6 +351,7 @@ public final class AlphaAgentService extends AgentService {
         } catch (Exception ignored) {
         }
       }
+      manager.fetchSelectedWhenLocal();
       if ("local".equals(resolvedMode)) {
         try {
           AlphaLocalInferenceHost.shared(appContext).start();

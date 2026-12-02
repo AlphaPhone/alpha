@@ -1,9 +1,9 @@
 {
   "key": "alpha/app/assistant/index@1",
   "spec": "spec/app/assistant/index.md",
-  "shape": "e102927063ef2f28",
+  "shape": "c63e6d8b6958ea31",
   "sealed": {
-    "shape": "e102927063ef2f28",
+    "shape": "c63e6d8b6958ea31",
     "state": "752ba6bc9b1020a1"
   },
   "state": {
@@ -76,6 +76,50 @@
           "day": 0,
           "selected": false,
           "sensitive": false,
+          "revision": 0
+        },
+        "check": "Unchecked",
+        "aborted": false,
+        "recheck": {
+          "status": "Idle",
+          "ticket": 0
+        },
+        "opening": {
+          "id": 0,
+          "outcome": "Planned"
+        }
+      }
+    },
+    {
+      "from": "299b554681",
+      "until": "7a653883f2",
+      "state": {
+        "ready": false,
+        "support": {
+          "status": "Idle",
+          "ticket": 0
+        },
+        "observing": false,
+        "turn": {
+          "send": {
+            "id": 0,
+            "outcome": "Planned"
+          },
+          "hold": 0,
+          "attachments": 0,
+          "reply": "Silent",
+          "stopping": false,
+          "revision": 0
+        },
+        "context": {
+          "showing": {
+            "tag": "Home"
+          },
+          "zone": "",
+          "day": 0,
+          "selected": false,
+          "sensitive": false,
+          "section": "Apps",
           "revision": 0
         },
         "check": "Unchecked",

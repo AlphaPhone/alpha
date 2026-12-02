@@ -374,8 +374,9 @@ public final class AlphaLocalInferenceHost {
             return errorJson("UNKNOWN_MODEL", "Unknown model: " + modelId);
         }
         File bundleDir = modelManager.modelBundleDir(entry.id());
-        if (!bundleDir.isDirectory()) {
-            return errorJson("MODEL_NOT_INSTALLED", "Model bundle missing on disk: " + entry.id());
+        if (!modelManager.isInstalled(entry)) {
+            modelManager.fetchSelectedWhenLocal();
+            return errorJson("MODEL_NOT_INSTALLED", "Model not on the device yet: " + entry.id());
         }
         synchronized (textLock) {
             String bundlePath = bundleDir.getAbsolutePath();
@@ -429,6 +430,7 @@ public final class AlphaLocalInferenceHost {
                 closeContextLocked();
                 long opened = engine.openContext(bundlePath);
                 if (opened == 0L) {
+                    modelManager.fetchSelectedWhenLocal();
                     throw new IOException("Could not open local model context for " + modelId);
                 }
                 textContextHandle = opened;

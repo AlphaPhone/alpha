@@ -10,7 +10,7 @@ export const meta: ComponentMeta<NoteEditorProps> = {
     menu: <NoteMenu size="sm" onShare={fn()} onPin={fn()} onDelete={fn()} />,
   },
   examples: {
-    fresh: { title: <NoteTitle defaultValue="New note" />, kind: "text", body: <NoteBody /> },
+    fresh: { title: <NoteTitle />, kind: "text", body: <NoteBody /> },
     checklist: {
       title: <NoteTitle defaultValue="Groceries" />, kind: "list",
       body: <NoteChecklist items={[{ key: "1", text: "Oat milk", done: true }, { key: "2", text: "Lemons", done: false }]} next="" onItem={fn()} onNext={fn()} />,

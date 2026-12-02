@@ -443,7 +443,7 @@ describe("An open page during an update (spec/app/update/page.md, \"Story: Save 
     // spec/app/account/index.md, "The change ends when its holder lets go, and an agent stopped for it is then started on the new sign-in or key"
     await until(alpha, accountRuntime(alpha), Resident.Machine, (s) => !s.forUpdate && s.phase === "Up");
     await later(alpha, 0);
-    expect(world.update.health.length).toBeGreaterThan(reconnects);
+    await vi.waitFor(() => expect(world.update.health.length).toBeGreaterThan(reconnects));
     expect(document.body.textContent).not.toContain("Updating Alpha…");
     await alpha.back();
     expect((await alpha.runtime.runPromise(Shell.use((shell) => shell.get()))).trail).toEqual([]);
@@ -498,7 +498,7 @@ describe("An open page during an update (spec/app/update/page.md, \"Story: Save 
     await until(alpha, alpha.runtime, Page.Machine, (s) => s.mount === "Mounted");
     world.update.state = { pending: true, phase: "preparing", activationId: "pending", bridgeId: "home" };
     await later(alpha, 1_000);
-    expect([world.update.answers, listenerCount("AlphaDevice", "alphaUpdateReady")]).toEqual([[{ activationId: "pending", ready: true }], 0]);
+    await vi.waitFor(() => expect([world.update.answers, listenerCount("AlphaDevice", "alphaUpdateReady")]).toEqual([[{ activationId: "pending", ready: true }], 0]));
     world.update.state = { activationId: "pending", bridgeId: "home", outcome: "installed", idle: true };
     await later(alpha, 1_000);
     expect(await alpha.runtime.runPromise(Page.Machine.use((page) => page.get()))).toMatchObject({ activation: 0, frozen: false });

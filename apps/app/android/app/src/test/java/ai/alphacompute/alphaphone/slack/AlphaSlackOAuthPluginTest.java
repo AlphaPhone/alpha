@@ -1,4 +1,4 @@
-// spec/app/slack/index.md, "Android brings the owner back to the Slack surface that opened consent"
+// spec/app/slack/index.md, "Android brings the owner back to the Slack surface that opened consent"; spec/app/slack/index.md, "When Slack hands its sign-in to Slack's own app, the launcher opens the waiting consent again once"
 package ai.alphacompute.alphaphone.slack;
 
 import static org.junit.Assert.assertEquals;
@@ -145,7 +145,40 @@ public class AlphaSlackOAuthPluginTest {
   }
  }
 
- private static void expectFallbackBrowser(ComponentActivity activity) {
+ @Test public void slacksHandoffToItsOwnAppReopensTheWaitingConsentOnce() {
+  try (var owner = Robolectric.buildActivity(ComponentActivity.class).setup()) {
+   var activity = owner.get();
+   var plugin = new AlphaSlackOAuthPlugin();
+   var call = new TestCall();
+   plugin.launchConsent(call, activity, authorization(STATE), STANDALONE);
+   assertEquals(authorization(STATE), expectFallbackBrowser(activity).getData());
+
+   AlphaSlackCallbackActivity handoff = Robolectric.buildActivity(AlphaSlackCallbackActivity.class, handoff()).create().get();
+   assertTrue(handoff.isFinishing());
+   assertNull(handoff.getIntent().getData());
+   assertNull(Shadows.shadowOf(handoff).getNextStartedActivity());
+   assertEquals(authorization(STATE), expectFallbackBrowser(activity).getData());
+   assertEquals(0, call.settlements);
+
+   AlphaSlackCallbackActivity again = Robolectric.buildActivity(AlphaSlackCallbackActivity.class, handoff()).create().get();
+   assertTrue(again.isFinishing());
+   assertNull(Shadows.shadowOf(again).getNextStartedActivity());
+   assertNull(Shadows.shadowOf(activity).getNextStartedActivity());
+   assertEquals(0, call.settlements);
+
+   AlphaSlackCallbackActivity carrier = Robolectric.buildActivity(AlphaSlackCallbackActivity.class,
+       returned(STANDALONE, STATE, "code=sample")).create().get();
+   assertEquals(activity.getComponentName(), Shadows.shadowOf(carrier).getNextStartedActivity().getComponent());
+   assertEquals("sample", call.answer.getString("code"));
+   assertEquals(1, call.settlements);
+  }
+ }
+
+ private static Intent handoff() {
+  return new Intent(Intent.ACTION_VIEW, Uri.parse("slack://T0123456789/magic-login/sample"));
+ }
+
+ private static Intent expectFallbackBrowser(ComponentActivity activity) {
   var shadow = Shadows.shadowOf(activity);
   var result = shadow.getNextStartedActivityForResult();
   var view = shadow.getNextStartedActivity();
@@ -154,6 +187,7 @@ public class AlphaSlackOAuthPluginTest {
   assertEquals(Intent.ACTION_VIEW, view.getAction());
   assertEquals(view.getData(), result.intent.getData());
   assertEquals(-1, result.requestCode);
+  return view;
  }
 
  @Test public void authTabResultsAreBoundToTheOpeningAndSettleAtMostOnce() {

@@ -24,7 +24,7 @@ const VALID_ALARM_PHASES = new Set<ClockAlarmPhase>(["idle", "ringing", "snoozed
 const VALID_TIMER_STATUSES = new Set<ClockTimerStatus>(["ready", "running", "paused", "ringing"]);
 const VALID_LIST_COLORS = new Set<ReminderListColor>(["accent", "blue", "green", "amber", "rose", "violet"]);
 const VALID_LIST_ICONS = new Set<ReminderListIcon>(["list", "home", "work", "shopping", "heart", "star", "bookmark", "bolt"]);
-const VALID_RECURRENCES = new Set<ReminderRecurrence>(["none", "daily", "weekdays", "weekly", "monthly", "yearly"]);
+const VALID_RECURRENCES = new Set<ReminderRecurrence>(["none", "daily", "weekdays", "weekends", "weekly", "biweekly", "monthly", "quarterly", "halfyearly", "yearly"]);
 const VALID_PRIORITIES = new Set<ReminderPriority>(["none", "low", "medium", "high"]);
 
 /** Format a civil date as YYYY-MM-DD. */
@@ -63,7 +63,8 @@ export function addCivilDays(date: string, delta: number): string {
 }
 
 const repeats: Readonly<Record<Exclude<ReminderRecurrence, "none">, Repeat>> = {
-  daily: "Daily", weekdays: "Weekdays", weekly: "Weekly", monthly: "Monthly", yearly: "Yearly",
+  daily: "Daily", weekdays: "Weekdays", weekends: "Weekends", weekly: "Weekly", biweekly: "Biweekly",
+  monthly: "Monthly", quarterly: "Quarterly", halfyearly: "HalfYearly", yearly: "Yearly",
 };
 
 /** Advance a civil date by one recurrence step, as the phone does (spec/agent/index.md). */

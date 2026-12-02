@@ -1,4 +1,4 @@
-import { Bell, CalendarDays, Link, ShieldCheck } from "lucide-react";
+import { CalendarDays, Link, ShieldCheck } from "lucide-react";
 import { Spinner } from "../Spinner.tsx";
 import { StatusDot } from "../StatusDot.tsx";
 import { ListGroup } from "../ListGroup.tsx";
@@ -10,7 +10,7 @@ import { SettingsNavRow } from "./SettingsNavRow.tsx";
 import { SettingsPage } from "./SettingsPage.tsx";
 import type { Access, AccessWord, AndroidTold, Neighbour, SettingsAndroidProps } from "./vocabulary.ts";
 
-type App = "inbox" | "workflows" | "calendar" | "camera" | "photos" | "maps" | "notes";
+type App = "inbox" | "calendar";
 
 export type SettingsAppPageProps = SettingsAndroidProps & {
   /** Which app's page. */
@@ -37,14 +37,14 @@ export type SettingsAppPageProps = SettingsAndroidProps & {
   onRecover?: () => void;
   /** What Alpha tells about the last start of an Android page. */
   told?: AndroidTold;
-  /** Goes back to Apps. */
+  /** Goes back to Privacy. */
   onBack?: () => void;
   /** Hands over to the area that owns Google accounts and email, or Google Calendar. */
   onHandOver?: (neighbour: Neighbour) => void;
 };
 
-const titles: Record<App, string> = { inbox: "Inbox", workflows: "Workflows", calendar: "Calendar", camera: "Camera", photos: "Photos", maps: "Maps", notes: "Notes" };
-const accesses: Record<App, Access[]> = { inbox: [], workflows: [], calendar: ["calendar"], camera: ["camera", "microphone"], photos: ["photos"], maps: ["location"], notes: ["microphone"] };
+const titles: Record<App, string> = { inbox: "Inbox", calendar: "Calendar" };
+const accesses: Record<App, Access[]> = { inbox: [], calendar: ["calendar"] };
 
 const calendarDetails = {
   "not-connected": { label: "Not connected", status: "off" },
@@ -54,17 +54,16 @@ const calendarDetails = {
 } as const;
 
 /**
- * The page of one app with something to set: Inbox's Google account and image loading, Workflows' alerts, Calendar's
- * Google account, and for the others the accesses the app uses and the way into Android's permissions.
+ * The page of one app with something to set: Inbox's Google account and image loading, and Calendar's Google account,
+ * the calendar access and the way into Android's permissions.
  * @model spec/app/settings/index.md
  */
 export function SettingsAppPage({ app, onPhone = true, calendarStatus, grants = {}, read = "loaded", images = false, inboxWatch, saving, recovering, onImagesChange, onRecover, told, onBack, onHandOver, starting, onAndroid }: SettingsAppPageProps) {
   const android = { starting, onAndroid };
-  const deviceSettings = app !== "calendar" || onPhone;
   const detail = calendarStatus === undefined || calendarStatus === "checking" ? undefined : calendarDetails[calendarStatus];
-  const used = (deviceSettings ? accesses[app] : []).map((access) => ({ access, grant: grants[access] ?? ("unavailable" as const) }));
+  const used = (onPhone ? accesses[app] : []).map((access) => ({ access, grant: grants[access] ?? ("unavailable" as const) }));
   return (
-    <SettingsPage title={titles[app]} told={told} onBack={onBack} backLabel="Back to Apps">
+    <SettingsPage title={titles[app]} told={told} onBack={onBack} backLabel="Back to Privacy">
       {app === "inbox" ? (
         <ListGroup>
           <SettingsNavRow title="Google & email" icon={<Link />} onOpen={onHandOver && (() => onHandOver("google-and-email"))} />
@@ -85,13 +84,9 @@ export function SettingsAppPage({ app, onPhone = true, calendarStatus, grants = 
           {used.map(({ access, grant }) => <SettingsAccessRow key={access} access={access} grant={grant} />)}
         </ListGroup>
       ) : null}
-      {app === "workflows" ? (
+      {app === "calendar" && onPhone ? (
         <ListGroup>
-          <SettingsAndroidRow target="workflow-alerts" title="Alerts" icon={<Bell />} {...android} />
-        </ListGroup>
-      ) : app !== "inbox" && deviceSettings ? (
-        <ListGroup>
-          <SettingsAndroidRow target={app === "photos" ? "photo-permissions" : "app-permissions"} title={app === "photos" ? "Photo access" : "Permissions"} icon={<ShieldCheck />} {...android} />
+          <SettingsAndroidRow target="app-permissions" title="Permissions" icon={<ShieldCheck />} {...android} />
         </ListGroup>
       ) : null}
     </SettingsPage>

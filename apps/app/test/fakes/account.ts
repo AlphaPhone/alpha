@@ -67,7 +67,7 @@ export interface AccountScene {
   disconnectedGrantIds: string[];
   agentConsentCalls: Array<{ readonly gmailChanges: boolean; readonly calendarEdits: boolean }>;
   agentConsentRefused: boolean;
-  agentState: "running" | "stopped" | "failed" | "unavailable";
+  agentState: "running" | "starting" | "stopped" | "failed" | "unavailable";
   agentFailure: "storage" | undefined;
   agentStartFailuresLeft: number;
   agentStopRefused: boolean;
@@ -530,28 +530,35 @@ function accountPlugins(scene: AccountScene): Record<string, Faked> {
 
   const elizaAgentFake = plugin<ElizaAgentPlugin, AgentEvents>((emit) => {
     scene.emitAgentStatus = (status) => emit("status", status);
+    let epoch = 1;
     const currentStatus = (): AgentStatus => {
-      const base = { available: scene.agentState !== "unavailable", epoch: 1, requestBodyLimit: 1_048_576 } as const;
+      const base = { available: scene.agentState !== "unavailable", epoch, requestBodyLimit: 1_048_576 } as const;
       if (scene.agentState === "failed") {
         return { ...base, state: "failed", failure: scene.agentFailure ?? "runtime" };
       }
       if (scene.agentState === "running") return { ...base, state: "running" };
+      if (scene.agentState === "starting") return { ...base, state: "starting" };
       if (scene.agentState === "stopped") return { ...base, state: "stopped" };
       return { ...base, state: "unavailable" };
+    };
+    const launch = async (fails: boolean) => {
+      await Promise.resolve();
+      emit("status", currentStatus());
+      await Promise.resolve();
+      scene.agentState = fails ? "failed" : "running";
+      emit("status", currentStatus());
     };
     return {
       getStatus: () => Promise.resolve(currentStatus()),
       start: () => {
-        if (scene.agentStartFailuresLeft > 0) {
-          scene.agentStartFailuresLeft -= 1;
-          scene.agentState = "failed";
-          return Promise.resolve(currentStatus());
-        }
-        if (scene.agentState === "failed" && scene.agentFailure === "storage") return Promise.resolve(currentStatus());
-        scene.agentState = "running";
-        const now = currentStatus();
-        emit("status", now);
-        return Promise.resolve(now);
+        const answered = currentStatus();
+        if (scene.agentState === "failed" && scene.agentFailure === "storage") return Promise.resolve(answered);
+        const fails = scene.agentStartFailuresLeft > 0;
+        if (fails) scene.agentStartFailuresLeft -= 1;
+        epoch += 1;
+        scene.agentState = "starting";
+        void launch(fails);
+        return Promise.resolve(answered);
       },
       stop: () => {
         const answered = currentStatus();

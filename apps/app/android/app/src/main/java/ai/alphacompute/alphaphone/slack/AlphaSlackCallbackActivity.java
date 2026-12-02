@@ -1,4 +1,4 @@
-// spec/app/slack/index.md, "Android brings the owner back to the Slack surface that opened consent"
+// spec/app/slack/index.md, "Android brings the owner back to the Slack surface that opened consent"; spec/app/slack/index.md, "When Slack hands its sign-in to Slack's own app, the launcher opens the waiting consent again once"
 package ai.alphacompute.alphaphone.slack;
 
 import android.app.Activity;
@@ -7,7 +7,7 @@ import android.content.Intent;
 import android.net.Uri;
 import android.os.Bundle;
 
-/** The no-history receiver for a browser fallback. It foregrounds only the owner of an accepted return. */
+/** The no-history receiver for a browser fallback. It foregrounds only the owner of an accepted return, and reopens a waiting consent that Slack handed to its own app. */
 public class AlphaSlackCallbackActivity extends Activity {
  @Override protected void onCreate(Bundle savedInstanceState) {
   super.onCreate(savedInstanceState);
@@ -23,11 +23,7 @@ public class AlphaSlackCallbackActivity extends Activity {
  protected Class<? extends Activity> homeForOpenLink() { return null; }
 
  private void handle(Intent intent) {
-  Class<? extends Activity> target = isOpenLink(intent) ? homeForOpenLink() : null;
-  if (target == null) {
-   Activity owner = AlphaSlackOAuthPlugin.deliverReturn(intent);
-   if (owner != null) target = owner.getClass();
-  }
+  Class<? extends Activity> target = destination(intent);
   AlphaSlackOAuthPlugin.scrub(intent);
   if (target != null) {
    Intent foreground = Intent.makeMainActivity(new ComponentName(this, target))
@@ -39,6 +35,19 @@ public class AlphaSlackCallbackActivity extends Activity {
   }
   finish();
   overridePendingTransition(0, 0);
+ }
+
+ private Class<? extends Activity> destination(Intent intent) {
+  if (isOpenLink(intent)) return homeForOpenLink();
+  if (isHandoff(intent)) return AlphaSlackOAuthPlugin.reopenAfterHandoff() ? null : homeForOpenLink();
+  Activity owner = AlphaSlackOAuthPlugin.deliverReturn(intent);
+  return owner == null ? null : owner.getClass();
+ }
+
+ private static boolean isHandoff(Intent intent) {
+  return intent != null && Intent.ACTION_VIEW.equals(intent.getAction())
+      && (intent.getFlags() & Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) == 0
+      && intent.getData() != null && "slack".equals(intent.getData().getScheme());
  }
 
  private static boolean isOpenLink(Intent intent) {

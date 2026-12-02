@@ -19,15 +19,14 @@ Alpha shows the System update row there only when Android reports that
 a system package provides the updater. Display offers Android's display and
 brightness; Sound its sound and Do Not Disturb; Battery the battery saver;
 the Phone page default apps. Notifications offers Alpha's alerts, each of
-its channels and notification access; the Workflows page its own alerts.
+its channels and notification access.
 App permissions sends Camera, Microphone, Location and Calendar to
 Android's settings for Alpha. Photos opens photo access and Files opens
 all-files access. Notifications opens Alpha's Notifications page.
 Network offers Android's Internet panel and its Wi-Fi page;
 Carrier & SIM setup offers About phone, mobile networks, the SIMs, the
-access point names and default apps; the Calendar, Camera,
-Maps and Notes pages Alpha's permissions, and the Photos page Alpha's
-photo access. Developer offers Android's developer options; About phone
+access point names and default apps; the Calendar page Alpha's
+permissions. Developer offers Android's developer options; About phone
 is on Carrier & SIM setup, not on About, as in Alpha's earlier build.
 The [Passwords](../passwords/index.md) page opens Android's confirmation
 to use Alpha for autofill.
@@ -37,7 +36,7 @@ import index as I from "./index"
 import read as R from "../../kit/read"
 import timed as T from "./timed"
 
-type Target = AndroidHome | AccountsSync | WifiNetworks | BluetoothDevices | MobileNetworks | AirplaneMode | ScreenLock | DefaultApps | SystemUpdate | PasswordAutofill | DisplaySettings | Brightness | SoundSettings | DoNotDisturb | BatterySaver | AlphaAlerts | AlertChannel | NotificationAccess | WorkflowAlerts | AppPermissions | PhotoPermissions | AllFilesAccess | LocationSettings | InternetPanel | SimCards | AccessPointNames | AboutPhone | DeveloperOptions
+type Target = AndroidHome | AccountsSync | WifiNetworks | BluetoothDevices | MobileNetworks | AirplaneMode | ScreenLock | DefaultApps | SystemUpdate | PasswordAutofill | DisplaySettings | Brightness | SoundSettings | DoNotDisturb | BatterySaver | AlphaAlerts | AlertChannel | NotificationAccess | AppPermissions | PhotoPermissions | AllFilesAccess | LocationSettings | InternetPanel | SimCards | AccessPointNames | AboutPhone | DeveloperOptions
 
 pure def offers(page: I::Page, target: Target): bool =
   if (page == I::Top or page == I::Privacy) target == AndroidHome
@@ -49,13 +48,11 @@ pure def offers(page: I::Page, target: Target): bool =
   else if (page == I::Battery) target == BatterySaver
   else if (page == I::PhonePage) target == DefaultApps
   else if (page == I::Notifications or page == I::PrivacyNotifications) target == AlphaAlerts or target == AlertChannel or target == NotificationAccess
-  else if (page == I::WorkflowsApp) target == WorkflowAlerts
   else if (page == I::Permissions) target == AppPermissions or target == PhotoPermissions or target == AllFilesAccess
   else if (page == I::NetworkPage) target == InternetPanel or target == WifiNetworks
   else if (page == I::CarrierPage)
     target == AboutPhone or target == MobileNetworks or target == SimCards or target == AccessPointNames or target == DefaultApps
-  else if (page == I::CalendarApp or page == I::CameraApp or page == I::MapsApp or page == I::NotesApp) target == AppPermissions
-  else if (page == I::PhotosApp) target == PhotoPermissions
+  else if (page == I::CalendarApp) target == AppPermissions
   else if (I::passwordPage(page)) target == PasswordAutofill
   else if (page == I::Developer) target == DeveloperOptions
   else false
@@ -67,7 +64,7 @@ pure def offers(page: I::Page, target: Target): bool =
 type Scope = AlphasOwn | WholePhone
 
 pure def aboutAlpha(target: Target): bool =
-  target == AlphaAlerts or target == AlertChannel or target == WorkflowAlerts or target == AppPermissions or target == PhotoPermissions
+  target == AlphaAlerts or target == AlertChannel or target == AppPermissions or target == PhotoPermissions
     or target == AllFilesAccess or target == PasswordAutofill
 
 pure def scopeOf(target: Target): Scope = if (aboutAlpha(target)) AlphasOwn else WholePhone
