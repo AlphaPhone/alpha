@@ -483,8 +483,9 @@ deletes and reacts to the owner's own messages, searches messages, reads
 the agent's drafts and revises, approves or declines one, and asks what
 changed since the last event it saw. Telegram (`apps/app/src/telegram/desk.vibe`)
 reads the account's status and takes each sign-in step, signs out, lists
-chats by filter, folder and search, reads a chat's history, searches
-messages, sends, edits, deletes, reacts, marks read, mutes, says which chat
+chats by filter, folder and search, reads a chat's history and a current
+account or chat photo, searches messages, sends, edits, deletes, reacts,
+marks read, mutes, says which chat
 is in front, finds a person by name, and reads and approves or declines
 the agent's proposals. Before an account write reaches Telegram's module,
 the phone applies the module's request body limit in bytes. A route an area
@@ -687,6 +688,7 @@ pure val pageRoutesTelegram: List[Route] = List(
   { method: Post, path: "/api/telegram/account/sign-in/back", stream: false },
   { method: Post, path: "/api/telegram/account/sign-out", stream: false },
   { method: Get, path: "/api/telegram/account/chats", stream: false },
+  { method: Get, path: "/api/telegram/account/photo", stream: false },
   { method: Get, path: "/api/telegram/account/history", stream: false },
   { method: Get, path: "/api/telegram/account/search", stream: false },
   { method: Post, path: "/api/telegram/account/send", stream: false },
@@ -889,8 +891,9 @@ thread's timestamp and their cursor; finding people and searching messages
 send their words, and a search its page from 1 to 999; asking what changed
 sends the last event's sequence, and the workspace and conversation in
 front. Telegram's chat list takes a filter, folder, search words, cursor
-and limit. History takes the chat, cursor and limit. Message search takes
-the words, a cursor and a limit, and can name a chat. Resolving a peer takes
+and limit. History takes the chat, cursor and limit. A photo read names a
+user, chat or channel key and the signed decimal revision Telegram supplied.
+Message search takes the words, a cursor and a limit, and can name a chat. Resolving a peer takes
 its name.
 
 ```quint
@@ -946,6 +949,8 @@ pure val pageQueries: List[RequestQuery] = List(
   { method: Get, path: "/api/telegram/account/chats", key: "query", kind: AnyQuery, value: "", example: "Alex" },
   { method: Get, path: "/api/telegram/account/chats", key: "cursor", kind: AnyQuery, value: "", example: "MTcwMDAwMDAwMA" },
   { method: Get, path: "/api/telegram/account/chats", key: "limit", kind: AnyQuery, value: "", example: "50" },
+  { method: Get, path: "/api/telegram/account/photo", key: "chat", kind: PatternQuery, value: "(?:user|chat|channel):[1-9][0-9]{0,15}", example: "user:2" },
+  { method: Get, path: "/api/telegram/account/photo", key: "revision", kind: PatternQuery, value: "-?[1-9][0-9]{0,19}", example: "-911" },
   { method: Get, path: "/api/telegram/account/history", key: "chat", kind: AnyQuery, value: "", example: "user:2" },
   { method: Get, path: "/api/telegram/account/history", key: "cursor", kind: AnyQuery, value: "", example: "120" },
   { method: Get, path: "/api/telegram/account/history", key: "limit", kind: AnyQuery, value: "", example: "50" },

@@ -127,7 +127,7 @@ export function pixelBundleInputs(input: { run: string; attempt: string; source:
   const version = number(delivery.number, "launcher version");
   if (version > 2100000000) throw new Error("Invalid launcher version");
   const apkName = "alpha-phone-" + version + ".apk";
-  const apk = stored(delivery, string(delivery.object, new RegExp("^delivered/[1-9][0-9]*-[1-9][0-9]*/alpha-phone-" + version + "\\.apk$"), "qualified delivery"), apkName);
+  const apk = stored(delivery, string(delivery.object, new RegExp("^delivered/[1-9][0-9]*-[1-9][0-9]*/alpha-phone-" + version + "\\.apk$"), "signed delivery"), apkName);
   const prefix = "pixel-builds/" + id + "/" + attempt + "/sign/";
   const image = stored(sign.image, prefix + "fastboot-image.zip", "alpha-pixel10a-" + buildNumber + "-fastboot.zip");
   const avb = stored(sign.avb, prefix + "avb_pkmd.bin", "avb_pkmd.bin");
@@ -226,7 +226,7 @@ async function finalize(dir: string, receipts: string, root: string, manifest: J
     sign: await json(path.join(receipts, "sign-receipt.json")), manifest,
   });
   const { apk, avb, image, ota, source, version } = input;
-  const launcher = string(pins.launcher, commit, "qualified launcher source");
+  const launcher = string(pins.launcher, commit, "published launcher source");
   const tag = "alpha-v" + version;
   const green = releaseFor(root, tag, launcher);
   if (!green) throw new Error("No existing CI-created versioned launcher release");
@@ -317,7 +317,7 @@ async function finalize(dir: string, receipts: string, root: string, manifest: J
   }
   if (release.draft && refresh().draft) {
     const how = parts.length === 1 ? "" : "\nJoin the fastboot parts in order with \x60cat " + image.name + ".part* > " + image.name + "\x60. Verify the complete ZIP against the index before flashing.\n";
-    const body = "Qualified Alpha launcher v" + version + " and signed Pixel 10a fastboot image " + input.buildNumber + ".\n\n" +
+    const body = "Signed Alpha launcher v" + version + " and signed Pixel 10a fastboot image " + input.buildNumber + ".\n\n" +
       "Launcher source \x60" + launcher + "\x60. Pixel source \x60" + source + "\x60.\n\n[Signed preserving OTA](" + ota.url + "). " +
       "File sizes, SHA-256 digests and source verification are in \x60" + bundleName + "\x60.\n" + how;
     api("releases/" + release.id, { draft: false, body, make_latest: release.tag === tag ? "legacy" : "false" }, "PATCH");
@@ -330,14 +330,14 @@ async function finalize(dir: string, receipts: string, root: string, manifest: J
 }
 
 export const pixelBundleCommand = defineCommand({
-  name: "pixel-bundle", summary: "Verify and publish a qualified launcher and signed Pixel fastboot image",
+  name: "pixel-bundle", summary: "Verify and publish a signed launcher and Pixel fastboot image",
   usage: "pixel-bundle --receipts DIRECTORY --manifest FILE [--check] --json", flags: {
     check: { kind: "boolean", description: "Verify the attributed production receipts before advancing the OTA pointer" },
     receipts: { kind: "string", description: "Directory of the authenticated Pixel attempt receipts and reviewed pins" },
     manifest: { kind: "string", description: "Manifest read back by the protected OS publisher" },
   },
   run: async ({ flags, positionals }, ctx) => {
-    if (!flags.receipts || !flags.manifest || positionals.length) throw new Error("Provide the Pixel receipts and qualified OS manifest");
+    if (!flags.receipts || !flags.manifest || positionals.length) throw new Error("Provide the Pixel receipts and published OS manifest");
     const receipts = path.resolve(ctx.cwd, flags.receipts);
     const dir = await mkdtemp(path.join(receipts, "bundle-"));
     try { return { ok: true, data: await finalize(dir, receipts, ctx.rootDir, await json(path.resolve(ctx.cwd, flags.manifest)), flags.check) }; }

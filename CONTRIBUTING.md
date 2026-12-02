@@ -141,44 +141,32 @@ errors in subscribers, since Node reports a thrown subscriber error as an uncaug
 
 ## Releasing
 
-A push to `main` reserves a launcher version. Successful main-push CI opens
-the GitHub draft `alpha-v<version>` at that exact source commit and queues
-protected APK preparation and signing. The draft carries
-`alpha-release-source.json`. A rerun can resume the same release. A different
-source or conflicting asset stops the cut. The launcher version is the original
-release push's run number plus 1000.
+Every push to `main` is released with no person in between. The push reserves
+a launcher version: its run number plus 1000. Successful main-push CI opens
+the GitHub draft `alpha-v<version>` at that exact source commit, with
+`alpha-release-source.json`, and the [launcher release workflow](.github/workflows/release.yml)
+then runs on its own:
 
-1. Open the [launcher release workflow](.github/workflows/release.yml). Approve
-   the protected prepare job. Compare the plan's source, version, unsigned APK
-   digest and plan digest with the draft and the CI run. Approve the queued
-   protected delivery only for that plan. Delivery signs the original private
-   APK and records the generation and digest of the signed object. Actions
-   retains the unsigned plan and receipt for 90 days on a CI-cut build and
-   one day on a manually prepared build. For manual recovery,
-   dispatch `operation=deliver` with the original prepare run, attempt and
-   reviewed `plan-sha256`. Keep its private storage receipt for the Pixel build.
-2. Give the device operator scoped read access to that generation or a private authenticated
-   download. Verify the downloaded APK's signer and digest, then qualify its voice on the
-   phone. Serve the content-free
-   [qualification JSON](https://gist.github.com/NubsCarson/36b61d83fd3402a5f65dc0dd5b5b9fa2)
-   at a runner-readable HTTPS URL. Complete qualification and upload within
-   24 hours of signed delivery.
-3. Dispatch `operation=publish` on `main` with `delivery-run` and `qualification`.
-   Approve the protected `release` environment and compare the anonymously downloaded
-   APK and manifest with the delivery and release ledger. If publication updated the
-   channel but readback failed, keep the failed publish run ID and its exact attempt.
-   Once the channel serves the delivered APK, dispatch `operation=reconcile` on
-   `main` with `publish-run` and `attempt`, then approve the protected recovery.
-   Read the recovered `release-ledger-<attempt>` artifact, commit the recorded signer
-   floor through a reviewed pull request, and follow the queued Pixel admission using
-   the successful recovery run ID. [Recovery command and receipts](docs/development.md#cut-a-pixel-release-from-github)
+1. `prepare` builds the unsigned APK, stores it privately and writes a signing
+   plan; `deliver` signs exactly that plan's APK with Alpha's one key in the
+   `release` environment and stores the signed APK privately, create-only.
+2. The same run's `publish` job fetches that exact generation, re-verifies it,
+   uploads it to `app-stable-alphacompute`, checks its anonymous download, and
+   only then moves `alpha-update-stable.json`, which phones install from. It
+   reads the manifest back, checks channel health and records the floor.
+3. `queue-pixel` starts the [Pixel release](.github/workflows/release-pixel.yml),
+   which builds and signs the Pixel 10a image with that APK inside and then
+   queues [the OS publication](.github/workflows/release-os-ota-publish.yml). It
+   publishes the signed OTA to `os-pilot` and finalizes `alpha-v<version>` with
+   the signed APK, fastboot image, AVB public key and `alpha-release-bundle.json`.
 
-A recorded launcher publication queues the Pixel build and signature. Once the
-protected production OS publication and physical recovery checks are complete,
-the versioned release provides the signed APK, fastboot image, AVB public key and
-bundle index, including the exact whole OTA download and its SHA-256. The
-[Pixel release procedure](docs/development.md#cut-a-pixel-release-from-github)
-covers the GCP roles, approvals, physical drills and file verification.
+No voice qualification, physical drill or approval holds any step back. What
+does hold one back is integrity: exact bytes and digests, Alpha's one signer
+with no key rotation, create-only storage, the anonymous download check before
+a manifest moves, a version floor that never falls and OS timestamps that never
+fall. A rerun resumes the same release; a different source or conflicting
+asset stops it. The [Pixel release procedure](docs/development.md#cut-a-pixel-release-from-github)
+covers the GCP roles, recovery and verifying the downloads.
 
 A phone on v1174 needs one ordinary Settings update. Open Alpha Settings → General,
 allow installs from Alpha when Android asks, then choose **Install update** and confirm
@@ -190,36 +178,25 @@ access on the physical spare. [Handset acceptance and evidence](https://github.c
 If the automatic delivery dispatch needs recovery, first check for a
 delivery already queued for that plan. To resume a prepared plan with
 no delivery run, set `CANDIDATE_RUN`, `CANDIDATE_ATTEMPT`, and
-`REVIEWED_PLAN_SHA256` from the protected prepare run you reviewed.
+`PLAN_SHA256` from its prepare run; that run publishes once it delivers.
 
 ```sh
 gh workflow run release.yml --repo AlphaPhone/alpha --ref main -f operation=deliver \
-  -f candidate="$CANDIDATE_RUN" -f attempt="$CANDIDATE_ATTEMPT" -f plan-sha256="$REVIEWED_PLAN_SHA256"
+  -f candidate="$CANDIDATE_RUN" -f attempt="$CANDIDATE_ATTEMPT" -f plan-sha256="$PLAN_SHA256"
 ```
 
-When delivery completes, set `DELIVERY_RUN` and `DELIVERY_ATTEMPT` from its run page.
-From the reviewed checkout, the QA operator can fetch the exact APK with an authorized
-Google session. The commands check the bytes and the [enrolled launcher certificate](apps/app/aosp/signing/release-signer.json).
-
-```sh
-set -eu
-qa_dir=$(mktemp -d)
-gh run download "$DELIVERY_RUN" --repo AlphaPhone/alpha \
-  -n "release-delivery-$DELIVERY_RUN-$DELIVERY_ATTEMPT" -D "$qa_dir"
-receipt="$qa_dir/private-storage-receipt.json"
-gcloud storage cp "$(jq -er '"gs://\(.bucket)/\(.object)#\(.generation)"' "$receipt")" "$qa_dir/launcher.apk"
-test "$(shasum -a 256 "$qa_dir/launcher.apk" | cut -d' ' -f1)" = "$(jq -er '.sha256' "$receipt")"
-apksigner verify --print-certs "$qa_dir/launcher.apk" > "$qa_dir/certificates"
-test "$(awk '/^Signer #[0-9]+ certificate SHA-256 digest: / {print $NF}' "$qa_dir/certificates")" = \
-  "$(jq -er .signerSha256 apps/app/aosp/signing/release-signer.json)"
-```
-
-After recording voice QA on that APK, set `QA_URL` to its evidence and publish.
+If a delivery's publication failed, rerun its failed jobs within 24 hours of
+delivery, or publish it again from a new run with its `DELIVERY_RUN`:
 
 ```sh
 gh workflow run release.yml --repo AlphaPhone/alpha --ref main -f operation=publish \
-  -f delivery-run="$DELIVERY_RUN" -f qualification="$QA_URL"
+  -f delivery-run="$DELIVERY_RUN"
 ```
+
+If publication moved the channel but its readback failed, keep the failed run
+ID and attempt. Once the channel serves the delivered APK, dispatch
+`operation=reconcile` on `main` with `publish-run` and `attempt`; it records
+the floor and queues the Pixel release. [Recovery command and receipts](docs/development.md#cut-a-pixel-release-from-github)
 
 The [Pixel production image and OS OTA handoff](docs/development.md#pixel-10a-production-build-and-ota)
 covers the separate operating-system release.

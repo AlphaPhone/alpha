@@ -32,6 +32,10 @@ HOSTED_DISPATCH = "github-dispatch"
 MAX_ARCHIVE_BYTES = 1_500_000_000
 LEGACY_APK_MEMBER_BYTES = 400_000_000
 PRIVATE_APK_BUCKET = "alpha-aosp-lab-20261024-private-apks"
+PIXEL_BOARD = "apps/app/aosp/pixel10a.json"
+PIXEL_INPUTS = ("eliza.lock.json", "apps/app/aosp/pixel10a-release.json", "apps/app/aosp/pixel10a-ota-channel.json",
+                "apps/app/aosp/pixel10a-enrollment.json", "apps/app/aosp/pilot-system-update-enrollment.json",
+                "apps/app/aosp/signing")
 SHA = re.compile(r"[0-9a-f]{64}")
 COMMIT = re.compile(r"[0-9a-f]{40}")
 NUMBER = re.compile(r"[1-9][0-9]{0,15}")
@@ -419,12 +423,11 @@ def automatic_run(stage, source, runs):
                 "Unexpected automatic launcher stage")
         if run["status"] != "completed":
             return run
-        if run["conclusion"] == "success":
-            attempt = launcher_run(str(run["id"]), str(run["run_attempt"]), "workflow_dispatch")
-            jobs = github_rows(f"actions/runs/{run['id']}/attempts/{attempt['run_attempt']}/jobs", "jobs")
-            if any(j["name"] == ("candidate" if stage == "prepare" else "deliver") and j["conclusion"] == "success"
-                   for j in jobs):
-                return run
+        attempt = launcher_run(str(run["id"]), str(run["run_attempt"]), "workflow_dispatch", run["conclusion"])
+        jobs = github_rows(f"actions/runs/{run['id']}/attempts/{attempt['run_attempt']}/jobs", "jobs")
+        if any(j["name"] == ("candidate" if stage == "prepare" else "deliver") and j["conclusion"] == "success"
+               for j in jobs):
+            return run
     return None
 
 
@@ -582,11 +585,47 @@ def mirror_launcher(directory, source, build_run, build_attempt):
     (directory / "unsigned-receipt.json").write_text(json.dumps(receipt, indent=2) + "\n")
 
 
-def release_ancestor(older, newer):
+def descends(older, newer):
     require(matches(COMMIT, older) and matches(COMMIT, newer), "Invalid release commit")
-    if older != newer:
-        result = gh_json(f"repos/{REPOSITORY}/compare/{older}...{newer}?per_page=1&page=2")
-        require(result["merge_base_commit"]["sha"] == older and result["status"] == "ahead", "Release is outside main history")
+    if older == newer:
+        return True
+    result = gh_json(f"repos/{REPOSITORY}/compare/{older}...{newer}?per_page=1&page=2")
+    return result["merge_base_commit"]["sha"] == older and result["status"] == "ahead"
+
+
+def release_ancestor(older, newer):
+    require(descends(older, newer), "Release is outside main history")
+
+
+def pixel_inputs(commit):
+    def read(path):
+        result = subprocess.run(["gh", "api", f"repos/{REPOSITORY}/contents/{quote(path)}?ref={commit}"],
+                                capture_output=True, timeout=60)
+        if result.returncode != 0:
+            require(b"HTTP 404" in result.stderr, f"Could not read {path} at {commit}")
+            return None
+        found = json.loads(result.stdout)
+        return sorted((e["name"], e["type"], e["sha"]) for e in found) if type(found) is list else found["sha"]
+    board = subprocess.run(["gh", "api", "-H", "Accept: application/vnd.github.raw+json",
+                            f"repos/{REPOSITORY}/contents/{PIXEL_BOARD}?ref={commit}"],
+                           check=True, capture_output=True, timeout=60).stdout
+    return [decode(board)["releaseConfig"], *map(read, PIXEL_INPUTS)]
+
+
+def pixel_source(launcher, launcher_ci, controller):
+    wanted = pixel_inputs(controller)
+    if pixel_inputs(launcher) == wanted:
+        return launcher
+    query = urlencode({"event": "push", "branch": "main", "status": "success", "created": ">=" + launcher_ci["created_at"]})
+    seen = set()
+    for run in github_rows("actions/workflows/ci.yml/runs?" + query, "workflow_runs"):
+        commit = run["head_sha"]
+        if commit in seen:
+            continue
+        seen.add(commit)
+        if descends(launcher, commit) and descends(commit, controller) and pixel_inputs(commit) == wanted:
+            return green_ci(str(run["id"]), str(run["run_attempt"]))["head_sha"]
+    raise ValueError("No successful main push CI after the launcher has the controller's Pixel inputs")
 
 
 def private_launcher_source(receipt, build_run, build_attempt):
@@ -632,7 +671,8 @@ def pixel_product(delivery, purpose, ci_run, ci_attempt):
     controller = os.environ["GITHUB_SHA"]
     if era == "versioned" and purpose == "release":
         recorded, _ = draft_record(push)
-        source = green_ci(ci_run, ci_attempt)["head_sha"] if ci_run else recorded["sourceSha"]
+        source = (green_ci(ci_run, ci_attempt)["head_sha"] if ci_run else
+                  pixel_source(recorded["sourceSha"], green_ci(recorded["ciRun"], recorded["ciAttempt"]), controller))
     else:
         require(not ci_run, "A separate OS CI source requires a versioned production release")
         source = controller
@@ -725,7 +765,7 @@ def publication_inputs(run_id, attempt, directory):
     job = release_job(original, "publish", "failure")
     outcomes = {step["name"]: step["conclusion"] for step in job["steps"]}
     require(outcomes.get("Pull the delivered signed APK from private storage and verify its receipt") == "success" and
-            outcomes.get("Verify, qualify, publish, check channel health and record") == "failure",
+            outcomes.get("Verify, publish, check channel health and record") == "failure",
             "Publication did not fail after fetching the verified private APK")
     check_id = job["check_run_url"].rsplit("/", 1)[-1]
     require(positive_id(check_id), "Missing publication check run")
@@ -736,14 +776,10 @@ def publication_inputs(run_id, attempt, directory):
     deployment = check["deployment"]["id"]
     statuses = gh_json(f"repos/{REPOSITORY}/deployments/{deployment}/statuses?per_page=100")
     released = [s["state"] for s in reversed(statuses) if s["log_url"] == job_url]
-    require("waiting" in released and "in_progress" in released[released.index("waiting") + 1:],
-            "No release environment gate opened for this publication attempt")
-    approvals = gh_json(f"repos/{REPOSITORY}/actions/runs/{run_id}/approvals")
-    require(any(a["state"] == "approved" and any(e["name"] == "release" for e in a["environments"])
-                for a in approvals), "Original protected release approval is missing")
+    require("in_progress" in released, "The release environment never ran this publication attempt")
     delivery_id, delivery_attempt, artifact_id, digest = published_artifact_record(job, "download")
     ledger_id, = published_artifact_record(job, "upload")
-    delivery = launcher_run(delivery_id, delivery_attempt, "workflow_dispatch")
+    delivery = launcher_run(delivery_id, delivery_attempt, "workflow_dispatch", "failure" if delivery_id == run_id else "success")
     release_job(delivery, "deliver", "success")
     release_ancestor(delivery["head_sha"], original["head_sha"])
     ledger, publication_pin = release_artifact(original, ledger_id, "release-ledger",
