@@ -209,8 +209,8 @@ Run the [custody proof](../.github/workflows/release-custody-proof.yml) on the r
    source lock (`sourceLock` in `apps/app/aosp/pixel10a-release.json`) moves. Record the
    new lock, snapshot name and ID, OTA tools' SHA-256 and Ubuntu coordinates in the reviewed
    [host inputs](../infra/pixel-release/image/inputs.json). Use an Ubuntu
-   24.04 amd64 image name and ID from `ubuntu-os-cloud`. The bake mounts the whole disk
-   device directly. Use an ext4 filesystem starting
+   24.04 amd64 image name and ID from `ubuntu-os-cloud`. This is the one step a person
+   takes. The bake mounts the whole disk device directly. Use an ext4 filesystem starting
    at byte zero on a dedicated data disk, with `aosp/` and `otatools.zip` at its root. The
    source tree includes the pinned manifest Git repositories, exact project list and local
    manifests, stock vendor inventory and declared overrides. Start from a clean source-only
