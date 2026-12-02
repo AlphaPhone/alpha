@@ -69,7 +69,12 @@ const itemContainment = "[contain-intrinsic-size:auto_4rem] [content-visibility:
 function sameReactions(a: ReadonlyArray<MessageReaction>, b: ReadonlyArray<MessageReaction>): boolean {
   return a.length === b.length && a.every((item, index) => {
     const other = b[index];
-    return other !== undefined && item.emoji === other.emoji && item.count === other.count && item.reacted === other.reacted && item.label === other.label;
+    return other !== undefined
+      && item.emoji === other.emoji
+      && item.count === other.count
+      && item.reacted === other.reacted
+      && item.label === other.label
+      && item.value === other.value;
   });
 }
 
@@ -107,7 +112,7 @@ const ChatTimelineItem = memo(function ChatTimelineItem({
   onDelete,
   onOpenThread,
 }: ItemProps) {
-  const quickReacted = reactions.some((item) => item.emoji === quickReaction && item.reacted === true);
+  const quickReacted = reactions.some((item) => (item.value ?? item.emoji) === quickReaction && item.reacted === true);
   return (
     <MessageItem
       layout={layout}
@@ -131,7 +136,7 @@ const ChatTimelineItem = memo(function ChatTimelineItem({
           reactions={reactions}
           onToggle={(emoji) => {
             if (!canReact) return;
-            const found = reactions.find((item) => item.emoji === emoji);
+            const found = reactions.find((item) => (item.value ?? item.emoji) === emoji);
             onReact(id, emoji, !(found?.reacted ?? false));
           }}
         />

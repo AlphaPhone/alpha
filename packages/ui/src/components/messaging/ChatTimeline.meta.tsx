@@ -1,4 +1,4 @@
-import { expect, fn, userEvent, within } from "storybook/test";
+import { expect, fn, screen, userEvent, waitFor, within } from "storybook/test";
 import type { ComponentMeta } from "vibestack/stories";
 import type { ChatTimelineProps } from "./ChatTimeline.tsx";
 
@@ -60,7 +60,7 @@ export const meta: ComponentMeta<ChatTimelineProps> = {
           time: "14:02",
           body: "Shipping the beta build tonight.",
           edited: false,
-          reactions: [{ emoji: "thumbsup", count: 3, reacted: true, label: "thumbsup" }],
+          reactions: [{ value: "thumbsup", emoji: "👍", count: 3, reacted: true, label: "Thumbs up" }],
           replyCount: 2,
           lastReplyTime: "14:10",
           canReply: true,
@@ -77,8 +77,21 @@ export const meta: ComponentMeta<ChatTimelineProps> = {
       onEdit.mockClear();
       const canvas = within(canvasElement);
       await userEvent.click(canvas.getByRole("button", { name: "👍, 2" }));
-      await userEvent.click(canvas.getByRole("button", { name: "Edit" }));
+      const ownMessage = canvas.getByRole("article", { name: "You at 09:43" });
+      await userEvent.click(within(ownMessage).getByRole("button", { name: "Message actions" }));
+      await userEvent.click(await screen.findByRole("menuitem", { name: "Edit" }));
+      await waitFor(async () => {
+        await expect(screen.queryByRole("menu")).toBeNull();
+      });
       await expect([onReact.mock.calls, onEdit.mock.calls]).toEqual([[[1, "👍", true]], [[2, "Yes, 3pm in the studio."]]]);
+    },
+    "Compact with a thread": async ({ canvasElement }: { canvasElement: HTMLElement }) => {
+      onReact.mockClear();
+      onOpenThread.mockClear();
+      const canvas = within(canvasElement);
+      await userEvent.click(canvas.getByRole("button", { name: "Thumbs up, 3" }));
+      await userEvent.click(canvas.getByRole("button", { name: /2 replies/ }));
+      await expect([onReact.mock.calls, onOpenThread.mock.calls]).toEqual([[[7, "thumbsup", false]], [[7]]]);
     },
   },
 };
