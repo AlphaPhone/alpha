@@ -497,7 +497,8 @@ describe.each([["a browser", false], ["a phone", true]])("in %s", (_where, phone
 
     // spec/app/inbox/index.md, "A read that fails offline or for another reason keeps what was on screen and the count, and says why"
     world.inbox.offline = true;
-    await press("Refresh");
+    expect(button("Refresh")).toBeUndefined();
+    await menu("Refresh", "Mail options");
     await until(alpha, runtime, List, (s) => s.list.status === "Failed");
     expect([rows().length, told()]).toEqual([25, expect.stringContaining("You are offline")]);
     if (phone) await vi.waitFor(() => expect(world.secrets.has("inbox-saved-bodies")).toBe(true));
@@ -931,7 +932,7 @@ it("says Open to retry on Home's mail card only after a failed read, and recover
 
   world.inbox.offline = true;
   await openInboxFromHome(alpha);
-  await press("Refresh");
+  await menu("Refresh", "Mail options");
   await until(alpha, inboxState, List, (state) => state.list.status === "Failed");
   await backHome();
   await afterDraw(() => expect(status()).toMatch(/^Open to retry( · last updated .+)?$/u));
