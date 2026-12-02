@@ -150,7 +150,7 @@ const outcomes: Readonly<Partial<Record<string, string>>> = {
 
 const cameraLibraryIdCapability = "camera.capture-library-id.v1"
 const cameraCapabilities = ["camera.capture-photo.v1", "camera.capture-lens.v1", cameraLibraryIdCapability]
-const photosCapabilities = ["photos.library.v1", "photos.view.v1"]
+const photosCapabilities = ["photos.library.v1", "photos.view.v1", "photos.view-selected.v1"]
 const filesCapabilities = ["files.browser.v1", "files.shown-target.v1"]
 const browserCapabilities = ["browser.search.v1", "browser.tabs.v1", "browser.tabs.show.v1", "browser.find.v1", "browser.history.v1", "browser.open-new-tab.v1"]
 const openMessageReadCapability = "messages.read.v1"
