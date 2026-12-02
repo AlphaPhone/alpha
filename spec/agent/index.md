@@ -197,11 +197,11 @@ being woken up is an alarm, and that a reminder never stands in for one,
 as the old phone's agent was told; which tool a request needs stays the
 model's to decide. `DEVICE_CONTROL` lets the agent observe and act inside
 an owner-approved third-party app within the lease and screen-safety rules
-of `spec/app/control/index.md`. `MEMORY_GRAPH` searches the owner's unified
-on-device Safari and Photo Graph memory (saved places, receipts, return
-deadlines) and `SAFARI_COPILOT` inspects the active non-sensitive Safari tab
-and proposes owner-approved Safari actions without ever executing without
-owner approval. Eliza's
+of `spec/app/control/index.md`. `MEMORY_GRAPH` searches unified Safari
+and Photo Graph memory and `SAFARI_COPILOT` inspects an active Safari tab;
+the phone has no Safari and nothing on it fills that memory, so the phone's
+agent refuses both, and the page the owner has open is the Browser page
+its turn carries ([context](../app/assistant/context.md)). Eliza's
 wallet module registers `WALLET`, which reads the wallet and asks for a
 transfer and can approve none.
 Slack's module registers `SLACK_LIST_CONVERSATIONS`, `SLACK_READ_MESSAGES`,
@@ -219,8 +219,9 @@ policy names `alpha-apps` as its product plugin and allows each action by
 name, so an action a later pin adds is refused until it is reviewed here.
 Core's `REPLY`, `IGNORE` and `NONE` are always allowed. Every other
 registered action is named in the policy's refused list with the reason the
-old phone did not run it: `CALCULATE` because the old agent had no
-calculator.
+phone does not run it: `CALCULATE` because the old agent had no
+calculator, and `MEMORY_GRAPH` and `SAFARI_COPILOT` because the phone has no
+Safari.
 
 ```quint
 pure val productPluginName: str = "alpha-apps"
@@ -237,7 +238,7 @@ pure val allowedActions: List[str] = concatNames(coreActions, List(
   "BROWSER", "BROWSER_BACK", "BROWSER_FORWARD", "BROWSER_RELOAD", "BROWSER_OPEN",
   "NOTES_LIST", "NOTES_GET", "NOTES_CREATE", "NOTES_UPDATE", "NOTES_DELETE", "NOTES_RESTORE", "NOTES_MOVE",
   "PROPOSE_DEVICE_ACTION", "VIEWS",
-  "CLOCK_ALARM", "CLOCK_TIMER", "CLOCK_WORLD", "REMINDERS_MANAGE", "DEVICE_CONTROL", "MEMORY_GRAPH", "SAFARI_COPILOT",
+  "CLOCK_ALARM", "CLOCK_TIMER", "CLOCK_WORLD", "REMINDERS_MANAGE", "DEVICE_CONTROL",
   "WALLET",
   "SLACK_LIST_CONVERSATIONS", "SLACK_READ_MESSAGES", "SLACK_SEARCH_MESSAGES", "SLACK_SEND_MESSAGE",
   "TELEGRAM_LIST_CHATS", "TELEGRAM_READ_MESSAGES", "TELEGRAM_SEARCH_MESSAGES", "TELEGRAM_SEND_MESSAGE"

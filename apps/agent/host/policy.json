@@ -12,13 +12,15 @@
       "BROWSER", "BROWSER_BACK", "BROWSER_FORWARD", "BROWSER_RELOAD", "BROWSER_OPEN",
       "NOTES_LIST", "NOTES_GET", "NOTES_CREATE", "NOTES_UPDATE", "NOTES_DELETE", "NOTES_RESTORE", "NOTES_MOVE",
       "PROPOSE_DEVICE_ACTION", "VIEWS",
-      "CLOCK_ALARM", "CLOCK_TIMER", "CLOCK_WORLD", "REMINDERS_MANAGE", "DEVICE_CONTROL", "MEMORY_GRAPH", "SAFARI_COPILOT",
+      "CLOCK_ALARM", "CLOCK_TIMER", "CLOCK_WORLD", "REMINDERS_MANAGE", "DEVICE_CONTROL",
       "WALLET",
       "SLACK_LIST_CONVERSATIONS", "SLACK_READ_MESSAGES", "SLACK_SEARCH_MESSAGES", "SLACK_SEND_MESSAGE",
       "TELEGRAM_LIST_CHATS", "TELEGRAM_READ_MESSAGES", "TELEGRAM_SEARCH_MESSAGES", "TELEGRAM_SEND_MESSAGE"
     ],
     "refused": {
-      "CALCULATE": "The old phone's agent had no calculator: develop's plugins registered no calculate action."
+      "CALCULATE": "The old phone's agent had no calculator: develop's plugins registered no calculate action.",
+      "MEMORY_GRAPH": "Nothing on the phone fills the Safari and Photo Graph memory it searches: the phone has no Safari.",
+      "SAFARI_COPILOT": "The phone has no Safari: the page the owner has open is the Browser page the turn carries."
     }
   },
   "plugins": {
