@@ -5,7 +5,7 @@ import * as Shell from "../../gen/app__shell.effect.vibe"
 import { untimed } from "../runtime/index.vibe"
 import { type EmailDraftAvailability, type EmailDraftHandoff, type EmailDraftOffer, decodeEmailDraftOffers, emailDraftIn } from "@elizaos/plugin-inbox-client"
 import { type Telephony, readAddressBook } from "../platform/index.vibe"
-import { Letters, acceptable, begin, keepOpenDraft } from "./composer.vibe"
+import { Letters, type Words, acceptable, begin, keepOpenDraft } from "./composer.vibe"
 import { Mail } from "./gmail.vibe"
 import { From } from "../runtime/index.vibe"
 
@@ -71,6 +71,64 @@ export interface OpenedEmailDraft {
   readonly unaddressed: readonly string[]
 }
 
+/** Whether `draft` is an in-place subject/body update to the already-open draft on `account` (never replacing a draft for a different recipient). */
+function canUpdateOpenDraft(
+  composer: Drafts.Composer | undefined,
+  currentTo: readonly string[],
+  draft: EmailDraftHandoff,
+  account: number,
+): boolean {
+  if (composer === undefined || !composer.open || composer.letter.id <= 0 || composer.letter.account !== account) return false
+  if (composer.discarding || composer.leaving || (draft.subject === "" && draft.body === "")) return false
+  if ((draft.contacts?.length ?? 0) > 0) return false
+  if (draft.to.length === 0) return true
+  if (currentTo.length === 0) return false
+  const existing = new Set(currentTo.map((one) => one.toLowerCase()))
+  return draft.to.every((one) => existing.has(one.toLowerCase()))
+}
+
+effect function writeDraftWords(
+  id: number,
+  sameDraft: (state: Drafts.Composer) => boolean,
+  before: Words,
+  edited: Words,
+): boolean!!(Drafts.Machine | Letters) {
+  const composer = try Drafts.Machine
+  const letters = try Letters
+  letters.set(id, edited)
+  const saved = try exit(composer.send({ type: "write", now: untimed }, From.owner, sameDraft))
+  if (Exit.isFailure(saved)) {
+    if (letters.words(id) === edited) letters.set(id, before)
+    return false
+  }
+  return true
+}
+
+// spec/app/inbox/drafts.md, "A new message, a reply, a reply to all or a forward begins as [one draft](./letter.md) says; a reply to a message with no usable address is refused and the owner told"
+/** Update the already-open draft's subject and/or body in place when `draft` targets that open draft, keeping untouched fields and never sending. */
+export effect function updateOpenEmailDraft(draft: EmailDraftHandoff, account: number): (OpenedEmailDraft | undefined)!!(Inbox.Machine | Drafts.Machine | Letters | Mail | Shell.Machine) {
+  const inbox = try Inbox.Machine
+  const mail = try Mail
+  const composer = try Drafts.Machine
+  const letters = try Letters
+  const mailbox = try inbox.get()
+  const opened = try composer.get()
+  if (mailbox.selected.account !== account || !mailbox.signedIn || !mail.ownerConfirmed() || !Inbox.readable(mailbox)) return undefined
+  const id = opened.letter.id
+  const before = letters.words(id)
+  if (!canUpdateOpenDraft(opened, before.to, draft, account)) return undefined
+  if (!canShowInbox(try (try Shell.Machine).get())) return undefined
+  const sameDraft = (state: Drafts.Composer) => state.open && state.session === opened.session && state.letter.id === id && state.letter.account === account
+  const edited = {
+    ...before,
+    ...(draft.subject !== "" ? { subject: draft.subject } : {}),
+    ...(draft.body !== "" ? { text: draft.body } : {}),
+  }
+  if (!(try writeDraftWords(id, sameDraft, before, edited))) return undefined
+  if ((try keepOpenDraft(try composer.get())) === undefined) return undefined
+  return (try showInbox()) ? { from: mail.email(account), unaddressed: [] } : undefined
+}
+
 // spec/app/inbox/drafts.md, "A new message, a reply, a reply to all or a forward begins as [one draft](./letter.md) says; a reply to a message with no usable address is refused and the owner told"
 /** Open the handed draft in Inbox, with each named person's one saved address, and return what the phone kept. */
 export effect function openEmailDraft(draft: EmailDraftHandoff, account: number): (OpenedEmailDraft | undefined)!!(Inbox.Machine | Drafts.Machine | Letters | Mail | Shell.Machine | Telephony) {
@@ -107,12 +165,7 @@ export effect function openEmailDraft(draft: EmailDraftHandoff, account: number)
   if (draft.subject !== "" || draft.body !== "") {
     const before = letters.words(id)
     const edited = { ...before, subject: draft.subject, text: draft.body }
-    letters.set(id, edited)
-    const saved = try exit(composer.send({ type: "write", now: untimed }, From.owner, sameDraft))
-    if (Exit.isFailure(saved)) {
-      if (letters.words(id) === edited) letters.set(id, before)
-      return undefined
-    }
+    if (!(try writeDraftWords(id, sameDraft, before, edited))) return undefined
   }
   const filled = recipients.length > 0 || draft.subject !== "" || draft.body !== ""
   if (filled && (try keepOpenDraft(try composer.get())) === undefined) return undefined
