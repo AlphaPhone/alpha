@@ -5,17 +5,13 @@ import { Schema } from "effect";
 import { describe, expect, it } from "vitest";
 import {
   BrowserAsyncContextStorage,
-  IosClockStore,
-  IosConversationStore,
   IosElizaAgentHost,
-  IosNotesStore,
-  IosRemindersStore,
   ensureIosCoreHostPrimitives,
   loadIosAgentHostConfig,
-  localStreamFrames,
   saveIosAgentHostConfig,
   type AppleFoundationModelPlugin,
 } from "../src/platform/index.vibe";
+import { foundationText, framesAbortedOnceStarted, freshIosStores, nativeListeners, nativeStreamStart, sseEvents } from "./fakes/ios.ts";
 
 function createFakeFoundationModel(
   capturedPrompts: Array<{ readonly systemPrompt?: string; readonly prompt: string }>,
@@ -24,24 +20,16 @@ function createFakeFoundationModel(
     readonly onStream?: (prompt: string, systemPrompt?: string) => readonly string[] | undefined;
   },
 ): AppleFoundationModelPlugin {
-  const listeners = new Map<string, Set<(payload: Record<string, unknown>) => void>>();
+  const { emit, addListener } = nativeListeners();
   return {
     isAvailable: () => Promise.resolve({ available: true, engine: "Apple FoundationModels (On-Device)", modelId: "apple-foundation-models" }),
     generate: (req) => {
       capturedPrompts.push({ systemPrompt: req.systemPrompt, prompt: req.prompt });
       const custom = options?.onGenerate?.(req.prompt, req.systemPrompt);
-      return Promise.resolve({
-        text: custom ?? "Grounded reply from Alpha.",
-        engine: "Apple FoundationModels (On-Device)",
-        available: true,
-        finishReason: "stop",
-      });
+      return foundationText(custom ?? "Grounded reply from Alpha.");
     },
     generateStream: (req) => {
       capturedPrompts.push({ systemPrompt: req.systemPrompt, prompt: req.prompt });
-      const emit = (event: string, payload: Record<string, unknown>) => {
-        for (const fn of listeners.get(event) ?? []) fn(payload);
-      };
       const customChunks = options?.onStream?.(req.prompt, req.systemPrompt);
       const chunks = customChunks ?? ["You spent ", "$42 at Blue Bottle."];
       let full = "";
@@ -54,19 +42,14 @@ function createFakeFoundationModel(
     },
     abort: () => Promise.resolve({ aborted: true }),
     embed: () => Promise.resolve({ vector: [0.25, 0.5, 0.75] }),
-    addListener: (eventName, listener) => {
-      const set = listeners.get(eventName) ?? new Set();
-      set.add(listener);
-      listeners.set(eventName, set);
-      return Promise.resolve({
-        remove: () => {
-          set.delete(listener);
-          return Promise.resolve();
-        },
-      });
-    },
+    addListener,
   };
 }
+
+const airbnbSafari = {
+  getStatus: () => Promise.resolve({ activeTabTitle: "Airbnb Listing", activeTabUrl: "https://airbnb.com/rooms/123" }),
+  getCapturedPages: () => Promise.resolve({ pages: [{ title: "Airbnb Listing", url: "https://airbnb.com/rooms/123" }] }),
+};
 
 function makeFreshHost(modelOptions?: {
   readonly onGenerate?: (prompt: string, systemPrompt?: string) => string | undefined;
@@ -91,14 +74,8 @@ function makeFreshHost(modelOptions?: {
       getInsights: () => Promise.resolve({ insights: { totalCount: 7469, totalSpendFormatted: "$1,240" } }),
       askMemory: () => Promise.resolve({ answer: "You spent $42.00 at Blue Bottle Coffee." }),
     },
-    safari: {
-      getStatus: () => Promise.resolve({ activeTabTitle: "Airbnb Listing", activeTabUrl: "https://airbnb.com/rooms/123" }),
-      getCapturedPages: () => Promise.resolve({ pages: [{ title: "Airbnb Listing", url: "https://airbnb.com/rooms/123" }] }),
-    },
-    notes: new IosNotesStore(),
-    clock: new IosClockStore(),
-    reminders: new IosRemindersStore(),
-    conversations: new IosConversationStore(),
+    safari: airbnbSafari,
+    ...freshIosStores(),
   });
   return { host, capturedPrompts };
 }
@@ -181,10 +158,7 @@ describe("Unified iOS @elizaos/core AgentRuntime with Apple FoundationModels pro
     expect(capturedPrompts[1]?.prompt).toContain("Blue Bottle Coffee");
     expect(capturedPrompts[1]?.prompt).not.toContain("Airbnb Listing");
 
-    const events = chunks
-      .map((line) => line.replace(/^data:\s*/, "").trim())
-      .filter(Boolean)
-      .map((json) => JSON.parse(json) as Record<string, unknown>);
+    const events = sseEvents(chunks);
     expect(events.some((e) => e.type === "token" && String(e.text).includes("tool_calls"))).toBe(false);
     expect(events.some((e) => e.type === "token" && e.text === "You spent ")).toBe(true);
     const done = events.find((e) => e.type === "done");
@@ -446,10 +420,7 @@ describe("Unified iOS @elizaos/core AgentRuntime with Apple FoundationModels pro
           engine: "Apple FoundationModels (On-Device)",
         }),
       },
-      notes: new IosNotesStore(),
-      clock: new IosClockStore(),
-      reminders: new IosRemindersStore(),
-      conversations: new IosConversationStore(),
+      ...freshIosStores(),
     });
 
     await host.request({
@@ -469,10 +440,7 @@ describe("Unified iOS @elizaos/core AgentRuntime with Apple FoundationModels pro
           engine: "Apple FoundationModels (On-Device)",
         }),
       },
-      notes: new IosNotesStore(),
-      clock: new IosClockStore(),
-      reminders: new IosRemindersStore(),
-      conversations: new IosConversationStore(),
+      ...freshIosStores(),
     });
 
     const fallbackReply = await fallbackHost.request({
@@ -506,10 +474,7 @@ describe("Unified iOS @elizaos/core AgentRuntime with Apple FoundationModels pro
     expect(capturedPrompts).toHaveLength(1);
 
     const offlineHost = new IosElizaAgentHost({
-      notes: new IosNotesStore(),
-      clock: new IosClockStore(),
-      reminders: new IosRemindersStore(),
-      conversations: new IosConversationStore(),
+      ...freshIosStores(),
     });
 
     const notesQuestionOffline = await offlineHost.request({
@@ -544,20 +509,15 @@ describe("Unified iOS @elizaos/core AgentRuntime with Apple FoundationModels pro
 
   it("wakes localStreamFrames immediately and calls native bridge.abort on AbortSignal", async () => {
     const abortedIds: string[] = [];
-    let startedStreamId: string | undefined;
-    let resolveStarted: (() => void) | undefined;
-    const streamStarted = new Promise<void>((resolve) => { resolveStarted = resolve; });
-    const listeners = new Map<string, Set<(payload: Record<string, unknown>) => void>>();
+    const start = nativeStreamStart();
+    const { emit, addListener } = nativeListeners();
 
     const hangingModel: AppleFoundationModelPlugin = {
       isAvailable: () => Promise.resolve({ available: true, engine: "Apple FoundationModels (On-Device)", modelId: "apple-foundation-models" }),
-      generate: () => Promise.resolve({ text: "unused", engine: "Apple FoundationModels (On-Device)", available: true, finishReason: "stop" }),
+      generate: () => foundationText("unused"),
       generateStream: (options) => {
-        startedStreamId = options.id;
-        for (const fn of listeners.get("streamDelta") ?? []) {
-          fn({ id: options.id, delta: "Partial ", text: "Partial " });
-        }
-        resolveStarted?.();
+        emit("streamDelta", { id: options.id, delta: "Partial ", text: "Partial " });
+        start.onStart(options.id);
         return Promise.resolve({ id: options.id, started: true });
       },
       abort: (options) => {
@@ -565,51 +525,18 @@ describe("Unified iOS @elizaos/core AgentRuntime with Apple FoundationModels pro
         return Promise.resolve({ aborted: true });
       },
       embed: () => Promise.resolve({ vector: [0.1, 0.2] }),
-      addListener: (eventName, listener) => {
-        const set = listeners.get(eventName) ?? new Set();
-        set.add(listener);
-        listeners.set(eventName, set);
-        return Promise.resolve({
-          remove: () => {
-            set.delete(listener);
-            return Promise.resolve();
-          },
-        });
-      },
+      addListener,
     };
 
     const host = new IosElizaAgentHost({
       foundationModel: hangingModel,
-      notes: new IosNotesStore(),
-      clock: new IosClockStore(),
-      reminders: new IosRemindersStore(),
-      conversations: new IosConversationStore(),
+      ...freshIosStores(),
     });
 
-    const controller = new AbortController();
-    const frames: Array<{ kind: string }> = [];
-    const iterable = localStreamFrames(
-      host,
-      {
-        method: "POST",
-        path: "/api/conversations/conv-abort/messages/stream",
-        body: { text: "Tell me a long story" },
-      },
-      controller.signal,
-    );
+    const frames = await framesAbortedOnceStarted(host, "/api/conversations/conv-abort/messages/stream", "Tell me a long story", start.started);
 
-    const consume = (async () => {
-      for await (const frame of iterable) {
-        frames.push({ kind: frame.kind });
-      }
-    })();
-
-    await streamStarted;
-    controller.abort();
-    await consume;
-
-    expect(startedStreamId).toBeTruthy();
-    expect(abortedIds).toEqual([startedStreamId]);
+    expect(start.streamId()).toBeTruthy();
+    expect(abortedIds).toEqual([start.streamId()]);
     expect(frames[0]?.kind).toBe("head");
     expect(frames[frames.length - 1]?.kind).toBe("end");
     expect(frames.some((f) => f.kind === "error")).toBe(false);
@@ -759,10 +686,7 @@ describe("Unified iOS @elizaos/core AgentRuntime with Apple FoundationModels pro
       },
       (chunk) => streamChunks.push(chunk),
     );
-    const streamEvents = streamChunks
-      .map((line) => line.replace(/^data:\s*/, "").trim())
-      .filter(Boolean)
-      .map((json) => JSON.parse(json) as Record<string, unknown>);
+    const streamEvents = sseEvents(streamChunks);
     const doneEvent = streamEvents.find((e) => e.type === "done");
     expect(doneEvent?.messageId).toBe(firstData.messageId);
     expect(doneEvent?.userMessageId).toBe(firstData.userMessageId);
@@ -806,7 +730,7 @@ describe("Unified iOS @elizaos/core AgentRuntime with Apple FoundationModels pro
 
   it("retries cleanly with only userText when the first model call returns empty on a guardrail violation", async () => {
     const capturedPrompts: Array<{ readonly systemPrompt?: string; readonly prompt: string }> = [];
-    const listeners = new Map<string, Set<(payload: Record<string, unknown>) => void>>();
+    const { emit, addListener } = nativeListeners();
     let generateCalls = 0;
     let streamCalls = 0;
 
@@ -816,26 +740,13 @@ describe("Unified iOS @elizaos/core AgentRuntime with Apple FoundationModels pro
         capturedPrompts.push({ systemPrompt: options.systemPrompt, prompt: options.prompt });
         generateCalls += 1;
         if (generateCalls === 1) {
-          return Promise.resolve({
-            text: "",
-            engine: "Apple FoundationModels (On-Device)",
-            available: true,
-            finishReason: "guardrail",
-          });
+          return foundationText("", "guardrail");
         }
-        return Promise.resolve({
-          text: "Clean recovered reply.",
-          engine: "Apple FoundationModels (On-Device)",
-          available: true,
-          finishReason: "stop",
-        });
+        return foundationText("Clean recovered reply.");
       },
       generateStream: (options) => {
         capturedPrompts.push({ systemPrompt: options.systemPrompt, prompt: options.prompt });
         streamCalls += 1;
-        const emit = (event: string, payload: Record<string, unknown>) => {
-          for (const fn of listeners.get(event) ?? []) fn(payload);
-        };
         if (streamCalls === 1) {
           emit("streamDone", { id: options.id, text: "", available: true, finishReason: "guardrail" });
         } else {
@@ -846,29 +757,13 @@ describe("Unified iOS @elizaos/core AgentRuntime with Apple FoundationModels pro
       },
       abort: () => Promise.resolve({ aborted: true }),
       embed: () => Promise.resolve({ vector: [0.1, 0.2] }),
-      addListener: (eventName, listener) => {
-        const set = listeners.get(eventName) ?? new Set();
-        set.add(listener);
-        listeners.set(eventName, set);
-        return Promise.resolve({
-          remove: () => {
-            set.delete(listener);
-            return Promise.resolve();
-          },
-        });
-      },
+      addListener,
     };
 
     const host = new IosElizaAgentHost({
       foundationModel: guardrailRecoveringModel,
-      safari: {
-        getStatus: () => Promise.resolve({ activeTabTitle: "Airbnb Listing", activeTabUrl: "https://airbnb.com/rooms/123" }),
-        getCapturedPages: () => Promise.resolve({ pages: [{ title: "Airbnb Listing", url: "https://airbnb.com/rooms/123" }] }),
-      },
-      notes: new IosNotesStore(),
-      clock: new IosClockStore(),
-      reminders: new IosRemindersStore(),
-      conversations: new IosConversationStore(),
+      safari: airbnbSafari,
+      ...freshIosStores(),
     });
 
     const res = await host.request({
@@ -894,10 +789,7 @@ describe("Unified iOS @elizaos/core AgentRuntime with Apple FoundationModels pro
       },
       (chunk) => streamChunks.push(chunk),
     );
-    const streamEvents = streamChunks
-      .map((line) => line.replace(/^data:\s*/, "").trim())
-      .filter(Boolean)
-      .map((json) => JSON.parse(json) as Record<string, unknown>);
+    const streamEvents = sseEvents(streamChunks);
     const done = streamEvents.find((e) => e.type === "done");
     expect(done?.fullText).toBe("Clean streamed recovery.");
     expect(capturedPrompts).toHaveLength(4);

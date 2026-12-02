@@ -1,14 +1,9 @@
 // spec/app/platform/index.md, "Story: Talk to the resident agent"
 import { describe, expect, it } from "vitest";
 import {
-  IosClockStore,
-  IosConversationStore,
   IosElizaAgentHost,
-  IosNotesStore,
-  IosRemindersStore,
   formatDirectLlmEngineLabel,
   loadIosPairedMacName,
-  localStreamFrames,
   parseAlphaPairingUri,
   saveIosPairedMacName,
   type AppleFoundationModelPlugin,
@@ -17,9 +12,10 @@ import {
   type ElizaLocalLlmPlugin,
   type ElizaLocalLlmStatusResponse,
 } from "../src/platform/index.vibe";
+import { doneEvent, foundationText, framesAbortedOnceStarted, freshIosStores, nativeListeners, nativeStreamStart, readyLocalModel, sseEvents, type StreamDone } from "./fakes/ios.ts";
 
 function createFakeFoundationModel(calls: string[]): AppleFoundationModelPlugin {
-  const listeners = new Map<string, Set<(payload: Record<string, unknown>) => void>>();
+  const { emit, addListener } = nativeListeners();
   return {
     isAvailable: () => Promise.resolve({
       available: true,
@@ -28,18 +24,10 @@ function createFakeFoundationModel(calls: string[]): AppleFoundationModelPlugin 
     }),
     generate: (options) => {
       calls.push(`afm.generate:${options.prompt}`);
-      return Promise.resolve({
-        text: "Fallback reply from Alpha on-device.",
-        engine: "Apple FoundationModels (On-Device)",
-        available: true,
-        finishReason: "stop",
-      });
+      return foundationText("Fallback reply from Alpha on-device.");
     },
     generateStream: (options) => {
       calls.push(`afm.stream:${options.prompt}`);
-      const emit = (event: string, payload: Record<string, unknown>) => {
-        for (const fn of listeners.get(event) ?? []) fn(payload);
-      };
       emit("streamDelta", { id: options.id, delta: "Apple ", text: "Apple " });
       emit("streamDelta", { id: options.id, delta: "Intelligence reply.", text: "Apple Intelligence reply." });
       emit("streamDone", { id: options.id, text: "Apple Intelligence reply.", available: true, finishReason: "stop" });
@@ -50,17 +38,42 @@ function createFakeFoundationModel(calls: string[]): AppleFoundationModelPlugin 
       calls.push("afm.embed");
       return Promise.resolve({ vector: [0.1, 0.2, 0.3] });
     },
-    addListener: (eventName, listener) => {
-      const set = listeners.get(eventName) ?? new Set();
-      set.add(listener);
-      listeners.set(eventName, set);
-      return Promise.resolve({
-        remove: () => {
-          set.delete(listener);
-          return Promise.resolve();
-        },
-      });
-    },
+    addListener,
+  };
+}
+
+interface StreamScript {
+  readonly calls: string[];
+  readonly capturedSystems?: string[];
+  readonly abortedStreamIds?: string[];
+  readonly emitError?: boolean;
+  readonly hangUntilAbort?: { onStart?: (streamId: string) => void };
+}
+
+function scriptedStream(
+  script: StreamScript,
+  emit: (event: string, payload: Record<string, unknown>) => void,
+  req: { readonly streamId: string; readonly systemPrompt?: string },
+  native: { readonly tag: string; readonly partial: string; readonly error: string },
+  reply: () => void,
+): Promise<{ readonly streamId: string; readonly started: boolean }> {
+  script.calls.push(`${native.tag}.stream:${req.streamId}`);
+  if (req.systemPrompt) script.capturedSystems?.push(req.systemPrompt);
+  if (script.hangUntilAbort) {
+    emit("streamDelta", { streamId: req.streamId, delta: native.partial, text: native.partial });
+    script.hangUntilAbort.onStart?.(req.streamId);
+  } else if (script.emitError) {
+    emit("streamError", { streamId: req.streamId, error: native.error });
+  } else {
+    reply();
+  }
+  return Promise.resolve({ streamId: req.streamId, started: true });
+}
+
+function abortedInto(script: StreamScript): (options: { readonly streamId: string }) => Promise<{ readonly aborted: boolean }> {
+  return ({ streamId }) => {
+    script.abortedStreamIds?.push(streamId);
+    return Promise.resolve({ aborted: true });
   };
 }
 
@@ -74,10 +87,7 @@ function createFakeLocalLlm(options: {
   readonly toolCallsOnFirstStep?: ReadonlyArray<Record<string, unknown>>;
   readonly embedVector?: readonly number[];
 }): ElizaLocalLlmPlugin {
-  const listeners = new Map<string, Set<(payload: Record<string, unknown>) => void>>();
-  const emit = (event: string, payload: Record<string, unknown>) => {
-    for (const fn of listeners.get(event) ?? []) fn(payload);
-  };
+  const { emit, addListener } = nativeListeners();
   let stepCount = 0;
   return {
     getCatalog: () => Promise.resolve({
@@ -107,19 +117,8 @@ function createFakeLocalLlm(options: {
     activateModel: ({ modelId }) => Promise.resolve({ ok: true, modelId, state: "ready" }),
     unloadModel: () => Promise.resolve({ ok: true }),
     deleteModel: () => Promise.resolve({ ok: true }),
-    generateStream: (req) => {
+    generateStream: (req) => scriptedStream(options, emit, req, { tag: "gguf", partial: "Metal partial ", error: "Metal context lost" }, () => {
       stepCount += 1;
-      options.calls.push(`gguf.stream:${req.streamId}`);
-      if (req.systemPrompt) options.capturedSystems?.push(req.systemPrompt);
-      if (options.hangUntilAbort) {
-        emit("streamDelta", { streamId: req.streamId, delta: "Metal partial ", text: "Metal partial " });
-        options.hangUntilAbort.onStart?.(req.streamId);
-        return Promise.resolve({ streamId: req.streamId, started: true });
-      }
-      if (options.emitError) {
-        emit("streamError", { streamId: req.streamId, error: "Metal context lost" });
-        return Promise.resolve({ streamId: req.streamId, started: true });
-      }
       if (stepCount === 1 && options.toolCallsOnFirstStep && options.toolCallsOnFirstStep.length > 0) {
         emit("streamDone", {
           streamId: req.streamId,
@@ -129,7 +128,7 @@ function createFakeLocalLlm(options: {
           finishReason: "tool_calls",
           aborted: false,
         });
-        return Promise.resolve({ streamId: req.streamId, started: true });
+        return;
       }
       emit("streamDelta", { streamId: req.streamId, delta: "Qwen ", text: "Qwen " });
       emit("streamDelta", { streamId: req.streamId, delta: "on Metal.", text: "Qwen on Metal." });
@@ -141,27 +140,13 @@ function createFakeLocalLlm(options: {
         finishReason: "stop",
         aborted: false,
       });
-      return Promise.resolve({ streamId: req.streamId, started: true });
-    },
-    abort: ({ streamId }) => {
-      options.abortedStreamIds?.push(streamId);
-      return Promise.resolve({ aborted: true });
-    },
+    }),
+    abort: abortedInto(options),
     embed: () => {
       options.calls.push("gguf.embed");
       return Promise.resolve({ vector: options.embedVector ?? [0.5, 0.5] });
     },
-    addListener: (eventName, listener) => {
-      const set = listeners.get(eventName) ?? new Set();
-      set.add(listener);
-      listeners.set(eventName, set);
-      return Promise.resolve({
-        remove: () => {
-          set.delete(listener);
-          return Promise.resolve();
-        },
-      });
-    },
+    addListener,
   };
 }
 
@@ -170,13 +155,7 @@ describe("iOS Local GGUF routing and Apple FoundationModels fallback", () => {
     const calls: string[] = [];
     const capturedSystems: string[] = [];
     const localLlm = createFakeLocalLlm({
-      status: {
-        engineAvailable: true,
-        activeModelId: "qwen3.5-4b-q4",
-        state: "ready",
-        loadingProgress: 1,
-        error: null,
-      },
+      status: readyLocalModel("qwen3.5-4b-q4"),
       calls,
       capturedSystems,
       toolCallsOnFirstStep: [
@@ -191,10 +170,7 @@ describe("iOS Local GGUF routing and Apple FoundationModels fallback", () => {
     const host = new IosElizaAgentHost({
       foundationModel: createFakeFoundationModel(calls),
       localLlm,
-      notes: new IosNotesStore(),
-      clock: new IosClockStore(),
-      reminders: new IosRemindersStore(),
-      conversations: new IosConversationStore(),
+      ...freshIosStores(),
     });
 
     const diag = await host.diagnostics();
@@ -225,16 +201,10 @@ describe("iOS Local GGUF routing and Apple FoundationModels fallback", () => {
     expect(capturedSystems[capturedSystems.length - 1]).toContain("Qwen 3.5 4B (Local Metal GGUF)");
     expect(capturedSystems[capturedSystems.length - 1]).not.toContain("Apple FoundationModels");
 
-    const events = chunks
-      .map((line) => line.replace(/^data:\s*/, "").trim())
-      .filter(Boolean)
-      .map((json) => JSON.parse(json) as Record<string, unknown>);
+    const events = sseEvents(chunks);
     expect(events.some((e) => e.type === "token" && e.text === "Qwen ")).toBe(true);
     expect(events.some((e) => e.type === "token" && e.text === "on Metal.")).toBe(true);
-    const done = events.find((e) => e.type === "done") as {
-      readonly fullText: string;
-      readonly actionResults: ReadonlyArray<{ readonly action: string; readonly data: { readonly toolCallId: string } }>;
-    };
+    const done = doneEvent<StreamDone<{ readonly toolCallId: string }>>(events);
     expect(done.fullText).toBe("Qwen on Metal.");
     expect(done.actionResults).toHaveLength(1);
     expect(done.actionResults[0]?.action).toBe("CLOCK_STATE");
@@ -250,20 +220,11 @@ describe("iOS Local GGUF routing and Apple FoundationModels fallback", () => {
     const hostPreferBge = new IosElizaAgentHost({
       foundationModel: createFakeFoundationModel(callsBoth),
       localLlm: createFakeLocalLlm({
-        status: {
-          engineAvailable: true,
-          activeModelId: "gemma-4-e2b-it-q4",
-          state: "ready",
-          loadingProgress: 1,
-          error: null,
-        },
+        status: readyLocalModel("gemma-4-e2b-it-q4"),
         calls: callsBoth,
         embedVector: bgeVector,
       }),
-      notes: new IosNotesStore(),
-      clock: new IosClockStore(),
-      reminders: new IosRemindersStore(),
-      conversations: new IosConversationStore(),
+      ...freshIosStores(),
     });
 
     const rtBge = await hostPreferBge.ensureRuntime();
@@ -286,10 +247,7 @@ describe("iOS Local GGUF routing and Apple FoundationModels fallback", () => {
         calls: callsFallback,
         embedVector: [],
       }),
-      notes: new IosNotesStore(),
-      clock: new IosClockStore(),
-      reminders: new IosRemindersStore(),
-      conversations: new IosConversationStore(),
+      ...freshIosStores(),
     });
 
     const rtNl = await hostFallbackNl.ensureRuntime();
@@ -302,60 +260,24 @@ describe("iOS Local GGUF routing and Apple FoundationModels fallback", () => {
   it("propagates AbortSignal to ElizaLocalLlm.abort during active Metal streaming", async () => {
     const calls: string[] = [];
     const abortedStreamIds: string[] = [];
-    let startedStreamId: string | undefined;
-    let resolveStarted: (() => void) | undefined;
-    const streamStarted = new Promise<void>((resolve) => { resolveStarted = resolve; });
+    const start = nativeStreamStart();
 
     const localLlm = createFakeLocalLlm({
-      status: {
-        engineAvailable: true,
-        activeModelId: "gemma-4-e2b-it-q4",
-        state: "ready",
-        loadingProgress: 1,
-        error: null,
-      },
+      status: readyLocalModel("gemma-4-e2b-it-q4"),
       calls,
       abortedStreamIds,
-      hangUntilAbort: {
-        onStart: (streamId) => {
-          startedStreamId = streamId;
-          resolveStarted?.();
-        },
-      },
+      hangUntilAbort: { onStart: start.onStart },
     });
     const host = new IosElizaAgentHost({
       foundationModel: createFakeFoundationModel(calls),
       localLlm,
-      notes: new IosNotesStore(),
-      clock: new IosClockStore(),
-      reminders: new IosRemindersStore(),
-      conversations: new IosConversationStore(),
+      ...freshIosStores(),
     });
 
-    const controller = new AbortController();
-    const frames: Array<{ readonly kind: string }> = [];
-    const iterable = localStreamFrames(
-      host,
-      {
-        method: "POST",
-        path: "/api/conversations/conv-gguf-abort/messages/stream",
-        body: { text: "Write a very long poem" },
-      },
-      controller.signal,
-    );
+    const frames = await framesAbortedOnceStarted(host, "/api/conversations/conv-gguf-abort/messages/stream", "Write a very long poem", start.started);
 
-    const consume = (async () => {
-      for await (const frame of iterable) {
-        frames.push({ kind: frame.kind });
-      }
-    })();
-
-    await streamStarted;
-    controller.abort();
-    await consume;
-
-    expect(startedStreamId).toBeTruthy();
-    expect(abortedStreamIds).toEqual([startedStreamId]);
+    expect(start.streamId()).toBeTruthy();
+    expect(abortedStreamIds).toEqual([start.streamId()]);
     expect(frames[0]?.kind).toBe("head");
     expect(frames[frames.length - 1]?.kind).toBe("end");
     expect(calls.some((entry) => entry.startsWith("afm."))).toBe(false);
@@ -375,10 +297,7 @@ describe("iOS Local GGUF routing and Apple FoundationModels fallback", () => {
         },
         calls: callsNoActive,
       }),
-      notes: new IosNotesStore(),
-      clock: new IosClockStore(),
-      reminders: new IosRemindersStore(),
-      conversations: new IosConversationStore(),
+      ...freshIosStores(),
     });
 
     const diagNoActive = await hostNoActive.diagnostics();
@@ -410,10 +329,7 @@ describe("iOS Local GGUF routing and Apple FoundationModels fallback", () => {
         },
         calls: callsUnavailable,
       }),
-      notes: new IosNotesStore(),
-      clock: new IosClockStore(),
-      reminders: new IosRemindersStore(),
-      conversations: new IosConversationStore(),
+      ...freshIosStores(),
     });
 
     const replyUnavailable = await hostUnavailable.request({
@@ -428,20 +344,11 @@ describe("iOS Local GGUF routing and Apple FoundationModels fallback", () => {
     const hostStreamError = new IosElizaAgentHost({
       foundationModel: createFakeFoundationModel(callsStreamError),
       localLlm: createFakeLocalLlm({
-        status: {
-          engineAvailable: true,
-          activeModelId: "qwen3.5-4b-q4",
-          state: "ready",
-          loadingProgress: 1,
-          error: null,
-        },
+        status: readyLocalModel("qwen3.5-4b-q4"),
         calls: callsStreamError,
         emitError: true,
       }),
-      notes: new IosNotesStore(),
-      clock: new IosClockStore(),
-      reminders: new IosRemindersStore(),
-      conversations: new IosConversationStore(),
+      ...freshIosStores(),
     });
 
     const replyAfterError = await hostStreamError.request({
@@ -527,10 +434,7 @@ function createFakeDirectLlm(options: {
   readonly emitError?: boolean;
   readonly hangUntilAbort?: { onStart?: (streamId: string) => void };
 }): ElizaDirectLlmPlugin {
-  const listeners = new Map<string, Set<(payload: Record<string, unknown>) => void>>();
-  const emit = (event: string, payload: Record<string, unknown>) => {
-    for (const fn of listeners.get(event) ?? []) fn(payload);
-  };
+  const { emit, addListener } = nativeListeners();
   return {
     getConfig: () => Promise.resolve(options.config),
     saveConfig: () => Promise.resolve({ ok: true, config: options.config }),
@@ -539,18 +443,7 @@ function createFakeDirectLlm(options: {
       config: { ...options.config, enabled: false, configured: false, maskedKey: "" },
     }),
     testConnection: () => Promise.resolve({ ok: true, latencyMs: 42, models: [options.config.model] }),
-    generateStream: (req) => {
-      options.calls.push(`direct.stream:${req.streamId}`);
-      if (req.systemPrompt) options.capturedSystems?.push(req.systemPrompt);
-      if (options.hangUntilAbort) {
-        emit("streamDelta", { streamId: req.streamId, delta: "Cerebras partial ", text: "Cerebras partial " });
-        options.hangUntilAbort.onStart?.(req.streamId);
-        return Promise.resolve({ streamId: req.streamId, started: true });
-      }
-      if (options.emitError) {
-        emit("streamError", { streamId: req.streamId, error: "Upstream 429 rate limited" });
-        return Promise.resolve({ streamId: req.streamId, started: true });
-      }
+    generateStream: (req) => scriptedStream(options, emit, req, { tag: "direct", partial: "Cerebras partial ", error: "Upstream 429 rate limited" }, () => {
       emit("streamDelta", { streamId: req.streamId, delta: "Cerebras ", text: "Cerebras " });
       emit("streamDelta", { streamId: req.streamId, delta: "fast reply.", text: "Cerebras fast reply." });
       emit("streamDone", {
@@ -559,23 +452,9 @@ function createFakeDirectLlm(options: {
         toolCalls: [],
         finishReason: "stop",
       });
-      return Promise.resolve({ streamId: req.streamId, started: true });
-    },
-    abort: ({ streamId }) => {
-      options.abortedStreamIds?.push(streamId);
-      return Promise.resolve({ aborted: true });
-    },
-    addListener: (eventName, listener) => {
-      const set = listeners.get(eventName) ?? new Set();
-      set.add(listener);
-      listeners.set(eventName, set);
-      return Promise.resolve({
-        remove: () => {
-          set.delete(listener);
-          return Promise.resolve();
-        },
-      });
-    },
+    }),
+    abort: abortedInto(options),
+    addListener,
   };
 }
 
@@ -600,23 +479,14 @@ describe("iOS Direct-Key LLM priority, abort propagation, and fallback", () => {
       capturedSystems,
     });
     const localLlm = createFakeLocalLlm({
-      status: {
-        engineAvailable: true,
-        activeModelId: "qwen3.5-4b-q4",
-        state: "ready",
-        loadingProgress: 1,
-        error: null,
-      },
+      status: readyLocalModel("qwen3.5-4b-q4"),
       calls,
     });
     const host = new IosElizaAgentHost({
       directLlm,
       localLlm,
       foundationModel: createFakeFoundationModel(calls),
-      notes: new IosNotesStore(),
-      clock: new IosClockStore(),
-      reminders: new IosRemindersStore(),
-      conversations: new IosConversationStore(),
+      ...freshIosStores(),
     });
 
     const diag = await host.diagnostics();
@@ -655,9 +525,7 @@ describe("iOS Direct-Key LLM priority, abort propagation, and fallback", () => {
   it("propagates AbortSignal to ElizaDirectLlm.abort during active Direct-Key streaming", async () => {
     const calls: string[] = [];
     const abortedStreamIds: string[] = [];
-    let startedStreamId: string | undefined;
-    let resolveStarted: (() => void) | undefined;
-    const streamStarted = new Promise<void>((resolve) => { resolveStarted = resolve; });
+    const start = nativeStreamStart();
 
     const directLlm = createFakeDirectLlm({
       config: {
@@ -670,56 +538,22 @@ describe("iOS Direct-Key LLM priority, abort propagation, and fallback", () => {
       },
       calls,
       abortedStreamIds,
-      hangUntilAbort: {
-        onStart: (streamId) => {
-          startedStreamId = streamId;
-          resolveStarted?.();
-        },
-      },
+      hangUntilAbort: { onStart: start.onStart },
     });
     const host = new IosElizaAgentHost({
       directLlm,
       localLlm: createFakeLocalLlm({
-        status: {
-          engineAvailable: true,
-          activeModelId: "qwen3.5-4b-q4",
-          state: "ready",
-          loadingProgress: 1,
-          error: null,
-        },
+        status: readyLocalModel("qwen3.5-4b-q4"),
         calls,
       }),
       foundationModel: createFakeFoundationModel(calls),
-      notes: new IosNotesStore(),
-      clock: new IosClockStore(),
-      reminders: new IosRemindersStore(),
-      conversations: new IosConversationStore(),
+      ...freshIosStores(),
     });
 
-    const controller = new AbortController();
-    const frames: Array<{ readonly kind: string }> = [];
-    const iterable = localStreamFrames(
-      host,
-      {
-        method: "POST",
-        path: "/api/conversations/conv-direct-abort/messages/stream",
-        body: { text: "Write an essay" },
-      },
-      controller.signal,
-    );
+    const frames = await framesAbortedOnceStarted(host, "/api/conversations/conv-direct-abort/messages/stream", "Write an essay", start.started);
 
-    const consume = (async () => {
-      for await (const frame of iterable) {
-        frames.push({ kind: frame.kind });
-      }
-    })();
-
-    await streamStarted;
-    controller.abort();
-    await consume;
-
-    expect(startedStreamId).toMatch(/^direct-/);
-    expect(abortedStreamIds).toEqual([startedStreamId]);
+    expect(start.streamId()).toMatch(/^direct-/);
+    expect(abortedStreamIds).toEqual([start.streamId()]);
     expect(frames[0]?.kind).toBe("head");
     expect(frames[frames.length - 1]?.kind).toBe("end");
     expect(calls.some((entry) => entry.startsWith("gguf.stream:"))).toBe(false);
@@ -741,20 +575,11 @@ describe("iOS Direct-Key LLM priority, abort propagation, and fallback", () => {
         calls: callsDisabled,
       }),
       localLlm: createFakeLocalLlm({
-        status: {
-          engineAvailable: true,
-          activeModelId: "qwen3.5-4b-q4",
-          state: "ready",
-          loadingProgress: 1,
-          error: null,
-        },
+        status: readyLocalModel("qwen3.5-4b-q4"),
         calls: callsDisabled,
       }),
       foundationModel: createFakeFoundationModel(callsDisabled),
-      notes: new IosNotesStore(),
-      clock: new IosClockStore(),
-      reminders: new IosRemindersStore(),
-      conversations: new IosConversationStore(),
+      ...freshIosStores(),
     });
 
     const diagDisabled = await hostDisabled.diagnostics();
@@ -782,10 +607,7 @@ describe("iOS Direct-Key LLM priority, abort propagation, and fallback", () => {
         calls: callsUnconfigured,
       }),
       foundationModel: createFakeFoundationModel(callsUnconfigured),
-      notes: new IosNotesStore(),
-      clock: new IosClockStore(),
-      reminders: new IosRemindersStore(),
-      conversations: new IosConversationStore(),
+      ...freshIosStores(),
     });
 
     const diagUnconfigured = await hostUnconfigured.diagnostics();
@@ -813,10 +635,7 @@ describe("iOS Direct-Key LLM priority, abort propagation, and fallback", () => {
         emitError: true,
       }),
       foundationModel: createFakeFoundationModel(callsError),
-      notes: new IosNotesStore(),
-      clock: new IosClockStore(),
-      reminders: new IosRemindersStore(),
-      conversations: new IosConversationStore(),
+      ...freshIosStores(),
     });
 
     const replyAfterError = await hostError.request({

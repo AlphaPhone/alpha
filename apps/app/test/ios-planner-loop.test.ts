@@ -14,15 +14,13 @@ import {
   isDomainRefreshEvent,
   isModelIdentityQuestion,
   parsePlannerToolCallsFromText,
-  type AppleFoundationModelPlugin,
   type ElizaDirectLlmConfig,
-  type ElizaDirectLlmPlugin,
   type ElizaLocalLlmPlugin,
   type ElizaNativeCalendarPlugin,
   type ElizaNativeNotificationsPlugin,
-  type ElizaNativeStorePlugin,
   type IosAgentLiveEvent,
 } from "../src/platform/index.vibe";
+import { directKeyBridge, type DirectStreamRequest, doneEvent, fakeNativeStore, foundationAnswer, foundationText, type FoundationToolRequest, freshIosStores, nativeListeners, sseEvents, type StreamDone, streamedTokens, toolCallingFoundation } from "./fakes/ios.ts";
 
 interface ScriptedLocalStep {
   readonly deltas?: readonly string[];
@@ -43,10 +41,7 @@ function createScriptedLocalLlm(options: {
   readonly captured: CapturedLocalRequest[];
   readonly embedVector?: readonly number[];
 }): ElizaLocalLlmPlugin {
-  const listeners = new Map<string, Set<(payload: Record<string, unknown>) => void>>();
-  const emit = (event: string, payload: Record<string, unknown>) => {
-    for (const fn of listeners.get(event) ?? []) fn(payload);
-  };
+  const { emit, addListener } = nativeListeners();
   let index = 0;
   return {
     getCatalog: () => Promise.resolve({
@@ -94,40 +89,8 @@ function createScriptedLocalLlm(options: {
     },
     abort: () => Promise.resolve({ aborted: true }),
     embed: () => Promise.resolve({ vector: options.embedVector ?? [0.2, 0.4, 0.6, 0.8] }),
-    addListener: (eventName, listener) => {
-      const set = listeners.get(eventName) ?? new Set();
-      set.add(listener);
-      listeners.set(eventName, set);
-      return Promise.resolve({
-        remove: () => {
-          set.delete(listener);
-          return Promise.resolve();
-        },
-      });
-    },
+    addListener,
   };
-}
-
-function createFakeNativeStore(initial: Record<string, string> = {}): {
-  readonly bridge: ElizaNativeStorePlugin;
-  readonly data: Map<string, string>;
-  readonly sets: Array<{ readonly key: string; readonly value: string }>;
-} {
-  const data = new Map<string, string>(Object.entries(initial));
-  const sets: Array<{ readonly key: string; readonly value: string }> = [];
-  const bridge: ElizaNativeStorePlugin = {
-    get: ({ key }) => Promise.resolve({ value: data.get(key) ?? null }),
-    set: ({ key, value }) => {
-      data.set(key, value);
-      sets.push({ key, value });
-      return Promise.resolve({ ok: true });
-    },
-    remove: ({ key }) => {
-      data.delete(key);
-      return Promise.resolve({ ok: true });
-    },
-  };
-  return { bridge, data, sets };
 }
 
 describe("iOS ElizaOS multi-step tool-calling planner loop and native bridges", () => {
@@ -152,10 +115,7 @@ describe("iOS ElizaOS multi-step tool-calling planner loop and native bridges", 
 
     const host = new IosElizaAgentHost({
       localLlm,
-      notes: new IosNotesStore(),
-      clock: new IosClockStore(),
-      reminders: new IosRemindersStore(),
-      conversations: new IosConversationStore(),
+      ...freshIosStores(),
     });
 
     const chunks: string[] = [];
@@ -182,21 +142,12 @@ describe("iOS ElizaOS multi-step tool-calling planner loop and native bridges", 
     expect(captured[0]?.tools?.some((t) => t.name === "VIEWS")).toBe(true);
     expect(captured[1]?.messages?.some((m) => m.role === "tool" && m.name === "VIEWS" && m.content.includes("Opening Notes."))).toBe(true);
 
-    const events = chunks
-      .map((line) => line.replace(/^data:\s*/, "").trim())
-      .filter(Boolean)
-      .map((json) => JSON.parse(json) as Record<string, unknown>);
-    const tokenEvents = events.filter((e) => e.type === "token");
-    expect(tokenEvents.map((e) => e.text).join("")).toBe("I've opened Notes for you.");
-    expect(tokenEvents.some((e) => String(e.text).includes("<tool_call>"))).toBe(false);
+    const events = sseEvents(chunks);
+    const tokens = streamedTokens(events);
+    expect(tokens.join("")).toBe("I've opened Notes for you.");
+    expect(tokens.some((text) => text.includes("<tool_call>"))).toBe(false);
 
-    const done = events.find((e) => e.type === "done") as {
-      readonly fullText: string;
-      readonly actionResults: ReadonlyArray<{
-        readonly action: string;
-        readonly data: { readonly values: { readonly navigationBinding: { readonly viewId: string; readonly clientId: string } } };
-      }>;
-    };
+    const done = doneEvent<StreamDone<{ readonly values: { readonly navigationBinding: { readonly viewId: string; readonly clientId: string } } }>>(events);
     expect(done.fullText).toBe("I've opened Notes for you.");
     expect(done.actionResults).toHaveLength(1);
     expect(done.actionResults[0]?.action).toBe("VIEWS");
@@ -256,10 +207,7 @@ describe("iOS ElizaOS multi-step tool-calling planner loop and native bridges", 
         },
         askMemory: () => Promise.resolve({ answer: "Zara $189" }),
       },
-      notes: new IosNotesStore(),
-      clock: new IosClockStore(),
-      reminders: new IosRemindersStore(),
-      conversations: new IosConversationStore(),
+      ...freshIosStores(),
     });
 
     const res = await host.request({
@@ -325,10 +273,7 @@ describe("iOS ElizaOS multi-step tool-calling planner loop and native bridges", 
 
     const host = new IosElizaAgentHost({
       localLlm,
-      notes: new IosNotesStore(),
-      clock: new IosClockStore(),
-      reminders: new IosRemindersStore(),
-      conversations: new IosConversationStore(),
+      ...freshIosStores(),
     });
 
     const res = await host.request({
@@ -346,24 +291,9 @@ describe("iOS ElizaOS multi-step tool-calling planner loop and native bridges", 
   });
 
   it("executes Apple FoundationModels generateWithTools end-to-end with dynamic system prompt and tool round-trip", async () => {
-    const toolCallsCaptured: Array<{
-      readonly systemPrompt?: string;
-      readonly messages: ReadonlyArray<{ readonly role: string; readonly content: string; readonly name?: string }>;
-      readonly tools: ReadonlyArray<{ readonly name: string }>;
-    }> = [];
+    const toolCallsCaptured: FoundationToolRequest[] = [];
 
-    const foundationWithTools: AppleFoundationModelPlugin = {
-      isAvailable: () => Promise.resolve({
-        available: true,
-        engine: "Apple FoundationModels (On-Device)",
-        modelId: "apple-foundation-models",
-      }),
-      generate: () => Promise.resolve({
-        text: "unused",
-        engine: "Apple FoundationModels (On-Device)",
-        available: true,
-        finishReason: "stop",
-      }),
+    const foundationWithTools = toolCallingFoundation({
       generateWithTools: (options) => {
         toolCallsCaptured.push({
           systemPrompt: options.systemPrompt,
@@ -372,34 +302,16 @@ describe("iOS ElizaOS multi-step tool-calling planner loop and native bridges", 
         });
         const hasToolMsg = options.messages.some((m) => m.role === "tool" && m.name === "NOTES_CREATE");
         if (!hasToolMsg) {
-          return Promise.resolve({
-            text: "",
-            toolCalls: [{ id: "afm-call-1", name: "NOTES_CREATE", argumentsJSON: JSON.stringify({ title: "Groceries", body: "Matcha and lemons", color: "green" }) }],
-            engine: "Apple FoundationModels (On-Device)",
-            available: true,
-            finishReason: "tool_calls",
-          });
+          return foundationAnswer("", "tool_calls", [{ id: "afm-call-1", name: "NOTES_CREATE", argumentsJSON: JSON.stringify({ title: "Groceries", body: "Matcha and lemons", color: "green" }) }]);
         }
-        return Promise.resolve({
-          text: "I saved your Groceries note.",
-          toolCalls: [],
-          engine: "Apple FoundationModels (On-Device)",
-          available: true,
-          finishReason: "stop",
-        });
+        return foundationAnswer("I saved your Groceries note.", "stop");
       },
-      generateStream: () => Promise.resolve({ id: "unused", started: false }),
-      abort: () => Promise.resolve({ aborted: true }),
       embed: () => Promise.resolve({ vector: [0.3, 0.6, 0.9] }),
-      addListener: () => Promise.resolve({ remove: () => Promise.resolve() }),
-    };
+    });
 
     const host = new IosElizaAgentHost({
       foundationModel: foundationWithTools,
-      notes: new IosNotesStore(),
-      clock: new IosClockStore(),
-      reminders: new IosRemindersStore(),
-      conversations: new IosConversationStore(),
+      ...freshIosStores(),
     });
 
     const sseChunks: string[] = [];
@@ -464,7 +376,7 @@ describe("iOS ElizaOS multi-step tool-calling planner loop and native bridges", 
       trash: [],
       revision: 3,
     });
-    const fakeSql = createFakeNativeStore({
+    const fakeSql = fakeNativeStore({
       "alpha.ios.eliza.v1.notes": initialNotesPayload,
     });
 
@@ -487,7 +399,7 @@ describe("iOS ElizaOS multi-step tool-calling planner loop and native bridges", 
     expect(fakeSql.data.get("alpha.ios.eliza.v1.clock")).toContain("Tea");
     expect(fakeSql.data.get("alpha.ios.eliza.v1.conversations")).toContain("Hi SQLite");
 
-    const emptySql = createFakeNativeStore();
+    const emptySql = fakeNativeStore();
     const prePopulatedNotes = new IosNotesStore();
     prePopulatedNotes.interact("create-note", { title: "Local Before Migration", body: "Migrate me" });
     const migration = await hydrateFromNativeStore({ notes: prePopulatedNotes }, emptySql.bridge);
@@ -570,10 +482,7 @@ describe("iOS ElizaOS multi-step tool-calling planner loop and native bridges", 
       localLlm,
       notifications,
       calendar,
-      notes: new IosNotesStore(),
-      clock: new IosClockStore(),
-      reminders: new IosRemindersStore(),
-      conversations: new IosConversationStore(),
+      ...freshIosStores(),
     });
 
     const turnRes = await host.request({
@@ -686,27 +595,13 @@ describe("iOS ElizaOS multi-step tool-calling planner loop and native bridges", 
   });
 
   it("retries context_limit on Step 0 WITH tools intact and trimmed history, and satisfies assistant.vibe VIEWS navigationBinding", async () => {
-    const toolStepRequests: Array<{
-      readonly systemPrompt?: string;
-      readonly messages: ReadonlyArray<{ readonly role: string; readonly content: string; readonly name?: string }>;
-      readonly tools: ReadonlyArray<{ readonly name: string }>;
-    }> = [];
+    const toolStepRequests: FoundationToolRequest[] = [];
     let generateFallbackCalls = 0;
 
-    const contextLimitRecoveringModel: AppleFoundationModelPlugin = {
-      isAvailable: () => Promise.resolve({
-        available: true,
-        engine: "Apple FoundationModels (On-Device)",
-        modelId: "apple-foundation-models",
-      }),
+    const contextLimitRecoveringModel = toolCallingFoundation({
       generate: () => {
         generateFallbackCalls += 1;
-        return Promise.resolve({
-          text: "Should not strip tools on context_limit.",
-          engine: "Apple FoundationModels (On-Device)",
-          available: true,
-          finishReason: "stop",
-        });
+        return foundationText("Should not strip tools on context_limit.");
       },
       generateWithTools: (options) => {
         toolStepRequests.push({
@@ -715,27 +610,11 @@ describe("iOS ElizaOS multi-step tool-calling planner loop and native bridges", 
           tools: options.tools,
         });
         if (toolStepRequests.length === 1) {
-          return Promise.resolve({
-            text: "",
-            toolCalls: [],
-            engine: "Apple FoundationModels (On-Device)",
-            available: true,
-            finishReason: "context_limit",
-          });
+          return foundationAnswer("", "context_limit");
         }
-        return Promise.resolve({
-          text: "",
-          toolCalls: [{ id: "afm-nav-home", name: "VIEWS", argumentsJSON: JSON.stringify({ viewId: "home" }) }],
-          engine: "Apple FoundationModels (On-Device)",
-          available: true,
-          finishReason: "tool_calls",
-        });
+        return foundationAnswer("", "tool_calls", [{ id: "afm-nav-home", name: "VIEWS", argumentsJSON: JSON.stringify({ viewId: "home" }) }]);
       },
-      generateStream: () => Promise.resolve({ id: "unused", started: false }),
-      abort: () => Promise.resolve({ aborted: true }),
-      embed: () => Promise.resolve({ vector: [0.1, 0.2] }),
-      addListener: () => Promise.resolve({ remove: () => Promise.resolve() }),
-    };
+    });
 
     const conversations = new IosConversationStore();
     const longFiller = "x".repeat(360);
@@ -785,14 +664,8 @@ describe("iOS ElizaOS multi-step tool-calling planner loop and native bridges", 
     expect(toolStepRequests[1]?.tools.length).toBe(toolStepRequests[0]?.tools.length);
     expect(toolStepRequests[1]?.tools.some((t) => t.name === "VIEWS")).toBe(true);
 
-    const events = sseChunks
-      .map((line) => line.replace(/^data:\s*/, "").trim())
-      .filter(Boolean)
-      .map((json) => JSON.parse(json) as Record<string, unknown>);
-    const done = events.find((e) => e.type === "done") as {
-      readonly fullText: string;
-      readonly actionResults: ReadonlyArray<{ readonly action: string; readonly data: unknown }>;
-    };
+    const events = sseEvents(sseChunks);
+    const done = doneEvent<StreamDone>(events);
     expect(done.fullText).toBe("Going Home.");
 
     const handoff = preparedIn(done.actionResults, "renderer-assistant-vibe");
@@ -811,43 +684,20 @@ describe("iOS ElizaOS multi-step tool-calling planner loop and native bridges", 
     const toolCalls: number[] = [];
     const plainPrompts: Array<{ readonly systemPrompt?: string; readonly prompt: string }> = [];
 
-    const guardrailModel: AppleFoundationModelPlugin = {
-      isAvailable: () => Promise.resolve({
-        available: true,
-        engine: "Apple FoundationModels (On-Device)",
-        modelId: "apple-foundation-models",
-      }),
+    const guardrailModel = toolCallingFoundation({
       generate: (options) => {
         plainPrompts.push({ systemPrompt: options.systemPrompt, prompt: options.prompt });
-        return Promise.resolve({
-          text: "Clean guardrail recovery reply.",
-          engine: "Apple FoundationModels (On-Device)",
-          available: true,
-          finishReason: "stop",
-        });
+        return foundationText("Clean guardrail recovery reply.");
       },
       generateWithTools: (options) => {
         toolCalls.push(options.tools.length);
-        return Promise.resolve({
-          text: "",
-          toolCalls: [],
-          engine: "Apple FoundationModels (On-Device)",
-          available: true,
-          finishReason: "guardrail",
-        });
+        return foundationAnswer("", "guardrail");
       },
-      generateStream: () => Promise.resolve({ id: "unused", started: false }),
-      abort: () => Promise.resolve({ aborted: true }),
-      embed: () => Promise.resolve({ vector: [0.1, 0.2] }),
-      addListener: () => Promise.resolve({ remove: () => Promise.resolve() }),
-    };
+    });
 
     const host = new IosElizaAgentHost({
       foundationModel: guardrailModel,
-      notes: new IosNotesStore(),
-      clock: new IosClockStore(),
-      reminders: new IosRemindersStore(),
-      conversations: new IosConversationStore(),
+      ...freshIosStores(),
     });
 
     const res = await host.request({
@@ -871,47 +721,19 @@ describe("iOS ElizaOS multi-step tool-calling planner loop and native bridges", 
     ];
     let mutationTurn = 0;
 
-    const foundationMutationModel: AppleFoundationModelPlugin = {
-      isAvailable: () => Promise.resolve({
-        available: true,
-        engine: "Apple FoundationModels (On-Device)",
-        modelId: "apple-foundation-models",
-      }),
-      generate: () => Promise.resolve({
-        text: "",
-        engine: "Apple FoundationModels (On-Device)",
-        available: true,
-        finishReason: "error",
-      }),
+    const foundationMutationModel = toolCallingFoundation({
+      generate: () => foundationText("", "error"),
       generateWithTools: (options) => {
         const hasToolMsg = options.messages.some((m) => m.role === "tool");
         if (!hasToolMsg) {
           const userMsg = options.messages[options.messages.length - 1]?.content ?? "";
           if (userMsg.includes("Milk")) {
-            return Promise.resolve({
-              text: "",
-              toolCalls: [{ id: "m-note", name: "NOTES_CREATE", argumentsJSON: JSON.stringify({ title: "Milk", body: "Oat milk" }) }],
-              engine: "Apple FoundationModels (On-Device)",
-              available: true,
-              finishReason: "tool_calls",
-            });
+            return foundationAnswer("", "tool_calls", [{ id: "m-note", name: "NOTES_CREATE", argumentsJSON: JSON.stringify({ title: "Milk", body: "Oat milk" }) }]);
           }
           if (userMsg.includes("package")) {
-            return Promise.resolve({
-              text: "",
-              toolCalls: [{ id: "m-rem", name: "REMINDERS_CREATE", argumentsJSON: JSON.stringify({ title: "Pick up package" }) }],
-              engine: "Apple FoundationModels (On-Device)",
-              available: true,
-              finishReason: "tool_calls",
-            });
+            return foundationAnswer("", "tool_calls", [{ id: "m-rem", name: "REMINDERS_CREATE", argumentsJSON: JSON.stringify({ title: "Pick up package" }) }]);
           }
-          return Promise.resolve({
-            text: "",
-            toolCalls: [{ id: "m-search", name: "MEMORY_GRAPH_SEARCH", argumentsJSON: JSON.stringify({ query: "Zara" }) }],
-            engine: "Apple FoundationModels (On-Device)",
-            available: true,
-            finishReason: "tool_calls",
-          });
+          return foundationAnswer("", "tool_calls", [{ id: "m-search", name: "MEMORY_GRAPH_SEARCH", argumentsJSON: JSON.stringify({ query: "Zara" }) }]);
         }
         if (options.messages.some((m) => m.role === "tool" && m.name === "MEMORY_GRAPH_SEARCH")) {
           if (!options.messages.some((m) => m.role === "tool" && m.name === "REMINDERS_CREATE")) {
@@ -926,13 +748,7 @@ describe("iOS ElizaOS multi-step tool-calling planner loop and native bridges", 
               finishReason: "tool_calls",
             });
           }
-          return Promise.resolve({
-            text: "Found your Zara receipt, created the return reminder, and opened Reminders.",
-            toolCalls: [],
-            engine: "Apple FoundationModels (On-Device)",
-            available: true,
-            finishReason: "stop",
-          });
+          return foundationAnswer("Found your Zara receipt, created the return reminder, and opened Reminders.", "stop");
         }
         const reply = step1Replies[mutationTurn] ?? { text: "", finishReason: "error" };
         mutationTurn += 1;
@@ -944,11 +760,7 @@ describe("iOS ElizaOS multi-step tool-calling planner loop and native bridges", 
           finishReason: reply.finishReason,
         });
       },
-      generateStream: () => Promise.resolve({ id: "unused", started: false }),
-      abort: () => Promise.resolve({ aborted: true }),
-      embed: () => Promise.resolve({ vector: [0.1, 0.2] }),
-      addListener: () => Promise.resolve({ remove: () => Promise.resolve() }),
-    };
+    });
 
     const host = new IosElizaAgentHost({
       foundationModel: foundationMutationModel,
@@ -957,10 +769,7 @@ describe("iOS ElizaOS multi-step tool-calling planner loop and native bridges", 
         getInsights: () => Promise.resolve({ totalCount: 1 }),
         askMemory: () => Promise.resolve({ answer: "$89" }),
       },
-      notes: new IosNotesStore(),
-      clock: new IosClockStore(),
-      reminders: new IosRemindersStore(),
-      conversations: new IosConversationStore(),
+      ...freshIosStores(),
     });
 
     const greetingStreamChunks: string[] = [];
@@ -972,10 +781,7 @@ describe("iOS ElizaOS multi-step tool-calling planner loop and native bridges", 
       },
       (chunk) => greetingStreamChunks.push(chunk),
     );
-    const greetingEvents = greetingStreamChunks
-      .map((line) => line.replace(/^data:\s*/, "").trim())
-      .filter(Boolean)
-      .map((json) => JSON.parse(json) as Record<string, unknown>);
+    const greetingEvents = sseEvents(greetingStreamChunks);
     expect(greetingEvents.some((e) => typeof e.text === "string" && e.text.includes("How can I help"))).toBe(false);
     const greetingDone = greetingEvents.find((e) => e.type === "done") as { readonly fullText: string };
     expect(greetingDone.fullText).toContain("Milk");
@@ -1011,23 +817,8 @@ describe("iOS ElizaOS multi-step tool-calling planner loop and native bridges", 
   });
 
   it("chains Direct-Key multi-step tool calls (MEMORY_GRAPH_SEARCH -> NOTES_CREATE + VIEWS) preserving assistant toolCalls, toolCallId, and 8-turn/400-char history", async () => {
-    interface CapturedDirectRequest {
-      readonly systemPrompt?: string;
-      readonly messages: ReadonlyArray<{
-        readonly role: string;
-        readonly content: string;
-        readonly name?: string;
-        readonly toolCallId?: string;
-        readonly toolCalls?: ReadonlyArray<{ readonly id: string; readonly name: string; readonly argumentsJSON: string }>;
-      }>;
-      readonly tools?: ReadonlyArray<Record<string, unknown>>;
-    }
-
-    const captured: CapturedDirectRequest[] = [];
-    const listeners = new Map<string, Set<(payload: Record<string, unknown>) => void>>();
-    const emit = (event: string, payload: Record<string, unknown>) => {
-      for (const fn of listeners.get(event) ?? []) fn(payload);
-    };
+    const captured: DirectStreamRequest[] = [];
+    const { emit, addListener } = nativeListeners();
     const config: ElizaDirectLlmConfig = {
       enabled: true,
       configured: true,
@@ -1038,11 +829,7 @@ describe("iOS ElizaOS multi-step tool-calling planner loop and native bridges", 
     };
 
     let step = 0;
-    const directLlm: ElizaDirectLlmPlugin = {
-      getConfig: () => Promise.resolve(config),
-      saveConfig: () => Promise.resolve({ ok: true, config }),
-      clearConfig: () => Promise.resolve({ ok: true, config: { ...config, enabled: false, configured: false, maskedKey: "" } }),
-      testConnection: () => Promise.resolve({ ok: true, latencyMs: 38, models: ["qwen-3.8-27b"] }),
+    const directLlm = directKeyBridge(config, 38, {
       generateStream: (req) => {
         captured.push({
           systemPrompt: req.systemPrompt,
@@ -1086,19 +873,8 @@ describe("iOS ElizaOS multi-step tool-calling planner loop and native bridges", 
         });
         return Promise.resolve({ streamId: req.streamId, started: true });
       },
-      abort: () => Promise.resolve({ aborted: true }),
-      addListener: (eventName, listener) => {
-        const set = listeners.get(eventName) ?? new Set();
-        set.add(listener);
-        listeners.set(eventName, set);
-        return Promise.resolve({
-          remove: () => {
-            set.delete(listener);
-            return Promise.resolve();
-          },
-        });
-      },
-    };
+      addListener,
+    });
 
     const conversations = new IosConversationStore();
     const longMsg = "a".repeat(320);
@@ -1167,18 +943,12 @@ describe("iOS ElizaOS multi-step tool-calling planner loop and native bridges", 
       .flatMap((m) => m.toolCalls ?? []);
     expect(step3ToolCalls.map((tc) => tc.name)).toEqual(["MEMORY_GRAPH_SEARCH", "NOTES_CREATE", "VIEWS"]);
 
-    const events = sseChunks
-      .map((line) => line.replace(/^data:\s*/, "").trim())
-      .filter(Boolean)
-      .map((json) => JSON.parse(json) as Record<string, unknown>);
-    const tokenEvents = events.filter((e) => e.type === "token");
-    expect(tokenEvents.map((e) => e.text).join("")).toBe("Saved your Tokyo Flight note and opened Notes.");
-    expect(tokenEvents.some((e) => String(e.text).includes("<tool_call>"))).toBe(false);
+    const events = sseEvents(sseChunks);
+    const tokens = streamedTokens(events);
+    expect(tokens.join("")).toBe("Saved your Tokyo Flight note and opened Notes.");
+    expect(tokens.some((text) => text.includes("<tool_call>"))).toBe(false);
 
-    const done = events.find((e) => e.type === "done") as {
-      readonly fullText: string;
-      readonly actionResults: ReadonlyArray<{ readonly action: string; readonly data: unknown }>;
-    };
+    const done = doneEvent<StreamDone>(events);
     expect(done.fullText).toBe("Saved your Tokyo Flight note and opened Notes.");
     expect(done.actionResults.map((r) => r.action)).toEqual([
       "MEMORY_GRAPH_SEARCH",
@@ -1190,22 +960,8 @@ describe("iOS ElizaOS multi-step tool-calling planner loop and native bridges", 
   });
 
   it("persists toolTrace on assistant turns and replays structured tool calls for Direct-Key and compact annotations for Apple FoundationModels", async () => {
-    interface CapturedDirectReq {
-      readonly systemPrompt?: string;
-      readonly messages: ReadonlyArray<{
-        readonly role: string;
-        readonly content: string;
-        readonly name?: string;
-        readonly toolCallId?: string;
-        readonly toolCalls?: ReadonlyArray<{ readonly id: string; readonly name: string; readonly argumentsJSON: string }>;
-      }>;
-    }
-
-    const capturedDirect: CapturedDirectReq[] = [];
-    const directListeners = new Map<string, Set<(payload: Record<string, unknown>) => void>>();
-    const emitDirect = (event: string, payload: Record<string, unknown>) => {
-      for (const fn of directListeners.get(event) ?? []) fn(payload);
-    };
+    const capturedDirect: DirectStreamRequest[] = [];
+    const { emit: emitDirect, addListener: addDirectListener } = nativeListeners();
     const directConfig: ElizaDirectLlmConfig = {
       enabled: true,
       configured: true,
@@ -1234,11 +990,7 @@ describe("iOS ElizaOS multi-step tool-calling planner loop and native bridges", 
     ];
     let directStepIdx = 0;
 
-    const directLlm: ElizaDirectLlmPlugin = {
-      getConfig: () => Promise.resolve(directConfig),
-      saveConfig: () => Promise.resolve({ ok: true, config: directConfig }),
-      clearConfig: () => Promise.resolve({ ok: true, config: { ...directConfig, enabled: false, configured: false, maskedKey: "" } }),
-      testConnection: () => Promise.resolve({ ok: true, latencyMs: 25, models: ["qwen-3.8-27b"] }),
+    const directLlm = directKeyBridge(directConfig, 25, {
       generateStream: (req) => {
         capturedDirect.push({ systemPrompt: req.systemPrompt, messages: req.messages });
         const step = scriptedDirectSteps[Math.min(directStepIdx, scriptedDirectSteps.length - 1)] ?? { text: "Done.", toolCalls: [] };
@@ -1251,21 +1003,10 @@ describe("iOS ElizaOS multi-step tool-calling planner loop and native bridges", 
         });
         return Promise.resolve({ streamId: req.streamId, started: true });
       },
-      abort: () => Promise.resolve({ aborted: true }),
-      addListener: (eventName, listener) => {
-        const set = directListeners.get(eventName) ?? new Set();
-        set.add(listener);
-        directListeners.set(eventName, set);
-        return Promise.resolve({
-          remove: () => {
-            set.delete(listener);
-            return Promise.resolve();
-          },
-        });
-      },
-    };
+      addListener: addDirectListener,
+    });
 
-    const fakeSql = createFakeNativeStore();
+    const fakeSql = fakeNativeStore();
     const conversations = new IosConversationStore(fakeSql.bridge);
     const host = new IosElizaAgentHost({
       directLlm,
@@ -1342,41 +1083,20 @@ describe("iOS ElizaOS multi-step tool-calling planner loop and native bridges", 
     expect(host.clock.snapshot().timers.some((t) => t.label === "Pasta" && t.durationMs === 300_000)).toBe(true);
 
     const afmCaptured: Array<ReadonlyArray<{ readonly role: string; readonly content: string }>> = [];
-    const afmModel: AppleFoundationModelPlugin = {
-      isAvailable: () => Promise.resolve({ available: true, engine: "Apple FoundationModels (On-Device)", modelId: "apple-foundation-models" }),
-      generate: () => Promise.resolve({ text: "unused", engine: "Apple FoundationModels (On-Device)", available: true, finishReason: "stop" }),
+    const afmModel = toolCallingFoundation({
       generateWithTools: (options) => {
         afmCaptured.push(options.messages);
         const lastUser = options.messages[options.messages.length - 1]?.content ?? "";
         if (lastUser === "Check my clock") {
-          return Promise.resolve({
-            text: "",
-            toolCalls: [{ id: "afm_clk_1", name: "CLOCK_STATE", argumentsJSON: "{}" }],
-            engine: "Apple FoundationModels (On-Device)",
-            available: true,
-            finishReason: "tool_calls",
-          });
+          return foundationAnswer("", "tool_calls", [{ id: "afm_clk_1", name: "CLOCK_STATE", argumentsJSON: "{}" }]);
         }
-        return Promise.resolve({
-          text: "0 active timers.",
-          toolCalls: [],
-          engine: "Apple FoundationModels (On-Device)",
-          available: true,
-          finishReason: "stop",
-        });
+        return foundationAnswer("0 active timers.", "stop");
       },
-      generateStream: () => Promise.resolve({ id: "unused", started: false }),
-      abort: () => Promise.resolve({ aborted: true }),
-      embed: () => Promise.resolve({ vector: [0.1, 0.2] }),
-      addListener: () => Promise.resolve({ remove: () => Promise.resolve() }),
-    };
+    });
 
     const afmHost = new IosElizaAgentHost({
       foundationModel: afmModel,
-      notes: new IosNotesStore(),
-      clock: new IosClockStore(),
-      reminders: new IosRemindersStore(),
-      conversations: new IosConversationStore(),
+      ...freshIosStores(),
     });
     await afmHost.request({
       method: "POST",
@@ -1414,10 +1134,7 @@ describe("iOS ElizaOS multi-step tool-calling planner loop and native bridges", 
 
     const host = new IosElizaAgentHost({
       localLlm,
-      notes: new IosNotesStore(),
-      clock: new IosClockStore(),
-      reminders: new IosRemindersStore(),
-      conversations: new IosConversationStore(),
+      ...freshIosStores(),
     });
 
     const directEvents: IosAgentLiveEvent[] = [];
@@ -1492,43 +1209,20 @@ describe("iOS ElizaOS multi-step tool-calling planner loop and native bridges", 
     expect(isModelIdentityQuestion("What can you do?")).toBe(false);
 
     const afmPrompts: string[] = [];
-    const foundationModel: AppleFoundationModelPlugin = {
-      isAvailable: () => Promise.resolve({
-        available: true,
-        engine: "Apple FoundationModels (On-Device)",
-        modelId: "apple-foundation-models",
-      }),
+    const foundationModel = toolCallingFoundation({
       generate: (options) => {
         if (options.systemPrompt) afmPrompts.push(options.systemPrompt);
-        return Promise.resolve({
-          text: "Hey! How can I help?",
-          engine: "Apple FoundationModels (On-Device)",
-          available: true,
-          finishReason: "stop",
-        });
+        return foundationText("Hey! How can I help?");
       },
       generateWithTools: (options) => {
         if (options.systemPrompt) afmPrompts.push(options.systemPrompt);
-        return Promise.resolve({
-          text: "Hey! How can I help?",
-          toolCalls: [],
-          engine: "Apple FoundationModels (On-Device)",
-          available: true,
-          finishReason: "stop",
-        });
+        return foundationAnswer("Hey! How can I help?", "stop");
       },
-      generateStream: () => Promise.resolve({ id: "unused", started: false }),
-      abort: () => Promise.resolve({ aborted: true }),
-      embed: () => Promise.resolve({ vector: [0.1, 0.2] }),
-      addListener: () => Promise.resolve({ remove: () => Promise.resolve() }),
-    };
+    });
 
     const host = new IosElizaAgentHost({
       foundationModel,
-      notes: new IosNotesStore(),
-      clock: new IosClockStore(),
-      reminders: new IosRemindersStore(),
-      conversations: new IosConversationStore(),
+      ...freshIosStores(),
     });
 
     for (const normalTurn of ["Hey", "Who are you?", "Open notes"]) {
@@ -1562,7 +1256,7 @@ describe("iOS ElizaOS multi-step tool-calling planner loop and native bridges", 
     expect(modelQuerySys.length).toBeLessThanOrEqual(650);
 
     const directPrompts: string[] = [];
-    const directListeners = new Map<string, Set<(payload: Record<string, unknown>) => void>>();
+    const { emit: emitDirect, addListener: addDirectListener } = nativeListeners();
     const directConfig: ElizaDirectLlmConfig = {
       enabled: true,
       configured: true,
@@ -1571,32 +1265,17 @@ describe("iOS ElizaOS multi-step tool-calling planner loop and native bridges", 
       model: "qwen-3.8-27b",
       maskedKey: "csk-...9999",
     };
-    const directLlm: ElizaDirectLlmPlugin = {
-      getConfig: () => Promise.resolve(directConfig),
-      saveConfig: () => Promise.resolve({ ok: true, config: directConfig }),
-      clearConfig: () => Promise.resolve({ ok: true, config: { ...directConfig, enabled: false, configured: false, maskedKey: "" } }),
-      testConnection: () => Promise.resolve({ ok: true, latencyMs: 20, models: ["qwen-3.8-27b"] }),
+    const directLlm = directKeyBridge(directConfig, 20, {
       generateStream: (req) => {
         if (req.systemPrompt) directPrompts.push(req.systemPrompt);
-        for (const fn of directListeners.get("streamDone") ?? []) {
-          fn({ streamId: req.streamId, text: "I'm Alpha, ready to help.", toolCalls: [], finishReason: "stop" });
-        }
+        emitDirect("streamDone", { streamId: req.streamId, text: "I'm Alpha, ready to help.", toolCalls: [], finishReason: "stop" });
         return Promise.resolve({ streamId: req.streamId, started: true });
       },
-      abort: () => Promise.resolve({ aborted: true }),
-      addListener: (eventName, listener) => {
-        const set = directListeners.get(eventName) ?? new Set();
-        set.add(listener);
-        directListeners.set(eventName, set);
-        return Promise.resolve({ remove: () => { set.delete(listener); return Promise.resolve(); } });
-      },
-    };
+      addListener: addDirectListener,
+    });
     const directHost = new IosElizaAgentHost({
       directLlm,
-      notes: new IosNotesStore(),
-      clock: new IosClockStore(),
-      reminders: new IosRemindersStore(),
-      conversations: new IosConversationStore(),
+      ...freshIosStores(),
     });
     await directHost.request({
       method: "POST",
@@ -1614,10 +1293,7 @@ describe("iOS ElizaOS multi-step tool-calling planner loop and native bridges", 
     expect(directPrompts[1]).toContain("If asked what AI model powers you, answer that you are using Cerebras (qwen-3.8-27b · Direct Key).");
 
     const offlineHost = new IosElizaAgentHost({
-      notes: new IosNotesStore(),
-      clock: new IosClockStore(),
-      reminders: new IosRemindersStore(),
-      conversations: new IosConversationStore(),
+      ...freshIosStores(),
     });
     const offlineRes = await offlineHost.request({
       method: "POST",
@@ -1631,33 +1307,13 @@ describe("iOS ElizaOS multi-step tool-calling planner loop and native bridges", 
 
   it("scrubs prior leaked Apple FoundationModels assistant turns from persisted history while preserving clean turns and explicit model-query replies", async () => {
     const capturedMessages: Array<ReadonlyArray<{ readonly role: string; readonly content: string }>> = [];
-    const foundationModel: AppleFoundationModelPlugin = {
-      isAvailable: () => Promise.resolve({
-        available: true,
-        engine: "Apple FoundationModels (On-Device)",
-        modelId: "apple-foundation-models",
-      }),
-      generate: () => Promise.resolve({
-        text: "Hey! I'm Alpha. How can I help?",
-        engine: "Apple FoundationModels (On-Device)",
-        available: true,
-        finishReason: "stop",
-      }),
+    const foundationModel = toolCallingFoundation({
+      generate: () => foundationText("Hey! I'm Alpha. How can I help?"),
       generateWithTools: (options) => {
         capturedMessages.push(options.messages);
-        return Promise.resolve({
-          text: "Hey! I'm Alpha. How can I help?",
-          toolCalls: [],
-          engine: "Apple FoundationModels (On-Device)",
-          available: true,
-          finishReason: "stop",
-        });
+        return foundationAnswer("Hey! I'm Alpha. How can I help?", "stop");
       },
-      generateStream: () => Promise.resolve({ id: "unused", started: false }),
-      abort: () => Promise.resolve({ aborted: true }),
-      embed: () => Promise.resolve({ vector: [0.1, 0.2] }),
-      addListener: () => Promise.resolve({ remove: () => Promise.resolve() }),
-    };
+    });
 
     const conversations = new IosConversationStore();
     conversations.append(
@@ -1745,24 +1401,14 @@ describe("iOS ElizaOS multi-step tool-calling planner loop and native bridges", 
     }> = [];
     const streamListeners = new Map<string, Set<(payload: Record<string, unknown>) => void>>();
 
-    const leakyFoundationModel: AppleFoundationModelPlugin = {
-      isAvailable: () => Promise.resolve({
-        available: true,
-        engine: "Apple FoundationModels (On-Device)",
-        modelId: "apple-foundation-models",
-      }),
+    const leakyFoundationModel = toolCallingFoundation({
       generate: (options) => {
         retryCallsCaptured.push({
           systemPrompt: options.systemPrompt,
           prompt: options.prompt,
           temperature: options.temperature,
         });
-        return Promise.resolve({
-          text: "Hey! I'm Alpha, ready to help.",
-          engine: "Apple FoundationModels (On-Device)",
-          available: true,
-          finishReason: "stop",
-        });
+        return foundationText("Hey! I'm Alpha, ready to help.");
       },
       generateWithTools: (options) => {
         toolCallsCaptured.push({
@@ -1770,13 +1416,7 @@ describe("iOS ElizaOS multi-step tool-calling planner loop and native bridges", 
           messages: options.messages,
           temperature: options.temperature,
         });
-        return Promise.resolve({
-          text: "Hi! I'm Apple FoundationModels, how can I assist you?",
-          toolCalls: [],
-          engine: "Apple FoundationModels (On-Device)",
-          available: true,
-          finishReason: "stop",
-        });
+        return foundationAnswer("Hi! I'm Apple FoundationModels, how can I assist you?", "stop");
       },
       generateStream: (options) => {
         retryCallsCaptured.push({
@@ -1792,8 +1432,6 @@ describe("iOS ElizaOS multi-step tool-calling planner loop and native bridges", 
         }
         return Promise.resolve({ id: options.id, started: true });
       },
-      abort: () => Promise.resolve({ aborted: true }),
-      embed: () => Promise.resolve({ vector: [0.1, 0.2] }),
       addListener: (eventName, listener) => {
         const set = streamListeners.get(eventName) ?? new Set();
         set.add(listener);
@@ -1805,7 +1443,7 @@ describe("iOS ElizaOS multi-step tool-calling planner loop and native bridges", 
           },
         });
       },
-    };
+    });
 
     const conversations = new IosConversationStore();
     conversations.append(
@@ -1844,10 +1482,7 @@ describe("iOS ElizaOS multi-step tool-calling planner loop and native bridges", 
     expect(retryCallsCaptured[0]?.systemPrompt).not.toContain("Apple FoundationModels");
     expect(retryCallsCaptured[0]?.systemPrompt).not.toContain("Available tools:");
 
-    const events = sseChunks
-      .map((line) => line.replace(/^data:\s*/, "").trim())
-      .filter(Boolean)
-      .map((json) => JSON.parse(json) as Record<string, unknown>);
+    const events = sseEvents(sseChunks);
     const tokenText = events.filter((e) => e.type === "token").map((e) => String(e.text)).join("");
     expect(tokenText).toBe("Hey! I'm Alpha, ready to help.");
     expect(tokenText).not.toContain("Apple FoundationModels");
