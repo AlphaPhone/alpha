@@ -129,7 +129,10 @@ async function ask(running: Awaited<ReturnType<typeof askingOnBrowser>>, text: s
   await vi.waitFor(() => expect(button("Send")?.disabled).toBe(false));
   await press("Send");
   await until(alpha, asking, Conversation, (c) => c.turn.reply === "Complete" && (world.ask.metadata?.length ?? 0) > 0);
-  return world.ask.metadata?.[0] as { observation?: { view?: string; selectedObject?: { kind?: string; id?: string; revision?: string } }; browserPage?: { url?: string; text?: string; tabId?: string; revision?: string } } | undefined;
+  return world.ask.metadata?.[0] as {
+    observation?: { view?: string; selectedObject?: { kind?: string; id?: string; revision?: string } };
+    browserPage?: { url?: string; title?: string; text?: string; withheld?: string; selection?: string; links?: readonly { text: string; url: string }[]; tabId?: string; revision?: string };
+  } | undefined;
 }
 
 async function committedAddress(runtime: ReturnType<typeof browser.runtime>, tabs: ReturnType<typeof scene>["browser"]["tabs"]) {
@@ -787,13 +790,19 @@ describe("The Browser on a phone", () => {
     expect(world.inbox.drafts.size).toBe(0);
   });
 
-  it("Let my agent read the page I have open in Browser (spec/app/assistant/context.md, \"Story: Let my agent read the page I have open in Browser\")", async () => {
+  async function openArticleToAsk() {
     const running = await askingOnBrowser();
     const { alpha, runtime } = running;
     layOutNativePage(new DOMRect(0, 64, 412, 700));
     await go("news.example/on-device-agents");
     const tab = selectedTab(runtime);
     await until(alpha, selectedPage(runtime, tab), Page, (p) => p.phase === "Shown");
+    return { ...running, tab };
+  }
+
+  it("Let my agent read the page I have open in Browser (spec/app/assistant/context.md, \"Story: Let my agent read the page I have open in Browser\")", async () => {
+    const running = await openArticleToAsk();
+    const { alpha, runtime, tab } = running;
 
     // spec/app/assistant/context.md, "A turn carries the page Browser hands it for the tab in front, beside the observation, only to a peer that declares it"
     const shown = await ask(running, "Summarize this page");
@@ -812,6 +821,37 @@ describe("The Browser on a phone", () => {
     await go("news.example/on-device-agents");
     await until(alpha, selectedPage(runtime), Page, (p) => p.phase === "Shown");
     expect((await ask(running, "Summarize this page"))?.browserPage).toBeUndefined();
+  });
+
+  it(`Treats an empty page capture as unreadable, reads fresh on the next turn, and refuses sensitive pages (spec/app/browser/reading.md, "The read hands over the text the owner can see, at most 6,000 characters, with the page's address and title, or its address and title alone where this phone cannot read the page"; spec/app/browser/reading.md, "A page that may hold a password, a payment or a code hands over nothing, nor does a read that failed or came too late")`, async () => {
+    const running = await openArticleToAsk();
+    const { world } = running;
+
+    const url = "https://news.example/on-device-agents";
+    const replies: Record<string, unknown>[] = [
+      { url, title: "The case for on-device agents", text: "   \n\t ", truncated: false },
+      { url, title: "The case for on-device agents", text: "Hydrated article body", truncated: false },
+      { url, title: "The case for on-device agents", text: "", truncated: false, links: [{ text: "Read story", url: "https://news.example/story" }] },
+      { url: "https://news.example", title: "The case for on-device agents", withheld: "sensitive-page" },
+    ];
+    let reads = 0;
+    world.browser.pageContext = () => Promise.resolve(replies[reads++] ?? replies.at(-1)!);
+
+    const empty = await ask(running, "Summarize this page");
+    expect(empty?.browserPage).toMatchObject({ url, title: "The case for on-device agents", withheld: "unreadable" });
+    expect(empty?.browserPage?.text).toBeUndefined();
+
+    const hydrated = await ask(running, "Try summarizing again");
+    expect(hydrated?.browserPage).toMatchObject({ url, title: "The case for on-device agents", text: "Hydrated article body" });
+    expect(hydrated?.browserPage?.withheld).toBeUndefined();
+
+    const withLinks = await ask(running, "What links are here?");
+    expect(withLinks?.browserPage).toMatchObject({ url, links: [{ text: "Read story", url: "https://news.example/story" }] });
+    expect(withLinks?.browserPage?.withheld).toBeUndefined();
+
+    const sensitive = await ask(running, "Read this sign-in page");
+    expect(sensitive?.browserPage).toBeUndefined();
+    expect(reads).toBe(4);
   });
 
   it("History is kept through a restart (spec/app/browser/library.md, \"Story: Look back through history\"; spec/app/browser/index.md, \"Story: Save the session\")", async () => {
