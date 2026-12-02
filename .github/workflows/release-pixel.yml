@@ -22,6 +22,14 @@ on:
         description: Original signed delivery run for a publication made before Pixel input artifacts were introduced
         required: false
         type: string
+      os_ci_run:
+        description: Successful main push CI for a separately chosen OS source (defaults to the green launcher source)
+        required: false
+        type: string
+      os_ci_attempt:
+        description: Exact successful attempt of os_ci_run
+        required: false
+        type: string
 
 concurrency:
   group: alpha-production-pixel-compute
@@ -38,7 +46,7 @@ jobs:
     runs-on: ubuntu-24.04
     permissions:
       actions: read
-      contents: read
+      contents: write
     steps:
       - name: Verify the successful main publication and its ancestry
         id: publication
@@ -88,6 +96,8 @@ jobs:
         id: source
         env:
           KIND: ${{ steps.publication.outputs.kind }}
+          OS_CI_RUN: ${{ inputs.os_ci_run }}
+          OS_CI_ATTEMPT: ${{ inputs.os_ci_attempt }}
           GH_TOKEN: ${{ github.token }}
           DELIVERY: ${{ inputs.delivery_run }}
         run: |
@@ -116,12 +126,15 @@ jobs:
             actual=$(curl -fsSL --proto '=https' --proto-redir '=https' --max-redirs 3 "$url" | sha256sum | cut -d' ' -f1)
             test "$actual" = "$expected"
           fi
-          source=$(python3 "$GITHUB_WORKSPACE/scripts/ci/app_update_producer.py" launcher-delivery-source private-storage-receipt.json)
-          gh api "repos/$GITHUB_REPOSITORY/compare/$source...$GITHUB_SHA" |
-            jq -e --arg source "$source" '.merge_base_commit.sha == $source and (.status == "ahead" or .status == "identical")'
-          era=$(python3 "$GITHUB_WORKSPACE/scripts/ci/app_update_producer.py" launcher-delivery-era private-storage-receipt.json)
-          [[ "$era" == legacy || "$era" == versioned ]]
-          echo "era=$era" >> "$GITHUB_OUTPUT"
+          selection=$(python3 "$GITHUB_WORKSPACE/scripts/ci/app_update_producer.py" launcher-pixel-source \
+            private-storage-receipt.json "$PIXEL_PURPOSE" "$OS_CI_RUN" "$OS_CI_ATTEMPT")
+          jq -er '.era | select(. == "legacy" or . == "versioned") | "era=" + .' <<< "$selection" >> "$GITHUB_OUTPUT"
+          jq -er '.source | select(test("^[0-9a-f]{40}$")) | "source=" + .' <<< "$selection" >> "$GITHUB_OUTPUT"
+      - name: Verify the selected product against the protected controller
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PIXEL_SOURCE: ${{ steps.source.outputs.source }}
+        run: bash .github/actions/pixel-vm/source.sh
       - name: Check the reviewed eligibility file for a private qualification
         if: inputs.purpose == 'qualification'
         run: test -s apps/app/aosp/pixel10a-qualification.json
@@ -187,6 +200,7 @@ jobs:
     outputs:
       enrolled: ${{ steps.attempt.outputs.enrolled }}
       era: ${{ steps.source.outputs.era }}
+      source: ${{ steps.source.outputs.source }}
       attempt: ${{ steps.attempt.outputs.number }}
 
   build:
@@ -199,6 +213,7 @@ jobs:
       id-token: write
     env:
       PIXEL_ROLE: build
+      PIXEL_SOURCE: ${{ needs.admit.outputs.source }}
       PIXEL_ATTEMPT: ${{ needs.admit.outputs.attempt }}
     outputs:
       ready: ${{ steps.wait.outputs.ready }}
@@ -278,6 +293,7 @@ jobs:
       id-token: write
     env:
       PIXEL_ROLE: sign
+      PIXEL_SOURCE: ${{ needs.admit.outputs.source }}
       PIXEL_ATTEMPT: ${{ needs.admit.outputs.attempt }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -299,7 +315,7 @@ jobs:
           set -euo pipefail
           test "$BUILT_IMAGE" = "$PIXEL_RELEASE_IMAGE_ID"
           jq -en --slurpfile build "$RUNNER_TEMP/build/build-receipt.json" --slurpfile delivery "$RUNNER_TEMP/delivery/private-storage-receipt.json" \
-            '($build[0].purpose // "release") == env.PIXEL_PURPOSE and $build[0].launcherSha256 == $delivery[0].sha256 and ($delivery[0].sha256 | test("^[a-f0-9]{64}$"))'
+            '$build[0].commit == env.PIXEL_SOURCE and ($build[0].purpose // "release") == env.PIXEL_PURPOSE and $build[0].launcherSha256 == $delivery[0].sha256 and ($delivery[0].sha256 | test("^[a-f0-9]{64}$"))'
           echo "BUILD_SHA=$(sha256sum "$RUNNER_TEMP/build/build-receipt.json" | cut -d ' ' -f 1)" >> "$GITHUB_ENV"
           echo "LAUNCHER_SHA=$(jq -er .sha256 "$RUNNER_TEMP/delivery/private-storage-receipt.json")" >> "$GITHUB_ENV"
       - uses: ./.github/actions/pixel-vm
@@ -322,6 +338,7 @@ jobs:
       - id: signed
         run: |
           bash "$VM" receipt
+          jq -e '.commit == env.PIXEL_SOURCE and .controllerCommit == env.GITHUB_SHA' "$RUNNER_TEMP/sign-receipt.json"
           echo "attempt=$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
           jq -r '.ota | "object=\(.object)\ngeneration=\(.generation)\nsha256=\(.sha256)"' "$RUNNER_TEMP/sign-receipt.json" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4
