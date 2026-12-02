@@ -2,7 +2,7 @@
 set -euo pipefail
 project=alpha-aosp-lab-20261024
 zone=us-east1-b
-family=alpha-pixel-release
+family=alpha-pixel-builder
 where=(--project="$project" --zone="$zone")
 here=$(cd "$(dirname "$0")" && pwd)
 [[ "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ && "$GITHUB_RUN_ID" =~ ^[1-9][0-9]*$ && "$GITHUB_RUN_ATTEMPT" =~ ^[1-9][0-9]*$ ]]
@@ -74,10 +74,14 @@ resolve() {
   [[ "$SNAPSHOT" =~ ^[a-z][a-z0-9-]+$ && "$SNAPSHOT_ID" =~ ^[1-9][0-9]*$ && "$OTATOOLS_SHA256" =~ ^[0-9a-f]{64}$ ]]
   key=$(printf '%s\n' alpha-pixel-host/v1 "ubuntu $UBUNTU_IMAGE_ID" "snapshot $SNAPSHOT_ID" "otatools $OTATOOLS_SHA256" \
     "sourcelock $lock" "eliza $sdk" "node $node" "pnpm $pm" "recipe $recipe" "guest $guest" $locks | sha256sum | cut -d' ' -f1)
-  image="alpha-pixel-${key:0:40}"
-  emit plan "$(jq -cn --arg key "$key" --arg image "$image" --arg ubuntu "$UBUNTU_IMAGE" --arg ubuntuId "$UBUNTU_IMAGE_ID" \
+  image="alpha-pixel-builder-${key:0:40}"
+  if [[ "${1:-}" == signer ]]; then
+    [[ -z "${GITHUB_ACTIONS:-}" && ${#commits[@]} == 1 ]]
+    image="alpha-pixel-signer-${GITHUB_SHA:0:40}"
+  fi
+  emit plan "$(jq -cn --arg key "$key" --arg image "$image" --arg role "${1:-build}" --arg ubuntu "$UBUNTU_IMAGE" --arg ubuntuId "$UBUNTU_IMAGE_ID" \
     --arg snapshot "$SNAPSHOT" --arg snapshotId "$SNAPSHOT_ID" --arg tools "$OTATOOLS_SHA256" --arg commits "${commits[*]}" \
-    '{$key, $image, $ubuntu, $ubuntuId, $snapshot, $snapshotId, $tools, $commits,
+    '{$key, $image, $role, $ubuntu, $ubuntuId, $snapshot, $snapshotId, $tools, $commits,
       description: "Pixel release host: Alpha \(env.GITHUB_SHA), source snapshot \($snapshotId), OTA tools \($tools), key \($key)"}')"
   if found=$(existing "$image" "$key"); then publish "$found"; fi
 }
@@ -100,14 +104,14 @@ start() {
     --subnet=alpha-pixel-bake --no-address --no-service-account --no-scopes --shielded-secure-boot \
     --no-restart-on-failure --max-run-duration=12h --instance-termination-action=DELETE \
     --labels="alpha-pixel-bake=$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" \
-    --metadata="block-project-ssh-keys=TRUE,enable-oslogin=TRUE,enable-guest-attributes=TRUE,alpha-commits=$(plan .commits),alpha-tools-sha=$(plan .tools)" \
+    --metadata="block-project-ssh-keys=TRUE,enable-oslogin=TRUE,enable-guest-attributes=TRUE,alpha-commits=$(plan .commits),alpha-tools-sha=$(plan .tools),alpha-image-role=$(plan .role)" \
     --metadata-from-file="startup-script=$here/provision.sh"
   test "$(gcloud compute disks describe "$name" "${where[@]}" --format='value(sourceImageId)')" = "$(plan .ubuntuId)"
 }
 
 prune() {
   gcloud compute images list --project="$project" --filter="family=$family" --sort-by=~creationTimestamp --format=json |
-    jq -r --arg keep "$(date -u -d '-2 days' +%FT%T)" '.[3:][] | select(.creationTimestamp < $keep and (.name | startswith("alpha-pixel-"))) | .name' |
+    jq -r --arg keep "$(date -u -d '-2 days' +%FT%T)" '.[3:][] | select(.creationTimestamp < $keep and (.name | test("^alpha-pixel-builder-[0-9a-f]{40}$"))) | .name' |
     while read -r old; do gcloud compute images delete "$old" --project="$project" --quiet; done
 }
 
@@ -121,6 +125,11 @@ finish() {
   done
   if [[ "$state" != ready ]]; then emit ready false; exit 0; fi
   gcloud compute instances stop "$name" "${where[@]}" --quiet
+  local family=$family
+  if [[ "$(plan .role)" == signer ]]; then
+    [[ -z "${GITHUB_ACTIONS:-}" && "$(plan .image)" == "alpha-pixel-signer-$GITHUB_SHA" ]]
+    family=alpha-pixel-signer
+  fi
   if ! gcloud compute images describe "$(plan .image)" --project="$project" --format='value(id)' >/dev/null 2>&1; then
     gcloud compute images create "$(plan .image)" --project="$project" --source-disk="$name" --source-disk-zone="$zone" \
       --family="$family" --description="$(plan .description)"
@@ -133,7 +142,7 @@ finish() {
   [[ -n "$found" ]] || { echo "Image $(plan .image) never became READY with key $(plan .key)" >&2; exit 1; }
   publish "$found"
   emit ready true
-  prune
+  if [[ "$(plan .role)" == build ]]; then prune; fi
 }
 
 clean() {
@@ -146,8 +155,9 @@ clean() {
 
 case "${1:-}" in
   resolve) resolve ;;
+  signer-plan) resolve signer ;;
   start) start ;;
   wait) finish "$2" "$3" ;;
   clean) clean "$2" ;;
-  *) echo 'Usage: bake.sh resolve | start | wait MACHINE SECONDS | clean MACHINE' >&2; exit 2 ;;
+  *) echo 'Usage: bake.sh resolve | signer-plan | start | wait MACHINE SECONDS | clean MACHINE' >&2; exit 2 ;;
 esac

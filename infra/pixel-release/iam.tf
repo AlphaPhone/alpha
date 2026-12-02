@@ -1,7 +1,7 @@
 locals {
   instance_path      = "projects/${local.project}/zones/${local.zone}/instances/${local.name}"
   disk_path          = "projects/${local.project}/zones/${local.zone}/disks/${local.name}"
-  image_path         = "projects/${local.project}/global/images/alpha-pixel-"
+  image_path         = "projects/${local.project}/global/images/alpha-pixel-builder-"
   bake_instance_path = "projects/${local.project}/zones/${local.zone}/instances/${local.bake}-"
   bake_disk_path     = "projects/${local.project}/zones/${local.zone}/disks/${local.bake}-"
   object_path        = "projects/_/buckets/${local.artifact_bucket}/objects"
@@ -68,6 +68,13 @@ resource "google_service_account" "dispatch" {
   depends_on   = [google_project_service.release]
 }
 
+resource "google_service_account" "sign_dispatch" {
+  project      = local.project
+  account_id   = "alpha-pixel-sign-dispatch"
+  display_name = "Alpha independently enrolled Pixel signer dispatch"
+  depends_on   = [google_project_service.release]
+}
+
 resource "google_service_account" "guest" {
   for_each = toset(["build", "sign", "qa-build", "qa-sign"])
 
@@ -98,7 +105,7 @@ resource "google_iam_workload_identity_pool_provider" "github" {
     "assertion.repository_id == '${local.repository_id}'",
     "assertion.repository_owner_id == '${local.owner_id}'",
     "assertion.ref == 'refs/heads/main'",
-    "assertion.environment == 'release'",
+    "assertion.environment == 'pixel-build'",
     "assertion.workflow_ref == '${local.workflow_ref}'",
     "assertion.event_name == 'workflow_dispatch'",
   ])
@@ -115,12 +122,45 @@ resource "google_service_account_iam_member" "github_dispatch" {
   depends_on         = [google_iam_workload_identity_pool_provider.github]
 }
 
+resource "google_iam_workload_identity_pool_provider" "signer" {
+  project                            = local.project
+  workload_identity_pool_id          = google_iam_workload_identity_pool.release.workload_identity_pool_id
+  workload_identity_pool_provider_id = "github-signer"
+  display_name                       = "Immutable Alpha Pixel signer"
+
+  attribute_mapping = {
+    "google.subject"             = "assertion.sub"
+    "attribute.pixel_signer_sha" = "assertion.job_workflow_sha"
+  }
+  attribute_condition = join(" && ", [
+    "assertion.repository_id == '${local.repository_id}'",
+    "assertion.repository_owner_id == '${local.owner_id}'",
+    "assertion.ref == 'refs/heads/main'",
+    "assertion.event_name == 'workflow_dispatch'",
+    "assertion.environment == 'release'",
+    "assertion.workflow_ref == '${local.workflow_ref}'",
+    "assertion.job_workflow_ref == 'AlphaPhone/alpha/.github/workflows/pixel-sign.yml@${local.signer_commit}'",
+    "assertion.job_workflow_sha == '${local.signer_commit}'",
+  ])
+
+  oidc {
+    issuer_uri = "https://token.actions.githubusercontent.com"
+  }
+}
+
+resource "google_service_account_iam_member" "github_sign_dispatch" {
+  service_account_id = google_service_account.sign_dispatch.name
+  role               = "roles/iam.workloadIdentityUser"
+  member             = "principalSet://iam.googleapis.com/${google_iam_workload_identity_pool.release.name}/attribute.pixel_signer_sha/${local.signer_commit}"
+  depends_on         = [google_iam_workload_identity_pool_provider.signer]
+}
+
 resource "google_service_account_iam_member" "dispatch_act_as" {
   for_each = google_service_account.guest
 
   service_account_id = each.value.name
   role               = "roles/iam.serviceAccountUser"
-  member             = google_service_account.dispatch.member
+  member             = endswith(each.key, "sign") ? google_service_account.sign_dispatch.member : google_service_account.dispatch.member
 }
 
 resource "google_project_iam_custom_role" "dispatch_compute" {
@@ -148,16 +188,17 @@ resource "google_project_iam_custom_role" "dispatch_compute" {
 }
 
 resource "google_project_iam_member" "dispatch_compute" {
-  project = local.project
-  role    = google_project_iam_custom_role.dispatch_compute.name
-  member  = google_service_account.dispatch.member
+  for_each = local.dispatchers
+  project  = local.project
+  role     = google_project_iam_custom_role.dispatch_compute.name
+  member   = each.value
 
   condition {
-    title       = "alpha_pixel_release_compute"
+    title       = "alpha_pixel_release_${each.key}_compute"
     description = "Release instance and boot disk names plus project-level creation and operation checks."
     expression  = <<-CEL
-      (resource.type == 'compute.googleapis.com/Instance' && (resource.name.startsWith('${local.instance_path}-build-') || resource.name.startsWith('${local.instance_path}-sign-'))) ||
-      (resource.type == 'compute.googleapis.com/Disk' && (resource.name.startsWith('${local.disk_path}-build-') || resource.name.startsWith('${local.disk_path}-sign-'))) ||
+      (resource.type == 'compute.googleapis.com/Instance' && resource.name.startsWith('${local.instance_path}-${each.key}-')) ||
+      (resource.type == 'compute.googleapis.com/Disk' && resource.name.startsWith('${local.disk_path}-${each.key}-')) ||
       (resource.type != 'compute.googleapis.com/Instance' && resource.type != 'compute.googleapis.com/Disk')
     CEL
   }
@@ -172,11 +213,12 @@ resource "google_project_iam_custom_role" "dispatch_subnet" {
 }
 
 resource "google_compute_subnetwork_iam_member" "dispatch_subnet" {
+  for_each   = local.dispatchers
   project    = local.project
   region     = local.region
   subnetwork = google_compute_subnetwork.release.name
   role       = google_project_iam_custom_role.dispatch_subnet.name
-  member     = google_service_account.dispatch.member
+  member     = each.value
 }
 
 resource "google_project_iam_member" "dispatch_image" {
@@ -188,6 +230,18 @@ resource "google_project_iam_member" "dispatch_image" {
     title       = "alpha_pixel_host_images"
     description = "Boot only the Pixel host images that the main pixel-host workflow bakes."
     expression  = "resource.type == 'compute.googleapis.com/Image' && resource.name.startsWith('${local.image_path}')"
+  }
+}
+
+resource "google_project_iam_member" "signer_image" {
+  project = local.project
+  role    = "roles/compute.imageUser"
+  member  = google_service_account.sign_dispatch.member
+
+  condition {
+    title       = "alpha_pixel_owner_enrolled_signer"
+    description = "Boot only the separately owner-created image for the exact enrolled signer software."
+    expression  = "resource.type == 'compute.googleapis.com/Image' && resource.name == 'projects/${local.project}/global/images/alpha-pixel-signer-${local.signer_commit}'"
   }
 }
 
@@ -205,14 +259,14 @@ resource "google_iam_workload_identity_pool_provider" "host" {
   display_name                       = "Protected main Pixel host bake"
 
   attribute_mapping = {
-    "google.subject"          = "assertion.sub"
-    "attribute.host_repo_id"  = "assertion.repository_id"
+    "google.subject"         = "assertion.sub"
+    "attribute.host_repo_id" = "assertion.repository_id"
   }
   attribute_condition = join(" && ", [
     "assertion.repository_id == '${local.repository_id}'",
     "assertion.repository_owner_id == '${local.owner_id}'",
     "assertion.ref == 'refs/heads/main'",
-    "assertion.environment == 'release'",
+    "assertion.environment == 'pixel-build'",
     "assertion.job_workflow_ref == '${local.host_workflow}'",
     "assertion.event_name in ['push', 'workflow_dispatch']",
   ])
@@ -242,7 +296,6 @@ resource "google_project_iam_custom_role" "bake_compute" {
     "compute.disks.useReadOnly",
     "compute.globalOperations.get",
     "compute.images.create",
-    "compute.images.delete",
     "compute.images.get",
     "compute.images.getFromFamily",
     "compute.images.list",
@@ -281,6 +334,24 @@ resource "google_project_iam_member" "bake_compute" {
   }
 }
 
+resource "google_project_iam_custom_role" "prune_builder" {
+  project     = local.project
+  role_id     = "alphaPixelPruneBuilder"
+  title       = "Remove expired Alpha Pixel compiler images"
+  permissions = ["compute.images.delete"]
+}
+
+resource "google_project_iam_member" "prune_builder" {
+  project = local.project
+  role    = google_project_iam_custom_role.prune_builder.name
+  member  = google_service_account.bake.member
+
+  condition {
+    title      = "alpha_pixel_builder_image_retention"
+    expression = "resource.type == 'compute.googleapis.com/Image' && resource.name.startsWith('${local.image_path}')"
+  }
+}
+
 resource "google_compute_subnetwork_iam_member" "bake_subnet" {
   project    = local.project
   region     = local.region
@@ -290,14 +361,15 @@ resource "google_compute_subnetwork_iam_member" "bake_subnet" {
 }
 
 resource "google_project_iam_member" "dispatch_iap" {
-  project = local.project
-  role    = "roles/iap.tunnelResourceAccessor"
-  member  = google_service_account.dispatch.member
+  for_each = local.dispatchers
+  project  = local.project
+  role     = "roles/iap.tunnelResourceAccessor"
+  member   = each.value
 
   condition {
-    title       = "alpha_pixel_release_iap"
-    description = "SSH only to the two private release VM addresses."
-    expression  = "destination.port == 22 && (${join(" || ", [for ip in values(local.guest_ips) : "destination.ip == '${ip}'"])})"
+    title       = "alpha_pixel_release_${each.key}_iap"
+    description = "SSH only to this release role's private VM address."
+    expression  = "destination.port == 22 && destination.ip == '${local.guest_ips[each.key]}'"
   }
 }
 
@@ -555,4 +627,19 @@ resource "google_storage_bucket_iam_member" "resolution_operator_read" {
     title      = "read_private_owner_decisions"
     expression = "(${local.resolution_objects.requests}) || (${local.resolution_objects.signatures})"
   }
+}
+
+moved {
+  from = google_project_iam_member.dispatch_compute
+  to   = google_project_iam_member.dispatch_compute["build"]
+}
+
+moved {
+  from = google_project_iam_member.dispatch_iap
+  to   = google_project_iam_member.dispatch_iap["build"]
+}
+
+moved {
+  from = google_compute_subnetwork_iam_member.dispatch_subnet
+  to   = google_compute_subnetwork_iam_member.dispatch_subnet["build"]
 }

@@ -11,6 +11,8 @@ export npm_config_store_dir=/srv/pnpm-store
 list=$(read_input alpha-commits)
 read -ra commits <<< "$list"
 sha=${commits[0]}
+role=$(read_input alpha-image-role)
+[[ "$role" == build || ( "$role" == signer && ${#commits[@]} == 1 ) ]]
 tools_sha=$(read_input alpha-tools-sha)
 for commit in "${commits[@]}"; do [[ "$commit" =~ ^[0-9a-f]{40}$ ]]; done
 [[ "$tools_sha" =~ ^[0-9a-f]{64}$ ]]
@@ -108,6 +110,11 @@ for commit in "${commits[@]}"; do
   unshare --net -- bash "$stage/repo/.github/actions/pixel-vm/guest.sh" prepare "$commit"
   rm /srv/alpha
 done
+if [[ "$role" == signer ]]; then
+  git init -q /srv/alpha
+  git -C /srv/alpha fetch -q --depth=1 "$stage/repo" "$sha"
+  unshare --net -- bash "$stage/repo/.github/actions/pixel-vm/guest.sh" prepare "$sha"
+fi
 cd /
 rm -rf "$stage"
 apt-get clean

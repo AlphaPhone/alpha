@@ -62,13 +62,18 @@ case "$1" in
     case "$1" in
       prepare)
         [[ "$PIXEL_SOURCE" =~ ^[0-9a-f]{40}$ ]]
-        checkout=$PIXEL_SOURCE
-        if [[ "$PIXEL_ROLE" == sign ]]; then checkout=$GITHUB_SHA; fi
-        test "$(git rev-parse --verify "$PIXEL_SOURCE^{commit}")" = "$PIXEL_SOURCE"
-        "${remote[@]}" 'sudo -n mkdir -m 700 /srv/alpha /srv/alpha-release'
-        tar -czf - .git | "${remote[@]}" 'sudo -n tar --no-same-owner -xzf - -C /srv/alpha'
-        "${remote[@]}" 'sudo -n tee /srv/alpha-release/guest.sh >/dev/null' < "$guest/guest.sh"
-        "${remote[@]}" "sudo -n bash /srv/alpha-release/guest.sh prepare $checkout"
+        "${remote[@]}" 'sudo -n mkdir -m 700 /srv/alpha-release'
+        if [[ "$PIXEL_ROLE" == sign ]]; then
+          tool=$(jq -er '.toolCommit | select(test("^[0-9a-f]{40}$"))' "$RUNNER_TEMP/pixel-signer.json")
+          test "$("${remote[@]}" 'sudo -n git -C /srv/alpha rev-parse HEAD')" = "$tool"
+          "${remote[@]}" 'sudo -n tee /srv/alpha-release/signer.json >/dev/null' < "$RUNNER_TEMP/pixel-signer.json"
+        else
+          test "$(git rev-parse --verify "$PIXEL_SOURCE^{commit}")" = "$PIXEL_SOURCE"
+          "${remote[@]}" 'sudo -n mkdir -m 700 /srv/alpha'
+          tar -czf - .git | "${remote[@]}" 'sudo -n tar --no-same-owner -xzf - -C /srv/alpha'
+          "${remote[@]}" 'sudo -n tee /srv/alpha-release/guest.sh >/dev/null' < "$guest/guest.sh"
+          "${remote[@]}" "sudo -n bash /srv/alpha-release/guest.sh prepare $PIXEL_SOURCE"
+        fi
         "${remote[@]}" 'sudo -n tee /srv/alpha-release/input.json >/dev/null' < "$2"
         ;;
       build)
@@ -95,7 +100,20 @@ case "$1" in
         ;;
       sign)
         [[ "$PIXEL_SOURCE" =~ ^[0-9a-f]{40}$ && "$PIXEL_ROLE" == sign && "$BUILD_SHA" =~ ^[a-f0-9]{64}$ && "$LAUNCHER_SHA" =~ ^[a-f0-9]{64}$ ]]
-        "${remote[@]}" "sudo -n /bin/bash /srv/alpha-release/guest.sh sign $PIXEL_SOURCE $GITHUB_RUN_ID $PIXEL_ATTEMPT $BUILD_SHA $LAUNCHER_SHA $purpose $GITHUB_SHA"
+        mkfifo -m 600 "$directory/key-pipe"
+        "${remote[@]}" "sudo -n /bin/bash /srv/alpha/.github/actions/pixel-vm/guest.sh sign $PIXEL_SOURCE $GITHUB_RUN_ID $PIXEL_ATTEMPT $BUILD_SHA $LAUNCHER_SHA $purpose $GITHUB_SHA" < "$directory/key-pipe" &
+        receiver=$!
+        trap 'kill "$receiver" 2>/dev/null || true; rm -f "$directory/key-pipe"' EXIT
+        exec 3>"$directory/key-pipe"
+        until "${remote[@]}" 'sudo -n test -f /srv/alpha-release/keys-ready' </dev/null; do
+          kill -0 "$receiver" 2>/dev/null || { wait "$receiver"; exit 1; }
+          sleep 5
+        done
+        cat >&3
+        exec 3>&-
+        wait "$receiver"
+        trap - EXIT
+        rm "$directory/key-pipe"
         ;;
       receipt)
         "${remote[@]}" 'sudo -n cat /srv/alpha-release/sign-receipt.json' > "$RUNNER_TEMP/sign-receipt.json"
