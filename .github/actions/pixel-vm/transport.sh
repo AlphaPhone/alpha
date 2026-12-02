@@ -66,7 +66,7 @@ case "$1" in
         if [[ "$PIXEL_ROLE" == sign ]]; then checkout=$GITHUB_SHA; fi
         test "$(git rev-parse --verify "$PIXEL_SOURCE^{commit}")" = "$PIXEL_SOURCE"
         "${remote[@]}" 'sudo -n mkdir -m 700 /srv/alpha /srv/alpha-release'
-        tar -czf - .git | "${remote[@]}" 'sudo -n tar -xzf - -C /srv/alpha'
+        tar -czf - .git | "${remote[@]}" 'sudo -n tar --no-same-owner -xzf - -C /srv/alpha'
         "${remote[@]}" 'sudo -n tee /srv/alpha-release/guest.sh >/dev/null' < "$guest/guest.sh"
         "${remote[@]}" "sudo -n bash /srv/alpha-release/guest.sh prepare $checkout"
         "${remote[@]}" 'sudo -n tee /srv/alpha-release/input.json >/dev/null' < "$2"

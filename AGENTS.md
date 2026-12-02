@@ -61,7 +61,11 @@ the device. This branch rebuilds it on the stack below.
   checkout: make shared changes upstream and advance the pin.
 - **Do not import another product's interface or identity.**
 - **The pin is `eliza.lock.json`.** `pnpm eliza` builds that commit outside
-  the repository, once, and links it as `.eliza`. Stay on the newest commit
+  the repository, once, and links it as `.eliza`. Move it only with
+  `pnpm cli eliza-pin [--commit SHA]`, which writes the lock, runs
+  `pnpm eliza` and regenerates the third-party notices that name the commit;
+  commit all three files together. Nothing gates on the notices: the APK
+  build regenerates them. Stay on the newest commit
   of the branch that builds: a defect of eliza's that stops an advance is
   written down with its failing command, and the pin stays one commit
   before it.
