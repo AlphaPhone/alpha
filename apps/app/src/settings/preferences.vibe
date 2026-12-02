@@ -1,11 +1,11 @@
 // spec/app/settings/preferences.md, "Story: Choose how Alpha looks"; spec/app/settings/preferences.md, "Story: Keep my preferences through a restart"
 import * as KeyValueStore from "effect/persistence/KeyValueStore"
 import * as Prefs from "../../gen/app__settings__preferences.effect.vibe"
-import type { AgentGoogle, Effect as Out, Event, Look, Sender, Share, Theme } from "../../gen/app__settings__preferences.effect.vibe"
+import type { AgentGoogle, Effect as Out, Event, Look, Sender, Theme } from "../../gen/app__settings__preferences.effect.vibe"
 import * as Pages from "../../gen/app__settings.effect.vibe"
 import { Machine as Shell, showing } from "../../gen/app__shell.effect.vibe"
-import { Device } from "../platform/index.vibe"
-import { type Due, type Job, answer, applying, due, following, hearing, reacting, run, together, untimed } from "../runtime/index.vibe"
+import { Device, type DeviceChoices as Choices, type SavedAppearance as Appearance, appearanceDocument, choicesDocument, newPhonePreferences as fresh, preferenceKeys as keys, subscribeSharedPreferences } from "../platform/index.vibe"
+import { type Due, type Job, answer, applying, contained, due, following, hearing, reacting, run, started, together, untimed } from "../runtime/index.vibe"
 
 module web {
   /** @throws {never} */
@@ -24,35 +24,14 @@ module web {
 }
 import { darkPhone, drawn, phoneLooks } from web
 
-/** Where the phone keeps the appearance and the device preferences, and where the previous Alpha kept its own. */
-const keys = { appearance: "alpha.appearance", choices: "alpha.preferences", previousAppearance: "alpha.appearance.v1", previousChoices: "alpha.browser.device.v1" }
-
-schema Appearance { theme: "System" | "Light" | "Dark"; legible: boolean }
-schema Choices { askFirst: boolean; images: boolean; shares: ReadonlyArray<"AgentLocation" | "BrowserPage" | "GmailChanges" | "CalendarEdits" | "TelegramContext" | "SlackContext"> }
-schema PreviousChoices {
-  askBeforeAgentActions?: boolean
-  agentLocationEnabled?: boolean
-  agentBrowserPageEnabled?: boolean
-  agentGmailChanges?: boolean
-  agentCalendarEdits?: boolean
-  autoLoadMailImages?: boolean
-}
-
-// spec/app/settings/preferences.md, "A new phone lets Alpha act without asking first, load images in Inbox, use its location, the Browser page open, and Telegram or Slack screen context, and change Gmail and Calendar"
-const fresh: Choices = Prefs.newPhone
-
 const look = (): Look => (darkPhone() ? "DarkLook" : "LightLook")
-const json = <A>(schema: Schema.Codec<A, A>) => Schema.fromJsonString(schema)
 
 /** The appearance kept, or the previous Alpha's theme where Alpha has kept none; `undefined` where what is kept cannot be read. */
 effect function keptAppearance(): (Appearance | undefined)!!KeyValueStore.KeyValueStore {
   const store = try KeyValueStore.KeyValueStore
   const own = store.get(keys.appearance) catch () => undefined
-  if (own !== undefined) return Schema.decodeUnknownOption(json(Appearance))(own) |> Option.getOrUndefined(%)
-  const previous = store.get(keys.previousAppearance) catch () => undefined
-  if (previous === undefined) return { theme: "Light", legible: false }
-  if (previous !== "dark" && previous !== "system" && previous !== "light") return undefined
-  return { theme: previous === "dark" ? "Dark" : previous === "system" ? "System" : "Light", legible: false }
+  const previous = own === undefined ? (store.get(keys.previousAppearance) catch () => undefined) : undefined
+  return appearanceDocument(own, previous)
 }
 
 // spec/app/settings/preferences.md, "Alpha starts with the appearance and legible text it kept, or Light and ordinary text when nothing readable was kept, and the phone's look; it reads the text size and the device preferences again, and drops what was in flight"
@@ -73,21 +52,8 @@ effect function keepTheme(keep: number, chosen: Theme, legible: boolean): Event!
 effect function readChoices(): (Choices | undefined)!KeyValueStore.KeyValueStoreError!KeyValueStore.KeyValueStore {
   const store = try KeyValueStore.KeyValueStore
   const own = try store.get(keys.choices)
-  if (own !== undefined) return Schema.decodeUnknownOption(json(Choices))(own) |> Option.getOrUndefined(%)
-  const previous = try store.get(keys.previousChoices)
-  if (previous === undefined) return fresh
-  const was = Schema.decodeUnknownOption(json(PreviousChoices))(previous)
-  if (Option.isNone(was)) return undefined
-  const on = (value: boolean | undefined, share: Share) => ((value ?? fresh.shares.includes(share)) ? [share] : [])
-  return {
-    askFirst: was.value.askBeforeAgentActions ?? fresh.askFirst,
-    images: was.value.autoLoadMailImages ?? fresh.images,
-    shares: [
-      ...on(was.value.agentLocationEnabled, "AgentLocation"), ...on(was.value.agentBrowserPageEnabled, "BrowserPage"),
-      ...on(was.value.agentGmailChanges, "GmailChanges"), ...on(was.value.agentCalendarEdits, "CalendarEdits"),
-      ...on(undefined, "TelegramContext"), ...on(undefined, "SlackContext"),
-    ],
-  }
+  const previous = own === undefined ? try store.get(keys.previousChoices) : undefined
+  return choicesDocument(own, previous)
 }
 
 /**
@@ -236,5 +202,22 @@ const consented = applying(Prefs.Machine, (state) => ({ read: state.document.rea
   })
 })
 
+/** Re-reads shared appearance, text scale, and device preferences live when another Alpha app changes them. */
+const sharedSynced = started(effect {
+  const prefs = try Prefs.Machine
+  const changes = Stream.callback<string | null>((queue) => effect {
+    const stop = subscribeSharedPreferences((change) => { Queue.offerUnsafe(queue, change.key) })
+    try addFinalizer(() => sync(stop))
+  })
+  try Stream.runForEach(changes, effect (changedKey) => {
+    if (changedKey !== null && changedKey !== keys.appearance && changedKey !== keys.choices && changedKey !== "alpha.textScale") return
+    const current = try prefs.get()
+    if (current.keeping.read.status === "Loading" || current.sizing.read.status === "Loading"
+      || current.saving.read.status === "Loading" || current.recovering.read.status === "Loading") return
+    const [event, sender] = try starting
+    try contained(prefs.send(event, sender), "syncing shared preferences")
+  })
+}, "syncing shared preferences across Alpha apps")
+
 /** The owner's preferences, from launch: the look and the text the whole page follows, what other areas ask before they act, and what the agent is launched allowed to change. */
-export const preferences = Layer.provideMerge(together(machine, opened, resumed, phoneLook, looked, bars, legible, large, consented), prefsTurn)
+export const preferences = Layer.provideMerge(together(machine, opened, resumed, phoneLook, looked, bars, legible, large, consented, sharedSynced), prefsTurn)

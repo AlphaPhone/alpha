@@ -1,7 +1,9 @@
 import type { AgentEvents, AgentRequest, AgentStatus, AgentStreamRequest, ElizaAgentPlugin, ElizaCloudPlugin, NativeCloudRequest, ElizaSecureStorePlugin, ElizaSecureStoreResult } from "@elizaos/os-bridges";
 import { deviceRoutes } from "@elizaos/cloud";
+import type { PlatformScene } from "./platform.ts";
 import type { RecoveryScene } from "./settings.ts";
 import type { Answering } from "./routes.ts";
+import type { InjectedPort, PortMessage } from "../../src/platform/portReply.ts";
 
 /**
  * A plugin as its Java or Kotlin answers the page: each method of eliza's definition `P`. The phone is faked once, at
@@ -20,6 +22,12 @@ export type Faked = (emit: (event: string, data: unknown) => void, onUnplug?: (c
 /** The fake of a plugin whose definition is `P` and whose events are `Events`: it does not compile once eliza changes either. */
 export const plugin = <P, Events = Record<never, never>>(make: (emit: Emit<Events>, onUnplug?: (cleanup: () => void) => void) => Native<P>): Faked => (emit, onUnplug) => make(emit, onUnplug);
 
+/** eliza's wallet-key calls as a phone without native wallet keys answers them: unavailable, so no fake ever holds key material. */
+export const unavailableWalletKeys: Pick<ElizaAgentPlugin, "revealWalletPrivateKey" | "importWalletPrivateKey"> = {
+  revealWalletPrivateKey: () => Promise.resolve({ kind: "unavailable" }),
+  importWalletPrivateKey: () => Promise.resolve({ kind: "unavailable" }),
+};
+
 /** What a plugin rejects a call with: Android's `call.reject(message, code)`. */
 export function rejection(message: string, code = message) {
   return Object.assign(new Error(message), { code });
@@ -37,7 +45,7 @@ const base64 = (bytes: Uint8Array) => btoa(Array.from(bytes, (one) => String.fro
  * its channel admits; `subscribeEvents` answers `{ id }`, then emits each event the agent publishes on the topic as
  * `agentEvent`, until `unsubscribeEvents`.
  */
-export function elizaAgent(agent: Answering, recovery?: RecoveryScene, abortFails: () => boolean = () => false): Faked {
+export function elizaAgent(agent: Answering, platform: Pick<PlatformScene, "abortFails" | "agentCredentialMissing" | "unlisted">, recovery?: RecoveryScene): Faked {
   return plugin<ElizaAgentPlugin, AgentEvents>((emit, onUnplug) => {
     const calls = new Map<string, AbortController>();
     let state: "running" | "stopped" | "failed" = recovery === undefined ? "running" : "failed";
@@ -47,7 +55,9 @@ export function elizaAgent(agent: Answering, recovery?: RecoveryScene, abortFail
       for (const call of calls.values()) call.abort();
       calls.clear();
     });
-    const status = (): AgentStatus => state === "failed"
+    const status = (): AgentStatus => platform.agentCredentialMissing
+      ? { available: true, epoch, requestBodyLimit, state: "failed", failure: "credential" }
+      : state === "failed"
       ? { available: true, epoch, requestBodyLimit, state, failure: "storage" }
       : { available: true, epoch, requestBodyLimit, state };
     const set = (next: "running" | "stopped", bumpEpoch = false): Promise<AgentStatus> => {
@@ -58,8 +68,8 @@ export function elizaAgent(agent: Answering, recovery?: RecoveryScene, abortFail
       return Promise.resolve(now);
     };
     function asked({ method, path, body, headers }: AgentRequest, id: string) {
-      if (state !== "running") throw rejection("NotReady");
-      if (typeof method !== "string" || typeof path !== "string" || !path.startsWith("/api/")) throw rejection("RouteRefused");
+      if (status().state !== "running") throw rejection("NotReady");
+      if (typeof method !== "string" || typeof path !== "string" || !path.startsWith("/api/") || platform.unlisted.has(path.split("?")[0] ?? "")) throw rejection("RouteRefused");
       if (id === "" || calls.has(id)) throw rejection("IdInUse");
       const serialized = body === undefined ? undefined : JSON.stringify(body);
       if (serialized !== undefined && new TextEncoder().encode(serialized).length > requestBodyLimit) throw rejection("BodyTooLarge");
@@ -116,7 +126,7 @@ export function elizaAgent(agent: Answering, recovery?: RecoveryScene, abortFail
       const call = calls.get(id);
       calls.delete(id);
       call?.abort();
-      if (abortFails()) return Promise.reject(rejection("AbortFailed"));
+      if (platform.abortFails) return Promise.reject(rejection("AbortFailed"));
       return Promise.resolve({ aborted: call !== undefined });
     };
     return {
@@ -156,6 +166,7 @@ export function elizaAgent(agent: Answering, recovery?: RecoveryScene, abortFail
         }
       },
       unsubscribeEvents: aborted,
+      ...unavailableWalletKeys,
       reviewRecovery: () => Promise.resolve(recovery !== undefined && state === "failed"
         ? { kind: "reviewable", reviewToken: "1.check", retainedCount: recovery.retained }
         : { kind: "unavailable" }),
@@ -185,7 +196,7 @@ function mailRoute(method: string, target: string): boolean {
  * headers a page may read and the body in base64; what it will not send it rejects with one of eliza's `CloudFailure`
  * codes, `mail-lease-upgrade-required` for a mail or calendar route on a phone signed in without a lease.
  */
-export function elizaCloud(cloud: Answering, signedIn: () => boolean, lease: MailLeaseScene, credential: () => string, opened?: (url: string) => void, billing?: () => boolean): Faked {
+export function elizaCloud(cloud: Answering, signedIn: () => boolean, lease: MailLeaseScene, credential: () => string, opened?: (url: string) => void, billing?: () => boolean, googleSession?: () => boolean): Faked {
   return plugin<ElizaCloudPlugin>(() => ({
     async request({ method, target, headers, body, expectedCredentialId, expectedSessionCredentialId }: NativeCloudRequest) {
       if (!target.startsWith("/api/")) throw rejection("not-listed");
@@ -200,6 +211,7 @@ export function elizaCloud(cloud: Answering, signedIn: () => boolean, lease: Mai
         throw rejection("mail-lease-upgrade-required");
       }
       const connectingGoogle = method === "POST" && target === "/api/v1/eliza/google/connect/initiate";
+      if (connectingGoogle && googleSession !== undefined && !googleSession()) throw rejection("reauth-required");
       const bearer = connectingGoogle ? "signed-session" : mail ? "mail-lease" : expectedSessionCredentialId === undefined ? "device-key" : "billing-session";
       const response = await cloud(new Request(new URL(target, "http://cloud.phone"), { method, headers: { ...headers, authorization: `Bearer ${bearer}`, ...(body === undefined ? {} : { "content-type": "application/json" }) }, body })).catch(() => { throw rejection("network"); });
       const found = { etag: response.headers.get("etag"), contentType: response.headers.get("content-type"), retryAfter: response.headers.get("retry-after") };
@@ -251,9 +263,26 @@ function legacySmsSlot(input: unknown, fields: number): string {
   throw rejection("Invalid saved Messages draft", "invalid");
 }
 
+/**
+ * A port as the Android shell injects it with `addWebMessageListener`: the page's `postMessage` reaches `receive`, and
+ * each `answer` reaches the page's listeners as a plain `{ data }` object, never a `MessageEvent`.
+ */
+export function injectedPort(receive: (data: string) => void) {
+  const listeners = new Set<(message: PortMessage) => void>();
+  const port: InjectedPort = {
+    postMessage: receive,
+    addEventListener: (_type, listener) => { listeners.add(listener); },
+    removeEventListener: (_type, listener) => { listeners.delete(listener); },
+  };
+  const answer = (payload: object) => {
+    const message = { data: JSON.stringify(payload) };
+    for (const hear of [...listeners]) hear(message);
+  };
+  return { port, answer };
+}
+
 function legacySmsDrafts(earlier: NativeMethods | undefined) {
-  const target = new EventTarget();
-  const reply = (payload: object) => target.dispatchEvent(new MessageEvent("message", { data: JSON.stringify(payload) }));
+  const { port, answer: reply } = injectedPort((data) => { void receive(data); });
   async function receive(data: string) {
     let message: unknown;
     try { message = JSON.parse(data); } catch { return; }
@@ -280,14 +309,16 @@ function legacySmsDrafts(earlier: NativeMethods | undefined) {
       reply({ requestId, error: { code: invalid ? "invalid" : "unavailable", message: "Saved Messages draft refused" } });
     }
   }
-  return Object.assign(target, { postMessage: (data: string) => { void receive(data); } });
+  return port;
 }
 
-type Hear = (data: unknown) => void;
+export interface UnavailableListener { readonly plugin: string; readonly event: string; readonly reason: "not-dispatched" | "rejected" }
+
+type Hear = (data: unknown, error?: { message: string }) => void;
 interface Capacitor {
   PluginHeaders?: { name: string; methods: { name: string; rtype?: string }[] }[];
   nativePromise?: (plugin: string, method: string, options: unknown) => Promise<unknown>;
-  nativeCallback?: (plugin: string, method: string, options: { eventName?: string; callbackId?: string }, heard?: Hear) => string;
+  nativeCallback?: (plugin: string, method: string, options: { eventName?: string; callbackId?: string }, heard?: Hear) => string | null;
 }
 
 let currentHearing = new Map<string, Map<string, Hear>>();
@@ -303,7 +334,7 @@ export function listenerCount(name: string, event: string): number {
  * takes them off again.
  * @throws {never}
  */
-export function plugIn(plugins: Readonly<Record<string, Faked>>): () => void {
+export function plugIn(plugins: Readonly<Record<string, Faked>>, unavailable?: UnavailableListener): () => void {
   const page = globalThis as { Capacitor?: Capacitor; androidBridge?: object };
   const capacitor = (page.Capacitor ??= {});
   const previousHeaders = capacitor.PluginHeaders;
@@ -333,6 +364,11 @@ export function plugIn(plugins: Readonly<Record<string, Faked>>): () => void {
   });
   capacitor.nativeCallback = (name, method, options, hear) => {
     const id = options.callbackId ?? String(++listeners);
+    if (method === "addListener" && name === unavailable?.plugin && options.eventName === unavailable.event) {
+      if (unavailable.reason === "not-dispatched") return null;
+      void Promise.resolve().then(() => hear?.(null, { message: "Native listener unavailable" }));
+      return id;
+    }
     if (method === "addListener" && hear) heard(name, options.eventName ?? "").set(id, hear);
     if (method === "removeListener") heard(name, options.eventName ?? "").delete(id);
     return id;

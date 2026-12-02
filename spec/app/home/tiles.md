@@ -13,7 +13,11 @@ or Wallet saved as `alpha:inventory` by a development build of that time
 record; a record it cannot parse is unreadable. An earlier Alpha's record
 (`alpha.launcher.favorites.v1`, its versions 1 and 2) is read only while
 Home has no record of its own, so it is taken up once: the first save
-writes today's record, and the earlier one is never read again.
+writes today's record, and the earlier one is never read again. An earlier
+Alpha's record that still holds exactly its own default apps, in its default
+order, is taken as today's defaults. A version 1 record, which kept only the
+owner's additions, gets today's defaults after them. A Wallet the owner kept
+stays on Home; Contacts never does.
 
 ## Story: Keep my apps on Home
 
@@ -53,53 +57,45 @@ pure def there(apps: Set[str], shell: S::Shell, tile: Tile): bool =
 
 ### Home's defaults use the product's Home order, and Home holds at most 4096 tiles
 
-The order is the one the owner approved on the Sunday demo build (Alpha
-45f6bed30, `apps/app/src/product/alpha-product-registration.ts:308`). That
-build's Home held only the apps its install admitted, and it admitted no
-Wallet ("Wallet is removed from MVP", `apps/app/src/prototype/mvp-features.ts:4`,
-`:17`; `prototype/model.js:4210`), so the demo's Home has thirteen apps with
-Workflows right after Files. Clock, Reminders, Wallet, Telegram and Slack
-start in Apps until the owner adds them to Home.
+Home starts with every Alpha app this phone admits, in Home order, except
+Wallet, which the owner adds from Add to Home. Contacts is no tile: it opens
+from Phone's Contacts tab. Clock opens alarms and timers, and Reminders has
+its own tile beside Clock.
 
 ```quint
-pure val homeOrder: List[S::View] = List(
-  S::Phone, S::Messages, S::Inbox, S::Calendar, S::Browser, S::Camera, S::Photos,
-  S::Maps, S::Notes, S::Contacts, S::Files, S::Workflows, S::Settings)
+pure val defaultOrder: List[S::View] = List(
+  S::Phone, S::Messages, S::Inbox, S::Telegram, S::Slack, S::Calendar, S::Clock, S::Reminders,
+  S::Browser, S::Camera, S::Photos, S::Maps, S::Notes, S::Files, S::Workflows, S::Settings)
 
-pure val homeCatalog: List[S::View] = List(
-  S::Phone, S::Messages, S::Inbox, S::Calendar, S::Browser, S::Camera, S::Photos,
-  S::Maps, S::Notes, S::Contacts, S::Files, S::Workflows, S::Settings,
-  S::Clock, S::Reminders, S::Wallet, S::Telegram, S::Slack)
+pure val homeOrder: List[S::View] = List(
+  S::Phone, S::Messages, S::Inbox, S::Telegram, S::Slack, S::Calendar, S::Clock, S::Reminders,
+  S::Browser, S::Camera, S::Photos, S::Maps, S::Notes, S::Files, S::Workflows, S::Wallet, S::Settings)
 
 pure val defaults: List[Tile] = List(
-  Own({ view: S::Phone }), Own({ view: S::Messages }), Own({ view: S::Inbox }), Own({ view: S::Calendar }),
+  Own({ view: S::Phone }), Own({ view: S::Messages }), Own({ view: S::Inbox }), Own({ view: S::Telegram }),
+  Own({ view: S::Slack }), Own({ view: S::Calendar }), Own({ view: S::Clock }), Own({ view: S::Reminders }),
   Own({ view: S::Browser }), Own({ view: S::Camera }), Own({ view: S::Photos }), Own({ view: S::Maps }),
-  Own({ view: S::Notes }), Own({ view: S::Contacts }), Own({ view: S::Files }), Own({ view: S::Workflows }),
-  Own({ view: S::Settings }))
+  Own({ view: S::Notes }), Own({ view: S::Files }), Own({ view: S::Workflows }), Own({ view: S::Settings }))
+
+pure def homeTile(tile: Tile): bool = match tile { | Own(o) => homeOrder.includes(o.view) | Installed(i) => true }
 
 pure val maxTiles = 4096
 
 pure val initial: Tiles = { favourites: List(), saved: List(), load: R::unread, save: A::plan(0) }
 ```
 
-### The defaults hold Alpha's own apps exactly in Home order
+### The defaults hold Alpha's own apps in Home order but Wallet, and Home offers each of Alpha's apps but Contacts
 
 ```quint
 pure val noTile: Tile = Installed({ app: "" })
 
-pure def lawTheDefaultsAreHomeOrder(i: int): bool =
-  defaults.length() == homeOrder.length()
-    and ((0 <= i and i < homeOrder.length()) implies shows(defaults.nthOr(i, noTile), homeOrder.nthOr(i, S::Phone)))
+pure def lawTheDefaultsAreHomeOrderButWallet(i: int): bool =
+  defaults.length() == defaultOrder.length()
+    and ((0 <= i and i < defaultOrder.length()) implies shows(defaults.nthOr(i, noTile), defaultOrder.nthOr(i, S::Phone)))
 
-pure def lawTheCatalogOffersEveryDefaultAndOptionalApp(i: int): bool =
-  homeCatalog.length() == homeOrder.length() + 5
-    and not(homeOrder.includes(S::Wallet))
-    and homeCatalog.nthOr(homeOrder.length(), S::Phone) == S::Clock
-    and homeCatalog.nthOr(homeOrder.length() + 1, S::Phone) == S::Reminders
-    and homeCatalog.nthOr(homeOrder.length() + 2, S::Phone) == S::Wallet
-    and homeCatalog.nthOr(homeOrder.length() + 3, S::Phone) == S::Telegram
-    and homeCatalog.nthOr(homeOrder.length() + 4, S::Phone) == S::Slack
-    and ((0 <= i and i < homeOrder.length()) implies homeCatalog.nthOr(i, S::Phone) == homeOrder.nthOr(i, S::Phone))
+pure def lawHomeOffersEveryAppButContactsAndStartsWithoutWallet(view: S::View): bool =
+  (homeOrder.includes(view) iff view != S::Contacts)
+    and (defaultOrder.includes(view) iff (view != S::Contacts and view != S::Wallet))
 ```
 
 ### What the simulator tries
@@ -113,10 +109,11 @@ pure val tilesValues = Set(
   List(),
   List(Own({ view: S::Notes }), Installed({ app: "clock" }), Own({ view: S::Inbox })),
   List(Installed({ app: "mail" }), Own({ view: S::Notes })),
-  List(Own({ view: S::Inbox }), Own({ view: S::Inbox }), Installed({ app: "clock" })))
+  List(Own({ view: S::Inbox }), Own({ view: S::Inbox }), Installed({ app: "clock" })),
+  List(Own({ view: S::Contacts }), Own({ view: S::Notes })))
 pure val leftValues = Set(List(), List(Own({ view: S::Notes })), List(Installed({ app: "clock" }), Own({ view: S::Inbox })))
 pure val rightValues = leftValues
-pure val iValues = Set(-1, 0, 5, homeOrder.length() - 1, homeOrder.length())
+pure val iValues = Set(-1, 0, 5, defaultOrder.length() - 1, defaultOrder.length())
 pure val ticketValues = Set(1, 2, 3, 4, 5, 6)
 ```
 
@@ -143,7 +140,9 @@ pure def begin(t: Tiles): Tiles = { ...t, load: R::ask(t.load) }
 
 A record that names a tile twice, or holds more tiles than Home can, is
 unreadable. When what was saved cannot be read, Home shows its defaults
-and writes nothing until the owner changes it; the launcher says so.
+and writes nothing until the owner changes it; the launcher says so. A
+Contacts tile, which an earlier Home may have saved, is left out, since
+Contacts opens from Phone.
 
 ```quint
 pure def noTileTwice(tiles: List[Tile]): bool = tiles.every(t => tiles.select(u => u == t).length() == 1)
@@ -154,18 +153,18 @@ pure def canSavedRead(t: Tiles, ticket: int): bool = R::canAnswer(t.load, ticket
 
 pure def savedRead(t: Tiles, ticket: int, found: Found, tiles: List[Tile]): Tiles =
   val read = found == Saved and fits(tiles)
-  val kept = if (read) tiles else defaults
+  val kept = if (read) tiles.select(u => homeTile(u)) else defaults
   { ...t, load: R::answer(t.load, read or found == Missing), favourites: kept, saved: kept }
 ```
 
-### A saved record that fits is shown exactly; any other comes back as the defaults, and only an unreadable one counts as a failed read
+### A saved record that fits is shown as saved but for Contacts; any other comes back as the defaults, and only an unreadable one counts as a failed read
 
 ```quint
 pure val asking: Tiles = begin(initial)
 
 pure def lawWhatWasSavedComesBack(tiles: List[Tile]): bool =
   val back = savedRead(asking, 1, Saved, tiles)
-  (fits(tiles) implies (back.favourites == tiles and back.load.status == R::Loaded))
+  (fits(tiles) implies (back.favourites == tiles.select(u => homeTile(u)) and back.load.status == R::Loaded))
     and (not(fits(tiles)) implies (back.favourites == defaults and back.load.status == R::Failed))
     and savedRead(asking, 1, Missing, tiles).favourites == defaults
     and savedRead(asking, 1, Missing, tiles).load.status == R::Loaded

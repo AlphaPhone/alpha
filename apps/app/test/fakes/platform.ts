@@ -1,9 +1,11 @@
 // spec/app/platform/index.md, "Story: Talk to the resident agent"; spec/app/platform/index.md, "Story: Be told when to try again"; spec/app/platform/feed.md, "Story: Follow what my agent does on my screen"
-import { type Faked, rejection } from "./phone.ts";
+import { type Faked, type UnavailableListener, rejection } from "./phone.ts";
 import { type Route, feed } from "./routes.ts";
 
 /** What the fake agent holds for the platform's journeys: the live events it publishes, and who is listening. */
 export interface PlatformScene {
+  /** A native listener Capacitor will not register: not dispatched (null callback id) or rejected on its callback. */
+  unavailableListener?: UnavailableListener;
   /** The open feeds of the agent's events, each with the topic and screen it was opened for. */
   readonly listening: Set<{ readonly topic: string; readonly clientId: string | null; readonly send: (data: unknown) => void }>;
   /** What the earlier Alpha kept in its connection plugin's encrypted slots, by slot. */
@@ -16,6 +18,9 @@ export interface PlatformScene {
   readonly hanging: Set<object>;
   /** When true, `ElizaAgent.abort` rejects, simulating a bridge failure during stream teardown. */
   abortFails?: boolean;
+  agentCredentialMissing?: boolean;
+  /** Paths the agent's pack does not list, which eliza's route gate on the phone refuses before the agent hears them. */
+  readonly unlisted: Set<string>;
   /**
    * What `AlphaNetworkLocation` finds: the fingerprint of the networks it sees ("" where too few are seen, and the
    * service answers from the address alone), the position the service gives, whether lookups fail, and what each
@@ -25,7 +30,7 @@ export interface PlatformScene {
 }
 
 export function platformScene(): PlatformScene {
-  return { listening: new Set(), earlier: new Map(), unreadable: new Set(), dripping: new Set(), hanging: new Set(), network: { seen: "cafe", lat: 51.5, lng: -0.12, accuracy: 40, failing: false, asked: [] } };
+  return { listening: new Set(), earlier: new Map(), unreadable: new Set(), dripping: new Set(), hanging: new Set(), unlisted: new Set(), network: { seen: "cafe", lat: 51.5, lng: -0.12, accuracy: 40, failing: false, asked: [] } };
 }
 
 const digest = "[a-f0-9]{64}";

@@ -30,7 +30,7 @@ export function BrowserReview({ open, title, children, confirmLabel, cancelLabel
       <AlertDialogPrimitive.Portal>
         <AlertDialogPrimitive.Overlay className="fixed inset-0 z-dialog bg-foreground/53 dark:bg-background/53" />
         <AlertDialogPrimitive.Content {...(children ? {} : { "aria-describedby": undefined })}
-          className="fixed top-1/2 left-1/2 z-dialog flex max-h-[calc(100dvh-1.5rem)] w-110 max-w-[calc(100vw-1.5rem)] -translate-1/2 flex-col overflow-hidden rounded-action border border-border bg-background text-md leading-normal text-foreground outline-none">
+          className="fixed top-1/2 left-1/2 z-dialog flex max-h-[calc(var(--alpha-viewport-height,100dvh)_-_var(--alpha-safe-top,0px)_-_1.5rem)] w-110 max-w-[calc(100vw-1.5rem)] -translate-1/2 flex-col overflow-hidden rounded-action border border-border bg-background text-md leading-normal text-foreground outline-none">
           <section aria-label="Operation details" className="min-h-0 overflow-auto p-4 wrap-anywhere">
             <AlertDialogPrimitive.Title className="mb-3 text-xl leading-normal font-bold">{title}</AlertDialogPrimitive.Title>
             {children ? <AlertDialogPrimitive.Description className="whitespace-pre-wrap">{children}</AlertDialogPrimitive.Description> : null}

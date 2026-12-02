@@ -1,7 +1,7 @@
 // spec/app/clock/alarms.md, "Story: Manage my alarms"; spec/app/clock/alarms.md, "Story: Ring, snooze, dismiss, and recover alarms"
-import { Banner, Button, Card, EmptyState, StatusDot, Switch, cn, focusRing } from "@repo/ui";
+import { Banner, Button, Card, EmptyState, Menu, MenuContent, MenuItem, MenuTrigger, StatusDot, Switch, cn, focusRing } from "@repo/ui";
 import type { ManagedRuntime } from "effect";
-import { Clock, Plus, Trash2 } from "lucide-react";
+import { AlarmClock, Ellipsis, Pencil, Plus, Trash2 } from "lucide-react";
 import type { Machine as ClockViewMachine } from "../../gen/app__clock.effect.vibe";
 import { useMachine as useClockView } from "../../gen/app__clock.react.ts";
 import { useMachine as useAlarms } from "../../gen/app__clock__alarms.react.ts";
@@ -20,9 +20,9 @@ export interface AlarmsTabProps {
   runtime: ManagedRuntime.ManagedRuntime<ClockResident | ClockViewMachine | ToastsMachine | Said, unknown>;
 }
 
-/** How long until `at`, drawn again only when the minutes it says change; `before` until the clock has ticked. */
-function Countdown({ runtime, at, before }: AlarmsTabProps & { at: number; before?: string }) {
-  return useClockReading(runtime, (now) => (now > 0 ? formatAlarmCountdown(at, now) : before));
+/** How long until `at` after `prefix`, drawn again only when the minutes it says change; nothing until the clock has ticked. */
+function Countdown({ runtime, at, prefix }: AlarmsTabProps & { at: number; prefix: string }) {
+  return useClockReading(runtime, (now) => (now > 0 ? `${prefix}${formatAlarmCountdown(at, now)}` : ""));
 }
 
 /** Alarms tab with next-alarm summary, missed-alarm notices, instant toggles, and editor triggers. */
@@ -49,23 +49,24 @@ export function AlarmsTab({ runtime }: AlarmsTabProps) {
   };
 
   return (
-    <section aria-label="Alarms" className="flex flex-col gap-4">
-      <div className="flex items-center justify-between gap-3">
-        <div className="min-w-0 flex-1">
-          {upcoming !== undefined && upcomingDisplay !== undefined ? (
-            <p className="text-sm font-medium text-muted-foreground">
-              {`${upcomingDisplay.time}${upcomingDisplay.period ? ` ${upcomingDisplay.period}` : ""} · `}
-              <Countdown runtime={runtime} at={upcoming.at} before="Scheduled" />
-            </p>
-          ) : (
-            <p className="text-sm text-muted-foreground">No upcoming alarms</p>
-          )}
+    <section aria-label="Alarms" className="flex flex-col gap-3.5">
+      {sorted.length > 0 ? (
+        <div className="flex items-center justify-between gap-3">
+          <div className="flex min-w-0 flex-1 items-center gap-2">
+            {upcoming !== undefined && upcomingDisplay !== undefined ? (
+              <span className="inline-flex items-center gap-1.5 rounded-full bg-secondary px-3 py-1.5 text-xs font-medium tabular-nums text-foreground">
+                <AlarmClock aria-hidden className="size-3.5 text-primary" />
+                {`${upcomingDisplay.time}${upcomingDisplay.period ? ` ${upcomingDisplay.period}` : ""}`}
+                <Countdown runtime={runtime} at={upcoming.at} prefix=" · " />
+              </span>
+            ) : null}
+          </div>
+          <Button size="sm" className="min-h-11 rounded-full px-4" aria-label="Add alarm" disabled={!canOpenNew} onClick={openNew}>
+            <Plus aria-hidden className="size-4.5" />
+            Add alarm
+          </Button>
         </div>
-        <Button size="sm" className="min-h-11" aria-label="Add alarm" disabled={!canOpenNew} onClick={openNew}>
-          <Plus aria-hidden className="size-4.5" />
-          Add alarm
-        </Button>
-      </div>
+      ) : null}
 
       {missedAlarms.map((item) => {
         const display = formatAlarmTime(item.hour, item.minute, meta.hour24);
@@ -93,17 +94,21 @@ export function AlarmsTab({ runtime }: AlarmsTabProps) {
       })}
 
       {sorted.length === 0 ? (
-        <EmptyState icon={<Clock aria-hidden />} title="No alarms set">
-          <Button disabled={!canOpenNew} onClick={openNew}>Add alarm</Button>
+        <EmptyState icon={<AlarmClock aria-hidden />} title="No alarms">
+          <Button className="rounded-full px-5" disabled={!canOpenNew} onClick={openNew}>
+            <Plus aria-hidden className="size-4.5" />
+            Add alarm
+          </Button>
         </EmptyState>
       ) : (
-        <div className="flex flex-col gap-3">
+        <div className="flex flex-col gap-2.5">
           {sorted.map((item) => {
             const display = formatAlarmTime(item.hour, item.minute, meta.hour24);
             const record = alarmMetaOf(meta, item.id);
             const timeLabel = `${display.time}${display.period ? ` ${display.period}` : ""}`;
-            const repeatText = describeDaysMask(item.daysMask);
-            const detailParts = [record.label, repeatText, soundLabel(record.sound)].filter((part) => part !== "");
+            const repeatText = item.daysMask === 0 ? (record.label === "" ? "Once" : "") : describeDaysMask(item.daysMask);
+            const customSound = record.sound !== "radar" ? soundLabel(record.sound) : "";
+            const detailParts = [record.label, repeatText, customSound].filter((part) => part !== "");
             const canEdit = view.can({ type: "openSheet", sheet: { tag: "EditAlarm", alarmId: item.id } });
             const canDelete = alarms.can({ type: "requestDelete", id: item.id, now: untimed });
             const canToggle = alarms.can({ type: "toggle", id: item.id, on: !item.enabled, fireAt: !item.enabled ? 1 : 0 });
@@ -111,7 +116,7 @@ export function AlarmsTab({ runtime }: AlarmsTabProps) {
             const nextDismissFire = item.daysMask > 0 ? Math.max(minuteNow, item.fireAt, item.snoozeUntil, 1) + 31_536_000_000 : 0;
             const canDismiss = alarms.can({ type: "dismiss", id: item.id, nextFireAt: nextDismissFire, now: untimed });
             return (
-              <Card key={item.id} className="gap-3 rounded-tile border-0 bg-secondary">
+              <Card key={item.id} className="gap-3 rounded-tile border-0 bg-secondary px-4 py-3.5">
                 <div className="flex items-center justify-between gap-3">
                   <button
                     type="button"
@@ -120,11 +125,11 @@ export function AlarmsTab({ runtime }: AlarmsTabProps) {
                     onClick={() => openEdit(item.id)}
                     className={cn(
                       focusRing,
-                      "flex min-h-11 min-w-0 flex-1 flex-col items-start justify-center rounded-md text-left focus-visible:-outline-offset-focus disabled:cursor-not-allowed disabled:opacity-50",
+                      "flex min-h-11 min-w-0 flex-1 flex-col items-start justify-center gap-0.5 rounded-md text-left focus-visible:-outline-offset-focus disabled:cursor-not-allowed disabled:opacity-50",
                     )}
                   >
                     <div className="flex items-baseline gap-1.5">
-                      <span className={`text-3xl font-light tabular-nums ${item.enabled ? "text-foreground" : "text-muted-foreground"}`}>
+                      <span className={cn("text-4xl font-light tracking-tight tabular-nums", item.enabled ? "text-foreground" : "text-muted-foreground")}>
                         {display.time}
                       </span>
                       {display.period && (
@@ -133,40 +138,57 @@ export function AlarmsTab({ runtime }: AlarmsTabProps) {
                       {item.phase === "Ringing" && <StatusDot status="error" label="Ringing" />}
                       {item.phase === "Snoozed" && <StatusDot status="warn" label="Snoozed" />}
                     </div>
-                    <span className="truncate text-sm text-muted-foreground">{detailParts.join(" · ")}</span>
+                    {detailParts.length > 0 ? (
+                      <span className="truncate text-xs font-medium text-muted-foreground">{detailParts.join(" · ")}</span>
+                    ) : null}
                     {item.phase === "Snoozed" && item.snoozeUntil > 0 && minuteNow > 0 && (
-                      <span className="text-xs font-medium text-warn">
-                        {"Snoozed · "}
-                        <Countdown runtime={runtime} at={item.snoozeUntil} />
+                      <span className="text-xs font-medium tabular-nums text-warn">
+                        <Countdown runtime={runtime} at={item.snoozeUntil} prefix="Snoozed · " />
                       </span>
                     )}
                   </button>
-                  <div className="flex items-center gap-2">
-                    <Button
-                      variant="ghost"
-                      size="icon"
-                      aria-label={`Delete alarm ${timeLabel}`}
-                      disabled={!canDelete}
-                      onClick={() => void runtime.runPromise(deleteAlarmWithUndo(item.id))}
-                    >
-                      <Trash2 aria-hidden className="size-4.5" />
-                    </Button>
+                  <div className="flex items-center gap-1.5">
                     <Switch
                       aria-label={`Toggle alarm ${timeLabel}`}
                       checked={item.enabled}
                       disabled={!canToggle}
                       onCheckedChange={(checked) => void runtime.runPromise(toggleAlarm(item.id, checked))}
                     />
+                    <Menu>
+                      <MenuTrigger asChild>
+                        <Button
+                          variant="ghost"
+                          size="icon"
+                          aria-label={`Alarm options ${timeLabel}${record.label ? ` ${record.label}` : ""}`}
+                        >
+                          <Ellipsis aria-hidden className="size-4.5 text-muted-foreground" />
+                        </Button>
+                      </MenuTrigger>
+                      <MenuContent className="min-w-44">
+                        <MenuItem disabled={!canEdit} onSelect={() => openEdit(item.id)}>
+                          <Pencil aria-hidden className="size-4.5" />
+                          Edit
+                        </MenuItem>
+                        <MenuItem
+                          destructive
+                          disabled={!canDelete}
+                          onSelect={() => void runtime.runPromise(deleteAlarmWithUndo(item.id))}
+                        >
+                          <Trash2 aria-hidden className="size-4.5" />
+                          Delete
+                        </MenuItem>
+                      </MenuContent>
+                    </Menu>
                   </div>
                 </div>
 
                 {item.phase !== "Idle" && (
-                  <div className="flex items-center gap-2 pt-1">
+                  <div className="flex items-center gap-2 pt-0.5">
                     {item.phase === "Ringing" && (
                       <Button
                         variant="secondary"
                         size="sm"
-                        className="min-h-11 bg-background"
+                        className="min-h-11 rounded-full bg-background px-4"
                         disabled={!canSnooze}
                         onClick={() => void runtime.runPromise(snoozeAlarm(item.id))}
                       >
@@ -176,7 +198,7 @@ export function AlarmsTab({ runtime }: AlarmsTabProps) {
                     <Button
                       variant="destructive"
                       size="sm"
-                      className="min-h-11"
+                      className="min-h-11 rounded-full px-4"
                       disabled={!canDismiss}
                       onClick={() => void runtime.runPromise(dismissAlarm(item.id))}
                     >

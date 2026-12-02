@@ -1,5 +1,5 @@
 name: setup
-description: Node 26, pnpm from packageManager and its cache; with verification, Dafny from its pinned release, Quint's evaluator, Chromium and the spec cache; Turborepo's local cache for pull requests and local-only branch pushes.
+description: Node 26, pnpm from packageManager and its cache; Dafny from its pinned release with verification or the remote Turborepo cache, whose task hashes include the toolchain; with verification, Quint's evaluator, Chromium and the spec cache; Turborepo's local cache for pull requests and local-only branch pushes.
 inputs:
   job:
     description: Names the caches this job saves, so that jobs of one run do not save under one key, and what the spec cache holds for it; a job that saves nothing leaves it.
@@ -29,17 +29,54 @@ outputs:
 runs:
   using: composite
   steps:
+    - name: Install Alpha NEXT CLI verification tools
+      if: runner.os == 'Linux' && inputs.verification == 'true' && (inputs.job == 'verify' || inputs.job == 'promotion')
+      shell: bash
+      run: |
+        sudo apt-get update -qq
+        sudo apt-get install -y --no-install-recommends ffmpeg woff2
+        if [[ ! -x "$ANDROID_HOME/build-tools/36.0.0/aapt2" ]]; then
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'build-tools;36.0.0'
+        fi
+    - name: Use the Maven Central mirror for Android builds
+      if: runner.environment == 'github-hosted' && contains(fromJSON('["android","android-emulator","android-jvm-tests","release-candidate","resident-android"]'), inputs.job)
+      shell: bash
+      run: |
+        init_dir="${GRADLE_USER_HOME:-$HOME/.gradle}/init.d"
+        mkdir -p "$init_dir"
+        cat > "$init_dir/alpha-maven-central.gradle" <<'GRADLE'
+        import org.gradle.api.artifacts.repositories.MavenArtifactRepository
+
+        def mirrorCentral = { repositories ->
+            repositories.withType(MavenArtifactRepository).configureEach { repository ->
+                if (repository.url?.toString()?.replaceAll('/+$', '') == 'https://repo.maven.apache.org/maven2') {
+                    repository.url = URI.create('https://maven-central.storage-download.googleapis.com/maven2/')
+                }
+            }
+        }
+
+        gradle.beforeSettings { settings ->
+            mirrorCentral(settings.buildscript.repositories)
+            mirrorCentral(settings.pluginManagement.repositories)
+            mirrorCentral(settings.dependencyResolutionManagement.repositories)
+        }
+
+        gradle.beforeProject { project ->
+            mirrorCentral(project.buildscript.repositories)
+            mirrorCentral(project.repositories)
+        }
+        GRADLE
     - id: setup-pnpm
       uses: pnpm/action-setup@v6
     - id: restore-dafny
-      if: inputs.verification == 'true' && !startsWith(inputs.job, 'simulate-')
+      if: (inputs.verification == 'true' || contains(env.TURBO_CACHE, 'remote')) && !startsWith(inputs.job, 'simulate-')
       continue-on-error: true
       uses: actions/cache/restore@v6
       with:
         path: ${{ runner.temp }}/dafny-4.11.0-x64-ubuntu-22.04.zip
         key: dafny-release-${{ runner.os }}-${{ runner.arch }}-a46a9ff7cdd720f7955854c78e95df13f4cfe6b80691b05f8654fe19e8267179
     - name: Install Dafny
-      if: inputs.verification == 'true' && !startsWith(inputs.job, 'simulate-')
+      if: (inputs.verification == 'true' || contains(env.TURBO_CACHE, 'remote')) && !startsWith(inputs.job, 'simulate-')
       shell: bash
       run: |
         version=4.11.0
@@ -132,7 +169,7 @@ runs:
         key: ${{ steps.spec-cache.outputs.key }}
         restore-keys: ${{ steps.spec-cache.outputs.restore }}
     - id: turbo-cache
-      if: github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref_type == 'branch' && env.TURBO_CACHE == 'local:rw')
+      if: inputs.cache-verification == 'true' && (github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref_type == 'branch' && env.TURBO_CACHE == 'local:rw'))
       shell: bash
       env:
         JOB: ${{ inputs.job }}
@@ -322,8 +359,6 @@ runs:
       with:
         path: ~/.quint/rust-evaluator-${{ steps.quint-evaluator.outputs.version }}
         key: quint-evaluator-${{ runner.os }}-${{ runner.arch }}-${{ steps.quint-evaluator.outputs.version }}
-    # Quint's first-run downloader uses the unauthenticated GitHub API.
-    # Fetch its pinned release directly before concurrent checks need it.
     - name: Install Quint evaluator
       id: install-quint-evaluator
       if: inputs.verification == 'true'
@@ -334,7 +369,11 @@ runs:
         evaluator_dir="$HOME/.quint/rust-evaluator-$EVALUATOR_VERSION"
         if [ ! -x "$evaluator_dir/quint_evaluator" ]; then
           mkdir -p "$evaluator_dir"
-          curl --fail --location --retry 3 "https://github.com/quint-co/quint/releases/download/evaluator/$EVALUATOR_VERSION/quint_evaluator-x86_64-unknown-linux-gnu.tar.gz" | tar -xz -C "$evaluator_dir"
+          archive="$RUNNER_TEMP/quint-evaluator-$EVALUATOR_VERSION.tar.gz"
+          asset=quint_evaluator-x86_64-unknown-linux-gnu.tar.gz
+          release="https://github.com/quint-co/quint/releases/download/evaluator/$EVALUATOR_VERSION"
+          curl --fail --location --retry 3 --retry-all-errors --output "$archive" "$release/$asset?download=$(date +%s%N)"
+          tar -xzf "$archive" -C "$evaluator_dir"
         elif [[ -n $RESTORED_EVALUATORS ]] &&
           stamp=$(stat -c '%d:%i:%s:%y:%z' -- "$evaluator_dir/quint_evaluator") &&
           grep -Fxq -- "$stamp" <<< "$RESTORED_EVALUATORS"; then

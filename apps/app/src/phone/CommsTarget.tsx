@@ -45,7 +45,7 @@ export function CommsTarget({ runtime, placement }: {
   const dock = useCommsDock(runtime);
   const view = shell.state?.trail.at(-1);
   const newDraft = view === "Messages" && messages?.front && messages.pane === "New" ? messages.newDraft : undefined;
-  const recipient = useNewRecipientTitle(runtime, newDraft, messages?.book.grant === "Granted");
+  const recipient = useNewRecipientTitle(runtime, newDraft, messages?.book.grant === "Granted").title;
   if (view !== "Phone" && view !== "Messages" && view !== "Contacts") return null;
   const call = calls.state && barDrawn(calls.state) === "LiveBar" ? shownCall(calls.state.calls) : undefined;
   const current = view === "Messages" && messages?.pane === "Conversation"
@@ -67,7 +67,7 @@ export function CommsTarget({ runtime, placement }: {
   const lower = { type: "goBack" } as const;
   const end = { type: "endAsked", callId: call?.id ?? "" } as const;
   return (
-    <div aria-label="Current view" className="flex h-13 items-center gap-1 border-b border-border bg-background px-3">
+    <div aria-label="Current view" className="flex h-[calc(var(--alpha-safe-top,0px)+3.25rem)] items-center gap-1 border-b border-border bg-background px-3 pt-[var(--alpha-safe-top)]">
       <Button variant="ghost" className="min-w-0 flex-1 justify-start" disabled={!shell.can(lower)} onClick={() => { if (shell.can(lower)) void shell.send(lower); }}>
         {shouldShowCall ? <Phone /> : person === "" ? null : <CallAvatar name={person} />}
         <span className="min-w-0 flex-1 truncate text-left">{shouldShowCall ? "Ongoing call" : person === "" ? view : `${person} · ${view}`}</span>

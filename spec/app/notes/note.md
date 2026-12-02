@@ -177,6 +177,14 @@ pure def calendarDraftFromNoteAllowed(
 
 pure def lawExistingCalendarDraftKeepsItsPlace(savedNoteOpen: bool, sameResidentOwner: bool): bool =
   not(calendarDraftFromNoteAllowed(savedNoteOpen, sameResidentOwner, true))
+
+pure def canDraftForCalendar(noteOwner: int, calendarOwner: int, saved: bool, hasOpenDraft: bool): bool =
+  isOwner(noteOwner) and noteOwner == calendarOwner and saved and not(hasOpenDraft)
+
+pure def lawCalendarDraftRespectsOwnerAndOpenDraft(noteOwner: int, calendarOwner: int, saved: bool): bool =
+  not(canDraftForCalendar(noteOwner, calendarOwner, false, false))
+    and not(canDraftForCalendar(noteOwner, calendarOwner, saved, true))
+    and (noteOwner != calendarOwner implies not(canDraftForCalendar(noteOwner, calendarOwner, saved, false)))
 ```
 
 ### A saved Calendar item links back to its note for the current owner and reports edits or deletion
@@ -187,14 +195,6 @@ owner can still open a note that changed after the draft was made, and
 Alpha says when it was edited or deleted.
 
 ```quint
-pure def canDraftForCalendar(noteOwner: int, calendarOwner: int, saved: bool, hasOpenDraft: bool): bool =
-  isOwner(noteOwner) and noteOwner == calendarOwner and saved and not(hasOpenDraft)
-
-pure def lawCalendarDraftRespectsOwnerAndOpenDraft(noteOwner: int, calendarOwner: int, saved: bool): bool =
-  not(canDraftForCalendar(noteOwner, calendarOwner, false, false))
-    and not(canDraftForCalendar(noteOwner, calendarOwner, saved, true))
-    and (noteOwner != calendarOwner implies not(canDraftForCalendar(noteOwner, calendarOwner, saved, false)))
-
 type CalendarNoteLinkState = CalendarNoteUnchanged | CalendarNoteEdited | CalendarNoteDeleted
 
 pure def calendarItemOpensLinkedNote(sameOwner: bool, exactItemIdentity: bool): bool =

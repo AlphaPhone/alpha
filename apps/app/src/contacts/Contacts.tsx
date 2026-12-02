@@ -1,8 +1,8 @@
 // spec/app/contacts/index.md, "Story: Browse my contacts"; spec/app/contacts/index.md, "Story: Give Alpha access to my contacts"; spec/app/contacts/index.md, "Story: Look at one contact"; spec/app/contacts/index.md, "Story: Add or change a contact"; spec/app/contacts/index.md, "Story: Delete a contact"; spec/app/contacts/index.md, "Story: Know what happened to my change"
-import { Alert, AppHeader, AssistantChatActions, Avatar, Banner, Button, Chip, Input, ListGroup, ListRow, SearchField, Tabs, TabsContent, Textarea, cn } from "@repo/ui";
+import { Alert, AppHeader, AssistantChatActions, Avatar, Banner, Button, Chip, EmptyState, Input, ListGroup, ListRow, Spinner, Tabs, TabsContent, Textarea, cn } from "@repo/ui";
 import { Effect, Exit, type ManagedRuntime } from "effect";
 import { CONTACT_MAX_ADDRESS, CONTACT_MAX_NAME, CONTACT_MAX_NOTES, CONTACT_MAX_NUMBER, type ContactDetail } from "@elizaos/os-bridges";
-import { Check, ChevronDown, ChevronLeft, MessageSquare, Minus, Pencil, Plus, Search, Trash2, X, createLucideIcon } from "lucide-react";
+import { Check, ChevronDown, ChevronLeft, MessageSquare, Minus, Pencil, Plus, Trash2, Users, X, createLucideIcon } from "lucide-react";
 import { memo, useCallback, useMemo, useRef } from "react";
 import type { Machine as ContactsMachine } from "../../gen/app__contacts.effect.vibe";
 import { type Contacts as ContactsState, accessNeeded, listFailed, listedEmpty, maxEach, noMatches, pending, refused, shown, uncertain } from "../../gen/app__contacts.ts";
@@ -11,20 +11,19 @@ import type { Machine as PhoneMachine, Tab } from "../../gen/app__phone.effect.v
 import { clear } from "../../gen/app__phone.ts";
 import { useMachine as usePhone } from "../../gen/app__phone.react.ts";
 import type { Machine as VoicemailMachine } from "../../gen/app__phone__voicemail.effect.vibe";
+import type { Voicemail } from "../../gen/app__phone__voicemail.ts";
+import { useMachine as useVoicemail } from "../../gen/app__phone__voicemail.react.ts";
 import { useMachine as useShell } from "../../gen/app__shell.react.ts";
 import type { Shell } from "../../gen/app__shell.ts";
-import { useMachine as useCanvas } from "../../gen/app__shell__keyboard.react.ts";
-import type { Canvas } from "../../gen/app__shell__keyboard.ts";
 import { contactChatActionsId } from "../assistant/contact-chat-id.ts";
 import { attachFromContact, searchFromContact } from "../assistant/contact-search.ts";
 import { returnPhoneTab } from "../comms/index.vibe";
 import { PhoneTabs, telephonyHeader } from "../comms/ui.tsx";
 import { callerInitials, displayNumber } from "../comms/index.vibe";
 import { type Book, type Form, Rows, blankForm, sheetOf } from "./contacts.vibe";
-import { untimed } from "../runtime/index.vibe";
 import { CommsBar, type CommsServices, useCommsDock } from "../comms/ui.tsx";
 import { emailFieldLabel, emailLabel, emailRemoveLabel, phoneFieldLabel, phoneLabel, phoneRemoveLabel } from "./labels.ts";
-import { type Alpha, shallow, useStore, useTyped } from "../runtime/ui.tsx";
+import { type Alpha, shallow, useStore } from "../runtime/ui.tsx";
 import { AppBack, useFirstPageBack } from "../shell/ui.tsx";
 import { Layers, Over, Under } from "../shell/ui.tsx";
 
@@ -38,10 +37,9 @@ const whole = (state: ContactsState | undefined) => state;
 const outsideTheForm = (previous: ContactsState | undefined, next: ContactsState | undefined) =>
   previous === next || previous !== undefined && next !== undefined && shallow({ ...previous, sheet: next.sheet, dirty: next.dirty }, next);
 const shellOf = (shell: Shell | undefined) => shell && { fromPhone: shell.trail.at(-2) === "Phone", route: shell.route };
-const launcherOf = (canvas: Canvas | undefined) => canvas?.launcher ?? false;
+const unheardOf = (voicemail: Voicemail | undefined) => (voicemail?.unheard ?? 0) > 0;
 const rowsOf = (book: Book) => book.rows;
 const soughtOf = (book: Book) => book.sought;
-const filteredByOf = (book: Book) => book.filteredBy;
 const cardOf = (book: Book) => book.card;
 
 /** What Contacts counts, as the screens read it: told of each change. */
@@ -57,36 +55,22 @@ const ContactRow = memo(function ContactRow({ id, name, enabled, open }: { id: s
 });
 
 /**
- * Contacts: the list with search and the favourites filter, with no favourites strip above it as on v119 (45f6bed30,
- * prototype/template.html:2843-2862), one contact as the phone holds it, and the form. Call and Message
+ * Contacts: the list, one contact as the phone holds it, and the form. Call and Message
  * open Phone or Messages with the number filled in; nothing is dialled or sent here.
  * @model spec/app/contacts/index.md
  */
 export function Contacts({ runtime, alpha }: ContactsProps & { alpha: Alpha }) {
   const contacts = useContacts(runtime, whole, outsideTheForm);
   const phone = usePhone(runtime).state;
+  const unheard = useVoicemail(runtime, unheardOf).state;
   const returningRef = useRef<{ tab: Tab } | undefined>(undefined);
   const shell = useShell(runtime, shellOf, shallow).state;
   const firstPageBack = useFirstPageBack(alpha);
-  const launcher = useCanvas(alpha.runtime, launcherOf).state;
   const book = useBook(runtime);
   const listed = useStore(book, rowsOf);
   const sought = useStore(book, soughtOf);
-  const filteredBy = useStore(book, filteredByOf);
   const opened = useStore(book, cardOf);
-  const { can, send } = contacts;
-  const set = (change: Partial<Book>) => runtime.runSync(Effect.flatMap(Rows, (rows) => rows.set(change)));
-  const search = (typed: string) => {
-    const event = { type: "search", typed: typed.trim() !== "", now: untimed } as const;
-    if (!can(event)) return;
-    const { sought: wasSought, filteredBy: wasFilteredBy } = book.snapshot();
-    const before = { sought: wasSought, filteredBy: wasFilteredBy };
-    set({ sought: typed, filteredBy: "Owner" });
-    return send(event).then((outcome) => {
-      if (Exit.isFailure(outcome)) set(before);
-    });
-  };
-  const [query, typeQuery] = useTyped(contacts.state?.sought ? sought : "", search);
+  const { send } = contacts;
   const open = useCallback((id: string) => {
     runtime.runSync(Effect.flatMap(Rows, (rows) => rows.set({ card: undefined })));
     void send({ type: "openContact", contact: id });
@@ -100,12 +84,13 @@ export function Contacts({ runtime, alpha }: ContactsProps & { alpha: Alpha }) {
       .sort(([left], [right]) => Number(left === "#") - Number(right === "#") || left.localeCompare(right))
       .map(([letter, rows]) => [letter, rows?.toSorted((left, right) => left.name.localeCompare(right.name))] as const);
   }, [listed]);
-  if (contacts.cause) return <Alert variant="destructive" className="m-4">Alpha could not open Contacts</Alert>;
-  const { state } = contacts;
+  if (contacts.cause) return <Alert variant="destructive" className="m-4">Couldn’t open Contacts</Alert>;
+  const { state, can } = contacts;
   if (!state || !phone) return <section aria-label="Contacts" aria-busy className="flex min-h-0 flex-1 flex-col">
     <AppHeader title="Contacts" className={telephonyHeader} leading={<AppBack alpha={alpha} firstPage label="Back to apps" />} />
   </section>;
-  const { searching } = state;
+  const query = state.sought ? sought : "";
+  const set = (change: Partial<Book>) => runtime.runSync(Effect.flatMap(Rows, (rows) => rows.set(change)));
   const safe = clear(phone);
   const editing = state.form !== "Shut";
   const fromPhone = shell?.fromPhone ?? false;
@@ -121,31 +106,16 @@ export function Contacts({ runtime, alpha }: ContactsProps & { alpha: Alpha }) {
     returningRef.current = request;
     void runtime.runPromiseExit(returnPhoneTab(() => request.tab)).then(() => { returningRef.current = undefined; });
   };
-  const applied = filteredBy === "Alpha";
   const actions = (
     <>
-      {can({ type: "beginSearch", applied }) && <Button variant="ghost" size="icon" aria-label="Search contacts" onClick={() => void send({ type: "beginSearch", applied })}><Search className="size-5" /></Button>}
       {can({ type: "compose" }) && <Button variant="ghost" size="icon" aria-label="New contact" onClick={() => { set({ form: blankForm, editBase: undefined, problem: undefined }); void send({ type: "compose" }); }}><Plus className="size-5" /></Button>}
       {can({ type: "composeElsewhere" }) && <Button variant="ghost" size="icon" aria-label="New contact" onClick={() => void send({ type: "composeElsewhere" })}><Plus className="size-5" /></Button>}
     </>
   );
-  const filtered = state.sought && !searching && applied;
-  const chip = filtered && (
-    <>
-      <Chip className="min-w-0 [&>button:first-child]:min-w-0" onClear={can({ type: "endSearch" }) ? () => void send({ type: "endSearch" }) : undefined} clearLabel={`Clear filter ${query}`}><span className="truncate">{query} · {state.rows}</span></Chip>
-      <span className="flex-1" />
-    </>
-  );
-  const searchHeader = searching ? (
-    <form role="search" aria-label="Search contacts" data-host-chrome="" className={cn(telephonyHeader, "flex min-h-13 items-center gap-0.5 px-2")} onSubmit={(event) => event.preventDefault()}>
-      {!launcher && can({ type: "endSearch" }) && <Button variant="ghost" size="icon" aria-label="Back to contacts" className="size-13 rounded-lg" onClick={() => void send({ type: "endSearch" })}><ChevronLeft /></Button>}
-      <SearchField autoFocus keepClear className="min-w-0 flex-1 [&_button]:size-13 [&_input]:focus-visible:outline-none" aria-label="Search contacts" clearLabel="Clear search" placeholder="Search contacts" value={query} onValueChange={typeQuery} maxLength={128} />
-    </form>
-  ) : undefined;
   const header = phoneTabs ? (
-    <PhoneTabs title="Contacts" contacts voicemail={phone.voicemail} unheard={false} onBack={back} header={searchHeader}>{chip}{actions}</PhoneTabs>
-  ) : searchHeader ?? (
-    <AppHeader title="Contacts" className={cn(telephonyHeader, filtered && "[&>h1]:flex-none")} leading={<AppBack alpha={alpha} firstPage label="Back to apps" />}>{chip}{actions}</AppHeader>
+    <PhoneTabs title="Contacts" contacts voicemail={phone.voicemail} unheard={unheard} onBack={back} backLabel="Back">{actions}</PhoneTabs>
+  ) : (
+    <AppHeader title="Contacts" className={telephonyHeader} leading={<AppBack alpha={alpha} firstPage label="Back to apps" />}>{actions}</AppHeader>
   );
   const allow = "my-6 min-h-13 rounded-full bg-foreground px-7 text-lg font-semibold text-background hover:bg-foreground/90 active:bg-foreground/80";
   const route = shell?.route;
@@ -153,18 +123,16 @@ export function Contacts({ runtime, alpha }: ContactsProps & { alpha: Alpha }) {
     <CommsBar runtime={runtime}
       person={state.opened && opened !== undefined ? { label: opened.displayName, initials: callerInitials(opened.displayName) } : undefined}
       actions={state.opened && shown(state) && route !== undefined ? <AssistantChatActions placement="comms" triggerId={contactChatActionsId(route, state.contact)}
-        onAttach={() => attachFromContact(alpha, route, state.contact)} onSearch={() => searchFromContact(alpha, route, state.contact)} /> : undefined}
-      filter={!state.opened && can({ type: "search", typed: true, now: untimed }) ? { value: filtered ? "" : query, onChange: (typed) => typed !== "" || !filtered ? search(typed) : undefined, maxLength: 128 } : undefined} />
+        onAttach={() => attachFromContact(alpha, route, state.contact)} onSearch={() => searchFromContact(alpha, route, state.contact)} /> : undefined} />
   ) : null;
   const notices = <>
       {pending(state) && <p role="status" className="sr-only">Contact change pending</p>}
-      {uncertain(state) && <Banner variant="warn" action={can({ type: "refresh" }) && <Button size="sm" variant="outline" onClick={() => void send({ type: "refresh" })}>Refresh</Button>}>Outcome unknown: refresh</Banner>}
+      {uncertain(state) && <Banner variant="warn" action={can({ type: "refresh" }) && <Button size="sm" variant="outline" onClick={() => void send({ type: "refresh" })}>Refresh</Button>}>Change unconfirmed</Banner>}
       {accessNeeded(state) && (
-        <div className="flex shrink-0 justify-center">
-          <p role="status" className="sr-only">Contacts needs access to your address book</p>
+        <EmptyState title="Contacts access" icon={<Users />}>
           {can({ type: "allow" }) ? <Button className={allow} onClick={() => void send({ type: "allow" })}>Allow</Button>
             : can({ type: "openSettings" }) && <Button className={allow} onClick={() => void send({ type: "openSettings" })}>Open Settings</Button>}
-        </div>
+        </EmptyState>
       )}
   </>;
   const editor = editing && <Over><Editor runtime={runtime} /></Over>;
@@ -174,10 +142,17 @@ export function Contacts({ runtime, alpha }: ContactsProps & { alpha: Alpha }) {
         <Under covered={state.opened || editing}>
           {!phoneTabs && header}
           {!state.opened && notices}
+          {!state.opened && state.sought && query !== "" && (
+            <div className="px-4 pb-2">
+              <Chip className="min-w-0 [&>button:first-child]:min-w-0" onClear={can({ type: "clearFilter" }) ? () => void send({ type: "clearFilter" }) : undefined} clearLabel={`Clear filter ${query}`}>
+                <span className="truncate">{query} · <span className="tabular-nums">{state.rows}</span></span>
+              </Chip>
+            </div>
+          )}
           {can({ type: "loadMore" }) && <div className="flex shrink-0 justify-center"><Button variant="secondary" size="icon" aria-label="More contacts" onClick={() => void send({ type: "loadMore" })}><ChevronDown className="size-5" /></Button></div>}
-          {state.list.status === "Loading" && state.rows === 0 && <p role="status" className="sr-only">Reading contacts</p>}
-          {listFailed(state) && <Banner variant="destructive" action={can({ type: "refresh" }) && <Button size="sm" variant="outline" onClick={() => void send({ type: "refresh" })}>Retry</Button>}>Contacts could not be read</Banner>}
-          {(listedEmpty(state) || noMatches(state)) && <p role="status" className="flex min-h-45 items-center justify-center p-6 text-center text-base leading-normal text-muted-foreground">{noMatches(state) ? "No contacts found" : "No contacts yet"}</p>}
+          {state.list.status === "Loading" && state.rows === 0 && <div className="flex justify-center py-8"><Spinner label="Reading contacts" /></div>}
+          {listFailed(state) && <Banner variant="destructive" action={can({ type: "refresh" }) && <Button size="sm" variant="outline" onClick={() => void send({ type: "refresh" })}>Retry</Button>}>Couldn’t load contacts</Banner>}
+          {(listedEmpty(state) || noMatches(state)) && <EmptyState icon={<Users />} title={noMatches(state) ? "No matches" : "No contacts"} />}
           {state.rows > 0 && (
             <ListGroup aria-label="Contacts" surface="plain">
               {groups.map(([letter, rows]) => (
@@ -231,7 +206,8 @@ function Card({ runtime, safe, route }: ContactsProps & { safe: boolean; route: 
   return (
     <div data-alpha-contact-detail="" data-alpha-compact={compact} className="flex flex-1 flex-col">
       <div data-host-chrome="" className="mt-[var(--alpha-safe-top)] flex min-h-11 items-center gap-1 px-2">
-        {can({ type: "closeContact" }) && <Button variant="ghost" size="icon" aria-label="Back to contacts" onClick={() => void send({ type: "closeContact" })}><ChevronLeft /></Button>}
+        {can({ type: "returnBrought" }) ? <Button variant="ghost" size="icon" aria-label="Back to messages" onClick={() => void send({ type: "returnBrought" })}><ChevronLeft /></Button>
+          : can({ type: "closeContact" }) && <Button variant="ghost" size="icon" aria-label="Back to contacts" onClick={() => void send({ type: "closeContact" })}><ChevronLeft /></Button>}
         {compact && showing && <>
           <span aria-hidden className="mr-1 flex size-9 shrink-0 items-center justify-center rounded-full bg-secondary font-display text-sm">{initials}</span>
           <h1 className="min-w-0 flex-1 truncate font-display text-xl font-light">{card.displayName}</h1>
@@ -257,8 +233,8 @@ function Card({ runtime, safe, route }: ContactsProps & { safe: boolean; route: 
           <Button className="h-11 flex-2 basis-0 bg-hangup text-base text-alpha-foreground hover:bg-hangup/90 active:bg-hangup/80" disabled={!can({ type: "erase", clear: safe })} onClick={() => void send({ type: "erase", clear: safe })}>Delete</Button>
         </div>
       )}
-      {state.card.status === "Loading" && <p role="status" className="sr-only">Reading the contact</p>}
-      {state.card.status === "Failed" && <Banner variant="destructive">The contact could not be read</Banner>}
+      {state.card.status === "Loading" && <div className="flex justify-center py-8"><Spinner label="Reading contact" /></div>}
+      {state.card.status === "Failed" && <Banner variant="destructive">Couldn’t load contact</Banner>}
       {showing && (
         <>
           {!compact && <>
@@ -289,15 +265,15 @@ function Card({ runtime, safe, route }: ContactsProps & { safe: boolean; route: 
 }
 
 const problems: Record<NonNullable<Book["problem"]>, string> = {
-  "empty-contact": "Add a name, number or email.",
-  "invalid-name": "Check the name.",
-  "invalid-notes": "Check the notes.",
+  "empty-contact": "Add a name, number, or email.",
+  "invalid-name": "Invalid name.",
+  "invalid-notes": "Invalid notes.",
   "too-many-fields": "Too many numbers or emails.",
-  "invalid-number": "Check the phone numbers.",
-  "invalid-address": "Check the email addresses.",
-  "invalid-type": "Check the phone and email labels.",
-  stale: "This contact changed. Close and reopen the editor to review the latest fields.",
-  "not-found": "This contact is no longer on this phone.",
+  "invalid-number": "Invalid phone number.",
+  "invalid-address": "Invalid email address.",
+  "invalid-type": "Invalid label.",
+  stale: "Contact changed — reopen to edit.",
+  "not-found": "Contact removed.",
 };
 
 const nameField = "min-h-14 rounded-tile border-0 bg-secondary px-4.5 py-3 text-lg focus-visible:outline-none";
@@ -365,23 +341,24 @@ function Editor({ runtime }: ContactsProps) {
         if (canSave) void send({ type: "save", clear: safe });
       }}>
         <div data-host-chrome="" className="flex shrink-0 items-center px-2 pb-3">
-          <Button type="button" variant="ghost" size="icon" aria-label="Cancel" disabled={!can({ type: "discard" })} onClick={() => void send({ type: "discard" })}><X /></Button>
+          <Button type="button" variant="ghost" size="icon" aria-label="Cancel" disabled={!can({ type: "discard" })}
+            onClick={() => void send(can({ type: "returnBrought" }) ? { type: "returnBrought" } : { type: "discard" })}><X /></Button>
           <h1 className="sr-only">{title}</h1>
           <span className="flex-1" />
           <Button type="submit" aria-label="Save" className="mr-2 h-11 w-16 min-w-16 px-0" disabled={!canSave}><Check /></Button>
         </div>
         <div className="flex min-h-0 flex-1 touch-pan-y flex-col gap-2.5 overflow-y-auto px-4 pb-4">
           {locked && <p role="status" className="sr-only">Contact change pending</p>}
-          {refused(state) && state.write.id === refusedWrite && <p role="alert" data-alpha-contact-notice="" className="mx-2 text-sm leading-detail">{problem === undefined ? "The phone did not save the contact" : problems[problem]}</p>}
+          {refused(state) && state.write.id === refusedWrite && <p role="alert" data-alpha-contact-notice="" className="mx-2 text-sm leading-detail">{problem === undefined ? "Couldn’t save contact" : problems[problem]}</p>}
           <Input className={nameField} aria-label="First name" placeholder="First name" autoCapitalize="words" autoComplete="off" maxLength={CONTACT_MAX_NAME} disabled={locked} value={form.givenName} onChange={(event) => update({ ...form, givenName: event.target.value }, "Names")} />
           <Input className={nameField} aria-label="Last name" placeholder="Last name" autoCapitalize="words" autoComplete="off" maxLength={CONTACT_MAX_NAME} disabled={locked} value={form.familyName} onChange={(event) => update({ ...form, familyName: event.target.value }, "Names")} />
           <ContactValues kind="Phone" locked={locked} base={editBase} values={form.phones} change={(phones) => update({ ...form, phones }, "Phones")} />
           <ContactValues kind="Email" locked={locked} base={editBase} values={form.emails} change={(emails) => update({ ...form, emails }, "Emails")} />
           {state.sheet.notable ? <Textarea className="field-sizing-fixed min-h-24 resize-y rounded-tile border-0 bg-secondary px-4.5 py-3.5 text-lg leading-normal focus-visible:outline-none" rows={3} autoComplete="off" aria-label="Notes" placeholder="Notes" maxLength={CONTACT_MAX_NOTES} disabled={locked} value={form.notes} onChange={(event) => update({ ...form, notes: event.target.value }, "Notes")} />
-            : <p data-alpha-contact-notes-unavailable="" className="rounded-tile bg-secondary px-4.5 py-3.5 text-base leading-normal text-muted-foreground">Notes can’t be edited here. Use Android Contacts to change them.</p>}
+            : <p data-alpha-contact-notes-unavailable="" className="rounded-tile bg-secondary px-4.5 py-3.5 text-base leading-normal text-muted-foreground">Notes are read-only here.</p>}
           <div className="flex flex-wrap gap-2.5">
-            {form.phones.length < maxEach && <Button type="button" variant="ghost" disabled={locked} className={add} onClick={() => addBlankSlot({ ...form, phones: [...form.phones, ""] })}>Add another phone</Button>}
-            {form.emails.length < maxEach && <Button type="button" variant="ghost" disabled={locked} className={add} onClick={() => addBlankSlot({ ...form, emails: [...form.emails, ""] })}>Add another email</Button>}
+            {form.phones.length < maxEach && <Button type="button" variant="ghost" disabled={locked} className={add} onClick={() => addBlankSlot({ ...form, phones: [...form.phones, ""] })}>Add phone</Button>}
+            {form.emails.length < maxEach && <Button type="button" variant="ghost" disabled={locked} className={add} onClick={() => addBlankSlot({ ...form, emails: [...form.emails, ""] })}>Add email</Button>}
           </div>
         </div>
       </form>

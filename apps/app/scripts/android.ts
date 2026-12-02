@@ -2,14 +2,14 @@
 // spec/app/image/index.md, "Story: Stage Alpha into an image"; spec/agent/index.md, "Story: Build the pack only from the pinned eliza"; spec/agent/index.md, "The launch names the pack's pinned workflow worker, and the agent refuses any other with its configuration code"
 import { createHash } from "node:crypto";
 import { execFileSync, spawnSync } from "node:child_process";
-import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { gzipSync } from "node:zlib";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { generateAndroidHost, stageRuntimePayload } from "@elizaos/os";
-import { packPrepared, prepared } from "@repo/eliza-harness";
+import { packagedWorkflowWorker, prepared } from "@repo/eliza-harness";
 import { Effect, Layer } from "effect";
 import { FetchHttpClient } from "effect/http";
 import { androidPaths, identity, production, signInCallbackPath, updateManifestUrl } from "../capacitor.config.ts";
@@ -22,16 +22,26 @@ const root = resolve(app, "../..");
 const android = join(app, androidPaths.project);
 const artifacts = join(app, "artifacts");
 const agentPack = join(root, "apps/agent");
-const variant = "launcher";
+const DEFAULT_FLAVOR = "launcher";
+const VALID_FLAVORS = new Set(["launcher", "core"]);
 const abis = ["arm64-v8a", "x86_64"] as const;
 const voiceAssets = "assets/paradee-voice/v1/";
 const nodeLicence = "assets/agent/notices/node/LICENSE";
 const nodeLicenceBySource = new Map([
   ["a7f6204ff63b6a2cd274d48903285abb86ed53a99070e532d4c2fd787457d9e6", "8e603aa87c70d36e497004f0dec63111511cb61b7d65ace12e10ea791599286c"],
 ]);
-const mockSwitches = ["ELIZA_DEV_ALLOW_TEST_MOCKS", "VITE_ELIZA_DEV_ALLOW_TEST_MOCKS", "ALPHA_FAKES"];
+const mockSwitches = ["ELIZA_DEV_ALLOW_TEST_MOCKS", "VITE_ELIZA_DEV_ALLOW_TEST_MOCKS", "ALPHA_FAKES", "ALPHA_PHONE", "SPEC_TESTS"];
+const surfaceOverrides = ["VITE_ALPHA_SURFACE", "VITE_ALPHA_VIEW"];
 const signingNames = ["ELIZAOS_KEYSTORE_PATH", "ELIZAOS_KEYSTORE_PASSWORD", "ELIZAOS_KEY_ALIAS", "ELIZAOS_KEY_PASSWORD"];
-const usage = "Usage: node scripts/android.ts <pin|inputs|pack|stage|web|host|build [--release]|verify [--release-only]|audit DIR>";
+const usage = "Usage: node scripts/android.ts <pin|inputs|pack|stage|web|host|build [--release] [--flavor launcher|core]|verify [--debug-only|--release-only] [--flavor launcher|core]|audit DIR>";
+
+function resolveFlavor(explicit?: string, env: NodeJS.ProcessEnv = process.env): string {
+  const candidate = (explicit ?? env.ALPHA_FLAVOR ?? DEFAULT_FLAVOR).trim();
+  if (!VALID_FLAVORS.has(candidate)) {
+    throw new Error(`Unsupported Android flavor "${candidate}" (expected launcher or core)`);
+  }
+  return candidate;
+}
 const JAVA_HOME_CANDIDATES = [
   "/opt/homebrew/opt/openjdk@21",
   "/usr/local/opt/openjdk@21",
@@ -42,6 +52,14 @@ const JAVA_HOME_CANDIDATES = [
 const RELEASE_SIGNER_FILE = join(app, "aosp/signing/release-signer.json");
 const SIGN_IN_OWNED_PREFIXES = ["/api/public/", "/api/v1/api-keys/"];
 const UNSAFE_ZIP_ENTRY = /[*?[\]\\]|\0/;
+const publishedDelibes = {
+  filename: "delibes-8m-eses.gguf",
+  apk: "https://github.com/AlphaPhone/alpha/releases/download/app-stable-alphacompute/alpha-phone-114.apk",
+  apkBytes: 576_256_512,
+  offset: 485_778_460,
+  bytes: 31_275_328,
+  sha256: "3b635dc24a8952254066daad77ff64aa08368a8b5a689abf4be05bdf2b0afe51",
+};
 
 const sha256 = (bytes: Uint8Array | string) => createHash("sha256").update(bytes).digest("hex");
 const readJson = (file: string): unknown => JSON.parse(readFileSync(file, "utf8"));
@@ -72,10 +90,13 @@ function releaseSignerMeta(): { readonly signerSha256: string; readonly versionC
   return { signerSha256, versionCode };
 }
 
-/** The environment every build step runs in: never the test mocks, Java and the Android SDK found. */
+/** The environment every build step runs in: monolithic launcher surface, never test mocks, Java and the Android SDK found. */
 export function environment(base: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = { ...base };
-  for (const name of mockSwitches) delete env[name];
+  for (const name of [...mockSwitches, ...surfaceOverrides]) delete env[name];
+  if ((env.ELIZAOS_VERSION_CODE ?? "").trim() === "" && (base.ALPHA_VERSION_CODE ?? "").trim() !== "") {
+    env.ELIZAOS_VERSION_CODE = base.ALPHA_VERSION_CODE?.trim();
+  }
   env.ANDROID_HOME = base.ANDROID_HOME ?? base.ANDROID_SDK_ROOT ?? join(process.env.HOME ?? "", "Android/Sdk");
   env.JAVA_HOME = base.JAVA_HOME ?? defaultJavaHome();
   env.ANDROID_USER_HOME = join(android, ".android-user");
@@ -158,7 +179,57 @@ function voiceRecord(directory: string) {
   return receipt.files.map(record);
 }
 
-function stageVoice(env: NodeJS.ProcessEnv) {
+/** Seed Eliza's cache with the verified, uncompressed Delibes model member in Alpha v114. */
+async function verifiedDelibesCache(module: string): Promise<string | undefined> {
+  const pin = record(record(readJson(join(module, "inputs.json"))).spanish);
+  const model = publishedDelibes;
+  if (pin.enabled !== true || pin.path !== `tts/paradee/${model.filename}` || pin.bytes !== model.bytes || pin.sha256 !== model.sha256) return undefined;
+
+  const cache = join(android, ".cache", "voice-models", model.sha256);
+  const target = join(cache, model.filename);
+  const cached = lstatSync(target, { throwIfNoEntry: false });
+  if (cached?.isFile() && cached.size === model.bytes && sha256(readFileSync(target)) === model.sha256) return cache;
+
+  const range = `${model.offset}-${model.offset + model.bytes - 1}`;
+  const response = await fetch(model.apk, {
+    headers: { Range: `bytes=${range}`, "Accept-Encoding": "identity" },
+    signal: AbortSignal.timeout(90_000),
+  });
+  const body = response.body;
+  if (response.status !== 206 || response.headers.get("content-range") !== `bytes ${range}/${model.apkBytes}` || body === null) {
+    await body?.cancel();
+    throw new Error("Alpha v114 did not return the exact Delibes model byte range");
+  }
+  const bytes = new Uint8Array(model.bytes);
+  let downloaded = 0;
+  const reader = body.getReader();
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (value.byteLength > bytes.byteLength - downloaded) throw new Error("The Delibes model exceeded its pinned size");
+      bytes.set(value, downloaded);
+      downloaded += value.byteLength;
+    }
+  } finally {
+    await reader.cancel().catch(() => undefined);
+    reader.releaseLock();
+  }
+  if (downloaded !== model.bytes || sha256(bytes) !== model.sha256) throw new Error("The Delibes model does not match its pinned size and SHA-256");
+
+  mkdirSync(cache, { recursive: true });
+  const temporary = mkdtempSync(join(cache, ".partial-"));
+  try {
+    const pending = join(temporary, "model");
+    writeFileSync(pending, bytes);
+    renameSync(pending, target);
+  } finally {
+    rmSync(temporary, { recursive: true, force: true });
+  }
+  return cache;
+}
+
+async function stageVoice(env: NodeJS.ProcessEnv) {
   const at = prepared();
   const module = join(at.root, "packages/os/android/local-inference");
   const engineLock = record(record(readJson(join(module, "engine.lock.json"))).engine);
@@ -175,8 +246,10 @@ function stageVoice(env: NodeJS.ProcessEnv) {
   }
   const directory = voiceDirectory();
   if (!existsSync(join(directory, "build-record.json"))) {
+    const modelCache = await verifiedDelibesCache(module);
     run(process.execPath, [
       join(module, "scripts/build-native.ts"), "--workspace", join(android, ".cache", "voice-work", expectedEngine), "--out", directory,
+      ...(modelCache === undefined ? [] : ["--model-cache", modelCache]),
     ], { env: { ...env, ELIZA_INFERENCE_ENGINE_DIR: engine } });
   }
   voiceRecord(directory);
@@ -191,15 +264,10 @@ export function buildPack() {
 const packBundle = () => join(agentPack, "dist/bundle");
 const packHost = () => join(agentPack, "dist/host");
 
-/** The exact workflow worker emitted by the pack's pinned Eliza checkout. */
+/** The exact workflow worker carried in the built agent pack. */
 function workflowWorker() {
-  const name = "@elizaos/plugin-workflow";
-  const plugin = packPrepared([name]).packages.get(name);
-  if (plugin === undefined) throw new Error(`The reviewed agent pack has no ${name}`);
-  const dir = join(plugin, "dist");
-  const { executable } = record(readJson(join(dir, "workflow-worker.json")));
-  if (typeof executable !== "string" || executable === "") throw new Error("The reviewed workflow worker manifest has no executable");
-  return { dir, executable };
+  const { runtimeDir, executable } = packagedWorkflowWorker();
+  return { dir: runtimeDir, executable };
 }
 
 /** The staged runtime payload: libeliza_node.so per ABI, agent.mjs, its manifest and inventory, for the bundle the pack built. */
@@ -262,7 +330,9 @@ export function keepGzipAssets(assets: string) {
 
 /** The page, built with the test mocks off, and the record that says so. */
 export function buildWeb() {
-  run(process.execPath, [join(root, "vibestack/spec.ts"), "tasks", "@repo/app#build"], { cwd: root });
+  run("pnpm", ["run", "build", "--mode", "android", "--outDir", androidPaths.web, "--emptyOutDir"], {
+    env: { ...environment(), NODE_ENV: "production" },
+  });
   writeJson(join(app, androidPaths.web, "build-flags.json"), { testMocks: false });
 }
 
@@ -282,6 +352,7 @@ const DEVELOPMENT_TEXT = [
 const TEST_ONLY_PATH = /(?:^|\/)(?:fixtures?(?:[.-][^/]*)?\.(?:js|mjs|css|json)|[^/]+\.meta(?:[.-][^/]*)?\.js|[^/]+\.stories(?:[.-][^/]*)?\.js|storybook-static\/|mockServiceWorker\.js$)/i;
 const ENGINE_PATH = /\.(?:onnx|ort|gguf|tflite|safetensors|pte)$|onnxruntime|ort-wasm|sherpa|k2fsa/i;
 const TEXT_FILE = /\.(?:html?|js|mjs|cjs|css|json|txt|svg|xml|webmanifest)$/i;
+const REQUIRED_MONOLITH_MOUNTS = ["view:Telegram", "view:Slack", "view:Wallet"] as const;
 
 function parseCsp(policy: string): Map<string, readonly string[]> {
   const directives = new Map<string, readonly string[]>();
@@ -342,6 +413,7 @@ export function auditBundle(directory: string): string[] {
     findings.push("ocr/tessdata-LICENSE.txt: missing or differs from the packaged training data license");
   }
   const { files, symlinks } = scanDirectoryEntries(directory);
+  const foundMounts = new Set<string>();
   for (const symlink of symlinks) findings.push(`${symlink}: symbolic link in production bundle`);
   for (const file of files) {
     if (file.endsWith(".map")) findings.push(`${file}: source map`);
@@ -349,8 +421,14 @@ export function auditBundle(directory: string): string[] {
     if (ENGINE_PATH.test(file)) findings.push(`${file}: on-device inference engine or model`);
     if (!TEXT_FILE.test(file)) continue;
     const text = readFileSync(join(directory, file), "utf8");
+    if (/\.(?:js|mjs|cjs)$/i.test(file)) {
+      for (const mount of REQUIRED_MONOLITH_MOUNTS) if (text.includes(mount)) foundMounts.add(mount);
+    }
     for (const marker of DEVELOPMENT_TEXT) if (text.includes(marker)) findings.push(`${file}: ${marker}`);
     if (/xoxb-[A-Za-z0-9]/.test(text)) findings.push(`${file}: Slack bot token literal`);
+  }
+  for (const mount of REQUIRED_MONOLITH_MOUNTS) {
+    if (!foundMounts.has(mount)) findings.push(`monolithic launcher bundle lacks ${mount}`);
   }
   return findings;
 }
@@ -379,7 +457,7 @@ export async function generateHost(runtime: string) {
   const marker = join(android, MARKER);
   if (!existsSync(marker)) writeJson(marker, { schema: 2, output: androidPaths.project, appId: identity.appId, files: [] });
   const version = String(record(readJson(join(app, "package.json"))).version);
-  const envCode = Number(process.env.ELIZAOS_VERSION_CODE ?? "");
+  const envCode = Number(process.env.ELIZAOS_VERSION_CODE ?? process.env.ALPHA_VERSION_CODE ?? "");
   const versionCode = Number.isSafeInteger(envCode) && envCode > 0 ? envCode : releaseSignerMeta().versionCode;
   const host = await runEffect(generateAndroidHost({
     consumerRoot: app,
@@ -400,11 +478,12 @@ interface BuildConsumer {
 const consumerModule: string = "@elizaos/os/android/build-consumer.mjs";
 
 /** Both distributions of the launcher: the debug APK, its instrumentation APK and, with `release`, the unsigned release APK and its mapping. */
-export async function build(release: boolean) {
+export async function build(release: boolean, flavor?: string) {
   const env = environment();
+  const variant = resolveFlavor(flavor, env);
   refuseOn(inputProblems(env));
   run(process.execPath, [join(app, "scripts/licences.ts"), "--check"], { env });
-  const voice = stageVoice(env);
+  const voice = await stageVoice(env);
   buildPack();
   const runtime = await stageRuntime();
   buildWeb();
@@ -430,7 +509,7 @@ export async function build(release: boolean) {
     androidTestOutput: "instrumentation",
     mappings: release,
     signing: { environment: signingNames },
-    gradleArguments: ["-PelizaSpeechBridgeCapacitor=true"],
+    gradleArguments: ["-PelizaSpeechBridgeCapacitor=true", `-PelizaParadeeAbis=${abis.join(",")}`],
     prepare: [
       { command: join(app, "node_modules/.bin/cap"), args: ["copy", "android"] },
       () => keepGzipAssets(join(app, androidPaths.project, "app/src/main/assets/public")),
@@ -443,7 +522,7 @@ export async function build(release: boolean) {
         alphaCommit: git(root, "rev-parse", "HEAD"), elizaCommit: String(record(readJson(join(root, "eliza.lock.json"))).commit),
       },
     },
-    verify: { command: process.execPath, args: [fileURLToPath(import.meta.url), "verify"] },
+    verify: { command: process.execPath, args: [fileURLToPath(import.meta.url), "verify", "--flavor", variant, ...(release ? [] : ["--debug-only"])] },
   });
   if (!release) for (const name of [`${variant}-release.apk`, `${variant}-release-unsigned.apk`, `mapping/${variant}-release-mapping.txt`]) rmSync(join(artifacts, name), { force: true });
   mkdirSync(join(artifacts, "sbom"), { recursive: true });
@@ -459,10 +538,11 @@ function buildTool(name: string, env: NodeJS.ProcessEnv): string {
 
 const INFERENCE_ENTRY = /\.(gguf|onnx|ort|tflite|safetensors|pte|task)$|(^|\/)lib[^/]*(llama|ggml|mtmd|onnxruntime|sherpa|whisper|piper|executorch|elizainference|omnivoice)[^/]*\.so|(^|\/)llama(-omnivoice)?-server$|^assets\/([^/]+\/)*models?\//i;
 const REQUIRED_CLASSES = [
-  ...["AlphaDevicePlugin", "AlphaCloudSpeechPlugin", "AlphaLocalSpeechPlugin", "AlphaBrowserPlugin", "AlphaCarrierSetupPlugin", "AlphaCallStatePlugin",
+  ...["AlphaDevicePlugin", "AlphaSlackReturnActivity", "AlphaCloudSpeechPlugin", "AlphaLocalSpeechPlugin", "AlphaBrowserPlugin", "AlphaCarrierSetupPlugin", "AlphaCallStatePlugin",
     "AlphaOngoingCallPlugin", "AlphaAgentService", "AlphaCalendarPlugin", "AlphaTelephonyPlugin", "AlphaContactsPlugin", "AlphaResetPlugin", "AlphaActionJournalPlugin",
     "AlphaFilesPlugin", "AlphaSelectedDocumentsPlugin", "AlphaInboxAttachmentsPlugin", "AlphaPhotoLibraryPlugin", "AlphaPhotosPlugin", "AlphaPhotosPermissionsPlugin",
     "AlphaMediaEnrollmentPlugin", "AlphaScanPlugin"].map((name) => `Lai/alphacompute/alphaphone/${name};`),
+  "Lai/alphacompute/alphaphone/slack/AlphaSlackOAuthPlugin;",
   "Lai/eliza/plugins/camera/CameraPlugin;",
   "Lai/eliza/plugins/filesystem/FilesPlugin;",
   "Lai/eliza/plugins/signin/SignInCallbackActivity;",
@@ -582,7 +662,8 @@ function recordedRuntimeNotices({ entries, listed, packagedAbis }: {
 }
 
 /** One APK, checked: identity, version, payload, page audit and classes. Throws on the first broken rule. */
-export function checkApk(file: string, mode: "debug" | "release", env: NodeJS.ProcessEnv = environment(), options: { readonly allowMissingVoiceReceipt?: boolean } = {}): Row {
+export function checkApk(file: string, mode: "debug" | "release", env: NodeJS.ProcessEnv = environment(), options: { readonly allowMissingVoiceReceipt?: boolean; readonly flavor?: string } = {}): Row {
+  const variant = resolveFlavor(options.flavor, env);
   const name = relative(artifacts, file);
   const bytes = readFileSync(file);
   const aapt = buildTool("aapt", env);
@@ -590,7 +671,7 @@ export function checkApk(file: string, mode: "debug" | "release", env: NodeJS.Pr
   const packageLine = /^package: name='([^']+)' versionCode='(\d+)' versionName='([^']*)'/m.exec(badging);
   if (packageLine === null || packageLine[1] !== identity.appId) throw new Error(`${name} is not ${identity.appId}`);
   const versionCode = Number(packageLine[2]);
-  const expected = env.ELIZAOS_VERSION_CODE;
+  const expected = env.ELIZAOS_VERSION_CODE ?? env.ALPHA_VERSION_CODE;
   if (expected !== undefined && expected !== "" && versionCode !== Number(expected)) throw new Error(`${name} has versionCode ${versionCode}, not ELIZAOS_VERSION_CODE ${expected}`);
   const debuggable = badging.includes("application-debuggable");
   if (debuggable !== (mode === "debug")) throw new Error(`${name} is ${debuggable ? "" : "not "}debuggable`);
@@ -687,16 +768,24 @@ export function checkApk(file: string, mode: "debug" | "release", env: NodeJS.Pr
   };
 }
 
-/** Checks APKs in artifacts/ and writes artifacts/apk-manifest.json: debug + release rows, or release-only with `{ releaseOnly: true }`. */
-export function verify(env: NodeJS.ProcessEnv = environment(), options: { readonly releaseOnly?: boolean } = {}) {
-  const releaseOnly = options.releaseOnly === true;
+/** Writes the APK manifest after checking both variants or the selected build. */
+export function verify(
+  env: NodeJS.ProcessEnv = environment(),
+  options: { readonly releaseOnly?: boolean; readonly debugOnly?: never; readonly flavor?: string } | { readonly debugOnly: true; readonly releaseOnly?: never; readonly flavor?: string } = {},
+) {
+  const variant = resolveFlavor(options.flavor, env);
   const debug = join(artifacts, `${variant}-debug.apk`);
   const release = [`${variant}-release.apk`, `${variant}-release-unsigned.apk`].map((name) => join(artifacts, name)).filter((file) => existsSync(file));
-  if (!releaseOnly && !existsSync(debug)) throw new Error(`artifacts/${variant}-debug.apk is missing`);
-  if (release.length !== 1) throw new Error(`artifacts/ must hold exactly one ${variant} release APK, holds ${release.length}`);
-  const results = releaseOnly
-    ? [checkApk(release[0] ?? "", "release", env, { allowMissingVoiceReceipt: true })]
-    : [checkApk(debug, "debug", env), checkApk(release[0] ?? "", "release", env)];
+  const results: ReturnType<typeof checkApk>[] = [];
+  if (!options.releaseOnly) {
+    if (!existsSync(debug)) throw new Error(`artifacts/${variant}-debug.apk is missing`);
+    results.push(checkApk(debug, "debug", env, { flavor: variant }));
+  }
+  if (!options.debugOnly) {
+    const [file] = release;
+    if (release.length !== 1 || file === undefined) throw new Error(`artifacts/ must hold exactly one ${variant} release APK, holds ${release.length}`);
+    results.push(checkApk(file, "release", env, { allowMissingVoiceReceipt: options.releaseOnly === true, flavor: variant }));
+  }
   if (new Set(results.map((row) => row.versionCode)).size !== 1) throw new Error("The debug and release APKs have different version codes");
   const tests = join(artifacts, "instrumentation", `${variant}-androidTest.apk`);
   const manifest = {
@@ -708,6 +797,27 @@ export function verify(env: NodeJS.ProcessEnv = environment(), options: { readon
   writeJson(join(artifacts, "apk-manifest.json"), manifest);
   for (const row of results) process.stdout.write(`${row.mode} ${row.file} versionCode ${row.versionCode} ${row.abis.join(",")} ${row.signed ? `signed ${row.signerSha256}` : "unsigned"}, page audit passed, runtime packaged, Node notices ${row.runtimeNotices ? "verified" : "unverified"}\n`);
   return manifest;
+}
+
+function parseFlavorFlag(args: readonly string[], allowedFlags: ReadonlySet<string>): { readonly flavor?: string; readonly flags: ReadonlySet<string> } {
+  const flags = new Set<string>();
+  let flavor: string | undefined;
+  for (let index = 0; index < args.length; index++) {
+    const arg = args[index] ?? "";
+    if (arg === "--flavor") {
+      const value = args[index + 1];
+      if (value === undefined || value.startsWith("--")) throw new Error(usage);
+      flavor = value;
+      index++;
+    } else if (arg.startsWith("--flavor=")) {
+      flavor = arg.slice("--flavor=".length);
+    } else if (allowedFlags.has(arg)) {
+      flags.add(arg);
+    } else {
+      throw new Error(usage);
+    }
+  }
+  return { flavor, flags };
 }
 
 async function main(argv: readonly string[]) {
@@ -740,14 +850,22 @@ async function main(argv: readonly string[]) {
       process.stdout.write(`Generated the ${host.appId} Android host (${host.files.length} files, Gradle ${host.toolchain})\n`);
       return 0;
     }
-    case "build":
-      if (rest.some((arg) => arg !== "--release")) throw new Error(usage);
-      await build(rest.includes("--release"));
+    case "build": {
+      const parsed = parseFlavorFlag(rest, new Set(["--release"]));
+      await build(parsed.flags.has("--release"), parsed.flavor);
       return 0;
-    case "verify":
-      if (rest.some((arg) => arg !== "--release-only")) throw new Error(usage);
-      verify(environment(), { releaseOnly: rest.includes("--release-only") });
+    }
+    case "verify": {
+      const parsed = parseFlavorFlag(rest, new Set(["--release-only", "--debug-only"]));
+      if (parsed.flags.has("--release-only") && parsed.flags.has("--debug-only")) throw new Error(usage);
+      verify(
+        environment(),
+        parsed.flags.has("--debug-only")
+          ? { debugOnly: true, flavor: parsed.flavor }
+          : { releaseOnly: parsed.flags.has("--release-only"), flavor: parsed.flavor },
+      );
       return 0;
+    }
     default:
       process.stderr.write(`${usage}\n`);
       return 2;

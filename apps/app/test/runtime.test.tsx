@@ -378,6 +378,12 @@ describe("time.vibe monotonicity and ended resumed stream", () => {
       expect(await firstRuntime.runPromise(Deferred.await(done))).toBe(true);
       await firstRuntime.runPromise(Fiber.join(waiter));
       expect(backing.get("alpha.time")).toBe("52000");
+      for (let step = 1; step <= 20; step += 1) {
+        const immediate = firstRuntime.runFork(Effect.flatMap(Time, (time) => time.until(52_000 + step * 100)));
+        await firstRuntime.runPromise(TestClock.adjust(100));
+        await firstRuntime.runPromise(Fiber.join(immediate));
+      }
+      expect(backing.get("alpha.time")).toBe("54000");
     } finally {
       await firstRuntime.dispose();
     }
@@ -385,10 +391,30 @@ describe("time.vibe monotonicity and ended resumed stream", () => {
     const restartedRuntime = ManagedRuntime.make(harness(fakeStore(backing), 49_000, Stream.empty));
     try {
       const afterRestart = await restartedRuntime.runPromise(Effect.flatMap(Time, (time) => time.now()));
-      expect(afterRestart).toBeGreaterThanOrEqual(52_000);
+      expect(afterRestart).toBeGreaterThanOrEqual(54_000);
     } finally {
       await restartedRuntime.dispose();
     }
+  });
+});
+
+describe("time.vibe and a kept time far ahead of the phone's clock", () => {
+  const wall = Date.UTC(2026, 10, 27, 9);
+  const day = 86_400_000;
+  const nowOver = async (kept: number) => {
+    const backing = new Map([["alpha.time", String(kept)]]);
+    const runtime = ManagedRuntime.make(harness(fakeStore(backing), wall, Stream.empty));
+    try {
+      return [await runtime.runPromise(Effect.flatMap(Time, (time) => time.now())), Number(backing.get("alpha.time"))];
+    } finally {
+      await runtime.dispose();
+    }
+  };
+
+  // spec/kit/undo.md, "A held change takes effect only once its time has come"
+  it("lets go a kept time more than a year past a clock that reads a date this build runs on, and keeps one a day ahead (spec/kit/undo.md, \"A held change takes effect only once its time has come\")", async () => {
+    expect(await nowOver(2 ** 43)).toEqual([wall, wall]);
+    expect(await nowOver(wall + day)).toEqual([wall + day, wall + day]);
   });
 });
 

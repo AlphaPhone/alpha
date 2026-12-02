@@ -19,7 +19,7 @@ import home from "../src/home/index.tsx";
 import { phoneAction } from "../src/phone/agent.vibe";
 import { phoneContactChoices, pickPhoneContact } from "../src/phone/named-review.vibe";
 import type { Alpha } from "../src/runtime/area.tsx";
-import { button, closeAll, drawn, fill, filledPhoneKeypad, hardware, only, open, press, underAct, until } from "./alpha.tsx";
+import { button, closeAll, drawn, fill, filledPhoneKeypad, hardware, heard, only, open, press, underAct, until } from "./alpha.tsx";
 import { alphaImage, scene } from "./fakes/scene.ts";
 import { textReview } from "./fakes/text-review.ts";
 
@@ -85,7 +85,7 @@ async function openReadyRecents(alpha: Alpha, matches: (state: PhoneState) => bo
 
 const pressPhoneCard = () => drawn(() => {
   const cards = document.querySelectorAll<HTMLButtonElement>("[aria-label='Your day'] button");
-  const card = [...cards].find((item) => item.getAttribute("aria-label")?.startsWith("Open Phone"));
+  const card = [...cards].find((item) => heard(item).startsWith("Phone, "));
   if (!card) throw new Error("no call card on Home");
   card.click();
 });
@@ -213,16 +213,18 @@ describe("Phone on an Alpha image", () => {
     await until(alpha, alpha.runtime, Phone, (state) => state.front && state.tab === "Recents" && state.recents.status === "Loaded");
     expect(button("Call Maya Chen")).toBeDefined();
 
-    // spec/app/contacts/index.md, "Back from the search field clears the query and returns to Contacts"
+    // spec/app/contacts/index.md, "Filtering or changing the filter chip starts a new list"
     await tab("Contacts");
     await contactsFront();
     const contactsListed = () => until(alpha, alpha.runtime, Contacts, (state) =>
-      state.front && !state.searching && !state.sought && state.list.status === "Loaded" && state.rows === 2);
+      state.front && !state.sought && state.list.status === "Loaded" && state.rows === 2);
     await contactsListed();
-    await press("Search contacts");
-    await fill("Search contacts", "Maya");
-    await until(alpha, alpha.runtime, Contacts, (state) =>
-      state.searching && state.sought && state.list.status === "Loaded" && state.rows === 1);
+    expect(button("Search contacts")).toBeUndefined();
+    const contactsHeader = document.querySelector("[data-alpha-phone-header]");
+    expect([
+      Boolean(contactsHeader?.querySelector('[role="tablist"][aria-label="Phone"]')),
+      Boolean(contactsHeader?.querySelector('button[aria-label="New contact"]')),
+    ]).toEqual([true, true]);
     expect(button("Maya Chen")).toBeDefined();
     await tab("Voicemail");
     await until(alpha, alpha.runtime, Shell, (state) => state.trail.join(",") === "Phone");
@@ -274,11 +276,9 @@ describe("Phone on an Alpha image", () => {
 
     await hardware("home");
     await until(alpha, home.runtime(alpha), Home, (state) => state.tiles.load.status === "Loaded");
-    await drawn(() => {
-      const tile = document.querySelector<HTMLButtonElement>("[data-home-tile='view:Contacts']");
-      if (!tile) throw new Error("no Contacts tile on Home");
-      tile.click();
-    });
+    // spec/app/home/tiles.md, "Home's defaults use the product's Home order, and Home holds at most 4096 tiles": Contacts has no tile on Home and opens from Phone's Contacts tab.
+    expect([document.querySelector("[data-home-tile='view:Phone']") !== null, document.querySelector("[data-home-tile='view:Contacts']")]).toEqual([true, null]);
+    await drawn(() => alpha.runtime.runPromise(Shell.use((shell) => shell.send({ type: "openView", view: "Contacts" }))));
     await until(alpha, alpha.runtime, Shell, (state) => state.trail.join(",") === "Contacts");
     expect(document.querySelector('[role="tablist"][aria-label="Phone"]')).toBeNull();
     await press("Back to apps");
@@ -406,6 +406,19 @@ describe("Phone on an Alpha image", () => {
     await press("Call Maya Chen");
     await until(alpha, alpha.runtime, Phone, (s) => s.dial.status === "Loaded");
     expect([world.telephony.dialed, world.telephony.placed]).toEqual([["+14155550100", "+14155550100"], []]);
+
+    // spec/app/voice/index.md, "A phone call ends Talk quietly, and only the owner starts it again": a call state the phone has not told is no call, so Talk from the bar starts
+    await until(alpha, alpha.runtime, Phone, (s) => s.front && s.telecom === "CallUnknown");
+    await press("Talk");
+    await vi.waitFor(async () => {
+      await drawn(() => undefined);
+      expect([world.voice.startLiveCaptureCalls + world.voice.startCloudSpeechCalls, Boolean(button("Stop voice conversation"))]).toEqual([1, true]);
+    }, { timeout: 12_000 });
+    await press("Stop voice conversation");
+    await vi.waitFor(async () => {
+      await drawn(() => undefined);
+      expect(button("Stop voice conversation")).toBeUndefined();
+    }, { timeout: 12_000 });
   });
 
   it('Lets Android determine which emergency numbers can open the dialer without service (spec/app/phone/index.md, "Story: Call a number")', async () => {
@@ -502,7 +515,7 @@ describe("Phone on an Alpha image", () => {
     await until(alpha, alpha.runtime, Voicemail, (state) => state.open && state.audio.status === "Loaded");
 
     await press("Message");
-    const to = () => document.querySelector<HTMLInputElement>('input[aria-label="To"]')?.value;
+    const to = () => Array.from(document.querySelectorAll<HTMLButtonElement>("[aria-label='Recipients'] button[value]"), (tag) => tag.value).join(", ");
     await vi.waitFor(() => expect(to()).toBe("+14155550100"), { timeout: 12_000 });
     expect(world.telephony.sent).toEqual([]);
   });
@@ -675,7 +688,7 @@ describe("Phone on an Alpha image", () => {
     await until(alpha, alpha.runtime, Voicemail, (state) => state.confirming);
     await confirm("Delete");
     await until(alpha, alpha.runtime, Voicemail, (state) => state.removal.outcome === "Unknown");
-    expect(document.body.textContent).toContain("Alpha cannot tell whether the voicemail was deleted");
+    expect(document.body.textContent).toContain("Deletion unconfirmed");
     expect(button("Undo")).toBeUndefined();
     expect(world.telephony.staged).toMatchObject([{ kind: "voicemail", phase: "queued", target: { id: "11" } }]);
     expect(world.telephony.deletionAttempts).toEqual(["voicemail:11"]);

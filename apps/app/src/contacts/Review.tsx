@@ -125,7 +125,7 @@ export function Review({ runtime }: ReviewProps) {
           {state.stage === "Shown" && state.ask === "Text" && likelyTexts(state.text) > 1 && <p className="text-sm text-muted-foreground">It likely goes as {likelyTexts(state.text)} linked texts</p>}
           {(state.stage === "Choosing" || contactChange) && (
             <div role="group" aria-label={state.stage === "Choosing" ? (reachesANumber(state.ask) ? "Which number" : "Which contact") : "Contact"} className="flex flex-col gap-0.5">
-              {state.more && <p className="mb-1 text-sm leading-detail text-muted-foreground wrap-anywhere">Only the first {maxMatches} matching contacts are shown. For another one, ask again with their full name.</p>}
+              {state.more && <p className="mb-1 text-sm leading-detail text-muted-foreground tabular-nums">First {maxMatches} matches shown</p>}
               {state.stage === "Choosing" && (reachesANumber(state.ask)
                 ? choicesOf(held.matches).map(({ contact, number }) => {
                     const choose = { type: "choose", request, number, contact: contact.id, emergency: false, unchanged: false } as const;
@@ -152,9 +152,9 @@ export function Review({ runtime }: ReviewProps) {
             </div>
           )}
           {state.stage === "Shown" && !can(approve, "Owner") && can(showAgain, "Owner") && (
-            <Banner variant="warn" action={<Button size="sm" onClick={() => void send(showAgain, "Owner")}>Show again</Button>}>This changed on the phone</Banner>
+            <Banner variant="warn" action={<Button size="sm" onClick={() => void send(showAgain, "Owner")}>Show again</Button>}>Changed on phone</Banner>
           )}
-          {state.stage === "Shown" && !safe && <Banner variant="warn">Nothing is done during a call that may be an emergency call</Banner>}
+          {state.stage === "Shown" && !safe && <Banner variant="warn">Unavailable during emergency call</Banner>}
         </div>
         {can(decline, "Owner") && <button type="button" className={cn(focusRing, "min-h-11 shrink-0 self-end rounded-md px-3 text-sm text-muted-foreground")} onClick={() => void send(decline, "Owner")}>Not now</button>}
       </DialogContent>

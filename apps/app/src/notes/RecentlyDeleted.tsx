@@ -1,5 +1,5 @@
 // spec/app/notes/trash.md, "Story: Delete a note and get it back"; spec/app/notes/trash.md, "Story: Erase for good"; spec/app/notes/trash.md, "Story: Leave Recently deleted"
-import { Alert, AppHeader, Button, cn, dockClearance, NoteRow, pageMark, Sheet, SheetContent, Spinner } from "@repo/ui";
+import { Alert, AppHeader, Button, cn, dockClearance, EmptyState, NoteRow, pageMark, Sheet, SheetContent, Spinner } from "@repo/ui";
 import { ChevronLeft, Trash2 } from "lucide-react";
 import type * as Trash from "../../gen/app__notes__trash.ts";
 import { useMachine as useTrash } from "../../gen/app__notes__trash.react.ts";
@@ -45,7 +45,7 @@ export function RecentlyDeleted({ runtime, collection }: { readonly runtime: Alp
   const named = noteAt(state.question === "AskErase" ? state.target : state.opened);
   const title = named === undefined ? "Untitled" : titleOf(named);
   const heading = full ? "Full" : emptying ? "Delete all?" : reviewing ? `Delete “${title}”?` : title;
-  const details = full ? "Recently deleted is full. Delete this note now?" : reviewing ? "This can’t be undone." : selected && deletionDate(selected.at);
+  const details = full ? "Trash full. Delete now?" : reviewing ? "Permanent." : selected && deletionDate(selected.at);
   const recover = { type: "recover", id: state.opened, now: untimed, storage: true } as const;
   const askErase = { type: "askErase", id: state.opened } as const;
   const showRecording = { type: "showRow", covered: reviewing || selected !== undefined } as const;
@@ -65,31 +65,35 @@ export function RecentlyDeleted({ runtime, collection }: { readonly runtime: Alp
       </AppHeader>
       <div className={cn("min-h-0 flex-1 touch-pan-y overflow-y-auto px-4", dockClearance)}>
         {state.read.status === "Loading" && <Spinner label="Reading deleted notes" />}
-        {state.read.status === "Failed" && <Alert variant="warn">Recently deleted is unavailable</Alert>}
-        {state.failed && <Alert variant="warn">Couldn't change Recently deleted</Alert>}
-        {state.unsure && <Alert variant="warn">Alpha couldn't confirm the last change</Alert>}
+        {state.read.status === "Failed" && <Alert variant="warn">Trash unavailable</Alert>}
+        {state.failed && <Alert variant="warn">Update failed</Alert>}
+        {state.unsure && <Alert variant="warn">Change unconfirmed</Alert>}
         {recordingNeedsReview && <Alert variant="warn">
           <span>Recording deletion needs review</span>
           <Button variant="ghost" size="sm" onClick={() => void recovery.send(showRecording, "Owner")}>Review</Button>
         </Alert>}
-        <ul aria-label="Recently deleted notes">
-          {state.entries.map((entry) => {
-            const note = noteAt(entry.id);
-            if (note === undefined) return null;
-            const view = { type: "openEntry", id: entry.id } as const;
-            const description = deletionDate(entry.at);
-            return <li key={entry.id}>
-              <NoteRow title={titleOf(note)} date="" preview={description} aside="" aria-label={titleOf(note)} aria-description={description}
-                disabled={!can(view)} onClick={() => send(view)} />
-            </li>;
-          })}
-        </ul>
+        {state.read.status === "Loaded" && state.entries.length === 0 && !recordingNeedsReview ? (
+          <EmptyState icon={<Trash2 />} title="No recently deleted notes" />
+        ) : (
+          <ul aria-label="Recently deleted notes">
+            {state.entries.map((entry) => {
+              const note = noteAt(entry.id);
+              if (note === undefined) return null;
+              const view = { type: "openEntry", id: entry.id } as const;
+              const description = deletionDate(entry.at);
+              return <li key={entry.id}>
+                <NoteRow title={titleOf(note)} date="" preview={description} aside="" aria-label={titleOf(note)} aria-description={description}
+                  disabled={!can(view)} onClick={() => send(view)} />
+              </li>;
+            })}
+          </ul>
+        )}
       </div>
     </section>}
     <Sheet open={reviewing || selected !== undefined} onOpenChange={(open) => { if (!open && can(back)) send(back); }}>
       <SheetContent title={heading} description={details} data-alpha-notes-trash-sheet="" ref={pageMark("alpha-notes-trash-sheet")}
         {...(!reviewing && { "data-alpha-notes-recovery": "", "aria-labelledby": undefined, "aria-label": `Recover “${title}”?` })}
-        className="bottom-27 max-h-[calc(100dvh-8.75rem)] gap-2 bg-card px-6 pt-7.5 shadow-none pb-[calc(0.75rem+max(1.75rem,calc(max(var(--alpha-native-inset-bottom,0px),env(safe-area-inset-bottom))+0.75rem)))] before:absolute before:top-3 before:left-1/2 before:h-1 before:w-10 before:-translate-x-1/2 before:rounded-full before:bg-muted-foreground/45 [&>div:first-child]:gap-2 [&>div:last-child]:mt-4 [&>div:last-child]:gap-2.5 [&>div:last-child>*]:h-13 [&>div:last-child>*]:text-base [&>p]:leading-plain [&_h2]:pt-0"
+        className="bottom-27 max-h-[calc(var(--alpha-viewport-height,100dvh)_-_var(--alpha-safe-top,0px)_-_8.75rem)] gap-2 bg-card px-6 pt-7.5 shadow-none pb-[calc(0.75rem+max(1.75rem,calc(max(var(--alpha-native-inset-bottom,0px),env(safe-area-inset-bottom))+0.75rem)))] before:absolute before:top-3 before:left-1/2 before:h-1 before:w-10 before:-translate-x-1/2 before:rounded-full before:bg-muted-foreground/45 [&>div:first-child]:gap-2 [&>div:last-child]:mt-4 [&>div:last-child]:gap-2.5 [&>div:last-child>*]:h-13 [&>div:last-child>*]:text-base [&>p]:leading-plain [&>div:first-child>h2]:pt-0"
         actions={reviewing ? <>
           <Button variant="secondary" size="lg" className="text-base" disabled={!can(cancel)} onClick={() => send(cancel)}>Cancel</Button>
           <Button size="lg" className={cn("text-base", contrast)} disabled={!can(confirm)} onClick={() => send(confirm)}>
@@ -100,14 +104,14 @@ export function RecentlyDeleted({ runtime, collection }: { readonly runtime: Alp
           <Button size="lg" className={cn("text-base", contrast)} disabled={!can(recover)} onClick={() => send(recover)}>Recover</Button>
         </>}>
         {(state.failed || state.unsure) && <Alert variant="warn">
-          {state.unsure ? "Alpha couldn't confirm the last change" : "Couldn't change Recently deleted"}
+          {state.unsure ? "Change unconfirmed" : "Update failed"}
         </Alert>}
       </SheetContent>
     </Sheet>
     <Sheet open={reviewingRecording} onOpenChange={(open) => {
       if (!open && recovery.can(dismissRecording, "Owner")) void recovery.send(dismissRecording, "Owner");
     }}>
-      <SheetContent title="Delete the recording?" description="The note is gone. Alpha couldn’t confirm that its recording was deleted."
+      <SheetContent title="Delete the recording?" description="Recording deletion unconfirmed"
         actions={<>
           <Button variant="secondary" size="lg" disabled={!recovery.can(keepRecording, "Owner")}
             onClick={() => void recovery.send(keepRecording, "Owner")}>Keep recording</Button>

@@ -2,12 +2,12 @@
 import { encodeMonoPcm16WavChunks } from "@elizaos/agent";
 import type { ModuleContext } from "@elizaos/agent-host";
 import { Effect, Option, Schema } from "effect";
+import { browserNotesTranscriptionLimit } from "../../gen/agent.ts";
 import type { AgentRoute } from "./types.ts";
 
 const path = "/api/alpha/notes/transcription";
 const sampleRate = 16_000;
 const maxSamples = 25 * sampleRate;
-const bodyLimit = 1_100_000;
 const decode = Schema.decodeUnknownOption(Schema.Struct({
   pcm: Schema.Uint8ArrayFromBase64.check(Schema.isMinLength(2), Schema.isMaxLength(maxSamples * 2)),
 }), { onExcessProperty: "error" });
@@ -30,7 +30,7 @@ export function notesTranscriptionRoutes(
   let busy = false;
   return [
     { method: "GET", path, async handler({ signal }) { return { status: 200, body: { local: await available(signal) } }; } },
-    { method: "POST", path, maxBodyBytes: bodyLimit, async handler({ body, signal }) {
+    { method: "POST", path, maxBodyBytes: browserNotesTranscriptionLimit, async handler({ body, signal }) {
       if (busy) return { status: 429, body: { error: "LOCAL_TRANSCRIPTION_BUSY" } };
       const found = decode(body);
       if (Option.isNone(found) || found.value.pcm.byteLength % 2 !== 0 || signal.aborted) {

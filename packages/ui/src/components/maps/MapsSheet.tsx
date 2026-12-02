@@ -10,7 +10,7 @@ export type MapsSheetProps = Omit<ComponentProps<"section">, "ref"> & {
 };
 
 /** The highest a sheet stands: under the search field. */
-const highest = "calc(100% - 104px)";
+const highest = "calc(100% - max(104px, var(--alpha-safe-top, 0px) + 5.5rem))";
 
 /** The design system's slow standard motion, as a Web Animation's timing. */
 const glideTiming = { duration: Number.parseFloat(tokens.motion.duration.slow), easing: tokens.motion.ease.standard };
@@ -43,17 +43,17 @@ export function glideBack(node: HTMLElement): void {
  * the map under it is never laid out again while it moves.
  */
 export function useGlide(at: unknown) {
-  const seen = useRef<{ readonly at: unknown; readonly rise: number } | undefined>(undefined);
+  const seenRef = useRef<{ readonly at: unknown; readonly rise: number } | undefined>(undefined);
   return useCallback((node: HTMLElement | null) => {
     if (node === null) return;
     const parent = node.offsetParent;
     const rise = () => (parent instanceof HTMLElement ? parent.clientHeight : 0) - node.offsetTop;
-    const before = seen.current;
+    const before = seenRef.current;
     const now = rise();
-    seen.current = { at, rise: now };
+    seenRef.current = { at, rise: now };
     if (before !== undefined && before.at !== at && before.rise !== now) glideFrom(node, now - before.rise + shifted(node));
     if (typeof ResizeObserver === "undefined") return;
-    const watcher = new ResizeObserver(() => { seen.current = { at, rise: rise() }; });
+    const watcher = new ResizeObserver(() => { seenRef.current = { at, rise: rise() }; });
     watcher.observe(node);
     if (parent instanceof HTMLElement) watcher.observe(parent);
     return () => watcher.disconnect();
@@ -74,7 +74,7 @@ export function MapsSheet({ height, grows = false, className, style, children, .
       )}
       {...props}
     >
-      {grows ? <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain pb-[calc(--spacing(29)+var(--alpha-safe-bottom))]">{children}</div> : children}
+      <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-t-sheet">{children}</div>
     </section>
   );
 }

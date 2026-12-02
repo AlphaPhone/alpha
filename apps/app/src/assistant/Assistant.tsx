@@ -1,9 +1,11 @@
 // spec/app/assistant/index.md, "Story: Ask Alpha something"; spec/app/assistant/index.md, "Story: Stop a reply"; spec/app/assistant/chats.md, "Story: Find my conversations"; spec/app/assistant/composer.md, "Story: Send what I wrote"; spec/app/assistant/dock.md, "Focusing the composer on the bar raises Ask Alpha to typing"; spec/app/assistant/dock.md, "Sending from the bar opens the sheet, where the reply shows"; spec/app/assistant/dock.md, "Story: Drag Ask Alpha where I want it"; spec/app/assistant/dock.md, "Inside an app other than the Browser, Ask Alpha at rest is the pill; Type raises it to typing, where the whole bar shows, and a swipe up from it opens the sheet"; spec/app/assistant/search.md, "Story: Search my conversations"; spec/app/assistant/reply.md, "Story: Hear a brief acknowledgment and still get the whole answer"; spec/app/assistant/reply.md, "A recognized tool block outside a fence becomes its card; inside a fence every line stays code"
 import {
-  Alert, Button, AssistantConversation, AssistantGrabber, AssistantNoticeCard, AssistantPhotoPreview, ConfirmDialog,
+  Alert, AssistantCardFrame, Button, AssistantConversation, AssistantGrabber, AssistantNoticeCard, AssistantPhotoPreview, ConfirmDialog,
   type AssistantAttachment, type AssistantComposerProps, type AssistantPull, type AssistantDraftNoticeProps,
 } from "@repo/ui";
 import { Effect, type ManagedRuntime } from "effect";
+import type * as KeyValueStore from "effect/persistence/KeyValueStore";
+import { FileWarning } from "lucide-react";
 import { type ReactNode, type RefObject, useCallback, useMemo, useRef } from "react";
 import { Machine as ConversationMachine } from "../../gen/app__assistant.effect.vibe";
 import { askable, inFlight } from "../../gen/app__assistant.ts";
@@ -12,11 +14,11 @@ import { Machine as AttachmentMachine, canOpenPicker } from "../../gen/app__assi
 import { useMachine as useAttachments } from "../../gen/app__assistant__attachments.react.ts";
 import type { Machine as ChatsMachine } from "../../gen/app__assistant__chats.effect.vibe";
 import { useMachine as useChats } from "../../gen/app__assistant__chats.react.ts";
-import { type Composer as Writing, Machine as ComposerMachine } from "../../gen/app__assistant__composer.effect.vibe";
-import { content, maxFiles, textLimit } from "../../gen/app__assistant__composer.ts";
+import { type Composer as Writing, type Event as ComposerEvent, Machine as ComposerMachine } from "../../gen/app__assistant__composer.effect.vibe";
+import { maxFiles, textLimit } from "../../gen/app__assistant__composer.ts";
 import { useMachine as useComposer } from "../../gen/app__assistant__composer.react.ts";
 import type { Machine as DockMachine } from "../../gen/app__assistant__dock.effect.vibe";
-import { browserFieldPull, composerLift, focused as dockFocused, isOpen as dockOpen, pill as dockPill, sent as dockSent } from "../../gen/app__assistant__dock.ts";
+import { browserFieldPull, isOpen as dockOpen, pill as dockPill, touched as dockTouched } from "../../gen/app__assistant__dock.ts";
 import { useMachine as useDock } from "../../gen/app__assistant__dock.react.ts";
 import type { Machine as ReplyMachine } from "../../gen/app__assistant__reply.effect.vibe";
 import { useMachine as useReply } from "../../gen/app__assistant__reply.react.ts";
@@ -27,13 +29,18 @@ import { useMachine as useComms } from "../../gen/app__phone__comms.react.ts";
 import type { Machine as ContactMachine } from "../../gen/app__contacts.effect.vibe";
 import { useMachine as useContact } from "../../gen/app__contacts.react.ts";
 import { Machine as ShellMachine } from "../../gen/app__shell.effect.vibe";
-import type { Machine as CanvasMachine } from "../../gen/app__shell__keyboard.effect.vibe";
-import { useMachineSelector as useCanvas } from "../../gen/app__shell__keyboard.react.ts";
 import type { Machine as LayersMachine } from "../../gen/app__shell__layers.effect.vibe";
 import { useMachine as useShell } from "../../gen/app__shell.react.ts";
+import type { Machine as CanvasMachine } from "../../gen/app__shell__keyboard.effect.vibe";
+import type { Canvas } from "../../gen/app__shell__keyboard.ts";
+import { useMachineSelector as useCanvas } from "../../gen/app__shell__keyboard.react.ts";
 import { untimed } from "../runtime/index.vibe";
 import { shallow, useStore } from "../runtime/ui.tsx";
+import type { Machine as InboxMachine } from "../../gen/app__inbox.effect.vibe";
+import type { Machine as DraftsMachine } from "../../gen/app__inbox__drafts.effect.vibe";
 import { acceptMailReview, MailQuestions, type MailQuestion } from "../inbox/mail-context.vibe";
+import type { Letters } from "../inbox/composer.vibe";
+import type { Mail } from "../inbox/gmail.vibe";
 import type { MessagingBridge } from "../messaging/bridge.vibe";
 import { type Backs, home } from "../shell/index.vibe";
 import { isCommsView } from "../shell/views.tsx";
@@ -45,22 +52,22 @@ import type { Machine as NotesMachine } from "../../gen/app__notes.effect.vibe";
 import type { Documents } from "../platform/index.vibe";
 import { AttachmentSources, type AttachmentSourceRow } from "./AttachmentSources.tsx";
 import { AttachmentPicker, choosePickerRow, clearPickerChoice, importPickerFiles, openAttachmentPicker, openContactAttachmentPicker, pickSystemDocument, selectPickerVolume, upPickerFolder } from "./attachment-picker.vibe";
-import { askComms, freedom, holdAndSend, openChatSearch, restTyping, startAndSend } from "./assistant.vibe";
+import { askComms, checkAgain, damagedCopyKept, draftCardOf, freedom, holdAndSend, itWasSent, keepBoth, openChatSearch, openDockSheet, restTyping, startAndSend } from "./assistant.vibe";
 import { contactChatActionsId } from "./contact-chat-id.ts";
 import { acceptedFiles, acceptedPhotos, attachmentAuthority, pictureOf, previewFile, removeContactFile, removeFile, retireTranscript, sameBinding } from "./attachments.vibe";
 import { chip, type MessageActions, useHistorySheets, useSeen } from "./history.tsx";
 import { ChatScrim, DragStrip, useSheetFollow } from "./follow.tsx";
 import { type Attached, type Board, type Line, type Seen, Talk } from "./talk.vibe";
-import { back, check, LiveTranscript } from "./transcript.tsx";
+import { back, LiveTranscript } from "./transcript.tsx";
 import { CommsTarget, type CommsTargetServices } from "../comms/ui.tsx";
 import { CommsBriefing, commsViewOf } from "../comms/index.vibe";
 import { wordsOf } from "./words.ts";
 import { type DictationKeyboard, useTalkKeyboard } from "../voice/useTalkKeyboard.ts";
 
 export interface AssistantProps {
-  runtime: ManagedRuntime.ManagedRuntime<ConversationMachine | AttachmentMachine | ChatsMachine | ComposerMachine | SearchMachine | ReplyMachine | DockMachine | ShellMachine | CanvasMachine | CommsMachine | ContactMachine | CommsTargetServices | CommsBriefing | Talk | MailQuestions | MessagingBridge | LayersMachine | MediaReview | Documents | AttachmentPicker | Agent | Device | NoteStore | NotesMachine | Backs, unknown>;
+  runtime: ManagedRuntime.ManagedRuntime<ConversationMachine | AttachmentMachine | ChatsMachine | ComposerMachine | SearchMachine | ReplyMachine | DockMachine | ShellMachine | CanvasMachine | CommsMachine | ContactMachine | CommsTargetServices | CommsBriefing | Talk | MailQuestions | MessagingBridge | LayersMachine | MediaReview | Documents | AttachmentPicker | Agent | Device | KeyValueStore.KeyValueStore | NoteStore | NotesMachine | Backs | InboxMachine | DraftsMachine | Letters | Mail, unknown>;
   messageActions?: MessageActions;
-  speech?: Pick<AssistantComposerProps, "onTalk" | "onDictate" | "showUnavailableTalk" | "voiceNotice"> & {
+  speech?: Pick<AssistantComposerProps, "onTalk" | "onDictate" | "showUnavailableTalk"> & {
     voicePanel?: (onKeyboard: DictationKeyboard) => ReactNode;
     interim?: ReactNode;
     voice?: (presentation: { compactDock: boolean; atBar: boolean }) => ReactNode;
@@ -73,11 +80,6 @@ export interface AssistantProps {
 
 function noticeOf(writing: Writing): AssistantDraftNoticeProps["status"] | undefined {
   if (writing.read.status === "Loading") return "opening";
-  if (writing.slot === "Damaged") return "damaged";
-  if (writing.slot === "Unreadable") return "unreadable";
-  if (writing.unsettled) return "review";
-  if (writing.draft.sync === "Conflicted") return "conflict";
-  if (writing.failing) return "failed";
   if (writing.long) return "long";
   return undefined;
 }
@@ -187,7 +189,7 @@ function AssistantAttachments({ runtime, attachments, preview, notice, composerR
         selected={state.selected}
         reading={state.reading.outcome === "Sent" || (active && view.preparing) === true}
         status={!active || view.availability === "checking" ? "Loading" : view.availability === "failed" ? "Failed" : state.rows.status}
-        problem={active ? view.problem ?? (state.refused > 0 ? (notice || "Could not attach the selected files") : undefined) : undefined}
+        problem={active ? view.problem ?? (state.refused > 0 ? (notice || "Couldn’t attach files") : undefined) : undefined}
         access={permission}
         location={location}
         truncated={currentRows && view.truncated}
@@ -227,7 +229,7 @@ function MailReviewDialogs({ open, review, attach, dismiss }: MailReviewDialogsP
           {source.subject || "(no subject)"}{"\n"}{source.from}{"\n"}{source.to.join(", ")}{"\n\n"}{source.bodyText}
         </span>}
       </ConfirmDialog>
-      <ConfirmDialog open={open && review.failure !== undefined} title={review.failure === "tooLarge" ? "This email is too long to share in full" : "Review this email again before sharing"}
+      <ConfirmDialog open={open && review.failure !== undefined} title={review.failure === "tooLarge" ? "Email too long to share" : "Review email again"}
         confirmLabel="OK" onConfirm={dismiss} onCancel={dismiss} />
     </>
   );
@@ -268,7 +270,7 @@ function openLiveAttachments(
   if (!attachments.can(initialRequest)) return;
   void runtime.runPromise(attachmentAuthority()).then((authority) => {
     if (authority === undefined) {
-      board.change({ attachmentNotice: "Could not verify the owner for these attachments. Try again." });
+      board.change({ attachmentNotice: "Couldn’t verify owner" });
       return;
     }
     const live = runtime.runSyncExit(Effect.gen(function* () {
@@ -296,34 +298,34 @@ function keyboardScope(runtime: AssistantProps["runtime"]): string | undefined {
   return held._tag === "Success" ? held.value : undefined;
 }
 
-function buildDraftNotice(
-  notice: AssistantDraftNoticeProps["status"] | undefined,
-  onComms: boolean,
+// spec/app/assistant/composer.md, "A damaged slot is recovered on the owner's word"; spec/app/assistant/composer.md, "Retry writes the draft again after storage failed"; spec/app/assistant/composer.md, "The slot is opened when the composer is shown, and opened again after it could not be read"; spec/app/assistant/composer.md, "A message that may already have been sent is checked by itself, and what the read found settles it"
+/** The one card the conversation shows about the draft once Alpha could not settle it by itself; never by the field. */
+function draftCard(
+  runtime: AssistantProps["runtime"],
   writing: Writing,
-  seen: Pick<Seen, "saved" | "typed">,
-  board: Board,
+  seen: Pick<Seen, "saved" | "mending">,
   composer: ReturnType<typeof useComposer>,
   conversation: ReturnType<typeof useConversation>,
-): AssistantDraftNoticeProps | undefined {
-  if (notice === undefined || onComms) return undefined;
-  return {
-    status: notice,
-    saved: seen.saved,
-    onRetry: composer.can({ type: "retry" }) ? () => void composer.send({ type: "retry" }) : undefined,
-    onRecover: composer.can({ type: "recover" }) ? () => void composer.send({ type: "recover" }) : undefined,
-    onReopen: composer.can({ type: "open" }) ? () => void composer.send({ type: "open" }) : undefined,
-    onRestoreSaved: composer.can({ type: "restoreSaved" }) ? () => {
-      const next = writing.unsettled || seen.typed === "" ? seen.saved : `${seen.saved}\n${seen.typed}`;
-      board.type(next);
-      void composer.send({ type: "restoreSaved" }).then((outcome) => {
-        if (outcome._tag === "Success" && next.length > textLimit) {
-          void composer.send({ type: "edit", blank: next.trim() === "", long: true });
-        }
-      });
-    } : undefined,
-    onKeepCurrent: composer.can({ type: "replaceSaved" }) ? () => void composer.send({ type: "replaceSaved" }) : undefined,
-    onCheck: writing.unsettled && conversation.can(check) ? () => void conversation.send(check) : undefined,
-  };
+): ReactNode {
+  const button = (label: string, onClick: () => void) => <Button key={label} variant="secondary" size="sm" onClick={onClick}>{label}</Button>;
+  const small = (label: string, event: ComposerEvent) => composer.can(event) ? button(label, () => void composer.send(event)) : null;
+  const card = (title: string, actions: ReactNode, children?: ReactNode) => (
+    <AssistantCardFrame key="draft" icon={<FileWarning />} title={title} actions={actions}>{children}</AssistantCardFrame>
+  );
+  const due = draftCardOf(writing, seen.mending);
+  if (due === "Damaged") {
+    return card("Your saved draft is damaged", <>{damagedCopyKept() ? small("Keep a copy", { type: "recover", keep: true }) : null}{small("Discard", { type: "recover", keep: false })}</>);
+  }
+  if (due === "Unchecked") {
+    return card("This may already have been sent", <>
+      {conversation.state?.ready ? button("Check again", () => void runtime.runPromise(checkAgain())) : null}
+      {composer.can({ type: "replaceSaved" }) ? button("It was sent", () => void runtime.runPromise(itWasSent())) : null}
+      {composer.can({ type: "restoreSaved" }) ? button("Put back in the field", () => void runtime.runPromise(keepBoth())) : null}
+    </>, seen.saved === "" ? undefined : <p className="line-clamp-3 break-words text-muted-foreground">{seen.saved}</p>);
+  }
+  if (due === "Unkept") return card("Alpha cannot keep your draft", small("Try again", { type: "retry" }));
+  if (due === "Unread") return card("Alpha cannot open your draft", small("Try again", { type: "open" }));
+  return undefined;
 }
 
 function removeAttachmentById(
@@ -382,14 +384,22 @@ function useMailReview(runtime: AssistantProps["runtime"], board: Board, compose
 /** The board's words the composer, the header and search show, and the pages a quote is read from: never the reply being written, so a streamed token leaves them alone. */
 const composerSeen = (seen: Seen) => ({
   pages: seen.pages, typed: seen.typed, contactDraft: seen.contactDraft, saved: seen.saved, files: seen.files, filesBinding: seen.filesBinding,
-  transcript: seen.transcript, preview: seen.preview, attachmentNotice: seen.attachmentNotice, titles: seen.titles, hits: seen.hits,
+  transcript: seen.transcript, preview: seen.preview, attachmentNotice: seen.attachmentNotice, titles: seen.titles, hits: seen.hits, mending: seen.mending,
 });
 const nothing = () => undefined;
 const dockSeen = (dock: ReturnType<typeof useDock>["state"]) => dock === undefined ? undefined : { tucked: dock.tucked, voice: dock.voice, placed: dock.placed, kept: dock.kept };
 const commsSeen = (comms: ReturnType<typeof useComms>["state"]) => comms === undefined ? undefined : { key: comms.key, briefed: comms.briefed, requests: comms.requests, stage: comms.stage };
-/** How far the keyboard covers the screen's foot, which the composer rises above while typing. */
-const keyboardCover = (canvas: ReturnType<typeof useCanvas>["state"]) => canvas?.covered ? Math.max(0, canvas.base.h - canvas.visible) : 0;
+/** Whether the keyboard covers the composer and the height it leaves, which a resting sheet is sized within. */
+const keyboardSeen = (canvas: Canvas | undefined) => canvas === undefined ? undefined : { covered: canvas.covered, visible: canvas.visible };
 const contactSeen = (contact: ReturnType<typeof useContact>["state"]) => contact === undefined ? undefined : { opened: contact.opened, form: contact.form, contact: contact.contact, card: contact.card.ticket };
+
+function revealComposerField(field: HTMLTextAreaElement | null, visible: boolean) {
+  if (!field) return;
+  field.hidden = !visible;
+  field.classList.toggle("hidden", !visible);
+  if (visible) field.focus();
+  else field.blur();
+}
 
 /** @model spec/app/assistant/index.md */
 export function Assistant({ runtime, messageActions, speech, canReadAloud = false, onBack, calendarReview }: AssistantProps) {
@@ -401,9 +411,9 @@ export function Assistant({ runtime, messageActions, speech, canReadAloud = fals
   const search = useSearch(runtime);
   const shell = useShell(runtime);
   const dock = useDock(runtime, dockSeen, shallow);
+  const canvas = useCanvas(runtime, keyboardSeen, shallow);
   const comms = useComms(runtime, commsSeen, shallow);
   const contact = useContact(runtime, contactSeen, shallow).state;
-  const keyboard = useCanvas(runtime, keyboardCover).state;
   const board = useMemo(() => runtime.runSync(Effect.map(Talk, (talk) => talk.board)), [runtime]);
   const seen = useSeen(board, composerSeen);
   const composerRef = useRef<HTMLTextAreaElement>(null);
@@ -426,7 +436,7 @@ export function Assistant({ runtime, messageActions, speech, canReadAloud = fals
     takeFocus(element);
   }, [assistantDetent, compact, takeFocus]);
   const { drawn: live, underlay, leaving, style: sheetStyle, ref: sheetRef, gesture, done } = useSheetFollow({
-    send: dock.send, kept: dock.state?.kept ?? 0, detent: assistantDetent, pill: compact, comms: onComms, voice: dock.state?.voice ?? false,
+    send: dock.send, kept: dock.state?.kept ?? 0, canvas, detent: assistantDetent, pill: compact, comms: onComms, voice: dock.state?.voice ?? false,
     canLand: (detent) => detent === assistantDetent || shell.can({ type: "raise", detent }) || shell.can({ type: "goBack" }),
   });
   const [talking, shown, writing, finding] = [conversation.state, chats.state, composer.state, search.state];
@@ -469,7 +479,7 @@ export function Assistant({ runtime, messageActions, speech, canReadAloud = fals
   const quotedLine = shown && writing ? board.line(shown.chosen, writing.editor.quote) : undefined;
   const quoted = quotedLine === undefined ? undefined : quotedWords(quotedLine);
   const { mail, reviewed, attachMail, dismissMail } = useMailReview(runtime, board, composer, writing?.offeredAt, type, composerRef);
-  if (conversation.cause || chats.cause || composer.cause || reply.cause) return <Alert variant="destructive" className="m-4">Alpha could not open Ask Alpha</Alert>;
+  if (conversation.cause || chats.cause || composer.cause || reply.cause) return <Alert variant="destructive" className="m-4">Couldn’t open Ask Alpha</Alert>;
   if (!talking || !shown || !writing || !finding) return null;
   const hold = { type: "hold", askable: askable(talking) } as const;
   const start = { type: "start", ...free } as const;
@@ -481,8 +491,9 @@ export function Assistant({ runtime, messageActions, speech, canReadAloud = fals
   const contactFiles = contactDraft?.files ?? [];
   const sendable = subject !== undefined
     ? (request.trim() !== "" || contactFiles.length > 0) && request.length <= textLimit && askable(talking) && (!newChat || chats.can(start))
-    : newChat ? content(writing.editor) && !writing.long && chats.can(start) && askable(talking) : composer.can(hold);
+    : newChat ? composer.can(hold) && chats.can(start) : composer.can(hold);
   const notice = noticeOf(writing);
+  const heldDraft = onComms ? undefined : draftCard(runtime, writing, seen, composer, conversation);
   const draftFiles = sameBinding(seen.filesBinding, writing.binding) ? seen.files : [];
   const transcriptTitle = sameBinding(seen.transcript?.binding, writing.binding) ? seen.transcript?.offered.title : undefined;
   const previewed = seen.preview?.ticket === attachments.state?.preview ? seen.preview?.file : undefined;
@@ -502,17 +513,28 @@ export function Assistant({ runtime, messageActions, speech, canReadAloud = fals
   const view = talking.context.showing.tag === "App" ? talking.context.showing.view : "Home";
   const full = assistantDetent === "Full";
   const textAsk = shell.state?.textAsk.tag === "TextAskVisit";
-  const lift = assistantDetent === "Typing" ? composerLift(true, keyboard, 0) : 0;
-  const raiseAll = (asks: ReturnType<typeof dockFocused>) => {
+  const raiseAll = (asks: ReturnType<typeof dockTouched>) => {
     for (const ask of asks) if (ask.tag === "Raise" && shell.can({ type: "raise", detent: ask.detent })) void shell.send({ type: "raise", detent: ask.detent });
   };
-  const openSheet = () => raiseAll(dockSent(assistantDetent));
+  const openSheet = () => { void runtime.runPromise(openDockSheet); };
+  const touchedAsks = () => dockTouched(assistantDetent, heldDraft !== undefined);
   const revealComposer = () => {
+    if (heldDraft !== undefined) {
+      raiseAll(touchedAsks());
+      return;
+    }
     const typing = { type: "raise", detent: "Typing" } as const;
     if (!shell.can(typing)) return;
     if (dock.state?.tucked) void dock.send({ type: "putAway", now: untimed });
     focusOnRevealRef.current = true;
-    void shell.send(typing).then((sent) => { if (sent._tag === "Failure") focusOnRevealRef.current = false; });
+    const field = composerRef.current;
+    void shell.send(typing).then((sent) => {
+      if (sent._tag === "Failure") {
+        focusOnRevealRef.current = false;
+        revealComposerField(field, false);
+      }
+    });
+    revealComposerField(field, true);
   };
   const draftEditable = composer.can({ type: "edit", blank: false, long: false });
   const pullFromField = shell.state && browserFieldPull(shell.state, seen.typed === "", draftEditable);
@@ -528,14 +550,15 @@ export function Assistant({ runtime, messageActions, speech, canReadAloud = fals
       {(!onComms || open || leaving) && <AssistantConversation
         ref={sheetRef}
         data-alpha-dragging={live ? "true" : undefined}
+        data-alpha-typing={assistantDetent === "Typing" ? "" : undefined}
         voicePanel={voicePanel}
         detent={live && !onComms ? "sheet" : assistantDetent === "Full" ? "full" : assistantDetent === "Sheet" ? "sheet" : "bar"}
         underlay={underlay && !onComms ? currentView !== undefined && currentView !== "Browser" ? "pill" : "bar" : undefined}
         inert={leaving || undefined}
         barDrag={shell.state ? { onStart: gesture.onPress, onDrag: gesture.onDrag, onRelease: gesture.onRelease, onCancel: gesture.onCancel, from: compact ? "pill" : "bar",
           onLift: () => { void dock.send({ type: "press", detent: assistantDetent, now: untimed }).then(() => dock.send({ type: "lift", now: untimed })); } } : undefined}
-        className={onComms ? "relative w-full" : open || live ? "fixed inset-x-0 bottom-0 mx-auto max-w-md" : compact ? "pointer-events-none sticky bottom-0" : "sticky bottom-0"}
-        style={onComms && !live && assistantDetent === "Full" ? { ...sheetStyle, height: "calc(100dvh - 52px)" } : sheetStyle}
+        className={onComms ? (full ? "relative w-full pt-1 in-data-[alpha-native]:pt-1" : "relative w-full") : open || live ? "fixed inset-x-0 bottom-0 mx-auto max-w-md" : compact ? "pointer-events-none sticky bottom-0" : "sticky bottom-0"}
+        style={onComms && !live && assistantDetent === "Full" ? { ...sheetStyle, height: "calc(var(--alpha-viewport-height, 100dvh) - var(--alpha-safe-top, 0px) - 52px)" } : sheetStyle}
         header={{
           title: seen.titles.get(shown.chosen) ?? "Ask Alpha",
           context: { view, sensitive: talking.context.sensitive },
@@ -562,11 +585,10 @@ export function Assistant({ runtime, messageActions, speech, canReadAloud = fals
           ) : undefined}
         attachmentNotice={onComms ? undefined : seen.attachmentNotice}
         transcript={<LiveTranscript runtime={runtime} messageActions={messageActions} calendarReview={calendarReview} canReadAloud={canReadAloud}
-          onPreview={canPreview ? preview : undefined} open={open} interim={interim} retry={retryLastSent} briefing={briefing} />}
+          onPreview={canPreview ? preview : undefined} open={open} interim={interim} retry={retryLastSent} briefing={briefing} standing={heldDraft} />}
         composer={{
           ...speechProps,
           className: compact ? "[&>div]:pointer-events-auto [&>section]:pointer-events-auto" : undefined,
-          lift: lift > 0 ? lift : undefined,
           ...(live && !open ? { variant: "bar" as const } : {}),
           voice: voicePanel ?? renderVoice?.({ compactDock: compact, atBar: assistantDetent === "Bar" }),
           onDictate: onComms || inFlight(talking.turn) || !speech?.onDictate ? undefined : () => {
@@ -583,7 +605,7 @@ export function Assistant({ runtime, messageActions, speech, canReadAloud = fals
           placeholder: onComms ? "Ask Alpha" : undefined,
           leading: onComms ? <CommsTarget runtime={runtime} placement="composer" /> : undefined,
           closed: subject === undefined && !draftEditable,
-          notice: buildDraftNotice(notice, onComms, writing, seen, board, composer, conversation),
+          notice: notice === undefined || onComms ? undefined : { status: notice },
           unavailable: !talking.ready ? "away" : talking.context.sensitive ? "sensitive" : undefined,
           attachments: onComms ? contactFiles.map(chip) : waiting(writing, draftFiles, transcriptTitle),
           onPreviewAttachment: canPreview ? (id) => {
@@ -608,7 +630,7 @@ export function Assistant({ runtime, messageActions, speech, canReadAloud = fals
             : !onComms && composer.can({ type: "attach", count: 1 }) ? () => {
               openLiveAttachments(runtime, attachments, board);
             } : undefined,
-          onFocusField: () => raiseAll(dockFocused(assistantDetent)),
+          onFocusField: () => raiseAll(touchedAsks()),
           onBlur: assistantDetent === "Typing" && !onComms ? (event) => {
             const next = event.relatedTarget;
             if (next instanceof Element && (event.currentTarget.contains(next) || next.closest("[role='menu'], [role='dialog'], [role='alertdialog']"))) return;

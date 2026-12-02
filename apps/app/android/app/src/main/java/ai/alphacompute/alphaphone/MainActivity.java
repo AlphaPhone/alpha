@@ -1,10 +1,13 @@
-// spec/app/platform/index.md, "Story: Reach the phone's native capabilities"; spec/app/shell/index.md, "Phone and Messages exist only on an Alpha image, and Contacts only where that image admits it"
+// spec/app/platform/index.md, "Story: Reach the phone's native capabilities"; spec/app/platform/index.md, "A tap opens what its notice is about only when the phone showed that notice for the account signed in now"; spec/app/shell/index.md, "Phone and Messages exist only on an Alpha image, and Contacts only where that image admits it"
 package ai.alphacompute.alphaphone;
 
 import android.app.Activity;
 import android.app.ActivityManager;
 import android.app.role.RoleManager;
+import android.content.Context;
 import android.content.Intent;
+import android.graphics.Bitmap;
+import android.graphics.Color;
 import android.os.Bundle;
 import android.os.SystemClock;
 import android.util.Log;
@@ -16,6 +19,7 @@ import androidx.core.splashscreen.SplashScreen;
 import androidx.core.view.ViewCompat;
 import androidx.core.view.WindowInsetsCompat;
 import com.getcapacitor.BridgeActivity;
+import com.getcapacitor.BridgeWebChromeClient;
 import com.getcapacitor.CapConfig;
 import com.getcapacitor.WebViewListener;
 import java.lang.ref.WeakReference;
@@ -32,9 +36,10 @@ public class MainActivity extends BridgeActivity {
  private static final int MAX_UNANSWERED_FRONT_STARTS = 3;
  private static final String TEXT_ASK = "ai.alphacompute.alphaphone.TEXT_ASK";
  private static final String TEXT_ASK_NONCE = "alpha.textAsk";
+ private static final Object TEXT_ASK_LOCK = new Object();
  private static int nextTextAsk;
  private static OfferedAsk offeringAsk;
- private static WeakReference<MainActivity> livePage = new WeakReference<>(null);
+ private static volatile WeakReference<MainActivity> livePage = new WeakReference<>(null);
  private static final NavigationOpenRequest navigationOpen = new NavigationOpenRequest();
  private static boolean handoffUnavailable;
  private static int unansweredFrontStarts;
@@ -52,27 +57,71 @@ public class MainActivity extends BridgeActivity {
  private record TextAsk(int ticket, boolean returnExternally) {}
  private record OfferedAsk(String nonce, TextAsk visit) {}
 
- static void openTextAsk(Activity source) {
+ static boolean isLive() {
+  MainActivity live = livePage.get();
+  return live != null && !live.isFinishing() && !live.isDestroyed();
+ }
+
+ static void notifyBillingReturn() {
+  MainActivity live = livePage.get();
+  if (live == null || live.isFinishing() || live.isDestroyed()) return;
+  live.runOnUiThread(() -> {
+   if (live.getBridge() == null) return;
+   WebView billingView = live.getBridge().getWebView();
+   if (billingView != null) {
+    billingView.evaluateJavascript("window.dispatchEvent(new Event('alpha-billing-return'))", null);
+   }
+  });
+ }
+
+ /** Launches {@link MainActivity} into a nonce-verified Text Ask Alpha visit. */
+ public static boolean openTextAsk(Context source) {
+  if (source == null) return false;
   MainActivity live = livePage.get();
   boolean alreadyVisible = live != null && !live.isFinishing() && !live.isDestroyed()
     && live.getLifecycle().getCurrentState().isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED);
-  int ticket = ++nextTextAsk;
-  if (ticket <= 0) return;
-  OfferedAsk offer = new OfferedAsk(UUID.randomUUID().toString(), new TextAsk(ticket, !alreadyVisible));
-  offeringAsk = offer;
+  OfferedAsk offer;
+  synchronized (TEXT_ASK_LOCK) {
+   int ticket = ++nextTextAsk;
+   if (ticket <= 0) return false;
+   offer = new OfferedAsk(UUID.randomUUID().toString(), new TextAsk(ticket, !alreadyVisible));
+   offeringAsk = offer;
+  }
   Intent target = new Intent(source, MainActivity.class).setAction(TEXT_ASK)
     .putExtra(TEXT_ASK_NONCE, offer.nonce()).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_NO_ANIMATION);
-  try { source.startActivity(target); }
-  catch (RuntimeException unavailable) { if (offeringAsk == offer) offeringAsk = null; }
+  try {
+   source.startActivity(target);
+   return true;
+  } catch (RuntimeException unavailable) {
+   synchronized (TEXT_ASK_LOCK) {
+    if (offeringAsk == offer) offeringAsk = null;
+   }
+   return false;
+  }
+ }
+
+ static boolean hasPendingTextAskOffer(String nonce) {
+  synchronized (TEXT_ASK_LOCK) {
+   return offeringAsk != null && offeringAsk.nonce().equals(nonce);
+  }
+ }
+
+ static void clearPendingTextAskOfferForTest() {
+  synchronized (TEXT_ASK_LOCK) {
+   offeringAsk = null;
+  }
  }
 
  private boolean receiveTextAsk(Intent intent) {
   if (intent == null || !TEXT_ASK.equals(intent.getAction())) return false;
-  OfferedAsk offered = offeringAsk;
-  if (offered == null) return true;
+  OfferedAsk offered;
   try {
-   if (!offered.nonce().equals(intent.getStringExtra(TEXT_ASK_NONCE))) return true;
-   offeringAsk = null;
+   String nonce = intent.getStringExtra(TEXT_ASK_NONCE);
+   synchronized (TEXT_ASK_LOCK) {
+    if (offeringAsk == null || !offeringAsk.nonce().equals(nonce)) return true;
+    offered = offeringAsk;
+    offeringAsk = null;
+   }
    if (AlphaAssistActivity.unlocked(this) && textAsk == null) {
     composerVisit.incrementAndGet();
     textAsk = offered.visit();
@@ -142,19 +191,23 @@ public class MainActivity extends BridgeActivity {
    handoffTo(live, frontStart);
    return;
   }
+  AlphaAgentNoticesPlugin.opened(this, incoming);
   if (receiveTextAsk(incoming) || receiveSmsDraft(incoming)) setIntent(new Intent(this, MainActivity.class));
   homeTask = state == null ? isHomeTaskStart(getIntent()) : state.getBoolean(HOME_TASK, isHomeTaskStart(getIntent()));
   if (isHome(getIntent())) SmsNoticeOpenRequest.clear();
   captureNavigationOpen(getIntent());
-  registerPlugin(ai.eliza.os.agent.AgentPlugin.class);
+  registerPlugin(AlphaAgentPlugin.class);
   registerPlugin(ai.eliza.plugins.signin.ElizaSignInPlugin.class);
   registerPlugin(ai.eliza.plugins.signin.ElizaCloudPlugin.class);
   registerPlugin(ai.eliza.plugins.securestore.SecureStorePlugin.class);
   registerPlugin(AlphaSystemPlugin.class);
+  registerPlugin(ai.alphacompute.alphaphone.clock.AlphaClockAlertsPlugin.class);
+  registerPlugin(ai.alphacompute.alphaphone.slack.AlphaSlackOAuthPlugin.class);
   registerPlugin(AlphaFilesPlugin.class);
   registerPlugin(AlphaSelectedDocumentsPlugin.class);
   registerPlugin(AlphaInboxAttachmentsPlugin.class);
   registerPlugin(AlphaInboxNoticesPlugin.class);
+  registerPlugin(AlphaAgentNoticesPlugin.class);
   registerPlugin(AlphaNotesPlugin.class);
   registerPlugin(AlphaAssistantDraftPlugin.class);
   registerPlugin(AlphaNoteDocumentsPlugin.class);
@@ -165,6 +218,7 @@ public class MainActivity extends BridgeActivity {
   registerPlugin(AlphaMediaEnrollmentPlugin.class);
   registerPlugin(AlphaScanPlugin.class);
   registerPlugin(ai.eliza.plugins.location.LocationPlugin.class);
+  registerPlugin(AlphaNetworkLocationPlugin.class);
   registerPlugin(AlphaMapsTransportPlugin.class);
   registerPlugin(ai.eliza.plugins.wifi.WiFiPlugin.class);
   registerPlugin(ai.eliza.plugins.passwords.PasswordsPlugin.class);
@@ -180,6 +234,9 @@ public class MainActivity extends BridgeActivity {
   registerPlugin(AlphaCallStatePlugin.class);
   registerPlugin(AlphaLocalSpeechPlugin.class);
   registerPlugin(AlphaCloudSpeechPlugin.class);
+  registerPlugin(ai.alphacompute.alphaphone.ipc.AlphaCorePreferencesPlugin.class);
+  registerPlugin(ai.alphacompute.localllm.AlphaLocalLlmPlugin.class);
+  registerPlugin(ai.alphacompute.alphaphone.overlay.AlphaOverlayHostPlugin.class);
   boolean image = AlphaImageCapability.verified(this);
   telephonyAdmitted = image;
   if (image) {
@@ -197,6 +254,11 @@ public class MainActivity extends BridgeActivity {
   page.setFilterTouchesWhenObscured(true);
   page.getSettings().setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
   android.webkit.CookieManager.getInstance().setAcceptThirdPartyCookies(page, false);
+  page.setWebChromeClient(new BridgeWebChromeClient(getBridge()) {
+   @Override public Bitmap getDefaultVideoPoster() {
+    return Bitmap.createBitmap(new int[] { Color.BLACK }, 1, 1, Bitmap.Config.ARGB_8888);
+   }
+  });
   AlphaDevicePlugin.applyTextScale(this);
   followWindowInsets();
   getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
@@ -338,6 +400,7 @@ public class MainActivity extends BridgeActivity {
  }
 
  @Override protected void onNewIntent(Intent intent) {
+  AlphaAgentNoticesPlugin.opened(this, intent);
   if (receiveTextAsk(intent) || receiveSmsDraft(intent)) return;
   if (BillingReturn.capture(intent) && getBridge() != null) {
    WebView billingView = getBridge().getWebView();

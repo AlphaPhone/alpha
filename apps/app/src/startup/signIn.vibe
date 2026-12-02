@@ -6,13 +6,11 @@ import {
   type SignInStatus,
   signInCode,
 } from "@elizaos/os-bridges"
+import * as KeyValueStore from "effect/persistence/KeyValueStore"
 import * as SignIn from "../../gen/app__account__signIn.effect.vibe"
+import type { SignInCard } from "../../gen/app__update.effect.vibe"
 import * as Page from "../../gen/app__update__page.effect.vibe"
-import { Device, registered } from "../platform/index.vibe"
-import { Launcher } from "../platform/index.vibe"
-import { SystemSettings } from "../platform/index.vibe"
-import { CLOUD_ENVIRONMENT, signInAccounts } from "../platform/index.vibe"
-import { WiFi } from "../platform/index.vibe"
+import { type AiMode, Agent, CLOUD_ENVIRONMENT, DEFAULT_LOCAL_MODEL_ID, Device, LOCAL_MODEL_KEY, Launcher, SystemSettings, WiFi, readStoredLlmMode, registered, setLocalLlmMode, setVoiceMode, signInAccounts } from "../platform/index.vibe"
 import { type Shelf, createShelf } from "../runtime/index.vibe"
 import { Time } from "../runtime/index.vibe"
 import { Engagements } from "../update/activity.vibe"
@@ -43,6 +41,7 @@ export service StartupSignIn {
   verify(code: string): boolean!!
   resend(): boolean!!
   back(): boolean!!
+  useLocalMode(): boolean!!
 }
 
 const empty: FirstRun = { stage: "Disabled", accountConfirmed: false, email: false, google: false, phone: false }
@@ -64,14 +63,14 @@ export const signInShelf = effect {
   return try (try StartupSignIn).shelf()
 }
 
-/** Read the runtime-scoped startup sign-in countdown clock shelf in whole seconds. */
+/** Read the runtime-scoped startup sign-in countdown clock shelf in milliseconds. */
 export const signInClock = effect {
   return try (try StartupSignIn).clock()
 }
 
-/** Read the runtime's current wall-clock timestamp in whole seconds synchronously inside a view. */
-export const latestSignInSeconds = effect {
-  return Math.floor((try (try Time).latest()) / 1000)
+/** Read the runtime's current wall-clock timestamp in milliseconds synchronously inside a view. */
+export const latestSignInMillis = effect {
+  return try (try Time).latest()
 }
 
 /** Record owner interaction on the sign-in screen. */
@@ -112,6 +111,11 @@ export const resendSignInCode = effect {
 /** Cancel the active code or second-factor step and return to the chooser. */
 export const cancelSignInStep = effect {
   return try (try StartupSignIn).back()
+}
+
+/** Skip Cloud sign-in and run Alpha in 100% on-device Local AI mode. */
+export const chooseLocalMode = effect {
+  return try (try StartupSignIn).useLocalMode()
 }
 
 module numbers {
@@ -165,6 +169,7 @@ function disabledSignIn() {
         verify: () => succeed(false),
         resend: () => succeed(false),
         back: () => succeed(false),
+        useLocalMode: () => succeed(false),
       }
     }),
   )
@@ -204,7 +209,7 @@ effect function startSignInWatchers(
   page: Page.Machine.Shape,
   device: Device.Shape,
   signIn: SignIn.Machine.Shape,
-  seconds: number!!,
+  nowMs: number!!,
   check: () => void!!,
   clockShelf: Shelf<number>,
 ) {
@@ -224,7 +229,7 @@ effect function startSignInWatchers(
   ))
   const ticks = Stream.switchMap(deadlines, (deadline) => deadline <= 0
     ? Stream.empty
-    : Stream.concat(Stream.fromEffect(seconds), Stream.fromEffectSchedule(seconds, Schedule.spaced("1 second"))))
+    : Stream.concat(Stream.fromEffect(nowMs), Stream.fromEffectSchedule(nowMs, Schedule.spaced("1 second"))))
   try fork.scoped Stream.runForEach(ticks, (now) => sync(() => clockShelf.set(now)))
 }
 
@@ -234,7 +239,7 @@ interface SignInFlow {
   readonly active: () => boolean!!
   readonly foreground: boolean!!
   readonly canAct: boolean!!
-  readonly seconds: number!!
+  readonly nowMs: number!!
   readonly exclusive: (work: boolean!!) => boolean!!
   readonly ownerTouch: () => void!!
   readonly move: (event: SignIn.Event) => Option.Option<{ readonly state: SignIn.SignIn }>!!
@@ -281,7 +286,7 @@ function signInActions(flow: SignInFlow) {
         }
       }
     }
-    const stamp = try flow.seconds
+    const stamp = try flow.nowMs
     const stepped = try flow.move(
       browser
         ? { type: "returned", tab: ticket, verdict, account, factor, free: true, now: stamp }
@@ -297,7 +302,7 @@ function signInActions(flow: SignInFlow) {
       type: "sendCode",
       method: method === "email" ? "Email" : "Phone",
       address,
-      now: try flow.seconds,
+      now: try flow.nowMs,
       online: true,
     })
     if (Option.isNone(asked)) return false
@@ -309,12 +314,12 @@ function signInActions(flow: SignInFlow) {
     const receipt = tryPromise(() => signInAccounts().start({ ...request, environment: CLOUD_ENVIRONMENT })) catch () => undefined
     const accepted = receipt?.verdict.kind === "CodeOnItsWay"
     if (accepted) flow.setAttempt(receipt.attempt)
-    return Option.isSome(try flow.move({ type: "sent", ticket: state.ticket, accepted, now: try flow.seconds }))
+    return Option.isSome(try flow.move({ type: "sent", ticket: state.ticket, accepted, now: try flow.nowMs }))
   })
 
   const chooseGoogle = () => flow.exclusive(effect {
     if (!(try flow.canAct) || !(try flow.current()).google) return false
-    const asked = try flow.move({ type: "chooseGoogle", now: try flow.seconds, online: true })
+    const asked = try flow.move({ type: "chooseGoogle", now: try flow.nowMs, online: true })
     if (Option.isNone(asked)) return false
     try flow.ownerTouch()
     const receipt = tryPromise(() => signInAccounts().start({ method: "google", environment: CLOUD_ENVIRONMENT }))
@@ -326,7 +331,7 @@ function signInActions(flow: SignInFlow) {
     const attempt = flow.getAttempt()
     const code = signInCode(typed)
     if (attempt === undefined || Option.isNone(code) || !(try flow.canAct)) return false
-    const asked = try flow.move({ type: "checkCode", code: code.value, now: try flow.seconds, online: true })
+    const asked = try flow.move({ type: "checkCode", code: code.value, now: try flow.nowMs, online: true })
     if (Option.isNone(asked)) return false
     const state = asked.value.state
     const factor = state.step === "Second" ? state.factor === "Totp" ? "totp" as const : "sms" as const : undefined
@@ -338,12 +343,12 @@ function signInActions(flow: SignInFlow) {
   const resend = () => flow.exclusive(effect {
     const attempt = flow.getAttempt()
     if (attempt === undefined || !(try flow.canAct)) return false
-    const asked = try flow.move({ type: "resend", now: try flow.seconds, online: true })
+    const asked = try flow.move({ type: "resend", now: try flow.nowMs, online: true })
     if (Option.isNone(asked)) return false
     const receipt = tryPromise(() => signInAccounts().resend({ attempt })) catch () => undefined
     const accepted = receipt?.verdict.kind === "CodeOnItsWay"
     if (accepted) flow.setAttempt(receipt.attempt)
-    return Option.isSome(try flow.move({ type: "sent", ticket: asked.value.state.ticket, accepted, now: try flow.seconds }))
+    return Option.isSome(try flow.move({ type: "sent", ticket: asked.value.state.ticket, accepted, now: try flow.nowMs }))
   })
 
   const back = () => effect {
@@ -378,15 +383,19 @@ export function startupSignIn(enabled: boolean) {
       const settings = try SystemSettings
       const time = try Time
       const engaged = try Engagements
+      const store = try KeyValueStore.KeyValueStore
+      const agent = try Agent
       const initial: FirstRun = { ...empty, stage: "Checking" }
       const reports = try SubscriptionRef.make<FirstRun>(initial)
       const reportsShelf = createShelf<FirstRun>(initial, { reset: () => initial })
       const clockShelf = createShelf<number>(0, { reset: () => 0 })
-      try Effect.addFinalizer(() => sync(() => { reportsShelf.reset(); clockShelf.reset() }))
+      try Effect.addFinalizer(() => effect {
+        try sync(() => { reportsShelf.reset(); clockShelf.reset() })
+        try ignore(engaged.report("startup/sign-in", { card: "NoCard", connecting: false }))
+      })
       const checking = try Ref.make(false)
+      const acting = try Ref.make(false)
       const commands = try Semaphore.make(1)
-      const exclusive = (work: boolean!!) =>
-        Effect.map(commands.withPermitsIfAvailable(1)(work), (result) => Option.getOrElse(result, () => false))
       let nativeAttempt: SignInAttempt | undefined
       let signedInBy: CredentialId | undefined
       let touched = false
@@ -399,8 +408,36 @@ export function startupSignIn(enabled: boolean) {
         try SubscriptionRef.set(reports, reported)
         try sync(() => reportsShelf.set(reported))
       }
-      const seconds = effect {
-        return Math.floor((try time.now()) / 1000)
+      const publishEngagement = () => effect {
+        const state = try current()
+        const model = try signIn.get()
+        const busy = state.stage === "Checking"
+          || (try Ref.get(checking))
+          || (try Ref.get(acting))
+          || model.work !== "Resting"
+          || model.step === "Browser"
+        const card: SignInCard = state.stage === "Required" ? (touched ? "Touched" : "Resting") : "NoCard"
+        try engaged.report("startup/sign-in", { card, connecting: busy })
+      }
+      const exclusive = (work: boolean!!) =>
+        Effect.map(
+          commands.withPermitsIfAvailable(1)(
+            ensuring(
+              effect {
+                try Ref.set(acting, true)
+                try publishEngagement()
+                return try work
+              },
+              effect {
+                try Ref.set(acting, false)
+                try publishEngagement()
+              },
+            ),
+          ),
+          (result) => Option.getOrElse(result, () => false),
+        )
+      const nowMs = effect {
+        return try time.now()
       }
       const foreground = effect {
         return (try device.showing()) && Page.editorsMounted(try page.get()) && !Page.dialogShown(try page.get())
@@ -411,6 +448,8 @@ export function startupSignIn(enabled: boolean) {
       }
       const networkWarning = Effect.provideService(networkWarningOf(), WiFi, wifi)
       const move = (event: SignIn.Event) => Effect.option(signIn.send(event))
+
+      try publishEngagement()
 
       effect function reported(reply: SignInStatus | undefined): void!! {
         const connection = (try current()).connection
@@ -446,7 +485,7 @@ export function startupSignIn(enabled: boolean) {
           phone: readiness.methodsKnown && readiness.sms,
           google: readiness.methodsKnown && readiness.google,
         })
-        try engaged.report("startup/sign-in", { card: touched ? "Touched" : "Resting", connecting: false })
+        try publishEngagement()
       }
 
       const check = () => effect {
@@ -463,20 +502,32 @@ export function startupSignIn(enabled: boolean) {
         if (try Ref.getAndSet(checking, true)) return
         try ensuring(
           effect {
-            if (!registered("ElizaSignIn") || (try launcher.presentation()).assistant) {
+            try publishEngagement()
+            let storedAiMode: AiMode | undefined
+            provide KeyValueStore.KeyValueStore = store {
+              storedAiMode = try readStoredLlmMode()
+            }
+            if (storedAiMode === "local" || !registered("ElizaSignIn") || (try launcher.presentation()).assistant) {
+              const currentModel = try signIn.get()
+              if (storedAiMode === "local" && SignIn.canKeyInUse(currentModel, true)) {
+                try move({ type: "keyInUse", ownKey: true })
+              }
               try admitted(false)
               return
             }
             try reported(try status(before.stage !== "Checking"))
           },
-          Ref.set(checking, false),
+          effect {
+            try Ref.set(checking, false)
+            try publishEngagement()
+          },
         )
       }
 
       const ownerTouch = () => effect {
         if ((try current()).stage !== "Required") return
         touched = true
-        try engaged.report("startup/sign-in", { card: "Touched" })
+        try publishEngagement()
       }
 
       const openNetwork = () => effect {
@@ -499,18 +550,46 @@ export function startupSignIn(enabled: boolean) {
         active,
         foreground,
         canAct,
-        seconds,
+        nowMs,
         exclusive,
         ownerTouch,
         move,
-        setUnavailable: () => effect { try set({ ...empty, stage: "Unavailable", connection: try networkWarning }) },
+        setUnavailable: () => effect {
+          try set({ ...empty, stage: "Unavailable", connection: try networkWarning })
+          try publishEngagement()
+        },
         admitted,
         getAttempt: () => nativeAttempt,
         setAttempt: (next) => { nativeAttempt = next },
         setSignedInBy: (next) => { signedInBy = next },
       })
 
-      try startSignInWatchers(page, device, signIn, seconds, check, clockShelf)
+      const useLocalMode = () => effect {
+        const currentStage = (try current()).stage
+        if (currentStage === "Disabled" || currentStage === "Admitted") return true
+        try ownerTouch()
+        const existingModel = store.get(LOCAL_MODEL_KEY) catch () => undefined
+        const selectedModel = existingModel !== undefined && existingModel.trim() !== ""
+          ? existingModel.trim()
+          : DEFAULT_LOCAL_MODEL_ID
+        provide KeyValueStore.KeyValueStore = store, Agent = agent {
+          try ignore(setLocalLlmMode("local", selectedModel))
+          try ignore(setVoiceMode("local"))
+        }
+        if (nativeAttempt !== undefined && registered("ElizaSignIn")) {
+          const toCancel = nativeAttempt
+          nativeAttempt = undefined
+          try ignore(tryPromise(() => signInAccounts().cancel({ attempt: toCancel })))
+        }
+        const model = try signIn.get()
+        if (SignIn.canKeyInUse(model, true)) {
+          try move({ type: "keyInUse", ownKey: true })
+        }
+        try admitted(false)
+        return true
+      }
+
+      try startSignInWatchers(page, device, signIn, nowMs, check, clockShelf)
 
       return {
         changes: SubscriptionRef.changes(reports),
@@ -521,6 +600,7 @@ export function startupSignIn(enabled: boolean) {
         check,
         touch: ownerTouch,
         openNetwork,
+        useLocalMode,
         ...actions,
       }
     },

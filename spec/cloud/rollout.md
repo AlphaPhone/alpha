@@ -35,6 +35,9 @@ pure def freeze(r: Rollout): Rollout = { ...r, frozen: true }
 
 ### Reading the secrets generates each missing internal secret once, except in a frozen rollout, and they are complete only when every one is there and fits its environment
 
+Each environment supplies its inference cache's HTTPS Redis REST URL and token
+as API Worker secrets. The Worker uses this cache for chat and speech admission.
+
 ```quint
 pure def canReadSecrets(r: Rollout): bool = r.vault == Unread
 
@@ -189,19 +192,61 @@ pure def renderAccepted(problems: List[RenderProblem], namesElizaCloud: bool): b
 > operator reviewed, and to ask a phone to try again rather than serve
 > another.
 
-### The API Worker serves only while the profile in its assets is the text its pinned digest names, and otherwise asks the caller to retry
+The agent pack carries Telegram's module (`spec/agent/index.md`): the
+owner's Telegram account is held by the agent on the phone, which speaks to
+Telegram as Alpha’s own Telegram application: the agent pack's build takes
+`TELEGRAM_API_ID` and `TELEGRAM_API_HASH` from its release configuration, and
+the agent sends login codes and two-factor proofs directly to Telegram. The
+Cloud publishes the numeric API ID at
+`GET /.well-known/alpha-telegram` (1 through 2,147,483,647); the Cloud
+deployment takes only `TELEGRAM_API_ID` and returns 503 until it is configured.
 
-The profile is larger than a Worker variable may be, so the Worker's static
-assets carry it beside eliza's return pages, and a variable pins its digest.
+With a verified profile, `GET /.well-known/alpha-slack` publishes the deployment's
+registered public Slack client ID, which the agent on the phone reads to sign the
+owner in. Its operator supplies `SLACK_CLIENT_ID` from the Alpha Slack app with
+PKCE enabled. Register `alphaphone://slack/oauth/callback` for the launcher, whose
+browser returns the code to the agent, and `alphaphone://slack/oauth/standalone`
+for the standalone Slack app. The `/slack` page directs the owner to Slack
+on their Alpha phone. The `/alpha-slack-return` page offers a clean link to
+reopen Alpha on Android. The API Worker serves both pages and their bundled
+assets from the reviewed deployment.
+An absent or malformed ID yields a retryable 503. For live workspace
+notices, the operator enables token rotation and the Slack Events API, subscribes
+on behalf of users to `message.channels`, `message.groups`, `message.im` and
+`message.mpim`, and registers the API host's `/api/slack/events` as the request
+URL. The operator supplies `SLACK_SIGNING_SECRET`, `SLACK_APP_ID` and an
+app-level `SLACK_APP_TOKEN` with `authorizations:read`. The API advertises
+`notifications: true` when those bindings are present. Alpha's PKCE exchange
+then passes through the Worker, which retains credential digests for the
+authorized human installation for the credential's lifetime, up to 30 days.
+The Worker validates Slack's signature and timestamp and acknowledges a callback
+once its message reference is saved. Background dispatch continues across
+pagination, rate limits and Worker restarts to resolve the individual
+installations entitled to the event. It
+queues up to 128 message references per recipient for an hour. A connected phone
+uses its own enrolled grant: the agent asks the mailbox with the workspace's
+grant. The Worker rereads each message at Slack with that grant before returning
+it. The agent exchanges each code and refresh through this Worker, which
+answers the exchange with a retryable 503 until these live-notice bindings are
+present, so a workspace connects only once they are.
+
+### The API Worker serves only while its bundled profile matches the pinned digest, and otherwise asks the caller to retry
+
+The API Worker bundles the exact UTF-8 profile text from the release. A runtime
+variable pins its SHA-256 digest. Before serving a request the Worker checks the
+digest and verifies locally that staging and production both satisfy Alpha’s
+Cerebras chat rule. A new profile requires a matching bundle and digest.
+Only browser page requests need the static asset service.
 
 ```quint
 type WorkerAnswer = Served | Unavailable
+type ProfileEvidence = { pinMatches: bool, chatRoutesFit: bool }
 
-pure def workerAnswer(pinned: bool, found: bool, matches: bool): WorkerAnswer =
-  if (pinned and found and matches) Served else Unavailable
+pure def workerAnswer(profile: ProfileEvidence): WorkerAnswer =
+  if (profile.pinMatches and profile.chatRoutesFit) Served else Unavailable
 
-pure def lawServesOnlyThePinnedProfile(pinned: bool, found: bool, matches: bool): bool =
-  workerAnswer(pinned, found, matches) == Served implies (pinned and found and matches)
+pure def lawServesOnlyThePinnedProfile(pinMatches: bool, chatRoutesFit: bool): bool =
+  (workerAnswer({ pinMatches: pinMatches, chatRoutesFit: chatRoutesFit }) == Served) == (pinMatches and chatRoutesFit)
 ```
 
 ### The API Worker's bindings repeat its profile's origins and database, and its registry is Alpha's registration of that environment
@@ -225,9 +270,13 @@ pure def bindingsRepeatTheProfile(bindings: Bindings, api: str, web: str, databa
 
 The web host Worker answers its own health and hands every other address of
 its origin to the API Worker of its environment, through a service binding;
-the API Worker serves the asset links and eliza's return pages.
+the API Worker serves the asset links and eliza's return pages. For the Slack
+browser consent return the web host omits the query when forwarding the static
+document request. The page clears the callback parameters from its address
+and offers a fixed launch link to Alpha. Slack consent and token exchange
+belong to the attempt started by the app.
 
-### The web host answers its own health, hands each other https address of its own origin, without credentials, to the same path and query on the API origin, and refuses every other address
+### The web host answers its own health, hands each other https address of its own origin, without credentials, to the same path on the API origin, preserves the query except for the in-page Slack consent return, and refuses every other address
 
 ```quint
 type Route = Health | Forward | NotFound
@@ -273,6 +322,16 @@ pure def lawNoForwardingHeaderPasses(name: str): bool = not(headerKept(name, tru
 > As the operator, I want one credential-free check of what the phone needs
 > from a deployed environment of Alpha's own cloud, gate by gate, before
 > anyone is asked to test it on a phone.
+
+Before connecting a workspace or a Telegram account, the operator runs
+`pnpm cloud smoke --environment staging --messaging` (or selects production).
+It reads both of the phone's public registration endpoints and checks for
+uncached JSON, Slack's OAuth client ID and live event configuration, and
+Telegram's numeric application ID. It also asks the Slack mailbox for events
+without a credential and verifies that the running relay requires a grant.
+It fetches the Slack browser opener, its return document and their entry modules on the web host.
+It reports each result independently.
+Account consent is checked on the phone.
 
 ### Alpha's own cloud is ready only when each public gate passes: the provisioning smoke reads, then the entitlement keys, Alpha's sign-in configuration, the plans and the sign-in return page on the App Link host
 

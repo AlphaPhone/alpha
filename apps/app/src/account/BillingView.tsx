@@ -1,5 +1,6 @@
 // spec/app/account/plan.md, "Story: Know my plan"; spec/app/account/billing.md, "Story: Pay in the browser"; spec/app/account/change.md, "Story: Change or cancel my plan"; spec/app/account/codes.md, "Story: Redeem a code"; spec/app/account/codes.md, "Story: Share or apply a referral"
-import { Banner, Button, Card, CardTitle, ConfirmDialog, Input, Label, ListGroup, ListRow, StatusDot } from "@repo/ui";
+import { Banner, Button, Card, CardTitle, ConfirmDialog, Input, Label, ListGroup, ListRow, Progress, Spinner, StatusDot } from "@repo/ui";
+import { ExternalLink, RefreshCw } from "lucide-react";
 import { useState } from "react";
 import type { Notice as BillingNotice } from "../../gen/app__account__billing.ts";
 import { useMachine as useBilling } from "../../gen/app__account__billing.react.ts";
@@ -13,49 +14,54 @@ import { currentSignIn } from "../../gen/app__account__session.ts";
 import { useMachine as useSession } from "../../gen/app__account__session.react.ts";
 import { untimed } from "../runtime/index.vibe";
 import { useTimed } from "../runtime/ui.tsx";
-import { formatDate, formatUsdCents, formatUsdMicros } from "./phone.ts";
+import type { PlanOffer } from "@elizaos/cloud";
+import type { InvoiceEntry } from "./bridge.vibe";
+import { formatDate, formatUsdAmount, formatUsdCents, formatUsdMicros } from "./phone.ts";
+import { openInvoiceLink } from "./machines.vibe";
 import { type AccountRuntime, useAccountShelf } from "./useAccount.ts";
 
 const standingLabels: Record<Standing, string> = {
-  Checking: "Checking plan…",
-  Member: "Active plan",
-  Funded: "Credits active",
-  Unfunded: "No active plan (AI off)",
-  Grace: "Kept offline (7-day grace window)",
+  Checking: "Checking…",
+  Member: "Active",
+  Funded: "Credits",
+  Unfunded: "No plan",
+  Grace: "Offline grace",
   Lapsed: "Plan check expired",
-  Unavailable: "Plan unavailable",
+  Unavailable: "Unavailable",
   Rejected: "Sign-in refused",
-  Declined: "Billing attention required (AI off)",
+  Declined: "Billing needed",
 };
 
 const billingNotices: Partial<Record<BillingNotice, string>> = {
-  PlanActive: "Payment confirmed. Your plan is active.",
-  NotYetPaid: "Checkout isn’t paid yet. Return to Stripe or check again.",
-  CheckoutExpired: "That checkout expired.",
-  ConfirmUnknown: "Alpha couldn’t confirm checkout yet. Checking your plan…",
+  PlanActive: "Plan active",
+  NotYetPaid: "Not yet paid",
+  CheckoutExpired: "Checkout expired",
+  ConfirmUnknown: "Rechecking plan…",
+  CheckoutUnavailable: "Checkout unavailable",
+  BrowserUnopened: "Could not open Stripe billing. Try again.",
 };
 
 const changeNotices: Partial<Record<ChangeNotice, string>> = {
-  Changed: "Your plan has been updated.",
-  ChangesAtRenewal: "Your plan will change at the next renewal.",
-  Ending: "Your plan is set to end at the end of the current period.",
-  Continues: "Your plan will continue as scheduled.",
-  FinishPayment: "Finish payment on Stripe’s invoice page to complete the change.",
-  NotFinished: "Your plan change is still processing.",
-  NotChanged: "Your plan wasn’t changed.",
-  PlanMoved: "Your plan changed before confirming. Refreshing plan…",
-  OutcomeUnknown: "Couldn’t confirm the plan change. Checking your plan…",
-  ConfirmItIsYou: "Confirm it’s you before changing your plan.",
+  Changed: "Plan updated",
+  ChangesAtRenewal: "Changes at renewal",
+  Ending: "Ends this period",
+  Continues: "Plan continues",
+  FinishPayment: "Finish payment on Stripe",
+  NotFinished: "Processing change…",
+  NotChanged: "Plan unchanged",
+  PlanMoved: "Refreshing plan…",
+  OutcomeUnknown: "Rechecking plan…",
+  ConfirmItIsYou: "Confirm it’s you",
 };
 
 const codesNotices: Partial<Record<CodesNotice, string>> = {
-  Redeemed: "Code redeemed successfully.",
-  NotRedeemed: "That code couldn’t be redeemed.",
-  ReferralApplied: "Referral code applied.",
-  ReferralInvalid: "That referral code wasn’t recognized.",
-  ReferralUsed: "A referral code has already been applied.",
-  ReferralRefused: "That referral code couldn’t be applied.",
-  OutcomeUnknown: "Couldn’t confirm that code. Checking your plan…",
+  Redeemed: "Code redeemed",
+  NotRedeemed: "Couldn’t redeem code",
+  ReferralApplied: "Referral applied",
+  ReferralInvalid: "Invalid referral code",
+  ReferralUsed: "Referral already applied",
+  ReferralRefused: "Couldn’t apply referral",
+  OutcomeUnknown: "Rechecking plan…",
 };
 
 /** Gift/promo code redemption and referral sharing/application card. */
@@ -66,11 +72,22 @@ function CodesCard({ runtime, signIn, elsewhere }: { readonly runtime: AccountRu
   const [referralInput, setReferralInput] = useState("");
   const codeState = codes.state;
   if (!codeState) return null;
+  const redeem = { type: "redeem", code: redeemInput.trim(), signIn, origin: "ByOwner", elsewhere } as const;
+  const applyReferral = { type: "applyReferral", code: referralInput.trim(), signIn, origin: "ByOwner", elsewhere } as const;
 
   return (
     <Card className="space-y-3 p-4">
       <CardTitle>Gift & referral codes</CardTitle>
-      <div className="flex items-end gap-2">
+      <form
+        noValidate
+        className="flex items-end gap-2"
+        onSubmit={(event) => {
+          event.preventDefault();
+          if (!codes.can(redeem)) return;
+          setRedeemInput("");
+          void codes.send(redeem);
+        }}
+      >
         <div className="flex-1 space-y-1">
           <Label htmlFor="account-redeem-code">Redeem code</Label>
           <Input
@@ -81,20 +98,25 @@ function CodesCard({ runtime, signIn, elsewhere }: { readonly runtime: AccountRu
           />
         </div>
         <Button
+          type="submit"
           size="sm"
           loading={codeState.redeem.outcome === "Sent"}
-          disabled={!codes.can({ type: "redeem", code: redeemInput.trim(), signIn, origin: "ByOwner", elsewhere })}
-          onClick={() => {
-            const value = redeemInput.trim();
-            setRedeemInput("");
-            void codes.send({ type: "redeem", code: value, signIn, origin: "ByOwner", elsewhere });
-          }}
+          disabled={!codes.can(redeem)}
         >
           Redeem
         </Button>
-      </div>
+      </form>
 
-      <div className="flex items-end gap-2">
+      <form
+        noValidate
+        className="flex items-end gap-2"
+        onSubmit={(event) => {
+          event.preventDefault();
+          if (!codes.can(applyReferral)) return;
+          setReferralInput("");
+          void codes.send(applyReferral);
+        }}
+      >
         <div className="flex-1 space-y-1">
           <Label htmlFor="account-referral-code">Friend’s referral code</Label>
           <Input
@@ -105,34 +127,112 @@ function CodesCard({ runtime, signIn, elsewhere }: { readonly runtime: AccountRu
           />
         </div>
         <Button
+          type="submit"
           size="sm"
           variant="secondary"
           loading={codeState.apply.outcome === "Sent"}
-          disabled={!codes.can({ type: "applyReferral", code: referralInput.trim(), signIn, origin: "ByOwner", elsewhere })}
-          onClick={() => {
-            const value = referralInput.trim();
-            setReferralInput("");
-            void codes.send({ type: "applyReferral", code: value, signIn, origin: "ByOwner", elsewhere });
-          }}
+          disabled={!codes.can(applyReferral)}
         >
           Apply referral
         </Button>
-      </div>
+      </form>
 
-      <div className="flex items-center justify-between gap-2">
-        <span className="text-sm text-muted-foreground">
-          {shelf.referral ? `Your referral code: ${shelf.referral.code} (${shelf.referral.total_referrals} used)` : "Share your referral code"}
-        </span>
-        <Button
-          size="sm"
-          variant="ghost"
-          disabled={!codes.can({ type: "readReferral", signIn })}
-          onClick={() => { void codes.send({ type: "readReferral", signIn }); }}
-        >
-          Load referral
-        </Button>
-      </div>
+      {shelf.referral ? (
+        <div className="flex items-center justify-between gap-2 text-sm">
+          <span className="select-all font-medium">{shelf.referral.code}</span>
+          <span className="text-caption text-muted-foreground">{shelf.referral.total_referrals} used</span>
+        </div>
+      ) : codeState.referral.status === "Loading" ? (
+        <Spinner size="sm" label="Loading referral" />
+      ) : codeState.referral.status === "Failed" ? (
+        <div className="flex items-center justify-between gap-2">
+          <span className="text-sm text-muted-foreground">Referral unavailable</span>
+          <Button
+            size="sm"
+            variant="ghost"
+            disabled={!codes.can({ type: "readReferral", signIn })}
+            onClick={() => { void codes.send({ type: "readReferral", signIn }); }}
+          >
+            Retry
+          </Button>
+        </div>
+      ) : null}
     </Card>
+  );
+}
+
+/** Plan offers list and Stripe invoice history cards. */
+function OffersAndInvoices({
+  runtime,
+  offers,
+  invoices,
+  offersTicket,
+  billing,
+}: {
+  readonly runtime: AccountRuntime;
+  readonly offers: ReadonlyArray<PlanOffer>;
+  readonly invoices: ReadonlyArray<InvoiceEntry>;
+  readonly offersTicket: number;
+  readonly billing: ReturnType<typeof useBilling>;
+}) {
+  return (
+    <>
+      {offers.length > 0 ? (
+        <ListGroup heading="Plans">
+          {offers.map((offer) => {
+            const tier = offer.key === "pro_monthly" ? "Pro" : "Plus";
+            const reviewEvent = { type: "reviewPlan", tier, ticket: offersTicket } as const;
+            const allowance = formatUsdAmount(offer.allowance.amountUsd);
+            return (
+              <ListRow
+                key={offer.key}
+                title={`${offer.name} - ${formatUsdCents(offer.amountCents)}/${offer.interval}`}
+                detail={allowance !== undefined ? `Monthly allowance: ${allowance}` : undefined}
+                trailing={
+                  <Button
+                    size="sm"
+                    disabled={!billing.can(reviewEvent)}
+                    onClick={() => { void billing.send(reviewEvent); }}
+                  >
+                    Subscribe
+                  </Button>
+                }
+              />
+            );
+          })}
+        </ListGroup>
+      ) : null}
+
+      {invoices.length > 0 ? (
+        <ListGroup heading="Invoices">
+          {invoices.map((inv) => (
+            <ListRow
+              key={inv.id}
+              title={inv.number ?? inv.id}
+              detail={`${formatDate(inv.date)} · ${inv.status}`}
+              trailing={(
+                <div className="flex items-center gap-2">
+                  <span className="text-sm font-medium">{formatUsdCents(inv.amountPaidCents || inv.amountDueCents)}</span>
+                  {inv.hostedInvoiceUrl ? (
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      aria-label={`Open invoice ${inv.number ?? inv.id}`}
+                      onClick={() => {
+                        const url = inv.hostedInvoiceUrl;
+                        if (url) runtime.runFork(openInvoiceLink(url));
+                      }}
+                    >
+                      <ExternalLink aria-hidden className="size-3.5" />
+                    </Button>
+                  ) : null}
+                </div>
+              )}
+            />
+          ))}
+        </ListGroup>
+      ) : null}
+    </>
   );
 }
 
@@ -155,50 +255,84 @@ export function BillingView({ runtime }: { readonly runtime: AccountRuntime }) {
 
   const signIn = currentSignIn(sesState);
   const isMember = planState.standing === "Member";
+  const personalCompute = shelf.subscription?.complimentaryCompute && (isMember || planState.standing === "Funded");
+  const localAiActive = shelf.aiMode === "local" && !aiOn(planState);
   const otherTier = planState.tier === "Pro" ? "Plus" : "Pro";
   const billingBusy = billState.visit.open || billState.unsettled || billState.confirm.outcome === "Sent";
   const changeBusy = chgState.step !== "Idle" || chgState.unsettled || chgState.leave.showing;
   const codesBusy = codeState.redeem.outcome === "Sent" || codeState.apply.outcome === "Sent" || codeState.unsettled;
-  const parsedFunds = Math.round(Number(fundsAmount));
+  const addFunds = { type: "addFunds", amount: Math.round(Number(fundsAmount)), signIn, origin: "ByOwner", elsewhere: changeBusy || codesBusy, now: untimed } as const;
+  const canAddFunds = Number.isFinite(addFunds.amount) && billing.can(addFunds);
+  const review = billState.review.tag === "PurchaseReview" ? billState.review : undefined;
+  const reviewedOffer = review
+    ? shelf.offers.find((offer) => (offer.key === "pro_monthly" ? "Pro" : "Plus") === review.tier)
+    : undefined;
+  const chooseReviewedEvent = review
+    ? ({
+        type: "choosePlan",
+        tier: review.tier,
+        reviewed: review.number,
+        signIn,
+        standing: planState.standing,
+        origin: "ByOwner",
+        elsewhere: changeBusy || codesBusy,
+        now: untimed,
+      } as const)
+    : undefined;
 
   return (
     <div className="space-y-3">
-      <Card className="space-y-2 p-4">
+      <Card className="space-y-3 p-4">
         <div className="flex items-center justify-between gap-2">
           <CardTitle>{isMember ? `Alpha ${planState.tier}` : "Alpha Cloud Plan"}</CardTitle>
           <StatusDot
-            status={aiOn(planState) ? "ok" : planState.standing === "Checking" ? "busy" : "warn"}
-            label={aiOn(planState) ? "AI on" : "AI off"}
+            status={aiOn(planState) || localAiActive ? "ok" : planState.standing === "Checking" ? "busy" : "warn"}
+            label={aiOn(planState) ? "AI on" : localAiActive ? "On-device AI" : "AI off"}
             showLabel
           />
         </div>
-        <p className="text-sm text-muted-foreground">{standingLabels[planState.standing]}</p>
+        {!localAiActive && (!personalCompute || isMember) ? (
+          <p className="text-sm text-muted-foreground">{standingLabels[planState.standing]}</p>
+        ) : null}
+        {personalCompute ? <p className="text-sm text-muted-foreground">Unlimited cloud chat and speech · Free for life</p> : null}
         {planState.standing === "Grace" && planState.kept.until > 0 ? (
-          <p className="text-caption text-muted-foreground">Offline grace until {formatDate(planState.kept.until)}</p>
+          <p className="text-caption text-muted-foreground">Grace until {formatDate(planState.kept.until)}</p>
         ) : null}
         {planState.usage >= 0 ? (
-          <p className="text-caption text-muted-foreground">Allowance used: {planState.usage}%</p>
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between text-caption text-muted-foreground">
+              <span>Allowance</span>
+              <span className="font-medium tabular-nums text-foreground">{planState.usage}%</span>
+            </div>
+            <Progress aria-label="Allowance used" value={planState.usage} />
+          </div>
         ) : null}
         {shelf.snapshot ? (
-          <p className="text-caption text-muted-foreground">Credits balance: {formatUsdMicros(shelf.snapshot.balance.usdMicros)}</p>
+          <div className="flex items-baseline justify-between text-sm">
+            <span className="text-muted-foreground">Credits</span>
+            <span className="font-semibold tabular-nums">{formatUsdMicros(shelf.snapshot.balance.usdMicros)}</span>
+          </div>
         ) : null}
         <div className="flex flex-wrap gap-2">
-          <Button
-            size="sm"
-            variant="secondary"
-            disabled={!plan.can({ type: "checkNow", signIn })}
-            onClick={() => { void plan.send({ type: "checkNow", signIn }); }}
-          >
-            Check plan
-          </Button>
-          <Button
-            size="sm"
-            variant="secondary"
-            disabled={!billing.can({ type: "askOffers", signIn })}
-            onClick={() => { void billing.send({ type: "askOffers", signIn }); }}
-          >
-            Load plans & invoices
-          </Button>
+          {(planState.standing === "Unavailable" || planState.standing === "Lapsed") && plan.can({ type: "checkNow", signIn }) ? (
+            <Button
+              size="sm"
+              variant="secondary"
+              onClick={() => { void plan.send({ type: "checkNow", signIn }); }}
+            >
+              <RefreshCw aria-hidden className="size-3.5" />
+              Retry
+            </Button>
+          ) : null}
+          {billState.offers.status === "Failed" && billing.can({ type: "askOffers", signIn }) ? (
+            <Button
+              size="sm"
+              variant="secondary"
+              onClick={() => { void billing.send({ type: "askOffers", signIn }); }}
+            >
+              Retry plans
+            </Button>
+          ) : null}
           {isMember && !planState.ending ? (
             <>
               <Button
@@ -262,40 +396,54 @@ export function BillingView({ runtime }: { readonly runtime: AccountRuntime }) {
           variant="info"
           action={<Button size="sm" variant="secondary" onClick={() => { void billing.send({ type: "stopWaiting", now: untimed }); }}>Check status</Button>}
         >
-          Waiting for Stripe checkout to finish in your browser…
+          Waiting for Stripe…
         </Banner>
       ) : null}
 
-      {shelf.offers.length > 0 ? (
-        <ListGroup heading="Plans">
-          {shelf.offers.map((offer) => {
-            const tier = offer.key === "pro_monthly" ? "Pro" : "Plus";
-            const chooseEvent = { type: "choosePlan", tier, reviewed: billState.reviewNumber, signIn, standing: planState.standing, origin: "ByOwner", elsewhere: changeBusy || codesBusy, now: untimed } as const;
-            return (
-              <ListRow
-                key={offer.key}
-                title={`${offer.name} — ${formatUsdCents(offer.amountCents)}/${offer.interval}`}
-                detail={`Monthly allowance: $${offer.allowance.amountUsd}`}
-                trailing={
-                  <Button
-                    size="sm"
-                    disabled={!billing.can(chooseEvent)}
-                    onClick={() => { void billing.send(chooseEvent); }}
-                  >
-                    Subscribe
-                  </Button>
-                }
-              />
-            );
-          })}
-        </ListGroup>
+      {billState.review.tag === "PurchaseReview" && chooseReviewedEvent ? (
+        <Card className="space-y-3 p-4">
+          <CardTitle>
+            {reviewedOffer ? `${reviewedOffer.name} · ${formatUsdCents(reviewedOffer.amountCents)}/${reviewedOffer.interval}` : `Alpha ${billState.review.tier}`}
+          </CardTitle>
+          <div className="flex flex-wrap gap-2">
+            <Button
+              size="sm"
+              variant="secondary"
+              onClick={() => { void billing.send({ type: "closePurchaseReview" }); }}
+            >
+              Not now
+            </Button>
+            <Button
+              size="sm"
+              disabled={!billing.can(chooseReviewedEvent)}
+              onClick={() => { void billing.send(chooseReviewedEvent); }}
+            >
+              Continue to Stripe
+            </Button>
+          </div>
+        </Card>
       ) : null}
+
+      <OffersAndInvoices
+        runtime={runtime}
+        offers={shelf.offers}
+        invoices={shelf.invoices}
+        offersTicket={billState.offers.ticket}
+        billing={billing}
+      />
 
       <Card className="space-y-3 p-4">
         <CardTitle>Add credits</CardTitle>
-        <div className="flex items-end gap-2">
+        <form
+          noValidate
+          className="flex items-end gap-2"
+          onSubmit={(event) => {
+            event.preventDefault();
+            if (canAddFunds) void billing.send(addFunds);
+          }}
+        >
           <div className="flex-1 space-y-1">
-            <Label htmlFor="account-funds-amount">Amount ($5 – $1000)</Label>
+            <Label htmlFor="account-funds-amount">Amount ($5 - $1000)</Label>
             <Input
               id="account-funds-amount"
               inputMode="numeric"
@@ -304,29 +452,16 @@ export function BillingView({ runtime }: { readonly runtime: AccountRuntime }) {
             />
           </div>
           <Button
+            type="submit"
             size="sm"
-            disabled={!Number.isFinite(parsedFunds) || !billing.can({ type: "addFunds", amount: parsedFunds, signIn, origin: "ByOwner", elsewhere: changeBusy || codesBusy, now: untimed })}
-            onClick={() => { void billing.send({ type: "addFunds", amount: parsedFunds, signIn, origin: "ByOwner", elsewhere: changeBusy || codesBusy, now: untimed }); }}
+            disabled={!canAddFunds}
           >
             Add funds
           </Button>
-        </div>
+        </form>
       </Card>
 
       <CodesCard runtime={runtime} signIn={signIn} elsewhere={billingBusy || changeBusy} />
-
-      {shelf.invoices.length > 0 ? (
-        <ListGroup heading="Invoices">
-          {shelf.invoices.map((inv) => (
-            <ListRow
-              key={inv.id}
-              title={inv.number ?? inv.id}
-              detail={`${formatDate(inv.date)} · ${inv.status}`}
-              trailing={<span className="text-sm font-medium">{formatUsdCents(inv.amountPaidCents || inv.amountDueCents)}</span>}
-            />
-          ))}
-        </ListGroup>
-      ) : null}
 
       <ConfirmDialog
         open={chgState.step === "Quoted" && chgState.change.showing}
@@ -337,8 +472,8 @@ export function BillingView({ runtime }: { readonly runtime: AccountRuntime }) {
         onCancel={() => { void change.send({ type: "notNow" }); }}
       >
         {shelf.quote
-          ? `Due now: ${formatUsdCents(shelf.quote.review.dueNow.amountDueCents)}. Recurring estimate: ${formatUsdCents(shelf.quote.review.recurringEstimate.amountDueCents)}/month.`
-          : "Confirm your quoted plan change."}
+          ? `${formatUsdCents(shelf.quote.review.dueNow.amountDueCents)} now · ${formatUsdCents(shelf.quote.review.recurringEstimate.amountDueCents)}/mo`
+          : undefined}
       </ConfirmDialog>
 
       <ConfirmDialog
@@ -351,8 +486,8 @@ export function BillingView({ runtime }: { readonly runtime: AccountRuntime }) {
         onCancel={() => { void change.send({ type: "keepCancelling" }); }}
       >
         {planState.until > 0
-          ? `Your plan will remain active until ${formatDate(planState.until)}.`
-          : "Your plan will end at the end of the current billing period."}
+          ? `Active until ${formatDate(planState.until)}`
+          : "Ends this period"}
       </ConfirmDialog>
     </div>
   );

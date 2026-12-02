@@ -87,15 +87,17 @@ const readingJournal = started(effect {
   const machine = try Activity.Machine
   const pages = try Pages.Machine
   const device = try Device
-  const refresh = effect {
+  const refresh = (periodic: boolean) => effect {
     const state = try machine.get()
-    if ((try pages.get()).page === "Activity" && (try device.showing()) && state.connection === "Ready" && state.journal.read.status === "Idle") {
+    if ((try pages.get()).page !== "Activity" || !(try device.showing()) || state.connection !== "Ready") return
+    if (periodic ? Activity.canRefreshActions(state, untimed, "Ready") : state.journal.read.status === "Idle") {
       try contained(machine.send({ type: "refreshActions", connection: "Ready", at: untimed }), "read the activity journal")
     }
   }
-  const enters = Stream.as(Stream.filter(activityFront, (front) => front), undefined)
-  const ready = Stream.as(Stream.filter(machine.changes, (state) => state.connection === "Ready" && state.journal.read.status === "Idle"), undefined)
-  try Stream.runForEach(Stream.merge(enters, ready), () => refresh)
+  const enters = Stream.as(Stream.filter(activityFront, (front) => front), false)
+  const ready = Stream.as(Stream.filter(machine.changes, (state) => state.connection === "Ready" && state.journal.read.status === "Idle"), false)
+  const ticks = Stream.switchMap(activityFront, (front) => front ? Stream.as(Stream.fromSchedule(Schedule.spaced("15 seconds")), true) : Stream.empty)
+  try Stream.runForEach(Stream.mergeAll([enters, ready, ticks], { concurrency: "unbounded" }), refresh)
 }, "activity journal visit")
 
 /** Real resident status and the owner-fenced phone-action history in Settings. */

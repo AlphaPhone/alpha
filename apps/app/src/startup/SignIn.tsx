@@ -1,5 +1,5 @@
 // spec/app/account/signIn.md, "Story: Sign in when Alpha needs it"; spec/app/update/page.md, "A page that was not mounted mounts its editors only once no update is pending"
-import { StartupSignIn as SignInScreen } from "@repo/ui";
+import { Button, StartupSignIn as SignInScreen } from "@repo/ui";
 import { Exit } from "effect";
 import { useMemo, useSyncExternalStore } from "react";
 import { useMachine } from "../../gen/app__account__signIn.react.ts";
@@ -9,7 +9,8 @@ import {
   cancelSignInStep,
   checkSignIn,
   chooseGoogleSignIn,
-  latestSignInSeconds,
+  chooseLocalMode,
+  latestSignInMillis,
   openSignInNetwork,
   resendSignInCode,
   sendSignInCode,
@@ -23,20 +24,20 @@ import {
 
 const messages: Partial<Record<Trouble, string>> = {
   WrongCode: "Wrong code",
-  CodeSpent: "That code expired. Ask for another code.",
-  NotSent: "Couldn’t send a code. Try again.",
-  NotResent: "Couldn’t resend your code. Try again.",
-  NoAnswer: "Couldn’t check your code. Try again.",
-  NotSignedIn: "Couldn’t sign in. Try again.",
-  TooLate: "That code expired.",
-  TabExpired: "That sign-in expired. Try again.",
-  Busy: "Sign-in is busy. Try again.",
+  CodeSpent: "Code expired",
+  NotSent: "Couldn’t send code",
+  NotResent: "Couldn’t resend code",
+  NoAnswer: "Couldn’t check code",
+  NotSignedIn: "Couldn’t sign in",
+  TooLate: "Code expired",
+  TabExpired: "Sign-in expired",
+  Busy: "Sign-in busy",
 };
 const networkMessages: Record<ConnectionWarning, string> = {
-  Offline: "You’re offline. Connect to Wi-Fi to sign in.",
-  Unvalidated: "Android couldn’t verify internet access. Sign-in needs an internet connection.",
-  WithoutWifi: "Sign-in isn’t using Wi-Fi. You can use mobile data or connect to Wi-Fi.",
-  UnvalidatedWithoutWifi: "Sign-in isn’t using Wi-Fi. Android couldn’t verify internet access.",
+  Offline: "Offline · Connect Wi-Fi",
+  Unvalidated: "No internet access",
+  WithoutWifi: "Using mobile data",
+  UnvalidatedWithoutWifi: "Mobile data · No internet",
 };
 
 const noFirstRunShelf = {
@@ -71,9 +72,9 @@ export function SignIn({ alpha, read, state }: { alpha: Alpha; read?: FirstRun; 
     const result = alpha.runtime.runSyncExit(signInClock);
     return Exit.isSuccess(result) ? result.value : noClockShelf;
   }, [alpha.runtime, loaded]);
-  const now = useSyncExternalStore(clockShelf.subscribe, clockShelf.snapshot, clockShelf.snapshot);
-  const clock = () => {
-    const result = alpha.runtime.runSyncExit(latestSignInSeconds);
+  const nowMs = useSyncExternalStore(clockShelf.subscribe, clockShelf.snapshot, clockShelf.snapshot);
+  const clockMs = () => {
+    const result = alpha.runtime.runSyncExit(latestSignInMillis);
     return Exit.isSuccess(result) ? result.value : 0;
   };
   if (!read || read.stage === "Checking" || !state) return null;
@@ -84,32 +85,54 @@ export function SignIn({ alpha, read, state }: { alpha: Alpha; read?: FirstRun; 
     message: networkMessages[read.connection],
     onOpen: () => alpha.runtime.runPromise(openSignInNetwork),
   };
+  const startLocal = () => { alpha.runtime.runFork(chooseLocalMode); };
+  const localOption = (
+    <div className="mx-auto w-full max-w-lg shrink-0 border-t border-border bg-background px-6 pt-4 pb-[max(1.5rem,var(--alpha-safe-bottom))]">
+      <Button
+        variant="secondary"
+        data-alpha-local-mode=""
+        className="min-h-13 w-full rounded-list-icon text-base leading-tight font-medium"
+        onClick={startLocal}
+      >
+        Use On-Device AI (No Sign-In)
+      </Button>
+    </div>
+  );
   if (read.stage === "Unavailable") return (
-    <SignInScreen stage="Choose" email={false} phone={false} online={online} connection={connection} message="Sign-in unavailable" onRetry={retry} />
+    <div className="flex size-full flex-col bg-background" onPointerDownCapture={touch} onKeyDownCapture={touch}>
+      <div className="min-h-0 flex-1">
+        <SignInScreen stage="Choose" email={false} phone={false} online={online} connection={connection} message="Sign-in unavailable" onRetry={retry} />
+      </div>
+      {localOption}
+    </div>
   );
   const busy = state.work !== "Resting";
   const issue = messages[state.trouble];
+  const currentMs = Math.max(nowMs, clockMs());
   const onBack = canLeaveSignInStep(read, state) ? () => { alpha.runtime.runFork(cancelSignInStep); } : undefined;
-  const onVerify = online && !busy && !state.spent && Math.max(now, clock()) < state.expiresAt
+  const onVerify = online && !busy && !state.spent && currentMs < state.expiresAt
     ? (code: string) => { alpha.runtime.runFork(verifySignInCode(code)); } : undefined;
   const method = state.method === "Phone" ? "phone" : "email";
   if (state.step === "Browser") return <SignInScreen stage="Browser" connection={connection} />;
   return (
-    <div className="size-full" onPointerDownCapture={touch} onKeyDownCapture={touch}>
-      {state.step === "Code" ? (
-        <SignInScreen stage="Code" attempt={state.attempt} method={method} address={state.address} busy={busy} problem={issue} connection={connection}
-          onVerify={onVerify} onBack={onBack}
-          resendIn={Math.max(0, state.resendAt - Math.max(now, clock()))} onResend={online ? () => { alpha.runtime.runFork(resendSignInCode); } : undefined} />
-      ) : state.step === "Second" ? (
-        <SignInScreen stage="Second" attempt={state.attempt} factor={state.factor === "Sms" ? "sms" : "totp"}
-          busy={busy} problem={issue} connection={connection} onVerify={onVerify} onBack={onBack} />
-      ) : (
-        <SignInScreen stage="Choose" email={read.email} phone={read.phone} online={online} busy={busy} message={issue} connection={connection}
-          previous={state.prefill ? { method, address: state.address } : undefined}
-          onSend={(selected, address) => { alpha.runtime.runFork(sendSignInCode(selected, address)); }}
-          onGoogle={read.google ? () => { alpha.runtime.runFork(chooseGoogleSignIn); } : undefined}
-          onRetry={!read.email || !read.google || !read.phone ? retry : undefined} />
-      )}
+    <div className="flex size-full flex-col bg-background" onPointerDownCapture={touch} onKeyDownCapture={touch}>
+      <div className="min-h-0 flex-1">
+        {state.step === "Code" ? (
+          <SignInScreen stage="Code" attempt={state.attempt} method={method} address={state.address} busy={busy} problem={issue} connection={connection}
+            onVerify={onVerify} onBack={onBack}
+            resendIn={Math.ceil(Math.max(0, state.resendAt - currentMs) / 1000)} onResend={online ? () => { alpha.runtime.runFork(resendSignInCode); } : undefined} />
+        ) : state.step === "Second" ? (
+          <SignInScreen stage="Second" attempt={state.attempt} factor={state.factor === "Sms" ? "sms" : "totp"}
+            busy={busy} problem={issue} connection={connection} onVerify={onVerify} onBack={onBack} />
+        ) : (
+          <SignInScreen stage="Choose" email={read.email} phone={read.phone} online={online} busy={busy} message={issue} connection={connection}
+            previous={state.prefill ? { method, address: state.address } : undefined}
+            onSend={(selected, address) => { alpha.runtime.runFork(sendSignInCode(selected, address)); }}
+            onGoogle={read.google ? () => { alpha.runtime.runFork(chooseGoogleSignIn); } : undefined}
+            onRetry={!read.email || !read.google || !read.phone ? retry : undefined} />
+        )}
+      </div>
+      {state.step === "Choose" ? localOption : null}
     </div>
   );
 }

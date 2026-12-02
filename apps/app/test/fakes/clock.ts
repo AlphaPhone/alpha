@@ -1,55 +1,53 @@
 // spec/agent/index.md, "The page reaches exactly the routes its platform services call, and nothing else"
+import type { ClockAlarmRecord, ClockTimerRecord, WorldCityRecord } from "@repo/launcher-records";
+import { type Stamp, remembered, supersedes } from "../../gen/kit__merge.ts";
+import type { ClockProjection, ClockTap } from "../../src/platform/clock-alerts.vibe";
+import { plugIn } from "./phone.ts";
 import { type Route, readJsonBody } from "./routes.ts";
 
-/** Alarm record shape exchanged on `/api/alpha/clock/*`. */
-export interface FakeClockAlarm {
-  id: string;
-  hour: number;
-  minute: number;
-  daysMask: number;
-  label: string;
-  sound: "radar" | "chime" | "pulse" | "gentle" | "classic";
-  vibrate: boolean;
-  enabled: boolean;
-  snoozeMinutes: number;
-  phase: "idle" | "ringing" | "snoozed";
-  fireAtMs: number | null;
-  snoozeUntilMs: number | null;
-  missed: boolean;
-  revision: number;
-  updatedAtMs: number;
-}
-
-/** Timer record shape exchanged on `/api/alpha/clock/*`. */
-export interface FakeClockTimer {
-  id: string;
-  label: string;
-  durationMs: number;
-  remainingMs: number;
-  status: "ready" | "running" | "paused" | "ringing";
-  startedAtMs: number | null;
-  endAtMs: number | null;
-  ringStartedAtMs: number | null;
-  revision: number;
-  updatedAtMs: number;
-}
-
-/** World city record shape exchanged on `/api/alpha/clock/*`. */
-export interface FakeWorldCity {
-  id: string;
-  city: string;
-  region: string;
-  timeZone: string;
-  order: number;
+/** The Android scheduler, independent of the Clock renderer which publishes deadlines and handles owner taps. */
+export function installClockScheduler() {
+  let projection: ClockProjection = { alerts: [], ready: false, known: [] };
+  let standaloneInstalled = false;
+  let foreground = "";
+  let notificationsEnabled = false;
+  let pending: ClockTap | undefined;
+  let changed = () => {};
+  const unplug = plugIn({
+    AlphaDevice: () => ({
+      launchSiblingApp({ targetPackage }: { targetPackage: string }) {
+        if (standaloneInstalled) foreground = targetPackage;
+        return { launched: standaloneInstalled };
+      },
+    }),
+    AlphaClockAlerts: (emit) => {
+      changed = () => emit("clockAlertOpen", {});
+      return {
+        reconcile(input: ClockProjection) {
+          projection = input;
+          return { notificationsEnabled, exact: true };
+        },
+        checkPermissions: () => ({ notifications: notificationsEnabled ? "granted" : "prompt" }),
+        requestPermissions() { notificationsEnabled = true; return { notifications: "granted" }; },
+        pendingTap: () => pending ?? {},
+        consumeTap({ token }: { token: string }) { if (pending?.token === token) pending = undefined; },
+      };
+    },
+  });
+  return {
+    unplug, alerts: () => projection.alerts, projection: () => projection,
+    installStandalone() { standaloneInstalled = true; }, foreground: () => foreground, pending: () => pending,
+    tap(next: ClockTap) { pending = next; changed(); },
+  };
 }
 
 /** Mutable Clock scene backing fake `/api/alpha/clock/*` HTTP routes in tests and dev mode. */
 export interface ClockScene {
   version: number;
   updatedAtMs: number;
-  alarms: FakeClockAlarm[];
-  timers: FakeClockTimer[];
-  world: FakeWorldCity[];
+  alarms: ClockAlarmRecord[];
+  timers: ClockTimerRecord[];
+  world: WorldCityRecord[];
   deletedAlarmIds: string[];
   deletedTimerIds: string[];
   nextId: number;
@@ -74,11 +72,49 @@ const snapshotOf = (scene: ClockScene) => ({
   deletedTimerIds: scene.deletedTimerIds,
 });
 
+interface Revised extends Stamp {
+  readonly id: string;
+}
+
+interface ClockLists<A extends Revised, T extends Revised, W> {
+  readonly version: number;
+  readonly alarms: readonly A[];
+  readonly timers: readonly T[];
+  readonly world: readonly W[];
+  readonly deletedAlarmIds: readonly string[];
+  readonly deletedTimerIds: readonly string[];
+}
+
+function newest<R extends Revised>(current: readonly R[], incoming: readonly R[] | undefined, deleted: readonly string[]): R[] {
+  const byId = new Map(current.filter((record) => !deleted.includes(record.id)).map((record) => [record.id, record]));
+  for (const record of incoming ?? []) {
+    if (deleted.includes(record.id)) continue;
+    const kept = byId.get(record.id);
+    if (kept === undefined || supersedes(record, kept)) byId.set(record.id, record);
+  }
+  return [...byId.values()];
+}
+
+/** The resident agent's merge of a Clock `PUT` by the kit's merge rules it keeps (spec/agent/index.md, "The agent merges the phone's Clock by the kit's merge rules"). */
+export function syncedClock<A extends Revised, T extends Revised, W>(current: ClockLists<A, T, W>, incoming: Partial<ClockLists<A, T, W>>, ts: number) {
+  const deletedAlarms = [...current.deletedAlarmIds, ...(incoming.deletedAlarmIds ?? [])];
+  const deletedTimers = [...current.deletedTimerIds, ...(incoming.deletedTimerIds ?? [])];
+  return {
+    version: Math.max(current.version, incoming.version ?? 0) + 1,
+    updatedAtMs: ts,
+    alarms: newest(current.alarms, incoming.alarms, deletedAlarms),
+    timers: newest(current.timers, incoming.timers, deletedTimers),
+    world: [...(incoming.world ?? current.world)],
+    deletedAlarmIds: remembered([...current.deletedAlarmIds], [...(incoming.deletedAlarmIds ?? [])]),
+    deletedTimerIds: remembered([...current.deletedTimerIds], [...(incoming.deletedTimerIds ?? [])]),
+  };
+}
+
 /** Fake agent routes serving `/api/alpha/clock/*` over `scene`. */
 export function clockRoutes(scene: ClockScene, now: () => number): Route[] {
   const failIfConfigured = () =>
     scene.failStatus === undefined ? undefined : Response.json({ error: "clock_unavailable" }, { status: scene.failStatus });
-  const commitAlarm = (index: number, updated: FakeClockAlarm, ts: number) => {
+  const commitAlarm = (index: number, updated: ClockAlarmRecord, ts: number) => {
     scene.alarms[index] = updated;
     scene.version += 1;
     scene.updatedAtMs = ts;
@@ -93,14 +129,7 @@ export function clockRoutes(scene: ClockScene, now: () => number): Route[] {
       if (request.method === "GET") return Response.json(snapshotOf(scene));
       if (request.method === "PUT") {
         return readJsonBody(request).then((body) => {
-          const ts = now();
-          if (Array.isArray(body.alarms)) scene.alarms = body.alarms as FakeClockAlarm[];
-          if (Array.isArray(body.timers)) scene.timers = body.timers as FakeClockTimer[];
-          if (Array.isArray(body.world)) scene.world = body.world as FakeWorldCity[];
-          if (Array.isArray(body.deletedAlarmIds)) scene.deletedAlarmIds = body.deletedAlarmIds as string[];
-          if (Array.isArray(body.deletedTimerIds)) scene.deletedTimerIds = body.deletedTimerIds as string[];
-          scene.version += 1;
-          scene.updatedAtMs = ts;
+          Object.assign(scene, syncedClock(scene, body as Partial<ClockScene>, now()));
           return Response.json(snapshotOf(scene));
         });
       }
@@ -112,13 +141,13 @@ export function clockRoutes(scene: ClockScene, now: () => number): Route[] {
       if (err !== undefined) return err;
       return readJsonBody(request).then((body) => {
         const ts = now();
-        const alarm: FakeClockAlarm = {
+        const alarm: ClockAlarmRecord = {
           id: typeof body.id === "string" && body.id !== "" ? body.id : `alarm-${scene.nextId++}`,
           hour: typeof body.hour === "number" ? body.hour : 7,
           minute: typeof body.minute === "number" ? body.minute : 0,
           daysMask: typeof body.daysMask === "number" ? body.daysMask : 0,
           label: typeof body.label === "string" ? body.label : "",
-          sound: (typeof body.sound === "string" ? body.sound : "radar") as FakeClockAlarm["sound"],
+          sound: (typeof body.sound === "string" ? body.sound : "radar") as ClockAlarmRecord["sound"],
           vibrate: typeof body.vibrate === "boolean" ? body.vibrate : true,
           enabled: typeof body.enabled === "boolean" ? body.enabled : true,
           snoozeMinutes: typeof body.snoozeMinutes === "number" ? body.snoozeMinutes : 10,
@@ -168,7 +197,7 @@ export function clockRoutes(scene: ClockScene, now: () => number): Route[] {
       if (request.method === "PATCH" && sub === undefined) {
         return readJsonBody(request).then((body) => {
           const ts = now();
-          return commitAlarm(index, { ...existing, ...(body as Partial<FakeClockAlarm>), id: existing.id, revision: existing.revision + 1, updatedAtMs: ts }, ts);
+          return commitAlarm(index, { ...existing, ...(body as Partial<ClockAlarmRecord>), id: existing.id, revision: existing.revision + 1, updatedAtMs: ts }, ts);
         });
       }
       return undefined;
@@ -181,7 +210,7 @@ export function clockRoutes(scene: ClockScene, now: () => number): Route[] {
           const ts = now();
           const durationMs = typeof body.durationMs === "number" ? body.durationMs : 60_000;
           const startNow = typeof body.startImmediately === "boolean" ? body.startImmediately : true;
-          const timer: FakeClockTimer = {
+          const timer: ClockTimerRecord = {
             id: typeof body.id === "string" && body.id !== "" ? body.id : `timer-${scene.nextId++}`,
             label: typeof body.label === "string" ? body.label : "",
             durationMs,
@@ -218,7 +247,7 @@ export function clockRoutes(scene: ClockScene, now: () => number): Route[] {
       if (request.method === "PATCH") {
         return readJsonBody(request).then((body) => {
           const ts = now();
-          const updated: FakeClockTimer = { ...existing, ...(body as Partial<FakeClockTimer>), id: existing.id, revision: existing.revision + 1, updatedAtMs: ts };
+          const updated: ClockTimerRecord = { ...existing, ...(body as Partial<ClockTimerRecord>), id: existing.id, revision: existing.revision + 1, updatedAtMs: ts };
           scene.timers[index] = updated;
           scene.version += 1;
           scene.updatedAtMs = ts;
@@ -234,7 +263,7 @@ export function clockRoutes(scene: ClockScene, now: () => number): Route[] {
         return readJsonBody(request).then((body) => {
           const ts = now();
           const zone = typeof body.timeZone === "string" ? body.timeZone : "UTC";
-          const city: FakeWorldCity = {
+          const city: WorldCityRecord = {
             id: typeof body.id === "string" && body.id !== "" ? body.id : zone.toLowerCase().replace(/[^a-z0-9]+/g, "-"),
             city: typeof body.city === "string" ? body.city : zone,
             region: typeof body.region === "string" ? body.region : "",

@@ -1,34 +1,46 @@
 // spec/app/account/session.md, "Story: Hold the account signed in"; spec/app/account/session.md, "Story: Sign out"; spec/app/account/session.md, "Story: Renew my sign-in"
 import { Banner, Button, Card, CardTitle, ConfirmDialog, Spinner, StatusDot, Tabs, TabsContent, TabsList, TabsTrigger } from "@repo/ui";
+import { Cpu } from "lucide-react";
+import { useRef } from "react";
 import { renewOffered, type Trouble as SessionTrouble } from "../../gen/app__account__session.ts";
 import { useMachine as useSession } from "../../gen/app__account__session.react.ts";
 import { useMachine as useSignIn } from "../../gen/app__account__signIn.react.ts";
+import type { AiMode } from "../platform/index.vibe";
 import { untimed } from "../runtime/index.vibe";
 import { useTimed } from "../runtime/ui.tsx";
 import { BillingView } from "./BillingView.tsx";
+import { openBillingOffers } from "./machines.vibe";
 import { GoogleView } from "./GoogleView.tsx";
 import type { Profile } from "./profile.vibe";
 import { ProviderView } from "./ProviderView.tsx";
 import { RecordsView } from "./RecordsView.tsx";
 import { SignInView } from "./SignInView.tsx";
-import { type AccountRuntime, useAccountShelf, useAccountTime } from "./useAccount.ts";
+import { type AccountRuntime, setAccountAiMode, setAccountVoiceMode, useAccountShelf, useAccountTime } from "./useAccount.ts";
 
 const sessionTroubles: Partial<Record<SessionTrouble, string>> = {
-  NotStored: "Couldn’t store that sign-in. Your previous session was kept.",
-  NotSignedOut: "Couldn’t sign out right now. You’re still signed in.",
-  NotRead: "Couldn’t read your saved sign-in from the device.",
-  Unconfirmed: "Couldn’t confirm the account change. Checking saved sign-in…",
+  NotStored: "Couldn’t save sign-in",
+  NotSignedOut: "Couldn’t sign out",
+  NotRead: "Couldn’t read sign-in",
+  Unconfirmed: "Rechecking sign-in…",
 };
 
 /** Verified Cloud profile read summary matching Settings's account read contract. */
-function VerifiedProfileSummary({ profile }: { readonly profile: Profile }) {
+function VerifiedProfileSummary({ profile, aiMode }: { readonly profile: Profile; readonly aiMode: AiMode }) {
   switch (profile.tag) {
     case "Reading":
       return <Spinner label="Reading account" className="text-muted-foreground" />;
     case "SignInRequired":
-      return <p role="status" className="text-sm text-muted-foreground">Sign-in required</p>;
+      return (
+        <p role="status" className="text-sm text-muted-foreground">
+          {aiMode === "local" ? "On-device AI" : "Sign-in required"}
+        </p>
+      );
     case "Unavailable":
-      return <p role="status" className="text-sm text-muted-foreground">Couldn’t read your account</p>;
+      return (
+        <p role="status" className="text-sm text-muted-foreground">
+          {aiMode === "local" ? "On-device AI · Cloud offline" : "Account unavailable"}
+        </p>
+      );
     case "Read": {
       const primary = profile.contact || profile.name || "Signed in";
       const secondary = profile.contact && profile.name && profile.contact !== profile.name ? profile.name : undefined;
@@ -43,10 +55,19 @@ function VerifiedProfileSummary({ profile }: { readonly profile: Profile }) {
 }
 
 /** Full Account panel combining Session, Sign-In, Plan & Billing, AI Provider, Google, and Resident Agent controls. */
-export function AccountPanel({ runtime, profile }: { readonly runtime: AccountRuntime; readonly profile: Profile }) {
+export function AccountPanel({
+  runtime,
+  profile,
+  onRefresh,
+}: {
+  readonly runtime: AccountRuntime;
+  readonly profile: Profile;
+  readonly onRefresh?: () => void;
+}) {
   const session = useTimed(runtime, useSession);
   const signIn = useTimed(runtime, useSignIn);
   const shelf = useAccountShelf(runtime);
+  const tabsListRef = useRef<HTMLDivElement | null>(null);
 
   const sesState = session.state;
   const sigState = signIn.state;
@@ -54,17 +75,18 @@ export function AccountPanel({ runtime, profile }: { readonly runtime: AccountRu
   const showRenew = useAccountTime(runtime, (now) => sesState !== undefined && renewOffered(sesState, now));
   const troubleText = sesState ? sessionTroubles[sesState.trouble] : undefined;
   const beginEvent = { type: "begin", origin: "ByOwner" } as const;
+  const localMode = shelf.aiMode === "local";
 
   return (
-    <div className="space-y-3 overflow-y-auto">
-      <VerifiedProfileSummary profile={profile} />
+    <div className="min-h-[min(65dvh,calc(var(--alpha-viewport-height,100dvh)_-_var(--alpha-safe-top)_-_--spacing(73)))] space-y-3 overflow-y-auto">
+      <VerifiedProfileSummary profile={profile} aiMode={shelf.aiMode} />
 
       {sesState && sesState.notice === "SignedOut" ? (
         <Banner
           variant="info"
           action={<Button size="sm" variant="ghost" onClick={() => { void session.send({ type: "dismissNotice" }); }}>Dismiss</Button>}
         >
-          You’ve signed out of Alpha Cloud.
+          Signed out
         </Banner>
       ) : null}
 
@@ -73,7 +95,7 @@ export function AccountPanel({ runtime, profile }: { readonly runtime: AccountRu
           variant="warn"
           action={<Button size="sm" variant="ghost" onClick={() => { void session.send({ type: "dismissNotice" }); }}>Dismiss</Button>}
         >
-          Your Alpha Cloud sign-in ended. Sign in again to continue using Cloud services.
+          Sign-in ended
         </Banner>
       ) : null}
 
@@ -82,7 +104,7 @@ export function AccountPanel({ runtime, profile }: { readonly runtime: AccountRu
           variant="warn"
           action={<Button size="sm" variant="ghost" onClick={() => { void session.send({ type: "dismissDevices" }); }}>Dismiss</Button>}
         >
-          Your earlier sign-in couldn’t be confirmed as ended. Check your signed-in devices.
+          Earlier sign-in unconfirmed
         </Banner>
       ) : null}
 
@@ -100,25 +122,42 @@ export function AccountPanel({ runtime, profile }: { readonly runtime: AccountRu
       {sigState && sigState.step !== "Closed" ? (
         <SignInView runtime={runtime} />
       ) : (
-        <Tabs defaultValue="overview" className="space-y-3">
-          <TabsList className="grid w-full grid-cols-4">
-            <TabsTrigger value="overview">Overview</TabsTrigger>
-            <TabsTrigger value="billing">Billing</TabsTrigger>
-            <TabsTrigger value="provider">AI</TabsTrigger>
-            <TabsTrigger value="google">Google</TabsTrigger>
+        <Tabs
+          defaultValue="overview"
+          className="space-y-3"
+          onValueChange={(next) => {
+            tabsListRef.current?.querySelector<HTMLElement>(`[data-tab="${next}"]`)
+              ?.scrollIntoView?.({ block: "nearest", inline: "nearest", container: "nearest" } as ScrollIntoViewOptions);
+            if (next === "billing") runtime.runFork(openBillingOffers());
+          }}
+        >
+          <TabsList ref={tabsListRef} aria-label="Account sections" className="w-full flex-nowrap touch-pan-x overflow-x-auto [scrollbar-width:none]">
+            <TabsTrigger value="overview" data-tab="overview" className="flex-auto shrink-0 px-3 whitespace-nowrap">Overview</TabsTrigger>
+            <TabsTrigger value="billing" data-tab="billing" className="flex-auto shrink-0 px-3 whitespace-nowrap">Billing</TabsTrigger>
+            <TabsTrigger value="provider" data-tab="provider" className="flex-auto shrink-0 px-3 whitespace-nowrap">AI</TabsTrigger>
+            <TabsTrigger value="google" data-tab="google" className="flex-auto shrink-0 px-3 whitespace-nowrap">Google</TabsTrigger>
           </TabsList>
 
           <TabsContent value="overview" className="space-y-3">
             <Card className="space-y-2 p-4">
               <div className="flex items-center justify-between gap-2">
                 <CardTitle>Alpha Cloud session</CardTitle>
-                <StatusDot status={signedIn ? "ok" : "off"} label={signedIn ? "Signed in" : "Signed out"} showLabel />
+                <StatusDot
+                  status={signedIn || localMode ? "ok" : "off"}
+                  label={signedIn ? "Signed in" : localMode ? "On-device AI" : "Signed out"}
+                  showLabel
+                />
               </div>
               {signedIn && profile.tag !== "SignInRequired" && shelf.identity ? (
                 <p className="text-sm text-muted-foreground">{shelf.identity.email || shelf.identity.phone || shelf.identity.userId}</p>
+              ) : localMode ? (
+                <p className="flex items-center gap-1.5 text-sm text-muted-foreground">
+                  <Cpu aria-hidden className="size-4 shrink-0" />
+                  <span className="truncate">{shelf.localModel}</span>
+                </p>
               ) : null}
               {showRenew ? (
-                <Banner variant="warn">Your sign-in expires soon. Renew it to stay connected.</Banner>
+                <Banner variant="warn">Sign-in expires soon</Banner>
               ) : null}
               <div className="flex flex-wrap gap-2">
                 {!signedIn || showRenew ? (
@@ -128,6 +167,20 @@ export function AccountPanel({ runtime, profile }: { readonly runtime: AccountRu
                     onClick={() => { void signIn.send(beginEvent); }}
                   >
                     {showRenew ? "Renew sign-in" : "Sign in"}
+                  </Button>
+                ) : null}
+                {!signedIn && !localMode ? (
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    onClick={() => {
+                      void Promise.all([
+                        setAccountAiMode(runtime, "local", shelf.localModel),
+                        setAccountVoiceMode(runtime, "local"),
+                      ]).then(() => { onRefresh?.(); });
+                    }}
+                  >
+                    Use on-device AI
                   </Button>
                 ) : null}
                 {signedIn && session.can({ type: "askSignOut" }) ? (
@@ -164,10 +217,12 @@ export function AccountPanel({ runtime, profile }: { readonly runtime: AccountRu
         confirmLabel="Confirm sign out"
         cancelLabel="Keep signed in"
         destructive
-        onConfirm={() => { void session.send({ type: "confirmSignOut", busy: false, now: untimed }); }}
+        onConfirm={() => {
+          void session.send({ type: "confirmSignOut", busy: false, now: untimed }).then(() => { onRefresh?.(); });
+        }}
         onCancel={() => { void session.send({ type: "keepSignedIn" }); }}
       >
-        Signing out stops the resident agent briefly and removes your saved Alpha Cloud sign-in from this phone.
+        Removes saved Alpha Cloud sign-in.
       </ConfirmDialog>
     </div>
   );

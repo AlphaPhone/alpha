@@ -2,6 +2,7 @@ import { createHash, randomBytes } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { Schema } from "effect";
 import { alone, checkout, hasCommit, headCommit, repository, run } from "./checkout.ts";
 
 /**
@@ -63,11 +64,12 @@ function workspace(root: string): Map<string, string> {
   return found;
 }
 
-function install(root: string) {
+async function install(root: string) {
+  const args = ["install", "--frozen-lockfile", "--package-import-method=copy"];
   try {
-    run(root, "pnpm", "install", "--frozen-lockfile", "--offline");
+    await run(root, "pnpm", ...args, "--offline");
   } catch {
-    run(root, "pnpm", "install", "--frozen-lockfile", "--prefer-offline");
+    await run(root, "pnpm", ...args, "--prefer-offline");
   }
 }
 
@@ -83,7 +85,7 @@ function seedSpecCache(shared: string, root: string) {
   }
 }
 
-function prepare(root: string, commit: string, plugins: readonly string[]) {
+async function prepare(root: string, commit: string, plugins: readonly string[]) {
   if (packReady(plugins, commit)) return;
   const shared = checkout().root;
   const source = process.env.ALPHA_ELIZA_SOURCE ?? (fs.existsSync(path.join(shared, ".git")) ? shared : undefined);
@@ -91,27 +93,27 @@ function prepare(root: string, commit: string, plugins: readonly string[]) {
   if (!fs.existsSync(path.join(root, ".git"))) {
     fs.rmSync(root, { recursive: true, force: true });
     fs.mkdirSync(path.dirname(root), { recursive: true });
-    run(path.dirname(root), "git", "clone", "-q", "--no-checkout", ...(source === undefined ? ["--branch", lock.branch, lock.remote] : ["--shared", source]), root);
+    await run(path.dirname(root), "git", "clone", "-q", "--no-checkout", ...(source === undefined ? ["--branch", lock.branch, lock.remote] : ["--shared", source]), root);
   }
   if (!hasCommit(root, commit)) {
     const fetchSource = source ?? lock.remote;
     try {
-      run(root, "git", "fetch", "-q", "--no-tags", fetchSource, commit);
+      await run(root, "git", "fetch", "-q", "--no-tags", fetchSource, commit);
     } catch {
-      run(root, "git", "fetch", "-q", "--no-tags", fetchSource, lock.branch);
+      await run(root, "git", "fetch", "-q", "--no-tags", fetchSource, lock.branch);
     }
   }
-  run(root, "git", "checkout", "-q", "--detach", commit);
+  await run(root, "git", "checkout", "-q", "--detach", commit);
   const before = stamped(root);
   if (before.commit !== commit) {
     seedSpecCache(shared, root);
-    install(root);
+    await install(root);
   }
   const names = workspace(root);
   const unknown = plugins.filter((name) => !names.has(name));
   if (unknown.length > 0) throw new Error(`eliza ${commit.slice(0, 12)} has no package ${unknown.join(", ")}`);
   const built = [...always, ...plugins];
-  run(root, "pnpm", "-r", "--workspace-concurrency=2", ...built.flatMap((name) => ["--filter", `${name}...`]), "run", "build");
+  await run(root, "pnpm", "-r", "--workspace-concurrency=2", ...built.flatMap((name) => ["--filter", `${name}...`]), "run", "build");
   fs.mkdirSync(path.dirname(stampOf(root)), { recursive: true });
   fs.writeFileSync(stampOf(root), JSON.stringify({ commit, plugins: [...new Set([...(before.commit === commit ? before.plugins ?? [] : []), ...plugins])].sort() }));
 }
@@ -121,14 +123,6 @@ export async function packCheckout(plugins: readonly string[]): Promise<Pack> {
   const { commit } = checkout();
   const root = packRoot(commit);
   if (!packReady(plugins, commit)) await alone({ commit, root }, () => prepare(root, commit, plugins));
-  return { commit, root, packages: workspace(root) };
-}
-
-/** The pack's clone, if `packCheckout` made it for `plugins`; it builds nothing. @throws {Error} */
-export function packPrepared(plugins: readonly string[]): Pack {
-  const { commit } = checkout();
-  const root = packRoot(commit);
-  if (!packReady(plugins, commit)) throw new Error(`the agent pack's eliza ${commit.slice(0, 12)} is not prepared at ${root}`);
   return { commit, root, packages: workspace(root) };
 }
 
@@ -151,6 +145,19 @@ function copyProductJs(fromDir: string, toDir: string): void {
   }
 }
 
+const entryManifest = () => `${JSON.stringify({ name: packEntryName, version: "0.0.0", private: true, type: "module" }, null, 2)}\n`;
+const productManifest = (name: string) => `${JSON.stringify({ name, version: "0.1.0", private: true, type: "module", main: "./index.js" }, null, 2)}\n`;
+
+/** True when `name` and `digest` match the exact `package.json` `stagePackEntry` writes for Alpha's own entry or product plugin. */
+export function isAlphaPackManifest(name: string, digest: string, productPlugin?: string): boolean {
+  const expected = name === packEntryName
+    ? entryManifest()
+    : productPlugin !== undefined && name === productPlugin
+      ? productManifest(productPlugin)
+      : undefined;
+  return expected !== undefined && createHash("sha256").update(expected).digest("hex") === digest;
+}
+
 /**
  * Write the pack's entry package inside the clone: its `package.json`, `entry.js` with `source`, and each `@elizaos`
  * package of the clone linked in its `node_modules`, so the entry's imports resolve to the clone's own packages.
@@ -165,7 +172,7 @@ export function stagePackEntry(pack: Pack, source: string, product?: ProductPack
   const backup = `${target}.prev-${randomBytes(4).toString("hex")}`;
   let movedBackup = false;
   try {
-    fs.writeFileSync(path.join(staging, "package.json"), `${JSON.stringify({ name: packEntryName, version: "0.0.0", private: true, type: "module" }, null, 2)}\n`);
+    fs.writeFileSync(path.join(staging, "package.json"), entryManifest());
     fs.writeFileSync(path.join(staging, "entry.js"), source);
     const scope = path.join(staging, "node_modules/@elizaos");
     fs.mkdirSync(scope, { recursive: true });
@@ -177,7 +184,7 @@ export function stagePackEntry(pack: Pack, source: string, product?: ProductPack
       copyProductJs(product.dir, productTarget);
       fs.writeFileSync(
         path.join(productTarget, "package.json"),
-        `${JSON.stringify({ name: product.name, version: "0.1.0", private: true, type: "module", main: "./index.js" }, null, 2)}\n`,
+        productManifest(product.name),
       );
       const generated = path.join(product.dir, "..", "..", "gen");
       if (fs.existsSync(generated)) {
@@ -205,6 +212,27 @@ export function stagePackEntry(pack: Pack, source: string, product?: ProductPack
 
 /** The pack `pnpm --filter @repo/agent build` wrote: its bundle, and the policy its launch carries. */
 export const packDist = path.join(repository, "apps/agent/dist");
+export const packWorkerDir = path.join(packDist, "workflow-worker");
+
+const decodeWorker = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Struct({
+  executable: Schema.Trimmed.check(Schema.isMinLength(1)),
+  sha256: Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/)),
+})));
+
+function workflowWorkerIn(runtimeDir: string) {
+  const { executable, sha256 } = decodeWorker(fs.readFileSync(path.join(runtimeDir, "workflow-worker.json"), "utf8"));
+  const executablePath = fs.realpathSync(path.resolve(runtimeDir, executable));
+  const relative = path.relative(fs.realpathSync(runtimeDir), executablePath);
+  if (path.isAbsolute(executable) || relative === "" || relative === ".." || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) {
+    throw new Error("the workflow worker executable is outside its directory");
+  }
+  const actualSha256 = createHash("sha256").update(fs.readFileSync(executablePath)).digest("hex");
+  if (actualSha256 !== sha256) throw new Error(`workflow worker digest mismatch: expected ${sha256}, got ${actualSha256}`);
+  return { runtimeDir, executable, sha256: actualSha256 };
+}
+
+/** The workflow worker carried in the built agent pack, with the digest measured from its executable. */
+export const packagedWorkflowWorker = () => workflowWorkerIn(packWorkerDir);
 
 /**
  * What a launch of the built pack names: the bundle, the phone's character, the policy's allowed actions and plugins (load list and product), the workflow
@@ -229,19 +257,15 @@ export async function builtPack() {
   if (workflow === undefined || typeof manifest.workflowWorkerSha256 !== "string" || manifest.workflowWorkerSha256 === "") {
     throw new Error("the agent pack pins no workflow worker");
   }
-  const runtimeDir = path.join(workflow, "dist");
-  const { executable } = JSON.parse(fs.readFileSync(path.join(runtimeDir, "workflow-worker.json"), "utf8")) as { executable?: string };
-  if (typeof executable !== "string" || executable === "") throw new Error("the workflow worker manifest names no executable");
-  const workerPath = path.join(runtimeDir, executable);
-  const actualSha256 = createHash("sha256").update(fs.readFileSync(workerPath)).digest("hex");
-  if (actualSha256 !== manifest.workflowWorkerSha256) {
-    throw new Error(`workflow worker digest mismatch: expected ${manifest.workflowWorkerSha256}, got ${actualSha256}`);
+  const workflowWorker = workflowWorkerIn(path.join(workflow, "dist"));
+  if (workflowWorker.sha256 !== manifest.workflowWorkerSha256) {
+    throw new Error(`workflow worker digest mismatch: expected ${manifest.workflowWorkerSha256}, got ${workflowWorker.sha256}`);
   }
   return {
     bundle: path.join(packDist, "bundle/agent.mjs"),
     character: read("host/character.json") as { name: string; system: string },
     policy: { actions: { allowed: policy.actions.allowed }, plugins: policy.plugins },
-    workflowWorker: { runtimeDir, executable, sha256: manifest.workflowWorkerSha256 },
+    workflowWorker,
     ...(host.hostContextRevision === undefined ? {} : { hostContextRevision: host.hostContextRevision }),
     ...(host.views === undefined ? {} : { views: host.views }),
   };

@@ -3,15 +3,15 @@ import { cn, focusRing } from "../lib/cn.ts";
 
 export type ToastRegionProps = Omit<ComponentProps<"div">, "role" | "aria-live">;
 export type ToastProps = ComponentProps<"div"> & {
-  /** Takes back what the notice reports; the Undo button is shown only with it. */
+  /** Takes back what the notice reports; the Undo button is shown only with it, and then only that button takes a tap. */
   onUndo?: () => void;
   /** The words on the Undo button. */
   undoLabel?: string;
 };
 
-const toastBase = "pointer-events-auto flex min-h-12 w-fit max-w-full items-center gap-3.5 rounded-panel bg-foreground pl-4.5 text-sm leading-plain font-semibold text-background shadow-md motion-safe:animate-drop dark:shadow-md-dark";
-const toasts = { undo: cn(toastBase, "pr-1.25"), plain: cn(toastBase, "pr-4.5") };
-const undoButton = cn(focusRing, "relative min-h-10 min-w-11 shrink-0 rounded-xl bg-background/14 px-3.5 font-bold transition-colors duration-fast ease-standard before:absolute before:inset-x-0 before:-inset-y-0.5 hover:bg-background/20 focus-visible:-outline-offset-focus focus-visible:outline-background active:bg-background/30 motion-reduce:transition-none");
+const toastBase = "flex min-h-12 w-fit max-w-full items-center gap-3.5 rounded-panel bg-foreground pl-4.5 text-sm leading-plain font-semibold text-background shadow-md motion-safe:animate-drop dark:shadow-md-dark";
+const toasts = { undo: cn(toastBase, "pointer-events-none pr-1.25"), plain: cn(toastBase, "pointer-events-auto pr-4.5") };
+const undoButton = cn(focusRing, "pointer-events-auto relative min-h-10 min-w-11 shrink-0 rounded-xl bg-background/14 px-3.5 font-bold transition-colors duration-fast ease-standard before:absolute before:inset-x-0 before:-inset-y-0.5 hover:bg-background/20 focus-visible:-outline-offset-focus focus-visible:outline-background active:bg-background/30 motion-reduce:transition-none");
 
 /**
  * Where notices appear, over the top of the screen: render it once in the app shell, empty, and put each `Toast` in
@@ -30,7 +30,10 @@ export function ToastRegion({ className, ...props }: ToastRegionProps) {
   );
 }
 
-/** A short notice about what just happened, inside a `ToastRegion`. It keeps no time: it shows for as long as its parent renders it. */
+/**
+ * A short notice about what just happened, inside a `ToastRegion`. It keeps no time: it shows for as long as its parent renders it.
+ * With Undo, a tap anywhere but on the button reaches what is under the notice.
+ */
 export function Toast({ onUndo, undoLabel = "Undo", className, children, ...props }: ToastProps) {
   const kind = onUndo ? "undo" : "plain";
   return (

@@ -1,12 +1,13 @@
-// spec/app/assistant/dock.md, "Story: Drag Ask Alpha where I want it"; spec/app/assistant/dock.md, "A short, slow pull of the bar or the pill leaves Ask Alpha where it was"; spec/app/assistant/dock.md, "A drag released asks the shell once for where it landed, and keeps a sheet's height"; spec/app/assistant/dock.md, "A sheet keeps the share of the screen it was left at"; spec/app/assistant/dock.md, "A keyboard closed while typing puts Ask Alpha back on the bar"
+// spec/app/assistant/dock.md, "Story: Drag Ask Alpha where I want it"; spec/app/assistant/dock.md, "A short, slow pull of the bar or the pill leaves Ask Alpha where it was"; spec/app/assistant/dock.md, "A drag released asks the shell once for where it landed, and keeps a sheet's height"; spec/app/assistant/dock.md, "A sheet keeps the share of the screen it was left at"; spec/app/assistant/dock.md, "While the keyboard covers the composer, a sheet rests at least 300 points tall, and never taller than the full screen"; spec/app/assistant/dock.md, "A keyboard closed while typing puts Ask Alpha back on the bar"
 import {
   type AssistantPull, type AssistantRelease, barDismissPaint, useAssistantBarDrag, type ChatDrag, CLOSE_FADE_MS, CLOSE_MS, CLOSED_COMPOSER_BLOCK, dockOpacity, dragPaint, FALLBACK_BAR, FLOOR_GAP,
   moveDrag, PANEL_TRANSITION, pressDrag, RESIZE_TRANSITION, restingHeight, revealFrames, rowReveal, SHEET_EASE, sheetBounds, TAP_SLOP,
 } from "@repo/ui";
 import { type CSSProperties, type ReactNode, type RefObject, useCallback, useRef, useState } from "react";
 import { flushSync } from "react-dom";
-import { isOpen, keptShare, landing, shareScale, stays } from "../../gen/app__assistant__dock.ts";
+import { isOpen, keyboardResting, keptShare, landing, shareScale, stays } from "../../gen/app__assistant__dock.ts";
 import type { useMachine as useDock } from "../../gen/app__assistant__dock.react.ts";
+import type { Canvas } from "../../gen/app__shell__keyboard.ts";
 import { untimed } from "../runtime/index.vibe";
 
 type Detent = Parameters<typeof isOpen>[0];
@@ -84,6 +85,7 @@ function paint(section: HTMLElement | null, held: Held) {
  * sheet a tap put away shrinks with its field empty over the bar's own words, and one a drag put away falls with no
  * composer at all, as v119's panel lost its composer once the drag let go (retire, :613-651; panelComposer, :969-986, model.js:6444).
  * A message out of the conversation's view is copied as an empty row of its height, so a long conversation is not drawn twice.
+ * It is marked with the detent the sheet was drawn at, so its host places it where it places the sheet.
  */
 function ghostOf(section: HTMLElement, composer: boolean) {
   const ghost = section.cloneNode(true) as HTMLElement;
@@ -100,8 +102,8 @@ function ghostOf(section: HTMLElement, composer: boolean) {
     named.removeAttribute("id");
     named.removeAttribute("aria-label");
   }
+  ghost.setAttribute("data-alpha-ghost", section.getAttribute("data-alpha-detent") ?? "");
   ghost.removeAttribute("data-alpha-detent");
-  ghost.setAttribute("data-alpha-ghost", "");
   ghost.setAttribute("aria-hidden", "true");
   ghost.inert = true;
   ghost.style.pointerEvents = "none";
@@ -216,10 +218,12 @@ function unpaint(section: HTMLElement | null, paintedBar: RefObject<HTMLElement 
  * without a render; the release settles on v119's 420 ms curve, a short slow pull from the bar or the pill goes
  * nowhere, and a sheet put away by a drag or a tap shrinks onto the bar under it before the bar takes its place.
  */
-export function useSheetFollow({ send, kept, detent, pill, comms, voice, canLand }: {
+export function useSheetFollow({ send, kept, canvas, detent, pill, comms, voice, canLand }: {
   send: ReturnType<typeof useDock>["send"];
   /** The share of the screen a sheet was left at. */
   kept: number;
+  /** Whether the keyboard covers the composer, and the height it leaves visible. */
+  canvas: Pick<Canvas, "covered" | "visible"> | undefined;
   detent: Detent;
   pill: boolean;
   comms: boolean;
@@ -262,7 +266,8 @@ export function useSheetFollow({ send, kept, detent, pill, comms, voice, canLand
     if (animates()) setSeen((s) => ({ ...s, growing: { from: from.height } }));
   };
   if (live?.landed && (detent !== live.start || (detent === live.landed.detent && kept === live.landed.kept))) settle(live.painted);
-  const viewport = () => (comms ? window.innerHeight - 52 : window.innerHeight);
+  const covered = canvas?.covered === true;
+  const viewport = (canvas?.covered && canvas.visible > 0 ? canvas.visible : window.innerHeight) - (comms ? 52 : 0);
   const done = (springBar = false) => {
     heldRef.current = undefined;
     unpaint(sectionRef.current, paintedBarRef, springBar, tuckingRef.current !== undefined);
@@ -282,7 +287,7 @@ export function useSheetFollow({ send, kept, detent, pill, comms, voice, canLand
       const floor = floorOf();
       const shown = sectionRef.current?.getBoundingClientRect().height ?? 0;
       shownRef.current = shown;
-      heldRef.current = { y, form, start: detent, drag: pressDrag(form, shown, floor, viewport()) };
+      heldRef.current = { y, form, start: detent, drag: pressDrag(form, shown, floor, viewport) };
       setLive(undefined);
       void send({ type: "press", detent, now: untimed });
     },
@@ -374,6 +379,11 @@ export function useSheetFollow({ send, kept, detent, pill, comms, voice, canLand
     if (growing) {
       ghostRef.current?.remove();
       const from = growing.from === "shown" ? shownRef.current : growing.from ?? block;
+      if (Math.abs(drawnHeight - from) < 2) {
+        shownRef.current = drawnHeight;
+        finish();
+        return;
+      }
       const [grow, ...rest] = slide(element, from, drawnHeight, resize);
       const motions = [grow, ...rest, ...(header ? [header.animate(revealFrames(from, drawnHeight, fit), { duration: resize.duration, easing: "linear" })] : [])];
       motionsRef.current = motions;
@@ -404,13 +414,14 @@ export function useSheetFollow({ send, kept, detent, pill, comms, voice, canLand
     finish();
   }, [growing, handing]);
 
-  const { full, half } = sheetBounds(viewport());
-  const resting = detent === "Sheet" && kept > 0 ? restingHeight(kept / shareScale, full, half) : undefined;
+  const { full, half } = sheetBounds(viewport);
+  const keptHeight = detent === "Sheet" && kept > 0 ? restingHeight(kept / shareScale, full, half) : undefined;
+  const resting = keptHeight === undefined ? undefined : covered ? keyboardResting(keptHeight, full) : keptHeight;
   const style: CSSProperties = live?.drawn
     ? { transition: live.landed ? PANEL_TRANSITION : "none", height: live.painted.height, opacity: live.painted.opacity, borderRadius: live.painted.radius }
     : leaving
       ? { transition: "none", ...(leaving.height === undefined ? {} : { height: leaving.height, opacity: leaving.opacity }) }
-      : isOpen(detent) ? { transition: growing ? growing.from === undefined ? openingTransition : settlingTransition : PANEL_TRANSITION, ...(resting === undefined ? {} : { height: resting }) } : {};
+      : isOpen(detent) ? { transition: growing && growing.from === undefined ? openingTransition : settlingTransition, ...(resting === undefined ? {} : { height: resting }) } : {};
   return {
     /** A drag or a settle draws the sheet, whatever Ask Alpha's detent says. */
     drawn: live?.drawn === true || leaving !== undefined,
@@ -431,11 +442,28 @@ export function useSheetFollow({ send, kept, detent, pill, comms, voice, canLand
  */
 export function ChatScrim({ typing, field, onLower }: { typing: boolean; field: RefObject<HTMLTextAreaElement | null>; onLower: () => void }) {
   const pressRef = useRef<{ pointer: number; x: number; y: number; moved: boolean } | undefined>(undefined);
+  const attachTouchGuard = useCallback((element: HTMLDivElement | null) => {
+    if (!element) return;
+    const blockGhostClick = (event: TouchEvent) => {
+      if (event.cancelable) event.preventDefault();
+    };
+    element.addEventListener("touchstart", blockGhostClick, { passive: false });
+    element.addEventListener("touchend", blockGhostClick, { passive: false });
+    return () => {
+      element.removeEventListener("touchstart", blockGhostClick);
+      element.removeEventListener("touchend", blockGhostClick);
+    };
+  }, []);
   return (
     <div
+      ref={attachTouchGuard}
       aria-hidden
       data-alpha-chat-scrim=""
       className="fixed inset-0 z-dock touch-none"
+      onClick={(event) => {
+        event.preventDefault();
+        event.stopPropagation();
+      }}
       onPointerDown={(event) => {
         event.preventDefault();
         if (!event.isPrimary) return;

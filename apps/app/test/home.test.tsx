@@ -3,6 +3,7 @@ import { digestInbox, type DigestResult, hostedDigestProtocol } from "@elizaos/p
 import { Effect } from "effect";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import * as Home from "../gen/app__home.effect.vibe";
+import * as Drawer from "../gen/app__home__drawer.effect.vibe";
 import { Machine as DigestSchedules } from "../gen/app__digests__schedules.effect.vibe";
 import { Machine as WorkflowList } from "../gen/app__workflows__list.effect.vibe";
 import * as Cards from "../gen/app__home__cards.effect.vibe";
@@ -12,10 +13,12 @@ import { Machine as Layers } from "../gen/app__shell__layers.effect.vibe";
 import { Machine as Toasts } from "../gen/app__notices__toasts.effect.vibe";
 import home from "../src/home/index.tsx";
 import type { Alpha } from "../src/runtime/area.tsx";
-import { button, closeAll, drawn, fill, hardware, later, only, open, press, seen, underAct, until } from "./alpha.tsx";
+import { button, closeAll, drawn, fill, hardware, heard, later, only, open, press, seen, underAct, until } from "./alpha.tsx";
 import { memoryIndexedDB } from "./fakes/indexeddb.ts";
+import { saveEarlierDefaultHome } from "./fakes/launcher.ts";
 import { scene, type Scene } from "./fakes/scene.ts";
 import { agentEvent } from "./fakes/calendar.ts";
+import { actInApps, chooseApp, closeApps, openApps, told } from "../src/home/home.vibe";
 import { savedKey, written } from "../src/home/saved.vibe";
 import { waiting } from "../src/home/waiting.vibe";
 import { fromAreas } from "../src/home/cards.vibe";
@@ -30,6 +33,9 @@ afterEach(closeAll);
 const tiles = () => [...document.querySelectorAll("nav[aria-label='Apps on Home'] [data-home-tile]")].map((tile) => tile.getAttribute("data-home-tile"));
 const tileButton = (id: string) => document.querySelector<HTMLButtonElement>(`[data-home-tile="${id}"]`);
 const toast = () => document.querySelector("[role=status]")?.textContent;
+const agenda = () => document.querySelector<HTMLButtonElement>("button[data-home-card='agenda']");
+/** What a screen reader hears of the agenda card, its day or overdue count before what it shows; empty when it is not drawn. */
+const agendaHeard = () => { const found = agenda(); return found ? heard(found) : ""; };
 const held = (name: string) => button(name)?.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
 const pointer = (type: string, clientX: number, clientY: number) => new PointerEvent(type, { bubbles: true, isPrimary: true, pointerId: 1, button: 0, clientX, clientY });
 const pulled = (startY = 68, dx = 0) => drawn(() => {
@@ -37,8 +43,8 @@ const pulled = (startY = 68, dx = 0) => drawn(() => {
   zone?.dispatchEvent(pointer("pointerdown", 100, startY));
   zone?.dispatchEvent(pointer("pointerup", 100 + dx, startY + 80));
 });
-const alphaApps = ["view:Inbox", "view:Calendar", "view:Browser", "view:Camera", "view:Photos", "view:Maps", "view:Notes", "view:Files", "view:Workflows", "view:Settings"];
-const homeOrder = ["view:Phone", "view:Messages", "view:Inbox", "view:Calendar", "view:Browser", "view:Camera", "view:Photos", "view:Maps", "view:Notes", "view:Contacts", "view:Files", "view:Workflows", "view:Settings"];
+const alphaApps = ["view:Inbox", "view:Telegram", "view:Slack", "view:Calendar", "view:Clock", "view:Reminders", "view:Browser", "view:Camera", "view:Photos", "view:Maps", "view:Notes", "view:Files", "view:Workflows", "view:Settings"];
+const imageDefaults = ["view:Phone", "view:Messages", ...alphaApps];
 const holdingHome = (world: Scene) => {
   world.settings.roles = world.settings.roles.map((role) => role.role === "home" ? { ...role, held: true, holders: ["ai.alphacompute.alphaphone"] } : role);
   return world;
@@ -67,16 +73,16 @@ describe("Home on a phone", () => {
     const { alpha } = first;
     const homes = home.runtime(alpha);
 
-    // spec/app/home/index.md, "Startup says once per run how Alpha is presented, and Home then reads its saved tiles": with nothing saved Home shows Alpha's own apps that this phone admits, and the Apps drawer tile on the admitted phone.
+    // spec/app/home/index.md, "Startup says once per run how Alpha is presented, and Home then reads its saved tiles"; spec/app/home/index.md, "The Apps tile and Apps drawer are suppressed on Home": with nothing saved Home shows Alpha's own apps that this phone admits, without an Apps tile.
     await until(alpha, homes, Home.Machine, (h) => h.host === "AsLauncher" && h.tiles.load.status === "Loaded");
-    expect([tiles(), Boolean(button("Apps"))]).toEqual([alphaApps, true]);
+    expect([tiles(), Boolean(button("Apps"))]).toEqual([alphaApps, false]);
 
     // spec/app/home/tiles.md, "Only Phone, Messages, Inbox, Telegram and Slack carry a badge, only when something waits there, and no tile does while Home is being edited"
     await drawn(() => {
       waiting.tell("Inbox", "3 unread");
       waiting.tell("Notes", "1 shared");
     });
-    expect([button("Inbox3 unread") !== undefined, button("Telegram") !== undefined, button("Slack") !== undefined, button("Notes") !== undefined]).toEqual([true, false, false, true]);
+    expect([button("Inbox3 unread") !== undefined, button("Telegram") !== undefined, button("Slack") !== undefined, button("Wallet") !== undefined, button("Notes") !== undefined]).toEqual([true, true, true, false, true]);
 
     // spec/app/home/index.md, "A long press on bare Home or beside the quiet landscape Ask sheet starts editing, only on the phone and once the tiles are read"
     await drawn(() => button("Notes")?.dispatchEvent(pointer("pointerdown", 80, 330)));
@@ -94,22 +100,28 @@ describe("Home on a phone", () => {
     await until(alpha, homes, Home.Machine, (h) => h.tiles.save.outcome === "Confirmed");
     expect(tiles()).toEqual(alphaApps.filter((tile) => tile !== "view:Notes"));
 
+    await press("Remove Clock");
+    await until(alpha, homes, Home.Machine, (h) => h.tiles.save.outcome === "Confirmed" && h.tiles.save.id === 2);
+    await press("Remove Reminders");
+    await until(alpha, homes, Home.Machine, (h) => h.tiles.save.outcome === "Confirmed" && h.tiles.save.id === 3);
+
     // spec/app/home/index.md, "While editing, Add to Home lists Alpha's own apps that this phone admits and Home does not hold, and opens only if there is one"
     await press("Add to Home");
     await until(alpha, homes, Home.Machine, (h) => h.adding);
     await vi.waitFor(() => expect(document.querySelector('[role="dialog"] h2')?.textContent).toBe("Add to Home"));
     await press("Notes");
-    await until(alpha, homes, Home.Machine, (h) => h.adding && h.tiles.save.outcome === "Confirmed" && h.tiles.save.id === 2);
+    await until(alpha, homes, Home.Machine, (h) => h.adding && h.tiles.save.outcome === "Confirmed" && h.tiles.save.id === 4);
     expect(tiles().at(-1)).toBe("view:Notes");
-    // spec/app/home/index.md, "Add to Home adds one of Alpha's own apps it lists": Clock, Reminders, Wallet, Telegram and Slack start in Apps until added to Home.
-    for (const [step, label] of [["Clock", 3], ["Reminders", 4], ["Wallet", 5], ["Telegram", 6]] as const) {
-      await press(step);
-      await until(alpha, homes, Home.Machine, (h) => h.adding && h.tiles.save.outcome === "Confirmed" && h.tiles.save.id === label);
-    }
-    await press("Slack");
+    // spec/app/home/index.md, "Add to Home adds one of Alpha's own apps it lists"
+    await press("Clock");
+    await until(alpha, homes, Home.Machine, (h) => h.adding && h.tiles.save.outcome === "Confirmed" && h.tiles.save.id === 5);
+    await press("Reminders");
+    await until(alpha, homes, Home.Machine, (h) => h.adding && h.tiles.save.outcome === "Confirmed" && h.tiles.save.id === 6);
+    // spec/app/home/index.md, "Add to Home adds one of Alpha's own apps it lists": Wallet, which Home starts without, is added from Add to Home.
+    await press("Wallet");
     // spec/app/home/index.md, "Add to Home closes once there is nothing left to add"
     await until(alpha, homes, Home.Machine, (h) => !h.adding && h.tiles.save.outcome === "Confirmed" && h.tiles.save.id === 7);
-    const added = ["view:Notes", "view:Clock", "view:Reminders", "view:Wallet", "view:Telegram", "view:Slack"];
+    const added = ["view:Notes", "view:Clock", "view:Reminders", "view:Wallet"];
     expect(tiles().slice(-added.length)).toEqual(added);
 
     // spec/app/home/index.md, "Back closes one layer of Home's own: Add to Home, then editing; Done ends editing"
@@ -128,11 +140,11 @@ describe("Home on a phone", () => {
     await until(second.alpha, home.runtime(second.alpha), Home.Machine, (h) => h.tiles.load.status === "Loaded" && h.tiles.load.ticket === 2);
     expect(tiles().slice(-added.length)).toEqual(added);
 
-    // spec/app/shell/index.md, "Phone and Messages exist only on an Alpha image, and Contacts only where that image admits it": the same saved tiles on an Alpha image that grants contacts show Phone, Messages and Contacts in Home order too.
+    // spec/app/shell/index.md, "Phone and Messages exist only on an Alpha image, and Contacts only where that image admits it": the same saved tiles on an Alpha image that grants contacts show Phone and Messages in Home order too, and no Contacts tile.
     await second.close();
     const third = await open({ ...world, image: true }, only("home"));
     await until(third.alpha, home.runtime(third.alpha), Home.Machine, (h) => h.tiles.load.status === "Loaded" && h.tiles.load.ticket === 3);
-    expect(tiles()).toEqual([...homeOrder.filter((tile) => tile !== "view:Notes"), ...added]);
+    expect(tiles()).toEqual([...imageDefaults.filter((tile) => !added.includes(tile)), ...added]);
 
     // spec/app/home/tiles.md, "What was saved comes back as it was saved, an empty Home included; with no record Home shows its defaults"
     await third.close();
@@ -149,6 +161,61 @@ describe("Home on a phone", () => {
     const { alpha } = await open(world, only("home"));
     await until(alpha, home.runtime(alpha), Home.Machine, (state) => state.host === "AsLauncher" && state.tiles.load.status === "Loaded");
     expect([tiles(), localStorage.getItem(savedKey)]).toEqual([["view:Reminders", "view:Clock", "view:Notes"], chosen]);
+  });
+
+  it('Upgrades older Home records and keeps later removals (spec/app/home/tiles.md, "What was saved comes back as it was saved, an empty Home included; with no record Home shows its defaults")', async () => {
+    const legacyV1 = JSON.stringify({
+      version: 1,
+      tiles: [{ tag: "Own", view: "Inbox" }, { tag: "Own", view: "Calendar" }, { tag: "Own", view: "Notes" }],
+    });
+    localStorage.setItem(savedKey, legacyV1);
+
+    const olderTiles = ["view:Inbox", "view:Calendar", "view:Clock", "view:Reminders", "view:Notes"];
+    const browser = await open({ ...scene(), phone: false }, only("home"));
+    await until(browser.alpha, home.runtime(browser.alpha), Home.Machine, (state) => state.tiles.load.status === "Loaded");
+    expect(tiles()).toEqual(olderTiles);
+    await browser.close();
+
+    const phoneWorld = holdingHome({ ...scene(), phone: true });
+    const openLauncher = async () => {
+      const launched = await open(phoneWorld, only("home"));
+      const homes = home.runtime(launched.alpha);
+      await until(launched.alpha, homes, Home.Machine, (state) => state.host === "AsLauncher" && state.tiles.load.status === "Loaded");
+      return { ...launched, homes };
+    };
+    const earlierAndroid = await openLauncher();
+    expect(tiles()).toEqual(olderTiles);
+    await earlierAndroid.close();
+
+    localStorage.setItem(savedKey, JSON.stringify({
+      version: 2,
+      tiles: [{ tag: "Own", view: "Wallet" }, { tag: "Own", view: "Inbox" }, { tag: "Own", view: "Settings" }],
+    }));
+    const customized = await openLauncher();
+    expect(tiles()).toEqual(["view:Wallet", "view:Inbox", "view:Settings"]);
+    await customized.close();
+
+    // spec/app/home/tiles.md, "A saved record that fits is shown as saved but for Contacts; any other comes back as the defaults, and only an unreadable one counts as a failed read": on an image that admits Contacts, a saved Contacts tile is left out and a saved Wallet kept.
+    localStorage.setItem(savedKey, written([{ tag: "Own", view: "Contacts" }, { tag: "Own", view: "Wallet" }, { tag: "Own", view: "Inbox" }]));
+    const onImage = await open(holdingHome({ ...scene(), phone: true, image: true }), only("home"));
+    await until(onImage.alpha, onImage.alpha.runtime, Shell, (s) => s.image && s.contacts);
+    await until(onImage.alpha, home.runtime(onImage.alpha), Home.Machine, (state) => state.tiles.load.status === "Loaded");
+    expect(tiles()).toEqual(["view:Wallet", "view:Inbox"]);
+    await onImage.close();
+
+    localStorage.removeItem(savedKey);
+    saveEarlierDefaultHome();
+    const android = await openLauncher();
+    expect(tiles()).toEqual(alphaApps);
+
+    await drawn(() => held("Slack"));
+    await until(android.alpha, android.homes, Home.Machine, (state) => state.editing);
+    await press("Remove Slack");
+    await until(android.alpha, android.homes, Home.Machine, (state) => state.tiles.save.outcome === "Confirmed");
+    await android.close();
+
+    await openLauncher();
+    expect(tiles()).toEqual(alphaApps.filter((tile) => tile !== "view:Slack"));
   });
 
   it.each([false, true])("Opens an app or Apps beside the landscape Ask sheet with coarse pointer %s (spec/app/home/index.md, \"An Alpha tile beside the landscape Ask sheet opens its app and lowers Ask Alpha to rest\"; spec/app/shell/index.md, \"Apps can open beside the landscape Ask sheet and Close leaves Ask open\")", async (coarse) => {
@@ -181,7 +248,7 @@ describe("Home on a phone", () => {
     await press("Open conversation");
     await until(alpha, alpha.runtime, Shell, (state) => state.assistant === "Sheet");
     expect(tileButton("view:Notes")?.closest("[inert]")).toBeNull();
-    expect(button("Apps")?.closest("[inert]")).toBeNull();
+    expect(button("Apps")).toBeUndefined();
     // spec/app/home/index.md, "A favorite on bare Home or beside the landscape Ask sheet opens the installed app and leaves Ask where it is"
     expect(tileButton(`app:${clock}`)?.closest("[inert]")).toBeNull();
     await drawn(() => tileButton(`app:${clock}`)?.click());
@@ -194,50 +261,40 @@ describe("Home on a phone", () => {
     expect(tileButton("view:Notes")?.closest("[inert]")).not.toBeNull();
     expect(tileButton(`app:${clock}`)?.closest("[inert]")).not.toBeNull();
     await press("Notes");
-    await press("Apps");
     await drawn(() => tileButton(`app:${clock}`)?.click());
     expect(world.launcher.opened).toEqual(["org.fixture.clock"]);
     expect(await alpha.runtime.runPromise(Shell.use((shell) => shell.get()))).toMatchObject({ trail: [], drawer: false, assistant: "Sheet" });
     await alpha.runtime.runPromise(Layers.use((layers) => layers.send({ type: "closeLayer", id: "review" })));
     await until(alpha, alpha.runtime, Layers, (state) => state.open.length === 0);
 
-    await press("Apps");
+    // spec/app/home/index.md, "The Apps tile and Apps drawer are suppressed on Home"
+    const routeBefore = (await alpha.runtime.runPromise(Shell.use((shell) => shell.get()))).route;
+    await homes.runPromise(openApps(routeBefore, true));
+    expect((await alpha.runtime.runPromise(Shell.use((shell) => shell.get()))).drawer).toBe(false);
+
+    await alpha.runtime.runPromise(Shell.use((shell) => shell.send({ type: "openDrawerBeside", phone: true, landscapePhone: true })));
     await until(alpha, alpha.runtime, Shell, (state) => state.drawer && state.assistant === "Sheet");
-    await until(alpha, homes, Home.Machine, (state) => state.installed.read.status === "Loaded");
-    expect(dialog()?.getAttribute("aria-modal")).toBeNull();
-    expect(button("Open Clock org.fixture.clock")).toBeDefined();
-    await fill("Search apps", "clock");
-    expect(button("Open Mail")).toBeUndefined();
+    expect(dialog()).toBeNull();
+    const drawerRoute = (await alpha.runtime.runPromise(Shell.use((shell) => shell.get()))).route;
+    await homes.runPromise(actInApps(drawerRoute, true, { type: "search", query: "clock", open: true }));
+    await until(alpha, homes, Drawer.Machine, (state) => state.query === "clock");
 
     await rotate(false);
-    expect(dialog()?.hasAttribute("inert")).toBe(true);
-    await press("Close apps");
-    expect(dialog()).not.toBeNull();
+    await homes.runPromise(closeApps(drawerRoute, true));
+    expect((await alpha.runtime.runPromise(Shell.use((shell) => shell.get()))).drawer).toBe(true);
     expect(chat()).not.toBeNull();
     await rotate(true);
-    expect(dialog()?.hasAttribute("inert")).toBe(false);
-    expect(dialog()?.querySelector("input")?.value).toBe("clock");
-    await press("Close apps");
+    expect((await homes.runPromise(Drawer.Machine.use((state) => state.get()))).query).toBe("clock");
+    await homes.runPromise(closeApps(drawerRoute, true));
     await until(alpha, alpha.runtime, Shell, (state) => !state.drawer && state.assistant === "Sheet");
     expect(dialog()).toBeNull();
     expect(chat()).not.toBeNull();
 
-    await press("Apps");
-    await until(alpha, alpha.runtime, Shell, (state) => state.drawer && state.assistant === "Sheet");
-    const search = dialog()?.querySelector("input");
-    expect(search).toBeInstanceOf(HTMLInputElement);
-    await drawn(() => {
-      search?.focus();
-      search?.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
-    });
-    await vi.waitFor(() => expect(dialog()).toBeNull());
-    expect(chat()).not.toBeNull();
-
-    await press("Apps");
+    await alpha.runtime.runPromise(Shell.use((shell) => shell.send({ type: "openDrawerBeside", phone: true, landscapePhone: true })));
     await until(alpha, alpha.runtime, Shell, (state) => state.drawer && state.assistant === "Sheet");
     await hardware("back");
     await until(alpha, alpha.runtime, Shell, (state) => state.drawer && state.assistant === "Bar");
-    expect(dialog()?.getAttribute("aria-modal")).toBe("true");
+    expect(dialog()).toBeNull();
     await hardware("back");
     await until(alpha, alpha.runtime, Shell, (state) => !state.drawer && state.assistant === "Bar");
 
@@ -303,125 +360,111 @@ describe("Home on a phone", () => {
     expect(world.workflows.admissions).toEqual([]);
   });
 
-  it('Find an installed app in Apps (spec/app/home/index.md, "Story: Find an installed app in Apps"; spec/app/home/drawer.md, "Story: Find an installed app by name")', async () => {
+  it('Suppresses the Apps tile and drawer UI while keeping underlying drawer rules intact (spec/app/home/index.md, "Story: Find an installed app in Apps"; spec/app/home/drawer.md, "Story: Find an installed app by name")', async () => {
     const world = { ...scene(), phone: true };
     const { alpha } = await open(world, only("home", "assistant"));
     const homes = home.runtime(alpha);
     const dialog = () => document.querySelector('[role="dialog"][aria-label="Apps"]');
-    const search = () => dialog()?.querySelector<HTMLInputElement>('input[aria-label="Search apps"]');
-    const focusedAfterFrames = async (target: HTMLElement | null | undefined) => {
-      expect(target).toBeInstanceOf(HTMLElement);
-      for (let frame = 0; frame < 13 && document.activeElement !== target; frame += 1) await later(alpha, 16);
-      expect(document.activeElement).toBe(target);
-    };
     await until(alpha, homes, Home.Machine, (h) => h.host === "AsApp" && h.tiles.load.status === "Loaded");
     expect((await homes.runPromise(Home.Machine.use((m) => m.get()))).installed.read.status).toBe("Idle");
+    expect(button("Apps")).toBeUndefined();
 
-    const opener = button("Apps");
-    await press("Apps");
+    const route0 = (await alpha.runtime.runPromise(Shell.use((shell) => shell.get()))).route;
+    await homes.runPromise(openApps(route0, false));
+    expect((await alpha.runtime.runPromise(Shell.use((shell) => shell.get()))).drawer).toBe(false);
+
+    await alpha.runtime.runPromise(Shell.use((shell) => shell.send({ type: "openDrawer", phone: true })));
     await until(alpha, homes, Home.Machine, (h) => h.installed.read.status === "Loaded");
-    await focusedAfterFrames(dialog()?.querySelector("h1"));
-    expect(opener?.closest("[inert]")).not.toBeNull();
+    expect(dialog()).toBeNull();
 
-    await drawn(() => search()?.focus());
-    await fill("Search apps", "fíxture.clock");
-    expect([Boolean(button("Open Clock org.fixture.clock")), Boolean(button("Open Clock")), Boolean(button("Open Mail"))]).toEqual([true, false, false]);
-    await press("Open Clock org.fixture.clock");
+    const route1 = (await alpha.runtime.runPromise(Shell.use((shell) => shell.get()))).route;
+    await homes.runPromise(actInApps(route1, false, { type: "search", query: "fíxture.clock", open: true }));
+    await until(alpha, homes, Drawer.Machine, (state) => state.query === "fíxture.clock");
+    await homes.runPromise(actInApps(route1, false, { type: "openApp", app: "org.fixture.clock/org.fixture.clock.Main", now: 0 }));
     await vi.waitFor(() => expect(world.launcher.opened).toEqual(["org.fixture.clock"]));
 
-    // spec/app/shell/focus.md, "A layer that closes gives focus back to the control that opened it, never over a control that took it"
     await hardware("back");
     await until(alpha, alpha.runtime, Shell, (state) => !state.drawer);
-    await focusedAfterFrames(opener);
+    await until(alpha, homes, Drawer.Machine, (state) => state.query === "");
 
-    await press("Apps");
+    await alpha.runtime.runPromise(Shell.use((shell) => shell.send({ type: "openDrawer", phone: true })));
     await until(alpha, alpha.runtime, Shell, (state) => state.drawer);
-    await vi.waitFor(() => expect([search()?.value, Boolean(button("Open Mail"))]).toEqual(["", true]));
+    expect(dialog()).toBeNull();
 
     // spec/app/shell/index.md, "Back closes one layer: Ask Alpha by a step, then the app on top": Ask Alpha stays above the drawer and leaves first.
     await press("Open conversation");
     await until(alpha, alpha.runtime, Shell, (state) => state.drawer && state.assistant === "Sheet");
     await hardware("back");
     await until(alpha, alpha.runtime, Shell, (state) => state.drawer && state.assistant === "Bar");
-    expect(dialog()).not.toBeNull();
     await hardware("back");
     await until(alpha, alpha.runtime, Shell, (state) => !state.drawer);
-    await focusedAfterFrames(button("Apps"));
 
-    await press("Apps");
+    await alpha.runtime.runPromise(Shell.use((shell) => shell.send({ type: "openDrawer", phone: true })));
     await until(alpha, alpha.runtime, Shell, (state) => state.drawer);
     await hardware("home");
     await until(alpha, alpha.runtime, Shell, (state) => !state.drawer && state.trail.length === 0);
     expect(dialog()).toBeNull();
   });
 
-  // spec/app/home/index.md, "Apps also lists Alpha's own apps that are not on Home, and opens one as its tile would"
-  it('Lists Wallet, Telegram and Slack in Apps, not on Home, and opens one from there (spec/app/home/index.md, "Apps also lists Alpha\'s own apps that are not on Home, and opens one as its tile would")', async () => {
+  // spec/app/home/tiles.md, "Home's defaults use the product's Home order, and Home holds at most 4096 tiles"; spec/app/home/index.md, "The Apps tile and Apps drawer are suppressed on Home"
+  it('Shows Telegram and Slack on Home by default without Wallet or an Apps tile and opens them directly (spec/app/home/tiles.md, "Home\'s defaults use the product\'s Home order, and Home holds at most 4096 tiles"; spec/app/home/index.md, "The Apps tile and Apps drawer are suppressed on Home")', async () => {
     const world = { ...scene(), phone: true };
-    const { alpha } = await open(world, only("home", "assistant", "view:Telegram", "view:Wallet"));
+    const { alpha } = await open(world, only("home", "assistant", "view:Telegram", "view:Slack"));
     const homes = home.runtime(alpha);
     await until(alpha, homes, Home.Machine, (h) => h.tiles.load.status === "Loaded");
-    // spec/app/home/tiles.md, "Home's defaults use the product's Home order, and Home holds at most 4096 tiles": the Sunday demo build's Home had no Wallet.
-    expect(tiles()).not.toContain("view:Telegram");
+    expect(tiles()).toContain("view:Telegram");
+    expect(tiles()).toContain("view:Slack");
     expect(tiles()).not.toContain("view:Wallet");
-    expect(tiles().slice(tiles().indexOf("view:Files"), tiles().indexOf("view:Files") + 2)).toEqual(["view:Files", "view:Workflows"]);
-    expect(Boolean(button("Telegram"))).toBe(false);
+    expect(Boolean(button("Telegram"))).toBe(true);
+    expect(Boolean(button("Slack"))).toBe(true);
     expect(Boolean(button("Wallet"))).toBe(false);
+    expect(Boolean(button("Apps"))).toBe(false);
 
-    await press("Apps");
-    await until(alpha, alpha.runtime, Shell, (state) => state.drawer);
-    await vi.waitFor(() => expect(Boolean(button("Open Telegram"))).toBe(true));
-    expect(Boolean(button("Open Wallet"))).toBe(true);
-    expect(Boolean(button("Open Phone"))).toBe(false);
-    await press("Open Telegram");
-    await until(alpha, alpha.runtime, Shell, (state) => !state.drawer && state.trail.at(-1) === "Telegram");
+    await press("Telegram");
+    await until(alpha, alpha.runtime, Shell, (state) => state.trail.at(-1) === "Telegram");
+    await vi.waitFor(() => expect(document.querySelector("[data-alpha-telegram-auth]")?.textContent).toContain("Sign in to Telegram"));
+    await press("Back");
+    await until(alpha, alpha.runtime, Shell, (state) => state.trail.length === 0);
+    await press("Slack");
+    await until(alpha, alpha.runtime, Shell, (state) => state.trail.at(-1) === "Slack");
+    await vi.waitFor(() => expect(document.body.textContent).toContain("Connect Slack"));
+    await press("Back");
+    await until(alpha, alpha.runtime, Shell, (state) => state.trail.length === 0);
   });
 
-  it('Holds a native app for App info and to pin it (spec/app/home/drawer.md, "Story: Act on an installed app from its menu")', async () => {
+  it('Keeps underlying native app menu, App info and pin rules intact while Apps drawer UI is suppressed (spec/app/home/drawer.md, "Story: Act on an installed app from its menu")', async () => {
     const world = { ...scene(), phone: true };
     const { alpha } = await open(world, only("home"));
     const homes = home.runtime(alpha);
-    const menu = () => document.querySelector('[role="menu"][aria-label="Clock"]');
-    const action = (label: string) => [...(menu()?.querySelectorAll<HTMLElement>('[role="menuitem"]') ?? [])]
-      .find((item) => item.textContent === label);
-    const selectAction = async (label: string) => {
-      const item = action(label);
-      expect(item).toBeInstanceOf(HTMLElement);
-      await drawn(() => item?.click());
-    };
-    const holdClock = async () => {
-      const clock = button("Open Clock org.fixture.clock");
-      expect(clock).toBeInstanceOf(HTMLButtonElement);
-      await drawn(() => clock?.dispatchEvent(pointer("pointerdown", 100, 235)));
-      await later(alpha, 450);
-      await vi.waitFor(() => expect(menu()).not.toBeNull());
-      await drawn(() => clock?.dispatchEvent(pointer("pointerup", 100, 235)));
-    };
+    const clockKey = "org.fixture.clock/org.fixture.clock.Main";
 
     await until(alpha, homes, Home.Machine, (state) => state.host === "AsApp" && state.tiles.load.status === "Loaded");
-    await press("Apps");
+    expect(button("Apps")).toBeUndefined();
+    await alpha.runtime.runPromise(Shell.use((shell) => shell.send({ type: "openDrawer", phone: true })));
     await until(alpha, homes, Home.Machine, (state) => state.installed.read.status === "Loaded");
-    await holdClock();
+    expect(document.querySelector('[role="dialog"][aria-label="Apps"]')).toBeNull();
+
+    const route1 = (await alpha.runtime.runPromise(Shell.use((shell) => shell.get()))).route;
+    await homes.runPromise(actInApps(route1, false, { type: "openMenu", app: clockKey, open: true, listed: [clockKey] }));
+    await until(alpha, homes, Drawer.Machine, (state) => state.menu === clockKey);
     await hardware("back");
-    await vi.waitFor(() => expect(menu()).toBeNull());
+    await until(alpha, homes, Drawer.Machine, (state) => state.menu === "");
     expect((await alpha.runtime.runPromise(Shell.use((shell) => shell.get()))).drawer).toBe(true);
     expect(world.launcher.opened).toEqual([]);
 
-    await holdClock();
-    await selectAction("App info");
+    await homes.runPromise(actInApps(route1, false, { type: "openMenu", app: clockKey, open: true, listed: [clockKey] }));
+    await until(alpha, homes, Drawer.Machine, (state) => state.menu === clockKey);
+    await homes.runPromise(chooseApp(clockKey, "Info", route1, false));
     await until(alpha, homes, Home.Machine, (state) => state.handoff.ask.tag === "AppInfo" && state.handoff.attempt.outcome === "Confirmed");
-    expect([world.launcher.infos, world.launcher.opened, menu()]).toEqual([["org.fixture.clock"], [], null]);
+    await until(alpha, homes, Drawer.Machine, (state) => state.menu === "");
+    expect([world.launcher.infos, world.launcher.opened]).toEqual([["org.fixture.clock"], []]);
 
-    await holdClock();
-    await selectAction("Add to Home");
+    await homes.runPromise(actInApps(route1, false, { type: "openMenu", app: clockKey, open: true, listed: [clockKey] }));
+    await until(alpha, homes, Drawer.Machine, (state) => state.menu === clockKey);
+    await homes.runPromise(chooseApp(clockKey, "Pin", route1, false));
     await until(alpha, homes, Home.Machine, (state) => state.tiles.save.outcome === "Confirmed");
     await until(alpha, alpha.runtime, Shell, (state) => !state.drawer);
-    expect(tiles()).toContain("app:org.fixture.clock/org.fixture.clock.Main");
-
-    await press("Apps");
-    await until(alpha, alpha.runtime, Shell, (state) => state.drawer);
-    await holdClock();
-    expect(action("On Home")?.getAttribute("aria-disabled")).toBe("true");
+    expect(tiles()).toContain(`app:${clockKey}`);
   });
 
   const agendaScene = (calendars: { id: string; name: string }[], events: { id: string; calendarId: string; title: string; startHour: number; endHour: number }[]) => {
@@ -447,21 +490,21 @@ describe("Home on a phone", () => {
     );
     const { alpha } = await open(world);
     const homes = home.runtime(alpha);
-    const agenda = () => document.querySelector<HTMLButtonElement>("button[aria-label^='Open calendar event:'], button[aria-label^='Open overdue reminder:']");
     const time = (offset: number) => new Date(day + offset * hour).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
 
     // spec/app/home/cards.md, "When Home shows and when Alpha comes back to the front, Home asks again for every calendar not read today that is not already being read"; spec/app/home/cards.md, "The card leads with an overdue reminder, then the item that begins first; of two alike, the first read"
     await until(alpha, homes, Cards.Machine, (c) => c.calendar.source === "Ready" && c.calendar.items.length === 2);
-    expect(agenda()?.getAttribute("aria-label")).toMatch(/^Open calendar event: Dentist,/);
+    expect(agendaHeard()).toMatch(/^\S+ \d+Dentist/);
     expect(agenda()?.textContent).toContain(`${time(9)} – `);
     expect(agenda()?.textContent).toContain(time(10));
 
     // spec/app/home/cards.md, "The agenda draws on both calendars and the reminders saved on the phone, leaving out a calendar Calendar hides and a reminder already done"
     await drawn(() => fromAreas.hidden([2]));
-    expect(agenda()?.getAttribute("aria-label")).toMatch(/^Open calendar event: Standup,/);
+    expect(agendaHeard()).toMatch(/^\S+ \d+Standup/);
     await drawn(() => fromAreas.reminders([{ due: day + 7 * hour, overdue: true, done: false, title: "Call the bank" }, { due: day, overdue: true, done: true, title: "Paid rent" }]));
     // spec/app/home/cards.md, "Under an overdue reminder the card also names the next item that is not overdue, so the reminder never hides it"
-    expect(agenda()?.textContent).toMatch(/^Overdue reminderCall the bank.*Standup/);
+    expect(agendaHeard()).toMatch(/^1 overdueCall the bank/);
+    expect(agenda()?.textContent).toMatch(/^Call the bank.*Standup/);
 
     // spec/app/home/cards.md, "The Telegram and Slack cards show unread and mention counts with up to two preview rows, marked not up to date when stale, and are not drawn when disconnected or with nothing unread"
     const bridge = alpha.runtime.runSync(MessagingBridge);
@@ -469,8 +512,8 @@ describe("Home on a phone", () => {
       bridge.publishHomeCard("Telegram", { connected: true, unread: 2, mentions: 1, rows: [{ title: "Alex", detail: "See you at 5" }], current: true });
       bridge.publishHomeCard("Slack", { connected: true, unread: 0, mentions: 0, rows: [{ title: "#design", detail: "Quiet" }], current: true });
     });
-    expect(Boolean(button("Open Telegram: Telegram · 2 unread · 1 @"))).toBe(true);
-    expect(Boolean(button("Open Slack: Slack · 0 unread"))).toBe(false);
+    expect(Boolean(button(/^Telegram, 2 unreadAlex1 @/))).toBe(true);
+    expect(Boolean(button(/^Slack, /))).toBe(false);
 
     // spec/app/home/cards.md, "A card opens its app: the agenda Calendar, Messages and Phone their own, mail Inbox, Telegram and Slack their own, the brief and Workflows Workflows; the agenda asks its calendar again if the last read did not succeed"
     await drawn(() => agenda()?.click());
@@ -497,12 +540,12 @@ describe("Home on a phone", () => {
   // spec/app/home/cards.md, "Story: See my day at a glance"
   it("See my day as it is where I am, west of UTC and east of it (spec/app/home/cards.md, \"Story: See my day at a glance\")", async () => {
     const hour = 3_600_000;
-    const agenda = () => document.querySelector<HTMLButtonElement>("button[aria-label^='Open calendar event:']");
     const dated = (at: number) => new Date(at).toLocaleDateString([], { weekday: "short", month: "short", day: "numeric" });
+    const marked = (at: number) => `${new Date(at).toLocaleDateString([], { weekday: "short" })} ${new Date(at).getDate()}`;
     // spec/app/home/cards.md, "Story: See my day at a glance": Home tells the day as it is where the owner is, west of UTC after its midnight as well as east of it. The agenda card heads its event with the owner's day and tells its time in the owner's zone, so the UTC day ("Mon, Nov 23" on Tuesday the 24th in Los Angeles) is never drawn. Each place is opened later than the last, as a restart keeps the day it last read.
     const zone = process.env.TZ;
     const day = 10 * 86_400_000;
-    const seenThere: Array<{ readonly card: string | undefined; readonly utcDay: boolean }> = [];
+    const seenThere: Array<{ readonly card: string; readonly utcDay: boolean }> = [];
     const wanted: string[][] = [];
     const allDay: string[] = [];
     /** A phone at `at` in time zone `where`, whose Work calendar holds `events`. */
@@ -521,8 +564,8 @@ describe("Home on a phone", () => {
         await drawn(() => undefined);
         const utcMidnight = Math.floor(at / 86_400_000) * 86_400_000;
         const utcDays = [dated(utcMidnight), new Date(utcMidnight).toLocaleDateString([], { weekday: "long", day: "numeric" })];
-        seenThere.push({ card: agenda()?.textContent ?? undefined, utcDay: dated(utcMidnight) !== dated(at) && utcDays.some((shown) => (document.body.textContent ?? "").includes(shown)) });
-        wanted.push(["Standup", dated(at + 2 * hour), new Date(at + 2 * hour).toLocaleTimeString([], { hour: "numeric", minute: "2-digit", timeZone: where })]);
+        seenThere.push({ card: agendaHeard(), utcDay: dated(utcMidnight) !== dated(at) && utcDays.some((shown) => (document.body.textContent ?? "").includes(shown)) });
+        wanted.push(["Standup", marked(at + 2 * hour), new Date(at + 2 * hour).toLocaleTimeString([], { hour: "numeric", minute: "2-digit", timeZone: where })]);
         await opened.close();
       }
       // spec/app/home/cards.md, "An item stays on the card until it ends: a timed item through its last minute, an all-day item until its day is over, an overdue reminder until it is handled": an all-day event is the owner's date, as v121 read it. In Tokyo at 06:00 on the 11th (UTC still the 10th) yesterday's all-day event has ended; in Los Angeles at 18:00 on the 11th (UTC already the 12th) today's has not.
@@ -535,16 +578,16 @@ describe("Home on a phone", () => {
         ]), only("home"));
         await until(opened.alpha, home.runtime(opened.alpha), Cards.Machine, (c) => c.calendar.source === "Ready" && c.calendar.items.length === 3);
         await drawn(() => undefined);
-        allDay.push(agenda()?.getAttribute("aria-label") ?? "");
+        allDay.push(agendaHeard());
         await opened.close();
       }
     } finally {
       if (zone === undefined) delete process.env.TZ;
       else process.env.TZ = zone;
     }
-    expect(seenThere.map(({ card, utcDay }, at) => [wanted[at]?.every((part) => card?.includes(part)) ?? false, utcDay])).toEqual(seenThere.map(() => [true, false]));
-    const owners = new Date(1970, 0, 11).toLocaleDateString([], { weekday: "short", month: "short", day: "numeric" });
-    expect(allDay).toEqual([`Open calendar event: Holiday, ${owners}, All day`, `Open calendar event: Holiday, ${owners}, All day`]);
+    expect(seenThere.map(({ card, utcDay }, at) => [wanted[at]?.every((part) => card.includes(part)) ?? false, utcDay])).toEqual(seenThere.map(() => [true, false]));
+    const owners = `${marked(new Date(1970, 0, 11).getTime())}HolidayAll day`;
+    expect(allDay.map((said) => said.slice(0, owners.length))).toEqual([owners, owners]);
   });
 
   it('Agenda advances once an event ends and a partial agent feed keeps prior titles (spec/app/home/cards.md, "An item stays on the card until it ends: a timed item through its last minute, an all-day item until its day is over, an overdue reminder until it is handled"; spec/app/home/cards.md, "An answer replaces what the calendar had; one whose access is off or has no account leaves nothing behind, and one that failed, could not reach it or ran out keeps what was read before, as not up to date")', async () => {
@@ -569,22 +612,21 @@ describe("Home on a phone", () => {
     ];
     const { alpha } = await open(world, only("home"));
     const homes = home.runtime(alpha);
-    const agenda = () => document.querySelector<HTMLButtonElement>("button[aria-label^='Open calendar event:'], button[aria-label^='Open overdue reminder:']");
     await until(alpha, homes, Cards.Machine, (c) => c.calendar.source === "Ready" && c.agent.source === "Ready");
-    expect(agenda()?.getAttribute("aria-label")).toMatch(/^Open calendar event: Dentist,/);
+    expect(agendaHeard()).toMatch(/^\S+ \d+Dentist/);
 
     await later(alpha, 2 * hour);
-    expect(agenda()?.getAttribute("aria-label")).toMatch(/^Open calendar event: Dentist,/);
+    expect(agendaHeard()).toMatch(/^\S+ \d+Dentist/);
     await later(alpha, 1);
-    await vi.waitFor(() => expect(agenda()?.getAttribute("aria-label")).toMatch(/^Open calendar event: Standup,/));
+    await vi.waitFor(() => expect(agendaHeard()).toMatch(/^\S+ \d+Standup/));
 
     await later(alpha, 1 * hour);
-    await vi.waitFor(() => expect(agenda()?.getAttribute("aria-label")).toMatch(/^Open calendar event: Holiday,/));
+    await vi.waitFor(() => expect(agendaHeard()).toMatch(/^\S+ \d+Holiday/));
 
     await later(alpha, holidayEnds - world.now - 1);
-    expect(agenda()?.getAttribute("aria-label")).toMatch(/^Open calendar event: Holiday,/);
+    expect(agendaHeard()).toMatch(/^\S+ \d+Holiday/);
     await later(alpha, 1);
-    await vi.waitFor(() => expect(agenda()?.getAttribute("aria-label")).toMatch(/^Open calendar event: Design Review,/));
+    await vi.waitFor(() => expect(agendaHeard()).toMatch(/^\S+ \d+Design Review/));
 
     world.calendar.feedState = "partial";
     world.calendar.events = [
@@ -592,7 +634,7 @@ describe("Home on a phone", () => {
     ];
     await later(alpha, 24 * hour);
     await until(alpha, homes, Cards.Machine, (c) => c.agent.source === "Unavailable");
-    expect(agenda()?.getAttribute("aria-label")).toMatch(/^Open calendar event: Design Review,/);
+    expect(agendaHeard()).toMatch(/^\S+ \d+Design Review/);
   });
 
   it('Inline drawer notice clears when the drawer closes or retrying succeeds (spec/app/home/index.md, "A notice shows as a toast on bare Home and in the edit bar while editing")', async () => {
@@ -601,17 +643,16 @@ describe("Home on a phone", () => {
     const { alpha } = await open(world, only("home"));
     const homes = home.runtime(alpha);
     await until(alpha, homes, Home.Machine, (h) => h.tiles.load.status === "Loaded");
-    await press("Apps");
+    await alpha.runtime.runPromise(Shell.use((shell) => shell.send({ type: "openDrawer", phone: true })));
     await until(alpha, homes, Home.Machine, (h) => h.installed.read.status === "Loaded");
-    await press("Open Clock org.fixture.clock");
+    const drawerRoute = (await alpha.runtime.runPromise(Shell.use((shell) => shell.get()))).route;
+    await homes.runPromise(actInApps(drawerRoute, false, { type: "openApp", app: "org.fixture.clock/org.fixture.clock.Main", now: 0 }));
     await until(alpha, homes, Home.Machine, (h) => h.handoff.attempt.outcome === "Refused");
-    expect(document.querySelector('[role="dialog"][aria-label="Apps"]')?.textContent).toContain("Couldn't open Clock.");
+    await vi.waitFor(() => expect(told.snapshot()).toMatchObject({ place: "InDrawer", notice: { tag: "TellNotOpened" } }));
 
     await hardware("back");
     await until(alpha, alpha.runtime, Shell, (s) => !s.drawer);
-    await press("Apps");
-    await until(alpha, alpha.runtime, Shell, (s) => s.drawer);
-    expect(document.querySelector('[role="dialog"][aria-label="Apps"]')?.textContent).not.toContain("Couldn't open Clock.");
+    await vi.waitFor(() => expect(told.snapshot()).toBeUndefined());
   });
 
   // spec/app/home/cards.md, "Story: The other cards"; spec/app/home/cards.md, "Story: Open my day from a card"
@@ -624,7 +665,7 @@ describe("Home on a phone", () => {
     await until(alpha, home.runtime(alpha), Home.Machine, (h) => h.tiles.load.status === "Loaded");
     await until(alpha, alpha.runtime, Shell, (s) => s.image);
     const card = (title: string) => [...document.querySelectorAll<HTMLButtonElement>("section[aria-label='Your day'] > button")]
-      .find((found) => found.textContent?.startsWith(title) || found.getAttribute("aria-label")?.startsWith(`Open ${title}`));
+      .find((found) => found.textContent?.startsWith(title) || heard(found).startsWith(title));
     const pressCard = (title: string) => drawn(() => {
       const found = card(title);
       if (!found || found.disabled) throw new Error(`Home card unavailable: ${title}`);
@@ -642,31 +683,31 @@ describe("Home on a phone", () => {
       fromAreas.phone([]);
       fromAreas.mail(mail);
     });
-    expect([card("Messages") !== undefined, card("Phone") !== undefined, card("4 unread")?.textContent]).toEqual([true, false, expect.stringMatching(/Not up to date/)]);
+    expect([card("Messages") !== undefined, card("Phone") !== undefined, card("Inbox")?.textContent]).toEqual([true, false, expect.stringMatching(/Not up to date/)]);
 
     // spec/app/home/cards.md, "The Workflows card shows the first two enabled rows and how many more, marked when they are not current, stale or partly unavailable, and is not drawn without a row"; spec/app/home/cards.md, "The brief card shows the brief kept for Home, or that its run failed, and is not drawn without one"
     await drawn(() => {
       fromAreas.flows({ rows: [{ title: "Morning brief", detail: "Daily" }, { title: "Inbox sweep", detail: "Hourly" }, { title: "Rent", detail: "Monthly" }], freshness: "SomeUnavailable" });
       fromAreas.brief({ outcome: "RunFailed", at: 7 * 3_600_000 });
     });
-    expect(card("Morning brief")?.textContent).toBe("Morning briefInbox sweepSome unavailable");
+    expect(card("Morning brief")?.textContent).toBe("Morning briefSome unavailableInbox sweep");
 
     // spec/app/home/cards.md, "The row holds the agenda, Messages, Phone, Workflows, mail, Telegram, Slack and brief cards in that order, each only when drawn, and is not drawn when none is"
-    expect([...document.querySelectorAll("section[aria-label='Your day'] > button")].map((found) => ["Messages", "Morning brief", "4 unread", "Latest brief"].find((title) => found.textContent?.startsWith(title) || found.getAttribute("aria-label")?.startsWith(`Open ${title}`)))).toEqual(["Messages", "Morning brief", "4 unread", "Latest brief"]);
+    expect([...document.querySelectorAll("section[aria-label='Your day'] > button")].map((found) => ["Messages", "Morning brief", "Inbox", "Latest brief"].find((title) => found.textContent?.startsWith(title) || heard(found).startsWith(title)))).toEqual(["Messages", "Morning brief", "Inbox", "Latest brief"]);
 
     await drawn(() => { fromAreas.messages([]); fromAreas.mail({ connected: false, unread: 0, rows: [], current: false }); fromAreas.flows({ rows: [], freshness: "UpToDate" }); fromAreas.brief(undefined); });
     expect(document.querySelector("section[aria-label='Your day']")).toBeNull();
 
     // spec/app/home/cards.md, "A card opens its app: the agenda Calendar, Messages and Phone their own, mail Inbox, Telegram and Slack their own, the brief and Workflows Workflows; the agenda asks its calendar again if the last read did not succeed"
     await drawn(() => fromAreas.mail(mail));
-    await pressCard("4 unread");
+    await pressCard("Inbox");
     await showing("Inbox");
 
-    // spec/app/digests/index.md, "Home shows the newest kept result of the owner that ran, finished or failed, through a restart; a result that did not run never replaces it, and a page of another owner never reaches it"
+    // spec/app/digests/index.md, "Android supplies one verified view of retained results and background checks"
     await keepDigests(alpha, digestScope({ agentId: world.notes.owner, identityId: world.notes.ownerIdentity }), [digestResult(1, "failed", "The morning brief could not run.")]);
     await hardware("home");
     await showing();
-    await vi.waitFor(() => expect(card("Latest brief")?.textContent).toMatch(/The morning brief could not run\..*Failed/), { timeout: 5_000 });
+    await vi.waitFor(() => expect(card("Latest brief")?.textContent).toMatch(/Failed.*The morning brief could not run\./), { timeout: 5_000 });
     await pressCard("Latest brief");
     await showing("Workflows");
   });
@@ -709,12 +750,13 @@ describe("Home on a phone", () => {
 
     const started = native.manualLeases.length;
     native.incoming = [initial, missed, refreshed];
-    await press("Refresh digests");
+    await later(alpha, 30_000);
     await vi.waitFor(() => expect(results()).toHaveLength(3), { timeout: 5_000 });
     expect(native.manualLeases.slice(started)).toEqual([native.snapshot.lease]);
 
+    const refreshedLabel = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" }).format(Date.parse(refreshed.scheduledAt));
     await drawn(() => {
-      const row = results().find((item) => item.textContent?.includes(new Date(refreshed.scheduledAt).toLocaleString()));
+      const row = results().find((item) => item.textContent?.includes(refreshedLabel));
       if (row === undefined) throw new Error("Refreshed digest unavailable");
       row.click();
     });
@@ -761,7 +803,7 @@ describe("Home on a phone", () => {
 
     // spec/app/home/index.md, "Once the saved tiles are read, the phone's apps are read if Home holds an installed app, and a record that could not be read is told"
     await until(alpha, homes, Home.Machine, (h) => h.installed.read.status === "Loaded");
-    expect([tiles(), Boolean(button("Apps"))]).toEqual([["view:Notes", "app:org.fixture.clock/org.fixture.clock.Main"], true]);
+    expect([tiles(), Boolean(button("Apps"))]).toEqual([["view:Notes", "app:org.fixture.clock/org.fixture.clock.Main"], false]);
 
     // spec/app/home/index.md, "Only an app in the last reading is opened, never while Home is being edited"
     await drawn(() => tileButton("app:org.fixture.clock/org.fixture.clock.Main")?.click());
@@ -836,7 +878,7 @@ describe("Home on a phone", () => {
 });
 
 describe("Home in a browser", () => {
-  // spec/app/digests/index.md, "Home shows the newest kept result of the owner that ran, finished or failed, through a restart; a result that did not run never replaces it, and a page of another owner never reaches it"
+  // spec/app/digests/index.md, "Android supplies one verified view of retained results and background checks"
   it("Shows the current owner's retained brief after restart (spec/app/digests/index.md, \"Story: Receive results without losing or repeating one\")", async () => {
     const world = scene();
     const setup = await open(world);

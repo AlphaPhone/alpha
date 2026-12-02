@@ -3,6 +3,9 @@ import { cn, focusRing } from "./cn.ts";
 /** Leave the last scrolling content clear of Ask Alpha and the bottom system inset. */
 export const dockClearance = "pb-[calc(--spacing(4)+max(var(--alpha-dock-overlap,5.75rem),var(--alpha-safe-bottom,env(safe-area-inset-bottom,0px))))] scroll-pb-[calc(--spacing(4)+max(var(--alpha-dock-overlap,5.75rem),var(--alpha-safe-bottom,env(safe-area-inset-bottom,0px))))]";
 
+/** Leave the last scrolling content of a page that covers Ask Alpha clear of the bottom system inset alone. */
+export const safeBottomClearance = "pb-[calc(--spacing(6)+var(--alpha-safe-bottom,env(safe-area-inset-bottom,0px)))] scroll-pb-[calc(--spacing(6)+var(--alpha-safe-bottom,env(safe-area-inset-bottom,0px)))]";
+
 /** The look of a field a person types or chooses in: filled, as develop's are; a single-line one is 48px, as tall as a `Button`. */
 export const field = cn(
   "w-full rounded-lg border border-transparent bg-secondary px-3.5 text-md text-foreground placeholder:text-muted-foreground disabled:cursor-not-allowed disabled:opacity-50 aria-invalid:border-destructive",
@@ -32,7 +35,7 @@ export const dialogPanel = cn("fixed inset-x-4 bottom-30 z-dialog mx-auto flex m
 export const aboveDock = "in-[body:has([data-alpha-assistant-host]:not([hidden])>[data-alpha-detent])]:bottom-27";
 
 /** The panel of a sheet: it rises from the foot of the dimmed page with rounded top corners; add `aboveDock` to stop it above Ask Alpha. */
-export const sheetPanel = cn("fixed inset-x-0 bottom-0 z-sheet mx-auto flex max-h-[min(85dvh,calc(100dvh_-_--spacing(35)))] max-w-xl flex-col rounded-t-sheet outline-none motion-safe:animate-rise");
+export const sheetPanel = cn("fixed inset-x-0 bottom-0 z-sheet mx-auto flex max-h-[min(85dvh,calc(var(--alpha-viewport-height,100dvh)_-_var(--alpha-safe-top,0px)_-_--spacing(35)))] max-w-xl flex-col rounded-t-sheet outline-none motion-safe:animate-rise");
 
 /** The grab handle at the top of a sheet, drawn before its content so it adds nothing to the content's layout; decorative. */
 export const sheetHandle = cn("before:absolute before:top-3 before:left-1/2 before:h-1 before:w-10 before:-translate-x-1/2 before:rounded-full before:bg-muted-foreground/40");

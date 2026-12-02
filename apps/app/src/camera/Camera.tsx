@@ -3,7 +3,7 @@ import { Button, cn, focusRing, pageMark } from "@repo/ui";
 import { Camera as CameraIcon, ChevronLeft, MicOff, SwitchCamera, Video, Zap, ZapOff } from "lucide-react";
 import { useCallback, useRef, useState, useSyncExternalStore, type PointerEvent } from "react";
 import type { Camera as Visit, Event, Lens, Mode, Said } from "../../gen/app__camera.ts";
-import { chosenLens, ready, recording } from "../../gen/app__camera.ts";
+import { chosenLens, maxZoom, minZoom, oneTime, ready, recording } from "../../gen/app__camera.ts";
 import { useMachine } from "../../gen/app__camera.react.ts";
 import type { Clock as Reading, Film } from "../../gen/app__camera__recording.ts";
 import { nearLimit, remaining, timer as elapsedClock } from "../../gen/app__camera__recording.ts";
@@ -25,7 +25,7 @@ type Fire = (event: Event) => void;
 
 /** The zoom chips: the level in tenths and its fixed label; only 1 carries the ×. */
 const stops = [[5, ".5"], [10, "1×"], [20, "2"], [50, "5"]] as const;
-const notices = { Quiet: "", NotTaken: "Not saved", NothingRecorded: "Not saved", NotSaved: "Save unconfirmed", LightUnchanged: "Camera light did not change" } satisfies Record<Said, string>;
+const notices = { Quiet: "", NotTaken: "Not saved", NothingRecorded: "Not saved", NotSaved: "Save unconfirmed", LightUnchanged: "Light unchanged" } satisfies Record<Said, string>;
 
 /**
  * Camera's portrait bands, as Alpha's earlier build placed them on a 915px screen: header 0 to 52, viewfinder from 96,
@@ -70,9 +70,13 @@ function cameraShell(shell: Shell | undefined) {
   };
 }
 
-function Viewfinder({ state, native, sheet, zoom, clamp, focusAt, bind }: {
+/** Solid-black 1x1 PNG data URI preventing WebView's default play-icon video poster before a live frame renders. */
+const blackVideoPoster = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+
+function Viewfinder({ state, native, nativePreview, sheet, zoom, clamp, focusAt, bind }: {
   state: Visit;
   native: boolean;
+  nativePreview: boolean;
   sheet: boolean;
   zoom: (tenths: number) => number;
   /** The zoom the lens can take nearest to `tenths`, which a pinch shows while the fingers move. */
@@ -115,7 +119,7 @@ function Viewfinder({ state, native, sheet, zoom, clamp, focusAt, bind }: {
     const start = pinchRef.current;
     if (!start || start.distance <= 0 || pointersRef.current.size !== 2) return;
     const level = clamp(Math.round(start.zoom * spread() / start.distance));
-    if (native) {
+    if (nativePreview) {
       zoom(level);
       return;
     }
@@ -127,7 +131,7 @@ function Viewfinder({ state, native, sheet, zoom, clamp, focusAt, bind }: {
     const pinch = pinchRef.current;
     if (pointersRef.current.size >= 2 || pinch === undefined) return;
     pinchRef.current = undefined;
-    if (native) return;
+    if (nativePreview) return;
     const applied = zoom(pinch.level);
     if (videoRef.current) videoRef.current.style.scale = previewScale(state.lens, applied);
   }
@@ -176,9 +180,10 @@ function Viewfinder({ state, native, sheet, zoom, clamp, focusAt, bind }: {
         autoPlay
         muted
         playsInline
+        poster={blackVideoPoster}
         aria-hidden
-        className={cn("pointer-events-none absolute inset-0 size-full object-cover", native && "invisible")}
-        style={native ? undefined : { scale: previewScale(state.lens, state.zoom) }}
+        className={cn("pointer-events-none absolute inset-0 size-full object-cover", (nativePreview || !ready(state)) && "invisible")}
+        style={nativePreview ? undefined : { scale: previewScale(state.lens, state.zoom) }}
       />
       <span aria-hidden className="pointer-events-none absolute top-1/2 -left-[4%] block aspect-3/4 w-[108%] -translate-y-1/2" />
       {state.focus > 0 && target !== undefined && target.preview === state.preview && (
@@ -239,7 +244,7 @@ function ZoomStops({ state, lens, top, zoom, can, hidden }: { state: Visit; lens
   if (hidden || !ready(state) || enabled.length < 2) return null;
   const nearest = enabled.reduce((a, b) => Math.abs(a[0] - state.zoom) < Math.abs(b[0] - state.zoom) ? a : b);
   return (
-    <div role="group" aria-label="Zoom" data-alpha-camera="zoom" className={cn("pointer-events-none absolute inset-x-0 z-10 flex h-11 items-center justify-center landscape:top-auto landscape:bottom-15", top, railed)}>
+    <div role="group" aria-label="Zoom" data-alpha-camera="zoom" className={cn("pointer-events-none absolute inset-x-0 z-10 flex h-11 items-center justify-center landscape:top-auto landscape:bottom-[calc(var(--alpha-dock-clearance,0px)+--spacing(15))]", top, railed)}>
       {enabled.map(([level, label]) => (
         <button
           key={level}
@@ -285,7 +290,14 @@ export function Camera({ runtime, alpha }: Shown<Runtime>) {
     void runtime.runPromiseExit(Effect.flatMap(CameraAssets, (assets) => assets.bind(video)));
     return () => { void runtime.runPromiseExit(Effect.flatMap(CameraAssets, (assets) => assets.bind(null))); };
   }, [runtime]);
-  if (!state) return null;
+  if (!state) return (
+    <section
+      aria-label="Camera"
+      data-alpha-camera-root=""
+      // eslint-disable-next-line better-tailwindcss/no-unknown-classes -- design.md, "Dark": Camera keeps a dark viewfinder and controls in both themes, as in develop
+      className="dark relative isolate min-h-0 flex-1 overflow-hidden bg-background text-foreground"
+    />
+  );
 
   const port = runtime.runSync(CameraPort);
   const assets = runtime.runSync(CameraAssets);
@@ -299,7 +311,7 @@ export function Camera({ runtime, alpha }: Shown<Runtime>) {
   const native = port.nativePreview && state.phase === "Ready";
   const sheet = shell?.sheet === true;
   const band = bands(sheet);
-  const clampZoom = (level: number) => Math.min(Math.min(100, lens?.maximum ?? 10), Math.max(Math.max(5, lens?.minimum ?? 10), level));
+  const clampZoom = (level: number) => Math.min(Math.min(maxZoom, lens?.maximum ?? oneTime), Math.max(Math.max(minZoom, lens?.minimum ?? oneTime), level));
   const currentZoom = (level: number) => {
     const event = { type: "zoomTo", level: clampZoom(level) } satisfies Event;
     if (event.level === state.zoom || !can(event)) return state.zoom;
@@ -337,6 +349,7 @@ export function Camera({ runtime, alpha }: Shown<Runtime>) {
       <Viewfinder
         state={state}
         native={native}
+        nativePreview={port.nativePreview}
         sheet={sheet}
         bind={bind}
         zoom={currentZoom}
@@ -370,9 +383,9 @@ export function Camera({ runtime, alpha }: Shown<Runtime>) {
       <ZoomStops state={state} lens={lens} top={band.zoom} zoom={currentZoom} can={can} hidden={overlayShown} />
       <Access state={state} present={port.present} native={port.nativePreview} can={can} fire={fire} takeSilent={() => fire({ type: "startRecording", sound: false })} />
       {active && state.agent.stage === "Asked" && (
-        <section aria-label="Camera request" className={cn("absolute inset-x-4 z-20 mx-auto flex max-w-md -translate-y-full flex-col gap-3 rounded-tile bg-secondary p-4 text-secondary-foreground landscape:top-auto landscape:right-37 landscape:bottom-28 landscape:translate-y-0", band.zoom)}>
+        <section aria-label="Camera request" className={cn("absolute inset-x-4 z-20 mx-auto flex max-w-md -translate-y-full flex-col gap-3 rounded-tile bg-secondary p-4 text-secondary-foreground landscape:top-auto landscape:right-37 landscape:bottom-[calc(var(--alpha-dock-clearance,0px)+--spacing(28))] landscape:translate-y-0", band.zoom)}>
           <strong>Take a photo for Alpha?</strong>
-          {state.requestedLens !== "AsShown" && <span className="text-sm text-muted-foreground">{chosenLens(state) === "Front" ? "Front camera requested" : "Back camera requested"}</span>}
+          {state.requestedLens !== "AsShown" && <span className="text-sm text-muted-foreground">{chosenLens(state) === "Front" ? "Front camera" : "Back camera"}</span>}
           <div className="flex flex-wrap justify-end gap-2">
             <Button variant="ghost" size="sm" disabled={!can({ type: "agentDecline" })} onClick={() => fire({ type: "agentDecline" })}>Decline</Button>
             <Button size="sm" disabled={!can({ type: "agentApprove" })} onClick={() => void runtime.runPromiseExit(approveCapture())}>Take photo</Button>
@@ -381,7 +394,7 @@ export function Camera({ runtime, alpha }: Shown<Runtime>) {
       )}
 
       {!inProgress && (
-        <div role="group" aria-label="Camera mode" data-alpha-camera="modes" className={cn("absolute inset-x-0 z-10 flex h-11 items-center justify-center gap-2 landscape:top-auto landscape:bottom-2", band.modes, railed)}>
+        <div role="group" aria-label="Camera mode" data-alpha-camera="modes" className={cn("absolute inset-x-0 z-10 flex h-11 items-center justify-center gap-2 landscape:top-auto landscape:bottom-[calc(var(--alpha-dock-clearance,0px)+--spacing(2))]", band.modes, railed)}>
           {(["Video", "Photo"] satisfies Mode[]).map((mode) => (
             <button
               key={mode}
@@ -398,7 +411,7 @@ export function Camera({ runtime, alpha }: Shown<Runtime>) {
         </div>
       )}
 
-      <div data-alpha-camera="capture" className={cn("absolute inset-x-0 z-10 flex h-22.5 items-center justify-between px-11 landscape:top-13 landscape:bottom-0 landscape:left-auto landscape:h-auto landscape:w-33 landscape:flex-col-reverse landscape:px-0 landscape:py-2", band.capture)}>
+      <div data-alpha-camera="capture" className={cn("absolute inset-x-0 z-10 flex h-22.5 items-center justify-between px-11 landscape:top-13 landscape:bottom-(--alpha-dock-clearance,0px) landscape:left-auto landscape:h-auto landscape:w-33 landscape:flex-col-reverse landscape:px-0 landscape:py-2", band.capture)}>
         {last && can({ type: "openLast" }) ? (
           <LastCapture id={state.last} media={last} thumbnails={assets.thumbnails} open={() => fire({ type: "openLast" })} />
         ) : <span aria-hidden className="size-13" />}
@@ -410,7 +423,10 @@ export function Camera({ runtime, alpha }: Shown<Runtime>) {
           onClick={click}
           className={cn("flex size-20 shrink-0 items-center justify-center rounded-full ring-4 ring-foreground ring-inset", focusRing)}
         >
-          <span aria-hidden className={cn("size-15.5 transition-[scale,border-radius,background-color] duration-base ease-standard motion-reduce:transition-none", inProgress ? "scale-[calc(7.5/15.5)] rounded-[calc(var(--radius-frame)*15.5/7.5)] bg-record-shutter" : cn("rounded-full", video ? "bg-record-shutter" : "bg-foreground"))} />
+          <span
+            aria-hidden
+            // eslint-disable-next-line better-tailwindcss/no-restricted-classes -- the stop square is the full-size dot scaled down on the compositor, so its corner is rounded-frame scaled up by the same ratio
+            className={cn("size-15.5 transition-[scale,border-radius,background-color] duration-base ease-standard motion-reduce:transition-none", inProgress ? "scale-[calc(7.5/15.5)] rounded-[calc(var(--radius-frame)*15.5/7.5)] bg-record-shutter" : cn("rounded-full", video ? "bg-record-shutter" : "bg-foreground"))} />
         </button>
         <span aria-hidden className="size-13" />
       </div>

@@ -1,5 +1,5 @@
 // spec/app/home/cards.md, "Story: The agenda card"; spec/app/home/cards.md, "Story: The other cards"; spec/app/home/cards.md, "Story: Open my day from a card"
-import { HomeAgendaCard, type HomeAgendaItem, type HomeAgendaNext, HomeBriefCard, HomeCallsCard, HomeMailCard, HomeWorkflowsCard, dateFormat } from "@repo/ui";
+import { HomeAgendaCard, type HomeAgendaItem, type HomeAgendaMark, type HomeAgendaNext, HomeBriefCard, HomeCallsCard, type HomeCardMeta, HomeMailCard, HomeWorkflowsCard, dateFormat } from "@repo/ui";
 import type { ManagedRuntime } from "effect";
 import { type ReactNode, useMemo } from "react";
 import * as Cards from "../../gen/app__home__cards.ts";
@@ -14,13 +14,14 @@ import { shortWhen } from "../comms/index.vibe";
 import type { Resident } from "../runtime/ui.tsx";
 import { useStore, useTimed } from "../runtime/ui.tsx";
 import { untimed } from "../runtime/index.vibe";
-import { fromAreas, latestTime, named, openRoutedCard, others } from "./cards.vibe";
+import { fromAreas, latestTime, type MailStatus, named, openRoutedCard, others } from "./cards.vibe";
 import { messagingStateOf, renderMessagingCard } from "./MessagingCards.tsx";
 
 const where: Readonly<Record<Cards.Origin, string>> = { PhoneCalendar: "Calendar", AgentCalendar: "Alpha", Reminder: "Reminder" };
 
 const clockFormat = dateFormat({ hour: "numeric", minute: "2-digit" });
 const dayFormat = dateFormat({ weekday: "short", month: "short", day: "numeric" });
+const weekdayFormat = dateFormat({ weekday: "short" });
 const clock = (at: number) => clockFormat.format(at);
 const day = (at: number) => dayFormat.format(at);
 const startOfDay = (at: number) => new Date(at).setHours(0, 0, 0, 0);
@@ -47,12 +48,41 @@ function following(item: Cards.Item, now: number): HomeAgendaNext {
   return { text: `Next: ${titleOf(item)} ${time}`, source: where[item.origin] };
 }
 
+/** The day an item begins, as the agenda card's icon shows it. */
+function dayMark(at: number): HomeAgendaMark {
+  return { kind: "Day", weekday: weekdayFormat.format(at), day: String(new Date(at).getDate()) };
+}
+
+/** What the mail card shows of Inbox's status: when beside the first message, an exception under them, and all of it in words. */
+function mailShown(status: MailStatus, notUpdated: boolean): { readonly meta?: HomeCardMeta; readonly foot?: string; readonly said: string } {
+  const tone = notUpdated ? "warn" : "quiet";
+  switch (status.kind) {
+    case "Quiet":
+      return notUpdated ? { meta: { text: "Not up to date", tone }, said: "Not up to date" } : { said: "" };
+    case "Updating":
+      return { meta: { text: "Updating…", tone: "quiet" }, said: "Updating email…" };
+    case "Failed": {
+      const foot = `Open to retry${status.read ? ` · last updated ${status.read}` : ""}`;
+      return { foot, said: foot };
+    }
+    case "Read":
+      return {
+        meta: { text: status.read || status.source, tone },
+        said: [status.source, status.read ? `Updated ${status.read}` : ""].filter(Boolean).join(" · "),
+      };
+    default: {
+      const _exhaustive: never = status;
+      return _exhaustive;
+    }
+  }
+}
+
 /** Why the lead item may not be up to date: its calendar's last read failed, or it was read on an earlier day. */
 function readLineOf(state: Cards.Cards, item: Cards.Item, now: number): string {
   const feeds = item.origin === "PhoneCalendar" ? [state.calendar] : item.origin === "AgentCalendar" ? [state.agent] : [state.calendar, state.agent];
   const behind = feeds.find((feed) => feed.source !== "Unanswered" && (feed.source !== "Ready" || feed.day < state.today));
   if (behind === undefined) return "";
-  return behind.source === "Ready" ? `Not updated since ${whenLabel(behind.since, now)}` : "Open Calendar to retry";
+  return behind.source === "Ready" ? `Updated ${whenLabel(behind.since, now)}` : "Not up to date";
 }
 
 /** Home's day cards: the row, and whether the row's place above the tiles is known yet. */
@@ -102,15 +132,12 @@ export function useDayCards(runtime: ManagedRuntime.ManagedRuntime<Machine | Hom
         const lead = shown(first, now);
         const next = first.overdue ? Cards.following(items, now)[0] : undefined;
         const overdueCount = items.filter((item) => item.overdue).length;
-        const heading = first.overdue ? (overdueCount > 1 ? `${overdueCount} overdue reminders` : "Overdue reminder") : day(first.begin);
         const readLine = !first.overdue && Cards.agendaCard(state, now, told) === "NotUpdated" ? readLineOf(state, first, now) || "Not up to date" : undefined;
         return (
           <HomeAgendaCard
             key="agenda"
-            heading={heading}
+            mark={first.overdue ? { kind: "Overdue", count: overdueCount } : dayMark(first.begin)}
             origin={first.overdue ? undefined : where[first.origin]}
-            aria-label={first.overdue ? `Open overdue reminder: ${lead.title}, ${lead.when}` : `Open calendar event: ${lead.title}, ${heading}, ${lead.when}`}
-            aria-description={readLine}
             item={lead}
             next={next && following(next, now)}
             readLine={readLine}
@@ -119,31 +146,38 @@ export function useDayCards(runtime: ManagedRuntime.ManagedRuntime<Machine | Hom
         );
       },
       MessagesCard: () => (
-        <HomeCallsCard key="messages" app="Messages" aria-label={`Open Messages, ${given.waiting.messages || told.messages.length} unread`}
-          summary={String(given.waiting.messages || told.messages.length)} status={given.waiting.messagesAt > 0 ? shortWhen(given.waiting.messagesAt, latest) : ""}
+        <HomeCallsCard key="messages" app="Messages"
+          count={given.waiting.messages || told.messages.length} status={given.waiting.messagesAt > 0 ? shortWhen(given.waiting.messagesAt, latest) : ""}
           lines={told.messages} disabled={open("MessagesCard").disabled} onClick={beside ? undefined : () => {
             if (!can({ type: "openCard", kind: "MessagesCard", now })) return;
             void send({ type: "openCard", kind: "MessagesCard", now: untimed }).then(() => runtime.runPromise(openUnread()));
           }} />
       ),
       PhoneCard: () => (
-        <HomeCallsCard key="phone" app="Phone" aria-label={given.waiting.phoneSaid ? `Open Phone, ${given.waiting.phoneSaid}` : "Open Phone"}
-          summary={String(given.waiting.phone || told.phone.length)} status={given.waiting.phoneAt > 0 ? shortWhen(given.waiting.phoneAt, latest) : ""}
+        <HomeCallsCard key="phone" app="Phone" said={given.waiting.phoneSaid}
+          count={given.waiting.phone || told.phone.length} status={given.waiting.phoneAt > 0 ? shortWhen(given.waiting.phoneAt, latest) : ""}
           lines={told.phone} disabled={open("PhoneCard").disabled} onClick={beside ? undefined : () => {
             if (!can({ type: "openCard", kind: "PhoneCard", now })) return;
             void send({ type: "openCard", kind: "PhoneCard", now: untimed }).then(() => runtime.runPromise(openCalls()));
           }} />
       ),
-      MailCard: () => <HomeMailCard key="mail" aria-label={`Open Inbox, ${told.mail.unread}${given.mailMore ? "+" : ""} unread`} unread={told.mail.unread} more={given.mailMore} lines={told.mail.rows} status={given.mailStatus || (Cards.mailCard(told.mail) === "NotUpdated" ? "Not up to date" : "")} {...open("MailCard")} />,
+      MailCard: () => {
+        const { meta, foot, said } = mailShown(given.mailStatus, Cards.mailCard(told.mail) === "NotUpdated");
+        return (
+          <HomeMailCard key="mail" aria-description={said || undefined}
+            unread={told.mail.unread} more={given.mailMore} lines={told.mail.rows} meta={meta} foot={foot} {...open("MailCard")} />
+        );
+      },
       TelegramCard: () => renderMessagingCard("Telegram", "TelegramCard", messaging.cards.Telegram, open("TelegramCard")),
       SlackCard: () => renderMessagingCard("Slack", "SlackCard", messaging.cards.Slack, open("SlackCard")),
       BriefOfToday: () => given.brief && (
         <HomeBriefCard key="brief" outcome={given.brief.outcome} summary={given.brief.summary}
-          status={`Your agent · ${given.brief.outcome === "Finished" ? "Ran" : "Failed"} ${whenLabel(given.brief.at, latest)}`} {...open("BriefOfToday")} />
+          status={`${given.brief.outcome === "Finished" ? "Ran" : "Failed"} ${whenLabel(given.brief.at, latest)}`} {...open("BriefOfToday")} />
       ),
       WorkflowsCard: () => <HomeWorkflowsCard key="workflows" lines={Cards.flowRows(told.flows)} more={Cards.moreFlows(told.flows)} freshness={told.flows.freshness} {...open("WorkflowsCard")} />,
     };
     const cards = Cards.row(state, now, told).map((kind) => drawn[kind]());
     return { cards, settled: answered || cards.some(Boolean) };
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- titles is the version of the store titleOf reads, so the row is built again when a title changes
   }, [runtime, state, shell, beside, titles, given, messaging, now, can, send]);
 }

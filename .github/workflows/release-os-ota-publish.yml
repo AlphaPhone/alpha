@@ -1,0 +1,123 @@
+name: release-os-ota-publish
+run-name: Publish OS update ${{ inputs.asset_name }}
+
+# spec/release/os.md, "Story: Publish a signed OS update". The release owner dispatches this on main
+# with the reviewed commit and private GCS coordinates of a signed OS OTA archive produced by
+# release-os-ota-signing.yml. The workflow downloads the signed archive at its exact generation,
+# verifies its SHA-256 and enrolled releasekey signature, generates alpha-os-update.json, uploads
+# the immutable archive to os-pilot, verifies anonymous download within UpdateChannel's 3-redirect
+# limit, advances alpha-os-update.json, and checks live channel health.
+on:
+  workflow_dispatch:
+    inputs:
+      workflow_commit:
+        description: The exact reviewed commit on main
+        required: true
+        type: string
+      signed_ota_object:
+        description: Private GCS object path (signed/os-ota/<sha256>/<hex32>/ota.zip)
+        required: true
+        type: string
+      signed_ota_generation:
+        description: Exact private GCS object generation
+        required: true
+        type: string
+      signed_ota_sha256:
+        description: Expected SHA-256 of the signed ota.zip
+        required: true
+        type: string
+      asset_name:
+        description: Immutable GitHub release asset filename (e.g. alpha-os-20261128-1.zip)
+        required: true
+        type: string
+
+permissions: {}
+
+concurrency:
+  group: release-os-ota-publish
+  cancel-in-progress: false
+
+env:
+  TURBO_TELEMETRY_DISABLED: "1"
+  STORAGE: https://storage.googleapis.com
+  OS_BUCKET: alpha-aosp-lab-20261024-private-apks
+
+jobs:
+  publish:
+    if: github.repository_id == '1396333361' && github.ref == 'refs/heads/main' && inputs.workflow_commit == github.sha
+    runs-on: ubuntu-24.04
+    environment: release
+    timeout-minutes: 90
+    permissions:
+      contents: write
+      id-token: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+        with:
+          job: release-os-ota-publish
+          verification: "false"
+      - name: Prepare the publish workspace
+        run: |
+          set -euo pipefail
+          if [ "$(df --output=avail -B1 "$RUNNER_TEMP" | tail -1)" -lt $((45 * 1024 * 1024 * 1024)) ]; then
+            sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/share/boost /opt/hostedtoolcache/CodeQL
+          fi
+          test "$(df --output=avail -B1 "$RUNNER_TEMP" | tail -1)" -ge $((45 * 1024 * 1024 * 1024))
+      - name: Prepare the pinned Eliza packages
+        run: pnpm eliza
+      - id: storage_auth
+        uses: google-github-actions/auth@v3
+        with:
+          project_id: alpha-aosp-lab-20261024
+          workload_identity_provider: projects/484320254111/locations/global/workloadIdentityPools/alpha-github-release/providers/github
+          service_account: alpha-release-artifacts@alpha-aosp-lab-20261024.iam.gserviceaccount.com
+          token_format: access_token
+          access_token_lifetime: 3600s
+          access_token_scopes: https://www.googleapis.com/auth/devstorage.read_only
+          create_credentials_file: false
+          export_environment_variables: false
+      - name: Fetch the signed OS update from private storage at its exact generation
+        env:
+          TOKEN: ${{ steps.storage_auth.outputs.access_token }}
+          SIGNED_OBJECT: ${{ inputs.signed_ota_object }}
+          SIGNED_GENERATION: ${{ inputs.signed_ota_generation }}
+          SIGNED_SHA256: ${{ inputs.signed_ota_sha256 }}
+          ASSET_NAME: ${{ inputs.asset_name }}
+        run: |
+          set -euo pipefail
+          [[ "$SIGNED_OBJECT" =~ ^signed/os-ota/[0-9a-f]{64}/[0-9a-f]{32}/ota\.zip$ ]] || { echo "Invalid signed_ota_object" >&2; exit 1; }
+          [[ "$SIGNED_GENERATION" =~ ^[1-9][0-9]{0,24}$ ]] || { echo "Invalid signed_ota_generation" >&2; exit 1; }
+          [[ "$SIGNED_SHA256" =~ ^[0-9a-f]{64}$ ]] || { echo "Invalid signed_ota_sha256" >&2; exit 1; }
+          [[ "$ASSET_NAME" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,127}\.zip$ ]] || { echo "Invalid asset_name" >&2; exit 1; }
+          umask 077
+          work="$RUNNER_TEMP/os-publish"
+          mkdir -m 700 "$work"
+          printf 'OS_PUBLISH_WORK=%s\n' "$work" >> "$GITHUB_ENV"
+          encoded=$(node -p 'encodeURIComponent(process.argv[1])' "$SIGNED_OBJECT")
+          curl -fsS --proto '=https' --proto-redir '=https' --max-redirs 0 -H "Authorization: Bearer $TOKEN" -o "$work/ota.zip" \
+            "$STORAGE/storage/v1/b/$OS_BUCKET/o/$encoded?generation=$SIGNED_GENERATION&alt=media"
+          actual=$(sha256sum "$work/ota.zip" | cut -d ' ' -f 1)
+          test "$actual" = "$SIGNED_SHA256" || { echo "Signed OS archive SHA-256 mismatch: $actual != $SIGNED_SHA256" >&2; exit 1; }
+      - name: Generate manifest, publish immutable OS update and verify channel health
+        working-directory: apps/app
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ASSET_NAME: ${{ inputs.asset_name }}
+        run: |
+          set -euo pipefail
+          work="$OS_PUBLISH_WORK"
+          pnpm -s release os-manifest --ota "$work/ota.zip" --asset "$ASSET_NAME" --out "$work/alpha-os-update.json"
+          pnpm -s release os-publish --run "$work/os-run.json" --ota "$work/ota.zip" --manifest "$work/alpha-os-update.json" --execute
+          pnpm -s release os-status --run "$work/os-run.json" --manifest "$work/alpha-os-update.json"
+      - uses: actions/upload-artifact@v5
+        if: always()
+        with:
+          name: os-publish-ledger-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ env.OS_PUBLISH_WORK }}/os-run.json
+            ${{ env.OS_PUBLISH_WORK }}/alpha-os-update.json
+          retention-days: 90

@@ -1,336 +1,177 @@
 # Slack
 
-The owner's Slack user workspaces on Alpha: a multi-workspace registry and
-switcher with strict per-workspace isolation (`(workspace, credentialRev)`),
-channel, DM, MPIM and Mentions & Threads lists, workspace search, single-use
-cursor pagination, channel mute, credential-bound offline cache and Home
-attention. The rest of the area:
+The owner's Slack workspaces on the phone. The agent holds each account:
+eliza's `@elizaos/plugin-slack` signs it in, keeps it sealed under the
+agent's state, counts what is unread, raises notices and drafts what the
+agent would post, and its routes answer the phone (`spec/slack/` in
+eliza). The phone shows them through eliza's Slack client and screen
+machine (`@elizaos/plugin-slack-client`), in Alpha's look: the
+workspaces, the sections of conversations and a search of them, a
+conversation and its thread, the owner's own messages, a new direct
+message, and the drafts that wait for the owner's approval. This spec
+holds only what the phone decides beyond them.
 
-- [Authentication](./auth.md): scope consent, OAuth2 PKCE user tokens (`xoxp-`), bot-token rejection and per-workspace isolation
-- [Conversation](./conversation.md): channel/DM timeline, Thread drawer (`threadTs`), pagination, visible-only mark-read, edit, delete and reactions
-- [Composer](./composer.md): `(workspace, channel, threadTs)` drafts, owner vs Alpha provenance, undo, idempotent send and AP-16 split-stage drafts
-- [Agent integration](./agent.md): workspace-scoped reads, bounded privacy-gated ambient context, staged drafts and revision-bound approvals
-- [Notices](./notices.md): per-workspace watermarked sync, DM/mention/thread triggers, suppression, tap deep-links and per-workspace withdrawal
+## Story: Connect a Slack workspace from my phone
 
-## Story: Switch workspaces and browse Slack conversations with strict isolation
+> As the owner, I want to connect a Slack workspace by approving Alpha in
+> Slack in my phone's browser, and come back to it signed in.
 
-> As the owner, I want to switch between my connected Slack workspaces, browse
-> channels, DMs, mentions and threads, search inside the active workspace, page
-> older results once per cursor, and never see cached data from another or
-> revoked workspace.
+### The phone hands the agent only the return of the sign-in the agent started, and only one that carries a code
 
-### The list holds connected workspace links, active workspace selection, ticketed read, cursors, mute attempt, credential-bound cache and Home unread count
+The agent starts each sign-in and names its state. The standalone Slack
+build asks for its own return path. The launcher uses the default. The
+phone opens Slack's consent in the system browser through `AlphaSlackOAuth`
+and hands the agent the code with the state of the sign-in it is still
+waiting for. A matching denial or failure shows that sign-in failed.
+The screen offers to stop waiting and lets the owner connect again. A late
+browser return from an abandoned attempt starts no exchange. An exchange
+already sent to the agent can finish, and its late reply does not refresh
+the sign-in screen.
 
 ```quint
-import read as R from "../../kit/read"
-import attempt as A from "../../kit/attempt"
+pure def slackHandsBack(ticket: int, activeTicket: int, started: str, returned: str, code: str): bool =
+  ticket == activeTicket and started != "" and returned == started and code != ""
+pure def lawSlackHandsBackOnlyItsOwnSignIn(ticket: int, activeTicket: int, started: str, returned: str, code: str): bool =
+  slackHandsBack(ticket, activeTicket, started, returned, code) implies
+    (ticket == activeTicket and returned == started and started != "" and code != "")
+```
 
-type Section = AllConversations | UnreadConversations | MentionsAndThreads | Channels | DirectMessages
-type Failure = Fine | Offline | Revoked | Unreachable
-type ListAnswer =
-  | ListOk({ found: int, following: int, unread: int, mentions: int, now: int })
-  | ListErr({ failure: Failure })
-type WorkspaceLink = { workspace: int, credentialRev: int }
-type Selection = { workspace: int, section: Section, query: str }
-type Count = { workspace: int, credentialRev: int, unread: int, mentions: int, at: int, fresh: bool }
-type WorkspaceList = {
-  connected: List[WorkspaceLink], selected: Selection,
-  list: R::Read, further: bool, failure: Failure,
-  pages: int, total: int, cursor: int, spent: Set[int], saved: bool,
-  kept: Selection, keptPages: int, keptTotal: int, keptCredential: int,
-  muteOp: A::Attempt, mutedChannels: Set[int], count: Count,
-}
+### Android brings the owner back to the Slack surface that opened consent
 
-type Effect =
-  | ReadConversations({ ticket: int, workspace: int, section: Section, query: str, cursor: int })
-  | SetChannelMute({ id: int, workspace: int, channel: int, muted: bool })
-type Moved = { state: WorkspaceList, out: List[Effect] }
+On a browser with Auth Tab support, Alpha opens Slack's consent in an Auth
+Tab. The tab closes and returns control on Slack's callback. Closing it
+without consent settles the attempt that opened it. Other browsers open
+consent in a regular browser tab. Their return link brings the initiating
+Alpha app to the foreground once the pending attempt accepts it. The
+launcher and standalone app have separate return paths. Canceling from
+Alpha retires the screen's attempt and sends that same state to retire the
+native request. A delayed acknowledgment leaves any new attempt alone.
+Both delivery channels require the pending route, one matching state and
+either one code or one provider error. A matching return consumes the
+pending attempt.
+A duplicate, an unrelated Android intent or a dismissal from an older tab
+cannot settle another attempt.
 
-pure val noLink: WorkspaceLink = { workspace: 0, credentialRev: 0 }
-pure val nowhere: Selection = { workspace: 0, section: AllConversations, query: "" }
-pure val noCount: Count = { workspace: 0, credentialRev: 0, unread: 0, mentions: 0, at: 0, fresh: false }
+```quint
+type SlackBrowserSurface = SlackLauncher | SlackStandalone | UnknownSlackSurface
+type SlackConsentBrowser = SlackAuthTab | SlackSystemBrowser
+type SlackReturnAnswer = SlackCode | SlackDenial | InvalidSlackAnswer
+type SlackBrowserPending = { awaiting: bool, surface: SlackBrowserSurface, browser: SlackConsentBrowser, nonce: str }
+type SlackBrowserReturn = { surface: SlackBrowserSurface, nonce: str, singleState: bool, answer: SlackReturnAnswer }
 
-pure val initial: WorkspaceList = {
-  connected: List(), selected: nowhere,
-  list: R::unread, further: false, failure: Fine,
-  pages: 0, total: 0, cursor: 0, spent: Set(), saved: false,
-  kept: nowhere, keptPages: 0, keptTotal: 0, keptCredential: 0,
-  muteOp: A::plan(0), mutedChannels: Set(), count: noCount,
-}
-
-pure def linkOf(connected: List[WorkspaceLink], workspace: int): WorkspaceLink =
-  connected.foldl(noLink, (found, w) => if (w.workspace == workspace) w else found)
-
-pure def isConnected(connected: List[WorkspaceLink], workspace: int): bool =
-  workspace > 0 and connected.some(w => w.workspace == workspace)
-
-pure def credOf(connected: List[WorkspaceLink], workspace: int): int =
-  linkOf(connected, workspace).credentialRev
-
-pure def readable(s: WorkspaceList): bool =
-  isConnected(s.connected, s.selected.workspace) and s.failure != Revoked
-
-pure val workspaceValues = Set(1, 2)
-pure val credentialRevValues = Set(1, 2)
-pure val queryValues = Set("", "design")
-pure val ticketValues = 1.to(20)
-pure val idValues = Set(1, 2, 3, 4, 5, 6, 7, 8, 9, 10)
-pure val channelValues = Set(1, 2)
-pure val answerValues = Set(
-  ListOk({ found: 0, following: 0, unread: 0, mentions: 0, now: 1 }),
-  ListOk({ found: 2, following: 1, unread: 2, mentions: 1, now: 5 }),
-  ListOk({ found: 2, following: 2, unread: 2, mentions: 0, now: 5 }),
-  ListOk({ found: 1, following: 0, unread: 1, mentions: 0, now: 5 }),
-  ListErr({ failure: Offline }),
-  ListErr({ failure: Revoked }),
+pure val pendingValues = Set(
+  { awaiting: true, surface: SlackLauncher, browser: SlackAuthTab, nonce: "launcher" },
+  { awaiting: true, surface: SlackStandalone, browser: SlackSystemBrowser, nonce: "standalone" },
+  { awaiting: false, surface: SlackLauncher, browser: SlackAuthTab, nonce: "launcher" },
 )
-pure val weight_listed = 2
-pure val weight_muteAnswered = 2
+
+pure val responseValues = Set(
+  { surface: SlackLauncher, nonce: "launcher", singleState: true, answer: SlackCode },
+  { surface: SlackLauncher, nonce: "launcher", singleState: false, answer: SlackCode },
+  { surface: SlackLauncher, nonce: "retired", singleState: true, answer: SlackCode },
+  { surface: SlackStandalone, nonce: "standalone", singleState: true, answer: SlackDenial },
+  { surface: SlackStandalone, nonce: "standalone", singleState: true, answer: InvalidSlackAnswer },
+  { surface: UnknownSlackSurface, nonce: "launcher", singleState: true, answer: SlackCode },
+)
+
+pure def slackBrowserTakes(pending: SlackBrowserPending, response: SlackBrowserReturn): bool =
+  pending.awaiting and pending.surface != UnknownSlackSurface and pending.surface == response.surface
+    and pending.nonce != "" and response.singleState and pending.nonce == response.nonce
+    and response.answer != InvalidSlackAnswer
+
+pure def slackBrowserAfterReturn(pending: SlackBrowserPending, response: SlackBrowserReturn): SlackBrowserPending =
+  if (slackBrowserTakes(pending, response)) { ...pending, awaiting: false } else pending
+
+pure def slackBrowserAfterCancel(pending: SlackBrowserPending, sameOpening: bool): SlackBrowserPending =
+  if (sameOpening) { ...pending, awaiting: false } else pending
+
+pure def slackBrowserAfterClose(pending: SlackBrowserPending, sameOpening: bool): SlackBrowserPending =
+  slackBrowserAfterCancel(pending, sameOpening and pending.browser == SlackAuthTab)
+
+pure def lawSlackBrowserReturnIsOwnedAndTakenOnce(pending: SlackBrowserPending, response: SlackBrowserReturn): bool =
+  if (slackBrowserTakes(pending, response))
+    pending.surface == response.surface and pending.nonce == response.nonce
+      and not(slackBrowserTakes(slackBrowserAfterReturn(pending, response), response))
+  else slackBrowserAfterReturn(pending, response) == pending
+
+pure def lawSlackBrowserCloseStaysWithItsOpening(pending: SlackBrowserPending, sameOpening: bool): bool =
+  (not(sameOpening) or pending.browser == SlackSystemBrowser)
+    implies slackBrowserAfterClose(pending, sameOpening) == pending
+
+pure def lawSlackBrowserCancelRetiresOnlyItsOpening(pending: SlackBrowserPending, sameOpening: bool): bool =
+  if (sameOpening) not(slackBrowserAfterCancel(pending, sameOpening).awaiting)
+  else slackBrowserAfterCancel(pending, sameOpening) == pending
 ```
 
-### Changing workspace or filter restores only cache matching the exact `(workspace, section, query, credentialRev)`
+### The web return offers to reopen Alpha without carrying the sign-in
+
+An HTTPS return reached by a browser page can open Alpha on Android through
+a clean launch link. The page clears the callback query and fragment from
+its address. It passes no sign-in data to Alpha, and any new sign-in begins
+in the app.
 
 ```quint
-pure def asking(cursor: int, s: WorkspaceList): Moved =
-  val list = R::ask(s.list)
-  {
-    state: { ...s, list: list, further: cursor != 0 },
-    out: List(ReadConversations({
-      ticket: list.ticket, workspace: s.selected.workspace,
-      section: s.selected.section, query: s.selected.query, cursor: cursor,
-    })),
-  }
-
-pure def turned(chosen: Selection, s: WorkspaceList): WorkspaceList =
-  val rev = credOf(s.connected, chosen.workspace)
-  val restores = s.keptPages > 0 and s.kept == chosen and rev > 0 and s.keptCredential == rev
-  {
-    ...s, selected: chosen, further: false, failure: Fine, cursor: 0, spent: Set(),
-    pages: if (restores) s.keptPages else 0, total: if (restores) s.keptTotal else 0, saved: restores,
-    mutedChannels: if (chosen.workspace != s.selected.workspace) Set() else s.mutedChannels,
-    count: if (s.count.workspace != chosen.workspace) noCount else if (restores) { ...s.count, fresh: false } else s.count,
-  }
+pure val slackBrowserHelpOpens: str = "alphaphone://slack/open"
 ```
 
-### Connecting or removing a workspace isolates every workspace's credential revision, cache and counts
+## Story: See what changed in Slack while it is open
+
+> As the owner, I want a conversation, a list or a draft that changed to
+> show its change while Slack is open, without asking for it.
+
+### While Slack is open the phone asks the agent what changed after the newest event it saw, and never goes back
+
+The agent numbers each change it keeps. The phone asks for the changes
+after the newest number it has seen, and takes a larger number only, so
+an answer that comes late never makes it ask again for what it saw.
 
 ```quint
-pure def canWorkspaceConnected(s: WorkspaceList, workspace: int, credentialRev: int): bool =
-  workspace > 0 and credentialRev > 0 and credOf(s.connected, workspace) < credentialRev
-
-pure def workspaceConnected(s: WorkspaceList, workspace: int, credentialRev: int): Moved =
-  val nextConn = s.connected.select(w => w.workspace != workspace).append({ workspace: workspace, credentialRev: credentialRev })
-  val dropKept = s.kept.workspace == workspace and s.keptCredential != credentialRev
-  val dropCount = s.count.workspace == workspace and s.count.credentialRev != credentialRev
-  val base = {
-    ...s, connected: nextConn,
-    kept: if (dropKept) nowhere else s.kept,
-    keptPages: if (dropKept) 0 else s.keptPages,
-    keptTotal: if (dropKept) 0 else s.keptTotal,
-    keptCredential: if (dropKept) 0 else s.keptCredential,
-    count: if (dropCount) noCount else s.count,
-  }
-  if (s.selected.workspace == 0 or s.selected.workspace == workspace)
-    asking(0, turned({ workspace: workspace, section: AllConversations, query: "" }, base))
-  else { state: base, out: List() }
-
-pure def canWorkspaceRemoved(s: WorkspaceList, workspace: int): bool =
-  isConnected(s.connected, workspace)
-
-pure def workspaceRemoved(s: WorkspaceList, workspace: int): Moved =
-  val rest = s.connected.select(w => w.workspace != workspace)
-  val dropKept = s.kept.workspace == workspace
-  val dropCount = s.count.workspace == workspace
-  val nextWs = rest.nthOr(0, noLink).workspace
-  val cleaned = {
-    ...s, connected: rest,
-    kept: if (dropKept) nowhere else s.kept,
-    keptPages: if (dropKept) 0 else s.keptPages,
-    keptTotal: if (dropKept) 0 else s.keptTotal,
-    keptCredential: if (dropKept) 0 else s.keptCredential,
-    count: if (dropCount) noCount else s.count,
-  }
-  if (rest.length() == 0)
-    {
-      state: {
-        ...cleaned, selected: nowhere, list: R::drop(s.list), further: false, failure: Fine,
-        pages: 0, total: 0, cursor: 0, spent: Set(), saved: false, mutedChannels: Set(),
-        muteOp: A::plan(s.muteOp.id),
-      },
-      out: List(),
-    }
-  else if (s.selected.workspace != workspace) { state: cleaned, out: List() }
-  else asking(0, turned({ workspace: nextWs, section: AllConversations, query: "" }, {
-    ...cleaned, muteOp: A::plan(s.muteOp.id),
-  }))
+pure def slackSeenThrough(seen: int, answered: int): int = if (answered > seen) answered else seen
+pure def lawSlackNeverAsksForOlderEvents(seen: int, answered: int): bool =
+  slackSeenThrough(seen, answered) >= seen and slackSeenThrough(seen, answered) >= answered
 ```
 
-### Switching workspace, choosing a section, searching or refreshing reads the first page under a new ticket
+## Story: Open Slack from its notice
+
+> As the owner, when I tap a Slack notice I want Slack to open on what it
+> is about: the conversation, the reply in its thread, or the draft that
+> waits for my approval.
+
+### A Slack notice opens its conversation in its workspace, and its thread for a reply in one, while the agent holds that workspace; any other opens the list where the drafts wait
+
+The agent's notice names a workspace and a conversation, and the thread
+for a reply in one; a draft's notice names the draft. Tapping one opens
+Slack. Where the agent holds that workspace, by Slack's own read of the
+workspaces first when the screen has not read them yet, Slack chooses it
+and opens the conversation, and its thread when the notice names one, as
+the owner would from the list, which reads it. A draft's notice, or one
+of a workspace the agent no longer holds, closes what was open and shows
+the list, above which every draft waiting for the owner's approval is
+shown.
 
 ```quint
-pure def canSwitchWorkspace(s: WorkspaceList, workspace: int): bool =
-  isConnected(s.connected, workspace) and workspace != s.selected.workspace
-
-pure def switchWorkspace(s: WorkspaceList, workspace: int): Moved =
-  asking(0, turned({ workspace: workspace, section: AllConversations, query: "" }, s))
-
-pure def canChooseSection(s: WorkspaceList, section: Section): bool =
-  readable(s) and (section != s.selected.section or s.selected.query != "")
-
-pure def chooseSection(s: WorkspaceList, section: Section): Moved =
-  asking(0, turned({ ...s.selected, section: section, query: "" }, s))
-
-pure def canSearch(s: WorkspaceList, query: str): bool =
-  readable(s) and query != s.selected.query
-
-pure def search(s: WorkspaceList, query: str): Moved =
-  asking(0, turned({ ...s.selected, query: query }, s))
-
-pure def canRefresh(s: WorkspaceList): bool = readable(s) and s.list.status != R::Loading
-
-pure def refresh(s: WorkspaceList): Moved = asking(0, s)
+type SlackNoticeOpens = SlackOpensList | SlackOpensConversation | SlackOpensThread
+pure def slackNoticeOpens(held: bool, conversation: bool, thread: bool): SlackNoticeOpens =
+  if (not(held and conversation)) SlackOpensList else if (thread) SlackOpensThread else SlackOpensConversation
+pure def lawSlackNoticeOpensAConversationOnlyInAHeldWorkspace(held: bool, conversation: bool, thread: bool): bool =
+  slackNoticeOpens(held, conversation, thread) != SlackOpensList implies (held and conversation)
 ```
 
-### Only the newest read answers; revocation wipes only the revoked workspace's cache
+## Story: Sign in to Slack again now that my agent holds it
+
+> As the owner, I want my phone to keep no Slack sign-in of its own now
+> that my agent holds my workspaces, and to sign in once more through it.
+
+### The phone erases the Slack sign-ins it kept itself, and Slack asks the owner to connect a workspace through the agent
+
+The phone once kept each workspace's Slack grant in its own secure store.
+The agent holds them now, so the phone erases that slot whenever Alpha
+starts, which erases nothing once it is gone, and Slack shows the owner
+how to connect a workspace again. Android erases the slot an earlier
+phone shared between Slack and Telegram (`retiredSharedSignIn`) the
+same way, for both apps, rather than moving its grants on.
 
 ```quint
-pure def canListed(s: WorkspaceList, ticket: int): bool =
-  R::canAnswer(s.list, ticket) and readable(s)
-
-pure def listed(s: WorkspaceList, ticket: int, answer: ListAnswer): WorkspaceList =
-  val rev = credOf(s.connected, s.selected.workspace)
-  val counts = s.selected.section == AllConversations and s.selected.query == ""
-  val okList = R::answer(s.list, true)
-  val errList = R::answer(s.list, false)
-  match answer {
-    | ListErr(err) =>
-      if (err.failure == Revoked)
-        {
-          ...s, list: errList, further: false, failure: Revoked,
-          pages: 0, total: 0, cursor: 0, spent: Set(), saved: false,
-          kept: if (s.kept.workspace == s.selected.workspace) nowhere else s.kept,
-          keptPages: if (s.kept.workspace == s.selected.workspace) 0 else s.keptPages,
-          keptTotal: if (s.kept.workspace == s.selected.workspace) 0 else s.keptTotal,
-          keptCredential: if (s.kept.workspace == s.selected.workspace) 0 else s.keptCredential,
-          count: if (s.count.workspace == s.selected.workspace) noCount else s.count,
-        }
-      else
-        {
-          ...s, list: errList, further: false,
-          failure: if (err.failure == Fine) Unreachable else err.failure,
-          count: { ...s.count, fresh: false },
-        }
-    | ListOk(page) =>
-      if (not(s.further))
-        {
-          ...s, list: okList, failure: Fine, pages: 1,
-          total: if (page.found >= 0) page.found else 0,
-          cursor: page.following, spent: Set(), saved: false,
-          kept: s.selected, keptPages: 1, keptTotal: if (page.found >= 0) page.found else 0, keptCredential: rev,
-          count: if (counts) {
-            workspace: s.selected.workspace, credentialRev: rev,
-            unread: if (page.unread >= 0) page.unread else 0,
-            mentions: if (page.mentions < 0) 0 else if (page.mentions > (if (page.unread >= 0) page.unread else 0)) (if (page.unread >= 0) page.unread else 0) else page.mentions,
-            at: page.now, fresh: true,
-          } else s.count,
-        }
-      else
-        {
-          ...s, list: okList, failure: Fine, further: false, pages: s.pages + 1,
-          total: s.total + (if (page.found >= 0) page.found else 0),
-          cursor: if (page.following != 0 and not(s.spent.contains(page.following))) page.following else 0,
-          saved: false,
-          kept: s.selected, keptPages: s.pages + 1,
-          keptTotal: s.total + (if (page.found >= 0) page.found else 0), keptCredential: rev,
-        }
-  }
-```
-
-### Single-use cursor pagination and channel mute attempts
-
-```quint
-pure def canLoadMore(s: WorkspaceList): bool =
-  readable(s) and s.list.status != R::Loading and s.cursor != 0
-
-pure def loadMore(s: WorkspaceList): Moved =
-  asking(s.cursor, { ...s, cursor: 0, spent: s.spent.union(Set(s.cursor)) })
-
-pure def canToggleMute(s: WorkspaceList, channel: int, muted: bool): bool =
-  readable(s) and channel > 0 and s.muteOp.outcome != A::Sent and muted != s.mutedChannels.contains(channel)
-
-pure def toggleMute(s: WorkspaceList, channel: int, muted: bool): Moved =
-  val op = A::dispatch(A::record(A::plan(s.muteOp.id + 1)))
-  { state: { ...s, muteOp: op }, out: List(SetChannelMute({ id: op.id, workspace: s.selected.workspace, channel: channel, muted: muted })) }
-
-pure def canMuteAnswered(s: WorkspaceList, id: int, channel: int): bool =
-  A::canConclude(s.muteOp, id) and channel > 0
-
-pure def muteAnswered(s: WorkspaceList, id: int, channel: int, muted: bool, ok: bool, known: bool): WorkspaceList =
-  val done = A::conclude(s.muteOp, ok, known)
-  val nextMuted =
-    if (not(ok) or not(known)) s.mutedChannels
-    else if (muted) s.mutedChannels.union(Set(channel))
-    else s.mutedChannels.exclude(Set(channel))
-  { ...s, muteOp: done, mutedChannels: nextMuted }
-
-pure def restart(s: WorkspaceList): WorkspaceList =
-  val rev = credOf(s.connected, s.selected.workspace)
-  val restores = readable(s) and s.keptPages > 0 and s.kept == s.selected and rev > 0 and s.keptCredential == rev
-  {
-    ...s, list: R::drop(s.list), further: false, failure: Fine,
-    pages: if (restores) s.keptPages else 0, total: if (restores) s.keptTotal else 0,
-    cursor: 0, spent: Set(), saved: restores,
-    muteOp: if (s.muteOp.outcome == A::Sent) A::conclude(s.muteOp, false, false) else s.muteOp,
-    count: { ...s.count, fresh: false },
-  }
-```
-
-### Strict per-workspace isolation, credential-bound offline cache, single-use cursors and Home attention
-
-```quint
-pure def alwaysWorkspaceIsolation(s: WorkspaceList): bool =
-  s.connected.every(w => w.workspace > 0 and w.credentialRev > 0
-      and s.connected.select(x => x.workspace == w.workspace).length() == 1)
-    and (s.connected.length() == 0 implies (s.selected.workspace == 0 and s.pages == 0 and s.keptPages == 0 and s.list.status != R::Loading))
-    and (s.selected.workspace > 0 implies isConnected(s.connected, s.selected.workspace))
-    and (s.keptPages > 0 implies (isConnected(s.connected, s.kept.workspace) and credOf(s.connected, s.kept.workspace) == s.keptCredential))
-    and (s.saved implies (s.pages > 0 and s.kept == s.selected and s.keptPages == s.pages
-      and credOf(s.connected, s.selected.workspace) == s.keptCredential))
-    and (s.count.workspace > 0 implies (isConnected(s.connected, s.count.workspace)
-      and credOf(s.connected, s.count.workspace) == s.count.credentialRev))
-    and (s.count.fresh implies (s.count.workspace > 0 and s.count.workspace == s.selected.workspace and not(s.saved) and s.failure == Fine))
-    and s.pages >= 0 and s.total >= 0 and s.keptPages >= 0 and s.keptTotal >= 0
-    and s.count.unread >= 0 and s.count.mentions >= 0 and s.count.mentions <= s.count.unread
-
-pure def alwaysCursorUsedOnce(s: WorkspaceList): bool =
-  s.cursor != 0 implies (not(s.spent.contains(s.cursor)) and s.pages > 0 and not(s.saved))
-
-type Standing = SignedOut | Checking | Ready | Stale | Unavailable
-type Attention = { standing: Standing, unread: int, mentions: int, at: int }
-
-pure def attention(s: WorkspaceList): Attention =
-  val counted = s.count.workspace > 0 and s.count.workspace == s.selected.workspace
-  val standing =
-    if (s.connected.length() == 0) SignedOut
-    else if (counted and s.count.fresh) Ready
-    else if (counted) Stale
-    else if (s.failure != Fine or s.list.status == R::Failed) Unavailable
-    else Checking
-  {
-    standing: standing,
-    unread: if (counted) s.count.unread else 0,
-    mentions: if (counted) s.count.mentions else 0,
-    at: if (counted) s.count.at else 0,
-  }
-
-pure def leadsToReadEnds(s: WorkspaceList, later: WorkspaceList): bool =
-  s.list.status == R::Loading implies not(later.list.status == R::Loading and later.list.ticket == s.list.ticket)
-
-pure val fair_listed = "weak"
-
-pure def sometimesSwitchedWorkspace(s: WorkspaceList): bool = s.connected.length() >= 2 and s.selected.workspace == 2
-pure def sometimesSecondPageLoaded(s: WorkspaceList): bool = s.pages >= 2 and s.cursor != 0
-pure def sometimesSavedCacheShown(s: WorkspaceList): bool = s.saved and s.pages > 0
-pure def sometimesHomeAttentionReady(s: WorkspaceList): bool = attention(s).standing == Ready and attention(s).unread > 0
-pure def sometimesMutedChannel(s: WorkspaceList): bool = s.mutedChannels.size() > 0
+pure val retiredSlackSignIn: str = "messaging-sessions:slack:v2"
+pure val retiredSharedSignIn: str = "messaging-sessions:v1"
 ```

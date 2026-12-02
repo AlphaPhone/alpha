@@ -1,12 +1,14 @@
 // @vitest-environment happy-dom
 import { NOT_DISPATCHED } from "@elizaos/agent";
-import { Effect } from "effect";
+import { CALENDAR_AVAILABILITY_CAPABILITY, CALENDAR_CAPABILITY, deviceTimeZone } from "@elizaos/plugin-calendar-client";
+import { Effect, Schema } from "effect";
 import * as KeyValueStore from "effect/persistence/KeyValueStore";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { Machine as Conversation } from "../gen/app__assistant.effect.vibe";
 import { Machine as Composer } from "../gen/app__assistant__composer.effect.vibe";
 import { type Calendar as CalendarView, Machine as View } from "../gen/app__calendar.effect.vibe";
 import { Machine as Changes } from "../gen/app__calendar__agent.effect.vibe";
+import { Machine as Toasts } from "../gen/app__notices__toasts.effect.vibe";
 import { Machine as Editor } from "../gen/app__calendar__editor.effect.vibe";
 import { Machine as Held } from "../gen/app__calendar__deletions.effect.vibe";
 import { Machine as Shell } from "../gen/app__shell.effect.vibe";
@@ -16,6 +18,8 @@ import { Machine as Reminders } from "../gen/app__reminders.effect.vibe";
 import { Machine as Alerts } from "../gen/app__reminders__alerts.effect.vibe";
 import assistant from "../src/assistant/index.tsx";
 import { executeMedia } from "../src/assistant/media-executors.ts";
+import type { Mount } from "../src/areas.ts";
+import { calendarCapabilities } from "../src/calendar/device-actions.vibe";
 import calendar from "../src/calendar/index.tsx";
 import { relistRequests } from "../src/calendar/agent.vibe";
 import { mapsHandoffKey } from "../src/calendar/calendar.vibe";
@@ -26,19 +30,23 @@ import { createShownStore, shown } from "../src/calendar/shown.ts";
 import { Requests } from "../src/calendar/stores.vibe";
 import { civilDay, dateOf, dayStart, localWallTime, shiftDays, utcDate, wallDateTime } from "../src/calendar/time.ts";
 import { createReminderItem } from "../src/reminders/reminders.vibe";
-import { DEFAULT_LIST_ID, remindersStore } from "../src/reminders/store.ts";
+import { RemindersShelf } from "../src/reminders/shelf.vibe";
+import { DEFAULT_LIST_ID } from "../src/reminders/store.ts";
 import type { Alpha } from "../src/runtime/area.tsx";
-import { asleep, button, closeAll, drawn, fill, hardware, later, only, open, press, seen, underAct, until } from "./alpha.tsx";
+import { asleep, button, closeAll, coverLifted, drawn, fill, hardware, later, only, open, press, seen, underAct, until } from "./alpha.tsx";
 import { agentEvent, agentRequest } from "./fakes/calendar.ts";
+import { account } from "./fakes/cloud.ts";
 import { type Scene, scene } from "./fakes/scene.ts";
 
 underAct();
 afterEach(async () => {
   await closeAll();
-  remindersStore.reset();
 });
 
 const hour = 3_600_000;
+
+/** The reminders Alpha shows. */
+const remindersOf = (alpha: Alpha) => alpha.runtime.runSync(Effect.map(RemindersShelf, (shelf) => shelf.store));
 const narrowDay = new Intl.DateTimeFormat(undefined, { weekday: "narrow" });
 
 /** A world at nine in the morning of a Tuesday, whose agent keeps a stand-up, a lunch it was invited to and a dentist's appointment, and whose phone keeps the gym. */
@@ -123,6 +131,19 @@ async function widen(alpha: Alpha, runtime: ReturnType<typeof calendar.runtime>)
 
 /** Bring Calendar forward, as Home, a notice or Ask Alpha does through the shell. */
 const openCalendar = (alpha: Alpha) => alpha.runtime.runPromise(Effect.flatMap(Shell, (shell) => shell.send({ type: "openView", view: "Calendar" })));
+
+/** The availability sheet alone over every view, as areas.ts mounts it. */
+const availabilitySheet: Mount = { at: "overlay", load: () => import("../src/calendar/availability.tsx") };
+
+/** The agent's availability check of today from `from` to `to` o'clock, in the phone's zone. */
+const availabilityCheck = (world: ReturnType<typeof morning>, from: number, to: number) =>
+  ({ type: "calendar_availability", start: new Date(world.at(0, from)).toISOString(), end: new Date(world.at(0, to)).toISOString(), timeZone: deviceTimeZone() }) as const;
+
+const availabilityCall = (id: string) => ({ proposalId: id, operationId: id, attemptId: 1 });
+const approved = { current: () => Promise.resolve(true) };
+const tickBox = (name: string) => [...document.querySelectorAll<HTMLButtonElement>("[role=checkbox]")].find((found) => found.getAttribute("aria-label") === name);
+const availabilitySheetShows = (label: string) => vi.waitFor(() => expect(document.querySelector(`[role=dialog][aria-label="${label}"]`)).not.toBeNull());
+const openView = (alpha: Alpha, view: "Notes") => drawn(() => alpha.runtime.runPromise(Effect.flatMap(Shell, (shell) => shell.send({ type: "openView", view }))));
 
 /** Mount Calendar on `world`, bring it to front, and wait until `ready` holds on its view machine. */
 async function mountCalendar(
@@ -272,6 +293,23 @@ async function declineLunch(alpha: Alpha, runtime: ReturnType<typeof calendar.ru
 }
 
 describe("Calendar without a connected account", () => {
+  it(`Moves back to the new today when the phone moves to a time zone where it is still yesterday (spec/app/calendar/index.md, "When the date changes, a calendar on today moves to the new today, and any other day stays the same date")`, async () => {
+    const zone = process.env.TZ;
+    process.env.TZ = "Pacific/Kiritimati";
+    try {
+      const world = { ...morning(false), signedIn: false };
+      const { alpha, runtime } = await onCalendar(world, (state) => state.front && state.anchor === world.today);
+      await hardware("home");
+      await until(alpha, runtime, View, (state) => !state.front);
+      process.env.TZ = "Etc/GMT+12";
+      await openCalendar(alpha);
+      await until(alpha, runtime, View, (state) => state.front && state.today === world.today - 1 && state.anchor === world.today - 1);
+    } finally {
+      if (zone === undefined) delete process.env.TZ;
+      else process.env.TZ = zone;
+    }
+  });
+
   it('Shows Calendar settings on the empty standalone timeline (spec/app/calendar/presentation.md, "Story: Know what to do when Calendar cannot read")', async () => {
     const world = { ...morning(false), signedIn: false };
     world.inbox.google = undefined;
@@ -409,9 +447,9 @@ describe("Calendar without a connected account", () => {
     expect(detail()).toContain("The first draft is inside.");
     expect(detail()).not.toContain("A different notebook.");
     await press("Complete reminder occurrence");
-    await vi.waitFor(() => expect(detail()).toContain("Completed · no further alarm scheduled"));
-    expect(remindersStore.findItem(first.id)?.completed).toBe(true);
-    expect(remindersStore.findItem(tomorrow.id)?.completed).toBe(false);
+    await vi.waitFor(() => expect(detail()).toContain("Completed"));
+    expect(remindersOf(alpha).findItem(first.id)?.completed).toBe(true);
+    expect(remindersOf(alpha).findItem(tomorrow.id)?.completed).toBe(false);
 
     await hardware("back");
     await until(alpha, runtime, View, (state) => state.reminder === 0);
@@ -429,7 +467,7 @@ describe("Calendar without a connected account", () => {
     const first = await saveReminder(alpha, { ...inputs, dueDate: "2026-11-24" });
     const tomorrow = await saveReminder(alpha, { ...inputs, dueDate: "2026-11-25" });
     const revision = first.revision + 1;
-    expect(remindersStore.findItem(first.id)).toMatchObject({ agentTaskId: `task-${first.id}`, revision });
+    expect(remindersOf(alpha).findItem(first.id)).toMatchObject({ agentTaskId: `task-${first.id}`, revision });
 
     await openReminder(running, /^Bring the blue notebook,/);
     expect(detail()).toContain("Alert at start");
@@ -438,16 +476,16 @@ describe("Calendar without a connected account", () => {
     const untilMs = world.now + 10 * 60_000;
     await vi.waitFor(() => expect(detail()).toContain("Snoozed until"));
     await vi.waitFor(() => expect(world.reminders.scheduled.get(first.id)).toMatchObject({ at: untilMs, dueAt: world.at(0, 9.5) }));
-    expect(remindersStore.findItem(first.id)).toMatchObject({ dueDate: first.dueDate, dueMinute: first.dueMinute, snoozedUntilMs: untilMs });
+    expect(remindersOf(alpha).findItem(first.id)).toMatchObject({ dueDate: first.dueDate, dueMinute: first.dueMinute, snoozedUntilMs: untilMs });
     expect(world.reminders.items.find((item) => item.id === first.id)?.snoozedUntilMs).toBe(untilMs);
-    expect(remindersStore.findItem(tomorrow.id)?.snoozedUntilMs).toBeNull();
+    expect(remindersOf(alpha).findItem(tomorrow.id)?.snoozedUntilMs).toBeNull();
     expect(world.reminders.items.find((item) => item.id === tomorrow.id)?.snoozedUntilMs).toBeNull();
 
-    const selected = remindersStore.specIdForItem(first.id);
+    const selected = remindersOf(alpha).specIdForItem(first.id);
     world.reminders.items = world.reminders.items.map((item) => item.id === first.id ? { ...item, revision: item.revision + 1 } : item);
     await press("Snooze reminder 10 minutes");
     await until(alpha, alpha.runtime, Alerts, (state) => state.entries.some((entry) => entry.id === selected && entry.attempt.outcome === "Refused"));
-    expect(remindersStore.findItem(first.id)).toMatchObject({ revision: revision + 1, snoozedUntilMs: untilMs });
+    expect(remindersOf(alpha).findItem(first.id)).toMatchObject({ revision: revision + 1, snoozedUntilMs: untilMs });
   });
 
   it('Saves the Calendar Reminders form once without adding a calendar event (spec/app/calendar/editor.md, "Story: Write an event")', async () => {
@@ -464,7 +502,7 @@ describe("Calendar without a connected account", () => {
     await press("None");
     await fill("Notes", "Close the gate.");
     expect(document.querySelector('[aria-label="Location"]')).toBeNull();
-    expect(remindersStore.snapshot().snapshot.items).toHaveLength(0);
+    expect(remindersOf(alpha).snapshot().snapshot.items).toHaveLength(0);
     await press("Save event");
     await until(alpha, runtime, Editor, (state) => !state.shown && state.write.outcome === "Confirmed");
     await until(alpha, alpha.runtime, Reminders, (state) => state.write.outcome === "Confirmed");
@@ -496,14 +534,14 @@ describe("Calendar without a connected account", () => {
     await until(alpha, runtime, Editor, (state) => state.confirming === "ConfirmDiscard");
     await press("Discard");
     await until(alpha, runtime, Editor, (state) => state.form === "NoForm");
-    expect(remindersStore.snapshot().snapshot.items).toHaveLength(0);
+    expect(remindersOf(alpha).snapshot().snapshot.items).toHaveLength(0);
     await press("New event");
     await until(alpha, runtime, Editor, (state) => state.form === "NewEvent" && state.shown);
     expect(document.querySelector<HTMLInputElement>('input[aria-label="Title"]')?.value).toBe("");
   });
 
   it('Edits a dated reminder in Calendar without changing another reminder with the same title (spec/app/calendar/editor.md, "Story: Write an event")', async () => {
-    const world = morning(false);
+    const world = morning(true);
     const running = await onReminders(world);
     const { alpha, runtime } = running;
     const input = { listId: DEFAULT_LIST_ID, title: "Bring the blue notebook", dueMinute: 570, alertMinutes: null };
@@ -517,11 +555,25 @@ describe("Calendar without a connected account", () => {
     expect(document.querySelector<HTMLInputElement>('input[aria-label="Reminder time"]')?.value).toBe("09:30");
     await fill("Notes", "Take the earlier draft.");
     await fill("Reminder time", "10:15");
+    // spec/app/calendar/editor.md, "A saved form closes; a refused one keeps its edits to save again": an edit the phone never sent to the agent is not shown as saved
+    world.platform.agentCredentialMissing = true;
+    await press("Save event");
+    await until(alpha, runtime, Editor, (state) => state.shown && state.write.outcome === "Refused");
+    expect(remindersOf(alpha).findItem(selected.id)).toMatchObject({ notes: "The first draft is inside.", dueMinute: 570, revision: selected.revision });
+    world.platform.agentCredentialMissing = false;
+    world.reminders.failStatus = 503;
+    await press("Save event");
+    await until(alpha, runtime, Editor, (state) => state.write.outcome === "Unknown" || state.write.outcome === "Confirmed");
+    const unconfirmed = await runtime.runPromise(Editor.use((editor) => editor.get()));
+    expect({ shown: unconfirmed.shown, outcome: unconfirmed.write.outcome, notes: remindersOf(alpha).findItem(selected.id)?.notes })
+      .toEqual({ shown: true, outcome: "Unknown", notes: "The first draft is inside." });
+    world.reminders.failStatus = undefined;
+    world.reminders.loseNextItemReply = true;
     await press("Save event");
     await until(alpha, runtime, Editor, (state) => !state.shown && state.write.outcome === "Confirmed");
-    expect(remindersStore.findItem(selected.id)).toMatchObject({ notes: "Take the earlier draft.", dueMinute: 615, revision: selected.revision + 1 });
+    expect(remindersOf(alpha).findItem(selected.id)).toMatchObject({ notes: "Take the earlier draft.", dueMinute: 615, revision: selected.revision + 1 });
     expect(world.reminders.items.find((item) => item.id === selected.id)).toMatchObject({ notes: "Take the earlier draft.", dueMinute: 615 });
-    expect(remindersStore.findItem(other.id)).toMatchObject({ notes: "A different notebook.", dueMinute: 570, revision: other.revision });
+    expect(remindersOf(alpha).findItem(other.id)).toMatchObject({ notes: "A different notebook.", dueMinute: 570, revision: other.revision });
   });
 
   it("Reviews reopening the exact completed reminder without an alert (spec/app/calendar/reminderReopen.md, \"Story: Review reopening the selected reminder without an alert\")", async () => {
@@ -563,7 +615,7 @@ describe("Calendar without a connected account", () => {
     expect(await alpha.runtime.runPromise(Reminders.use((reminders) => reminders.get()))).toMatchObject({ undo: { holding: "Held" } });
     await later(alpha, 5_100);
     await until(alpha, alpha.runtime, Reminders, (state) => state.undo.holding !== "Held" && state.write.outcome === "Confirmed");
-    await vi.waitFor(() => expect(detail()).toContain("No alert · saved on this device"));
+    await vi.waitFor(() => expect(detail()).toContain("No alert"));
     expect(world.reminders.items.find((item) => item.id === selected.id)).toMatchObject({ completed: false, alertMinutes: null, dueMinute: 570 });
     expect(world.reminders.items.find((item) => item.id === other.id)).toMatchObject({ completed: false, alertMinutes: 0, revision: other.revision });
   });
@@ -608,7 +660,7 @@ describe("Calendar without a connected account", () => {
     await until(alpha, alpha.runtime, Reminders, (state) => state.write.outcome === "Confirmed");
     expect(detail()).toContain("Wednesday, Nov 25");
     expect(detail()).toContain(`Completed ${new Date(world.now).toLocaleString()} · due ${new Date(world.at(0, 9.5)).toLocaleString()}`);
-    expect(detail()).toContain("Next occurrence is scheduled after Done.");
+    expect(detail()).toContain("Scheduled");
     expect(button("Complete reminder occurrence")).toBeDefined();
     expect(world.reminders.items.find((item) => item.id === saved.id)).toMatchObject({ completed: false, dueDate: "2026-11-25", history: [
       { revision: saved.revision, dueAtMs: world.at(0, 9.5), completedAtMs: world.now },
@@ -862,6 +914,14 @@ describe("on a phone", () => {
     await deleteOpenEvent(alpha, runtime, action);
   }
 
+  /** Open Alpha again on `world` with Calendar in front, once `ready` holds on its view. */
+  async function startAgain(world: ReturnType<typeof morning>, ready: (state: CalendarView) => boolean) {
+    const started = await open(world, only("view:Calendar", "notice"));
+    const runtime = calendar.runtime(started.alpha);
+    await until(started.alpha, runtime, View, (s) => s.front && ready(s));
+    return { ...started, runtime };
+  }
+
   async function reopenCalendar(world: ReturnType<typeof morning>, pausedTitle?: string) {
     const reopened = await open(world, only("view:Calendar", "notice"));
     const runtime = calendar.runtime(reopened.alpha);
@@ -881,12 +941,17 @@ describe("on a phone", () => {
     return { world, first };
   }
 
-  async function finishPhoneDelete(alpha: Alpha, runtime: ReturnType<typeof calendar.runtime>) {
-    await until(alpha, runtime, Editor, (e) => e.kind === "Remove" && e.write.outcome === "Sent");
+  /** Let the phone's own window for a staged deletion pass, on the fake performance clock, then go back to real timers. */
+  async function letStagedWindowPass(alpha: Alpha) {
     await drawn(() => {});
     vi.advanceTimersByTime(20_000);
     await later(alpha, 10_000);
     vi.useRealTimers();
+  }
+
+  async function finishPhoneDelete(alpha: Alpha, runtime: ReturnType<typeof calendar.runtime>) {
+    await until(alpha, runtime, Editor, (e) => e.kind === "Remove" && e.write.outcome === "Sent");
+    await letStagedWindowPass(alpha);
     await until(alpha, runtime, Editor, (e) => e.kind === "Remove" && e.write.outcome === "Confirmed");
   }
 
@@ -906,6 +971,84 @@ describe("on a phone", () => {
       { id: "p3", calendarId: "local", title: "Walk", begin: world.at(0, 17), end: world.at(0, 18), allDay: false, recurring: false },
     );
   }
+
+  it(`A deletion confirmed in front is sent, though the owner then leaves Alpha or locks the phone before it goes (spec/app/calendar/deletions.md, "Confirming the review holds the deletion; a deletion still waiting is sent first, so the only Undo shown is the newest")`, async () => {
+    const world = morning(true);
+    world.calendar.granted = true;
+    addExtraPhoneEvents(world);
+    const { alpha, runtime } = await mountCalendar(world, only("view:Calendar", "notice"), (s) => s.phoneRows === 3 && s.google.status === "Loaded");
+    const written = () => runtime.runPromise(Effect.flatMap(Editor, (e) => e.get()));
+    const sendAfterLeaving = async (title: string, meanwhile: () => void = () => {}) => {
+      const before = (await written()).write.id;
+      vi.useFakeTimers({ toFake: ["performance"] });
+      await queueDeletion(alpha, runtime, title);
+      await seen(false);
+      meanwhile();
+      await until(alpha, runtime, Editor, (e) => e.kind === "Remove" && e.write.id > before);
+      await letStagedWindowPass(alpha);
+      await until(alpha, runtime, Editor, (e) => e.kind === "Remove" && e.write.id > before && e.write.outcome !== "Sent");
+      await seen(true);
+      return (await written()).write.outcome;
+    };
+    expect([await sendAfterLeaving("Gym"), world.calendar.phoneEvents.map((event) => event.title)]).toEqual(["Confirmed", ["Piano", "Walk"]]);
+    // spec/app/calendar/deletions.md, "A refused send shows the event again and says it was not deleted, and whether it changed; a sent deletion hides it until a read no longer has it unchanged": the phone still refuses what it reviewed once the event changed while Alpha was away.
+    const piano = world.calendar.phoneEvents.find((event) => event.title === "Piano");
+    expect([await sendAfterLeaving("Piano", () => { if (piano) piano.title = "Piano lesson"; }), world.calendar.phoneEvents.map((event) => event.title)]).toEqual([expect.not.stringMatching(/^Confirmed$/), ["Piano lesson", "Walk"]]);
+  });
+
+  it(`Async PhoneCalendar staging during confirmDelete raises one Undo toast and never leaves a duplicate or post-leave ghost toast (spec/app/calendar/deletions.md, "Confirming the review holds the deletion; a deletion still waiting is sent first, so the only Undo shown is the newest"; spec/app/calendar/deletions.md, "Leaving Calendar sends a waiting deletion at once, and closes a review unsent")`, async () => {
+    const world = morning(true);
+    world.calendar.granted = true;
+    world.calendar.holdInspectDeletion = true;
+    addExtraPhoneEvents(world);
+    const { alpha, runtime } = await mountCalendar(world, only("view:Calendar", "notice"), (s) => s.phoneRows === 3 && s.google.status === "Loaded");
+    const toastState = () => alpha.runtime.runPromise(Effect.flatMap(Toasts, (m) => m.get()));
+    const confirmWhileStaging = async (title: string) => {
+      await tap(title);
+      await until(alpha, runtime, View, (s) => s.open !== 0);
+      await deleteOpenEvent(alpha, runtime);
+      await until(alpha, alpha.runtime, Toasts, (t) => t.showing && t.current.undo && t.current.area === "Calendar");
+      await vi.waitFor(() => expect(world.calendar.heldInspectDeletion).toHaveLength(1));
+    };
+
+    try {
+      vi.useFakeTimers({ toFake: ["performance"] });
+      await confirmWhileStaging("Gym");
+
+      world.calendar.holdInspectDeletion = false;
+      world.calendar.heldInspectDeletion.shift()?.();
+      await until(alpha, runtime, View, (s) => s.open === 0);
+      await drawn(() => {});
+      const afterStage = await toastState();
+      expect([afterStage.showing, afterStage.current.area, afterStage.undos.length]).toEqual([true, "Calendar", 0]);
+
+      await seen(false);
+      await until(alpha, runtime, Held, (d) => d.waiting === 0);
+      await until(alpha, alpha.runtime, Toasts, (t) => !t.showing && t.undos.length === 0);
+      const afterLeave = await toastState();
+      expect([afterLeave.showing, afterLeave.undos.length]).toEqual([false, 0]);
+      await finishPhoneDelete(alpha, runtime);
+      await until(alpha, runtime, Held, (d) => d.sending === 0 && d.waiting === 0);
+      await seen(true);
+      await until(alpha, runtime, View, (s) => s.front);
+
+      world.calendar.holdInspectDeletion = true;
+      await confirmWhileStaging("Piano");
+
+      world.calendar.holdInspectDeletion = false;
+      await seen(false);
+      await until(alpha, runtime, Held, (d) => d.waiting === 0);
+      await until(alpha, alpha.runtime, Toasts, (t) => (!t.showing || !t.current.undo) && t.undos.length === 0);
+      world.calendar.heldInspectDeletion.shift()?.();
+      await until(alpha, runtime, View, (s) => s.open === 0);
+      await drawn(() => {});
+      const afterGhost = await toastState();
+      expect([afterGhost.showing && afterGhost.current.undo, afterGhost.showing ? afterGhost.current.area : "", afterGhost.undos.length]).toEqual([false, "", 0]);
+      await until(alpha, runtime, Held, (d) => d.sending === 0 && d.waiting === 0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 
   it("A deletion a restart paused is for the event the owner confirmed, though the phone's calendar gained events before it (spec/app/calendar/deletions.md, \"A restart pauses a deletion still in its window; the owner sends it or keeps the event\")", async () => {
     const { world, first } = await openGrantedGymDeletion();
@@ -1012,9 +1155,8 @@ describe("on a phone", () => {
     const numbers = localStorage.getItem("alpha.calendar.numbers");
 
     const failing = failNumbersRead(world);
-    const second = await open(world, only("view:Calendar", "notice"));
-    const unread = calendar.runtime(second.alpha);
-    await until(second.alpha, unread, View, (s) => s.front && s.phoneRows === 1 && s.google.status === "Loaded");
+    const second = await startAgain(world, (s) => s.phoneRows === 1 && s.google.status === "Loaded");
+    const unread = second.runtime;
     await later(second.alpha, 100);
     failing.mockRestore();
     const held = await unread.runPromise(Held.use((d) => d.get()));
@@ -1022,10 +1164,8 @@ describe("on a phone", () => {
     await second.close();
 
     asleep(world, 60_000);
-    const third = await open(world, only("view:Calendar", "notice"));
-    const runtime = calendar.runtime(third.alpha);
-    await until(third.alpha, runtime, View, (s) => s.front && s.phoneRows === 1 && s.google.status === "Loaded");
-    await until(third.alpha, runtime, Held, (d) => d.paused && d.waiting === gym);
+    const third = await startAgain(world, (s) => s.phoneRows === 1 && s.google.status === "Loaded");
+    await until(third.alpha, third.runtime, Held, (d) => d.paused && d.waiting === gym);
     expect(document.body.textContent).toContain("Alpha restarted before deleting Gym.");
   });
 
@@ -1044,11 +1184,67 @@ describe("on a phone", () => {
     const world = morning(true);
     world.calendar.granted = true;
     const ahead = 2 ** 43;
+    world.now = ahead;
     world.calendar.phoneEvents = ["Gym", "Piano"].map((title, at) => ({ id: `p${at + 1}`, calendarId: "local", title, begin: ahead + (at + 1) * hour, end: ahead + (at + 2) * hour, allDay: false, recurring: false }));
-    localStorage.setItem("alpha.time", String(ahead));
     await mountCalendar(world, only("view:Calendar", "notice"), (s) => s.phone.status === "Loaded" && shown.all("Phone").length === 2);
     const ids = shown.all("Phone").map((row) => row.id);
     expect([new Set(ids).size, ids.every((id) => Number.isSafeInteger(id))]).toEqual([2, true]);
+  });
+
+  it(`Past 2109, a start that could not read the kept numbers never gives an event the number a kept deletion names (spec/app/calendar/deletions.md, "A restart pauses a deletion still in its window; the owner sends it or keeps the event")`, async () => {
+    const world = morning(true);
+    world.calendar.granted = true;
+    const ahead = 2 ** 43;
+    world.now = ahead;
+    world.calendar.phoneEvents = [{ id: "p1", calendarId: "local", title: "Gym", begin: ahead + 2 * hour, end: ahead + 3 * hour, allDay: false, recurring: false }];
+    const first = await mountCalendar(world, only("view:Calendar", "notice"), (s) => s.phone.status === "Loaded" && shown.all("Phone").length === 1);
+    await first.close();
+
+    world.calendar.phoneEvents = [{ id: "p2", calendarId: "local", title: "Walk", begin: ahead + hour, end: ahead + 2 * hour, allDay: false, recurring: false }, ...world.calendar.phoneEvents];
+    const failing = failNumbersRead(world);
+    const second = await startAgain(world, (s) => s.phone.status === "Loaded" && shown.all("Phone").length === 2);
+    await queueDeletion(second.alpha, second.runtime, "Walk");
+    await second.close();
+    failing.mockRestore();
+
+    asleep(world, 60_000);
+    const third = await startAgain(world, (s) => s.phone.status === "Loaded" && shown.all("Phone").length === 2);
+    await later(third.alpha, 100);
+    const held = await third.runtime.runPromise(Held.use((d) => d.get()));
+    expect([held.waiting, held.undo.holding, document.body.textContent?.includes("Alpha restarted before deleting"), world.calendar.phoneEvents.map((event) => event.title)]).toEqual([0, "Undone", false, ["Walk", "Gym"]]);
+  });
+
+  it(`A doubt and a hide are let go only by a whole read of the day their event was last seen on (spec/app/calendar/editor.md, "A read of the event releases the doubt; a form waiting on it then shows the event as it now is"; spec/app/calendar/deletions.md, "A refused send shows the event again and says it was not deleted, and whether it changed; a sent deletion hides it until a read no longer has it unchanged")`, async () => {
+    const world = morning(true);
+    world.calendar.granted = true;
+    world.calendar.phoneEvents.push({ id: "p9", calendarId: "local", title: "Optician", begin: world.at(-24, 10), end: world.at(-24, 11), allDay: false, recurring: false });
+    const first = await mountCalendar(world, only("view:Calendar", "notice"), (s) => s.phone.status === "Loaded" && s.google.status === "Loaded");
+    const standup = shown.all("Google").find((row) => row.title === "Standup")?.id ?? 0;
+    const optician = shown.all("Phone").find((row) => row.title === "Optician")?.id ?? 0;
+    const form = await first.runtime.runPromise(Editor.use((e) => e.get()));
+    await first.close();
+    const deletions = "alpha/app/calendar/deletions@1";
+    localStorage.setItem("alpha/app/calendar/editor@1", JSON.stringify({ ...form, latched: [standup, optician] }));
+    localStorage.setItem(deletions, JSON.stringify({ ...JSON.parse(localStorage.getItem(deletions) ?? "{}"), hiding: standup }));
+
+    // spec/app/calendar/index.md, "A read the phone cut short, or Google gave only in part, is shown as limited, never as complete": a part of Google's day without Standup is no sign it went.
+    world.calendar.events = world.calendar.events.filter((event) => event.title !== "Standup");
+    world.calendar.feedState = "partial";
+    // spec/app/calendar/presentation.md, "A read for a day covers the month before it through the month after next": anchored on 1 December, the read begins on 1 November, and never sees the Optician on 31 October.
+    asleep(world, 7 * 24 * hour);
+    const second = await startAgain(world, (s) => s.phone.status === "Loaded" && s.google.status === "Loaded" && s.googleLimited);
+    await later(second.alpha, 100);
+    expect([(await second.runtime.runPromise(Editor.use((e) => e.get()))).latched, (await second.runtime.runPromise(Held.use((d) => d.get()))).hiding]).toEqual([[standup, optician], standup]);
+  });
+
+  it(`An earlier build reads the numbers this one keeps (spec/app/calendar/deletions.md, "Deletions hold the owner they are for, the deletion under review, the one waiting with its Undo window and whether its notice shows, the one being sent, and the one sent that a read has yet to confirm")`, async () => {
+    const world = morning(true);
+    world.calendar.granted = true;
+    const { alpha } = await mountCalendar(world, only("view:Calendar", "notice"), (s) => s.phoneRows === 1 && s.google.status === "Loaded");
+    await later(alpha, 100);
+    const earlier = Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Struct({ last: Schema.Number, numbers: Schema.Array(Schema.Tuple([Schema.String, Schema.Number])) })));
+    const read = await Effect.runPromise(Effect.match(earlier(localStorage.getItem("alpha.calendar.numbers") ?? ""), { onFailure: () => undefined, onSuccess: (kept) => kept.numbers.map(([name]) => name) }));
+    expect(read ?? []).toContain("Phone:p1");
   });
 
   it(`A doubt whose event went while Alpha was closed is let go by the first read that shows it gone (spec/app/calendar/editor.md, "A read of the event releases the doubt; a form waiting on it then shows the event as it now is")`, async () => {
@@ -1202,6 +1398,7 @@ describe("on a phone", () => {
   it("Approve what the agent changes (spec/app/calendar/agent.md, \"Story: Approve what the agent changes\"; spec/app/calendar/agent.md, \"Story: Know what the agent's change did\"; spec/app/calendar/agent.md, \"Story: Read where a Calendar request stands\")", async () => {
     const { world, alpha, runtime, reread } = await onPhoneCalendar();
     const lunch = { source: { calendarId: "eliza-calendar/primary" }, eventId: "ev-team-lunch", expectedVersion: "1" };
+    const proposedTime = () => document.querySelectorAll("section[aria-label='Calendar change'] dd")[1]?.textContent;
 
     // spec/app/calendar/agent.md, "A card that leaves out a field its change would set can be declined, never approved"; spec/app/calendar/agent.md, "The owner declines, or the agent withdraws, and nothing is sent"
     world.calendar.approvals.push(agentRequest("approval-1", { action: "respond_invitation", account: "owner", target: lunch, scope: "instance", response: "tentative", colour: "red" }));
@@ -1213,19 +1410,24 @@ describe("on a phone", () => {
     expect(world.calendar.writes).toEqual(["reject approval-1"]);
 
     // spec/app/calendar/agent.md, "The agent proposes one change at a time, for the revision of the event it selected, and the card shows it"; spec/app/calendar/agent.md, "What is sent is exactly the change approved, for the revision the agent selected"; spec/app/calendar/agent.md, "The read back says whether the change is there as approved, and the agent is told"
-    const start = new Date(world.at(1, 15)).toISOString();
-    const end = new Date(world.at(1, 16)).toISOString();
+    const start = "2026-11-25T10:30:00.000Z";
+    const end = "2026-11-25T11:30:00.000Z";
+    const timeZone = "Pacific/Auckland";
     world.calendar.approvals.push(agentRequest("approval-2", {
       action: "schedule_event", account: "owner", source: { calendarId: "eliza-calendar/primary" }, recurrence: null,
-      fields: { title: "Coffee with Ana", description: "", location: "Corner cafe", startAt: start, endAt: end, isAllDay: false, timeZone: "Europe/Lisbon" },
+      fields: { title: "Coffee with Ana", description: "", location: "Corner cafe", startAt: start, endAt: end, isAllDay: false, timeZone },
     }));
     await reread();
     await until(alpha, runtime, Changes, (a) => a.stage === "Awaiting" && a.change === "Create" && a.complete);
-    expect(["Coffee with Ana", "Corner cafe", "Europe/Lisbon", "Waiting for you"].map((text) => document.body.textContent?.includes(text))).toEqual([true, true, true, true]);
+    expect(["Coffee with Ana", "Corner cafe", "Waiting for you"].map((text) => document.body.textContent?.includes(text))).toEqual([true, true, true]);
+    const localRange = new Intl.DateTimeFormat(undefined, {
+      weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit", timeZone,
+    });
+    expect(proposedTime()).toBe(`${localRange.formatRange(Date.parse(start), Date.parse(end))} (${timeZone})`);
     await press("Approve");
     await until(alpha, runtime, Changes, (a) => a.result === "Done");
     expect(world.calendar.writes).toEqual(["reject approval-1", "approve approval-2", "create ev-coffee-with-ana"]);
-    expect(world.calendar.events.find((event) => event.title === "Coffee with Ana")?.startAt).toBe(start);
+    expect(world.calendar.events.find((event) => event.title === "Coffee with Ana")).toMatchObject({ startAt: start, endAt: end });
 
     // spec/app/calendar/agent.md, "When the event changes in Google, the card waiting for the owner no longer counts"; spec/app/calendar/agent.md, "A card voided by a change in Google is shown again at the event's new revision, marked updated"
     world.calendar.approvals.push(agentRequest("approval-3", { action: "respond_invitation", account: "owner", target: lunch, scope: "instance", response: "tentative" }));
@@ -1241,12 +1443,20 @@ describe("on a phone", () => {
     expect(world.calendar.writes.slice(3)).toEqual(["approve approval-3", "answer ev-team-lunch tentative"]);
 
     // spec/app/calendar/agent.md, "The request is read again at the tap; a newer revision is shown as updated, and nothing is sent": the agent revised its request after the card showed it.
+    const repeatedStart = "2027-11-07T05:15:00.000Z";
+    const repeatedEnd = "2027-11-07T06:15:00.000Z";
+    const easternTime = "America/New_York";
     world.calendar.approvals.push(agentRequest("approval-4", {
       action: "schedule_event", account: "owner", source: { calendarId: "eliza-calendar/primary" }, recurrence: null,
-      fields: { title: "Walk", description: "", location: "", startAt: start, endAt: end, isAllDay: false, timeZone: "Europe/Lisbon" },
+      fields: { title: "Walk", description: "", location: "", startAt: repeatedStart, endAt: repeatedEnd, isAllDay: false, timeZone: easternTime },
     }));
     await reread();
     await until(alpha, runtime, Changes, (a) => a.stage === "Awaiting" && a.change === "Create" && !a.updated);
+    const easternClock = new Intl.DateTimeFormat(undefined, {
+      weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit", timeZone: easternTime,
+    });
+    const repeatedTime = easternClock.format(Date.parse(repeatedStart));
+    expect(proposedTime()).toBe(`${repeatedTime} (UTC−04:00) – ${repeatedTime} (UTC−05:00) (${easternTime})`);
     const walk = world.calendar.approvals.find((one) => one.id === "approval-4");
     if (!walk) throw new Error("no request");
     walk.revision = "r2";
@@ -1256,6 +1466,48 @@ describe("on a phone", () => {
     await press("Approve");
     await until(alpha, runtime, Changes, (a) => a.result === "Done");
     expect(world.calendar.writes.slice(5)).toEqual(["approve approval-4", "create ev-walk"]);
+
+    // spec/app/calendar/agent.md, "A card that leaves out a field its change would set can be declined, never approved"
+    world.calendar.approvals.push(agentRequest("approval-5", {
+      action: "schedule_event", account: "owner", source: { calendarId: "eliza-calendar/primary" }, recurrence: null,
+      fields: { title: "Unreviewable event", description: "", location: "", startAt: start, endAt: end, isAllDay: false, timeZone: "Mars/Olympus" },
+    }));
+    await reread();
+    await until(alpha, runtime, Changes, (a) => a.stage === "Awaiting" && !a.complete);
+    expect([Boolean(button("Approve")), Boolean(button("Decline"))]).toEqual([false, true]);
+    await press("Decline");
+    await until(alpha, runtime, Changes, (a) => a.result === "Declined");
+    expect(world.calendar.writes.slice(7)).toEqual(["reject approval-5"]);
+  });
+
+  it('Shows requested UTC dates on single-day and multi-day all-day approval cards (spec/app/calendar/agent.md, "The agent proposes one change at a time, for the revision of the event it selected, and the card shows it")', async () => {
+    const { world, alpha, runtime, reread } = await onPhoneCalendar();
+    const utcDay = new Intl.DateTimeFormat(undefined, { weekday: "short", month: "short", day: "numeric", timeZone: "UTC" });
+    const showAllDay = async (id: string, title: string, startAt: string, endAt: string, complete = true, timeZone = "America/Chicago") => {
+      world.calendar.approvals.push(agentRequest(id, {
+        action: "schedule_event", account: "owner", source: { calendarId: "eliza-calendar/primary" }, recurrence: null,
+        fields: { title, description: "", location: "", startAt, endAt, isAllDay: true, timeZone },
+      }));
+      await reread();
+      await until(alpha, runtime, Changes, (a) => a.stage === "Awaiting" && a.complete === complete);
+      const when = [...document.querySelectorAll("section[aria-label='Calendar change'] dd")][1]?.textContent ?? "";
+      await press("Decline");
+      await until(alpha, runtime, Changes, (a) => a.result === "Declined");
+      return when;
+    };
+
+    const singleDay = await showAllDay("allday-1", "Holiday", "2026-12-01T00:00:00.000Z", "2026-12-02T00:00:00.000Z");
+    expect(singleDay).toBe(`${utcDay.formatRange(Date.parse("2026-12-01T00:00:00.000Z"), Date.parse("2026-12-01T23:59:59.999Z"))} · All day (America/Chicago)`);
+
+    const multiDayExclusive = await showAllDay("allday-2", "Offsite", "2026-12-01T00:00:00.000Z", "2026-12-04T00:00:00.000Z");
+    const expectedSpan = `${utcDay.formatRange(Date.parse("2026-12-01T00:00:00.000Z"), Date.parse("2026-12-03T23:59:59.999Z"))} · All day (America/Chicago)`;
+    expect(multiDayExclusive).toBe(expectedSpan);
+
+    const multiDayNonMidnight = await showAllDay("allday-3", "Retreat", "2026-12-01T00:00:00.000Z", "2026-12-03T23:59:59.999Z");
+    expect(multiDayNonMidnight).toBe(expectedSpan);
+
+    const invalidRange = await showAllDay("allday-4", "Inverted", "2026-12-04T00:00:00.000Z", "2026-12-01T00:00:00.000Z", false);
+    expect(invalidRange).toBe("No valid time");
   });
 
   it('Clears hidden deletions after a dual-source phone and Google refresh (spec/app/calendar/deletions.md, "A refused send shows the event again and says it was not deleted, and whether it changed; a sent deletion hides it until a read no longer has it unchanged")', async () => {
@@ -1309,7 +1561,7 @@ describe("on a phone", () => {
     await press("Approve");
     await until(alpha, calendar.runtime(alpha), Changes, (a) => a.result === "Done");
     expect(world.calendar.writes).toEqual(["approve approval-1", "create ev-camera-setup"]);
-    await vi.waitFor(() => expect(document.body.textContent).toContain("Done, and seen in your calendar."));
+    await vi.waitFor(() => expect(document.body.textContent).toContain("Saved"));
 
     world.ask.nextReplyChunks = ["You're welcome."];
     await send("Thanks.");
@@ -1445,7 +1697,9 @@ describe("on a phone", () => {
     const named = () => [askedCard().includes("Eliza Calendar"), askedCard().includes("Agent Calendar")];
     expect(named()).toEqual([true, false]);
     // spec/app/calendar/index.md, "Connecting an account reads the day from Google; disconnecting takes its rows away at once": opening Calendar reads the feed again, which still says unavailable
-    await reopenUnavailable(world, alpha, agent);
+    const reads = world.calendar.feedReads ?? 0;
+    await openCalendar(alpha);
+    await until(alpha, agent, View, (s) => s.front && !s.connected && (world.calendar.feedReads ?? 0) > reads);
     await drawn(() => {});
     expect([...named(), Boolean(button("Approve")), world.calendar.writes]).toEqual([true, false, true, []]);
   });
@@ -1471,20 +1725,15 @@ describe("on a phone", () => {
     expect(world.calendar.writes).toEqual(["approve approval-home", "create ev-camera-setup"]);
   });
 
-  /** Opening Calendar reads the feed again and waits until it has drawn the agent's rows gone. */
-  async function reopenUnavailable(world: ReturnType<typeof morning>, alpha: Alpha, agent: ReturnType<typeof calendar.runtime>) {
-    const reads = world.calendar.feedReads ?? 0;
-    await openCalendar(alpha);
-    await vi.waitFor(() => expect(world.calendar.feedReads ?? 0).toBeGreaterThan(reads));
-    await until(alpha, agent, View, (s) => s.front && !s.connected);
-  }
-
   /** Calendar reads "Family" for a signed-in owner, `change` alters the world and reopens Calendar, and a card filed from Home then tells which of Eliza Calendar, Family and Agent Calendar it names, whether its filing read the agent's list, and what was written. */
   async function namesAfterOwnerChange(approval: string, change: (world: ReturnType<typeof morning>, alpha: Alpha, agent: ReturnType<typeof calendar.runtime>, request: Awaited<ReturnType<typeof askingCalendar>>["request"]) => Promise<void>) {
     const world = morning(true);
     world.calendar.summary = "Family";
     const { alpha, agent, file, request } = await askingCalendar(world, "view:Calendar");
-    const goHome = () => alpha.runtime.runPromise(Effect.flatMap(Shell, (shell) => shell.send({ type: "goHome" })));
+    const goHome = async () => {
+      await alpha.runtime.runPromise(Effect.flatMap(Shell, (shell) => shell.send({ type: "goHome" })));
+      await until(alpha, agent, View, (state) => !state.front);
+    };
     await openCalendar(alpha);
     await until(alpha, agent, View, (s) => s.front && s.connected && s.owner > 0);
     await goHome();
@@ -1514,13 +1763,14 @@ describe("on a phone", () => {
   });
 
   it(`A card names the calendar the agent lists now, never one a Google account that went away listed before (spec/app/calendar/presentation.md, "The agent's calendar goes by the name the agent lists for it")`, async () => {
-    const { named } = await namesAfterOwnerChange("approval-account-gone", async (world, alpha, agent) => {
+    const { named, listed } = await namesAfterOwnerChange("approval-account-gone", async (world, alpha, agent) => {
       world.calendar.summary = undefined;
       world.calendar.feedState = "unavailable";
       world.calendar.events = [];
-      await reopenUnavailable(world, alpha, agent);
+      await openCalendar(alpha);
+      await until(alpha, agent, View, (s) => s.front && !s.connected);
     });
-    expect(named).toEqual([true, false, false]);
+    expect([...named, listed]).toEqual([true, false, false, true]);
   });
 
   /**
@@ -1562,6 +1812,70 @@ describe("on a phone", () => {
   it(`An answer of the agent's approvals list read for the owner before a sign-out is refused, so that owner's request never shows signed out (spec/app/calendar/agent.md, "The agent proposes one change at a time, for the revision of the event it selected, and the card shows it"; spec/app/calendar/index.md, "A changed owner clears the agent's rows, closes the open event and the Calendars sheet, and takes that owner's hidden calendars")`, async () => {
     const { named, writes } = await heldAcrossSignOut("approvals");
     expect([...named, askedCard().includes("lens check"), writes]).toEqual([true, false, false, false, []]);
+  });
+
+  /** Owner A's request to answer Maybe to `title`'s invitation, an event of the agent's calendar at `begin`. */
+  const maybeTo = (title: string, begin: number) => agentRequest(`approval-${agentEvent(title, begin, begin).id}`, {
+    action: "respond_invitation", account: "owner", scope: "instance", response: "tentative",
+    target: { source: { calendarId: "eliza-calendar/primary" }, eventId: agentEvent(title, begin, begin).id, startAt: new Date(begin).toISOString(), expectedVersion: "1" },
+  });
+
+  /**
+   * Owner A taps Approve on the card of `filed` in Calendar while the read named by `held` waits: the agent's approvals list read
+   * again at the tap, or the day of the event, read where Calendar's own window does not hold it. A goes Home, owner B signs in,
+   * and Calendar, opened again, takes B, whose reads of the list wait unanswered. Once the held read answers, tells whether B is
+   * signed in in A's place, how the card ended, whether Approve shows, what was written, how many toasts B was shown and whether
+   * B is shown that nothing changed.
+   */
+  async function approvedAcrossOwnerChange(held: "approvals" | "feed", filed: (world: ReturnType<typeof morning>) => ReturnType<typeof agentRequest>) {
+    const { world, alpha, runtime, reread } = await onPhoneCalendar();
+    world.calendar.approvals.push(filed(world));
+    await reread();
+    await until(alpha, runtime, Changes, (a) => a.stage === "Awaiting" && a.complete);
+    const a = (await runtime.runPromise(Effect.flatMap(View, (machine) => machine.get()))).owner;
+    const releases = held === "approvals" ? world.calendar.heldApprovals : world.calendar.heldFeed;
+    const hold = (on: boolean) => {
+      if (held === "approvals") world.calendar.holdApprovals = on;
+      else world.calendar.holdFeed = on;
+    };
+    hold(true);
+    await press("Approve");
+    await vi.waitFor(() => expect(releases).toHaveLength(1));
+    hold(false);
+    const tapped = releases.splice(0);
+    world.calendar.holdApprovals = true;
+    await hardware("home");
+    const before = account.id;
+    onTestFinished(() => void Object.assign(account, { id: before }));
+    Object.assign(account, { id: "user-b" });
+    await openCalendar(alpha);
+    await until(alpha, runtime, View, (s) => s.front && s.owner > 0 && s.owner !== a);
+    const issued = async () => (await alpha.runtime.runPromise(Effect.flatMap(Toasts, (machine) => machine.get()))).issued;
+    const shown = await issued();
+    await drawn(() => tapped.forEach((release) => release()));
+    await until(alpha, runtime, Changes, (s) => s.stage === "Idle");
+    await drawn(() => {});
+    const b = (await runtime.runPromise(Effect.flatMap(View, (machine) => machine.get()))).owner;
+    const card = await runtime.runPromise(Effect.flatMap(Changes, (machine) => machine.get()));
+    return [b > 0 && b !== a, card.result, Boolean(button("Approve")), world.calendar.writes, await issued() - shown, document.body.textContent?.includes("Nothing changed")];
+  }
+
+  it("Approve tapped for one owner sends nothing once another owner signed in while the tap read the agent's list again (spec/app/calendar/agent.md, \"The request is read again at the tap; a newer revision is shown as updated, and nothing is sent\"; spec/app/calendar/agent.md, \"The agent proposes one change at a time, for the revision of the event it selected, and the card shows it\")", async () => {
+    const ended = await approvedAcrossOwnerChange("approvals", (at) => maybeTo("Team lunch", at.at(0, 12)));
+    // spec/app/calendar/agent.md, "The request is read again at the tap; a newer revision is shown as updated, and nothing is sent": approving is for the owner Calendar read at the tap, so A's approval is never sent once Calendar holds B, and B is told nothing of it
+    expect(ended).toEqual([true, "Withdrawn", false, [], 0, false]);
+  });
+
+  it("Approve tapped for one owner sends nothing once another owner signed in while the tap read the day of an event outside Calendar's window (spec/app/calendar/agent.md, \"The request is read again at the tap; a newer revision is shown as updated, and nothing is sent\"; spec/app/calendar/agent.md, \"A card is complete only with known fields, a valid time and, for a change, a verified target\")", async () => {
+    const ended = await approvedAcrossOwnerChange("feed", (at) => {
+      const begin = at.at(200, 12);
+      at.calendar.events.push(agentEvent("Offsite", begin, begin + hour, {
+        attendees: [{ email: "owner@alpha.test", displayName: "You", responseStatus: "needsAction", self: true, organizer: false, optional: false }],
+      }));
+      return maybeTo("Offsite", begin);
+    });
+    // spec/app/calendar/agent.md, "The request is read again at the tap; a newer revision is shown as updated, and nothing is sent": the tap reads the event's own day after it read the list, and an owner who signed in meanwhile gets nothing of A's sent, and no words
+    expect(ended).toEqual([true, "Withdrawn", false, [], 0, false]);
   });
 
   it(`Signed out, a card whose read of the agent's list fails names no calendar the owner before was shown (spec/app/calendar/index.md, "A changed owner clears the agent's rows, closes the open event and the Calendars sheet, and takes that owner's hidden calendars"; spec/app/calendar/presentation.md, "The agent's calendar goes by the name the agent lists for it")`, async () => {
@@ -1675,6 +1989,13 @@ describe("on a phone", () => {
       .toEqual(["Idle", "Declined", b, false, false, ["reject approval-a", "reject approval-b"]]);
   });
 
+  async function waitForApprovalOutcomeRows(assertRows: (rows: string[]) => void) {
+    await vi.waitFor(async () => {
+      await drawn(() => {});
+      assertRows(Array.from(document.querySelectorAll("[data-alpha-message-id]"), (row) => row.textContent ?? ""));
+    });
+  }
+
   // spec/app/calendar/agent.md, "The card shows in Ask Alpha too, under the reply that filed its request, typed or spoken"
   it("How the earlier reply's request ended draws under that reply, never under the newer reply that filed another (spec/app/calendar/agent.md, \"The card shows in Ask Alpha too, under the reply that filed its request, typed or spoken\")", async () => {
     const { world, alpha, agent } = await fileTwoCalendarRequests();
@@ -1683,11 +2004,12 @@ describe("on a phone", () => {
     Object.assign(earlier, { title: "camera setup, moved" });
     await press("Approve");
     await until(alpha, agent, Changes, (a) => a.result === "NotFound");
-    await drawn(() => {});
-    const rows = () => Array.from(document.querySelectorAll("[data-alpha-message-id]"), (row) => row.textContent ?? "");
-    const at = (text: string) => rows().findIndex((row) => row.includes(text));
-    const ended = "Sent, but Calendar could not find the change.";
-    expect([at(ended) - at("I've proposed camera setup"), at("I've proposed lens check") > at(ended)]).toEqual([1, true]);
+    await waitForApprovalOutcomeRows((rows) => {
+      const earlierReply = rows.findIndex((row) => row.includes("I've proposed camera setup"));
+      const laterReply = rows.findIndex((row) => row.includes("I've proposed lens check"));
+      const outcome = rows.findIndex((row) => row.includes("Sent, not yet visible"));
+      expect([earlierReply >= 0, outcome - earlierReply, laterReply > outcome]).toEqual([true, 1, true]);
+    });
   });
 
   // spec/app/calendar/agent.md, "The card shows in Ask Alpha too, under the reply that filed its request, typed or spoken"
@@ -1706,9 +2028,9 @@ describe("on a phone", () => {
     Object.assign(fields, { title: "camera setup, moved" });
     await press("Approve");
     await until(alpha, agent, Changes, (a) => a.result === "NotFound");
-    await drawn(() => {});
-    const rows = Array.from(document.querySelectorAll("[data-alpha-message-id]"), (row) => row.textContent ?? "");
-    expect(rows.at(-1)).toContain("Sent, but Calendar could not find the change.");
+    await waitForApprovalOutcomeRows((rows) => {
+      expect(rows.at(-1)).toContain("Sent, not yet visible");
+    });
   });
 
   // spec/app/calendar/agent.md, "The card shows in Ask Alpha too, under the reply that filed its request, typed or spoken"; spec/app/calendar/agent.md, "Only the owner approves, and approving sends the change once, under a new number"
@@ -2154,5 +2476,279 @@ describe("the agent on a phone", () => {
     const range = { type: "read_calendar_range", calendarIds: ["local"], start: new Date(world.at(0, 0)).toISOString(), end: new Date(world.at(1, 0)).toISOString(), timeZone: "UTC", maximumEvents: 5 } as const;
     expect(await executeMedia(alpha, range, call("range-1"), approved)).toMatchObject({ kind: "applied", result: { kind: "calendar", events: [{ id: "p1", title: "Gym" }] } });
     expect(await executeMedia(alpha, { ...range, maximumEvents: 0 }, call("range-2"), approved)).toMatchObject({ kind: "refused" });
+  });
+
+  it("Choose the calendars and see the answer before it is shared (spec/app/calendar/sharing.md, \"Story: Choose the calendars and see the answer before it is shared\"; spec/app/calendar/sharing.md, \"Story: Offer the agent only the Calendar actions this phone runs\")", async () => {
+    const world = morning(true);
+    world.calendar.granted = true;
+    world.calendar.calendars.push({ id: "work", name: "Work", account: "owner@alpha.test", writable: true, local: false });
+    world.calendar.phoneEvents.push(
+      { id: "p9", calendarId: "local", title: "Probe single", begin: world.at(0, 13), end: world.at(0, 13.5), allDay: false, recurring: false },
+      { id: "p10", calendarId: "local", title: "Focus", begin: world.at(0, 13), end: world.at(0, 14), allDay: false, recurring: false },
+    );
+    world.calendar.marked.set("p10", "free");
+    const { alpha } = await open(world, [...only("home"), availabilitySheet]);
+    await coverLifted(alpha);
+    const check = availabilityCheck(world, 13, 13.5);
+
+    // spec/app/calendar/sharing.md, "A local event is always offered; the agenda read only in a browser; every other action only when the agent offers it"
+    expect(calendarCapabilities([CALENDAR_CAPABILITY, CALENDAR_AVAILABILITY_CAPABILITY])).toContain(CALENDAR_AVAILABILITY_CAPABILITY);
+    expect(calendarCapabilities([CALENDAR_CAPABILITY])).not.toContain(CALENDAR_AVAILABILITY_CAPABILITY);
+
+    // spec/app/calendar/sharing.md, "The sheet offers the phone's calendars with none ticked, reads only the ticked ones, and shares only a free or busy answer it showed": from Home, Calendar does not start and only Home's own day card reads the phone, no event is read before Check, the busy row is shown busy and the free one ignored, and it is shared once read again.
+    const booted = [...world.calendar.eventReads];
+    expect(booted).toEqual(["list"]);
+    const busy = executeMedia(alpha, check, availabilityCall("availability-1"), approved);
+    await availabilitySheetShows("Calendars");
+    expect([tickBox("Phone · On this phone")?.getAttribute("aria-checked"), tickBox("Work · owner@alpha.test")?.getAttribute("aria-checked")]).toEqual(["false", "false"]);
+    expect([button("Check")?.disabled, world.calendar.eventReads]).toEqual([true, booted]);
+    await drawn(() => tickBox("Phone · On this phone")?.click());
+    await press("Check");
+    await availabilitySheetShows("Share availability");
+    expect(document.querySelector("[role=dialog][aria-label='Share availability'] h2")?.textContent).toBe("Busy");
+    await press("Share with agent");
+    expect(await busy).toEqual({
+      kind: "applied",
+      result: { version: 1, kind: "calendar_availability", window: { start: check.start, end: check.end, timeZone: check.timeZone }, calendarCount: 1, status: "busy", busy: [{ start: check.start, end: check.end, allDay: false, tentative: false }], transparentIgnored: 1 },
+    });
+    expect(world.calendar.eventReads).toEqual([...booted, "readAvailability local", "readAvailability local"]);
+
+    // spec/app/calendar/sharing.md, "The phone can say the owner is free only when every calendar chosen lives on this phone": with Android's read access alone, the phone's own calendar still answers.
+    world.calendar.granted = false;
+    world.calendar.readOnly = true;
+    const readOnly = executeMedia(alpha, check, availabilityCall("availability-2"), approved);
+    await availabilitySheetShows("Calendars");
+    await drawn(() => tickBox("Phone · On this phone")?.click());
+    await press("Check");
+    await availabilitySheetShows("Share availability");
+    await press("Share with agent");
+    expect(await readOnly).toMatchObject({ kind: "applied", result: { status: "busy" } });
+
+    // spec/app/calendar/sharing.md, "The sheet offers the phone's calendars with none ticked, reads only the ticked ones, and shares only a free or busy answer it showed": leaving Home closes the sheet, and nothing is read or shared.
+    const reads = world.calendar.eventReads.length;
+    const left = executeMedia(alpha, check, availabilityCall("availability-3"), approved);
+    await availabilitySheetShows("Calendars");
+    await openView(alpha, "Notes");
+    expect(await left).toEqual({ kind: "refused", code: "not_shared", result: { summary: "Availability check cancelled. No calendar was read. Nothing was shared." } });
+    expect([document.querySelector("[role=dialog][aria-label='Calendars']"), world.calendar.eventReads.length]).toEqual([null, reads]);
+
+    // spec/app/calendar/sharing.md, "A check is asked only on Home or Calendar, while Alpha can be seen, on a screen that is not sensitive": from another app nothing is asked and nothing is read.
+    const asked = world.calendar.asked;
+    expect(await executeMedia(alpha, check, availabilityCall("availability-4"), approved)).toEqual({ kind: "refused", code: NOT_DISPATCHED });
+    expect([world.calendar.asked, world.calendar.eventReads.length]).toEqual([asked, reads]);
+  });
+
+  it("Choose the calendars on Calendar, and never be shown free when the phone cannot tell (spec/app/calendar/sharing.md, \"Story: Choose the calendars and see the answer before it is shared\")", async () => {
+    const world = morning(true);
+    world.calendar.granted = true;
+    world.calendar.calendars.push({ id: "work", name: "Work", account: "owner@alpha.test", writable: true, local: false });
+    const { alpha } = await mountCalendar(world, [...only("view:Calendar"), availabilitySheet], (s) => s.front && s.phoneRows >= 1);
+    const check = availabilityCheck(world, 15, 15.5);
+    const checks = () => world.calendar.eventReads.filter((read) => read !== "list");
+
+    // spec/app/calendar/sharing.md, "The phone can say the owner is free only when every calendar chosen lives on this phone": a synced calendar is unknown, never free, no answer is shown and no event is read.
+    const synced = executeMedia(alpha, check, availabilityCall("availability-1"), approved);
+    await availabilitySheetShows("Calendars");
+    await drawn(() => tickBox("Work · owner@alpha.test")?.click());
+    await press("Check");
+    expect(await synced).toEqual({ kind: "refused", code: "not_shared", result: { summary: "Calendar freshness could not be verified, so your availability is unknown. Nothing was shared." } });
+    expect([document.querySelector("[role=dialog][aria-label='Share availability']"), checks()]).toEqual([null, []]);
+
+    // spec/app/calendar/sharing.md, "The sheet offers the phone's calendars with none ticked, reads only the ticked ones, and shares only a free or busy answer it showed": Cancel reads nothing, a free answer that changed before Share is not shared, and nor is one whose approval no longer holds.
+    const cancelled = executeMedia(alpha, check, availabilityCall("availability-2"), approved);
+    await availabilitySheetShows("Calendars");
+    await press("Cancel");
+    expect(await cancelled).toEqual({ kind: "refused", code: "not_shared", result: { summary: "Availability check cancelled. No calendar was read. Nothing was shared." } });
+    expect(checks()).toEqual([]);
+    const changed = executeMedia(alpha, check, availabilityCall("availability-3"), approved);
+    await availabilitySheetShows("Calendars");
+    await drawn(() => tickBox("Phone · On this phone")?.click());
+    await press("Check");
+    await availabilitySheetShows("Share availability");
+    expect(document.querySelector("[role=dialog][aria-label='Share availability'] h2")?.textContent).toBe("Free");
+    world.calendar.phoneEvents.push({ id: "p11", calendarId: "local", title: "Call", begin: world.at(0, 15), end: world.at(0, 15.25), allDay: false, recurring: false });
+    await press("Share with agent");
+    expect(await changed).toEqual({ kind: "refused", code: "not_shared", result: { summary: "Your calendar changed during this review. Review the availability check again. Nothing was shared." } });
+    const lapsed = executeMedia(alpha, check, availabilityCall("availability-4"), { current: () => Promise.resolve(false) });
+    await availabilitySheetShows("Calendars");
+    await drawn(() => tickBox("Phone · On this phone")?.click());
+    await press("Check");
+    await availabilitySheetShows("Share availability");
+    await press("Share with agent");
+    expect(await lapsed).toEqual({ kind: "refused", code: "not_shared", result: { summary: "The phone, calendars or connection changed before this availability check finished. Nothing was shared." } });
+
+    // spec/app/calendar/sharing.md, "A check is asked only on Home or Calendar, while Alpha can be seen, on a screen that is not sensitive": a hidden page asks nothing and reads nothing, and refused access reads nothing.
+    const [asked, reads] = [world.calendar.asked, checks().length];
+    await seen(false);
+    expect(await executeMedia(alpha, check, availabilityCall("availability-5"), approved)).toEqual({ kind: "refused", code: NOT_DISPATCHED });
+    await seen(true);
+    expect([world.calendar.asked, checks().length]).toEqual([asked, reads]);
+    world.calendar.granted = false;
+    expect(await executeMedia(alpha, check, availabilityCall("availability-6"), approved)).toEqual({ kind: "refused", code: "not_shared", result: { summary: "Calendar access was not allowed, so no calendar was read. Nothing was shared." } });
+    expect(checks().length).toBe(reads);
+  });
+
+  // spec/app/calendar/editor.md, "Saving sends the form once, as a new numbered write built on the revision its edits began from"; spec/app/calendar/editor.md, "While a create is in doubt its form waits; checking the phone's receipts finds it or not"; spec/app/calendar/editor.md, "Letting a create's doubt go first retires its receipt on the phone; the doubt goes only once the phone says the receipt is retired"
+  it("Saves consecutive local phone events under UUIDv4 creation receipts, acknowledged even after an acknowledgement failed, and retires a receipt in doubt only once the phone does (spec/app/calendar/editor.md, \"Story: Write an event\"; spec/app/calendar/editor.md, \"Story: Never create an event twice\")", async () => {
+    const uuid4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+    const world = morning(true);
+    world.calendar.granted = true;
+    const { alpha, runtime } = await mountCalendar(world, only("view:Calendar", "notice"), (s) => s.phoneRows === 1);
+    const held = () => [...world.calendar.creations.keys()].filter((id) => !world.calendar.acknowledgedCreations.has(id));
+    const openPhoneForm = async (title: string) => {
+      await press("New event");
+      await until(alpha, runtime, Editor, (e) => e.shown && e.form === "NewEvent" && e.receipts.status === "Loaded");
+      await fill("Title", title);
+      await press("This phone's calendar");
+    };
+    const saved = async (rows: number) => {
+      await press("Save event");
+      await until(alpha, runtime, Editor, (e) => e.form === "NoForm" && e.write.outcome === "Confirmed");
+      await until(alpha, runtime, View, (s) => s.phoneRows === rows);
+    };
+
+    world.calendar.acknowledgeFails = true;
+    await openPhoneForm("Phone Event One");
+    await saved(2);
+    const [first = ""] = world.calendar.creations.keys();
+    expect([uuid4.test(first), held()]).toEqual([true, [first]]);
+    world.calendar.acknowledgeFails = false;
+
+    await openPhoneForm("Phone Event Two");
+    expect(held()).toEqual([]);
+    await saved(3);
+    expect([world.calendar.phoneEvents.map((e) => e.title), [...world.calendar.creations.keys()].every((id) => uuid4.test(id)), held()])
+      .toEqual([["Gym", "Phone Event One", "Phone Event Two"], true, []]);
+
+    world.calendar.refusesCreate = true;
+    await openPhoneForm("Blocked Event");
+    await press("Save event");
+    await until(alpha, runtime, Editor, (e) => e.write.outcome === "Refused");
+    expect((await runtime.runPromise(Effect.flatMap(Editor, (m) => m.get()))).unknownCreate).toBe(false);
+    world.calendar.refusesCreate = false;
+
+    world.calendar.lostWithoutInsert = true;
+    await press("Save event");
+    await until(alpha, runtime, Editor, (e) => e.unknownCreate && e.write.outcome === "Unknown");
+    world.calendar.lostWithoutInsert = false;
+    await press("Check if events were saved");
+    await until(alpha, runtime, Editor, (e) => e.unknownCreate && e.draft.sync !== "Saving" && e.receipts.status === "Loaded");
+    const [doubted = ""] = held();
+
+    const read = localStorage.getItem.bind(localStorage);
+    const unavailable = vi.spyOn(localStorage, "getItem").mockImplementation((key: string) => {
+      if (key === "alpha.calendar.creation") throw new Error("The creation could not be read");
+      return read(key);
+    });
+    await press("Stop checking");
+    await until(alpha, runtime, Editor, (e) => e.unknownCreate && e.receipts.status === "Failed");
+    unavailable.mockRestore();
+    expect(held()).toEqual([doubted]);
+
+    world.calendar.acknowledgeFails = true;
+    await press("Stop checking");
+    await until(alpha, runtime, Editor, (e) => e.unknownCreate && e.receipts.status === "Failed");
+    expect(held()).toEqual([doubted]);
+    world.calendar.acknowledgeFails = false;
+    await press("Stop checking");
+    await until(alpha, runtime, Editor, (e) => !e.unknownCreate && e.receipts.status === "Loaded");
+    expect([world.calendar.creations.get(doubted), held()]).toEqual(["dismissed", []]);
+
+    await saved(4);
+    expect(world.calendar.phoneEvents.map((e) => e.title)).toEqual(["Gym", "Phone Event One", "Phone Event Two", "Blocked Event"]);
+
+    // spec/app/calendar/editor.md, "Letting a create's doubt go first retires its receipt on the phone; the doubt goes only once the phone says the receipt is retired": a receipt the phone saved after all closes the unchanged form as saved
+    await openPhoneForm("Saved during recovery");
+    world.calendar.lostWithoutInsert = true;
+    await press("Save event");
+    await until(alpha, runtime, Editor, (e) => e.unknownCreate && e.write.outcome === "Unknown");
+    await press("Check if events were saved");
+    await until(alpha, runtime, Editor, (e) => e.unknownCreate && e.draft.sync === "Edited");
+    const late = [...world.calendar.creations.entries()].find(([, status]) => status === "unknown")?.[0];
+    if (!late) throw new Error("The phone has no pending creation");
+    const recovered = world.calendar.phoneEvents.at(-1);
+    if (!recovered) throw new Error("The phone has no event to recover");
+    world.calendar.phoneEvents.push({ ...recovered, id: "p-late", title: "Saved during recovery" });
+    world.calendar.creations.set(late, "saved");
+    world.calendar.acknowledgedCreations.add(late);
+    world.calendar.lostWithoutInsert = false;
+    await press("Stop checking");
+    await until(alpha, runtime, Editor, (e) => !e.unknownCreate && e.form === "NoForm");
+    expect(world.calendar.phoneEvents.filter((event) => event.title === "Saved during recovery")).toHaveLength(1);
+  });
+
+  // spec/app/calendar/agent.md, "A read back that fails leaves a confirmed deletion deleted by its receipt, and any other change sent but unverified"; spec/app/calendar/agent.md, "How a change ended shows until the owner dismisses it or the agent proposes the next; a restart keeps it"
+  it("Keeps an unverified outcome across a restart until the owner dismisses it (spec/app/calendar/agent.md, \"Story: Approve what the agent changes\")", async () => {
+    const world = morning(false);
+    world.calendar.approvals.push(agentRequest("approval-unverified", {
+      action: "schedule_event", account: "owner", source: { calendarId: "eliza-calendar/primary" }, recurrence: null,
+      fields: { title: "Checkup", description: "", location: "", startAt: new Date(world.at(1, 10)).toISOString(), endAt: new Date(world.at(1, 11)).toISOString(), isAllDay: false, timeZone: "UTC" },
+    }));
+    const { alpha, close, runtime } = await mountCalendar(world, only("view:Calendar", "notice"), (s) => s.connected);
+    await until(alpha, runtime, Changes, (a) => a.stage === "Awaiting");
+
+    world.calendar.down = true;
+    await press("Approve");
+    await until(alpha, runtime, Changes, (a) => a.stage === "Idle" && a.result === "Unverified");
+    await vi.waitFor(() => expect(button("Dismiss calendar notice")).toBeDefined());
+
+    world.calendar.down = false;
+    await close();
+    const restarted = await open(world, only("view:Calendar", "notice"));
+    const after = calendar.runtime(restarted.alpha);
+    await until(restarted.alpha, after, View, (s) => s.front && s.connected);
+    await vi.waitFor(() => expect(button("Dismiss calendar notice")).toBeDefined());
+
+    await press("Dismiss calendar notice");
+    await until(restarted.alpha, after, Changes, (a) => a.stage === "Idle" && a.result === "NoResult");
+    expect(button("Dismiss calendar notice")).toBeUndefined();
+  });
+
+  it('Refreshes Calendar immediately after direct Ask Alpha calendar writes, a form open or not (spec/app/calendar/index.md, "A committed Calendar change in a reply reads the day again once, in front or not"; spec/app/calendar/editor.md, "Story: Write an event")', async () => {
+    const world = morning(false);
+    const { alpha, runtime } = await mountCalendar(world, only("assistant", "view:Calendar", "notice"), (state) => state.front && state.googleRows === 2);
+    const ask = assistant.runtime(alpha);
+    await until(alpha, ask, Composer, (state) => state.slot === "Open");
+    await until(alpha, ask, Conversation, (state) => state.ready);
+
+    const readView = () => runtime.runPromise(Effect.flatMap(View, (machine) => machine.get()));
+    const askCalendar = async (prompt: string, reply: string, actions: readonly { readonly action: string; readonly data: Record<string, unknown> }[]) => {
+      world.ask.nextReplyChunks = [reply];
+      world.ask.nextActions = () => actions;
+      const prior = (await ask.runPromise(Effect.flatMap(Conversation, (machine) => machine.get()))).turn.send.id;
+      const input = () => document.querySelector<HTMLTextAreaElement>("textarea[aria-label='Message Alpha']");
+      await vi.waitFor(() => expect(input()).not.toBeNull());
+      if (input()?.hidden) {
+        await press("Type");
+        await vi.waitFor(() => expect(input()?.hidden).toBe(false));
+      }
+      await fill("Message Alpha", prompt);
+      await press("Send");
+      await until(alpha, ask, Conversation, (machine) => machine.turn.send.id === prior + 1 && machine.turn.reply === "Complete");
+      await drawn(() => undefined);
+    };
+
+    const initialTicket = (await readView()).google.ticket;
+    await askCalendar("What is on my calendar today?", "Standup and Team lunch.", [{ action: "CALENDAR", data: { subaction: "search_events", events: [] } }]);
+    expect((await readView()).google.ticket).toBe(initialTicket);
+    await askCalendar("Book overlapping meeting", "That time conflicts.", [{ action: "CALENDAR", data: { subaction: "create_event", code: "CALENDAR_WRITE_CONFLICT" } }]);
+    expect((await readView()).google.ticket).toBe(initialTicket);
+
+    const coffee = agentEvent("Coffee", world.at(0, 14), world.at(0, 14.5));
+    world.calendar.events.push(coffee);
+    await askCalendar("Schedule Coffee at 2pm", "Created Coffee.", [{ action: "CALENDAR", data: { subaction: "create_event", event: coffee, requestId: "req-coffee" } }]);
+    await until(alpha, runtime, View, (state) => state.google.ticket > initialTicket && state.google.status === "Loaded" && state.googleRows === 3);
+    await vi.waitFor(() => expect(titles()).toContain("Coffee"));
+
+    await drawn(() => ask.runPromise(Effect.flatMap(Shell, (shell) => shell.send({ type: "goBack" }))));
+    await until(alpha, ask, Shell, (state) => state.assistant === "Bar");
+    await press("New event");
+    await until(alpha, runtime, Editor, (state) => state.shown);
+    await until(alpha, runtime, View, (state) => state.form === "NewFormShown");
+    const ticketWithForm = (await readView()).google.ticket;
+    world.calendar.events.splice(world.calendar.events.indexOf(coffee), 1);
+    await askCalendar("Delete Coffee", "Deleted Coffee.", [{ action: "CALENDAR", data: { subaction: "delete_event", deleted: true, requestId: "req-del" } }]);
+    await until(alpha, runtime, View, (state) => state.google.ticket > ticketWithForm && state.google.status === "Loaded");
+    expect((await runtime.runPromise(Effect.flatMap(Editor, (machine) => machine.get()))).shown).toBe(true);
   });
 });

@@ -1,13 +1,24 @@
 // spec/agent/index.md, "Story: Run Alpha's agent on the phone"
 import type { ClockSnapshot, ReminderItemRecord, RemindersSnapshot } from "@repo/launcher-records";
 import fs from "node:fs";
+import http from "node:http";
+import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { defineRoutes } from "@elizaos/agent";
+import { validateToolArgs } from "@elizaos/core";
 import { Effect } from "effect";
 import { describe, expect, it } from "vitest";
 import { pageQueries } from "../gen/agent.ts";
-import { AlphaAppsStore, alphaAppsModule, alphaAppsPluginName, createAlphaAppsPlugin, notesTranscriptionRoutes } from "../src/plugins/index.ts";
+import {
+  AlphaAppsStore, AlphaControlCoordinator, CONTROL_ACTION_NAME, MAX_LEASE_OPS, alphaAppsModule, alphaAppsPluginName,
+  createAlphaAppsPlugin, isBlockedTarget, notesTranscriptionRoutes, parseControlOp,
+} from "../src/plugins/index.ts";
+import { BLOCKED_PACKAGES } from "../src/plugins/control.ts";
+import {
+  AlphaLocalLlmController, DEFAULT_LOCAL_MAX_TOKENS, MAX_LOCAL_PROMPT_CHARS,
+  compactLocalPromptText, compactLocalUdsMessages,
+} from "../src/plugins/local-llm.ts";
 import { advanceDueDate, civilToEpochMs } from "../src/plugins/store.ts";
 import type { AgentAction, AgentRoute, AgentRuntimeLike } from "../src/plugins/types.ts";
 
@@ -15,6 +26,14 @@ const emptyMessage = (text: string, metadata?: Record<string, unknown>) =>
   ({ content: { text }, metadata }) as unknown as Parameters<AgentAction["handler"]>[1];
 
 const emptyState = {} as unknown as NonNullable<Parameters<AgentAction["handler"]>[2]>;
+
+function reloadAfterDamage(dir: string, name: "clock.json" | "reminders.json", damaged: string) {
+  const appsDir = path.join(dir, "alpha-apps");
+  fs.writeFileSync(path.join(appsDir, name), damaged);
+  const store = new AlphaAppsStore({ stateDirectory: dir });
+  const kept = () => fs.readdirSync(appsDir).filter((entry) => entry.startsWith(`${name}.unreadable-`)).map((entry) => fs.readFileSync(path.join(appsDir, entry), "utf8"));
+  return { store, kept };
+}
 
 function actionOf(plugin: ReturnType<typeof createAlphaAppsPlugin>["plugin"], name: string): AgentAction {
   const found = plugin.actions?.find((action) => action.name === name);
@@ -234,7 +253,7 @@ describe("Alpha product plugin: Clock acts only on what the model named", () => 
 });
 
 describe("Alpha product plugin: Clock actions, provider, and routes", () => {
-  // spec/agent/index.md, "The agent may run the actions the old phone's agent ran plus Alpha's Clock and Reminders actions, and every other action the bundle registers is listed as refused with its reason"
+  // spec/agent/index.md, "The agent may run the actions the old phone's agent ran plus Alpha's Clock, Reminders and Device Control actions and the owner's Slack and Telegram actions, and every other action the bundle registers is listed as refused with its reason"
   it("runs CLOCK_ALARM, CLOCK_TIMER, CLOCK_WORLD actions and injects CLOCK_CONTEXT", async () => {
     let nowMs = Date.UTC(2026, 10, 24, 14, 0, 0);
     const store = new AlphaAppsStore({ now: () => nowMs });
@@ -358,6 +377,19 @@ describe("Alpha product plugin: Clock actions, provider, and routes", () => {
       expect((await callRoute(routes, "DELETE", "/api/alpha/clock/world/{id}", { params: { id: cityId } })).status).toBe(200);
       expect((await callRoute(routes, "DELETE", "/api/alpha/clock/timers/{id}", { params: { id: timerId } })).status).toBe(200);
       expect((await callRoute(routes, "DELETE", "/api/alpha/clock/alarms/{id}", { params: { id: alarmId } })).status).toBe(200);
+
+      const damagedClock = '{"version":4,"alarms":[{"id":"a1","hour":7';
+      const afterDamage = reloadAfterDamage(dir, "clock.json", damagedClock);
+      expect(afterDamage.store.getClock().alarms).toEqual([]);
+      afterDamage.store.syncClock({ world: [] });
+      expect(afterDamage.kept()).toEqual([damagedClock]);
+
+      const blocked = path.join(dir, "read-failure");
+      const blockedClock = path.join(blocked, "alpha-apps", "clock.json");
+      fs.mkdirSync(blockedClock, { recursive: true });
+      fs.writeFileSync(path.join(blockedClock, "kept"), "preserve");
+      expect(() => new AlphaAppsStore({ stateDirectory: blocked })).toThrow(expect.objectContaining({ code: "EISDIR" }));
+      expect(fs.readFileSync(path.join(blockedClock, "kept"), "utf8")).toBe("preserve");
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }
@@ -365,7 +397,7 @@ describe("Alpha product plugin: Clock actions, provider, and routes", () => {
 });
 
 describe("Alpha product plugin: Reminders actions, provider, recurrence, and routes", () => {
-  // spec/agent/index.md, "The agent may run the actions the old phone's agent ran plus Alpha's Clock and Reminders actions, and every other action the bundle registers is listed as refused with its reason"
+  // spec/agent/index.md, "The agent may run the actions the old phone's agent ran plus Alpha's Clock, Reminders and Device Control actions and the owner's Slack and Telegram actions, and every other action the bundle registers is listed as refused with its reason"
   it("handles recurrence edge cases accurately", () => {
     expect(advanceDueDate("2026-01-31", "monthly")).toBe("2026-02-28");
     expect(advanceDueDate("2024-01-31", "monthly")).toBe("2024-02-29");
@@ -449,6 +481,10 @@ describe("Alpha product plugin: Reminders actions, provider, recurrence, and rou
 
       const reloaded = new AlphaAppsStore({ stateDirectory: dir });
       expect(reloaded.getReminders().items.some((entry) => entry.title === "Weekly report")).toBe(true);
+
+      const afterDamage = reloadAfterDamage(dir, "reminders.json", "null");
+      expect(afterDamage.store.getReminders().items).toEqual([]);
+      expect(afterDamage.kept()).toEqual(["null"]);
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }
@@ -683,6 +719,7 @@ function createRemindersTestHarness(nowMs: number, initialTasks: Parameters<type
       { method: "POST" as const, target: "/api/views/interact-claim" },
       { method: "POST" as const, target: "/api/views/interact-result" },
       { method: "POST" as const, target: "/api/messages/reply-draft" },
+      { method: "POST" as const, target: "/api/client-devices/revoke" },
       { method: "POST" as const, target: "/api/cloud/warm" },
       { method: "GET" as const, target: "/api/lifeops/calendar/sync-control" },
       { method: "POST" as const, target: "/api/lifeops/calendar/sync-control" },
@@ -761,6 +798,70 @@ function createRemindersTestHarness(nowMs: number, initialTasks: Parameters<type
     expect({ sound: syncedAlarm?.sound, label: syncedAlarm?.label, status: syncedTimer?.status, remainingMs: syncedTimer?.remainingMs })
       .toEqual({ sound: "radar", label: "", status: "ready", remainingMs: 60_000 });
   });
+
+  // spec/agent/index.md, "A reminder with a due time keeps one scheduled task, and the task follows what the owner does to the reminder"
+  it("alerts a dated reminder from chat at its due time unless the model says no alert, and lets a new time fire afresh", async () => {
+    const nowMs = Date.UTC(2026, 10, 24, 15, 0, 0);
+    const { store, runtime, action, routes } = createRemindersTestHarness(nowMs, []);
+    const run = async (parameters: Record<string, unknown>) => {
+      const checked = validateToolArgs(action, parameters);
+      expect(checked.errors).toEqual([]);
+      const result = await action.handler(runtime, emptyMessage(""), emptyState, { parameters: checked.args as never });
+      return (result?.data as { item: ReminderItemRecord }).item;
+    };
+
+    expect(action.parameters?.find((p) => p.name === "alertMinutes")?.schema)
+      .toEqual({ anyOf: [{ type: "integer", minimum: 0, maximum: 1440 }, { type: "null" }] });
+
+    const dated = await run({ op: "create", title: "Pay rent", dueDate: "2026-11-24", dueMinute: 18 * 60 });
+    const early = await run({ op: "create", title: "Standup", dueDate: "2026-11-24", dueMinute: 19 * 60, alertMinutes: 15 });
+    const silent = await run({ op: "create", title: "Silent task", dueDate: "2026-11-24", dueMinute: 20 * 60, alertMinutes: null });
+    const undated = await run({ op: "create", title: "Read book" });
+    const scheduledUndated = await run({ op: "update", id: undated.id, dueDate: "2026-11-25", dueMinute: 10 * 60 });
+    const silenced = await run({ op: "update", id: early.id, alertMinutes: null });
+    expect([dated, early, silent, undated, scheduledUndated, silenced].map((item) => item.alertMinutes)).toEqual([0, 15, null, null, 0, null]);
+
+    store.updateItem(dated.id, { snoozedUntilMs: nowMs + 600_000, notifiedAtMs: nowMs - 60_000 });
+    expect(await run({ op: "update", id: dated.id, dueDate: "2026-11-25", dueMinute: 18 * 60 })).toMatchObject({ snoozedUntilMs: null, notifiedAtMs: null });
+
+    store.updateItem(dated.id, { snoozedUntilMs: nowMs + 600_000, notifiedAtMs: nowMs - 60_000 });
+    const rescheduledViaPatch = await callRoute(routes, "PATCH", "/api/alpha/reminders/items/{id}", {
+      params: { id: dated.id },
+      body: { dueMinute: 19 * 60 },
+    });
+    expect(rescheduledViaPatch.status).toBe(200);
+    expect(rescheduledViaPatch.body.item).toMatchObject({ snoozedUntilMs: null, notifiedAtMs: null });
+  });
+
+  it("acts on a reminder only when the model names which one, preferring an exact title, then open reminders, and completed ones to reopen (spec/agent/index.md, \"Story: Run Alpha's agent on the phone\")", async () => {
+    const { store, runtime, action } = createRemindersTestHarness(Date.UTC(2026, 10, 24, 15, 0, 0), []);
+    const run = (parameters: Record<string, unknown>) => action.handler(runtime, emptyMessage(""), emptyState, { parameters: parameters as never });
+    const doneMilk = store.createItem({ title: "Buy milk" });
+    store.completeItem(doneMilk.id, "UTC");
+    const openMilk = store.createItem({ title: "Buy milk" });
+    const milk = () => Object.fromEntries(store.getReminders().items.map(({ id, flagged, completed }) => [id, { flagged, completed }]));
+
+    expect((await run({ op: "flag", title: "Buy milk", flagged: true }))?.success).toBe(true);
+    expect(milk()).toEqual({ [doneMilk.id]: { flagged: false, completed: true }, [openMilk.id]: { flagged: true, completed: false } });
+
+    expect((await run({ op: "reopen", title: "Buy milk" }))?.success).toBe(true);
+    const bothOpen = { [doneMilk.id]: { flagged: false, completed: false }, [openMilk.id]: { flagged: true, completed: false } };
+    expect(milk()).toEqual(bothOpen);
+
+    expect((await run({ op: "complete", title: "Buy milk" }))?.success).toBe(false);
+    expect(milk()).toEqual(bothOpen);
+
+    const bread = store.createItem({ title: "Buy oat bread" });
+    expect((await run({ op: "delete", title: "Buy" }))?.success).toBe(false);
+    expect(Object.keys(milk())).toEqual(expect.arrayContaining([doneMilk.id, openMilk.id, bread.id]));
+
+    const finished = store.createItem({ title: "Water basil" });
+    store.completeItem(finished.id, "UTC");
+    const upcoming = store.createItem({ title: "Water basil tomorrow" });
+    expect((await run({ op: "delete", title: "Water basil" }))?.success).toBe(true);
+    expect(Object.keys(milk())).toEqual(expect.arrayContaining([upcoming.id]));
+    expect(Object.keys(milk())).not.toContain(finished.id);
+  });
 });
 
 describe("Notes transcription for the local browser", () => {
@@ -782,5 +883,552 @@ describe("Notes transcription for the local browser", () => {
   // spec/agent/index.md, "The local browser can request a private transcription of a reviewed note"
   it("is not offered while the agent runs Alpha's native speech engine", () => {
     expect(notesTranscriptionRoutes(transcriptionContext({ ALPHA_LOCAL_SPEECH_SOCKET: "/run/alpha/speech.sock" }), "local-inference", () => Promise.resolve(true))).toEqual([]);
+  });
+});
+
+describe("Bounded external app control in the Alpha product plugin", () => {
+  // spec/app/control/index.md, "Story: Control a third-party app within an owner-approved lease"
+  // spec/app/control/index.md, "Story: Enforce formal safety guarantees over external app control"
+  // spec/agent/index.md, "Only Android's native control executor can post UI observations, poll queued operations, submit receipts, or fire native interrupts"
+  it("validates all twelve closed control operations and rejects unsafe inputs", () => {
+    const validOps = [
+      { type: "app_launch_package", packageName: "org.mozilla.firefox" },
+      { type: "app_open_url", url: "https://example.org/docs", packageName: "org.mozilla.firefox" },
+      { type: "ui_read_tree", includeNonInteractive: false, maxNodes: 80 },
+      { type: "ui_capture_screen", maxWidth: 720, quality: 70 },
+      { type: "ui_click", snapshotId: 1, expectedPackage: "org.mozilla.firefox", nodeId: "n1" },
+      { type: "ui_click", snapshotId: 1, expectedPackage: "org.mozilla.firefox", x: 120, y: 240, longClick: true },
+      { type: "ui_set_text", snapshotId: 1, expectedPackage: "org.mozilla.firefox", nodeId: "url_bar", text: "alpha phone", submit: true },
+      { type: "ui_scroll", snapshotId: 1, expectedPackage: "org.mozilla.firefox", direction: "down", distanceRatio: 0.6 },
+      { type: "ui_key_event", snapshotId: 1, expectedPackage: "org.mozilla.firefox", keyCode: "ENTER" },
+      { type: "ui_gesture", snapshotId: 1, expectedPackage: "org.mozilla.firefox", kind: "swipe", startX: 200, startY: 800, endX: 200, endY: 300, durationMs: 250 },
+      { type: "ui_global_action", snapshotId: 1, expectedPackage: "org.mozilla.firefox", action: "back" },
+      { type: "app_functions_discover", packageName: "org.mozilla.firefox" },
+      { type: "app_function_execute", snapshotId: 1, expectedPackage: "org.mozilla.firefox", functionId: "browser.openTab", parameters: { url: "https://example.org", pinned: true } },
+    ];
+    for (const op of validOps) {
+      expect(parseControlOp(op)).toBeDefined();
+    }
+    expect(parseControlOp({ type: "app_open_url", url: "http://insecure.example.org" })).toBeUndefined();
+    expect(parseControlOp({ type: "ui_click", snapshotId: 1, expectedPackage: "org.mozilla.firefox" })).toBeUndefined();
+    expect(parseControlOp({ type: "ui_key_event", snapshotId: 1, expectedPackage: "org.mozilla.firefox", keyCode: "POWER" })).toBeUndefined();
+    expect(parseControlOp({ type: "ui_gesture", snapshotId: 1, expectedPackage: "org.mozilla.firefox", kind: "swipe", startX: 10, startY: 10, durationMs: 200 })).toBeUndefined();
+    expect(parseControlOp({ type: "unknown_op" })).toBeUndefined();
+  });
+
+  // spec/app/control/index.md, "No operation is ever active over a blocked package, and snapshot-bound operations only run over an allowed foreground app"
+  it("hard-blocks permission dialogs, settings, password managers, billing sheets, and Alpha approval surfaces", () => {
+    expect(isBlockedTarget("com.android.permissioncontroller")).toBe(true);
+    expect(isBlockedTarget("com.google.android.packageinstaller")).toBe(true);
+    expect(isBlockedTarget("com.android.settings")).toBe(true);
+    expect(isBlockedTarget("proton.android.pass")).toBe(true);
+    expect(isBlockedTarget("com.android.vending", "com.google.android.finsky.billing.PurchaseActivity")).toBe(true);
+    expect(isBlockedTarget("com.android.vending", "com.google.android.finsky.activities.MainActivity")).toBe(false);
+    expect(isBlockedTarget("org.mozilla.firefox", "org.mozilla.fenix.HomeActivity")).toBe(false);
+
+    const androidRoot = path.join(import.meta.dirname, "../../app/android");
+    const suite = JSON.parse(fs.readFileSync(path.join(androidRoot, "suite/apps.json"), "utf8")) as {
+      readonly apps: readonly { readonly applicationId: string; readonly allowedAgentRoutePrefixes: readonly string[] }[];
+    };
+    const reachesApprovals = suite.apps.map(({ applicationId, allowedAgentRoutePrefixes }) => ({
+      applicationId,
+      blocked: allowedAgentRoutePrefixes.includes("*") || allowedAgentRoutePrefixes.includes("/api/approvals"),
+    }));
+    expect(suite.apps.map(({ applicationId }) => ({ applicationId, blocked: isBlockedTarget(applicationId) }))).toEqual(reachesApprovals);
+
+    const javaPolicy = fs.readFileSync(path.join(androidRoot, "alpha-control/src/main/java/ai/alphacompute/control/AlphaControlPolicy.java"), "utf8");
+    const javaBlocked = [...javaPolicy.matchAll(/blocked\.add\("([^"]+)"\);/g)].map((match) => match[1]);
+    expect(new Set(javaBlocked)).toEqual(BLOCKED_PACKAGES);
+  });
+
+  // spec/app/control/index.md, "The agent dispatches one operation at a time only under an active lease on a clear unblocked screen, binding the exact live snapshot for every UI operation"
+  // spec/app/control/index.md, "The kill-switch immediately revokes any active lease, clears any in-flight operation, and signals the native bridge and overlay"
+  it("drives a Firefox control lease end-to-end and enforces stale-snapshot, protected-screen, budget, and kill-switch rules", async () => {
+    const clock = 10_000;
+    const coordinator = new AlphaControlCoordinator();
+    const { plugin } = createAlphaAppsPlugin({ control: coordinator, controlWaitTimeoutMs: 0 });
+    const routes = plugin.routes!;
+    const action = actionOf(plugin, CONTROL_ACTION_NAME);
+    const provider = plugin.providers!.find((entry) => entry.name === "alpha_device_control")!;
+    const { runtime } = makeFakeRuntime();
+
+    const disconnectedContext = await provider.get(runtime, emptyMessage("context"), emptyState);
+    expect(disconnectedContext.text).toBe("");
+    expect(await action.validate(runtime, emptyMessage("context"), emptyState)).toBe(false);
+
+    const beforeTier = await callRoute(routes, "POST", "/api/alpha/control/lease", {
+      body: { packageName: "org.mozilla.firefox", maxOps: 3, durationMs: 60_000 },
+    });
+    expect(beforeTier.status).toBe(409);
+
+    const tierReady = await callRoute(routes, "POST", "/api/alpha-control/observe", {
+      body: {
+        tier: "TierPrivileged",
+        capabilities: ["ui.observe.v1", "ui.act.v1", "ui.screenshot.v1", "ui.inject.v1"],
+        packageName: "com.android.launcher3",
+        activityName: "com.android.launcher3.Launcher",
+        protection: "ScreenClear",
+        windowCount: 1,
+        nodes: [],
+      },
+    });
+    expect(tierReady.status).toBe(200);
+    expect(await action.validate(runtime, emptyMessage("context"), emptyState)).toBe(true);
+
+    const blockedLease = await callRoute(routes, "POST", "/api/alpha/control/lease", {
+      body: { packageName: "com.android.settings", maxOps: 2, durationMs: 60_000 },
+    });
+    expect(blockedLease.status).toBe(403);
+
+    const granted = await callRoute(routes, "POST", "/api/alpha/control/lease", {
+      body: { packageName: "org.mozilla.firefox", maxOps: 3, durationMs: 60_000 },
+    });
+    expect(granted.status).toBe(200);
+
+    const openFirefox = await action.handler(runtime, emptyMessage("Open example.org in Firefox"), emptyState, {
+      parameters: { op: { type: "app_open_url", url: "https://example.org" } },
+    });
+    expect(openFirefox?.success).toBe(true);
+    const next1 = await callRoute(routes, "GET", "/api/alpha-control/next");
+    const op1 = next1.body.op as { opId: number; boundSnapId: number; expectedPackage: string; op: { type: string; packageName?: string } };
+    expect(op1.boundSnapId).toBe(0);
+    expect(op1.expectedPackage).toBe("org.mozilla.firefox");
+    expect(op1.op.packageName).toBe("org.mozilla.firefox");
+    const receipt1 = await callRoute(routes, "POST", "/api/alpha-control/receipt", { body: { opId: op1.opId, outcome: "done" } });
+    expect(receipt1.status).toBe(200);
+
+    const openUnleasedBrowser = await action.handler(runtime, emptyMessage("Open in Chrome"), emptyState, {
+      parameters: { op: { type: "app_open_url", url: "https://example.org", packageName: "com.android.chrome" } },
+    });
+    expect(openUnleasedBrowser?.success).toBe(false);
+    expect((openUnleasedBrowser?.data as { code: string; leaseRequest?: { packageName: string; requestedOp: string } }).code).toBe("LEASE_REQUIRED");
+    expect((openUnleasedBrowser?.data as { leaseRequest?: { packageName: string; requestedOp: string } }).leaseRequest).toMatchObject({
+      packageName: "com.android.chrome",
+      requestedOp: "app_open_url",
+    });
+    const pendingPromptState = await callRoute(routes, "GET", "/api/alpha/control/state");
+    expect(pendingPromptState.body.leaseRequest).toMatchObject({
+      packageName: "com.android.chrome",
+      requestedOp: "app_open_url",
+    });
+
+    const firefoxObs = await callRoute(routes, "POST", "/api/alpha-control/observe", {
+      body: {
+        tier: "TierPrivileged",
+        capabilities: ["ui.observe.v1", "ui.act.v1", "ui.screenshot.v1", "ui.inject.v1"],
+        packageName: "org.mozilla.firefox",
+        activityName: "org.mozilla.fenix.HomeActivity",
+        webUri: "https://example.org",
+        protection: "ScreenClear",
+        windowCount: 1,
+        nodes: [
+          { nodeId: "n_link", role: "Link", text: "More information", bounds: { left: 10, top: 200, right: 300, bottom: 260 }, clickable: true, editable: false, scrollable: false, sensitive: false },
+          { nodeId: "n_pass", role: "EditText", text: "secret-password", bounds: { left: 10, top: 300, right: 300, bottom: 360 }, clickable: true, editable: true, scrollable: false, sensitive: true },
+        ],
+      },
+    });
+    const snapId = firefoxObs.body.snapshotId as number;
+    expect(snapId).toBeGreaterThan(1);
+
+    const context = await provider.get(runtime, emptyMessage("context"), emptyState);
+    expect(context.text).toContain("https://example.org");
+    expect(context.text).toContain("n_link");
+    expect(context.text).not.toContain("secret-password");
+
+    const staleClick = await action.handler(runtime, emptyMessage("Stale click"), emptyState, {
+      parameters: { op: { type: "ui_click", snapshotId: snapId - 1, expectedPackage: "org.mozilla.firefox", nodeId: "n_link" } },
+    });
+    expect(staleClick?.success).toBe(false);
+    expect((staleClick?.data as { code: string }).code).toBe("STALE_SNAPSHOT");
+
+    const sensitiveClick = await action.handler(runtime, emptyMessage("Password click"), emptyState, {
+      parameters: { op: { type: "ui_click", snapshotId: snapId, expectedPackage: "org.mozilla.firefox", nodeId: "n_pass" } },
+    });
+    expect(sensitiveClick?.success).toBe(false);
+    expect((sensitiveClick?.data as { code: string }).code).toBe("SENSITIVE_VIEW");
+
+    const liveClick = await action.handler(runtime, emptyMessage("Click link"), emptyState, {
+      parameters: { op: { type: "ui_click", snapshotId: snapId, expectedPackage: "org.mozilla.firefox", nodeId: "n_link" } },
+    });
+    expect(liveClick?.success).toBe(true);
+    const next2 = await callRoute(routes, "GET", "/api/alpha-control/next");
+    const op2 = next2.body.op as { opId: number };
+    const receipt2 = await callRoute(routes, "POST", "/api/alpha-control/receipt", {
+      body: { opId: op2.opId, outcome: "done", postSnapshotId: snapId + 1 },
+    });
+    expect(receipt2.status).toBe(200);
+    expect((receipt2.body.receipt as { postSnapshotId?: number }).postSnapshotId).toBe(snapId + 1);
+
+    const privateObs = await callRoute(routes, "POST", "/api/alpha-control/observe", {
+      body: {
+        tier: "TierPrivileged",
+        capabilities: ["ui.observe.v1", "ui.act.v1"],
+        packageName: "org.mozilla.firefox",
+        activityName: "org.mozilla.fenix.HomeActivity",
+        webUri: "https://private.example.org",
+        protection: "PrivateTab",
+        windowCount: 1,
+        nodes: [{ nodeId: "priv", role: "Text", text: "private", bounds: { left: 0, top: 0, right: 10, bottom: 10 }, clickable: true, editable: false, scrollable: false, sensitive: false }],
+      },
+    });
+    const privSnap = privateObs.body.snapshotId as number;
+    const afterPrivateState = await callRoute(routes, "GET", "/api/alpha/control/state");
+    expect(afterPrivateState.body.leaseRequest).toBeNull();
+    const privateClick = await action.handler(runtime, emptyMessage("Private click"), emptyState, {
+      parameters: { op: { type: "ui_click", snapshotId: privSnap, expectedPackage: "org.mozilla.firefox", nodeId: "priv" } },
+    });
+    expect(privateClick?.success).toBe(false);
+    expect((privateClick?.data as { code: string }).code).toBe("PROTECTED_SCREEN");
+
+    const clearAgain = await callRoute(routes, "POST", "/api/alpha-control/observe", {
+      body: {
+        tier: "TierPrivileged",
+        capabilities: ["ui.observe.v1", "ui.act.v1", "ui.inject.v1"],
+        packageName: "org.mozilla.firefox",
+        activityName: "org.mozilla.fenix.HomeActivity",
+        protection: "ScreenClear",
+        windowCount: 1,
+        nodes: [],
+      },
+    });
+    const clearSnap = clearAgain.body.snapshotId as number;
+    const keyEvent = await action.handler(runtime, emptyMessage("Press Enter"), emptyState, {
+      parameters: { op: { type: "ui_key_event", snapshotId: clearSnap, expectedPackage: "org.mozilla.firefox", keyCode: "ENTER" } },
+    });
+    expect(keyEvent?.success).toBe(true);
+
+    const stopped = await callRoute(routes, "POST", "/api/alpha/control/stop", { body: { reason: "owner_stop" } });
+    expect(stopped.status).toBe(200);
+    expect(stopped.body.killed).toBe(true);
+    expect(stopped.body.pending).toBeNull();
+    expect((stopped.body.lease as { status: string }).status).toBe("LeaseRevoked");
+
+    const afterStop = await action.handler(runtime, emptyMessage("Click after stop"), emptyState, {
+      parameters: { op: { type: "ui_scroll", snapshotId: clearSnap, expectedPackage: "org.mozilla.firefox", direction: "down" } },
+    });
+    expect(afterStop?.success).toBe(false);
+    expect(afterStop?.data).toMatchObject({ code: "LEASE_REQUIRED", leaseRequest: { packageName: "org.mozilla.firefox", requestedOp: "ui_scroll" } });
+    expect(coordinator.nextPending(clock)).toBeNull();
+
+    const overBudget = coordinator.grantLease({ packageName: "org.mozilla.firefox", maxOps: MAX_LEASE_OPS + 1, durationMs: 30_000 }, clock);
+    expect(overBudget.ok).toBe(false);
+    const expiredCheck = coordinator.snapshot(clock + 1_000);
+    expect(expiredCheck.killed).toBe(true);
+
+    const requestAt = expiredCheck.leaseRequest!.requestedAt;
+    const request = { packageName: "org.mozilla.firefox", requestedAt: requestAt, maxOps: 2, durationMs: 60_000 };
+    const staleApproval = await callRoute(routes, "POST", "/api/alpha/control/lease", { body: { ...request, requestedAt: requestAt - 1 } });
+    expect(staleApproval).toMatchObject({ status: 409, body: { error: "LEASE_REQUEST_CHANGED" } });
+    const changedApp = await callRoute(routes, "POST", "/api/alpha/control/lease", { body: { ...request, packageName: "com.android.chrome" } });
+    expect(changedApp).toMatchObject({ status: 409, body: { error: "LEASE_REQUEST_CHANGED" } });
+    const approvedAgain = await callRoute(routes, "POST", "/api/alpha/control/lease", { body: request });
+    expect(approvedAgain.status).toBe(200);
+    const scrollAgain = await action.handler(runtime, emptyMessage("Scroll after approving again"), emptyState, {
+      parameters: { op: { type: "ui_scroll", snapshotId: clearSnap, expectedPackage: "org.mozilla.firefox", direction: "down" } },
+    });
+    expect(scrollAgain?.success).toBe(true);
+    const stateRoute = await callRoute(routes, "GET", "/api/alpha/control/state");
+    expect(stateRoute.status).toBe(200);
+  });
+});
+
+describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
+  // spec/agent/index.md, "Story: Run Alpha's agent on the phone"
+  it("keeps short prompts untouched and compacts oversized prompts preserving persona header and latest turn tail", () => {
+    const shortPrompt = "Persona: Alpha\nUser: Say hello\n<response><text>hi</text></response>";
+    expect(compactLocalPromptText(shortPrompt)).toBe(shortPrompt);
+
+    const header = "Persona: Alpha resident phone assistant on device.\n";
+    const bloat = "PLUGIN_ACTION_SCHEMA_LINE ".repeat(500);
+    const tail = "\nUser: What is 2+2?\nRespond using <response><text>...</text></response>";
+    const huge = `${header}${bloat}${tail}`;
+    expect(huge.length).toBeGreaterThan(10_000);
+
+    const compacted = compactLocalPromptText(huge);
+    expect(compacted.length).toBeLessThanOrEqual(MAX_LOCAL_PROMPT_CHARS);
+    expect(compacted.startsWith(header)).toBe(true);
+    expect(compacted.endsWith(tail)).toBe(true);
+    expect(compacted).toContain("\n...\n");
+
+    const multi = compactLocalUdsMessages([
+      { role: "system", content: `SYSTEM_HEADER ${"x".repeat(2000)}` },
+      { role: "user", content: `OLDER_TURN ${"y".repeat(2000)}` },
+      { role: "user", content: "LATEST_USER_TURN: Click Firefox" },
+    ]);
+    const multiChars = multi.reduce((sum, msg) => sum + (typeof msg.content === "string" ? msg.content.length : 0), 0);
+    expect(multiChars).toBeLessThanOrEqual(MAX_LOCAL_PROMPT_CHARS);
+    expect(String(multi[0].content)).toContain("SYSTEM_HEADER");
+    expect(String(multi[multi.length - 1].content)).toContain("LATEST_USER_TURN: Click Firefox");
+  });
+
+  async function withLocalUdsServer(
+    prefix: string,
+    onRequest: (parsed: Record<string, unknown>) => Record<string, unknown>,
+    body: (context: { readonly dir: string; readonly sock: string }) => Promise<void>,
+  ): Promise<void> {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+    const sock = path.join(dir, "local-llm.sock");
+    const server = net.createServer((conn) => {
+      let buf = "";
+      conn.setEncoding("utf8");
+      conn.on("data", (chunk: string) => {
+        buf += chunk;
+        const idx = buf.indexOf("\n");
+        if (idx < 0) return;
+        const parsed = JSON.parse(buf.slice(0, idx)) as Record<string, unknown>;
+        conn.end(`${JSON.stringify(onRequest(parsed))}\n`);
+      });
+    });
+    await new Promise<void>((resolve) => server.listen(sock, resolve));
+    try {
+      await body({ dir, sock });
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  }
+
+  // spec/agent/index.md, "Story: Run Alpha's agent on the phone"
+  it("sends compacted messages and defaults maxTokens to 192 over the local UDS socket", async () => {
+    let capturedRequest: { messages?: { content?: string }[]; maxTokens?: number } | undefined;
+    await withLocalUdsServer(
+      "alpha-local-uds-compact-",
+      (parsed) => {
+        capturedRequest = parsed;
+        return { id: typeof parsed.id === "string" ? parsed.id : "", ok: true, text: "4", finishReason: "stop" };
+      },
+      async ({ dir, sock }) => {
+        const controller = new AlphaLocalLlmController({
+          stateDirectory: dir,
+          launchBackend: "none",
+          environment: { ALPHA_AI_MODE: "local", ALPHA_LOCAL_LLM_SOCKET: sock },
+        });
+        const hugePrompt = `ALPHA_PERSONA_HEADER\n${"TOOLS_BLOAT ".repeat(600)}\nLATEST_QUERY: Reply with 4`;
+        const reply = await controller.generate({ prompt: hugePrompt });
+        expect(reply).toBe("4");
+        expect(capturedRequest?.maxTokens).toBe(DEFAULT_LOCAL_MAX_TOKENS);
+        const sentContent = capturedRequest?.messages?.[0]?.content ?? "";
+        expect(sentContent.length).toBeLessThanOrEqual(MAX_LOCAL_PROMPT_CHARS);
+        expect(sentContent).toContain("ALPHA_PERSONA_HEADER");
+        expect(sentContent).toContain("LATEST_QUERY: Reply with 4");
+      },
+    );
+  });
+
+  // spec/agent/index.md, "Story: Run Alpha's agent on the phone"
+  it("hot-switches ELIZA_BRAIN_PROVIDER between cloud and local Gemma 4 on one runtime with zero restart and refuses local fallback in cloud mode", async () => {
+    let localCalls = 0;
+    await withLocalUdsServer(
+      "alpha-local-hotswitch-",
+      (parsed) => {
+        const id = typeof parsed.id === "string" ? parsed.id : "";
+        if (parsed.op === "status") return { id, ok: true, llmMode: "local" };
+        localCalls += 1;
+        return { id, ok: true, text: `local-reply-${localCalls}`, finishReason: "stop" };
+      },
+      async ({ dir, sock }) => {
+        const settings = new Map<string, string | boolean | null>();
+        const registered: { modelType: string; provider: string; priority: number; handler: (rt: unknown, p: unknown) => Promise<unknown> }[] = [];
+        const fakeRuntime = {
+          registerModel: (
+            modelType: string,
+            handler: (rt: unknown, p: unknown) => Promise<unknown>,
+            provider: string,
+            priority = 0,
+          ) => {
+            registered.push({ modelType, provider, priority, handler });
+          },
+          setSetting: (key: string, value: string | boolean | null) => {
+            settings.set(key, value);
+          },
+          getSetting: (key: string) => settings.get(key),
+        };
+
+        let cloudCalls = 0;
+        fakeRuntime.registerModel("TEXT_LARGE", () => {
+          cloudCalls += 1;
+          return Promise.resolve(`cloud-reply-${cloudCalls}`);
+        }, "eliza-cloud", 0);
+
+        const { plugin } = createAlphaAppsPlugin({
+          stateDirectory: dir,
+          launchBackend: "cloud",
+          environment: { ALPHA_LLM_MODE: "cloud", ALPHA_LOCAL_LLM_SOCKET: sock },
+        });
+        await plugin.init?.({}, fakeRuntime as never);
+        const routes = plugin.routes!;
+
+        const localReg = registered.find((entry) => entry.provider === "alpha-local-llm" && entry.modelType === "TEXT_LARGE");
+        expect(localReg).toBeDefined();
+        expect(localReg?.priority).toBe(-10);
+        expect(settings.get("ELIZA_BRAIN_PROVIDER")).toBe("");
+
+        const dispatch = (prompt: string) => {
+          const override = String(settings.get("ELIZA_BRAIN_PROVIDER") ?? "").trim();
+          const candidates = registered
+            .filter((entry) => entry.modelType === "TEXT_LARGE")
+            .sort((a, b) => b.priority - a.priority);
+          const picked = override !== "" ? candidates.find((entry) => entry.provider === override) : candidates[0];
+          if (!picked) throw new Error("No handler");
+          return picked.handler(fakeRuntime, { prompt });
+        };
+
+        expect(await dispatch("Turn 1 in cloud")).toBe("cloud-reply-1");
+        expect(cloudCalls).toBe(1);
+        expect(localCalls).toBe(0);
+        await expect(localReg!.handler(fakeRuntime, { prompt: "must refuse in cloud" })).rejects.toThrow("Local LLM mode is inactive");
+
+        const toLocal = await callRoute(routes, "POST", "/api/alpha/local-llm/mode", { body: { mode: "local" } });
+        expect(toLocal.status).toBe(200);
+        expect(settings.get("ELIZA_BRAIN_PROVIDER")).toBe("alpha-local-llm");
+        expect(await dispatch("Turn 2 in local")).toBe("local-reply-1");
+        expect(cloudCalls).toBe(1);
+        expect(localCalls).toBe(1);
+
+        const toCloud = await callRoute(routes, "POST", "/api/alpha/local-llm/mode", { body: { mode: "cloud" } });
+        expect(toCloud.status).toBe(200);
+        expect(settings.get("ELIZA_BRAIN_PROVIDER")).toBe("");
+        expect(await dispatch("Turn 3 back in cloud")).toBe("cloud-reply-2");
+        expect(cloudCalls).toBe(2);
+        expect(localCalls).toBe(1);
+      },
+    );
+  });
+
+  // spec/agent/index.md, "Story: Run Alpha's agent on the phone"
+  it("gives explicit ALPHA_LLM_MODE/ALPHA_LOCAL_MODEL env precedence over stale persisted state and syncs ELIZA_BRAIN_PROVIDER on activate", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "alpha-local-precedence-"));
+    try {
+      const stateFile = path.join(dir, "alpha-local-llm.json");
+      fs.writeFileSync(stateFile, JSON.stringify({ mode: "local", activeModelId: "gemma-4-e2b-it-q4", activeStatus: "ready" }));
+
+      const persistedFallback = new AlphaLocalLlmController({
+        stateDirectory: dir,
+        launchBackend: "cloud",
+        environment: { ALPHA_LOCAL_LLM_URL: "http://127.0.0.1:18080" },
+      });
+      expect(persistedFallback.mode()).toBe("local");
+      expect(persistedFallback.activeModelId()).toBe("gemma-4-e2b-it-q4");
+
+      const envOverride = new AlphaLocalLlmController({
+        stateDirectory: dir,
+        launchBackend: "cloud",
+        environment: {
+          ALPHA_LLM_MODE: "cloud",
+          ALPHA_LOCAL_MODEL: "qwen3.5-4b-q4",
+          ALPHA_LOCAL_LLM_URL: "http://127.0.0.1:18080",
+        },
+      });
+      expect(envOverride.mode()).toBe("cloud");
+      expect(envOverride.activeModelId()).toBe("qwen3.5-4b-q4");
+      expect(JSON.parse(fs.readFileSync(stateFile, "utf8"))).toMatchObject({
+        mode: "cloud",
+        activeModelId: "qwen3.5-4b-q4",
+        activeStatus: "idle",
+      });
+
+      const settings = new Map<string, string | boolean | null>();
+      envOverride.bindRuntime({
+        setSetting: (key: string, value: string | boolean | null) => { settings.set(key, value); },
+      });
+      expect(settings.get("ELIZA_BRAIN_PROVIDER")).toBe("");
+
+      const activated = await envOverride.activate("gemma-4-e2b-it-q4");
+      expect(activated).toEqual({ ok: true, activeModelId: "gemma-4-e2b-it-q4", activeStatus: "ready" });
+      expect(envOverride.mode()).toBe("local");
+      expect(settings.get("ELIZA_BRAIN_PROVIDER")).toBe("alpha-local-llm");
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  // spec/agent/index.md, "Story: Run Alpha's agent on the phone"
+  it("rejects cleanly on premature loopback SSE close or malformed SSE frame without unhandled rejections, and stops UDS stream callbacks on abort", async () => {
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => { unhandled.push(reason); };
+    process.on("unhandledRejection", onUnhandled);
+    let mode: "drop" | "malformed" = "drop";
+    let dropStream: (() => void) | undefined;
+    const server = http.createServer((_req, res) => {
+      res.writeHead(200, { "content-type": "text/event-stream" });
+      if (mode === "drop") {
+        dropStream = () => { res.socket?.destroy(); };
+        res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: "hi" } }] })}\n\n`);
+        return;
+      }
+      res.write("data: {not-valid-json\n\n");
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const address = server.address();
+    const port = typeof address === "object" && address !== null ? address.port : 0;
+    try {
+      const controller = new AlphaLocalLlmController({
+        launchBackend: "none",
+        environment: { ALPHA_AI_MODE: "local", ALPHA_LOCAL_LLM_URL: `http://127.0.0.1:${port}` },
+      });
+
+      await expect(controller.generate({ prompt: "hi", signal: AbortSignal.abort() })).rejects.toThrow(/abort/i);
+      mode = "drop";
+      const droppedChunks: string[] = [];
+      await expect(controller.generate({
+        prompt: "hi",
+        stream: true,
+        onStreamChunk: (chunk: string) => {
+          droppedChunks.push(chunk);
+          dropStream?.();
+        },
+      })).rejects.toThrow(/closed|socket|reset|hang up|aborted/i);
+      expect(droppedChunks).toEqual(["hi"]);
+
+      mode = "malformed";
+      await expect(controller.generate({
+        prompt: "hi",
+        stream: true,
+        onStreamChunk: () => undefined,
+      })).rejects.toThrow();
+
+      await Effect.runPromise(Effect.sleep("20 millis"));
+      expect(unhandled).toEqual([]);
+    } finally {
+      process.off("unhandledRejection", onUnhandled);
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "alpha-local-uds-abort-"));
+    const sock = path.join(dir, "local-llm.sock");
+    const uds = net.createServer((conn) => {
+      conn.setEncoding("utf8");
+      conn.once("data", () => {
+        conn.write(
+          `${JSON.stringify({ event: "delta", text: "first" })}\n`
+          + `${JSON.stringify({ event: "delta", text: "second" })}\n`
+          + `${JSON.stringify({ event: "done", text: "firstsecond" })}\n`,
+        );
+      });
+    });
+    await new Promise<void>((resolve) => uds.listen(sock, resolve));
+    try {
+      const udsController = new AlphaLocalLlmController({
+        stateDirectory: dir,
+        launchBackend: "none",
+        environment: { ALPHA_AI_MODE: "local", ALPHA_LOCAL_LLM_SOCKET: sock },
+      });
+      const abort = new AbortController();
+      const chunks: string[] = [];
+      await expect(udsController.generate({
+        prompt: "stream",
+        stream: true,
+        signal: abort.signal,
+        onStreamChunk: async (chunk: string) => {
+          chunks.push(chunk);
+          abort.abort();
+          await Promise.resolve();
+        },
+      })).rejects.toThrow("aborted");
+      expect(chunks).toEqual(["first"]);
+    } finally {
+      await new Promise<void>((resolve) => uds.close(() => resolve()));
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

@@ -1,14 +1,15 @@
 // spec/app/account/billing.md, "Story: Pay in the browser"; spec/app/account/billing.md, "Story: Keep billing to its sign-in"
 import { type Account as CloudProfile, checkoutFromResponse, CloudError, isCredentialInvalid, networkError, pathOf, type PlanOffer, routesByName } from "@elizaos/cloud"
 import * as Codes from "../../gen/app__account__codes.effect.vibe"
+import type { AccountIdentity } from "./bridge.vibe"
 import { changeIsOpen } from "./change.vibe"
 import * as Billing from "../../gen/app__account__billing.effect.vibe"
-import { type Account, Cloud, openCloudCheckout } from "../platform/index.vibe"
+import { type Account, ask, CLOUD_ENVIRONMENT, Cloud, cloudPlugin, openCloudCheckout, registered } from "../platform/index.vibe"
 import { billReturned, Device, takeBillingReturn } from "../platform/index.vibe"
 import { attemptedUsing } from "../platform/index.vibe"
 import type { Attempts } from "../runtime/index.vibe"
 import { contained, due, type Job, reacting, run, started, together, untimed } from "../runtime/index.vibe"
-import { accountIsInFront, AccountWrites, type Buyer, buyerOf, type Catalog, type PurchaseVisibility, readAccount, readCatalog, sameBuyer } from "./profile.vibe"
+import { accountIsInFront, AccountWrites, type Buyer, buyerOf, type Catalog, type PurchaseVisibility, readAccount, readCatalog, sameBuyer, signInOf } from "./profile.vibe"
 
 interface Purchase {
   readonly visit: number
@@ -47,7 +48,29 @@ effect function checkBuyer(cloud: Account, buyer: Buyer): Custody!! {
   return current === undefined ? "Unconfirmed" : sameBuyer(buyer, current) ? "Matches" : "Changed"
 }
 
+/** A Settings purchase can already belong to the native sign-in that Session has just adopted. */
+export effect function resetBillingFor(signIn: number, identity: AccountIdentity | undefined) {
+  const billing = try Billing.Machine
+  const slot = try Effect.serviceOption(Purchases)
+  if (signIn > 0 && identity !== undefined && Option.isSome(slot)) {
+    const purchase = try slot.value.get()
+    const state = try billing.get()
+    if (purchase !== undefined && purchase.visit === state.visit.number && state.checkout.signIn === signInOf(purchase.buyer)
+      && purchase.buyer.userId === identity.userId && purchase.buyer.organizationId === identity.organizationId
+      && purchase.buyer.credentialId === identity.credentialId && purchase.buyer.expiresAt === identity.endsAt) return
+  }
+  try contained(billing.send({ type: "reset", signIn }), "billing reset")
+}
+
 const snapshot = (cloud: Account) => timeout(tryPromise({ try: (signal) => cloud.client.snapshot({ signal }), catch: networkError }), "10 seconds")
+
+type CheckoutAnswer = Effect.Success<ReturnType<typeof checkoutFromResponse>>
+
+/** What Cloud's answer says of the exact checkout Alpha confirmed: an answer for another command or session says nothing of it. */
+export const paidOf = (answered: CheckoutAnswer | undefined, command: string, session: string): Billing.Paid =>
+  answered?.commandId !== command ? "NotKnown"
+    : answered.status === "completed" ? "Settled" : answered.status !== "open" ? "Expired"
+    : "sessionId" in answered && answered.sessionId === session ? "NotPaid" : "NotKnown"
 
 const offerMatches = (one: PlanOffer, other: PlanOffer): boolean => one.key === other.key && one.name === other.name
   && one.amountCents === other.amountCents && one.currency === other.currency && one.interval === other.interval
@@ -70,15 +93,16 @@ export effect function choosePurchase(catalog: Catalog, offer: PlanOffer, review
     if (!(try accountIsInFront) || !Codes.quiet(try (try Codes.Machine).get())) return
     const state = try billing.get()
     const tier = tierOf(offer)
+    const signIn = signInOf(buyer)
     if (state.reviewNumber !== reviewNumber || state.offers.ticket !== catalog.ticket
-      || !Billing.canChoosePlan(state, tier, reviewNumber, 1, "Unfunded", "ByOwner", false, untimed)) return
+      || !Billing.canChoosePlan(state, tier, reviewNumber, signIn, "Unfunded", "ByOwner", false, untimed)) return
     if (checked?.plan.account.status !== "active" || checked.plan.plan.source !== "free" || checked.plan.balance.usdMicros > 0
       || !checked.offers.some((found) => offerMatches(found, offer))) {
-      try contained(billing.send({ type: "askOffers", signIn: 1 }), "refreshing the reviewed plan")
+      try contained(billing.send({ type: "askOffers", signIn }), "refreshing the reviewed plan")
       return
     }
     try (try Purchases).hold({ visit: state.visit.number + 1, buyer })
-    if (try contained(billing.send({ type: "choosePlan", tier, reviewed: reviewNumber, signIn: 1, standing: "Unfunded", origin: "ByOwner", elsewhere: false, now: untimed }), "starting checkout")) try sync(refresh)
+    if (try contained(billing.send({ type: "choosePlan", tier, reviewed: reviewNumber, signIn, standing: "Unfunded", origin: "ByOwner", elsewhere: false, now: untimed }), "starting checkout")) try sync(refresh)
   })
 }
 
@@ -86,7 +110,8 @@ effect function openCheckout(visit: number, tier: Tier) {
   const billing = try Billing.Machine
   const cloud = try Cloud
   const purchase = try (try Purchases).get()
-  const failed = (unknown: boolean) => contained(billing.send({ type: "checkoutUnopened", visit, signIn: 1, unknown }), "settling checkout start")
+  const signIn = purchase?.visit === visit ? signInOf(purchase.buyer) : (try billing.get()).checkout.signIn
+  const failed = (unknown: boolean) => contained(billing.send({ type: "checkoutUnopened", visit, signIn, unknown }), "settling checkout start")
   if (purchase?.visit !== visit || !(try accountIsInFront) || !sameBuyer(purchase.buyer, try currentBuyer(cloud))) {
     try failed(false)
     return
@@ -97,19 +122,25 @@ effect function openCheckout(visit: number, tier: Tier) {
   const started = asked.confirmed ? (checkoutFromResponse(asked.body) catch () => undefined) : undefined
   const owner = try checkBuyer(cloud, purchase.buyer)
   if (owner !== "Matches") {
-    if (owner === "Changed") try contained(billing.send({ type: "checkoutOwnerLost", visit, signIn: 1 }), "retiring checkout owner")
+    if (owner === "Changed") try contained(billing.send({ type: "checkoutOwnerLost", visit, signIn }), "retiring checkout owner")
     else try failed(!asked.known || asked.confirmed)
     return
   }
-  if (started?.status !== "open" || !("checkoutUrl" in started)) {
+  if (started?.status === "completed") {
+    try contained(billing.send({ type: "checkoutCompleted", visit, signIn, command: started.commandId }), "rechecking a completed checkout")
+    return
+  }
+  if (started?.status !== "open") {
     try failed(!asked.known || (asked.confirmed && started === undefined))
     return
   }
-  const opened = try contained(billing.send({ type: "checkoutOpened", visit, signIn: 1, command: started.commandId,
+  const opened = try contained(billing.send({ type: "checkoutOpened", visit, signIn, command: started.commandId,
     session: started.sessionId, expiresAt: started.expiresAt, now: untimed }), "keeping checkout")
   if (!opened) return
-  if (!(try accountIsInFront) || !(try openCloudCheckout(started.checkoutUrl))) {
-    try contained(billing.send({ type: "stopWaiting", now: untimed }), "leaving unopened checkout")
+  const inFront = try accountIsInFront
+  if (!Billing.canReturned(try billing.get(), visit, signIn, started.sessionId, 0)) return
+  if (!inFront || !("checkoutUrl" in started) || !(try openCloudCheckout(started.checkoutUrl))) {
+    try contained(billing.send({ type: "unopened", visit, signIn, session: started.sessionId, now: untimed }), "leaving unopened checkout")
   }
 }
 
@@ -134,9 +165,7 @@ effect function checkCheckout(attempt: number) {
     try contained(billing.send({ type: "checkoutOwnerLost", visit: state.visit.number, signIn }), "retiring checkout owner")
     return
   }
-  const result: Billing.Paid = after !== "Matches" || answered?.commandId !== command ? "NotKnown"
-    : answered.status === "completed" ? "Settled" : answered.status !== "open" ? "Expired"
-    : "sessionId" in answered && answered.sessionId === session ? "NotPaid" : "NotKnown"
+  const result = after === "Matches" ? paidOf(answered, command, session) : "NotKnown"
   try contained(billing.send({ type: "checkoutConfirmed", attempt, signIn, command, result }), "confirming exact checkout")
 }
 
@@ -177,6 +206,25 @@ export effect function recheckPlan() {
   }
 }
 
+schema PortalReply { readonly url: string }
+
+effect function openBillingPortal(visit: number): void!!(Cloud | Billing.Machine) {
+  const billing = try Billing.Machine
+  if (!Billing.canReturned(try billing.get(), visit, 0, "", 0)) return
+  const portal = ask(Cloud, HttpClientRequest.post("/api/v1/subscriptions/portal"), PortalReply) catch () => undefined
+  if (!Billing.canReturned(try billing.get(), visit, 0, "", 0)) return
+  let opened = false
+  if (portal !== undefined && registered("ElizaCloud")) {
+    opened = effect {
+      try tryPromise(() => cloudPlugin().openExternal({ url: portal.url, environment: CLOUD_ENVIRONMENT }))
+      return true
+    } catch () => false
+  }
+  if (!opened) {
+    try contained(billing.send({ type: "unopened", visit, signIn: 0, session: "", now: untimed }), "leaving unopened billing portal")
+  }
+}
+
 function effects(refresh: () => void, publishCatalog: (catalog: Catalog | undefined) => void) {
   return (fx: Billing.Effect): Job<Billing.Event, Billing.Machine | Cloud | Purchases | Attempts | Effect.Services<typeof accountIsInFront>, []> => match (fx) {
     when { tag: "OpenCheckout", let visit, let tier }: run("open paid checkout", openCheckout(visit, tier));
@@ -186,8 +234,8 @@ function effects(refresh: () => void, publishCatalog: (catalog: Catalog | undefi
       try recheckPlan()
     });
     when { tag: "ReadOffers", let check }: run("read offered plans", readCatalog(check, publishCatalog));
-    when { tag: "OpenFunds" }: run("unmounted balance checkout", Effect.void);
-    when { tag: "OpenInvoice" }: run("unmounted invoice checkout", Effect.void);
+    when { tag: "OpenFunds", let visit }: run("open balance checkout", openBillingPortal(visit));
+    when { tag: "OpenInvoice", let visit }: run("open invoice checkout", openBillingPortal(visit));
   }
 }
 

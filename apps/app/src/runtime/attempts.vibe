@@ -22,12 +22,20 @@ export service Install {
   readonly launch: string
 }
 
+/** A reproducible UUID for a named operation, including approved drafts and machine attempts. */
+export effect function attemptKey(name: string): string!! {
+  return try promise(() => named(name))
+}
+
 const key = "alpha.install"
 
-/** The installation's name from the store, made the first time; a store that cannot keep it gives one per launch. */
+/**
+ * The installation's name from the store, made the first time; a store that cannot keep it gives one per launch, and
+ * one that cannot be read gives one for this launch and never writes over the name it may still keep.
+ */
 export const install = Layer.effect(Install, effect {
   const store = try KeyValueStore.KeyValueStore
-  const found = store.get(key) catch () => undefined
+  const found = store.get(key) catch () => null
   const id = found ?? fresh()
   if (found === undefined) try ignore(store.set(key, id))
   return { id, launch: fresh() }
@@ -44,5 +52,5 @@ export service Attempts {
 
 /** The attempts of the machine `scope` names. */
 export function attemptsOf(install: Install.Shape, scope: string): Attempts.Shape {
-  return { key: (id: number) => promise(() => named(`${install.id}/${scope}/${id}`)) }
+  return { key: (id: number) => attemptKey(`${install.id}/${scope}/${id}`) }
 }

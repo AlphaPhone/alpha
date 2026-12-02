@@ -1,18 +1,18 @@
 // spec/app/messages/index.md, "Story: Start a new message"; spec/app/messages/composer.md, "The owner's New message uses the same send and never takes another draft's place"
 import { MMS_ATTACHMENT_TYPES, MMS_MAX_ATTACHMENTS, MMS_MAX_BODY } from "@elizaos/os-bridges";
 import type { TelephonySubscription } from "@elizaos/os-bridges";
-import { Button, cn, Input, MessageAttachmentsMenu, MessagePictureChip, Textarea } from "@repo/ui";
+import { Button, cn, Input, MessageAttachmentsMenu, MessagePictureChip, Spinner, Textarea } from "@repo/ui";
 import { Effect } from "effect";
 import { ArrowUp, Mic, RefreshCw, Square, X } from "lucide-react";
 import { useRef, useState, type RefObject } from "react";
 import type { NewDraft } from "../../gen/app__messages.ts";
 import { useMachine as useComposer } from "../../gen/app__messages__composer.react.ts";
 import { busy, uncertain } from "../../gen/app__messages__sending.ts";
-import { clear } from "../../gen/app__phone.ts";
+import { clear, liveCall } from "../../gen/app__phone.ts";
 import { useMachine as usePhone } from "../../gen/app__phone.react.ts";
 import { useMachine as useVoice } from "../../gen/app__voice.react.ts";
 import { CommsBar } from "../comms/ui.tsx";
-import { callerInitials } from "../comms/index.vibe";
+import { addressees, callerInitials, writingTo } from "../comms/index.vibe";
 import { untimed } from "../runtime/index.vibe";
 import { Drafts, attachNewPictures, editNewMessage, handOffNewMessage, messageRecipients, newDraftHeld, requestNewAccess, sameSubscription, sendNewMessage, supported, type NewMessageDraft } from "./composer.vibe";
 import { dictateNewMessage } from "./dictation.vibe";
@@ -27,15 +27,18 @@ interface NewMessageDockProps {
   readonly contactsAllowed: boolean;
   readonly draft: NewMessageDraft;
   readonly textarea: RefObject<HTMLTextAreaElement | null>;
-  readonly minHeight: number | undefined;
+  readonly labels: ReadonlyArray<string>;
   readonly body: string;
   readonly saveStatus: "Saving" | "Failed" | undefined;
   readonly textIsSaved: () => boolean;
   readonly onBody: (body: string) => void;
+  readonly onFocus: () => void;
+  readonly closeContacts: () => Promise<unknown>;
+  readonly addressing: boolean;
   readonly onRetrySave: () => void;
 }
 
-export function NewMessageDock({ runtime, scope, contactsAllowed, draft, textarea, minHeight, body, saveStatus, textIsSaved, onBody, onRetrySave }: NewMessageDockProps) {
+export function NewMessageDock({ runtime, scope, contactsAllowed, draft, textarea, labels, body, saveStatus, textIsSaved, onBody, onFocus, closeContacts, addressing, onRetrySave }: NewMessageDockProps) {
   const composer = useComposer(runtime);
   const phone = usePhone(runtime);
   const voice = useVoice(runtime);
@@ -44,13 +47,12 @@ export function NewMessageDock({ runtime, scope, contactsAllowed, draft, textare
   const cameraRef = useRef<HTMLInputElement>(null);
   const chooserRevisionRef = useRef<number | undefined>(undefined);
   const state = composer.state;
-  const title = useNewRecipientTitle(runtime, scope, contactsAllowed);
+  const { title } = useNewRecipientTitle(runtime, scope, contactsAllowed);
   if (!state || !phone.state) return <CommsBar runtime={runtime} />;
 
   const { visit, recipient, revision, picking } = scope;
   const addresses = messageRecipients(draft.recipients);
-  const first = /^[+(\d]/u.test(title) || title.includes(",") ? title : title.split(/\s+/u, 1)[0];
-  const label = first ? `Text ${first}` : "Message";
+  const label = writingTo(labels);
   const editable = !newDraftHeld(state, revision);
   const hasContent = Boolean(body.trim()) || draft.pictures.length > 0;
   const saved = saveStatus === undefined && draft.revision === revision && body === draft.body;
@@ -58,7 +60,7 @@ export function NewMessageDock({ runtime, scope, contactsAllowed, draft, textare
   const checking = state.newSend.revision === revision && uncertain(state.outgoing);
   const supportedSend = runtime.runSync(supported(addresses.length, draft.pictures.length));
   const canPicture = editable && saved && !picking && draft.pictures.length < MMS_MAX_ATTACHMENTS && runtime.runSync(supported(1, 1));
-  const canSend = saved && hasContent && !picking && (checking || state.sims <= 1 || selected !== undefined)
+  const canSend = saved && hasContent && !addressing && body.length <= MMS_MAX_BODY && (checking || state.sims <= 1 || selected !== undefined)
     && composer.can({ type: "sendNew", thread: recipient, recipients: addresses.length, visit, revision, supported: supportedSend, clear: clear(phone.state) });
   const subscriptions = runtime.runSync(Effect.flatMap(Drafts, (store) => store.subscriptions()));
   const recorder = voice.state?.recorder;
@@ -73,13 +75,13 @@ export function NewMessageDock({ runtime, scope, contactsAllowed, draft, textare
   };
   return <>
     <div data-alpha-messages-accessories className={cn("flex shrink-0 flex-wrap items-center gap-x-2 gap-y-1 px-3 text-caption text-muted-foreground empty:hidden", draft.pictures.length > 0 && "pb-1.5")}>
-      {(saveStatus === "Saving" || saveStatus === undefined && !saved) && <p role="status" className="basis-full">Saving message draft…</p>}
-      {saveStatus === "Failed" && <p role="status" className="basis-full">Message draft couldn’t be saved <button type="button" className={textAction} onClick={onRetrySave}>Retry save</button></p>}
-      {sending && <p role="status" className="basis-full">Sending…</p>}
-      {checking && <p role="status" className="basis-full">Alpha is still waiting for the send result</p>}
+      {(saveStatus === "Saving" || saveStatus === undefined && !saved) && <div className="flex basis-full items-center gap-1.5"><Spinner size="sm" label="Saving draft" /><span>Saving</span></div>}
+      {saveStatus === "Failed" && <p role="status" className="basis-full">Draft not saved <button type="button" className={textAction} onClick={onRetrySave}>Retry save</button></p>}
+      {sending && <div className="flex basis-full items-center gap-1.5"><Spinner size="sm" label="Sending" /><span>Sending</span></div>}
+      {checking && <p role="status" className="basis-full">Send status unconfirmed</p>}
       {state.pendingClear.source === "NewMessageDraft" && state.pendingClear.revision === revision && composer.can({ type: "clearSentDraft" }) && <button
-        type="button" className={textAction} onClick={() => void composer.send({ type: "clearSentDraft" })}>Finish updating the saved draft</button>}
-      {state.newSend.revision === revision && state.outgoing.denied && <p role="status" className="basis-full">The phone did not send the message</p>}
+        type="button" className={textAction} onClick={() => void composer.send({ type: "clearSentDraft" })}>Clear saved draft</button>}
+      {state.newSend.revision === revision && state.outgoing.denied && <p role="status" className="basis-full">Not sent</p>}
       {(["SendAccess", "SimAccess"] as const).map((need) => {
         if (need === "SimAccess" && state.sims <= 1) return null;
         const allow = composer.can({ type: "allowNew", need });
@@ -97,11 +99,11 @@ export function NewMessageDock({ runtime, scope, contactsAllowed, draft, textare
           disabled={!editable || state.simInfo.grant !== "Granted"} onClick={() => setSelected(sim)}>{sim.displayName || `SIM ${sim.slot + 1}`}</Button>)}
       </div>}
       {draft.pictures.map((picture) => <MessagePictureChip key={picture.name} name={picture.name} disabled={!editable || !saved}
-        onRemove={() => { if (textIsSaved()) void runtime.runPromise(editNewMessage(visit, { pictures: draft.pictures.filter((one) => one !== picture) }, false, revision)); }} />)}
+        onRemove={() => { if (textIsSaved()) void runtime.runPromise(editNewMessage(visit, { pictures: draft.pictures.filter((one) => one !== picture) }, revision)); }} />)}
     </div>
     <CommsBar runtime={runtime} {...(title ? { person: { label: title, initials: callerInitials(title) } } : {})} closed={recording ? (
       <div data-alpha-composer data-alpha-bar-recorder="" aria-label="Message dictation" role="group" className="flex min-w-0 flex-1 items-center gap-2">
-        <span role="status" className="min-w-0 flex-1 text-sm">{recorder.stage === "Recording" ? "Recording" : recorder.stage === "Recorded" ? "Couldn’t transcribe" : recorder.stage === "Transcribing" ? "Transcribing" : "Starting microphone"}</span>
+        <span className="min-w-0 flex-1"><span role="status" className="sr-only">{recorder.stage === "Recording" ? "Recording" : recorder.stage === "Recorded" ? "Couldn’t transcribe" : recorder.stage === "Transcribing" ? "Transcribing" : "Starting microphone"}</span></span>
         {voice.can(retry) && <Button variant="ghost" size="icon" aria-label="Try transcription again" onClick={() => void voice.send(retry)}><RefreshCw /></Button>}
         {voice.can(dismiss) && <Button variant="ghost" size="icon" aria-label="Discard transcription" onClick={() => void voice.send(dismiss)}><X /></Button>}
         {voice.can(stop) && <Button size="icon" aria-label="Stop recording" onClick={() => void voice.send(stop)}><Square fill="currentColor" /></Button>}
@@ -113,7 +115,7 @@ export function NewMessageDock({ runtime, scope, contactsAllowed, draft, textare
           files: () => chooseFile(picturesRef.current),
         } : undefined} />
         <Textarea ref={textarea} rows={1} aria-label={label} placeholder={label} value={body} maxLength={MMS_MAX_BODY} readOnly={!editable}
-          onChange={(event) => onBody(event.currentTarget.value)} style={minHeight === undefined ? undefined : { minHeight }}
+          onChange={(event) => onBody(event.currentTarget.value)} onFocus={onFocus}
           className="max-h-[min(10.5rem,28dvh)] min-h-11 min-w-0 flex-1 overflow-y-auto rounded-none border-0 bg-transparent py-2.75 pr-0.5 pl-2 text-body leading-field shadow-none focus-visible:outline-none" />
         {([["Attach a picture", picturesRef, false], ["Take a picture", cameraRef, true]] as const).map(([name, input, capture]) => <Input
           key={name} ref={input} type="file" hidden className="hidden" aria-label={name} multiple={!capture} capture={capture ? "environment" : undefined}
@@ -125,9 +127,12 @@ export function NewMessageDock({ runtime, scope, contactsAllowed, draft, textare
             if (picked !== undefined && files.length > 0) void runtime.runPromise(attachNewPictures(visit, picked, files));
           }} />)}
         {hasContent && <Button size="icon" className="disabled:opacity-100" aria-label={checking ? "Check send status" : "Send"} data-alpha-bar-send disabled={!canSend}
-          onClick={(event) => { if (textIsSaved()) void runtime.runPromise(sendNewMessage(visit, revision, selected, event.nativeEvent.isTrusted)); }}>{checking ? <RefreshCw /> : <ArrowUp />}</Button>}
-        {editable && phone.state.telecom === "NoCall" && voice.can({ type: "openRecorder", target: "MessagesBar" }) && <Button variant="ghost" size="icon"
-          aria-label={`Dictate a text to ${first || "them"}`} disabled={!saved} onClick={() => { if (textIsSaved()) void runtime.runPromise(dictateNewMessage(visit, revision)); }}><Mic /></Button>}
+          onClick={(event) => {
+            const trusted = event.nativeEvent.isTrusted;
+            if (textIsSaved()) void closeContacts().then(() => runtime.runPromise(sendNewMessage(visit, revision, selected, trusted)));
+          }}>{checking ? <RefreshCw /> : <ArrowUp />}</Button>}
+        {editable && !liveCall(phone.state) && voice.can({ type: "openRecorder", target: "MessagesBar" }) && <Button variant="ghost" size="icon"
+          aria-label={`Dictate a text to ${addressees(labels) || "them"}`} disabled={!saved} onClick={() => { if (textIsSaved()) void runtime.runPromise(dictateNewMessage(visit, revision)); }}><Mic /></Button>}
       </div>
     )} />
   </>;

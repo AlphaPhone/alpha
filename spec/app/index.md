@@ -9,16 +9,17 @@ rules.
 - [Home](./home/): the launcher, its tiles and the cards
 - [Assistant](./assistant/): Ask Alpha, its conversation, composer and cards
 - [Voice](./voice/): voice sessions, listening, speech recognition and spoken turns
-- [Browser](./browser/): tabs, navigation, bookmarks, downloads and agent browsing
+- [Browser](./browser/): tabs, navigation, bookmarks and agent browsing
 - [Digests](./digests/): scheduled digest inbox and delivered summaries
 - [Notices](./notices/): in-app alerts, unread counts and dismissal
 - [Approvals](./approvals/): owner review of agent proposals and leases
+- [Control](./control/): external app observation, bounded agent actuation leases, protected-screen refusal and kill-switch
 - [Passwords](./passwords/): stored credentials and vault entries
 - [Workflows](./workflows/): scheduled and on-demand workflows, runs and hosted results
 - [Settings](./settings/): the phone's facts, preferences, agent activity and reset
 - [Inbox](./inbox/): Gmail's list, a message, drafts and the agent's operations
-- [Telegram](./telegram/): the owner's Telegram user account, chats, conversation, composer, notices and agent actions
-- [Slack](./slack/): the owner's Slack workspaces, channels, threads, composer, notices and agent actions
+- [Telegram](./telegram/): the owner's Telegram account as the agent holds it, on the phone
+- [Slack](./slack/): the owner's Slack workspaces as the agent holds them, on the phone
 - [Account](./account/): the agent as the owner sees it, signing in to Alpha Cloud and the session
 - [Notes](./notes/): the notes list, a note, the editor and what the agent may propose
 - [Calendar](./calendar/): the agenda of the phone's and the agent's calendars, an event, its form and reviewed writes

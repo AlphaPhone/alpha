@@ -1,0 +1,220 @@
+// spec/app/control/overlay.md, "Story: Approve and stop Alpha in another app"
+import { describe, expect, it } from "@effect/vitest"
+import * as HttpClient from "effect/http/HttpClient"
+import * as HttpClientResponse from "effect/http/HttpClientResponse"
+import * as KeyValueStore from "effect/persistence/KeyValueStore"
+import { TestClock } from "effect/testing"
+import * as Overlay from "../gen/app__control__overlay.effect.vibe"
+import type { Overlay as State } from "../gen/app__control__overlay.effect.vibe"
+import { externalControl } from "../src/control/control.vibe"
+import { agentAt } from "../src/platform/index.vibe"
+import { install, timeOver, whole } from "../src/runtime/index.vibe"
+
+module httpWire {
+  /** Build a JSON HTTP Response for the in-memory agent test transport. @throws {never} */
+  export function jsonResponse(body: unknown, status = 200): Response {
+    return new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } })
+  }
+
+  /** Decode a UTF-8 JSON request body into a plain object. @throws {never} */
+  export function decodeBody(bytes: Uint8Array): Record<string, unknown> {
+    return JSON.parse(new TextDecoder().decode(bytes)) as Record<string, unknown>
+  }
+
+  /** Extract pathname from a request URL string. @throws {never} */
+  export function pathOf(raw: string): string {
+    return new URL(raw, "http://agent.test").pathname
+  }
+}
+import { decodeBody, jsonResponse, pathOf } from httpWire
+
+type LeaseStatus = "LeaseInactive" | "LeaseActive" | "LeaseRevoked"
+type Protection = "ScreenClear" | "SecureFlag"
+
+/** The resident agent's control routes as its coordinator answers them, at the network boundary, with what its own work does to them. */
+interface FakeControlAgent {
+  readonly leases: Array<{ readonly packageName: string; readonly maxOps: number; readonly durationMs: number }>
+  readonly stops: Array<string>
+  readonly asks: (packageName: string, at: number) => void
+  readonly acts: () => void
+  readonly settles: () => void
+  readonly shows: (protection: Protection) => void
+  readonly restarts: () => void
+  readonly layer: Layer.Layer<Overlay.Machine>
+}
+
+function fakeControlAgent(): FakeControlAgent {
+  const leases: FakeControlAgent["leases"] = []
+  const stops: Array<string> = []
+  let leaseId = 0
+  let lastOpId = 0
+  let lease = { leaseId: 0, packageName: "", maxOps: 0, usedOps: 0, expiresAtMs: 0, status: "LeaseInactive" as LeaseStatus }
+  let pending: { readonly opId: number; readonly leaseId: number; readonly boundSnapId: number; readonly expectedPackage: string; readonly op: { readonly type: string }; readonly createdAtMs: number } | null = null
+  let leaseRequest: { readonly packageName: string; readonly requestedOp: string; readonly requestedAt: number } | null = null
+  let killed = false
+  let protection: Protection = "ScreenClear"
+
+  const state = () => ({
+    tier: "TierAccessibility",
+    capabilities: ["ui.observe.v1", "ui.act.v1"],
+    foreground: { snapId: 1, packageName: "org.mozilla.firefox", activityName: "", webUri: null, targetKind: "AllowedApp", protection, windowCount: 1, observedAtMs: 0 },
+    lease,
+    leaseRequest,
+    pending,
+    lastResult: "done",
+    killed,
+    recentReceipts: [],
+  })
+
+  const http = Layer.succeed(HttpClient.HttpClient, HttpClient.make((request) => sync(() => {
+    const pathname = pathOf(request.url)
+    const body = request.body._tag === "Uint8Array" ? decodeBody(request.body.body) : {}
+    const reply = (payload: unknown, status = 200) => HttpClientResponse.fromWeb(request, jsonResponse(payload, status))
+    if (pathname === "/api/health") return reply({ ready: true })
+    if (pathname === "/api/alpha/control/state") return reply(state())
+    if (pathname === "/api/alpha/control/lease") {
+      if (protection !== "ScreenClear") return reply({ error: "PROTECTED_SCREEN" }, 409)
+      const packageName = String(body.packageName ?? "")
+      const maxOps = Number(body.maxOps ?? 0)
+      const durationMs = Number(body.durationMs ?? 0)
+      leases.push({ packageName, maxOps, durationMs })
+      leaseId += 1
+      lease = { leaseId, packageName, maxOps, usedOps: 0, expiresAtMs: durationMs, status: "LeaseActive" }
+      leaseRequest = null
+      killed = false
+      return reply({ lease })
+    }
+    if (pathname === "/api/alpha/control/stop") {
+      stops.push(String(body.reason ?? "kill_switch"))
+      if (lease.status === "LeaseActive") lease = { ...lease, status: "LeaseRevoked" }
+      pending = null
+      leaseRequest = null
+      killed = true
+      return reply(state())
+    }
+    return reply({ error: "not_found" }, 404)
+  })))
+
+  const base = Layer.mergeAll(
+    KeyValueStore.layerMemory,
+    Layer.provide(install, KeyValueStore.layerMemory),
+    Layer.provide(timeOver(Stream.empty), KeyValueStore.layerMemory),
+    Layer.provide(agentAt("http://agent.test"), http),
+  )
+  return {
+    leases,
+    stops,
+    asks: (packageName, at) => {
+      leaseRequest = { packageName, requestedOp: "ui_click", requestedAt: at }
+    },
+    acts: () => {
+      lastOpId += 1
+      lease = { ...lease, usedOps: lease.usedOps + 1 }
+      pending = { opId: lastOpId, leaseId: lease.leaseId, boundSnapId: 1, expectedPackage: lease.packageName, op: { type: "ui_click" }, createdAtMs: 0 }
+    },
+    settles: () => {
+      pending = null
+    },
+    shows: (next) => {
+      protection = next
+      if (next !== "ScreenClear") leaseRequest = null
+    },
+    restarts: () => {
+      leaseId = 0
+      lastOpId = 0
+      lease = { leaseId: 0, packageName: "", maxOps: 0, usedOps: 0, expiresAtMs: 0, status: "LeaseInactive" }
+      pending = null
+      leaseRequest = null
+      killed = false
+    },
+    layer: Layer.provide(whole(externalControl), base),
+  }
+}
+
+/** The overlay's first state, from now on, that `settled` holds of. */
+effect function first(settled: (state: State) => boolean): State!!Overlay.Machine {
+  const machine = try Overlay.Machine
+  const reached = try Stream.runHead(Stream.filter(machine.changes, settled))
+  return Option.getOrThrow(reached)
+}
+
+/** The overlay once a poll after now has been answered: the clock moves past the next poll and its answer settles. */
+effect function polled(): State!!Overlay.Machine {
+  const asked = (try (try Overlay.Machine).get()).control.ticket
+  try TestClock.adjust("1500 millis")
+  return try first((now) => now.control.ticket > asked && now.control.status !== "Loading")
+}
+
+/** The overlay once what the owner sent has been answered by the agent and read again. */
+effect function sent(event: Overlay.Event): State!Overlay.Rejected!Overlay.Machine {
+  try (try Overlay.Machine).send(event)
+  return try first((now) => now.control.status !== "Loading" && now.grant.outcome !== "Sent" && now.stopping.outcome !== "Sent")
+}
+
+describe('External app control from the overlay (spec/app/control/overlay.md, "Story: Approve and stop Alpha in another app")', () => {
+  // spec/app/control/overlay.md, "The overlay asks the agent again 1.5 seconds after it last asked, once that asking was answered"
+  // spec/app/control/overlay.md, "The agent's asking, and an approval that was refused or is unknown, are offered to the owner while no lease is active, until the owner dismisses them"
+  // spec/app/control/overlay.md, "Approving asks the agent, once at a time, for a lease of six steps over one minute on the app it asked for"
+  // spec/app/control/overlay.md, "The agent is told to stop only when the owner taps Stop, and asked for a lease only when the owner approves its asking"
+  // spec/app/control/overlay.md, "Stop is offered while a lease is active or an operation is under way, and asks the agent to stop, once at a time"
+  it.effect("approves, follows the agent's work and its restart, stops, and is asked again", () => effect {
+    const agent = fakeControlAgent()
+    provide agent.layer {
+      agent.asks("org.mozilla.firefox", 1_000)
+      const asked = try polled()
+      expect({ asked: asked.shown.asked, leased: asked.shown.leased, approve: Overlay.canApprove(asked, asked.shown.asked, asked.shown.askedAt) }).toEqual({ asked: "org.mozilla.firefox", leased: false, approve: true })
+
+      const approved = try sent({ type: "approve", app: "org.mozilla.firefox", askedAt: 1_000 })
+      expect(agent.leases).toEqual([{ packageName: "org.mozilla.firefox", maxOps: 6, durationMs: 60_000 }])
+      expect({ grant: approved.grant.outcome, shown: approved.shown }).toEqual({
+        grant: "Confirmed",
+        shown: { leased: true, acting: false, app: "org.mozilla.firefox", usedOps: 0, maxOps: 6, asked: "", askedAt: 0 },
+      })
+
+      agent.acts()
+      const acting = try polled()
+      expect({ acting: acting.shown.acting, used: acting.shown.usedOps, stop: Overlay.canHalt(acting) }).toEqual({ acting: true, used: 1, stop: true })
+
+      agent.settles()
+      const settled = try polled()
+      expect({ leased: settled.shown.leased, acting: settled.shown.acting, stops: agent.stops }).toEqual({ leased: true, acting: false, stops: [] })
+
+      agent.restarts()
+      agent.asks("org.mozilla.firefox", 2_000)
+      const afterRestart = try polled()
+      expect({ leased: afterRestart.shown.leased, approve: Overlay.canApprove(afterRestart, afterRestart.shown.asked, afterRestart.shown.askedAt) }).toEqual({ leased: false, approve: true })
+      const regranted = try sent({ type: "approve", app: "org.mozilla.firefox", askedAt: 2_000 })
+      expect({ leased: regranted.shown.leased, app: regranted.shown.app, stop: Overlay.canHalt(regranted) }).toEqual({ leased: true, app: "org.mozilla.firefox", stop: true })
+
+      const stopped = try sent({ type: "halt" })
+      expect({ stops: agent.stops, stopping: stopped.stopping.outcome, leased: stopped.shown.leased, stop: Overlay.canHalt(stopped) })
+        .toEqual({ stops: ["kill_switch"], stopping: "Confirmed", leased: false, stop: false })
+
+      agent.asks("org.mozilla.firefox", 3_000)
+      const askedAgain = try polled()
+      expect({ asked: askedAgain.shown.asked, approve: Overlay.canApprove(askedAgain, askedAgain.shown.asked, askedAgain.shown.askedAt) }).toEqual({ asked: "org.mozilla.firefox", approve: true })
+    }
+  })
+
+  // spec/app/control/overlay.md, "The agent's asking, and an approval that was refused or is unknown, are offered to the owner while no lease is active, until the owner dismisses them"
+  // spec/app/control/overlay.md, "The agent's answer ends the approval as it says, or unknown, and the overlay asks the agent again at once"
+  it.effect("keeps a dismissed asking hidden until the agent asks again, and says a refused approval", () => effect {
+    const agent = fakeControlAgent()
+    provide agent.layer {
+      agent.asks("org.mozilla.firefox", 1_000)
+      try polled()
+      const dismissed = try sent({ type: "dismiss" })
+      const stillDismissed = try polled()
+      expect({ dismissed: Overlay.asking(dismissed), polled: Overlay.asking(stillDismissed) }).toEqual({ dismissed: false, polled: false })
+
+      agent.asks("org.mozilla.firefox", 2_000)
+      try polled()
+      agent.shows("SecureFlag")
+      const refused = try sent({ type: "approve", app: "org.mozilla.firefox", askedAt: 2_000 })
+      expect({ grant: refused.grant.outcome, granting: refused.granting, leases: agent.leases, told: Overlay.told(refused), approve: Overlay.canApprove(refused, refused.shown.asked, refused.shown.askedAt) })
+        .toEqual({ grant: "Refused", granting: "org.mozilla.firefox", leases: [], told: true, approve: false })
+      const cleared = try sent({ type: "dismiss" })
+      expect({ told: Overlay.told(cleared), dismiss: Overlay.canDismiss(cleared) }).toEqual({ told: false, dismiss: false })
+    }
+  })
+})

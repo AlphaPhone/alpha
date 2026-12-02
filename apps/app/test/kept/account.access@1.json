@@ -1,0 +1,29 @@
+{
+  "key": "alpha/app/account/access@1",
+  "spec": "spec/app/account/access.md",
+  "shape": "01bd33ee9370218a",
+  "sealed": {
+    "shape": "01bd33ee9370218a",
+    "state": "f3e3f8b34912ca27"
+  },
+  "state": {
+    "known": {
+      "mail": true,
+      "calendar": false
+    },
+    "unsure": {
+      "mail": false,
+      "calendar": true
+    },
+    "read": {
+      "status": "Loaded",
+      "ticket": 1
+    },
+    "saving": true,
+    "ticket": 1,
+    "trouble": "Fine"
+  },
+  "kept": [
+    "ticket"
+  ]
+}

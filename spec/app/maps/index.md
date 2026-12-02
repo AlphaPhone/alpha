@@ -197,7 +197,7 @@ type Effect =
   | KeepSaved({ saved: List[S::Saved], change: Change })
   | HandedOn({ place: int, kind: HandOff })
   | OpenEvent({ meeting: int })
-  | TellAgent({ ticket: int, place: int })
+  | TellAgent({ ticket: int, place: int, route: int })
   | BringMapsForward
   | TellArrival({ place: int })
 
@@ -1344,6 +1344,14 @@ pure def openNotification(m: Maps, journey: int, showable: bool): Stepped =
 pure def stepANotificationOpensOnlyWhatCanShow(before: Maps, via: str, after: Maps, out: List[Effect]): bool =
   out.every(e => match e { | BringMapsForward => via == "openNotification" and before.trip.away | _ => true })
 
+pure val eval_witness_canOpenNotification = (
+  ("changeAccount", 1),
+  ("answerCoverage", 1, true, true, false, { drive: true, transit: true, walk: true, bicycle: true }),
+  ("enterFromEvent", 7, 1), "continueDisclosure", ("observeLocation", P::Granted), "openDirections",
+  ("planFrom", N::Coordinates, 0, 0), ("answerRoute", 1, true, 2, 1), "startGuidance", ("serviceReport", 1, true), "leaveMaps",
+  ("openNotification", 1, true)
+)
+
 pure def canStopFromNotification(m: Maps, journey: int): bool = N::canStopJourney(m.trip, journey)
 
 pure def stopFromNotification(m: Maps, journey: int): Stepped =
@@ -1753,16 +1761,18 @@ only when what is shown changes: the place, its route, the route chosen,
 the directions, or the agent's question. The handle is `maps_` and a random id: it is
 never a provider's place id, so the agent never sends it to the cloud as
 one, and a request whose only place is the handle goes back to the agent's
-planner to name the place. A route is named by its destination; a search is
-never readable. Outside Maps, or with the phone locked over it, nothing is
-shown.
+planner to name the place. A route is named by its destination; a route
+that starts where the phone is, from "My location" or rerouted on the way,
+is shown as its destination alone, so the phone's position never reaches
+the agent; a search is never readable. Outside Maps, or with the phone
+locked over it, nothing is shown.
 
 ```quint
 type Shown = ShowsNothing | ShowsPlace | ShowsRoute | ShowsSearch
 
 pure def shown(m: Maps, inFront: bool): Shown =
   if (not(inFront) or m.trip.away) ShowsNothing
-  else if (m.place > 0 and m.trip.route != 0 and (m.directions or m.trip.guidance != N::Stopped)) ShowsRoute
+  else if (m.place > 0 and m.trip.route != 0 and (m.directions or m.trip.guidance != N::Stopped) and not(m.trip.fromThePhone)) ShowsRoute
   else if (m.place > 0) ShowsPlace
   else if (m.searching) ShowsSearch
   else ShowsNothing
@@ -1775,6 +1785,13 @@ pure def stepTheRevisionChangesOnlyWithWhatIsShown(before: Maps, after: Maps): b
   after.review.revision != before.review.revision implies
     (after.place != before.place or after.trip.route != before.trip.route or after.chosen != before.chosen
       or after.directions != before.directions or after.question != before.question or shown(after, true) != shown(before, true))
+```
+
+### A route from where the phone is can be shown to the agent as its destination alone
+
+```quint
+pure def sometimesRouteFromThePhoneShownAsItsPlace(m: Maps): bool =
+  m.directions and m.trip.route != 0 and m.trip.fromThePhone and shown(m, true) == ShowsPlace
 ```
 
 ### The agent may propose a route to a place from coordinates, another place or the phone, which is put to the owner when it arrives
@@ -1837,7 +1854,10 @@ pure def sometimesRerouteKept(m: Maps): bool = m.guideNotice == RerouteKept and 
 Each question is numbered. The agent names what it wants read by the
 handle and revision it was told; a read of a selection that has changed
 since is answered as not started, and never put to the owner. Every build
-offers the agent this read.
+offers the agent this read. The card the owner sees belongs to the
+Approvals area: it says whether a place or a route is read and what of it,
+and only the owner's approval there, while it is still current, is carried
+in as the approval of the question.
 
 ```quint
 pure def canAskToRead(m: Maps, revision: int): bool =
@@ -1849,6 +1869,8 @@ pure def askToRead(m: Maps, revision: int): Maps =
 
 ### Approving hands the agent the place shown, as a read sent once under its question's number, or starts guidance on the route shown
 
+The read names the route as well when one is shown to the agent.
+
 ```quint
 pure def canApprove(m: Maps): bool =
   V::canConfirm(m.review) and (m.question == ReadPlace or (m.question == StartTrip and canStartGuidance(m)))
@@ -1856,7 +1878,7 @@ pure def canApprove(m: Maps): bool =
 pure def approve(m: Maps): Stepped =
   if (m.question == ReadPlace)
     { state: { ...m, question: NoQuestion, review: V::confirm(m.review), telling: A::dispatch(A::record(A::plan(m.asked))) },
-      out: List(TellAgent({ ticket: m.asked, place: m.place })) }
+      out: List(TellAgent({ ticket: m.asked, place: m.place, route: if (shown(m, true) == ShowsRoute) m.trip.route else 0 })) }
   else startGuidance({ ...m, review: V::confirm(m.review) })
 
 pure def canDecline(m: Maps): bool = m.question != NoQuestion
@@ -1922,13 +1944,14 @@ pure def stepAChangeVoidsTheQuestion(before: Maps, after: Maps): bool =
 
 ### No place reaches the agent without the owner's approval of that place
 
-The owner's position never reaches it.
+The owner's position never reaches it: a route it is told never starts
+where the phone is.
 
 ```quint
 pure def stepNoPlaceToTheAgentWithoutApproval(before: Maps, via: str, after: Maps, out: List[Effect]): bool =
   out.every(e => match e {
     | TellAgent(t) => via == "approve" and before.question == ReadPlace and V::canConfirm(before.review)
-        and t.place == before.place
+        and t.place == before.place and (t.route == 0 or (t.route == before.trip.route and not(before.trip.fromThePhone)))
     | _ => true
   })
 ```

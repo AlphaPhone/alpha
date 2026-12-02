@@ -15,7 +15,8 @@ channel, [OS](./os.md).
 
 ### A release in flight is built, mirrored, planned, signed, delivered, qualified, uploaded, verified, published and recorded, or abandoned
 
-A candidate's version is its build's run number. The floor is the last
+A candidate's version is the run number of the main push it is built from
+plus the fixed launcher version base. Rebuilding that push keeps that version. The floor is the last
 recorded release, which starts at the retired channel's version 75 and
 rises with every APK any writer retains on the channel. `pointer` is the
 version the stable manifest was last read back to name, and `pointerRead`
@@ -338,6 +339,27 @@ pure def readBack(s: Channel, named: int): Channel =
   else { ...s, stage: Abandoned, pointer: named, floor: if (named > s.floor) named else s.floor }
 ```
 
+### A previously moved launcher manifest can be confirmed without writing it again once the exact public manifest and retained APK are read back
+
+A protected run whose first read saw an older release keeps its history. If the
+same manifest and APK are now served and no higher release is retained, the
+release owner can finish that run by reading the channel. A run saves its authorized move before writing the pointer, so the same
+read-only confirmation can recover an interrupted write. The recorded move
+or its authorized attempt must belong to this candidate.
+
+```quint
+pure def canBeginPointerMove(s: Channel, present: bool, unchanged: bool): bool =
+  canMovePointer(s, present, unchanged)
+
+pure def beginPointerMove(s: Channel, present: bool, unchanged: bool): Channel = s
+
+pure def canConfirmPublication(s: Channel, priorMove: bool, exact: bool): bool =
+  s.stage == Verified and priorMove and exact and s.apkVerified and s.number > s.floor and s.number > s.pointer
+
+pure def confirmPublication(s: Channel, priorMove: bool, exact: bool): Channel =
+  { ...s, stage: Published, pointer: s.number, pointerRead: true }
+```
+
 ### The manifest names a version only once its APK was verified
 
 ```quint
@@ -410,22 +432,22 @@ pure def channelHealthy(c: Served): bool =
 pure def lawAnotherSignerIsUnhealthy(served: Served): bool = not(channelHealthy({ ...served, signer: false }))
 ```
 
-### Phones read the launcher channel from the stable release of Alpha's repository, eliza-research/alpha, known by its permanent id; APKs kept under the repository's earlier names stay valid
+### Phones read the launcher channel from the stable release of Alpha's repository, AlphaPhone/alpha, known by its permanent id; APKs kept under the repository's earlier names stay valid
 
 The manifest is `alpha-update-stable.json` under the release tagged
 `app-stable-alphacompute`, and each APK is `alpha-phone-<version>.apk`
 beside it. A manifest still names an APK by an address of
-eliza-research/alphaphone, alphacompute/alpha or alphacompute/alphaphone
-where an earlier writer kept one, and the retired `app-stable` tag is read
-for those phones only.
+eliza-research/alpha, eliza-research/alphaphone, alphacompute/alpha or
+alphacompute/alphaphone where an earlier writer kept one, and the retired
+`app-stable` tag is read for those phones only.
 
 ```quint
-pure val channelRepository = "eliza-research/alpha"
+pure val channelRepository = "AlphaPhone/alpha"
 pure val channelRepositoryId = 1396333361
 pure val channelTag = "app-stable-alphacompute"
 pure val retiredTag = "app-stable"
 pure val channelManifest = "alpha-update-stable.json"
-pure val earlierRepositories = Set("eliza-research/alphaphone", "alphacompute/alpha", "alphacompute/alphaphone")
+pure val earlierRepositories = Set("eliza-research/alpha", "eliza-research/alphaphone", "alphacompute/alpha", "alphacompute/alphaphone")
 
 pure def keptBy(repository: str): bool = repository == channelRepository or earlierRepositories.contains(repository)
 ```

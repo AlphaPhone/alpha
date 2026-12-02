@@ -1,0 +1,73 @@
+// spec/app/control/overlay.md, "Story: Approve and stop Alpha in another app"
+import * as Overlay from "../../gen/app__control__overlay.effect.vibe"
+import type { Effect as Out, Event, Overlay as State, Shown } from "../../gen/app__control__overlay.effect.vibe"
+import { Agent, ask, attemptedWith } from "../platform/index.vibe"
+import { type Job, answer, due, reacting, untimed } from "../runtime/index.vibe"
+
+schema LeaseWire {
+  packageName: string
+  maxOps: Schema.Int
+  usedOps: Schema.Int
+  status: "LeaseInactive" | "LeaseActive" | "LeaseRevoked"
+}
+
+schema PendingWire {
+  opId: Schema.Int
+}
+
+schema LeaseRequestWire {
+  packageName: string
+  requestedAt: Schema.Int
+}
+
+/** What the overlay reads of the resident agent's `GET /api/alpha/control/state`. */
+schema ControlStateWire {
+  lease: LeaseWire
+  pending: PendingWire | null
+  leaseRequest?: LeaseRequestWire | null
+}
+
+function shownOf(wire: ControlStateWire): Shown {
+  return {
+    leased: wire.lease.status === "LeaseActive",
+    acting: wire.pending !== null,
+    app: wire.lease.packageName,
+    usedOps: wire.lease.usedOps,
+    maxOps: wire.lease.maxOps,
+    asked: wire.leaseRequest?.packageName ?? "",
+    askedAt: wire.leaseRequest?.requestedAt ?? 0,
+  }
+}
+
+// spec/app/control/overlay.md, "Only the newest asking's answer is taken: what the agent has replaces what was shown, and a failure keeps it"
+effect function fetched(ticket: number): Event!!Agent {
+  return effect {
+    const wire = try ask(Agent, HttpClientRequest.get("/api/alpha/control/state"), ControlStateWire)
+    return { type: "loaded", ticket, shown: shownOf(wire) }
+  } catch () => ({ type: "failed", ticket })
+}
+
+// spec/app/control/overlay.md, "The agent's answer ends the approval as it says, or unknown, and the overlay asks the agent again at once"; spec/app/control/overlay.md, "The agent's answer ends the stop as it says, or unknown, and the overlay asks the agent again at once"
+effect function concluded<Type extends "granted" | "halted">(type: Type, id: number, route: string, body: object) {
+  const request = HttpClientRequest.bodyJsonUnsafe(HttpClientRequest.post(route), body)
+  const { confirmed, known } = try attemptedWith(Agent, () => request, id)
+  return { type, id, confirmed, known }
+}
+
+function carry(fx: Out): Job<Event, Agent, []> {
+  return match (fx) {
+    when { tag: "Grant", let id, let app, let askedAt, let maxOps, let durationMs }:
+      answer(`grant ${id}`, concluded("granted", id, "/api/alpha/control/lease", { packageName: app, requestedAt: askedAt, maxOps, durationMs }), { type: "granted", id, confirmed: false, known: false });
+    when { tag: "Halt", let id }:
+      answer(`halt ${id}`, concluded("halted", id, "/api/alpha/control/stop", { reason: "kill_switch" }), { type: "halted", id, confirmed: false, known: false });
+    when { tag: "Fetch", let ticket }: answer("fetch", fetched(ticket), { type: "failed", ticket });
+  }
+}
+
+// spec/app/control/overlay.md, "The overlay asks the agent again 1.5 seconds after it last asked, once that asking was answered"
+function timers(state: State) {
+  return state.control.status === "Loading" ? [] : [due<Event, []>("poll", state.pollAt, { type: "refresh", now: untimed })]
+}
+
+/** The overlay's view of external app control: the resident agent's state as last read, and the owner's approvals and Stops carried out through the agent. */
+export const externalControl = reacting(Overlay, { carry, timers })

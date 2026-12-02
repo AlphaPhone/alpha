@@ -1,5 +1,5 @@
 // spec/app/files/scan.md, "Story: Arrange the pages"; spec/app/files/scan.md, "Story: Keep the scan as I work"; spec/app/files/scan.md, "Story: Make the PDF, and keep the photo"; spec/app/files/scan.md, "The owner removes a page or moves it one place earlier or later"
-import { Alert, Button, Input, Dialog, DialogContent, DialogDescription, DialogTitle, DialogTrigger, DialogClose, cn, focusRing } from "@repo/ui";
+import { Alert, Button, Input, Dialog, DialogContent, DialogTitle, DialogTrigger, DialogClose, cn, focusRing } from "@repo/ui";
 import { Effect, type Layer } from "effect";
 import { ArrowDown, ArrowUp, Camera, Crop, ImagePlus, Trash2 } from "lucide-react";
 import { useState, useSyncExternalStore, type ReactNode } from "react";
@@ -79,10 +79,10 @@ function NoteReview({ runtime, pages, save }: { runtime: Shown<Runtime>["runtime
   const content = runtime.runSync(noteContent(pages));
   const allowed = content !== undefined && content.trim() !== "" && content.length <= scanNoteLimit;
   return (
-    <DialogContent aria-describedby={undefined} closeLabel="Close note review" className="max-h-[86dvh] overflow-y-auto">
+    <DialogContent aria-describedby={undefined} closeLabel="Close note review" className="max-h-[min(86dvh,calc(var(--alpha-viewport-height,100dvh)_-_var(--alpha-safe-top,0px)_-_2rem))] overflow-y-auto">
       <DialogTitle>Make note from scanned text</DialogTitle>
       {content !== undefined && content !== "" && <pre className="max-h-[55dvh] overflow-y-auto whitespace-pre-wrap break-words font-sans">{content}</pre>}
-      {!allowed && <Alert variant="destructive">Shorten the reviewed text before making a note.</Alert>}
+      {!allowed && <Alert variant="destructive">Text too long</Alert>}
       <DialogClose asChild><Button disabled={!allowed} onClick={save}>Save note</Button></DialogClose>
     </DialogContent>
   );
@@ -124,7 +124,7 @@ export function Scan({ runtime }: Shown<Runtime>) {
               ? <span className="rounded-full bg-secondary px-2.5 py-0.5 text-meta font-semibold">On device</span>
               : state.pages.length === 0 ? "No pages" : `${state.pages.length}/${pageLimit} pages`}
           </p>
-          {state.keeping.broken && <Alert variant="destructive">The saved draft could not be read.</Alert>}
+          {state.keeping.broken && <Alert variant="destructive">Saved draft unreadable</Alert>}
           {allowed({ type: "resume" }) && (
             <div className="flex items-center justify-between rounded-tile bg-secondary p-3">
               <span>{review ? "Replace these pages with the saved draft?" : "Saved draft"}</span>
@@ -198,19 +198,19 @@ export function Scan({ runtime }: Shown<Runtime>) {
                         <Button size="sm" onClick={() => void runtime.runPromiseExit(reviewCalendarEvent(event.ticket))}>Review in Calendar</Button>
                       </div>
                     )}
-                    {event?.status === "Loaded" && !suggestion && <p className="text-sm text-muted-foreground">No date and time found</p>}
+                    {event?.status === "Loaded" && !suggestion && <p className="text-sm text-muted-foreground">No date found</p>}
                     {blank && <p className="text-sm text-muted-foreground">No text found</p>}
                     {!selectedImage && reviewed}
-                    {state.text.reading.status === "Failed" && state.text.read === image && <Alert variant="destructive">Text could not be read.</Alert>}
+                    {state.text.reading.status === "Failed" && state.text.read === image && <Alert variant="destructive">Couldn't read text</Alert>}
                   </li>
                 );
               })}
             </ol>
           )}
-          {state.problem !== "NoProblem" && <Alert variant="destructive">{state.problem === "TooLarge" ? "This document is too large to save." : state.problem === "TooMuchText" ? "This scan has too much text for a searchable PDF." : "The PDF could not be prepared."}</Alert>}
-          {state.pdf.outcome === "Refused" && <Alert variant="destructive">The PDF was not saved.</Alert>}
-          {unconfirmed && <Alert variant="destructive">Saving the PDF could not be confirmed.</Alert>}
-          {state.text.note.outcome === "Unknown" && <Alert variant="destructive">Saving the note could not be confirmed.</Alert>}
+          {state.problem !== "NoProblem" && <Alert variant="destructive">{state.problem === "TooLarge" ? "Document too large" : state.problem === "TooMuchText" ? "Too much text for PDF" : "Couldn't create PDF"}</Alert>}
+          {state.pdf.outcome === "Refused" && <Alert variant="destructive">PDF not saved</Alert>}
+          {unconfirmed && <Alert variant="destructive">PDF save unconfirmed</Alert>}
+          {state.text.note.outcome === "Unknown" && <Alert variant="destructive">Note save unconfirmed</Alert>}
           {allowed({ type: "makeNote" }) && (
             <Dialog>
               <DialogTrigger asChild><Button variant="secondary" className={cn(scanButton, "w-full")}>Make note</Button></DialogTrigger>
@@ -226,9 +226,8 @@ export function Scan({ runtime }: Shown<Runtime>) {
                 {canDeleteDraft && (
                   <Dialog>
                     <DialogTrigger asChild><Button variant="ghost" size="sm"><Trash2 />Delete draft</Button></DialogTrigger>
-                    <DialogContent>
+                    <DialogContent aria-describedby={undefined}>
                       <DialogTitle>Delete this draft?</DialogTitle>
-                      <DialogDescription>The pages in this draft will be removed.</DialogDescription>
                       <div className="flex justify-end gap-2">
                         <DialogClose asChild><Button variant="secondary" size="sm">Cancel</Button></DialogClose>
                         <DialogClose asChild><Button variant="destructive" size="sm" onClick={() => fire({ type: "discardDraft" })}>Delete draft</Button></DialogClose>

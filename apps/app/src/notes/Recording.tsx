@@ -1,5 +1,5 @@
-// spec/app/notes/recording.md, "Story: Record a voice note"; spec/app/notes/recording.md, "Story: Discard a recording"; spec/app/notes/microphone.md, "The owner sees Mic unavailable after asking to record while the browser denies the microphone"
-import { Alert, Button, cn } from "@repo/ui";
+// spec/app/notes/recording.md, "Story: Record a voice note"; spec/app/notes/recording.md, "Story: Discard a recording"; spec/app/notes/microphone.md, "The owner's screen reader hears Mic unavailable after asking to record while the browser denies the microphone"
+import { Button, cn } from "@repo/ui";
 import { Check, Mic, Pause, Square } from "lucide-react";
 import { type ReactNode, type Ref, useCallback, useRef, useSyncExternalStore } from "react";
 import { useMachine as useMic } from "../../gen/app__notes__microphone.react.ts";
@@ -59,7 +59,10 @@ function TakeLevels({ runtime, owner, take, measuring }: { readonly runtime: Alp
 type RecorderFrameProps = {
   readonly seconds: number;
   readonly levels: ReactNode;
+  /** The status word drawn under the levels: only the words the v119 demo build showed. */
   readonly status: string;
+  /** What a screen reader hears for the status, where it says more than the drawn word. */
+  readonly spoken?: string | undefined;
   readonly onDiscard?: (() => void) | undefined;
   readonly discardRef?: Ref<HTMLButtonElement>;
   readonly details?: ReactNode;
@@ -67,7 +70,7 @@ type RecorderFrameProps = {
   readonly actions: ReactNode;
 };
 
-function RecorderFrame({ seconds, levels, status, onDiscard, discardRef, details, review, actions }: RecorderFrameProps) {
+function RecorderFrame({ seconds, levels, status, spoken = status, onDiscard, discardRef, details, review, actions }: RecorderFrameProps) {
   return (
     <section aria-label="Voice recording" className="@container flex min-h-0 flex-1 flex-col px-6" data-alpha-subview="notes-recording">
       <header className="flex min-h-14 shrink-0 items-center gap-4">
@@ -78,11 +81,13 @@ function RecorderFrame({ seconds, levels, status, onDiscard, discardRef, details
       <div className="flex min-h-0 flex-1 flex-col justify-center overflow-y-auto py-6">
         <span role="timer" className="whitespace-nowrap font-display text-recorder-timer font-light tabular-nums" aria-label="Recording duration" style={{ fontSize: "min(var(--text-recorder-timer), 20cqw)" }}>{elapsed(seconds)}</span>
         {levels}
-        <p role="status" className="mt-3 min-h-5.5 text-sm text-muted-foreground">{status}</p>
+        <p role="status" className="mt-3 min-h-5.5 text-sm text-muted-foreground">
+          {spoken === status ? status : <><span aria-hidden>{status}</span><span className="sr-only">{spoken}</span></>}
+        </p>
         {details}
       </div>
       {review}
-      <div className="flex shrink-0 items-center gap-3 pt-5 pb-[calc(max(6.75rem,var(--alpha-dock-overlap,0px),env(safe-area-inset-bottom))+--spacing(4))] in-data-[alpha-title-row]:flex-col in-data-[alpha-title-row]:items-stretch">
+      <div className="flex shrink-0 items-center gap-3 pt-5 pb-[calc(max(6.75rem,var(--alpha-dock-overlap,0px),var(--alpha-safe-bottom,env(safe-area-inset-bottom,0px)))+--spacing(4))] in-data-[alpha-title-row]:flex-col in-data-[alpha-title-row]:items-stretch">
         {actions}
       </div>
     </section>
@@ -91,7 +96,7 @@ function RecorderFrame({ seconds, levels, status, onDiscard, discardRef, details
 
 export function MicrophoneUnavailable({ onRecord, onDiscard }: { readonly onRecord: () => void; readonly onDiscard: () => void }) {
   return <RecorderFrame seconds={0} levels={<Levels levels={silence} measuring={false} />} status="" onDiscard={onDiscard}
-    details={<p role="alert" className="mt-2 text-sm leading-voice-status text-muted-foreground">Mic unavailable</p>} actions={<>
+    details={<p role="alert" className="sr-only">Mic unavailable</p>} actions={<>
     <Button variant="secondary" className={actionClass} onClick={onRecord}><Mic className="size-5" /> Record</Button>
     <Button className={actionClass} disabled><Square className="size-5" /> Stop recording</Button>
   </>} />;
@@ -144,17 +149,15 @@ export function Recording({ runtime }: { readonly runtime: Alpha["runtime"] }) {
   const cancelDiscard = { type: "cancelDiscard", take: state.take } as const;
   const confirmDiscard = { type: "confirmDiscard", take: state.take } as const;
   const canCancel = can(cancelDiscard);
-  const status = active ? (measuring ? "Recording" : "Starting…")
-    : paused ? (state.recovered ? "Recovered recording" : "Paused")
-      : turning ? "Saving…" : "";
+  const status = active ? (measuring ? "Recording" : "Starting…") : paused ? "Paused" : turning ? "Saving…" : "";
 
   return <RecorderFrame seconds={seconds} levels={<TakeLevels runtime={runtime} owner={state.owner} take={state.take} measuring={measuring} />} status={status}
+    spoken={paused && state.recovered ? "Recovered recording" : status}
     onDiscard={can(askDiscard) ? () => send(askDiscard) : undefined}
     discardRef={discardRef}
-    details={<>
-      {state.calling && <Alert variant="warn">Recording paused for a phone call</Alert>}
-      {state.phase === "Failed" && <Alert variant="warn">{state.damaged ? "Only part of this recording could be recovered" : "Recording stopped. The saved audio is still here."}</Alert>}
-    </>}
+    details={state.phase === "Failed" && <p role="alert" className="sr-only">
+      {state.damaged ? "Only part of this recording could be recovered" : "Recording stopped. The saved audio is still here."}
+    </p>}
     review={confirming && <div role="group" aria-label="Discard this recording?" className="my-3 flex shrink-0 flex-wrap items-center gap-3"
       onKeyDown={(event) => {
         if (event.key !== "Escape" || !canCancel) return;

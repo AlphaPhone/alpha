@@ -20,7 +20,7 @@ import { EventRecord } from "@elizaos/plugin-calendar-client"
 import { Agent, type Cloud, Device, type Failure, PhoneCalendar, SystemSettings, ask } from "../platform/index.vibe"
 import type { Said } from "../notices/index.vibe"
 import { Machine as Settings } from "../../gen/app__settings.effect.vibe"
-import { remindersStore } from "../reminders/store.ts"
+import { RemindersShelf } from "../reminders/shelf.vibe"
 import { type Job, Time, answer, contained, due, following, reacting, run, started, together, untimed } from "../runtime/index.vibe"
 import type { DeletionMeta } from "./deletions.vibe"
 import type { LinkCache } from "./link.vibe"
@@ -211,7 +211,7 @@ function carry(fx: Out): Job<Event, PhoneCalendar | Agent | View.Machine | Syste
 }
 
 /** Today on this phone, as `dayBegins` takes it. */
-effect function today(): Event!!Time {
+effect function today(): Extract<Event, { readonly type: "dayBegins" }>!!Time {
   return { type: "dayBegins", day: civilDay(try (try Time).now()) }
 }
 
@@ -222,6 +222,16 @@ export effect function openColumn(id: number, day: number, columns: number): voi
   const row = (try Shown).visible(state.hidden, allows(state.access), state.connected).find((candidate) => candidate.id === id && onDay(candidate, day))
   if (row === undefined) return
   try contained(view.send({ type: "openColumnEvent", id, day, columns, place: row.place !== "", video: row.video !== "", local: row.source === "Phone", web: row.link !== "" }), "opening an event from its calendar column")
+}
+
+// spec/app/calendar/index.md, "A committed Calendar change in a reply reads the day again once, in front or not"
+/** Read the day again after a direct Ask Alpha Calendar write, in front or not. */
+export effect function syncCalendarNow(): void!!View.Machine {
+  const view = try View.Machine
+  const state = try view.get()
+  if (View.canChangeCommitted(state)) {
+    try contained(view.send({ type: "changeCommitted" }), "refreshing Calendar after agent change")
+  }
 }
 
 // spec/app/calendar/index.md, "When the date changes, a calendar on today moves to the new today, and any other day stays the same date"; spec/app/calendar/index.md, "While Calendar is in front it reads again once a minute, never during a read and never under an open event"
@@ -282,7 +292,7 @@ const accessOnReturn = started(effect {
   try Stream.runDrain(Stream.switchMap(Stream.merge(forward, resumed), () => Stream.fromEffect(check)))
 }, "refreshing Calendar access on return")
 
-// spec/app/calendar/index.md, "Calendar says when it comes in front and when it leaves; coming in front reads again"; spec/app/calendar/index.md, "The event's place opens in Maps, and coming back from Maps or Android Calendar reads the event again"
+// spec/app/calendar/index.md, "Calendar says when it comes in front and when it leaves; coming in front reads again"; spec/app/calendar/index.md, "The event's place opens in Maps, and coming back from Maps or Android Calendar reads the event again"; spec/app/calendar/index.md, "When the date changes, a calendar on today moves to the new today, and any other day stays the same date"
 const fronted = started(effect {
   const view = try View.Machine
   const shell = try Shell.Machine
@@ -290,6 +300,8 @@ const fronted = started(effect {
   let seenFront = false
   let left = false
   try Stream.runForEach(calendarInFront, effect (front) => {
+    const dated = try today()
+    if (front && View.canDayBegins(try view.get(), dated.day)) try contained(view.send(dated), "telling Calendar the date changed")
     try contained(view.send({ type: "frontChanged", front, now: untimed }), "telling Calendar it came in front")
     if (!front) {
       if (seenFront || (try view.get()).detail !== "Showing") left = true
@@ -332,20 +344,20 @@ const widened = following(Canvas.Machine, (canvas) => canvas.wide, View.Machine,
 const writing = following(Writes.Machine, (form) => inFlight(form), View.Machine, (busy): Event => ({ type: "writeChanged", writing: busy }))
 
 // spec/app/calendar/index.md, "Story: See reminders among my events"
-const localReminders = Stream.callback<void>((queue) => acquireRelease(sync(() => {
-  const publish = () => { Queue.offerUnsafe(queue, undefined) }
-  const unsubscribe = remindersStore.subscribe(publish)
-  publish()
-  return unsubscribe
-}), (unsubscribe) => sync(unsubscribe)))
-
 const reminders = started(effect {
   const view = try View.Machine
+  const store = (try RemindersShelf).store
+  const localReminders = Stream.callback<void>((queue) => acquireRelease(sync(() => {
+    const publish = () => { Queue.offerUnsafe(queue, undefined) }
+    const unsubscribe = store.subscribe(publish)
+    publish()
+    return unsubscribe
+  }), (unsubscribe) => sync(unsubscribe)))
   const visiting = Stream.changesWith(view.changes, (before, after) => before.front === after.front && before.anchor === after.anchor && before.reminder === after.reminder)
   try Stream.runForEach(Stream.zipLatest(visiting, localReminders), () => effect {
     const state = try view.get()
     if (!state.front) return
-    const rows = datedReminders(remindersStore.snapshot())
+    const rows = datedReminders(store.snapshot())
     const count = rows.filter((row) => onDay(row, state.anchor)).length
     if (View.canRemindersChanged(state, state.anchor, count)) {
       try contained(view.send({ type: "remindersChanged", day: state.anchor, count }), "showing the day's reminders")

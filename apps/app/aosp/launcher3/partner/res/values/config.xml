@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <integer name="grid_num_rows">5</integer>
+    <integer name="grid_num_columns">4</integer>
+    <dimen name="grid_icon_size_dp">48dp</dimen>
+</resources>

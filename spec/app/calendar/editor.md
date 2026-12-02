@@ -55,6 +55,7 @@ type Effect =
   | Answer({ attempt: int, id: int, going: bool, base: int })
   | HandOff({ id: int, day: int })
   | CheckReceipts({ ticket: int })
+  | RetireReceipt({ ticket: int })
   | KeepDraft
   | ResetSlot
 
@@ -366,9 +367,11 @@ pure def alwaysNothingWithPeopleOrVideoIsWritten(s: Editor): bool =
 
 ### While a create is in doubt its form waits; checking the phone's receipts finds it or not
 
-Found, the event exists and its form closes as saved. Not found, the form
-keeps its edits, and only a separate event the owner asks for can be
-created; the owner may also let the doubt go.
+When the phone finds the event, its waiting form closes as saved. After an
+earlier check found nothing, the same form still closes if the owner has
+not edited it since saving. Later edits stay in the form. If no event is
+found, the form keeps its edits, and only a separate event the owner asks for can be
+created, or the owner lets the doubt go.
 
 ```quint
 pure def canCheckReceipts(s: Editor): bool = (s.unknownCreate or s.receipts.status == R::Failed) and s.receipts.status != R::Loading
@@ -379,21 +382,53 @@ pure def checkReceipts(s: Editor): Composed =
 
 pure def canReceiptsChecked(s: Editor, ticket: int): bool = R::canAnswer(s.receipts, ticket)
 
+pure def waitingForCreation(s: Editor): bool =
+  s.form == NewEvent and s.draft.sync == D::Saving and not(inFlight(s))
+
+pure def receiptClosesForm(s: Editor): bool =
+  waitingForCreation(s) or (s.form == NewEvent and s.kind == Create and s.write.outcome == A::Unknown
+    and s.draft.carried > 0 and s.draft.edits == s.draft.carried)
+
 pure def receiptsChecked(s: Editor, ticket: int, found: bool): Editor =
   val told = { ...s, receipts: R::answer(s.receipts, true) }
-  val waiting = s.form == NewEvent and s.draft.sync == D::Saving and not(inFlight(s))
   if (not(s.unknownCreate)) told
-  else if (found) (if (waiting) withoutForm(s.write, { ...told, unknownCreate: false }) else { ...told, unknownCreate: false, separate: false })
-  else if (waiting) { ...told, draft: D::keepMine(s.draft) }
+  else if (found) (if (receiptClosesForm(s)) withoutForm(s.write, { ...told, unknownCreate: false }) else { ...told, unknownCreate: false, separate: false })
+  else if (waitingForCreation(s)) { ...told, draft: D::keepMine(s.draft) }
   else told
 
 pure def canReceiptsFailed(s: Editor, ticket: int): bool = R::canAnswer(s.receipts, ticket)
 
 pure def receiptsFailed(s: Editor, ticket: int): Editor = { ...s, receipts: R::answer(s.receipts, false) }
+```
 
-pure def canLetDoubtGo(s: Editor): bool = s.unknownCreate and not(s.form == NewEvent and s.draft.sync == D::Saving)
+### Letting a create's doubt go first retires its receipt on the phone; the doubt goes only once the phone says the receipt is retired
 
-pure def letDoubtGo(s: Editor): Editor = { ...s, unknownCreate: false, separate: false }
+The phone holds the receipt of a create in doubt, and refuses every later
+create while it does. Letting the doubt go asks the phone to retire that
+receipt, as another reading of the receipts, so no create is saved and no
+check is asked meanwhile. Only when the phone says it is retired is the
+doubt let go. Where the phone could not retire it, the doubt stays, and the
+receipt read failed, as a failed check does: the owner checks again or lets
+the doubt go again. A new event's form still waiting on its own save, sent
+or in doubt, keeps the doubt it waits on. Where the phone retires the receipt
+of an event it saved after all, the event was found: a form unchanged since
+its save closes as saved, as when a check finds it.
+
+```quint
+pure def waitsOnACreate(s: Editor): bool = s.form == NewEvent and s.draft.sync == D::Saving
+
+pure def canLetDoubtGo(s: Editor): bool = s.unknownCreate and not(waitsOnACreate(s)) and s.receipts.status != R::Loading
+
+pure def letDoubtGo(s: Editor): Composed =
+  val asked = R::ask(s.receipts)
+  { state: { ...s, receipts: asked }, out: List(RetireReceipt({ ticket: asked.ticket })) }
+
+pure def canReceiptRetired(s: Editor, ticket: int, ok: bool, saved: bool): bool = R::canAnswer(s.receipts, ticket)
+
+pure def receiptRetired(s: Editor, ticket: int, ok: bool, saved: bool): Editor =
+  val told = { ...s, receipts: R::answer(s.receipts, ok) }
+  if (ok and saved and receiptClosesForm(s)) withoutForm(s.write, { ...told, unknownCreate: false })
+  else if (ok and not(waitsOnACreate(s))) { ...told, unknownCreate: false, separate: false } else told
 ```
 
 ### "Create a separate event" is offered only beside a create in doubt
@@ -509,7 +544,8 @@ pure def sometimesInvitationAnswered(s: Editor): bool = s.kind == Reply and s.wr
 
 The calendar reads the event's day and finds it at a revision, or finds it
 gone. Only a whole read of the window around the event's own day releases
-its doubt: a read of another range, or one the phone cut short, does not. A form whose save was in doubt keeps its edits: if the event moved on,
+its doubt: a read of a window that leaves that day out, or one the phone cut
+short or Google gave only in part, does not. A form whose save was in doubt keeps its edits: if the event moved on,
 the owner chooses between theirs and the saved one; if not, they are still
 to save. A form with no edits simply follows the event. Alpha keeps with
 each event's number where the event was last seen, so a doubt whose event
@@ -698,10 +734,17 @@ pure def alwaysFormsKeepTheirDraftState(s: Editor): bool =
 
 ### Kept edits are lost only by saving, discarding or handing off, or when their event is gone; another owner signing in leaves them in the old owner's slot
 
+Retiring a receipt may close the unchanged form only when the phone found
+the saved creation. An unsuccessful retirement or a dismissed unsaved
+creation keeps the form and its edits.
+
 ```quint
 pure def stepKeptEditsAreLostOnlyByChoice(before: Editor, via: str, after: Editor): bool =
   (before.form != NoForm and before.kept and D::unsaved(before.draft) and after.form == NoForm)
-    implies (via == "discard" or via == "handOff" or via == "written" or via == "receiptsChecked" or via == "eventMissing" or via == "ownerChanged")
+    implies (via == "discard" or via == "handOff" or via == "written" or via == "receiptsChecked"
+      or (via == "receiptRetired" and receiptClosesForm(before) and after.receipts.status == R::Loaded and not(after.unknownCreate)) or via == "eventMissing" or via == "ownerChanged")
+pure def lawRetiringAnUnsavedReceiptKeepsTheForm(s: Editor, ticket: int, ok: bool, saved: bool): bool =
+  (not(ok) or not(saved)) implies receiptRetired(s, ticket, ok, saved).form == s.form
 ```
 
 ### Cancel, Back, a hidden page, a locked screen or leaving Calendar closes the form and its confirmations; the slot keeps the edits

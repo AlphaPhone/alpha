@@ -1,7 +1,7 @@
 // spec/app/clock/index.md, "Story: Hear and prioritize ringing alerts"; spec/app/clock/alarms.md, "Story: Ring, snooze, dismiss, and recover alarms"; spec/app/clock/timers.md, "Story: Run multiple countdown timers"
 import { Button, Card } from "@repo/ui";
 import type { ManagedRuntime } from "effect";
-import { Clock, VolumeX } from "lucide-react";
+import { AlarmClock, Timer, VolumeX } from "lucide-react";
 import type { Machine as ClockViewMachine } from "../../gen/app__clock.effect.vibe";
 import { useMachine as useClockView } from "../../gen/app__clock.react.ts";
 import { activeAlert } from "../../gen/app__clock.ts";
@@ -48,15 +48,15 @@ export function ClockAlertOverlay({ runtime }: ClockAlertOverlayProps) {
     const canDismiss = alarms.can({ type: "dismiss", id: alarm.id, nextFireAt: nextDismissFire, now: untimed });
     return (
       <div role="alertdialog" aria-label="Ringing alarm" className="fixed inset-x-0 top-[var(--alpha-safe-top)] z-alert mx-auto max-w-md p-3">
-        <Card className="border-destructive bg-card shadow-lg">
+        <Card className="gap-3 rounded-home-card border-destructive bg-card p-4 shadow-sheet">
           <div className="flex items-center justify-between gap-3">
             <div className="flex min-w-0 items-center gap-3">
               <span aria-hidden className="flex size-10 shrink-0 items-center justify-center rounded-full bg-destructive text-destructive-foreground">
-                <Clock className="size-5.5" />
+                <AlarmClock className="size-5" />
               </span>
               <div className="min-w-0 flex-1">
-                <p className="text-xl font-semibold tabular-nums text-foreground">{timeText}</p>
-                <p className="truncate text-sm text-muted-foreground">{record.label || "Alarm ringing"}</p>
+                <p className="text-2xl font-light tracking-tight tabular-nums text-foreground">{timeText}</p>
+                {record.label ? <p className="truncate text-sm text-muted-foreground">{record.label}</p> : null}
               </div>
             </div>
             {canMute && (
@@ -66,10 +66,10 @@ export function ClockAlertOverlay({ runtime }: ClockAlertOverlayProps) {
             )}
           </div>
           <div className="grid grid-cols-2 gap-2">
-            <Button variant="secondary" disabled={!canSnooze} onClick={() => void runtime.runPromise(snoozeAlarm(alarm.id))}>
+            <Button variant="secondary" className="min-h-11 rounded-full" disabled={!canSnooze} onClick={() => void runtime.runPromise(snoozeAlarm(alarm.id))}>
               {`Snooze ${alarm.snoozeMinutes}m`}
             </Button>
-            <Button variant="destructive" disabled={!canDismiss} onClick={() => void runtime.runPromise(dismissAlarm(alarm.id))}>
+            <Button variant="destructive" className="min-h-11 rounded-full" disabled={!canDismiss} onClick={() => void runtime.runPromise(dismissAlarm(alarm.id))}>
               Dismiss
             </Button>
           </div>
@@ -87,15 +87,15 @@ export function ClockAlertOverlay({ runtime }: ClockAlertOverlayProps) {
 
   return (
     <div role="alertdialog" aria-label="Ringing timer" className="fixed inset-x-0 top-[var(--alpha-safe-top)] z-alert mx-auto max-w-md p-3">
-      <Card className="border-primary bg-card shadow-lg">
+      <Card className="gap-3 rounded-home-card border-primary bg-card p-4 shadow-sheet">
         <div className="flex items-center justify-between gap-3">
           <div className="flex min-w-0 items-center gap-3">
             <span aria-hidden className="flex size-10 shrink-0 items-center justify-center rounded-full bg-primary text-primary-foreground">
-              <Clock className="size-5.5" />
+              <Timer className="size-5" />
             </span>
             <div className="min-w-0 flex-1">
               <p className="truncate text-lg font-semibold text-foreground">{title}</p>
-              <p className="text-sm text-muted-foreground">Time&apos;s up</p>
+              <p className="text-xs font-medium text-muted-foreground">Time&apos;s up</p>
             </div>
           </div>
           {canMute && (
@@ -105,10 +105,10 @@ export function ClockAlertOverlay({ runtime }: ClockAlertOverlayProps) {
           )}
         </div>
         <div className="grid grid-cols-2 gap-2">
-          <Button variant="secondary" disabled={!canAdd} onClick={() => void runtime.runPromise(addTimerMinute(timer.id, 60_000))}>
+          <Button variant="secondary" className="min-h-11 rounded-full tabular-nums" disabled={!canAdd} onClick={() => void runtime.runPromise(addTimerMinute(timer.id, 60_000))}>
             +1:00
           </Button>
-          <Button variant="destructive" disabled={!canDismiss} onClick={() => void runtime.runPromise(dismissTimer(timer.id))}>
+          <Button variant="destructive" className="min-h-11 rounded-full" disabled={!canDismiss} onClick={() => void runtime.runPromise(dismissTimer(timer.id))}>
             Stop
           </Button>
         </div>

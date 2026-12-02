@@ -12,7 +12,7 @@ export const meta: ComponentMeta<HomeWorkflowsCardProps> = {
   play: {
     Default: async ({ canvasElement }: { canvasElement: HTMLElement }) => {
       const card = within(canvasElement).getByRole("button");
-      await expect(card).toHaveTextContent("Morning briefReceipts to Files+3 more");
+      await expect(card).toHaveTextContent("Morning brief+3Receipts to Files");
       await expect(within(card).queryByText("Enabled")).toBeNull();
     },
   },

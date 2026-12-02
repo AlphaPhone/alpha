@@ -1,9 +1,9 @@
 // spec/app/account/billing.md, "The plans and their prices are read from Cloud, and only the newest reading is taken"; spec/app/settings/index.md, "Each page links to what another area owns there"; spec/app/shell/layers.md, "Story: Keep a sheet or a dialog above the phone"; spec/kit/read.md, "Story: Read from outside"
 import { AuthMark, Button, cn, Dialog, DialogContent, DialogTitle, Input, Sheet, SheetContent, Spinner, StatusDot } from "@repo/ui";
-import { ChevronDown, RotateCw, Ticket, X } from "lucide-react";
+import { ChevronDown, RotateCw, Ticket } from "lucide-react";
 import { normalizeSubscriptionCode, type SnapshotSubscription } from "@elizaos/cloud";
-import { Layer } from "effect";
-import { type ReactNode, useCallback, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { Effect, Exit, Layer } from "effect";
+import { type ReactNode, useCallback, useRef, useState, useSyncExternalStore } from "react";
 import type * as Billing from "../../gen/app__account__billing.effect.vibe";
 import { useMachine as useCodes } from "../../gen/app__account__codes.react.ts";
 import { useMachine as useBilling } from "../../gen/app__account__billing.react.ts";
@@ -12,15 +12,24 @@ import { useMachine } from "../../gen/app__shell__layers.react.ts";
 import { type Layers, listed, top } from "../../gen/app__shell__layers.ts";
 import { useMachine as useShell } from "../../gen/app__shell.react.ts";
 import { showing } from "../../gen/app__shell.ts";
+import {
+  AI_MODE_KEY,
+  type AiMode,
+  LLM_MODE_KEY,
+  parseAiMode,
+  readStoredLlmMode,
+  subscribeSharedPreferences,
+} from "../platform/index.vibe";
 import { area, type Alpha, type Area, type Resident, type Shown, useStore } from "../runtime/ui.tsx";
 import { AccountPanel } from "./AccountPanel.tsx";
-import { accountMachines } from "./account.vibe";
-import { checkout, choosePurchase, recheckPlan, tierOf } from "./billing.vibe";
-import { accountAccess, checkCodePlan, codes, readReferral, referralCode, submitCode } from "./codes.vibe";
-import { managePlan } from "./change.vibe";
+import { accountMachines, sheetMachines, usesSheetCommerce } from "./account.vibe";
+import { type checkout, choosePurchase, recheckPlan, tierOf } from "./billing.vibe";
+import { checkCodePlan, type codes, readReferral, referralCode, submitCode } from "./codes.vibe";
+import type { managePlan } from "./change.vibe";
 import { ManagePlan } from "./ManagePlan.tsx";
+import { formatUsdAmount } from "./phone.ts";
+import { type AccountWrites, accountLayer, closeCatalog, openCatalog, type Catalog, type Profile, type ProfileShelf, profileLive, profileShelf, settingsIsInFront } from "./profile.vibe";
 import type { AccountRuntime } from "./useAccount.ts";
-import { type AccountWrites, accountLayer, accountWrites, closeCatalog, openCatalog, type Profile, type ProfileShelf, profileLive, profileShelf, settingsIsInFront } from "./profile.vibe";
 
 const usd = new Intl.NumberFormat(undefined, { style: "currency", currency: "USD" });
 const planDate = new Intl.DateTimeFormat(undefined, { dateStyle: "medium" });
@@ -42,10 +51,14 @@ function AccountPlan({ plan }: { plan: NonNullable<Extract<Profile, { tag: "Read
       </div>
       <div>
         <dt className="text-muted-foreground">Plan</dt>
-        <dd className="text-base font-semibold">{plan.name}
+        <dd className="text-base font-semibold">{plan.complimentaryCompute && plan.name === "No plan" ? "No subscription" : plan.name}
           {plan.paymentDue ? <span className="block text-sm font-normal text-muted-foreground">Payment due</span> : null}
         </dd>
       </div>
+      {plan.complimentaryCompute ? <div className="col-span-2">
+        <dt className="text-muted-foreground">Cloud chat and speech</dt>
+        <dd>Unlimited · Free for life</dd>
+      </div> : null}
       {plan.allowance ? <div className="col-span-2">
         <dt className="text-muted-foreground">Usage</dt>
         <dd>{credits(plan.allowance.availableMicros)} remaining · Resets {planDate.format(plan.allowance.resetsAt)}</dd>
@@ -74,7 +87,7 @@ type PlanRuntime = Layer.Success<ReturnType<typeof managePlan>>;
 
 function Plans({ runtime, shelf, canSubscribe, subscription }: {
   runtime: Shown<Resident | CheckoutRuntime | CodeRuntime | PlanRuntime>["runtime"];
-  shelf: ProfileShelf;
+  shelf: ProfileStore;
   canSubscribe: boolean;
   subscription: SnapshotSubscription | undefined;
 }) {
@@ -98,14 +111,14 @@ function Plans({ runtime, shelf, canSubscribe, subscription }: {
         <ul aria-label="Plans" className="grid gap-3 pb-1">
           {offers.map((offer) => {
             const review = { type: "reviewPlan", tier: tierOf(offer), ticket: catalog?.ticket ?? 0 } as const;
-            const allowance = /^\d+(?:\.\d+)?$/.test(offer.allowance.amountUsd) ? Number(offer.allowance.amountUsd) : Number.NaN;
+            const allowance = formatUsdAmount(offer.allowance.amountUsd);
             return (
               <li key={offer.key} className="grid gap-1 rounded-tile border border-border p-4">
                 <div className="flex flex-wrap items-baseline justify-between gap-x-3">
                   <strong className="text-lg font-semibold">{offer.name}</strong>
                   <span className="text-sm">{price(offer.amountCents)}<span className="text-muted-foreground">/month</span></span>
                 </div>
-                {Number.isFinite(allowance) ? <p className="text-sm text-muted-foreground">{price(Math.round(allowance * 100))} of AI usage each month</p> : null}
+                {allowance !== undefined ? <p className="text-sm text-muted-foreground">{allowance}/mo allowance</p> : null}
                 {canSubscribe && catalog?.buyer && !shown && can(review)
                   ? <Button className="mt-2" aria-label={`Review ${offer.name} subscription`} onClick={() => void send(review)}>Subscribe</Button> : null}
               </li>
@@ -135,6 +148,7 @@ const notices: Record<Billing.Notice, string> = {
   CheckoutExpired: "Checkout expired",
   ConfirmUnknown: "Payment status unconfirmed",
   CheckoutUnavailable: "Checkout unavailable",
+  BrowserUnopened: "Could not open Stripe billing. Try again.",
 };
 
 function PurchaseStatus({ runtime }: { runtime: Shown<Resident | CheckoutRuntime>["runtime"] }) {
@@ -154,15 +168,172 @@ function PurchaseStatus({ runtime }: { runtime: Shown<Resident | CheckoutRuntime
     </div>
   );
 }
+const readingProfile: Profile = { tag: "Reading" };
+
+interface ProfileStore {
+  readonly subscribe: (listener: () => void) => () => void;
+  readonly snapshot: () => Profile;
+  readonly catalog: () => Catalog | undefined;
+  readonly refresh: () => void;
+  readonly publishCatalog: (value: Catalog | undefined) => void;
+}
+
+const profileStores = new WeakMap<Alpha, ProfileStore>();
+
+function profileStoreFor(alpha: Alpha): ProfileStore {
+  let held = profileStores.get(alpha);
+  if (held !== undefined) return held;
+  const listeners = new Set<() => void>();
+  let live: ProfileShelf | undefined;
+  let unsubscribeLive: (() => void) | undefined;
+  let connecting = false;
+  let currentProfile: Profile = readingProfile;
+  let currentCatalog: Catalog | undefined;
+
+  const notify = () => {
+    for (const listener of listeners) listener();
+  };
+
+  const attach = (shelf: ProfileShelf) => {
+    live = shelf;
+    currentProfile = shelf.snapshot();
+    currentCatalog = shelf.catalog();
+    unsubscribeLive?.();
+    unsubscribeLive = shelf.subscribe(() => {
+      currentProfile = shelf.snapshot();
+      currentCatalog = shelf.catalog();
+      notify();
+    });
+    notify();
+  };
+
+  const immediate = alpha.runtime.runSyncExit(profileShelf);
+  if (Exit.isSuccess(immediate)) {
+    attach(immediate.value);
+  }
+
+  const ensureConnected = () => {
+    if (live !== undefined || connecting) return;
+    connecting = true;
+    void alpha.runtime.runPromise(profileShelf).then(
+      (shelf) => {
+        connecting = false;
+        attach(shelf);
+      },
+      () => {
+        connecting = false;
+      },
+    );
+  };
+
+  held = {
+    subscribe: (listener) => {
+      listeners.add(listener);
+      ensureConnected();
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+    snapshot: () => (live ? live.snapshot() : currentProfile),
+    catalog: () => (live ? live.catalog() : currentCatalog),
+    refresh: () => {
+      if (live) {
+        live.refresh();
+      } else {
+        void alpha.runtime.runPromise(profileShelf).then((shelf) => {
+          attach(shelf);
+          shelf.refresh();
+        }, () => undefined);
+      }
+    },
+    publishCatalog: (value) => {
+      currentCatalog = value;
+      live?.publishCatalog(value);
+    },
+  };
+  profileStores.set(alpha, held);
+  return held;
+}
+
+interface AiModeStore {
+  readonly subscribe: (listener: () => void) => () => void;
+  readonly snapshot: () => AiMode | undefined;
+}
+
+const aiModeStores = new WeakMap<Alpha, AiModeStore>();
+
+function aiModeStoreFor(alpha: Alpha): AiModeStore {
+  let held = aiModeStores.get(alpha);
+  if (held !== undefined) return held;
+  const listeners = new Set<() => void>();
+  let current: AiMode | undefined;
+  let hydrated = false;
+  let stopPrefs: (() => void) | undefined;
+
+  const notify = () => {
+    for (const listener of listeners) listener();
+  };
+
+  const syncMode = alpha.runtime.runSyncExit(readStoredLlmMode());
+  if (Exit.isSuccess(syncMode)) {
+    current = syncMode.value;
+    hydrated = true;
+  }
+
+  held = {
+    subscribe: (listener) => {
+      listeners.add(listener);
+      if (!hydrated) {
+        hydrated = true;
+        void alpha.runtime.runPromise(readStoredLlmMode()).then((mode) => {
+          if (mode !== current) {
+            current = mode;
+            notify();
+          }
+        }, () => undefined);
+      }
+      if (stopPrefs === undefined) {
+        stopPrefs = subscribeSharedPreferences((change) => {
+          if (change.key !== LLM_MODE_KEY && change.key !== AI_MODE_KEY) return;
+          const next = parseAiMode(change.value);
+          if (next !== current) {
+            current = next;
+            notify();
+          }
+        });
+      }
+      return () => {
+        listeners.delete(listener);
+        if (listeners.size === 0) {
+          stopPrefs?.();
+          stopPrefs = undefined;
+        }
+      };
+    },
+    snapshot: () => current,
+  };
+  aiModeStores.set(alpha, held);
+  return held;
+}
+
 /** The verified account shown below the Account row in Settings. */
 export function AccountStatus({ alpha }: { alpha: Alpha }) {
-  const shelf = useMemo(() => alpha.runtime.runSync(profileShelf), [alpha.runtime]);
-  const current = useSyncExternalStore(shelf.subscribe, shelf.snapshot, shelf.snapshot);
+  const shelf = profileStoreFor(alpha);
+  const modeStore = aiModeStoreFor(alpha);
+  const current = useStore(shelf);
+  const aiMode = useStore(modeStore);
   if (current.tag === "Reading") return null;
-  const label = current.tag === "Read" ? current.contact || "Signed in"
-    : current.tag === "SignInRequired" ? "Signed out" : "Account unavailable";
-  return <StatusDot status={current.tag === "Read" ? "ok" : "off"} label={label} showLabel
-    className={cn("flex gap-3 text-caption leading-normal text-muted-foreground [&_circle]:fill-current [&_circle]:stroke-none [&_svg]:size-2 [&_svg]:text-current", current.tag === "Read" && "[&_svg]:text-status-ok")} />;
+  const localActive = current.tag === "SignInRequired" && aiMode === "local";
+  const ok = current.tag === "Read" || localActive;
+  const label = current.tag === "Read"
+    ? current.contact || "Signed in"
+    : localActive
+      ? "On-device AI"
+      : current.tag === "SignInRequired"
+        ? "Signed out"
+        : "Account unavailable";
+  return <StatusDot status={ok ? "ok" : "off"} label={label} showLabel
+    className={cn("flex gap-3 text-caption leading-normal text-muted-foreground [&_circle]:fill-current [&_circle]:stroke-none [&_svg]:size-2 [&_svg]:text-current", ok && "[&_svg]:text-status-ok")} />;
 }
 
 /** The browser's account recovery page is contained in Alpha's phone canvas. */
@@ -215,14 +386,15 @@ function AccountCodes({ runtime }: Pick<Shown<Resident | CheckoutRuntime | CodeR
   const billing = useBilling(runtime).state;
   if (state === undefined || billing === undefined) return null;
   const sending = state.redeem.outcome === "Sent" || state.apply.outcome === "Sent";
-  const ownCode = state.referral.status === "Loaded" ? runtime.runSync(referralCode(state.authority)) : undefined;
+  const ownCodeExit = state.referral.status === "Loaded" ? runtime.runSyncExit(referralCode(state.authority)) : undefined;
+  const ownCode = ownCodeExit && Exit.isSuccess(ownCodeExit) ? ownCodeExit.value : undefined;
   const busy = sending || state.unsettled || billing.unsettled || billing.pending || billing.visit.open || billing.visit.orphan;
-  const message = state.notice === "Redeemed" ? "Code redeemed" : state.notice === "NotRedeemed" ? "The code couldn’t be redeemed."
-    : state.notice === "ReferralApplied" ? "Referral applied."
-    : state.notice === "ReferralInvalid" ? "That referral code is invalid."
-    : state.notice === "ReferralUsed" ? "A referral was already applied."
-    : state.notice === "ReferralRefused" ? "The referral couldn’t be applied."
-    : state.notice === "OutcomeUnknown" ? "Alpha couldn’t confirm the outcome. Check your plan before using another code." : "";
+  const message = state.notice === "Redeemed" ? "Code redeemed" : state.notice === "NotRedeemed" ? "Couldn’t redeem code"
+    : state.notice === "ReferralApplied" ? "Referral applied"
+    : state.notice === "ReferralInvalid" ? "Invalid referral code"
+    : state.notice === "ReferralUsed" ? "Referral already applied"
+    : state.notice === "ReferralRefused" ? "Couldn’t apply referral"
+    : state.notice === "OutcomeUnknown" ? "Status unconfirmed · Check plan" : "";
   return (
     <details className="rounded-lg border px-3 py-2">
       <summary className="flex min-h-9 cursor-pointer items-center gap-2 rounded-sm text-sm font-medium">
@@ -276,61 +448,75 @@ function AccountCodes({ runtime }: Pick<Shown<Resident | CheckoutRuntime | CodeR
 /** Where the account sheet is: undefined while it is not listed, true on top, false under another layer. */
 const accountAt = (layers: Layers | undefined) => layers === undefined || !listed(layers, accountLayer) ? undefined : top(layers).id === accountLayer;
 
-function AccountSheetFrame({ open, onClose, children }: { open: boolean; onClose: () => void; children: ReactNode }) {
+/** Styled bottom sheet container hosting the Account area above Settings or Inbox. */
+export function AccountSheetFrame({ open, onClose, children }: { open: boolean; onClose: () => void; children: ReactNode }) {
   return (
     <Sheet open={open} onOpenChange={(next) => { if (!next) onClose(); }}>
       <SheetContent
         title="Account"
-        className="max-h-dvh max-w-105 gap-2.5 before:hidden bg-background px-6.5 pt-9 pb-[max(--spacing(7),var(--alpha-safe-bottom))] text-foreground [&_h2]:flex [&_h2]:min-h-12 [&_h2]:items-center [&_h2]:text-title"
+        closeLabel="Close Account"
+        className="max-w-105 gap-2.5 bg-background px-6.5 pt-9 pb-[max(--spacing(7),var(--alpha-safe-bottom))] text-foreground [&>div:first-child>h2]:flex [&>div:first-child>h2]:min-h-12 [&>div:first-child>h2]:items-center [&>div:first-child>h2]:text-title"
         actions={<Button variant="secondary" className="mt-2 rounded-lg" onClick={onClose}>Done</Button>}
       >
-        <span aria-hidden className="absolute inset-x-0 top-3 mx-auto h-1 w-8 rounded-full bg-border" />
-        <Button variant="ghost" size="icon" aria-label="Close Account" className="absolute top-9 right-6.5 size-12" onClick={onClose}><X /></Button>
         {children}
       </SheetContent>
     </Sheet>
   );
 }
 
-/** The account sheet above Settings or Inbox, drawing the details the account read returned. */
+type SheetCommerce = Shown<Resident | CheckoutRuntime | CodeRuntime | PlanRuntime>["runtime"];
+
+function AccountSheetBody({ runtime, alpha, commerce, open, onClose }: Shown<Resident> & { commerce?: SheetCommerce; open: boolean; onClose: () => void }) {
+  const profile = profileStoreFor(alpha);
+  const { state: settings } = useSettings(runtime);
+  const { state: shell } = useShell(runtime);
+  const shown = useStore(profile);
+  const settingsAccount = shell !== undefined && settings !== undefined && settingsIsInFront(shell, settings);
+  if (settingsAccount && alpha.slot("settings/account") != null) return null;
+  if (settings?.told && !settings.phone && shown.tag !== "Read") {
+    return <BrowserAccount open={open} reading={shown.tag === "Reading"} inbox={shell !== undefined && showing(shell, "Inbox")} retry={profile.refresh} close={onClose} />;
+  }
+  return (
+    <AccountSheetFrame open={open} onClose={onClose}>
+      <AccountDetails profile={shown} />
+      {settingsAccount && commerce && shown.tag === "Read" ? <>
+        {shown.purchase === "Matches" ? <PurchaseStatus runtime={commerce} /> : null}
+        <Plans runtime={commerce} shelf={profile}
+          canSubscribe={shown.plan?.tag === "PlanRead" && shown.plan.name === "No plan"}
+          subscription={shown.plan?.tag === "PlanRead" ? shown.plan.subscription : undefined}
+        />
+        {shown.codesAvailable ? <AccountCodes runtime={commerce} /> : null}
+      </> : null}
+    </AccountSheetFrame>
+  );
+}
+
+function AccountSheet({ runtime, alpha, commerce }: Shown<Resident> & { commerce?: SheetCommerce }) {
+  const { state: open, can, send } = useMachine(runtime, accountAt);
+  if (open === undefined) return null;
+  const close = { type: "closeLayer", id: accountLayer } as const;
+  return <AccountSheetBody runtime={runtime} alpha={alpha} commerce={commerce} open={open} onClose={() => { if (can(close)) void send(close); }} />;
+}
+
+const sheetAccount = area(sheetMachines, ({ alpha, runtime }) => <AccountSheet alpha={alpha} runtime={runtime} commerce={runtime} />);
+
+const profileAccount = area(Layer.unwrap(Effect.map(profileShelf, (shelf) => profileLive(shelf))), AccountSheet);
+
+function hasSheetCommerce(alpha: Alpha) {
+  return usesSheetCommerce((place) => alpha.slot(place) != null);
+}
+
+/** Account above Inbox or Settings, sharing the active Settings surface's checkout owner. */
 export default {
   open(alpha, place) {
-    const profile = alpha.runtime.runSync(profileShelf);
-    function AccountSheetBody({ runtime, open, onClose }: Pick<Shown<Resident | CheckoutRuntime | CodeRuntime | PlanRuntime>, "runtime"> & { open: boolean; onClose: () => void }) {
-      const { state: settings } = useSettings(runtime);
-      const { state: shell } = useShell(runtime);
-      const shown = useStore(profile);
-      const settingsAccount = shell !== undefined && settings !== undefined && settingsIsInFront(shell, settings);
-      if (settings?.told && !settings.phone && shown.tag !== "Read") {
-        return <BrowserAccount open={open} reading={shown.tag === "Reading"} inbox={shell !== undefined && showing(shell, "Inbox")} retry={profile.refresh} close={onClose} />;
-      }
-      return (
-        <AccountSheetFrame open={open} onClose={onClose}>
-          <AccountDetails profile={shown} />
-          {settingsAccount && shown.tag === "Read" && shown.purchase === "Matches" ? <PurchaseStatus runtime={runtime} /> : null}
-          {settingsAccount && shown.tag === "Read" ? <Plans runtime={runtime} shelf={profile}
-            canSubscribe={shown.plan?.tag === "PlanRead" && shown.plan.name === "No plan"}
-            subscription={shown.plan?.tag === "PlanRead" ? shown.plan.subscription : undefined}
-          /> : null}
-          {settingsAccount && shown.tag === "Read" && shown.codesAvailable ? <AccountCodes runtime={runtime} /> : null}
-        </AccountSheetFrame>
-      );
-    }
-    function AccountSheet({ runtime }: Shown<Resident | CheckoutRuntime | CodeRuntime | PlanRuntime>) {
-      const { state: open, can, send } = useMachine(runtime, accountAt);
-      if (open === undefined) return null;
-      const close = { type: "closeLayer", id: accountLayer } as const;
-      return <AccountSheetBody runtime={runtime} open={open} onClose={() => { if (can(close)) void send(close); }} />;
-    }
-    return area(Layer.provideMerge(profileLive(profile.publish, profile.publishCatalog, profile.refreshed, accountAccess),
-      Layer.mergeAll(accountWrites, managePlan(profile.refresh), Layer.provideMerge(codes(profile.refresh), checkout(profile.refresh, profile.publishCatalog)))), AccountSheet).open(alpha, place);
+    return (hasSheetCommerce(alpha) ? sheetAccount : profileAccount).open(alpha, place);
   },
 } satisfies Area;
 
-/** The full Account panel, over the profile the shelf holds now. */
-function ShelvedPanel({ runtime, shelf }: { runtime: AccountRuntime; shelf: ProfileShelf }) {
+/** The full Account panel, over the profile the store holds now. */
+function ShelvedPanel({ runtime, shelf }: { runtime: AccountRuntime; shelf: ProfileStore }) {
   const profile = useStore(shelf);
-  return <AccountPanel runtime={runtime} profile={profile} />;
+  return <AccountPanel runtime={runtime} profile={profile} onRefresh={shelf.refresh} />;
 }
 
 const accountAreaMap = new WeakMap<Alpha, ReturnType<typeof area<Layer.Success<typeof accountMachines>, never>>>();
@@ -338,7 +524,7 @@ const accountAreaMap = new WeakMap<Alpha, ReturnType<typeof area<Layer.Success<t
 function accountAreaFor(alpha: Alpha) {
   let held = accountAreaMap.get(alpha);
   if (!held) {
-    const profile = alpha.runtime.runSync(profileShelf);
+    const profile = profileStoreFor(alpha);
     held = area(accountMachines, ({ runtime }) => {
       const { state: open, can, send } = useMachine(runtime, accountAt);
       if (open === undefined) return null;
@@ -356,7 +542,7 @@ function accountAreaFor(alpha: Alpha) {
 
 /** Exposes the account area's managed runtime for tests and Settings embedding. */
 export function accountRuntime(alpha: Alpha) {
-  return accountAreaFor(alpha).runtime(alpha);
+  return hasSheetCommerce(alpha) ? sheetAccount.runtime(alpha) : accountAreaFor(alpha).runtime(alpha);
 }
 
 /** Overlay Account area rendering the full Account panel inside a sheet. */
@@ -369,7 +555,7 @@ export const accountPanelOverlay: Area = {
 /** Settings-embedded Account area rendered at the `settings/account` slot. */
 export const accountSettingsArea: Area = {
   open(alpha) {
-    const profile = alpha.runtime.runSync(profileShelf);
+    const profile = profileStoreFor(alpha);
     const runtime = accountRuntime(alpha);
     return function AccountEmbedded() {
       return <ShelvedPanel runtime={runtime} shelf={profile} />;

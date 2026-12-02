@@ -98,7 +98,7 @@ describe("Ask Alpha read again from history (spec/app/assistant/reply.md, \"Stor
     // spec/app/assistant/reply.md, "Read again from history, a reply the owner stopped here before any text settled keeps no bubble, any other stopped or dropped one only says it did not finish, and text that settled before a Stop stays": with no Stop pressed here, a reply a Stop reached first and a dropped stream say only that they did not finish, never their stored text, and a reply the runtime ended still says why.
     // spec/app/assistant/context.md, "A reviewed email or voice-note transcript flag travels in structured turn context, never inside the owner's request text": the send of only the email draws no empty bubble.
     const shown = bubbles();
-    expect([shown.map((text) => text.includes("The reply did not finish") ? "did not finish" : text), shown.some((text) => text.includes("Once upon a") || text.includes("Then the"))])
+    expect([shown.map((text) => text.includes("Reply stopped") ? "did not finish" : text), shown.some((text) => text.includes("Once upon a") || text.includes("Then the"))])
       .toEqual([["Tell me a long story", "did not finish", "Shorter please", "did not finish", "The email asks to move lunch to Friday.", "Thanks", "did not finish"], false]);
   });
 
@@ -130,6 +130,6 @@ describe("Ask Alpha read again from history (spec/app/assistant/reply.md, \"Stor
     Object.assign(world.ask.kept.get("c1")?.messages.find((one) => one.id === "m2a") ?? {}, { failureKind: "aborted", abortCause: "client_left" });
     await readAgain(alpha, runtime);
     // spec/app/assistant/reply.md, "Read again from history, a reply the owner stopped here before any text settled keeps no bubble, any other stopped or dropped one only says it did not finish, and text that settled before a Stop stays": the first Stop came before any text settled, so its stored provisional text and the notice stay out; the second came after its text settled, and eliza stored that settled text as aborted, so it stays.
-    await drawn(() => vi.waitFor(() => expect(stored()).toEqual(["Tell me a long story", "Shorter please", "Once upon a time there was a cat.The reply did not finish"])));
+    await drawn(() => vi.waitFor(() => expect(stored()).toEqual(["Tell me a long story", "Shorter please", "Once upon a time there was a cat.Reply stopped"])));
   });
 });

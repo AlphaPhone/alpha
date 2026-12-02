@@ -1,4 +1,4 @@
-import type { ComponentProps, ReactNode } from "react";
+import { type ComponentProps, type ReactNode, useRef } from "react";
 import { ChevronLeft, Search, X } from "lucide-react";
 import { cn, focusRing } from "../../lib/cn.ts";
 
@@ -18,7 +18,17 @@ export type MapsSearchBarProps = Omit<ComponentProps<"input">, "children" | "dan
 };
 
 /** The search field that floats over the top of the map. */
-export function MapsSearchBar({ leading, back, lead, onLead, onSubmit, onClear, className, ...props }: MapsSearchBarProps) {
+export function MapsSearchBar({ leading, back, lead, onLead, onSubmit, onClear, className, ref, ...props }: MapsSearchBarProps) {
+  const inputRef = useRef<HTMLInputElement>(null);
+  const attach = (node: HTMLInputElement | null) => {
+    inputRef.current = node;
+    if (typeof ref === "function") ref(node);
+    else if (ref) ref.current = node;
+  };
+  const pressLead = () => {
+    if (lead === "search") inputRef.current?.focus();
+    onLead?.();
+  };
   return (
     <form
       role="search"
@@ -27,10 +37,11 @@ export function MapsSearchBar({ leading, back, lead, onLead, onSubmit, onClear, 
       className={cn("flex h-13 items-center gap-0.5 rounded-full bg-background px-2 text-foreground shadow-float ring-1 ring-border has-[>input:focus-visible]:outline-solid has-[>input:focus-visible]:outline-focus has-[>input:focus-visible]:outline-offset-focus has-[>input:focus-visible]:outline-ring in-data-[alpha-launcher]:h-13.5 in-data-[alpha-launcher]:gap-0 in-data-[alpha-launcher]:px-1.25 dark:shadow-float-dark", className)}
     >
       {leading ? <div className="contents in-data-[alpha-launcher]:hidden [&>button]:size-13">{leading}</div> : back}
-      <button type="button" aria-label={lead === "search" ? "Search" : "Back"} onClick={onLead} className={cn(focusRing, "flex size-13 shrink-0 items-center justify-center rounded-full active:bg-accent in-data-[alpha-launcher]:size-11 [&_svg]:size-5.5")}>
+      <button type="button" aria-label={lead === "search" ? "Search" : "Back"} onClick={pressLead} className={cn(focusRing, "flex size-13 shrink-0 items-center justify-center rounded-full active:bg-accent in-data-[alpha-launcher]:size-11 [&_svg]:size-5.5")}>
         {lead === "search" ? <Search aria-hidden /> : <ChevronLeft aria-hidden />}
       </button>
       <input
+        ref={attach}
         type="search"
         enterKeyHint="search"
         className="h-11 min-w-0 flex-1 bg-transparent px-1 text-body leading-tight outline-none placeholder:text-muted-foreground [&::-webkit-search-cancel-button]:appearance-none"

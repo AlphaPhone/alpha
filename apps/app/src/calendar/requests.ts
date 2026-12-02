@@ -1,4 +1,5 @@
 // spec/app/calendar/agent.md, "The agent proposes one change at a time, for the revision of the event it selected, and the card shows it"; spec/app/calendar/agent.md, "A card is complete only with known fields, a valid time and, for a change, a verified target"
+import { deviceTimeZone, knownTimeZone } from "@elizaos/plugin-calendar-client";
 import { Option, Schema } from "effect";
 import type { Change, Reply, RequestState, Result } from "../../gen/app__calendar__agent.ts";
 import { cardComplete, targetVerified } from "../../gen/app__calendar__agent.ts";
@@ -120,12 +121,23 @@ function fieldsOf(value: unknown): { fields: RequestFields | undefined; known: b
   };
 }
 
-/** Whether a request's times make a span: an end after its start, where it sets them. @throws {never} */
+type ReviewedTimes =
+  | { readonly kind: "all-day"; readonly start: number; readonly end: number }
+  | { readonly kind: "timed"; readonly start: number; readonly end: number; readonly timeZone: string };
+
+/** The ordered bounds and clock the approval card can show. @throws {never} */
+export function reviewedTimes({ startAt, endAt, isAllDay, timeZone }: RequestFields): ReviewedTimes | undefined {
+  const start = Date.parse(startAt);
+  const end = Date.parse(endAt);
+  if (!Number.isFinite(start) || !Number.isFinite(end) || start >= end) return undefined;
+  if (isAllDay) return { kind: "all-day", start, end };
+  if (timeZone !== "" && !knownTimeZone(timeZone)) return undefined;
+  return { kind: "timed", start, end, timeZone: timeZone || deviceTimeZone() };
+}
+
+/** Whether a request's times, where it sets them, can be shown for review. @throws {never} */
 export function timeValid(request: Request): boolean {
-  if (request.fields === undefined) return true;
-  const start = Date.parse(request.fields.startAt);
-  const end = Date.parse(request.fields.endAt);
-  return Number.isFinite(start) && Number.isFinite(end) && end > start;
+  return request.fields === undefined || reviewedTimes(request.fields) !== undefined;
 }
 
 /** Whether `matched` starts at the instant or all-day date named by `expectedStartAt`. @throws {never} */
@@ -175,7 +187,7 @@ export interface RequestsStore {
   readonly recordResult: (filing: number, result: Result) => void;
   /** The last reported outcome for `filing`, if any. @throws {never} */
   readonly lastResult: (filing: number) => Result | undefined;
-  /** The owner Calendar read the requests held for, so a read of the list begun for another is refused. @throws {never} */
+  /** The owner Calendar last read, signed out counting as one, which the requests held are for: a read of the list or a tap begun under another is refused. @throws {never} */
   readonly owner: () => number;
   /** Drop all pending requests when the signed-in owner changes to `owner`. @throws {never} */
   readonly clear: (owner: number) => void;

@@ -1,16 +1,24 @@
 // spec/app/approvals/index.md, "Story: One action at a time"; spec/app/approvals/proposal.md, "Story: Be asked before Alpha acts"; spec/app/approvals/proposal.md, "Story: Decide"; spec/app/shell/layers.md, "Story: Keep a sheet or a dialog above the phone"
 import { Banner, Button, Sheet, SheetContent } from "@repo/ui";
 import { Effect } from "effect";
-import { ShieldAlert, X } from "lucide-react";
+import { ExternalLink, Eye, PlusCircle, ShieldAlert } from "lucide-react";
 import { useMemo } from "react";
 import { useMachine as useApprovals } from "../../gen/app__approvals.react.ts";
 import { entry } from "../../gen/app__approvals.ts";
+import type { Operation } from "../../gen/app__approvals__operation.ts";
 import { useMachine as useLayers } from "../../gen/app__shell__layers.react.ts";
 import { type Layers, listed, top } from "../../gen/app__shell__layers.ts";
 import { type Resident, type Shown, useStore, useTimed } from "../runtime/ui.tsx";
 import { untimed } from "../runtime/index.vibe";
 import { ApprovalDesk, approvalLayer } from "./approvals.vibe";
 import { describeProposal } from "./operation.ts";
+
+function OperationIcon({ operation }: { readonly operation: Operation }) {
+  if (operation === "Show" || operation === "OpenPage") return <ExternalLink className="mt-0.5 size-5 shrink-0 text-primary" aria-hidden />;
+  if (operation === "Glance" || operation === "Look") return <Eye className="mt-0.5 size-5 shrink-0 text-primary" aria-hidden />;
+  if (operation === "Make") return <PlusCircle className="mt-0.5 size-5 shrink-0 text-primary" aria-hidden />;
+  return <ShieldAlert className="mt-0.5 size-5 shrink-0 text-destructive" aria-hidden />;
+}
 
 /** Where the approval sheet is: undefined while it is not listed, true on top, false under another layer. */
 const approvalAt = (layers: Layers | undefined) => layers === undefined || !listed(layers, approvalLayer) ? undefined : top(layers).id === approvalLayer;
@@ -45,13 +53,13 @@ function ApprovalSheet({ runtime, isTop }: Pick<Shown<Resident>, "runtime"> & { 
       <Sheet open={isTop} onOpenChange={(open) => { if (!open) dismiss(); }}>
         <SheetContent
           title={detail?.title ?? "Emergency call"}
-          className="max-h-dvh max-w-105 gap-3 bg-background px-6 pt-8 pb-7 text-foreground"
+          className="max-w-105 gap-3 bg-background px-6 pt-8 pb-7 text-foreground"
           actions={<Button variant="secondary" onClick={dismiss}>Close</Button>}
         >
           <div className="flex items-start gap-3">
             <ShieldAlert className="mt-0.5 size-5 shrink-0 text-destructive" aria-hidden />
             <p className="text-sm text-foreground">
-              {detail?.detail || "Alpha cannot place emergency calls. Dial emergency services yourself."}
+              {detail?.detail || "Dial emergency services yourself."}
             </p>
           </div>
         </SheetContent>
@@ -75,7 +83,8 @@ function ApprovalSheet({ runtime, isTop }: Pick<Shown<Resident>, "runtime"> & { 
     }}>
       <SheetContent
         title={summary.title}
-        className="max-h-dvh max-w-105 gap-3 bg-background px-6 pt-8 pb-7 text-foreground"
+        closeLabel="Close approval"
+        className="max-w-105 gap-3 bg-background px-6 pt-8 pb-7 text-foreground"
         actions={(
           <div className="flex w-full gap-2">
             {can(declineEv, "Owner") ? (
@@ -89,15 +98,14 @@ function ApprovalSheet({ runtime, isTop }: Pick<Shown<Resident>, "runtime"> & { 
           </div>
         )}
       >
-        <Button variant="ghost" size="icon" aria-label="Close approval" className="absolute top-6 right-5 size-10" onClick={() => {
-          if (can(declineEv, "Owner")) void send(declineEv, "Owner");
-          else if (layers.can(closeLayer)) void layers.send(closeLayer);
-        }}>
-          <X />
-        </Button>
-        {summary.summary ? <p className="text-sm text-muted-foreground">{summary.summary}</p> : null}
+        {summary.summary ? (
+          <div className="flex items-start gap-3">
+            <OperationIcon operation={detail.operation} />
+            <p className="text-sm text-muted-foreground">{summary.summary}</p>
+          </div>
+        ) : null}
         {!detail.available ? (
-          <Banner variant="info">Unavailable on this phone. This action cannot be run on this device.</Banner>
+          <Banner variant="info">Unavailable on this device</Banner>
         ) : null}
       </SheetContent>
     </Sheet>

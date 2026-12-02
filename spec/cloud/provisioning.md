@@ -58,7 +58,7 @@ pure def commandOf(task: Step): str =
 ### Each environment records how many steps were read back, whether one is running, whether the last read-back failed, and the pin it is at
 
 ```quint
-type Trigger = PushOnVibestackDevelop | DeployDispatchOnAdmittedBranch | OtherTrigger
+type Trigger = PushOnMain | DeployDispatchOnAdmittedBranch | OtherTrigger
 type Progress = { done: int, running: bool, failed: bool, pin: int }
 type Provisioning = { pin: int, staging: Progress, production: Progress }
 type Effect = Run({ environment: Environment, task: Step, trigger: Trigger })
@@ -92,15 +92,15 @@ pure def advance(s: Provisioning, pin: int): Provisioning = { pin: pin, staging:
 
 ### A step runs only after the prior read-back, one per environment, with staging up at the same pin before production and an admitted trigger before serving
 
-Cloud serves on a qualifying push to `vibestack-develop` or on a manual
-`deploy` dispatch from a branch admitted by the selected GitHub environment.
-A push promotes only after staging passes on that revision. For a manual
-production recovery, the operator uses a revision whose staging deployment
-already passed its read-back.
+Cloud serves on a qualifying push to `main` or on a manual `deploy` dispatch
+from a branch admitted by the selected GitHub environment. A push promotes
+only after staging passes on that revision. For a manual production recovery,
+the operator uses a revision whose staging deployment already passed its
+read-back.
 
 ```quint
 pure def serveTriggerAllowed(trigger: Trigger): bool =
-  trigger == PushOnVibestackDevelop or trigger == DeployDispatchOnAdmittedBranch
+  trigger == PushOnMain or trigger == DeployDispatchOnAdmittedBranch
 
 pure def canLaunch(s: Provisioning, environment: Environment, trigger: Trigger): bool =
   val p = progress(s, environment)

@@ -1,8 +1,10 @@
 // @vitest-environment happy-dom
 import { DeviceExecution } from "@elizaos/agent";
-import { Effect } from "effect";
+import { Effect, Layer } from "effect";
+import { TestClock } from "effect/testing";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { Machine } from "../gen/app__camera.effect.vibe";
+import { waitMs } from "../gen/app__camera__agent.ts";
 import { initial as initialFilm, maxBytes, nearLimit } from "../gen/app__camera__recording.ts";
 import * as CameraModel from "../gen/app__camera.ts";
 import { Machine as Library } from "../gen/app__photos.effect.vibe";
@@ -13,8 +15,9 @@ import type { Place } from "../src/areas.ts";
 import { CameraAssets, requestCapture, type CaptureAnswer } from "../src/camera/camera.vibe";
 import camera from "../src/camera/index.tsx";
 import photosArea from "../src/photos/index.tsx";
-import { button, closeAll, drawn, hardware, later, only, open, press, seen, underAct, until } from "./alpha.tsx";
+import { button, closeAll, drawn, hardware, later, only, open, openOver, press, seen, underAct, until } from "./alpha.tsx";
 import { scene } from "./fakes/scene.ts";
+import { fakeWorld } from "./fakes/world.vibe";
 import { textReview } from "./fakes/text-review.ts";
 
 underAct();
@@ -69,10 +72,12 @@ describe("Camera on a phone", () => {
     const cameraSession = await onCamera();
     const { alpha, runtime, world } = cameraSession;
 
-    // spec/app/camera/index.md, "Story: Frame the shot": v119's Camera header holds only back, flip and flash.
+    // spec/app/camera/index.md, "Story: Frame the shot": v119's Camera header holds only back, flip and flash, and landscape controls clear the Ask Alpha dock.
     expect(button("Framing grid")).toBeUndefined();
     expect(button("Aspect ratio 4:3")).toBeUndefined();
     expect(button("Timer off")).toBeUndefined();
+    expect(document.querySelector('[data-alpha-camera="modes"]')?.className).toContain("landscape:bottom-[calc(var(--alpha-dock-clearance,0px)+--spacing(2))]");
+    expect(document.querySelector('[data-alpha-camera="capture"]')?.className).toContain("landscape:bottom-(--alpha-dock-clearance,0px)");
     await press("Take photo");
     await until(alpha, runtime, Machine, (state) => state.last > 0 && state.shot === 0);
     expect(world.camera.photos).toMatchObject([{ saveToGallery: true, thumbnailOnly: true }]);
@@ -353,7 +358,9 @@ describe("Camera on a phone", () => {
 
   it('Let Alpha take a photo after owner approval (spec/app/camera/index.md, "Story: Let Alpha take a photo")', async () => {
     const world = { ...scene(), phone: true };
-    const { alpha } = await open(world, only("home", "view:Camera", "notice"));
+    const saved = Promise.withResolvers<void>();
+    world.camera.photoGate = saved.promise;
+    const { alpha } = await openOver(Layer.provideMerge(fakeWorld(world), TestClock.layer()), only("home", "view:Camera", "notice"), world);
     const runtime = camera.runtime(alpha);
     let outcome: Promise<CaptureAnswer> | undefined;
     await drawn(() => { outcome = runtime.runPromise(requestCapture("front")); });
@@ -366,6 +373,9 @@ describe("Camera on a phone", () => {
       if (!approve) throw new Error("The Camera request did not offer approval");
       approve.click();
     });
+    await until(alpha, runtime, Machine, (state) => state.agent.stage === "Shooting" && world.camera.photos.length === 1);
+    await drawn(() => alpha.runtime.runPromise(TestClock.adjust(waitMs + 1)));
+    saved.resolve();
     await until(alpha, runtime, Machine, (state) => state.agent.stage === "Over");
     expect(await outcome).toMatchObject({ result: "Taken", media: { libraryId: "image-1" } });
     expect(world.camera.photos).toHaveLength(1);
@@ -470,6 +480,32 @@ describe("Camera on a phone", () => {
     await until(alpha, runtime, Machine, (state) => state.showing && state.permission.grant === "Denied");
     await later(alpha, 1000);
     expect(settled).toEqual({ result: "Blocked", cause: "Denied" });
+  });
+
+  it('Keeps the camera surface solid dark with no visible empty video element before native preview starts (spec/app/camera/index.md, "Story: Open the camera")', async () => {
+    const world = { ...scene(), phone: true };
+    const gate = Promise.withResolvers<void>();
+    world.camera.startGate = gate.promise;
+    const { alpha } = await open(world, only("home", "view:Camera", "notice"));
+    const runtime = camera.runtime(alpha);
+    await press("Camera");
+    await until(alpha, runtime, Machine, (state) => state.showing && state.phase === "Starting");
+    const root = document.querySelector<HTMLElement>("[data-alpha-camera-root]");
+    const viewfinder = document.querySelector<HTMLElement>("[data-alpha-camera=viewfinder]");
+    const video = viewfinder?.querySelector<HTMLVideoElement>("video");
+    expect([
+      root?.classList.contains("bg-background"),
+      root?.hasAttribute("data-alpha-camera-native"),
+      viewfinder?.classList.contains("bg-background"),
+      video?.classList.contains("invisible"),
+      video?.getAttribute("poster")?.startsWith("data:image/png;base64,"),
+    ]).toEqual([true, false, true, true, true]);
+    await drawn(() => gate.resolve());
+    await until(alpha, runtime, Machine, (state) => state.phase === "Ready");
+    expect([
+      root?.hasAttribute("data-alpha-camera-native"),
+      video?.classList.contains("invisible"),
+    ]).toEqual([true, true]);
   });
 
   it('Forgets a deleted last capture across Camera visits (spec/app/camera/index.md, "An older library read never replaces a photo taken while it was pending")', async () => {

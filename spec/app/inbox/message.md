@@ -606,6 +606,13 @@ pure def sometimesASaveStaysUnsureAfterClosing(s: MessageView): bool = s.unsure.
 pure def sometimesAnAttachmentOpened(s: MessageView): bool =
   s.file.outcome == A::Confirmed and s.handling == Opening
 
+pure val eval_witness_sometimesAnAttachmentOpened = (
+  ("open", { account: 1, grant: { read: true, send: false, modify: false } }, 1, 1, false),
+  ("loaded", 1, { account: 1, grant: { read: true, send: false, modify: false } }, true, Fine, 1, 1, 0, 1),
+  ("reviewAttachment", 1, Opening),
+  ("confirmAttachment", { account: 1, grant: { read: true, send: false, modify: false } }),
+  ("attachmentHandled", 1, true, true, 3, false))
+
 pure def sometimesASaveIsCancelledAndOfferedAgain(s: MessageView): bool =
   s.attachment != 0 and s.cancelled != 0
     and ((s.handling == Opening and s.keep.id == s.cancelled and A::canRecord(s.keep))

@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { production, signInCallbackPath, updateManifestUrl } from "../capacitor.config.ts";
-import { hostProfile } from "../scripts/android.ts";
+import { environment, hostProfile } from "../scripts/android.ts";
 
 const appDir = join(import.meta.dirname, "..");
 
@@ -16,13 +16,14 @@ function manifestPlaceholderRefs(file: string): string[] {
     .toSorted();
 }
 
-describe("Android host profile manifest placeholders (spec/app/image/index.md, \"Story: Stage Alpha into an image\")", () => {
-  it("supplies every manifest placeholder required by main and launcher Android manifests and deduplicates computed BuildConfig fields", () => {
+describe("Android host profile manifest placeholders and flavors (spec/app/image/index.md, \"Story: Stage Alpha into an image\")", () => {
+  it("supplies every manifest placeholder required by main, launcher, and core Android manifests, deduplicates BuildConfig fields, and configures headless core flavor", () => {
     const profile = hostProfile();
     const placeholders = profile.manifestPlaceholders as Record<string, string>;
     const required = [
       ...manifestPlaceholderRefs("android/app/manifests/main/AndroidManifest.xml"),
       ...manifestPlaceholderRefs("android/app/manifests/launcher/AndroidManifest.xml"),
+      ...manifestPlaceholderRefs("android/app/manifests/core/AndroidManifest.xml"),
     ];
     for (const name of required) {
       expect(typeof placeholders[name], `missing manifest placeholder ${name}`).toBe("string");
@@ -40,8 +41,50 @@ describe("Android host profile manifest placeholders (spec/app/image/index.md, \
 
     const fields = profile.buildConfigFields as readonly { readonly name: string; readonly type: string; readonly value: unknown }[];
     const updateUrlFields = fields.filter((field) => field.name === "ALPHA_UPDATE_MANIFEST_URL");
+    expect(updateManifestUrl).toBe("https://github.com/AlphaPhone/alpha/releases/download/app-stable-alphacompute/alpha-update-stable.json");
     expect(updateUrlFields).toEqual([{ name: "ALPHA_UPDATE_MANIFEST_URL", type: "String", value: updateManifestUrl }]);
     expect(fields.filter((field) => field.name === "CLOUD_API_ORIGIN")).toEqual([{ name: "CLOUD_API_ORIGIN", type: "String", value: production.cloud }]);
     expect(fields.filter((field) => field.name === "CLOUD_APP_LINK_HOST")).toEqual([{ name: "CLOUD_APP_LINK_HOST", type: "String", value: production.appLinkHost }]);
+
+    const flavors = (profile as Record<string, unknown>).flavors as readonly {
+      readonly name: string;
+      readonly buildConfigFields?: readonly { readonly name: string; readonly type: string; readonly value: unknown }[];
+    }[];
+    const launcherFlavor = flavors.find((flavor) => flavor.name === "launcher");
+    const coreFlavor = flavors.find((flavor) => flavor.name === "core");
+    expect(launcherFlavor?.buildConfigFields).toContainEqual({ name: "ALPHA_CORE_HEADLESS", type: "boolean", value: false });
+    expect(coreFlavor?.buildConfigFields).toContainEqual({ name: "ALPHA_CORE_HEADLESS", type: "boolean", value: true });
+
+    const mainManifest = readFileSync(join(appDir, "android/app/manifests/main/AndroidManifest.xml"), "utf8");
+    const mainAppSection = mainManifest.slice(mainManifest.indexOf("<application"));
+    const launcherManifest = readFileSync(join(appDir, "android/app/manifests/launcher/AndroidManifest.xml"), "utf8");
+    const coreManifest = readFileSync(join(appDir, "android/app/manifests/core/AndroidManifest.xml"), "utf8");
+    expect(mainAppSection).not.toContain("android.intent.category.LAUNCHER");
+    expect(launcherManifest).toContain("android.intent.category.LAUNCHER");
+    expect(launcherManifest).toContain("android.intent.category.HOME");
+    expect(coreManifest).not.toContain("android.intent.category.LAUNCHER");
+    expect(coreManifest).not.toContain("android.intent.category.HOME");
+    expect(coreManifest).toContain("android.permission.SYSTEM_ALERT_WINDOW");
+    expect(coreManifest).toContain("android.permission.FOREGROUND_SERVICE_SPECIAL_USE");
+    expect(coreManifest).toContain("android.permission.WRITE_SECURE_SETTINGS");
+    expect(coreManifest).toContain(".overlay.AlphaBootReceiver");
+    expect(coreManifest).toContain(".overlay.AlphaFloatingOverlayService");
+
+    const cleanEnv = environment({
+      ELIZA_DEV_ALLOW_TEST_MOCKS: "1",
+      ALPHA_FAKES: "phone",
+      ALPHA_PHONE: "1",
+      SPEC_TESTS: "1",
+      VITE_ALPHA_SURFACE: "overlay",
+      VITE_ALPHA_VIEW: "Slack",
+    });
+    expect([
+      cleanEnv.ELIZA_DEV_ALLOW_TEST_MOCKS,
+      cleanEnv.ALPHA_FAKES,
+      cleanEnv.ALPHA_PHONE,
+      cleanEnv.SPEC_TESTS,
+      cleanEnv.VITE_ALPHA_SURFACE,
+      cleanEnv.VITE_ALPHA_VIEW,
+    ]).toEqual([undefined, undefined, undefined, undefined, undefined, undefined]);
   });
 });

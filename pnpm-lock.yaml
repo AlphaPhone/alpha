@@ -311,6 +311,9 @@ importers:
       '@effect/vitest':
         specifier: 4.1.1
         version: 4.1.1(effect@4.1.1)(vitest@5.1.0)
+      '@elizaos/core':
+        specifier: link:../../.eliza/packages/core
+        version: link:../../.eliza/packages/core
       '@types/node':
         specifier: 'catalog:'
         version: 26.6.6
@@ -371,6 +374,12 @@ importers:
       '@elizaos/plugin-notes-client':
         specifier: link:../../.eliza/packages/plugin-notes-client
         version: link:../../.eliza/packages/plugin-notes-client
+      '@elizaos/plugin-slack-client':
+        specifier: link:../../.eliza/packages/plugin-slack-client
+        version: link:../../.eliza/packages/plugin-slack-client
+      '@elizaos/plugin-telegram-client':
+        specifier: link:../../.eliza/packages/plugin-telegram-client
+        version: link:../../.eliza/packages/plugin-telegram-client
       '@elizaos/plugin-wallet-client':
         specifier: link:../../.eliza/packages/plugin-wallet-client
         version: link:../../.eliza/packages/plugin-wallet-client
@@ -750,6 +759,9 @@ importers:
       maplibre-gl:
         specifier: 6.11.2
         version: 6.11.2
+      qrcode-generator:
+        specifier: 2.0.4
+        version: 2.0.4
       tailwind-merge:
         specifier: 'catalog:'
         version: 3.7.0
@@ -5299,6 +5311,9 @@ packages:
   qified@0.10.1:
     resolution: {integrity: sha512-+Owyggi9IxT1ePKGafcI87ubSmxol6smwJ+RAHDQlx9+9cPwFWDiKFFCPuWhr9ignlGpZ9vDQLw67N4dcTVFEA==}
     engines: {node: '>=20'}
+
+  qrcode-generator@2.0.4:
+    resolution: {integrity: sha512-mZSiP6RnbHl4xL2Ap5HfkjLnmxfKcPWpWe/c+5XxCuetEenqmNFf1FH/ftXPCtFG5/TDobjsjz6sSNL0Sr8Z9g==}
 
   queue-microtask@1.2.3:
     resolution: {integrity: sha512-NuaNSa6flKT5JaSYQzJok04JzTL1CA6aGhv5rfLW3PgqA+M2ChpZQnAC8h8i4ZFkBS8X5RqkDBHA7r4hej3K9A==}
@@ -10829,6 +10844,8 @@ snapshots:
   qified@0.10.1:
     dependencies:
       hookified: 2.2.0
+
+  qrcode-generator@2.0.4: {}
 
   queue-microtask@1.2.3: {}
 

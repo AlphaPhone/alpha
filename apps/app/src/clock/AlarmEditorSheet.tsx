@@ -134,13 +134,13 @@ function AlarmEditorForm({ runtime, existing, existingMeta, hour24, onClose }: A
           </>
         }
       >
-        <div className="flex flex-col gap-5 py-2">
-          <div className="flex items-center justify-center gap-4 rounded-lg bg-secondary p-4">
+        <div className="flex flex-col gap-4 py-2">
+          <div className="flex items-center justify-center gap-4 rounded-tile bg-secondary p-4">
             <div className="flex flex-col items-center gap-1">
               <Button variant="ghost" size="icon" aria-label="Increase hour" onClick={() => adjustHour(1)}>
                 <Plus aria-hidden className="size-4.5" />
               </Button>
-              <span className="text-4xl font-light tabular-nums" aria-label="Selected hour">
+              <span className="text-4xl font-light tracking-tight tabular-nums" aria-label="Selected hour">
                 {display.time.split(":")[0]}
               </span>
               <Button variant="ghost" size="icon" aria-label="Decrease hour" onClick={() => adjustHour(-1)}>
@@ -152,7 +152,7 @@ function AlarmEditorForm({ runtime, existing, existingMeta, hour24, onClose }: A
               <Button variant="ghost" size="icon" aria-label="Increase minute" onClick={() => adjustMinute(1)}>
                 <Plus aria-hidden className="size-4.5" />
               </Button>
-              <span className="text-4xl font-light tabular-nums" aria-label="Selected minute">
+              <span className="text-4xl font-light tracking-tight tabular-nums" aria-label="Selected minute">
                 {display.time.split(":")[1]}
               </span>
               <Button variant="ghost" size="icon" aria-label="Decrease minute" onClick={() => adjustMinute(-1)}>
@@ -160,15 +160,14 @@ function AlarmEditorForm({ runtime, existing, existingMeta, hour24, onClose }: A
               </Button>
             </div>
             {!hour24 && (
-              <Button variant="outline" aria-label="Toggle AM or PM" onClick={togglePeriod} className="ml-2">
+              <Button variant="outline" aria-label="Toggle AM or PM" onClick={togglePeriod} className="ml-2 rounded-full">
                 {display.period}
               </Button>
             )}
           </div>
 
           <div className="flex flex-col gap-2">
-            <Label>Repeat</Label>
-            <div className="flex flex-wrap gap-1.5" role="group" aria-label="Repeat days">
+            <div className="flex justify-between gap-1" role="group" aria-label="Repeat days">
               {DAY_INITIALS.map((initial, idx) => (
                 <Chip
                   key={DAY_FULL_NAMES[idx]}
@@ -180,64 +179,61 @@ function AlarmEditorForm({ runtime, existing, existingMeta, hour24, onClose }: A
                 </Chip>
               ))}
             </div>
-            <div className="flex flex-wrap gap-2 pt-1">
-              <Button variant="ghost" size="sm" className="min-h-11" onClick={() => setDaysMask(DAYS_MASK_WEEKDAYS)}>Weekdays</Button>
-              <Button variant="ghost" size="sm" className="min-h-11" onClick={() => setDaysMask(DAYS_MASK_WEEKENDS)}>Weekends</Button>
-              <Button variant="ghost" size="sm" className="min-h-11" onClick={() => setDaysMask(DAYS_MASK_EVERY_DAY)}>Every day</Button>
-              <Button variant="ghost" size="sm" className="min-h-11" onClick={() => setDaysMask(0)}>One-time</Button>
+            <div className="flex flex-wrap gap-1.5">
+              <Chip pressed={daysMask === DAYS_MASK_WEEKDAYS} onPressedChange={() => setDaysMask(DAYS_MASK_WEEKDAYS)}>Weekdays</Chip>
+              <Chip pressed={daysMask === DAYS_MASK_WEEKENDS} onPressedChange={() => setDaysMask(DAYS_MASK_WEEKENDS)}>Weekends</Chip>
+              <Chip pressed={daysMask === DAYS_MASK_EVERY_DAY} onPressedChange={() => setDaysMask(DAYS_MASK_EVERY_DAY)}>Every day</Chip>
+              <Chip pressed={daysMask === 0} onPressedChange={() => setDaysMask(0)}>One-time</Chip>
             </div>
           </div>
 
-          <div className="flex flex-col gap-2">
-            <Label htmlFor="alarm-label-input">Label</Label>
-            <Input
-              id="alarm-label-input"
-              aria-label="Alarm label"
-              placeholder="Wake up, workout, medication..."
-              maxLength={200}
-              value={label}
-              onChange={(event) => setLabel(event.target.value)}
-            />
-          </div>
+          <Input
+            id="alarm-label-input"
+            aria-label="Alarm label"
+            placeholder="Label"
+            maxLength={200}
+            value={label}
+            onChange={(event) => setLabel(event.target.value)}
+          />
 
-          <div className="flex flex-col gap-2">
-            <Label htmlFor="alarm-sound-select">Sound</Label>
+          <div className="flex flex-col gap-3 rounded-tile bg-secondary p-3.5">
             <div className="flex items-center gap-2">
+              <Label htmlFor="alarm-sound-select" className="w-18 shrink-0">Sound</Label>
               <Select value={sound} onValueChange={(next) => { if (isAlarmSound(next)) setSound(next); }}>
-                <SelectTrigger id="alarm-sound-select" aria-label="Alarm sound" className="flex-1" />
+                <SelectTrigger id="alarm-sound-select" aria-label="Alarm sound" className="flex-1 bg-background" />
                 <SelectContent>
                   {ALARM_SOUNDS.map((option) => (
                     <SelectItem key={option.id} value={option.id}>{option.label}</SelectItem>
                   ))}
                 </SelectContent>
               </Select>
-              <Button variant="outline" size="icon" aria-label="Preview sound" onClick={() => playChimePulse(sound, false)}>
+              <Button variant="ghost" size="icon" aria-label="Preview sound" onClick={() => playChimePulse(sound, false)}>
                 <Volume2 aria-hidden className="size-4.5" />
               </Button>
             </div>
-          </div>
 
-          <div className="flex flex-col gap-2">
-            <Label htmlFor="alarm-snooze-select">Snooze duration</Label>
-            <Select
-              value={String(snoozeMinutes)}
-              onValueChange={(next) => {
-                const parsed = Number(next);
-                if (Number.isInteger(parsed) && SNOOZE_OPTIONS.includes(parsed)) setSnoozeMinutes(parsed);
-              }}
-            >
-              <SelectTrigger id="alarm-snooze-select" aria-label="Snooze duration" />
-              <SelectContent>
-                {SNOOZE_OPTIONS.map((mins) => (
-                  <SelectItem key={mins} value={String(mins)}>{`${mins} ${mins === 1 ? "minute" : "minutes"}`}</SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          </div>
+            <div className="flex items-center gap-2">
+              <Label htmlFor="alarm-snooze-select" className="w-18 shrink-0">Snooze</Label>
+              <Select
+                value={String(snoozeMinutes)}
+                onValueChange={(next) => {
+                  const parsed = Number(next);
+                  if (Number.isInteger(parsed) && SNOOZE_OPTIONS.includes(parsed)) setSnoozeMinutes(parsed);
+                }}
+              >
+                <SelectTrigger id="alarm-snooze-select" aria-label="Snooze duration" className="flex-1 bg-background" />
+                <SelectContent>
+                  {SNOOZE_OPTIONS.map((mins) => (
+                    <SelectItem key={mins} value={String(mins)}>{`${mins}m`}</SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
 
-          <div className="flex items-center justify-between py-1">
-            <Label htmlFor="alarm-vibrate-switch">Vibrate</Label>
-            <Switch id="alarm-vibrate-switch" aria-label="Vibrate" checked={vibrate} onCheckedChange={setVibrate} />
+            <div className="flex items-center justify-between pt-0.5">
+              <Label htmlFor="alarm-vibrate-switch">Vibrate</Label>
+              <Switch id="alarm-vibrate-switch" aria-label="Vibrate" checked={vibrate} onCheckedChange={setVibrate} />
+            </div>
           </div>
         </div>
       </SheetContent>
@@ -253,8 +249,8 @@ export function AlarmEditorSheet({ runtime, alarmId, onClose }: AlarmEditorSheet
   if (alarmId !== undefined && alarmsState === undefined) {
     return (
       <Sheet open onOpenChange={(opened) => (opened ? undefined : onClose())}>
-        <SheetContent title="Edit alarm" description="Loading alarm settings...">
-          <div className="py-6 text-center text-sm text-muted-foreground">Loading...</div>
+        <SheetContent title="Edit alarm">
+          <div aria-busy className="py-6 text-center text-sm text-muted-foreground">Loading</div>
         </SheetContent>
       </Sheet>
     );
@@ -265,11 +261,10 @@ export function AlarmEditorSheet({ runtime, alarmId, onClose }: AlarmEditorSheet
     return (
       <Sheet open onOpenChange={(opened) => (opened ? undefined : onClose())}>
         <SheetContent
-          title="Edit alarm"
-          description="This alarm is no longer available."
+          title="Alarm unavailable"
           actions={<Button variant="ghost" onClick={onClose}>Close</Button>}
         >
-          <div className="py-4 text-sm text-muted-foreground">Alarm not found.</div>
+          <div className="py-2" />
         </SheetContent>
       </Sheet>
     );

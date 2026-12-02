@@ -1,4 +1,4 @@
-// spec/app/digests/index.md, "Home shows the newest kept result of the owner that ran, finished or failed, through a restart; a result that did not run never replaces it, and a page of another owner never reaches it"
+// spec/app/digests/index.md, "Android supplies one verified view of retained results and background checks"
 import * as KeyValueStore from "effect/persistence/KeyValueStore"
 import { type DigestResult, type HostedDigestProtocol, digestInbox, latestRetainedBrief } from "@elizaos/plugin-workflow-client"
 import { Machine as Shell } from "../../gen/app__shell.effect.vibe"

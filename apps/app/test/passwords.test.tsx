@@ -116,4 +116,20 @@ describe("passwords", () => {
     await until(alpha, alpha.runtime, Passwords, (s) => s.field === 0 && s.notice === "Filled");
     expect(harness.filledHosts).toEqual(["shop.example.com"]);
   });
+
+  it('closes the Password manager from its single header close button (spec/app/passwords/index.md, "Story: Unlock my passwords")', async () => {
+    const { alpha } = await open(scene(), passwordMounts());
+    await alpha.runtime.runPromise(openPasswords());
+    await until(alpha, alpha.runtime, Passwords, (s) => s.open);
+
+    const dialog = document.querySelector<HTMLElement>('[role="dialog"]');
+    expect(dialog).not.toBeNull();
+
+    const closeButtons = dialog?.querySelectorAll<HTMLButtonElement>('button[aria-label="Close Password manager"]');
+    expect(closeButtons?.length).toBe(1);
+    expect(dialog?.firstElementChild?.contains(closeButtons?.[0] ?? null)).toBe(true);
+
+    await pressOnTop("Close Password manager");
+    await until(alpha, alpha.runtime, Passwords, (s) => !s.open);
+  });
 });

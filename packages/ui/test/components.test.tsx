@@ -6,6 +6,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 const mapState = vi.hoisted(() => ({
   markers: [] as { element: HTMLElement; removed: boolean }[],
+  fitBounds: [] as unknown[],
+  containerHeight: 0,
 }));
 
 vi.mock("maplibre-gl", () => {
@@ -32,13 +34,13 @@ vi.mock("maplibre-gl", () => {
     addLayer() {}
     getSource() { return { setData() {} }; }
     easeTo() {}
-    fitBounds() {}
+    fitBounds(_bounds: unknown, options?: unknown) { mapState.fitBounds.push(options); }
     getZoom() { return 14; }
     getBearing() { return 0; }
     getPitch() { return 0; }
     getBounds() { return { getNorth: () => 1, getSouth: () => 0, getEast: () => 1, getWest: () => 0 }; }
     getCanvas() { return { focus() {} }; }
-    getContainer() { return document.body; }
+    getContainer() { return { clientHeight: mapState.containerHeight }; }
     zoomIn() {}
     zoomOut() {}
     remove() {}
@@ -60,6 +62,7 @@ vi.mock("maplibre-gl", () => {
 import { AssistantDeviceReceipt } from "../src/components/assistant/AssistantDeviceReceipt.tsx";
 import { AssistantGrabber, type AssistantRelease } from "../src/components/assistant/AssistantGrabber.tsx";
 import { AssistantMessage } from "../src/components/assistant/AssistantMessage.tsx";
+import { AssistantSearchSheet } from "../src/components/assistant/AssistantSearchSheet.tsx";
 import { BrowserMenu } from "../src/components/browser/BrowserMenu.tsx";
 import { BrowserTabs } from "../src/components/browser/BrowserTabs.tsx";
 import { CalendarEventMenu, CalendarEventPage } from "../src/components/calendar/CalendarEventPage.tsx";
@@ -70,6 +73,7 @@ import { MapView } from "../src/components/MapView.tsx";
 import { ChatComposer } from "../src/components/messaging/ChatComposer.tsx";
 import { PhotosMenu } from "../src/components/photos/PhotosMenu.tsx";
 import { Progress } from "../src/components/Progress.tsx";
+import { Sheet, SheetContent } from "../src/components/Sheet.tsx";
 import { SettingsNetworkPage } from "../src/components/settings/SettingsNetworkPage.tsx";
 import { StartupMark } from "../src/components/startup/StartupMark.tsx";
 import { StartupSurface } from "../src/components/startup/StartupSurface.tsx";
@@ -97,6 +101,8 @@ afterEach(() => {
   host?.remove();
   host = undefined;
   mapState.markers.length = 0;
+  mapState.fitBounds.length = 0;
+  mapState.containerHeight = 0;
 });
 
 function pointer(type: string, init: PointerEventInit & { timeStamp?: number }) {
@@ -406,5 +412,71 @@ describe("UI component contracts", () => {
     expect([shape(receipt), chip?.parentElement === receipt, chip?.previousElementSibling === receipt?.firstElementChild, chip?.className.includes("flex-1"), chip?.textContent])
       .toEqual([shape(reply), true, true, true, "Latest incoming SMS sender ends in 0132."]);
     expect(shape(reply).slice(0, 2)).toEqual([true, true]);
+  });
+
+  // spec/app/maps/credits.md, "The camera goes to what the owner picked, on every map"
+  it("applies clamped asymmetric bottom padding to fitBounds when fitting map points above a bottom sheet", () => {
+    mapState.containerHeight = 915;
+    const baseProps = {
+      label: "Map",
+      surface: 1,
+      style: { kind: "vector" as const, url: "https://tiles.openfreemap.org/styles/bright" },
+      pins: [],
+      compass: () => false,
+      fitPadding: 48,
+      onReady: noop,
+      onTrouble: noop,
+      onPin: noop,
+      onPress: noop,
+      onPressMove: noop,
+      onPressEnd: noop,
+      onSettled: noop,
+    };
+    render(
+      <MapView
+        {...baseProps}
+        camera={{ kind: "fit", key: "results:1", points: [{ lat: 43.73, lng: 7.42 }], maxZoom: 15, bottom: 534 }}
+      />,
+    );
+    expect(mapState.fitBounds.at(-1)).toMatchObject({ padding: { top: 48, left: 48, right: 48, bottom: 534 }, maxZoom: 15 });
+
+    mapState.containerHeight = 400;
+    render(
+      <MapView
+        {...baseProps}
+        camera={{ kind: "fit", key: "results:2", points: [{ lat: 43.73, lng: 7.42 }], maxZoom: 15, bottom: 534 }}
+      />,
+    );
+    expect(mapState.fitBounds.at(-1)).toMatchObject({ padding: { top: 48, left: 48, right: 48, bottom: 232 }, maxZoom: 15 });
+  });
+
+  // spec/app/shell/layers.md, "Story: Keep a sheet or a dialog above the phone"
+  it("clamps SheetContent to the viewport height and safe top inset with a single header close button", () => {
+    const onOpenChange = vi.fn();
+    render(
+      <Sheet open onOpenChange={onOpenChange}>
+        <SheetContent title="Example sheet" closeLabel="Close Example sheet">
+          <p>Body</p>
+        </SheetContent>
+      </Sheet>,
+    );
+    const dialog = document.querySelector<HTMLElement>('[role="dialog"]');
+    expect(dialog).not.toBeNull();
+    expect(dialog?.className).toContain("max-h-[min(85dvh,calc(var(--alpha-viewport-height,100dvh)_-_var(--alpha-safe-top,0px)_-_--spacing(35)))]");
+    const closeButtons = dialog?.querySelectorAll<HTMLButtonElement>('button[aria-label="Close Example sheet"]');
+    expect(closeButtons?.length).toBe(1);
+    act(() => { closeButtons?.[0]?.click(); });
+    expect(onOpenChange).toHaveBeenCalledWith(false);
+  });
+
+  // spec/app/assistant/search.md, "Story: Search my conversations"; spec/app/shell/layers.md, "Story: Keep a sheet or a dialog above the phone"
+  it("closes AssistantSearchSheet from its single header close button", () => {
+    const onOpenChange = vi.fn();
+    render(<AssistantSearchSheet open onOpenChange={onOpenChange} search={{ words: "", hits: [], onWordsChange: vi.fn() }} />);
+    const header = document.querySelector<HTMLElement>('[role="dialog"]')?.firstElementChild;
+    const closeButtons = header?.querySelectorAll<HTMLButtonElement>('button[aria-label="Close search"]');
+    expect(closeButtons?.length).toBe(1);
+    act(() => { closeButtons?.[0]?.click(); });
+    expect(onOpenChange).toHaveBeenCalledWith(false);
   });
 });

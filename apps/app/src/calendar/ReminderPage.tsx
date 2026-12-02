@@ -9,8 +9,9 @@ import { useMachine as useCalendar } from "../../gen/app__calendar.react.ts";
 import { useMachine as useReopen } from "../../gen/app__calendar__reminderReopen.react.ts";
 import { snoozeSelectedReminder } from "../reminders/alerts.vibe";
 import { deleteReminderItem, toggleReminderComplete } from "../reminders/reminders.vibe";
-import { remindersStore } from "../reminders/store.ts";
+import { RemindersShelf } from "../reminders/shelf.vibe";
 import type { Alpha } from "../runtime/ui.tsx";
+import { launcherTop } from "../shell/ui.tsx";
 import type { CalendarProps } from "./Calendar.tsx";
 import { startReminderEdit } from "./editor.vibe";
 import { SourceNote } from "./SourceNote.tsx";
@@ -23,10 +24,10 @@ const hour = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-di
 const date = new Intl.DateTimeFormat(undefined, { weekday: "long", month: "short", day: "numeric" });
 
 function noteFor(item: ReminderItemRecord): string {
-  if (item.completed) return "Completed · no further alarm scheduled";
-  if (item.alertMinutes === null) return "No alert · saved on this device";
-  if (item.notifiedAtMs !== null) return "Notification posted";
-  return "Scheduled. Alerts may arrive a few minutes late.";
+  if (item.completed) return "Completed";
+  if (item.alertMinutes === null) return "No alert";
+  if (item.notifiedAtMs !== null) return "Notified";
+  return "Scheduled";
 }
 
 function alertCaption(minutes: number): string {
@@ -44,7 +45,7 @@ export function ReminderPage({ alpha, runtime, row, onBack }: { alpha: Alpha; ru
   const sending = review.state?.sending === true;
   const doCurrent = (change: (item: ReminderItemRecord) => void) => () => {
     const view = runtime.runSync(Effect.flatMap(Calendar, (calendar) => calendar.get()));
-    const still = remindersStore.snapshot();
+    const still = runtime.runSync(Effect.map(RemindersShelf, (found) => found.store.snapshot()));
     const item = still.snapshot.items.find(({ id }) => id === record.id);
     if (!view.front || view.reminder !== row.id || still.hiddenIds.has(record.id) || item?.revision !== record.revision) return;
     change(item);
@@ -68,11 +69,10 @@ export function ReminderPage({ alpha, runtime, row, onBack }: { alpha: Alpha; ru
   ));
   const snoozed = !record.completed && record.notifiedAtMs === null && record.alertMinutes !== null && record.snoozedUntilMs !== null
     ? `Snoozed until ${new Date(record.snoozedUntilMs).toLocaleString()}` : "";
-  const repeats = oneTime ? "" : `${record.recurrence} · ${zone()}. ${record.alertMinutes === null
-    ? "Next occurrence is saved with no alert after Done." : "Next occurrence is scheduled after Done."}`;
+  const repeats = oneTime ? "" : `${record.recurrence} · ${zone()}`;
   const words = [record.notes, snoozed, repeats, noteFor(record)].filter(Boolean).join("\n");
   return (
-    <CalendarEventPage title={record.title} when={`Due ${hour.format(begin)}`} day={date.format(begin)} source="Reminders" notes={words} onBack={onBack}
+    <CalendarEventPage className={launcherTop} title={record.title} when={`Due ${hour.format(begin)}`} day={date.format(begin)} source="Reminders" notes={words} onBack={onBack}
       actions={<CalendarEventMenu items={[{ label: "Edit", name: "Edit event", onSelect: edit }, { label: "Delete", name: "Delete event", onSelect: remove }]} />}>
       {owner !== undefined && <SourceNote runtime={runtime} account={owner} selection={row.id} target="Reminder" record={record.id} />}
       <div className={record.alertMinutes === null ? "mt-5 pb-5" : "mt-5"}>

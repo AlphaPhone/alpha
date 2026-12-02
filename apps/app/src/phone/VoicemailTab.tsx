@@ -1,8 +1,8 @@
 // spec/app/phone/voicemail.md, "Story: See my voicemail"; spec/app/phone/voicemail.md, "Story: Listen to a voicemail"; spec/app/phone/voicemail.md, "Story: Read what was said"; spec/app/phone/voicemail.md, "Story: Answer a voicemail"; spec/app/phone/voicemail.md, "Story: Delete a voicemail"
 import type { ListedVoicemail } from "@elizaos/os-bridges";
-import { Banner, Button, Slider, Spinner, cn, focusRing } from "@repo/ui";
+import { Banner, Button, EmptyState, Slider, Spinner, cn, focusRing } from "@repo/ui";
 import { Effect, Exit } from "effect";
-import { Phone as Handset, Play, Trash2 } from "lucide-react";
+import { Phone as Handset, Play, Trash2, Voicemail } from "lucide-react";
 import { memo, useCallback, useMemo, useSyncExternalStore } from "react";
 import { useMachine as usePhone } from "../../gen/app__phone.react.ts";
 import { clear } from "../../gen/app__phone.ts";
@@ -70,8 +70,8 @@ function OpenVoicemail({ runtime, row, label, title, date }: Pick<Props, "runtim
       {state.carrierText && row.carrierTranscript !== null && <p className="text-lg leading-transcript wrap-anywhere" data-alpha-phone-transcript="">{row.carrierTranscript}</p>}
       {state.transcript.status === "Loaded" && transcript !== "" && <p className="text-lg leading-transcript wrap-anywhere" data-alpha-phone-transcript="">{transcript}</p>}
       {state.transcript.status === "Loading" && <div role="status" aria-label="Transcribing" className="h-4 w-3/5 rounded-full bg-accent motion-safe:animate-pulse" />}
-      {state.transcript.status === "Failed" && <p className="text-sm text-muted-foreground">No words were heard</p>}
-      {state.noRecognizer && <p className="text-sm text-muted-foreground">No transcript is available on this phone</p>}
+      {state.transcript.status === "Failed" && <p className="text-sm text-muted-foreground">No words detected</p>}
+      {state.noRecognizer && <p className="text-sm text-muted-foreground">Transcript unavailable</p>}
       <div className="flex items-center gap-3">
         {state.audio.status === "Loading" && <div role="status" aria-label="Loading audio" className={playbackPlaceholder} />}
         {can({ type: "retryAudio" }) && <Button size="icon" variant="ghost" className="bg-background" aria-label="Try again" onClick={() => void send({ type: "retryAudio" })}><RetryGlyph className="size-5" /></Button>}
@@ -84,7 +84,7 @@ function OpenVoicemail({ runtime, row, label, title, date }: Pick<Props, "runtim
         )}
         <Position runtime={runtime} length={row.durationSeconds} enabled={state.audio.status === "Loaded" && !state.confirming && !busy} />
       </div>
-      {live && <p role="status" className="text-sm text-muted-foreground">Voicemail does not play during a call</p>}
+      {live && <p role="status" className="text-sm text-muted-foreground">Paused during call</p>}
       {state.confirming ? (
         <div role="group" aria-label="Delete voicemail" className="flex gap-2">
           <Button variant="ghost" size="icon" className={cn(action, "w-auto basis-0")} disabled={!can({ type: "keep" }) || busy}
@@ -125,15 +125,16 @@ export function VoicemailTab({ runtime, now }: Props) {
   return (
     <div>
       {state.list.status === "Loading" && rows.length === 0 && <div className="flex justify-center p-5"><Spinner label="Reading voicemail" /></div>}
-      {state.list.status === "Failed" && <Banner variant="destructive" className="mx-4">Voicemail could not be read</Banner>}
+      {state.list.status === "Failed" && <Banner variant="destructive" className="mx-4">Couldn’t load voicemail</Banner>}
+      {state.list.status === "Loaded" && rows.length === 0 && <EmptyState icon={<Voicemail />} title="No voicemails" />}
       {state.removal.outcome === "Sent" && (
         <Banner className="mx-4" action={can({ type: "undoRemoval" }) && <Button size="sm" onClick={() => void send({ type: "undoRemoval" })}>Undo</Button>}>
-          {state.undo === "CanUndo" ? "Voicemail deletion queued" : state.undo === "Undoing" ? "Keeping voicemail…" : state.undo === "KeepUnconfirmed" ? "Couldn’t confirm Undo" : "Deleting voicemail…"}
+          {state.undo === "CanUndo" ? "Deletion queued" : state.undo === "Undoing" ? "Keeping…" : state.undo === "KeepUnconfirmed" ? "Undo unconfirmed" : "Deleting…"}
         </Banner>
       )}
       {state.undo === "Kept" && <Banner className="mx-4">Voicemail kept</Banner>}
-      {state.removal.outcome === "Unknown" && <Banner variant="warn" className="mx-4">Alpha cannot tell whether the voicemail was deleted</Banner>}
-      {state.removal.outcome === "Refused" && state.undo !== "Kept" && state.open && <Banner variant="destructive" className="mx-4">The voicemail was not deleted</Banner>}
+      {state.removal.outcome === "Unknown" && <Banner variant="warn" className="mx-4">Deletion unconfirmed</Banner>}
+      {state.removal.outcome === "Refused" && state.undo !== "Kept" && state.open && <Banner variant="destructive" className="mx-4">Not deleted</Banner>}
       {rows.map((row) => {
         const title = callerTitle(row.number, row.cachedName);
         const date = shortWhen(row.date, now);

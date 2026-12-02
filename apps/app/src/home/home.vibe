@@ -7,11 +7,12 @@ import type { Actor } from "../../gen/kit__actor.ts"
 import { type Ask, waiting } from "../../gen/app__home__android.effect.vibe"
 import type { Tile } from "../../gen/app__home__tiles.effect.vibe"
 import * as Shell from "../../gen/app__shell.effect.vibe"
+import * as Startup from "../../gen/app__startup.effect.vibe"
 import type { View } from "../../gen/app__shell.effect.vibe"
 import { Machine as Canvas } from "../../gen/app__shell__keyboard.effect.vibe"
 import * as Layers from "../../gen/app__shell__layers.effect.vibe"
 import { Device } from "../platform/index.vibe"
-import { Launcher, type Presentation, type Why } from "../platform/index.vibe"
+import { Launcher, type Why } from "../platform/index.vibe"
 import { type Job, answer, contained, due, filledStore, following, hearing, reacting, run, started, untimed, together } from "../runtime/index.vibe"
 import { createShelf } from "../runtime/index.vibe"
 import type { HomeAsk, HomeNoticeMessage } from "@repo/ui"
@@ -34,13 +35,6 @@ module words {
 import { wordsOf } from words
 
 const owner: Actor = "Owner"
-
-// spec/app/home/index.md, "Startup says once per run how Alpha is presented, and Home then reads its saved tiles"
-function hostOf(presented: Presentation): Host {
-  if (!presented.phone) return "InBrowser"
-  if (presented.assistant) return "AssistantOnly"
-  return presented.launcher ? "AsLauncher" : "AsApp"
-}
 
 // spec/app/home/tiles.md, "What was saved comes back as it was saved, an empty Home included; with no record Home shows its defaults"
 effect function readSaved(ticket: number): Event!!KeyValueStore.KeyValueStore {
@@ -319,18 +313,30 @@ function carry(fx: Out): Job<Event, KeyValueStore.KeyValueStore | Launcher | Dev
   }
 }
 
-// spec/app/home/index.md, "Startup says once per run how Alpha is presented, and Home then reads its saved tiles"; spec/app/home/index.md, "Alpha is told when it becomes, or stops being, the phone's launcher"
+function hostOf(boot: Startup.Boot): Host {
+  if (!boot.phone) return "InBrowser"
+  const presented = Startup.presentation(boot)
+  return presented === "AssistantOnly" ? "AssistantOnly" : presented === "Launcher" ? "AsLauncher" : "AsApp"
+}
+
+// spec/app/home/index.md, "Startup says once per run how Alpha is presented, and Home then reads its saved tiles"
 const presented = started(effect {
   const home = try Home.Machine
-  const launcher = try Launcher
-  const host = hostOf(try launcher.presentation())
-  try contained(home.send({ type: "presented", host }, owner), "presenting Home")
+  const known = try Stream.runHead(Stream.filter((try Startup.Machine).changes, (boot) => boot.known))
+  if (Option.isSome(known) && Home.canPresented(try home.get())) {
+    try contained(home.send({ type: "presented", host: hostOf(known.value) }, owner), "presenting Home")
+  }
+}, "presenting Home")
+
+// spec/app/home/index.md, "Alpha is told when it becomes, or stops being, the phone's launcher"
+const launcherRole = started(effect {
+  const home = try Home.Machine
   const canvas = try Canvas
   const role = Stream.changes(Stream.map(Stream.filter(canvas.changes, (frame) => frame.mounted), (frame) => frame.launcher))
   try Stream.runForEach(role, effect (held) => {
     if (Home.canLauncherChanged(try home.get(), held)) try contained(home.send({ type: "launcherChanged", launcher: held }, owner), "the launcher role")
   })
-}, "presenting Home")
+}, "following the launcher role")
 
 const shelfReset = Layer.effectDiscard(Effect.addFinalizer(() => sync(() => { toldShelf.reset(); catalog.reset(); homeWaiting.reset() })))
 
@@ -367,6 +373,7 @@ export const home = together(
     carry,
     timers: (h) => (waiting(h.handoff) ? [due("android", h.handoff.until, { type: "stopWaiting", now: untimed }, owner)] : []),
   }),
+  launcherRole,
   presented,
   shelfReset,
   shelfLifecycle,

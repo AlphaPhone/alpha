@@ -14,12 +14,16 @@ export type AssistantTranscriptProps = Omit<ComponentProps<"div">, "children"> &
   messages: readonly TranscriptMessage[];
   /** Messages from a new turn shown after the Later boundary of an older page. */
   messagesAfterLater?: readonly TranscriptMessage[];
+  /** The current send attempt and whether it brings this page back to the end. */
+  send?: { id: number; resumesAfter: (previous: number) => boolean };
   /** Arms a hold on recorded message text. */
   holdMessage?: MessageHold;
   /** Facts from the current screen shown in the transcript without Alpha's signature. */
   briefing?: ReactNode;
   /** The reply being written or its failure, after recorded messages. */
   liveMessages?: readonly TranscriptMessage[];
+  /** A card drawn last whatever the page's state, while its messages load or after they failed, such as the one about the owner's draft. */
+  standing?: ReactNode;
   interim?: ReactNode;
   /** The page being read, with the message that a history or search request opened it around. */
   position?: { page: string; around?: string; earlier?: string; later?: string };
@@ -43,7 +47,15 @@ export type AssistantTranscriptProps = Omit<ComponentProps<"div">, "children"> &
  * Where the conversation is read from: whether it follows the end, the size it had when last seen, against which the end
  * is judged, and the place the owner was reading at when it does not follow.
  */
-type TranscriptScroll = { page?: string; follows: boolean; seen: { height: number; view: number }; top: number; paging?: { id: string; offset: number } };
+type TranscriptScroll = {
+  page?: string;
+  follows: boolean;
+  seen: { height: number; view: number };
+  top: number;
+  drawnTop?: number;
+  paging?: { id: string; offset: number };
+  sendId?: number;
+};
 
 function messageRow(content: HTMLElement, id: string) {
   return Array.from(content.querySelectorAll<HTMLElement>("[data-alpha-message-id]"))
@@ -60,9 +72,16 @@ function topIn(viewport: HTMLElement, row: HTMLElement) {
  * left the conversation shorter for a moment, as a finished reply put in place of its streamed words, drew it earlier.
  */
 function followEnd(viewport: HTMLElement, reading: TranscriptScroll) {
+  const top = viewport.scrollTop;
+  const limit = Math.max(0, viewport.scrollHeight - viewport.clientHeight);
+  if (top < Math.min(reading.drawnTop ?? top, limit) && (!reading.follows || (!atSeenEnd(reading, top) && !atCurrentEnd(viewport)))) {
+    reading.follows = false;
+    reading.top = top;
+  }
   const selection = viewport.ownerDocument.getSelection();
   if (reading.follows && !(selection?.anchorNode && !selection.isCollapsed && viewport.contains(selection.anchorNode))) viewport.scrollTop = viewport.scrollHeight;
   else if (!reading.follows && viewport.scrollTop < reading.top) viewport.scrollTop = reading.top;
+  reading.drawnTop = viewport.scrollTop;
   if (reading.follows || viewport.scrollHeight - viewport.clientHeight >= reading.top) {
     reading.seen = { height: viewport.scrollHeight, view: viewport.clientHeight };
   }
@@ -70,6 +89,8 @@ function followEnd(viewport: HTMLElement, reading: TranscriptScroll) {
 
 /** v119's measure (45f6bed30 model.js:5585): within 80 points of the end as the conversation was last seen. */
 const atSeenEnd = (reading: TranscriptScroll, top: number) => reading.seen.height - top - reading.seen.view < 80;
+/** Within 80 points of the current rendered end, so a growing viewport clamping scrollTop keeps following. */
+const atCurrentEnd = (viewport: HTMLElement) => viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight < 80;
 
 /** One message in its row, drawn again only when what it shows or offers changes. */
 const MessageRow = memo(function MessageRow({ id, ...message }: TranscriptMessage) {
@@ -86,8 +107,8 @@ const MessageRows = memo(function MessageRows({ messages, hold }: { messages: re
  * (45f6bed30 phone.css:1), so the sheet around it never stretches with the finger.
  * @model spec/app/assistant/chats.md
  */
-export function AssistantTranscript({ messages, messagesAfterLater, holdMessage, briefing, liveMessages, interim, position, visible = true, status = "loaded", turn, onRetry, onEarlier, onLater, onReturnToOriginal, className, onScroll, ...props }: AssistantTranscriptProps) {
-  const scrollRef = useRef<TranscriptScroll>({ follows: true, seen: { height: 0, view: 0 }, top: 0 });
+export function AssistantTranscript({ messages, messagesAfterLater, send, holdMessage, briefing, liveMessages, standing, interim, position, visible = true, status = "loaded", turn, onRetry, onEarlier, onLater, onReturnToOriginal, className, onScroll, ...props }: AssistantTranscriptProps) {
+  const scrollRef = useRef<TranscriptScroll>({ follows: true, seen: { height: 0, view: 0 }, top: 0, sendId: send?.id });
   const contentRef = useRef<HTMLDivElement | null>(null);
   const page = position?.page;
   const around = position?.around;
@@ -105,8 +126,13 @@ export function AssistantTranscript({ messages, messagesAfterLater, holdMessage,
       reading.page = page;
       reading.follows = !row;
       reading.top = viewport.scrollTop;
+      reading.drawnTop = viewport.scrollTop;
       reading.paging = undefined;
+    } else if (reading.sendId !== undefined && send?.resumesAfter(reading.sendId)) {
+      reading.follows = true;
+      reading.drawnTop = viewport.scrollTop;
     }
+    reading.sendId = send?.id;
     const follow = () => followEnd(viewport, reading);
     follow();
     if (typeof ResizeObserver === "undefined") return;
@@ -114,7 +140,7 @@ export function AssistantTranscript({ messages, messagesAfterLater, holdMessage,
     observer.observe(viewport);
     observer.observe(content);
     return () => observer.disconnect();
-  }, [around, page, status, visible]);
+  }, [around, page, status, visible, send]);
   const pageFrom = (id: string | undefined, load: () => void) => {
     const content = contentRef.current;
     const viewport = content?.parentElement;
@@ -123,8 +149,8 @@ export function AssistantTranscript({ messages, messagesAfterLater, holdMessage,
     load();
   };
   const body = () => {
-    if (status === "loading") return <div role="status" aria-label="Loading messages" aria-busy className="flex flex-col gap-4"><Skeleton className="h-10 w-2/3 self-end" /><Skeleton className="h-16 w-4/5" /><Skeleton className="h-10 w-1/2 self-end" /></div>;
-    if (status === "failed") return <EmptyState title="Messages did not load">{onRetry ? <Button variant="secondary" onClick={onRetry}>Try again</Button> : null}</EmptyState>;
+    if (status === "loading") return <><div role="status" aria-label="Loading messages" aria-busy className="flex flex-col gap-4"><Skeleton className="h-10 w-2/3 self-end" /><Skeleton className="h-16 w-4/5" /><Skeleton className="h-10 w-1/2 self-end" /></div>{standing}</>;
+    if (status === "failed") return <><EmptyState title="Messages did not load">{onRetry ? <Button variant="secondary" onClick={onRetry}>Try again</Button> : null}</EmptyState>{standing}</>;
     return (
       <>
         {onEarlier ? <Button variant="ghost" size="sm" className="min-h-11 self-center" onClick={() => pageFrom(position?.earlier ?? messages[0]?.id, onEarlier)}>Earlier</Button> : null}
@@ -133,6 +159,7 @@ export function AssistantTranscript({ messages, messagesAfterLater, holdMessage,
         {messagesAfterLater?.length ? <MessageRows messages={messagesAfterLater} hold={holdMessage} /> : null}
         {briefing}
         {liveMessages?.length ? <MessageRows messages={liveMessages} /> : null}
+        {standing}
         {interim}
         {turn ? <AssistantTurnNote {...turn} /> : null}
       </>
@@ -150,15 +177,16 @@ export function AssistantTranscript({ messages, messagesAfterLater, holdMessage,
         if (visible && status === "loaded") {
           const maxScroll = Math.max(0, viewport.scrollHeight - viewport.clientHeight);
           if (reading.follows || maxScroll >= reading.top || viewport.scrollTop < maxScroll - 1) {
-            reading.follows = atSeenEnd(reading, viewport.scrollTop);
+            reading.follows = atSeenEnd(reading, viewport.scrollTop) || atCurrentEnd(viewport);
             reading.top = viewport.scrollTop;
+            reading.drawnTop = viewport.scrollTop;
           }
         }
         onScroll?.(event);
       }}
       {...props}
     >
-      <div ref={placed} className="flex min-h-full flex-col gap-5">
+      <div ref={placed} className="flex min-h-full flex-col gap-4">
         {onReturnToOriginal ? <Button variant="ghost" size="sm" className="self-start" onClick={onReturnToOriginal}>Original chat</Button> : null}
         {body()}
       </div>

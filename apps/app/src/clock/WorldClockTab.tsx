@@ -1,7 +1,7 @@
 // spec/app/clock/world.md, "Story: Track times around the world"
-import { Button, Card, EmptyState, ListGroup, ListRow, SearchField, Sheet, SheetContent } from "@repo/ui";
+import { Button, Card, EmptyState, ListGroup, ListRow, Menu, MenuContent, MenuItem, MenuTrigger, SearchField, Sheet, SheetContent, cn } from "@repo/ui";
 import type { ManagedRuntime } from "effect";
-import { ArrowDown, ArrowUp, Globe, Plus, Trash2 } from "lucide-react";
+import { ArrowDown, ArrowUp, Ellipsis, Globe, Moon, Plus, Sun, Trash2 } from "lucide-react";
 import { useMemo, useState } from "react";
 import type { Machine as ClockViewMachine } from "../../gen/app__clock.effect.vibe";
 import { useMachine as useClockView } from "../../gen/app__clock.react.ts";
@@ -17,6 +17,7 @@ export interface WorldClockTabProps {
 }
 
 const secondOf = (now: number) => Math.floor(now / 1000) * 1000;
+const dayTone = { day: "bg-warn/15 text-warn", night: "bg-info/15 text-info" } as const;
 
 /** The local time with its seconds: the only part of World Clock drawn every second. */
 function LocalHero({ runtime, hour24 }: WorldClockTabProps & { hour24: boolean }) {
@@ -24,13 +25,12 @@ function LocalHero({ runtime, hour24 }: WorldClockTabProps & { hour24: boolean }
   const hostZone = localTimeZone();
   const hero = now > 0 ? formatLocalHero(now, hour24, hostZone) : undefined;
   return (
-    <Card className="items-center gap-1 py-6 rounded-tile border-0 bg-secondary">
-      <span className="text-xs font-semibold tracking-caps text-muted-foreground uppercase">Local time</span>
+    <Card className="items-center gap-1 rounded-home-card border-0 bg-secondary py-7">
       <div className="flex items-baseline gap-2">
-        <span className="text-4xl font-light tabular-nums text-foreground">{hero?.time ?? "--:--:--"}</span>
+        <span className="text-4xl font-light tracking-tight tabular-nums text-foreground">{hero?.time ?? "--:--:--"}</span>
         {hero?.period && <span className="text-base font-medium text-muted-foreground">{hero.period}</span>}
       </div>
-      <span className="text-sm text-muted-foreground">
+      <span className="text-xs font-medium text-muted-foreground">
         {hero ? `${hero.date} · ${hero.zone}` : hostZone}
       </span>
     </Card>
@@ -82,26 +82,28 @@ export function WorldClockTab({ runtime }: WorldClockTabProps) {
   };
 
   return (
-    <section aria-label="World Clock" className="flex flex-col gap-4">
+    <section aria-label="World Clock" className="flex flex-col gap-3.5">
       <LocalHero runtime={runtime} hour24={meta.hour24} />
 
-      <div className="flex items-center justify-between gap-2">
-        <span className="text-sm font-medium text-muted-foreground">Pinned cities</span>
-        <Button
-          size="sm"
-          className="min-h-11"
-          aria-label="Add city"
-          disabled={!canOpenAddCity}
-          onClick={openAddCity}
-        >
-          <Plus aria-hidden className="size-4.5" />
-          Add city
-        </Button>
-      </div>
+      {cities.length > 0 ? (
+        <div className="flex justify-end">
+          <Button
+            size="sm"
+            className="min-h-11 rounded-full px-4"
+            aria-label="Add city"
+            disabled={!canOpenAddCity}
+            onClick={openAddCity}
+          >
+            <Plus aria-hidden className="size-4.5" />
+            Add city
+          </Button>
+        </div>
+      ) : null}
 
       {cities.length === 0 ? (
-        <EmptyState icon={<Globe aria-hidden />} title="No pinned cities">
-          <Button disabled={!canOpenAddCity} onClick={openAddCity}>
+        <EmptyState icon={<Globe aria-hidden />} title="No cities">
+          <Button className="rounded-full px-5" disabled={!canOpenAddCity} onClick={openAddCity}>
+            <Plus aria-hidden className="size-4.5" />
             Add city
           </Button>
         </EmptyState>
@@ -116,48 +118,62 @@ export function WorldClockTab({ runtime }: WorldClockTabProps) {
             const canMoveUp = prevId !== undefined && world.can({ type: "moveCity", cityId: entry.id, onto: prevId, behind: false });
             const canMoveDown = nextId !== undefined && world.can({ type: "moveCity", cityId: entry.id, onto: nextId, behind: true });
             const canRemove = world.can({ type: "removeCity", cityId: entry.id });
+            const daytime = reading?.isDaytime ?? true;
+            const tone = daytime ? "day" : "night";
             return (
-              <Card key={entry.id} className="gap-2 py-3 rounded-tile border-0 bg-secondary">
+              <Card key={entry.id} className="rounded-tile border-0 bg-secondary px-4 py-3">
                 <div className="flex items-center justify-between gap-3">
-                  <div className="flex min-w-0 flex-1 flex-col">
-                    <span className="truncate text-base font-semibold text-foreground">{entry.city}</span>
-                    <span className="text-xs text-muted-foreground">
-                      {reading ? `${reading.dayDelta}, ${reading.offsetLabel} · ${reading.zoneAbbr}` : entry.region}
+                  <div className="flex min-w-0 flex-1 items-center gap-3">
+                    <span
+                      aria-label={daytime ? "Daytime" : "Nighttime"}
+                      className={cn("flex size-9 shrink-0 items-center justify-center rounded-full", dayTone[tone])}
+                    >
+                      {daytime ? <Sun aria-hidden className="size-4.5" /> : <Moon aria-hidden className="size-4.5" />}
                     </span>
+                    <div className="flex min-w-0 flex-1 flex-col">
+                      <span className="truncate text-base font-semibold text-foreground">{entry.city}</span>
+                      <span className="text-xs tabular-nums text-muted-foreground">
+                        {reading ? `${reading.dayDelta} · ${reading.offsetLabel} · ${reading.zoneAbbr}` : entry.region}
+                      </span>
+                    </div>
                   </div>
-                  <div className="flex shrink-0 items-baseline gap-1">
-                    <span className="text-2xl font-light tabular-nums text-foreground">{reading?.time ?? "--:--"}</span>
-                    {reading?.period && <span className="text-xs font-medium text-muted-foreground">{reading.period}</span>}
+                  <div className="flex shrink-0 items-center gap-1">
+                    <div className="flex items-baseline gap-1">
+                      <span className="text-2xl font-light tracking-tight tabular-nums text-foreground">{reading?.time ?? "--:--"}</span>
+                      {reading?.period && <span className="text-xs font-medium text-muted-foreground">{reading.period}</span>}
+                    </div>
+                    <Menu>
+                      <MenuTrigger asChild>
+                        <Button variant="ghost" size="icon" aria-label={`${entry.city} options`}>
+                          <Ellipsis aria-hidden className="size-4.5 text-muted-foreground" />
+                        </Button>
+                      </MenuTrigger>
+                      <MenuContent className="min-w-44">
+                        <MenuItem
+                          disabled={!canMoveUp}
+                          onSelect={() => prevId !== undefined && canMoveUp && void world.send({ type: "moveCity", cityId: entry.id, onto: prevId, behind: false })}
+                        >
+                          <ArrowUp aria-hidden className="size-4.5" />
+                          Move up
+                        </MenuItem>
+                        <MenuItem
+                          disabled={!canMoveDown}
+                          onSelect={() => nextId !== undefined && canMoveDown && void world.send({ type: "moveCity", cityId: entry.id, onto: nextId, behind: true })}
+                        >
+                          <ArrowDown aria-hidden className="size-4.5" />
+                          Move down
+                        </MenuItem>
+                        <MenuItem
+                          destructive
+                          disabled={!canRemove}
+                          onSelect={() => canRemove && void world.send({ type: "removeCity", cityId: entry.id })}
+                        >
+                          <Trash2 aria-hidden className="size-4.5" />
+                          Remove
+                        </MenuItem>
+                      </MenuContent>
+                    </Menu>
                   </div>
-                </div>
-                <div className="flex items-center justify-end gap-1 border-t border-border/60 pt-1.5">
-                  <Button
-                    variant="ghost"
-                    size="icon"
-                    aria-label={`Move ${entry.city} up`}
-                    disabled={!canMoveUp}
-                    onClick={() => prevId !== undefined && canMoveUp && void world.send({ type: "moveCity", cityId: entry.id, onto: prevId, behind: false })}
-                  >
-                    <ArrowUp aria-hidden className="size-4" />
-                  </Button>
-                  <Button
-                    variant="ghost"
-                    size="icon"
-                    aria-label={`Move ${entry.city} down`}
-                    disabled={!canMoveDown}
-                    onClick={() => nextId !== undefined && canMoveDown && void world.send({ type: "moveCity", cityId: entry.id, onto: nextId, behind: true })}
-                  >
-                    <ArrowDown aria-hidden className="size-4" />
-                  </Button>
-                  <Button
-                    variant="ghost"
-                    size="icon"
-                    aria-label={`Remove ${entry.city}`}
-                    disabled={!canRemove}
-                    onClick={() => canRemove && void world.send({ type: "removeCity", cityId: entry.id })}
-                  >
-                    <Trash2 aria-hidden className="size-4" />
-                  </Button>
                 </div>
               </Card>
             );
@@ -167,9 +183,9 @@ export function WorldClockTab({ runtime }: WorldClockTabProps) {
 
       {pickerOpen && (
         <Sheet open onOpenChange={(opened) => (opened ? undefined : closeSheet())}>
-          <SheetContent title="Add city" description="Search over 120 world cities and time zones.">
+          <SheetContent title="Add city">
             <div className="flex flex-col gap-3 py-1">
-              <SearchField aria-label="Search cities" placeholder="Search city, country, or timezone" value={query} onValueChange={setQuery} />
+              <SearchField aria-label="Search cities" placeholder="Search cities" value={query} onValueChange={setQuery} />
               <ListGroup>
                 {matches.map((entry) => {
                   const pinned = cities.includes(entry.id);

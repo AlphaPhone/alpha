@@ -110,7 +110,7 @@ export function useMessageRows({ runtime, board, lines, later, chats, writing, r
   }), [lines]);
   return useMemo(() => {
     if (!chats || !writing || prepared.length === 0) return empty;
-    const chat = (event: Chats.Event) => void runtime.runPromiseExit(Effect.flatMap(Chats.Machine, (machine) => machine.send(event)));
+    const chat = (event: Chats.Event, isCurrent?: (state: Chats.Chats) => boolean) => void runtime.runPromiseExit(Effect.flatMap(Chats.Machine, (machine) => machine.send(event, isCurrent)));
     const compose = (event: Composer.Event) => void runtime.runPromiseExit(Effect.flatMap(Composer.Machine, (machine) => machine.send(event)));
     const messages: HistoryRow[] = [];
     const messagesAfterLater: HistoryRow[] = [];
@@ -153,7 +153,7 @@ export function useMessageRows({ runtime, board, lines, later, chats, writing, r
           <UntoldSteps untold={untold} />
           {line.failure === undefined ? null : <ReplyFailure kind={line.failure} onSettings={onSettings} />}
         </>,
-        onFork: recorded && Chats.enabled(chats, fork) ? () => chat(fork) : undefined,
+        onFork: recorded && Chats.enabled(chats, fork) ? () => chat(fork, (current) => current.chosen === chats.chosen && current.page.ticket === chats.page.ticket) : undefined,
         onQuote: Composer.enabled(writing, quote) ? () => compose(quote) : undefined,
         onCopy: copy && Chats.copyableText(recorded, blank) ? () => copy(selection) : undefined,
         onUseInEmail: addToEmail && Chats.textForEmail(recorded, blank, line.mine) ? () => addToEmail(selection) : undefined,

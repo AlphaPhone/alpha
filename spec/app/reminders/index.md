@@ -17,9 +17,11 @@ synchronization with the resident agent.
 > and Completed alongside my own custom lists, with accurate counts and safe
 > list deletion, so I can find and manage every task effortlessly.
 
-### Reminders holds the owner, today's civil day, sync read, write attempt, lists, items, active view, sort, filter, search, selection and a five-second Undo hold
+### Reminders holds the owner, sync read, write attempt, lists, items, active view, sort, filter, search, selection and a five-second Undo hold
 
-List 1 is always the default non-deletable Reminders list.
+List 1 is always the default non-deletable Reminders list. What a smart list
+holds depends on the phone's clock, which the screen passes in: the civil
+day, the minute of that day and the instant.
 
 ```quint
 import read as R from "../../kit/read"
@@ -54,11 +56,11 @@ type UndoSnapshot = {
   itemId: int,
   prevCompleted: bool,
   prevDueDay: int,
-  prevHasDue: bool,
   prevSnoozedUntil: int,
-  prevRevision: int,
+  attemptId: int,
 }
 type Filter = { showCompleted: bool, flaggedOnly: bool, priority: Priority }
+type Clock = { day: int, minute: int, at: int }
 type ItemSpec = {
   listId: int,
   hasDue: bool,
@@ -79,7 +81,6 @@ type Effect =
 
 type Reminders = {
   owner: int,
-  today: int,
   sync: R::Read,
   write: A::Attempt,
   lists: List[ListEntry],
@@ -109,13 +110,12 @@ pure val blankItem: ItemEntry = {
   repeat: NoRepeat, priority: NoPriority, flagged: false, completed: false, snoozedUntil: 0, revision: 0,
 }
 pure val noUndoData: UndoSnapshot = {
-  kind: NoUndo, itemId: 0, prevCompleted: false, prevDueDay: 0, prevHasDue: false, prevSnoozedUntil: 0, prevRevision: 0,
+  kind: NoUndo, itemId: 0, prevCompleted: false, prevDueDay: 0, prevSnoozedUntil: 0, attemptId: 0,
 }
 pure val defaultFilter: Filter = { showCompleted: false, flaggedOnly: false, priority: NoPriority }
 
 pure val initial: Reminders = {
   owner: 1,
-  today: 10,
   sync: R::unread,
   write: A::plan(0),
   lists: List(defaultList),
@@ -145,27 +145,30 @@ pure def visibleItems(s: Reminders): List[ItemEntry] = s.items.select(it => it.i
 pure def writing(s: Reminders): bool = s.write.outcome == A::Sent
 pure def undoHeld(s: Reminders): bool = s.undo.holding == U::Held
 
-pure def isOverdue(it: ItemEntry, today: int): bool = not(it.completed) and it.hasDue and it.dueDay < today
-pure def isToday(it: ItemEntry, today: int): bool = not(it.completed) and it.hasDue and it.dueDay <= today
+pure def isOverdue(it: ItemEntry, clock: Clock): bool =
+  not(it.completed) and it.hasDue and not(it.snoozedUntil > clock.at)
+    and (it.dueDay < clock.day or (it.dueDay == clock.day and it.hasDueTime and it.dueMinute <= clock.minute))
+pure def isToday(it: ItemEntry, clock: Clock): bool = not(it.completed) and it.hasDue and it.dueDay <= clock.day
 pure def isScheduled(it: ItemEntry): bool = not(it.completed) and it.hasDue
 pure def isFlagged(it: ItemEntry): bool = not(it.completed) and it.flagged
 pure def isActive(it: ItemEntry): bool = not(it.completed)
 
-pure def smartCount(s: Reminders, v: SmartView): int =
-  val vis = visibleItems(s)
+pure def inSmartView(it: ItemEntry, v: SmartView, clock: Clock): bool =
   match v {
-    | OverdueView => vis.select(it => isOverdue(it, s.today)).length()
-    | TodayView => vis.select(it => isToday(it, s.today)).length()
-    | ScheduledView => vis.select(it => isScheduled(it)).length()
-    | FlaggedView => vis.select(it => isFlagged(it)).length()
-    | AllView => vis.select(it => isActive(it)).length()
-    | CompletedView => vis.select(it => it.completed).length()
+    | OverdueView => isOverdue(it, clock)
+    | TodayView => isToday(it, clock)
+    | ScheduledView => isScheduled(it)
+    | FlaggedView => isFlagged(it)
+    | AllView => isActive(it)
+    | CompletedView => it.completed
   }
+
+pure def smartCount(items: List[ItemEntry], v: SmartView, clock: Clock): int =
+  items.select(it => inSmartView(it, v, clock)).length()
 
 pure val listIdValues = Set(1, 2, 3)
 pure val targetListIdValues = Set(1, 2, 3)
 pure val itemIdValues = Set(1, 2, 3)
-pure val dayValues = Set(10, 11)
 pure val nextDueDayValues = Set(11, 12)
 pure val atValues = Set(0, 1000, 5000)
 pure val nowValues = Set(1000, 5000, 6000, 10000, 11000)
@@ -232,10 +235,6 @@ pure def openItem(s: Reminders, itemId: int): Reminders = { ...s, selectedId: it
 pure def canCloseItem(s: Reminders): bool = s.selectedId != 0
 
 pure def closeItem(s: Reminders): Reminders = { ...s, selectedId: 0 }
-
-pure def canSetToday(s: Reminders, day: int): bool = day > s.today
-
-pure def setToday(s: Reminders, day: int): Reminders = { ...s, today: day }
 
 pure def canFrontChanged(s: Reminders, front: bool): bool = front != s.front
 
@@ -405,7 +404,7 @@ pure def toggleComplete(s: Reminders, itemId: int, nextDueDay: int, at: int): Mo
     else { ...cur, completed: not(cur.completed), snoozedUntil: 0, revision: cur.revision + 1 }
   val snap: UndoSnapshot = {
     kind: UndoComplete, itemId: itemId, prevCompleted: cur.completed,
-    prevDueDay: cur.dueDay, prevHasDue: cur.hasDue, prevSnoozedUntil: cur.snoozedUntil, prevRevision: cur.revision,
+    prevDueDay: cur.dueDay, prevSnoozedUntil: cur.snoozedUntil, attemptId: attemptId,
   }
   val heldUndo = U::hold(at, holdFor)
   if (not(cur.completed))
@@ -446,7 +445,7 @@ pure def deleteItem(s: Reminders, itemId: int, at: int): Moved =
   val heldUndo = U::hold(at, holdFor)
   val snap: UndoSnapshot = {
     kind: UndoDelete, itemId: itemId, prevCompleted: cur.completed,
-    prevDueDay: cur.dueDay, prevHasDue: cur.hasDue, prevSnoozedUntil: cur.snoozedUntil, prevRevision: cur.revision,
+    prevDueDay: cur.dueDay, prevSnoozedUntil: cur.snoozedUntil, attemptId: 0,
   }
   { state: { ...s, hiddenId: itemId, selectedId: if (s.selectedId == itemId) 0 else s.selectedId,
              undo: heldUndo, undoData: snap },
@@ -509,6 +508,28 @@ pure def canSettleUndo(s: Reminders): bool = undoHeld(s) and not(writing(s))
 pure def settleUndo(s: Reminders): Moved = holdEnding(s.undoData.kind, s)
 ```
 
+### Completing or deleting a reminder is offered while an Undo is held or a write is answered, as the change waits its turn
+
+The owner can check off or delete the next reminder at once: the control is
+offered whenever the change would be allowed in the state the reminders
+reach once the write in flight is answered and the held Undo has ended.
+Holding the change until then, and only then sending it, is the phone's:
+these rules decide only when it is offered and, through the change's own
+guard, when it is made.
+
+```quint
+pure def offersToggleComplete(s: Reminders, itemId: int, nextDueDay: int): bool =
+  val ended = if (undoHeld(s)) holdEnding(s.undoData.kind, s).state else s
+  canToggleComplete({ ...ended, write: A::conclude(ended.write, false, false) }, itemId, nextDueDay)
+
+pure def offersDeleteItem(s: Reminders, itemId: int): bool =
+  val ended = if (undoHeld(s)) holdEnding(s.undoData.kind, s).state else s
+  canDeleteItem({ ...ended, write: A::conclude(ended.write, false, false) }, itemId)
+
+pure def sometimesAnotherDeleteOfferedWhileHeld(s: Reminders): bool =
+  undoHeld(s) and s.items.some(it => it.id != s.undoData.itemId and offersDeleteItem(s, it.id))
+```
+
 ## Story: Sync with the resident agent and recover across restarts
 
 > As the owner, I want my reminders to stay in sync with Alpha chat and to
@@ -533,16 +554,6 @@ pure def synced(s: Reminders, ticket: int, ok: bool): Moved =
     { state: { ...s, sync: reread, again: false }, out: List(SyncFetch({ ticket: reread.ticket })) }
   else
     { state: { ...s, sync: nextSync }, out: List() }
-
-pure def canWriteAnswered(s: Reminders, attemptId: int): bool = A::canConclude(s.write, attemptId)
-
-pure def writeAnswered(s: Reminders, attemptId: int, confirmed: bool, known: bool): Moved =
-  val nextWrite = A::conclude(s.write, confirmed, known)
-  val nextSync = R::ask(s.sync)
-  if (s.again and s.sync.status != R::Loading)
-    { state: { ...s, write: nextWrite, sync: nextSync, again: false }, out: List(SyncFetch({ ticket: nextSync.ticket })) }
-  else
-    { state: { ...s, write: nextWrite }, out: List() }
 
 pure def canAgentChanged(s: Reminders): bool = not(s.again)
 
@@ -579,6 +590,39 @@ pure def applySync(s: Reminders, syncedLists: List[ListEntry], nextListId: int, 
     view: nextView,
     selectedId: nextSelected,
   }
+```
+
+### A write ends as the agent answered it, a completion the agent refused is put back and its Undo goes, and a write the agent did not confirm reads the agent's reminders again
+
+A change shows at once, before the agent has answered it. When the agent
+refused a completion whose Undo is still held, or it never left the phone,
+Alpha puts the reminder back as it was, drops that Undo and says it could not
+save it; any other change the agent refused is set right by the next read.
+When Alpha cannot tell whether the agent kept a change, it says so. Either
+way the next read shows what the agent holds, so a change is never shown as
+saved and then silently gone.
+
+```quint
+pure def canWriteAnswered(s: Reminders, attemptId: int): bool = A::canConclude(s.write, attemptId)
+
+pure def refusedCompletion(s: Reminders, attemptId: int, confirmed: bool, known: bool): bool =
+  known and not(confirmed) and undoHeld(s) and s.undoData.kind == UndoComplete and s.undoData.attemptId == attemptId
+
+pure def writeAnswered(s: Reminders, attemptId: int, confirmed: bool, known: bool): Moved =
+  val nextWrite = A::conclude(s.write, confirmed, known)
+  val cur = itemOf(s.items, s.undoData.itemId)
+  val prior: ItemEntry = {
+    ...cur, completed: s.undoData.prevCompleted, dueDay: s.undoData.prevDueDay,
+    snoozedUntil: s.undoData.prevSnoozedUntil, revision: cur.revision + 1,
+  }
+  val kept = if (refusedCompletion(s, attemptId, confirmed, known))
+    { ...s, items: putItem(s.items, prior), undo: U::undo(s.undo), undoData: noUndoData } else s
+  val nextSync = R::ask(s.sync)
+  val reread = s.again or not(confirmed)
+  if (reread and s.sync.status != R::Loading)
+    { state: { ...kept, write: nextWrite, sync: nextSync, again: false }, out: List(SyncFetch({ ticket: nextSync.ticket })) }
+  else
+    { state: { ...kept, write: nextWrite, again: reread }, out: List() }
 ```
 
 ### A reminder the agent holds is one the owner can complete, delete and undo, wherever it was made
@@ -633,7 +677,6 @@ pure def canOwnerChanged(s: Reminders, owner: int): bool = owner > 0 and owner !
 pure def ownerChanged(s: Reminders, owner: int): Reminders = {
   ...initial,
   owner: owner,
-  today: s.today,
   sync: { status: R::Idle, ticket: s.sync.ticket },
   write: if (writing(s)) A::conclude(s.write, false, false) else s.write,
 }
@@ -680,13 +723,27 @@ pure def alwaysActiveCustomListExists(s: Reminders): bool =
 
 ### Smart-list counts stay mathematically consistent across Overdue, Today, Scheduled, Flagged, All and Completed
 
+A reminder is overdue once its due day has passed, or on its due day once
+its due time has come, unless it is snoozed past now; it is in Today from its
+due day on. At any time of day, the counts of any reminders stay consistent.
+
 ```quint
-pure def alwaysSmartCountsConsistent(s: Reminders): bool =
-  smartCount(s, OverdueView) <= smartCount(s, TodayView)
-    and smartCount(s, TodayView) <= smartCount(s, ScheduledView)
-    and smartCount(s, ScheduledView) <= smartCount(s, AllView)
-    and smartCount(s, FlaggedView) <= smartCount(s, AllView)
-    and smartCount(s, AllView) + smartCount(s, CompletedView) == visibleItems(s).length()
+pure def lawSmartCountsConsistent(items: List[ItemEntry], clock: Clock): bool =
+  smartCount(items, OverdueView, clock) <= smartCount(items, TodayView, clock)
+    and smartCount(items, TodayView, clock) <= smartCount(items, ScheduledView, clock)
+    and smartCount(items, ScheduledView, clock) <= smartCount(items, AllView, clock)
+    and smartCount(items, FlaggedView, clock) <= smartCount(items, AllView, clock)
+    and smartCount(items, AllView, clock) + smartCount(items, CompletedView, clock) == items.length()
+
+pure val itemsValues: Set[List[ItemEntry]] = Set(
+  List(),
+  List(
+    { id: 1, listId: 1, hasDue: true, dueDay: 10, hasDueTime: true, dueMinute: 540, repeat: NoRepeat, priority: NoPriority, flagged: true, completed: false, snoozedUntil: 0, revision: 1 },
+    { id: 2, listId: 1, hasDue: true, dueDay: 9, hasDueTime: false, dueMinute: 0, repeat: NoRepeat, priority: NoPriority, flagged: false, completed: false, snoozedUntil: 7000, revision: 1 },
+    { id: 3, listId: 1, hasDue: false, dueDay: 0, hasDueTime: false, dueMinute: 0, repeat: NoRepeat, priority: NoPriority, flagged: true, completed: true, snoozedUntil: 0, revision: 2 },
+  ),
+)
+pure val clockValues: Set[Clock] = Set({ day: 9, minute: 600, at: 5000 }, { day: 10, minute: 480, at: 5000 }, { day: 10, minute: 600, at: 9000 })
 ```
 
 ### Deletions commit only when their Undo ends, on expiry or when the owner starts another change, Undo restores exact state, deleting a list keeps all remaining items valid, repeating completions advance their due day, and reopening leaves no write in flight
@@ -739,7 +796,7 @@ pure val fair_expireUndo = "weak"
 
 ```quint
 pure def sometimesOverdueAndFlagged(s: Reminders): bool =
-  smartCount(s, OverdueView) > 0 and smartCount(s, FlaggedView) > 0
+  visibleItems(s).some(it => isFlagged(it) and isOverdue(it, { day: it.dueDay + 1, minute: 0, at: it.snoozedUntil }))
 
 pure def sometimesRecurringCompleted(s: Reminders): bool =
   undoHeld(s) and s.undoData.kind == UndoComplete and itemOf(s.items, s.undoData.itemId).repeat != NoRepeat

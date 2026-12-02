@@ -12,7 +12,8 @@ module page {
   /**
    * Follow the mounted dock and headers: the page's headers as they mount, Ask Alpha's dock as it is drawn or put away,
    * and the headers inside it only while it is full, so what streams into Ask Alpha at its bar or sheet is not looked
-   * through. A dock dragged or sliding is measured once it rests. @throws {never}
+   * through. A dock dragged or sliding is measured once it rests, and everything is measured again once an animation or
+   * transition that could have moved it ends. @throws {never}
    */
   export function watchChrome(root: HTMLElement, heard: (event: Chrome) => void): () => void {
     const page = root.querySelector<HTMLElement>("[data-alpha-shell-page]")
@@ -98,10 +99,23 @@ module page {
         changes?.observe(dock, { attributes: true, attributeFilter: ["data-alpha-detent", "data-alpha-dragging", "data-alpha-sliding"], childList: detent === "full", subtree: detent === "full" })
       }
     }
+    const settled = (event: AnimationEvent | TransitionEvent) => {
+      const moved = event.target
+      if (moved instanceof Node && [page, dock, ...headers].some((box) => box !== null && moved.contains(box))) measure()
+    }
+    const doc = root.ownerDocument
     observe()
     refresh()
     win?.addEventListener("resize", measure)
-    return () => { sizes?.disconnect(); changes?.disconnect(); win?.removeEventListener("resize", measure) }
+    doc.addEventListener("animationend", settled, true)
+    doc.addEventListener("transitionend", settled, true)
+    return () => {
+      sizes?.disconnect()
+      changes?.disconnect()
+      win?.removeEventListener("resize", measure)
+      doc.removeEventListener("animationend", settled, true)
+      doc.removeEventListener("transitionend", settled, true)
+    }
   }
 }
 import { type Chrome, watchChrome } from page

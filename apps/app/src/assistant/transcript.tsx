@@ -1,7 +1,7 @@
 // spec/app/assistant/index.md, "Story: Ask Alpha something"; spec/app/assistant/index.md, "Story: Stop a reply"; spec/app/assistant/chats.md, "Story: Find my conversations"; spec/app/assistant/reply.md, "Story: Hear a brief acknowledgment and still get the whole answer"
 import {
-  Alert, AssistantCard, AssistantCardFrame, AssistantDeviceReceipt, AssistantMessageDraftCard, AssistantTranscript, Button, Sheet, SheetContent, SmsReviewCard, Textarea,
-  type AssistantMessageProps, type AssistantTurnNoteProps,
+  Alert, AssistantCard, AssistantCardFrame, AssistantDeviceReceipt, AssistantTranscript, Button, Sheet, SheetContent, SmsReviewCard, Textarea,
+  type AssistantTurnNoteProps,
 } from "@repo/ui";
 import type { MapsCard } from "@elizaos/plugin-maps-client";
 import { Effect } from "effect";
@@ -10,7 +10,7 @@ import { type FormEvent, type ReactNode, memo, useCallback, useDeferredValue, us
 import { type Conversation as Talking, Machine as ConversationMachine } from "../../gen/app__assistant.effect.vibe";
 import { askable, inFlight, pending } from "../../gen/app__assistant.ts";
 import { useMachine as useConversation } from "../../gen/app__assistant.react.ts";
-import { loading as pageLoading } from "../../gen/app__assistant__chats.ts";
+import { loading as pageLoading, sendResumesFollowing } from "../../gen/app__assistant__chats.ts";
 import { useMachine as useChats } from "../../gen/app__assistant__chats.react.ts";
 import { useMachine as useCards } from "../../gen/app__assistant__cards.react.ts";
 import { offerShown } from "../../gen/app__assistant__cards.ts";
@@ -25,10 +25,11 @@ import { shownInAskAlpha } from "../../gen/app__calendar__agent.ts";
 import { AskedRequest, asked, boundIn, filedBy } from "../calendar/asked.ts";
 import { displayNumber } from "../comms/index.vibe";
 import { handToMaps } from "../maps/handoff.ts";
-import { MessagingBridge, type MessagingBridgeApi, type MessagingDraftProposal } from "../messaging/bridge.vibe";
+import type { EmailDraftOffer } from "../inbox/handoff.vibe";
 import { useStore } from "../runtime/ui.tsx";
 import type { AssistantProps } from "./Assistant.tsx";
 import { freedom, holds } from "./assistant.vibe";
+import { EmailDraftReview } from "./EmailDraftReview.tsx";
 import { useMessageRows, useSeen } from "./history.tsx";
 import { type MediaCard, type MediaNote, MediaReview, namedReviewQuery } from "./media-review.vibe";
 import { holdMessagePress } from "./message-actions.vibe";
@@ -43,7 +44,7 @@ const emptyLines: readonly Line[] = [];
 const settings = { type: "openView", view: "Settings" } as const;
 const maps = { type: "openView", view: "Maps" } as const;
 export const back = { type: "goBack" } as const;
-export const check = { type: "checkForReply" } as const;
+const check = { type: "checkForReply" } as const;
 
 function turnOf(talking: Talking, label: string, writing: boolean, live: boolean): AssistantTurnNoteProps["status"] | undefined {
   const { turn, check } = talking;
@@ -85,7 +86,7 @@ function DeviceReview({ runtime, card }: { runtime: AssistantProps["runtime"]; c
               {choice.name} · {displayNumber(choice.number)}
             </Button>
           ))}
-          {card.phone.more && <p className="text-sm text-muted-foreground">More contacts matched. Use a more specific name if needed.</p>}
+          {card.phone.more && <p className="text-sm text-muted-foreground">More contacts matched</p>}
         </div>
       ) : card.phone?.tag === "Unavailable" ? (
         <Alert role="status">{card.phone.reason}</Alert>
@@ -104,7 +105,7 @@ function DeviceReview({ runtime, card }: { runtime: AssistantProps["runtime"]; c
           onHandOn={unavailable ? undefined : () => decide(true)} />
       )}
       {unavailable
-        ? <Alert role="status">Alpha couldn’t confirm the decision. Check Activity before trying again.</Alert>
+        ? <Alert role="status">Decision unconfirmed · Check Activity</Alert>
         : !textCard && !decisionCard && <Button className="justify-self-end" variant="ghost" disabled={deciding} onClick={() => decide(false)}>Decline</Button>}
     </div>
   );
@@ -119,11 +120,11 @@ function RecordingSummaryReview({ runtime, offer }: { runtime: AssistantProps["r
   const dismiss = { type: "dismissSummary" } as const;
   const dismissReview = () => { if (card.can(dismiss)) void card.send(dismiss); };
   const outcome = card.state?.save.outcome;
-  const message = card.state?.settled ? "Recording is unavailable. Ask about its current transcript again."
-    : outcome === "Confirmed" ? "Recording summary saved. No reminders scheduled."
-    : outcome === "Unknown" ? "Save is unconfirmed. Check Notes before trying again."
-    : outcome === "Sent" ? "Saving recording summary…"
-    : outcome === "Refused" ? "Recording summary could not be saved." : undefined;
+  const message = card.state?.settled ? "Recording unavailable"
+    : outcome === "Confirmed" ? "Saved to Notes"
+    : outcome === "Unknown" ? "Save unconfirmed · Check Notes"
+    : outcome === "Sent" ? "Saving…"
+    : outcome === "Refused" ? "Couldn’t save" : undefined;
   const submit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (!card.can({ type: "saveToNotes" })) return;
@@ -191,52 +192,8 @@ const writingLive = (reply: Parameters<typeof replyLive>[0] | undefined) => repl
 /** The board's words the transcript draws: never what is typed, so a keystroke leaves it alone. */
 const shownSeen = (seen: Seen) => ({
   pages: seen.pages, reply: seen.reply, replyUntold: seen.replyUntold, label: seen.label, failure: seen.failure,
-  media: seen.media, mediaNotes: seen.mediaNotes, recordingSummary: seen.recordingSummary,
+  media: seen.media, mediaNotes: seen.mediaNotes, recordingSummary: seen.recordingSummary, emailDrafts: seen.emailDrafts,
 });
-
-function draftMessageCards(
-  drafts: ReadonlyArray<MessagingDraftProposal>,
-  bridge: MessagingBridgeApi,
-  runSend: (id: string) => void,
-  runOpen: (draft: MessagingDraftProposal) => void,
-): (AssistantMessageProps & { id: string })[] {
-  return drafts.map((draft) => ({
-    id: `messaging-draft-${draft.id}`,
-    author: "alpha",
-    text: "",
-    children: (
-      <AssistantMessageDraftCard
-        platform={draft.platform}
-        target={draft.target}
-        replyContext={draft.replyContext}
-        body={draft.body}
-        onBodyChange={(body) => bridge.editDraft(draft.id, body)}
-        status={draft.status}
-        error={draft.error}
-        settled={draft.settled}
-        onSend={() => runSend(draft.id)}
-        onOpenInApp={() => runOpen(draft)}
-        onDecline={() => bridge.declineDraft(draft.id)}
-      />
-    ),
-  }));
-}
-
-function useMessagingDrafts(runtime: AssistantProps["runtime"], shell: ReturnType<typeof useShell>): (AssistantMessageProps & { id: string })[] {
-  const bridge = useMemo(() => runtime.runSync(MessagingBridge), [runtime]);
-  const { drafts } = useStore(bridge);
-  const { can, send } = shell;
-  return useMemo(() => draftMessageCards(
-    drafts,
-    bridge,
-    (id) => { void runtime.runPromise(bridge.sendDraft(id)); },
-    (draft) => {
-      void runtime.runPromise(bridge.openDraftInApp(draft.id));
-      const openView = { type: "openView", view: draft.platform } as const;
-      if (can(openView)) void send(openView);
-    },
-  ), [bridge, can, drafts, runtime, send]);
-}
 
 interface LiveTranscriptProps extends Pick<AssistantProps, "runtime" | "messageActions" | "calendarReview"> {
   canReadAloud: boolean;
@@ -247,6 +204,8 @@ interface LiveTranscriptProps extends Pick<AssistantProps, "runtime" | "messageA
   retry: () => void;
   /** Facts from the current screen shown in the transcript. */
   briefing: ReactNode;
+  /** The card about the owner's draft, drawn last whatever the page's state. */
+  standing: ReactNode;
 }
 
 /**
@@ -254,7 +213,7 @@ interface LiveTranscriptProps extends Pick<AssistantProps, "runtime" | "messageA
  * keystroke in the composer, which changes none of it, never draws it again. The reply grows at a lower priority than
  * typing, so a streamed token never holds up a keystroke; a reply put away, or written again from its start, shows at once.
  */
-export const LiveTranscript = memo(function LiveTranscript({ runtime, messageActions, calendarReview, canReadAloud, onPreview, open, interim, retry, briefing }: LiveTranscriptProps) {
+export const LiveTranscript = memo(function LiveTranscript({ runtime, messageActions, calendarReview, canReadAloud, onPreview, open, interim, retry, briefing, standing }: LiveTranscriptProps) {
   const conversation = useConversation(runtime);
   const chats = useChats(runtime);
   const writing = useComposer(runtime, whole, sameForRows).state;
@@ -268,7 +227,6 @@ export const LiveTranscript = memo(function LiveTranscript({ runtime, messageAct
   const [talking, shown] = [conversation.state, chats.state];
   const free = talking && shown && writing ? freedom(talking, writing, shown.chosen) : { replying: true, holding: true };
   const calendar = useStore(asked);
-  const draftCards = useMessagingDrafts(runtime, shell);
   const holdMessage = useCallback((held: () => void) => {
     const fiber = runtime.runFork(holdMessagePress(held));
     return () => fiber.interruptUnsafe();
@@ -276,6 +234,10 @@ export const LiveTranscript = memo(function LiveTranscript({ runtime, messageAct
   const page = shown === undefined || (shown.page.status === "Idle" && shown.chosen === 0) ? undefined : seen.pages.get(shown.page.ticket);
   const lines = page?.lines ?? emptyLines;
   const later = page?.bounds?.later;
+  const sendId = talking?.turn.send.id;
+  const newest = later === undefined;
+  const following = useMemo(() => sendId === undefined ? undefined
+    : { id: sendId, resumesAfter: (previous: number) => sendResumesFollowing(newest, previous, sendId) }, [newest, sendId]);
   const onSettingsPage = shell.state && showing(shell.state, "Settings") && shell.state.assistant !== "Bar" && shell.can(back);
   const settingsAction = shell.can(settings) ? settings : onSettingsPage ? back : undefined;
   const onSettings = useCallback(() => {
@@ -319,12 +281,13 @@ export const LiveTranscript = memo(function LiveTranscript({ runtime, messageAct
     onChoose,
   });
   if (!talking || !shown || !writing) return null;
-  const checkable = conversation.can(check) && (talking.turn.send.outcome === "Unknown" || talking.turn.reply === "Stopped" || talking.check === "LookLater" || writing.unsettled);
+  const checkable = conversation.can(check) && !writing.unsettled && (talking.turn.send.outcome === "Unknown" || talking.turn.reply === "Stopped" || talking.check === "LookLater");
   // spec/app/assistant/chats.md, "Older or newer messages are read around a message of the conversation showing"
   const earlier = page?.bounds?.earlier;
   const readEarlier = { type: "scroll", around: board.numbered(earlier ?? "") } as const;
   const readLater = { type: "scroll", around: board.numbered(later ?? "") } as const;
-  const status = turnOf(talking, seen.label, replyWords !== "", writingNow);
+  const told = turnOf(talking, seen.label, replyWords !== "", writingNow);
+  const status = writing.unsettled && (told === "checking" || told === "lookLater") ? undefined : told;
   const onOpenLink = messageActions?.openLink;
   // spec/app/assistant/reply.md, "Each step the agent marked untold draws Alpha's step notice under its reply, live and read again, and a reply with no text that marks one is answered, never declined"
   const writingReply = replyWords !== "" || seen.replyUntold.length > 0 ? [{
@@ -347,13 +310,25 @@ export const LiveTranscript = memo(function LiveTranscript({ runtime, messageAct
   const endedUnder = filer !== undefined && drawn.some((row) => row.id === filer) ? filer : undefined;
   // spec/app/assistant/cards.md, "A phone step's result chip stands under the reply that offered it, and a reply that only offered the review gives way to it"
   const notes = talking.context.sensitive ? [] : seen.mediaNotes.filter((note) => note.conversation === shown.chosen);
+  const currentConversationId = board.known(shown.chosen)?.record.id;
+  const emailOffers = talking.context.sensitive ? [] : seen.emailDrafts.filter((item) =>
+    currentConversationId !== undefined ? item.conversationId === currentConversationId : shown.chosen > 0 && item.conversation === shown.chosen);
+  const emailRow = (item: EmailDraftOffer) => ({
+    id: `email draft ${item.id}`,
+    author: "alpha" as const,
+    text: "",
+    children: <EmailDraftReview runtime={runtime} board={board} offer={item} />,
+  });
+  const emailDrawn = (item: EmailDraftOffer) => drawn.some((row) => row.id === item.message);
   const offerDrawn = (note: MediaNote) => note.offer !== undefined && drawn.some((row) => row.id === note.offer?.reply);
   const receipt = (note: MediaNote) => ({ id: `media result ${note.offer?.card ?? "latest"}`, author: "alpha" as const, text: "", children: <AssistantDeviceReceipt text={note.text} /> });
-  const under = (placed: typeof rows.messages) => notes.length === 0 && endedUnder === undefined ? placed : placed.flatMap((row) => {
+  const under = (placed: typeof rows.messages) => notes.length === 0 && emailOffers.length === 0 && endedUnder === undefined ? placed : placed.flatMap((row) => {
     const chips = notes.filter((note) => offerDrawn(note) && note.offer?.reply === row.id);
+    const emailCards = emailOffers.filter((item) => emailDrawn(item) && item.message === row.id).map(emailRow);
     const offer = chips.every((note) => note.offer === undefined || offerShown(note.offer.only, seen.media.some((card) => card.id === note.offer?.card), true));
-    return [...(offer ? [row] : []), ...chips.map(receipt), ...(row.id === endedUnder ? calendarCard : [])];
+    return [...(offer ? [row] : []), ...chips.map(receipt), ...emailCards, ...(row.id === endedUnder ? calendarCard : [])];
   });
+  const unplacedEmailDrafts = emailOffers.filter((item) => !emailDrawn(item)).map(emailRow);
   const offer = seen.recordingSummary;
   const recordingSummary = offer !== undefined && !talking.context.sensitive && offer.conversation === shown.chosen
     && lines.some((line) => !line.mine && line.id === offer.message)
@@ -368,10 +343,12 @@ export const LiveTranscript = memo(function LiveTranscript({ runtime, messageAct
     <AssistantTranscript
       className="flex-1"
       messages={under(rows.messages)}
+      send={following}
       messagesAfterLater={rows.messagesAfterLater && under(rows.messagesAfterLater)}
       holdMessage={open ? holdMessage : undefined}
       briefing={briefing}
-      liveMessages={[...writingReply, ...draftCards, ...failed, ...mediaCards, ...(endedUnder === undefined ? calendarCard : []), ...mediaNote, ...recordingSummary]}
+      liveMessages={[...writingReply, ...failed, ...mediaCards, ...unplacedEmailDrafts, ...(endedUnder === undefined ? calendarCard : []), ...mediaNote, ...recordingSummary]}
+      standing={standing}
       interim={open && shown.around === 0 && !talking.context.sensitive ? interim : undefined}
       position={{ page: `${shown.chosen}/${shown.page.ticket}`, around: board.messageId(shown.around), earlier, later }}
       visible={open}

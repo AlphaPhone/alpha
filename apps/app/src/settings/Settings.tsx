@@ -4,6 +4,8 @@ import {
   Button,
   ConfirmDialog,
   ListGroup,
+  ListRow,
+  Spinner,
   type SettingsAccess,
   type SettingsAccessWord,
   SettingsAboutPage,
@@ -40,6 +42,7 @@ import {
   type SettingsTextSizePickerProps,
 } from "@repo/ui";
 import type { ManagedRuntime } from "effect";
+import { ExternalLink, Smartphone } from "lucide-react";
 import type { MailBackgroundStatus } from "@elizaos/plugin-inbox-client";
 import { type ReactNode, useCallback, useMemo, useState } from "react";
 import * as Records from "../../gen/app__account__records.ts";
@@ -67,9 +70,9 @@ import { useMachine as useDeveloper } from "../../gen/app__settings__developer.r
 import type { Machine as DeveloperMachine } from "../../gen/app__settings__developer.effect.vibe";
 import { useMachine as useShell } from "../../gen/app__shell.react.ts";
 import type { Machine as ShellMachine } from "../../gen/app__shell.effect.vibe";
-import { useMachineSelector as useLayersValue } from "../../gen/app__shell__layers.react.ts";
+import { useMachine as useLayers, useMachineSelector as useLayersValue } from "../../gen/app__shell__layers.react.ts";
 import type { Machine as LayersMachine } from "../../gen/app__shell__layers.effect.vibe";
-import { type Layers as LayersState, listed, pageInert } from "../../gen/app__shell__layers.ts";
+import { type Layers as LayersState, listed, pageInert, top } from "../../gen/app__shell__layers.ts";
 import type { Alpha } from "../runtime/ui.tsx";
 import type { Device } from "../platform/index.vibe";
 import type { SystemSettings } from "../platform/index.vibe";
@@ -84,7 +87,9 @@ import { AccessReview } from "../startup/SettingsAccess.tsx";
 import { AppBack } from "../shell/ui.tsx";
 import { closeLayer, openLayer } from "../shell/index.vibe";
 import { Layers, Over, Under } from "../shell/ui.tsx";
-import { AccountStatus } from "../account/index.tsx";
+import { AccountSheetFrame, AccountStatus } from "../account/index.tsx";
+import { accountLayer } from "../account/profile.vibe";
+import { systemUpdaterShelf } from "../update/updates.vibe";
 import { CalendarAccount, type CalendarConnection } from "./calendar.vibe";
 import type { PasswordProviderShelf } from "./passwords.vibe";
 import { PasswordEntries } from "./PasswordEntries.tsx";
@@ -130,7 +135,7 @@ const neighbourNames: Record<Neighbour, SettingsNeighbour> = {
 };
 const neighboursNamed = Object.fromEntries(Object.entries(neighbourNames).map(([neighbour, name]) => [name, neighbour])) as Record<SettingsNeighbour, Neighbour>;
 
-const targetNames: Record<AndroidGen.Target, SettingsAndroidTarget> = {
+const targetNames: Record<Exclude<AndroidGen.Target, "SystemUpdate">, SettingsAndroidTarget> = {
   AndroidHome: "android-home", AccountsSync: "accounts-sync", WifiNetworks: "wifi-networks", BluetoothDevices: "bluetooth-devices",
   MobileNetworks: "mobile-networks", AirplaneMode: "airplane-mode", ScreenLock: "screen-lock", DefaultApps: "default-apps",
   PasswordAutofill: "password-autofill", DisplaySettings: "display-settings", Brightness: "brightness", SoundSettings: "sound-settings", DoNotDisturb: "do-not-disturb",
@@ -181,6 +186,9 @@ const openNotifications = { type: "openPrivacyNotifications" } as const;
 const mayReviewAll = (pages: Pages | undefined) => pages !== undefined && pagesAllow(pages, reviewAll);
 const mayOpenNotifications = (pages: Pages | undefined) => pages !== undefined && pagesAllow(pages, openNotifications);
 const heldUnder = (layers: LayersState | undefined) => layers === undefined ? undefined : pageInert(layers);
+
+/** Where the account sheet is: undefined while it is not listed, true on top, false under another layer. */
+const accountAt = (layers: LayersState | undefined) => layers === undefined || !listed(layers, accountLayer) ? undefined : top(layers).id === accountLayer;
 
 /** What the frame of Settings draws from the pages: the page, its depth, the row focused there, which a list drawn again gives focus back to, and what the build and phone are. */
 const sameFrame = (before: Pages | undefined, after: Pages | undefined) => before === after || (before !== undefined && after !== undefined
@@ -280,7 +288,7 @@ function useDevice(runtime: SettingsRuntime, alpha: Alpha) {
         }}
         onCancel={closeDialog}
       >
-        Ask before Alpha acts, Inbox images and what Alpha may share go back to how a new phone has them.
+        Resets review, Inbox images, and sharing to defaults.
       </ConfirmDialog>
     ),
   };
@@ -304,16 +312,37 @@ function browserAlertReading(state: BrowserAlerts.Alerts | undefined): SettingsF
   return state.status === "Enabled" ? { word: "reported", value: "On", status: "ok" } : { word: "reported", value: "Off", status: "off" };
 }
 
-// spec/app/settings/reset.md, "Erase all data, on the phone, asks the phone to show its disclosure and check the device credential, one review at a time"; spec/app/settings/facts.md, "Set as Home is offered when the newest answer reported a Home role that Alpha can take and does not hold, one request at a time"
+// spec/app/settings/reset.md, "Erase all data, on the phone, asks the phone to show its disclosure and check the device credential, one review at a time"; spec/app/settings/facts.md, "Set as Home is offered when the newest answer reported a Home role that Alpha can take and does not hold, one request at a time"; spec/app/settings/android.md, "Each Android page is offered on the Settings page it belongs to"
 function General({ runtime, alpha, common }: PageProps) {
   const onPhone = usePagesValue(runtime, phoneOf) ?? false;
   const image = usePagesValue(runtime, imageOf);
   const { state: facts, can, send } = useTimed(runtime, useFacts);
+  const android = useTimed(runtime, useFrameAndroid);
   const reset = useTimed(runtime, useReset);
   const browserAlerts = useBrowserAlerts(runtime).state;
   const prefs = useTimed(runtime, usePrefs).state;
+  const updaterShelf = useMemo(() => alpha.runtime.runSync(systemUpdaterShelf), [alpha.runtime]);
+  const systemUpdaterAvailable = useStore(updaterShelf);
   const request = { type: "requestHome", at: untimed } as const;
   const erase = { type: "erase", at: untimed, onPhone } as const;
+  const systemUpdate = { type: "handOff", page: "General", target: "SystemUpdate", channel: "", at: untimed } as const;
+  const androidBusy = android.state?.starting ?? false;
+  const startingSystemUpdate = androidBusy && android.state?.target === "SystemUpdate";
+  const updateSlot = alpha.slot("settings/update");
+  const updates = onPhone && systemUpdaterAvailable ? (
+    <>
+      {updateSlot}
+      <ListGroup aria-label="System updates">
+        <ListRow
+          title="System update"
+          leading={<Smartphone aria-hidden />}
+          trailing={startingSystemUpdate ? <Spinner size="sm" label="Opening" /> : <ExternalLink role="img" aria-label="Opens in Android settings" className="size-4" />}
+          onClick={() => { if (android.can(systemUpdate)) void android.send(systemUpdate); }}
+          disabled={androidBusy || !android.can(systemUpdate)}
+        />
+      </ListGroup>
+    </>
+  ) : updateSlot;
   return (
     <SettingsGeneralPage
       {...common}
@@ -331,7 +360,7 @@ function General({ runtime, alpha, common }: PageProps) {
       assistant={facts && roleWords[FactsGen.roleWord(facts, facts.assistant)]}
       requestingHome={facts !== undefined && loading(facts.request)}
       onRequestHome={can(request) ? () => void send(request) : undefined}
-      updates={alpha.slot("settings/update")}
+      updates={updates}
     />
   );
 }
@@ -565,10 +594,10 @@ function Activity({ runtime, alpha, common }: PageProps) {
       onRecover={canRecover ? () => void send(recovery) : undefined}
       onHandOver={common.onHandOver}
     >
-      {needsPhoneRestart ? <Banner variant="warn">Alpha couldn’t confirm the archive. Restart your phone before trying again.</Banner> : null}
+      {needsPhoneRestart ? <Banner variant="warn">Archive unconfirmed. Restart your phone.</Banner> : null}
       {review.showing && !canConfirm && !archiving ? (
         <Banner variant={review.review.status === "Loading" ? "info" : "warn"}>
-          {review.review.status === "Loading" ? "Checking retained records…" : "Alpha couldn’t confirm the recovery. Close this review and try again."}
+          {review.review.status === "Loading" ? "Checking records…" : "Alpha couldn’t confirm the recovery."}
           <Button variant="ghost" size="sm" onClick={dismiss}>Close review</Button>
         </Banner>
       ) : null}
@@ -581,7 +610,7 @@ function Activity({ runtime, alpha, common }: PageProps) {
         onConfirm={() => { if (canConfirm) void records.send(archive); }}
         onCancel={dismiss}
       >
-        Archive {review.kept} {review.kept === 1 ? "record" : "records"} held by the failed agent and restart it.
+        Archive {review.kept} {review.kept === 1 ? "record" : "records"} and restart.
       </ConfirmDialog>
       {alpha.slot("settings/activity")}
     </SettingsActivityPage>
@@ -666,6 +695,7 @@ export function Settings({ runtime, alpha, further }: { runtime: SettingsRuntime
   const { state, cause, can, send } = usePages(runtime, whole, sameFrame);
   const android = useTimed(runtime, useFrameAndroid);
   const facts = useTimed(runtime, useFrameFacts);
+  const account = useLayers(runtime, accountAt);
   const [entered, setEntered] = useState<{ page?: Page; depth: number; opened: boolean; mounts: number; layers: Partial<Record<Page, Layer>> }>({ depth: 0, opened: false, mounts: 0, layers: {} });
   if (state && entered.page !== state.page) {
     const opened = state.places.length > entered.depth;
@@ -677,13 +707,17 @@ export function Settings({ runtime, alpha, further }: { runtime: SettingsRuntime
       <div className="flex items-center">
         <AppBack alpha={alpha} />
       </div>
-      <Banner variant="destructive">Alpha could not open Settings</Banner>
+      <Banner variant="destructive">Couldn’t open Settings</Banner>
     </div>
   );
   if (!state) return <section aria-label="Settings" aria-busy className="relative flex h-full min-h-0 flex-col"><SettingsPage title="Settings" top leading={<AppBack alpha={alpha} firstPage />} /></section>;
   const page = state.page;
   const goBack = { type: "goBack" } as const;
-  const start = android.state?.starting ? { target: targetNames[android.state.target], channel: android.state.channel || undefined } : undefined;
+  const closeAccount = { type: "closeLayer", id: accountLayer } as const;
+  const accountPanel = alpha.slot("settings/account");
+  const start = android.state?.starting && android.state.target !== "SystemUpdate"
+    ? { target: targetNames[android.state.target], channel: android.state.channel || undefined }
+    : undefined;
   const refresh = { type: "refresh", at: untimed } as const;
   const micMayBeOn = facts.state?.micMayBeOn ?? false;
   const common: Common = {
@@ -720,9 +754,17 @@ export function Settings({ runtime, alpha, further }: { runtime: SettingsRuntime
   };
   return (
     <section aria-label="Settings" className="relative flex h-full min-h-0 flex-col">
-      {state.phone && facts.state?.failed && (page === "Top" || page === "General") ? <Banner variant="warn" className="mx-4 mt-[max(--spacing(3),var(--alpha-safe-top))]">The phone did not answer</Banner> : null}
+      {state.phone && facts.state?.failed && (page === "Top" || page === "General") ? <Banner variant="warn" className="mx-4 mt-[max(--spacing(3),var(--alpha-safe-top))]">Phone didn’t respond</Banner> : null}
       <Layers>{pagesTo(page).map(layer)}</Layers>
       <AccessReview runtime={runtime} />
+      {accountPanel && account.state !== undefined ? (
+        <AccountSheetFrame
+          open={account.state}
+          onClose={() => { if (account.can(closeAccount)) void account.send(closeAccount); }}
+        >
+          {accountPanel}
+        </AccountSheetFrame>
+      ) : null}
     </section>
   );
 }

@@ -15,6 +15,7 @@
 { "method": "POST", "path": "/api/views/interact-result" }
 { "method": "GET", "path": "/api/client-devices/capabilities" }
 { "method": "POST", "path": "/api/client-devices/register" }
+{ "method": "POST", "path": "/api/client-devices/revoke" }
 { "method": "GET", "path": "/api/client-devices/context" }
 { "method": "GET", "path": "/api/client-devices/proposals" }
 { "method": "POST", "path": "/api/client-devices/proposals/{id}/decision" }
@@ -30,7 +31,7 @@
 { "method": "PATCH", "path": "/api/lifeops/calendar/events/{eventId}" }
 { "method": "DELETE", "path": "/api/lifeops/calendar/events/{eventId}" }
 { "method": "POST", "path": "/api/lifeops/calendar/events/{eventId}/response" }
-{ "method": "GET", "path": "/api/notifications", "query": [{ "key": "category", "accepts": { "kind": "pinned", "value": "workflow" } }, { "key": "limit", "accepts": { "kind": "pinned", "value": "50" } }] }
+{ "method": "GET", "path": "/api/notifications", "query": [{ "key": "nativeTransport", "accepts": { "kind": "pinned", "value": "true" } }, { "key": "nativeEpoch", "accepts": { "kind": "pattern", "pattern": "[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}" } }, { "key": "limit", "accepts": { "kind": "pattern", "pattern": "0|[1-9][0-9]{0,15}" } }, { "key": "afterSequence", "accepts": { "kind": "pattern", "pattern": "0|[1-9][0-9]{0,15}" } }, { "key": "throughSequence", "accepts": { "kind": "pattern", "pattern": "0|[1-9][0-9]{0,15}" } }] }
 { "method": "GET", "path": "/api/lifeops/calendar/sync-control" }
 { "method": "POST", "path": "/api/lifeops/calendar/sync-control" }
 { "method": "GET", "path": "/api/lifeops/calendar/sync-control/destinations" }
@@ -120,3 +121,56 @@
 { "method": "POST", "path": "/api/wallet/requests" }
 { "method": "POST", "path": "/api/wallet/requests/{id}/review" }
 { "method": "POST", "path": "/api/wallet/requests/{id}/decide" }
+{ "method": "GET", "path": "/api/alpha/control/state" }
+{ "method": "POST", "path": "/api/alpha/control/lease", "maxBodyBytes": 4096 }
+{ "method": "POST", "path": "/api/alpha/control/stop", "maxBodyBytes": 1024 }
+{ "method": "GET", "path": "/api/alpha/local-llm/status" }
+{ "method": "GET", "path": "/api/alpha/local-llm/catalog" }
+{ "method": "POST", "path": "/api/alpha/local-llm/mode", "maxBodyBytes": 1024 }
+{ "method": "POST", "path": "/api/alpha/local-llm/activate", "maxBodyBytes": 1024 }
+{ "method": "POST", "path": "/api/alpha/local-llm/delete", "maxBodyBytes": 1024 }
+{ "method": "GET", "path": "/api/slack/accounts" }
+{ "method": "POST", "path": "/api/slack/oauth/start" }
+{ "method": "POST", "path": "/api/slack/oauth/complete" }
+{ "method": "POST", "path": "/api/slack/accounts/{accountId}/sign-out" }
+{ "method": "GET", "path": "/api/slack/accounts/{accountId}/conversations", "query": [{ "key": "section", "accepts": { "kind": "pattern", "pattern": "all|unread|mentions|channels|direct" } }, { "key": "query", "accepts": { "kind": "any" } }, { "key": "cursor", "accepts": { "kind": "any" } }] }
+{ "method": "GET", "path": "/api/slack/accounts/{accountId}/conversations/{channel}/history", "query": [{ "key": "cursor", "accepts": { "kind": "any" } }] }
+{ "method": "GET", "path": "/api/slack/accounts/{accountId}/conversations/{channel}/info" }
+{ "method": "GET", "path": "/api/slack/accounts/{accountId}/conversations/{channel}/replies", "query": [{ "key": "thread", "accepts": { "kind": "pattern", "pattern": "[0-9]{1,16}[.][0-9]{1,8}" } }, { "key": "cursor", "accepts": { "kind": "any" } }] }
+{ "method": "POST", "path": "/api/slack/accounts/{accountId}/conversations/{channel}/mark" }
+{ "method": "POST", "path": "/api/slack/accounts/{accountId}/conversations/{channel}/mute" }
+{ "method": "POST", "path": "/api/slack/front" }
+{ "method": "GET", "path": "/api/slack/accounts/{accountId}/users", "query": [{ "key": "query", "accepts": { "kind": "any" } }] }
+{ "method": "POST", "path": "/api/slack/accounts/{accountId}/direct" }
+{ "method": "POST", "path": "/api/slack/accounts/{accountId}/messages" }
+{ "method": "POST", "path": "/api/slack/accounts/{accountId}/messages/edit" }
+{ "method": "POST", "path": "/api/slack/accounts/{accountId}/messages/delete" }
+{ "method": "POST", "path": "/api/slack/accounts/{accountId}/reactions" }
+{ "method": "GET", "path": "/api/slack/accounts/{accountId}/search", "query": [{ "key": "query", "accepts": { "kind": "any" } }, { "key": "page", "accepts": { "kind": "pattern", "pattern": "[1-9][0-9]{0,2}" } }] }
+{ "method": "GET", "path": "/api/slack/drafts" }
+{ "method": "POST", "path": "/api/slack/drafts/{draftId}/revise" }
+{ "method": "POST", "path": "/api/slack/drafts/{draftId}/approve" }
+{ "method": "POST", "path": "/api/slack/drafts/{draftId}/decline" }
+{ "method": "GET", "path": "/api/slack/activity", "query": [{ "key": "after", "accepts": { "kind": "pattern", "pattern": "0|[1-9][0-9]{0,14}" } }, { "key": "account", "accepts": { "kind": "any" } }, { "key": "channel", "accepts": { "kind": "any" } }] }
+{ "method": "GET", "path": "/api/telegram/account/status" }
+{ "method": "POST", "path": "/api/telegram/account/sign-in/phone", "maxBodyBytes": 1024 }
+{ "method": "POST", "path": "/api/telegram/account/sign-in/resend", "maxBodyBytes": 1024 }
+{ "method": "POST", "path": "/api/telegram/account/sign-in/code", "maxBodyBytes": 1024 }
+{ "method": "POST", "path": "/api/telegram/account/sign-in/password", "maxBodyBytes": 1024 }
+{ "method": "POST", "path": "/api/telegram/account/sign-in/qr", "maxBodyBytes": 1024 }
+{ "method": "POST", "path": "/api/telegram/account/sign-in/back", "maxBodyBytes": 1024 }
+{ "method": "POST", "path": "/api/telegram/account/sign-out", "maxBodyBytes": 64 }
+{ "method": "GET", "path": "/api/telegram/account/chats", "query": [{ "key": "filter", "accepts": { "kind": "any" } }, { "key": "folder", "accepts": { "kind": "any" } }, { "key": "query", "accepts": { "kind": "any" } }, { "key": "cursor", "accepts": { "kind": "any" } }, { "key": "limit", "accepts": { "kind": "any" } }] }
+{ "method": "GET", "path": "/api/telegram/account/history", "query": [{ "key": "chat", "accepts": { "kind": "any" } }, { "key": "cursor", "accepts": { "kind": "any" } }, { "key": "limit", "accepts": { "kind": "any" } }] }
+{ "method": "GET", "path": "/api/telegram/account/search", "query": [{ "key": "query", "accepts": { "kind": "any" } }, { "key": "chat", "accepts": { "kind": "any" } }, { "key": "cursor", "accepts": { "kind": "any" } }, { "key": "limit", "accepts": { "kind": "any" } }] }
+{ "method": "POST", "path": "/api/telegram/account/send", "maxBodyBytes": 16384 }
+{ "method": "POST", "path": "/api/telegram/account/edit", "maxBodyBytes": 16384 }
+{ "method": "POST", "path": "/api/telegram/account/delete", "maxBodyBytes": 4096 }
+{ "method": "POST", "path": "/api/telegram/account/react", "maxBodyBytes": 1024 }
+{ "method": "POST", "path": "/api/telegram/account/read", "maxBodyBytes": 1024 }
+{ "method": "POST", "path": "/api/telegram/account/mute", "maxBodyBytes": 1024 }
+{ "method": "GET", "path": "/api/telegram/account/resolve", "query": [{ "key": "name", "accepts": { "kind": "any" } }] }
+{ "method": "POST", "path": "/api/telegram/account/front", "maxBodyBytes": 256 }
+{ "method": "GET", "path": "/api/telegram/account/proposals" }
+{ "method": "POST", "path": "/api/telegram/account/proposals/approve", "maxBodyBytes": 256 }
+{ "method": "POST", "path": "/api/telegram/account/proposals/decline", "maxBodyBytes": 256 }

@@ -211,6 +211,26 @@ pure def lawAKeptShareIsBelowTheFullScreen(start: S::Detent, direction: Directio
   (0 <= floor and floor < full and l.detent == S::Sheet) implies (0 <= keptShare(l.height, full) and keptShare(l.height, full) < shareScale)
 ```
 
+### While the keyboard covers the composer, a sheet rests at least 300 points tall, and never taller than the full screen
+
+The one exception to "A sheet keeps the share of the screen it was left
+at": while the keyboard covers the composer, a sheet left shorter than 300
+points rests at 300, or at the full height of the frame above the keyboard
+where that is less, so the conversation above the composer stays readable.
+It keeps its share, and goes back to it once the keyboard goes.
+
+```quint
+pure val keyboardFloor = 300
+
+pure def keyboardResting(height: int, full: int): int =
+  val raised = if (height > keyboardFloor) height else keyboardFloor
+  if (raised < full) raised else full
+
+pure def lawTheKeyboardKeepsASheetReadable(height: int, full: int): bool =
+  val rests = keyboardResting(height, full)
+  rests <= full and (full >= keyboardFloor implies rests >= keyboardFloor) and (height <= full implies rests >= height)
+```
+
 ### The dock holds the gesture under the finger, where it started, until when a click is ignored, the height the sheet was left at, whether a resting bar was tucked to the pill, and whether a drag left the bar or pill in place
 
 ```quint
@@ -419,17 +439,23 @@ pure def sometimesADragLeftTheDockInPlace(d: Dock): bool = d.placed
 > As the owner, I want the composer to stay above the keyboard while I
 > type, and Ask Alpha to rest again when the keyboard goes.
 
-### While typing the composer sits above the keyboard and the navigation bar; otherwise on the navigation bar alone
+### The composer sits on the bottom of the canvas frame, which ends at the keyboard while it covers the composer, and is never lifted again
+
+The shell's canvas frame is as tall as the height left above the keyboard
+while the keyboard covers the composer, and as tall as the window otherwise
+([Keyboard and canvas](../shell/keyboard.md), "Story: Type without the page
+turning sideways"). Ask Alpha rests on the frame's bottom, above the
+navigation bar, so the frame clears the keyboard once and nothing lifts the
+composer by the keyboard's height again.
 
 ```quint
-pure def composerLift(typing: bool, keyboard: int, navigation: int): int =
-  if (typing and keyboard > navigation) keyboard else navigation
+pure def frameBottom(covered: bool, visible: int, height: int): int = if (covered and visible > 0) visible else height
 
-pure def lawTheComposerClearsTheKeyboardWhileTyping(keyboard: int, navigation: int): bool =
-  composerLift(true, keyboard, navigation) >= keyboard and composerLift(true, keyboard, navigation) >= navigation
+pure def lawTheFrameEndsAtTheKeyboardWhileItCovers(visible: int, height: int): bool =
+  visible > 0 implies frameBottom(true, visible, height) == visible
 
-pure def lawTheKeyboardLiftsNothingElse(keyboard: int, navigation: int): bool =
-  composerLift(false, keyboard, navigation) == navigation
+pure def lawTheFrameEndsAtTheWindowOtherwise(visible: int, height: int): bool =
+  frameBottom(false, visible, height) == height
 ```
 
 ### Focusing the composer on the bar raises Ask Alpha to typing
@@ -454,6 +480,26 @@ pure def sent(detent: S::Detent): List[Effect] = if (not(isOpen(detent))) List(R
 
 pure def lawSendingShowsTheReply(phone: S::Shell): bool =
   applied(sent(phone.assistant), phone).assistant == (if (not(isOpen(phone.assistant))) S::Sheet else phone.assistant)
+```
+
+### A touch of the bar or of Type while the conversation holds a card about the draft opens the sheet, where the card shows
+
+Ask Alpha at the bar or typing shows no conversation, so a card about the
+draft, such as Try again after storage failed, is out of sight there and
+the bar gives no Send. While such a card waits, focusing the composer or
+tapping Type opens the sheet with the card instead of typing on the bar;
+an open sheet or the full screen stays as it is. Nothing raises Ask Alpha
+again by itself: only the owner's touch does.
+
+```quint
+pure def touched(detent: S::Detent, carded: bool): List[Effect] =
+  if (carded and not(isOpen(detent))) List(Raise({ detent: S::Sheet })) else focused(detent)
+
+pure def lawATouchShowsTheDraftsCard(phone: S::Shell): bool =
+  applied(touched(phone.assistant, true), phone).assistant == (if (not(isOpen(phone.assistant))) S::Sheet else phone.assistant)
+
+pure def lawWithoutACardATouchTypes(detent: S::Detent): bool =
+  touched(detent, false) == focused(detent)
 ```
 
 ### A tap of Alpha's mark opens the sheet, and a tap of the open sheet's handle fills the screen

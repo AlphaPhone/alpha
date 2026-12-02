@@ -90,7 +90,6 @@ export default {
     "packages/eliza-harness": {
       "entry": [
         "src/index.ts",
-        "src/providers/cli.ts",
         "scripts/no-bun.ts",
         "test/**/*.test.{ts,vibe}"
       ],
@@ -157,6 +156,7 @@ export default {
     "apps/*": app,
     "apps/app": {
       ...app,
+      entry: [...app.entry, "src/slack-browser.tsx"],
       ignoreDependencies: [...app.ignoreDependencies, "@capacitor/android", "@tesseract.js-data/eng", "tesseract.js", "tesseract.js-core"]
     }
   }

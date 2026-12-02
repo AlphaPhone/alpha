@@ -1,5 +1,5 @@
 // spec/app/workflows/runs.md, "Story: Run a workflow now"; spec/app/workflows/runs.md, "Story: Stop a run"
-import { Alert, Button, cn, focusRing } from "@repo/ui";
+import { Alert, Button, Spinner, cn, focusRing } from "@repo/ui";
 import { Play, Square } from "lucide-react";
 import { useMachine } from "../../gen/app__workflows__runs.react.ts";
 import { useMachine as useWorkflow } from "../../gen/app__workflows.react.ts";
@@ -52,9 +52,9 @@ export function RunControls({ runtime, row, owner }: RunControlsProps) {
         {runs.can({ type: "stopRun" }) && <Button variant="secondary" onClick={() => send({ type: "stopRun" })}><Square aria-hidden />Stop run</Button>}
         {state.reading.status === "Failed" && <Button variant="secondary" onClick={() => send({ type: "readLatest" })}>Refresh run status</Button>}
       </div>}
-      {state.request.live && <p role="status" className="text-sm text-muted-foreground">Waiting for the agent to start the run…</p>}
+      {state.request.live && <Spinner size="sm" label="Starting run" />}
       {runs.can({ type: "checkRun" }) && <Alert variant="warn" role="status">
-        Your agent didn’t confirm whether it started the run.
+        Start unconfirmed
         <Button variant="secondary" size="sm" onClick={() => send({ type: "checkRun" })}>Check run</Button>
       </Alert>}
       {runs.can({ type: "reviewResend", version: current.version }) && (

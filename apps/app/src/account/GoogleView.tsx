@@ -1,24 +1,36 @@
 // spec/app/account/google.md, "Story: See my Google accounts"; spec/app/account/google.md, "Story: Connect a Google account"; spec/app/account/google.md, "Story: Disconnect a Google account"; spec/app/account/access.md, "Story: Decide what the agent may change in Google"
-import { Banner, Button, Card, CardTitle, ConfirmDialog, ListGroup, ListRow, Switch } from "@repo/ui";
+import { Banner, Button, Card, CardTitle, ConfirmDialog, EmptyState, ListGroup, ListRow, Switch } from "@repo/ui";
+import { Effect, Exit } from "effect";
+import { Mail, RefreshCw } from "lucide-react";
 import { shown } from "../../gen/app__account__access.ts";
 import { useMachine as useAccess } from "../../gen/app__account__access.react.ts";
 import type { Note } from "../../gen/app__account__google.ts";
 import { useMachine as useGoogle } from "../../gen/app__account__google.react.ts";
 import { currentSignIn } from "../../gen/app__account__session.ts";
 import { useMachine as useSession } from "../../gen/app__account__session.react.ts";
+import { type OwnerReauthState, idleOwnerReauthState } from "../platform/index.vibe";
 import { untimed } from "../runtime/index.vibe";
-import { useTimed } from "../runtime/ui.tsx";
+import { type Readable, useStore, useTimed } from "../runtime/ui.tsx";
+import { GoogleConnectReauth, refreshGoogleAccounts } from "./google.vibe";
+import { OwnerReauthDialog } from "./OwnerReauthDialog.tsx";
 import { type AccountRuntime, useAccountShelf } from "./useAccount.ts";
 
 const googleNotes: Partial<Record<Note, string>> = {
-  Denied: "Google connection was declined in the browser.",
-  Failed: "Google connection couldn’t be completed.",
-  Narrowed: "A connected Google account now grants fewer permissions than before.",
-  Disconnected: "Google account disconnected.",
-  StillConnected: "That Google account is still connected.",
-  Unconfirmed: "Couldn’t confirm the Google disconnect. Refresh to check.",
-  CutByRestart: "Alpha restarted during Google sign-in. Checking connected accounts…",
+  Denied: "Google sign-in declined",
+  Failed: "Couldn’t connect Google",
+  Narrowed: "Fewer Google permissions granted",
+  Disconnected: "Google disconnected",
+  StillConnected: "Still connected",
+  Unconfirmed: "Disconnect unconfirmed",
+  CutByRestart: "Rechecking Google…",
 };
+
+const idleReauth: Readable<OwnerReauthState> = { snapshot: () => idleOwnerReauthState, subscribe: () => () => undefined };
+
+function useGoogleReauth(runtime: AccountRuntime): OwnerReauthState {
+  const exit = runtime.runSyncExit(GoogleConnectReauth);
+  return useStore(Exit.isSuccess(exit) ? exit.value : idleReauth);
+}
 
 /** Connected Google accounts, OAuth connect/disconnect, and per-sign-in agent write toggles. */
 export function GoogleView({ runtime }: { readonly runtime: AccountRuntime }) {
@@ -26,6 +38,7 @@ export function GoogleView({ runtime }: { readonly runtime: AccountRuntime }) {
   const google = useTimed(runtime, useGoogle);
   const access = useTimed(runtime, useAccess);
   const shelf = useAccountShelf(runtime);
+  const reauth = useGoogleReauth(runtime);
 
   const sesState = session.state;
   const gooState = google.state;
@@ -46,10 +59,10 @@ export function GoogleView({ runtime }: { readonly runtime: AccountRuntime }) {
       ) : null}
 
       {accState.trouble === "NotSaved" ? (
-        <Banner variant="destructive">Couldn’t save agent access settings. Showing enforced values.</Banner>
+        <Banner variant="destructive">Couldn’t save access</Banner>
       ) : null}
 
-      {gooState.tab.open ? (
+      {gooState.tab.open && reauth.kind === "Idle" ? (
         <Banner
           variant="info"
           action={<Button size="sm" variant="secondary" onClick={() => { void google.send({ type: "stopWaiting" }); }}>Check accounts</Button>}
@@ -59,30 +72,34 @@ export function GoogleView({ runtime }: { readonly runtime: AccountRuntime }) {
       ) : null}
 
       <Card className="space-y-2 p-4">
-        <CardTitle>Google & email</CardTitle>
-        <div className="flex flex-wrap gap-2">
-          <Button
-            size="sm"
-            disabled={!google.can(connectEvent)}
-            onClick={() => { void google.send(connectEvent); }}
-          >
-            Connect Google
-          </Button>
-          <Button
-            size="sm"
-            variant="secondary"
-            loading={gooState.list.status === "Loading"}
-            disabled={!google.can(refreshEvent)}
-            onClick={() => { void google.send(refreshEvent); }}
-          >
-            Refresh Google
-          </Button>
+        <div className="flex items-center justify-between gap-2">
+          <CardTitle>Google</CardTitle>
+          <div className="flex items-center gap-2">
+            {(gooState.list.status === "Failed" || gooState.note === "Unconfirmed") && google.can(refreshEvent) ? (
+              <Button
+                size="sm"
+                variant="ghost"
+                aria-label="Retry Google accounts"
+                onClick={() => { void runtime.runPromise(refreshGoogleAccounts(signIn)); }}
+              >
+                <RefreshCw aria-hidden className="size-3.5" />
+                Retry
+              </Button>
+            ) : null}
+            <Button
+              size="sm"
+              disabled={!google.can(connectEvent)}
+              onClick={() => { void google.send(connectEvent); }}
+            >
+              Connect Google
+            </Button>
+          </div>
         </div>
       </Card>
 
       <ListGroup heading="Connected accounts">
         {gooState.links.length === 0 ? (
-          <ListRow title="No Google accounts connected" detail="Connect an account to access Gmail and Calendar." />
+          <EmptyState icon={<Mail className="size-5" />} title="No Google accounts" />
         ) : (
           gooState.links.map((link) => {
             const meta = shelf.googleAccounts.find((item) => item.id === link.id);
@@ -90,12 +107,12 @@ export function GoogleView({ runtime }: { readonly runtime: AccountRuntime }) {
               link.read ? "Read" : null,
               link.modify ? "Modify" : null,
               link.send ? "Send" : null,
-            ].filter(Boolean).join(", ") || "Limited";
+            ].filter(Boolean).join(" · ") || "Limited";
             return (
               <ListRow
                 key={link.id}
-                title={meta?.email || `Google account #${link.id}`}
-                detail={`Permissions: ${rights}`}
+                title={meta?.email || `Google #${link.id}`}
+                detail={rights}
                 trailing={
                   <Button
                     size="sm"
@@ -112,10 +129,9 @@ export function GoogleView({ runtime }: { readonly runtime: AccountRuntime }) {
         )}
       </ListGroup>
 
-      <ListGroup heading="Agent access to Google">
+      <ListGroup heading="Agent access">
         <ListRow
-          title="Allow agent Gmail changes"
-          detail="Labelling, archiving, marking read, and sending mail"
+          title="Gmail changes"
           asChild
           trailing={
             <Switch
@@ -129,8 +145,7 @@ export function GoogleView({ runtime }: { readonly runtime: AccountRuntime }) {
           <label htmlFor="account-google-access-mail" />
         </ListRow>
         <ListRow
-          title="Allow agent Calendar edits"
-          detail="Creating, updating, and deleting calendar events"
+          title="Calendar edits"
           asChild
           trailing={
             <Switch
@@ -155,9 +170,18 @@ export function GoogleView({ runtime }: { readonly runtime: AccountRuntime }) {
         onCancel={() => { void google.send({ type: "keepAccount" }); }}
       >
         {leavingDisplay?.email
-          ? `Disconnect ${leavingDisplay.email}? Calendar sync will pause and cached mail will be forgotten once confirmed.`
-          : "Calendar sync will pause and cached mail will be forgotten once Cloud confirms the disconnect."}
+          ? `${leavingDisplay.email} · Pauses Calendar sync & clears cached mail.`
+          : "Pauses Calendar sync & clears cached mail."}
       </ConfirmDialog>
+
+      <OwnerReauthDialog
+        reauth={reauth}
+        target="Google"
+        onVerify={(entered, factor) => { void runtime.runPromise(Effect.flatMap(GoogleConnectReauth, (service) => service.verify(entered, factor))); }}
+        onSendSms={() => { void runtime.runPromise(Effect.flatMap(GoogleConnectReauth, (service) => service.sendSms())); }}
+        onResend={() => { void runtime.runPromise(Effect.flatMap(GoogleConnectReauth, (service) => service.resend())); }}
+        onCancel={() => { void runtime.runPromise(Effect.flatMap(GoogleConnectReauth, (service) => service.cancel())); }}
+      />
     </div>
   );
 }

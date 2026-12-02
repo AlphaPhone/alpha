@@ -1,17 +1,30 @@
 // @vitest-environment happy-dom
-import { Effect } from "effect";
-import { afterEach, describe, expect, it } from "vitest";
+import { Deferred, Effect, Option, Stream } from "effect";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import * as Resident from "../gen/app__account.effect.vibe";
+import * as Session from "../gen/app__account__session.effect.vibe";
+import { Machine as Home } from "../gen/app__home.effect.vibe";
 import { Machine as Shell } from "../gen/app__shell.effect.vibe";
 import { Machine as Layers } from "../gen/app__shell__layers.effect.vibe";
 import { type Engagement, Engagements } from "../src/update/activity.vibe";
 import * as Updates from "../gen/app__update.effect.vibe";
 import * as Page from "../gen/app__update__page.effect.vibe";
 import * as Voice from "../gen/app__voice.effect.vibe";
+import { accountRuntime } from "../src/account/index.tsx";
 import { dictate } from "../src/assistant/dictation.vibe";
 import assistant from "../src/assistant/index.tsx";
-import { button, closeAll, drawn, hardware, later, open, press, seen, underAct, until } from "./alpha.tsx";
+import home from "../src/home/index.tsx";
+import { Time, untimed } from "../src/runtime/index.vibe";
+import { scheduleAutomaticUpdates } from "../src/update/updates.vibe";
+import { button, closeAll, drawn, hardware, later, only, open as openAlpha, openOver, press, seen, underAct, until } from "./alpha.tsx";
+import { listenerCount } from "./fakes/phone.ts";
 import { scene } from "./fakes/scene.ts";
 import { apk, manifestDigest, release, signer, tell } from "./fakes/update.ts";
+import { fakeWorld } from "./fakes/world.vibe";
+
+const updateMounts = only("home", "assistant", "view:Settings", "settings/update", "overlay", "notice");
+await Promise.all(updateMounts.map((mount) => mount.load()));
+const open = (world: ReturnType<typeof scene>, mounts = updateMounts) => openAlpha(world, mounts);
 
 underAct();
 afterEach(closeAll);
@@ -40,6 +53,8 @@ const report = (alpha: Awaited<ReturnType<typeof open>>["alpha"], area: string, 
 
 /** Settings → General, where the update rows are drawn. */
 async function general(alpha: Awaited<ReturnType<typeof open>>["alpha"]) {
+  await until(alpha, home.runtime(alpha), Home, (state) => state.tiles.load.status === "Loaded");
+  await vi.waitFor(() => expect(button("Settings")).toBeDefined());
   await press("Settings");
   await until(alpha, alpha.runtime, Shell, (s) => s.trail.at(-1) === "Settings");
   await press("General");
@@ -236,6 +251,149 @@ describe("Updates", () => {
     await until(alpha, alpha.runtime, Updates.Machine, (s) => s.installed === 120 && s.permission === "Required");
     expect([(await updatesOf(alpha)).offer.release.version, world.update.checks.length]).toEqual([121, 1]);
   });
+
+  it("Early-boot Starting permission wakes after 30s and starts an automatic update without a visibility change (spec/app/update/index.md, \"Android's install permission is unsupported, required, starting or supported\")", async () => {
+    const world = phoneWith([release(121)]);
+    world.update.permission = "starting";
+    const { alpha } = await open(world);
+    await until(alpha, alpha.runtime, Updates.Machine, (s) => s.checked === "Fine" && s.permission === "Starting");
+    expect(world.update.installs).toEqual([]);
+    // spec/app/update/index.md, "Android's install permission is unsupported, required, starting or supported": once Android leaves its 30s boot window, the bounded wake re-reads permission automatically.
+    world.update.permission = "supported";
+    await later(alpha, 31_000);
+    await until(alpha, alpha.runtime, Updates.Machine, (s) => s.permission === "Supported" && !s.installing && world.update.installs.length === 1);
+    expect(world.update.installs).toEqual([{ apkUrl: "https://releases.alphacompute.cc/alpha-121.apk", sha256: apk, sizeBytes: 4096, versionCode: 121, automatic: true, manifestSha256: manifestDigest }]);
+  });
+
+  it('Coming Home while the scheduler reads its clock starts the due check (spec/app/update/index.md, "Alpha checks on its own only while on screen, when a check is due, and never during another check or an install")', async () => {
+    const checking = await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
+      const updates = yield* Updates.Machine;
+      const reading = yield* Deferred.make<void>();
+      const released = yield* Deferred.make<void>();
+      const now = Effect.gen(function* () {
+        yield* Deferred.succeed(reading, undefined);
+        yield* Deferred.await(released);
+        return 1000;
+      });
+      yield* Effect.forkScoped(Effect.provideService(scheduleAutomaticUpdates, Time, {
+        now: () => now, latest: () => Effect.succeed(1000), until: () => Effect.never,
+      }));
+      yield* Deferred.await(reading);
+      yield* updates.send({ type: "show", visible: true });
+      yield* Deferred.succeed(released, undefined);
+      const due = Stream.runHead(Stream.filter(updates.changes, (state) => state.check.status === "Loading"));
+      return Option.flatten(yield* Effect.timeoutOption(due, 1000));
+    })).pipe(Effect.provide(Updates.machine())));
+    expect(Option.map(checking, (state) => state.check.status)).toEqual(Option.some("Loading"));
+  });
+
+  it('Home recovers a missing signing root and sees its offered update without being reopened (spec/app/update/index.md, "Story: Keep the offer that fits this phone")', async () => {
+    const world = phoneWith([release(121)]);
+    world.update.signer = "";
+    const { alpha } = await open(world, only("home", "overlay", "notice"));
+    await until(alpha, alpha.runtime, Page.Machine, (s) => s.mount === "Mounted");
+    expect((await updatesOf(alpha)).signer).toBe(0);
+    world.update.signer = signer;
+    await later(alpha, 60_000);
+    expect((await updatesOf(alpha)).installed).toBe(120);
+    await later(alpha, 15 * 60_000);
+    expect((await updatesOf(alpha)).offer.release.version).toBe(121);
+  });
+
+  it("Connecting engagement from startup sign-in blocks automatic updates until settled (spec/app/update/index.md, \"Alpha holds what the phone reports, the owner's activity, the check, the saved offer and whether an install is under way\")", async () => {
+    let releaseStatus = () => {};
+    const statusGate = new Promise<void>((resolve) => { releaseStatus = resolve; });
+    const world = phoneWith([release(121)]);
+    world.voice.startupSignIn = {
+      status: async ({ environment }) => {
+        await statusGate;
+        return {
+          environment, methodsKnown: true, email: true, sms: false, google: false, googleMode: "browser",
+          account: { signedIn: false },
+        };
+      },
+    };
+    const { alpha } = await openOver(fakeWorld(world), only("home", "overlay", "notice"), { world, requireNativeSignIn: true });
+    // spec/app/update/index.md, "The owner is idle only on Home with nothing open, not typing, no voice, no dialog and the connection not busy, and the phone is quiet only with Alpha in front, no call and normal audio"
+    await until(alpha, alpha.runtime, Updates.Machine, (s) => s.checked === "Fine" && s.permission === "Supported" && s.activity.busy);
+    expect(world.update.installs).toEqual([]);
+    // spec/app/update/index.md, "A signed-out phone resting on its untouched sign-in card is idle; a card touched in any way is an open screen"
+    releaseStatus();
+    await until(alpha, alpha.runtime, Updates.Machine, (s) => !s.activity.busy && !s.installing && world.update.installs.length === 1);
+    expect(world.update.installs[0]?.automatic).toBe(true);
+  });
+
+  it(`Connecting engagement from account session blocks automatic updates until settled (spec/app/update/index.md, "Alpha holds what the phone reports, the owner's activity, the check, the saved offer and whether an install is under way")`, async () => {
+    const world = phoneWith([release(121)]);
+    world.update.permission = "permission-required";
+    const { alpha } = await open(world, only("home", "overlay", "notice"));
+    await until(alpha, alpha.runtime, Updates.Machine, (s) => s.checked === "Fine" && s.permission === "Required");
+    const account = accountRuntime(alpha);
+    await until(alpha, account, Resident.Machine, (s) => s.phase === "Up");
+    await until(alpha, account, Session.Machine, (s) => s.work === "Resting");
+    await account.runPromise(Session.Machine.use((session) => session.send({ type: "admit", account: 2, method: "Email", created: false, busy: true, now: untimed })));
+    await until(alpha, alpha.runtime, Updates.Machine, (s) => s.activity.busy);
+    world.update.permission = "supported";
+    await seen(false);
+    await seen(true);
+    await until(alpha, alpha.runtime, Updates.Machine, (s) => s.permission === "Supported");
+    expect(world.update.installs).toEqual([]);
+    await account.runPromise(Session.Machine.use((session) => session.send({ type: "proceed", busy: false, now: untimed })));
+    await until(alpha, alpha.runtime, Updates.Machine, (s) => !s.activity.busy && !s.installing && world.update.installs.length === 1);
+    expect(world.update.installs).toHaveLength(1);
+  });
+
+  it("A cancelled automatic update retries on the next 15-minute poll without tight-looping in the same cycle (spec/app/update/index.md, \"An automatic update starts only on screen, with the owner idle, the phone quiet, Android's permission, and an offer from a check that succeeded\")", async () => {
+    const world = phoneWith([release(121)]);
+    const { alpha } = await open(world);
+    await until(alpha, alpha.runtime, Page.Machine, (s) => s.mount === "Mounted");
+    await until(alpha, alpha.runtime, Updates.Machine, (s) => !s.installing && world.update.installs.length === 1);
+    world.update.state = { pending: true, phase: "preparing", activationId: "a9", bridgeId: "b9", automatic: true };
+    tell(world.update, "alphaUpdateReady");
+    await until(alpha, alpha.runtime, Page.Machine, (s) => s.reply === "Readied");
+    world.update.state = { ...world.update.state, phase: "paused", canContinue: true };
+    await later(alpha, 1_000);
+    await until(alpha, alpha.runtime, Page.Machine, (s) => s.canContinue);
+    world.update.state = { activationId: "a9", bridgeId: "b9", outcome: "canceled", resume: true, idle: true };
+    tell(world.update, "alphaUpdateSettled");
+    await until(alpha, alpha.runtime, Page.Machine, (s) => s.activation === 0 && !s.frozen);
+    // spec/app/update/index.md, "A check is due fifteen minutes after one that was answered, a minute after one that failed, and at once before the first or when the clock went back"; spec/app/update/index.md, "When the install ends, is put off, or finds its offer changed or withdrawn, Alpha is free again": the release Android took waits for the next check.
+    await later(alpha, 600_000);
+    expect([world.update.checks.length, world.update.installs.length]).toEqual([1, 1]);
+    await later(alpha, 300_000);
+    await until(alpha, alpha.runtime, Updates.Machine, (s) => !s.installing && world.update.checks.length === 2 && world.update.installs.length === 2);
+    expect(world.update.installs).toHaveLength(2);
+  });
+
+  it('System update Settings row shows only on a phone with a system updater and hands off to Android (spec/app/settings/android.md, "Each Android page is offered on the Settings page it belongs to"; spec/app/settings/android.md, "Android says whether it opened that page, a nearby one, or none")', async () => {
+    const settingsMounts = only("home", "view:Settings", "settings/update", "overlay", "notice");
+    const openGeneral = async (world: ReturnType<typeof scene>) => {
+      const opened = await open(world, settingsMounts);
+      await until(opened.alpha, opened.alpha.runtime, Page.Machine, (s) => s.mount === "Mounted");
+      await until(opened.alpha, home.runtime(opened.alpha), Home, (s) => s.tiles.load.status === "Loaded");
+      await vi.waitFor(() => expect(button("Settings")).toBeDefined(), { timeout: 15_000 });
+      await general(opened.alpha);
+      return opened;
+    };
+    const withoutUpdater = { ...scene(), phone: true };
+    await openGeneral(withoutUpdater);
+    expect(rowButton("System update")).toBeUndefined();
+    await closeAll();
+
+    const browserWorld = { ...scene(), phone: false };
+    browserWorld.settings.hostFacts.systemUpdaterAvailable = true;
+    await openGeneral(browserWorld);
+    expect(rowButton("System update")).toBeUndefined();
+    await closeAll();
+
+    const withUpdater = { ...scene(), phone: true };
+    withUpdater.settings.hostFacts.systemUpdaterAvailable = true;
+    await openGeneral(withUpdater);
+    await vi.waitFor(() => expect(rowButton("System update")).toBeDefined());
+    await pressRow("System update");
+    await vi.waitFor(() => expect(withUpdater.settings.opened).toContain("system-update"));
+    expect(document.body.textContent).not.toContain("Android could not open");
+  });
 });
 
 describe("An open page during an update (spec/app/update/page.md, \"Story: Save my work before Alpha updates\")", () => {
@@ -260,6 +418,8 @@ describe("An open page during an update (spec/app/update/page.md, \"Story: Save 
     await later(alpha, 1_000);
     await until(alpha, alpha.runtime, Page.Machine, (s) => s.canContinue);
     expect(document.body.textContent).toContain("Updating Alpha…");
+    // spec/app/account/index.md, "A sign-in or key change, or an update, holds the agent: a running agent is stopped first, and the holder is told once it is down"
+    await until(alpha, accountRuntime(alpha), Resident.Machine, (s) => s.forUpdate && s.phase === "Down");
     // spec/app/update/page.md, "Continue update is sent once per tap, never while the last one is still going"
     await press("Continue update");
     await until(alpha, alpha.runtime, Page.Machine, (s) => !s.continuing);
@@ -280,6 +440,8 @@ describe("An open page during an update (spec/app/update/page.md, \"Story: Save 
     // spec/app/update/page.md, "A page reconnects only after a cancelled update it was ready for"
     await until(alpha, alpha.runtime, Page.Machine, (s) => s.activation === 0 && !s.frozen);
     await until(alpha, alpha.runtime, Layers, (s) => s.holds.length === 0);
+    // spec/app/account/index.md, "The change ends when its holder lets go, and an agent stopped for it is then started on the new sign-in or key"
+    await until(alpha, accountRuntime(alpha), Resident.Machine, (s) => !s.forUpdate && s.phase === "Up");
     await later(alpha, 0);
     expect(world.update.health.length).toBeGreaterThan(reconnects);
     expect(document.body.textContent).not.toContain("Updating Alpha…");
@@ -327,6 +489,19 @@ describe("An open page during an update (spec/app/update/page.md, \"Story: Save 
     const browser = await open(scene());
     await until(browser.alpha, browser.alpha.runtime, Page.Machine, (s) => s.mount === "Mounted");
     expect(document.body.textContent).not.toContain("Updating Alpha…");
+  });
+
+  it.each(["not-dispatched", "rejected"] as const)(`Home answers a later staged update when its settlement listener is %s (spec/app/update/page.md, "While an update is pending or the page holds, Android's activation is read again every second")`, async (reason) => {
+    const world = phoneWith([]);
+    world.platform.unavailableListener = { plugin: "AlphaDevice", event: "alphaUpdateSettled", reason };
+    const { alpha } = await open(world, only("home", "overlay", "notice"));
+    await until(alpha, alpha.runtime, Page.Machine, (s) => s.mount === "Mounted");
+    world.update.state = { pending: true, phase: "preparing", activationId: "pending", bridgeId: "home" };
+    await later(alpha, 1_000);
+    expect([world.update.answers, listenerCount("AlphaDevice", "alphaUpdateReady")]).toEqual([[{ activationId: "pending", ready: true }], 0]);
+    world.update.state = { activationId: "pending", bridgeId: "home", outcome: "installed", idle: true };
+    await later(alpha, 1_000);
+    expect(await alpha.runtime.runPromise(Page.Machine.use((page) => page.get()))).toMatchObject({ activation: 0, frozen: false });
   });
 
   it("a page that opens during an update holds and answers ready at once (spec/app/update/page.md, \"Story: Open Alpha while an update is pending\")", async () => {

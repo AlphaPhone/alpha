@@ -5,6 +5,16 @@ import { createRoot } from "react-dom/client";
 import { single } from "./runtime/single.ts";
 import "./main.css";
 
+if (typeof URL.parse !== "function") {
+  URL.parse = (url, base) => {
+    try {
+      return new URL(url, base);
+    } catch {
+      return null;
+    }
+  };
+}
+
 const root = createRoot(document.getElementById("root")!);
 
 /** Alpha's code, fetched once the mark is drawn: what the page loads before anything else shows is only the mark. */

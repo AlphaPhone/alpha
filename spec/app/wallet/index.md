@@ -4,15 +4,15 @@ The owner's wallet, which the resident agent holds on this phone: its keys
 are made and sealed there and never reach this page. Wallet shows what the
 agent says of it: whether there is one, its accounts, what they hold, the
 transfers that wait for the owner's decision and the ones already decided.
-The owner makes the wallet, switches it off and on, and reads an address
-to be paid at. Nothing here asks for a key or a seed phrase, and nothing
-imports or exports one.
+Opening Wallet for the first time sets up its accounts if the agent can
+hold them. The owner can switch the wallet off and on and read an address
+to be paid at. Wallet has no way to enter or reveal its keys today.
 
 - [Transfer](./transfer.md): one transfer at a time: the owner's own send, the review of its exact terms, and the decision sent once
 
 ## Story: Make my wallet
 
-> As the owner, I want to make my wallet with one action when I have none,
+> As the owner, I want my wallet ready to use when I first open Wallet,
 > and to be told plainly when this phone cannot hold one.
 
 ### Wallet holds what the agent last said of the wallet, the change it was last asked to make, and each list as last read
@@ -29,7 +29,7 @@ import read as R from "../../kit/read"
 import attempt as A from "../../kit/attempt"
 
 type Family = Evm | Solana
-type Custody = NoWallet | Ready | Off | Unavailable
+type Custody = NoWallet | Ready | Off | Unavailable | SignInRequired
 type Account = { family: Family, address: str, network: str, symbol: str, decimals: int, connected: bool, canSend: bool }
 type Holding = { family: Family, asset: str, symbol: str, decimals: int, units: str }
 type Asker = OwnerAsks | AgentAsks
@@ -120,30 +120,49 @@ pure def taken(custody: Custody, canHold: bool, accounts: List[Account], w: Wall
       out: List() }
 ```
 
-### Only the newest asking's answer is taken; a failure keeps what was last read
-
-```quint
-pure def canStood(w: Wallet, ticket: int): bool = R::canAnswer(w.standing, ticket)
-
-pure def stood(w: Wallet, ticket: int, ok: bool, custody: Custody, canHold: bool, accounts: List[Account]): Moved =
-  if (ok) taken(custody, canHold, accounts, { ...w, standing: R::answer(w.standing, true) })
-  else { state: { ...w, standing: R::answer(w.standing, false) }, out: List() }
-```
-
-### With no wallet, on a phone that can hold one, one action asks the agent to make it, once
+### The owner can ask to make a wallet when the agent confirms there is none and can hold one
 
 A phone that gave the agent nothing to seal a wallet under is never
-offered the making.
+offered the making. After the first setup attempt, the owner can ask
+to make a wallet if the agent still reports none.
 
 ```quint
 pure def busy(w: Wallet): bool = w.changing.outcome == A::Sent
 
 pure def canMake(w: Wallet): bool =
-  w.standing.status == R::Loaded and w.custody == NoWallet and w.canHold and not(busy(w))
+  w.showing and w.standing.status == R::Loaded and w.custody == NoWallet and w.canHold and not(busy(w))
 
 pure def make(w: Wallet): Moved =
   val id = w.changing.id + 1
   { state: { ...w, change: Making, changing: A::dispatch(A::record(A::plan(id))) }, out: List(Make({ attempt: id })) }
+```
+
+### Only the newest asking's answer is taken; a failure keeps what was last read
+
+When Wallet shows and the agent first confirms it can hold a wallet but
+has none, Alpha asks the agent to make one. This also applies when Wallet
+previously saw a wallet or asked the owner to sign in and next sees none.
+If the agent again reports no wallet after a setup attempt, Alpha leaves
+the next request to the owner.
+
+```quint
+pure def canStood(w: Wallet, ticket: int): bool = R::canAnswer(w.standing, ticket)
+
+pure def firstMaking(w: Wallet): bool = w.changing.outcome == A::Planned or w.custody != NoWallet
+
+pure def stood(w: Wallet, ticket: int, ok: bool, custody: Custody, canHold: bool, accounts: List[Account]): Moved =
+  val observed = taken(custody, canHold, accounts, { ...w, standing: R::answer(w.standing, true) })
+  if (not(ok)) { state: { ...w, standing: R::answer(w.standing, false) }, out: List() }
+  else if (firstMaking(w) and canMake(observed.state)) make(observed.state)
+  else observed
+```
+
+### A signed-out owner can open Alpha to sign in before using Wallet
+
+When the resident agent reports a credential failure and the phone confirms it is signed out, Wallet hides any previous account's balance and addresses and offers to open Alpha's sign-in. Returning to Wallet reads its standing again. A network failure continues to offer a retry.
+
+```quint
+pure def needsSignIn(w: Wallet): bool = w.custody == SignInRequired
 ```
 
 ### A change the agent confirms is taken as the wallet's new standing; any other answer reads the wallet again
@@ -160,12 +179,13 @@ pure def changed(w: Wallet, id: int, confirmed: bool, known: bool, custody: Cust
   else { state: concluded, out: List(ReadWallet({ ticket: concluded.standing.ticket })) }
 ```
 
-### The agent is asked to make or switch the wallet only by the owner's own action
+### Making requires Wallet to be open and the agent to confirm no wallet, and only the owner switches it
 
 ```quint
 pure def stepOnlyTheOwnerChangesTheWallet(before: Wallet, via: str, after: Wallet, out: List[Effect]): bool =
   out.every(e => match e {
-    | Make(m) => via == "make" and before.custody == NoWallet and before.canHold
+    | Make(m) => before.showing and after.custody == NoWallet and after.canHold and
+        (via == "make" or (via == "stood" and firstMaking(before)))
     | Switch(s) => via == "switchWallet"
     | _ => true })
 ```
@@ -196,6 +216,9 @@ pure def sometimesThisPhoneCannotHoldOne(w: Wallet): bool =
 pure def sometimesAChangeIsUnknown(w: Wallet): bool = w.changing.outcome == A::Unknown
 
 pure def sometimesTheKeysCannotBeOpened(w: Wallet): bool = w.standing.status == R::Loaded and w.custody == Unavailable
+pure val eval_witness_canMake = (
+  ("show", true), ("stood", 1, true, NoWallet, true, List()),
+  ("changed", 1, false, true, NoWallet, false, List()), ("stood", 2, true, NoWallet, true, List()), "make")
 ```
 
 ## Story: See what I hold

@@ -3,6 +3,7 @@ import { Effect } from "effect";
 import { afterEach, expect, it, vi } from "vitest";
 import { Machine as Library } from "../gen/app__photos.effect.vibe";
 import { Machine as Viewer } from "../gen/app__photos__viewer.effect.vibe";
+import { Machine as Trash } from "../gen/app__photos__trash.effect.vibe";
 import { Machine as Messages } from "../gen/app__messages.effect.vibe";
 import { Machine as Adding } from "../gen/app__inbox__adding.effect.vibe";
 import inbox from "../src/inbox/index.tsx";
@@ -10,10 +11,11 @@ import { Incoming } from "../src/inbox/adding.vibe";
 import { Machine as MessageComposer } from "../gen/app__messages__composer.effect.vibe";
 import { Drafts as MessageDrafts } from "../src/messages/composer.vibe";
 import photosArea from "../src/photos/index.tsx";
+import { photoAction as agentAsks } from "../src/photos/agent.vibe";
 import { headingOf } from "../src/runtime/dateHeading.ts";
-import { button, closeAll, drawn, fill, hardware, only, open, press, readInboxFirst, underAct, until } from "./alpha.tsx";
+import { button, closeAll, drawn, fill, hardware, later, only, open, press, readInboxFirst, underAct, until } from "./alpha.tsx";
 import { scene } from "./fakes/scene.ts";
-import type { FixturePicture } from "./fakes/photos.ts";
+import type { FixturePicture, PhotosScene } from "./fakes/photos.ts";
 
 underAct();
 afterEach(closeAll);
@@ -30,6 +32,37 @@ const photoAction = async (label: string, menuLabel = "Photo actions") => {
     item.click();
   });
 };
+
+type Phone = ReturnType<typeof scene>;
+
+/** Alpha on a phone that allows Photos every image, with `ready` done to its world first, and Photos open on the library: all three of its items listed when `whole`. */
+async function photosOpen(ready: (world: Phone) => void, whole = false) {
+  const world = { ...scene(), phone: true };
+  world.photos.access = { scope: "full", images: "full", videos: "denied" };
+  ready(world);
+  const { alpha } = await open(world, only("home", "view:Photos", "notice"));
+  await press("Photos");
+  const runtime = photosArea.runtime(alpha);
+  await until(alpha, runtime, Library, (state) => state.library.status === "Loaded");
+  if (whole) {
+    await press("Show more");
+    await until(alpha, runtime, Library, (state) => state.library.status === "Loaded" && state.rows.length === 3);
+  }
+  return { world, alpha, runtime };
+}
+
+/** The phone carrying out `operation` on each item still at the revision asked and `changes` takes, as `status`, and answering any other as stale. */
+function answering(world: Phone, operation: string, status: "favorited" | "restored", changes: (item: PhotosScene["rows"][number]) => boolean) {
+  world.photos.changeMany = ({ operation: asked, items }) => {
+    const outcomes = items.map(({ id, revision }) => {
+      const item = world.photos.rows.find((row) => row.id === id && (row.mutationRevision ?? row.revision) === revision);
+      if (item === undefined || asked !== operation || !changes(item)) return { id, status: "stale" as const };
+      item.mutationRevision = `${operation}-${id}`;
+      return { id, status, item };
+    });
+    return Promise.resolve({ status: outcomes.every((outcome) => outcome.status === status) ? "complete" : "partial", outcomes });
+  };
+}
 
 it("Allow Photos and browse the library (spec/app/photos/index.md, \"Story: Give Photos access\"; spec/app/photos/index.md, \"Story: Browse the library\"; spec/app/photos/index.md, \"Story: Select photos\"; spec/app/photos/viewer.md, \"Story: Look at a photo or video\"; spec/app/photos/viewer.md, \"Story: Edit a photo or trim a video\")", async () => {
   const world = { ...scene(), phone: true, now: 1795400000000 + 86_400_000 + 240_000 };
@@ -89,6 +122,116 @@ it("Allow Photos and browse the library (spec/app/photos/index.md, \"Story: Give
   expect([Boolean(button("Camera.jpg")), Boolean(button("Park.jpg")), world.photos.promptCount]).toEqual([true, false, 1]);
   await hardware("back");
   await until(alpha, runtime, Library, (state) => !state.visible);
+});
+
+it('Make an album beside the phone\'s own albums (spec/app/photos/albums.md, "Story: Keep albums")', async () => {
+  const { alpha, runtime } = await photosOpen((world) => {
+    world.photos.albums.push(...Array.from({ length: 23 }, (_, at) => ({ id: `album-${at + 1}`, name: `Trip ${at + 1}`, revision: "1", count: 0, memberIds: [] })));
+  });
+  await press("Albums");
+  // spec/app/photos/index.md, "The albums the owner made are among the albums listed"
+  await until(alpha, runtime, Library, (state) => state.tab === "Albums" && state.library.status === "Loaded" && state.made.length === 23 && state.albums.length > 23);
+  // spec/app/photos/albums.md, "Each change comes from its own dialog, or from the agent's album the owner confirmed: a new album or a new name has 1 to 80 characters, a new album is made only while fewer than 24 are kept, Delete and Rename change the album named, and Add and Remove carry photos"
+  await photoAction("New album", "Photos tools");
+  await fill("Album name", "Trip 1");
+  await press("Save");
+  // spec/app/photos/albums.md, "An album change ends as the phone answers it; a refused one leaves its dialog open as it was, and any other closes it": the phone refuses a name it has, and the dialog says nothing changed
+  await until(alpha, runtime, Library, (state) => state.shelf.write.outcome === "Refused" && state.shelf.dialog === "NewAlbum");
+  await drawn(() => expect(document.body.textContent).toContain("Couldn’t change the album. Nothing was changed."));
+  await fill("Album name", "Summer");
+  await press("Save");
+  await until(alpha, runtime, Library, (state) => state.shelf.write.outcome === "Confirmed" && state.shelf.dialog === "NoDialog" && state.library.status === "Loaded" && state.made.length === 24);
+  expect(document.body.textContent).not.toContain("Couldn’t change the album");
+  await photoAction("New album", "Photos tools");
+  await fill("Album name", "Autumn");
+  await drawn(() => expect(button("Save")?.disabled).toBe(true));
+});
+
+it('Favourite photos at once and hear of the one that changed since (spec/app/photos/changes.md, "Story: Change many photos at once")', async () => {
+  const { alpha, runtime } = await photosOpen((world) => {
+    const [changedSince] = world.photos.rows;
+    answering(world, "favorite", "favorited", (item) => {
+      if (item === changedSince) return false;
+      item.favorite = true;
+      return true;
+    });
+  }, true);
+  await photoAction("Select", "Photos tools");
+  await press("Select all");
+  await press("Favorite");
+  // spec/app/photos/changes.md, "A request ends as the phone answers it, item by item": the owner is told of the item left as it was
+  await until(alpha, runtime, Library, (state) => !state.selecting && state.job.done.length === 2 && state.job.stale.length === 1);
+  await drawn(() => expect(document.body.textContent).toContain("1 not changed: it changed since you chose it."));
+});
+
+it('Recover a photo, let a deletion expire, then delete forever (spec/app/photos/trash.md, "Story: See what I deleted"; spec/app/photos/trash.md, "Story: Recover photos"; spec/app/photos/trash.md, "Story: Delete photos forever")', async () => {
+  const { world, alpha, runtime } = await photosOpen((world) => {
+    for (const item of world.photos.rows) item.trashed = item.name !== "Camera.jpg";
+    answering(world, "restore", "restored", (item) => {
+      item.trashed = false;
+      return true;
+    });
+  });
+  await press("Albums");
+  // spec/app/photos/trash.md, "Opening Recently deleted reads it, only while Photos has access and never from the lock screen; closing it keeps nothing on screen"
+  await press("Recently deleted");
+  await until(alpha, runtime, Trash, (bin) => bin.open && bin.read.status === "Loaded" && bin.rows.length === 2);
+
+  // spec/app/photos/trash.md, "Recovering starts a run of exactly the selection, at the revision listed, while nothing else is changing and the list is the phone's last answer"
+  await photoAction("Select", "Photos tools");
+  await press("Park.jpg");
+  await press("Recover");
+  // spec/app/photos/trash.md, "The phone sends the recovery's requests one at a time; when the run is over Recently deleted is read again"
+  await until(alpha, runtime, Trash, (bin) => bin.job.done.length === 1 && bin.read.status === "Loaded" && bin.rows.length === 1);
+  expect(world.photos.rows.filter((item) => item.trashed === true).map((item) => item.name)).toEqual(["Original.jpg"]);
+
+  const deletingAll = async () => {
+    await photoAction("Select", "Photos tools");
+    await press("Select all");
+    await press("Delete");
+    await until(alpha, runtime, Trash, (bin) => bin.confirm.showing && bin.prepared.length === 1);
+  };
+  // spec/app/photos/trash.md, "Once prepared, \"Delete photos forever\" shows the owner what will go"
+  await deletingAll();
+  await drawn(() => expect(document.body.textContent).toContain("1 item"));
+  // spec/app/photos/trash.md, "A confirmation not given in time expires, and says to review the trash again": the phone's prepared deletion is cancelled with it
+  await later(alpha, 5 * 60_000 + 1);
+  await until(alpha, runtime, Trash, (bin) => bin.expired && bin.prepared.length === 0 && !bin.confirm.showing);
+  await drawn(() => expect([document.body.textContent?.includes("Confirmation expired"), world.photos.preparedTrash.size]).toEqual([true, 0]));
+
+  // spec/app/photos/trash.md, "The deletion is carried out once, only when the owner confirms it while nothing changed since it was shown"
+  await deletingAll();
+  await press("Delete forever");
+  await until(alpha, runtime, Trash, (bin) => bin.forever.outcome === "Confirmed" && bin.read.status === "Loaded" && bin.rows.length === 0);
+  expect([world.photos.rows.map((item) => item.name), world.photos.preparedTrash.size]).toEqual([["Park.jpg", "Camera.jpg"], 0]);
+  await drawn(() => expect(document.body.textContent).toContain("Trash empty"));
+});
+
+it('Let Alpha read my favourites, then favourite the photo it proposed once I confirm (spec/app/photos/agent.md, "Story: Let Alpha read my library"; spec/app/photos/agent.md, "Story: Let Alpha change my photos")', async () => {
+  const { world, alpha, runtime } = await photosOpen((world) => {
+    const [park] = world.photos.rows;
+    if (park !== undefined) park.favorite = true;
+    answering(world, "favorite", "favorited", (item) => {
+      item.favorite = true;
+      return true;
+    });
+  }, true);
+  const [park, , original] = world.photos.rows;
+  if (park === undefined || original === undefined) throw new Error("The scene has no Park.jpg or Original.jpg");
+
+  // spec/app/photos/agent.md, "The agent asks for a search by kind, favourites, dates or the Camera and Screenshots albums, or for one item, reading only identities, revisions, kinds, dates and sizes in pixels, never from the lock screen or without access": the favourite is read without its favourite flag
+  const found = await runtime.runPromise(agentAsks({ type: "photo_library_search", favorites: true, limit: 5 }));
+  expect(found).toEqual({ kind: "photo_library_search", scope: "full", items: [{ id: park.id, revision: park.revision, kind: "image", takenAt: park.date, width: 1, height: 1 }], more: false });
+
+  // spec/app/photos/agent.md, "The agent proposes a favourite, an unfavourite, a move to Recently deleted, a share of at most a hundred, or a new album, of items the owner is looking at, while no change runs; a proposal from an older read opens no review"
+  const proposed = await runtime.runPromise(agentAsks({ type: "photo_library_review", action: "favorite", items: [{ id: original.id, revision: original.revision }] }));
+  expect(proposed).toEqual({ kind: "photo_library_review", status: "review_opened", action: "favorite", count: 1 });
+  await drawn(() => expect(document.body.textContent).toContain("Favorite photos?"));
+  expect(original.favorite).toBeUndefined();
+  // spec/app/photos/agent.md, "The owner confirms the request shown, once; a change goes to Photos only while the library is at the revision proposed, and otherwise is stale"
+  await press("Confirm");
+  await until(alpha, runtime, Library, (state) => state.job.done.length === 1 && state.job.request.outcome === "Confirmed");
+  expect(original.favorite).toBe(true);
 });
 
 it('Use a photo in Messages from its still-open viewer (spec/app/photos/viewer.md, "Use in Messages offers the exact readable original of a permitted photo"; spec/app/messages/index.md, "A picture from Files is offered in a new recipient picker and can join only its chosen empty draft")', async () => {
@@ -229,7 +372,7 @@ it('Stops playing when a video ends even if currentTime rounds slightly short of
   world.photos.access = { scope: "full", images: "full", videos: "full" };
   world.photos.rows.unshift({
     id: "m:external_primary:v:9", name: "Clip.mp4", owned: true, kind: "video",
-    image: world.photos.rows[0]?.image ?? "", width: 1280, height: 720, size: 10_000,
+    image: "", width: 1280, height: 720, size: 10_000,
     date: 1795400500000, revision: "rev-video-9", duration: 5, path: "https://localhost/_alpha_video_/clip.mp4",
   });
   const { alpha } = await open(world, only("home", "view:Photos", "notice"));
@@ -240,6 +383,7 @@ it('Stops playing when a video ends even if currentTime rounds slightly short of
   await until(alpha, runtime, Viewer, (state) => state.read.status === "Loaded" && state.kind === "Clip" && state.duration === 50);
   const clip = document.querySelector("video");
   if (!clip) throw new Error("No video element");
+  expect(clip.getAttribute("poster")?.startsWith("data:image/png;base64,")).toBe(true);
   clip.play = () => Promise.resolve();
   clip.pause = () => {};
   await press("Play video");

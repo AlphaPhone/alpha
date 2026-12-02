@@ -1,0 +1,488 @@
+// @vitest-environment happy-dom
+// spec/app/shell/index.md, "Story: Move between Home and the apps"; spec/app/settings/preferences.md, "Story: Keep my preferences through a restart"; spec/app/platform/index.md, "Story: Reach the phone's native capabilities"; spec/app/control/overlay.md, "Story: Approve and stop Alpha in another app"
+import { execFileSync } from "node:child_process";
+import { resolve } from "node:path";
+import { build } from "vite";
+import { Effect, Layer, ManagedRuntime, Stream } from "effect";
+import * as HttpClient from "effect/http/HttpClient";
+import * as HttpClientResponse from "effect/http/HttpClientResponse";
+import * as KeyValueStore from "effect/persistence/KeyValueStore";
+import { TestClock } from "effect/testing";
+import { createRoot } from "react-dom/client";
+import { afterEach, describe, expect, it } from "vitest";
+import { mounts } from "../src/areas.ts";
+import { Machine, type Overlay } from "../gen/app__control__overlay.effect.vibe";
+import { ControlBanner } from "../src/control/ControlBanner.tsx";
+import { externalControl } from "../src/control/control.vibe";
+import { agentAt } from "../src/platform/agent.vibe";
+import {
+  type AlphaIntentDetail,
+  MAX_CONTEXT_SNAPSHOT_BYTES,
+  publishForegroundContext,
+  watchAppSurface,
+  watchOverlaySurface,
+} from "../src/platform/contextBridge.vibe";
+import {
+  SHARED_PREFERENCE_KEYS,
+  type SharedPreferenceChange,
+  isSharedPreferenceReadKey,
+  isSharedPreferenceWriteKey,
+  sharedStore,
+  subscribeSharedPreferences,
+} from "../src/platform/sharedStore.vibe";
+import { Device, phoneDevice } from "../src/platform/device.vibe";
+import { Install, install, timeOver, whole } from "../src/runtime/index.vibe";
+import {
+  SURFACE_VIEWS,
+  lockNameFor,
+  mountsFor,
+  needsLocalOcr,
+  parseSurface,
+  parseView,
+} from "../src/surface.ts";
+import { closeAll, drawn, underAct } from "./alpha.tsx";
+import { plugIn } from "./fakes/phone.ts";
+
+underAct();
+afterEach(closeAll);
+
+describe("Multi-surface parser, mount filtering, OCR gating, and lock scoping", () => {
+  it('opens the assigned view from a compiled standalone web bundle (spec/app/shell/index.md, "Story: Move between Home and the apps")', async () => {
+    const artifact = await build({
+      configFile: false,
+      logLevel: "silent",
+      define: {
+        "import.meta.env.VITE_ALPHA_SURFACE": JSON.stringify("app"),
+        "import.meta.env.VITE_ALPHA_VIEW": JSON.stringify("Clock"),
+      },
+      build: {
+        write: false,
+        lib: { entry: resolve("src/surface.ts"), formats: ["es"], fileName: "surface" },
+      },
+    });
+    const result = Array.isArray(artifact) ? artifact[0] : artifact;
+    if (!result || !("output" in result)) throw new Error("The surface build produced no output");
+    const script = result.output.find((chunk) => chunk.type === "chunk" && chunk.isEntry);
+    if (script?.type !== "chunk") throw new Error("The surface build produced no entry module");
+    const module = "data:text/javascript;base64," + Buffer.from(script.code).toString("base64");
+    const value = execFileSync(process.execPath, ["--input-type=module", "-e",
+      "const {currentSurface} = await import(process.argv[1]); process.stdout.write(JSON.stringify(currentSurface()))", module], { encoding: "utf8" });
+    expect(JSON.parse(value)).toEqual({ mode: "app", view: "Clock" });
+  });
+  // spec/app/shell/index.md, "Story: Move between Home and the apps"
+  it('resolves monolith, overlay, and app surfaces with scoped locks and lean mount filtering (spec/app/shell/index.md, "Story: Move between Home and the apps")', () => {
+    const monolith = parseSurface({});
+    expect(monolith).toEqual({ mode: "monolith" });
+    expect(lockNameFor(monolith)).toBe("alpha.page");
+    expect(needsLocalOcr(monolith)).toBe(true);
+    expect(mountsFor(monolith, mounts)).toBe(mounts);
+
+    const overlay = parseSurface({ envSurface: "overlay" });
+    expect(overlay).toEqual({ mode: "overlay" });
+    expect(lockNameFor(overlay)).toBe("alpha.page:overlay");
+    expect(needsLocalOcr(overlay)).toBe(false);
+    const overlayPlaces = mountsFor(overlay, mounts).map((entry) => entry.at);
+    expect(overlayPlaces.every((place) => place === "assistant" || place === "assistant/calendar" || place === "overlay" || place === "notice")).toBe(true);
+    expect(overlayPlaces).toContain("assistant");
+    expect(overlayPlaces).toContain("notice");
+    expect(overlayPlaces).not.toContain("home");
+
+    const notes = parseSurface({ envSurface: "app", envView: "notes" });
+    expect(notes).toEqual({ mode: "app", view: "Notes" });
+    expect(lockNameFor(notes)).toBe("alpha.page:app:Notes");
+    expect(needsLocalOcr(notes)).toBe(false);
+    const notesPlaces = mountsFor(notes, mounts).map((entry) => entry.at);
+    expect(notesPlaces.every((place) => place === "view:Notes" || place === "overlay" || place === "notice")).toBe(true);
+    expect(notesPlaces).toContain("view:Notes");
+    expect(notesPlaces).toContain("overlay");
+    expect(notesPlaces).toContain("notice");
+    expect(notesPlaces).not.toContain("home");
+
+    const phone = parseSurface({ search: "?surface=app&view=Phone" });
+    expect(phone).toEqual({ mode: "app", view: "Phone" });
+    expect(mountsFor(phone, mounts).map((entry) => entry.at)).toContain("phone/stage");
+    expect(mountsFor(phone, mounts).map((entry) => entry.at)).toContain("view:Phone");
+    expect(mountsFor(phone, mounts).map((entry) => entry.at)).not.toContain("view:Messages");
+
+    const settings = parseSurface({ search: "?surface=app&view=Settings" });
+    const settingsPlaces = mountsFor(settings, mounts).map((entry) => entry.at);
+    expect(settingsPlaces).toContain("view:Settings");
+    expect(settingsPlaces.some((place) => place.startsWith("settings/"))).toBe(true);
+
+    expect(parseSurface({ search: "?surface=overlay" })).toEqual({ mode: "overlay" });
+    expect(parseSurface({ envSurface: "overlay", search: "?surface=app&view=Notes" })).toEqual({ mode: "overlay" });
+    expect(parseSurface({ search: "?surface=app&view=NotARealView" })).toEqual({ mode: "monolith" });
+    expect(parseView("  calendar ")).toBe("Calendar");
+    expect(parseView("unknown")).toBeUndefined();
+
+    for (const view of SURFACE_VIEWS) {
+      const expectedOcr = view === "Camera" || view === "Files";
+      expect(needsLocalOcr({ mode: "app", view })).toBe(expectedOcr);
+    }
+  });
+});
+
+describe("Shared preference store split routing", () => {
+  // spec/app/settings/preferences.md, "Story: Keep my preferences through a restart"
+  it('routes allowlisted shared keys to AlphaPreferences while isolating app-private keys locally (spec/app/settings/preferences.md, "Story: Keep my preferences through a restart")', async () => {
+    expect(SHARED_PREFERENCE_KEYS.every((key) => isSharedPreferenceReadKey(key) && isSharedPreferenceWriteKey(key))).toBe(true);
+    expect(SHARED_PREFERENCE_KEYS).toContain("alpha.aiMode");
+    expect(SHARED_PREFERENCE_KEYS).toContain("alpha.localModel");
+    expect(isSharedPreferenceReadKey("alpha.appearance.v1")).toBe(true);
+    expect(isSharedPreferenceWriteKey("alpha.appearance.v1")).toBe(false);
+    expect(isSharedPreferenceReadKey("notes.draft.1")).toBe(false);
+
+    const localOnly = await Effect.runPromise(
+      Effect.gen(function* () {
+        const store = yield* KeyValueStore.KeyValueStore;
+        yield* store.set("alpha.appearance", "dark");
+        yield* store.set("notes.draft", "hello");
+        return {
+          appearance: yield* store.get("alpha.appearance"),
+          draft: yield* store.get("notes.draft"),
+        };
+      }).pipe(Effect.provide(sharedStore(KeyValueStore.layerMemory))),
+    );
+    expect(localOnly).toEqual({ appearance: "dark", draft: "hello" });
+
+    const remoteData = new Map<string, string>([["alpha.appearance.v1", "light"]]);
+    const remoteCalls: string[] = [];
+    let reachable = true;
+    let emitPrefChange: ((event: string, data: unknown) => void) | undefined;
+    const unplug = plugIn({
+      AlphaPreferences: (emit) => {
+        emitPrefChange = emit;
+        return {
+          get: (options: { readonly key: string }) => {
+            remoteCalls.push(`get:${options.key}`);
+            if (!reachable) return Promise.reject(new Error("AlphaPreferences unavailable"));
+            const value = remoteData.get(options.key);
+            return Promise.resolve({ found: value !== undefined, value: value ?? null });
+          },
+          set: (options: { readonly key: string; readonly value: string }) => {
+            remoteCalls.push(`set:${options.key}`);
+            if (reachable) remoteData.set(options.key, options.value);
+            return Promise.resolve({ ok: reachable });
+          },
+          remove: (options: { readonly key: string }) => {
+            remoteCalls.push(`remove:${options.key}`);
+            if (reachable) remoteData.delete(options.key);
+            return Promise.resolve({ ok: reachable });
+          },
+          snapshot: () => {
+            remoteCalls.push("snapshot");
+            return Promise.resolve({ values: Object.fromEntries(remoteData.entries()) });
+          },
+        };
+      },
+    });
+
+    try {
+      const result = await Effect.runPromise(
+        Effect.gen(function* () {
+          const store = yield* KeyValueStore.KeyValueStore;
+          yield* store.set("alpha.appearance", "dark");
+          yield* store.set("alpha.textScale", "115");
+          yield* store.set("alpha.aiMode", "local");
+          yield* store.set("alpha.localModel", "gemma-4-e2b-it-q4");
+          yield* store.set("app.private.draft", "secret-note");
+          const migration = yield* store.get("alpha.appearance.v1");
+          const scaleBytes = yield* store.getUint8Array("alpha.textScale");
+          const aiMode = yield* store.get("alpha.aiMode");
+          const localModel = yield* store.get("alpha.localModel");
+          const keysBeforeClear = yield* store.keys;
+          yield* store.clear;
+          const afterClearPrivate = yield* store.get("app.private.draft");
+          const afterClearShared = yield* store.get("alpha.appearance");
+          yield* store.remove("alpha.textScale");
+          const afterRemoveScale = yield* store.get("alpha.textScale");
+          return {
+            migration,
+            scaleText: scaleBytes === undefined ? undefined : new TextDecoder().decode(scaleBytes),
+            aiMode,
+            localModel,
+            keysBeforeClear: [...keysBeforeClear].sort(),
+            afterClearPrivate,
+            afterClearShared,
+            afterRemoveScale,
+          };
+        }).pipe(Effect.provide(sharedStore(KeyValueStore.layerMemory))),
+      );
+
+      expect(result.migration).toBe("light");
+      expect(result.scaleText).toBe("115");
+      expect(result.aiMode).toBe("local");
+      expect(result.localModel).toBe("gemma-4-e2b-it-q4");
+      expect(result.keysBeforeClear).toEqual([
+        "alpha.aiMode",
+        "alpha.appearance",
+        "alpha.appearance.v1",
+        "alpha.localModel",
+        "alpha.textScale",
+        "app.private.draft",
+      ]);
+      expect(result.afterClearPrivate).toBeUndefined();
+      expect(result.afterClearShared).toBe("dark");
+      expect(result.afterRemoveScale).toBeUndefined();
+      expect(remoteData.has("app.private.draft")).toBe(false);
+      expect(remoteData.get("alpha.aiMode")).toBe("local");
+      expect(remoteData.get("alpha.localModel")).toBe("gemma-4-e2b-it-q4");
+      expect(remoteCalls).toContain("set:alpha.appearance");
+      expect(remoteCalls).toContain("set:alpha.aiMode");
+      expect(remoteCalls).toContain("set:alpha.localModel");
+      expect(remoteCalls).toContain("remove:alpha.textScale");
+      expect(remoteCalls.some((call) => call.includes("app.private.draft"))).toBe(false);
+
+      const heard: SharedPreferenceChange[] = [];
+      const stopSub = subscribeSharedPreferences((change) => { heard.push(change); });
+      await Promise.resolve();
+      emitPrefChange?.("changed", { key: "alpha.appearance", value: "light" });
+      expect(heard).toEqual([{ key: "alpha.appearance", value: "light" }]);
+      stopSub();
+
+      // spec/app/settings/preferences.md, "The size shown is the one the phone says it applied; when it cannot say, Alpha says so and reads the size again"; spec/kit/attempt.md, "A retry keeps the number of the attempt it retries": an unreachable phone keeps no size and its install name is never written over.
+      remoteData.set("alpha.install", "kept-install");
+      reachable = false;
+      remoteCalls.length = 0;
+      const unreachable = await Effect.runPromise(
+        Effect.gen(function* () {
+          const store = yield* KeyValueStore.KeyValueStore;
+          const device = yield* Device;
+          return {
+            kept: yield* device.setTextScale(120),
+            read: yield* Effect.exit(store.get("alpha.appearance")),
+            install: yield* Install,
+          };
+        }).pipe(Effect.provide(Layer.mergeAll(phoneDevice, install).pipe(Layer.provideMerge(sharedStore(KeyValueStore.layerMemory))))),
+      );
+      expect([unreachable.kept, unreachable.read._tag, unreachable.install.id === "kept-install"]).toEqual([false, "Failure", false]);
+      expect(remoteData.get("alpha.install")).toBe("kept-install");
+      expect(remoteCalls).not.toContain("set:alpha.install");
+    } finally {
+      unplug();
+    }
+  });
+});
+
+describe("Context bridge and system overlay touch passthrough", () => {
+  // spec/app/platform/index.md, "Story: Reach the phone's native capabilities"
+  it('publishes bounded app context, handles alpha-intent deep links, and reports overlay touch regions (spec/app/platform/index.md, "Story: Reach the phone\'s native capabilities")', async () => {
+    const published: Array<Record<string, unknown>> = [];
+    const cleared: Array<Record<string, unknown>> = [];
+    const replies: Array<Record<string, unknown>> = [];
+    const unplug = plugIn({
+      AlphaContext: () => ({
+        publish: (opts: Record<string, unknown>) => {
+          published.push(opts);
+          return Promise.resolve({ published: true });
+        },
+        clear: (opts: Record<string, unknown>) => {
+          cleared.push(opts);
+          return Promise.resolve({ cleared: true });
+        },
+        getActive: () => Promise.resolve({ active: null }),
+        replyAction: (opts: Record<string, unknown>) => {
+          replies.push(opts);
+          return Promise.resolve({ delivered: true });
+        },
+      }),
+    });
+
+    try {
+      const small = JSON.stringify({ view: "Notes", count: 2 });
+      const smallOk = await Effect.runPromise(publishForegroundContext({
+        view: "Notes",
+        route: "/notes",
+        snapshotJson: small,
+        sensitive: false,
+        leaseMs: 10_000,
+      }));
+      expect(smallOk).toBe(true);
+      expect(published[0]?.snapshot).toBe(small);
+
+      const oversized = JSON.stringify({ payload: "x".repeat(MAX_CONTEXT_SNAPSHOT_BYTES + 2_048) });
+      const largeOk = await Effect.runPromise(publishForegroundContext({
+        view: "Notes",
+        route: "/notes",
+        snapshotJson: oversized,
+        sensitive: false,
+        leaseMs: 10_000,
+      }));
+      expect(largeOk).toBe(true);
+      const bounded = typeof published[1]?.snapshot === "string" ? published[1].snapshot : "";
+      expect(new TextEncoder().encode(bounded).length).toBeLessThanOrEqual(MAX_CONTEXT_SNAPSHOT_BYTES);
+      expect(JSON.parse(bounded)).toMatchObject({ truncated: true });
+
+      const flushMicrotasks = async () => {
+        for (let step = 0; step < 6; step += 1) await Promise.resolve();
+      };
+      const received: AlphaIntentDetail[] = [];
+      const stopApp = watchAppSurface("Notes", (detail) => { received.push(detail); });
+      await flushMicrotasks();
+      expect(published.length).toBeGreaterThanOrEqual(3);
+      expect(published[2]).toMatchObject({ view: "Notes", sensitive: false });
+
+      window.dispatchEvent(new CustomEvent("alpha-intent", {
+        detail: { uri: "alpha://notes/open?id=7", claimId: "claim-42", ticket: 9, nonce: "n-1", payloadJson: '{"id":"7"}' },
+      }));
+      window.dispatchEvent(new CustomEvent("alpha-intent", { detail: { uri: "" } }));
+      await flushMicrotasks();
+
+      expect(received).toEqual([
+        { uri: "alpha://notes/open?id=7", claimId: "claim-42", ticket: 9, nonce: "n-1", payloadJson: '{"id":"7"}' },
+      ]);
+      expect(replies).toContainEqual({
+        claimId: "claim-42",
+        switched: true,
+        result: JSON.stringify({ view: "Notes", uri: "alpha://notes/open?id=7" }),
+        errorCode: "",
+      });
+
+      stopApp();
+      await flushMicrotasks();
+      expect(cleared).toContainEqual({ view: "Notes" });
+    } finally {
+      unplug();
+    }
+
+    const regionUpdates: Array<{ readonly rectsJson: string; readonly density: number }> = [];
+    const focusUpdates: boolean[] = [];
+    const host = globalThis as {
+      AlphaOverlayNative?: {
+        setTouchableRegions(rectsJson: string, density: number): void;
+        setFocusable(focusable: boolean): void;
+        dismiss(): void;
+        openAppIntent(uri: string, claimId: string, payloadJson: string): boolean;
+      };
+    };
+    const previousBridge = host.AlphaOverlayNative;
+    host.AlphaOverlayNative = {
+      setTouchableRegions: (rectsJson, density) => { regionUpdates.push({ rectsJson, density }); },
+      setFocusable: (focusable) => { focusUpdates.push(focusable); },
+      dismiss: () => undefined,
+      openAppIntent: () => true,
+    };
+
+    const root = document.body.appendChild(document.createElement("main"));
+    const bar = root.appendChild(document.createElement("div"));
+    bar.dataset.alphaDetent = "bar";
+    bar.getBoundingClientRect = () => new DOMRect(0, 700, 412, 88);
+
+    try {
+      const stopOverlay = watchOverlaySurface(root);
+      expect(regionUpdates.length).toBe(1);
+      expect(JSON.parse(regionUpdates[0]?.rectsJson ?? "[]")).toEqual([{ left: 0, top: 700, right: 412, bottom: 788 }]);
+      expect(focusUpdates).toEqual([false]);
+
+      bar.dataset.alphaTyping = "";
+      window.dispatchEvent(new Event("resize"));
+      expect(focusUpdates).toEqual([false, true]);
+
+      delete bar.dataset.alphaTyping;
+      window.dispatchEvent(new Event("resize"));
+      expect(focusUpdates).toEqual([false, true, false]);
+
+      bar.dataset.alphaDetent = "typing";
+      window.dispatchEvent(new Event("resize"));
+      expect(focusUpdates).toEqual([false, true, false, true]);
+      stopOverlay();
+    } finally {
+      root.remove();
+      if (previousBridge === undefined) delete host.AlphaOverlayNative;
+      else host.AlphaOverlayNative = previousBridge;
+    }
+  });
+});
+
+describe('Overlay external control banner (spec/app/control/overlay.md, "Story: Approve and stop Alpha in another app")', () => {
+  // spec/app/control/overlay.md, "Stop is offered while a lease is active or an operation is under way, and asks the agent to stop, once at a time"
+  it("stays hidden when idle, offers the agent's asking, shows Alpha acting, and stops on the owner's tap", async () => {
+    const stopReasons: string[] = [];
+    let lease = { leaseId: 0, packageName: "", maxOps: 0, usedOps: 0, expiresAtMs: 0, status: "LeaseInactive" };
+    let pending: { readonly opId: number } | null = null;
+    let leaseRequest: { readonly packageName: string; readonly requestedOp: string; readonly requestedAt: number } | null = null;
+    const statePayload = () => ({ tier: "TierAccessibility", lease, pending, leaseRequest, lastResult: "done", killed: false });
+    const http = Layer.succeed(HttpClient.HttpClient, HttpClient.make((request) => Effect.sync(() => {
+      const pathname = new URL(request.url, "http://agent.test").pathname;
+      const body = request.body._tag === "Uint8Array"
+        ? JSON.parse(new TextDecoder().decode(request.body.body)) as Record<string, unknown>
+        : {};
+      const reply = (payload: unknown, status = 200) => HttpClientResponse.fromWeb(
+        request,
+        new Response(JSON.stringify(payload), { status, headers: { "content-type": "application/json" } }),
+      );
+      if (pathname === "/api/health") return reply({ ready: true });
+      if (pathname === "/api/alpha/control/state") return reply(statePayload());
+      if (pathname === "/api/alpha/control/lease") {
+        if (leaseRequest === null || body.packageName !== leaseRequest.packageName || body.requestedAt !== leaseRequest.requestedAt) {
+          return reply({ error: "LEASE_REQUEST_CHANGED" }, 409);
+        }
+        lease = { leaseId: 1, packageName: String(body.packageName), maxOps: Number(body.maxOps), usedOps: 0, expiresAtMs: 61_000, status: "LeaseActive" };
+        leaseRequest = null;
+        return reply({ lease });
+      }
+      if (pathname === "/api/alpha/control/stop") {
+        stopReasons.push(String(body.reason));
+        lease = { ...lease, status: "LeaseRevoked" };
+        pending = null;
+        return reply(statePayload());
+      }
+      return reply({ error: "not_found" }, 404);
+    })));
+
+    const clock = Layer.provideMerge(Layer.effectDiscard(TestClock.setTime(1_000)), TestClock.layer());
+    const base = Layer.mergeAll(
+      KeyValueStore.layerMemory,
+      Layer.provide(install, KeyValueStore.layerMemory),
+      Layer.provide(timeOver(Stream.empty), Layer.merge(KeyValueStore.layerMemory, clock)),
+      Layer.provide(agentAt("http://agent.test"), http),
+      clock,
+    );
+    const runtime = ManagedRuntime.make(Layer.provideMerge(whole(externalControl), base));
+    const host = document.body.appendChild(document.createElement("div"));
+    const root = createRoot(host);
+    const settled = (done: (state: Overlay) => boolean) => drawn(() => runtime.runPromise(
+      Effect.flatMap(Machine, (machine) => Stream.runHead(Stream.filter(machine.changes, (state) => state.control.status !== "Loading" && done(state)))),
+    ));
+    const polled = async (done: (state: Overlay) => boolean) => {
+      await settled(() => true);
+      await drawn(() => runtime.runPromise(TestClock.adjust(1_600)));
+      await settled(done);
+    };
+    const button = (label: string) => Array.from(host.querySelectorAll("button")).find((each) => each.textContent === label);
+
+    try {
+      await drawn(() => root.render(<ControlBanner runtime={runtime} />));
+      await polled((state) => state.control.status === "Loaded");
+      expect(host.querySelector("[data-alpha-control-banner], [data-alpha-control-lease-request]")).toBeNull();
+
+      leaseRequest = { packageName: "com.android.chrome", requestedOp: "ui_click", requestedAt: 1_000 };
+      await polled((state) => state.shown.asked === "com.android.chrome");
+      leaseRequest = { packageName: "org.mozilla.firefox", requestedOp: "ui_click", requestedAt: 2_000 };
+      await drawn(() => button("Approve")?.click());
+      await settled((state) => state.grant.outcome === "Refused" && state.shown.asked === "org.mozilla.firefox");
+      expect(host.querySelector("[data-alpha-control-lease-request]")?.textContent).toContain("Alpha could not start in com.android.chrome");
+      expect(host.querySelector("[data-alpha-control-lease-request]")?.textContent).toContain("Allow Alpha in org.mozilla.firefox");
+
+      await drawn(() => button("Approve")?.click());
+      await settled((state) => state.grant.outcome === "Confirmed");
+      expect(host.querySelector("[data-alpha-control-banner]")?.textContent).toContain("Alpha control active in org.mozilla.firefox");
+      expect(host.querySelector("[data-alpha-control-banner]")?.textContent).toContain("0/6");
+
+      lease = { ...lease, usedOps: 1 };
+      pending = { opId: 1 };
+      await polled((state) => state.shown.acting);
+      expect(host.querySelector("[data-alpha-control-banner]")?.textContent).toContain("Alpha acting in org.mozilla.firefox");
+      expect(host.querySelector("[data-alpha-control-banner]")?.textContent).toContain("1/6");
+
+      await drawn(() => button("Stop")?.click());
+      await settled((state) => state.stopping.outcome === "Confirmed");
+      expect(host.querySelector("[data-alpha-control-banner]")).toBeNull();
+      expect(stopReasons).toEqual(["kill_switch"]);
+    } finally {
+      await drawn(() => root.unmount());
+      host.remove();
+      await runtime.dispose();
+    }
+  });
+});

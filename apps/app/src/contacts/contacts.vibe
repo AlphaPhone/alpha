@@ -4,9 +4,10 @@ import * as Contacts from "../../gen/app__contacts.effect.vibe"
 import type { Change, Effect as Out, Event, Sheet } from "../../gen/app__contacts.effect.vibe"
 import type { Machine as PhoneMachine } from "../../gen/app__phone.effect.vibe"
 import { Machine as Shell, showing } from "../../gen/app__shell.effect.vibe"
+import * as Comms from "../../gen/app__phone__comms.effect.vibe"
 import { SystemSettings } from "../platform/index.vibe"
 import { type Telephony, type TelephonyAbsent, TelephonyRefused, readAddressBook, telephony } from "../platform/index.vibe"
-import { type Due, type Job, answer, applying, due, externalStore, reacting, run, together, untimed } from "../runtime/index.vibe"
+import { type Job, answer, applying, contained, externalStore, hearing, reacting, run, together } from "../runtime/index.vibe"
 import { Time } from "../runtime/index.vibe"
 import { type Dialer, dialing, grantOf } from "../comms/index.vibe"
 import { Callers } from "../comms/index.vibe"
@@ -21,7 +22,7 @@ export interface Form {
   readonly notes: string
 }
 
-/** What Contacts counts, kept beside it: the rows listed, the search, the open contact as the phone holds it, the form, and the number to reach. */
+/** What Contacts counts, kept beside it: the rows listed, any Alpha filter query, the open contact as the phone holds it, the form, and the number to reach. */
 export interface Book {
   readonly rows: ReadonlyArray<AddressBookContact>
   readonly next: ContactCursor | undefined
@@ -37,14 +38,12 @@ export interface Book {
     readonly number: string
   } | undefined
   readonly problem: ContactDraftProblem | "stale" | "not-found" | undefined
-  /** Who narrowed the list to `sought`: a filter Alpha applied shows as a chip the owner can clear. */
-  readonly filteredBy: "Owner" | "Alpha"
   readonly refusedWrite: number | undefined
 }
 
 export const blankForm: Form = { givenName: "", familyName: "", phones: [""], emails: [""], notes: "" }
 
-const empty: Book = { rows: [], next: undefined, sought: "", card: undefined, editBase: undefined, form: blankForm, reach: undefined, problem: undefined, filteredBy: "Owner", refusedWrite: undefined }
+const empty: Book = { rows: [], next: undefined, sought: "", card: undefined, editBase: undefined, form: blankForm, reach: undefined, problem: undefined, refusedWrite: undefined }
 
 /** The contacts behind Contacts' counts. */
 export service Rows {
@@ -276,7 +275,25 @@ effect function editor(fresh: boolean): void!!(Telephony | Rows | Contacts.Machi
   if (row !== undefined) try ignore(telephony("edit", (c) => c.contacts.edit(row)))
 }
 
-function carry(fx: Out): Job<Event, Telephony | Rows | Contacts.Machine | SystemSettings | Dialer | PhoneMachine | Shell | Callers | Time, []> {
+// spec/app/contacts/index.md, "A contact named by Messages opens on its card, and closing what Messages brought hands back to it"
+effect function handBack(): void!!(Shell | Callers | Comms.Machine) {
+  const shell = try Shell
+  const start = try shell.get()
+  if (!showing(start, "Contacts") || start.trail.at(-2) !== "Messages") return
+  if (start.assistant === "Typing" && !(try contained(shell.send({ type: "goBack" }, (where) => where.route === start.route && where.assistant === "Typing"), "leaving typing for Messages"))) return
+  const before = try shell.get()
+  if (!showing(before, "Contacts") || before.assistant === "Typing") return
+  const staged = before.assistant === "Sheet" || before.assistant === "Full"
+  if (staged) {
+    const comms = try Comms.Machine
+    const onMessages = (state: Comms.Comms) => state.stage.at(-1)?.app === "MessagesApp"
+    if (onMessages(try comms.get())) try contained(comms.send({ type: "stageReturned" }, "Owner", onMessages), "returning the stage to Messages")
+  }
+  const back = staged ? { type: "returnCommsView", previous: "Messages" } as const : { type: "goBack" } as const
+  if (try contained(shell.send(back, (where) => where.route === before.route), "handing back to Messages")) try (try Callers).returned(before.route + 1)
+}
+
+function carry(fx: Out): Job<Event, Telephony | Rows | Contacts.Machine | SystemSettings | Dialer | PhoneMachine | Shell | Callers | Time | Comms.Machine, []> {
   return match (fx) {
     when { tag: "Fetch", let source, let ticket, let further }: source === "Listing"
       ? answer("list", listed(ticket, further), { type: "listed", ticket, ok: false, grant: "Unasked", count: 0, further: false, editable: false })
@@ -290,30 +307,43 @@ function carry(fx: Out): Job<Event, Telephony | Rows | Contacts.Machine | System
     when { tag: "Settings" }: run("settings", effect { try (try SystemSettings).open("AppPermissions", "") });
     when { tag: "Open", let app }: run("reach", reached(app));
     when { tag: "Editor", let fresh }: run("editor", editor(fresh));
+    when { tag: "Return" }: run("return", handBack());
     when { tag: "Write", let id, let change, let contact }: answer(`write ${id}`, written(id, change, contact), { type: "writeLost" });
   }
 }
 
-// spec/app/contacts/index.md, "Changing the filter chip starts a new list at once, and searching once typing pauses"
-function timers(state: Contacts.Contacts): ReadonlyArray<Due<Event, []>> {
-  return Contacts.searchWaits(state) ? [due<Event, []>("search", state.listWait.at, { type: "searchDue", now: untimed })] : []
-}
-
-const machine = reacting(Contacts, { carry, timers })
+const machine = reacting(Contacts, { carry })
 
 const shown = visiting(on("Contacts"), Contacts.Machine, (showing): Event => (showing ? { type: "show" } : { type: "leave" }))
 
 const forget = applying(Contacts.Machine, (state) => ({
   list: !state.front || state.list.status === "Failed",
+  sought: !state.sought,
   card: !state.opened && !(Contacts.pending(state) && state.change === "Remove"),
   form: state.form === "Shut",
-}), effect ({ list, card, form }) => {
+}), effect ({ list, sought, card, form }) => {
   try (try Rows).set({
     ...(list ? { rows: [], next: undefined } : {}),
+    ...(sought ? { sought: "" } : {}),
     ...(card ? { card: undefined, reach: undefined } : {}),
     ...(form ? { form: blankForm, editBase: undefined, problem: undefined, refusedWrite: undefined } : {}),
   })
 })
 
+const liveRefresh = hearing(
+  Stream.unwrap(effect {
+    const contacts = try Contacts.Machine
+    const idle = (s: Contacts.Contacts) =>
+      s.front && !s.opened && s.form === "Shut" && !s.sought && !Contacts.uncertain(s) && s.list.status === "Loaded" && Contacts.canRefresh(s)
+    const periodic = Stream.switchMap(
+      Stream.changes(Stream.map(contacts.changes, (s) => s.front && !s.opened && s.form === "Shut" && !s.sought && !Contacts.uncertain(s) && Contacts.canRefresh(s))),
+      (active) => active ? Stream.fromSchedule(Schedule.spaced("60 seconds")) : Stream.empty,
+    )
+    return Stream.filterEffect(periodic, () => Effect.map(contacts.get(), idle))
+  }),
+  Contacts.Machine,
+  (): Event => ({ type: "refresh" }),
+)
+
 /** Contacts: resident, so that a form the owner was filling in waits while Contacts is not showing; it reads only while its view is in front. */
-export const contacts = together(machine, rows, shown, forget)
+export const contacts = together(machine, rows, shown, forget, liveRefresh)

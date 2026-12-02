@@ -25,7 +25,7 @@ import inbox from "../src/inbox/index.tsx";
 import { Offers } from "../src/inbox/suggestion.vibe";
 import { say } from "../src/notices/toasts.vibe";
 import { TabHost } from "../src/platform/browser.vibe";
-import { button, closeAll, drawn, fill, hardware, later, only, open, press, pressOnTop, readInboxFirst, typeInto, underAct, until } from "./alpha.tsx";
+import { button, closeAll, drawn, fill, hardware, later, only, open, pick, press, pressOnTop, readInboxFirst, typeInto, underAct, until } from "./alpha.tsx";
 import { memoryIndexedDB } from "./fakes/indexeddb.ts";
 import { scene } from "./fakes/scene.ts";
 import { askedPage, textReview } from "./fakes/text-review.ts";
@@ -142,7 +142,9 @@ const go = (text: string, kind: "normal" | "private" = "normal") => drawn(async 
   if (kind === "private") {
     await press("Menu");
     await pressOnTop("New private tab");
-  } else await press(button("Search or type address") ? "Search or type address" : /^Edit address/);
+  } else if (!document.querySelector('input[aria-label="Address"]')) {
+    await press(/^Edit address/);
+  }
   await fill("Address", text);
   const form = document.querySelector<HTMLFormElement>("form[role=search]");
   if (!form) throw new Error("no address field");
@@ -181,19 +183,8 @@ function layOutNativePage(rectangle: DOMRect | ((node: HTMLElement) => DOMRect |
 /** The time range history clears over, picked from the Select's list by the keyboard, as a person can. */
 const historyRange = async (label: string) => {
   const trigger = document.querySelector<HTMLButtonElement>("#alpha-history-range");
-  if (!trigger) throw new Error("no time range for clearing history");
-  await drawn(() => {
-    trigger.focus();
-    trigger.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
-  });
-  await vi.waitFor(() => expect(document.querySelector("[role=listbox]")).not.toBeNull());
-  const option = [...document.querySelectorAll<HTMLElement>("[role=option]")].find((one) => one.textContent === label);
-  if (!option) throw new Error(`no time range ${label}`);
-  await drawn(() => {
-    option.focus();
-    option.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
-  });
-  await vi.waitFor(() => expect([document.querySelector("[role=listbox]"), trigger.textContent]).toEqual([null, label]));
+  await pick(trigger, label);
+  await vi.waitFor(() => expect(trigger?.textContent).toBe(label));
 };
 
 /** The Clear history button under the time range, not the trash button that opens it. */
@@ -241,7 +232,7 @@ describe("The Browser on a phone", () => {
     const { alpha, runtime, world } = await openHydratedPhoneBrowser();
     // spec/app/browser/address.md, "A tab with no page says \"Search or address\" in its bar, a private tab as a normal one, and only the private mark tells them apart"
     expect(button(/^Edit address/)?.textContent).toBe("Edit addressSearch or address");
-    await press("Search or type address");
+    await press(/^Edit address/);
     await until(alpha, runtime, Library, (s) => s.read.status === "Loaded");
     const suggestions = () => document.querySelector("[aria-label='Address suggestions']");
     expect(suggestions()?.textContent).toContain("/on-device-agents");
@@ -334,14 +325,27 @@ describe("The Browser on a phone", () => {
     const { alpha, runtime, world } = await onBrowser();
     // spec/app/browser/index.md, "A launch reads the saved session, and may ask again after a failed read"
     await until(alpha, runtime, Tabs, (s) => s.hydrated);
-    expect([world.browser.calls.includes("browsingState"), Boolean(button("Search or type address"))]).toEqual([true, true]);
+    const startSearch = () => document.querySelector<HTMLInputElement>('input[aria-label="Search Google or type a URL"]');
+    expect([
+      world.browser.calls.includes("browsingState"),
+      Boolean(document.querySelector('[role="img"][aria-label="Google"]')),
+      Boolean(startSearch()),
+    ]).toEqual([true, true, true]);
 
     // spec/app/browser/address.md, "Submitting text opens it, searches for it or says why not, and blank text is not submitted"
     const history = [...world.browser.tabs.values()].map((one) => [...one.history]);
+    await fill("Search Google or type a URL", "https://owner:example@private.example");
+    await drawn(() => { startSearch()?.form?.requestSubmit(); });
+    expect(document.querySelector("[role='alert']")?.textContent).toContain("Remove the username or password from this address.");
+    expect([...world.browser.tabs.values()].map((one) => one.history)).toEqual(history);
+    await press("Clear search");
+    expect(document.querySelector("[role='alert']")).toBeNull();
+
     await go("https://owner:example@private.example");
     expect(document.querySelector("[role='alert']")?.textContent).toContain("Remove the username or password from this address.");
     expect([...world.browser.tabs.values()].map((one) => one.history)).toEqual(history);
     await press("Cancel editing");
+    expect(document.querySelector("[role='alert']")).toBeNull();
     // spec/app/browser/address.md, "Only the latest load of the page commits it or fails it"; spec/app/browser/address.md, "The secure mark shows only on a page that committed over HTTPS"; spec/app/browser/address.md, "The secure mark is drawn only in the phone's own Browser, beside a page that committed over HTTPS"
     const { tab, page } = await goSecure(alpha, runtime, "news.example/on-device-agents");
     expect([...world.browser.tabs.values()].map((one) => one.history)).toEqual([["https://news.example/on-device-agents"]]);
@@ -359,7 +363,7 @@ describe("The Browser on a phone", () => {
     await until(alpha, runtime, Share, (s) => s.notice === "Copied");
     expect(world.settings.copied).toEqual(["https://news.example/on-device-agents"]);
 
-    // spec/app/browser/site.md, "Clearing a site's data needs a loaded site, and runs one at a time"; spec/app/browser/site.md, "Cleared data forgets the answers given to that site; a clearing that fails forgets nothing"
+    // spec/app/browser/site.md, "Clearing a site's data needs a loaded site, and runs one at a time"; spec/app/browser/site.md, "Cleared data remembers the site that was cleared; a clearing that fails changes nothing"
     await press("Menu");
     await press("Clear site data");
     expect(world.browser.calls.includes("clearSiteData")).toBe(false);
@@ -395,6 +399,20 @@ describe("The Browser on a phone", () => {
     await go("on device agents");
     await until(alpha, page, Page, (p) => p.phase === "Shown" && p.behind === 1);
     expect([...world.browser.tabs.values()].map((one) => one.history.at(-1))).toEqual(["https://www.google.com/search?q=on%20device%20agents"]);
+  });
+
+  it('Searches Google directly from the new tab start view (spec/app/browser/address.md, "Story: Go where I typed")', async () => {
+    const { alpha, runtime, world } = await onBrowser();
+    await until(alpha, runtime, Tabs, (s) => s.hydrated);
+    const searchInput = () => document.querySelector<HTMLInputElement>('input[aria-label="Search Google or type a URL"]');
+    expect([Boolean(document.querySelector('[role="img"][aria-label="Google"]')), Boolean(searchInput())]).toEqual([true, true]);
+
+    await fill("Search Google or type a URL", "pixel 10a");
+    await drawn(() => { searchInput()?.form?.requestSubmit(); });
+    const tab = selectedTab(runtime);
+    const page = selectedPage(runtime, tab);
+    await until(alpha, page, Page, (p) => p.phase === "Shown" && p.secure);
+    expect([...world.browser.tabs.values()].map((one) => one.history)).toEqual([["https://www.google.com/search?q=pixel%2010a"]]);
   });
 
   it.each([
@@ -618,7 +636,7 @@ describe("The Browser on a phone", () => {
     await drawn(() => vi.waitFor(() => expect(world.settings.passwordsUnlocked).toBe(false)));
     expect(world.settings.opened).toEqual([]);
     await hardware("back");
-    expect(button("Search or type address")).toBeDefined();
+    expect(document.querySelector('input[aria-label="Search Google or type a URL"]')).not.toBeNull();
   });
 
   it('Only opens a private HTTPS page after the owner confirms it (spec/app/browser/share.md, "Story: Open the page in another browser")', async () => {
@@ -1168,5 +1186,57 @@ describe("The Browser on a phone", () => {
     await until(alpha, runtime, Reader, (s) => s.phase === "Reviewing");
     expect(attempts).toBe(2);
     expect(document.querySelector<HTMLTextAreaElement>("textarea[aria-label='Content excerpt']")?.value).toBe("Settled article body after retry.");
+  });
+
+  it('Opens Android web links in a normal tab once restore settles, without double-submitting or opening unsafe links (spec/app/browser/index.md, "A new tab, normal or private, opens on top while fewer than eight are open")', async () => {
+    const { alpha, runtime, world } = await onBrowser();
+    await until(alpha, runtime, Tabs, (s) => s.hydrated);
+    await press("Menu");
+    await press("New private tab");
+    await until(alpha, runtime, Tabs, (s) => s.privates.includes(s.selected));
+    await go("enclave.example/keys-in-hardware");
+    const privateTab = selectedTab(runtime);
+    await until(alpha, selectedPage(runtime, privateTab), Page, (p) => p.phase === "Shown");
+
+    await drawn(() => {
+      world.browser.openWebLink?.("javascript:alert(1)");
+      world.browser.openWebLink?.("https://user:pass@news.example/secret");
+      world.browser.openWebLink?.("https://news.example/on-device-agents");
+      world.browser.openWebLink?.("http://plain.example/today");
+    });
+
+    await expect.poll(() => committedAddress(runtime, world.browser.tabs)).toBe("http://plain.example/today");
+    const tabs = runtime.runSync(Tabs.use((m) => m.get()));
+    expect(tabs.privates).toEqual([privateTab]);
+    expect(tabs.layer).toBe("Uncovered");
+    expect(selectedPage(runtime, tabs.selected).runSync(Page.use((m) => m.get())).load).toBe(1);
+    expect([...world.browser.tabs.values()].map((tab) => [tab.private, tab.history[tab.at], tab.history.length])).toEqual([
+      [true, "https://enclave.example/keys-in-hardware", 1],
+      [false, "https://news.example/on-device-agents", 1],
+      [false, "http://plain.example/today", 1],
+    ]);
+  });
+
+  it('Opens external Android ACTION_VIEW URLs on both cold start and warm onNewIntent (spec/app/browser/index.md, "A new tab, normal or private, opens on top while fewer than eight are open")', async () => {
+    const holder = window as unknown as { __alphaPendingBrowserIntent?: unknown };
+    holder.__alphaPendingBrowserIntent = { action: "android.intent.action.VIEW", url: "https://example.com" };
+    try {
+      const { alpha, runtime } = await onHydratedBrowser();
+      const firstTab = selectedTab(runtime);
+      const firstPage = selectedPage(runtime, firstTab);
+      await until(alpha, firstPage, Page, (p) => p.phase === "Shown");
+      expect(runtime.runSync(Effect.map(TabHost, (host) => host.session.info(`tab${firstTab}`)?.url))).toBe("https://example.com/");
+
+      window.dispatchEvent(new CustomEvent("alpha-browser-view-intent", {
+        detail: { action: "android.intent.action.VIEW", url: "https://example.org/docs" },
+      }));
+      await until(alpha, runtime, Tabs, (s) => s.selected !== firstTab);
+      const secondTab = selectedTab(runtime);
+      const secondPage = selectedPage(runtime, secondTab);
+      await until(alpha, secondPage, Page, (p) => p.phase === "Shown");
+      expect(runtime.runSync(Effect.map(TabHost, (host) => host.session.info(`tab${secondTab}`)?.url))).toBe("https://example.org/docs");
+    } finally {
+      delete holder.__alphaPendingBrowserIntent;
+    }
   });
 });

@@ -62,7 +62,7 @@ it("imports a chosen file, opens its text, and finds it again in a new browser l
     const trashed = await storage.storageTrash({ paths: [path], reviewed: reviewed.reviewed });
     expect(trashed.outcomes).toEqual([expect.objectContaining({ path, status: "trashed" })]);
     const trash = await storage.storageTrashList();
-    const item = trash.items?.find((one) => one.origin === "Download" && one.name === name);
+    const item = trash.items?.find((one) => one.unreadable !== true && one.origin === "Download" && one.name === name);
     if (!item) throw new Error("the imported file did not reach Recently deleted");
     await expect(storage.storageEmptyTrash({ ids: [item.id], confirmed: true })).resolves.toMatchObject({ status: "ready", count: 1 });
     expect(await documents.read(id)).toMatchObject({ status: "unavailable" });
@@ -97,12 +97,25 @@ it("draws the selected PDF one page at a time", async () => {
 });
 
 it('Reorder pages after the clock advances (spec/app/files/scan.md, "Story: Arrange the pages")', async () => {
+  await page.viewport(412, 915);
   const { alpha } = await open(scene(), only("home", "view:Files"));
   await coverLifted(alpha);
   try {
     await page.getByRole("button", { name: "Files", exact: true }).click();
     const tools = page.getByRole("button", { name: "Files tools", exact: true });
     await expect.element(tools).toBeVisible();
+    document.documentElement.style.setProperty("--alpha-native-inset-top", "58px");
+    const main = document.querySelector("main");
+    const header = document.querySelector("section[aria-label=Files] header");
+    if (!main || !header) throw new Error("Files header did not mount");
+    await expect.poll(() => Math.round(header.getBoundingClientRect().top - main.getBoundingClientRect().top)).toBe(58);
+    main.setAttribute("data-alpha-launcher", "");
+    try {
+      expect(Math.round(header.getBoundingClientRect().top - main.getBoundingClientRect().top)).toBe(58);
+    } finally {
+      main.removeAttribute("data-alpha-launcher");
+    }
+    document.documentElement.style.removeProperty("--alpha-native-inset-top");
     const trigger = tools.element();
     if (!(trigger instanceof HTMLButtonElement)) throw new Error("Files tools is not a button");
     trigger.focus();
@@ -127,6 +140,7 @@ it('Reorder pages after the clock advances (spec/app/files/scan.md, "Story: Arra
     await expect.element(image(1)).toHaveAttribute("src", second);
     await expect.element(image(2)).toHaveAttribute("src", first);
   } finally {
+    document.documentElement.style.removeProperty("--alpha-native-inset-top");
     await closeAll();
     await new Promise<void>((resolve, reject) => {
       const removed = indexedDB.deleteDatabase("alpha-scan-pages");

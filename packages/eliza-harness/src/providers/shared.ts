@@ -52,7 +52,7 @@ export interface ParsedRequest {
 }
 
 /** Single Server-Sent Event frame dispatched through {@link SseHub}. */
-export interface SseEnvelope {
+interface SseEnvelope {
   readonly id?: string;
   readonly event?: string;
   readonly data: unknown;
@@ -79,6 +79,7 @@ export interface ProviderContext<S> {
 export interface ProviderServerConfig<S> {
   readonly options?: ProviderOptions;
   readonly createInitial: () => S;
+  readonly preflightHeaders?: (pathname: string) => string | undefined;
   readonly serializeState?: (state: S) => unknown;
   readonly defaultFaultBody?: (fault: FaultRule) => unknown;
   readonly onReset?: (params: Readonly<Record<string, unknown>>, ctx: ProviderContext<S>) => void;
@@ -129,7 +130,7 @@ export function pruneRecordCap(record: Record<string, unknown>, max: number): vo
 }
 
 /** Safe narrow to plain record. */
-export function asRecord(value: unknown): Record<string, unknown> | undefined {
+function asRecord(value: unknown): Record<string, unknown> | undefined {
   if (typeof value !== "object" || value === null || Array.isArray(value)) return undefined;
   return value as Record<string, unknown>;
 }
@@ -163,19 +164,6 @@ export function asStringArray(value: unknown): string[] | undefined {
   const out: string[] = [];
   for (const item of value) {
     if (typeof item === "string") out.push(item);
-  }
-  return out;
-}
-
-/** Safe narrow to finite number array (also accepting a single number). */
-export function asNumberArray(value: unknown): number[] | undefined {
-  const single = asNumber(value);
-  if (single !== undefined) return [single];
-  if (!Array.isArray(value)) return undefined;
-  const out: number[] = [];
-  for (const item of value) {
-    const num = asNumber(item);
-    if (num !== undefined) out.push(num);
   }
   return out;
 }
@@ -628,7 +616,8 @@ export async function createProviderServer<S>(config: ProviderServerConfig<S>): 
   const server = http.createServer((incoming, outgoing) => {
     void (async () => {
       if ((incoming.method ?? "GET").toUpperCase() === "OPTIONS") {
-        const requested = incoming.headers["access-control-request-headers"];
+        const path = new URL(incoming.url ?? "/", "http://localhost").pathname;
+        const requested = config.preflightHeaders?.(path) ?? incoming.headers["access-control-request-headers"];
         const headers = typeof requested === "string" && requested.trim() !== ""
           ? { ...CORS_HEADERS, "access-control-allow-headers": requested }
           : CORS_HEADERS;

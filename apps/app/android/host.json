@@ -7,11 +7,30 @@
   "manifest": { "root": "consumer", "path": "android/app/manifests/main/AndroidManifest.xml" },
   "manifestPlaceholders": { "appOrientation": "unspecified" },
   "flavors": [
-    { "name": "launcher", "manifest": { "root": "consumer", "path": "android/app/manifests/launcher/AndroidManifest.xml" } }
+    {
+      "name": "launcher",
+      "manifest": { "root": "consumer", "path": "android/app/manifests/launcher/AndroidManifest.xml" },
+      "buildConfigFields": [
+        { "name": "ALPHA_CORE_HEADLESS", "type": "boolean", "value": false }
+      ]
+    },
+    {
+      "name": "core",
+      "manifest": { "root": "consumer", "path": "android/app/manifests/core/AndroidManifest.xml" },
+      "buildConfigFields": [
+        { "name": "ALPHA_CORE_HEADLESS", "type": "boolean", "value": true }
+      ]
+    }
   ],
+  "sourceSets": {
+    "core": {
+      "java": [{ "root": "consumer", "path": "android/app/src/launcher/java" }],
+      "res": [{ "root": "consumer", "path": "android/app/src/launcher/res" }]
+    }
+  },
   "buildConfigFields": [
     { "name": "AOSP_BUILD", "type": "boolean", "value": false },
-    { "name": "ALPHA_UPDATE_MANIFEST_URL", "type": "String", "value": "https://github.com/eliza-research/alpha/releases/download/app-stable-alphacompute/alpha-update-stable.json" }
+    { "name": "ALPHA_UPDATE_MANIFEST_URL", "type": "String", "value": "https://github.com/AlphaPhone/alpha/releases/download/app-stable-alphacompute/alpha-update-stable.json" }
   ],
   "buildTypes": {
     "release": {
@@ -50,7 +69,10 @@
     { "module": "browser-surface" }
   ],
   "modules": [
-    { "name": "capacitor-android", "source": { "root": "dependencies", "path": "@capacitor/android/capacitor" } }
+    { "name": "capacitor-android", "source": { "root": "dependencies", "path": "@capacitor/android/capacitor" } },
+    { "name": "alpha-ipc", "source": { "root": "consumer", "path": "android/alpha-ipc" }, "appDependency": true },
+    { "name": "alpha-control", "source": { "root": "consumer", "path": "android/alpha-control" }, "appDependency": true },
+    { "name": "alpha-local-llm", "source": { "root": "consumer", "path": "android/alpha-local-llm" }, "appDependency": true }
   ],
   "dependencies": [
     { "configuration": "implementation", "module": "androidx.appcompat:appcompat", "toolchainVersion": "androidxAppCompatVersion" },

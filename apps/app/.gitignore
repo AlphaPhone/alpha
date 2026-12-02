@@ -1,5 +1,6 @@
 test/__traces__/
 artifacts/
+dist-suite/
 /android/.eliza-consumer-host.json
 /android/.eliza-consumer-profile.json
 /android/build.gradle
@@ -16,6 +17,7 @@ artifacts/
 /android/app/eliza-host-manifest.xml
 /android/app/src/main/AndroidManifest.xml
 /android/app/src/launcher/AndroidManifest.xml
+/android/app/src/core/AndroidManifest.xml
 /android/app/src/main/assets/
 /android/app/src/main/res/xml/config.xml
 /android/runtime/

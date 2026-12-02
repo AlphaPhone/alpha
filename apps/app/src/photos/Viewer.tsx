@@ -1,7 +1,7 @@
 import { ChevronLeft, ChevronRight, Crop, Ellipsis, FolderInput, Heart, Info, Mail, MessageCircle, Pause, Pencil, Play, RotateCw, Share2, Trash2, Undo2, X } from "lucide-react";
 import { Effect, Exit, type ManagedRuntime } from "effect";
 import { Fragment, useCallback, useId, useMemo, useRef, useState, type CSSProperties, type PointerEvent, type ReactNode, type RefCallback, type RefObject } from "react";
-import { Button, Mark, Menu, MenuContent, MenuItem, MenuTrigger, Sheet, SheetContent, Slider, cn, dockClearance, focusRing, pageMark } from "@repo/ui";
+import { Button, Mark, Menu, MenuContent, MenuItem, MenuTrigger, Sheet, SheetContent, Slider, Spinner, cn, dockClearance, focusRing, pageMark } from "@repo/ui";
 import { useMachine } from "../../gen/app__photos__viewer.react.ts";
 import { canPlay, cropUnits, maxZoom, panUnits, type Event, type Look, type Pan, type Viewer as ViewerState } from "../../gen/app__photos__viewer.ts";
 import type { Machine } from "../../gen/app__photos__viewer.effect.vibe";
@@ -19,8 +19,8 @@ import { launcherInnerHeader, launcherTop } from "../shell/ui.tsx";
 
 const filters: readonly Look[] = ["Original", "Vivid", "Warm", "Cool", "Mono", "Fade", "Noir"];
 const messages = {
-  NoRefusal: "", Animated: "This photo is animated.", TooLarge: "This item is too large to edit.", TooLong: "This video is too long to edit.",
-  NoRoom: "There is not enough storage to edit this video.", NoEditor: "This item cannot be edited here.",
+  NoRefusal: "", Animated: "Animated photo", TooLarge: "Too large to edit", TooLong: "Too long to edit",
+  NoRoom: "Not enough storage", NoEditor: "Can’t edit here",
 };
 const formatDate = new Intl.DateTimeFormat(undefined, { weekday: "short", month: "short", day: "numeric", year: "numeric" });
 const formatTime = new Intl.DateTimeFormat(undefined, { timeStyle: "short" });
@@ -38,6 +38,8 @@ const dragX = "--alpha-photo-drag-x";
 const dragY = "--alpha-photo-drag-y";
 const panStep = panUnits / 8;
 const swipeBack = "data-[swipe=back]:transition-[translate] data-[swipe=back]:duration-fast";
+/** Solid-black 1x1 PNG data URI preventing WebView's default play-icon video poster when a clip has no thumbnail. */
+const blackVideoPoster = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
 
 interface PanGesture {
   readonly image: HTMLImageElement;
@@ -271,20 +273,20 @@ export function MediaViewer({ runtime, before, after, row, inTrash, albumNamesFo
   const swatchSource = current.browser?.item.thumbnail || current.swatch;
   const chrome = state.chrome || state.editing || !showing;
   const canEditClip = decoding?.loaded === true && state.save.outcome !== "Sent";
-  const editStatus = state.save.outcome === "Sent" ? "Saving video copy…" : decoding?.loaded === false ? "Couldn’t load"
-    : decoding === undefined ? "Loading video…" : state.unavailable ? "Couldn’t prepare the preview" : state.save.outcome === "Refused" ? "Not saved" : undefined;
+  const editStatus = state.save.outcome === "Sent" ? "Saving…" : decoding?.loaded === false ? "Couldn’t load"
+    : decoding === undefined ? "Loading…" : state.unavailable ? "Preview failed" : state.save.outcome === "Refused" ? "Not saved" : undefined;
   const edited = preview !== undefined && preview.revision === state.preview.revision && state.editing && !state.unavailable ? preview : undefined;
   const refusalKey = `${state.open}:${state.preview.revision}:${state.refusal}`;
   const showRefusal = state.refusal !== "NoRefusal" && dismissedRefusal !== refusalKey;
   if (state.cropping) return (
     <div aria-label="Crop photo" data-alpha-subview="photos-crop"
       // eslint-disable-next-line better-tailwindcss/no-unknown-classes -- design.md, "Dark": the crop tools follow the photo editor's fixed dark theme
-      className={cn("dark absolute inset-0 z-50 flex min-h-0 flex-col bg-background pt-[var(--alpha-safe-top)] text-foreground", dockClearance)}>
+      className={cn("dark absolute inset-0 z-50 flex min-h-0 flex-col bg-background text-foreground", launcherTop, dockClearance)}>
       {edited && edited.width > 0 && edited.height > 0 ? <CropFrame key={state.revision} source={edited} bounds={state.edit.bounds}
         onCancel={close} onApply={(bounds) => action({ type: "applyCrop", bounds })} /> : <>
         <CropHeader onCancel={close} />
-        <div className="m-auto text-center" role="status">
-          {state.unavailable ? <><p>Couldn’t prepare the photo.</p><Button variant="secondary" onClick={() => action({ type: "retryPreview" })}>Try again</Button></> : "Preparing photo…"}
+        <div className="m-auto flex flex-col items-center gap-3 text-center" role="status">
+          {state.unavailable ? <><p>Preview failed</p><Button variant="secondary" onClick={() => action({ type: "retryPreview" })}>Try again</Button></> : <Spinner label="Preparing photo" />}
         </div>
       </>}
     </div>
@@ -299,7 +301,7 @@ export function MediaViewer({ runtime, before, after, row, inTrash, albumNamesFo
   return (
     <div ref={syncVideoPlaying} role={clipEditor ? "dialog" : undefined} aria-modal={clipEditor || undefined} aria-label={clipEditor ? "Edit video" : name} data-alpha-subview={clipEditor ? "photos-clip-editor" : state.editing ? "photos-editor" : "photos-viewer"}
       // eslint-disable-next-line better-tailwindcss/no-unknown-classes -- design.md, "Dark": the photo viewer and its controls keep their dark tokens in either app theme
-      className={cn("dark absolute inset-0 z-50 flex min-h-0 flex-col bg-background text-foreground", fadeIn, !clipEditor && (state.editing ? dockClearance : viewerReserve))}>
+      className={cn("dark absolute inset-0 z-50 flex min-h-0 flex-col bg-background text-foreground", fadeIn, state.editing && launcherTop, !clipEditor && (state.editing ? dockClearance : viewerReserve))}>
       <div className={state.editing ? "contents" : cn(viewerTop, launcherTop, !chrome && "opacity-0 focus-within:opacity-100")}>
       <header data-host-chrome="" className={cn("motion-safe:transition-opacity", clipEditor ? "flex shrink-0 items-center gap-2 bg-foreground/[0.066667] px-3 pt-3 pb-2" : state.editing ? editHeader : cn("pointer-events-auto flex min-h-13 shrink-0 items-center gap-0.5 px-2 in-data-[alpha-launcher]:gap-1.5", launcherInnerHeader), !chrome && hiddenChrome)}>
         <Button variant="ghost" size="icon" className={clipEditor ? "size-11" : state.editing ? undefined : "size-13 rounded-tile in-data-[alpha-launcher]:size-11"} aria-label={backLabel} onClick={close}>{state.editing && !clipEditor ? <X /> : <ChevronLeft />}</Button>
@@ -401,7 +403,7 @@ function InfoSheet({ open, infoLabel, day, time, facts, onClose, returnFocus }: 
   return (
     <Sheet open={open} onOpenChange={(next) => { if (!next) onClose(); }}>
       <SheetContent aria-label={infoLabel} aria-labelledby={undefined} title={day} description={time}
-        className="inset-x-2 -translate-y-2 gap-1 rounded-sheet px-6 pt-6 pb-[max(--spacing(8),env(safe-area-inset-bottom))]"
+        className="inset-x-2 -translate-y-2 gap-1 rounded-sheet px-6 pt-6 pb-[max(--spacing(8),var(--alpha-safe-bottom,env(safe-area-inset-bottom,0px)))]"
         overlayClassName="bg-black/35 dark:bg-black/35"
         onCloseAutoFocus={(event) => {
           const trigger = returnFocus();
@@ -618,7 +620,7 @@ function MediaViewport({ state, current, name, showing, editedImage, before, aft
               <div className={cn("relative overflow-hidden", !state.editing && mediaFrame,
                 state.editing && videoRatio === undefined && "size-full")}
                 style={videoRatio === undefined ? undefined : { width: `min(100cqw, calc(100cqh * ${videoRatio}))`, aspectRatio: videoRatio }}>
-                <video ref={attachVideo} key={state.open} src={current.uri} poster={current.item?.image ?? current.browser?.item.thumbnail}
+                <video ref={attachVideo} key={state.open} src={current.uri} poster={current.item?.image || current.browser?.item.thumbnail || blackVideoPoster}
                   muted={state.muted} playsInline preload="metadata" onLoadedData={() => onDecode(true)} onError={() => onDecode(false)} onTimeUpdate={() => played(false)} onEnded={() => played(true)} onSeeked={scrubbed}
                   className={videoRatio === undefined ? "size-full object-contain" : "absolute top-1/2 left-1/2 max-w-none object-fill"}
                   style={videoRatio === undefined ? undefined : { width: `${sideways ? videoScale / videoRatio : videoScale}%`, height: `${sideways ? videoScale * videoRatio : videoScale}%`, transform: `translate(-50%, -50%) rotate(${state.edit.turns * 90}deg)` }} />
@@ -634,8 +636,8 @@ function MediaViewport({ state, current, name, showing, editedImage, before, aft
               </div>
             : <img key={state.open} ref={imageRef} src={editedImage ?? current.uri} alt={name} draggable={false} decoding="async" className="size-full object-contain" style={{ transform: shownAt(state.zoom) }} />)}
         {playOverlay}
-        {state.gone && <p role="status">This item is no longer available.</p>}
-        {state.read.status === "Loading" && <span role="status" aria-label="Loading photo">…</span>}
+        {state.gone && <p role="status">Unavailable</p>}
+        {state.read.status === "Loading" && <Spinner label="Loading photo" />}
         {allows({ type: "reload" }) && <Button variant="secondary" onClick={() => action({ type: "reload" })}>Try again</Button>}
       </div>
     </>

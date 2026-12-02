@@ -29,7 +29,7 @@ schema ResourcesFileSchema {
 export error OperatorFailed { problem: string, message?: string }
 
 /** The secrets each environment's operator supplies. */
-const providedSecrets = ["DATABASE_URL", "GOOGLE_CLIENT_SECRET", "GOOGLE_CONNECT_CLIENT_SECRET", "STRIPE_SECRET_KEY", "STRIPE_WEBHOOK_SECRET", "CEREBRAS_API_KEY", "CARTESIA_API_KEY", "GOOGLE_MAPS_API_KEY"]
+const providedSecrets = ["DATABASE_URL", "INFERENCE_CACHE_URL", "INFERENCE_CACHE_TOKEN", "GOOGLE_CLIENT_SECRET", "GOOGLE_CONNECT_CLIENT_SECRET", "STRIPE_SECRET_KEY", "STRIPE_WEBHOOK_SECRET", "CEREBRAS_API_KEY", "CARTESIA_API_KEY", "GOOGLE_MAPS_API_KEY"]
 /** The secrets the operator command generates once and keeps in the secrets file; it never rotates one. */
 const internalSecrets = ["CLOUD_DIGEST_KEY", "CLOUD_SEALING_KEY", "CLOUD_ENTITLEMENT_KEY", "EMAIL_CODE_SECRET", "GOOGLE_CONNECT_TOKEN_KEY"]
 /** The API Worker's secrets, each by the secrets file entry it is read from. */
@@ -38,8 +38,10 @@ const workerSecretSource: Readonly<Record<string, string>> = {
   EMAIL_CODE_SECRET: "EMAIL_CODE_SECRET", GOOGLE_CLIENT_SECRET: "GOOGLE_CLIENT_SECRET",
   GOOGLE_CONNECT_CLIENT_SECRET: "GOOGLE_CONNECT_CLIENT_SECRET", GOOGLE_CONNECT_TOKEN_KEY: "GOOGLE_CONNECT_TOKEN_KEY",
   STRIPE_SECRET_KEY: "STRIPE_SECRET_KEY", STRIPE_WEBHOOK_SECRET: "STRIPE_WEBHOOK_SECRET",
+  INFERENCE_CACHE_URL: "INFERENCE_CACHE_URL", INFERENCE_CACHE_TOKEN: "INFERENCE_CACHE_TOKEN",
   CEREBRAS_API_KEY: "CEREBRAS_API_KEY", CARTESIA_API_KEY: "CARTESIA_API_KEY",
-  GOOGLE_MAPS_API_KEY: "GOOGLE_MAPS_API_KEY",
+  GOOGLE_MAPS_API_KEY: "GOOGLE_MAPS_API_KEY", SLACK_CLIENT_ID: "SLACK_CLIENT_ID", SLACK_APP_ID: "SLACK_APP_ID",
+  SLACK_APP_TOKEN: "SLACK_APP_TOKEN", SLACK_SIGNING_SECRET: "SLACK_SIGNING_SECRET", TELEGRAM_API_ID: "TELEGRAM_API_ID",
 }
 
 /** This package's directory, run from `src/` or from `dist/src/`. */
@@ -126,6 +128,7 @@ export function generated(values: Readonly<Record<string, string>>): Record<stri
 /** Why the secrets cannot serve `environment`: a missing value, a key of the wrong Stripe mode, a malformed one, or a deployed Eliza Cloud host. */
 export function secretProblems(values: Readonly<Record<string, string>>, environment: CloudEnvironment): ReadonlyArray<string> {
   const problems = [...providedSecrets, ...internalSecrets].filter((name) => !values[name]).map((name) => `${name} is missing`)
+  if (values.INFERENCE_CACHE_URL && URL.parse(values.INFERENCE_CACHE_URL)?.protocol !== "https:") problems.push("INFERENCE_CACHE_URL must be an HTTPS Redis REST endpoint")
   const stripe = values.STRIPE_SECRET_KEY
   if (stripe && (!/^(sk|rk)_(live|test)_/.test(stripe) || !paymentKeyFits(environment === "production", /^(sk|rk)_live_/.test(stripe))))
     problems.push(environment === "production" ? "STRIPE_SECRET_KEY must be a live key in production" : "STRIPE_SECRET_KEY must be a test key in staging")
@@ -145,11 +148,10 @@ export function workerSecrets(values: Readonly<Record<string, string>>): Record<
 
 /**
  * Converts the two earlier 43-character unpadded base64url internal keys created before the
- * strict base64 and 64-hex checks into their canonical encodings for staging alone, preserving
- * the exact 32 key bytes. Production and every other secret pass through unchanged.
+ * strict base64 and 64-hex checks into their canonical encodings in memory for staging and
+ * production, preserving the exact 32 key bytes. Every other secret passes through unchanged.
  */
-export function stagingCompatibleSecrets(values: Readonly<Record<string, string>>, environment: CloudEnvironment): Record<string, string> {
-  if (environment !== "staging") return { ...values }
+export function stagingCompatibleSecrets(values: Readonly<Record<string, string>>, _environment?: CloudEnvironment): Record<string, string> {
   const next = { ...values }
   const convertedSealing = next.CLOUD_SEALING_KEY ? canonicalUnpaddedSealingKey(next.CLOUD_SEALING_KEY) : undefined
   if (convertedSealing !== undefined) next.CLOUD_SEALING_KEY = convertedSealing
@@ -196,7 +198,8 @@ export effect function elizaosCloud(args: ReadonlyArray<string>, values: Readonl
 export effect function wrangler(args: ReadonlyArray<string>, accountId?: string) {
   const path = try Path.Path
   const directory = try packageDirectory()
-  try run(`wrangler ${args.slice(0, 2).join(" ")}`, path.join(directory, "node_modules/.bin/wrangler"), args, directory, { WRANGLER_SEND_METRICS: "false", ...(accountId === undefined ? {} : { CLOUDFLARE_ACCOUNT_ID: accountId }) })
+  const executable = try canonicalPath(path.join(directory, "node_modules/.bin/wrangler"))
+  try run(`wrangler ${args.slice(0, 2).join(" ")}`, executable, args, directory, { WRANGLER_SEND_METRICS: "false", ...(accountId === undefined ? {} : { CLOUDFLARE_ACCOUNT_ID: accountId }) })
 }
 
 /** A directory of this run only its owner reads, gone with the scope. */

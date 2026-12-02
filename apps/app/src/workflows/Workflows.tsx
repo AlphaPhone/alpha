@@ -1,5 +1,5 @@
 // spec/app/workflows/list.md, "Story: Find a workflow"; spec/app/workflows/index.md, "Story: Open a workflow"; spec/app/shell/index.md, "On the launcher the first page of Settings and of Workflows draws no Back, and Android's Back still leaves it"
-import { Button, EmptyState, ListRow, Screen, Spinner, Switch, WorkflowChoice, WorkflowRow as WorkflowRowView, cn, focusRing } from "@repo/ui";
+import { Button, EmptyState, ListRow, Screen, Spinner, StatusDot, Switch, WorkflowChoice, WorkflowRow as WorkflowRowView, cn, focusRing } from "@repo/ui";
 import { Bell, Calendar, ChevronDown, ChevronRight, Clock as ClockIcon, Info, Phone, Plus, Repeat, Sparkles, Sun, Workflow } from "lucide-react";
 import { type MouseEvent, memo, useCallback, useMemo, useRef, useState } from "react";
 import { useMachine } from "../../gen/app__workflows__list.react.ts";
@@ -42,7 +42,7 @@ import type { HistoryWordsPort } from "./history.vibe";
 import { DefinitionWords, toggleListRow } from "./lifecycle.vibe";
 import { Rows, type WorkflowRow, refresh, shownUnder } from "./list.vibe";
 
-const remoteConnection = "Connect your remote agent in Settings.";
+const remoteConnection = "Agent disconnected";
 const signedOutChoices = [
   { name: "Automation", Icon: Repeat },
   { name: "Reminder", Icon: Bell },
@@ -121,10 +121,12 @@ const WorkflowListRow = memo(function WorkflowListRow({ runtime, owner, row, wai
   const onToggle = () => void runtime.runPromiseExit(toggleListRow(owner, row));
   const Icon = icons[row.kind];
   const canManage = !row.removed && (row.kind === "Routine" || row.kind === "Prompt");
+  const failed = (row.kind === "Reminder" || row.kind === "Schedule") && row.record.state.status === "failed";
   return (
     <WorkflowRowView
       title={row.title}
       summary={row.line}
+      failed={failed}
       status={statusWord(row, waiting)}
       icon={<Icon />}
       onClick={open}
@@ -218,30 +220,28 @@ export function Workflows({ runtime, alpha }: WorkflowsProps) {
             aria-haspopup="dialog" disabled={!can(filter)} onClick={() => dispatch(filter)}>
             {listLabel(state.kind, state.status)}<ChevronDown aria-hidden className="size-4" />
           </Button>
-          {(state.list.status === "Loaded" || state.owner === 0) && <span className="shrink-0 text-label text-muted-foreground">{rows.length} {rows.length === 1 ? "item" : "items"}</span>}
+          {(state.list.status === "Loaded" || state.owner === 0) && <span aria-label={`${rows.length} ${rows.length === 1 ? "item" : "items"}`} className="shrink-0 text-label text-muted-foreground tabular-nums">{rows.length}</span>}
         </div>
         {(state.list.status === "Loading" || (state.owner > 0 && state.list.status === "Idle")) && (
           <div role="status" className="mx-2 flex items-center gap-2 px-1 text-sm text-muted-foreground">
             <Spinner size="sm" aria-hidden /><span className="sr-only">Refreshing workflows…</span>
           </div>
         )}
-        {state.owner === 0 && <p role="status" className="mx-2 flex items-center gap-2 px-1 text-sm leading-chat text-muted-foreground">
-          <Info aria-hidden className="size-4 shrink-0" />{remoteConnection}
-        </p>}
+        {state.owner === 0 && <EmptyState icon={<Workflow />} title={remoteConnection} />}
         {state.list.status === "Failed" && state.owner > 0 && (
           <div className="mx-2 flex items-center gap-2 px-1 text-sm text-muted-foreground" role="status">
-            <Info aria-hidden className="size-4" /><span>Workflows couldn’t be read.</span>
+            <Info aria-hidden className="size-4" /><span>Couldn’t load</span>
             <Button variant="ghost" size="icon" aria-label="Retry workflows" onClick={read}><Repeat aria-hidden /></Button>
           </div>
         )}
         {snapshot?.problems.map((source) => <p key={source} role="alert" className="mx-2 px-1 text-sm leading-chat">
-          {problemWords[source]} could not refresh. Retry to check the current records.
+          {problemWords[source]} unavailable
         </p>)}
         {state.list.status === "Loaded" && rows.length === 0 && (
-          <p className="mx-2 flex items-center gap-2 px-1 text-sm leading-normal text-muted-foreground">
-            <Repeat aria-hidden className="size-4.5" />
-            {!state.complete ? "No workflows could be listed" : state.status === "Removed" ? "No removed workflows" : state.kind === "AllKinds" && state.status === "AnyStatus" ? "No workflows yet" : "No matches"}
-          </p>
+          <EmptyState
+            icon={<Workflow />}
+            title={!state.complete ? "Couldn’t load" : state.status === "Removed" ? "No removed workflows" : state.kind === "AllKinds" && state.status === "AnyStatus" ? "No workflows" : "No matches"}
+          />
         )}
         {rows.length > 0 && <ul aria-label="Workflows" className="mx-2">
           {rows.map((row) => <WorkflowListRow
@@ -258,7 +258,8 @@ export function Workflows({ runtime, alpha }: WorkflowsProps) {
       </>}
       {state?.owner === 0 && place?.tag === "ListingAdd" && (
         <div className="mx-2 flex flex-col gap-1.5 pt-1">
-          {signedOutChoices.map(({ name, Icon }) => <ListRow key={name} className={addRow + " min-h-16.25"} title={name} detail={remoteConnection} leading={<Icon />} trailing={<ChevronRight aria-hidden className="size-4" />} asChild disabled><button type="button" disabled /></ListRow>)}
+          <StatusDot status="off" label={remoteConnection} showLabel className="px-1 pb-1" />
+          {signedOutChoices.map(({ name, Icon }) => <ListRow key={name} className={addRow + " min-h-16.25"} title={name} leading={<Icon />} trailing={<ChevronRight aria-hidden className="size-4" />} asChild disabled><button type="button" disabled /></ListRow>)}
           <ListRow className={addRow} title="Scheduled digest" leading={<Sun />} trailing={<ChevronRight aria-hidden className="size-4" />} asChild disabled><button type="button" disabled /></ListRow>
           <ListRow className={addRow} title="Alarm" aria-label="Clock alarms" leading={<ClockIcon />} trailing={<ChevronRight aria-hidden className="size-4" />} disabled={!hasClock} aria-haspopup="dialog" onClick={showClock} />
           <details className="group rounded-lg">
@@ -266,10 +267,9 @@ export function Workflows({ runtime, alpha }: WorkflowsProps) {
               <span className="group-open:hidden">More options</span>
               <span className="hidden group-open:inline">Fewer options</span>
             </summary>
-            <ListRow className={addRow} title="Steps" detail={remoteConnection} leading={<Workflow />} asChild disabled><button type="button" disabled /></ListRow>
+            <ListRow className={addRow} title="Steps" leading={<Workflow />} asChild disabled><button type="button" disabled /></ListRow>
             <ListRow className={addRow} title="Phone reminder" leading={<Bell />} trailing={<ChevronRight aria-hidden />} onClick={() => void runtime.runPromiseExit(newPhoneReminder())} />
           </details>
-          <p role="status" className="mt-2.25 text-base leading-chat text-foreground">{remoteConnection}</p>
         </div>
       )}
       {state !== undefined && state.owner > 0 && place?.tag === "ListingAdd" && <div className={cn(inset, "gap-0.5")}>
@@ -289,7 +289,7 @@ export function Workflows({ runtime, alpha }: WorkflowsProps) {
         notice={place.notice.runId === "" ? undefined : place.notice}
         onResult={(result) => dispatch({ type: "openDigestResult", result })} />}
       {place?.tag === "ListingDetail" && (selected === undefined || state === undefined
-        ? <EmptyState title="This item is no longer listed" />
+        ? <EmptyState icon={<Workflow />} title="Not found" />
         : selected.kind === "Routine"
           ? <History runtime={runtime} row={selected} owner={state.owner} />
           : <div className="-mx-4 -mt-1 px-6 pt-2">

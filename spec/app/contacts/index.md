@@ -1,7 +1,8 @@
 # Contacts
 
 The phone's address book, on an Alpha image that admits it: the list with
-favourites and search, one contact, and the form that adds or changes one.
+favourites, one contact, and the form that adds or changes one.
+Contacts has no Home tile: it opens from Phone's Contacts tab.
 What the phone holds is kept in memory only while Contacts is showing.
 Calling or messaging a contact opens [Phone](../phone/) or
 [Messages](../messages/) with the number filled in; nothing is dialled or
@@ -18,10 +19,10 @@ blank screen.
 
 ### What Contacts holds
 
-The list as last read, with its search, a search waiting for typing to
-pause, and its filter chip, and whether the
+The list as last read, with its filter and filter chip, and whether the
 phone lets Alpha write contacts; the open contact as the phone holds it; the
-form; and the one change being written. A sheet
+form; the one change being written; and whether what is showing was
+brought from Messages, to hand back there. A sheet
 counts what a contact has: a name, phone numbers, email addresses and
 notes, and says whether its notes can be read and edited here.
 
@@ -39,20 +40,20 @@ type Source = Listing | Card
 type Sheet = { names: int, phones: int, emails: int, notes: int, notable: bool }
 type Contacts = {
   front: bool, access: P::Permission,
-  list: R::Read, rows: int, more: bool, searching: bool, sought: bool, chip: Chip, editable: bool, listWait: R::TypingPause,
+  list: R::Read, rows: int, more: bool, sought: bool, chip: Chip, editable: bool,
   opened: bool, contact: str, card: R::Read, held: Sheet, confirming: bool,
   form: Form, sheet: Sheet, dirty: bool,
-  write: A::Attempt, change: Change,
+  write: A::Attempt, change: Change, brought: bool,
 }
 
 pure val blankSheet: Sheet = { names: 0, phones: 0, emails: 0, notes: 0, notable: true }
 
 pure val initial: Contacts = {
   front: false, access: P::unasked,
-  list: R::unread, rows: 0, more: false, searching: false, sought: false, chip: Everyone, editable: false, listWait: R::noTypingPause,
+  list: R::unread, rows: 0, more: false, sought: false, chip: Everyone, editable: false,
   opened: false, contact: "", card: R::unread, held: blankSheet, confirming: false,
   form: Shut, sheet: blankSheet, dirty: false,
-  write: A::plan(0), change: Create,
+  write: A::plan(0), change: Create, brought: false,
 }
 ```
 
@@ -61,7 +62,8 @@ pure val initial: Contacts = {
 A read of the list or of one contact under its ticket, Android's prompt for
 address-book access, Android's Settings, Phone or Messages opened with a
 number filled in, the phone's own contact editor on a new contact or the
-open one, and one change to the address book under its number.
+open one, one change to the address book under its number, and Messages
+shown again when what it brought is done.
 
 ```quint
 type Effect =
@@ -71,6 +73,7 @@ type Effect =
   | Open({ app: Reach })
   | Editor({ fresh: bool })
   | Write({ id: int, change: Change, contact: str })
+  | Return
 
 type Moved = { state: Contacts, out: List[Effect] }
 
@@ -90,7 +93,6 @@ pure val ticketValues = Set(1, 2, 3, 4)
 pure val contactValues = Set("", "7", "8")
 pure val idValues = Set(1, 2, 3)
 pure val countValues = Set(-1, 0, 1, 2, 33)
-pure val nowValues = Set(0, 300, 600)
 pure val seenValues = Set(
   blankSheet,
   { names: 1, phones: 2, emails: 1, notes: 1, notable: true },
@@ -108,9 +110,9 @@ pure val weight_writeAnswered = 4
 
 ## Story: Browse my contacts
 
-> As the owner, I want my contacts listed with my favourites, a search and
-> a filter, and to be told plainly when there are none, when nothing
-> matches and when Alpha has no access.
+> As the owner, I want my contacts listed with my favourites and filter,
+> and to be told plainly when there are none, when nothing matches and when
+> Alpha has no access.
 
 Contacts are grouped from A to Z by the first letter without accents, with
 other names together at the end. Names use local alphabetical order
@@ -128,11 +130,15 @@ pure def show(s: Contacts): Moved =
 
 ### Leaving Contacts forgets the rows and the open contact, and keeps a form the owner was filling in
 
+It also forgets that Messages brought what was showing, and drops a form
+Messages brought.
+
 ```quint
 pure def canLeave(s: Contacts): bool = s.front
 
 pure def leave(s: Contacts): Contacts =
-  { ...s, front: false, rows: 0, more: false, searching: false, opened: false, held: blankSheet, confirming: false }
+  val left = { ...s, front: false, rows: 0, more: false, opened: false, held: blankSheet, confirming: false, brought: false }
+  if (s.brought) { ...left, form: Shut, sheet: blankSheet, dirty: false } else left
 ```
 
 ### A refresh reads the list again and keeps the rows shown until it answers
@@ -147,13 +153,12 @@ pure def refresh(s: Contacts): Moved =
   { state: { ...s, list: list }, out: fetching(Listing, list.ticket, false) }
 ```
 
-### Changing the filter chip starts a new list at once, and searching once typing pauses
+### Filtering or changing the filter chip starts a new list
 
-The header search and the closed Ask Alpha bar both filter on the phone
-while the owner types. Each key empties the list and asks afresh, so an
-answer to what was typed before is refused, but the phone is read only once
-[typing pauses](../../kit/read.md). Submitting the bar passes those words to
-Ask Alpha.
+Contacts has no owner search button or search field, and the closed Ask
+Alpha bar addresses Alpha without filtering the list. A filter Alpha
+applies or a filter chip narrows the list, and clearing it or pressing Back
+while filtered returns to All contacts before Back leaves Contacts.
 
 ```quint
 pure def narrowed(s: Contacts): bool = s.sought or s.chip != Everyone
@@ -164,56 +169,18 @@ pure def relisted(sought: bool, chip: Chip, s: Contacts): Moved =
 
 pure def canSearch(s: Contacts, typed: bool): bool = readable(s) and (typed or s.sought)
 
-pure def search(s: Contacts, typed: bool, now: int): Moved =
-  val list = R::ask(s.list)
-  { state: { ...s, sought: typed, list: list, rows: 0, more: false, listWait: R::pauseTyping(list, now) }, out: List() }
-
-pure def searchWaits(s: Contacts): bool = readable(s) and R::pausedForTyping(s.listWait, s.list)
-
-pure def canSearchDue(s: Contacts, now: int): bool = readable(s) and R::typingPaused(s.listWait, s.list, now)
-
-pure def searchDue(s: Contacts, now: int): Moved =
-  { state: { ...s, listWait: R::noTypingPause }, out: fetching(Listing, s.list.ticket, false) }
-
-pure def stepTypingReadsNothingAtOnce(before: Contacts, via: str, after: Contacts, out: List[Effect]): bool =
-  via == "search" implies out == List()
-
-pure def sometimesASearchWaitsForTypingToPause(s: Contacts): bool = searchWaits(s) and s.sought
+pure def search(s: Contacts, typed: bool): Moved = relisted(typed, s.chip, s)
 
 pure def canPick(s: Contacts, chip: Chip): bool = readable(s) and chip != s.chip
 
 pure def pick(s: Contacts, chip: Chip): Moved = relisted(s.sought, chip, s)
-```
 
-### Back from the search field clears the query and returns to Contacts
+pure def canClearFilter(s: Contacts): bool =
+  s.front and not(s.opened) and s.form == Shut and narrowed(s)
 
-The search field opens from the list. Back, Android's or the field's own
-where one is drawn, closes the field first, even with nothing typed, clears
-its query and returns to All contacts; only the next Back leaves Contacts.
-As in Sunday's v119, while Alpha is the phone's launcher the field draws no
-Back of its own and runs the full width, in Contacts and on Phone's
-Contacts tab alike. A filter that Alpha applied can be cleared from the list
-without opening the field. As in Sunday's v119, opening the field over a
-filter that Alpha applied clears that filter first: the field opens empty
-over All contacts. Words the owner typed stay in the field. `applied` is
-whether the words on the list are a filter Alpha applied.
-
-```quint
-pure def canBeginSearch(s: Contacts): bool =
-  readable(s) and not(s.searching) and not(s.opened) and s.form == Shut
-
-pure def beginSearch(s: Contacts, applied: bool): Moved =
-  val opened = { ...s, searching: true }
-  if (applied and s.sought) relisted(false, Everyone, opened)
-  else { state: opened, out: List() }
-
-pure def canEndSearch(s: Contacts): bool =
-  s.front and not(s.opened) and s.form == Shut and (s.searching or narrowed(s))
-
-pure def endSearch(s: Contacts): Moved =
-  val listing = { ...s, searching: false }
-  if (narrowed(s) and readable(s)) relisted(false, Everyone, listing)
-  else { state: { ...listing, sought: false, chip: Everyone }, out: List() }
+pure def clearFilter(s: Contacts): Moved =
+  if (readable(s)) relisted(false, Everyone, s)
+  else { state: { ...s, sought: false, chip: Everyone }, out: List() }
 ```
 
 ### "More contacts" reads further only when the phone said there are more
@@ -241,7 +208,7 @@ pure def canListed(s: Contacts, ticket: int, count: int): bool =
 pure def listed(s: Contacts, ticket: int, ok: bool, grant: P::Grant, count: int, further: bool, editable: bool): Contacts =
   val access = P::observe(s.access, grant)
   val good = ok and P::allows(access)
-  val kept = if (P::allows(access)) s else { ...s, searching: false, opened: false, held: blankSheet, confirming: false, form: Shut, sheet: blankSheet, dirty: false }
+  val kept = if (P::allows(access)) s else { ...s, opened: false, held: blankSheet, confirming: false, form: Shut, sheet: blankSheet, dirty: false }
   { ...kept,
     access: access, list: R::answer(s.list, good), editable: if (good) editable else s.editable and P::allows(access),
     rows: if (good) count else 0, more: good and further and count > 0,
@@ -307,7 +274,7 @@ pure def openSettings(s: Contacts): Moved = { state: s, out: List(Settings) }
 pure def accessReported(s: Contacts, grant: P::Grant): Moved =
   val access = P::observe(s.access, grant)
   if (not(P::allows(access)))
-    { state: { ...s, access: access, searching: false, rows: 0, more: false, opened: false, held: blankSheet, confirming: false, form: Shut, sheet: blankSheet, dirty: false },
+    { state: { ...s, access: access, rows: 0, more: false, opened: false, held: blankSheet, confirming: false, form: Shut, sheet: blankSheet, dirty: false },
       out: List() }
   else if (s.front and not(P::allows(s.access))) refresh({ ...s, access: access })
   else { state: { ...s, access: access }, out: List() }
@@ -435,6 +402,32 @@ pure def stepReachingOnlyOpens(before: Contacts, via: str, after: Contacts, out:
   via == "reach" implies (after == before and not(writes(out)))
 ```
 
+### A contact named by Messages opens on its card, and closing what Messages brought hands back to it
+
+Messages names the contact that holds a number of one of its
+conversations, and Contacts opens that contact as it opens one from its
+list, without waiting for the list. Back or Cancel from a contact or a new
+contact Messages brought, or from its form, closes it and shows Messages
+again, instead of the list, except while a change to it is being written.
+
+```quint
+pure def canShowNamed(s: Contacts, contact: str): bool =
+  readable(s) and contact != "" and not(s.opened) and s.form == Shut and not(s.confirming)
+
+pure def showNamed(s: Contacts, contact: str): Moved = readCard(contact, { ...s, brought: true })
+
+pure def canReturnBrought(s: Contacts): bool = s.brought and not(pending(s))
+
+pure def returnBrought(s: Contacts): Moved =
+  { state: { ...s, brought: false, opened: false, held: blankSheet, confirming: false, form: Shut, sheet: blankSheet, dirty: false },
+    out: List(Return) }
+
+pure def alwaysWhatMessagesBroughtIsShowing(s: Contacts): bool = s.brought implies s.front
+
+pure def stepOnlyWhatMessagesBroughtHandsBack(before: Contacts, via: str, after: Contacts, out: List[Effect]): bool =
+  out.some(e => match e { | Return => true | _ => false }) implies (before.brought and not(after.brought))
+```
+
 ### What is shown of a contact is what the phone last said, and nothing while it is closed
 
 ```quint
@@ -486,6 +479,21 @@ pure def stepTheFormOpensOnlyWhereAlphaMayWrite(before: Contacts, via: str, afte
   (before.form == Shut and after.form != Shut) implies before.editable
 
 pure def sometimesTheEditorIsHandedOver(s: Contacts): bool = shown(s) and not(s.editable) and s.list.status == R::Loaded
+```
+
+### A number handed from Messages starts a new contact holding it
+
+Where the phone lets Alpha write contacts, the form opens holding the number,
+for the owner to name and save. Where it does not, the phone's own contact
+editor opens on a new contact, the owner types the number there, and
+Messages is not shown again by itself.
+
+```quint
+pure def canAddNumber(s: Contacts): bool = canCompose(s)
+
+pure def addNumber(s: Contacts): Contacts = { ...compose(s), sheet: { ...blankSheet, phones: 1 }, dirty: true, brought: true }
+
+pure def sometimesANumberHandedOver(s: Contacts): bool = s.brought and s.form == Adding and s.sheet.phones == 1 and s.sheet.names == 0
 ```
 
 ### The form takes a name, several numbers and addresses, and notes only where the contact's notes are available
@@ -632,7 +640,8 @@ If Android queues a deletion, the change stays pending until the receipt
 for that deletion settles. A deleted receipt confirms it. A kept contact
 or a conflict refuses it.
 When no answer can be trusted the form, the question and the contact close,
-and Contacts says the outcome is unknown.
+and Contacts says the outcome is unknown. A contact added, changed or
+deleted that Messages brought hands back to Messages once that is done.
 
 ```quint
 pure def canWriteAnswered(s: Contacts, id: int): bool = A::canConclude(s.write, id)
@@ -649,7 +658,8 @@ pure def writeAnswered(s: Contacts, id: int, made: bool, known: bool): Moved =
       { ...s, write: write, form: Shut, sheet: blankSheet, dirty: false, opened: false, held: blankSheet, confirming: false }
     else if (s.change == Remove) { ...s, write: write, opened: false, held: blankSheet }
     else { ...s, write: write, form: Shut, sheet: blankSheet, dirty: false }
-  if (write.outcome == A::Confirmed and readable(after)) bookChanged(after)
+  if (write.outcome == A::Confirmed and s.brought) returnBrought(after)
+  else if (write.outcome == A::Confirmed and readable(after)) bookChanged(after)
   else { state: after, out: List() }
 ```
 

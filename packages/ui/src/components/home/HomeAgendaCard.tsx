@@ -1,6 +1,7 @@
 import type { ComponentProps } from "react";
-import { CalendarGlyph } from "../../lib/icons.ts";
-import { HomeCard } from "./HomeCard.tsx";
+import { Bell } from "lucide-react";
+import { cn } from "../../lib/cn.ts";
+import { HomeCard, HomeCardText } from "./HomeCard.tsx";
 
 /** An event or a reminder as the agenda card shows it. */
 export type HomeAgendaItem = {
@@ -17,38 +18,57 @@ export type HomeAgendaNext = {
   source: string;
 };
 
+/** What the card's icon shows: the item's day, or how many reminders are overdue. */
+export type HomeAgendaMark =
+  | {
+    kind: "Day";
+    /** The short weekday, such as "Mon". */
+    weekday: string;
+    /** The day of the month, such as "1". */
+    day: string;
+  }
+  | { kind: "Overdue"; count: number };
+
 export type HomeAgendaCardProps = Omit<ComponentProps<"button">, "children" | "title"> & {
   /** What the card leads with: the overdue reminder, or else the next item that has not ended. */
   item: HomeAgendaItem;
-  /** The item's day, or the number of overdue reminders. */
-  heading: string;
-  /** Where the item was read, beside the heading; left out for an overdue reminder, which the heading names. */
+  /** The item's day, or the number of overdue reminders, in place of the icon. */
+  mark: HomeAgendaMark;
+  /** Where the item was read, beside when it is; left out for an overdue reminder. */
   origin?: string;
   /** Under an overdue reminder, the next item that is not overdue. */
   next?: HomeAgendaNext;
-  /** Why the item may not be up to date, such as "Not updated since 9:00 AM"; left out when it is current. */
+  /** Why the item may not be up to date, such as "Not updated since 9:00 AM"; shown in place of the origin. */
   readLine?: string;
 };
 
 /**
- * The agenda card: what needs the owner first and where it was read; a press opens Calendar.
+ * The agenda card: what needs the owner first, its day or the overdue count on the icon, and where it was read; a
+ * press opens Calendar.
  * @model spec/app/home/cards.md
  */
-export function HomeAgendaCard({ item, heading, origin, next, readLine, ...props }: HomeAgendaCardProps) {
+export function HomeAgendaCard({ item, mark, origin, next, readLine, ...props }: HomeAgendaCardProps) {
+  const overdue = mark.kind === "Overdue";
+  const icon = overdue ? <Bell /> : (
+    <span className="flex flex-col items-center gap-px leading-none">
+      <span className="text-2xs leading-none font-bold tracking-loose uppercase">{mark.weekday}</span>
+      <span className="text-md leading-none font-semibold">{mark.day}</span>
+    </span>
+  );
+  const aside = readLine ?? origin;
   return (
-    <HomeCard variant="agenda" title={heading} origin={origin} icon={<CalendarGlyph />} {...props}>
-      <span className="flex min-h-0 flex-1 items-center">
-        <span className="line-clamp-3 font-display text-home-display font-light tracking-tight wrap-anywhere [font-variation-settings:'opsz'_144]">{item.title}</span>
-      </span>
-      <span className="flex min-w-0 items-baseline justify-between gap-2.5">
-        <span className="shrink truncate text-sm leading-snug font-medium">{item.when}</span>
-        {readLine ? <span className="min-w-0 flex-1 truncate text-right text-xs leading-snug font-medium text-alpha-foreground/85">{readLine}</span> : null}
-      </span>
+    <HomeCard variant="agenda" iconLabel={overdue ? `${mark.count} overdue` : `${mark.weekday} ${mark.day}`} icon={icon} count={overdue && mark.count > 1 ? mark.count : 0} {...props}>
+      <HomeCardText>
+        <span className="line-clamp-2 font-display text-panel-title leading-tight font-light tracking-tight wrap-anywhere [font-variation-settings:'opsz'_144]">{item.title}</span>
+      </HomeCardText>
+      <HomeCardText className="flex-row items-baseline gap-2">
+        <span className={cn("shrink-0 text-sm", overdue ? "font-bold" : "font-medium")}>{item.when}</span>
+        {aside ? <span className="min-w-0 flex-1 truncate text-right text-xs font-medium text-alpha-foreground/85">{aside}</span> : null}
+      </HomeCardText>
       {next ? (
-        <span className="flex min-w-0 flex-col items-start gap-0.5">
-          <span className="max-w-full text-sm leading-snug font-medium wrap-anywhere">{next.text}</span>
-          {next.source ? <span className="max-w-full truncate text-xs leading-snug font-medium text-alpha-foreground/85">{next.source}</span> : null}
-        </span>
+        <HomeCardText>
+          <span className="line-clamp-2 text-xs font-medium text-alpha-foreground/85 wrap-anywhere">{next.source ? `${next.text} · ${next.source}` : next.text}</span>
+        </HomeCardText>
       ) : null}
     </HomeCard>
   );

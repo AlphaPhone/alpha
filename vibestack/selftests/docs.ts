@@ -3,6 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { describe, test } from "node:test";
+import { isSeq, parseDocument } from "yaml";
 import { LIB_FILE } from "../prove.ts";
 import { bin, exec } from "../run.ts";
 import { scanSpec } from "../scan.ts";
@@ -18,20 +19,20 @@ const examplesSource = "vibestack/selftests/examples.ts";
 const toolMetadata = "vibestack/selftests/tools.ts";
 const EXAMPLES = "vibestack/examples";
 
+async function trackedEntries() {
+  const listed = await exec("git", ["ls-files", "--stage", "-z"], project);
+  assert.equal(listed.status, 0, listed.stderr);
+  return listed.stdout.split("\0").filter(Boolean).map((entry) => {
+    const tab = entry.indexOf("\t");
+    const [mode, object] = entry.slice(0, tab).split(" ");
+    return { mode, object, file: entry.slice(tab + 1) };
+  });
+}
+
 describe("the documents name what exists", () => {
   const DOCS = ["AGENTS.md", "SPEC.md", "README.md", "CONTRIBUTING.md", ...filesUnder(project, ".agents/skills").filter((file) => file.endsWith(".md"))];
   const manifest = (dir: string): Record<string, Record<string, string> | undefined> => JSON.parse(read(path.join(dir, "package.json")));
   const within = (dir: string) => fs.existsSync(path.join(project, dir)) ? fs.readdirSync(path.join(project, dir), { withFileTypes: true }).filter((e) => e.isDirectory()).map((e) => `${dir}/${e.name}`) : [];
-
-  const trackedEntries = async () => {
-    const listed = await exec("git", ["ls-files", "--stage", "-z"], project);
-    assert.equal(listed.status, 0, listed.stderr);
-    return listed.stdout.split("\0").filter(Boolean).map((entry) => {
-      const tab = entry.indexOf("\t");
-      const [mode, object] = entry.slice(0, tab).split(" ");
-      return { mode, object, file: entry.slice(tab + 1) };
-    });
-  };
 
   test("every repository path, pnpm script and link in the documents and skills leads somewhere", () => {
     const workspace = ["packages", "apps"].flatMap(within).filter((dir) => fs.existsSync(path.join(project, dir, "package.json")));
@@ -141,8 +142,8 @@ describe("the documents name what exists", () => {
       const releasePrerequisites = release.match(/^ +- run: pnpm all (.+) --concurrency=1$/m)?.[1].split(" ").sort();
       assert.deepEqual(["//#build", ...releasePrerequisites ?? []].sort(), JSON.parse(read("turbo.json")).tasks["//#selftest:tools:a"].dependsOn.toSorted(), "pack and the release tasks materialize every prerequisite before using the isolated CI shard cache");
     } else {
-      assert.match(release, /^ +- run: pnpm --filter @repo\/app android build --release$/m);
-      assert.match(release, /^ +pnpm android verify$/m);
+      assert.match(release, /^ +(?:- run: )?pnpm --filter @repo\/app android build --release$/m);
+      assert.match(release, /^ +pnpm android verify(?: --release-only)?$/m);
     }
     const fuzz = read(".github/workflows/fuzz.yml");
     const nightly = fuzz.match(/^  vibestack-nightly-check:\n((?: {4}.*\n|\n)*)/m)?.[1] ?? "";
@@ -151,6 +152,19 @@ describe("the documents name what exists", () => {
     const [first, ...others] = shards.map((task) => JSON.parse(read("turbo.json")).tasks[`//#${task}`].dependsOn);
     assert.deepEqual(others, others.map(() => first), "the shards wait for the same integration prerequisites");
     assert.deepEqual(fs.readdirSync(path.join(project, ".github/workflows")).filter((flow) => /\bdevelop\b/.test(read(`.github/workflows/${flow}`).replace(/^ +branches: \[[\w, -]+\]$/gm, ""))), [], "develop is named only where a workflow lists the branches that trigger it");
+  });
+
+  test("merged PR verification retires on every CI target branch", () => {
+    const ci = parseDocument(read(".github/workflows/ci.yml"));
+    const retirement = parseDocument(read(".github/workflows/retire-merged-pr.yml"));
+    const ciBranches = ci.getIn(["on", "pull_request", "branches"]);
+    const retirementBranches = retirement.getIn(["on", "pull_request_target", "branches"]);
+    const retirementEvents = retirement.getIn(["on", "pull_request_target", "types"]);
+    assert.ok(isSeq(ciBranches) && ciBranches.items.length > 0, "CI declares its pull request branches");
+    assert.ok(isSeq(retirementBranches), "retirement declares its pull request branches");
+    assert.ok(isSeq(retirementEvents), "retirement declares its pull request events");
+    assert.deepEqual(retirementEvents.toJSON(), ["closed"]);
+    assert.deepEqual(new Set(retirementBranches.toJSON()), new Set(ciBranches.toJSON()), "retirement and CI cover the same PR branches");
   });
 
   test("CI simulation seed polling stops when an in-progress baseline run completes without an artifact", () => verifyCiSeedPolling());

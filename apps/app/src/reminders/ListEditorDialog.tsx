@@ -9,23 +9,24 @@ import { LIST_COLORS, LIST_ICONS, ListIcon, listColorBadgeClass, listColorLabel,
 export function ListEditorDialog({
   open,
   initial,
+  canSubmit,
   onClose,
   onSubmit,
 }: {
   readonly open: boolean;
   readonly initial: ReminderListRecord | null;
+  readonly canSubmit: boolean;
   readonly onClose: () => void;
-  readonly onSubmit: (name: string, color: ReminderListColor, icon: ReminderListIcon) => void;
+  readonly onSubmit: (name: string, color: ReminderListColor, icon: ReminderListIcon) => Promise<boolean>;
 }) {
   const [name, setName] = useState(initial?.name ?? "");
   const [color, setColor] = useState<ReminderListColor>(initial?.color ?? "blue");
   const [icon, setIcon] = useState<ReminderListIcon>(initial?.icon ?? "list");
   const trimmed = name.trim();
 
-  function handleSave() {
-    if (trimmed === "") return;
-    onSubmit(trimmed, color, icon);
-    onClose();
+  async function handleSave() {
+    if (!canSubmit || trimmed === "") return;
+    if (await onSubmit(trimmed, color, icon)) onClose();
   }
 
   return (
@@ -39,13 +40,13 @@ export function ListEditorDialog({
             </span>
           </div>
           <div className="flex flex-col gap-1.5">
-            <Label htmlFor="reminder-list-name">List name</Label>
+            <Label htmlFor="reminder-list-name">Name</Label>
             <Input
               id="reminder-list-name"
               value={name}
-              placeholder="Groceries, Work, Errands…"
+              placeholder="List name"
               onChange={(event) => setName(event.target.value)}
-              onKeyDown={(event) => { if (event.key === "Enter") handleSave(); }}
+              onKeyDown={(event) => { if (event.key === "Enter") void handleSave(); }}
             />
           </div>
           <div className="flex flex-col gap-2">
@@ -95,7 +96,7 @@ export function ListEditorDialog({
           </div>
           <div className="grid grid-cols-2 gap-2 pt-2">
             <Button type="button" variant="secondary" onClick={onClose}>Cancel</Button>
-            <Button type="button" disabled={trimmed === ""} onClick={handleSave}>{initial ? "Save list" : "Create list"}</Button>
+            <Button type="button" disabled={!canSubmit || trimmed === ""} onClick={() => { void handleSave(); }}>{initial ? "Save list" : "Create list"}</Button>
           </div>
         </div>
       </DialogContent>
@@ -118,13 +119,13 @@ export function DeleteListDialog({
   if (list === null) return null;
   return (
     <Dialog open onOpenChange={(next) => { if (!next) onClose(); }}>
-      <DialogContent closeLabel="Cancel delete list">
+      <DialogContent closeLabel="Cancel delete list" {...(itemCount === 0 ? { "aria-describedby": undefined } : {})}>
         <DialogTitle>Delete “{list.name}”?</DialogTitle>
-        <DialogDescription>
-          {itemCount > 0
-            ? `This list has ${itemCount} ${itemCount === 1 ? "reminder" : "reminders"}. Move them to Reminders or delete them with the list.`
-            : "This list is empty and will be removed."}
-        </DialogDescription>
+        {itemCount > 0 ? (
+          <DialogDescription>
+            {`${itemCount} ${itemCount === 1 ? "reminder" : "reminders"}`}
+          </DialogDescription>
+        ) : null}
         <div className="flex flex-col gap-2 pt-2">
           {itemCount > 0 ? (
             <Button

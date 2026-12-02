@@ -304,6 +304,7 @@ export function pageSpeechRelay(base: string): CloudStreamPort {
         own.socket.send(JSON.stringify({ t: "finish", id: utteranceId }));
         return Promise.resolve();
       } catch (failure) {
+        own.utterances.delete(utteranceId);
         return Promise.reject(failure instanceof Error ? failure : new Error("Cloud speech failed to send"));
       }
     },

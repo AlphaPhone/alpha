@@ -134,13 +134,81 @@ errors in subscribers, since Node reports a thrown subscriber error as an uncaug
 
 ## Releasing
 
-Alpha's launcher is released by `.github/workflows/release.yml` over `pnpm release` in `apps/app`
-([spec/release/index.md](spec/release/index.md)). A push to `main` builds an unsigned candidate numbered by its
-run, mirrors it privately and writes its signing plan, whose digest the run's summary shows. Read the plan, then
-dispatch the workflow with the candidate's run id, that digest and the voice qualification evidence: the protected
-`release` environment signs exactly the planned APK, delivers it with a receipt, qualifies it and publishes the APK
-before the manifest. Once the manifest reads back naming the release, run `pnpm release record` with the run's
-ledger and commit the raised floor in `apps/app/aosp/signing/release-signer.json` in a reviewed pull request.
+Publishing a voice-qualified launcher from `main` queues the private Pixel 10a build and full-image signing workflow. Follow [Cut a Pixel release from GitHub](docs/development.md#cut-a-pixel-release-from-github) for first-time GCP setup, build and signing approvals, and the separate physical QA and OS publication steps.
+
+Alpha's launcher uses the [Release workflow](.github/workflows/release.yml) and the
+[release spec](spec/release/index.md). A push to `main` queues a protected
+`prepare` run for its exact commit. Approve the `release` environment for this build.
+Reject any prepare run you will not release; while it waits for approval it holds the
+release queue, and later main pushes, deliveries and publications wait behind it.
+The main push's run number determines the launcher version. Its Telegram registration
+is embedded in the Android APK. Android CI, emulator, and resident builds use
+credential-free inputs for their downloadable APKs.
+
+1. Read the successful prepare run's signing plan and unsigned receipt. Compare the
+   source commit, version, unsigned APK digest and plan digest to the candidate you
+   reviewed. Actions keeps these JSON records for one day. The unsigned APK is
+   stored separately in private Google Cloud Storage, pinned to the object generation.
+   Dispatch `operation=deliver` on `main` with the protected prepare run ID, its
+   attempt and the reviewed `plan-sha256`. Approve the `release` environment.
+   Delivery fetches the verified unsigned bytes, signs them, and records a new private
+   object generation and signed APK digest. The signed delivery receipt retains the
+   unsigned receipt, including the source push and protected build attempts, for Pixel
+   provenance checks.
+2. Give the device operator scoped read access to that generation or a private authenticated
+   download. Verify the downloaded APK's signer and digest, then qualify its voice on the
+   phone. Serve the content-free
+   [qualification JSON](https://gist.github.com/NubsCarson/36b61d83fd3402a5f65dc0dd5b5b9fa2)
+   at a runner-readable HTTPS URL. Complete qualification and upload within
+   24 hours of signed delivery.
+3. Dispatch `operation=publish` on `main` with `delivery-run` and `qualification`.
+   Approve the protected `release` environment. Verify the anonymous APK and manifest readback and the release ledger. If readback
+   is unsettled after the bounded retry, keep the original protected publish run ID,
+   attempt, and `release-ledger` artifact. Once the public channel serves the
+   candidate, the release CLI can reconcile a copy of that artifact using the
+   original signed delivery. From `apps/app`, run
+   `pnpm -s release publish --run "$run" --apk "$apk" --manifest "$manifest" --reconcile`
+   with the archived `run.json` and `alpha-update-stable.json`. This checks the
+   run history, retained versions, public APK and manifest and the GitHub asset
+   digest without writing to the channel. Run `pnpm -s release status`, then
+   `pnpm -s release record --run "$run" --manifest "$manifest"`. Commit the
+   resulting release floor in `apps/app/aosp/signing/release-signer.json` in a reviewed
+   pull request.
+
+Set `CANDIDATE_RUN`, `CANDIDATE_ATTEMPT`, and `REVIEWED_PLAN_SHA256` from the
+protected prepare run you reviewed, then dispatch private delivery.
+
+```sh
+gh workflow run release.yml --repo AlphaPhone/alpha --ref main -f operation=deliver \
+  -f candidate="$CANDIDATE_RUN" -f attempt="$CANDIDATE_ATTEMPT" -f plan-sha256="$REVIEWED_PLAN_SHA256"
+```
+
+When delivery completes, set `DELIVERY_RUN` and `DELIVERY_ATTEMPT` from its run page.
+From the reviewed checkout, the QA operator can fetch the exact APK with an authorized
+Google session. The commands check the bytes and the [enrolled launcher certificate](apps/app/aosp/signing/release-signer.json).
+
+```sh
+set -eu
+qa_dir=$(mktemp -d)
+gh run download "$DELIVERY_RUN" --repo AlphaPhone/alpha \
+  -n "release-delivery-$DELIVERY_RUN-$DELIVERY_ATTEMPT" -D "$qa_dir"
+receipt="$qa_dir/private-storage-receipt.json"
+gcloud storage cp "$(jq -er '"gs://\(.bucket)/\(.object)#\(.generation)"' "$receipt")" "$qa_dir/launcher.apk"
+test "$(shasum -a 256 "$qa_dir/launcher.apk" | cut -d' ' -f1)" = "$(jq -er '.sha256' "$receipt")"
+apksigner verify --print-certs "$qa_dir/launcher.apk" > "$qa_dir/certificates"
+test "$(awk '/^Signer #[0-9]+ certificate SHA-256 digest: / {print $NF}' "$qa_dir/certificates")" = \
+  "$(jq -er .signerSha256 apps/app/aosp/signing/release-signer.json)"
+```
+
+After recording voice QA on that APK, set `QA_URL` to its evidence and publish.
+
+```sh
+gh workflow run release.yml --repo AlphaPhone/alpha --ref main -f operation=publish \
+  -f delivery-run="$DELIVERY_RUN" -f qualification="$QA_URL"
+```
+
+The [Pixel production image and OS OTA handoff](docs/development.md#pixel-10a-production-build-and-ota)
+covers the separate operating-system release.
 
 ## Architecture
 
@@ -433,10 +501,16 @@ configured scopes are in `knip.config.js`, `.madgerc`, `.jscpd.json` and
 
 | When | Runs |
 |---|---|
-| Pull request or push to `vibestack-develop` | `pnpm no-bun` checks the active workspace without installing workspace dependencies. |
-| Pull request or push to `main` | `verify` runs `pnpm no-bun`, build, types, tests, browser tests, all checks, ESLint, Stylelint, Knip, Madge, jscpd and the docs and examples self-tests with up to four concurrent Turbo tasks on the four-core hosted runner and `--continue=dependencies-successful`. In parallel, `selftest-a`, `selftest-b` and `selftest-rest` run the three tool self-test tasks. |
+| Pull request or push to `develop` | `pnpm no-bun` checks the active workspace without installing workspace dependencies. |
+| Pull request or push to `main` or `develop` | `verify` runs `pnpm no-bun`, build, types, tests, browser tests, all checks, ESLint, Stylelint, Knip, Madge, jscpd and the docs and examples self-tests with up to four concurrent Turbo tasks on the four-core hosted runner and `--continue=dependencies-successful`. In parallel, `selftest-a`, `selftest-b` and `selftest-rest` run the three tool self-test tasks. |
+| PR merged into `main` or `develop` | The retirement workflow cancels any active run of `ci` for that PR. |
 | Nightly | Every check fresh under the fixed nightly profile; saved counterexamples become a pull request into the branch the run checked, or the default branch for a tag run. Beside it, the three `selftest:tools` tasks without the selftest's shared tool runs |
-| Push to `main` / dispatch (`release.yml`) | Builds an unsigned Alpha launcher candidate on `main`; manual dispatch in the protected `release` environment signs, delivers, qualifies and publishes it ([Releasing](#releasing)) |
+| Push to `main` or `develop` / dispatch (`release.yml`) | Builds an unsigned Alpha launcher candidate. Manual dispatch in the protected `release` environment signs, delivers, qualifies and publishes it ([Releasing](#releasing)) |
+| Successful launcher publication from `main` | `release-pixel.yml` queues an on-demand GCP build and full-image signature. The private receipt identifies the images for physical qualification. |
+
+GitHub may require a maintainer with write access to approve workflow runs
+from a fork before jobs start. The workflow run page shows when approval is
+required or has expired.
 
 This repository runs its root specs in the ordinary check. Consumer
 workflows using the four simulation jobs balance modules across shards with

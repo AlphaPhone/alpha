@@ -33,6 +33,7 @@ import type { Machine as Preferences } from "../../gen/app__settings__preference
 import { useMachine as usePreferences } from "../../gen/app__settings__preferences.react.ts";
 import { loadsImages } from "../../gen/app__settings__preferences.ts";
 import type { Alpha } from "../runtime/ui.tsx";
+import { OwnerReauthDialog } from "../account/OwnerReauthDialog.tsx";
 import { openInboxAccount } from "../account/profile.vibe";
 import { shallow, useTimed } from "../runtime/ui.tsx";
 import type { Cloud } from "../platform/index.vibe";
@@ -299,7 +300,7 @@ function Body({ text, contents, images, onReview }: { text: string; contents: Re
   return <>
     {document
       ? <iframe ref={frameRef} title="Formatted email" sandbox="allow-same-origin" referrerPolicy="no-referrer" className="block h-96 w-full border-0" srcDoc={document} />
-      : <p className="whitespace-pre-wrap wrap-anywhere">{text || "(Empty message)"}</p>}
+      : <p className="whitespace-pre-wrap wrap-anywhere">{text || "No content"}</p>}
     {additional.length > 0
       ? formatted ? <details className="mt-4"><summary className="min-h-11 cursor-pointer content-center text-sm text-muted-foreground">Other links ({additional.length})</summary>{list}</details> : list
       : null}
@@ -453,7 +454,7 @@ function Opened({ runtime, list, onRefresh, onBegin }: { runtime: Runtime; list:
         onReplyAll={loaded && new Set([...(card?.to ?? []), ...(card?.cc ?? [])].map((one) => one.toLowerCase())).size > 1 ? onBegin({ kind: "ReplyAll", account: state.account, message: answered }) : undefined}
         onForward={loaded ? onBegin({ kind: "Forward", account: state.account, message: answered }) : undefined}
       >
-        {state.fromPhone ? <p className="whitespace-pre-wrap wrap-anywhere">{mail.savedBody(list, state.message) ?? "Message not saved on this device."}</p> : null}
+        {state.fromPhone ? <p className="whitespace-pre-wrap wrap-anywhere">{mail.savedBody(list, state.message) ?? "Not saved offline"}</p> : null}
         {loaded && contents ? (
           <Body text={read.bodyText} contents={contents} images={imagesLoad(state)} onReview={reviewLink} />
         ) : null}
@@ -504,6 +505,24 @@ function useInboxPaneFocus({ readerOpen, split, covered }: { readerOpen: boolean
   return { lastPaneRef, openingRowRef, listPaneRef, readerPaneRef };
 }
 
+/** Owner confirmation dialog shown when the phone needs a fresh session before opening Google OAuth consent. */
+function MailReauthDialog({ runtime }: { runtime: Runtime }) {
+  const signIn = runtime.runSync(MailSignIn);
+  const subscribe = useCallback((listener: () => void) => signIn.subscribeReauth(listener), [signIn]);
+  const snapshot = useCallback(() => signIn.reauthSnapshot(), [signIn]);
+  const reauth = useSyncExternalStore(subscribe, snapshot, snapshot);
+  return (
+    <OwnerReauthDialog
+      reauth={reauth}
+      target="Gmail"
+      onVerify={(entered, factor) => { void runtime.runPromise(signIn.verifyReauth(entered, factor)); }}
+      onSendSms={() => { void runtime.runPromise(signIn.sendReauthSms()); }}
+      onResend={() => { void runtime.runPromise(signIn.resendReauth()); }}
+      onCancel={() => { void runtime.runPromise(signIn.cancelReauth()); }}
+    />
+  );
+}
+
 /**
  * Inbox: the list of the account, folder and search chosen, saved on the phone while Gmail cannot be reached, and the
  * message opened from it, with the review and Undo of a change. Each control is offered exactly when its machine takes
@@ -529,7 +548,7 @@ export function Inbox({ runtime, alpha }: InboxProps & { alpha: Alpha }) {
   const covered = composingNow || (readerOpen && !split);
   const { lastPaneRef, openingRowRef, listPaneRef, readerPaneRef } = useInboxPaneFocus({ readerOpen, split, covered });
   const actionsOf = useRowActions({ runtime, remote, openingRowRef, onUnopened: setUnopenedDraft, list: { can, send }, shown: message, changes });
-  if (cause) return <Alert variant="destructive" className="m-4">Alpha could not open Inbox</Alert>;
+  if (cause) return <Alert variant="destructive" className="m-4">Couldn't open Inbox</Alert>;
   if (!state || !message.state || !drafts.state) return null;
   const mail = runtime.runSync(Mail);
   const retryAccess = can({ type: "checkAccess" })
@@ -731,6 +750,7 @@ export function Inbox({ runtime, alpha }: InboxProps & { alpha: Alpha }) {
       <Suggested runtime={runtime} />
       <EarlierSend runtime={runtime} />
       <ChangeReview runtime={runtime} list={state} cards={cards} selecting={selecting} />
+      <MailReauthDialog runtime={runtime} />
     </>
   );
 }

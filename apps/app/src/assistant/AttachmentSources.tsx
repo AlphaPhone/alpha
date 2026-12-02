@@ -151,17 +151,17 @@ export function AttachmentSources({
             <p role="alert" className="text-sm text-destructive">{failure}</p>
             {onRetry && <Button variant="ghost" disabled={reading} onClick={onRetry}>Try again</Button>}
           </div>}
-          {selected > room && <p role="status" className="py-3 text-sm text-muted-foreground">{`Choose up to ${room} files.`}</p>}
+          {selected > room && <p role="status" className="py-3 text-sm text-muted-foreground">{`Up to ${room} files`}</p>}
           {loading && rows.length === 0 && <div role="status" aria-label={`Loading ${source}`} className={photos ? "-mx-2 grid grid-cols-3 gap-0.75" : "grid gap-2"}>
             {placeholders.map((key) => <Skeleton key={key} className={photos ? "aspect-square rounded-frame" : "h-13 rounded-action"} />)}
           </div>}
           {empty && <p role="status" className="pt-8 text-center text-sm text-muted-foreground">
-            {query.trim() ? "No matching files" : photos ? "No photos yet" : "This folder is empty"}
+            {query.trim() ? "No matches" : photos ? "No photos" : "Empty folder"}
           </p>}
           {rows.length > 0 && <div className={photos ? "-mx-2 grid grid-cols-3 gap-0.75" : undefined}>
             {rows.map((row) => <SourceRow key={row.id} {...row} photos={photos} reading={reading || loading} onChoose={onChoose} />)}
           </div>}
-          {truncated && <p role="status" className="my-3 text-sm text-muted-foreground">Only some files are shown.</p>}
+          {truncated && <p role="status" className="my-3 text-sm text-muted-foreground">Showing partial list</p>}
           {onMore && <Button variant="ghost" className="mx-auto my-3 flex" disabled={reading || loading} onClick={onMore}>{photos ? "More photos" : "More files"}</Button>}
         </div>
         <footer style={{ minHeight: 81 }} className="flex shrink-0 items-center gap-3 border-t border-border px-5 pt-2 pb-[max(--spacing(3.5),calc(var(--alpha-safe-bottom)+--spacing(2)))] text-meta">

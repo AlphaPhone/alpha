@@ -29,7 +29,7 @@ import java.util.function.BooleanSupplier;
 
 @CapacitorPlugin(name = "AlphaVoiceCloud",
   permissions = @Permission(alias = "microphone", strings = Manifest.permission.RECORD_AUDIO))
-public final class AlphaLocalSpeechPlugin extends LocalSpeechBridgePlugin {
+public class AlphaLocalSpeechPlugin extends LocalSpeechBridgePlugin {
  private static final String READ_VOICEMAIL = "com.android.voicemail.permission.READ_VOICEMAIL";
  private static final int WINDOW_SAMPLES = VoicemailPcm.SAMPLE_RATE * 60;
  private static final int TRANSCRIPT_LIMIT = 8_000;
@@ -52,10 +52,10 @@ public final class AlphaLocalSpeechPlugin extends LocalSpeechBridgePlugin {
   super.load();
   PasswordSurfaces.addListener(secretSurface);
   var credentials = new AlphaAgentCredentials(getContext());
-  heldSpeechOwner = AlphaTalkTransport.signedInAccount(credentials);
+  heldSpeechOwner = AlphaTalkTransport.effectiveAccount(getContext(), credentials);
   speechOwner = credentials.reader().listen(notice -> mainHandler().post(() -> {
    if (destroyed()) return;
-   Account current = AlphaTalkTransport.signedInAccount(credentials);
+   Account current = AlphaTalkTransport.effectiveAccount(getContext(), credentials);
    if (!Objects.equals(current, heldSpeechOwner)) {
     heldSpeechOwner = current;
     retireSpeechAuthority();
@@ -75,13 +75,24 @@ public final class AlphaLocalSpeechPlugin extends LocalSpeechBridgePlugin {
   return PasswordSurfaces.visible();
  }
 
+ protected boolean isHeadlessHost() {
+  return false;
+ }
+
  void cancelReadingSpeech(String requestId) {
   cancelBrowserSpeech(requestId);
  }
 
  private boolean speechInFront() {
-  return AlphaDevicePlugin.shareForeground(getActivity()) && !PasswordSurfaces.visible();
+  return (isHeadlessHost()
+    || AlphaDevicePlugin.shareForeground(getActivity())
+    || ai.alphacompute.alphaphone.overlay.AlphaOverlayHostPlugin.isOverlayForeground(getContext()))
+   && !PasswordSurfaces.visible();
  }
+
+ void onOverlayResume() { handleOnResume(); }
+ void onOverlayPause() { handleOnPause(); }
+ void onOverlayDestroy() { handleOnDestroy(); }
 
  @PluginMethod public void dictationForeground(PluginCall call) {
   mainHandler().post(() -> call.resolve(new JSObject().put("available", speechInFront())));
