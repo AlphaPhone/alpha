@@ -429,7 +429,7 @@ function Bubble({ runtime, desk, message, messages, title, onEdit }: {
       onEdit={message.out && desk.chatCan({ type: "edit", msg: message.id, text: message.text }) ? () => onEdit(message) : undefined}
       onDelete={desk.chatCan(removing) ? () => run(runtime, (d) => d.chat(removing)) : undefined}
       onReact={desk.chatCan(reacting) ? (emoji) => {
-        const event = { type: "react", msg: message.id, emoji: emoji ?? QUICK_REACTION } as const;
+        const event = { type: "react", msg: message.id, emoji } as const;
         if (desk.chatCan(event)) run(runtime, (d) => d.chat(event));
       } : undefined}
       reactions={message.reactions.length > 0 ? (

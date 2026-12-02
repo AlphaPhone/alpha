@@ -45,12 +45,12 @@ export interface SlackScreenProps {
 
 type Desk = SlackDesk.Shape;
 
-const SECTION_TABS: ReadonlyArray<{ readonly value: SlackSection; readonly label: string }> = [
-  { value: "SlackAllSection", label: "All" },
-  { value: "SlackUnreadSection", label: "Unread" },
-  { value: "SlackMentionsSection", label: "Mentions" },
-  { value: "SlackChannelsSection", label: "Channels" },
-  { value: "SlackDirectSection", label: "DMs" },
+const SECTION_TABS: ReadonlyArray<{ readonly value: SlackSection; readonly label: string; readonly counted: boolean }> = [
+  { value: "SlackAllSection", label: "All", counted: false },
+  { value: "SlackUnreadSection", label: "Unread", counted: true },
+  { value: "SlackMentionsSection", label: "Mentions", counted: true },
+  { value: "SlackChannelsSection", label: "Channels", counted: false },
+  { value: "SlackDirectSection", label: "DMs", counted: false },
 ];
 
 const SLACK_REACTION_CODES: Readonly<Record<string, string>> = {
@@ -189,12 +189,10 @@ function Timeline({ runtime, desk, messages, isThread, onEdit }: { runtime: Slac
         const previous = index > 0 ? ordered[index - 1] : undefined;
         const thread = desk.numberOf("thread", message.ts);
         const opens: SlackScreenEvent = { type: "openThread", thread };
-        const thumbs = message.reactions.find((reaction) => reaction.name === "+1" || reaction.name === "thumbsup");
-        const reactWith = (emoji?: string) => {
-          const mapped = emoji === undefined ? undefined : (SLACK_REACTION_CODES[emoji] ?? emoji);
-          const targetName = mapped ?? thumbs?.name ?? "+1";
-          const existing = message.reactions.find((reaction) => reaction.name === targetName || (targetName === "+1" && reaction.name === "thumbsup"));
-          run(runtime, (d) => d.react(message.ts, existing?.name ?? targetName, !(existing?.mine ?? false)));
+        const reactWith = (emoji: string) => {
+          const name = SLACK_REACTION_CODES[emoji] ?? emoji;
+          const existing = message.reactions.find((reaction) => reaction.name === name || (name === "+1" && reaction.name === "thumbsup"));
+          run(runtime, (d) => d.react(message.ts, existing?.name ?? name, !(existing?.mine ?? false)));
         };
         return (
           <MessageItem
@@ -373,7 +371,7 @@ function Workspace({ runtime, desk, shown, onBack }: { runtime: SlackRuntime; de
       >
         <TabsList aria-label="Slack sections" className="max-w-full flex-nowrap overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
           {SECTION_TABS.map((tab) => {
-            const showCount = (tab.value === "SlackUnreadSection" || tab.value === "SlackMentionsSection") && counts[tab.value] > 0;
+            const showCount = tab.counted && counts[tab.value] > 0;
             return (
               <TabsTrigger
                 key={tab.value}

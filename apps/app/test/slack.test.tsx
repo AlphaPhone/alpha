@@ -84,6 +84,13 @@ describe('Slack (spec/app/slack/index.md, "Story: Connect a Slack workspace from
     await press(/^#design/);
     await vi.waitFor(() => expect(shownText()).toContain("Can you review the mockups?"));
     expect(world.slack.marked).toEqual(["C1@1700000002.000100"]);
+    const muted = () => world.slack.conversations.get("T1")?.find((one) => one.id === "C1")?.muted;
+    await choose("Conversation options", "Mute conversation");
+    await vi.waitFor(() => expect(muted()).toBe(true));
+    await choose("Conversation options", "Unmute conversation");
+    await vi.waitFor(() => expect(muted()).toBe(false));
+    await choose("Message actions", "🔥");
+    await vi.waitFor(() => expect(world.slack.messages.get("T1/C1")?.find((one) => one.ts === "1700000001.000100")?.reactions).toEqual([{ name: "fire", count: 1, mine: true }]));
     await fill("Message #design", "Looking now");
     await press("Send");
     await vi.waitFor(() => expect(world.slack.posted).toEqual([{ channel: "C1", text: "Looking now" }]));

@@ -1,5 +1,5 @@
 import type { ComponentProps, ReactNode } from "react";
-import { AlertCircle, Check, CheckCheck, Copy, CornerUpLeft, Ellipsis, MessageSquare, Pencil, Trash2 } from "lucide-react";
+import { AlertCircle, Check, CheckCheck, CornerUpLeft, Ellipsis, MessageSquare, Pencil, Trash2 } from "lucide-react";
 import { cn, focusRing } from "../../lib/cn.ts";
 import { Avatar } from "../Avatar.tsx";
 import { Button } from "../Button.tsx";
@@ -64,8 +64,8 @@ export type MessageItemProps = Omit<ComponentProps<"article">, "children"> & {
   onEdit?: () => void;
   /** Requests deletion of this message. */
   onDelete?: () => void;
-  /** Opens quick reaction selection or applies the chosen reaction emoji for this message. */
-  onReact?: (emoji?: string) => void;
+  /** Applies the chosen quick reaction emoji to this message. */
+  onReact?: (emoji: string) => void;
   /** Slot for a `ReactionBar` below the message body. */
   reactions?: ReactNode;
 };
@@ -105,15 +105,13 @@ const QUICK_REACTIONS = [
 ] as const;
 
 function MessageActions({
-  body,
   align,
   onReply,
   onReact,
   onEdit,
   onDelete,
-}: Pick<MessageItemProps, "body" | "onReply" | "onReact" | "onEdit" | "onDelete"> & { align: "start" | "end" }) {
-  const canCopy = body.trim() !== "" && typeof navigator !== "undefined" && typeof navigator.clipboard?.writeText === "function";
-  if (!onReact && !onReply && !canCopy && !onEdit && !onDelete) return null;
+}: Pick<MessageItemProps, "onReply" | "onReact" | "onEdit" | "onDelete"> & { align: "start" | "end" }) {
+  if (!onReact && !onReply && !onEdit && !onDelete) return null;
   return (
     <Menu>
       <MenuTrigger asChild>
@@ -147,12 +145,6 @@ function MessageActions({
           <MenuItem onSelect={onReply}>
             <CornerUpLeft aria-hidden />
             <span>Reply</span>
-          </MenuItem>
-        ) : null}
-        {canCopy ? (
-          <MenuItem onSelect={() => { void navigator.clipboard?.writeText(body).catch(() => undefined); }}>
-            <Copy aria-hidden />
-            <span>Copy</span>
           </MenuItem>
         ) : null}
         {onEdit ? (
@@ -237,7 +229,6 @@ export function MessageItem({
   );
   const actions = (
     <MessageActions
-      body={body}
       align={layout === "compact" || own ? "end" : "start"}
       onReply={onReply}
       onReact={onReact}
