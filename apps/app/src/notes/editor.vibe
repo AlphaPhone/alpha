@@ -315,7 +315,7 @@ const keeping = started(effect {
   try Stream.runDrain(Stream.switchMap(deadlines, (at) => (at === 0 ? Stream.empty : Stream.fromEffect(effect {
     try time.until(at)
     due = 0
-    try writer.keep()
+    try Effect.uninterruptible(writer.keep())
   }))))
 }, "keep the draft on the phone as the owner types")
 
