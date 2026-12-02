@@ -3,10 +3,13 @@ set -euo pipefail
 project=alpha-aosp-lab-20261024
 zone=us-east1-b
 family=alpha-pixel-builder
+machine_prefix=alpha-pixel-bake
 where=(--project="$project" --zone="$zone")
 here=$(cd "$(dirname "$0")" && pwd)
 if [[ "${1:-}" == bake-signer ]]; then
   [[ -z "${GITHUB_ACTIONS:-}" && "${2:-}" =~ ^[0-9a-f]{40}$ ]]
+  machine_prefix=alpha-owner-signer-bake
+  unset PIXEL_SOURCE SNAPSHOT SNAPSHOT_ID OTATOOLS_SHA256 UBUNTU_IMAGE UBUNTU_IMAGE_ID
   export GITHUB_SHA=$2 GITHUB_RUN_ID="$(date -u +%s)$RANDOM" GITHUB_RUN_ATTEMPT=1
   git diff --quiet "$GITHUB_SHA" -- infra/pixel-release/image .github/actions/pixel-vm
 fi
@@ -114,7 +117,7 @@ resolve() {
 
 start() {
   local name input
-  name="alpha-pixel-bake-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+  name="$machine_prefix-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
   input="$name-input"
   test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
   gcloud compute images describe "$(plan .ubuntu)" --project=ubuntu-os-cloud --format=json |
@@ -143,7 +146,7 @@ prune() {
 
 finish() {
   local name=$1 state="" deadline=$((SECONDS + $2)) found
-  [[ "$name" =~ ^alpha-pixel-bake-[1-9][0-9]*-[1-9][0-9]*$ ]]
+  [[ "$name" =~ ^"$machine_prefix"-[1-9][0-9]*-[1-9][0-9]*$ ]]
   while (( SECONDS < deadline )); do
     state=$(gcloud compute instances get-guest-attributes "$name" "${where[@]}" --query-path=alpha-release/bake --format='value(value)' 2>/dev/null || true)
     case "$state" in ready) break ;; failed) echo "Image preparation failed on $name" >&2; exit 1 ;; esac
@@ -177,9 +180,9 @@ finish() {
 
 clean() {
   local result=0
-  [[ "$1" =~ ^alpha-pixel-bake-[1-9][0-9]*-[1-9][0-9]*$ ]]
-  if owned instances "$1" "${1#alpha-pixel-bake-}"; then gcloud compute instances delete "$1" "${where[@]}" --quiet || result=1; fi
-  if owned disks "$1-input" "${1#alpha-pixel-bake-}"; then gcloud compute disks delete "$1-input" "${where[@]}" --quiet || result=1; fi
+  [[ "$1" =~ ^"$machine_prefix"-[1-9][0-9]*-[1-9][0-9]*$ ]]
+  if owned instances "$1" "${1#"$machine_prefix-"}"; then gcloud compute instances delete "$1" "${where[@]}" --quiet || result=1; fi
+  if owned disks "$1-input" "${1#"$machine_prefix-"}"; then gcloud compute disks delete "$1-input" "${where[@]}" --quiet || result=1; fi
   return "$result"
 }
 
@@ -190,7 +193,7 @@ bake_signer() (
   resolve signer
   export PIXEL_HOST_PLAN
   PIXEL_HOST_PLAN=$(sed -n 's/^plan=//p' "$record")
-  name="alpha-pixel-bake-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+  name="$machine_prefix-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
   trap 'clean "$name"; rm -f "$record"' EXIT
   count=$(gcloud compute images list --project="$project" --filter="name=$(plan .image)" --format=json | jq -er length)
   [[ "$count" == 0 ]] || { echo "An image already exists at $(plan .image); verify the original owner bake receipt" >&2; exit 1; }
