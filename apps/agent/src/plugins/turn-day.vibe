@@ -1,0 +1,14 @@
+// spec/app/assistant/context.md, "The time zone told is the one the phone's interface shows, else the one the screen reported, else the one the agent was launched with, else the host's"
+import { readTurnContext } from "@elizaos/agent-host"
+import { DateTime, Option } from "effect"
+
+/** The civil day containing this turn in the owner's time zone, with an exclusive end. */
+export function turnDay(message: Parameters<typeof readTurnContext>[0], instant: number, launchZone?: string) {
+  const { observation, voiceUi } = readTurnContext(message)
+  const local = [voiceUi?.uiTimeZone, observation?.timeZone, launchZone, Intl.DateTimeFormat().resolvedOptions().timeZone]
+    .flatMap((timeZone) => timeZone === undefined ? [] : Option.toArray(DateTime.makeZoned(instant, { timeZone })))[0]
+    ?? DateTime.makeZonedUnsafe(instant, { timeZone: "UTC" })
+  const start = DateTime.startOf(local, "day")
+  const end = DateTime.startOf(DateTime.add(local, { days: 1 }), "day")
+  return { date: DateTime.formatIsoDate(local), zone: local.zone._tag === "Named" ? local.zone.id : "UTC", startMs: DateTime.toEpochMillis(start), endMs: DateTime.toEpochMillis(end) }
+}

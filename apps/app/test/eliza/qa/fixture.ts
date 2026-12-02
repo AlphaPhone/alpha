@@ -94,11 +94,20 @@ export async function seed(world: Scene, agentSays: AgentSays, setup: Readonly<R
   const numberOf = (entry: Record<string, unknown>) => words(entry.number) || world.telephony.people.find((one) => one.displayName === words(entry.name))?.phoneNumbers[0]?.number || "";
   for (const entry of list(setup.contacts)) {
     const name = words(entry.name);
+    const number = words(entry.number);
+    const email = words(entry.email);
+    const emailAddresses = email === "" ? [] : [{ address: email, type: "home" }];
+    const known = number === "" ? undefined : world.telephony.people.find((one) =>
+      one.displayName === name && one.phoneNumbers.some((phone) => phone.number === number));
+    if (known !== undefined) {
+      if (typeof entry.email === "string") known.emailAddresses = emailAddresses;
+      continue;
+    }
     const [givenName = "", ...rest] = name.split(" ");
     world.telephony.people.push({
       id: String(100 + world.telephony.people.length), displayName: name, givenName, familyName: rest.join(" "),
-      phoneNumbers: words(entry.number) === "" ? [] : [{ number: words(entry.number), type: "mobile" }],
-      emailAddresses: words(entry.email) === "" ? [] : [{ address: words(entry.email), type: "home" }], notes: "", starred: false, revision: 1,
+      phoneNumbers: number === "" ? [] : [{ number, type: "mobile" }],
+      emailAddresses, notes: "", starred: false, revision: 1,
     });
   }
   if (setup.onlyCalls === true) world.telephony.calls = [];

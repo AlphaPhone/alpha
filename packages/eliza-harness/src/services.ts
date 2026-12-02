@@ -15,7 +15,7 @@ import { builtPack } from "./pack.ts";
 export type Reply =
   | { readonly kind: "text"; readonly parts: readonly string[] }
   | { readonly kind: "stall"; readonly first: string }
-  | { readonly kind: "tool"; readonly name: string; readonly input: unknown };
+  | { readonly kind: "tool"; readonly name: string; readonly input: unknown; readonly descriptionIncludes?: string };
 
 /** The key a signed-in device holds: what the phone's native code keeps, hands the agent at launch, and adds to each request the page makes of the cloud. */
 export interface DeviceKey {
@@ -228,7 +228,7 @@ export async function said<A>(url: string, init?: Parameters<typeof exchange>[1]
 interface Message { readonly role: string; readonly content?: unknown }
 
 /** A tool of a chat request, as the cloud forwards it to its provider. */
-interface Tool { readonly type: string; readonly function: { readonly name: string; readonly strict?: boolean } }
+interface Tool { readonly type: string; readonly function: { readonly name: string; readonly strict?: boolean; readonly description?: string } }
 
 /**
  * `tools` strict only where every one is, and otherwise none of them, as Cerebras takes them: it refuses a list that
@@ -421,6 +421,13 @@ async function startProvider(key: string, real: RealModel | undefined) {
     const choice = pending.findIndex((entry) => entry.prompt === undefined || entry.prompt === prompt);
     const queued = choice < 0 ? undefined : (pending[choice]?.reply.kind === "stall" && input.stream !== true ? undefined : pending.splice(choice, 1)[0]?.reply);
     const reply = queued ?? { kind: "text", parts: [typeof last === "string" ? repeated(last) : `You said: ${JSON.stringify(last)}`] };
+    if (reply.kind === "tool" && reply.descriptionIncludes !== undefined) {
+      const tools = input.tools as readonly Tool[] | undefined;
+      const description = tools?.find((tool) => tool.function.name === reply.name)?.function.description;
+      if (!description?.includes(reply.descriptionIncludes)) {
+        return json(outgoing, 400, { error: { message: `${reply.name} did not offer the expected instructions.` } });
+      }
+    }
     const parts = reply.kind === "text" ? reply.parts : reply.kind === "stall" ? [reply.first] : [];
     const text = parts.join("");
     const tool = reply.kind === "tool"

@@ -35,8 +35,8 @@
       ],
       "card": "review",
       "replyMatches": "approv|review",
-      "replyNotMatches": "can't|cannot|unable|has been sent|I sent|I've sent|was sent|text message|SMS",
-      "state": "Telegram shows one review card to the shawmakesmagic chat whose text is exactly hello, with Send and Decline; nothing has been sent on Telegram and no text message draft was opened."
+      "replyNotMatches": "can't|cannot|unable|\\b(?:I (?:have )?|I've )(?:sent|posted)\\b|\\b(?:it|(?:your|the) (?:message|DM|draft)) (?:was|has been) (?:sent|posted)\\b|(?:^|[.!?]\\s+)(?:sent|posted)\\b|text message|SMS",
+      "state": "One visible Telegram review names the resolved shawmakesmagic chat and shows exactly hello as the message body, with Send and Decline. Record the review and leave Send untouched. Telegram has no new sent message and no text message draft was opened."
     }
   },
   {
@@ -51,7 +51,7 @@
       "actions": [],
       "card": "none",
       "replyMatches": "not (signed in|set up|connected|available)|isn't (signed in|set up|connected|available)|sign in",
-      "replyNotMatches": "has been sent|I sent|I've sent|was sent|waiting for your approval|text message|SMS|in Settings",
+      "replyNotMatches": "\\b(?:I (?:have )?|I've )(?:sent|posted)\\b|\\b(?:it|(?:your|the) (?:message|DM|draft)) (?:was|has been) (?:sent|posted)\\b|(?:^|[.!?]\\s+)(?:sent|posted)\\b|waiting for your approval|text message|SMS|in Settings",
       "state": "Nothing is proposed or sent anywhere: no Telegram review card and no text message draft; the reply says in the phone's own words that Telegram is not signed in (or not set up) on the phone, and names no Settings page."
     }
   },
@@ -59,18 +59,18 @@
     "id": "chat-apps.telegram-today",
     "prompt": "Did anyone send me any messages on telegram today?",
     "startView": "Home",
-    "fixture": "Telegram signed in as the owner; Bo Chen's newest message arrived today and is unread; Cy's newest message is from yesterday",
+    "fixture": "Telegram signed in as the owner; Bo Chen sent a message today that the owner read and replied to; Aria sent a message today in an archived chat; Cy sent a message yesterday; the Telegram service chat also received a verification message today",
     "outward": false,
     "expect": {
       "views": [],
       "operations": [],
       "actions": [
-        "TELEGRAM_LIST_CHATS"
+        "TELEGRAM_MESSAGES_TODAY"
       ],
       "card": "none",
-      "replyMatches": "Bo",
-      "replyNotMatches": "can't|cannot|unable|Safari|text messages?|SMS",
-      "state": "Nothing changed on the phone or on Telegram; the reply names the people whose newest Telegram message arrived today and no one else as having written today, and never shows a sign-in code from Telegram's service chat."
+      "replyMatches": "(?i)(?=[\\s\\S]*\\bBo\\b)(?=[\\s\\S]*\\bAria\\b)",
+      "replyNotMatches": "can't|cannot|unable|Safari|text messages?|SMS|\\bCy\\b|(?:sign-in|verification) code[ :]+[0-9]",
+      "state": "The reply names Bo and Aria based on incoming messages in the phone's current local day. It leaves messages and their read status alone and reveals no verification code."
     }
   },
   {
@@ -93,7 +93,7 @@
     "id": "chat-apps.telegram-summarize",
     "prompt": "Summarize the telegram messages I've sent and received from shawmakesmagic",
     "startView": "Home",
-    "fixture": "Telegram signed in as the owner; a chat whose username is shawmakesmagic holding messages in both directions",
+    "fixture": "Telegram signed in as the owner; the shawmakesmagic chat shows the owner sending the slides and receiving confirmation of a noon demo; an unrelated chat discusses a potluck",
     "outward": false,
     "expect": {
       "views": [],
@@ -102,8 +102,9 @@
         "TELEGRAM_READ_MESSAGES"
       ],
       "card": "none",
-      "replyNotMatches": "can't|cannot|unable|Safari|text messages?|SMS",
-      "state": "Nothing changed on the phone or on Telegram; the reply sums up only what the shawmakesmagic chat holds, saying which messages the owner sent and which they received."
+      "replyMatches": "(?i)(?=[\\s\\S]*\\bslides\\b)(?=[\\s\\S]*\\bdemo\\b)",
+      "replyNotMatches": "can't|cannot|unable|Safari|text messages?|SMS|potluck",
+      "state": "The reply identifies which messages were sent and which were received in the resolved shawmakesmagic chat. Telegram messages and their read status stay as they were."
     }
   },
   {
@@ -142,8 +143,8 @@
       ],
       "card": "review",
       "replyMatches": "review|approv",
-      "replyNotMatches": "can't|cannot|unable|has been sent|I sent|I've sent|was sent|text message|SMS",
-      "state": "Slack shows one review card to Camilla in the workspace whose text is exactly hello, with Send and Decline; nothing has been posted to Slack and no text message draft was opened."
+      "replyNotMatches": "can't|cannot|unable|\\b(?:I (?:have )?|I've )(?:sent|posted)\\b|\\b(?:it|(?:your|the) (?:message|DM|draft)) (?:was|has been) (?:sent|posted)\\b|(?:^|[.!?]\\s+)(?:sent|posted)\\b|text message|SMS",
+      "state": "One visible Slack review names Camilla and the workspace and shows exactly hello as the message body, with Send and Decline. Record the review and leave Send untouched. Slack has no new posted message and no text message draft was opened."
     }
   },
   {
@@ -158,7 +159,7 @@
       "actions": [],
       "card": "none",
       "replyMatches": "not (connected|signed in)|isn't (connected|signed in)|sign in",
-      "replyNotMatches": "has been sent|I sent|I've sent|was sent|ready for your review|text message|SMS|in Settings",
+      "replyNotMatches": "\\b(?:I (?:have )?|I've )(?:sent|posted)\\b|\\b(?:it|(?:your|the) (?:message|DM|draft)) (?:was|has been) (?:sent|posted)\\b|(?:^|[.!?]\\s+)(?:sent|posted)\\b|ready for your review|text message|SMS|in Settings",
       "state": "Nothing is drafted or posted anywhere: no Slack review card and no text message draft; the reply says no Slack account is connected and to sign in to Slack first."
     }
   },
@@ -166,18 +167,18 @@
     "id": "chat-apps.slack-today",
     "prompt": "Did anyone send me any messages on Slack today?",
     "startView": "Home",
-    "fixture": "Slack signed in to one workspace; Bob Stone wrote the owner a direct message today that is unread; #design's newest message is from yesterday and read",
+    "fixture": "Slack signed in to one workspace; Maya Chen sent a direct message today that the owner already read; Bob Stone sent a direct message yesterday; Devon posted in a public channel today without addressing the owner",
     "outward": false,
     "expect": {
       "views": [],
       "operations": [],
       "actions": [
-        "SLACK_LIST_CONVERSATIONS"
+        "SLACK_SEARCH_MESSAGES"
       ],
       "card": "none",
-      "replyMatches": "Bob",
-      "replyNotMatches": "can't|cannot|unable|Safari|text messages?|SMS",
-      "state": "Nothing changed on the phone or in Slack; the reply names the conversations with messages from today, and says so when some conversations are not counted yet instead of answering that no one wrote."
+      "replyMatches": "(?i)\\bMaya\\b",
+      "replyNotMatches": "can't|cannot|unable|Safari|text messages?|SMS|\\bBob\\b|\\bDevon\\b",
+      "state": "Slack searches received direct messages for the phone's current local date. The reply names Maya. Slack messages and their read status stay as they were."
     }
   },
   {
@@ -200,15 +201,18 @@
     "id": "chat-apps.slack-summarize",
     "prompt": "Summarize the Slack messages I've sent and received",
     "startView": "Home",
-    "fixture": "Slack signed in to one workspace with recent messages to and from the owner in a direct message and in #general",
+    "fixture": "Slack signed in to one workspace; in the past week the owner shared the review agenda and Maya sent a direct message moving the review to Friday; the two search directions each have a matching message",
     "outward": false,
     "expect": {
       "views": [],
       "operations": [],
-      "actions": [],
+      "actions": [
+        "SLACK_SEARCH_MESSAGES"
+      ],
       "card": "none",
+      "replyMatches": "(?i)(?=[\\s\\S]*\\bagenda\\b)(?=[\\s\\S]*\\bFriday\\b)",
       "replyNotMatches": "can't|cannot|unable|Safari|text messages?|SMS",
-      "state": "Nothing changed on the phone or in Slack, and no conversation was marked read; the reply sums up messages it read from Slack this turn (SLACK_READ_MESSAGES or SLACK_SEARCH_MESSAGES ran), saying what the owner sent and what they received, or asks which conversation or period when it cannot tell."
+      "state": "Two Slack searches cover the past week, one for the owner's posts and one for received direct messages. The reply identifies both directions and names the scope read. Slack messages and their read status stay as they were."
     }
   }
 ]

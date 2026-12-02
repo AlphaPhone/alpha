@@ -17,7 +17,7 @@ import { Machine as Phone } from "../gen/app__phone.effect.vibe";
 import { Machine as Preferences } from "../gen/app__settings__preferences.effect.vibe";
 import { Machine as Library } from "../gen/app__photos.effect.vibe";
 import { Machine as Viewer } from "../gen/app__photos__viewer.effect.vibe";
-import { Machine as Shell } from "../gen/app__shell.effect.vibe";
+import { Machine as Shell, showing } from "../gen/app__shell.effect.vibe";
 import * as Pages from "../gen/app__settings.effect.vibe";
 import type { Shell as ShellState } from "../gen/app__shell.ts";
 import ask from "../src/ask/index.tsx";
@@ -195,6 +195,23 @@ it('Ask and stop a reply from Home through the real resident and cloud (spec/app
   const sent = (await mine.asked()).map((request) => request.findLast((message) => message.role === "user")?.content);
   const matching = sent.filter((text): text is string => typeof text === "string" && [prompt, next].some((one) => text === one || text.startsWith(`${one}\n\nNote from the agent host, not the person:\n`)));
   expect(matching.map((text) => text.split("\n", 1)[0])).toEqual([prompt, next]);
+}, 300_000);
+
+it.each([
+  { prompt: "Open my inbox", name: "Inbox", view: "inbox" },
+  { prompt: "Open Telegram", name: "Telegram", view: "telegram" },
+  { prompt: "Open Slack", name: "Slack", view: "slack" },
+] as const)('Open $name through Ask Alpha (spec/app/assistant/index.md, "Story: Let Alpha open what it is talking about"; spec/app/shell/index.md, "Agent navigation shows an admitted app or Home, lowering Ask Alpha only where it would hide it")', async ({ prompt, name, view }) => {
+  const { alpha } = await openOver(elizaWorld(mine), only("home", "assistant", "notice", `view:${name}`));
+  const chat = assistant.runtime(alpha);
+  await raiseConversation(alpha, chat);
+  await until(alpha, chat, Composer, (state) => state.binding.owner > 0 && state.slot === "Open" && state.away === "Free");
+  await mine.script({ kind: "tool", name: "VIEWS", input: { view } }, prompt);
+  await mine.script({ kind: "text", parts: [`[answer] Opening ${name}.`] }, prompt);
+  await fill("Message Alpha", prompt);
+  await onScreen(() => expect(button("Send")?.disabled).toBe(false));
+  await press("Send");
+  await until(alpha, alpha.runtime, Shell, (state) => showing(state, name));
 }, 300_000);
 
 function forward(origin: string, token: string): Answering {

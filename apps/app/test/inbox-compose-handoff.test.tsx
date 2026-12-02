@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
 // spec/app/inbox/drafts.md, "Story: Write a message"; spec/app/inbox/sending.md, "Story: Send a draft I reviewed"; spec/app/assistant/index.md, "Story: Ask Alpha something"
+import { readTurnContext } from "@elizaos/agent";
 import { Effect } from "effect";
 import { act } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -15,8 +16,9 @@ import { Letters, begin } from "../src/inbox/composer.vibe";
 import { emailDraftIn } from "../src/inbox/handoff.vibe";
 import type { Alpha } from "../src/runtime/area.tsx";
 import { untimed } from "../src/runtime/reactor.vibe";
-import { closeAll, drawn, only, open, press, typeInto, underAct, until } from "./alpha.tsx";
+import { closeAll, drawn, fill, only, open, press, typeInto, underAct, until } from "./alpha.tsx";
 import { scene, type Scene } from "./fakes/scene.ts";
+import { textReview } from "./fakes/text-review.ts";
 import * as From from "../src/runtime/senders.auth.vibe";
 
 underAct();
@@ -175,19 +177,79 @@ describe("Ask Alpha inline email draft card", () => {
     expect(world.inbox.changes).toEqual([]);
   });
 
+  it('Changes a new draft’s title, exact text and rewritten text through Inbox without sending (spec/app/inbox/drafts.md, "Story: Write a message"; spec/app/assistant/context.md, "A screen press or fill reaches one control of the view in front through the handlers the owner\'s own tap and typing reach, and a consequential one only after its review")', async () => {
+    const world = { ...scene(), phone: true, image: true };
+    world.ask.metadata = [];
+    const address = "shawmakesmagic@gmail.com";
+    const title = "test input";
+    const body = "Hey this is a test email";
+    const rewritten = "Hello, I am sending this test email to confirm delivery.";
+    const steps = [
+      { request: 'Edit the email title to be "test input"', label: "Subject", value: title, subject: title, text: "" },
+      { request: 'Draft email text "Hey this is a test email"', label: "Message", value: body, subject: title, text: body },
+      { request: "Can you rewrite the email draft to be more professional", label: "Message", value: rewritten, subject: title, text: rewritten },
+    ].map((step, index) => ({
+      ...step,
+      review: textReview(world.notes.owner, `fill-inbox-${index}`, { type: "screen_fill", label: step.label, value: step.value }),
+    }));
+    const originalReview = steps[0]?.review;
+    if (originalReview === undefined) throw new Error("Missing Inbox edit fixture");
+    world.telephony.textReview = originalReview;
+    const { alpha, chat } = await askForEmailDraft(world, false, `Create a new email to ${address}`, "I am opening the new draft.", { to: [address], subject: "", body: "" });
+    await until(alpha, alpha.runtime, Shell, (state) => showing(state, "Inbox") && state.assistant === "Bar");
+    const currentDraft = () => alpha.runtime.runPromise(Effect.flatMap(Drafts, (machine) => machine.get()));
+    const draftId = (await currentDraft()).letter.id;
+    expect(draftId).toBeGreaterThan(0);
+
+    for (const step of steps) {
+      world.telephony.textReview = step.review;
+      world.ask.nextReplyChunks = ["I updated your draft."];
+      world.ask.nextActions = () => {
+        step.review.proposal.payload.requestMessageId = `m${world.ask.said.length}u`;
+        return [{ action: "PROPOSE_DEVICE_ACTION", data: { proposalId: step.review.proposal.id, state: "pending",
+          executed: false, approvalRequired: false, awaitingDeviceExecution: true, directRequest: true } }];
+      };
+      await drawn(() => alpha.runtime.runPromise(Shell.use((shell) => shell.send({ type: "raise", detent: "Sheet" }))));
+      await until(alpha, chat, Composer, (state) => state.slot === "Open" && state.away === "Free");
+      await fill("Message Alpha", step.request);
+      await press("Send");
+      await vi.waitFor(() => {
+        expect(step.review.receipts).toHaveLength(1);
+        expect(step.review.receipts[0]).toMatchObject({ outcome: "applied", operationId: step.review.proposal.id });
+      }, { timeout: 10_000 });
+      await until(alpha, chat, Conversation, (state) => state.turn.reply === "Complete");
+      const words = await alpha.runtime.runPromise(Effect.map(Letters, (letters) => letters.words(draftId)));
+      expect({ id: (await currentDraft()).letter.id, to: words.to, subject: words.subject, text: words.text }).toEqual({
+        id: draftId, to: [address], subject: step.subject, text: step.text,
+      });
+      await drawn(() => alpha.runtime.runPromise(Shell.use((shell) => shell.send({ type: "goBack" }))));
+      await until(alpha, alpha.runtime, Shell, (state) => showing(state, "Inbox") && state.assistant === "Bar");
+    }
+
+    const { screen } = readTurnContext({ content: { metadata: world.ask.metadata.at(-1) } });
+    expect({ view: screen?.view, subject: screen?.controls.find(({ label }) => label === "Subject")?.value,
+      message: screen?.controls.find(({ label }) => label === "Message")?.value }).toEqual({ view: "inbox", subject: title, message: body });
+    expect(world.inbox.changes).toEqual([]);
+  }, 60_000);
+
   it.each([
-    { label: "one saved address", emails: ["maya@example.test"], to: ["maya@example.test"] },
+    { label: "one exact address", emails: ["maya@example.test"], to: ["maya@example.test"] },
     { label: "no saved address", emails: [], to: [] },
     { label: "two saved addresses", emails: ["maya@example.test", "maya@work.test"], to: [] },
-  ])("addresses a new email to a person the owner named only where the phone's contacts hold $label (spec/app/inbox/drafts.md, \"A new message, a reply, a reply to all or a forward begins as [one draft](./letter.md) says; a reply to a message with no usable address is refused and the owner told\")", async ({ emails, to }) => {
+    { label: "a partial name", emails: ["maya@example.test"], to: [], name: "Maya" },
+    { label: "ambiguous exact names", emails: ["maya@example.test"], to: [], duplicate: true },
+    { label: "Contacts denied", emails: ["maya@example.test"], to: [], permission: false },
+  ])("fills the named email recipient only with one exact permitted match, for $label (spec/app/inbox/drafts.md, \"A new message, a reply, a reply to all or a forward begins as [one draft](./letter.md) says; a reply to a message with no usable address is refused and the owner told\")", async ({ emails, to, name, duplicate, permission }) => {
     const world = { ...scene(), phone: true, image: true };
-    world.telephony.contacts = true;
+    world.telephony.contacts = permission ?? true;
     const maya = world.telephony.people[0];
     if (!maya) throw new Error("Missing Android contact fixture");
     maya.emailAddresses = emails.map((address) => ({ address, type: "home" }));
-    const { alpha } = await askForEmailDraft(world, false, `Create a new email to my contact ${maya.displayName}`, "A new email is opening for you.", { to: [], contacts: [maya.displayName], subject: "", body: "" });
+    if (duplicate) world.telephony.people.push({ ...maya, id: "42", emailAddresses: [] });
+    const contact = name ?? maya.displayName;
+    const { alpha } = await askForEmailDraft(world, false, `Create a new email to my contact ${contact}`, "A new email is opening for you.", { to: [], contacts: [contact], subject: "", body: "" });
     await until(alpha, alpha.runtime, Shell, (state) => showing(state, "Inbox") && state.assistant === "Bar");
-    await until(alpha, alpha.runtime, Drafts, (state) => state.open && state.letter.recipients === to.length);
+    await until(alpha, alpha.runtime, Drafts, (state) => state.open);
     const draftState = await alpha.runtime.runPromise(Effect.flatMap(Drafts, (machine) => machine.get()));
     const words = await alpha.runtime.runPromise(Effect.map(Letters, (letters) => letters.words(draftState.letter.id)));
     expect({ to: words.to, subject: words.subject, text: words.text, changes: world.inbox.changes }).toEqual({ to, subject: "", text: "", changes: [] });
