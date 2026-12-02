@@ -12,7 +12,7 @@ import { aosp, otaArguments, place, reviewedPixelEnrollment, reviewedPixelQualif
 import { inventory, licences } from "../scripts/licences.ts";
 import { pixelSourceRequest } from "../scripts/pixel-source.ts";
 import {
-  type Adb, type ChannelPort, type Offer, type OsManifestWire, type ToolsPin, ReleaseRefused, admitPixelTargetFiles, apkUrl, avbMetadata, checkOsChannelStatus, compareUrl, compared, createGithubChannel, custodyProof, kept, ledger, manifestUrl, osArchiveUrl, osBuildOf,
+  type Adb, type ChannelPort, type Offer, type OsManifestWire, type ToolsPin, ReleaseRefused, admitPixelTargetFiles, apkUrl, avbMetadata, checkOsChannelStatus, compareUrl, compared, createGithubChannel, custodyProof, kept, launcherLedger, ledger, manifestUrl, osArchiveUrl, osBuildOf,
   osKept, osManifestFacts, osManifestUrl, osPlanOf, osSignedOf, pilotUpdate, publishOsRelease, publishRelease, reconcilePublication, readBack, release, withPixelSigningKeys,
 } from "../scripts/release.ts";
 import * as Os from "../gen/release__os.ts";
@@ -351,8 +351,19 @@ describe("Publish a release", () => {
     };
     // spec/release/index.md, "The anonymous download must return the exact size and digest before anything else moves"; spec/release/index.md, "Reading the manifest back settles it: naming this release confirms it, naming an older one sends the same candidate back to repair it, and naming a newer one means another release overtook this one"
     const first = delivered(122);
+    const original = JSON.parse(readFileSync(first.file, "utf8")) as { state: Channel.Channel; taken: unknown[] };
+    const historical = { ...original, state: { ...original.state, qualifiedAt: 0 } };
+    const archive = write(directory, "historical-delivery.json", historical);
+    for (const extra of [{ qualifiedAt: 1 }, { stage: "Planned" }, { unexpected: true }]) {
+      const invalid = write(directory, "invalid-delivery.json", { ...historical, state: { ...historical.state, ...extra } });
+      expect(() => launcherLedger(invalid)).toThrow("holds no state the spec allows");
+    }
+    copyFileSync(archive, first.file);
+    first.run = launcherLedger(first.file);
+    expect(readFileSync(first.file)).toEqual(readFileSync(archive));
     expect(await published(first)).toMatchObject({ ok: true, state: { stage: "Published", pointer: 122, pointerRead: true, reused: false } });
     expect(channel.uploads).toEqual(["alpha-phone-122.apk", "alpha-update-stable.json"]);
+    expect(JSON.parse(readFileSync(archive, "utf8"))).toEqual(historical);
     // spec/release/index.md, "Recording the release raises the floor to its version, only once the manifest was read back naming it"
     expect(await releasedOver(channel.port)("record", "--run", first.file, "--manifest", first.manifestFile)).toMatchObject({ ok: true, value: { lastRelease: { versionCode: 122 }, state: { stage: "Recorded", floor: 122 } } });
     expect((JSON.parse(readFileSync(recordFile, "utf8")) as { lastRelease: { versionCode: number } }).lastRelease.versionCode).toBe(122);
