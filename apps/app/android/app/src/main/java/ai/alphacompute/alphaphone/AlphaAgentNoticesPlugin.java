@@ -26,7 +26,6 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
-import java.util.concurrent.CompletionStage;
 import java.util.concurrent.Executor;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -118,9 +117,11 @@ public final class AlphaAgentNoticesPlugin extends Plugin {
    error -> Log.w(TAG, "The agent's notices wait until the agent is ready again", error));
   AutoCloseable ready = AgentService.onReady(projection::connect);
   return () -> {
-   CompletionStage<Void> retired = projection.retire();
-   ready.close();
-   return retired;
+   try {
+    return projection.retire();
+   } finally {
+    ready.close();
+   }
   };
  }
 
