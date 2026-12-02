@@ -1,7 +1,7 @@
 // spec/cloud/local.md, "Story: Check Alpha's contract on my computer"; spec/cloud/index.md, "Story: Operate Alpha's own cloud"; spec/cloud/index.md, "Story: Reach my account's services from the app"; spec/cloud/rollout.md, "Story: Deploy an environment without reading a secret into the repository"; spec/cloud/index.md, "Story: Register Alpha's app with the cloud"; spec/cloud/index.md, "Story: Come back to Alpha after authorizing a connection in my browser"
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { assert, describe, it } from "@effect/vitest"
-import { createCloudClient } from "@elizaos/cloud"
+import { createCloudClient, parseProfile } from "@elizaos/cloud"
 import { deployment } from "@repo/deployment"
 import { storeLayer } from "@elizaos/cloud-worker"
 import { dispatchSlackEvents, slackRelay } from "../src/slack-events.vibe"
@@ -400,6 +400,11 @@ describe(`Alpha's own cloud is rendered only when provisioned (spec/cloud/rollou
     try holds(() => assert.deepStrictEqual(
       [api.define.ALPHA_DEPLOYMENT_PROFILE, api.vars.PUBLIC_API_ORIGIN, api.vars.WEB_ORIGIN, api.vars.CLOUD_IDENTITY_DIGEST, api.vars.GOOGLE_CLIENT_ID, api.vars.GOOGLE_CONNECT_CLIENT_ID, registry, api.vars.CLOUD_PROFILE_SHA256, api.vars.CLOUD_PROFILE],
       [JSON.stringify(rendered.profile), settings.api, settings.web, settings.databaseIdentity, settings.google?.clientId, settings.google?.serverClientId, [{ ...entryOf(registration), environment: "production", enabled: true }], sha256Hex(rendered.profile), undefined]))
+    // spec/cloud/rollout.md, "The rendered Alpha Cloud profile includes Maps with every valid plan"
+    const bundled = try parseProfile(try Effect.try(() => JSON.parse(rendered.profile) as unknown))
+    try holds(() => assert.deepStrictEqual(
+      [bundled.environments.production.maps, bundled.environments.staging.maps],
+      [{ ...settings.maps, funding: "included" }, { ...profile.environments.staging.maps, funding: "included" }]))
     try holds(() => assert.deepStrictEqual(edge.vars, { CLOUD_ENVIRONMENT: "production", PUBLIC_API_ORIGIN: settings.api, WEB_ORIGIN: settings.web }))
     // spec/cloud/index.md, "Alpha's own cloud uses Cloudflare to mail sign-in codes from its own address"
     try holds(() => assert.deepStrictEqual([api.send_email, api.vars.EMAIL_FROM, "send_email" in edge], [
