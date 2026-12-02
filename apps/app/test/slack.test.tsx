@@ -106,7 +106,7 @@ describe('Slack (spec/app/slack/index.md, "Story: Connect a Slack workspace from
     await vi.waitFor(() => expect(world.slack.drafts[0]?.phase).toBe("sent"));
     expect(world.slack.posted.at(-1)).toEqual({ channel: "D1", text: "On my way, 5 min" });
 
-    await press("New message");
+    await choose("Slack options", "New message");
     await fill("Find a person", "ben");
     await vi.waitFor(() => expect(button(/Ben Ito/)).toBeDefined());
     await press(/Ben Ito/);
