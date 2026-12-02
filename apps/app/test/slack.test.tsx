@@ -41,7 +41,12 @@ describe('Slack (spec/app/slack/index.md, "Story: Connect a Slack workspace from
       message("1700000002.000100", "Can you review the mockups?", { replyCount: 1, latestReply: "1700000003.000100" }),
       message("1700000001.600000", "Thanks <@U2>, see <https://alpha.phone/specs|Specs>", { user: "U1", userName: "owner", own: true }),
       message("1700000001.300000", "See <https://alpha.phone/specs|Specs> &amp; ping <!here>", {
-        reactions: [{ name: "white_check_mark", count: 2, mine: false }, { name: "+1::skin-tone-3", count: 1, mine: true }],
+        reactions: [
+          { name: "white_check_mark", count: 2, mine: false },
+          { name: "+1::skin-tone-3", count: 1, mine: true },
+          { name: "constructor", count: 1, mine: false },
+          { name: "__proto__", count: 1, mine: false },
+        ],
       }),
       message("1700000001.000100", "Morning all"),
     ]);
@@ -111,6 +116,9 @@ describe('Slack (spec/app/slack/index.md, "Story: Connect a Slack workspace from
     await choose("Message actions", "🔥");
     await vi.waitFor(() => expect(world.slack.messages.get("T1/C1")?.find((one) => one.ts === "1700000001.000100")?.reactions).toEqual([{ name: "fire", count: 1, mine: true }]));
     const reactionsOn = () => world.slack.messages.get("T1/C1")?.find((one) => one.ts === "1700000001.300000")?.reactions;
+    await vi.waitFor(() => expect(shownText()).toContain(":__proto__:"));
+    await press("constructor, 1");
+    await vi.waitFor(() => expect(reactionsOn()?.find((one) => one.name === "constructor")?.mine).toBe(true));
     await press("white check mark, 2");
     await vi.waitFor(() => expect(reactionsOn()?.find((one) => one.name === "white_check_mark")?.mine).toBe(true));
     await press("thumbs up, 1");
