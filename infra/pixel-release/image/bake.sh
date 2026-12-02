@@ -5,6 +5,11 @@ zone=us-east1-b
 family=alpha-pixel-builder
 where=(--project="$project" --zone="$zone")
 here=$(cd "$(dirname "$0")" && pwd)
+if [[ "${1:-}" == bake-signer ]]; then
+  [[ -z "${GITHUB_ACTIONS:-}" && "${2:-}" =~ ^[0-9a-f]{40}$ ]]
+  export GITHUB_SHA=$2 GITHUB_RUN_ID="$(date -u +%s)$RANDOM" GITHUB_RUN_ATTEMPT=1
+  git diff --quiet "$GITHUB_SHA" -- infra/pixel-release/image .github/actions/pixel-vm
+fi
 [[ "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ && "$GITHUB_RUN_ID" =~ ^[1-9][0-9]*$ && "$GITHUB_RUN_ATTEMPT" =~ ^[1-9][0-9]*$ ]]
 
 have() {
@@ -83,7 +88,7 @@ resolve() {
     --arg snapshot "$SNAPSHOT" --arg snapshotId "$SNAPSHOT_ID" --arg tools "$OTATOOLS_SHA256" --arg commits "${commits[*]}" \
     '{$key, $image, $role, $ubuntu, $ubuntuId, $snapshot, $snapshotId, $tools, $commits,
       description: "Pixel release host: Alpha \(env.GITHUB_SHA), source snapshot \($snapshotId), OTA tools \($tools), key \($key)"}')"
-  if found=$(existing "$image" "$key"); then publish "$found"; fi
+  if [[ "${1:-}" != signer ]] && found=$(existing "$image" "$key"); then publish "$found"; fi
 }
 
 start() {
@@ -130,7 +135,7 @@ finish() {
     [[ -z "${GITHUB_ACTIONS:-}" && "$(plan .image)" == "alpha-pixel-signer-$GITHUB_SHA" ]]
     family=alpha-pixel-signer
   fi
-  if ! gcloud compute images describe "$(plan .image)" --project="$project" --format='value(id)' >/dev/null 2>&1; then
+  if [[ "$(plan .role)" == signer ]] || ! gcloud compute images describe "$(plan .image)" --project="$project" --format='value(id)' >/dev/null 2>&1; then
     gcloud compute images create "$(plan .image)" --project="$project" --source-disk="$name" --source-disk-zone="$zone" \
       --family="$family" --description="$(plan .description)"
   fi
@@ -140,6 +145,10 @@ finish() {
     sleep 30
   done
   [[ -n "$found" ]] || { echo "Image $(plan .image) never became READY with key $(plan .key)" >&2; exit 1; }
+  if [[ "$(plan .role)" == signer ]]; then
+    disk_id=$(gcloud compute disks describe "$name" "${where[@]}" --format='value(id)')
+    [[ "$disk_id" =~ ^[1-9][0-9]*$ && "$(jq -er .sourceDiskId <<< "$found")" == "$disk_id" ]]
+  fi
   publish "$found"
   emit ready true
   if [[ "$(plan .role)" == build ]]; then prune; fi
@@ -153,11 +162,29 @@ clean() {
   return "$result"
 }
 
+bake_signer() (
+  local record name
+  record=$(mktemp)
+  export GITHUB_OUTPUT=$record
+  resolve signer
+  export PIXEL_HOST_PLAN
+  PIXEL_HOST_PLAN=$(sed -n 's/^plan=//p' "$record")
+  name="alpha-pixel-bake-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+  trap 'clean "$name"; rm -f "$record"' EXIT
+  count=$(gcloud compute images list --project="$project" --filter="name=$(plan .image)" --format=json | jq -er length)
+  [[ "$count" == 0 ]] || { echo "An image already exists at $(plan .image); verify the original owner bake receipt" >&2; exit 1; }
+  printf 'Owner bake VM %s, signer %s, snapshot %s\n' "$name" "$(plan .image)" "$(plan .snapshotId)" >&2
+  start
+  finish "$name" 42000
+  grep -qx 'ready=true' "$record"
+  gcloud compute images describe "$(plan .image)" --project="$project" --format='json(id,selfLink,sourceDiskId,creationTimestamp,status,description)'
+)
+
 case "${1:-}" in
   resolve) resolve ;;
-  signer-plan) resolve signer ;;
+  bake-signer) bake_signer ;;
   start) start ;;
   wait) finish "$2" "$3" ;;
   clean) clean "$2" ;;
-  *) echo 'Usage: bake.sh resolve | signer-plan | start | wait MACHINE SECONDS | clean MACHINE' >&2; exit 2 ;;
+  *) echo 'Usage: bake.sh resolve | bake-signer ENROLLED_COMMIT | start | wait MACHINE SECONDS | clean MACHINE' >&2; exit 2 ;;
 esac

@@ -163,9 +163,11 @@ Run the [custody proof](../.github/workflows/release-custody-proof.yml) on the r
    create build artifacts. The signer can read those artifacts and create private signed
    releases. The release machines have no public address and no route out. The compiler
    receives no signing secrets. The bake identity answers only to the main
-   [host workflow](../.github/workflows/pixel-host.yml) in the `release` environment; it can
-   create bake VMs without a service account and images named `alpha-pixel-`, which are the
-   only images the release workflow may boot. Set the optional Terraform variable
+   [host workflow](../.github/workflows/pixel-host.yml) in the main-only, secret-free `pixel-build`
+   environment. It creates VMs without a service account and rotates `alpha-pixel-builder-*`
+   images. The signer dispatcher authenticates only the full revision of the
+   [private signer workflow](../.github/workflows/pixel-sign.yml) enrolled in Terraform.
+   It can boot the corresponding owner-created `alpha-pixel-signer-*` image. Set the optional Terraform variable
    `qa_readers` to named Google users or groups responsible for voice and physical QA.
    It grants read-by-name access to the delivered APK and signed physical artifacts.
    A reviewer with the receipt can use `gcloud storage cp 'gs://BUCKET/OBJECT#GENERATION' FILE`
@@ -201,19 +203,20 @@ runs on every `main` push that touches an input of the image (`eliza.lock.json`,
 calls it again for each run's admitted product and `main` controller before allocating a
 builder. It hashes everything the image holds into a key: the Ubuntu image, input snapshot
 and OTA tools, the source lock, the eliza commit, Node and pnpm, the recipe, guest
-preparation and the pnpm lockfiles of both commits. The image is `alpha-pixel-` followed by
+preparation and the pnpm lockfiles of both commits. The compiler image is `alpha-pixel-builder-` followed by
 the key's first 40 hex digits, and its description ends with the whole key. A `READY`
 image with that key is reused; otherwise a bake VM on the bake network clones the input
 snapshot read-only, installs the toolchain, builds `/srv/eliza` at the pin, fills the pnpm
 store for both lockfiles, verifies the snapshot against the SDK's physical-source lock, and
 proves an offline `guest.sh prepare` for each commit. The default run reads the reviewed [host inputs](../infra/pixel-release/image/inputs.json)
 from its controller commit and checks the source lock against the product. A dispatch with
-all five explicit coordinates can exercise a new input set before its reviewed promotion. The release jobs boot the resolved image by name,
-check its numeric ID before and after allocation, and the signing job refuses a build made
-on any other image ID. Only one bake runs at a time; a bake keeps the three newest family
+all five explicit coordinates can exercise a new input set before its reviewed promotion. The builder checks the image's numeric ID before and after allocation. The signer
+compares that ID with the resolved compiler image and verifies its own distinct boot image ID.
+It accepts the authenticated target files and runs preinstalled signer software. It checks
+the packaged launcher, target files and signing policy before receiving any key bytes. Only one bake runs at a time; a bake keeps the three newest family
 images and any made in the last two days, and deletes older ones. Regular builds use a
 64-vCPU N2 high-memory VM with a 1,500 GB disk. Signing uses a separate 32-vCPU VM with a
-fresh disk from the same identified image. A bake uses a 32-vCPU N2 high-memory VM with a
+fresh disk from the independently enrolled signer image. A bake uses a 32-vCPU N2 high-memory VM with a
 1,500 GB disk and a temporary copy of the input disk.
 
 On the Linux computer holding the source, set `INPUT_ROOT` to the mount point of
@@ -261,6 +264,25 @@ terraform -chdir=infra/pixel-release state list
 terraform -chdir=infra/pixel-release plan -out=pixel.tfplan
 terraform -chdir=infra/pixel-release apply pixel.tfplan
 ```
+
+**Enroll the signer once, and again when its trusted signing software or hardware policy changes.**
+Read the full `AlphaPhone/alpha/.github/workflows/pixel-sign.yml@` revision from the
+[production caller](../.github/workflows/release-pixel.yml). Set `SIGNER_COMMIT` to that
+40-character revision. From a separate clean checkout at that revision, using the
+operator's Google account and the reviewed bake subnet, run:
+
+```bash
+bash infra/pixel-release/image/bake.sh bake-signer "$SIGNER_COMMIT"
+```
+
+The command creates a fresh worker from the pinned Ubuntu image and R3 snapshot,
+installs the signer checkout offline, and checks the resulting GCE image's
+`sourceDiskId` against the owner worker. Keep the reported image ID and link with
+the operator's bake log and reviewed Terraform plan. In the main-only GitHub
+`release` environment, set `PIXEL_SIGNER_IMAGE` to the reported `selfLink` and
+`PIXEL_SIGNER_IMAGE_ID` to the reported decimal `id`. Routine product SDK and
+compiler image changes keep using this signer. A change to the signer's trusted workflow,
+software or hardware policy requires a new owner bake and a reviewed identity binding.
 
 **Recover an interrupted image bake.** A bake's VM and input clone carry the run's
 `alpha-pixel-bake-RUN-ATTEMPT` name, and the workflow deletes both when the bake ends.

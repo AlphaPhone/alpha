@@ -267,7 +267,7 @@ resource "google_iam_workload_identity_pool_provider" "host" {
     "assertion.repository_owner_id == '${local.owner_id}'",
     "assertion.ref == 'refs/heads/main'",
     "assertion.environment == 'pixel-build'",
-    "assertion.job_workflow_ref == '${local.host_workflow}'",
+    "(assertion.workflow_ref == '${local.host_workflow}' || (assertion.workflow_ref == '${local.workflow_ref}' && 'job_workflow_ref' in assertion && assertion.job_workflow_ref == '${local.host_workflow}'))",
     "assertion.event_name in ['push', 'workflow_dispatch']",
   ])
 
