@@ -882,8 +882,31 @@ function renderSettings(S) {
   </div>`;
 }
 
+const telegramSamplePhoto = "data:image/jpeg;base64,/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAYEBAUEBAYFBQUGBgYHCQ4JCQgICRINDQoOFRIWFhUSFBQXGiEcFxgfGRQUHScdHyIjJSUlFhwpLCgkKyEkJST/2wBDAQYGBgkICREJCREkGBQYJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCT/wAARCAAQABADASIAAhEBAxEB/8QAFQABAQAAAAAAAAAAAAAAAAAAAAb/xAAWEAADAAAAAAAAAAAAAAAAAAAAFWL/xAAVAQEBAAAAAAAAAAAAAAAAAAAFBv/EABURAQEAAAAAAAAAAAAAAAAAAAAT/9oADAMBAAIRAxEAPwClTSE0lymkJpKK4Sb/2Q==";
+
+function renderTelegram(S) {
+  const chats = [
+    { id: "alex", name: "Alex Morgan", initials: "AM", photo: true, message: "Dinner at 7?" },
+    { id: "clara", name: "Clara Lin", initials: "CL", photo: false, message: "See you tomorrow." },
+  ];
+  const { chat, menu, signedOut } = S.telegram;
+  const selected = chats.find((item) => item.id === chat);
+  const avatar = ({ initials, photo }) => photo && S.scenario !== "offline" && S.scenario !== "loading"
+    ? `<img class="avatar" src="${telegramSamplePhoto}" alt="" style="object-fit:cover">`
+    : `<span class="avatar" aria-hidden="true">${esc(initials)}</span>`;
+  const options = menu ? `<div class="list-group" data-proto-id="telegram-options"><div class="list-row">${avatar({ initials: "TR", photo: true })}<span class="list-row-title">Taylor Ross</span></div><button type="button" class="list-row" data-act="telegram-sign-out">Sign out</button></div>` : "";
+  const list = `<div class="list-group">${chats.map((item) => `<button type="button" class="list-row" data-act="telegram-open-chat" data-id="${item.id}" data-proto-id="telegram-chat-${item.id}">${avatar(item)}<span class="list-row-body"><span class="list-row-title">${esc(item.name)}</span><span class="list-row-sub">${esc(item.message)}</span></span></button>`).join("")}</div>`;
+  return `<div style="display:flex;flex-direction:column;height:100%" data-proto-id="view-telegram">
+    <header class="app-header"><button type="button" class="icon-btn" data-act="back" aria-label="Back">${icon("chevronLeft")}</button><h1>${esc(selected?.name ?? "Telegram")}</h1>${signedOut ? "" : selected ? avatar(selected) : '<button type="button" class="icon-btn" data-act="telegram-options" aria-label="Telegram options">⋯</button>'}</header>
+    <div class="screen-scroll">${signedOut
+      ? '<div class="empty-state"><button type="button" class="btn btn-primary" data-act="telegram-sign-in">Sign in to Telegram</button></div>'
+      : selected ? `<div class="list-row">${avatar(selected)}<span class="list-row-title">${esc(selected.message)}</span></div>` : options + list}</div>
+  </div>`;
+}
+
 function renderOtherApp(S) {
   const v = S.view;
+  if (v === "Telegram") return renderTelegram(S);
   let inner = "";
   if (v === "Phone") {
     inner = `<div style="padding:0 16px 12px"><div class="tabs-list">${["Recents", "Keypad", "Voicemail"].map((t) => `<button type="button" class="tab-trigger ${S.phoneTab === t ? "active" : ""}" data-act="phone-tab" data-tab="${t}">${t}</button>`).join("")}</div></div>
@@ -952,7 +975,7 @@ function renderOtherApp(S) {
     </div>`;
   } else {
     inner = `<div style="padding:0 16px"><div class="list-group">
-      <div class="list-row"><span class="list-row-icon">${icon(v === "Telegram" ? "telegram" : "slack", "ico-sm")}</span><span class="list-row-body"><span class="list-row-title">${esc(v)} held by resident agent</span><span class="list-row-sub">Connected · 2 unread mentions</span></span><span class="status-dot-wrap"><span class="status-dot ok"></span>Live</span></div>
+      <div class="list-row"><span class="list-row-icon">${icon("slack", "ico-sm")}</span><span class="list-row-body"><span class="list-row-title">${esc(v)} held by resident agent</span><span class="list-row-sub">Connected · 2 unread mentions</span></span><span class="status-dot-wrap"><span class="status-dot ok"></span>Live</span></div>
       <div class="list-row"><span class="list-row-body"><span class="list-row-title">#hardware-pilot</span><span class="list-row-sub">Maya: Thermal test passed on unit #14</span></span><span class="list-row-end">9:20 AM</span></div>
     </div></div>`;
   }

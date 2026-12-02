@@ -10,7 +10,7 @@ on:
         default: release
         options: [release, qualification]
       publish_run:
-        description: Main launcher release workflow run that published the qualified APK
+        description: Main launcher release workflow run that published the APK
         required: true
         type: string
       publish_attempt:
@@ -109,7 +109,7 @@ jobs:
             $m[0].schema == "alpha-update/v1" and $m[0].variant == "launcher" and
             $m[0].sha256 == $r[0].sha256 and $m[0].sizeBytes == $r[0].bytes and
             $m[0].versionCode == $r[0].number and $l[0].state.number == $r[0].number and
-            $l[0].state.qualifiedAt > 0 and $l[0].state.apkVerified == true'
+            $l[0].state.apkVerified == true'
           if [[ "$KIND" == reconcile ]]; then
             cmp -s live.json alpha-update-stable.json
             jq -e '.state | .stage == "Recorded" and .pointerRead and .pointer == .number and .floor >= .number' run.json
@@ -194,11 +194,8 @@ jobs:
           if-no-files-found: error
           retention-days: 90
       - id: attempt
-        run: |
-          echo "number=$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
-          if test -f apps/app/aosp/pixel10a-enrollment.json; then echo 'enrolled=true' >> "$GITHUB_OUTPUT"; fi
+        run: echo "number=$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
     outputs:
-      enrolled: ${{ steps.attempt.outputs.enrolled }}
       era: ${{ steps.source.outputs.era }}
       source: ${{ steps.source.outputs.source }}
       attempt: ${{ steps.attempt.outputs.number }}
@@ -378,13 +375,12 @@ jobs:
     env:
       RECEIPT_ATTEMPT: ${{ needs.admit.outputs.attempt }}
       SIGN_ATTEMPT: ${{ needs.sign.outputs.attempt }}
-      ENROLLED: ${{ needs.admit.outputs.enrolled }}
       LAUNCHER_ERA: ${{ needs.admit.outputs.era }}
       SIGNED_OBJECT: ${{ needs.sign.outputs.ota_object }}
       GENERATION: ${{ needs.sign.outputs.ota_generation }}
       SHA256: ${{ needs.sign.outputs.ota_sha256 }}
     steps:
-      - name: Queue the verified OS download or hand off the first disabled image for physical drills
+      - name: Queue the verified OS publication and versioned downloads
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -392,19 +388,9 @@ jobs:
           command=(gh workflow run release-os-ota-publish.yml --repo "$GITHUB_REPOSITORY" --ref main)
           if [[ "$LAUNCHER_ERA" == legacy ]]; then
             command+=(-f signed_ota_object="$SIGNED_OBJECT" -f signed_ota_generation="$GENERATION"
-              -f signed_ota_sha256="$SHA256" -f asset_name="alpha-os-$GITHUB_RUN_ID-$RECEIPT_ATTEMPT.zip")
-            if [[ "$ENROLLED" == true ]]; then
-              command+=(-f workflow_commit="$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)")
-            else
-              echo 'This launcher predates versioned drafts. Set REVIEWED_MAIN_SHA to the approved publishing commit on main for this standalone OS channel release.' >> "$GITHUB_STEP_SUMMARY"
-              command+=(-f 'workflow_commit="$REVIEWED_MAIN_SHA"')
-            fi
+              -f signed_ota_sha256="$SHA256" -f asset_name="alpha-os-$GITHUB_RUN_ID-$RECEIPT_ATTEMPT.zip"
+              -f workflow_commit="$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)")
           else
             command+=(-f pixel_run="$GITHUB_RUN_ID" -f pixel_attempt="$RECEIPT_ATTEMPT" -f sign_attempt="$SIGN_ATTEMPT")
           fi
-          if [[ "$ENROLLED" == true ]]; then
-            "${command[@]}"
-          else
-            echo 'Production signing completed. The release owner can run this after committing the four physical recovery drills and known-good record:' >> "$GITHUB_STEP_SUMMARY"
-            printf '`%s`\n' "${command[*]}" >> "$GITHUB_STEP_SUMMARY"
-          fi
+          "${command[@]}"

@@ -15,14 +15,31 @@ This spec holds only what the phone decides beyond them.
 ## Story: Use my Telegram account on my phone
 
 > As the owner, I want to sign in once on my phone, then see my chats and
-> each chat's newest messages as they come, while my agent holds the
-> account.
+> each chat's newest messages as they come, with the account and chat
+> photos Telegram makes available while my agent holds the account.
 
 ### The chats show only while the agent says the account is signed in, and sign-in shows otherwise
 
 ```quint
 pure def telegramShowsChats(stage: str): bool = stage == "Authenticated"
 pure def lawTelegramChatsNeedTheSignIn(stage: str): bool = telegramShowsChats(stage) implies stage == "Authenticated"
+```
+
+### A Telegram photo belongs to the current sign-in and photo version
+
+Telegram asks its agent for the owner's and displayed chats' current
+photos. It keeps those images in memory while signed in, and clears them
+when the sign-in changes. It shows a photo only when the answer belongs to
+that sign-in and the peer's currently advertised version. When Telegram
+offers no photo, or the image cannot be loaded, the usual avatar remains.
+
+```quint
+pure def telegramPhotoIsCurrent(signedIn: bool, session: int, currentSession: int, version: str, currentVersion: str): bool =
+  signedIn and session == currentSession and version != "" and version == currentVersion
+
+pure def lawTelegramPhotoNeedsCurrentSignInAndVersion(signedIn: bool, session: int, currentSession: int, version: str, currentVersion: str): bool =
+  telegramPhotoIsCurrent(signedIn, session, currentSession, version, currentVersion) implies
+    (signedIn and session == currentSession and currentVersion != "" and version == currentVersion)
 ```
 
 ### Telegram says it is not on the phone while the agent answers that it has no Telegram, instead of waiting for a sign-in

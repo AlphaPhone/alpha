@@ -2,6 +2,7 @@
 import {
   AppHeader,
   AssistantMessageDraftCard,
+  Avatar,
   AuthStepFrame,
   Banner,
   Button,
@@ -37,7 +38,7 @@ import {
   WalletQr,
   dateFormat,
 } from "@repo/ui";
-import { ConversationMachine, type ChatKind, type Status, type TelegramChat, type TelegramMessage } from "@elizaos/plugin-telegram-client";
+import { ConversationMachine, type ChatKind, type Person, type Status, type TelegramChat, type TelegramMessage } from "@elizaos/plugin-telegram-client";
 import type { ManagedRuntime } from "effect";
 import { Archive, Bell, BellOff, Check, ChevronDown, Ellipsis, Folder, LogOut, MessageSquare, SquarePen } from "lucide-react";
 import { type ReactNode, memo, useCallback, useMemo, useState } from "react";
@@ -46,7 +47,7 @@ import { backButton, messagingComposerClearance } from "../messaging/back.tsx";
 import { JumpToLatestButton, useChatScroll, useReplyJump } from "../messaging/timeline.tsx";
 import { useStore } from "../runtime/ui.tsx";
 import { launcherTop } from "../shell/ui.tsx";
-import { TelegramDesk, type TelegramShown } from "./desk.vibe";
+import { TelegramDesk, type TelegramPhotos, type TelegramShown, photoVersionOf } from "./desk.vibe";
 import {
   DEFAULT_TELEGRAM_COUNTRY,
   TELEGRAM_COUNTRIES,
@@ -117,9 +118,18 @@ function sameSender(previous: TelegramMessage | undefined, current: TelegramMess
   return previous.fromName === current.fromName;
 }
 
-function useDesk(runtime: TelegramRuntime): { desk: Desk; shown: TelegramShown } {
+function useDesk(runtime: TelegramRuntime): { desk: Desk; shown: TelegramShown; photos: TelegramPhotos } {
   const desk = useMemo(() => runtime.runSync(TelegramDesk), [runtime]);
-  return { desk, shown: useStore(desk.shown) };
+  return { desk, shown: useStore(desk.shown), photos: useStore(desk.photos) };
+}
+
+function photoSrc(photos: TelegramPhotos, chat: string, revision: string | undefined): string | undefined {
+  const photo = photos.get(chat);
+  return photo !== undefined && photo.revision === revision ? photo.src : undefined;
+}
+
+function personName(person: Person): string {
+  return [person.firstName, person.lastName].filter(Boolean).join(" ").trim() || person.username || "Telegram account";
 }
 
 function run(runtime: TelegramRuntime, work: (desk: Desk) => ReturnType<Desk["look"]>): void {
@@ -261,13 +271,20 @@ function SignIn({ runtime, shown, onBack }: { runtime: TelegramRuntime; shown: T
   });
 }
 
-function AccountMenu({ onNewChat, onSignOut }: { onNewChat: () => void; onSignOut: () => void }) {
+function AccountMenu({ owner, avatarSrc, onNewChat, onSignOut }: { owner: Person | undefined; avatarSrc: string | undefined; onNewChat: () => void; onSignOut: () => void }) {
+  const name = owner === undefined ? undefined : personName(owner);
   return (
     <Menu>
       <MenuTrigger asChild>
         <Button variant="ghost" size="icon" aria-label="Telegram options"><Ellipsis aria-hidden /></Button>
       </MenuTrigger>
       <MenuContent sideOffset={8}>
+        {name === undefined ? null : (
+          <div className="flex items-center gap-2 px-2 py-1.5">
+            <Avatar name={name} src={avatarSrc} size="sm" aria-hidden />
+            <span className="min-w-0 truncate text-sm font-medium">{name}</span>
+          </div>
+        )}
         <MenuItem onSelect={onNewChat}><SquarePen aria-hidden />New chat</MenuItem>
         <MenuItem destructive onSelect={onSignOut}><LogOut aria-hidden />Sign out</MenuItem>
       </MenuContent>
@@ -390,14 +407,16 @@ function ChatFilters({ runtime, desk, shown, onClearQuery }: { runtime: Telegram
   );
 }
 
-function Chats({ runtime, desk, shown, onBack, onSignOut }: { runtime: TelegramRuntime; desk: Desk; shown: TelegramShown; onBack?: (() => void) | undefined; onSignOut: () => void }) {
+function Chats({ runtime, desk, shown, photos, onBack, onSignOut }: { runtime: TelegramRuntime; desk: Desk; shown: TelegramShown; photos: TelegramPhotos; onBack?: (() => void) | undefined; onSignOut: () => void }) {
   const [query, setQuery] = useState("");
   const [finding, setFinding] = useState(false);
   const [name, setName] = useState("");
   const { list } = shown;
   const { state } = list;
   const now = (shown.status?.now ?? 0);
-  const selfUserId = shown.status?.user?.id;
+  const owner = shown.status?.user;
+  const selfUserId = owner?.id;
+  const ownerPeer = owner === undefined ? "" : `user:${owner.id}`;
   const searching = state.selected.query !== "";
   const { chats } = list;
   const conversation = shown.conversation.state;
@@ -405,6 +424,7 @@ function Chats({ runtime, desk, shown, onBack, onSignOut }: { runtime: TelegramR
     id: chat.chat,
     title: chatTitle(chat, chat.chat, selfUserId),
     kind: kinds[chat.kind],
+    avatarSrc: photoSrc(photos, chat.chat, chat.photoVersion),
     time: chat.lastMessage ? timeOf(chat.lastMessage.date) : undefined,
     preview: chat.lastMessage?.text || chatHandle(chat, selfUserId),
     muted: chat.muteUntil * 1000 > now,
@@ -412,7 +432,7 @@ function Chats({ runtime, desk, shown, onBack, onSignOut }: { runtime: TelegramR
     unreadCount: chat.unread,
     mentionCount: chat.mentions,
     selectable: ConversationMachine.enabled(conversation, opening(chat)),
-  })), [chats, now, selfUserId, conversation]);
+  })), [chats, now, selfUserId, conversation, photos]);
   const openChat = useCallback((id: string) => {
     const chat = desk.shown.get().list.chats.find((one) => one.chat === id);
     if (chat !== undefined && desk.chatCan(opening(chat))) run(runtime, (d) => d.chat(opening(chat)));
@@ -422,7 +442,7 @@ function Chats({ runtime, desk, shown, onBack, onSignOut }: { runtime: TelegramR
       as="div"
       title="Telegram"
       leading={backButton(onBack)}
-      actions={<AccountMenu onNewChat={() => setFinding(true)} onSignOut={onSignOut} />}
+      actions={<AccountMenu owner={owner} avatarSrc={photoSrc(photos, ownerPeer, photoVersionOf(shown, ownerPeer))} onNewChat={() => setFinding(true)} onSignOut={onSignOut} />}
       className={launcherTop}
       data-alpha-telegram-list
     >
@@ -467,6 +487,8 @@ function Chats({ runtime, desk, shown, onBack, onSignOut }: { runtime: TelegramR
               <li key={`${message.chat}:${message.id}`}>
                 <ConversationRow
                   title={chatTitle(chat, message.chat, selfUserId, message.fromName)}
+                  kind={kinds[opens.kind]}
+                  avatarSrc={photoSrc(photos, message.chat, photoVersionOf(shown, message.chat))}
                   preview={message.text}
                   time={timeOf(message.date)}
                   onSelect={desk.chatCan(opens) ? () => run(runtime, (d) => d.chat(opens)) : undefined}
@@ -560,14 +582,16 @@ const Timeline = memo(function Timeline({ runtime, desk, state, messages, title,
   );
 });
 
-function Chat({ runtime, desk, shown }: { runtime: TelegramRuntime; desk: Desk; shown: TelegramShown }) {
+function Chat({ runtime, desk, shown, photos }: { runtime: TelegramRuntime; desk: Desk; shown: TelegramShown; photos: TelegramPhotos }) {
   const [draft, setDraft] = useState("");
   const [editing, setEditing] = useState<{ readonly id: number; readonly text: string } | undefined>(undefined);
   const { conversation, list } = shown;
   const { state } = conversation;
-  const row = list.chats.find((one) => one.chat === state.chat);
-  const title = chatTitle(row, state.chat, shown.status?.user?.id);
+  const row = list.chats.find((one) => one.chat === state.chat) ?? shown.found?.chats.find((one) => one.chat === state.chat);
+  const person = shown.person;
+  const title = chatTitle(row, state.chat, shown.status?.user?.id, person !== undefined && state.chat === `user:${person.id}` ? personName(person) : undefined);
   const handle = chatHandle(row, shown.status?.user?.id);
+  const avatarSrc = photoSrc(photos, state.chat, photoVersionOf(shown, state.chat));
   const muted = (row?.muteUntil ?? 0) * 1000 > (shown.status?.now ?? 0) || list.state.mutedChats.includes(state.chat);
   const muting = { type: "toggleMute", chat: state.chat, muted: !muted } as const;
   const messages = useMemo(() => [...conversation.messages].reverse(), [conversation.messages]);
@@ -603,6 +627,7 @@ function Chat({ runtime, desk, shown }: { runtime: TelegramRuntime; desk: Desk; 
         leading={desk.chatCan({ type: "closeChat" }) ? backButton(() => run(runtime, (d) => d.chat({ type: "closeChat" })), "Back to chats") : undefined}
         className="mx-auto w-full max-w-(--breakpoint-md) shrink-0"
       >
+        {avatarSrc === undefined ? null : <Avatar size="sm" name={title} src={avatarSrc} aria-hidden />}
         {handle ? <span className="max-w-32 truncate text-xs text-muted-foreground">{handle}</span> : null}
         {desk.listCan(muting) ? (
           <Menu>
@@ -647,7 +672,7 @@ function Chat({ runtime, desk, shown }: { runtime: TelegramRuntime; desk: Desk; 
       {ConversationMachine.composable(state) ? (
         <ChatComposer
           className={messagingComposerClearance}
-          targetAvatar={{ name: title }}
+          targetAvatar={{ name: title, src: avatarSrc }}
           value={draft}
           onValueChange={setDraft}
           placeholder={editing ? "Edit message" : `Message ${title}`}
@@ -684,14 +709,14 @@ function Chat({ runtime, desk, shown }: { runtime: TelegramRuntime; desk: Desk; 
  * and conversation machines. Each control is offered only when those machines allow its event.
  */
 export function TelegramScreen({ runtime, onBack }: TelegramScreenProps) {
-  const { desk, shown } = useDesk(runtime);
+  const { desk, shown, photos } = useDesk(runtime);
   const [leaving, setLeaving] = useState(false);
   if (shown.status === undefined || !telegramShowsChats(shown.status.auth.stage)) return <SignIn runtime={runtime} shown={shown} onBack={onBack} />;
   return (
     <>
       {shown.conversation.state.chat !== ""
-        ? <Chat key={shown.conversation.state.chat} runtime={runtime} desk={desk} shown={shown} />
-        : <Chats runtime={runtime} desk={desk} shown={shown} onBack={onBack} onSignOut={() => setLeaving(true)} />}
+        ? <Chat key={shown.conversation.state.chat} runtime={runtime} desk={desk} shown={shown} photos={photos} />
+        : <Chats runtime={runtime} desk={desk} shown={shown} photos={photos} onBack={onBack} onSignOut={() => setLeaving(true)} />}
       <ConfirmDialog
         open={leaving}
         title="Sign out of Telegram?"

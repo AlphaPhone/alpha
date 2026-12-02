@@ -15,7 +15,7 @@ import { contained } from "../runtime/index.vibe"
 import type { PageSpeech } from "../voice/voice.vibe"
 import { reencodeImage } from "./image-encode.ts"
 import { type ContactAttachmentScope, contactFileTargetCurrent, sameContactFileTarget } from "./contact-attachments.vibe"
-import { type Attached, type ContactFileTarget, type TranscriptAttachment, Talk } from "./talk.vibe"
+import { type Attached, type BrowserPageAttachment, type BrowserPageOffer, type ContactFileTarget, type TranscriptAttachment, Talk } from "./talk.vibe"
 
 const images = ["image/jpeg", "image/png", "image/gif", "image/webp"]
 const documents = ["application/pdf", "text/plain", "text/csv", "text/markdown", "application/json"]
@@ -34,6 +34,7 @@ export type ReviewedDraft = (text: string, current: Effect.Effect<boolean>) => E
 export service MediaHandoff {
   attach(source: AttachmentSource, current?: Effect.Effect<boolean>, suggestion?: string): boolean!!
   offerTranscript(transcript: NoteTranscript): boolean!!
+  offerBrowserPage(page: BrowserPageOffer): boolean!!
   reviewedDraft(): (ReviewedDraft | undefined)!!
   offerPageSpeech(speech: PageSpeech): boolean!!
   stopPageSpeech(item: number, source?: PageSpeech["source"]): void!!
@@ -397,12 +398,16 @@ export effect function captureReviewedDraft(): (ReviewedDraft | undefined)!!(Tal
   })
 }
 
+effect function raiseAssistantSheet(): void!!Shell {
+  const shell = try Shell
+  if (canRaise(try shell.get(), "Sheet")) try contained(shell.send({ type: "raise", detent: "Sheet" }), "opening Ask Alpha")
+}
+
 // spec/app/assistant/composer.md, "Story: Attach, quote and edit again"
-export effect function stageTranscript(transcript: NoteTranscript): boolean!!(Talk | Composer.Machine | Conversation | NotesSelection | NoteStore) {
+export effect function stageTranscript(transcript: NoteTranscript): boolean!!(Talk | Composer.Machine | Conversation | Shell | NotesSelection | NoteStore) {
   const { board, attachmentLock } = try Talk
   const composer = try Composer.Machine
   const conversation = try Conversation
-  const shell = try Shell
   return try attachmentLock.withPermits(1)(effect {
     const before = try composer.get()
     const offer: Composer.Event = { type: "offer", kind: "Transcript", revision: before.offeredAt + 1 }
@@ -420,7 +425,7 @@ export effect function stageTranscript(transcript: NoteTranscript): boolean!!(Ta
       board.type("Summarize this for me")
       if (!(try contained(composer.send(typed), "starting the transcript question"))) board.type("")
     }
-    if (canRaise(try shell.get(), "Sheet")) try contained(shell.send({ type: "raise", detent: "Sheet" }), "opening Ask Alpha")
+    try raiseAssistantSheet()
     return true
   })
 }
@@ -432,6 +437,27 @@ export effect function retireTranscript(expected?: TranscriptAttachment): void!!
   board.change({ transcript: undefined })
   const event: Composer.Event = { type: "detach", kind: "Transcript" }
   if (Composer.enabled(try composer.get(), event)) try contained(composer.send(event), "detaching the transcript")
+}
+
+// spec/app/browser/reading.md, "Story: Ask Alpha about the page"
+export effect function stageBrowserPage(page: BrowserPageOffer): boolean!!(Talk | Composer.Machine | Conversation | Shell) {
+  const { board, attachmentLock } = try Talk
+  const composer = try Composer.Machine
+  const conversation = try Conversation
+  return try attachmentLock.withPermits(1)(effect {
+    const state = try composer.get()
+    if (state.slot !== "Open" || state.away !== "Free" || state.unsettled || state.editor.editing > 0
+      || (try conversation.get()).context.sensitive) return false
+    board.change({ page: { offered: page, binding: state.binding } })
+    try raiseAssistantSheet()
+    return true
+  })
+}
+
+export effect function retireBrowserPage(expected?: BrowserPageAttachment): void!!Talk {
+  const { board } = try Talk
+  if (expected !== undefined && board.snapshot().page !== expected) return
+  board.change({ page: undefined })
 }
 
 // spec/app/photos/viewer.md, "Removing its draft attachment closes only the exact photo still showing"

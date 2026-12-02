@@ -55,7 +55,7 @@ import { AttachmentSources, type AttachmentSourceRow } from "./AttachmentSources
 import { AttachmentPicker, choosePickerRow, clearPickerChoice, importPickerFiles, openAttachmentPicker, openContactAttachmentPicker, pickSystemDocument, selectPickerVolume, upPickerFolder } from "./attachment-picker.vibe";
 import { askComms, draftCardOf, freedom, holdAndSend, openChatSearch, openDockSheet, restTyping, startAndSend } from "./assistant.vibe";
 import { contactChatActionsId } from "./contact-chat-id.ts";
-import { acceptedFiles, acceptedPhotos, attachmentAuthority, pictureOf, previewFile, removeContactFile, removeFile, retireTranscript, sameBinding } from "./attachments.vibe";
+import { acceptedFiles, acceptedPhotos, attachmentAuthority, pictureOf, previewFile, removeContactFile, removeFile, retireBrowserPage, retireTranscript, sameBinding } from "./attachments.vibe";
 import { chip, HistorySheets, type MessageActions, useSeen } from "./history.tsx";
 import { ChatScrim, DragStrip, useSheetFollow } from "./follow.tsx";
 import { type Attached, type Board, type Line, type Seen, Talk } from "./talk.vibe";
@@ -87,11 +87,12 @@ function noticeOf(writing: Writing): AssistantDraftNoticeProps["status"] | undef
   return undefined;
 }
 
-function waiting(editor: Pick<Writing["editor"], "files" | "mail" | "transcript" | "shown">, files: readonly Attached[], transcriptTitle: string | undefined): AssistantAttachment[] {
+function waiting(editor: Pick<Writing["editor"], "files" | "mail" | "transcript" | "shown">, files: readonly Attached[], transcriptTitle: string | undefined, pageLabel: string | undefined): AssistantAttachment[] {
   return [
     ...files.slice(0, editor.files).map(chip),
     ...(editor.mail ? [{ id: "mail", kind: "mail", name: "Mail" } as const] : []),
     ...(editor.transcript && transcriptTitle !== undefined ? [{ id: "transcript", kind: "transcript", name: transcriptTitle } as const] : []),
+    ...(pageLabel !== undefined ? [{ id: "page", kind: "page", name: pageLabel } as const] : []),
     ...(editor.shown ? [{ id: "shown", kind: "image", name: "Photo" } as const] : []),
   ];
 }
@@ -352,7 +353,9 @@ function removeAttachmentById(
   composer: Pick<ReturnType<typeof useComposer>, "can" | "send">,
   mail: MailQuestions.Shape,
 ) {
-  if (id === "transcript") {
+  if (id === "page") {
+    void runtime.runPromise(retireBrowserPage());
+  } else if (id === "transcript") {
     if (composer.can({ type: "detach", kind: "Transcript" })) void runtime.runPromise(retireTranscript());
   } else if (id === "mail" || id === "shown") {
     const event = { type: "detach", kind: detached[id] } as const;
@@ -370,7 +373,7 @@ function removeAttachmentById(
  */
 const composerSeen = (seen: Seen) => ({
   pages: seen.pages, contactDraft: seen.contactDraft, files: seen.files, filesBinding: seen.filesBinding,
-  transcript: seen.transcript, attachmentNotice: seen.attachmentNotice, titles: seen.titles,
+  transcript: seen.transcript, page: seen.page, attachmentNotice: seen.attachmentNotice, titles: seen.titles,
 });
 /** Whether nothing is typed, which decides whether a pull may start on the field. */
 const typedBlank = (seen: Seen) => seen.typed === "";
@@ -508,6 +511,7 @@ export function Assistant({ runtime, messageActions, speech, canReadAloud = fals
   const notice = writing.notice;
   const draftFiles = sameBinding(seen.filesBinding, writing.binding) ? seen.files : [];
   const transcriptTitle = sameBinding(seen.transcript?.binding, writing.binding) ? seen.transcript?.offered.title : undefined;
+  const pageLabel = sameBinding(seen.page?.binding, writing.binding) ? seen.page?.offered.label : undefined;
 
   const send = () => {
     if (subject !== undefined) {
@@ -623,7 +627,7 @@ export function Assistant({ runtime, messageActions, speech, canReadAloud = fals
           closed: subject === undefined && !draftEditable,
           notice: notice === undefined || onComms ? undefined : { status: notice },
           unavailable: !talking.ready ? "away" : talking.context.sensitive ? "sensitive" : undefined,
-          attachments: onComms ? contactFiles.map(chip) : waiting(writing, draftFiles, transcriptTitle),
+          attachments: onComms ? contactFiles.map(chip) : waiting(writing, draftFiles, transcriptTitle, pageLabel),
           onPreviewAttachment: canPreview ? (id) => {
             const file = (onComms ? contactFiles : draftFiles).find((one) => one.id === id);
             if (file) preview(file);
