@@ -1572,4 +1572,128 @@ describe("Messages search", () => {
     await until(alpha, alpha.runtime, Shell, (state) => state.assistant === "Sheet");
     expect(button("Clear the search")).toBeUndefined();
   });
+
+  it(`Drops a Search or ask prompt immediately when submitted before typing pauses or when Open Alpha is tapped (spec/app/messages/index.md, "Asking Alpha from the bar drops the search it typed and reads the whole list at once")`, async () => {
+    const { alpha, runtime } = await openMessagesView(true);
+    const totalThreads = (await runtime.runPromise(Effect.flatMap(Messages, (machine) => machine.get()))).threads;
+    const assertCleared = async () => {
+      await until(alpha, runtime, Messages, (state) => !state.sought && state.list.status === "Loaded" && state.threads === totalThreads);
+      await until(alpha, alpha.runtime, Shell, (state) => state.assistant === "Sheet");
+      expect(button("Clear the search")).toBeUndefined();
+      expect(document.body.textContent).not.toContain("No matches");
+    };
+
+    await fill("Search or ask", "Send a message hello to shaw");
+    await press("Ask Alpha");
+    await later(alpha, typingPause);
+    await assertCleared();
+
+    await hardware("back");
+    await until(alpha, alpha.runtime, Shell, (state) => state.assistant === "Bar");
+
+    await fill("Search or ask", "Send a message hello to shaw");
+    await later(alpha, typingPause);
+    await until(alpha, runtime, Messages, (state) => state.sought && state.list.status === "Loaded" && state.threads === 0);
+    await press("Open Alpha");
+    await assertCleared();
+  });
+
+  it(`Opens a named conversation across email-only contacts, SMS thread fallback, nested people sheets, and reports transient Contacts failure as unavailable (spec/app/contacts/agent.md, "The owner picks the exact number or the one contact, and that one is shown")`, async () => {
+    const world = image();
+    const shaw = "+14155550199";
+    const jo = "+14155550188";
+    world.telephony.contactPageLimit = 5;
+    const emailOnly = Array.from({ length: 12 }, (_, index) => ({
+      id: String(100 + index), displayName: `Shaw Email ${index}`, givenName: "Shaw", familyName: `Email ${index}`,
+      phoneNumbers: [], emailAddresses: [{ address: `shaw${index}@example.test`, type: "work" as const }], revision: 1,
+    }));
+    world.telephony.people.push(
+      ...emailOnly,
+      { id: "200", displayName: "Shaw Walters", givenName: "Shaw", familyName: "Walters", phoneNumbers: [{ number: shaw, type: "mobile" }], emailAddresses: [], revision: 1 },
+    );
+    world.telephony.texts.push(
+      { id: 10, thread: 2, address: "+14155550100", box: "inbox", date: 1_700_000_050_000, body: "Group", read: true, members: ["+14155550100", "+14155550122", jo] },
+      { id: 11, thread: 3, address: shaw, box: "inbox", date: 1_700_000_060_000, body: "See you at GTC", read: true },
+    );
+    const { alpha } = await openImage(world);
+    await openMessages(alpha);
+    await ready(alpha.runtime, Messages, "threads loaded", (s) => s.front && s.pane === "Threads" && s.list.status === "Loaded");
+    await press(/Maya Chen, Ben Ortiz, \(415\) 555-0188/);
+    await ready(alpha.runtime, Messages, "group open", (s) => s.pane === "Conversation" && s.page.status === "Loaded");
+    await press(/Maya Chen, Ben Ortiz, \(415\) 555-0188/);
+    await ready(alpha.runtime, Messages, "people sheet open", (s) => s.people);
+
+    const openShaw = { type: "sms_compose", draft: true, target: { kind: "contact", query: "Shaw" } } as const;
+    const openedFromContacts = await executeMedia(
+      alpha,
+      openShaw,
+      { proposalId: "open-shaw-1", operationId: "open-shaw-1", attemptId: 1 },
+      { current: () => Promise.resolve(true) },
+    );
+    expect(openedFromContacts).toEqual({ kind: "applied", result: { kind: "sms-compose", status: "opened" } });
+    await ready(alpha.runtime, Messages, "Shaw conversation opened", (s) => s.pane === "Conversation" && s.page.status === "Loaded" && !s.people);
+    expect(document.querySelector("[data-alpha-messages-title]")?.textContent).toContain("Shaw Walters");
+
+    world.telephony.people = world.telephony.people.filter((person) => person.id !== "200");
+    world.telephony.threadNames = { [shaw]: "Shaw Walters" };
+    await press("Back");
+    await ready(alpha.runtime, Messages, "back to list", (s) => s.pane === "Threads" && s.list.status === "Loaded");
+
+    const openedFromThread = await executeMedia(
+      alpha,
+      openShaw,
+      { proposalId: "open-shaw-2", operationId: "open-shaw-2", attemptId: 1 },
+      { current: () => Promise.resolve(true) },
+    );
+    expect(openedFromThread).toEqual({ kind: "applied", result: { kind: "sms-compose", status: "opened" } });
+    await ready(alpha.runtime, Messages, "Shaw thread opened via SMS fallback", (s) => s.pane === "Conversation" && s.page.status === "Loaded");
+
+    world.telephony.contactsListFails = true;
+    const failedRead = await executeMedia(
+      alpha,
+      openShaw,
+      { proposalId: "open-shaw-3", operationId: "open-shaw-3", attemptId: 1 },
+      { current: () => Promise.resolve(true) },
+    );
+    expect(failedRead).toEqual({ kind: "refused", code: NOT_DISPATCHED, result: { kind: "sms-compose", status: "unavailable" } });
+  });
+
+  // spec/app/assistant/reply.md, "A failed reply offers the fix the agent named, and a limit reached shows its live wait, never sending the message again"
+  it("clears the Messages Ask Alpha composer on provider_issue without Check for reply and restores the prompt on Retry", async () => {
+    const world = image();
+    const { alpha } = await openImage(world);
+    const area = assistant.runtime(alpha);
+    await openMaya(alpha);
+    await ready(area, Conversation, "Ask Alpha sees Messages", (state) => state.ready && state.context.showing.tag === "App" && state.context.showing.view === "Messages");
+    await press("Open Alpha");
+    await ready(alpha.runtime, Shell, "Ask Alpha sheet", (state) => state.assistant === "Sheet");
+
+    const commsField = () => document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Ask Alpha"]');
+    await vi.waitFor(() => expect(commsField()).not.toBeNull());
+
+    world.ask.refusal = { failureKind: "provider_issue", planAction: "retry" };
+    await fill("Ask Alpha", "Shaw walters");
+    await vi.waitFor(() => expect(button("Send")?.disabled).toBe(false));
+    await press("Send");
+    await ready(area, Conversation, "Provider error turn settled", (state) => state.turn.send.id === 1 && state.turn.send.outcome === "Confirmed" && state.turn.reply === "Complete");
+
+    await vi.waitFor(() => expect(commsField()?.value).toBe(""));
+    const logText = document.querySelector("section[aria-label='Ask Alpha'] [role=log]")?.textContent ?? "";
+    expect([
+      logText.includes("Provider error"),
+      Boolean(button("Retry")),
+      button("Check for reply"),
+      document.querySelector('[aria-label="May not have arrived"]'),
+    ]).toEqual([true, true, undefined, null]);
+
+    await press("Retry");
+    await vi.waitFor(() => expect(commsField()?.value).toBe("Shaw walters"));
+
+    world.ask.refusal = undefined;
+    await vi.waitFor(() => expect(button("Send")?.disabled).toBe(false));
+    await press("Send");
+    await ready(area, Conversation, "Retried Messages turn completed", (state) => state.turn.send.id === 2 && state.turn.reply === "Complete");
+    await vi.waitFor(() => expect(commsField()?.value).toBe(""));
+    expect(world.ask.said).toEqual(["Shaw walters", "Shaw walters"]);
+  });
 });

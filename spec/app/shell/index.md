@@ -493,7 +493,10 @@ window it is in, so a window it leaves keeps showing what it showed. When
 Android brings a window forward itself, from Recents, the Home gesture or a
 fling that closed the one in front, the page goes to that window and draws
 what it holds. Ask Alpha, voice and every app's state are the same
-wherever the page is.
+wherever the page is. A launcher built
+to show every app in its one page opens no app in a task of its own: Home,
+Ask Alpha and every app stay on that one page, and an app's task an
+earlier build left in Recents opens Home instead.
 
 ### Android bringing an app's window forward shows that app, with Ask Alpha where it was
 

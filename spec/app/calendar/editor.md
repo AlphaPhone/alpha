@@ -134,7 +134,11 @@ pure def editReminder(s: Editor, id: int, revision: int, day: int): Editor =
 What the note or the scan said is the form's first edit: nothing is saved
 until the owner saves it. Where Calendar refuses it, because a draft is
 already open or kept, or the phone cannot keep it, the note or the scan
-stays as it was and says Calendar did not take it.
+stays as it was and says Calendar did not take it. A new event the agent
+proposes opens the same way, with no card: Calendar comes to the front,
+beside Ask Alpha, with the form holding only what the owner gave (any of
+title, time, place and notes, or none). The agent is told only that the form
+opened, or that it could not, never that an event was saved.
 
 ```quint
 pure def canFromNote(s: Editor): bool = s.form == NoForm and not(s.unreadable)

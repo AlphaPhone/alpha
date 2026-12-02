@@ -1,7 +1,7 @@
 // spec/app/voice/index.md, "Story: Hold a spoken conversation"; spec/app/voice/index.md, "The speech pipeline warms on startup, foreground return and account readiness without opening the microphone"; spec/app/voice/index.md, "A reply that needs the owner's review in chat keeps voice listening with the microphone open"; spec/app/voice/index.md, "An active voice conversation may ask the shell to open Home or any admitted screen"; spec/app/shell/index.md, "Agent navigation shows an admitted app or Home, lowering Ask Alpha only where it would hide it"; spec/app/voice/index.md, "A spoken reply says a written date, clock time, range and percentage in words"; spec/app/voice/index.md, "A turn Cloud refuses because the account is out of funds ends voice quietly, as Stop does"; spec/app/assistant/reply.md, "The agent's turn tag is never drawn, copied, quoted, emailed or spoken, and a reply still being written holds back what may become one"
 import * as KeyValueStore from "effect/persistence/KeyValueStore"
 import { TurnController, type ConversationRecord, type TurnContext, type TurnResult, type TurnTransport } from "@elizaos/agent"
-import { Machine as Conversation, type Context as Screen } from "../../gen/app__assistant.effect.vibe"
+import { Machine as Conversation, canLeave, type Context as Screen } from "../../gen/app__assistant.effect.vibe"
 import { Machine as Chats } from "../../gen/app__assistant__chats.effect.vibe"
 import { sendsOpenDocument } from "../../gen/app__assistant__context.effect.vibe"
 import { cueBoundMs, replyWaitMs, type Cue } from "../../gen/app__assistant__reply.effect.vibe"
@@ -19,7 +19,7 @@ import { Talk, type Attached, type DraftSeat } from "../assistant/talk.vibe"
 import type { MessageSmsRequest } from "../messages/agent-sim.vibe"
 import { SystemSettings, classifyVoiceFault, interruptedByCall, refusedForFunds, type NativePageSpeech, type VoiceEvent, type VoicePreview, VoiceBridge } from "../platform/index.vibe"
 import { fresh } from "../runtime/index.vibe"
-import { type Job, Time, answer, applying, contained, due, following, hearing, reacting, run, started, stream, together, untimed } from "../runtime/index.vibe"
+import { type Job, Time, answer, applying, contained, due, filledStore, following, hearing, reacting, run, started, stream, together, untimed } from "../runtime/index.vibe"
 import { createShelf } from "../runtime/index.vibe"
 import { signedIn } from "./account.vibe"
 import { replyBlocks } from "../assistant/words.ts"
@@ -801,7 +801,9 @@ effect function postVoiceTurn({ session, turn, queue, lease, spoken }: VoicePost
   const refused: VoiceCompletion = { type: "replyEnds", session, turn, asks: false, says: true }
   const refusedAt = (guard: TalkTurnGuard) => Effect.as(noteTalkTurn(guard, session, turn), refused)
   if (!(try lease.verified) || !(try currentRequest)) return try refusedAt("LeaseRefused")
-  if (chat?.snapshot().failure?.kind === "OutOfFunds") chat.change({ failure: undefined })
+  // spec/app/assistant/reply.md, "A failed reply offers the fix the agent named, and a limit reached shows its live wait, never sending the message again"; spec/app/assistant/index.md, "When another conversation is shown, the last turn stays behind with its own"
+  if (chat?.snapshot().failure !== undefined) chat.change({ failure: undefined })
+  if (conversation !== undefined && canLeave(try conversation.get())) try contained(conversation.send({ type: "leave" }), "moving past the last typed turn")
   const admittedScreen = direct === undefined ? sameScreen : try atSource
   const sent = effect (directTurn: typeof direct) => {
     output.beginAttempt(directTurn !== undefined)
@@ -1074,8 +1076,8 @@ function carryVoice(fx: Voice.Effect): Job<Voice.Event, Agent | Device | Layers.
       const prepare = (try VoiceWords).memory.prepareInterim
       const preview = prepare === undefined ? undefined : try prepare(session)
       return effect {
-        try bridge.openMic(session, network, preview)
-        return { type: "micOpened", session } as Voice.Event
+        const duplex = try bridge.openMic(session, network, preview)
+        return { type: "micOpened", session, duplex } as Voice.Event
       } catch effect (failure) => {
         preview?.retire()
         if (interruptedByCall(failure.cause)) {
@@ -1151,8 +1153,8 @@ function carryVoice(fx: Voice.Effect): Job<Voice.Event, Agent | Device | Layers.
       const { memory } = try VoiceWords
       memory.clearQueued(turn)
       if (memory.heardText !== undefined && memory.heardText.turn <= turn) memory.setHeard(undefined)
-      if (memory.activeTurn !== undefined && memory.activeTurn.turn <= turn) try memory.activeTurn.stop()
       try (try VoiceBridge).hush(turn)
+      if (memory.activeTurn !== undefined && memory.activeTurn.turn <= turn) try memory.activeTurn.stop()
     });
     when { tag: "Shut", let session }: answer("shut", effect {
       const { memory } = try VoiceWords
@@ -1372,7 +1374,7 @@ function stored(key: string, start?: Voice.Voice) {
   return Layer.unwrap(effect {
     const store = try KeyValueStore.KeyValueStore
     const current = store.get(key) catch () => undefined
-    if (current !== undefined) return Voice.stored(key, start)
+    if (current !== undefined) return Layer.provide(Voice.stored(key, start), filledStore(key, (kept) => ({ ...Voice.initial, ...kept }), Voice.parseState))
     const earlier = store.get("alpha/app/voice/index@2") catch () => undefined
     const raw = earlier ?? (store.get("alpha/app/voice/index@1") catch () => undefined)
     const old = raw === undefined ? undefined : rememberedVoice(raw)

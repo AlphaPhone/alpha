@@ -1,4 +1,5 @@
 // spec/app/calendar/editor.md, "Story: Write an event"; spec/app/calendar/editor.md, "Story: Keep my draft through a restart"; spec/app/calendar/editor.md, "Story: Never create an event twice"; spec/app/calendar/editor.md, "Story: Delete an event, or answer an invitation"
+import type { DeviceOperation } from "@elizaos/agent"
 import type { ReminderItemRecord } from "@repo/launcher-records"
 import * as KeyValueStore from "effect/persistence/KeyValueStore"
 import { ScanEntry } from "../files/scanEntry.vibe"
@@ -10,7 +11,7 @@ import * as View from "../../gen/app__calendar.effect.vibe"
 import * as Held from "../../gen/app__calendar__deletions.effect.vibe"
 import { loadedReads } from "./deletions.vibe"
 import { type Readback, type WriteKind, agentCalendarAccepts, answerReadback, defaultStart, deviceRoute, newEventTarget, readbackSeen } from "../../gen/app__calendar__writing.effect.vibe"
-import { Agent } from "../platform/index.vibe"
+import { Agent, draftOpened } from "../platform/index.vibe"
 import { Device } from "../platform/index.vibe"
 import { ask, attemptedWith } from "../platform/index.vibe"
 import type { AndroidCalendarEditorFields } from "@elizaos/os-bridges"
@@ -25,6 +26,7 @@ import { answer, contained, filledStore, hearing, reacting, run, started, stream
 import { Time } from "../runtime/index.vibe"
 import { calendarInFront } from "./calendar.vibe"
 import { type Target, eventKey, originOwner, storeOrigin } from "./noteOrigin.vibe"
+import { OwnerReady } from "./owner.vibe"
 import { type Row, androidWindowOf, deletionScope, pickOf } from "./shown.ts"
 import { Shown } from "./stores.vibe"
 import { civilDay, feedParams, readHolds, utcStart, wallDateTime, zone } from "./time.ts"
@@ -220,6 +222,40 @@ export effect function fromNote(fields: Fields, day: number) {
     try ignore(editor.send({ type: "editTitle", blank: true }))
   }
   return opened
+}
+
+type NewEvent = Extract<DeviceOperation, { type: "calendar_create_local" }>
+
+/** The form a new event the agent proposed opens with: what the owner gave over a blank event, at its own time when the owner gave one. */
+function draftFields({ fields }: NewEvent, now: number): Fields {
+  const begin = fields.start === undefined ? Number.NaN : Date.parse(fields.start)
+  const rawEnd = fields.end === undefined ? Number.NaN : Date.parse(fields.end)
+  const end = Number.isFinite(rawEnd) && rawEnd > begin ? rawEnd : begin + 3_600_000
+  const timed = Number.isFinite(begin)
+  return {
+    ...blank(timed ? civilDay(begin) : civilDay(now), now), title: fields.title ?? "", place: fields.location ?? "", notes: fields.description ?? "",
+    ...(timed ? { begin, end } : {}),
+  }
+}
+
+/** Bring Calendar to the front, beside Ask Alpha, with the new-event form holding `fields`; whether it opened. */
+effect function openDraft(fields: Fields, current: () => Promise<boolean>): boolean!!(Device | Shell.Machine | Editor.Machine | KeyValueStore.KeyValueStore) {
+  const approved = tryPromise(current) catch () => false
+  if (!approved || !(try (try Device).showing())) return false
+  const ready = Context.getOption(try Effect.context<never>(), OwnerReady)
+  if (Option.isSome(ready)) try ready.value.wait()
+  const still = tryPromise(current) catch () => false
+  if (!still || !(try (try Device).showing())) return false
+  const shell = try Shell.Machine
+  if (!Shell.showing(try shell.get(), "Calendar") && !(try contained(shell.send({ type: "agentOpenView", view: "Calendar" }), "opening Calendar for the new event"))) return false
+  if ((try shell.get()).assistant === "Full" && !(try contained(shell.send({ type: "goBack" }), "showing the new event beside Ask Alpha"))) return false
+  return Shell.showing(try shell.get(), "Calendar") && (try fromNote(fields, civilDay(fields.begin)))
+}
+
+// spec/app/calendar/editor.md, "A note or a scan opens a new event already filled in, as edits to review, only when no other draft is kept"
+/** The agent's new event: Calendar's new-event form opens holding what the owner gave, and the owner saves it there. */
+export effect function draftEvent(operation: NewEvent, current: () => Promise<boolean>) {
+  return draftOpened(operation, "calendar-draft", try openDraft(draftFields(operation, try (try Time).latest()), current))
 }
 
 function fieldsOf(fields: Fields): AndroidCalendarEditorFields {

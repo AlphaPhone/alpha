@@ -1,5 +1,5 @@
-// spec/app/clock/alarms.md, "Syncing from the resident agent admits only valid, unique, bounded alarm lists"; spec/app/clock/timers.md, "Reopening after a restart finishes elapsed running timers and updates live remaining times"; spec/app/clock/world.md, "Syncing from the resident agent admits only valid, unique, bounded city lists"
-import type { ClockAlarmRecord, ClockSnapshot, ClockTimerRecord, WorldCityRecord } from "@repo/launcher-records"
+// spec/app/clock/alarms.md, "Syncing from the resident agent admits only valid, unique, bounded alarm lists"; spec/app/clock/timers.md, "Reopening after a restart finishes elapsed running timers and updates live remaining times"; spec/app/clock/world.md, "Syncing from the resident agent admits only valid, unique, bounded city lists"; spec/app/clock/stopwatch.md, "Syncing from the resident agent admits only a stopwatch that keeps every stopwatch rule"
+import type { ClockAlarmRecord, ClockSnapshot, ClockStopwatchRecord, ClockTimerRecord, WorldCityRecord } from "@repo/launcher-records"
 import type * as KeyValueStore from "effect/persistence/KeyValueStore"
 import * as ClockView from "../../gen/app__clock.effect.vibe"
 import * as Alarms from "../../gen/app__clock__alarms.effect.vibe"
@@ -7,6 +7,8 @@ import type { Alarm } from "../../gen/app__clock__alarms.effect.vibe"
 import * as Timers from "../../gen/app__clock__timers.effect.vibe"
 import type { Timer } from "../../gen/app__clock__timers.effect.vibe"
 import * as Shell from "../../gen/app__shell.effect.vibe"
+import * as Stopwatch from "../../gen/app__clock__stopwatch.effect.vibe"
+import { newerStamp, shownOf } from "./shown.ts"
 import * as World from "../../gen/app__clock__world.effect.vibe"
 import { Agent, Device, PhoneClockAlerts, ask, withDomainRefreshes, isIOS, launchSiblingApp } from "../platform/index.vibe"
 import { contained, started, together, Time } from "../runtime/index.vibe"
@@ -23,7 +25,8 @@ import {
   type TimerMeta,
   normalizeSound,
 } from "./records.ts"
-import { ClockRecords, ClockSyncState, ClockTicks, type SyncCoordinator, activeClockRecords, activeSyncCoordinator, confirmClockSnapshot, clockRecordsLayer, clockSyncStateLayer, clockTicksLayer } from "./shelf.vibe"
+import { ClockRecords, ClockSyncState, ClockTicks, type StopwatchStamp, type SyncCoordinator, activeClockRecords, activeSyncCoordinator, confirmClockSnapshot, clockRecordsLayer, clockSyncStateLayer, clockTicksLayer } from "./shelf.vibe"
+import { stopwatch } from "./stopwatch.vibe"
 import { residentClockTick } from "./ticker.vibe"
 import { nextAlarmFireAt, ringsAtItsWallTime } from "./time.ts"
 import { timers } from "./timers.vibe"
@@ -68,6 +71,21 @@ schema WorldCitySchema {
   readonly order: number
 }
 
+schema StopwatchLapSchema {
+  readonly number: number
+  readonly totalMs: number
+  readonly splitMs: number
+}
+
+schema StopwatchRecordSchema {
+  readonly status: "reset" | "running" | "paused"
+  readonly startedAtMs: number | null
+  readonly accumulatedMs: number
+  readonly laps: StopwatchLapSchema[]
+  readonly revision: number
+  readonly updatedAtMs: number
+}
+
 schema ClockSnapshotSchema {
   readonly version: number
   readonly updatedAtMs: number
@@ -76,15 +94,18 @@ schema ClockSnapshotSchema {
   readonly world: WorldCitySchema[]
   readonly deletedAlarmIds: string[]
   readonly deletedTimerIds: string[]
+  readonly stopwatch?: StopwatchRecordSchema
 }
 
 function syncFingerprint(
   alarmState: Alarms.Alarms,
   timerState: Timers.Timers,
   worldState: World.WorldClock,
+  stopwatchState: Stopwatch.Stopwatch,
   meta: ClockMetaState,
 ): string {
   return JSON.stringify({
+    stopwatch: stopwatchState,
     alarms: alarmState.items,
     heldAlarm: alarmState.hasHidden ? alarmState.hidden.id : 0,
     timers: timerState.items,
@@ -142,6 +163,54 @@ function toWireTimer(records: ClockRecordsStore, item: Timer): ClockTimerRecord 
     revision: item.revision,
     updatedAtMs: meta.updatedAtMs,
   }
+}
+
+/** The stamp `state` goes out with: the one it was last sent or taken with, or the next one at `now` once the owner has changed it since. */
+function stopwatchStampFor(coordinator: SyncCoordinator, state: Stopwatch.Stopwatch, now: number): StopwatchStamp {
+  const kept = coordinator.stopwatchStamp()
+  if (kept.shown === undefined && state.status === "Reset" && state.accumulatedMs === 0 && state.laps.length === 0) {
+    return kept
+  }
+  const shown = shownOf(state)
+  return kept.shown === shown ? kept : { revision: kept.revision + 1, updatedAtMs: now, shown }
+}
+
+function toWireStopwatch(state: Stopwatch.Stopwatch, stamp: StopwatchStamp): ClockStopwatchRecord {
+  return {
+    status: state.status === "Running" ? "running" : state.status === "Paused" ? "paused" : "reset",
+    startedAtMs: state.status === "Running" ? state.startedAt : null,
+    accumulatedMs: state.accumulatedMs,
+    laps: state.laps,
+    revision: stamp.revision,
+    updatedAtMs: stamp.updatedAtMs,
+  }
+}
+
+function fromWireStopwatch(record: StopwatchRecordSchema): Stopwatch.Stopwatch {
+  return {
+    status: record.status === "running" ? "Running" : record.status === "paused" ? "Paused" : "Reset",
+    startedAt: record.status === "running" ? finiteNonNegative(record.startedAtMs, 0) : 0,
+    accumulatedMs: finiteNonNegative(record.accumulatedMs, 0),
+    laps: record.laps.map(({ number, totalMs, splitMs }) => ({ number, totalMs, splitMs })),
+  }
+}
+
+/** The stamp a taken stopwatch keeps: the agent's revision and time, and the state now shown. */
+function takenStamp(remote: StopwatchRecordSchema, state: Stopwatch.Stopwatch): StopwatchStamp {
+  return { revision: remote.revision, updatedAtMs: remote.updatedAtMs, shown: shownOf(state) }
+}
+
+/** Take the agent's stopwatch when its stamp is newer than the one this phone's stopwatch carries and it keeps every stopwatch rule; whether it was taken. */
+effect function takeStopwatch(coordinator: SyncCoordinator, remote: StopwatchRecordSchema | undefined, now: number): boolean!!Stopwatch.Machine {
+  if (remote === undefined) return false
+  const machine = try Stopwatch.Machine
+  const local = try machine.get()
+  const synced = fromWireStopwatch(remote)
+  if (!newerStamp(remote, stopwatchStampFor(coordinator, local, now)) || !Stopwatch.canApplySync(local, synced)) return false
+  if (!(try contained(machine.send({ type: "applySync", synced }), "applying the synced stopwatch"))) return false
+  const stamp = takenStamp(remote, try machine.get())
+  coordinator.setStopwatchStamp(stamp)
+  return true
 }
 
 function toWireWorld(cities: readonly number[]): WorldCityRecord[] {
@@ -224,12 +293,15 @@ effect function pushClockSnapshotLocked(
   coordinator: SyncCoordinator,
   records: ClockRecordsStore,
   restoreHistory = false,
-): boolean!!(Agent | Alarms.Machine | Timers.Machine | World.Machine | Time | KeyValueStore.KeyValueStore) {
+): boolean!!(Agent | Alarms.Machine | Timers.Machine | World.Machine | Stopwatch.Machine | Time | KeyValueStore.KeyValueStore) {
   const { payload, seqBefore, held, fingerprint } = try Semaphore.withPermit(coordinator.alarmStateLock, effect {
     const now = try (try Time).now()
     const alarmState = try (try Alarms.Machine).get()
     const timerState = try (try Timers.Machine).get()
     const worldState = try (try World.Machine).get()
+    const stopwatchState = try (try Stopwatch.Machine).get()
+    const stamp = stopwatchStampFor(coordinator, stopwatchState, now)
+    coordinator.setStopwatchStamp(stamp)
     const meta = records.snapshot()
     const held = alarmState.hasHidden ? records.alarm(alarmState.hidden.id).remoteId : undefined
     const payload: ClockSnapshot = {
@@ -240,8 +312,9 @@ effect function pushClockSnapshotLocked(
       world: toWireWorld(worldState.cities),
       deletedAlarmIds: Alarms.sentDeletions(restoreHistory, [...meta.deletedAlarmIds], [...meta.pendingAlarmIds]).filter((id) => id !== held),
       deletedTimerIds: Alarms.sentDeletions(restoreHistory, [...meta.deletedTimerIds], [...meta.pendingTimerIds]),
+      stopwatch: toWireStopwatch(stopwatchState, stamp),
     }
-    return { payload, seqBefore: meta.localSeq, held, fingerprint: syncFingerprint(alarmState, timerState, worldState, meta) }
+    return { payload, seqBefore: meta.localSeq, held, fingerprint: syncFingerprint(alarmState, timerState, worldState, stopwatchState, meta) }
   })
   const request = HttpClientRequest.bodyJsonUnsafe(HttpClientRequest.put("/api/alpha/clock"), payload)
   const answered = ask(Agent, request, ClockSnapshotSchema) catch () => undefined
@@ -421,29 +494,35 @@ function mergeTimers(
 }
 
 /** Pull the canonical Clock snapshot from the resident agent and reconcile it into local Clock machines. */
-export effect function syncClockNow(): boolean!!(Agent | Alarms.Machine | Timers.Machine | World.Machine | Time | KeyValueStore.KeyValueStore) {
+export effect function syncClockNow(): boolean!!(Agent | Alarms.Machine | Timers.Machine | World.Machine | Stopwatch.Machine | Time | KeyValueStore.KeyValueStore) {
   const coordinator = try activeSyncCoordinator()
   const records = try activeClockRecords()
   const reconcile = (remote: ClockSnapshotSchema) => effect {
     const alarmMachine = try Alarms.Machine
     const timerMachine = try Timers.Machine
     const worldMachine = try World.Machine
+    const stopwatchMachine = try Stopwatch.Machine
     const currentAlarms = try alarmMachine.get()
     const currentTimers = try timerMachine.get()
     const currentWorld = try worldMachine.get()
     const metaSnap = records.snapshot()
     const remoteVersion = finiteNonNegative(remote.version, 0)
-    const remoteEmpty = remoteVersion === 0 && remote.alarms.length === 0 && remote.timers.length === 0 && remote.world.length === 0
+    const remoteEmpty = remoteVersion === 0
+      && remote.alarms.length === 0
+      && remote.timers.length === 0
+      && remote.world.length === 0
+      && (remote.stopwatch === undefined || (remote.stopwatch.status === "reset" && remote.stopwatch.revision === 0))
 
     if (remoteVersion < metaSnap.version) return remoteEmpty ? "Restore" : "Push"
     if (metaSnap.dirty && remoteVersion === metaSnap.version) return "Push"
     if (remoteEmpty && metaSnap.version === 0 && !metaSnap.dirty) {
-      coordinator.setLastSynced(syncFingerprint(currentAlarms, currentTimers, currentWorld, metaSnap))
+      coordinator.setLastSynced(syncFingerprint(currentAlarms, currentTimers, currentWorld, try stopwatchMachine.get(), metaSnap))
       try confirmClockSnapshot()
       return "Synced"
     }
 
     const now = try (try Time).now()
+    try takeStopwatch(coordinator, remote.stopwatch, now)
     const mergedAlarms = currentAlarms.hasHidden ? undefined : mergeAlarms(remote, currentAlarms, metaSnap, now)
     const mergedTimers = mergeTimers(remote, currentTimers, metaSnap, now)
 
@@ -497,7 +576,7 @@ export effect function syncClockNow(): boolean!!(Agent | Alarms.Machine | Timers
       try persistClockMeta()
       return "Push"
     }
-    coordinator.setLastSynced(syncFingerprint(afterAlarms, afterTimers, afterWorld, records.snapshot()))
+    coordinator.setLastSynced(syncFingerprint(afterAlarms, afterTimers, afterWorld, try stopwatchMachine.get(), records.snapshot()))
     try persistClockMeta()
     if (alarmsApplied && timersApplied && worldApplied) try confirmClockSnapshot()
     return alarmsApplied && timersApplied && worldApplied ? "Synced" : "Unapplied"
@@ -548,11 +627,13 @@ const pushOnLocalMutation = started(effect {
   const alarmMachine = try Alarms.Machine
   const timerMachine = try Timers.Machine
   const worldMachine = try World.Machine
+  const stopwatchMachine = try Stopwatch.Machine
   const updates = Stream.mergeAll(
     [
       Stream.map(Stream.drop(alarmMachine.changes, 1), () => undefined),
       Stream.map(Stream.drop(timerMachine.changes, 1), () => undefined),
       Stream.map(Stream.drop(worldMachine.changes, 1), () => undefined),
+      Stream.map(Stream.drop(stopwatchMachine.changes, 1), () => undefined),
     ],
     { concurrency: "unbounded" },
   )
@@ -562,8 +643,9 @@ const pushOnLocalMutation = started(effect {
         const alarmState = try alarmMachine.get()
         const timerState = try timerMachine.get()
         const worldState = try worldMachine.get()
+        const stopwatchState = try stopwatchMachine.get()
         const meta = records.snapshot()
-        if (syncFingerprint(alarmState, timerState, worldState, meta) === coordinator.lastSynced()) return false
+        if (syncFingerprint(alarmState, timerState, worldState, stopwatchState, meta) === coordinator.lastSynced()) return false
         if (!meta.dirty) {
           records.markDirty()
           try persistClockMeta()
@@ -603,6 +685,7 @@ export const clockResident = together(
   alarms,
   timers,
   worldClock,
+  stopwatch,
   clockView,
   alert,
   deviceClock,
@@ -617,6 +700,7 @@ export const ensureClockResident = Layer.unwrap(effect {
   const existingAlarms = Context.getOption(ctx, Alarms.Machine)
   const existingTimers = Context.getOption(ctx, Timers.Machine)
   const existingWorld = Context.getOption(ctx, World.Machine)
+  const existingStopwatch = Context.getOption(ctx, Stopwatch.Machine)
   const existingView = Context.getOption(ctx, ClockView.Machine)
   const existingRecords = Context.getOption(ctx, ClockRecords)
   const existingTicks = Context.getOption(ctx, ClockTicks)
@@ -625,6 +709,7 @@ export const ensureClockResident = Layer.unwrap(effect {
     Option.isSome(existingAlarms)
     && Option.isSome(existingTimers)
     && Option.isSome(existingWorld)
+    && Option.isSome(existingStopwatch)
     && Option.isSome(existingView)
     && Option.isSome(existingRecords)
     && Option.isSome(existingTicks)
@@ -634,6 +719,7 @@ export const ensureClockResident = Layer.unwrap(effect {
       Layer.succeed(Alarms.Machine, existingAlarms.value),
       Layer.succeed(Timers.Machine, existingTimers.value),
       Layer.succeed(World.Machine, existingWorld.value),
+      Layer.succeed(Stopwatch.Machine, existingStopwatch.value),
       Layer.succeed(ClockView.Machine, existingView.value),
       Layer.succeed(ClockRecords, existingRecords.value),
       Layer.succeed(ClockTicks, existingTicks.value),
@@ -648,6 +734,7 @@ export type ClockResident =
   | Alarms.Machine
   | Timers.Machine
   | World.Machine
+  | Stopwatch.Machine
   | ClockView.Machine
   | ClockRecords
   | ClockTicks

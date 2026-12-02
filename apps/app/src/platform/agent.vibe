@@ -1,5 +1,5 @@
 // spec/kit/read.md, "Story: Read from outside"; spec/app/account/index.md, "Story: Have the agent running"; spec/app/platform/index.md, "Story: Talk to the resident agent"; spec/app/platform/index.md, "A request or stream Alpha stops waiting for is withdrawn from the phone, and may still have reached the agent"; spec/app/platform/index.md, "A failed view request is recorded by its step and a fingerprint of its id, never by its path or body"; spec/app/platform/feed.md, "Story: Follow what my agent does on my screen"
-import { type RuntimeJsonBridge, type RuntimeRequestHeaders, type RuntimeStatus, type RuntimeStreamFrame, type TurnResult, RuntimeRequestError, createRuntimeJsonClient } from "@elizaos/agent"
+import { type DeviceOperation, type DeviceOperationType, type RuntimeJsonBridge, type RuntimeRequestHeaders, type RuntimeStatus, type RuntimeStreamFrame, type TurnResult, NOT_DISPATCHED, RuntimeRequestError, createRuntimeJsonClient, readResult } from "@elizaos/agent"
 import { BridgeUnavailable } from "@elizaos/os-bridges"
 import type { AgentEvent, AgentMethod, AgentRecoveryArchive, AgentRecoveryReview, AgentRoute, AgentStatus, AgentStreamData, AgentStreamEnd, AgentTopic, ElizaAgentPlugin } from "@elizaos/os-bridges"
 import { type ViewStep, agentStatusOf, chunkTaken, deliveryOf, fingerprintWritten, replied } from "../../gen/app__platform.effect.vibe"
@@ -551,3 +551,10 @@ export const relayedAgent = Layer.sync(Agent, () => {
   const plugin = client()
   return over(pluginBridge(plugin), plugged(plugin), (topic: AgentTopic, clientId?: string) => fed(plugin, topic, clientId), hosted(plugin))
 })
+
+/** What a form the agent asked to open with the owner's draft came to: applied when it opened, refused as not dispatched when it did not, and nothing when the operation takes no such result. */
+export function draftOpened<T extends DeviceOperationType>(operation: Extract<DeviceOperation, { type: T }>, kind: string, opened: boolean) {
+  const result = readResult(operation, { kind, status: opened ? "opened" : "unavailable" })
+  if (result === undefined) return undefined
+  return opened ? { kind: "applied", result } as const : { kind: "refused", code: NOT_DISPATCHED, result } as const
+}

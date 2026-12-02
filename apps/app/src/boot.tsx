@@ -218,6 +218,15 @@ function crossAreaLayers(getAlpha: () => Alpha) {
         return browser.runtime(getAlpha()).runPromise(openAgentPage({ ...page, current }));
       }).pipe(Effect.orElseSucceed(() => false));
     }),
+    history: (command) => Effect.suspend(() => {
+      if (currentSurface().mode === "overlay") {
+        return Effect.succeed({ ok: false, code: "UNAVAILABLE", message: "Browser is not showing." } as const);
+      }
+      return Effect.tryPromise(async () => {
+        const [{ default: browser }, { runAgentHistory }] = await Promise.all([import("./browser/index.tsx"), import("./browser/agent.vibe")]);
+        return browser.runtime(getAlpha()).runPromise(runAgentHistory(command));
+      }).pipe(Effect.orElseSucceed(() => ({ ok: false, code: "UNAVAILABLE", message: "Browser is unavailable." } as const)));
+    }),
   });
   const inboxLinks = Layer.succeed(InboxBrowserLinks, {
     open: (href, current) => Effect.suspend(() => {

@@ -9,9 +9,9 @@ import org.json.JSONObject;
 
 /**
  * The open Browser page for a chat turn (Settings, Privacy, Browser page for Alpha). Alpha runs
- * {@link #SCRIPT} only in the selected tab's isolated JavaScript world (the shared
- * BrowserReadingWorld), never in the page's own world, and only for a non-private tab with a
- * committed HTTPS page whose address the shared sensitive-address policy did not refuse.
+ * {@link #SCRIPT} in the selected tab's isolated JavaScript world (the shared BrowserReadingWorld)
+ * where the WebView offers one, else in the committed page's own world, and only for a non-private
+ * tab with a committed HTTPS page whose address the shared sensitive-address policy did not refuse.
  *
  * <p>The script reads visible text of the page's main content as lines (headings and list items
  * marked), the owner's selection and up to {@link #LINKS_MAX} visible links, headline-like links
@@ -165,9 +165,9 @@ public final class AlphaPageContext {
     // The main content: one main region, else one article, else the body.
     const regions=[...document.querySelectorAll('main,[role="main"]')].filter(shown);
     let root=regions.length===1?regions[0]:document.body;
+    if(!root)return {withheld:'unreadable'};
     const articles=[...root.querySelectorAll('article')].filter(shown);
     if(articles.length===1&&(articles[0].textContent||'').length>600)root=articles[0];
-    if(!root)return {withheld:'unreadable'};
     const scrolled=scrollY>8,height=innerHeight;
     let out='',nodes=0,truncated=false,anchor;
     const push=v=>{out+=v;if(out.length>RAW_MAX){truncated=true;return false;}return true;};

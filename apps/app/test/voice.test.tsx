@@ -484,6 +484,7 @@ describe("Voice Bug 1 & Bug 3 journeys", () => {
   it("over the Cloud relay, says the acknowledgment, keeps the turn while its tools run, then says the reply and listens again", async () => {
     const world = { ...scene(), phone: true };
     world.voice.onDevice = false;
+    world.voice.relayEchoCancelled = false;
     world.ask.acknowledgment = "Let me check your calendar.";
     world.ask.holdAfterTools = true;
     world.ask.nextReplyChunks = ["You're clear tomorrow. ", "Nothing is booked."];
@@ -495,7 +496,7 @@ describe("Voice Bug 1 & Bug 3 journeys", () => {
     world.voice.emitCloud?.({ type: "speech-end", sessionId: relay, text: "What's on tomorrow" });
     await advance(runtime, CLOUD_TURN_GAP_MS);
     await untilCondition(runtime, () => world.voice.spoken.length === 1, () => world.voice.spoken);
-    // spec/app/voice/index.md, "Story: Hold a spoken conversation": The relay's microphone stays closed while Alpha speaks; v119 held its Cloud streaming input through the reply.
+    // spec/app/voice/index.md, "Alpha's reply is spoken a sentence at a time, sentences streamed before the reply is complete included, and only for the current turn": a relay capture without the echo canceller stays closed while Alpha speaks; v119 held its Cloud streaming input through the reply.
     await until(runtime, Voice.Machine, (s) => (s.mic === "Off" && s.played === 1) || !Voice.talking(s));
     expect([(await getVoice(runtime)).phase, world.voice.spoken.map((one) => one.text), world.ask.turns.size, world.voice.stopCloudSpeechCalls, world.voice.activeMicSession !== undefined]).toEqual([
       "Speaking", ["Let me check your calendar."], 1, 0, true,
@@ -505,6 +506,66 @@ describe("Voice Bug 1 & Bug 3 journeys", () => {
     expect([world.voice.spoken.map((one) => one.text), world.ask.kept.get("c1")?.messages.at(-1)?.text, world.voice.activeMicSession !== undefined]).toEqual([
       ["Let me check your calendar.", "You're clear tomorrow.", "Nothing is booked."], "You're clear tomorrow. Nothing is booked.", true,
     ]);
+  });
+
+  async function beginCloudSpeaking(prompt: string, reply: string) {
+    const world = { ...scene(), phone: true };
+    world.voice.onDevice = false;
+    const runtime = await startListening(world);
+    const relay = world.voice.activeMicSession;
+    const playing = Promise.withResolvers<void>();
+    world.voice.cloudAudioHold = () => playing.promise;
+    world.ask.nextReplyChunks = [reply];
+    world.voice.emitCloud?.({ type: "speech-start", sessionId: relay });
+    world.voice.emitCloud?.({ type: "speech-end", sessionId: relay, text: prompt });
+    await advance(runtime, CLOUD_TURN_GAP_MS);
+    await until(runtime, Voice.Machine, (s) => s.phase === "Speaking" && s.mic === "On" && s.duplex);
+    return { world, runtime, relay, playing, hushed: world.voice.hushCalls };
+  }
+
+  // spec/app/voice/index.md, "The owner speaking over Alpha interrupts it and starts the next turn, but Alpha's own voice never does"; spec/app/voice/index.md, "Alpha's reply is spoken a sentence at a time, sentences streamed before the reply is complete included, and only for the current turn"
+  it("over the Cloud relay, hushes Alpha once the owner's words are heard over its reply and sends them as the next turn, and never takes Alpha's own words for the owner's", async () => {
+    const { world, runtime, relay, playing, hushed } = await beginCloudSpeaking("Tell me a story", "Once there was a lighthouse on a quiet shore.");
+
+    world.voice.emitCloud?.({ type: "speech-start", sessionId: relay });
+    world.voice.emitCloud?.({ type: "transcript", sessionId: relay, text: "once there was a lighthouse", final: false });
+    world.voice.emitCloud?.({ type: "speech-end", sessionId: relay, text: "Once there was a lighthouse." });
+    await advance(runtime, CLOUD_TURN_GAP_MS);
+    expect([(await getVoice(runtime)).phase, world.voice.hushCalls, world.ask.said]).toEqual(["Speaking", hushed, ["Tell me a story"]]);
+
+    world.ask.nextReplyChunks = ["It is noon."];
+    world.voice.emitCloud?.({ type: "speech-start", sessionId: relay });
+    world.voice.emitCloud?.({ type: "transcript", sessionId: relay, text: "what time is it", final: false });
+    await until(runtime, Voice.Machine, (s) => s.phase === "Listening" && s.heard && s.mic === "On");
+    await untilCondition(runtime, () => world.voice.hushCalls > hushed, () => ({ hushed, calls: world.voice.hushCalls }));
+    expect(world.voice.hushCalls).toBeGreaterThan(hushed);
+    playing.resolve();
+    world.voice.emitCloud?.({ type: "speech-end", sessionId: relay, text: "What time is it" });
+    await advance(runtime, CLOUD_TURN_GAP_MS);
+    await until(runtime, Voice.Machine, (s) => s.sent === 2);
+    expect(world.ask.said).toEqual(["Tell me a story", "What time is it"]);
+  });
+
+  // spec/app/voice/index.md, "The owner speaking over Alpha interrupts it and starts the next turn, but Alpha's own voice never does"
+  it("never swallows a short one-word owner reply within the echo tail while still suppressing Alpha's own words", async () => {
+    const { world, runtime, relay, playing, hushed } = await beginCloudSpeaking(
+      "Message Shaw",
+      "I found Shaw in your messages. Would you like me to send hello? Say yes or no.",
+    );
+
+    world.voice.emitCloud?.({ type: "speech-start", sessionId: relay });
+    world.voice.emitCloud?.({ type: "transcript", sessionId: relay, text: "found", final: false });
+    await advance(runtime, 50);
+    expect([(await getVoice(runtime)).phase, world.voice.hushCalls]).toEqual(["Speaking", hushed]);
+
+    playing.resolve();
+    await until(runtime, Voice.Machine, (s) => s.phase === "Listening" && s.mic === "On");
+    world.ask.nextReplyChunks = ["Sent."];
+    world.voice.emitCloud?.({ type: "speech-start", sessionId: relay });
+    world.voice.emitCloud?.({ type: "speech-end", sessionId: relay, text: "Yes" });
+    await advance(runtime, CLOUD_TURN_GAP_MS);
+    await until(runtime, Voice.Machine, (s) => s.sent === 2);
+    expect(world.ask.said).toEqual(["Message Shaw", "Yes"]);
   });
 
   // spec/app/assistant/reply.md, "A spoken acknowledgment starts at once; a reply ready before it is audible drops it, and an audible one finishes before the reply, within 2.5 s"
@@ -1572,6 +1633,7 @@ describe("Talk from Ask Alpha's composer (spec/app/voice/index.md, \"Story: Hold
   // spec/app/voice/index.md, "What the owner said shows at once as their message, with Alpha's working dots and then its reply under it, until the conversation records it"; spec/app/voice/index.md, "Mute turns the microphone off, and unmuting opens it again only where Alpha listens"; spec/app/voice/index.md, "Speaker mute is offered after the current speech bridge confirms gain control"
   it("draws a Talk turn as the Sunday demo build did: the speaker dimmed while connecting, what was said with working dots at once, and the relay microphone really closed, and shown paused, while Alpha answers", async () => {
     const { world, alpha, area } = await openCloudVoiceSheet(false);
+    world.voice.relayEchoCancelled = false;
 
     const connected = Promise.withResolvers<void>();
     world.voice.cloudStartGate = () => connected.promise;
@@ -1617,7 +1679,7 @@ describe("Talk from Ask Alpha's composer (spec/app/voice/index.md, \"Story: Hold
 
     expect(await mic()).toEqual({ closed: true, pressed: "true" });
 
-    // spec/app/voice/index.md, "Story: Hold a spoken conversation": The relay keeps the microphone closed through the whole reply, as v119 held it, so paused is true there.
+    // spec/app/voice/index.md, "Alpha's reply is spoken a sentence at a time, sentences streamed before the reply is complete included, and only for the current turn": a relay capture without the echo canceller keeps the microphone closed through the whole reply, as v119 held it, so paused is true there.
     await drawn(() => [...world.ask.turns.values()][0]?.());
     await drawnUntil(alpha, area, Voice.Machine, (s) => s.phase === "Speaking" && s.network);
     for (let turn = 0; turn < 15; turn += 1) await drawn(() => alpha.runtime.runPromise(Effect.yieldNow));

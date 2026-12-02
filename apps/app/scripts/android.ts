@@ -33,6 +33,8 @@ const nodeLicenceBySource = new Map([
 const mockSwitches = ["ELIZA_DEV_ALLOW_TEST_MOCKS", "VITE_ELIZA_DEV_ALLOW_TEST_MOCKS", "ALPHA_FAKES", "ALPHA_PHONE", "SPEC_TESTS"];
 const surfaceOverrides = ["VITE_ALPHA_SURFACE", "VITE_ALPHA_VIEW"];
 const signingNames = ["ELIZAOS_KEYSTORE_PATH", "ELIZAOS_KEYSTORE_PASSWORD", "ELIZAOS_KEY_ALIAS", "ELIZAOS_KEY_PASSWORD"];
+const TELEGRAM_API_ID_PATTERN = /^[1-9][0-9]*$/;
+const TELEGRAM_API_HASH_PATTERN = /^[0-9a-fA-F]{32}$/;
 const usage = "Usage: node scripts/android.ts <pin|inputs|pack|stage|web [--view-tasks]|host|build [--release] [--view-tasks] [--flavor launcher|core]|verify [--debug-only|--release-only] [--flavor launcher|core]|audit DIR>";
 
 function resolveFlavor(explicit?: string, env: NodeJS.ProcessEnv = process.env): string {
@@ -141,6 +143,43 @@ export function pinProblems(): Problem[] {
   return problems;
 }
 
+/** What is half-configured or malformed in the build's Telegram registration, matching release.yml. */
+export function telegramRegistrationProblem(env: NodeJS.ProcessEnv = environment()): Problem | undefined {
+  const id = (env.TELEGRAM_API_ID ?? "").trim();
+  const hash = (env.TELEGRAM_API_HASH ?? "").trim();
+  if (id === "" && hash === "") return undefined;
+  if (id === "" || hash === "") {
+    const missing = id === "" ? "TELEGRAM_API_ID" : "TELEGRAM_API_HASH";
+    const present = id === "" ? "TELEGRAM_API_HASH" : "TELEGRAM_API_ID";
+    return {
+      input: "Telegram registration",
+      problem: `${present} is set without ${missing}; Telegram sign-in will be dropped from the agent pack`,
+      fix: "Set both TELEGRAM_API_ID (positive integer) and TELEGRAM_API_HASH (32 hex characters), or unset both",
+    };
+  }
+  if (!TELEGRAM_API_ID_PATTERN.test(id) || !TELEGRAM_API_HASH_PATTERN.test(hash)) {
+    return {
+      input: "Telegram registration",
+      problem: "TELEGRAM_API_ID must be a positive integer and TELEGRAM_API_HASH must be 32 hex characters",
+      fix: "Set a valid TELEGRAM_API_ID and TELEGRAM_API_HASH, or unset both",
+    };
+  }
+  return undefined;
+}
+
+/** Loud warning when neither Telegram registration variable is set, so local builds cannot drop Telegram sign-in silently. */
+export function telegramRegistrationWarning(env: NodeJS.ProcessEnv = environment()): string | undefined {
+  const id = (env.TELEGRAM_API_ID ?? "").trim();
+  const hash = (env.TELEGRAM_API_HASH ?? "").trim();
+  if (id !== "" || hash !== "") return undefined;
+  return "WARNING Telegram registration: TELEGRAM_API_ID and TELEGRAM_API_HASH are unset; this build will ship with Telegram sign-in disabled. Set both before building if you want Telegram sign-in.";
+}
+
+function warnTelegramRegistration(env: NodeJS.ProcessEnv): void {
+  const warning = telegramRegistrationWarning(env);
+  if (warning !== undefined) process.stderr.write(`${warning}\n`);
+}
+
 /** Everything the APK build needs before Gradle runs, with the command that supplies what is missing. */
 export function inputProblems(env: NodeJS.ProcessEnv = environment()): Problem[] {
   const problems = pinProblems();
@@ -154,6 +193,8 @@ export function inputProblems(env: NodeJS.ProcessEnv = environment()): Problem[]
     problems.push({ input: "Local speech engine", problem: "the supplied engine checkout does not exist", fix: "Unset ELIZA_INFERENCE_ENGINE_DIR or point it at the engine in .eliza/packages/os/android/local-inference/engine.lock.json" });
   const set = signingNames.filter((name) => (env[name] ?? "").trim() !== "");
   if (set.length > 0 && set.length < signingNames.length) problems.push({ input: "release signing", problem: `only ${set.join(", ")} are set`, fix: `Set all of ${signingNames.join(", ")} or none` });
+  const telegram = telegramRegistrationProblem(env);
+  if (telegram !== undefined) problems.push(telegram);
   return problems;
 }
 
@@ -257,8 +298,10 @@ async function stageVoice(env: NodeJS.ProcessEnv) {
 }
 
 /** Alpha's agent pack (apps/agent), built from the pinned eliza for the production cloud. */
-export function buildPack() {
-  run(process.execPath, [join(root, "vibestack/spec.ts"), "tasks", "@repo/agent#build"], { cwd: root });
+export function buildPack(env: NodeJS.ProcessEnv = environment()) {
+  const telegram = telegramRegistrationProblem(env);
+  if (telegram !== undefined) refuseOn([telegram]);
+  run(process.execPath, [join(root, "vibestack/spec.ts"), "tasks", "@repo/agent#build"], { cwd: root, env });
 }
 
 const packBundle = () => join(agentPack, "dist/bundle");
@@ -485,9 +528,10 @@ export async function build(release: boolean, flavor?: string, mode: LauncherMod
   const env = environment();
   const variant = resolveFlavor(flavor, env);
   refuseOn(inputProblems(env));
+  warnTelegramRegistration(env);
   run(process.execPath, [join(app, "scripts/licences.ts"), "--check"], { env });
   const voice = await stageVoice(env);
-  buildPack();
+  buildPack(env);
   const runtime = await stageRuntime();
   buildWeb(mode);
   const findings = auditBundle(join(app, androidPaths.web));
@@ -827,8 +871,10 @@ async function main(argv: readonly string[]) {
   const [command, ...rest] = argv;
   switch (command) {
     case "inputs": {
-      const problems = inputProblems();
+      const env = environment();
+      const problems = inputProblems(env);
       for (const { input, problem, fix } of problems) process.stdout.write(`MISSING ${input}: ${problem}. Run: ${fix}\n`);
+      warnTelegramRegistration(env);
       if (problems.length === 0) process.stdout.write(`Every Android build input is present for eliza ${String(record(readJson(join(root, "eliza.lock.json"))).commit)}\n`);
       return problems.length === 0 ? 0 : 2;
     }
@@ -836,10 +882,13 @@ async function main(argv: readonly string[]) {
       refuseOn(pinProblems());
       process.stdout.write(`The pinned eliza ${prepared().commit} is clean and on eliza's origin/develop\n`);
       return 0;
-    case "pack":
+    case "pack": {
+      const env = environment();
       refuseOn(pinProblems());
-      buildPack();
+      warnTelegramRegistration(env);
+      buildPack(env);
       return 0;
+    }
     case "stage":
       process.stdout.write(`Staged the agent runtime in ${relative(app, await stageRuntime())}\n`);
       return 0;

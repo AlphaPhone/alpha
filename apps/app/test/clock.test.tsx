@@ -1014,4 +1014,40 @@ describe("Clock journeys", () => {
     expect(newTimerButtons()).toHaveLength(1);
     expect(newTimerButtons()[0]?.textContent?.trim()).toBe("New timer");
   });
+
+  it('Adopts an agent-started revision 1 stopwatch on cold boot and after an untouched idle boot, while keeping local Reset ahead (spec/app/clock/stopwatch.md, "Story: Time laps with the stopwatch")', async () => {
+    const startMs = new Date(2026, 10, 24, 10, 0, 0, 0).getTime();
+    const coldRemote = emptyRemote(startMs - 5_000);
+    coldRemote.snapshot = {
+      ...coldRemote.snapshot,
+      version: 1,
+      updatedAtMs: startMs - 5_000,
+      stopwatch: { status: "running", startedAtMs: startMs - 5_000, accumulatedMs: 0, laps: [], revision: 1, updatedAtMs: startMs - 5_000 },
+    };
+    const coldSession = await mountClock(startMs, coldRemote);
+    await clickTab("Stopwatch");
+    await coldSession.waitFor(Stopwatch.Machine, (s) => s.status === "Running" && s.startedAt === startMs - 5_000);
+    expect(button("Pause")).toBeDefined();
+
+    await press("Pause");
+    await coldSession.waitFor(Stopwatch.Machine, (s) => s.status === "Paused");
+    await press("Reset");
+    await coldSession.waitFor(Stopwatch.Machine, (s) => s.status === "Reset");
+    await expect.poll(() => coldRemote.snapshot.stopwatch?.status).toBe("reset");
+    expect((coldRemote.snapshot.stopwatch?.revision ?? 0)).toBeGreaterThan(1);
+
+    await closeAll();
+    const idleRemote = emptyRemote(startMs);
+    const idleSession = await mountClock(startMs, idleRemote);
+    await clickTab("Stopwatch");
+    await idleSession.waitFor(Stopwatch.Machine, (s) => s.status === "Reset");
+    idleRemote.snapshot = {
+      ...idleRemote.snapshot,
+      version: 1,
+      updatedAtMs: startMs - 1_000,
+      stopwatch: { status: "running", startedAtMs: startMs - 1_000, accumulatedMs: 0, laps: [], revision: 1, updatedAtMs: startMs - 1_000 },
+    };
+    await drawn(() => idleSession.runtime.runPromise(syncClockNow()));
+    await idleSession.waitFor(Stopwatch.Machine, (s) => s.status === "Running" && s.startedAt === startMs - 1_000);
+  });
 });

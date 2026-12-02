@@ -4,7 +4,7 @@ import type { Calendar, Event } from "../../gen/app__calendar.effect.vibe"
 import { dayGiven, selectedEvent, sourceGiven } from "../../gen/app__calendar.effect.vibe"
 import { PhoneCalendar } from "../platform/index.vibe"
 import { started } from "../runtime/index.vibe"
-import { type CalendarObject, type CalendarSubject, admitted, giveSubject, inspectionOf, keepInspection, noSubject } from "./selection.ts"
+import { type AgendaSource, type CalendarObject, type CalendarSubject, admitted, giveSubject, inspectionOf, keepInspection, noSubject, subjectNow } from "./selection.ts"
 import { shown } from "./shown.ts"
 
 /** What the phone names for `id`: the revisions it holds now of the phone's event `id`, or for 0 its own calendar a new form saves to. */
@@ -38,15 +38,25 @@ function googleObject(id: number): CalendarObject | undefined {
   return admitted(event) ? event : undefined
 }
 
-/** What Calendar gives Ask Alpha in `s`: the day shown, the open event at the phone's newest inspection, or the form's calendar. */
-function subjectOf(s: Calendar): CalendarSubject {
+/** What Calendar gives Ask Alpha in `s`: the day shown with the phone's own calendar to read it from, the open event at the phone's newest inspection, or the form's calendar. */
+function subjectOf(s: Calendar, agenda: AgendaSource | undefined): CalendarSubject {
   const open = selectedEvent(s)
   const event = open !== 0 ? (s.local ? inspectionOf(s.inspection.ticket) : googleObject(open)) : sourceGiven(s) ? inspectionOf(s.inspection.ticket) : undefined
-  return { day: dayGiven(s) ? s.anchor : 0, event }
+  return dayGiven(s) ? { day: s.anchor, event, agenda } : { day: 0, event, agenda: undefined }
+}
+
+// spec/app/calendar/index.md, "The assistant is given the open event only while it shows, and the day shown only on a plain, current day"
+/** The phone's own calendar while a day shows: the one already named, else as the phone names it now. */
+effect function agendaFor(s: Calendar): (AgendaSource | undefined)!!PhoneCalendar {
+  if (!dayGiven(s)) return undefined
+  const named = subjectNow().agenda
+  if (named !== undefined) return named
+  const phone = try PhoneCalendar
+  return phone.prepareSource() catch () => undefined
 }
 
 /** What Calendar gives Ask Alpha each time its view changes; nothing once Calendar's view ends. */
 export const selecting = started(effect {
   const view = try View.Machine
-  try Effect.ensuring(Stream.runForEach(view.changes, (s) => sync(() => giveSubject(subjectOf(s)))), sync(() => giveSubject(noSubject)))
+  try Effect.ensuring(Stream.runForEach(view.changes, (s) => effect { giveSubject(subjectOf(s, try agendaFor(s))) }), sync(() => giveSubject(noSubject)))
 }, "telling Ask Alpha what Calendar shows")

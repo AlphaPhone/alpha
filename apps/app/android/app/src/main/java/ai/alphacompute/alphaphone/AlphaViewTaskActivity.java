@@ -42,9 +42,9 @@ public final class AlphaViewTaskActivity extends MainActivity {
   return known;
  }
 
- /** Opens `view` in its own task, or brings that task to the front where it is open already. */
+ /** Opens `view` in its own task, or brings that task to the front where it is open already: only on a launcher built to. */
  static boolean open(Context source, String view) {
-  if (source == null || view == null || !VIEWS.contains(view)) return false;
+  if (source == null || view == null || !VIEWS.contains(view) || !enabled(source)) return false;
   Intent task = new Intent().setClassName(source.getPackageName(), AlphaViewTaskActivity.class.getPackageName() + ".views." + view)
     .setData(new Uri.Builder().scheme(SCHEME).authority("view").appendPath(view).build())
     .addFlags(Intent.FLAG_ACTIVITY_NEW_DOCUMENT | Intent.FLAG_ACTIVITY_NEW_TASK);
@@ -67,9 +67,10 @@ public final class AlphaViewTaskActivity extends MainActivity {
  private String view;
 
  @Override public void onCreate(Bundle state) {
-  view = viewOf(getIntent());
+  view = enabled(this) ? viewOf(getIntent()) : null;
   super.onCreate(null);
   if (view == null) {
+   if (!enabled(this)) startActivity(new Intent(this, MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
    finishAndRemoveTask();
    return;
   }

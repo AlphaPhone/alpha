@@ -6,6 +6,7 @@ import { Agent } from "./agent.vibe"
 import { registered } from "./device.vibe"
 import { pageMicrophone, pageSpeechBase, pageSpeechRelay } from "./pageSpeech.ts"
 import { readInProcessSharedPreference } from "./sharedStore.vibe"
+import { SpokenReference, localSpeechLastsMs, nowMs } from "./spokenReference.ts"
 import { TurnGap } from "./turnGap.ts"
 
 export type VoiceGrant = "granted" | "denied" | "prompt" | "unknown"
@@ -407,6 +408,7 @@ function makeNativeEvents(
   subscribers: Set<(event: VoiceEvent) => void>,
   currentCapture: () => LiveCapture | undefined,
   stoppedRecording: (stopped: RecordingStop) => void,
+  reference: SpokenReference,
 ): Stream.Stream<VoiceEvent> {
   return Stream.callback<VoiceEvent>((queue) => effect {
     const forward = (event: VoiceEvent) => { Queue.offerUnsafe(queue, event) }
@@ -440,7 +442,8 @@ function makeNativeEvents(
               return [{ kind: "ended", session, reason: failure, fault: "NotTheNetwork", waitMs: 0 }]
             }
             const text = asString(asRecord(data.final)?.text).trim()
-            if (text === "") {
+            // spec/app/voice/index.md, "The owner speaking over Alpha interrupts it and starts the next turn, but Alpha's own voice never does"
+            if (text === "" || (reference.near(nowMs()) && reference.echoes(text))) {
               live.preview?.clear()
               return []
             }
@@ -846,6 +849,12 @@ interface CloudVoiceSession {
   relayStarts: number
   /** The utterance the current capture is hearing, sent once the relay's final is followed by the long gap. */
   gap: TurnGap | undefined
+  /** Whether the relay's capture cancels Alpha's own voice out of what it hears. */
+  duplex: boolean
+  /** Whether the utterance being heard began while Alpha spoke or a moment after, so its words are compared with Alpha's. */
+  nearAlpha: boolean
+  /** Whether the owner's words of the utterance being heard have been told: its start, and over Alpha an interruption. */
+  told: boolean
 }
 
 interface CloudMicPreview {
@@ -854,7 +863,7 @@ interface CloudMicPreview {
 }
 
 /** Turn-scoped Cloud speech aborts and cue cancellation shared by phone and page voice bridges. */
-function cloudTurnSpeech() {
+function cloudTurnSpeech(reference: SpokenReference) {
   let activeTurn = 0
   let cueStop: Deferred.Deferred<void> | undefined
   const aborts = new Set<AbortController>()
@@ -868,6 +877,7 @@ function cloudTurnSpeech() {
   effect function speak(stream: CloudStreamingSpeech, text: string, started: () => void): void!VoiceBridgeFailed {
     const abort = makeAbort()
     aborts.add(abort)
+    reference.saying(text)
     try ensuring(
       onInterrupt(
         tryPromise({
@@ -876,7 +886,10 @@ function cloudTurnSpeech() {
         }),
         () => sync(() => { abort.abort() }),
       ),
-      sync(() => { aborts.delete(abort) }),
+      sync(() => {
+        aborts.delete(abort)
+        reference.said(nowMs())
+      }),
     )
   }
 
@@ -894,7 +907,10 @@ function cloudTurnSpeech() {
   }
 
   return {
-    track: (turn: number) => { activeTurn = turn },
+    track: (turn: number) => {
+      activeTurn = turn
+      reference.track(turn)
+    },
     reset: () => { activeTurn = 0 },
     speak,
     withCue,
@@ -911,6 +927,7 @@ interface CloudMicConfig {
   readonly setPreview: (next: CloudMicPreview | undefined) => void
   readonly publish: (event: VoiceEvent) => void
   readonly checkCallInterrupt: boolean
+  readonly reference: SpokenReference
 }
 
 /** `relay`, counting on `owner` each session it is asked to start until the relay refuses that start. */
@@ -953,13 +970,18 @@ function cloudMicController(config: CloudMicConfig) {
       capture: undefined,
       relayStarts: 0,
       gap: undefined,
+      duplex: false,
+      nearAlpha: false,
+      told: true,
       stream: createCloudStreamingSpeech({
         environment: CLOUD_ENVIRONMENT,
         credentialId,
         assertCurrent: makeSessionGuard(config.currentSession, session),
         onInterim: (text) => {
+          if (config.currentSession() !== session || echoOfAlpha(owner, text, true)) return
+          tellOwnerWords(owner)
           const current = config.getPreview()
-          if (config.currentSession() !== session || current?.session !== session) return
+          if (current?.session !== session) return
           current.outlet?.show(owner.gap?.joined(text) ?? text)
         },
       }, countedRelay(relay, () => owner)),
@@ -995,10 +1017,18 @@ function cloudMicController(config: CloudMicConfig) {
           signal: owner.abort.signal,
           onSpeechStart: () => {
             gap.speechStarted()
-            config.publish({ kind: "speechStart", session })
+            owner.nearAlpha = config.reference.near(nowMs())
+            owner.told = false
+            if (!owner.nearAlpha) tellOwnerWords(owner)
           },
           onSpeechEnd: () => undefined,
           onSegment: (text) => {
+            if (text !== null && echoOfAlpha(owner, text)) {
+              gap.segment(null)
+              owner.nearAlpha = config.reference.near(nowMs())
+              return
+            }
+            if (text !== null && text.trim() !== "") tellOwnerWords(owner)
             gap.segment(text)
             if (config.getPreview() !== previewOwner) return
             if (gap.held === "") preview?.clear()
@@ -1040,7 +1070,16 @@ function cloudMicController(config: CloudMicConfig) {
       throw new VoiceBridgeFailed({ method: "startCloudSpeech", cause: "session-changed" })
     }
     owner.capture = capture
+    owner.duplex = capture.fullDuplex
     return capture.fullDuplex
+  }
+  // spec/app/voice/index.md, "The owner speaking over Alpha interrupts it and starts the next turn, but Alpha's own voice never does": words that began while Alpha spoke, or a moment after, and are mostly Alpha's own are its echo.
+  const echoOfAlpha = (owner: CloudVoiceSession, text: string, partial = false): boolean => owner.nearAlpha && config.reference.echoes(text, partial)
+  const tellOwnerWords = (owner: CloudVoiceSession): void => {
+    if (owner.told || config.currentSession() !== owner.session) return
+    owner.told = true
+    config.publish({ kind: "speechStart", session: owner.session })
+    if (owner.nearAlpha || config.reference.speaking) config.publish({ kind: "bargeIn", session: owner.session, echo: !owner.duplex })
   }
   return { clearPreview, listen }
 }
@@ -1073,10 +1112,11 @@ function phonePlayback(
   readActiveSession: () => number,
   readCloudStream: (session: number) => CloudStreamingSpeech | undefined,
   reading: () => boolean,
+  reference: SpokenReference,
 ) {
   let activePlaybackSession = 0
   let latestLocalRequest: string | undefined
-  const speech = cloudTurnSpeech()
+  const speech = cloudTurnSpeech(reference)
   const localPlaybackRequests = new Set<string>()
 
   effect function speakCloud(session: number, text: string, started: () => void): boolean!VoiceBridgeFailed {
@@ -1100,6 +1140,7 @@ function phonePlayback(
     speech.track(turn)
     if (try speakCloud(session, text, () => undefined)) return
     const requestId = try localRequest()
+    reference.spoken(text, nowMs(), localSpeechLastsMs(text))
     try ensuring(effect {
       const prepared = try tryPromise({
         try: () => localPlugin().synthesizeLocal({ requestId, text, append, replace: !append }),
@@ -1123,6 +1164,7 @@ function phonePlayback(
     try speech.withCue((stop) => effect {
       if (try speakCloud(session, text, started)) return
       const requestId = try localRequest()
+      reference.spoken(text, nowMs(), localSpeechLastsMs(text))
       try ensuring(
         playLocalCue(text, requestId, () => readActiveSession() === session && latestLocalRequest === requestId, started, stop),
         sync(() => { localPlaybackRequests.delete(requestId) }),
@@ -1382,7 +1424,8 @@ export const phoneVoiceBridge = Layer.effect(VoiceBridge, effect {
   const { restoreLocalOutput, setLocalSpeakerMuted } = try phoneSpeaker()
   const nativeCap = phoneNativeCapture(lifetime, () => activeSession, restoreLocalOutput)
   const { readAloud, silenceReading, reading } = phoneReading(() => restoreLocalOutput(() => true))
-  const playback = phonePlayback(() => activeSession, (session) => (cloudSpeech?.session === session ? cloudSpeech.stream : undefined), reading)
+  const reference = new SpokenReference()
+  const playback = phonePlayback(() => activeSession, (session) => (cloudSpeech?.session === session ? cloudSpeech.stream : undefined), reading, reference)
   const unconfirmed = try unconfirmedStops()
   const eventSubscribers = new Set<(event: VoiceEvent) => void>()
 
@@ -1423,6 +1466,7 @@ export const phoneVoiceBridge = Layer.effect(VoiceBridge, effect {
     setPreview: (next) => { cloudPreview = next },
     publish,
     checkCallInterrupt: true,
+    reference,
   })
   const clearCloudPreview = cloudMic.clearPreview
 
@@ -1511,7 +1555,7 @@ export const phoneVoiceBridge = Layer.effect(VoiceBridge, effect {
     silenceReading,
     shut,
     release: unconfirmed.release,
-    events: makeNativeEvents(eventSubscribers, nativeCap.current, stoppedRecording),
+    events: makeNativeEvents(eventSubscribers, nativeCap.current, stoppedRecording, reference),
     account: signedInAccount, signIns: settledSignIns(),
     ...dictation,
   }
@@ -1530,7 +1574,8 @@ export const browserVoiceBridge = Layer.effect(VoiceBridge, effect {
   let activeSession = 0
   let cloudSpeech: CloudVoiceSession | undefined
   let cloudPreview: CloudMicPreview | undefined
-  const speech = cloudTurnSpeech()
+  const reference = new SpokenReference()
+  const speech = cloudTurnSpeech(reference)
   const unconfirmed = try unconfirmedStops()
   const eventSubscribers = new Set<(event: VoiceEvent) => void>()
   const publish = (event: VoiceEvent) => {
@@ -1545,6 +1590,7 @@ export const browserVoiceBridge = Layer.effect(VoiceBridge, effect {
     setPreview: (next) => { cloudPreview = next },
     publish,
     checkCallInterrupt: false,
+    reference,
   })
   const clearCloudPreview = browserMic.clearPreview
 
@@ -1623,7 +1669,7 @@ export const browserVoiceBridge = Layer.effect(VoiceBridge, effect {
     silenceReading: () => succeed(true),
     shut,
     release: unconfirmed.release,
-    events: makeNativeEvents(eventSubscribers, () => undefined, () => undefined),
+    events: makeNativeEvents(eventSubscribers, () => undefined, () => undefined, reference),
     account: () => succeed<CloudSignIn>(relay === undefined ? { kind: "unknown" } : { kind: "signedIn", credential: PAGE_CREDENTIAL }),
     signIns: Stream.empty,
     startRecording: () => Effect.fail(new VoiceBridgeFailed({ method: "startRecording", cause: "browser-no-native-voice" })),

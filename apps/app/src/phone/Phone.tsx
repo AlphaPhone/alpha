@@ -140,8 +140,8 @@ export function Phone({ runtime, alpha }: PhoneProps) {
             date={shortWhen(row.date, now)} enabled={can({ type: "dialRecent", number: row.number })} call={dialRecent} first={index === 0} />)}</div>}
         </TabsContent>
         <TabsContent value="Keypad" data-alpha-phone-keypad="" className={cn("min-h-0 flex-1 overflow-y-auto rounded-none", sheet && "touch-pan-y overscroll-contain")}>
-          <div className={cn("mx-auto flex min-h-full max-w-103 flex-col [--dial-key:clamp(3rem,18.93vw,4.875rem)]", sheet ? "h-full pb-5" : "pb-3.5")}>
-            <div className={cn("flex flex-col items-center justify-center gap-1.5 px-6 py-1", sheet ? "min-h-18 flex-none" : "min-h-20 flex-1")}>
+          <div className={cn("mx-auto flex min-h-full max-w-103 flex-col [--dial-key:clamp(3rem,18.93vw,4.875rem)]", sheet ? "h-full pb-5" : "justify-center pb-3.5")}>
+            <div className={cn("flex flex-none flex-col items-center justify-center gap-1.5 px-6 py-1", sheet ? "min-h-18" : "min-h-20")}>
               <Input type="tel" inputMode="none" autoComplete="off" maxLength={40} aria-label="Phone number" data-alpha-phone-number=""
                 value={typedDigits} onChange={(event) => typeDigits(keypadDigits(event.currentTarget.value))} disabled={waiting}
                 className="h-11 rounded-none border-0 bg-transparent px-0.5 py-px text-center text-keypad-number font-medium tabular-nums shadow-none" />

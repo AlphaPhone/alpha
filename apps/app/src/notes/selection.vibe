@@ -1,5 +1,5 @@
 // spec/app/assistant/index.md, "The agent is told the view, the time zone, the day only from Calendar, and whether something is selected"
-import type { StickyNote } from "@elizaos/plugin-notes-client"
+import type { NoteFolder, StickyNote } from "@elizaos/plugin-notes-client"
 import { Machine as Notes, type Notes as List } from "../../gen/app__notes.effect.vibe"
 import { Machine as Editor, type Editor as Writing } from "../../gen/app__notes__editor.effect.vibe"
 import { Machine as Link, type Dialog } from "../../gen/app__notes__linkNote.effect.vibe"
@@ -85,6 +85,13 @@ export effect function savedTranscriptRecord(source: TranscriptSource): (StickyN
   const note = try savedVoiceRecord(source)
   const voice = try (try Voice).get()
   return note !== undefined && voice.added > 0 && (savedVoice(note)?.lines.length ?? 0) > 0 ? note : undefined
+}
+
+/** The signed-in owner's device-created note folders, sent as `notesFolders` so Ask Alpha can see folders and run `NOTES_MOVE`. */
+export effect function notesFolders(): (readonly NoteFolder[] | undefined)!!(Agent | NoteContent) {
+  const identity = ownerAt() catch () => ""
+  if (identity === "") return undefined
+  return try (try NoteContent).folderList(identity)
 }
 
 export effect function transcriptCurrent(transcript: TranscriptSource): boolean!!(NotesSelection | NoteStore) {

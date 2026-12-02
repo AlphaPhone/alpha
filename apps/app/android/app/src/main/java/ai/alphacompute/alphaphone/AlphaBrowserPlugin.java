@@ -1236,7 +1236,7 @@ public class AlphaBrowserPlugin extends Plugin {
   }catch(Exception unavailable){call.reject("Site data could not be cleared.");}
  }); }
  /** A fact about this WebView provider, not about a page, tab or session: whether page reading can work at all. */
- @PluginMethod public void readingSupport(PluginCall call) { JSObject out=new JSObject();out.put("available",BrowserReadingWorld.supported());call.resolve(out); }
+ @PluginMethod public void readingSupport(PluginCall call) { JSObject out=new JSObject();out.put("available",BrowserReadingWorld.supported()||getContext()!=null);call.resolve(out); }
  @PluginMethod public void reviewQuestion(PluginCall call) { reviewPage(call,true); }
  @PluginMethod public void reviewReading(PluginCall call) { reviewPage(call,false); }
  private void reviewPage(PluginCall call,boolean question) { onUi(call,()->{
@@ -1245,17 +1245,33 @@ public class AlphaBrowserPlugin extends Plugin {
   if(!current.getAsBoolean()){call.reject("Load a visible HTTPS page before reading");return;}
   if(question)reading.reviewQuestion(call,tab.id,tab.web,tab.readingWorld,current);else reading.review(call,tab.id,tab.web,tab.readingWorld,current);
  }); }
- /** Isolated-world read surface used by {@link #pageContext}, wrapping {@link BrowserReadingWorld}. */
+ /**
+  * The read surface used by {@link #pageContext}: the tab's isolated {@link BrowserReadingWorld} where
+  * the WebView offers one, else the committed page's own world, since a WebView without
+  * {@code JS_INJECTION_IN_FRAME_AND_WORLD} (the phone's system WebView) has no other. The page can
+  * observe or shape a read in its own world, which is no more than it can do with what it renders:
+  * the agent takes the result as untrusted web content, and the address checks stay native.
+  */
  interface PageWorld {
   boolean available();
   boolean ready();
   void evaluate(String script, java.util.function.Consumer<String> result, Runnable failure);
-  static PageWorld of(BrowserReadingWorld world) {
-   if (world == null) return null;
-   return new PageWorld() {
+  static PageWorld of(BrowserReadingWorld world, WebView web) {
+   if (world != null && world.available()) return new PageWorld() {
     @Override public boolean available() { return world.available(); }
     @Override public boolean ready() { return world.ready(); }
     @Override public void evaluate(String script, java.util.function.Consumer<String> result, Runnable failure) { world.evaluate(script, result, failure); }
+   };
+   if (web == null) return null;
+   return new PageWorld() {
+    @Override public boolean available() { return true; }
+    @Override public boolean ready() { return true; }
+    @Override public void evaluate(String script, java.util.function.Consumer<String> result, Runnable failure) {
+     web.evaluateJavascript(script, value -> {
+      if (value == null || "null".equals(value)) failure.run();
+      else result.accept(value);
+     });
+    }
    };
   }
  }
@@ -1263,14 +1279,14 @@ public class AlphaBrowserPlugin extends Plugin {
   * The open page for one chat turn, without a review: the owner turns this off under Settings,
   * Privacy, Browser page for Alpha, and the renderer asks only while that is on. Only the tab
   * Browser presents, with the committed HTTPS page the renderer observed; never a private tab.
-  * A sensitive address, a page without an isolated world, a slow read, an empty capture after
-  * retrying within the deadline or a malformed result resolves as withheld, with the address
-  * (origin only for a sensitive one) and title only.
+  * A sensitive address, a slow read, an empty capture after retrying within the deadline or a
+  * malformed result resolves as withheld, with the address (origin only for a sensitive one) and
+  * title only.
   */
  @PluginMethod public void pageContext(PluginCall call) {
   onUi(call, () -> {
    Tab tab = tabs.get(call.getString("id"));
-   readPageContext(call, tab == null ? null : PageWorld.of(tab.readingWorld));
+   readPageContext(call, tab == null ? null : PageWorld.of(tab.readingWorld, tab.web));
   });
  }
  void readPageContext(PluginCall call, PageWorld world) {

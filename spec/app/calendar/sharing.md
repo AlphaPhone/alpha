@@ -237,19 +237,21 @@ pure def lawANoNeverDeletes(firstReply: bool, targetMatches: bool): bool =
 > As the owner, I want the agent to ask only for the Calendar actions my
 > phone can review and carry out, so it never offers one that would fail.
 
-### A local event is always offered; the agenda read only in a browser; every other action only when the agent offers it
+### A local event is always offered; every other action only when the agent offers it
 
-On the phone the agent reads the phone's own calendar through the next
-event and range reads, so the agenda read is a browser's alone.
+The agenda read is how the agent answers what is on the day Calendar shows
+from the phone's own calendar, so the phone advertises it whenever the agent
+offers it, as it does the next event and range reads. A new event
+the agent proposes opens Calendar's own new-event form
+(`calendar.draft.v1`), advertised whenever the agent offers it, like the
+named target a named change needs.
 
 ```quint
 type Action = LocalEvent | AgendaRead | CreateOnPhone | NextRead | AvailabilityRead | NamedRead
 
-pure def advertised(offer: Action, offered: bool, browser: bool): bool =
-  if (offer == LocalEvent) true else if (offer == AgendaRead) offered and browser else offered
+pure def advertised(offer: Action, offered: bool): bool =
+  offer == LocalEvent or offered
 
-pure def lawTheAgendaReadOnlyInABrowser(offered: bool): bool = not(advertised(AgendaRead, offered, false))
-
-pure def lawNothingUnofferedIsAdvertised(browser: bool): bool =
-  not(advertised(CreateOnPhone, false, browser)) and not(advertised(NamedRead, false, browser))
+pure def lawNothingUnofferedIsAdvertised(offer: Action): bool =
+  offer == LocalEvent or not(advertised(offer, false))
 ```

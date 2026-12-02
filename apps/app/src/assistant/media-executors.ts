@@ -81,6 +81,10 @@ export async function executeMedia(alpha: Alpha, operation: DeviceOperation, cal
     const [{ default: sheet }, { availabilityRead }] = await Promise.all([import("../calendar/availability.tsx"), import("../calendar/availability.vibe")]);
     return sheet.runtime(alpha).runPromise(availabilityRead(operation, authority.current));
   }
+  if (operation.type === "calendar_create_local") {
+    const [{ default: calendar }, { draftEvent }] = await Promise.all([import("../calendar/index.tsx"), import("../calendar/editor.vibe")]);
+    return calendar.runtime(alpha).runPromise(draftEvent(operation, authority.current));
+  }
   if (operation.type === "read_calendar_range" || operation.type.startsWith("calendar_")) {
     const [{ default: calendar }, { calendarOperation, executeCalendar }] = await Promise.all([import("../calendar/index.tsx"), import("../calendar/device-actions.vibe")]);
     const exact = calendarOperation(operation);
@@ -109,6 +113,12 @@ export async function executeMedia(alpha: Alpha, operation: DeviceOperation, cal
   if (operation.type === "browser_navigate") {
     const [{ default: browser }, { openApproved }] = await Promise.all([import("../browser/index.tsx"), import("../browser/agent.vibe")]);
     return (await browser.runtime(alpha).runPromise(openApproved(operation.url, authority.current))) ? { kind: "applied" } : refused;
+  }
+  if (operation.type === "browser_search" || operation.type === "browser_tab_new" || operation.type === "browser_tab_switch"
+    || operation.type === "browser_tab_close" || operation.type === "browser_tabs_show" || operation.type === "browser_find"
+    || operation.type === "browser_history") {
+    const [{ default: browser }, { runBrowserControl }] = await Promise.all([import("../browser/index.tsx"), import("../browser/agent.vibe")]);
+    return (await browser.runtime(alpha).runPromise(runBrowserControl(operation, authority.current))) ? { kind: "applied" } : refused;
   }
   if (operation.type.startsWith("files_")) {
     const [{ default: files }, { fileAction }] = await Promise.all([import("../files/index.tsx"), import("../files/agent.vibe")]);

@@ -229,7 +229,7 @@ final class AgentDaemonDirectKeyTests: XCTestCase {
         }
 
         // All bundled actions from base policy remain intact in original order, and refused CALCULATE is never added.
-        XCTAssertEqual(emittedAllowed, baseAllowed)
+        XCTAssertEqual(emittedAllowed.filter { baseAllowed.contains($0) }, baseAllowed)
         XCTAssertFalse(emittedAllowed.contains("CALCULATE"))
         for expectedBundled in [
             "REPLY", "IGNORE", "NONE", "VIEWS",

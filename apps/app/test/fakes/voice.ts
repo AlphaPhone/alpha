@@ -49,6 +49,10 @@ export interface VoiceScene {
   liveCaptureStopGate?: () => Promise<void>;
   startCloudSpeechCalls: number;
   cloudStartGate?: () => Promise<void>;
+  /** Whether the relay's capture has the phone's echo canceller on, so it hears the owner while a reply plays. */
+  relayEchoCancelled: boolean;
+  /** While set, a relay reply is reported ended only once this settles, as a long reply plays out. */
+  cloudAudioHold?: () => Promise<void>;
   /** Held while the relay is asked to unmute its microphone, as a slow phone answers it. */
   cloudUnmuteGate?: () => Promise<void>;
   readonly cloudStarts: { readonly environment: string; readonly credentialId: string }[];
@@ -115,6 +119,7 @@ export function voiceScene(): VoiceScene {
     agentClosesLiveCapture: true,
     liveCaptureReleaseFails: false,
     startCloudSpeechCalls: 0,
+    relayEchoCancelled: true,
     cloudStarts: [],
     relayWarmups: [],
     relayWarmupHangs: false,
@@ -310,7 +315,7 @@ export function elizaCloudSpeech(voice: VoiceScene): Faked {
           if (voice.activeMicSession === sessionId) voice.activeMicSession = undefined;
           throw refused;
         }
-        return { sessionId, sampleRate: 16000, echoCancelled: true };
+        return { sessionId, sampleRate: 16000, echoCancelled: voice.relayEchoCancelled };
       },
       stopCloudSpeech: ({ sessionId }) => {
         voice.stopCloudSpeechCalls += 1;
@@ -328,12 +333,17 @@ export function elizaCloudSpeech(voice: VoiceScene): Faked {
       },
       speakCloudSpeech: ({ sessionId, utteranceId, text }) => {
         voice.spoken.push({ text, append: false, replace: false, channel: "cloud" });
-        void Promise.resolve().then(() => {
+        void Promise.resolve().then(async () => {
           if (utteranceId !== undefined && cancelled.has(utteranceId)) {
             cancelled.delete(utteranceId);
             return;
           }
           emit("cloudSpeechEvent", { sessionId, type: "audio-start", utteranceId });
+          await voice.cloudAudioHold?.();
+          if (utteranceId !== undefined && cancelled.has(utteranceId)) {
+            cancelled.delete(utteranceId);
+            return;
+          }
           emit("cloudSpeechEvent", { sessionId, type: "audio-end", utteranceId });
         });
         return Promise.resolve({});

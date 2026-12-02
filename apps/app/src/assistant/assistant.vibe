@@ -1,6 +1,7 @@
 // spec/app/assistant/index.md, "Story: Ask Alpha something"; spec/app/assistant/index.md, "Story: Stop a reply"
 import { BrowserPage, type ClientMessageId, ConversationRecord, TurnController, encodeTurnContext, findStoppedUserTurn, learnPeer, notLearned, sendsOptionalFields, statusRead, type ChatHeight, type LocationObservation, type ReviewedEmail, type TurnContext, type TurnReply, type TurnResult, type TurnTransport } from "@elizaos/agent"
 import { systemNoticeText } from "@elizaos/core"
+import type { NoteFolder } from "@elizaos/plugin-notes-client"
 import * as KeyValueStore from "effect/persistence/KeyValueStore"
 import * as Conversation from "../../gen/app__assistant.effect.vibe"
 import * as Attachments from "../../gen/app__assistant__attachments.effect.vibe"
@@ -16,6 +17,7 @@ import * as Search from "../../gen/app__assistant__search.effect.vibe"
 import * as Alarms from "../../gen/app__clock__alarms.effect.vibe"
 import * as Timers from "../../gen/app__clock__timers.effect.vibe"
 import * as World from "../../gen/app__clock__world.effect.vibe"
+import * as Stopwatch from "../../gen/app__clock__stopwatch.effect.vibe"
 import * as Contacts from "../../gen/app__contacts.effect.vibe"
 import * as Messages from "../../gen/app__messages.effect.vibe"
 import * as Notes from "../../gen/app__notes.effect.vibe"
@@ -34,9 +36,9 @@ import { Machine as Layers } from "../../gen/app__shell__layers.effect.vibe"
 import { asked as calendarAsks, directCalendarChanged, type Ran } from "../calendar/asked.ts"
 import { CalendarReviews } from "../calendar/reviews.vibe"
 import { syncClockNow } from "../clock/sync.vibe"
-import { type CalendarObject, calendarSubjects, dateOfDay, subjectNow } from "../calendar/selection.ts"
+import { type AgendaSource, type CalendarObject, calendarSubjects, dateOfDay, subjectNow } from "../calendar/selection.ts"
 import type { Selected as MapsSelected } from "../maps/maps.vibe"
-import { type NoteTranscript, type NotesSelection, type RendererNote, noteSubjects, notesSelection, transcriptCurrent } from "../notes/selection.vibe"
+import { type NoteTranscript, type NotesSelection, type RendererNote, noteSubjects, notesFolders, notesSelection, transcriptCurrent } from "../notes/selection.vibe"
 import { syncNotesNow } from "../notes/notes.vibe"
 import type { NoteStore } from "../platform/index.vibe"
 import { captureSmsSelection, type MessageSmsRequest, type SmsSelection, type SmsSelectionContext } from "../messages/agent-sim.vibe"
@@ -220,6 +222,7 @@ function ended(ticket: number, heard: boolean, result: TurnResult | undefined): 
   if (result === undefined) return { type: "lose", ticket }
   return match (result) {
     when { kind: "Replied" }: { type: "finish", ticket };
+    when { kind: "AgentFailed", let reply }: !heard && reply !== undefined ? { type: "finish", ticket } : { type: "lose", ticket };
     when { kind: "NotAccepted" }: heard ? { type: "lose", ticket } : { type: "refuse", ticket };
     when { kind: "RefusedBusy" }: heard ? { type: "lose", ticket } : { type: "refuse", ticket };
     when { kind: "RefusedStopUnconfirmed" }: heard ? { type: "lose", ticket } : { type: "refuse", ticket };
@@ -456,7 +459,7 @@ effect function safariFrontOf(revision: number, now: number): (PageInFront | und
 type ScreenContext = Locator.Machine | Prefs.Machine | MessagingBridge | Location | Time | Talk | NotesSelection | NoteStore | SmsSelectionContext | Telephony | TabHost | SafariExtension | Shell | Dock.Machine | OverlayScreen
 
 interface ScreenTold {
-  readonly metadata: TurnContext | undefined
+  readonly metadata: (TurnContext & { readonly clientDevice?: { readonly calendarAgendaSource: AgendaSource }; readonly notesFolders?: readonly NoteFolder[] }) | undefined
   readonly sms: MessageSmsRequest | undefined
   readonly attachment: Attached | undefined
 }
@@ -492,7 +495,14 @@ effect function screenTold(told: boolean, context: Conversation.Context, transcr
     ? try safariFrontOf(context.revision, now)
     : undefined
   const front = localFront ?? safariFront ?? (seeSelection ? remoteFrontOf(overlayContext, context.revision, Prefs.allows(prefState, "BrowserPage"), now) : undefined)
-  const metadata = observed(told, context, location, bridge, prefState, note ?? selection?.observation ?? event ?? (file === undefined ? place : documentObservation(file)), front, email, transcript !== undefined, chatHeight)
+  const turnContext = observed(told, context, location, bridge, prefState, note ?? selection?.observation ?? event ?? (file === undefined ? place : documentObservation(file)), front, email, transcript !== undefined, chatHeight)
+  const agenda = turnContext?.observation?.calendarDay === undefined || view !== "calendar" ? undefined : subjectNow().agenda
+  const folders = seeSelection && turnContext !== undefined ? try notesFolders() : undefined
+  const metadata = turnContext === undefined ? undefined : {
+    ...turnContext,
+    ...(agenda === undefined ? {} : { clientDevice: { calendarAgendaSource: agenda } }),
+    ...(folders === undefined ? {} : { notesFolders: folders }),
+  }
   const sms = view === "messages" ? { selection: metadata?.observation?.selectedObject?.kind === "sms-subscription" ? selection : undefined } : undefined
   return { metadata, sms, attachment }
 }
@@ -668,11 +678,13 @@ effect function syncAlphaApps(actionResults: ReadonlyArray<Ran>, reply: { readon
     const alarms = Context.getOption(ctx, Alarms.Machine)
     const timers = Context.getOption(ctx, Timers.Machine)
     const world = Context.getOption(ctx, World.Machine)
-    if (Option.isSome(alarms) && Option.isSome(timers) && Option.isSome(world)) {
+    const stopwatch = Context.getOption(ctx, Stopwatch.Machine)
+    if (Option.isSome(alarms) && Option.isSome(timers) && Option.isSome(world) && Option.isSome(stopwatch)) {
       try ignore(Effect.provide(syncClockNow(), Layer.mergeAll(
         Layer.succeed(Alarms.Machine, alarms.value),
         Layer.succeed(Timers.Machine, timers.value),
         Layer.succeed(World.Machine, world.value),
+        Layer.succeed(Stopwatch.Machine, stopwatch.value),
       )))
     }
   }
@@ -807,7 +819,7 @@ effect function settleReplied(input: {
   }
   if (continueFiles !== undefined) try views.hold(ticket, { asked, continueFiles })
   else if (page !== undefined) try views.hold(ticket, { asked, page })
-  else if (openAsked !== undefined && (prepared === undefined || prepared.navigationBinding.viewId.toLowerCase() === "browser")) try views.hold(ticket, { asked, openAsked })
+  else if (openAsked !== undefined && (prepared === undefined || ["browser", "phone", "contacts", "calendar"].includes(prepared.navigationBinding.viewId.toLowerCase()))) try views.hold(ticket, { asked, openAsked })
   else if (prepared !== undefined) try views.hold(ticket, { asked, handoff: prepared })
 }
 
@@ -1064,7 +1076,7 @@ function posted(ticket: number, told: boolean, context: Conversation.Context): S
     // spec/app/assistant/reply.md, "Read again from history, a reply the owner stopped here before any text settled keeps no bubble, any other stopped or dropped one only says it did not finish, and text that settled before a Stop stays"
     const stoppedAt = try reply.get()
     if (result?.kind === "StoppedByOwner" && stoppedAt.turn === ticket && stoppedAt.stopped) board.ownerStops.set(result.clientMessageId, !Reply.stoppedBeforeSettled(stoppedAt))
-    if (request !== undefined && (heard || event.type === "finish")) {
+    if (request !== undefined && (heard || event.type !== "refuse")) {
       const comms = try Comms.Machine
       const current = (try comms.get()).requests.find((one) => one.about === request.about)
       const sameDraft = contactDraft === undefined || board.snapshot().contactDraft === contactDraft
@@ -1077,6 +1089,9 @@ function posted(ticket: number, told: boolean, context: Conversation.Context): S
         ticket, told, context, seat, chosen: chats.chosen, conversationId: known.record.id, pageTicket, mine, asked,
         directFiles, requestedFiles, outsideOrigin, enrolled, messageTarget, voicemail, sms, transcript, result, untold,
       })
+    } else if (result?.kind === "AgentFailed" && finishing && result.reply?.userMessageId !== undefined && result.reply.userMessageId !== "") {
+      board.messageNumber(result.reply.userMessageId)
+      board.rename(pageTicket, mine, result.reply.userMessageId)
     }
     if (event.type === "refuse") board.drop(pageTicket, mine)
     Queue.offerUnsafe(queue, event)

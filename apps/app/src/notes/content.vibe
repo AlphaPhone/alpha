@@ -190,6 +190,7 @@ export service NoteContent {
   readonly subscribe: (listener: () => void) => () => void
   readonly updateDraft: (fn: (current: DraftWords) => DraftWords) => DraftWords | undefined
   collection(): Collection!!
+  folderList(owner: string): (readonly NoteFolder[] | undefined)!!
   publish(owner: string, state: NotesSnapshot): Collection!UnreadableNotes
   clear(): void!!
   draft(): (DraftWords | undefined)!!
@@ -243,6 +244,10 @@ export const noteContent = Layer.effect(NoteContent, effect {
       return next
     },
     collection: () => sync(() => state.collection),
+    folderList: (owner: string) => effect {
+      const document = folders(owner) catch () => undefined
+      return document?.folders
+    },
     effect publish(owner: string, reply: NotesSnapshot) {
       const version = reply.revision + 1
       const document = try folders(owner)

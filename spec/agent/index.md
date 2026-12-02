@@ -190,18 +190,25 @@ pure def lawTelegramNeedsBoth(id: str, hash: str): bool = telegramIdentityGiven(
 The old agent had no allowlist: every action its plugins registered could
 run. The pack's plugins register those same actions under the pinned
 eliza's names, and Alpha's `alpha-apps` product plugin registers
-`CLOCK_ALARM`, `CLOCK_TIMER`, `CLOCK_WORLD`, `REMINDERS_MANAGE`,
-`DEVICE_CONTROL`, `MEMORY_GRAPH` and `SAFARI_COPILOT`.
+`CLOCK_ALARM`, `CLOCK_TIMER`, `CLOCK_STOPWATCH`, `CLOCK_WORLD`,
+`REMINDERS_MANAGE`, `DEVICE_CONTROL`, `MEMORY_GRAPH` and `SAFARI_COPILOT`.
 `CLOCK_ALARM` tells the model that an alarm rings at a clock time, that
 being woken up is an alarm, and that a reminder never stands in for one,
 as the old phone's agent was told; which tool a request needs stays the
-model's to decide. `DEVICE_CONTROL` lets the agent observe and act inside
+model's to decide. Its list names when each alarm next rings, so a question
+about today's alarms is answered from those times, and `delete_all` deletes
+every alarm, as `CLOCK_TIMER`'s `cancel_all` cancels every timer, each
+answering with what it removed. `CLOCK_STOPWATCH` starts, stops, laps
+and resets the stopwatch Clock shows, with no review since the next
+command undoes each, tells the model to show the Stopwatch view beside
+it, and answers with the stopwatch it left: running, paused or reset, and
+its elapsed time. `DEVICE_CONTROL` lets the agent observe and act inside
 an owner-approved third-party app within the lease and screen-safety rules
-of `spec/app/control/index.md`. `MEMORY_GRAPH` searches the owner's unified
-on-device Safari and Photo Graph memory (saved places, receipts, return
-deadlines) and `SAFARI_COPILOT` inspects the active non-sensitive Safari tab
-and proposes owner-approved Safari actions without ever executing without
-owner approval. Eliza's
+of `spec/app/control/index.md`. `MEMORY_GRAPH` searches unified Safari
+and Photo Graph memory and `SAFARI_COPILOT` inspects an active Safari tab;
+the phone has no Safari and nothing on it fills that memory, so the phone's
+agent refuses both, and the page the owner has open is the Browser page
+its turn carries ([context](../app/assistant/context.md)). Eliza's
 wallet module registers `WALLET`, which reads the wallet and asks for a
 transfer and can approve none.
 Slack's module registers `SLACK_LIST_CONVERSATIONS`, `SLACK_READ_MESSAGES`,
@@ -219,13 +226,14 @@ policy names `alpha-apps` as its product plugin and allows each action by
 name, so an action a later pin adds is refused until it is reviewed here.
 Core's `REPLY`, `IGNORE` and `NONE` are always allowed. Every other
 registered action is named in the policy's refused list with the reason the
-old phone did not run it: `CALCULATE` because the old agent had no
-calculator.
+phone does not run it: `CALCULATE` because the old agent had no
+calculator, and `MEMORY_GRAPH` and `SAFARI_COPILOT` because the phone has no
+Safari.
 
 ```quint
 pure val productPluginName: str = "alpha-apps"
 pure val coreActions: List[str] = List("REPLY", "IGNORE", "NONE")
-pure val alphaAppActions: List[str] = List("CLOCK_ALARM", "CLOCK_TIMER", "CLOCK_WORLD", "REMINDERS_MANAGE", "DEVICE_CONTROL", "MEMORY_GRAPH", "SAFARI_COPILOT")
+pure val alphaAppActions: List[str] = List("CLOCK_ALARM", "CLOCK_TIMER", "CLOCK_STOPWATCH", "CLOCK_WORLD", "REMINDERS_MANAGE", "DEVICE_CONTROL", "MEMORY_GRAPH", "SAFARI_COPILOT")
 pure def concatNames(a: List[str], b: List[str]): List[str] = a.concat(b)
 pure val allowedActions: List[str] = concatNames(coreActions, List(
   "OWNER_REMINDERS", "OWNER_GOALS", "TODO", "OWNER_ROUTINES", "BRIEF",
@@ -237,7 +245,7 @@ pure val allowedActions: List[str] = concatNames(coreActions, List(
   "BROWSER", "BROWSER_BACK", "BROWSER_FORWARD", "BROWSER_RELOAD", "BROWSER_OPEN",
   "NOTES_LIST", "NOTES_GET", "NOTES_CREATE", "NOTES_UPDATE", "NOTES_DELETE", "NOTES_RESTORE", "NOTES_MOVE",
   "PROPOSE_DEVICE_ACTION", "VIEWS",
-  "CLOCK_ALARM", "CLOCK_TIMER", "CLOCK_WORLD", "REMINDERS_MANAGE", "DEVICE_CONTROL", "MEMORY_GRAPH", "SAFARI_COPILOT",
+  "CLOCK_ALARM", "CLOCK_TIMER", "CLOCK_STOPWATCH", "CLOCK_WORLD", "REMINDERS_MANAGE", "DEVICE_CONTROL",
   "WALLET",
   "SLACK_LIST_CONVERSATIONS", "SLACK_READ_MESSAGES", "SLACK_SEARCH_MESSAGES", "SLACK_SEND_MESSAGE",
   "TELEGRAM_LIST_CHATS", "TELEGRAM_READ_MESSAGES", "TELEGRAM_SEARCH_MESSAGES", "TELEGRAM_SEND_MESSAGE"
@@ -325,6 +333,35 @@ pure def clockDeletions(kept: List[str], incoming: List[str]): List[str] = Merge
 pure def clockRecordDeleted(id: str, kept: List[str], incoming: List[str]): bool = kept.includes(id) or incoming.includes(id)
 ```
 
+### The agent runs the stopwatch by Clock's own stopwatch rules
+
+Clock's stopwatch is also kept in the agent's Clock, stamped like an alarm
+or a timer, and the phone and the agent exchange it whole with the rest of
+Clock, the newer stamp winning (`spec/app/clock/stopwatch.md`, "Syncing
+from the resident agent admits only a stopwatch that keeps every stopwatch
+rule"). When the owner asks Ask Alpha, the agent moves its copy by the
+phone's own transitions: start starts a reset stopwatch and resumes a
+paused one, stop pauses a running one, lap records a lap while it runs,
+and reset clears a paused stopwatch, pausing a running one first. A
+command the stopwatch's state does not allow leaves it as it was, and the
+agent says so.
+
+```quint
+import stopwatch as Stopwatch from "../app/clock/stopwatch"
+
+type StopwatchCommand = StartStopwatch | StopStopwatch | LapStopwatch | ResetStopwatch
+
+pure def stopwatchCommanded(s: Stopwatch::Stopwatch, command: StopwatchCommand, now: int): Stopwatch::Stopwatch =
+  match command {
+    | StartStopwatch => if (Stopwatch::canStart(s, now)) Stopwatch::start(s, now) else if (Stopwatch::canResume(s, now)) Stopwatch::resume(s, now) else s
+    | StopStopwatch => if (Stopwatch::canPause(s, now)) Stopwatch::pause(s, now) else s
+    | LapStopwatch => if (Stopwatch::canLap(s, now)) Stopwatch::lap(s, now) else s
+    | ResetStopwatch => if (Stopwatch::canReset(s)) Stopwatch::reset(s) else if (Stopwatch::canPause(s, now)) Stopwatch::reset(Stopwatch::pause(s, now)) else s
+  }
+
+pure def stopwatchElapsed(s: Stopwatch::Stopwatch, now: int): int = Stopwatch::elapsedAt(s, now)
+```
+
 ### A proposed device step goes through eliza's device-action module, and the phone says which steps it takes
 
 The old agent asked the phone to do things on the device (create an event,
@@ -356,8 +393,11 @@ would refuse to start. So the host file names Home and Alpha's other apps, in th
 phone lists them (`apps/app/src/shell/order.ts`), and eliza's agent service
 writes them into the launch (`spec/os/agentService/config.md`). Each id is
 the app's name in lower case, which the phone's renderer opens as that app.
-Clock and Reminders keep the other names the product plugin gave them, at
-most four each, as a launch allows. Home is also named the home screen and
+Clock's four tabs follow Clock as views of their own, by a path inside
+Clock: World Clock, Alarms, Timers and Stopwatch, which the phone opens as
+Clock on that tab, so asking for the stopwatch opens the Stopwatch tab and
+not Clock's first one. Reminders keeps the other names the product plugin
+gave it, at most four, as a launch allows. Home is also named the home screen and
 the launcher, the phone's own names for it, so that next to Maps' directions
 home it reads as a screen and not a place. The model chooses which view a request means, by one of
 these names; nothing matches the owner's words. Whether a prepared view
@@ -375,7 +415,11 @@ pure val launchViews: List[LaunchView] = List(
   { id: "telegram", label: "Telegram", path: "/telegram", aliases: List() },
   { id: "slack", label: "Slack", path: "/slack", aliases: List() },
   { id: "calendar", label: "Calendar", path: "/calendar", aliases: List() },
-  { id: "clock", label: "Clock", path: "/clock", aliases: List("alarms", "timers", "stopwatch", "world clock") },
+  { id: "clock", label: "Clock", path: "/clock", aliases: List() },
+  { id: "world", label: "World Clock", path: "/clock/world", aliases: List() },
+  { id: "alarms", label: "Alarms", path: "/clock/alarms", aliases: List("alarm") },
+  { id: "timers", label: "Timers", path: "/clock/timers", aliases: List("timer") },
+  { id: "stopwatch", label: "Stopwatch", path: "/clock/stopwatch", aliases: List() },
   { id: "reminders", label: "Reminders", path: "/reminders", aliases: List("reminder", "to-do", "todo", "tasks") },
   { id: "camera", label: "Camera", path: "/camera", aliases: List() },
   { id: "photos", label: "Photos", path: "/photos", aliases: List() },

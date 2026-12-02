@@ -65,15 +65,17 @@ public final class AlphaReviewedReading {
   * may fall back to a pasted excerpt; a sensitive page never may.
   */
  private static final String ISOLATED_MESSAGE="Isolated page reading is unavailable. Update Android System WebView, then reload this page.";
+ public static final String READING_CANCELLED="reading-cancelled";
  private void review(PluginCall call,String tab,WebView web,BrowserReadingWorld world,BooleanSupplier stillCurrent,boolean question){
   cancel();final long expected=generation;tabId=tab;
-  if(world==null||!world.available()){call.reject(BrowserPageReading.UNSUPPORTED_MESSAGE,BrowserPageReading.READING_UNSUPPORTED);return;}
+  boolean isolated=world!=null&&world.available();
+  if(!isolated&&web==null){call.reject(BrowserPageReading.UNSUPPORTED_MESSAGE,BrowserPageReading.READING_UNSUPPORTED);return;}
   try{if(!question)binding=binding(call);}catch(Exception error){call.reject("Select an available speech route before reading");return;}
   if(BrowserPageReading.sensitiveUrl(web.getUrl())){call.reject("Reading unavailable on a sensitive or unverified page",BrowserPageReading.SENSITIVE_PAGE);return;}
-  if(!world.ready()){call.reject("This page is not ready for private reading. Reload this page, then try again.",BrowserPageReading.READING_NOT_READY);return;}
+  if(isolated&&!world.ready()){call.reject("This page is not ready for private reading. Reload this page, then try again.",BrowserPageReading.READING_NOT_READY);return;}
   current=stillCurrent;pending=call;expires=System.currentTimeMillis()+120000;
   scheduleTimeout(expected,120000);
-  world.evaluate(BrowserPageReading.EXTRACT,encoded->{
+  Consumer<String> onEncoded=encoded->{
    if(expected!=generation)return;
    try{
     if(!current.getAsBoolean())throw new IllegalStateException();
@@ -84,13 +86,22 @@ public final class AlphaReviewedReading {
     if(!question&&"device".equals(call.getString("execution"))){if(!valid())throw new IllegalStateException();approved=true;PluginCall accepted=pending;pending=null;JSObject response=new JSObject();response.put("readingToken",token);accepted.resolve(response);return;}
     TextView preview=new TextView(activity);preview.setText(question?"Source: "+source+"\n\nReview question puts this excerpt in your question. Nothing is sent until you tap Send.\n\n"+text:"Source: "+source+"\nVoice service: "+call.getString("origin")+"\n\nRead aloud sends exactly the text below to this voice service to be spoken.\n"+text.length()+" characters"+(result.optBoolean("truncated")?" (shortened; nothing more will be sent)":"")+"\n\n"+text);preview.setTextIsSelectable(true);int padding=(int)(20*activity.getResources().getDisplayMetrics().density);preview.setPadding(padding,padding,padding,padding);
     ScrollView scroll=new ScrollView(activity);scroll.addView(preview);
-    dialog=new AlertDialog.Builder(activity).setTitle(question?"Ask about this page?":"Read this page aloud?").setView(scroll).setNegativeButton("Cancel",(d,w)->cancel()).setPositiveButton(question?"Review question":"Read aloud",(d,w)->{
+    dialog=new AlertDialog.Builder(activity).setTitle(question?"Ask about this page?":"Read this page aloud?").setView(scroll).setNegativeButton("Cancel",(d,w)->cancelWithCode("Reading cancelled",READING_CANCELLED)).setPositiveButton(question?"Review question":"Read aloud",(d,w)->{
      if(expected!=generation||!valid()){cancel();return;}if(question){PluginCall accepted=pending;pending=null;JSObject response=new JSObject();response.put("text",text);cancel();accepted.resolve(response);return;}approved=true;PluginCall accepted=pending;pending=null;dialog=null;JSObject response=new JSObject();response.put("readingToken",token);accepted.resolve(response);
-    }).setOnCancelListener(d->cancel()).create();dialog.show();
+    }).setOnCancelListener(d->cancelWithCode("Reading cancelled",READING_CANCELLED)).create();dialog.show();
    }catch(Exception error){cancel();}
-  },()->{
-   if(expected!=generation)return;PluginCall rejected=pending;pending=null;cancel();if(rejected!=null)rejected.reject(ISOLATED_MESSAGE,BrowserPageReading.ISOLATED_WORLD_UNAVAILABLE);
-  });
+  };
+  if(isolated){
+   world.evaluate(BrowserPageReading.EXTRACT,onEncoded,()->{
+    if(expected!=generation)return;PluginCall rejected=pending;pending=null;cancel();if(rejected!=null)rejected.reject(ISOLATED_MESSAGE,BrowserPageReading.ISOLATED_WORLD_UNAVAILABLE);
+   });
+  }else{
+   web.evaluateJavascript(BrowserPageReading.EXTRACT,value->{
+    if(expected!=generation)return;
+    if(value==null||"null".equals(value)){cancel();return;}
+    onEncoded.accept(value);
+   });
+  }
  }
  private void scheduleTimeout(long expected,long delay){
   if(pendingTimeout!=null){timeoutHandler.removeCallbacks(pendingTimeout);pendingTimeout=null;}
@@ -109,12 +120,13 @@ public final class AlphaReviewedReading {
  public void check(){if(current!=null&&!valid())cancel();}
  /** Cancels only a reading of the given tab: another tab's load, close or crash leaves it alone. */
  public void cancelFor(String tab){if(Objects.equals(tabId,tab))cancel();}
- public void cancel(){
+ public void cancel(){cancelWithCode("Reading cancelled or page unavailable",null);}
+ private void cancelWithCode(String message,String code){
   generation++;
   if(pendingTimeout!=null){timeoutHandler.removeCallbacks(pendingTimeout);pendingTimeout=null;}
   tabId=null;PluginCall rejected=pending;pending=null;AlertDialog old=dialog;dialog=null;String active=requestId;requestId=null;current=null;binding=null;token=null;text=null;approved=false;
   if(old!=null)old.dismiss();
-  if(rejected!=null)rejected.reject("Reading cancelled or page unavailable");
+  if(rejected!=null){if(code!=null)rejected.reject(message,code);else rejected.reject(message);}
   if(active!=null)cancelSpeech.accept(active);
  }
 }
