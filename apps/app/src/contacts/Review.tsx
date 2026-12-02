@@ -1,7 +1,7 @@
 // spec/app/contacts/agent.md, "Story: Approve what the agent asked"; spec/app/contacts/agent.md, "A change is shown line by line, and a removed value never reads as kept"; spec/app/contacts/agent.md, "The owner picks the exact number or the one contact, and that one is shown"; spec/app/contacts/agent.md, "A text's review says when it likely goes as several linked texts"
 import { Banner, Button, Dialog, DialogContent, DialogTitle, Mark, cn, focusRing } from "@repo/ui";
 import { Effect, type ManagedRuntime } from "effect";
-import { Check, Phone as Call, Plus, Trash2 } from "lucide-react";
+import { Check, Phone as Call, Trash2 } from "lucide-react";
 import type { ReactNode } from "react";
 import type { Machine as AgentMachine } from "../../gen/app__contacts__agent.effect.vibe";
 import { lineChange, maxMatches, reachesANumber } from "../../gen/app__contacts__agent.ts";
@@ -19,7 +19,7 @@ export interface ReviewProps {
   runtime: ManagedRuntime.ManagedRuntime<AgentMachine | PhoneMachine | Requested | Telephony, unknown>;
 }
 
-const asks = { Dial: "Call", Text: "Text", AddContact: "Add contact", ChangeContact: "Change contact", DeleteContact: "Delete contact" } as const;
+const asks = { Dial: "Call", Text: "Text", ChangeContact: "Change contact", DeleteContact: "Delete contact" } as const;
 const words = { RemoveLine: "Remove ", AddLine: "Add ", KeepLine: "Keep " } as const;
 const blank: Lines = { name: "", phones: [], emails: [] };
 
@@ -96,13 +96,10 @@ export function Review({ runtime }: ReviewProps) {
   const target = held.matches.find((one) => one.id === state.contact);
   const before = target === undefined ? blank : linesOf(target);
   const after = afterOf(held.operation, before);
-  const contactChange = state.ask === "AddContact" || state.ask === "ChangeContact" || state.ask === "DeleteContact";
+  const contactChange = state.ask === "ChangeContact" || state.ask === "DeleteContact";
   const reaching = state.stage === "Shown" && reachesANumber(state.ask);
   const title = reaching ? `${asks[state.ask]} ${target?.name ?? displayNumber(state.number)}` : asks[state.ask];
-  const twin = held.matches[0]?.name ?? after.name;
-  const label = state.ask === "DeleteContact" ? `Delete ${before.name}`
-    : state.ask === "AddContact" ? (held.matches.length > 0 ? `Add anyway: ${twin} is already in Contacts` : `Add ${after.name}`)
-    : `Save changes to ${before.name}`;
+  const label = state.ask === "DeleteContact" ? `Delete ${before.name}` : `Save changes to ${before.name}`;
   return (
     <Dialog open onOpenChange={(next) => { if (!next && can(decline, "Owner")) void send(decline, From.owner); }}>
       <DialogContent data-alpha-review={request} data-alpha-review-version={state.review.shown} aria-label={asks[state.ask]} aria-describedby={undefined}
@@ -143,12 +140,8 @@ export function Review({ runtime }: ReviewProps) {
                   }))}
               {state.stage === "Shown" && contactChange && (
                 <Option send disabled={!can(approve, "Owner")} onChoose={approved} name={after.name || before.name} label={label}
-                  lines={[
-                    ...(state.ask === "AddContact" ? held.matches.map((one) => ({ text: `${one.name} is already in Contacts` })) : []),
-                    ...(state.ask === "AddContact" && held.matches.length > 0 ? [{ text: "Add (keep existing)", added: true }] : []),
-                    ...changeLines(before, after, state.ask === "DeleteContact", held.saved),
-                  ]}
-                  icon={state.ask === "DeleteContact" ? <Trash2 /> : state.ask === "AddContact" ? <Plus /> : <Check />} tone={state.ask === "DeleteContact" ? "hangup" : "alpha"} />
+                  lines={changeLines(before, after, state.ask === "DeleteContact", held.saved)}
+                  icon={state.ask === "DeleteContact" ? <Trash2 /> : <Check />} tone={state.ask === "DeleteContact" ? "hangup" : "alpha"} />
               )}
             </div>
           )}

@@ -153,7 +153,7 @@ const cameraCapabilities = ["camera.capture-photo.v1", "camera.capture-lens.v1",
 const photosCapabilities = ["photos.library.v1", "photos.view.v1"]
 const filesCapabilities = ["files.browser.v1", "files.shown-target.v1"]
 const openMessageReadCapability = "messages.read.v1"
-const phoneCapabilities = ["phone.keypad.v1", "phone.dial.v1", "phone.call.v1", "views.telephony.v1", "sms.compose.v1", "sms.compose.v2", "sms.send.v1", openMessageReadCapability, "sms.latest-sender.v1", "sms.latest-sender.v2", "voicemail.read.v1", "voicemail.delete.v1"]
+const phoneCapabilities = ["phone.keypad.v1", "phone.dial.v1", "phone.call.v1", "views.telephony.v1", "sms.compose.v1", "sms.compose.v2", "sms.send.v1", openMessageReadCapability, "sms.latest-sender.v1", "sms.latest-sender.v2", "voicemail.read.v1", "voicemail.delete.v1", "contacts.draft.v1"]
 
 const needsMessage = (operation: DeviceOperation): boolean => operation.type === "sms_reply_selected" || operation.type === "messages_read_selected"
 const sendsText = (operation: DeviceOperation | undefined): boolean =>
@@ -352,6 +352,7 @@ function exactReadOrigin(proposal: Proposal, message: string, reply: DeviceActio
 function commsReview(operation: DeviceOperation): boolean {
   switch (operation.type) {
     case "phone_keypad":
+    case "contact_create":
     case "voicemail_delete_selected":
     case "sms_send": return true
     case "phone_dial":
@@ -521,6 +522,7 @@ function operation(raw: unknown) {
   const value = checked.operation
   switch (value.type) {
     case "phone_keypad":
+    case "contact_create":
     case "sms_reply_selected":
     case "sms_send":
     case "sms_latest_sender":
@@ -560,6 +562,11 @@ function operation(raw: unknown) {
   }
 }
 
+function newContactWords(value: Extract<DeviceOperation, { type: "contact_create" }>): string {
+  const lines = [value.contact.displayName ?? "", ...(value.contact.phoneNumbers ?? []).map(displayNumber), ...(value.contact.emailAddresses ?? [])].filter((line) => line !== "")
+  return lines.length === 0 ? "Open a new contact in Contacts" : lines.join("\n")
+}
+
 function composeDetails(value: Extract<DeviceOperation, { type: "sms_compose" }>, recipient: string): string {
   return `${recipient}\n${value.body}`
 }
@@ -597,6 +604,7 @@ function words(value: NonNullable<ReturnType<typeof operation>>): { title: strin
     case "read_calendar_range":
     case "calendar_availability": return calendarOperationWords(value)
     case "phone_keypad": return { title: "Open the keypad", detail: value.number ?? "Phone" }
+    case "contact_create": return { title: "Add a contact", detail: newContactWords(value) }
     case "phone_dial": return { title: "Open the phone dialer", detail: value.target.kind === "number" ? value.target.number : phoneQuery(value) ?? "Phone" }
     case "phone_call": return { title: "Call", detail: value.target.kind === "number" ? value.target.number : phoneQuery(value) ?? "Phone" }
     case "sms_reply_selected": return { title: "Draft a reply in Messages", detail: value.body }
@@ -818,6 +826,7 @@ function completion(op: DeviceOperation, synced: boolean): string {
       : (synced ? "Android accepted the text request." : "Android accepted the text request. Agent receipt pending.")
     case "messages_read_selected": return synced ? "Shared the open messages with the agent." : "Open messages prepared. Agent receipt pending."
     case "voicemail_delete_selected": return synced ? "Voicemail deleted." : "Voicemail deleted. Agent receipt pending."
+    case "contact_create": return "Check the new contact in Contacts and save it."
     case "photos_album_create":
     case "photos_share":
     case "photo_library_review": return "Continue the review in Photos."
