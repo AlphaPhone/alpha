@@ -691,7 +691,10 @@ const shown = started(effect {
 effect function present(tab: number, host: TabHost.Shape, alphaOwnsAll: boolean): void!! {
   const place = placeOfPage()
   if (host.web !== undefined) {
-    try sync(() => host.web?.present(tab === 0 || place === undefined ? null : { id: idOf(tab), ...place }))
+    const below = alphaOwnsAll && tab !== 0 ? place : undefined
+    const ticket = presenting(below)
+    try sync(() => host.web?.present(tab === 0 || place === undefined ? null : { id: idOf(tab), ...place, below: below !== undefined }))
+    presented(ticket, below !== undefined)
     return
   }
   const plugin = host.plugin
