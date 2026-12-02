@@ -14,7 +14,7 @@ export const DEFAULT_TELEGRAM_COUNTRY: TelegramCountry = {
 
 export const TELEGRAM_COUNTRIES: readonly TelegramCountry[] = [
   DEFAULT_TELEGRAM_COUNTRY,
-  { code: "UK", dial: "+44", name: "United Kingdom" },
+  { code: "GB", dial: "+44", name: "United Kingdom" },
   { code: "DE", dial: "+49", name: "Germany" },
   { code: "FR", dial: "+33", name: "France" },
   { code: "ES", dial: "+34", name: "Spain" },
@@ -44,7 +44,7 @@ export function countryByCode(code: string): TelegramCountry {
   return TELEGRAM_COUNTRIES.find((entry) => entry.code === code) ?? DEFAULT_TELEGRAM_COUNTRY;
 }
 
-/** Combine a selected dial code with national digits, or preserve a pasted `+...` E.164 phone number without double-prefixing. */
+/** Combine a selected dial code with national digits less a leading trunk 0 (Italy keeps its 0), or preserve a pasted `+...` E.164 phone number without double-prefixing. */
 export function normalizeTelegramPhone(dialCode: string, raw: string): string | undefined {
   const trimmed = raw.trim();
   if (trimmed === "") return undefined;
@@ -53,7 +53,8 @@ export function normalizeTelegramPhone(dialCode: string, raw: string): string | 
     return digits === "" ? undefined : `+${digits}`;
   }
   const digits = trimmed.replace(/\D/g, "");
-  return digits === "" ? undefined : `${dialCode}${digits}`;
+  const national = dialCode === "+39" ? digits : digits.replace(/^0/, "");
+  return national === "" ? undefined : `${dialCode}${national}`;
 }
 
 /** Match the longest known country dial prefix when the owner types or pastes an E.164 number starting with `+`. */

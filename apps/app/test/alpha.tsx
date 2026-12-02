@@ -2,6 +2,7 @@ import { Cause, type Context, Effect, Exit, type Layer, type ManagedRuntime, Str
 import { TestClock } from "effect/testing";
 import { act } from "react";
 import { createRoot } from "react-dom/client";
+import { expect, vi } from "vitest";
 import { Machine as Inbox } from "../gen/app__inbox.effect.vibe";
 import { Machine as Phone } from "../gen/app__phone.effect.vibe";
 import { Machine as Shell } from "../gen/app__shell.effect.vibe";
@@ -201,6 +202,23 @@ export const choose = async (trigger: string, item: string) => {
   await drawn(() => button(trigger)?.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })));
   await drawn(() => [...document.querySelectorAll<HTMLElement>("[role=menuitem]")].find((one) => one.textContent === item)?.click());
 };
+
+/** Pick the option `label` names from the Select `trigger` opens, by the keyboard, as a person can. */
+export async function pick(trigger: HTMLElement | null, label: string | RegExp) {
+  if (!trigger) throw new Error(`no select for ${String(label)}`);
+  await drawn(() => {
+    trigger.focus();
+    trigger.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+  });
+  await vi.waitFor(() => expect(document.querySelector("[role=listbox]")).not.toBeNull());
+  const option = [...document.querySelectorAll<HTMLElement>("[role=option]")].find((one) => typeof label === "string" ? one.textContent === label : label.test(one.textContent ?? ""));
+  if (!option) throw new Error(`no option ${String(label)}`);
+  await drawn(() => {
+    option.focus();
+    option.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+  });
+  await vi.waitFor(() => expect(document.querySelector("[role=listbox]")).toBeNull());
+}
 
 /** Press the button named `name` on the sheet or dialog on top, where the page behind it may hold one of the same name. */
 export const pressOnTop = (name: string) => drawn(() => {

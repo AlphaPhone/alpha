@@ -6,7 +6,7 @@ import { Machine as Shell } from "../gen/app__shell.effect.vibe";
 import { waiting } from "../src/home/waiting.vibe";
 import { MessagingBridge } from "../src/messaging/bridge.vibe";
 import { TelegramDesk } from "../src/telegram/desk.vibe";
-import { choose, closeAll, drawn, fill, goHome, only, open, press, pressOnTop, shownText, underAct, until } from "./alpha.tsx";
+import { button, choose, closeAll, drawn, fill, goHome, only, open, pick, press, pressOnTop, shownText, underAct, until } from "./alpha.tsx";
 import { tapNotice } from "./fakes/messaging.ts";
 import { scene } from "./fakes/scene.ts";
 
@@ -15,6 +15,12 @@ afterEach(closeAll);
 
 const chat = (key: string, title: string, patch: Partial<TelegramChat> = {}): TelegramChat => ({
   chat: key, title, kind: "DirectMessage", unread: 0, mentions: 0, pinned: false, archived: false, muteUntil: 0, canPost: true, readInboxMaxId: 0, ...patch,
+});
+/** The sign-in step's own Back, not the header's. */
+const stepBack = () => drawn(() => {
+  const found = document.querySelector<HTMLButtonElement>('section button[aria-label="Back"]');
+  if (!found) throw new Error("no Back on the sign-in step");
+  found.click();
 });
 const message = (id: number, key: string, text: string, patch: Partial<TelegramMessage> = {}): TelegramMessage => ({
   id, chat: key, date: 1_700_000_000 + id, text, out: false, mentioned: false, reactions: [], fromName: "Alex", ...patch,
@@ -40,13 +46,16 @@ describe('Telegram (spec/app/telegram/index.md, "Story: Use my Telegram account 
     world.telegram.served = true;
     await desk((one) => one.look());
     await vi.waitFor(() => expect(shownText()).toContain("Sign in to Telegram"));
+    expect(shownText()).not.toMatch(/no bot token/i);
     // spec/app/telegram/index.md, "The chats show only while the agent says the account is signed in, and sign-in shows otherwise"
     await fill("Phone number", "+15550101234");
     await press("Send code");
     await vi.waitFor(() => expect(shownText()).toContain("Enter the code"));
+    expect(shownText()).not.toMatch(/no bot token/i);
     await fill("Code", "12345");
     await press("Verify");
     await vi.waitFor(() => expect(shownText()).toContain("Two-step password"));
+    expect(shownText()).not.toMatch(/no bot token/i);
     await fill("Password", "hunter2");
     await press("Unlock");
     await vi.waitFor(() => expect(shownText()).toContain("Dinner at 7?"));
@@ -93,5 +102,35 @@ describe('Telegram (spec/app/telegram/index.md, "Story: Use my Telegram account 
     await pressOnTop("Sign out");
     await vi.waitFor(() => expect(shownText()).toContain("Sign in to Telegram"));
     expect(world.telegram.status.auth.stage).toBe("SignedOut");
+  });
+
+  it("sends a number typed without its country code under the country picked, and one typed with its +code as typed", async () => {
+    const world = { ...scene(), phone: true, now: 1_700_000_200_000 };
+    const { alpha } = await open(world, only("home", "view:Telegram"));
+    await drawn(() => alpha.runtime.runPromise(Effect.flatMap(Shell, (shell) => shell.send({ type: "openView", view: "Telegram" }))));
+    await vi.waitFor(() => expect(shownText()).toContain("Sign in to Telegram"));
+    expect(button("Send code")?.disabled).toBe(true);
+    for (const typed of ["---", "+"]) {
+      await fill("Phone number", typed);
+      expect(button("Send code")?.disabled).toBe(true);
+    }
+
+    const sent = async (typed: string, phone: string) => {
+      await fill("Phone number", typed);
+      await press("Send code");
+      await vi.waitFor(() => expect(shownText()).toContain(`Sent to ${phone}`));
+      await stepBack();
+      await vi.waitFor(() => expect(shownText()).toContain("Sign in to Telegram"));
+    };
+    await sent("(555) 010-1234", "+15550101234");
+    await pick(document.querySelector("#telegram-country-code"), /United Kingdom/);
+    await sent("07911 123456", "+447911123456");
+    await fill("Phone number", "+49 30 123456");
+    expect(document.querySelector("#telegram-country-code")?.textContent).toContain("DE +49");
+    await sent("+49 30 123456", "+4930123456");
+
+    await press("Sign in with QR");
+    await vi.waitFor(() => expect(shownText()).toContain("Scan with Telegram"));
+    expect(shownText()).not.toMatch(/no bot token/i);
   });
 });

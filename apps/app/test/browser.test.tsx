@@ -25,7 +25,7 @@ import inbox from "../src/inbox/index.tsx";
 import { Offers } from "../src/inbox/suggestion.vibe";
 import { say } from "../src/notices/toasts.vibe";
 import { TabHost } from "../src/platform/browser.vibe";
-import { button, closeAll, drawn, fill, hardware, later, only, open, press, pressOnTop, readInboxFirst, typeInto, underAct, until } from "./alpha.tsx";
+import { button, closeAll, drawn, fill, hardware, later, only, open, pick, press, pressOnTop, readInboxFirst, typeInto, underAct, until } from "./alpha.tsx";
 import { memoryIndexedDB } from "./fakes/indexeddb.ts";
 import { scene } from "./fakes/scene.ts";
 import { askedPage, textReview } from "./fakes/text-review.ts";
@@ -183,19 +183,8 @@ function layOutNativePage(rectangle: DOMRect | ((node: HTMLElement) => DOMRect |
 /** The time range history clears over, picked from the Select's list by the keyboard, as a person can. */
 const historyRange = async (label: string) => {
   const trigger = document.querySelector<HTMLButtonElement>("#alpha-history-range");
-  if (!trigger) throw new Error("no time range for clearing history");
-  await drawn(() => {
-    trigger.focus();
-    trigger.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
-  });
-  await vi.waitFor(() => expect(document.querySelector("[role=listbox]")).not.toBeNull());
-  const option = [...document.querySelectorAll<HTMLElement>("[role=option]")].find((one) => one.textContent === label);
-  if (!option) throw new Error(`no time range ${label}`);
-  await drawn(() => {
-    option.focus();
-    option.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
-  });
-  await vi.waitFor(() => expect([document.querySelector("[role=listbox]"), trigger.textContent]).toEqual([null, label]));
+  await pick(trigger, label);
+  await vi.waitFor(() => expect(trigger?.textContent).toBe(label));
 };
 
 /** The Clear history button under the time range, not the trash button that opens it. */
