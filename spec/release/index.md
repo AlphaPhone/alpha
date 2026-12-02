@@ -1,12 +1,12 @@
 # Release
 
-How a new version of Alpha reaches phones. A main push builds an unsigned
-candidate; it is mirrored privately, signed under a reviewed plan in a
-protected environment, qualified for voice, and published on the update
-channel that [Updates](../app/update/) reads: the APK first, its anonymous
-download verified, and only then the manifest moved. A pilot phone can
-also be updated by cable, [Pilot](./pilot.md). The OS image has its own
-channel, [OS](./os.md).
+A successful CI run for a push to `main` opens a draft download page for
+that source and launcher version. The unsigned launcher is mirrored privately,
+signed under a reviewed plan and qualified for voice. Its stable channel
+serves the APK and verifies its anonymous download before moving the manifest
+read by [Updates](../app/update/). A pilot operator can also update by cable.
+The versioned download page brings the signed launcher and the qualified
+Pixel build together. [Pilot](./pilot.md) · [OS release and enrollment](./os.md)
 
 ## Story: Build a candidate
 
@@ -486,6 +486,91 @@ pure def sometimesRepaired(s: Channel): bool = s.stage == Verified and s.pointer
 pure def sometimesOvertaken(s: Channel): bool = s.stage == Abandoned and s.pointer > s.number
 ```
 
+## Story: Download the launcher and Pixel image for a version
+
+> As a phone owner, I want one GitHub release where I can download the
+> signed APK and Pixel image for a version, verify their bytes and find
+> the qualified OS update for that build.
+
+### A successful main push CI run opens or resumes the draft for its exact source and launcher version
+
+The launcher release push supplies the version. CI supplies a successful
+push run for the same commit on the canonical repository's `main` branch.
+`alpha-v<version>` identifies this GitHub release. A retry may create a
+missing draft or reuse a matching page. A tag bound to a different commit
+or version prevents the operation.
+
+```quint
+type VersionSource = { version: int, commit: str }
+type MainCheck = { commit: str, successfulMainPush: bool }
+type DownloadPage = PageAbsent | PageDraft | PagePublic
+type DraftResult = RefuseVersion | CreateVersionDraft | ReuseVersion
+
+pure def checkedMain(commit: str, check: MainCheck): bool =
+  commit != "" and check.successfulMainPush and check.commit == commit
+
+pure def versionDraft(wanted: VersionSource, check: MainCheck, page: DownloadPage, found: VersionSource): DraftResult =
+  if (wanted.version <= 0 or not(checkedMain(wanted.commit, check))) RefuseVersion
+  else if (page == PageAbsent) CreateVersionDraft
+  else if (wanted == found) ReuseVersion
+  else RefuseVersion
+
+pure def lawAnExistingTagCannotChangeSource(wanted: VersionSource, found: VersionSource, check: MainCheck): bool =
+  wanted != found implies versionDraft(wanted, check, PageDraft, found) == RefuseVersion
+```
+
+### The versioned release opens to downloads only for the signed launcher and qualified production Pixel files it identifies
+
+The recorded launcher version and original commit identify the tag. The
+production Pixel signing receipt identifies the actual OS source, which
+has its own successful main-push CI and may be a later commit. The APK
+inside the signed image must match the voice-qualified public launcher.
+Private qualification images cannot satisfy this check.
+
+Before the bundle becomes public, the protected OS publication and recovery
+requirements must have been met. The operator can download the APK, complete
+fastboot image and AVB public key, and follow the qualified OTA URL to one
+whole archive on GitHub. If the signed whole OTA reaches 2 GiB, publication
+stops before the public OS channel changes. A large factory image may have
+numbered parts, each with a digest, and a whole-image digest after reassembly.
+The bundle index records both sources, expected sizes and digests. A retry
+reuses verified identical assets and refuses conflicting bytes. Once the
+launcher page is public, a different Pixel build using that launcher gets
+its own `alpha-os-<buildNumber>` release at the actual Pixel source. The
+launcher channel and the OS pilot keep their own publication and enrollment rules.
+
+```quint
+type PixelDownloads = {
+  osCommit: str, embeddedApk: str, productionSigned: bool, recoveryQualified: bool,
+  publishedOta: str, signedOta: str, otaBytes: int, assetsMatch: bool,
+}
+type BundlePage = LauncherVersion | PixelBuildNumber
+import os as O from "./os"
+
+pure def bundlePage(page: DownloadPage, sameBuild: bool): BundlePage =
+  if (page == PagePublic and not(sameBuild)) PixelBuildNumber else LauncherVersion
+
+pure def readyForDownload(wanted: VersionSource, found: VersionSource, launcherCheck: MainCheck,
+  page: DownloadPage, recorded: int, qualifiedApk: str, pixelCheck: MainCheck, pixel: PixelDownloads): bool =
+  page != PageAbsent and versionDraft(wanted, launcherCheck, page, found) == ReuseVersion
+  and recorded == wanted.version and qualifiedApk != "" and pixel.embeddedApk == qualifiedApk
+  and checkedMain(pixel.osCommit, pixelCheck) and pixel.productionSigned and pixel.recoveryQualified
+  and pixel.signedOta != "" and pixel.publishedOta == pixel.signedOta and O::osGithubBytesFit(pixel.otaBytes) and pixel.assetsMatch
+
+pure def lawTwoGreenSourcesCanCompleteTheSameRelease(wanted: VersionSource, osSource: str): bool =
+  (wanted.version > 0 and wanted.commit != "" and osSource != "") implies
+    readyForDownload(wanted, wanted, { commit: wanted.commit, successfulMainPush: true }, PageDraft, wanted.version,
+      "apk", { commit: osSource, successfulMainPush: true }, { osCommit: osSource, embeddedApk: "apk",
+        productionSigned: true, recoveryQualified: true, publishedOta: "ota", signedOta: "ota", otaBytes: 1, assetsMatch: true })
+
+pure def lawOnlyAnotherBuildOfAPublishedLauncherGetsAnOsTag(page: DownloadPage, sameBuild: bool): bool =
+  (bundlePage(page, sameBuild) == PixelBuildNumber) == (page == PagePublic and not(sameBuild))
+
+pure def lawAConflictingFileCannotCompleteTheRelease(wanted: VersionSource, found: VersionSource, launcherCheck: MainCheck,
+  page: DownloadPage, recorded: int, qualifiedApk: str, pixelCheck: MainCheck, pixel: PixelDownloads): bool =
+  not(readyForDownload(wanted, found, launcherCheck, page, recorded, qualifiedApk, pixelCheck, { ...pixel, assetsMatch: false }))
+```
+
 ## Story: Read back a phone that updated itself
 
 > As the release owner, I want proof that a phone took the published
@@ -512,6 +597,17 @@ pure def lawAnInstallAnotherProgramStartedIsNoSelfUpdate(readback: Readback): bo
 ### What the simulator tries
 
 ```quint
+pure val wantedValues = Set({ version: 77, commit: "first" }, { version: 78, commit: "second" })
+pure val foundValues = wantedValues
+pure val checkValues = Set({ commit: "first", successfulMainPush: true }, { commit: "second", successfulMainPush: false })
+pure val launcherCheckValues = checkValues
+pure val pixelCheckValues = checkValues.union(Set({ commit: "second", successfulMainPush: true }))
+pure val pageValues = Set(PageAbsent, PageDraft, PagePublic)
+pure val recordedValues = Set(77, 78)
+pure val qualifiedApkValues = Set("", "apk")
+pure val osSourceValues = Set("", "first", "second")
+pure val pixelValues = Set({ osCommit: "second", embeddedApk: "apk", productionSigned: true,
+  recoveryQualified: true, publishedOta: "ota", signedOta: "ota", otaBytes: 1, assetsMatch: true })
 pure val numberValues = Set(70, 76, 77, 78)
 pure val blockersValues = Set(clear).union(Set({ ...clear, mocks: true })).union(Set({ ...clear, voice: true }))
 pure val apkValues =

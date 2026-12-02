@@ -139,27 +139,21 @@ errors in subscribers, since Node reports a thrown subscriber error as an uncaug
 
 ## Releasing
 
-Publishing a voice-qualified launcher from `main` queues the private Pixel 10a build and full-image signing workflow. Follow [Cut a Pixel release from GitHub](docs/development.md#cut-a-pixel-release-from-github) for first-time GCP setup, build and signing approvals, and the separate physical QA and OS publication steps.
+A push to `main` reserves a launcher version. Successful main-push CI opens
+the GitHub draft `alpha-v<version>` at that exact source commit and queues
+protected APK preparation and signing. The draft carries
+`alpha-release-source.json`. A rerun can resume the same release. A different
+source or conflicting asset stops the cut. The launcher version is the original
+release push's run number plus 1000.
 
-Alpha's launcher uses the [Release workflow](.github/workflows/release.yml) and the
-[release spec](spec/release/index.md). A push to `main` queues a protected
-`prepare` run for its exact commit. Approve the `release` environment for this build.
-Reject any prepare run you will not release; while it waits for approval it holds the
-release queue, and later main pushes, deliveries and publications wait behind it.
-The main push's run number determines the launcher version. Its Telegram registration
-is embedded in the Android APK. Android CI, emulator, and resident builds use
-credential-free inputs for their downloadable APKs.
-
-1. Read the successful prepare run's signing plan and unsigned receipt. Compare the
-   source commit, version, unsigned APK digest and plan digest to the candidate you
-   reviewed. Actions keeps these JSON records for one day. The unsigned APK is
-   stored separately in private Google Cloud Storage, pinned to the object generation.
-   Dispatch `operation=deliver` on `main` with the protected prepare run ID, its
-   attempt and the reviewed `plan-sha256`. Approve the `release` environment.
-   Delivery fetches the verified unsigned bytes, signs them, and records a new private
-   object generation and signed APK digest. The signed delivery receipt retains the
-   unsigned receipt, including the source push and protected build attempts, for Pixel
-   provenance checks.
+1. Open the [launcher release workflow](.github/workflows/release.yml). Approve
+   the protected prepare job. Compare the plan's source, version, unsigned APK
+   digest and plan digest with the draft and the CI run. Approve the queued
+   protected delivery only for that plan. Delivery signs the original private
+   APK and records the generation and digest of the signed object. Actions
+   retains the unsigned plan and receipt for one day. For manual recovery,
+   dispatch `operation=deliver` with the original prepare run, attempt and
+   reviewed `plan-sha256`. Keep its private storage receipt for the Pixel build.
 2. Give the device operator scoped read access to that generation or a private authenticated
    download. Verify the downloaded APK's signer and digest, then qualify its voice on the
    phone. Serve the content-free
@@ -176,6 +170,13 @@ credential-free inputs for their downloadable APKs.
    floor through a reviewed pull request, and follow the queued Pixel admission using
    the successful recovery run ID. [Recovery command and receipts](docs/development.md#cut-a-pixel-release-from-github)
 
+A recorded launcher publication queues the Pixel build and signature. Once the
+protected production OS publication and physical recovery checks are complete,
+the versioned release provides the signed APK, fastboot image, AVB public key and
+bundle index, including the exact whole OTA download and its SHA-256. The
+[Pixel release procedure](docs/development.md#cut-a-pixel-release-from-github)
+covers the GCP roles, approvals, physical drills and file verification.
+
 A phone on v1174 needs one ordinary Settings update. Open Alpha Settings → General,
 allow installs from Alpha when Android asks, then choose **Install update** and confirm
 Android's **Update** prompt. For the next, strictly newer release, leave the phone on
@@ -183,8 +184,10 @@ Wi-Fi and check that Alpha installs it without another confirmation. Record both
 versions, installer identity, retained HOME, AI mode, saved sharing choices and Keystore
 access on the physical spare. [Handset acceptance and evidence](https://github.com/AlphaPhone/alpha/issues/889)
 
-Set `CANDIDATE_RUN`, `CANDIDATE_ATTEMPT`, and `REVIEWED_PLAN_SHA256` from the
-protected prepare run you reviewed, then dispatch private delivery.
+If the automatic delivery dispatch needs recovery, first check for a
+delivery already queued for that plan. To resume a prepared plan with
+no delivery run, set `CANDIDATE_RUN`, `CANDIDATE_ATTEMPT`, and
+`REVIEWED_PLAN_SHA256` from the protected prepare run you reviewed.
 
 ```sh
 gh workflow run release.yml --repo AlphaPhone/alpha --ref main -f operation=deliver \
@@ -563,7 +566,7 @@ configured scopes are in `knip.config.js`, `.madgerc`, `.jscpd.json` and
 | Pull request or push to `main` or `develop` | `verify` runs `pnpm no-bun`, build, types, tests, browser tests, all checks, ESLint, Stylelint, Knip, Madge, jscpd and the docs and examples self-tests with up to four concurrent Turbo tasks on the four-core hosted runner and `--continue=dependencies-successful`. In parallel, `selftest-a`, `selftest-b` and `selftest-rest` run the three tool self-test tasks. |
 | PR merged into `main` or `develop` | The retirement workflow cancels any active run of `ci` for that PR. |
 | Nightly | Every check fresh under the fixed nightly profile; saved counterexamples become a pull request into the branch the run checked, or the default branch for a tag run. Beside it, the three `selftest:tools` tasks without the selftest's shared tool runs |
-| Push to `main` or `develop` / dispatch (`release.yml`) | Builds an unsigned Alpha launcher candidate. Manual dispatch in the protected `release` environment signs, delivers, qualifies and publishes it ([Releasing](#releasing)) |
+| Successful CI for a canonical `main` push | Opens or resumes the draft for the reserved version and queues protected launcher preparation and signing. The release owner supplies physical voice evidence before launcher publication. [Releasing](#releasing) |
 | Successful launcher publication from `main` | `release-pixel.yml` queues an on-demand GCP build and full-image signature. The private receipt identifies the images for physical qualification. |
 
 GitHub may require a maintainer with write access to approve workflow runs
