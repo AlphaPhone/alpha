@@ -76,6 +76,40 @@ public final class AlphaPreferencesProviderTest {
         assertNull(AlphaPreferencesProvider.readForCore(app, choices));
     }
 
+    @Test public void adoptsOnlyALauncherTextSizeAndKeepsTheNativeZoomAndOwnerChoices() {
+        Application app = RuntimeEnvironment.getApplication();
+        String key = AlphaIpcContract.KEY_TEXT_SCALE;
+        var shared = app.getSharedPreferences("alpha-shared-preferences", Context.MODE_PRIVATE);
+        var appearance = app.getSharedPreferences("alpha-appearance", Context.MODE_PRIVATE);
+        String zoom = "text-scale-percent";
+        assertFalse(AlphaPreferencesProvider.importLauncherPreference(app, AlphaIpcContract.KEY_VOICE_MODE, "115"));
+        for (String invalid : new String[] { "0115", "115.0", " 115", "115%", "120", "", "151" }) {
+            assertFalse(AlphaPreferencesProvider.importLauncherPreference(app, key, invalid));
+        }
+        assertNull(AlphaPreferencesProvider.readForCore(app, key));
+        for (String offered : new String[] { "75", "100", "115", "130", "150" }) {
+            assertTrue(shared.edit().clear().commit());
+            assertTrue(AlphaPreferencesProvider.importLauncherPreference(app, key, offered));
+            assertEquals(offered, AlphaPreferencesProvider.readForCore(app, key));
+            assertFalse(appearance.contains(zoom));
+        }
+        assertTrue(AlphaPreferencesProvider.writeForCore(app, key, "150"));
+        assertEquals(150, appearance.getInt(zoom, 0));
+        assertTrue(AlphaPreferencesProvider.importLauncherPreference(app, key, "115"));
+        assertEquals("150", AlphaPreferencesProvider.readForCore(app, key));
+        assertTrue(AlphaPreferencesProvider.removeForCore(app, key));
+        assertTrue(AlphaPreferencesProvider.importLauncherPreference(app, key, "115"));
+        assertNull(AlphaPreferencesProvider.readForCore(app, key));
+        assertFalse(appearance.contains(zoom));
+        assertTrue(shared.edit().clear().commit());
+        for (int nativeScale : new int[] { 100, 120 }) {
+            assertTrue(appearance.edit().putInt(zoom, nativeScale).commit());
+            assertTrue(AlphaPreferencesProvider.importLauncherPreference(app, key, "115"));
+            assertFalse(shared.contains(key));
+            assertEquals(Integer.toString(nativeScale), AlphaPreferencesProvider.readForCore(app, key));
+        }
+    }
+
     @Test public void aFailedWriteIsNotKeptUntilTheSameValueReachesDisk() throws Exception {
         Application app = RuntimeEnvironment.getApplication();
         String key = AlphaIpcContract.KEY_TEXT_SCALE;
