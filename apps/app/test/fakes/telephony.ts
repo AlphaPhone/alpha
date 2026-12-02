@@ -72,6 +72,12 @@ export interface TelephonyScene {
   /** While this waits, Android has queued the contact deletion and still holds the contact. */
   holdContactDeletion: Promise<void> | undefined;
   readContacts?: (query: string) => Promise<void>;
+  /** Optional cap on contacts returned per list page, to exercise cursor pagination in tests. */
+  contactPageLimit?: number;
+  /** Optional failure mode for contacts.list reads. */
+  contactsListFails?: boolean;
+  /** Optional PhoneLookup display names resolved for SMS thread numbers outside contacts.list. */
+  threadNames?: Record<string, string>;
   /** The phone's own contact editor, each time it was opened: on a new contact, or on the contact named. */
   editors: string[];
   people: Person[];
@@ -423,11 +429,13 @@ function contacts(world: TelephonyScene, now: () => number): Faked {
       },
       list: async ({ query, limit, cursor }) => {
         if (world.readContacts) await world.readContacts(query);
+        if (world.contactsListFails) throw rejection("Contacts unavailable", "unavailable");
         const q = query.toLowerCase();
         const digits = query.replace(/[^\d+]/g, "");
         const found = world.people.filter((one) => one.displayName.toLowerCase().includes(q) || (digits !== "" && one.phoneNumbers.some((phone) => phone.number.replace(/[^\d+]/g, "").includes(digits)))).sort((x, y) => Number(x.id) - Number(y.id));
         const offset = cursor === undefined ? 0 : Number(cursor.split(".", 3)[1]);
-        const page = found.slice(offset, offset + limit);
+        const size = Math.min(limit, world.contactPageLimit ?? limit);
+        const page = found.slice(offset, offset + size);
         const after = offset + page.length;
         const last = page.at(-1);
         const more = after < found.length;
@@ -492,7 +500,7 @@ function contacts(world: TelephonyScene, now: () => number): Faked {
         else void world.holdContactDeletion.then(settle);
         return { status: "queued", deletion: staged };
       },
-      resolveNames: ({ numbers }) => Promise.resolve({ names: numbers.map((number) => ({ number, name: world.people.find((one) => one.phoneNumbers.some((phone) => phone.number === number))?.displayName ?? null, photo: null })) }),
+      resolveNames: ({ numbers }) => Promise.resolve({ names: numbers.map((number) => ({ number, name: world.threadNames?.[number] ?? world.people.find((one) => one.phoneNumbers.some((phone) => phone.number === number))?.displayName ?? null, photo: null })) }),
     };
   });
 }

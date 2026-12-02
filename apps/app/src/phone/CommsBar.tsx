@@ -6,7 +6,7 @@ import { type ReactNode, useCallback, useMemo, useRef, useState } from "react";
 import { Machine as ShellMachine, canGoBack } from "../../gen/app__shell.effect.vibe";
 import type { Shell } from "../../gen/app__shell.ts";
 import { useMachine as useShell } from "../../gen/app__shell.react.ts";
-import type { Machine as PhoneMachine } from "../../gen/app__phone.effect.vibe";
+import { Machine as PhoneMachine, canSearch as canSearchPhone } from "../../gen/app__phone.effect.vibe";
 import { useMachine as usePhone } from "../../gen/app__phone.react.ts";
 import type { Machine as CommsMachine } from "../../gen/app__phone__comms.effect.vibe";
 import { useMachine as useComms } from "../../gen/app__phone__comms.react.ts";
@@ -40,6 +40,8 @@ export interface CommsBarProps {
   actions?: ReactNode;
   /** The person this view is about. */
   person?: { label: string; initials: string };
+  /** Runs just before the bar raises Ask Alpha or starts Talk, e.g. to drop a typed list filter. */
+  onBeforeOpen?: () => void;
 }
 
 /** The sheet's detent is owned by the shell, and also controls which composer can take focus. */
@@ -64,7 +66,33 @@ export function useCommsDock(runtime: ManagedRuntime.ManagedRuntime<ShellMachine
  * The owner side of the dock. While the sheet is open, Ask Alpha supplies the only composer.
  * @model spec/app/phone/comms.md
  */
-export function CommsBar({ runtime, closed, person, actions }: CommsBarProps) {
+const phoneFilters = new WeakMap<object, { pending: Promise<unknown>; gen: number }>();
+
+function phoneFilterState(runtime: object) {
+  let held = phoneFilters.get(runtime);
+  if (held === undefined) {
+    held = { pending: Promise.resolve(), gen: 0 };
+    phoneFilters.set(runtime, held);
+  }
+  return held;
+}
+
+function clearPhoneFilter(runtime: DockRuntime) {
+  const held = phoneFilterState(runtime);
+  const token = ++held.gen;
+  const wait = held.pending;
+  runtime.runSync(Effect.flatMap(Dialer, (dialer) => dialer.set({ sought: "", filterLabel: "" })));
+  return runtime.runPromiseExit(Effect.gen(function* () {
+    yield* Effect.promise(() => wait);
+    if (held.gen !== token) return;
+    const handset = yield* PhoneMachine;
+    if (!canSearchPhone(yield* handset.get(), false)) return;
+    yield* (yield* Dialer).set({ sought: "", filterLabel: "" });
+    yield* Effect.exit(handset.send({ type: "search", typed: false }));
+  }));
+}
+
+export function CommsBar({ runtime, closed, person, actions, onBeforeOpen }: CommsBarProps) {
   const comms = useComms(runtime);
   const shell = useShell(runtime, barOf, shallow);
   const holdRef = useRef<{ id: number; x: number; y: number; cancel: () => void }>(undefined);
@@ -81,6 +109,8 @@ export function CommsBar({ runtime, closed, person, actions }: CommsBarProps) {
   const opening = standaloneApp || shell.can(raise);
   const open = async (query = "") => {
     if (!opening) return;
+    onBeforeOpen?.();
+    if (shell.state?.view === "Phone") void clearPhoneFilter(runtime);
     const text = query.trim();
     if (standaloneApp) {
       await runtime.runPromise(openAlphaOverlay("comms-bar", text || undefined, false));
@@ -98,6 +128,8 @@ export function CommsBar({ runtime, closed, person, actions }: CommsBarProps) {
   if (!shell.state || shell.state.assistant === "Sheet" || shell.state.assistant === "Full") return null;
   const { view } = shell.state;
   const talk = () => {
+    onBeforeOpen?.();
+    if (view === "Phone") void clearPhoneFilter(runtime);
     if (standaloneApp) {
       void runtime.runPromise(openAlphaOverlay("comms-bar", undefined, true));
       return;
@@ -147,27 +179,39 @@ function CommsQuery({ runtime, phone, placeholder, onAsk, onTalk }: { runtime: D
   const machine = usePhone(runtime);
   const [draft, setDraft] = useState("");
   const sought = useStore(useMemo(() => runtime.runSync(Effect.map(Dialer, (dialer) => dialer.dialing)), [runtime]), soughtOf);
-  const owned: QueryFilter | undefined = phone && machine.can({ type: "search", typed: true }) ? {
+  const filterable = phone && machine.can({ type: "search", typed: true });
+  const owned: QueryFilter | undefined = filterable ? {
     value: machine.state?.sought ? sought : "",
-    onChange: (sought) => {
-      runtime.runSync(Effect.flatMap(Dialer, (dialer) => dialer.set({ sought, filterLabel: "" })));
-      const search = { type: "search", typed: sought.trim() !== "" } as const;
-      if (machine.can(search)) return machine.send(search);
+    onChange: (typed) => {
+      const nonEmpty = typed.trim() !== "";
+      const search = { type: "search", typed: nonEmpty } as const;
+      const held = phoneFilterState(runtime);
+      const sent = machine.can(search) ? (() => {
+        held.gen += 1;
+        runtime.runSync(Effect.flatMap(Dialer, (dialer) => dialer.set({ sought: typed, filterLabel: "" })));
+        return machine.send(search);
+      })() : !nonEmpty ? clearPhoneFilter(runtime) : undefined;
+      if (sent === undefined) return;
+      const prev = held.pending;
+      held.pending = Promise.all([prev, sent.catch(() => undefined)]).then(() => undefined);
+      return sent;
     },
   } : undefined;
-  const [query, type] = useTyped(owned?.value ?? draft, owned?.onChange ?? ((text) => { setDraft(text); return undefined; }));
+  const [query, type, clearQuery] = useTyped(owned?.value ?? draft, owned?.onChange ?? ((text) => { setDraft(text); return undefined; }));
   return (
     <form className="flex min-w-0 flex-1 items-center gap-1" onSubmit={(event) => {
       event.preventDefault();
       const value = new FormData(event.currentTarget).get("query");
       if (typeof value !== "string") return;
-      type("");
+      clearQuery();
+      setDraft("");
+      if (filterable) void clearPhoneFilter(runtime);
       onAsk(value.trim());
     }}>
       <Input key={owned ? "search" : "ask"} name="query" data-alpha-composer="" aria-label={placeholder} placeholder={placeholder}
         value={query} maxLength={owned?.maxLength} onChange={(event) => type(event.currentTarget.value)}
         className="h-11 min-w-0 flex-1 rounded-full border-0 bg-transparent py-2.75 pr-0.5 pl-2 shadow-none focus-visible:outline-none" />
-      {(query.trim() === "" || owned) && onTalk
+      {query.trim() === "" && onTalk
         ? <Button size="icon" variant="ghost" type="button" aria-label="Talk" onClick={onTalk}><Mic /></Button>
         : <Button size="icon" variant="ghost" type="submit" aria-label="Ask Alpha"><ArrowUp /></Button>}
     </form>
