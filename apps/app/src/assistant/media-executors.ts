@@ -12,6 +12,10 @@ export async function executeMedia(alpha: Alpha, operation: DeviceOperation, cal
     const { phoneAction } = await import("../phone/agent.vibe");
     return alpha.runtime.runPromise(phoneAction(operation, authority.current, authority.phone));
   }
+  if (operation.type === "contact_create") {
+    const { draftContact } = await import("../contacts/contacts.vibe");
+    return alpha.runtime.runPromise(draftContact(operation, authority.current));
+  }
   if (operation.type === "sms_compose") {
     const { composeDraftOnly, messageAction } = await import("../messages/agent.vibe");
     if (!composeDraftOnly(operation)) {
