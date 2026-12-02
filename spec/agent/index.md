@@ -215,10 +215,10 @@ date, today, tomorrow, a weekday or a month and day, in the owner's zone,
 dates a time given with no day at the next time it comes, and saves nothing
 from a day it cannot read or with no title; its answer names the weekday,
 date and time the reminder is due. `CLOCK_STOPWATCH` starts, stops, laps
-and resets the stopwatch Clock shows, with no review since the next
-command undoes each, tells the model to show the Stopwatch view beside
-it, and answers with the stopwatch it left: running, paused or reset, and
-its elapsed time. `DEVICE_CONTROL` lets the agent observe and act inside
+and resets the stopwatch Clock shows without a review. Reset clears its
+elapsed time and laps. The action tells the model to show the Stopwatch
+view beside it and answers with the stopwatch it left: running, paused
+or reset, and its elapsed time. `DEVICE_CONTROL` lets the agent observe and act inside
 an owner-approved third-party app within the lease and screen-safety rules
 of `spec/app/control/index.md`. `MEMORY_GRAPH` searches unified Safari
 and Photo Graph memory and `SAFARI_COPILOT` inspects an active Safari tab;

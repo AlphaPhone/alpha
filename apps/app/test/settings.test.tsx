@@ -130,6 +130,7 @@ describe("Settings", () => {
       await until(alpha, alpha.runtime, Layers.Machine, (state) => Layers.listed(state, "account"));
       await vi.waitFor(() => expect(document.activeElement).toBe(button("Back to Settings")));
       expect(document.activeElement?.closest('[data-settings-page="Account"]')).not.toBeNull();
+      expect(document.querySelector("[data-alpha-assistant-host]")?.hasAttribute("inert")).toBe(false);
       await leave();
       await returnedToAccountRow(alpha);
     }

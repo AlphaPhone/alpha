@@ -159,13 +159,16 @@ async function startOn(alpha: Alpha, startView: string): Promise<string[]> {
   return unmet;
 }
 
-/** The composer's field the owner can type in: shown, not the inert copy under the pill. */
-const composerField = () => [...document.querySelectorAll<HTMLTextAreaElement>("textarea[data-alpha-composer]")].find(shown);
+/** Whether the owner can reach `element`: not hidden and not inert, as the copy under the pill is, though a dialog may keep it from assistive technology. */
+const reachable = (element: Element) => element.closest("[inert], [hidden]") === null;
+
+/** The composer's field the owner can type in. */
+const composerField = () => [...document.querySelectorAll<HTMLTextAreaElement>("textarea[data-alpha-composer]")].find(reachable);
 
 /** Type `text` in Ask Alpha as the owner does: where it rests as the pill, press Type to open the field first. */
 async function write(text: string) {
   if (composerField() === undefined) {
-    const type = [...document.querySelectorAll<HTMLButtonElement>("[data-alpha-pill] button")].find((found) => shown(found) && named(found) === "Type");
+    const type = [...document.querySelectorAll<HTMLButtonElement>("[data-alpha-pill] button")].find((found) => reachable(found) && named(found) === "Type");
     if (type === undefined) throw new Error("neither the composer's field nor Type is shown");
     await drawn(() => type.click());
   }
@@ -309,6 +312,8 @@ async function say(page: Page, one: Planned, unmet: string[]) {
       prompt: one.prompt, tools: turn?.tools ?? [], actions: turn?.actions ?? [], sent: posted === undefined ? undefined : answeredOr(posted.asked),
       sentHeaders: posted?.headers, exchanges: exchanges.map(brief), cloud: cloudHeard.slice(cloudMark).map(brief),
       proposals: exchanges.filter((exchange) => exchange.path.startsWith("/api/client-devices/proposals")).map((exchange) => ({ path: exchange.path, asked: answeredOr(exchange.asked), answered: answeredJson(exchange) })),
+      mapsRelay: exchanges.filter((exchange) => exchange.path === "/api/client-devices/maps-navigation").map((exchange) => ({ at: exchange.at, ms: exchange.ms, asked: answeredOr(exchange.asked), answered: answeredJson(exchange) })),
+      streamTail: posted?.answered.slice(-4000),
       emailDrafts: plainOf(board.emailDrafts), mediaNotes: plainOf(board.mediaNotes), transcript: document.querySelector("[role=log]")?.textContent?.slice(-3000),
       agentAfter: after.agent,
     },

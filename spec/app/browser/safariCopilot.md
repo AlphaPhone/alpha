@@ -81,6 +81,7 @@ pure def bind(s: SafariCopilot, present: bool, by: Actor): SafariCopilot =
     hasActiveTab: false,
     sensitiveTab: false,
     analyzing: false,
+    analyzed: false,
     pendingAction: 0,
     approvedAction: 0,
   }
@@ -99,21 +100,26 @@ pure def setPolicy(s: SafariCopilot, passiveCapture: bool, overlayPill: bool, by
   }
 ```
 
-### Updating the active tab clears pending or approved actions when the tab turns sensitive or disappears
+### Changing or losing the active page clears its analysis and pending or approved actions
+
+The extension reports the active page's URL and availability. A different URL,
+a change in sensitivity, or losing contact with the extension invalidates the
+previous page. Two tabs reporting the same URL have no distinct tab identifier
+in this native interface.
 
 ```quint
-pure def canSyncTab(s: SafariCopilot, hasTab: bool, sensitive: bool, by: Actor): bool =
-  by == Phone and s.available and (s.hasActiveTab != hasTab or s.sensitiveTab != sensitive)
+pure def canSyncTab(s: SafariCopilot, hasTab: bool, sensitive: bool, changed: bool, by: Actor): bool =
+  by == Phone and s.available and (changed or s.hasActiveTab != hasTab or s.sensitiveTab != (hasTab and sensitive))
 
-pure def syncTab(s: SafariCopilot, hasTab: bool, sensitive: bool, by: Actor): SafariCopilot =
-  val unsafe = not(hasTab) or sensitive
+pure def syncTab(s: SafariCopilot, hasTab: bool, sensitive: bool, changed: bool, by: Actor): SafariCopilot =
   {
     ...s,
     hasActiveTab: hasTab,
     sensitiveTab: hasTab and sensitive,
-    analyzing: if (unsafe) false else s.analyzing,
-    pendingAction: if (unsafe) 0 else s.pendingAction,
-    approvedAction: if (unsafe) 0 else s.approvedAction,
+    analyzing: false,
+    analyzed: false,
+    pendingAction: 0,
+    approvedAction: 0,
   }
 ```
 
@@ -135,7 +141,7 @@ pure def canAnalyzeTab(s: SafariCopilot, by: Actor): bool =
 
 pure def analyzeTab(s: SafariCopilot, by: Actor): Step =
   val ticket = s.analyzeTicket + 1
-  { state: { ...s, analyzing: true, analyzeTicket: ticket }, out: List(AnalyzeTab({ ticket: ticket })) }
+  { state: { ...s, analyzing: true, analyzed: false, analyzeTicket: ticket }, out: List(AnalyzeTab({ ticket: ticket })) }
 
 pure def canFinishAnalysis(s: SafariCopilot, ticket: int, ok: bool, by: Actor): bool =
   by == Phone and s.analyzing and ticket == s.analyzeTicket
@@ -185,6 +191,13 @@ pure def lawSensitivePageNeverCaptured(available: bool, passiveCapture: bool): b
 
 pure def alwaysNoActionOnSensitiveTab(s: SafariCopilot): bool =
   s.sensitiveTab implies (s.pendingAction == 0 and s.approvedAction == 0 and not(s.analyzing))
+
+pure def alwaysAnalysisBelongsToAnEligiblePage(s: SafariCopilot): bool =
+  s.analyzed implies (s.available and s.hasActiveTab and not(s.sensitiveTab) and not(s.analyzing))
+
+pure def stepPageChangeClearsPageState(before: SafariCopilot, via: str, after: SafariCopilot, out: List[Effect]): bool =
+  (via == "syncTab" or (via == "bind" and not(after.available))) implies
+    (not(after.analyzing) and not(after.analyzed) and after.pendingAction == 0 and after.approvedAction == 0)
 
 pure def alwaysCountsNonNegative(s: SafariCopilot): bool =
   s.captured >= 0 and s.executed >= 0 and s.pendingAction >= 0 and s.approvedAction >= 0

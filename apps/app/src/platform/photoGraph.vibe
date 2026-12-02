@@ -405,23 +405,23 @@ const absent = (): PhotoGraphUnread => new PhotoGraphUnread({ cause: "no Photo G
 
 /** On the phone: native `ElizaPhotoGraph` plugin when registered by the host. */
 export const phonePhotoGraph = Layer.sync(PhotoGraph, () => {
-  const present = nativeExtensionAdmitted(native(), registered(pluginName))
-  const called = <A>(run: () => Promise<A>) => present
+  const present = () => nativeExtensionAdmitted(native(), registered(pluginName))
+  const called = <A>(run: () => Promise<A>) => present()
     ? tryPromise({ try: run, catch: (cause) => new PhotoGraphUnread({ cause }) })
     : fail(absent())
-  const scanProgress = present
+  const scanProgress = present()
     ? pluginStream<PhotoGraphScanProgress>((emit) => client().addListener("scanProgress", (raw) => {
       const parsed = decodeScanProgress(raw)
       if (parsed !== undefined) emit(parsed)
     }))
     : Stream.empty
-  const memoryChanged = present
+  const memoryChanged = present()
     ? pluginStream<PhotoGraphMemoryChanged>((emit) => client().addListener("memoryChanged", (raw) => {
       emit(decodeMemoryChanged(raw))
     }))
     : Stream.empty
   return {
-    present,
+    get present() { return present() },
     scanProgress,
     memoryChanged,
     status: (screenshotsOnly = true) => Effect.map(called(() => client().getStatus({ screenshotsOnly })), normalizeStatus),

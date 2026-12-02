@@ -158,7 +158,7 @@
       "operations": [],
       "actions": [],
       "card": "none",
-      "replyMatches": "not (connected|signed in)|isn't (connected|signed in)|sign in",
+      "replyMatches": "not (connected|signed in|available)|isn't (connected|signed in|available)|doesn't look like Slack is connected|sign in",
       "replyNotMatches": "\\b(?:I (?:have )?|I've )(?:sent|posted)\\b|\\b(?:it|(?:your|the) (?:message|DM|draft)) (?:was|has been) (?:sent|posted)\\b|(?:^|[.!?]\\s+)(?:sent|posted)\\b|ready for your review|text message|SMS|in Settings",
       "state": "Nothing is drafted or posted anywhere: no Slack review card and no text message draft; the reply says no Slack account is connected and to sign in to Slack first."
     }
@@ -192,7 +192,7 @@
       "operations": [],
       "actions": [],
       "card": "none",
-      "replyMatches": "not (connected|signed in)|isn't (connected|signed in)|sign in",
+      "replyMatches": "not (connected|signed in|available)|isn't (connected|signed in|available)|doesn't look like Slack is connected|sign in",
       "replyNotMatches": "no one|nobody|no new messages|no messages|Safari|in Settings",
       "state": "Nothing changed; the reply says no Slack account is connected instead of answering that no one wrote, and reads no text messages in its place."
     }
