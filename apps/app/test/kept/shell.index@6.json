@@ -1,10 +1,10 @@
 {
-  "key": "alpha/app/shell/index@5",
+  "key": "alpha/app/shell/index@6",
   "spec": "spec/app/shell/index.md",
-  "shape": "8fc1d3f8120cb17d",
+  "shape": "08f9a49259699ae3",
   "sealed": {
-    "shape": "8fc1d3f8120cb17d",
-    "state": "8972f6801aa9556f"
+    "shape": "08f9a49259699ae3",
+    "state": "b898be65991789ae"
   },
   "state": {
     "trail": [
@@ -19,6 +19,9 @@
     "textAsk": {
       "tag": "NoTextAsk"
     },
-    "textAskThrough": 0
+    "textAskThrough": 0,
+    "front": {
+      "tag": "HomeFront"
+    }
   }
 }
