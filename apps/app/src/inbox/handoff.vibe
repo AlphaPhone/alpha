@@ -5,6 +5,7 @@ import * as Shell from "../../gen/app__shell.effect.vibe"
 import { untimed } from "../runtime/index.vibe"
 import { Letters, acceptable, begin, keepOpenDraft } from "./composer.vibe"
 import { Mail } from "./gmail.vibe"
+import { From } from "../runtime/index.vibe"
 
 const inboxComposeActionName = "INBOX_COMPOSE_EMAIL"
 
@@ -195,7 +196,7 @@ export effect function openEmailDraft(draft: EmailDraftHandoff, account: number)
     const before = letters.words(id)
     const edited = { ...before, to: [...before.to, address] }
     letters.set(id, edited)
-    const added = try exit(composer.send({ type: "addRecipient", now: untimed, draft: id, valid: acceptable(address) }, "Owner", sameDraft))
+    const added = try exit(composer.send({ type: "addRecipient", now: untimed, draft: id, valid: acceptable(address) }, From.owner, sameDraft))
     if (Exit.isFailure(added)) {
       if (letters.words(id) === edited) letters.set(id, before)
       return undefined
@@ -204,7 +205,7 @@ export effect function openEmailDraft(draft: EmailDraftHandoff, account: number)
   const before = letters.words(id)
   const edited = { ...before, subject: draft.subject, text: draft.body }
   letters.set(id, edited)
-  const saved = try exit(composer.send({ type: "write", now: untimed }, "Owner", sameDraft))
+  const saved = try exit(composer.send({ type: "write", now: untimed }, From.owner, sameDraft))
   if (Exit.isFailure(saved)) {
     if (letters.words(id) === edited) letters.set(id, before)
     return undefined

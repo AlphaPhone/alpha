@@ -9,6 +9,7 @@ import { useMachine as useVoice } from "../../gen/app__notes__voice.react.ts";
 import { NoteDevice } from "../platform/index.vibe";
 import type { Alpha } from "../runtime/ui.tsx";
 import { RecordingDisplay, control, levelCount } from "./recording.vibe";
+import { From } from "../runtime/index.vibe";
 
 function elapsed(seconds: number): string {
   if (!Number.isFinite(seconds) || seconds <= 0) return "0:00";
@@ -129,7 +130,7 @@ export function Recording({ runtime }: { readonly runtime: Alpha["runtime"] }) {
     if (button.ownerDocument.activeElement === button.ownerDocument.body) button.focus({ preventScroll: true });
   };
   if (state === undefined) return null;
-  const send = (event: Event) => void recording.send(event, "Owner");
+  const send = (event: Event) => void recording.send(event, From.owner);
   const can = (event: Event) => recording.can(event, "Owner");
   const run = (action: "pause" | "resume" | "stop") => void runtime.runPromise(control(action, state.take));
   const room = {

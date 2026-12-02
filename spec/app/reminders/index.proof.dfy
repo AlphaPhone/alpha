@@ -20,13 +20,11 @@ lemma lawSmartCountsConsistent_ensures(items: seq<ItemEntry>, clock: Clock)
   var pOver := (it: ItemEntry) => isOverdue(it, clock);
   var pToday := (it: ItemEntry) => isToday(it, clock);
   var pSched := (it: ItemEntry) => isScheduled(it);
-  var pFlag := (it: ItemEntry) => isFlagged(it);
   var pAct := (it: ItemEntry) => isActive(it);
   var pComp := (it: ItemEntry) => it.completed;
   ProofLib.FilterImpLength(pOver, pToday, items);
   ProofLib.FilterImpLength(pToday, pSched, items);
   ProofLib.FilterImpLength(pSched, pAct, items);
-  ProofLib.FilterImpLength(pFlag, pAct, items);
   FilterPartition(pAct, pComp, items);
   assert smartCount(items, SmartView.OverdueView, clock) == |ProofLib.Filter(pOver, items)| by {
     ProofLib.FilterSamePredicate((it: ItemEntry) => inSmartView(it, SmartView.OverdueView, clock), pOver, items);
@@ -36,9 +34,6 @@ lemma lawSmartCountsConsistent_ensures(items: seq<ItemEntry>, clock: Clock)
   }
   assert smartCount(items, SmartView.ScheduledView, clock) == |ProofLib.Filter(pSched, items)| by {
     ProofLib.FilterSamePredicate((it: ItemEntry) => inSmartView(it, SmartView.ScheduledView, clock), pSched, items);
-  }
-  assert smartCount(items, SmartView.FlaggedView, clock) == |ProofLib.Filter(pFlag, items)| by {
-    ProofLib.FilterSamePredicate((it: ItemEntry) => inSmartView(it, SmartView.FlaggedView, clock), pFlag, items);
   }
   assert smartCount(items, SmartView.AllView, clock) == |ProofLib.Filter(pAct, items)| by {
     ProofLib.FilterSamePredicate((it: ItemEntry) => inSmartView(it, SmartView.AllView, clock), pAct, items);
@@ -363,35 +358,9 @@ lemma updateItem_ensures(s: Reminders, itemId: int, spec: ItemSpec)
     ItemsUniqueFromCounts(s.items);
     ItemOfMember(s.items, itemId);
     var cur := itemOf(s.items, itemId);
-    var updated := cur.(listId := spec.listId, hasDue := spec.hasDue, dueDay := (if spec.hasDue then spec.dueDay else 0), hasDueTime := spec.hasDueTime, dueMinute := (if spec.hasDueTime then spec.dueMinute else 0), repeat := spec.repeat, priority := spec.priority, flagged := spec.flagged, revision := cur.revision + 1);
+    var updated := cur.(listId := spec.listId, hasDue := spec.hasDue, dueDay := (if spec.hasDue then spec.dueDay else 0), hasDueTime := spec.hasDueTime, dueMinute := (if spec.hasDueTime then spec.dueMinute else 0), repeat := spec.repeat, priority := spec.priority, revision := cur.revision + 1);
     PutItemPreserves(s.items, s.lists, s.nextItemId, updated);
     var after := updateItem(s, itemId, spec).state;
-    ItemsCountsFromUnique(after.items);
-  }
-}
-
-lemma toggleFlag_ensures(s: Reminders, itemId: int)
-  ensures (inv(s) ==> canToggleFlag(s, itemId) ==> alwaysDefaultListExists(toggleFlag(s, itemId).state))
-  ensures (inv(s) ==> canToggleFlag(s, itemId) ==> alwaysEveryItemWellFormed(toggleFlag(s, itemId).state))
-  ensures (inv(s) ==> canToggleFlag(s, itemId) ==> alwaysSelectedItemExists(toggleFlag(s, itemId).state))
-  ensures (inv(s) ==> canToggleFlag(s, itemId) ==> alwaysHiddenExactlyWhileDeleteHeld(toggleFlag(s, itemId).state))
-  ensures (inv(s) ==> canToggleFlag(s, itemId) ==> alwaysActiveCustomListExists(toggleFlag(s, itemId).state))
-  ensures (inv(s) ==> canToggleFlag(s, itemId) ==> stepBackShowsLists(s, "toggleFlag", toggleFlag(s, itemId).state))
-  ensures (inv(s) ==> canToggleFlag(s, itemId) ==> stepLeavesOverview(s, "toggleFlag", toggleFlag(s, itemId).state))
-  ensures (inv(s) ==> canToggleFlag(s, itemId) ==> stepDeleteOnlyOnExpire(s, "toggleFlag", toggleFlag(s, itemId).state, toggleFlag(s, itemId).out))
-  ensures (inv(s) ==> canToggleFlag(s, itemId) ==> stepUndoRestoresExactState(s, "toggleFlag", toggleFlag(s, itemId).state))
-  ensures (inv(s) ==> canToggleFlag(s, itemId) ==> stepDeleteListKeepsItemsValid(s, "toggleFlag", toggleFlag(s, itemId).state))
-  ensures (inv(s) ==> canToggleFlag(s, itemId) ==> stepNoSentWriteAfterRestart(s, "toggleFlag", toggleFlag(s, itemId).state, toggleFlag(s, itemId).out))
-  ensures (inv(s) ==> canToggleFlag(s, itemId) ==> stepRecurringCompleteAdvancesDue(s, "toggleFlag", toggleFlag(s, itemId).state))
-
-{
-  if inv(s) && canToggleFlag(s, itemId) {
-    ItemsUniqueFromCounts(s.items);
-    ItemOfMember(s.items, itemId);
-    var cur := itemOf(s.items, itemId);
-    var updated := cur.(flagged := !cur.flagged, revision := cur.revision + 1);
-    PutItemPreserves(s.items, s.lists, s.nextItemId, updated);
-    var after := toggleFlag(s, itemId).state;
     ItemsCountsFromUnique(after.items);
   }
 }
@@ -727,7 +696,7 @@ lemma takeItem_ensures(s: Reminders, itemId: int, spec: ItemSpec, completed: boo
   if inv(s) && canTakeItem(s, itemId, spec, completed) {
     ItemsUniqueFromCounts(s.items);
     var prior := itemOf(s.items, itemId);
-    var taken := ItemEntry(itemId, spec.listId, spec.hasDue, (if spec.hasDue then spec.dueDay else 0), spec.hasDueTime, (if spec.hasDueTime then spec.dueMinute else 0), spec.repeat, spec.priority, spec.flagged, completed, prior.snoozedUntil, prior.revision + 1);
+    var taken := ItemEntry(itemId, spec.listId, spec.hasDue, (if spec.hasDue then spec.dueDay else 0), spec.hasDueTime, (if spec.hasDueTime then spec.dueMinute else 0), spec.repeat, spec.priority, completed, prior.snoozedUntil, prior.revision + 1);
     var after := takeItem(s, itemId, spec, completed);
     if hasItem(s.items, itemId) {
       ItemOfMember(s.items, itemId);

@@ -450,7 +450,7 @@ effect function opening(target: Target, channel: string): Opened!! {
     }
     const system = try tryPromise(() => systemOf())
     if (target === "AndroidHome") return openedOf(try tryPromise(() => system.openSettings()))
-    const page = target === "WorkflowAlerts" ? "notifications" : pages[target]
+    const page = pages[target]
     return page === undefined ? "NotAtAll" : openedOf(try tryPromise(() => system.openSettingsPage({ page })))
   } catch () => "NotAtAll"
 }

@@ -1,4 +1,4 @@
-// spec/app/slack/index.md, "Android brings the owner back to the Slack surface that opened consent"
+// spec/app/slack/index.md, "Android brings the owner back to the Slack surface that opened consent"; spec/app/slack/index.md, "When Slack hands its sign-in to Slack's own app, the launcher opens the waiting consent again once"
 package ai.alphacompute.alphaphone.slack;
 
 import android.app.Activity;
@@ -41,7 +41,7 @@ public final class AlphaSlackOAuthPlugin extends Plugin {
 
  private sealed interface BrowserLaunch permits AuthTabLaunch, BrowserView {}
  private enum BrowserView implements BrowserLaunch { INSTANCE }
- private record PendingConsent(PluginCall call, Activity owner, String path, String state, BrowserLaunch browser) {}
+ private record PendingConsent(PluginCall call, Activity owner, Uri consent, String path, String state, BrowserLaunch browser, boolean reopened) {}
 
  private static final class AuthTabLaunch implements BrowserLaunch {
   private final WeakReference<AlphaSlackOAuthPlugin> receiver;
@@ -79,6 +79,13 @@ public final class AlphaSlackOAuthPlugin extends Plugin {
  public static Activity deliverReturn(Intent intent) {
   AlphaSlackOAuthPlugin instance = active.get().get();
   return instance == null ? null : instance.consumeView(intent);
+ }
+
+ /** Opens the waiting consent again, once, after Slack handed its sign-in to Slack's own app; false when none waits to be reopened. */
+ @MainThread
+ public static boolean reopenAfterHandoff() {
+  AlphaSlackOAuthPlugin instance = active.get().get();
+  return instance != null && instance.reopen();
  }
 
  static boolean isValidAuthorizeUri(Uri uri, String callbackPath) {
@@ -162,6 +169,18 @@ public final class AlphaSlackOAuthPlugin extends Plugin {
  void launchConsent(PluginCall call, Activity owner, Uri uri, String path) {
   active.set(new WeakReference<>(this));
   rejectPending("Slack authorization superseded");
+  open(call, owner, uri, path, false);
+ }
+
+ private boolean reopen() {
+  PendingConsent attempt = pending;
+  if (attempt == null || attempt.reopened() || attempt.owner().isFinishing() || attempt.owner().isDestroyed()) return false;
+  retirePending();
+  open(attempt.call(), attempt.owner(), attempt.consent(), attempt.path(), true);
+  return true;
+ }
+
+ private void open(PluginCall call, Activity owner, Uri uri, String path, boolean reopened) {
   String state = uri.getQueryParameter("state");
   Intent view = buildAuthBrowserIntent(owner.getPackageManager(), uri);
   String provider = view.getPackage();
@@ -170,7 +189,7 @@ public final class AlphaSlackOAuthPlugin extends Plugin {
    try {
     if (CustomTabsClient.isAuthTabSupported(owner, provider)) {
      launch = new AuthTabLaunch(component, this);
-     pending = new PendingConsent(call, owner, path, state, launch);
+     pending = new PendingConsent(call, owner, uri, path, state, launch, reopened);
      var tab = new AuthTabIntent.Builder().build();
      tab.intent.setPackage(provider);
      tab.launch(launch.launcher, uri, "alphaphone");
@@ -183,7 +202,7 @@ public final class AlphaSlackOAuthPlugin extends Plugin {
     }
    }
   }
-  pending = new PendingConsent(call, owner, path, state, BrowserView.INSTANCE);
+  pending = new PendingConsent(call, owner, uri, path, state, BrowserView.INSTANCE, reopened);
   try {
    owner.startActivity(view);
   } catch (RuntimeException unavailable) {

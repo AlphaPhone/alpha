@@ -1,4 +1,4 @@
-// spec/app/reminders/index.md, "Story: Organize reminders across smart views and custom lists"; spec/app/reminders/index.md, "Story: Create, update, flag, move, complete and delete reminders with Undo"; spec/app/reminders/index.md, "Story: Sync with the resident agent and recover across restarts"
+// spec/app/reminders/index.md, "Story: Organize reminders across smart views and custom lists"; spec/app/reminders/index.md, "Story: Create, update, move, complete and delete reminders with Undo"; spec/app/reminders/index.md, "Story: Sync with the resident agent and recover across restarts"
 import type { ReminderItemRecord, ReminderListColor, ReminderListIcon, ReminderListRecord, ReminderPriority, ReminderRecurrence, RemindersSnapshot } from "@repo/launcher-records"
 import * as KeyValueStore from "effect/persistence/KeyValueStore"
 import * as Reminders from "../../gen/app__reminders.effect.vibe"
@@ -13,7 +13,7 @@ import { Device } from "../platform/index.vibe"
 import { PhoneReminders } from "../platform/index.vibe"
 import { type Outcome, ask, attempted, attemptedWith, isDomainRefreshEvent, isIOS, outcomeOf } from "../platform/index.vibe"
 import { Attempts, fresh } from "../runtime/index.vibe"
-import { type Job, answer, applying, contained, due, filledStore, hearing, reacting, started, stop, together, untimed, withFields, withoutFields } from "../runtime/index.vibe"
+import { type Job, answer, applying, contained, due, fieldsOf, filledStore, hearing, reacting, started, stop, together, untimed, withFields, withoutFields } from "../runtime/index.vibe"
 import { Time } from "../runtime/index.vibe"
 import { buildMachineSyncArgs, reminderAlerts, syncAlertsWithSnapshot } from "./alerts.vibe"
 import { clearPersistedDraft, reminderEditor } from "./editor.vibe"
@@ -22,6 +22,8 @@ import {
   civilDayFromString,
   civilDayNumber,
   formatCivilDate,
+  recurrenceToSpec,
+  reminderRecurrences,
 } from "./recurrence.ts"
 import { numbersKey, pushToHomeAgenda, snapshotKey } from "./snapshot.vibe"
 import {
@@ -39,7 +41,6 @@ import {
   completeReminderOccurrence,
   normalizeSnapshot,
   priorityToSpec,
-  recurrenceToSpec,
   type RemindersStoreApi,
   type RemindersStoreView,
 } from "./store.ts"
@@ -51,7 +52,7 @@ const NumbersSchema = Schema.fromJsonString(Schema.Struct({
 
 const ListColorSchema = Schema.Literals(["accent", "blue", "green", "amber", "rose", "violet"])
 const ListIconSchema = Schema.Literals(["list", "home", "work", "shopping", "heart", "star", "bookmark", "bolt"])
-const RecurrenceSchema = Schema.Literals(["none", "daily", "weekdays", "weekly", "monthly", "yearly"])
+const RecurrenceSchema = Schema.Literals(reminderRecurrences)
 const PrioritySchema = Schema.Literals(["none", "low", "medium", "high"])
 
 const SubtaskSchema = Schema.Struct({
@@ -155,7 +156,6 @@ function buildItemSpec(
   dueMinute: number | null,
   recurrence: ReminderRecurrence,
   priority: ReminderPriority,
-  flagged: boolean,
   now: number,
 ) {
   return {
@@ -166,7 +166,6 @@ function buildItemSpec(
     dueMinute: dueMinute ?? 0,
     repeat: recurrenceToSpec(recurrence),
     priority: priorityToSpec(priority),
-    flagged,
   }
 }
 
@@ -223,7 +222,6 @@ function itemSpecOf(item: ReminderItemRecord, listSpecIds: ReadonlyMap<string, n
     dueMinute: dueDay !== undefined ? (item.dueMinute ?? 0) : 0,
     repeat: dueDay !== undefined ? recurrenceToSpec(item.recurrence) : "NoRepeat",
     priority: priorityToSpec(item.priority),
-    flagged: item.flagged,
   }
 }
 
@@ -231,7 +229,7 @@ function holdsAlready(state: Reminders.Reminders, itemId: number, spec: Reminder
   if (!Reminders.hasItem(state.items, itemId)) return false
   const held = Reminders.itemOf(state.items, itemId)
   return held.listId === spec.listId && held.hasDue === spec.hasDue && held.dueDay === spec.dueDay && held.hasDueTime === spec.hasDueTime
-    && held.dueMinute === spec.dueMinute && held.repeat === spec.repeat && held.priority === spec.priority && held.flagged === spec.flagged
+    && held.dueMinute === spec.dueMinute && held.repeat === spec.repeat && held.priority === spec.priority
     && held.completed === completed
 }
 
@@ -546,8 +544,6 @@ export interface CreateReminderInput {
   readonly alertMinutes?: number | null
   readonly recurrence?: ReminderRecurrence
   readonly priority?: ReminderPriority
-  readonly flagged?: boolean
-  readonly subtasks?: readonly { readonly id: string; readonly title: string; readonly done: boolean }[]
 }
 
 effect function createReminderItemNow(input: CreateReminderInput): (ReminderItemRecord | undefined)!!RemindersEnv {
@@ -567,7 +563,6 @@ effect function createReminderItemNow(input: CreateReminderInput): (ReminderItem
   const dueMinute = dueDate !== null ? (input.dueMinute ?? null) : null
   const recurrence: ReminderRecurrence = dueDate !== null ? (input.recurrence ?? "none") : "none"
   const priority: ReminderPriority = input.priority ?? "none"
-  const flagged = input.flagged ?? false
   const alertMinutes = dueDate !== null ? (input.alertMinutes === undefined ? 0 : input.alertMinutes) : null
   const item: ReminderItemRecord = {
     id: input.id ?? `rem_${fresh()}`,
@@ -579,8 +574,8 @@ effect function createReminderItemNow(input: CreateReminderInput): (ReminderItem
     alertMinutes,
     recurrence,
     priority,
-    flagged,
-    subtasks: (input.subtasks ?? []).map((sub) => ({ ...sub })),
+    flagged: false,
+    subtasks: [],
     completed: false,
     completedAtMs: null,
     snoozedUntilMs: null,
@@ -591,7 +586,7 @@ effect function createReminderItemNow(input: CreateReminderInput): (ReminderItem
     updatedAtMs: now,
   }
   const state = try machine.get()
-  const spec = buildItemSpec(store, listId, dueDate, dueMinute, recurrence, priority, flagged, now)
+  const spec = buildItemSpec(store, listId, dueDate, dueMinute, recurrence, priority, now)
   if (!Reminders.canCreateItem(state, spec)) {
     if (state.items.length >= 200) try say("Reminders holds 200 reminders. Delete one to add another.", true)
     return undefined
@@ -779,8 +774,6 @@ effect function updateReminderItem(id: string, patch: Partial<CreateReminderInpu
     recurrence,
     ...(timingChanged ? { snoozedUntilMs: null, notifiedAtMs: null } : {}),
     priority: patch.priority ?? existing.priority,
-    flagged: patch.flagged ?? existing.flagged,
-    subtasks: patch.subtasks !== undefined ? patch.subtasks.map((sub) => ({ ...sub })) : existing.subtasks,
     revision: existing.revision + 1,
     updatedAtMs: now,
   }
@@ -788,7 +781,7 @@ effect function updateReminderItem(id: string, patch: Partial<CreateReminderInpu
   const store = (try RemindersShelf).store
   const ledger = try RemindersLedger
   const state = try machine.get()
-  const spec = buildItemSpec(store, listId, dueDate, dueMinute, recurrence, updated.priority, updated.flagged, now)
+  const spec = buildItemSpec(store, listId, dueDate, dueMinute, recurrence, updated.priority, now)
   if (!Reminders.canUpdateItem(state, itemSpecId, spec)) return undefined
   const nextAttempt = state.write.id + 1
   ledger.pendingWrites.set(nextAttempt, { kind: "updateItem", item: updated })
@@ -820,8 +813,6 @@ effect function saveReminderDraftNow(): (ReminderItemRecord | undefined)!!(Remin
     alertMinutes: fields.alertMinutes,
     recurrence: fields.recurrence,
     priority: fields.priority,
-    flagged: fields.flagged,
-    subtasks: fields.subtasks,
   }
   const saved = fields.itemId === null ? try createReminderItemNow(payload) : try updateReminderItem(fields.itemId, payload)
   if (saved !== undefined) {
@@ -869,25 +860,6 @@ effect function toggleReminderCompleteNow(id: string, expectedRevision?: number)
 /** Toggle completion of a reminder: recurring items advance to their next date, and a 5s Undo toast is offered. */
 export effect function toggleReminderComplete(id: string, expectedRevision?: number): void!!RemindersEnv {
   return try inTurn(toggleReminderCompleteNow(id, expectedRevision))
-}
-
-effect function toggleReminderFlagNow(id: string): void!!RemindersEnv {
-  const ctx = try prepareItemEdit(id)
-  if (ctx === undefined) return
-  const { current, existing, now, itemSpecId } = ctx
-  const updated: ReminderItemRecord = { ...existing, flagged: !existing.flagged, revision: existing.revision + 1, updatedAtMs: now }
-  const machine = try Reminders.Machine
-  const ledger = try RemindersLedger
-  const state = try machine.get()
-  if (!Reminders.canToggleFlag(state, itemSpecId)) return
-  const nextAttempt = state.write.id + 1
-  ledger.pendingWrites.set(nextAttempt, { kind: "updateItem", item: updated })
-  try commitChange(nextAttempt, { type: "toggleFlag", itemId: itemSpecId }, replaceItemInSnapshot(current, updated, now), now)
-}
-
-/** Toggle the flagged state of a reminder item. */
-export effect function toggleReminderFlag(id: string): void!!RemindersEnv {
-  return try inTurn(toggleReminderFlagNow(id))
 }
 
 effect function deleteReminderItemNow(id: string, expectedRevision?: number): void!!RemindersEnv {
@@ -1121,10 +1093,14 @@ effect function withdrawEndedUndo(): void!!(Reminders.Machine | RemindersLedger 
 const undoToastsEndWithTheirHold = applying(Reminders.Machine, (state) => state.undo, () => withdrawEndedUndo())
 
 // spec/app/platform/index.md, "A state kept in a shape an earlier build wrote is read in today's shape, with what the owner kept in it"
-/** Earlier desks kept their civil day and undo revision, without a write identifier for the held completion. */
+/** Earlier desks kept their civil day, undo revision, flags and Flagged view, without a write identifier for the held completion. */
 function stored(key: string, start = Reminders.initial) {
-  return Layer.provide(Reminders.stored(key, start), filledStore(key, ({ today: _today, undoData, ...kept }) => ({
-    ...kept, undoData: withFields(withoutFields(undoData, ["prevHasDue", "prevRevision"]), { attemptId: Reminders.initial.undoData.attemptId }),
+  return Layer.provide(Reminders.stored(key, start), filledStore(key, ({ today: _today, undoData, items, filter, view, ...kept }) => ({
+    ...kept,
+    items: Array.isArray(items) ? items.map((item: unknown) => withoutFields(item, ["flagged"])) : items,
+    filter: withoutFields(filter, ["flaggedOnly"]),
+    view: fieldsOf(view)?.view === "FlaggedView" ? Reminders.initial.view : view,
+    undoData: withFields(withoutFields(undoData, ["prevHasDue", "prevRevision"]), { attemptId: Reminders.initial.undoData.attemptId }),
   }), Reminders.parseState))
 }
 

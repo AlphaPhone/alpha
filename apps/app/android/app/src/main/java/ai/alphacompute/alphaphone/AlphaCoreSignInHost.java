@@ -2,7 +2,11 @@
 package ai.alphacompute.alphaphone;
 
 import ai.alphacompute.ipc.AlphaIpcContract;
+import ai.eliza.plugins.signin.BrowserSignIn;
 import ai.eliza.plugins.signin.ElizaSignInPlugin;
+import ai.eliza.plugins.signin.GoogleSignIn;
+import ai.eliza.plugins.signin.SignInCustody;
+import ai.eliza.plugins.signin.SignInRegistration;
 import android.content.Context;
 import android.content.Intent;
 import androidx.appcompat.app.AppCompatActivity;
@@ -50,17 +54,15 @@ public final class AlphaCoreSignInHost {
     }
 
     private final Context appContext;
-    private final HeadlessSignInPlugin plugin;
+    private final Object pluginLock = new Object();
+    private volatile HeadlessSignInPlugin plugin;
     private final Map<String, Method> methods;
     private final Set<EventListener> listeners = new CopyOnWriteArraySet<>();
     private final AtomicReference<String> pendingBrowserCaller = new AtomicReference<>();
 
     private AlphaCoreSignInHost(Context context) {
         this.appContext = context.getApplicationContext();
-        PluginConfig config = CapConfig.loadDefault(this.appContext).getPluginConfiguration("ElizaSignIn");
-        this.plugin = new HeadlessSignInPlugin(this.appContext, config, this::handlePluginEvent);
         this.methods = indexPluginMethods(ElizaSignInPlugin.class);
-        this.plugin.load();
     }
 
     /** Returns the process-wide shared sign-in host backed by AlphaCore's {@code ElizaSignIn} configuration. */
@@ -73,6 +75,20 @@ public final class AlphaCoreSignInHost {
         }
     }
 
+    private HeadlessSignInPlugin ensurePlugin() {
+        HeadlessSignInPlugin current = this.plugin;
+        if (current != null) return current;
+        synchronized (pluginLock) {
+            if (this.plugin == null) {
+                PluginConfig config = CapConfig.loadDefault(this.appContext).getPluginConfiguration("ElizaSignIn");
+                HeadlessSignInPlugin created = new HeadlessSignInPlugin(this.appContext, config, this::handlePluginEvent);
+                created.load();
+                this.plugin = created;
+            }
+            return this.plugin;
+        }
+    }
+
     /** Subscribes to live {@code signInSettled} and {@code signInReadinessChanged} events from this host. */
     public AutoCloseable subscribe(EventListener listener) {
         if (listener == null) return () -> {};
@@ -82,7 +98,10 @@ public final class AlphaCoreSignInHost {
 
     /** Notifies the hosted {@link ElizaSignInPlugin} that a foreground sign-in activity resumed. */
     void onHostActivityResume() {
-        plugin.resumeHeadless();
+        HeadlessSignInPlugin current = this.plugin;
+        if (current != null) {
+            current.resumeHeadless();
+        }
     }
 
     /** Dispatches an {@code ElizaSignIn} method asynchronously and settles via {@code resolve} or {@code reject}. */
@@ -99,7 +118,7 @@ public final class AlphaCoreSignInHost {
         }
         Method method = methods.get(methodName);
         if (method == null) {
-            reject.accept("UNIMPLEMENTED", "Unsupported ElizaSignIn method: " + methodName);
+            reject.accept("rejected", "Unsupported ElizaSignIn method: " + methodName);
             return;
         }
         if (BROWSER_METHODS.contains(methodName)
@@ -139,20 +158,20 @@ public final class AlphaCoreSignInHost {
                 if (closeTrampolineOnReject) {
                     AlphaCoreSignInActivity.finishActive();
                 }
-                String resolvedCode = code == null || code.isEmpty() ? "Rejected" : code;
+                String resolvedCode = normalizeWireFailureCode(code, "rejected");
                 String resolvedMessage = message == null || message.isEmpty() ? resolvedCode : message;
                 reject.accept(resolvedCode, resolvedMessage);
             }
         };
         try {
-            method.invoke(plugin, call);
+            method.invoke(ensurePlugin(), call);
         } catch (InvocationTargetException failure) {
             if (closeTrampolineOnReject) AlphaCoreSignInActivity.finishActive();
             Throwable cause = failure.getTargetException();
-            reject.accept("Unavailable", cause == null ? "Sign-in call failed" : String.valueOf(cause.getMessage()));
+            reject.accept("unavailable", cause == null ? "Sign-in call failed" : String.valueOf(cause.getMessage()));
         } catch (IllegalAccessException | RuntimeException failure) {
             if (closeTrampolineOnReject) AlphaCoreSignInActivity.finishActive();
-            reject.accept("Unavailable", failure.getMessage() == null ? "Sign-in call failed" : failure.getMessage());
+            reject.accept("unavailable", failure.getMessage() == null ? "Sign-in call failed" : failure.getMessage());
         }
     }
 
@@ -176,7 +195,7 @@ public final class AlphaCoreSignInHost {
         try {
             return pending.get(timeoutMs, TimeUnit.MILLISECONDS);
         } catch (Exception timedOut) {
-            return errorJson("Unavailable", "Sign-in request timed out");
+            return errorJson("unavailable", "Sign-in request timed out");
         }
     }
 
@@ -222,7 +241,7 @@ public final class AlphaCoreSignInHost {
             out.put("opened", true);
             resolve.accept(out);
         } catch (JSONException | RuntimeException unavailable) {
-            reject.accept("Unavailable", "Sign-in activity unavailable");
+            reject.accept("unavailable", "Sign-in activity unavailable");
         }
     }
 
@@ -234,11 +253,23 @@ public final class AlphaCoreSignInHost {
         };
     }
 
+    /** Normalizes sign-in failure codes to the lowercase wire values expected by {@code @elizaos/os-bridges}. */
+    static String normalizeWireFailureCode(String code, String fallback) {
+        if (code == null || code.isEmpty()) return fallback;
+        return switch (code) {
+            case "cancelled", "busy", "invalid-input", "wrong-code", "expired",
+                "too-many-attempts", "unavailable", "google-unavailable", "wrong-account", "rejected" -> code;
+            case "Unavailable", "SignInUnavailable", "MalformedSignInReply" -> "unavailable";
+            case "Rejected", "UNIMPLEMENTED" -> "rejected";
+            default -> fallback;
+        };
+    }
+
     private static String errorJson(String code, String message) {
         JSONObject out = new JSONObject();
         try {
             out.put("ok", false)
-                .put("error", code == null || code.isEmpty() ? "Rejected" : code)
+                .put("error", normalizeWireFailureCode(code, "rejected"))
                 .put("message", message == null || message.isEmpty() ? "Sign-in failed" : message);
         } catch (JSONException impossible) {
             throw new IllegalStateException(impossible);
@@ -283,6 +314,39 @@ public final class AlphaCoreSignInHost {
 
         @Override public AppCompatActivity getActivity() {
             return AlphaCoreSignInActivity.current();
+        }
+
+        @Override protected GoogleSignIn.Browser browser(SignInRegistration registration, SignInCustody custody) {
+            return new GoogleSignIn.Browser() {
+                private volatile GoogleSignIn.Browser delegate;
+
+                private GoogleSignIn.Browser ensureDelegate() {
+                    GoogleSignIn.Browser current = delegate;
+                    if (current != null) return current;
+                    synchronized (this) {
+                        if (delegate == null) {
+                            delegate = BrowserSignIn.browser(HeadlessSignInPlugin.this, registration, custody);
+                        }
+                        return delegate;
+                    }
+                }
+
+                @Override public void open(
+                    int attempt,
+                    SignInRegistration.Environment environment,
+                    boolean reauthenticate,
+                    GoogleSignIn.Returned returned
+                ) {
+                    ensureDelegate().open(attempt, environment, reauthenticate, returned);
+                }
+
+                @Override public void cancel(int attempt) {
+                    GoogleSignIn.Browser current = delegate;
+                    if (current != null) {
+                        current.cancel(attempt);
+                    }
+                }
+            };
         }
 
         @Override protected void notifyListeners(String eventName, JSObject data, boolean retainUntilConsumed) {

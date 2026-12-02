@@ -1,4 +1,4 @@
-// spec/app/calendar/index.md, "Story: See reminders among my events"; spec/app/reminders/index.md, "Story: Create, update, flag, move, complete and delete reminders with Undo"
+// spec/app/calendar/index.md, "Story: See reminders among my events"; spec/app/reminders/index.md, "Story: Create, update, move, complete and delete reminders with Undo"
 import type { ReminderCompletion, ReminderItemRecord } from "@repo/launcher-records";
 import { Button, CalendarEventMenu, CalendarEventPage, CalendarEventRow, CalendarEventRows, cn } from "@repo/ui";
 import { Effect } from "effect";

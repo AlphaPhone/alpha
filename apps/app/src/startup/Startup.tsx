@@ -21,6 +21,7 @@ import { untimed, type Time } from "../runtime/index.vibe";
 import { StartupDesk, retryAgentConnection } from "./boot.vibe";
 import { pageSide } from "./recovery.vibe";
 import { StartupSignIn, type FirstRun } from "./signIn.vibe";
+import { From } from "../runtime/index.vibe";
 
 const onHomeOf = (shell: Shell | undefined) => shell !== undefined && shell.trail.length === 0;
 
@@ -156,9 +157,9 @@ export function StartupOverlay({
           asHome={isLauncher && side === "HomeSide"}
           switching={recoveryState.switchOn && recoveryState.switch.status === "Loading"}
           switchFailed={recoveryState.switchOn && recoveryState.switch.status === "Failed"}
-          onReload={recovery.can(reloadEv, "Owner") ? () => void recovery.send(reloadEv, "Owner") : undefined}
-          onReloadAnyway={unsaved ? () => void recovery.send(reloadAnywayEv, "Owner") : undefined}
-          onSwitchHome={recovery.can(switchEv, "Owner") ? () => void recovery.send(switchEv, "Owner") : undefined}
+          onReload={recovery.can(reloadEv, "Owner") ? () => void recovery.send(reloadEv, From.owner) : undefined}
+          onReloadAnyway={unsaved ? () => void recovery.send(reloadAnywayEv, From.owner) : undefined}
+          onSwitchHome={recovery.can(switchEv, "Owner") ? () => void recovery.send(switchEv, From.owner) : undefined}
         />
       </>
     );

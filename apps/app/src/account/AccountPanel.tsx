@@ -72,12 +72,24 @@ export function AccountPanel({
   const sesState = session.state;
   const sigState = signIn.state;
   const signedIn = sesState !== undefined && sesState.account > 0 && sesState.known;
+  const signingOut = sesState?.work === "Leaving" || sesState?.work === "Removing";
+  const savingSignIn = sesState?.work === "Holding" || sesState?.work === "Storing";
   const showRenew = useAccountTime(runtime, (now) => sesState !== undefined && renewOffered(sesState, now));
   const troubleText = sesState ? sessionTroubles[sesState.trouble] : undefined;
   const beginEvent = { type: "begin", origin: "ByOwner" } as const;
   const localMode = shelf.aiMode === "local";
   const onIOS = isIOS();
   const iosAiSummary = useIosLiveAiSummary(shelf.aiMode === "cloud" && shelf.providerMode === "CloudAi");
+  const sessionDotStatus = signingOut || savingSignIn ? "busy" : signedIn || localMode ? "ok" : "off";
+  const sessionDotLabel = signingOut
+    ? "Signing out"
+    : savingSignIn
+      ? "Saving sign-in"
+      : signedIn
+        ? "Signed in"
+        : localMode
+          ? "On-device AI"
+          : "Signed out";
 
   return (
     <div className="min-h-[min(65dvh,calc(var(--alpha-viewport-height,100dvh)_-_var(--alpha-safe-top)_-_--spacing(73)))] space-y-3 overflow-y-auto">
@@ -156,11 +168,17 @@ export function AccountPanel({
               <div className="flex items-center justify-between gap-2">
                 <CardTitle>Alpha Cloud session</CardTitle>
                 <StatusDot
-                  status={signedIn || localMode ? "ok" : "off"}
-                  label={signedIn ? "Signed in" : localMode ? "On-device AI" : "Signed out"}
+                  status={sessionDotStatus}
+                  label={sessionDotLabel}
                   showLabel
                 />
               </div>
+              {signingOut || savingSignIn ? (
+                <div className="flex items-center gap-2 text-sm text-muted-foreground" role="status">
+                  <Spinner size="sm" label={signingOut ? "Signing out" : "Saving sign-in"} />
+                  <span>{signingOut ? "Signing out…" : "Saving sign-in…"}</span>
+                </div>
+              ) : null}
               {signedIn && profile.tag !== "SignInRequired" && shelf.identity ? (
                 <p className="text-sm text-muted-foreground">{shelf.identity.email || shelf.identity.phone || shelf.identity.userId}</p>
               ) : localMode ? (
@@ -176,13 +194,13 @@ export function AccountPanel({
                 {!signedIn || showRenew ? (
                   <Button
                     size="sm"
-                    disabled={!signIn.can(beginEvent)}
+                    disabled={!signIn.can(beginEvent) || savingSignIn || signingOut}
                     onClick={() => { void signIn.send(beginEvent); }}
                   >
                     {showRenew ? "Renew sign-in" : "Sign in"}
                   </Button>
                 ) : null}
-                {!signedIn && !localMode ? (
+                {!signedIn && !localMode && !savingSignIn ? (
                   <Button
                     size="sm"
                     variant="secondary"
@@ -231,7 +249,7 @@ export function AccountPanel({
         cancelLabel="Keep signed in"
         destructive
         onConfirm={() => {
-          void session.send({ type: "confirmSignOut", busy: false, now: untimed }).then(() => { onRefresh?.(); });
+          void session.send({ type: "confirmSignOut", busy: false, now: untimed });
         }}
         onCancel={() => { void session.send({ type: "keepSignedIn" }); }}
       >

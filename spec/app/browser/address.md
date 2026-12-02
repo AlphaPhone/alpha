@@ -377,13 +377,13 @@ pure def lawEveryTabHasTheSameHint(p: Page): bool = addressHint(p) == addressHin
 ### The find bar opens over a shown page
 
 On Android, choosing Find with no shown page keeps the menu open and asks
-the owner to load a page. The page keeps its full
-size while the find bar is open, and the phone draws it below Alpha, so the
-find bar is drawn over it with its ring and its shadow. Only Alpha's controls
-drawn over the page are Alpha's to touch: the find bar and the rest of Alpha's
-chrome over the page, such as Ask Alpha's bar, and all of the page while Ask
-Alpha is raised over it. A touch anywhere else on the page reaches the page.
-Once the find bar closes, the phone draws the page above Alpha again.
+the owner to load a page. The phone draws a shown page below Alpha, at its
+full size whether or not the find bar is open, so Ask Alpha's bar is always
+drawn over the page, and the find bar with its ring and its shadow. Only
+Alpha's controls drawn over the page are Alpha's to touch: the find bar and
+the rest of Alpha's chrome over the page, such as Ask Alpha's bar, and all of
+the page while Ask Alpha is raised over it or the menu covers it. A touch
+anywhere else on the page reaches the page.
 
 ```quint
 pure def canOpenFind(p: Page): bool = p.phase == Shown and not(p.finding)

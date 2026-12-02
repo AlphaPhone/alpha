@@ -114,7 +114,7 @@ describe(`More over a new note offers v119's Share, Pin and Delete (spec/app/not
     expect(world.notes.notes.length).toBe(saved);
   });
 
-  it("Pin saves the new note pinned, even one holding only its starting title", async () => {
+  it("Pin saves the new note pinned, an untouched one titled New note", async () => {
     const world = scene();
     const { alpha, runtime } = await newNote(world);
     const beforeRevision = world.notes.revision;
@@ -169,17 +169,18 @@ describe(`More over a new note offers v119's Share, Pin and Delete (spec/app/not
     const copy = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue(undefined);
     try {
       const { alpha, runtime } = await newNote(world);
+      await fill("Title", "Errand");
       await fill("Note", "Pick up the keys");
       await choose("Share");
       await until(alpha, runtime, Editor, (state) => state.showing && !state.fresh && state.note > 0 && !waiting(state));
       await rendered(() => expect(button("Close share")).toBeDefined());
-      expect(world.notes.notes.filter((row) => row.title === "New note").map((row) => row.body.trim())).toEqual(["Pick up the keys"]);
+      expect(world.notes.notes.filter((row) => row.title === "Errand").map((row) => row.body.trim())).toEqual(["Pick up the keys"]);
       await pressOnTop("Copy text");
-      await rendered(() => expect(copy).toHaveBeenCalledWith("New note\n\nPick up the keys"));
+      await rendered(() => expect(copy).toHaveBeenCalledWith("Errand\n\nPick up the keys"));
     } finally { copy.mockRestore(); }
   });
 
-  it("Share over an untouched title-only new note saves it first and opens the share panel", async () => {
+  it("Share over an untouched new note saves it first, titled New note, and opens the share panel", async () => {
     const world = scene();
     const copy = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue(undefined);
     try {

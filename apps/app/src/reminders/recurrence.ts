@@ -1,16 +1,28 @@
 // spec/app/reminders/recurrence.md, "Story: Repeat reminders cleanly across months and leap years"
 import type { ReminderRecurrence } from "@repo/launcher-records";
+import { morningMinute } from "../../gen/app__reminders.ts";
 import { type CivilDate, type Repeat, nextOccurrence, validDate } from "../../gen/app__reminders__recurrence.ts";
 
-/** Wire recurrence rule shared between Reminders UI and the resident agent. */
+/** Every wire recurrence rule, as the Reminders app and the resident agent exchange it, in the order the owner chooses from. */
+export const reminderRecurrences = ["none", "daily", "weekdays", "weekends", "weekly", "biweekly", "monthly", "quarterly", "halfyearly", "yearly"] as const satisfies readonly ReminderRecurrence[];
+
 const wireToSpec: Readonly<Record<ReminderRecurrence, Repeat>> = {
   none: "NoRepeat",
   daily: "Daily",
   weekdays: "Weekdays",
+  weekends: "Weekends",
   weekly: "Weekly",
+  biweekly: "Biweekly",
   monthly: "Monthly",
+  quarterly: "Quarterly",
+  halfyearly: "HalfYearly",
   yearly: "Yearly",
 };
+
+/** The spec's repeat for a wire recurrence rule. @throws {never} */
+export function recurrenceToSpec(recurrence: ReminderRecurrence): Repeat {
+  return wireToSpec[recurrence];
+}
 
 const pad2 = (value: number): string => String(value).padStart(2, "0");
 
@@ -47,11 +59,11 @@ export function civilDayFromString(text: string | null | undefined): number | un
   return Math.floor(Date.UTC(parsed.year, parsed.month - 1, parsed.day) / 86_400_000);
 }
 
-/** Convert a civil date and optional minute-of-day into a local epoch millisecond instant (defaults date-only to 9:00 AM for alert timing). @throws {never} */
+/** Convert a civil date and optional minute-of-day into a local epoch millisecond instant; a date with no time comes due at `morningMinute`. @throws {never} */
 export function dueInstantMs(dueDate: string | null, dueMinute: number | null): number | null {
   const parsed = parseCivilDate(dueDate);
   if (!parsed) return null;
-  const minute = dueMinute ?? 9 * 60;
+  const minute = dueMinute ?? morningMinute;
   return new Date(parsed.year, parsed.month - 1, parsed.day, Math.floor(minute / 60), minute % 60, 0, 0).getTime();
 }
 
@@ -136,7 +148,7 @@ export function formatMinuteOfDay(minute: number): string {
 
 /** Format a minute-of-day as `HH:MM` for time inputs. */
 export function minuteToInputTime(minute: number | null): string {
-  const clamped = minute === null ? 9 * 60 : Math.max(0, Math.min(1439, Math.floor(minute)));
+  const clamped = minute === null ? morningMinute : Math.max(0, Math.min(1439, Math.floor(minute)));
   return `${pad2(Math.floor(clamped / 60))}:${pad2(clamped % 60)}`;
 }
 

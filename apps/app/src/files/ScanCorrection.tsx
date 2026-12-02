@@ -8,6 +8,7 @@ import { useMachine } from "../../gen/app__files__correction.react.ts";
 import type { Resident, Shown } from "../runtime/ui.tsx";
 import { ScanAssets, setScanOutline, type scan } from "./scan.vibe";
 import { scanButton, scanPanel, scanPrimary, scanTitle } from "./scan-dialog.ts";
+import { From } from "../runtime/index.vibe";
 
 type Runtime = Layer.Success<typeof scan> | Resident;
 const names = ["Top left", "Top right", "Bottom right", "Bottom left"];
@@ -45,7 +46,7 @@ export function ScanCorrection({ runtime }: Pick<Shown<Runtime>, "runtime">) {
   };
   const widthDvh = page.width > 0 && page.height > 0 ? 55 * page.width / page.height : 55;
   return (
-    <Dialog open onOpenChange={(open) => { if (!open && canCancel) { setDrag(undefined); void send({ type: "cancel" }, "Owner"); } }}>
+    <Dialog open onOpenChange={(open) => { if (!open && canCancel) { setDrag(undefined); void send({ type: "cancel" }, From.owner); } }}>
       <DialogContent aria-describedby={undefined} closeLabel="Cancel correction" className={cn(scanPanel, "overflow-y-auto")}>
         <DialogTitle className={scanTitle}>Correct page edges</DialogTitle>
         <div className="p-6">
@@ -101,9 +102,9 @@ export function ScanCorrection({ runtime }: Pick<Shown<Runtime>, "runtime">) {
         <div className="flex flex-wrap justify-between gap-2">
           <div className="flex flex-wrap gap-2">
             <Button variant="secondary" className={scanButton} disabled={!canMove} onClick={() => apply({ ...draft, turns: (draft.turns + 1) % 4 })}><RotateCw />Rotate {draft.turns * 90}°</Button>
-            {canRetry && <Button variant="secondary" className={scanButton} onClick={() => void send({ type: "tryAgain" }, "Owner")}>Try again</Button>}
+            {canRetry && <Button variant="secondary" className={scanButton} onClick={() => void send({ type: "tryAgain" }, From.owner)}>Try again</Button>}
           </div>
-          <Button className={scanPrimary} disabled={!can({ type: "useCorrection" }, "Owner") || drag !== undefined} onClick={() => void send({ type: "useCorrection" }, "Owner")}>Apply</Button>
+          <Button className={scanPrimary} disabled={!can({ type: "useCorrection" }, "Owner") || drag !== undefined} onClick={() => void send({ type: "useCorrection" }, From.owner)}>Apply</Button>
         </div>
       </DialogContent>
     </Dialog>

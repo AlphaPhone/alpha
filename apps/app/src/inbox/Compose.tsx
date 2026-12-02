@@ -29,6 +29,7 @@ import { Letters, type Words, acceptable, backFromDraft, choiceOf, mibOf, policy
 import { Mail } from "./gmail.vibe";
 import { MailSignIn } from "./mailbox.vibe";
 import { gmailAuthorizationWindow } from "./authorization.vibe";
+import { From } from "../runtime/index.vibe";
 
 export interface ComposeProps {
   runtime: ManagedRuntime.ManagedRuntime<Writing | Changes | Adding | Incoming | ContactAddresses | Offering | Offers | Letters | Mail | Time | Shell | Telephony | MailSignIn, unknown>;
@@ -123,7 +124,7 @@ export function Compose({ runtime, list }: ComposeProps) {
     if (!can(write, "Owner")) return;
     const before = lettersStore.words(draft);
     lettersStore.set(draft, { ...before, ...next });
-    void send(write, "Owner").then((outcome) => {
+    void send(write, From.owner).then((outcome) => {
       if (Exit.isFailure(outcome)) lettersStore.set(draft, before);
     });
   };
@@ -146,7 +147,7 @@ export function Compose({ runtime, list }: ComposeProps) {
       if (!can(added, "Owner")) return;
       const before = lettersStore.words(draft);
       lettersStore.set(draft, { ...before, [name]: [...words[name], address], pending });
-      void send(added, "Owner").then((outcome) => {
+      void send(added, From.owner).then((outcome) => {
         if (Exit.isFailure(outcome)) lettersStore.set(draft, before);
       });
     },
@@ -155,7 +156,7 @@ export function Compose({ runtime, list }: ComposeProps) {
       if (!can(removed, "Owner")) return;
       const before = lettersStore.words(draft);
       lettersStore.set(draft, { ...before, [name]: words[name].filter((one) => one !== address) });
-      void send(removed, "Owner").then((outcome) => {
+      void send(removed, From.owner).then((outcome) => {
         if (Exit.isFailure(outcome)) lettersStore.set(draft, before);
       });
     },
@@ -193,7 +194,7 @@ export function Compose({ runtime, list }: ComposeProps) {
   // spec/app/inbox/sending.md, "Story: Save my draft to Gmail, or delete it there, knowingly"
   const saving = { type: "prepare", kind: letter.gmail === 0 ? "SaveDraft" : "ReplaceDraft", access, letter, kept: kept && addressed, again: false } as const;
   const lookUp = { type: "lookUp", access } as const;
-  const checkCopy = kept && addressed && can(lookUp, "Owner") ? () => void send(lookUp, "Owner") : undefined;
+  const checkCopy = kept && addressed && can(lookUp, "Owner") ? () => void send(lookUp, From.owner) : undefined;
   const checkSent = { type: "checkSent", draft, access } as const;
   const clash = letter.draft.sync === "Conflicted";
   const copy = clash ? lettersStore.copy(letter.gmail) : undefined;
@@ -214,9 +215,9 @@ export function Compose({ runtime, list }: ComposeProps) {
   const outcomeProps: InboxSendOutcomeProps | undefined = outcomeKind === undefined ? undefined : {
     outcome: outcomeKind,
     checking: checkingSent,
-    onCheckSent: checkingSent || (outcomeKind === "unknown" && can(checkSent, "Owner")) ? () => { if (!checkingSent) void send(checkSent, "Owner"); } : undefined,
-    onSendAgain: outcomeKind !== "sending" && outcomeKind !== "sent" && !checkingSent && ops.can(sendingAgain, "Owner") && !ops.can(sending, "Owner") ? () => void ops.send(sendingAgain, "Owner") : undefined,
-    onDismiss: ops.can(dismissOutcome, "Owner") ? () => void ops.send(dismissOutcome, "Owner") : undefined,
+    onCheckSent: checkingSent || (outcomeKind === "unknown" && can(checkSent, "Owner")) ? () => { if (!checkingSent) void send(checkSent, From.owner); } : undefined,
+    onSendAgain: outcomeKind !== "sending" && outcomeKind !== "sent" && !checkingSent && ops.can(sendingAgain, "Owner") && !ops.can(sending, "Owner") ? () => void ops.send(sendingAgain, From.owner) : undefined,
+    onDismiss: ops.can(dismissOutcome, "Owner") ? () => void ops.send(dismissOutcome, From.owner) : undefined,
   };
   const aside = { type: "setAside" } as const;
   // spec/app/inbox/adding.md, "A file is attached to the draft open only once the picker gives one that fits within the room its account leaves; one too large, unreadable or without room is refused and said so"
@@ -234,15 +235,15 @@ export function Compose({ runtime, list }: ComposeProps) {
     return () => {
       const before = lettersStore.words(draft);
       lettersStore.set(draft, { ...before, files: before.files.filter((_, at) => at !== Number(id)) });
-      void send(event, "Owner").then((outcome) => {
+      void send(event, From.owner).then((outcome) => {
         if (Exit.isFailure(outcome)) lettersStore.set(draft, before);
       });
     };
   };
   const sendAction = ops.can(sending, "Owner")
-    ? () => void ops.send(sending, "Owner")
+    ? () => void ops.send(sending, From.owner)
     : mayHaveGone(letter) && outcomeProps?.onSendAgain === undefined && ops.can(sendingAgain, "Owner")
-      ? () => void ops.send(sendingAgain, "Owner")
+      ? () => void ops.send(sendingAgain, From.owner)
       : undefined;
   return (
     <>
@@ -252,7 +253,7 @@ export function Compose({ runtime, list }: ComposeProps) {
         from={String(letter.account)}
         onFromChange={accounts.length > 1 ? (id) => {
           const event = changeFrom(Number(id));
-          if (can(event, "Owner")) void send(event, "Owner");
+          if (can(event, "Owner")) void send(event, From.owner);
         } : undefined}
         to={line("to")}
         suggestions={contactsOpen ? choices : suggested}
@@ -277,20 +278,20 @@ export function Compose({ runtime, list }: ComposeProps) {
         onTurnOnSending={onTurnOn}
         outcome={outcomeProps}
         storage={ready(state) ? undefined : state.load.status === "Failed" ? "unavailable" : "checking"}
-        onReloadStorage={can({ type: "reload" }, "World") ? () => void send({ type: "reload" }, "World") : undefined}
+        onReloadStorage={can({ type: "reload" }, "World") ? () => void send({ type: "reload" }, From.world) : undefined}
         keeping={keepingOf(state)}
         gmail={gmail}
         clash={clash}
         onRestoreMine={copy?.seen && can({ type: "restoreMine" }, "Owner") ? () => void runtime.runPromise(restoreMyEdits()) : undefined}
         onUseSaved={latest && can(latest, "Owner") ? () => void runtime.runPromise(chooseLatestSavedDraft()) : undefined}
         sent={letter.sent !== 0 ? (letter.sent === letter.revision ? "already" : "earlier") : letter.doubt.attempt === 0 && letter.doubt.revision !== 0 ? "maybe" : "none"}
-        onKeepAgain={can({ type: "keepAgain" }, "World") ? () => void send({ type: "keepAgain" }, "World") : undefined}
+        onKeepAgain={can({ type: "keepAgain" }, "World") ? () => void send({ type: "keepAgain" }, From.world) : undefined}
         onSend={sendAction}
-        onSaveToGmail={ops.can(saving, "Owner") ? () => void ops.send(saving, "Owner") : undefined}
+        onSaveToGmail={ops.can(saving, "Owner") ? () => void ops.send(saving, From.owner) : undefined}
         onCheckCopy={checkCopy}
-        onDeleteGmailCopy={ops.can(deleting, "Owner") ? () => void ops.send(deleting, "Owner") : undefined}
+        onDeleteGmailCopy={ops.can(deleting, "Owner") ? () => void ops.send(deleting, From.owner) : undefined}
         onSetAside={ready(state) && (can(aside, "Owner") || state.pending || state.unkept || state.write.status === "Loading") ? () => void runtime.runPromise(backFromDraft) : undefined}
-        onDiscard={can({ type: "askDiscard" }, "Owner") ? () => void send({ type: "askDiscard" }, "Owner") : undefined}
+        onDiscard={can({ type: "askDiscard" }, "Owner") ? () => void send({ type: "askDiscard" }, From.owner) : undefined}
       />
       <InboxDraftReview
         open={reviewing}
@@ -305,15 +306,15 @@ export function Compose({ runtime, list }: ComposeProps) {
         repeat={ops.state.repeat}
         changed={ops.state.changed}
         confirming={confirming}
-        onConfirm={ops.can(confirm, "Owner") ? () => void ops.send(confirm, "Owner") : undefined}
-        onReviewAgain={ops.can(reviewAgain, "Owner") ? () => void ops.send(reviewAgain, "Owner") : undefined}
-        onCancel={() => { if (ops.can(cancelReview, "Owner")) void ops.send(cancelReview, "Owner"); }}
+        onConfirm={ops.can(confirm, "Owner") ? () => void ops.send(confirm, From.owner) : undefined}
+        onReviewAgain={ops.can(reviewAgain, "Owner") ? () => void ops.send(reviewAgain, From.owner) : undefined}
+        onCancel={() => { if (ops.can(cancelReview, "Owner")) void ops.send(cancelReview, From.owner); }}
       />
       <InboxDiscardDialog
         open={state.discarding}
         gmailCopy={letter.gmail !== 0}
-        onDiscard={() => { if (can(discardDraft, "Owner")) void send(discardDraft, "Owner"); }}
-        onKeep={() => { if (can(keepDraft, "Owner")) void send(keepDraft, "Owner"); }}
+        onDiscard={() => { if (can(discardDraft, "Owner")) void send(discardDraft, From.owner); }}
+        onKeep={() => { if (can(keepDraft, "Owner")) void send(keepDraft, From.owner); }}
       />
     </>
   );
@@ -371,10 +372,10 @@ export function Suggested({ runtime }: { runtime: ComposeProps["runtime"] }) {
   // spec/app/inbox/suggestion.md, "Only the owner puts it in, once, as it was last shown, into the draft as it still is, adding or replacing as the owner chooses; text that does not fit is refused whole and the offer stays"
   const using = (appends: boolean) => {
     const event = { type: "use", revision, appends, fits: fits(before, text, appends) } as const;
-    return can(event, "Owner") ? () => void send(event, "Owner") : undefined;
+    return can(event, "Owner") ? () => void send(event, From.owner) : undefined;
   };
   if (!state.review.showing) {
-    return can(review, "Owner") ? <Button variant="secondary" size="sm" className="m-4 self-start" onClick={() => void send(review, "Owner")}>Review email suggestion</Button> : null;
+    return can(review, "Owner") ? <Button variant="secondary" size="sm" className="m-4 self-start" onClick={() => void send(review, From.owner)}>Review email suggestion</Button> : null;
   }
   return (
     <InboxSuggestionSheet
@@ -387,7 +388,7 @@ export function Suggested({ runtime }: { runtime: ComposeProps["runtime"] }) {
       tooLong={state.blocked}
       onAdd={state.target === "ToDraft" ? using(true) : using(false)}
       onReplace={state.target === "ToDraft" ? using(false) : undefined}
-      onDismiss={() => { if (can({ type: "dismiss" }, "Owner")) void send({ type: "dismiss" }, "Owner"); }}
+      onDismiss={() => { if (can({ type: "dismiss" }, "Owner")) void send({ type: "dismiss" }, From.owner); }}
     />
   );
 }

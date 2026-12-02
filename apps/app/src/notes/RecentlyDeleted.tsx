@@ -9,6 +9,7 @@ import { useTimed } from "../runtime/ui.tsx";
 import { untimed } from "../runtime/index.vibe";
 import { type Collection, numberOf } from "./content.vibe";
 import { titleOf } from "./present.ts";
+import { From } from "../runtime/index.vibe";
 
 let cachedZone = "";
 let cachedDateTime: Intl.DateTimeFormat | undefined;
@@ -36,7 +37,7 @@ export function RecentlyDeleted({ runtime, collection }: { readonly runtime: Alp
   const state = model.state;
   if (!state || (!state.showing && state.question !== "AskFull")) return null;
   const can = (event: Trash.Event) => model.can(event, "Owner");
-  const send = (event: Trash.Event) => void model.send(event, "Owner");
+  const send = (event: Trash.Event) => void model.send(event, From.owner);
   const noteAt = (id: number) => collection.trash.find(({ note }) => numberOf("note", note.id) === id)?.note;
   const selected = state.entries.find(({ id }) => id === state.opened);
   const full = state.question === "AskFull";
@@ -70,7 +71,7 @@ export function RecentlyDeleted({ runtime, collection }: { readonly runtime: Alp
         {state.unsure && <Alert variant="warn">Change unconfirmed</Alert>}
         {recordingNeedsReview && <Alert variant="warn">
           <span>Recording deletion needs review</span>
-          <Button variant="ghost" size="sm" onClick={() => void recovery.send(showRecording, "Owner")}>Review</Button>
+          <Button variant="ghost" size="sm" onClick={() => void recovery.send(showRecording, From.owner)}>Review</Button>
         </Alert>}
         {state.read.status === "Loaded" && state.entries.length === 0 && !recordingNeedsReview ? (
           <EmptyState icon={<Trash2 />} title="No recently deleted notes" />
@@ -109,14 +110,14 @@ export function RecentlyDeleted({ runtime, collection }: { readonly runtime: Alp
       </SheetContent>
     </Sheet>
     <Sheet open={reviewingRecording} onOpenChange={(open) => {
-      if (!open && recovery.can(dismissRecording, "Owner")) void recovery.send(dismissRecording, "Owner");
+      if (!open && recovery.can(dismissRecording, "Owner")) void recovery.send(dismissRecording, From.owner);
     }}>
       <SheetContent title="Delete the recording?" description="Recording deletion unconfirmed"
         actions={<>
           <Button variant="secondary" size="lg" disabled={!recovery.can(keepRecording, "Owner")}
-            onClick={() => void recovery.send(keepRecording, "Owner")}>Keep recording</Button>
+            onClick={() => void recovery.send(keepRecording, From.owner)}>Keep recording</Button>
           <Button size="lg" className={contrast} disabled={!recovery.can(eraseRecording, "Owner")}
-            onClick={() => void recovery.send(eraseRecording, "Owner")}><Trash2 className="size-4.5" /> Delete recording</Button>
+            onClick={() => void recovery.send(eraseRecording, From.owner)}><Trash2 className="size-4.5" /> Delete recording</Button>
         </>} />
     </Sheet>
   </>;

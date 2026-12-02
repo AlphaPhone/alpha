@@ -54,6 +54,7 @@ import { ReminderReview } from "./ReminderReview.tsx";
 import { testMocks } from "../platform/index.vibe";
 import { allows } from "../../gen/kit__permission.ts";
 import { civilDay, dateOf, dayStart, localWallTime, minutesOf, monthStart, readWindow, shiftDays, wallDateTime, wallSpan, weekStart } from "./time.ts";
+import { From } from "../runtime/index.vibe";
 
 export interface CalendarProps {
   /** Provides Calendar's machines and scoped stores, `Calendared` of calendar.vibe. */
@@ -1416,7 +1417,7 @@ export function Proposal({ runtime, className = "mx-4 mb-2", request: bound }: C
       <CalendarNotice
         className={className}
         actions={agent.can(dismiss, "Owner") ? (
-          <CalendarNoticeAction aria-label="Dismiss calendar notice" onClick={() => void agent.send(dismiss, "Owner")}>
+          <CalendarNoticeAction aria-label="Dismiss calendar notice" onClick={() => void agent.send(dismiss, From.owner)}>
             <X aria-hidden />
           </CalendarNoticeAction>
         ) : undefined}
@@ -1454,8 +1455,8 @@ export function Proposal({ runtime, className = "mx-4 mb-2", request: bound }: C
       {a.complete ? null : <p className="text-meta text-muted-foreground">Incomplete change</p>}
       {a.stage === "Sending" || a.stage === "ReadingBack" ? <Spinner size="sm" /> : null}
       <div className="mt-3 flex flex-wrap gap-2">
-        {agent.can(decline, "Owner") ? <button type="button" className={cn(insetFocus, "min-h-11 rounded-full bg-background px-4 py-2 font-semibold")} onClick={() => void agent.send(decline, "Owner")}>Decline</button> : null}
-        {!expired && agent.can(approve, "Owner") ? <button type="button" className={cn(insetFocus, "min-h-11 rounded-full bg-alpha px-4 py-2 font-semibold text-alpha-foreground")} onClick={() => void agent.send(approve, "Owner")}>Approve</button> : null}
+        {agent.can(decline, "Owner") ? <button type="button" className={cn(insetFocus, "min-h-11 rounded-full bg-background px-4 py-2 font-semibold")} onClick={() => void agent.send(decline, From.owner)}>Decline</button> : null}
+        {!expired && agent.can(approve, "Owner") ? <button type="button" className={cn(insetFocus, "min-h-11 rounded-full bg-alpha px-4 py-2 font-semibold text-alpha-foreground")} onClick={() => void agent.send(approve, From.owner)}>Approve</button> : null}
       </div>
     </section>
   );

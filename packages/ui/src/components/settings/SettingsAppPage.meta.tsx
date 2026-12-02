@@ -13,12 +13,7 @@ export const meta: ComponentMeta<SettingsAppPageProps> = {
   examples: {
     "Images unreadable": { read: "failed", onRecover: fn() },
     "Saving images": { saving: true },
-    Workflows: { app: "workflows" },
     Calendar: { app: "calendar", grants: { calendar: "allowed" } },
-    Camera: { app: "camera", grants: { camera: "allowed", microphone: "off" } },
-    Photos: { app: "photos", grants: { photos: "approximate" } },
-    Maps: { app: "maps", grants: { location: "off" } },
-    Notes: { app: "notes", grants: { microphone: "waiting" } },
   },
   play: {
     Default: async ({ canvasElement }: { canvasElement: HTMLElement }) => {
@@ -29,15 +24,10 @@ export const meta: ComponentMeta<SettingsAppPageProps> = {
       await userEvent.click(canvas.getByRole("button", { name: "Google & email" }));
       await expect([onImagesChange.mock.calls, onHandOver.mock.calls]).toEqual([[[true]], [["google-and-email"]]]);
     },
-    Workflows: async ({ canvasElement }: { canvasElement: HTMLElement }) => {
+    Calendar: async ({ canvasElement }: { canvasElement: HTMLElement }) => {
       onAndroid.mockClear();
-      await userEvent.click(within(canvasElement).getByRole("button", { name: /Alerts/ }));
-      await expect(onAndroid.mock.calls).toEqual([[{ target: "workflow-alerts", channel: undefined }]]);
-    },
-    Photos: async ({ canvasElement }: { canvasElement: HTMLElement }) => {
-      onAndroid.mockClear();
-      await userEvent.click(within(canvasElement).getByRole("button", { name: /Photo access/ }));
-      await expect(onAndroid.mock.calls).toEqual([[{ target: "photo-permissions", channel: undefined }]]);
+      await userEvent.click(within(canvasElement).getByRole("button", { name: /Permissions/ }));
+      await expect(onAndroid.mock.calls).toEqual([[{ target: "app-permissions", channel: undefined }]]);
     },
   },
 };

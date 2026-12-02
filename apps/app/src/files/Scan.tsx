@@ -14,6 +14,7 @@ import { ScanCorrection } from "./ScanCorrection.tsx";
 import { ScanSearchable } from "./ScanSearchable.tsx";
 import { ScanAssets, addScanImage, editScanLine, noteContent, reviewCalendarEvent, type scan } from "./scan.vibe";
 import { scanActions, scanButton, scanPanel, scanPrimary, scanQuiet, scanText, scanTitle } from "./scan-dialog.ts";
+import { From } from "../runtime/index.vibe";
 
 type Runtime = Layer.Success<typeof scan> | Resident;
 const pageAction = "rounded-sm [&_svg]:size-5";
@@ -96,7 +97,7 @@ export function Scan({ runtime }: Shown<Runtime>) {
   useSyncExternalStore(assetsShelf.subscribe, assetsShelf.snapshot, assetsShelf.snapshot);
   if (!state?.open) return null;
   const allowed = (event: Event) => can(event, "Owner");
-  const fire = (event: Event) => { if (allowed(event)) void send(event, "Owner"); };
+  const fire = (event: Event) => { if (allowed(event)) void send(event, From.owner); };
   const selected = (image: File, replacing: number, camera: boolean) => {
     void runtime.runPromiseExit(addScanImage(image, replacing, camera));
   };
@@ -177,7 +178,7 @@ export function Scan({ runtime }: Shown<Runtime>) {
                         <Button variant="secondary" size="icon" className={pageAction} aria-label={`Move page ${number} earlier`} disabled={!allowed(earlier)} onClick={() => fire(earlier)}><ArrowUp /></Button>
                         <Button variant="secondary" size="icon" className={pageAction} aria-label={`Move page ${number} later`} disabled={!allowed(later)} onClick={() => fire(later)}><ArrowDown /></Button>
                       </>}
-                      {!busy && replace && correction.can(begin, "Owner") && <Button variant="secondary" size="icon" className={pageAction} aria-label={`Correct page ${number}`} onClick={() => void correction.send(begin, "Owner")}><Crop /></Button>}
+                      {!busy && replace && correction.can(begin, "Owner") && <Button variant="secondary" size="icon" className={pageAction} aria-label={`Correct page ${number}`} onClick={() => void correction.send(begin, From.owner)}><Crop /></Button>}
                       {replace && <PickPage iconOnly capture={false} replacing={image} selected={selected} label={`Replace page ${number}`}><ImagePlus aria-hidden /></PickPage>}
                       {replace && <PickPage iconOnly capture replacing={image} selected={selected} label={`Retake page ${number}`}><Camera aria-hidden /></PickPage>}
                       {!selectedImage && allowed({ type: "remove", image }) && <Button variant="secondary" size="icon" className={pageAction} aria-label={`Remove page ${number}`} onClick={() => fire({ type: "remove", image })}><Trash2 /></Button>}

@@ -12,6 +12,7 @@ import { Agent, Device, type MessagingSlot, type NoticeLinkFor, Vault, agentHttp
 import { type Shelf, createShelf, shelfChanges, started, together } from "../runtime/index.vibe"
 import { followAgentNotices } from "../shell/index.vibe"
 import { builtSurface } from "../surface.ts"
+import { formatSlackTitle } from "./format.ts"
 
 /** What the Slack screen shows: eliza's screen machine, and what the agent answered for it. */
 export interface SlackShown {
@@ -34,6 +35,10 @@ export interface SlackShown {
   readonly unreadIn: Readonly<Record<string, readonly SlackConversationView[]>>
   /** What Home's Slack card shows: the unread conversations of every workspace. */
   readonly card: MessagingHomeCardSnapshot
+}
+
+const emptyWorkspace: Partial<SlackShown> = {
+  conversations: [], more: undefined, matches: [], open: undefined, messages: [], older: undefined, replies: [], people: [], told: undefined,
 }
 
 const nothingShown: SlackShown = {
@@ -159,16 +164,48 @@ function signInOpenings() {
   }
 }
 
+type SignInResult =
+  | { readonly kind: "connected"; readonly account: SlackAccountView }
+  | { readonly kind: "abandoned" }
+  | { readonly kind: "failed"; readonly trouble: string }
+
+function isBrowserClosed(error: unknown): boolean {
+  if (typeof error === "object" && error !== null && "cause" in error && isBrowserClosed(error.cause)) return true
+  if (error instanceof Error && error.message.includes("Slack authorization closed")) return true
+  return String(error).includes("Slack authorization closed")
+}
+
 /** Open and hand back consent only while the phone is waiting for this ticket. */
-effect function signIn(client: SlackAgent, opening: SlackSignInOpening, activeTicket: () => number) {
+effect function signIn(client: SlackAgent, opening: SlackSignInOpening, activeTicket: () => number): SignInResult!! {
   const surface = builtSurface()
   const standalone = surface.mode === "app" && surface.view === "Slack"
-  const started = try client.startSignIn(standalone ? { redirect: "standalone" } : undefined)
-  if (opening.ticket !== activeTicket()) return undefined
+  const started = client.startSignIn(standalone ? { redirect: "standalone" } : undefined) catch () => undefined
+  if (opening.ticket !== activeTicket()) return { kind: "abandoned" }
+  if (started === undefined) return { kind: "failed", trouble: "Slack sign-in did not finish. Try connecting again." }
   opening.browserState = started.state
-  const returned = try authorizeSlack(started.authorizeUrl)
-  if (!slackHandsBack(opening.ticket, activeTicket(), started.state, returned.state, returned.code)) return undefined
-  return try client.finishSignIn(returned.code, returned.state)
+  const returned = authorizeSlack(started.authorizeUrl) catch (cause) => ({ closed: isBrowserClosed(cause) })
+  if (opening.ticket !== activeTicket()) return { kind: "abandoned" }
+  if ("closed" in returned) {
+    return {
+      kind: "failed",
+      trouble: returned.closed
+        ? "Browser closed before Slack returned. If you just signed in to Slack, try connecting again to approve Alpha."
+        : "Slack sign-in did not finish. Try connecting again.",
+    }
+  }
+  if (!slackHandsBack(opening.ticket, activeTicket(), started.state, returned.state, returned.code)) {
+    return {
+      kind: "failed",
+      trouble: returned.state === started.state && returned.error !== ""
+        ? "Slack sign-in was canceled."
+        : "Slack sign-in did not finish. Try connecting again.",
+    }
+  }
+  const account = client.finishSignIn(returned.code, returned.state) catch () => undefined
+  if (opening.ticket !== activeTicket()) return { kind: "abandoned" }
+  return account === undefined
+    ? { kind: "failed", trouble: "Slack sign-in did not finish. Try connecting again." }
+    : { kind: "connected", account }
 }
 
 /** Every conversation with something unread in the workspace `accountId`, page after page, or nothing where a page could not be read. */
@@ -188,7 +225,7 @@ effect function unreadOf(client: SlackAgent, accountId: string): (readonly Slack
 function cardOf(connected: boolean, pages: readonly (readonly SlackConversationView[] | undefined)[]): MessagingHomeCardSnapshot {
   const read = pages.flatMap((page) => page ?? [])
   const rows = read.filter((conversation) => conversation.unread > 0).slice(0, 2).map((conversation) => ({
-    title: conversation.kind === "channel" || conversation.kind === "private" ? `#${conversation.name}` : conversation.title,
+    title: formatSlackTitle(conversation),
     detail: conversation.mentions > 0 ? `${conversation.mentions} mentioned you` : `${conversation.unread} unread`,
   }))
   return {
@@ -200,6 +237,98 @@ function cardOf(connected: boolean, pages: readonly (readonly SlackConversationV
 /** How long a search waits for the owner to stop typing before it asks Slack. */
 const searchPause = "400 millis"
 
+/** Clears stale workspace, conversation, thread or search view data immediately on a screen transition. */
+function transitionPatch(
+  event: SlackScreenEvent,
+  next: SlackScreen,
+  now: SlackShown,
+  channelId: (channel: number) => string | undefined,
+): Partial<SlackShown> {
+  switch (event.type) {
+    case "chooseWorkspace": return emptyWorkspace
+    case "workspaceGone": return next.workspace === 0 ? emptyWorkspace : {}
+    case "openConversation": {
+      const id = channelId(event.channel)
+      return { open: id === undefined ? undefined : now.conversations.find((one) => one.id === id), messages: [], older: undefined, replies: [], told: undefined }
+    }
+    case "closeConversation": return { open: undefined, messages: [], older: undefined, replies: [], told: undefined }
+    case "openThread":
+    case "closeThread": return { replies: [], told: undefined }
+    case "chooseSection": return { matches: [] }
+    case "search": return event.query === "" ? { matches: [] } : {}
+    default: return {}
+  }
+}
+
+interface CarryContext {
+  readonly client: SlackAgent
+  readonly shown: Shelf<SlackShown>
+  readonly channels: ReturnType<typeof numbering>
+  readonly threads: ReturnType<typeof numbering>
+  readonly accountOf: (workspace: number) => string | undefined
+  readonly show: (patch: Partial<SlackShown>) => void!!
+  readonly sent: (event: SlackScreenEvent) => (readonly SlackScreenEffect[])!!
+  readonly carry: (out: readonly SlackScreenEffect[], text?: string, broadcast?: boolean) => void!!
+  readonly reread: () => void!!
+}
+
+effect function carryOne(ctx: CarryContext, fx: SlackScreenEffect, text: string, broadcast: boolean): void!! {
+  const account = ctx.accountOf(fx.workspace)
+  if (account === undefined) return
+  switch (fx.tag) {
+    case "ListSlackConversations": {
+      if (fx.query !== "") try Effect.sleep(searchPause)
+      if (ctx.shown.get().screen.listTicket !== fx.ticket) return
+      const page = ctx.client.conversations(account, sectionNames[fx.section], fx.query) catch () => undefined
+      const found = fx.query === "" ? undefined : ctx.client.search(account, fx.query) catch () => undefined
+      if (ctx.shown.get().screen.listTicket !== fx.ticket) return
+      try ctx.carry(try ctx.sent({ type: "listAnswered", ticket: fx.ticket }))
+      if (page !== undefined) {
+        for (const conversation of page.conversations) ctx.channels.of(conversation.id)
+        try ctx.show({ conversations: page.conversations, more: page.nextCursor })
+      }
+      try ctx.show({ matches: found?.matches ?? [] })
+      return
+    }
+    case "ReadSlackHistory": {
+      const id = ctx.channels.id(fx.channel)
+      if (id === undefined) return
+      const read = ctx.client.history(account, id) catch () => undefined
+      const info = ctx.client.info(account, id) catch () => undefined
+      if (ctx.shown.get().screen.historyTicket !== fx.ticket) return
+      try ctx.show({ messages: read?.messages ?? [], older: read?.nextCursor, open: info ?? ctx.shown.get().conversations.find((conversation) => conversation.id === id), replies: [], told: undefined })
+      try ctx.carry(try ctx.sent({ type: "historyAnswered", ticket: fx.ticket }))
+      return
+    }
+    case "ReadSlackReplies": {
+      const [id, ts] = [ctx.channels.id(fx.channel), ctx.threads.id(fx.thread)]
+      if (id === undefined || ts === undefined) return
+      const read = ctx.client.replies(account, id, ts) catch () => undefined
+      if (ctx.shown.get().screen.repliesTicket !== fx.ticket) return
+      try ctx.show({ replies: read?.messages ?? [] })
+      try ctx.carry(try ctx.sent({ type: "repliesAnswered", ticket: fx.ticket }))
+      return
+    }
+    case "MarkSlackRead": {
+      const id = ctx.channels.id(fx.channel)
+      const newest = newestOf(ctx.shown.get().messages)
+      if (id !== undefined && newest !== undefined) ctx.client.markRead(account, id, newest) catch () => undefined
+      return
+    }
+    case "SendSlackMessage": {
+      const id = ctx.channels.id(fx.channel)
+      const thread = fx.thread === 0 ? undefined : ctx.threads.id(fx.thread)
+      const told: SlackSendOutcome = id === undefined ? { kind: "not_sent", reason: "SLACK_NO_CONVERSATION" }
+        : ctx.client.send(account, { channel: id, text, ...(thread === undefined ? {} : { threadTs: thread, broadcast }) })
+          catch (failure) => failure.status === 0 || failure.status >= 500 ? { kind: "unconfirmed" as const } : { kind: "not_sent" as const, reason: failure.code }
+      try ctx.show({ told })
+      try ctx.carry(try ctx.sent({ type: "sendSettled", attempt: fx.attempt }))
+      try ctx.reread()
+      return
+    }
+  }
+}
+
 const made = effect {
   const screen = try SlackScreenMachine
   const http = Layer.provide(agentHttp, Layer.succeed(Agent, try Agent))
@@ -210,6 +339,7 @@ const made = effect {
   const threads = numbering()
   let seen = 0
   let looked = false
+  let peopleTicket = 0
   const signIns = signInOpenings()
 
   const accountOf = (workspace: number) => workspaces.id(workspace)
@@ -223,18 +353,20 @@ const made = effect {
   effect function sent(event: SlackScreenEvent): readonly SlackScreenEffect[]!! {
     const step = screen.send(event) catch () => undefined
     if (step === undefined) return []
-    try show({ screen: step.state })
+    if (event.type === "chooseWorkspace" || (event.type === "workspaceGone" && step.state.workspace === 0)) peopleTicket += 1
+    try show({ screen: step.state, ...transitionPatch(event, step.state, shown.get(), channels.id) })
     return step.out
   }
 
   // spec/app/home/cards.md, "The Telegram and Slack cards show unread and mention counts with up to two preview rows, marked not up to date when stale, and are not drawn when disconnected or with nothing unread"
   effect function counted(accounts: readonly SlackAccountView[]): void!! {
     const pages = try all(accounts.map<(readonly SlackConversationView[] | undefined)!!>((account) => unreadOf(client, account.accountId)))
+    const held = shown.get().unreadIn
     const unreadIn = Object.fromEntries(accounts.flatMap((account, index) => {
-      const page = pages[index]
+      const page = pages[index] ?? held[account.accountId]
       return page === undefined ? [] : [[account.accountId, page] as const]
     }))
-    try show({ unreadIn: { ...shown.get().unreadIn, ...unreadIn }, card: cardOf(accounts.length > 0, pages) })
+    try show({ unreadIn, card: cardOf(accounts.length > 0, pages) })
   }
 
   effect function reload(): void!! {
@@ -246,6 +378,11 @@ const made = effect {
       try carry(try sent({ type: "workspaceGone", workspace: workspaces.of(gone.accountId) }))
     }
     for (const account of listed.accounts) try carry(try sent({ type: "workspaceShown", workspace: workspaces.of(account.accountId) }))
+    const fallback = listed.accounts[0]
+    if (fallback !== undefined && shown.get().screen.workspace === 0) {
+      const choose: SlackScreenEvent = { type: "chooseWorkspace", workspace: workspaces.of(fallback.accountId) }
+      if (slackScreenEnabled(shown.get().screen, choose)) try carry(try sent(choose))
+    }
     const drafts = client.drafts() catch () => undefined
     if (drafts !== undefined) try show({ drafts })
     try counted(listed.accounts)
@@ -263,65 +400,9 @@ const made = effect {
     if (replies !== undefined && threads.id(shown.get().screen.thread) === thread) try show({ replies: replies.messages })
   }
 
-  effect function carryOne(fx: SlackScreenEffect, text: string, broadcast: boolean): void!! {
-    const account = accountOf(fx.workspace)
-    if (account === undefined) return
-    switch (fx.tag) {
-      case "ListSlackConversations": {
-        if (fx.query !== "") try Effect.sleep(searchPause)
-        if (shown.get().screen.listTicket !== fx.ticket) return
-        const page = client.conversations(account, sectionNames[fx.section], fx.query) catch () => undefined
-        const found = fx.query === "" ? undefined : client.search(account, fx.query) catch () => undefined
-        if (shown.get().screen.listTicket !== fx.ticket) return
-        try carry(try sent({ type: "listAnswered", ticket: fx.ticket }))
-        if (page !== undefined) {
-          for (const conversation of page.conversations) channels.of(conversation.id)
-          try show({ conversations: page.conversations, more: page.nextCursor })
-        }
-        try show({ matches: found?.matches ?? [] })
-        return
-      }
-      case "ReadSlackHistory": {
-        const id = channels.id(fx.channel)
-        if (id === undefined) return
-        const read = client.history(account, id) catch () => undefined
-        const info = client.info(account, id) catch () => undefined
-        if (shown.get().screen.historyTicket !== fx.ticket) return
-        try show({ messages: read?.messages ?? [], older: read?.nextCursor, open: info ?? shown.get().conversations.find((conversation) => conversation.id === id), replies: [], told: undefined })
-        try carry(try sent({ type: "historyAnswered", ticket: fx.ticket }))
-        return
-      }
-      case "ReadSlackReplies": {
-        const [id, ts] = [channels.id(fx.channel), threads.id(fx.thread)]
-        if (id === undefined || ts === undefined) return
-        const read = client.replies(account, id, ts) catch () => undefined
-        if (shown.get().screen.repliesTicket !== fx.ticket) return
-        try show({ replies: read?.messages ?? [] })
-        try carry(try sent({ type: "repliesAnswered", ticket: fx.ticket }))
-        return
-      }
-      case "MarkSlackRead": {
-        const id = channels.id(fx.channel)
-        const newest = newestOf(shown.get().messages)
-        if (id !== undefined && newest !== undefined) client.markRead(account, id, newest) catch () => undefined
-        return
-      }
-      case "SendSlackMessage": {
-        const id = channels.id(fx.channel)
-        const thread = fx.thread === 0 ? undefined : threads.id(fx.thread)
-        const told: SlackSendOutcome = id === undefined ? { kind: "not_sent", reason: "SLACK_NO_CONVERSATION" }
-          : client.send(account, { channel: id, text, ...(thread === undefined ? {} : { threadTs: thread, broadcast }) })
-            catch (failure) => failure.status === 0 || failure.status >= 500 ? { kind: "unconfirmed" as const } : { kind: "not_sent" as const, reason: failure.code }
-        try show({ told })
-        try carry(try sent({ type: "sendSettled", attempt: fx.attempt }))
-        try reread()
-        return
-      }
-    }
-  }
-
   effect function carry(out: readonly SlackScreenEffect[], text = "", broadcast = false): void!! {
-    for (const each of out) try carryOne(each, text, broadcast)
+    const ctx: CarryContext = { client, shown, channels, threads, accountOf, show, sent, carry, reread }
+    for (const each of out) try carryOne(ctx, each, text, broadcast)
   }
 
   // spec/app/slack/index.md, "The phone hands the agent only the return of the sign-in the agent started, and only one that carries a code"
@@ -329,10 +410,14 @@ const made = effect {
     if (shown.get().joining) return
     const mine = signIns.begin()
     try show({ joining: true, trouble: undefined })
-    const account = signIn(client, mine, signIns.activeTicket) catch () => undefined
-    if (mine.ticket !== signIns.activeTicket()) return
-    try show({ joining: false, trouble: account === undefined ? "Slack sign-in did not finish." : undefined })
-    if (account !== undefined) try reload()
+    const outcome = try signIn(client, mine, signIns.activeTicket)
+    if (mine.ticket !== signIns.activeTicket() || outcome.kind === "abandoned") return
+    try show({ joining: false, trouble: outcome.kind === "failed" ? outcome.trouble : undefined })
+    if (outcome.kind === "connected") {
+      try reload()
+      const choose: SlackScreenEvent = { type: "chooseWorkspace", workspace: workspaces.of(outcome.account.accountId) }
+      if (slackScreenEnabled(shown.get().screen, choose)) try carry(try sent(choose))
+    }
   }
 
   // spec/app/slack/index.md, "While Slack is open the phone asks the agent what changed after the newest event it saw, and never goes back"
@@ -364,6 +449,7 @@ const made = effect {
     shown,
     can: (event) => slackScreenEnabled(shown.get().screen, event),
     effect act(event) {
+      if (shown.get().trouble !== undefined) try show({ trouble: undefined })
       if (event.type === "closeConversation") client.front() catch () => undefined
       try carry(try sent(event))
     },
@@ -373,10 +459,11 @@ const made = effect {
     effect stopJoining() {
       if (!shown.get().joining) return
       const state = signIns.retire()
-      try show({ joining: false })
+      try show({ joining: false, trouble: undefined })
       if (state !== undefined) cancelSlackAuthorization(state) catch () => undefined
     },
     effect signOut(accountId) {
+      if (shown.get().trouble !== undefined) try show({ trouble: undefined })
       client.signOut(accountId) catch () => false
       try reload()
     },
@@ -428,15 +515,24 @@ const made = effect {
       })
     },
     effect findPeople(query) {
+      const ticket = ++peopleTicket
       const account = shownAccount()
-      const people = account === undefined || query.trim() === "" ? [] : client.users(account.accountId, query.trim()) catch () => []
+      const trimmed = query.trim()
+      if (account === undefined || trimmed === "") {
+        try show({ people: [] })
+        return
+      }
+      const people = client.users(account.accountId, trimmed) catch () => []
+      if (ticket !== peopleTicket || shownAccount()?.accountId !== account.accountId) return
       try show({ people })
     },
     effect openDirect(user) {
       const account = shownAccount()
       if (account === undefined) return
+      if (shown.get().trouble !== undefined) try show({ trouble: undefined })
       const channel = client.openDirect(account.accountId, user) catch () => undefined
       if (channel === undefined) return
+      peopleTicket += 1
       try show({ people: [] })
       const number = channels.of(channel)
       if (slackScreenEnabled(shown.get().screen, { type: "openConversation", channel: number })) try carry(try sent({ type: "openConversation", channel: number }))
@@ -448,6 +544,10 @@ const made = effect {
       const draft = client.approve(draftId, revised?.revision ?? revision) catch () => undefined
       const settled = draft ?? revised
       if (settled !== undefined) try show({ drafts: shown.get().drafts.map((one) => one.id === settled.id ? settled : one) })
+      if (draft === undefined) {
+        const latest = client.drafts() catch () => undefined
+        if (latest !== undefined) try show({ drafts: latest })
+      }
       try reread()
     },
     effect decline(draftId) {
@@ -534,9 +634,13 @@ const opening = started(effect {
   try followAgentNotices("Slack", (link) => openNotice(desk, link))
 }, "opening Slack notices")
 
-/** Slack's own step back: a thread closes first, then a conversation, then a search. */
+/** Slack's own step back: a pending sign-in cancels first, then a thread closes, then a conversation, then a search. */
 export const slackBack = effect {
   const desk = try SlackDesk
+  if (desk.shown.get().joining) {
+    try desk.stopJoining()
+    return desk.shown.get().accounts.length > 0
+  }
   for (const event of [{ type: "closeThread" }, { type: "closeConversation" }, { type: "search", query: "" }] as const) {
     if (!desk.can(event)) continue
     try desk.act(event)

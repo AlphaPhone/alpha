@@ -13,11 +13,12 @@ import { Device } from "../platform/index.vibe"
 import { NoteDevice, transcriptWindowMs } from "../platform/index.vibe"
 import { NoteStore } from "../platform/index.vibe"
 import { ownerAt } from "../platform/index.vibe"
-import { type Job, answer, following, reacting, run, together } from "../runtime/index.vibe"
+import { type Job, answer, following, reacting, run, together, type SentBy } from "../runtime/index.vibe"
 import { createShelf } from "../runtime/index.vibe"
 import { type VoiceSharePorts, shareVoice } from "./actions.vibe"
 import { NoteContent, audioIdOf, formatChanged, numberOf, savedVoice, transcriptText } from "./content.vibe"
 import { type NotesSelection, type TranscriptSource, notesSelection, savedTranscriptRecord } from "./selection.vibe"
+import { From } from "../runtime/index.vibe"
 
 module web {
   /** A linked page must still be its original HTTP(S) address. @throws {never} */
@@ -39,7 +40,7 @@ module web {
 import { pageOf, visit } from web
 export { pageOf }
 
-const phone: Actor = "Phone"
+const phone = From.phone
 
 type TranscriptLine = { readonly s: "me"; readonly at: number; readonly t: string }
 export type Heard = { readonly note: number; readonly owner: number; readonly revision: number; readonly upTo: number; readonly lines: readonly TranscriptLine[] }
@@ -178,7 +179,7 @@ effect function removed(fx: Extract<Link.Effect, { readonly tag: "Removes" }>): 
   return result
 }
 
-function linkOut(fx: Link.Effect): Job<Link.Event, Agent | Notes | NoteContent | NoteStore, [Actor]> {
+function linkOut(fx: Link.Effect): Job<Link.Event, Agent | Notes | NoteContent | NoteStore, SentBy<Actor>> {
   return match (fx) {
     when { tag: "Visits" }: run("visit", readPage(fx.page), phone);
     when { tag: "Removes" }: answer("remove", removed(fx), { type: "removed", ticket: fx.ticket, ok: false, known: false }, phone);
@@ -219,7 +220,7 @@ effect function askAbout(fx: Extract<Voice.Effect, { readonly tag: "AsksAlpha" }
   if (!Voice.canAskAlpha(voice, "Owner") || voice.owner !== fx.owner || voice.note !== fx.note || voice.opened !== fx.opened ||
     voice.added !== fx.upTo || voice.revision !== fx.revision || voice.revision !== collection.version || note?.id !== selected.id || selected.revision !== String(collection.version - 1) ||
     (savedVoice(note)?.lines.length ?? 0) === 0) return
-  if (Voice.canStopPlaying(voice, "Owner")) try ignore(detail.send({ type: "stopPlaying" }, "Owner"))
+  if (Voice.canStopPlaying(voice, "Owner")) try ignore(detail.send({ type: "stopPlaying" }, From.owner))
   try ignore((try MediaHandoff).offerTranscript({
     owner: voice.owner,
     number: voice.note,
@@ -254,7 +255,7 @@ export effect function generateTranscript(note: number, revision: number, retry:
   if (!current.showing || current.note !== note || current.revision !== revision || current.added !== 0) return
   if (retry) {
     if (!Voice.canRetryTranscription(current, "Owner")) return
-    const moved = voice.send({ type: "retryTranscription" }, "Owner") catch () => undefined
+    const moved = voice.send({ type: "retryTranscription" }, From.owner) catch () => undefined
     if (moved === undefined) return
   }
   const ready = try voice.get()
@@ -263,7 +264,7 @@ export effect function generateTranscript(note: number, revision: number, retry:
   }
 }
 
-function voiceOut(fx: Voice.Effect): Job<Voice.Event, NotesSelection | MediaHandoff | NoteDevice | NoteStore | VoiceReview | VoiceSharePorts, [Actor]> {
+function voiceOut(fx: Voice.Effect): Job<Voice.Event, NotesSelection | MediaHandoff | NoteDevice | NoteStore | VoiceReview | VoiceSharePorts, SentBy<Actor>> {
   if (fx.tag === "Plays") return answer("playback", played(fx), { type: "played", ticket: fx.ticket, ok: false }, phone)
   if (fx.tag === "Halts") return answer("playback", effect { return { type: "halted", ticket: fx.ticket, ok: try (try NoteDevice).halt() } satisfies Voice.Event }, { type: "halted", ticket: fx.ticket, ok: false }, phone)
   if (fx.tag === "Shares") return answer("share voice note", shareVoice(fx), { type: "textShared", ticket: fx.ticket, notice: "ShareUnavailable" }, phone)

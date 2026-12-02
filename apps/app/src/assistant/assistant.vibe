@@ -57,7 +57,7 @@ import { CommsPrompts, commsViewOf } from "../comms/index.vibe"
 import { MailQuestions, reviewedMail, type MailQuestion } from "../inbox/mail-context.vibe"
 import { emailDraftIn, type EmailDraftHandoff } from "../inbox/handoff.vibe"
 import { MessagingBridge, type MessagingBridgeApi, type MessagingPlatform, boundedMessagingContext } from "../messaging/bridge.vibe"
-import { type Job, answer, applying, asides, contained, filledStore, following, reacting, run, started, stream, together, untimed, withFields, withoutFields } from "../runtime/index.vibe"
+import { type Job, answer, applying, asides, contained, fieldsOf, filledStore, following, reacting, run, started, stream, together, untimed, withFields, withoutFields } from "../runtime/index.vibe"
 import { Time } from "../runtime/index.vibe"
 import { type SpokenChatContext, type SpokenChatLease, type TalkTurnGuard, VoiceWords, noteTalkTurn } from "../voice/voice.vibe"
 import { FileContext, documentObservation } from "./file-context.vibe"
@@ -73,6 +73,7 @@ import { withoutTurnTags } from "./words.ts"
 import { type DraftAddress, exchangePhoneDraft, readPhoneDraft } from "./draft-device.vibe"
 import { adoptEarlierDraft } from "./earlier-draft.vibe"
 import { offerRecordingSummary } from "./recording-summary.vibe"
+import { From } from "../runtime/index.vibe"
 
 service Turns {
   readonly controller: TurnController
@@ -1067,7 +1068,7 @@ function posted(ticket: number, told: boolean, context: Conversation.Context): S
       const comms = try Comms.Machine
       const current = (try comms.get()).requests.find((one) => one.about === request.about)
       const sameDraft = contactDraft === undefined || board.snapshot().contactDraft === contactDraft
-      if (sameDraft && current?.request === request.text) try contained(comms.send({ type: "requestSent", about: request.about }, "Owner"), "clearing the accepted request")
+      if (sameDraft && current?.request === request.text) try contained(comms.send({ type: "requestSent", about: request.about }, From.owner), "clearing the accepted request")
       if (contactDraft !== undefined && board.snapshot().contactDraft === contactDraft) board.change({ contactDraft: undefined })
     }
     const finishing = Conversation.canFinish(try conversation.get(), ticket)
@@ -2552,7 +2553,7 @@ export const assistantBack = effect {
     const where = try shell.get()
     if (where.assistant === "Sheet" && canReturnCommsView(where, view)) {
       const fromSameRoute = () => Effect.runSync(shell.get()).route === where.route
-      const returned = try contained(comms.send({ type: "stageReturned" }, "Owner", (state) => {
+      const returned = try contained(comms.send({ type: "stageReturned" }, From.owner, (state) => {
         const entry = state.stage.at(-1)
         return fromSameRoute() && entry?.app === previous.app && entry.subject === previous.subject && entry.key === previous.key
       }), "returning to the earlier communications stage")
@@ -2574,10 +2575,14 @@ export const assistantBack = effect {
 }
 
 // spec/app/platform/index.md, "A state kept in a shape an earlier build wrote is read in today's shape, with what the owner kept in it"
-/** A conversation kept before its context named the section shown: read as at the top. */
+/** Settings pages an earlier build had and this one does not: Apps and the pages of the apps it listed. */
+const removedSections: ReadonlyArray<unknown> = ["Apps", "WorkflowsApp", "CameraApp", "PhotosApp", "MapsApp", "NotesApp"]
+
+/** A conversation kept before its context named the section shown, or while it named a Settings page since removed: read as at the top. */
 function storedConversation(key: string, start = Conversation.initial) {
   const { section } = Conversation.initial.context
-  return Layer.provide(Conversation.stored(key, start), filledStore(key, (kept) => ({ ...kept, context: withFields(kept.context, { section }) }), Conversation.parseState))
+  const current = (context: unknown) => removedSections.includes(fieldsOf(context)?.section) ? withoutFields(context, ["section"]) : context
+  return Layer.provide(Conversation.stored(key, start), filledStore(key, (kept) => ({ ...kept, context: withFields(current(kept.context), { section }) }), Conversation.parseState))
 }
 
 // spec/app/platform/index.md, "A state kept in a shape an earlier build wrote is read in today's shape, with what the owner kept in it"

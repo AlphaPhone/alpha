@@ -33,6 +33,7 @@ import { launcherFirstHeader, launcherInnerHeader, launcherTop } from "../shell/
 import { useMachine as useMemoryGraph } from "../../gen/app__photos__memoryGraph.react.ts";
 import type { memoryGraph } from "./memoryGraph.vibe";
 import { PhotoGraphPanel } from "./PhotoGraphPanel.tsx";
+import { From } from "../runtime/index.vibe";
 
 type PhotosRuntime = Layer.Success<typeof agentPhotos> | Layer.Success<typeof library> | Layer.Success<typeof viewer> | Layer.Success<typeof trash> | Layer.Success<typeof imageScan> | Layer.Success<typeof memoryGraph> | Resident;
 
@@ -238,23 +239,23 @@ function useGridActions({ library, trash, viewer, inTrash, selection, ids, secur
   const { can: libraryCan, send: librarySend } = library;
   const { can: trashCan, send: trashSend } = trash;
   const { can: viewerCan, send: viewerSend } = viewer;
-  const talk = useCallback((event: Event) => { if (libraryCan(event, "Owner")) void librarySend(event, "Owner"); }, [libraryCan, librarySend]);
-  const binTalk = useCallback((event: TrashEvent) => { if (trashCan(event, "Owner")) void trashSend(event, "Owner"); }, [trashCan, trashSend]);
+  const talk = useCallback((event: Event) => { if (libraryCan(event, "Owner")) void librarySend(event, From.owner); }, [libraryCan, librarySend]);
+  const binTalk = useCallback((event: TrashEvent) => { if (trashCan(event, "Owner")) void trashSend(event, From.owner); }, [trashCan, trashSend]);
   const open = useCallback((number: number) => {
     if (selection) {
       if (inTrash) binTalk({ type: "toggle", photo: number }); else talk({ type: "toggle", photo: number });
       return;
     }
     const event = { type: "openItem" as const, photo: number, listed: ids.includes(number), secure, only: [...secureItems], reviewing: false, origin: "LibraryItem" as const };
-    if (viewerCan(event, "Owner")) void viewerSend(event, "Owner");
+    if (viewerCan(event, "Owner")) void viewerSend(event, From.owner);
   }, [selection, inTrash, ids, secure, secureItems, talk, binTalk, viewerCan, viewerSend]);
   const startSelect = useCallback(async (photo: number): Promise<boolean> => {
     if (inTrash) {
-      const sent = await trashSend({ type: "startSelect" }, "Owner");
-      return sent._tag === "Success" && (await trashSend({ type: "toggle", photo }, "Owner"))._tag === "Success";
+      const sent = await trashSend({ type: "startSelect" }, From.owner);
+      return sent._tag === "Success" && (await trashSend({ type: "toggle", photo }, From.owner))._tag === "Success";
     }
-    const sent = await librarySend({ type: "startSelect" }, "Owner");
-    return sent._tag === "Success" && (await librarySend({ type: "toggle", photo }, "Owner"))._tag === "Success";
+    const sent = await librarySend({ type: "startSelect" }, From.owner);
+    return sent._tag === "Success" && (await librarySend({ type: "toggle", photo }, From.owner))._tag === "Success";
   }, [inTrash, trashSend, librarySend]);
   const startWith = useCallback((photo: number) => { void startSelect(photo); }, [startSelect]);
   const more = useCallback(() => inTrash ? binTalk({ type: "loadMore" }) : talk({ type: "loadMore" }), [inTrash, talk, binTalk]);
@@ -327,10 +328,10 @@ export function Photos({ runtime, alpha }: PhotosProps) {
   const select = (photo: number): Promise<boolean> => canStart ? startSelect(photo) : Promise.resolve(false);
   const viewerSelection = async (kind: "add" | "recover" | "delete") => {
     if (!ids.includes(opened) || !viewer.can({ type: "close" }, "Owner")) return;
-    const closed = await viewer.send({ type: "close" }, "Owner");
+    const closed = await viewer.send({ type: "close" }, From.owner);
     if (closed._tag !== "Success" || !await select(opened)) return;
-    if (kind === "add") void library.send({ type: "chooseAlbum" }, "Owner");
-    else void trash.send({ type: kind === "recover" ? "recoverSelected" : "deleteForever" }, "Owner");
+    if (kind === "add") void library.send({ type: "chooseAlbum" }, From.owner);
+    else void trash.send({ type: kind === "recover" ? "recoverSelected" : "deleteForever" }, From.owner);
   };
   const actions: Tool[] = [];
   const menu: Tool[] = [];
@@ -461,8 +462,8 @@ export function Photos({ runtime, alpha }: PhotosProps) {
       </div>
       <ConfirmDialog open={request !== undefined} title={reviewTitle}
         confirmLabel={request?.change === "Share" ? "Share" : "Confirm"} destructive={request?.change === "Trash"}
-        onConfirm={() => { const event = { type: "confirm", revision: state.revision } as const; if (agent.can(event, "Owner")) void agent.send(event, "Owner"); }}
-        onCancel={() => { if (agent.can({ type: "decline" }, "Owner")) void agent.send({ type: "decline" }, "Owner"); }}>
+        onConfirm={() => { const event = { type: "confirm", revision: state.revision } as const; if (agent.can(event, "Owner")) void agent.send(event, From.owner); }}
+        onCancel={() => { if (agent.can({ type: "decline" }, "Owner")) void agent.send({ type: "decline" }, From.owner); }}>
         {request !== undefined && <span className="flex flex-col gap-1">
           <span>{request.items.length} {request.items.length === 1 ? "item" : "items"}</span>
           <span className="max-h-28 overflow-y-auto">{request.items.map((number) => content.rows.get(number)?.item.name ?? "Photo").join(" · ")}</span>

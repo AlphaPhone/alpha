@@ -7,15 +7,17 @@ import type { Actor, Source } from "../../gen/app__notes__note.effect.vibe"
 import { NoteStore } from "../platform/index.vibe"
 import { type Agent } from "../platform/index.vibe"
 import { ownerAt } from "../platform/index.vibe"
-import { fresh } from "../runtime/index.vibe"
+import { fresh, type SentBy } from "../runtime/index.vibe"
 import { type Job, Time, answer, filledStore, reacting, run, started, together, untimed } from "../runtime/index.vibe"
 import { type Collection, type DraftWords, NoteContent, formatOf, fromSaved, hasContent, newWords, numberOf, wordsOf } from "./content.vibe"
+import { From } from "../runtime/index.vibe"
+import type { Sender } from "vibestack/machine"
 
 export type Fields = Pick<DraftWords, "title" | "body" | "items" | "kind" | "pinned">
 
-const phone: Actor = "Phone"
+const phone = From.phone
 
-/** The title a new note starts with: New note, or the next number past every note and deleted note already titled New note or New note and a number, as v119's nextDefaultNoteTitle. */
+/** The title a new note pinned or shared with nothing typed is saved under: New note, or the next number past every note and deleted note already titled New note or New note and a number, as v119's nextDefaultNoteTitle. */
 export function startingTitle(collection: Collection): string {
   const base = "new note"
   let highest = 0
@@ -34,9 +36,14 @@ export function startingTitle(collection: Collection): string {
   return highest > 0 ? `New note ${highest + 1}` : "New note"
 }
 
-/** A new note holding only the title it started with, no words or items, and no pin, that the owner has not asked to share: nothing of it is the owner's, so it is never saved or kept. */
-function startedOnly(draft: DraftWords, collection: Collection, current: Editor.Editor): boolean {
-  return draft.id === "" && draft.pinned !== true && !current.asked && draft.title === startingTitle(collection) && !hasContent({ ...draft, title: "" })
+/** A new note with no title, words or items, and no pin, that the owner has not asked to share: nothing of it is the owner's, so it is never saved or kept. */
+function startedOnly(draft: DraftWords, current: Editor.Editor): boolean {
+  return draft.id === "" && draft.pinned !== true && !current.asked && !hasContent(draft)
+}
+
+/** What a save sends: the draft, or a new note pinned or shared with nothing typed under its starting title. */
+function savedWords(draft: DraftWords, collection: Collection): DraftWords {
+  return draft.id === "" && !hasContent(draft) ? { ...draft, title: startingTitle(collection) } : draft
 }
 
 effect function freshEditor(kind: Fields["kind"], available: boolean, folder: number, covered: boolean) {
@@ -47,8 +54,8 @@ effect function freshEditor(kind: Fields["kind"], available: boolean, folder: nu
   if (owner === "") return
   const active = ownerAt() catch () => ""
   if (active !== owner) return
-  const opened = (editor.send({ type: "newNote", kind, available, folder, covered }, "Owner") catch () => undefined)?.state
-  if (opened !== undefined) try content.showDraft({ ...newWords(owner, opened.made, folder, kind), title: startingTitle(collection) })
+  const opened = (editor.send({ type: "newNote", kind, available, folder, covered }, From.owner) catch () => undefined)?.state
+  if (opened !== undefined) try content.showDraft(newWords(owner, opened.made, folder, kind))
 }
 
 effect function oldEditor() {
@@ -59,7 +66,7 @@ effect function oldEditor() {
   if (owner === "" || (try content.collection()).owner !== owner) return
   const latest = try content.collection()
   const draft = try content.draft()
-  const state = (editor.send({ type: "takeSaved" }, "Owner") catch () => undefined)?.state
+  const state = (editor.send({ type: "takeSaved" }, From.owner) catch () => undefined)?.state
   if (state === undefined) return
   const saved = latest.noteByNumber.get(state.note)
   if (saved !== undefined) try content.showDraft(fromSaved(saved, owner, state.draft.base))
@@ -68,12 +75,15 @@ effect function oldEditor() {
   try ignore(list.send({ type: "storeChanged" }, phone))
 }
 
-effect function saveDraft(by: "Owner" | "Phone") {
+effect function saveDraft(by: Sender<"Owner" | "Phone">) {
   const editor = try Editor.Machine
   const content = try NoteContent
-  const draft = try content.draft()
+  const shown = try content.draft()
   const current = try editor.get()
-  if (draft === undefined || !Editor.canSave(current, by) || !hasContent(draft) || startedOnly(draft, try content.collection(), current)) return
+  if (shown === undefined || !Editor.canSave(current, by) || startedOnly(shown, current)) return
+  const draft = savedWords(shown, try content.collection())
+  if (!hasContent(draft)) return
+  if (draft !== shown) try content.showDraft(draft)
   const ticket = current.ticket + 1
   try content.capture(ticket, draft)
   const sent = editor.send({ type: "save" }, by) catch () => undefined
@@ -111,7 +121,7 @@ const typing = Layer.effect(NoteEditor, effect {
     const current = try editor.get()
     if (!Editor.canEdit(current, "Owner")) return
     const event: Editor.Event = next.kind === current.kind ? { type: "edit" } : { type: "formatNote", kind: next.kind }
-    try ignore(editor.send(event, "Owner"))
+    try ignore(editor.send(event, From.owner))
   }
 
   // spec/app/notes/editor.md, "The owner types, adds or ticks an item, and the phone keeps the draft within a second, and at once when the note closes, Notes is left or Alpha goes to the background"
@@ -126,7 +136,7 @@ const typing = Layer.effect(NoteEditor, effect {
     if (!Editor.canDiscardDraft(current, "Owner") && !Editor.canDropDraft(current, "Owner")) return
     const identity = ownerAt() catch () => ""
     if (identity === "" || numberOf("owner", identity) !== current.owner || !(try read.dropDraft(identity))) return
-    try ignore(editor.send({ type: current.unreadable ? "dropDraft" : "discardDraft" }, "Owner"))
+    try ignore(editor.send({ type: current.unreadable ? "dropDraft" : "discardDraft" }, From.owner))
     try read.showDraft(undefined)
   }
 
@@ -134,12 +144,12 @@ const typing = Layer.effect(NoteEditor, effect {
     const current = try editor.get()
     if (!Editor.canClose(current)) return
     const draft = try read.draft()
-    const untouched = draft !== undefined && startedOnly(draft, try read.collection(), current)
+    const untouched = draft !== undefined && startedOnly(draft, current)
     if (!untouched) {
       try keep()
-      try saveDraft("Owner")
+      try saveDraft(From.owner)
     }
-    const moved = (editor.send({ type: "close" }, "Owner") catch () => undefined)?.state
+    const moved = (editor.send({ type: "close" }, From.owner) catch () => undefined)?.state
     if (moved !== undefined && untouched && Editor.waiting(moved)) try letGo(moved)
     else if (moved !== undefined && !Editor.waiting(moved)) try read.showDraft(undefined)
   }
@@ -157,8 +167,8 @@ const typing = Layer.effect(NoteEditor, effect {
     newNote: (kind: Fields["kind"], available: boolean, folder: number, covered: boolean) => turn.withPermit(freshEditor(kind, available, folder, covered)),
     typed: (fields: Partial<Fields>) => turn.withPermit(typed(fields)),
     syncEdit: (draft: DraftWords) => turn.withPermit(commitEdit(draft)),
-    save: () => turn.withPermit(saveDraft("Owner")),
-    autoSave: () => turn.withPermit(saveDraft("Phone")),
+    save: () => turn.withPermit(saveDraft(From.owner)),
+    autoSave: () => turn.withPermit(saveDraft(From.phone)),
     close: () => turn.withPermit(close()),
     left: () => turn.withPermit(effect {
       try keep()
@@ -178,22 +188,22 @@ const typing = Layer.effect(NoteEditor, effect {
     }),
     takeSaved: () => turn.withPermit(oldEditor()),
     keepMine: () => turn.withPermit(effect {
-      const current = (editor.send({ type: "keepMine" }, "Owner") catch () => undefined)?.state
+      const current = (editor.send({ type: "keepMine" }, From.owner) catch () => undefined)?.state
       const draft = try read.draft()
       if (current === undefined || draft === undefined) return
       const retained = { ...draft, base: current.draft.base }
       try read.showDraft(retained)
       try ignore(read.keepDraft(retained))
-      try saveDraft("Owner")
+      try saveDraft(From.owner)
     }),
     keepAsNew: () => turn.withPermit(effect {
-      const current = (editor.send({ type: "keepAsNew" }, "Owner") catch () => undefined)?.state
+      const current = (editor.send({ type: "keepAsNew" }, From.owner) catch () => undefined)?.state
       const draft = try read.draft()
       if (current === undefined || draft === undefined) return
       const retained = { ...draft, id: "", made: current.made, creation: fresh(), base: 0 }
       try read.showDraft(retained)
       try ignore(read.keepDraft(retained))
-      try saveDraft("Owner")
+      try saveDraft(From.owner)
     }),
     discard: () => turn.withPermit(effect { try letGo(try editor.get()) }),
     pinNew: (pinned: boolean) => turn.withPermit(effect {
@@ -201,32 +211,32 @@ const typing = Layer.effect(NoteEditor, effect {
       const draft = try read.draft()
       if (draft === undefined || !Editor.canPinNew(current, "Owner")) return
       try read.showDraft({ ...draft, pinned })
-      const moved = editor.send({ type: "pinNew" }, "Owner") catch () => undefined
-      if (moved !== undefined) try saveDraft("Owner")
+      const moved = editor.send({ type: "pinNew" }, From.owner) catch () => undefined
+      if (moved !== undefined) try saveDraft(From.owner)
     }),
     shareNew: () => turn.withPermit(effect {
       const current = try editor.get()
       const draft = try read.draft()
       if (draft === undefined || !Editor.canShareNew(current, "Owner")) return
-      try ignore(editor.send({ type: "shareNew" }, "Owner"))
-      try saveDraft("Owner")
+      try ignore(editor.send({ type: "shareNew" }, From.owner))
+      try saveDraft(From.owner)
     }),
     // spec/app/notes/editor.md, "More over a saved note stays offered while an edit waits to be saved or a save is on its way, and its Share and Delete wait for the save to land, as v119's did"
     shareWhenSaved: () => turn.withPermit(effect {
       if (!Editor.canShareWhenSaved(try editor.get(), "Owner")) return
-      try ignore(editor.send({ type: "shareWhenSaved" }, "Owner"))
-      try saveDraft("Owner")
+      try ignore(editor.send({ type: "shareWhenSaved" }, From.owner))
+      try saveDraft(From.owner)
     }),
     deleteWhenSaved: (ready: boolean) => turn.withPermit(effect {
       if (!Editor.canDeleteWhenSaved(try editor.get(), ready, "Owner")) return
-      try ignore(editor.send({ type: "deleteWhenSaved", ready }, "Owner"))
-      try saveDraft("Owner")
+      try ignore(editor.send({ type: "deleteWhenSaved", ready }, From.owner))
+      try saveDraft(From.owner)
     }),
     // spec/app/notes/editor.md, "Pin over a saved note stays offered while an edit waits to be saved or a save is on its way, and waits for the save to land, as v119's did"
     pinWhenSaved: (pinned: boolean) => turn.withPermit(effect {
       if (!Editor.canPinWhenSaved(try editor.get(), pinned, "Owner")) return
-      try ignore(editor.send({ type: "pinWhenSaved", pinned }, "Owner"))
-      try saveDraft("Owner")
+      try ignore(editor.send({ type: "pinWhenSaved", pinned }, From.owner))
+      try saveDraft(From.owner)
     }),
     settled: (initial: DraftWords, id: string, revision: number) => turn.withPermit(effect {
       const current = try read.draft()
@@ -276,12 +286,12 @@ effect function savedRequest(fx: Extract<Editor.Effect, { readonly tag: "Saves" 
   return { type: "saved", ticket, verdict: "Landed", revision, id }
 }
 
-function carry(fx: Editor.Effect): Job<Editor.Event, Editor.Machine | NoteContent | NoteStore | List.Machine | NoteEditor | Agent | Trash.Machine, [Actor]> {
+function carry(fx: Editor.Effect): Job<Editor.Event, Editor.Machine | NoteContent | NoteStore | List.Machine | NoteEditor | Agent | Trash.Machine, SentBy<Actor>> {
   return match (fx) {
     when { tag: "Saves" }: answer(`save ${fx.ticket}`, savedRequest(fx), { type: "saved", ticket: fx.ticket, verdict: "Failed", revision: 0, id: 0 }, phone);
     when { tag: "Deletes" }: run(`delete ${fx.ticket}`, effect {
       const bin = try Trash.Machine
-      const moved = bin.send({ type: "discard", id: fx.note, revision: fx.revision, recording: 0, asked: fx.ticket, now: untimed, storage: true }, "Owner") catch () => undefined
+      const moved = bin.send({ type: "discard", id: fx.note, revision: fx.revision, recording: 0, asked: fx.ticket, now: untimed, storage: true }, From.owner) catch () => undefined
       if (moved === undefined) try ignore((try Editor.Machine).send({ type: "deleted", ticket: fx.ticket, binned: false, told: "WasRefused" }, phone))
     }, phone);
   }
@@ -355,7 +365,7 @@ const pinning = started(effect {
     const pinned = state.pinning === "ToPin"
     const c: List.Change = { ...List.nothing, note: row.id, base: row.revision, op: pinned ? "Pin" : "Unpin" }
     if (row.pinned !== pinned && !List.canChange(listed, c, false, "Owner")) return
-    if (row.pinned !== pinned) try ignore(list.send({ type: "change", c, covered: false }, "Owner"))
+    if (row.pinned !== pinned) try ignore(list.send({ type: "change", c, covered: false }, From.owner))
     try ignore(editor.send({ type: "pinShown" }, phone))
   })
 }, "pin the note the owner asked to pin once its save lands")

@@ -13,6 +13,7 @@ import { NoteStore } from "../platform/index.vibe"
 import { attachmentAuthority } from "./attachments.vibe"
 import { type DraftSeat, Talk } from "./talk.vibe"
 import { replyBlocks } from "./words.ts"
+import { From } from "../runtime/index.vibe"
 
 export interface RecordingSummary {
   readonly source: NoteTranscript
@@ -108,7 +109,7 @@ export effect function saveRecordingSummary(offer: RecordingSummary, text: strin
     const confirmed = kept !== undefined && kept.id === note.id && kept.title === note.title && kept.body === note.body
       && saved.state.revision > Number(offer.source.record.revision) && saved.state.notes.some((one) => one.id === note.id)
       && sameJson(kept.format, format)
-    if (confirmed) try ignore((try Notes).send({ type: "storeChanged" }, "Phone"))
+    if (confirmed) try ignore((try Notes).send({ type: "storeChanged" }, From.phone))
     return { confirmed, known: confirmed }
   } catch (error) => ({ confirmed: false, known: error.known })
   try ignore(offer.machine.send({ type: "noteSaved", ticket: save.ticket, ...result }))

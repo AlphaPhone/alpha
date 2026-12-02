@@ -7,6 +7,8 @@ import { PhoneReminders } from "../platform/index.vibe"
 import { Whole, contained, Time } from "../runtime/index.vibe"
 import { createDeskStore } from "./desk.ts"
 import { type Said, say } from "./toasts.vibe"
+import { From } from "../runtime/index.vibe"
+import type { Sender } from "vibestack/machine"
 
 /** Metadata for a notice-side scheduled reminder. */
 export interface NoticeReminderDetail {
@@ -159,7 +161,7 @@ const noticeRemindersDesk = Layer.sync(NoticeRemindersDesk, () => {
 
 effect function runEffect(
   fx: NoticeReminders.Effect,
-  dispatch: (event: NoticeReminders.Event, by: Actor) => void!!,
+  dispatch: (event: NoticeReminders.Event, by: Sender<Actor>) => void!!,
 ): void!!(NoticeRemindersDesk | PhoneReminders | Toasts.Machine | Said) {
   const desk = try NoticeRemindersDesk
   if (fx.tag === "Listing") {
@@ -168,7 +170,7 @@ effect function runEffect(
       try ignore(say("Couldn't read your reminders", true))
     } else {
       const ok = try desk.performList(fx.ticket)
-      try dispatch({ type: "listed", ticket: fx.ticket, ok }, "Phone")
+      try dispatch({ type: "listed", ticket: fx.ticket, ok }, From.phone)
     }
     return
   }
@@ -176,12 +178,12 @@ effect function runEffect(
   switch (does.act) {
     case "Operate": {
       const outcome = try desk.performOperate(reminder, does.number, does.change, does.at)
-      try dispatch({ type: "answer", number: reminder, attempt: does.number, result: outcome.result, reason: outcome.reason }, "Phone")
+      try dispatch({ type: "answer", number: reminder, attempt: does.number, result: outcome.result, reason: outcome.reason }, From.phone)
       return
     }
     case "ReadBack": {
       const outcome = try desk.performReadBack(reminder, does.number, does.change, does.at)
-      try dispatch({ type: "answer", number: reminder, attempt: does.number, result: outcome.result, reason: outcome.reason }, "Phone")
+      try dispatch({ type: "answer", number: reminder, attempt: does.number, result: outcome.result, reason: outcome.reason }, From.phone)
       return
     }
     case "Withdraw": {
@@ -200,7 +202,7 @@ effect function runEffect(
 export effect function readNoticeReminders(): boolean!!NoticeReminders.Machine {
   const machine = try NoticeReminders.Machine
   if (!NoticeReminders.canRead(try machine.get(), "Phone")) return false
-  return try contained(machine.send({ type: "read" }, "Phone"), "reading notice reminders")
+  return try contained(machine.send({ type: "read" }, From.phone), "reading notice reminders")
 }
 
 // spec/app/notices/reminders.md, "The agent creates a reminder under a new number; while one is unconfirmed or not saved, another needs the owner's explicit choice, and past a few the agent is refused and the owner told until one is saved or discarded"
@@ -222,17 +224,17 @@ export effect function createNoticeReminder(input: {
   const state = try machine.get()
   if (!NoticeReminders.canCreate(state, input.number, input.at, daily, now, input.approval, insisted, input.signedIn, "Agent")) {
     if (NoticeReminders.canRefuseCreate(state, "Agent")) {
-      try ignore(machine.send({ type: "refuseCreate" }, "Agent"))
+      try ignore(machine.send({ type: "refuseCreate" }, From.agent))
     }
     return false
   }
   ;(try NoticeRemindersDesk).register({ number: input.number, title: input.title, body: input.body ?? "" })
   const created = try contained(
-    machine.send({ type: "create", number: input.number, at: input.at, daily, now, approval: input.approval, insisted, signedIn: input.signedIn }, "Agent"),
+    machine.send({ type: "create", number: input.number, at: input.at, daily, now, approval: input.approval, insisted, signedIn: input.signedIn }, From.agent),
     "creating notice reminder",
   )
   if (created && NoticeReminders.canOperate(try machine.get(), input.number, now, "Phone")) {
-    try ignore(machine.send({ type: "operate", number: input.number, now }, "Phone"))
+    try ignore(machine.send({ type: "operate", number: input.number, now }, From.phone))
   }
   return created
 }
@@ -243,7 +245,7 @@ export effect function ringNoticeReminder(number: number, revision: number, noti
   const machine = try NoticeReminders.Machine
   const now = try (try Time).now()
   if (!NoticeReminders.canDue(try machine.get(), number, now, revision, notifications, "Phone")) return false
-  return try contained(machine.send({ type: "due", number, now, revision, notifications }, "Phone"), "ringing notice reminder")
+  return try contained(machine.send({ type: "due", number, now, revision, notifications }, From.phone), "ringing notice reminder")
 }
 
 // spec/app/notices/reminders.md, "The owner's decisions, the phone's ringing, changes made elsewhere and a deletion carried out reach the reminder they name"
@@ -260,11 +262,11 @@ export effect function decideNoticeReminder(input: {
   const now = try (try Time).now()
   if (!NoticeReminders.canDecide(try machine.get(), input.number, input.change, input.seen, input.fresh, input.target, now, input.signedIn, "Owner")) return false
   const ok = try contained(
-    machine.send({ type: "decide", number: input.number, change: input.change, seen: input.seen, fresh: input.fresh, target: input.target, now, signedIn: input.signedIn }, "Owner"),
+    machine.send({ type: "decide", number: input.number, change: input.change, seen: input.seen, fresh: input.fresh, target: input.target, now, signedIn: input.signedIn }, From.owner),
     "deciding notice reminder",
   )
   if (ok && NoticeReminders.canOperate(try machine.get(), input.number, now, "Phone")) {
-    try ignore(machine.send({ type: "operate", number: input.number, now }, "Phone"))
+    try ignore(machine.send({ type: "operate", number: input.number, now }, From.phone))
   }
   return ok
 }
@@ -274,12 +276,12 @@ export effect function decideNoticeReminder(input: {
 export effect function restartAndRecoverNoticeReminders(): void!!NoticeReminders.Machine {
   const machine = try NoticeReminders.Machine
   if (NoticeReminders.canRestart(try machine.get(), "Phone")) {
-    try ignore(machine.send({ type: "restart" }, "Phone"))
+    try ignore(machine.send({ type: "restart" }, From.phone))
   }
   const interrupted = [...(try machine.get()).interrupted]
   for (const number of interrupted) {
     if (NoticeReminders.canRecover(try machine.get(), number, "Phone")) {
-      try ignore(machine.send({ type: "recover", number }, "Phone"))
+      try ignore(machine.send({ type: "recover", number }, From.phone))
     }
   }
 }

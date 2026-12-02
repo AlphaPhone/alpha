@@ -12,6 +12,7 @@ import { Time } from "../runtime/index.vibe"
 import { type Dialer, dialing, grantOf } from "../comms/index.vibe"
 import { Callers } from "../comms/index.vibe"
 import { on, visiting } from "../comms/index.vibe"
+import { From } from "../runtime/index.vibe"
 
 /** What the form holds: a name, numbers, addresses and notes, as the owner typed them. */
 export interface Form {
@@ -287,7 +288,7 @@ effect function handBack(): void!!(Shell | Callers | Comms.Machine) {
   if (staged) {
     const comms = try Comms.Machine
     const onMessages = (state: Comms.Comms) => state.stage.at(-1)?.app === "MessagesApp"
-    if (onMessages(try comms.get())) try contained(comms.send({ type: "stageReturned" }, "Owner", onMessages), "returning the stage to Messages")
+    if (onMessages(try comms.get())) try contained(comms.send({ type: "stageReturned" }, From.owner, onMessages), "returning the stage to Messages")
   }
   const back = staged ? { type: "returnCommsView", previous: "Messages" } as const : { type: "goBack" } as const
   if (try contained(shell.send(back, (where) => where.route === before.route), "handing back to Messages")) try (try Callers).returned(before.route + 1)

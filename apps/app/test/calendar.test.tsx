@@ -37,6 +37,7 @@ import { asleep, button, closeAll, coverLifted, drawn, fill, hardware, later, on
 import { agentEvent, agentRequest } from "./fakes/calendar.ts";
 import { account } from "./fakes/cloud.ts";
 import { type Scene, scene } from "./fakes/scene.ts";
+import * as From from "../src/runtime/senders.auth.vibe";
 
 underAct();
 afterEach(async () => {
@@ -692,12 +693,12 @@ it('Shows the newly verified Google grant when Calendar Settings reopens (spec/a
   const { alpha } = await open(world, only("view:Settings"));
   await drawn(() => alpha.runtime.runPromise(Shell.use((shell) => shell.send({ type: "openView", view: "Settings" }))));
   await until(alpha, alpha.runtime, Settings, (state) => state.page === "Top");
-  await press("Apps");
+  await press("Privacy");
   await press("Calendar");
   await vi.waitFor(() => expect(calendarSettings()?.textContent).toContain("Google CalendarFinish setup"));
 
-  await press("Back to Apps");
-  await until(alpha, alpha.runtime, Settings, (state) => state.page === "Apps");
+  await press("Back to Privacy");
+  await until(alpha, alpha.runtime, Settings, (state) => state.page === "Privacy");
   world.inbox.google = { email: "owner@alpha.test", connection: "google-owner", capabilities: ["google.calendar.read", "google.calendar.write"] };
   await press("Calendar");
   await vi.waitFor(() => expect(calendarSettings()?.textContent).toContain("Google CalendarConnected"));
@@ -1597,7 +1598,7 @@ describe("on a phone", () => {
     };
     /** The owner declines in Calendar the request it holds; Calendar reads nothing again by hand. */
     const declineInCalendar = async () => {
-      await agent.runPromise(Effect.flatMap(Changes, (machine) => Effect.flatMap(machine.get(), (a) => machine.send({ type: "decline", filing: a.filing }, "Owner"))));
+      await agent.runPromise(Effect.flatMap(Changes, (machine) => Effect.flatMap(machine.get(), (a) => machine.send({ type: "decline", filing: a.filing }, From.owner))));
       await until(alpha, agent, Changes, (a) => a.result === "Declined");
     };
     return { alpha, agent, file, request, declineInCalendar, send };
@@ -2046,7 +2047,7 @@ describe("on a phone", () => {
     expect([askedCard(), button("Approve")]).toEqual(["", undefined]);
     const held = await agent.runPromise(Effect.flatMap(Changes, (machine) => machine.get()));
     const other = held.filing + 1;
-    const tried = await agent.runPromise(Effect.exit(Effect.flatMap(Changes, (machine) => machine.send({ type: "approve", filing: other }, "Owner"))));
+    const tried = await agent.runPromise(Effect.exit(Effect.flatMap(Changes, (machine) => machine.send({ type: "approve", filing: other }, From.owner))));
     await drawn(() => {});
     expect([tried._tag, (await agent.runPromise(Effect.flatMap(Changes, (machine) => machine.get()))).stage, world.calendar.writes]).toEqual(["Failure", "Awaiting", []]);
 
@@ -2609,6 +2610,7 @@ describe("the agent on a phone", () => {
 
     world.calendar.acknowledgeFails = true;
     await openPhoneForm("Phone Event One");
+    expect(document.documentElement.hasAttribute("data-alpha-covers-assistant")).toBe(false);
     await saved(2);
     const [first = ""] = world.calendar.creations.keys();
     expect([uuid4.test(first), held()]).toEqual([true, [first]]);

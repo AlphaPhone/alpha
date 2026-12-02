@@ -6,10 +6,11 @@ import { Machine as Notes } from "../../gen/app__notes.effect.vibe"
 import { Machine as Editor } from "../../gen/app__notes__editor.effect.vibe"
 import { Machine as Shell, showing } from "../../gen/app__shell.effect.vibe"
 import { NoteDocuments, type DocumentResult, noteDocuments, type Agent, NoteStore, ownerAt } from "../platform/index.vibe"
-import { Attempts, type Job, answer, following, reacting, run, together } from "../runtime/index.vibe"
+import { Attempts, type Job, answer, following, reacting, run, together, type SentBy } from "../runtime/index.vibe"
 import { NoteContent, numberOf, wordsOf } from "./content.vibe"
+import { From } from "../runtime/index.vibe"
 
-const phone: Actor = "Phone"
+const phone = From.phone
 
 type InHand = { readonly owner: number; readonly visit: number; readonly choice: DocumentResult }
 
@@ -81,7 +82,7 @@ effect function written(fx: Extract<Transfer.Effect, { readonly tag: "Imports" |
   return { ...failed, ok: outcome.status === "exported", known: outcome.status !== "unverified" }
 }
 
-function carry(fx: Transfer.Effect): Job<Transfer.Event, Scope, [Actor]> {
+function carry(fx: Transfer.Effect): Job<Transfer.Event, Scope, SentBy<Actor>> {
   return match (fx) {
     when { tag: "Picks" }: answer("picker", picked(fx), { type: "picked", ticket: fx.ticket, result: "Threw" }, phone);
     when { tag: "Imports" }: answer("import", written(fx), { type: "written", ticket: fx.ticket, ok: false, known: false }, phone);

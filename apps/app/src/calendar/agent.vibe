@@ -6,7 +6,7 @@ import type { Actor, Effect as Out, Event, Result } from "../../gen/app__calenda
 import type * as Notices from "../../gen/app__notices__toasts.effect.vibe"
 import { type Said, say } from "../notices/index.vibe"
 import { Agent, ask, attemptedWith } from "../platform/index.vibe"
-import { type Attempts, type Job, Time, answer, contained, following, reacting, run, started, together } from "../runtime/index.vibe"
+import { type Attempts, type Job, Time, answer, contained, following, reacting, run, started, together, type SentBy } from "../runtime/index.vibe"
 import * as View from "../../gen/app__calendar.effect.vibe"
 import { type AgentCalendar, readsRequestsAgain, refreshes } from "../../gen/app__calendar__agent.ts"
 import { asked } from "./asked.ts"
@@ -16,6 +16,7 @@ import { type Request, complete, decodeRequest } from "./requests.ts"
 import type { Row } from "./shown.ts"
 import { Requests, Shown } from "./stores.vibe"
 import { civilDay, dayStart, feedParams, zone } from "./time.ts"
+import { From } from "../runtime/index.vibe"
 
 const base = "/api/lifeops/calendar"
 
@@ -145,9 +146,9 @@ effect function report(result: Result): void!!(Changes.Machine | Requests | KeyV
   if (words !== undefined) try say(words.message, words.failure)
 }
 
-const world: Actor = "World"
+const world = From.world
 
-function carry(fx: Out): Job<Event, Agent | Time | Requests | Shown | Changes.Machine | KeyValueStore.KeyValueStore | Notices.Machine | Said, [by: Actor]> {
+function carry(fx: Out): Job<Event, Agent | Time | Requests | Shown | Changes.Machine | KeyValueStore.KeyValueStore | Notices.Machine | Said, SentBy<Actor>> {
   return match (fx) {
     when { tag: "Ask", let ticket }: answer("ask", read(ticket), { type: "feedAnswered", ticket, ok: false }, world);
     when { tag: "Send" }: answer(`send ${fx.attempt}`, send(fx), { type: "sent", attempt: fx.attempt, confirmed: false, known: false }, world);
@@ -210,7 +211,7 @@ effect function listRequests(): void!!(Agent | Changes.Machine | KeyValueStore.K
     const mine = reqStore.find(s.filing)
     const now = pending.find((request) => request.id === mine?.id)
     if (now === undefined) {
-      try contained(machine.send({ type: "withdraw" }, "Agent"), "withdrawing a request the agent dropped")
+      try contained(machine.send({ type: "withdraw" }, From.agent), "withdrawing a request the agent dropped")
       return
     }
     try nameSource()
@@ -236,7 +237,7 @@ effect function listRequests(): void!!(Agent | Changes.Machine | KeyValueStore.K
   try contained(machine.send({
     type: "propose", change: oldest.change, reply: oldest.reply, complete: complete(oldest, rows), filing: oldest.filing, id,
     series: oldest.occurrences === "series" || oldest.occurrences === "this_and_following", managed: row?.managed ?? false, revision: revisionOf(oldest, rows),
-  }, "Agent"), "proposing the agent's request")
+  }, From.agent), "proposing the agent's request")
 }
 
 // spec/app/calendar/agent.md, "The card shows in Ask Alpha too, under the reply that filed its request, typed or spoken"
@@ -311,7 +312,7 @@ const reowned = started(effect {
   const reqStore = try Requests
   try Stream.runForEach(Stream.drop(Stream.changes(Stream.map(view.changes, (state) => state.owner)), 1), effect () => {
     const s = try machine.get()
-    if (s.stage === "Awaiting" && reqStore.find(s.filing) === undefined) try contained(machine.send({ type: "withdraw" }, "Agent"), "ending a card whose request a changed owner dropped")
+    if (s.stage === "Awaiting" && reqStore.find(s.filing) === undefined) try contained(machine.send({ type: "withdraw" }, From.agent), "ending a card whose request a changed owner dropped")
     else try listRequests()
   })
 }, "reading the agent's requests again for a changed owner")

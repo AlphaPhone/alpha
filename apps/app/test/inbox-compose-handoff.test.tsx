@@ -17,6 +17,7 @@ import type { Alpha } from "../src/runtime/area.tsx";
 import { untimed } from "../src/runtime/reactor.vibe";
 import { closeAll, drawn, only, open, press, typeInto, underAct, until } from "./alpha.tsx";
 import { scene, type Scene } from "./fakes/scene.ts";
+import * as From from "../src/runtime/senders.auth.vibe";
 
 underAct();
 afterEach(closeAll);
@@ -60,7 +61,7 @@ async function askForEmailDraft(world: Scene, askFirst: boolean, prompt: string,
   const currentPrefs = await alpha.runtime.runPromise(Effect.flatMap(Prefs.Machine, (prefs) => prefs.get()));
   if (currentPrefs.askFirst !== askFirst) {
     await alpha.runtime.runPromise(Effect.flatMap(Prefs.Machine, (prefs) =>
-      prefs.send({ type: "setAskFirst", askFirst, at: untimed }, "Owner")));
+      prefs.send({ type: "setAskFirst", askFirst, at: untimed }, From.owner)));
   }
   if (world.signedIn) {
     await until(alpha, alpha.runtime, Inbox, (state) => state.accounts.status === "Loaded" || state.accounts.status === "Failed");

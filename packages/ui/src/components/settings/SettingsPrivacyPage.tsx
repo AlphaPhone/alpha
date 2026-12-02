@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { Ear, ListChecks, SlidersHorizontal } from "lucide-react";
+import { CalendarDays, Ear, ListChecks, LockKeyhole, Mail, SlidersHorizontal } from "lucide-react";
 import { ListGroup } from "../ListGroup.tsx";
 import { SettingsDeviceSwitch, type SettingsDeviceSwitchProps } from "./SettingsDeviceSwitch.tsx";
 import { SettingsNavRow } from "./SettingsNavRow.tsx";
@@ -46,7 +46,8 @@ export type SettingsPrivacyPageProps = SettingsPlaceProps & {
 
 /**
  * Privacy: what Alpha may access, whether Alpha asks before it acts, what it may share with a chat turn or change,
- * where speech goes, the listener on an Alpha image, and the walkthrough to set up access.
+ * where speech goes, the listener on an Alpha image, the walkthrough to set up access, and Inbox, Calendar and
+ * Password manager, the apps with something of their own to set.
  * @model spec/app/settings/index.md
  */
 export function SettingsPrivacyPage({ onPhone = true, showAccessSetup = true, read, askFirst, saving, recovering, onAskFirstChange, shares = {}, onShareChange, onRecover, onBack, onOpen, onSetUpAccess, onListener, place, onPlace, children }: SettingsPrivacyPageProps) {
@@ -61,6 +62,11 @@ export function SettingsPrivacyPage({ onPhone = true, showAccessSetup = true, re
         <SettingsDeviceSwitch setting="ask-first" read={read} checked={askFirst} saving={saving} recovering={recovering} onChange={onAskFirstChange} onRecover={onRecover} />
         {onPhone ? permissionSwitch("agent-location") : null}
         {permissionSwitch("browser-page")}
+      </ListGroup>
+      <ListGroup>
+        <SettingsNavRow title="Inbox" icon={<Mail />} onOpen={onOpen && (() => onOpen("inbox"))} {...at(3)} />
+        <SettingsNavRow title="Calendar" icon={<CalendarDays />} onOpen={onOpen && (() => onOpen("calendar"))} {...at(4)} />
+        <SettingsNavRow title="Password manager" icon={<LockKeyhole />} onOpen={onOpen && (() => onOpen("passwords"))} {...at(5)} />
       </ListGroup>
       {children}
       {onListener ? (

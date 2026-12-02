@@ -67,10 +67,12 @@ export interface AccountScene {
   disconnectedGrantIds: string[];
   agentConsentCalls: Array<{ readonly gmailChanges: boolean; readonly calendarEdits: boolean }>;
   agentConsentRefused: boolean;
-  agentState: "running" | "stopped" | "failed" | "unavailable";
+  agentState: "running" | "starting" | "stopped" | "failed" | "unavailable";
   agentFailure: "storage" | undefined;
   agentStartFailuresLeft: number;
   agentStopRefused: boolean;
+  holdAgentStop?: Promise<void>;
+  emitSignInSettledOnVerify?: boolean;
   retainedRecords: number;
   archivedRecords: number;
   emitSignInSettled?: (receipt: unknown) => void;
@@ -385,6 +387,7 @@ function accountPlugins(scene: AccountScene): Record<string, Faked> {
       ? { signedIn: true, userId: scene.userId, organizationId: scene.organizationId, credentialId: scene.credentialId, keyExpiresAt: scene.keyExpiresAt }
       : { signedIn: false };
     const startCode = (reauth = false) => {
+      if (googleStarts.length > 0) return Promise.reject(rejection("busy"));
       requestCounter += 1;
       attemptCounter += 1;
       activeAttempts.set(attemptCounter, { secondFactorPending: false, reauth });
@@ -410,7 +413,9 @@ function accountPlugins(scene: AccountScene): Record<string, Faked> {
         }
         return startCode();
       },
-      startGoogle: () => (scene.googleStartFails ? Promise.reject(rejection("browser-unavailable")) : new Promise((answer) => googleStarts.push(answer))),
+      startGoogle: () => (googleStarts.length > 0 ? Promise.reject(rejection("busy"))
+        : scene.googleStartFails ? Promise.reject(rejection("browser-unavailable"))
+        : new Promise((answer) => googleStarts.push(answer))),
       upgradeMailLease: () => Promise.resolve({ request: ++requestCounter, attempt: ++attemptCounter, verdict: "account-confirmed" }),
       cancelMailLeaseUpgrade: () => Promise.resolve({ cancelled: true }),
       reauthenticate: (options) => {
@@ -443,7 +448,11 @@ function accountPlugins(scene: AccountScene): Record<string, Faked> {
             return Promise.resolve({ request: requestCounter, attempt, verdict: "account-confirmed" as const });
           }
           scene.signedIn = true;
-          return Promise.resolve({ request: requestCounter, attempt, verdict: "signed-in-as" as const, credentialId: scene.credentialId, google: "not-requested" as const });
+          const receipt = { request: requestCounter, attempt, verdict: "signed-in-as" as const, credentialId: scene.credentialId, google: "not-requested" as const };
+          if (scene.emitSignInSettledOnVerify) {
+            emit("signInSettled", receipt);
+          }
+          return Promise.resolve(receipt);
         };
         if (method !== undefined || entry.secondFactorPending) {
           if (String(code) !== scene.expectedSecondCode) {
@@ -524,32 +533,48 @@ function accountPlugins(scene: AccountScene): Record<string, Faked> {
 
   const elizaAgentFake = plugin<ElizaAgentPlugin, AgentEvents>((emit) => {
     scene.emitAgentStatus = (status) => emit("status", status);
+    let epoch = 1;
     const currentStatus = (): AgentStatus => {
-      const base = { available: scene.agentState !== "unavailable", epoch: 1, requestBodyLimit: 1_048_576 } as const;
+      const base = { available: scene.agentState !== "unavailable", epoch, requestBodyLimit: 1_048_576 } as const;
       if (scene.agentState === "failed") {
         return { ...base, state: "failed", failure: scene.agentFailure ?? "runtime" };
       }
       if (scene.agentState === "running") return { ...base, state: "running" };
+      if (scene.agentState === "starting") return { ...base, state: "starting" };
       if (scene.agentState === "stopped") return { ...base, state: "stopped" };
       return { ...base, state: "unavailable" };
+    };
+    const launch = async (fails: boolean) => {
+      await Promise.resolve();
+      emit("status", currentStatus());
+      await Promise.resolve();
+      scene.agentState = fails ? "failed" : "running";
+      emit("status", currentStatus());
     };
     return {
       getStatus: () => Promise.resolve(currentStatus()),
       start: () => {
-        if (scene.agentStartFailuresLeft > 0) {
-          scene.agentStartFailuresLeft -= 1;
-          scene.agentState = "failed";
-          return Promise.resolve(currentStatus());
-        }
-        if (scene.agentState === "failed" && scene.agentFailure === "storage") return Promise.resolve(currentStatus());
-        scene.agentState = "running";
-        const now = currentStatus();
-        emit("status", now);
-        return Promise.resolve(now);
+        const answered = currentStatus();
+        if (scene.agentState === "failed" && scene.agentFailure === "storage") return Promise.resolve(answered);
+        const fails = scene.agentStartFailuresLeft > 0;
+        if (fails) scene.agentStartFailuresLeft -= 1;
+        epoch += 1;
+        scene.agentState = "starting";
+        void launch(fails);
+        return Promise.resolve(answered);
       },
       stop: () => {
         const answered = currentStatus();
         if (scene.agentStopRefused) return Promise.resolve(answered);
+        const held = scene.holdAgentStop;
+        scene.holdAgentStop = undefined;
+        if (held !== undefined) {
+          void held.then(() => {
+            scene.agentState = "stopped";
+            emit("status", currentStatus());
+          });
+          return Promise.resolve(answered);
+        }
         scene.agentState = "stopped";
         emit("status", currentStatus());
         return Promise.resolve(answered);
