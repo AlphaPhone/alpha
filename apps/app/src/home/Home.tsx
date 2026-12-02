@@ -17,6 +17,7 @@ import { untimed } from "../runtime/index.vibe";
 import { homeEditFrame, landscapeHomeInput } from "../shell/index.vibe";
 import { feel } from "../shell/index.vibe";
 import { views } from "../shell/views.tsx";
+import { currentSurface, drawnView } from "../surface.ts";
 import { useDayCards } from "./Cards.tsx";
 import { homeFrame } from "./firstFrame.ts";
 import { actOnAddHome, addLayerAt, openAddHome, reconcileAddHome } from "./addHome.vibe";
@@ -42,7 +43,12 @@ type HomeLayers = { readonly inert: boolean; readonly adding?: Layers } | undefi
 const shellAsIs = (shell: Shell | undefined) => shell;
 
 /** Two shells Home draws the same: any two while an app covers Home, which is then hidden and takes no touch, so Home draws again only when an app opens over it or it is left. */
-const bothCovered = (a: Shell | undefined, b: Shell | undefined) => a === b || (a !== undefined && b !== undefined && a.trail.length > 0 && b.trail.length > 0);
+const bothCovered = (a: Shell | undefined, b: Shell | undefined) => {
+  if (a === b) return true;
+  if (a === undefined || b === undefined) return false;
+  const surface = currentSurface();
+  return drawnView(surface, a) !== undefined && drawnView(surface, b) !== undefined;
+};
 
 const layersAtRest = (layers: Layers | undefined): HomeLayers => layers && { inert: pageInert(layers) };
 const layersAdding = (layers: Layers | undefined): HomeLayers => layers && { inert: pageInert(layers), adding: layers };
