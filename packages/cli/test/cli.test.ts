@@ -273,6 +273,121 @@ describe("project CLI", () => {
     }
   });
 
+  test('An enrolled Pixel signer accepts a different product SDK and receives keys only after its guest is ready (spec/app/image/index.md, "Story: Sign Alpha\'s releases with one key"; spec/release/os.md, "Story: Sign a preserving OS update")', () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "pixel-signing-host-"));
+    try {
+      const aosp = path.join(root, "apps/app/aosp");
+      const bin = path.join(root, "bin");
+      fs.mkdirSync(aosp, { recursive: true });
+      fs.mkdirSync(bin);
+      for (const file of ["pixel10a.json", "pixel10a-release.json", "pixel10a-ota-channel.json", "signing"]) {
+        fs.cpSync(path.join(templateRoot, "apps/app/aosp", file), path.join(aosp, file), { recursive: true });
+      }
+      const git = (...args: string[]) => execFileSync("git", ["-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false",
+        "-c", "user.name=Pixel fixture", "-c", "user.email=pixel@example.invalid", ...args], { cwd: root, encoding: "utf8" }).trim();
+      const commit = (message: string) => {
+        git("add", "apps", "eliza.lock.json");
+        git("commit", "--quiet", "-m", message);
+        return git("rev-parse", "HEAD");
+      };
+      git("init", "--quiet");
+      fs.writeFileSync(path.join(root, "eliza.lock.json"), JSON.stringify({ commit: "a".repeat(40) }));
+      const lab = path.join(aosp, "pixel10a-qualification.json");
+      fs.writeFileSync(lab, JSON.stringify({ url: "https://enrolled.example.invalid/" }));
+      const tool = commit("Enrolled signer");
+      const productSdk = "b".repeat(40);
+      fs.writeFileSync(path.join(root, "eliza.lock.json"), JSON.stringify({ commit: productSdk }));
+      const signerFile = path.join(aosp, "signing/release-signer.json");
+      const signer = JSON.parse(fs.readFileSync(signerFile, "utf8")) as { readonly signerSha256: string };
+      fs.writeFileSync(signerFile, JSON.stringify({ ...signer, lastRelease: { versionCode: 1400 } }));
+      const product = commit("Product SDK and recorded launcher floor");
+      fs.writeFileSync(path.join(aosp, "signing/release-signer.json"), JSON.stringify({ signerSha256: "c".repeat(64) }));
+      const otherKey = commit("Different release certificate");
+      git("switch", "--quiet", "--detach", product);
+      fs.writeFileSync(path.join(aosp, "pixel10a-ota-channel.json"), "{}");
+      const otherChannel = commit("Different OTA policy");
+      git("switch", "--quiet", "--detach", product);
+      fs.writeFileSync(lab, JSON.stringify({ url: "https://other.example.invalid/" }));
+      const otherLab = commit("Different qualification feed");
+      git("switch", "--quiet", "--detach", tool);
+      const vm = path.join(templateRoot, ".github/actions/pixel-vm");
+      const env = {
+        ...process.env, PATH: bin + path.delimiter + process.env.PATH, RUNNER_TEMP: root, GITHUB_ENV: path.join(root, "env"),
+        PIXEL_RELEASE_IMAGE: "https://www.googleapis.com/compute/v1/projects/alpha-aosp-lab-20261024/global/images/alpha-pixel-signer-" + tool,
+        PIXEL_RELEASE_IMAGE_ID: "102", BUILDER_IMAGE_ID: "101", RESOLVED_IMAGE_ID: "101", TOOL_COMMIT: tool,
+        PIXEL_SOURCE: product, GITHUB_SHA: product, PIXEL_PURPOSE: "release", PIXEL_ROLE: "sign", PIXEL_ATTEMPT: "1",
+        GITHUB_RUN_ID: "42", LAUNCHER_SHA: "d".repeat(64), BUILD_SHA: "e".repeat(64),
+      };
+      const run = (script: string, args: string[], extra: Record<string, string> = {}, input = "") =>
+        execFileSync("bash", [path.join(vm, script), ...args], { cwd: root, env: { ...env, ...extra }, input, stdio: "pipe", timeout: 12_000 });
+      run("signer.sh", [], { PIXEL_PURPOSE: "qualification" });
+      run("signer.sh", []);
+      expect(JSON.parse(fs.readFileSync(path.join(root, "pixel-signer.json"), "utf8"))).toEqual({
+        toolCommit: tool, productSdk, builderImageId: "101", signerImageId: "102",
+      });
+      const refused: Record<string, string>[] = [
+        { PIXEL_SOURCE: otherKey, GITHUB_SHA: otherKey }, { PIXEL_SOURCE: otherChannel, GITHUB_SHA: otherChannel },
+        { PIXEL_SOURCE: product, GITHUB_SHA: tool }, { PIXEL_PURPOSE: "other" },
+        { PIXEL_PURPOSE: "qualification", PIXEL_SOURCE: otherLab, GITHUB_SHA: otherLab },
+        { BUILDER_IMAGE_ID: "102", RESOLVED_IMAGE_ID: "102" }, { RESOLVED_IMAGE_ID: "999" },
+      ];
+      for (const denied of refused) expect(() => run("signer.sh", [], denied)).toThrow();
+
+      fs.writeFileSync(path.join(bin, "gcloud"), `#!/bin/sh
+case "$2 $3" in
+  'images describe') echo 102 ;;
+  'instances create') printf '%s\\n' "$@" > "$RUNNER_TEMP/instance" ;;
+  'disks describe') printf '%s\\n' "$TEST_BOOT_ID" ;;
+  *) exit 2 ;;
+esac
+`, { mode: 0o700 });
+      expect(() => run("transport.sh", ["create"], { TEST_BOOT_ID: "999" })).toThrow();
+      run("transport.sh", ["create"], { TEST_BOOT_ID: "102" });
+      const instance = fs.readFileSync(path.join(root, "instance"), "utf8").trim().split("\n");
+      expect(instance).toEqual(expect.arrayContaining(["--image=alpha-pixel-signer-" + tool,
+        "--service-account=alpha-pixel-sign@alpha-aosp-lab-20261024.iam.gserviceaccount.com", "--no-address"]));
+
+      fs.writeFileSync(path.join(bin, "ssh"), `#!/usr/bin/env python3
+import os, select, sys, time
+from pathlib import Path
+root = Path(os.environ["RUNNER_TEMP"])
+request = sys.argv[-1]
+if "guest.sh sign " in request:
+    if os.environ["TEST_GUEST"] == "reject":
+        if select.select([sys.stdin], [], [], 0.15)[0]:
+            (root / "received").write_bytes(sys.stdin.buffer.readline())
+        (root / "refused").touch()
+        sys.exit(13)
+    (root / "ready").touch()
+    payload = sys.stdin.buffer.read()
+    (root / "received").write_bytes(payload)
+    sys.exit(0 if (root / "acknowledged").is_file() else 19)
+if request == "sudo -n test -f /srv/alpha-release/keys-ready":
+    while not any((root / f).exists() for f in ("refused", "ready")):
+        time.sleep(0.005)
+    if (root / "refused").exists(): sys.exit(1)
+    (root / "acknowledged").touch()
+    sys.exit(0)
+sys.exit(2)
+`, { mode: 0o700 });
+      for (const role of ["build", "sign"]) {
+        fs.mkdirSync(path.join(root, "pixel-" + role), { recursive: true });
+        fs.writeFileSync(path.join(root, "pixel-" + role, "user"), "operator\n");
+      }
+      const sentinel = "synthetic signing envelope\n";
+      expect(() => run("transport.sh", ["sign"], { TEST_GUEST: "reject", PIXEL_ROLE: "build" }, sentinel)).toThrow();
+      expect(() => run("transport.sh", ["sign"], { TEST_GUEST: "reject" }, sentinel)).toThrow();
+      expect(fs.existsSync(path.join(root, "received"))).toBe(false);
+      expect(fs.existsSync(path.join(root, "pixel-sign/key-pipe"))).toBe(false);
+      fs.unlinkSync(path.join(root, "refused"));
+      run("transport.sh", ["sign"], { TEST_GUEST: "ready" }, sentinel);
+      expect(fs.readFileSync(path.join(root, "received"), "utf8")).toBe(sentinel);
+      expect(fs.existsSync(path.join(root, "pixel-sign/key-pipe"))).toBe(false);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  }, 20_000);
+
   test('Download the published launcher and signed Pixel for a green source, then publish a later OS using that launcher (spec/release/os.md, "Story: Publish a signed OS update")', async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "alpha-pixel-download-"));
     const source = "a".repeat(40), pixel = "c".repeat(40), sdk = "d".repeat(40), inventory = "b".repeat(64);

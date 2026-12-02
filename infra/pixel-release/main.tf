@@ -61,10 +61,15 @@ locals {
   repository_id   = "1396333361"
   owner_id        = "361904485"
   workflow_ref    = "AlphaPhone/alpha/.github/workflows/release-pixel.yml@refs/heads/main"
-  host_workflow   = "AlphaPhone/alpha/.github/workflows/pixel-host.yml@refs/heads/main"
-  name            = "alpha-pixel-release"
-  bake            = "alpha-pixel-bake"
-  subnet_cidr     = "10.209.0.0/28"
+  signer_commit   = regex("uses: AlphaPhone/alpha/[.]github/workflows/pixel-sign[.]yml@([0-9a-f]{40})\\s", file("${path.module}/../../.github/workflows/release-pixel.yml"))[0]
+  dispatchers = {
+    build = google_service_account.dispatch.member
+    sign  = google_service_account.sign_dispatch.member
+  }
+  host_workflow = "AlphaPhone/alpha/.github/workflows/pixel-host.yml@refs/heads/main"
+  name          = "alpha-pixel-release"
+  bake          = "alpha-pixel-bake"
+  subnet_cidr   = "10.209.0.0/28"
   guest_ips = {
     build = cidrhost(local.subnet_cidr, 2)
     sign  = cidrhost(local.subnet_cidr, 3)
@@ -179,6 +184,8 @@ output "pixel_release" {
     guest_ips                  = local.guest_ips
     workload_identity_provider = google_iam_workload_identity_pool_provider.github.name
     dispatcher_service_account = google_service_account.dispatch.email
+    signer_dispatch_account    = google_service_account.sign_dispatch.email
+    signer_image               = "alpha-pixel-signer-${local.signer_commit}"
     bake_service_account       = google_service_account.bake.email
     guest_service_accounts     = { for lane, account in google_service_account.guest : lane => account.email }
   }

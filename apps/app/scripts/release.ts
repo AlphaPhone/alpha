@@ -1118,12 +1118,13 @@ const commands = {
     return proof;
   }),
   "pixel-sign": (argv: readonly string[], _port: ChannelPort) => Effect.gen(function* () {
-    const found = yield* attempt(() => flags(argv, ["request", "scratch"]));
+    const found = yield* attempt(() => flags(argv, ["request", "scratch"], ["signal-ready"]));
     const [file = ""] = yield* attempt(() => found.need("request"));
     for (const name of CUSTODY_SECRETS) delete process.env[name];
     const scratch = found.values.scratch ?? "/dev/shm";
     const request = yield* attempt(() => pixelSigningRequest(file, scratch));
     yield* admitPixelTargetFiles(request.targetFiles);
+    if (found.on.has("signal-ready")) yield* attempt(() => writeFileSync("/srv/alpha-release/keys-ready", "ready\n", { flag: "wx", mode: 0o600 }));
     return yield* attempt(() => signPixelRelease(request, scratch));
   }),
   "pixel-resolve": (argv: readonly string[], _port: ChannelPort) => resolvePixelCandidate(argv),
