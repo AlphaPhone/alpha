@@ -20,6 +20,7 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.UUID;
 
 /** Signature-protected ContentProvider synchronizing allowlisted non-secret preferences across AlphaCore and thin apps. */
@@ -28,6 +29,7 @@ public final class AlphaPreferencesProvider extends ContentProvider {
     private static final String PREFS_NAME = "alpha-shared-preferences";
     private static final String APPEARANCE_PREFS = "alpha-appearance";
     private static final String TEXT_SCALE_INT_KEY = "text-scale-percent";
+    private static final Set<String> LAUNCHER_TEXT_SIZES = Set.of("75", "100", "115", "130", "150");
     private static final int MAX_PREF_VALUE_BYTES = 16_384;
     private static final Object WRITE_LOCK = new Object();
     private static final Map<String, String> unconfirmedWrites = new HashMap<>();
@@ -172,6 +174,7 @@ public final class AlphaPreferencesProvider extends ContentProvider {
                     yield false;
                 }
             }
+            case AlphaIpcContract.KEY_TEXT_SCALE -> LAUNCHER_TEXT_SIZES.contains(value);
             case AlphaIpcContract.KEY_PREFERENCES, AlphaIpcContract.KEY_APPEARANCE -> true;
             default -> false;
         };
@@ -182,7 +185,8 @@ public final class AlphaPreferencesProvider extends ContentProvider {
     private static String launcherMarker(String key) {
         if (AlphaIpcContract.KEY_LLM_MODE.equals(key) || AlphaIpcContract.KEY_AI_MODE.equals(key)) return "launcher-mode-handled";
         if (AlphaIpcContract.KEY_LOCAL_MODEL.equals(key)) return "launcher-model-handled";
-        if (AlphaIpcContract.KEY_INSTALL.equals(key) || AlphaIpcContract.KEY_PREFERENCES.equals(key) || AlphaIpcContract.KEY_APPEARANCE.equals(key)) return "launcher-handled." + key;
+        if (AlphaIpcContract.KEY_INSTALL.equals(key) || AlphaIpcContract.KEY_PREFERENCES.equals(key)
+            || AlphaIpcContract.KEY_APPEARANCE.equals(key) || AlphaIpcContract.KEY_TEXT_SCALE.equals(key)) return "launcher-handled." + key;
         return null;
     }
 
@@ -203,6 +207,7 @@ public final class AlphaPreferencesProvider extends ContentProvider {
                 String other = otherNativeKey(key);
                 if (unconfirmedWrites.containsKey(key) || unconfirmedWrites.containsKey(other)) return false;
                 if (store.getBoolean(marker, false) || store.contains(key) || store.contains(other)) return true;
+                if (AlphaIpcContract.KEY_TEXT_SCALE.equals(key) && readValueInternal(context, store, key) != null) return true;
             }
             String previous = unconfirmedWrites.getOrDefault(key, store.getString(key, null));
             SharedPreferences.Editor editor = store.edit();
@@ -214,7 +219,7 @@ public final class AlphaPreferencesProvider extends ContentProvider {
             }
             unconfirmedWrites.remove(key);
             changed = value == null || !Objects.equals(previous, value);
-            if (changed && AlphaIpcContract.KEY_TEXT_SCALE.equals(key)) {
+            if (!fromLauncher && AlphaIpcContract.KEY_TEXT_SCALE.equals(key)) {
                 if (value == null) {
                     context.getSharedPreferences(APPEARANCE_PREFS, Context.MODE_PRIVATE).edit().remove(TEXT_SCALE_INT_KEY).commit();
                 } else {
