@@ -429,6 +429,7 @@ describe.each([["a browser", false], ["a phone", true]])("in %s", (_where, phone
     world.ask.holdPages = true;
     world.ask.holdAfterTools = true;
     const loadingRows = () => document.querySelector("section[aria-label='Ask Alpha'] [role=log] [aria-busy]");
+    if (phone) await until(alpha, runtime, Locator, (s) => s.gpsAt >= 0);
     write("Hello ");
     await press("Send");
     await until(alpha, runtime, Chats, (s) => s.chosen > 0 && s.page.status === "Loading");
@@ -453,9 +454,10 @@ describe.each([["a browser", false], ["a phone", true]])("in %s", (_where, phone
     expect([described?.view, described?.controls.some(({ label }) => label === "Send" || label === "Message Alpha")]).toEqual(["home", false]);
     // spec/app/browser/reading.md, "Only the committed page of a normal tab in front, while Browser is the open screen and Browser page for Alpha is on, is ever handed over": a turn asked on Home takes no page.
     expect(world.ask.metadata[0]).not.toHaveProperty("browserPage");
-    // spec/app/assistant/context.md, "The locator holds whether the owner allows it, the time last told, the last GPS fix and the last network answer, each read once under its ticket, and when each may be read again": a cold turn never waits for a fix, and starts one read behind it.
-    expect(locationIn(world.ask.metadata[0])).toBe(undefined);
-    if (phone) await until(alpha, runtime, Locator, (s) => s.gpsAt >= 0);
+    // spec/app/assistant/context.md, "A turn carries the location only while the owner allows it, from a screen that is not sensitive, to a peer that declares it, and only a GPS fix at most thirty minutes old or a network answer that still stands"
+    const firstFix = locationIn(world.ask.metadata[0]);
+    if (phone) expect(firstFix).toMatchObject({ latitude: 43.73, longitude: 7.42, accuracyMeters: 8 });
+    else expect(firstFix).toBeUndefined();
     await until(alpha, runtime, Composer, (s) => s.away === "Free" && s.clear.outcome === "Confirmed" && s.draft.sync === "Kept");
     expect([lines(), world.ask.said, world.ask.opened]).toEqual([["Hello", "You said: Hello"], ["Hello"], 1]);
     expect(draftSlot()).toBe(null);
