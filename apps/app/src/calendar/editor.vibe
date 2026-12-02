@@ -1,5 +1,5 @@
 // spec/app/calendar/editor.md, "Story: Write an event"; spec/app/calendar/editor.md, "Story: Keep my draft through a restart"; spec/app/calendar/editor.md, "Story: Never create an event twice"; spec/app/calendar/editor.md, "Story: Delete an event, or answer an invitation"
-import { NOT_DISPATCHED, readResult, type DeviceOperation } from "@elizaos/agent"
+import type { DeviceOperation } from "@elizaos/agent"
 import type { ReminderItemRecord } from "@repo/launcher-records"
 import * as KeyValueStore from "effect/persistence/KeyValueStore"
 import { ScanEntry } from "../files/scanEntry.vibe"
@@ -11,7 +11,7 @@ import * as View from "../../gen/app__calendar.effect.vibe"
 import * as Held from "../../gen/app__calendar__deletions.effect.vibe"
 import { loadedReads } from "./deletions.vibe"
 import { type Readback, type WriteKind, agentCalendarAccepts, answerReadback, defaultStart, deviceRoute, newEventTarget, readbackSeen } from "../../gen/app__calendar__writing.effect.vibe"
-import { Agent } from "../platform/index.vibe"
+import { Agent, agentDraftResult } from "../platform/index.vibe"
 import { Device } from "../platform/index.vibe"
 import { ask, attemptedWith } from "../platform/index.vibe"
 import type { AndroidCalendarEditorFields } from "@elizaos/os-bridges"
@@ -250,9 +250,7 @@ effect function openDraft(fields: Fields, current: () => Promise<boolean>): bool
 /** The agent's new event: Calendar's new-event form opens holding what the owner gave, and the owner saves it there. */
 export effect function draftEvent(operation: NewEvent, current: () => Promise<boolean>) {
   const opened = try openDraft(draftFields(operation, try (try Time).latest()), current)
-  const result = readResult(operation, { kind: "calendar-draft", status: opened ? "opened" : "unavailable" })
-  if (result === undefined) return undefined
-  return opened ? { kind: "applied", result } : { kind: "refused", code: NOT_DISPATCHED, result }
+  return agentDraftResult(operation, opened)
 }
 
 function fieldsOf(fields: Fields): AndroidCalendarEditorFields {
