@@ -983,6 +983,22 @@ pure val cloudModel: str = C::alphaModel
 pure def packedFor(e: Environment): bool = e != Local
 ```
 
+### In local mode the phone fetches the chosen on-device model over an unmetered network
+
+The phone keeps the chosen model's file itself, so local mode works only once
+that file is on the device. While local mode is chosen and the file is not
+there, the phone starts fetching it, resuming any part already fetched,
+whenever the agent starts, the owner chooses local mode or another model, or
+a local reply cannot open the model, and the network is not metered. On a metered network,
+or without room for the file, it waits for the owner to start the download in
+Account. Cloud and the owner's own key never fetch it.
+
+```quint
+type Network = Unmetered | Metered
+pure def fetchesLocalModel(localMode: bool, onDevice: bool, network: Network, room: bool): bool =
+  localMode and not(onDevice) and network == Unmetered and room
+```
+
 ## Story: Build the pack only from the pinned eliza
 
 > As the maker of Alpha, I want the pack on the phone to be exactly the

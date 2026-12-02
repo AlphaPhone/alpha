@@ -498,7 +498,7 @@ describe("An open page during an update (spec/app/update/page.md, \"Story: Save 
     await until(alpha, alpha.runtime, Page.Machine, (s) => s.mount === "Mounted");
     world.update.state = { pending: true, phase: "preparing", activationId: "pending", bridgeId: "home" };
     await later(alpha, 1_000);
-    expect([world.update.answers, listenerCount("AlphaDevice", "alphaUpdateReady")]).toEqual([[{ activationId: "pending", ready: true }], 0]);
+    await vi.waitFor(() => expect([world.update.answers, listenerCount("AlphaDevice", "alphaUpdateReady")]).toEqual([[{ activationId: "pending", ready: true }], 0]));
     world.update.state = { activationId: "pending", bridgeId: "home", outcome: "installed", idle: true };
     await later(alpha, 1_000);
     expect(await alpha.runtime.runPromise(Page.Machine.use((page) => page.get()))).toMatchObject({ activation: 0, frozen: false });

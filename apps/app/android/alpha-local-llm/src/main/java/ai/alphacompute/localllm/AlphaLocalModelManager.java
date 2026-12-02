@@ -1,3 +1,4 @@
+// spec/agent/index.md, "In local mode the phone fetches the chosen on-device model over an unmetered network"
 package ai.alphacompute.localllm;
 
 import android.app.ActivityManager;
@@ -389,6 +390,18 @@ public final class AlphaLocalModelManager {
             }
         });
         return started;
+    }
+
+    /**
+     * Starts fetching the selected chat model while text runs on the device and the network is unmetered,
+     * resuming any partial file; a metered network or a full disk leaves the download to the owner.
+     */
+    public void fetchSelectedWhenLocal() {
+        if (!"local".equals(mode())) return;
+        try {
+            startDownload(activeModelId(), false, null);
+        } catch (ModelRefusedException waitingForOwner) {
+        }
     }
 
     /** Synchronously downloads (resuming from any existing {@code .part} file) and verifies an artifact. */
