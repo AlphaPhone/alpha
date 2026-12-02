@@ -283,13 +283,14 @@ describe("startup", () => {
     underAct();
     const mode = "alpha.aiMode";
     const model = "alpha.localModel";
-    const before = [[mode, "local"], [model, "gemma-4-e2b-it-q4"]] as const;
+    const before = [[mode, "local"], [model, "gemma-4-e2b-it-q4"], ["alpha.textScale", "115"]] as const;
     for (const [key, value] of before) localStorage.setItem(key, value);
     const kept = new Map<string, string>();
     let reachable = false;
     const owner = upgradedAccount(kept, () => reachable);
 
     for (const opening of ["uncommitted", "upgrade", "restart"]) {
+      document.documentElement.style.removeProperty("font-size");
       reachable = opening !== "uncommitted";
       const { alpha, close } = await openOver(accountPlatform(owner), startupMounts(), { requireNativeSignIn: true });
       const runtime = startupArea.runtime(alpha);
@@ -298,6 +299,11 @@ describe("startup", () => {
         const { stage, accountConfirmed } = await runtime.runPromise(Effect.map(signInShelf, (shelf) => shelf.snapshot()));
         expect({ stage, accountConfirmed }, opening).toEqual({ stage: reachable ? "Admitted" : "Required", accountConfirmed: false });
       });
+      if (reachable) {
+        await until(alpha, alpha.runtime, Preferences, (state) => state.size > 0);
+        const preferences = await alpha.runtime.runPromise(Effect.flatMap(Preferences, (prefs) => prefs.get()));
+        expect([preferences.size, document.documentElement.style.fontSize]).toEqual([115, "115%"]);
+      }
       for (const [key, value] of before) {
         expect(kept.get(key)).toBe(reachable ? value : undefined);
         expect(localStorage.getItem(key)).toBe(reachable ? null : value);
