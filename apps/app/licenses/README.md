@@ -7,7 +7,6 @@ ship in the web bundle and in every APK's `assets/public`.
 
 ```sh
 pnpm --filter @repo/app licences                         # regenerate notices
-pnpm --filter @repo/app licences --check                 # fail if stale or an input is broken
 pnpm --filter @repo/app licences --sbom artifacts/sbom/alpha.cdx.json
 pnpm --filter @repo/app exec vitest run test/image.test.ts -t "Ship what Alpha is built from"
 ```

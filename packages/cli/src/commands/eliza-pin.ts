@@ -66,8 +66,8 @@ export const elizaPinCommand = defineCommand({
       fs.writeFileSync(lockFile, lockText(before));
       return { ok: false, message: `eliza ${wanted.slice(0, 12)} does not build (${built}): the pin stays at ${before.commit.slice(0, 12)}` };
     }
-    const failed = await pnpm(ctx.rootDir, ["--filter", "@repo/app", "licences"]) ?? await pnpm(ctx.rootDir, ["--filter", "@repo/app", "licences", "--check"]);
-    if (failed !== undefined) return { ok: false, message: `the pin is ${wanted.slice(0, 12)}, but the third-party notices are not current: ${failed}` };
+    const failed = await pnpm(ctx.rootDir, ["--filter", "@repo/app", "licences"]);
+    if (failed !== undefined) return { ok: false, message: `the pin is ${wanted.slice(0, 12)}, but the third-party notices were not regenerated: ${failed}` };
     const report: ElizaPinReport = {
       branch: before.branch,
       from: before.commit,

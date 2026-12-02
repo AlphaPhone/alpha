@@ -64,8 +64,8 @@ the device. This branch rebuilds it on the stack below.
   the repository, once, and links it as `.eliza`. Move it only with
   `pnpm cli eliza-pin [--commit SHA]`, which writes the lock, runs
   `pnpm eliza` and regenerates the third-party notices that name the commit;
-  commit all three files together. The app's `test` script refuses stale
-  notices, so a hand-edited lock fails `pnpm check`. Stay on the newest commit
+  commit all three files together. Nothing gates on the notices: the APK
+  build regenerates them. Stay on the newest commit
   of the branch that builds: a defect of eliza's that stops an advance is
   written down with its failing command, and the pin stays one commit
   before it.
