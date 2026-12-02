@@ -61,6 +61,23 @@ pure def lawTheBrowserReachesNoPlugin(reach: Reach): bool = not(reachable(reach,
 pure def lawTheImageReachesEveryPlugin(reach: Reach): bool = reachable(reach, Image)
 ```
 
+### On-device Safari co-pilot and Photo Graph stay gated to hosts that register their native plugins
+
+A phone host admits Safari co-pilot or Photo Graph only when it runs as a
+native phone host and registers that plugin; a browser page or a phone host
+without that plugin treats the capability as absent.
+
+```quint
+pure def nativeExtensionAdmitted(onPhone: bool, pluginRegistered: bool): bool =
+  onPhone and pluginRegistered
+
+pure def lawBrowserNeverAdmitsNativeExtensions(pluginRegistered: bool): bool =
+  not(nativeExtensionAdmitted(false, pluginRegistered))
+
+pure def lawUnregisteredExtensionNeverAdmitted(onPhone: bool): bool =
+  not(nativeExtensionAdmitted(onPhone, false))
+```
+
 ## Story: Talk to the resident agent
 
 > As the owner, I want my requests to go to the agent running on my phone,

@@ -12,6 +12,17 @@ export function plugin<T>(name: string): T {
   return created;
 }
 
+/** Whether the native host registered the named Capacitor plugin; any plugin counts on a host that lists none. @throws {never} */
+export function isNativePluginAvailable(name: string): boolean {
+  const cap = (globalThis as { Capacitor?: { isNativePlatform?: () => boolean; PluginHeaders?: ReadonlyArray<{ readonly name?: string }> } }).Capacitor;
+  if (!cap?.isNativePlatform?.()) return false;
+  if (Array.isArray(cap.PluginHeaders)) {
+    const headers: ReadonlyArray<{ readonly name?: string }> = cap.PluginHeaders;
+    return headers.some((header) => header.name === name);
+  }
+  return true;
+}
+
 /** Attach an async Capacitor plugin listener with cancellation cleanup before resolution. @throws {never} */
 export function subscribePluginListener(
   attach: (isActive: () => boolean) => Promise<{ remove(): Promise<void> }>,

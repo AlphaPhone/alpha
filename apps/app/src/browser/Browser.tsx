@@ -19,7 +19,7 @@ import { useMachine as useShare } from "../../gen/app__browser__share.react.ts";
 import { useMachine as useShell } from "../../gen/app__shell.react.ts";
 import type { Shell as ShellState } from "../../gen/app__shell.ts";
 import type { Machine as Shell } from "../../gen/app__shell.effect.vibe";
-import { TabHost } from "../platform/index.vibe";
+import { SafariExtension, TabHost } from "../platform/index.vibe";
 import type { Alpha, Resident } from "../runtime/ui.tsx";
 import { Time } from "../runtime/index.vibe";
 import { AppBack } from "../shell/ui.tsx";
@@ -31,10 +31,13 @@ import { LibraryRows, cancelHistory, editHistory, markPage, setMark } from "./li
 import { reviewPage, cancelReading, confirmQuestion, editPageExcerpt, editQuestion, PageReading, readPageExcerpt, sensitiveReadingText, READING_UNSUPPORTED_MESSAGE, SENSITIVE_READING_MESSAGE } from "./reading.vibe";
 import { SharePages, cancelExternal, confirmExternal, mailTarget, offerNativeHandoff, offerShare } from "./share.vibe";
 import { type SitePage, type SiteRows, clearSiteShown, siteShown } from "./site.vibe";
+import type { Machine as SafariCopilotMachine } from "../../gen/app__browser__safariCopilot.effect.vibe";
+import type { SafariCopilotShelf } from "./safariCopilot.vibe";
+import { SafariCopilotPanel } from "./SafariCopilotPanel.tsx";
 
 export interface BrowserProps {
   /** Provides the Browser's tabs and each tab's page, `browser` of browser.vibe, over the resident machines and the phone's tab host. */
-  runtime: ManagedRuntime.ManagedRuntime<Machine | Pages | LibraryMachine | LibraryRows | ReaderMachine | PageReading | ShareMachine | SharePages | Reviewing | SiteMachine | SiteRows | TabHost | Shell | Resident, unknown>;
+  runtime: ManagedRuntime.ManagedRuntime<Machine | Pages | LibraryMachine | LibraryRows | ReaderMachine | PageReading | ShareMachine | SharePages | Reviewing | SiteMachine | SiteRows | SafariCopilotMachine | SafariCopilotShelf | TabHost | Shell | Resident, unknown>;
   alpha: Alpha;
 }
 
@@ -258,6 +261,7 @@ function Tab({ runtime, alpha, tabs, page }: BrowserProps & { tabs: State; page:
     const blank = cardPrivate ? "New private tab" : "New tab";
     return { id: one, title: known?.title || address || blank, where: `${cardPrivate ? "Private · " : ""}${address ?? ""}`, current: one === tab, private: cardPrivate };
   });
+  const safariCopilotAvailable = runtime.runSync(SafariExtension).present;
   const privateNotice = tabHost.web === undefined ? undefined : "Not saved in history";
   const fullOverlay = tabs.layer === "Library" || tabs.layer === "Switcher";
   return (
@@ -290,14 +294,18 @@ function Tab({ runtime, alpha, tabs, page }: BrowserProps & { tabs: State; page:
       </div>
       <div inert={tabs.layer !== "Uncovered"} className="relative flex min-h-0 flex-1 flex-col overflow-y-auto">
         {state.phase === "Blank"
-          ? <BrowserNewTab
-              private={privateTab}
-              privateNotice={privateNotice}
-              refusal={state.refused && !editing && refusal?.from === "NewTab" ? refusal.message : undefined}
-              onQueryChange={() => setRefusal(undefined)}
-              onSubmit={(query) => submit(query, "NewTab")}
-              onSearch={browser.can({ type: "cover", layer: "Address" }) ? edit : undefined}
-            />
+          ? <>
+              <BrowserNewTab
+                private={privateTab}
+                privateNotice={privateNotice}
+                compact={!privateTab && safariCopilotAvailable}
+                refusal={state.refused && !editing && refusal?.from === "NewTab" ? refusal.message : undefined}
+                onQueryChange={() => setRefusal(undefined)}
+                onSubmit={(query) => submit(query, "NewTab")}
+                onSearch={browser.can({ type: "cover", layer: "Address" }) ? edit : undefined}
+              />
+              {!privateTab && <SafariCopilotPanel runtime={runtime} />}
+            </>
           : <BrowserPagePlace key={findShown ? "finding" : "page"} runtime={runtime} />}
       </div>
       <div aria-hidden className="pointer-events-none absolute inset-x-0 bottom-0 z-10 h-32.5 bg-linear-to-b from-transparent to-background to-70%" />

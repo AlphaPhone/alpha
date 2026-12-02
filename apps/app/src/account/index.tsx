@@ -12,8 +12,10 @@ import { useMachine } from "../../gen/app__shell__layers.react.ts";
 import { type Layers, listed, top } from "../../gen/app__shell__layers.ts";
 import { useMachine as useShell } from "../../gen/app__shell.react.ts";
 import { showing } from "../../gen/app__shell.ts";
+import { isIOS } from "../platform/index.vibe";
 import { area, type Alpha, type Area, type Resident, type Shown, useStore } from "../runtime/ui.tsx";
 import { AccountPanel } from "./AccountPanel.tsx";
+import { useIosLiveAiSummary } from "./ProviderView.tsx";
 import { accountMachines, sheetMachines, usesSheetCommerce } from "./account.vibe";
 import { type checkout, choosePurchase, recheckPlan, tierOf } from "./billing.vibe";
 import { checkCodePlan, type codes, readReferral, referralCode, submitCode } from "./codes.vibe";
@@ -250,6 +252,23 @@ function profileStoreFor(alpha: Alpha): ProfileStore {
 /** The verified account shown below the Account row in Settings. */
 export function AccountStatus({ alpha }: { alpha: Alpha }) {
   const current = useStore(profileStoreFor(alpha));
+  const iosSummary = useIosLiveAiSummary(false);
+  const onIOS = isIOS();
+
+  if (onIOS) {
+    if (current.tag === "Read") {
+      return <StatusDot status="ok" label={current.contact || "Signed in"} showLabel
+        className="flex gap-3 text-caption leading-normal text-muted-foreground [&_circle]:fill-current [&_circle]:stroke-none [&_svg]:size-2 [&_svg]:text-status-ok" />;
+    }
+    if (iosSummary !== undefined) {
+      return <StatusDot status="ok" label={iosSummary.shortLabel} showLabel
+        className="flex gap-3 text-caption leading-normal text-muted-foreground [&_circle]:fill-current [&_circle]:stroke-none [&_svg]:size-2 [&_svg]:text-status-ok" />;
+    }
+    if (current.tag === "Reading") return null;
+    const label = current.tag === "SignInRequired" ? "Signed out" : "Account unavailable";
+    return <StatusDot status="off" label={label} showLabel
+      className="flex gap-3 text-caption leading-normal text-muted-foreground [&_circle]:fill-current [&_circle]:stroke-none [&_svg]:size-2 [&_svg]:text-current" />;
+  }
   if (current.tag === "Reading") return null;
   const ok = current.tag === "Read";
   const label = current.tag === "Read"
@@ -380,7 +399,12 @@ function AccountSheetFrame({ open, onClose, children }: { open: boolean; onClose
       <SheetContent
         title="Account"
         closeLabel="Close Account"
-        className="max-w-105 gap-2.5 bg-background px-6.5 pt-9 pb-[max(--spacing(7),var(--alpha-safe-bottom))] text-foreground [&>div:first-child>h2]:flex [&>div:first-child>h2]:min-h-12 [&>div:first-child>h2]:items-center [&>div:first-child>h2]:text-title"
+        className={cn(
+          "max-w-105 gap-2.5 bg-background text-foreground [&>div:first-child>h2]:flex [&>div:first-child>h2]:items-center [&>div:first-child>h2]:text-title",
+          isIOS()
+            ? "max-h-[min(84dvh,calc(var(--alpha-viewport-height,100dvh)_-_var(--alpha-safe-top)_-_--spacing(31)))] px-6 pt-7 pb-[max(--spacing(5),var(--alpha-safe-bottom))] [&>div:first-child>h2]:min-h-10"
+            : "px-6.5 pt-9 pb-[max(--spacing(7),var(--alpha-safe-bottom))] [&>div:first-child>h2]:min-h-12",
+        )}
         actions={<Button variant="secondary" className="mt-2 rounded-lg" onClick={onClose}>Done</Button>}
       >
         {children}

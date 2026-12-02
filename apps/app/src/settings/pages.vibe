@@ -8,7 +8,7 @@ import { type Said } from "../notices/index.vibe"
 import { type Cloud } from "../platform/index.vibe"
 import type { Machine as Layers } from "../../gen/app__shell__layers.effect.vibe"
 import { openAccount } from "../account/profile.vibe"
-import { Device, native } from "../platform/index.vibe"
+import { Device, isAndroidNative } from "../platform/index.vibe"
 import { SystemSettings } from "../platform/index.vibe"
 import { type Job, answer, due, following, hearing, reacting, run, together, untimed } from "../runtime/index.vibe"
 import { Time } from "../runtime/index.vibe"
@@ -21,7 +21,7 @@ const settingsShowing = (shell: Parameters<typeof showing>[0]) => showing(shell,
 // spec/app/settings/index.md, "The build says once whether it is a development build, and the phone whether Alpha runs on a phone and on an Alpha image"
 const admitting = effect {
   const { image } = try (try Device).capabilities()
-  const admit: Pages.Event = { type: "admit", development: developerTools(), phone: native(), image }
+  const admit: Pages.Event = { type: "admit", development: developerTools(), phone: isAndroidNative(), image }
   return [admit] as const
 }
 

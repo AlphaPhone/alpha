@@ -33,6 +33,8 @@ export type SettingsGeneralPageProps = SettingsAndroidProps &
     onOpen?: (page: SettingsPageName) => void;
     /** Alpha runs on the phone itself, so Android settings and Erase all data can be offered here. */
     onPhone?: boolean;
+    /** Whether Carrier & SIM setup is shown on this host. */
+    showCarrier?: boolean;
     /** The phone's review of a reset is open. */
     reviewing?: boolean;
     /** Asks the phone to review a reset; offered while no reset is pending. */
@@ -61,15 +63,17 @@ const themes = { system: "System", light: "Light", dark: "Dark" } as const;
  * Rows are numbered by slot, as on the first page.
  * @model spec/app/settings/index.md
  */
-export function SettingsGeneralPage({ wifi, bluetooth, mobileData, theme, alerts, image = false, told, onBack, onOpen, onPhone = false, reviewing, onErase, home, assistant, requestingHome, onRequestHome, said, updates, starting, onAndroid, place, onPlace, actions }: SettingsGeneralPageProps) {
+export function SettingsGeneralPage({ wifi, bluetooth, mobileData, theme, alerts, image = false, told, onBack, onOpen, onPhone = false, showCarrier = true, reviewing, onErase, home, assistant, requestingHome, onRequestHome, said, updates, starting, onAndroid, place, onPlace, actions }: SettingsGeneralPageProps) {
   const at = (row: number) => placed({ place, onPlace }, row);
   const android = { starting, onAndroid };
   return (
     <SettingsPage title="General" told={told} onBack={onBack} backLabel="Back to Settings" actions={actions}>
       {said ? <SettingsResetNotice said={said} /> : null}
-      <ListGroup>
-        <SettingsNavRow title="Carrier & SIM setup" detail="IMEI, SIM status and activation" className="pl-13.5" onOpen={onOpen && (() => onOpen("carrier"))} {...at(13)} />
-      </ListGroup>
+      {showCarrier ? (
+        <ListGroup>
+          <SettingsNavRow title="Carrier & SIM setup" detail="IMEI, SIM status and activation" className="pl-13.5" onOpen={onOpen && (() => onOpen("carrier"))} {...at(13)} />
+        </ListGroup>
+      ) : null}
       <ListGroup>
         <SettingsNavRow title="Display" icon={<Sun />} value={theme ? <span className="mr-1.5">{themes[theme]}</span> : undefined} onOpen={onOpen && (() => onOpen("display"))} {...at(0)} />
         <SettingsNavRow title="Notifications" icon={<Bell />} detail={alerts ? <SettingsReading reading={alerts} /> : undefined} onOpen={onOpen && (() => onOpen("notifications"))} {...at(2)} />

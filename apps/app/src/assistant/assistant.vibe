@@ -48,7 +48,7 @@ import { Rows as WorkflowRows, syncWorkflowsNow } from "../workflows/list.vibe"
 import { Agent, type ActiveForegroundContext, attachOverlayEvents, dismissOverlayHost, getActiveForegroundContext, isCloudFundsRefusal, openAppViaOverlay, parseActiveForegroundContext } from "../platform/index.vibe"
 import { Device, native } from "../platform/index.vibe"
 import { Location } from "../platform/index.vibe"
-import { type PageInFront, type TabHost, pageInFront } from "../platform/index.vibe"
+import { type PageInFront, SafariExtension, type TabHost, isSensitiveSafariUrl, pageInFront } from "../platform/index.vibe"
 import type { VoiceBridge } from "../platform/index.vibe"
 import { Refused, ask, outcomeOf } from "../platform/index.vibe"
 import { Attempts, createShelf, fresh } from "../runtime/index.vibe"
@@ -432,7 +432,28 @@ function remoteFrontOf(remote: ActiveForegroundContext | undefined, revision: nu
   return { selection: { kind: "browser-tab", id: tabId, revision: rev }, page: decoded.value }
 }
 
-type ScreenContext = Locator.Machine | Prefs.Machine | MessagingBridge | Location | Time | Talk | NotesSelection | NoteStore | SmsSelectionContext | Telephony | TabHost | Shell | Dock.Machine | OverlayScreen
+effect function safariFrontOf(revision: number, now: number): (PageInFront | undefined)!!SafariExtension {
+  const safari = try SafariExtension
+  if (!safari.present) return undefined
+  const status = safari.status() catch () => undefined
+  const url = status?.activeTabUrl ?? undefined
+  if (url === undefined || !url.startsWith("https://") || isSensitiveSafariUrl(url)) return undefined
+  const pages = safari.capturedPages(status?.activeTabTitle ?? "", 1) catch () => []
+  const summary = pages[0]?.summary ?? ""
+  const rev = String(revision)
+  const decoded = remoteBrowserPage({
+    tabId: "safari-active",
+    revision: rev,
+    url,
+    title: status?.activeTabTitle ?? url,
+    text: summary.slice(0, 6000),
+    capturedAt: Math.trunc(now),
+  })
+  if (Option.isNone(decoded)) return undefined
+  return { selection: { kind: "browser-tab", id: "safari-active", revision: rev }, page: decoded.value }
+}
+
+type ScreenContext = Locator.Machine | Prefs.Machine | MessagingBridge | Location | Time | Talk | NotesSelection | NoteStore | SmsSelectionContext | Telephony | TabHost | SafariExtension | Shell | Dock.Machine | OverlayScreen
 
 interface ScreenTold {
   readonly metadata: TurnContext | undefined
@@ -467,7 +488,10 @@ effect function screenTold(told: boolean, context: Conversation.Context, transcr
   const attachment = file === undefined ? undefined : try (try FileContext).read(file)
   const now = try (try Time).now()
   const localFront = seeSelection && view === "browser" ? try pageInFront(true, Prefs.allows(prefState, "BrowserPage"), now) : undefined
-  const front = localFront ?? (seeSelection ? remoteFrontOf(overlayContext, context.revision, Prefs.allows(prefState, "BrowserPage"), now) : undefined)
+  const safariFront = localFront === undefined && seeSelection && view === "browser" && Prefs.allows(prefState, "BrowserPage")
+    ? try safariFrontOf(context.revision, now)
+    : undefined
+  const front = localFront ?? safariFront ?? (seeSelection ? remoteFrontOf(overlayContext, context.revision, Prefs.allows(prefState, "BrowserPage"), now) : undefined)
   const metadata = observed(told, context, location, bridge, prefState, note ?? selection?.observation ?? event ?? (file === undefined ? place : documentObservation(file)), front, email, transcript !== undefined, chatHeight)
   const sms = view === "messages" ? { selection: metadata?.observation?.selectedObject?.kind === "sms-subscription" ? selection : undefined } : undefined
   return { metadata, sms, attachment }

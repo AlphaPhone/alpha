@@ -11,7 +11,7 @@ export type StartupFailureScreenProps = {
   /** Alpha's version, for Diagnostics. */
   version: string;
   /** The platform, for Diagnostics. */
-  platform: "android" | "web";
+  platform: "android" | "ios" | "web";
   /** The phone has no Android WebView, so the page can never be built and Reload is not offered. */
   withoutWebView?: boolean;
   /** Reload has asked the areas to put their drafts on the phone and waits for them. */
