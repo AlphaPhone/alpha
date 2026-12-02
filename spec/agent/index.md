@@ -52,7 +52,11 @@ screen, and that a request to go to one of these screens by its name, with no
 directions, route or travel asked for, means that screen, shown with VIEWS
 without asking. When the person asks to start a new text and gives only its
 recipient, the system prompt directs the model to open the addressed
-conversation with an empty composer. The prompt directs the agent to
+conversation with an empty composer. A request to create a contact with only
+a phone number once met an unnecessary request for a name, so the prompt
+directs the model to open the new-contact form with the number alone, for the
+person to review and save.
+The prompt directs the agent to
 Calendar's day read, new-event form, or edit form when the phone offers
 it. The new-event form gets start and end in ISO timestamps with the
 phone's numeric UTC offset on the event date. It keeps the requested
