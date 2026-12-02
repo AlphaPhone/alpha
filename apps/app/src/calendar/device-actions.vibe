@@ -26,22 +26,12 @@ type Fields = { readonly title: string; readonly description: string; readonly l
 
 /** The operation `value` is, when it is one of Calendar's. */
 export function calendarOperation(value: DeviceOperation): CalendarOperation | undefined {
-  switch (value.type) {
-    case "calendar_create_local":
-    case "calendar_edit_local":
-    case "calendar_read_day":
-    case "calendar_read_next":
-    case "calendar_create":
-    case "calendar_read_selected":
-    case "calendar_update":
-    case "calendar_delete":
-    case "calendar_named":
-    case "read_calendar_range":
-    case "calendar_availability":
-      return value
-    default:
-      return undefined
-  }
+  if (value.type === "read_calendar_range") return value
+  if (value.type === "calendar_availability" || value.type === "calendar_named") return value
+  if (value.type === "calendar_read_day" || value.type === "calendar_read_next" || value.type === "calendar_read_selected") return value
+  if (value.type === "calendar_create_local" || value.type === "calendar_edit_local") return value
+  if (value.type === "calendar_create" || value.type === "calendar_update" || value.type === "calendar_delete") return value
+  return undefined
 }
 
 const capabilities: ReadonlyArray<readonly [Offer, string]> = [

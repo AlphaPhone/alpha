@@ -1009,8 +1009,10 @@ function createRemindersTestHarness(nowMs: number, initialTasks: Parameters<type
     const badDate = await run({ op: "create", title: "Bad date", dueDate: "not-a-date" });
     const badTime = await run({ op: "create", title: "Bad time", dueDate: "2026-11-25", dueTime: "25:99" });
     const timeWithoutDate = await run({ op: "create", title: "Time only", dueMinute: 1080 });
-    expect([missingCreateList?.success, missingListQuery?.success, badDate?.success, badTime?.success, timeWithoutDate?.success])
-      .toEqual([false, false, false, false, false]);
+    expect([missingCreateList?.success, missingListQuery?.success, badDate?.success, badTime?.success])
+      .toEqual([false, false, false, false]);
+    expect(timeWithoutDate?.success).toBe(true);
+    expect((timeWithoutDate?.data as { item: ReminderItemRecord }).item).toMatchObject({ title: "Time only", dueDate: "2026-11-24", dueMinute: 1080, alertMinutes: 0 });
     expect(missingCreateList?.text).toContain("Work");
     expect(missingListQuery?.text).toContain("DoesNotExist");
 

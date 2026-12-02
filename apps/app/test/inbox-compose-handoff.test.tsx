@@ -139,6 +139,14 @@ describe("emailDraftIn payload validation", () => {
   });
 });
 
+async function readOpenedDraft(alpha: Alpha) {
+  await until(alpha, alpha.runtime, Drafts, (state) => state.open && state.stored && !state.pending);
+  await until(alpha, alpha.runtime, Shell, (state) => showing(state, "Inbox") && state.assistant === "Bar");
+  const draftState = await alpha.runtime.runPromise(Effect.flatMap(Drafts, (machine) => machine.get()));
+  const words = await alpha.runtime.runPromise(Effect.map(Letters, (letters) => letters.words(draftState.letter.id)));
+  return { draftState, words };
+}
+
 describe("Ask Alpha inline email draft card", () => {
   it.each([
     { label: "approvals ON", askFirst: true },
@@ -153,11 +161,8 @@ describe("Ask Alpha inline email draft card", () => {
       { to: ["alice@example.com", "bob@example.com"], subject: "Project sync", body: "Hi both,\n\nAre we still on for 3 PM?" },
     );
 
-    await until(alpha, alpha.runtime, Drafts, (state) => state.open && state.stored && !state.pending);
-    await until(alpha, alpha.runtime, Shell, (state) => showing(state, "Inbox") && state.assistant === "Bar");
-    const draftState = await alpha.runtime.runPromise(Effect.flatMap(Drafts, (machine) => machine.get()));
+    const { draftState, words } = await readOpenedDraft(alpha);
     expect([draftState.open, draftState.letter.recipients, draftState.letter.invalid]).toEqual([true, 2, 0]);
-    const words = await alpha.runtime.runPromise(Effect.map(Letters, (letters) => letters.words(draftState.letter.id)));
     expect({ to: words.to, subject: words.subject, text: words.text }).toEqual({
       to: ["alice@example.com", "bob@example.com"], subject: "Project sync", text: "Hi both,\n\nAre we still on for 3 PM?",
     });
@@ -167,10 +172,7 @@ describe("Ask Alpha inline email draft card", () => {
   it("opens a new email holding only the address the owner gave, with no subject or text (spec/app/inbox/drafts.md, \"A new message, a reply, a reply to all or a forward begins as [one draft](./letter.md) says; a reply to a message with no usable address is refused and the owner told\")", async () => {
     const world = scene();
     const { alpha } = await askForEmailDraft(world, false, "Create a new email to lena@ruiz.example", "A new email is open for you.", { to: ["lena@ruiz.example"], subject: "", body: "" });
-    await until(alpha, alpha.runtime, Drafts, (state) => state.open && state.stored && !state.pending);
-    await until(alpha, alpha.runtime, Shell, (state) => showing(state, "Inbox") && state.assistant === "Bar");
-    const draftState = await alpha.runtime.runPromise(Effect.flatMap(Drafts, (machine) => machine.get()));
-    const words = await alpha.runtime.runPromise(Effect.map(Letters, (letters) => letters.words(draftState.letter.id)));
+    const { words } = await readOpenedDraft(alpha);
     expect({ to: words.to, subject: words.subject, text: words.text }).toEqual({ to: ["lena@ruiz.example"], subject: "", text: "" });
     expect(world.inbox.changes).toEqual([]);
   });
