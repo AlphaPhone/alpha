@@ -317,15 +317,26 @@ function signInActions(flow: SignInFlow) {
     return Option.isSome(try flow.move({ type: "sent", ticket: state.ticket, accepted, now: try flow.nowMs }))
   })
 
-  const chooseGoogle = () => flow.exclusive(effect {
-    if (!(try flow.canAct) || !(try flow.current()).google) return false
-    const asked = try flow.move({ type: "chooseGoogle", now: try flow.nowMs, online: true })
-    if (Option.isNone(asked)) return false
-    try flow.ownerTouch()
+  const chooseGoogle = () => effect {
+    let tab: number | undefined
+    const opened = try flow.exclusive(effect {
+      if (!(try flow.canAct) || !(try flow.current()).google) return false
+      const asked = try flow.move({ type: "chooseGoogle", now: try flow.nowMs, online: true })
+      if (Option.isNone(asked)) return false
+      tab = asked.value.state.tab.number
+      try flow.ownerTouch()
+      return true
+    })
+    if (!opened || tab === undefined) return false
+    const activeTab = tab
     const receipt = tryPromise(() => signInAccounts().start({ method: "google", environment: CLOUD_ENVIRONMENT }))
       catch () => undefined
-    return try applyReceipt(receipt, undefined, asked.value.state.tab.number, true)
-  })
+    return try flow.exclusive(effect {
+      const current = try flow.signIn.get()
+      if (current.step !== "Browser" || !current.tab.open || current.tab.number !== activeTab) return false
+      return try applyReceipt(receipt, undefined, activeTab, true)
+    })
+  }
 
   const verify = (typed: string) => flow.exclusive(effect {
     const attempt = flow.getAttempt()
@@ -353,11 +364,23 @@ function signInActions(flow: SignInFlow) {
 
   const back = () => effect {
     const model = try flow.signIn.get()
+    if (!(try flow.active()) || model.work !== "Resting" || !(try flow.foreground)) return false
+    if (model.step === "Browser") {
+      return try flow.exclusive(effect {
+        const current = try flow.signIn.get()
+        if (current.step !== "Browser" || current.work !== "Resting" || current.tab.number !== model.tab.number) return false
+        const cancelling = try flow.move({ type: "cancel" })
+        if (Option.isNone(cancelling)) return false
+        const attempt = flow.getAttempt()
+        if (attempt !== undefined) {
+          try ignore(tryPromise(() => signInAccounts().cancel({ attempt })))
+          flow.setAttempt(undefined)
+        }
+        return Option.isSome(try flow.move({ type: "cancelled", ticket: cancelling.value.state.ticket }))
+      })
+    }
     const attempt = flow.getAttempt()
-    if (
-      !(try flow.active()) || (model.step !== "Code" && model.step !== "Second") || model.work !== "Resting"
-      || attempt === undefined || !(try flow.foreground)
-    ) return false
+    if ((model.step !== "Code" && model.step !== "Second") || attempt === undefined) return false
     return try flow.exclusive(effect {
       if ((try flow.signIn.get()).ticket !== model.ticket || flow.getAttempt() !== attempt) return false
       const cancelled = tryPromise(() => signInAccounts().cancel({ attempt })) catch () => false
