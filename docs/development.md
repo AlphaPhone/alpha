@@ -194,6 +194,11 @@ Run the [custody proof](../.github/workflows/release-custody-proof.yml) on the r
 4. Record the exact output image link and ID in the main-only `release` environment.
    Preserve its required reviewers. When the AOSP/Eliza pin, the offline dependencies,
    or trusted tools change, bake a new version and enroll the reviewed image.
+   Before approving a build on a new SDK pin, compare `eliza.lock.json` at the image's
+   recorded Alpha bake commit with the selected product and signing controller pins.
+   [Guest preparation](../.github/actions/pixel-vm/guest.sh) requires the exact SDK
+   commit already present in `/srv/eliza`. Confirm `PIXEL_RELEASE_IMAGE` and
+   `PIXEL_RELEASE_IMAGE_ID` match the new `READY` image and the reviewed Terraform outputs.
 
 On the Linux computer holding the source, set `INPUT_ROOT` to the mount point of
 the prepared ext4 disk and run this from the reviewed Alpha checkout. The first
@@ -274,12 +279,13 @@ after the VM is gone. Repeating it on an already-cleaned bake succeeds.
 )
 ```
 
-For the transition tracked in [#2148](https://github.com/AlphaPhone/alpha/issues/2148),
-apply the independently saved and reviewed 29-addition bootstrap plan first.
-Then plan the merged release infrastructure again and review the four additions
-for the read-only OS publisher. The current identity provider rejects OS
-publication until that identity and its bindings exist. Its grant permits
-object reads only for the required production release files.
+The Pixel project has the build, signing and read-only download publisher
+identities from [the GCP bootstrap](https://github.com/AlphaPhone/alpha/issues/672).
+On a handoff workstation, run `terraform plan` with the enrolled image name
+against the existing backend to see any outstanding changes. The publisher's
+GitHub identity is restricted to the main OS publication workflow in the
+protected `release` environment. Its storage grant permits reads of the
+delivered APK, signed OTA, fastboot image and public AVB key.
 
 **For each release**, promote the reviewed source to `main` and use the
 [launcher release procedure](../CONTRIBUTING.md#releasing).
@@ -298,11 +304,24 @@ GitHub requires in that case. [GitHub release API](https://docs.github.com/en/re
    in its private receipt. Keep the CI, release, prepare and delivery run IDs
    and attempts with the release. A newer main commit has its own reservation.
 2. On a phone, voice-qualify those exact bytes. Record the APK SHA-256 and every required
-   Cartesia check in the HTTPS qualification record. Run `publish` on `main` with the
-   delivery run ID and evidence URL, approve it, and read back the public launcher manifest.
-   Phones on v1174 take this launcher once through **Settings → General → Install update**.
-   Subsequent releases can install in the background when the phone has silent-update
-   authority and meets the [device conditions](../spec/app/update/index.md).
+   Cartesia check in the HTTPS qualification record. For the candidate that fixes the resident-agent handoff in [#1997](https://github.com/AlphaPhone/alpha/issues/1997),
+   upgrade a separate QA phone to the privately signed candidate with its data intact.
+   Check the installation identity and local preferences, power
+   the phone off and on, and open Alpha again. Verify Home responds on the first launch.
+   Start the agent locally, sign in to an Alpha account, and send and receive a test
+   message in an operator-controlled test conversation on each service (Slack and Telegram). Record the starting version,
+   candidate APK digest and observed results. [Upgrade paths](https://github.com/AlphaPhone/alpha/issues/2077)
+   · [Physical QA handoff](https://github.com/AlphaPhone/alpha/issues/2146)
+   · [Integration checks](https://github.com/AlphaPhone/alpha/issues/1997)
+
+   Run `publish` on `main` with the delivery run ID and evidence URL, approve it, and
+   read back the public launcher manifest. Phones on v1174 take this launcher once
+   through **Settings → General → Install update**. Subsequent releases can install
+   in the background when the phone has silent-update authority and meets the
+   [device conditions](../spec/app/update/index.md). Keep the enrolled QA phone on
+   its existing launcher until it receives that public background update. Record both
+   versions, the installed APK digest, HOME owner, any consent prompt and the cold Home
+   launch. [Wireless update handoff](https://github.com/AlphaPhone/alpha/issues/889)
 3. Open the automatically queued **release-pixel** run. It verifies the publication,
    current stable manifest, private receipt, and candidate ancestry. Approve **build** on
    the reviewed main SHA and enrolled image. A longer build may request a **finish-build**
