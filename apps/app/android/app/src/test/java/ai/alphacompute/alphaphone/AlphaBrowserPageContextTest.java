@@ -373,6 +373,16 @@ public final class AlphaBrowserPageContextTest {
    assertNotNull(askCall.answer);
    assertEquals("Reviewed excerpt from page world", askCall.answer.getString("text"));
 
+   page.scriptedEvaluations.add("{\"text\":\"Dismissed excerpt\",\"truncated\":false}");
+   TestCall cancelledCall = new TestCall(new JSObject());
+   reviewed.reviewQuestion(cancelledCall, TAB_ID, page, null, () -> true);
+   AlertDialog cancelDialog = ShadowAlertDialog.getLatestAlertDialog();
+   assertNotNull(cancelDialog);
+   cancelDialog.getButton(AlertDialog.BUTTON_NEGATIVE).performClick();
+   shadowOf(Looper.getMainLooper()).idle();
+   assertEquals(1, cancelledCall.settlements);
+   assertEquals(AlphaReviewedReading.READING_CANCELLED, cancelledCall.code);
+
    page.shown = "https://accounts.google.com/signin";
    int callsBeforeSensitive = page.evaluateCalls;
    TestCall sensitiveCall = new TestCall(new JSObject());

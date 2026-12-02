@@ -65,6 +65,7 @@ public final class AlphaReviewedReading {
   * may fall back to a pasted excerpt; a sensitive page never may.
   */
  private static final String ISOLATED_MESSAGE="Isolated page reading is unavailable. Update Android System WebView, then reload this page.";
+ public static final String READING_CANCELLED="reading-cancelled";
  private void review(PluginCall call,String tab,WebView web,BrowserReadingWorld world,BooleanSupplier stillCurrent,boolean question){
   cancel();final long expected=generation;tabId=tab;
   boolean isolated=world!=null&&world.available();
@@ -85,9 +86,9 @@ public final class AlphaReviewedReading {
     if(!question&&"device".equals(call.getString("execution"))){if(!valid())throw new IllegalStateException();approved=true;PluginCall accepted=pending;pending=null;JSObject response=new JSObject();response.put("readingToken",token);accepted.resolve(response);return;}
     TextView preview=new TextView(activity);preview.setText(question?"Source: "+source+"\n\nReview question puts this excerpt in your question. Nothing is sent until you tap Send.\n\n"+text:"Source: "+source+"\nVoice service: "+call.getString("origin")+"\n\nRead aloud sends exactly the text below to this voice service to be spoken.\n"+text.length()+" characters"+(result.optBoolean("truncated")?" (shortened; nothing more will be sent)":"")+"\n\n"+text);preview.setTextIsSelectable(true);int padding=(int)(20*activity.getResources().getDisplayMetrics().density);preview.setPadding(padding,padding,padding,padding);
     ScrollView scroll=new ScrollView(activity);scroll.addView(preview);
-    dialog=new AlertDialog.Builder(activity).setTitle(question?"Ask about this page?":"Read this page aloud?").setView(scroll).setNegativeButton("Cancel",(d,w)->cancel()).setPositiveButton(question?"Review question":"Read aloud",(d,w)->{
+    dialog=new AlertDialog.Builder(activity).setTitle(question?"Ask about this page?":"Read this page aloud?").setView(scroll).setNegativeButton("Cancel",(d,w)->cancelWithCode("Reading cancelled",READING_CANCELLED)).setPositiveButton(question?"Review question":"Read aloud",(d,w)->{
      if(expected!=generation||!valid()){cancel();return;}if(question){PluginCall accepted=pending;pending=null;JSObject response=new JSObject();response.put("text",text);cancel();accepted.resolve(response);return;}approved=true;PluginCall accepted=pending;pending=null;dialog=null;JSObject response=new JSObject();response.put("readingToken",token);accepted.resolve(response);
-    }).setOnCancelListener(d->cancel()).create();dialog.show();
+    }).setOnCancelListener(d->cancelWithCode("Reading cancelled",READING_CANCELLED)).create();dialog.show();
    }catch(Exception error){cancel();}
   };
   if(isolated){
@@ -119,12 +120,13 @@ public final class AlphaReviewedReading {
  public void check(){if(current!=null&&!valid())cancel();}
  /** Cancels only a reading of the given tab: another tab's load, close or crash leaves it alone. */
  public void cancelFor(String tab){if(Objects.equals(tabId,tab))cancel();}
- public void cancel(){
+ public void cancel(){cancelWithCode("Reading cancelled or page unavailable",null);}
+ private void cancelWithCode(String message,String code){
   generation++;
   if(pendingTimeout!=null){timeoutHandler.removeCallbacks(pendingTimeout);pendingTimeout=null;}
   tabId=null;PluginCall rejected=pending;pending=null;AlertDialog old=dialog;dialog=null;String active=requestId;requestId=null;current=null;binding=null;token=null;text=null;approved=false;
   if(old!=null)old.dismiss();
-  if(rejected!=null)rejected.reject("Reading cancelled or page unavailable");
+  if(rejected!=null){if(code!=null)rejected.reject(message,code);else rejected.reject(message);}
   if(active!=null)cancelSpeech.accept(active);
  }
 }

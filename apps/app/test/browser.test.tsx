@@ -1432,4 +1432,16 @@ describe("The Browser on a phone", () => {
     expect(await runtime.runPromise(runBrowserControl({ type: "browser_tab_close", target: String(runtime.runSync(Effect.flatMap(Tabs, (m) => m.get())).open.indexOf(privateTab) + 1) }, alwaysCurrent))).toBe(true);
     await until(alpha, runtime, Tabs, (s) => !s.open.includes(privateTab));
   });
+
+  it(`Cancelling the native page reading dialog ends the reading cleanly without an unavailable banner (spec/app/browser/reading.md, "Cancel, Back, Alpha going to the background and the page loading something else all end the reading, and sending nothing")`, async () => {
+    const world = { ...scene(), phone: true, image: true };
+    world.browser.reviewQuestion = () => Promise.reject(Object.assign(new Error("Reading cancelled"), { code: "reading-cancelled" }));
+    const { alpha, runtime } = await askingOnBrowser(world);
+    await goSecure(alpha, runtime, "https://example.test/article", "normal");
+    placeNative();
+    await press("Menu");
+    await pressOnTop("Ask about page");
+    await until(alpha, runtime, Reader, (state) => state.phase === "Idle");
+    expect(document.body.textContent).not.toContain("Page reading unavailable");
+  });
 });
