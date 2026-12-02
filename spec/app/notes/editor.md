@@ -1,9 +1,9 @@
 # Note editor
 
 Writing a text note or a checklist. The editor holds one draft, kept on the
-phone within a second of being typed, and saves it over the revision it was opened at, one
-save at a time. When someone else saved the note meanwhile, or deleted it,
-the owner chooses what to keep. Deleting the open note goes through
+phone within a second of being typed, and saves it over the revision it was
+opened at, one save at a time. When someone else saved the note meanwhile,
+or deleted it, the owner chooses what to keep. Deleting the open note goes through
 [Recently deleted](./trash.md) and is answered here. The rules of the draft
 itself are [the kit's](../../kit/draft.md); the list that opens the editor
 is [Notes](./index.md); sharing and the note's source are

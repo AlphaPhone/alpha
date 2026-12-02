@@ -15,12 +15,13 @@ import { visible as visibleJournal } from "../../gen/app__startup__journal.ts";
 import type { Machine as RecoveryMachine } from "../../gen/app__startup__recovery.effect.vibe";
 import { useMachine as useRecovery } from "../../gen/app__startup__recovery.react.ts";
 import { sideOf } from "../../gen/app__startup__recovery.ts";
-import { type Agent, native, testMocks } from "../platform/index.vibe";
+import { type Agent, isIOS, native, testMocks } from "../platform/index.vibe";
 import { useStore, useTimed } from "../runtime/ui.tsx";
 import { untimed, type Time } from "../runtime/index.vibe";
 import { StartupDesk, retryAgentConnection } from "./boot.vibe";
 import { pageSide } from "./recovery.vibe";
 import { StartupSignIn, type FirstRun } from "./signIn.vibe";
+import { From } from "../runtime/index.vibe";
 
 const onHomeOf = (shell: Shell | undefined) => shell !== undefined && shell.trail.length === 0;
 
@@ -149,16 +150,16 @@ export function StartupOverlay({
         <StartupFailureScreen
           kind={failureKind}
           version={version}
-          platform={native() ? "android" : "web"}
+          platform={isIOS() ? "ios" : native() ? "android" : "web"}
           withoutWebView={surface.page === "Unbuildable"}
           saving={saving}
           unsaved={unsaved}
           asHome={isLauncher && side === "HomeSide"}
           switching={recoveryState.switchOn && recoveryState.switch.status === "Loading"}
           switchFailed={recoveryState.switchOn && recoveryState.switch.status === "Failed"}
-          onReload={recovery.can(reloadEv, "Owner") ? () => void recovery.send(reloadEv, "Owner") : undefined}
-          onReloadAnyway={unsaved ? () => void recovery.send(reloadAnywayEv, "Owner") : undefined}
-          onSwitchHome={recovery.can(switchEv, "Owner") ? () => void recovery.send(switchEv, "Owner") : undefined}
+          onReload={recovery.can(reloadEv, "Owner") ? () => void recovery.send(reloadEv, From.owner) : undefined}
+          onReloadAnyway={unsaved ? () => void recovery.send(reloadAnywayEv, From.owner) : undefined}
+          onSwitchHome={recovery.can(switchEv, "Owner") ? () => void recovery.send(switchEv, From.owner) : undefined}
         />
       </>
     );

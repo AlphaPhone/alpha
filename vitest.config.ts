@@ -1,4 +1,8 @@
-// The tools' own tests: vibestack/{testing,stories,design,remote}/test.
+// The tools' own tests: vibestack/{testing,stories,design,remote}/test. Mirrored gen/*.effect.vibe adapters are tested by their owning packages.
 import { project } from "./vibestack/testing/vitest.ts";
 
-export default project({ root: import.meta.dirname, tests: ["vibestack/testing/test/*.test.ts", "vibestack/stories/test/*.test.ts", "vibestack/design/test/*.test.ts", "vibestack/remote/test/*.test.ts"] });
+export default project({
+  root: import.meta.dirname,
+  tests: ["vibestack/testing/test/*.test.ts", "vibestack/stories/test/*.test.ts", "vibestack/design/test/*.test.ts", "vibestack/remote/test/*.test.ts"],
+  generated: false,
+});

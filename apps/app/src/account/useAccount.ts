@@ -15,6 +15,8 @@ import {
   cancelLocalModelDownload,
   deleteLocalModel,
   downloadLocalModel,
+  iosOnDeviceEngine,
+  isIOS,
   readLocalLlmCatalog,
   subscribeLocalLlmProgress,
   subscribeSharedPreferences,
@@ -119,7 +121,7 @@ export function setAccountAiMode(runtime: AccountRuntime, mode: AiMode, localMod
   return runtime.runPromise(AccountShelf.use((service) => service.setAiMode(mode, localModel))).catch(() => false);
 }
 
-/** Switches the persisted independent Voice provider (`local` Paradee or `cloud` Eliza Cloud) via AccountShelf. */
+/** Switches the persisted independent Voice provider (`local` Paradee or `cloud` Alpha Cloud) via AccountShelf. */
 export function setAccountVoiceMode(runtime: AccountRuntime, mode: VoiceMode): Promise<boolean> {
   return runtime.runPromise(AccountShelf.use((service) => service.setVoiceMode(mode))).catch(() => false);
 }
@@ -153,18 +155,34 @@ interface LocalLlmStore extends LocalLlmActions {
   readonly snapshot: () => LocalLlmStoreState;
 }
 
-const initialLocalLlmCatalog: LocalLlmCatalogSnapshot = {
-  status: {
-    mode: "cloud",
-    activeModelId: DEFAULT_LOCAL_MODEL_ID,
-    loaded: false,
-    nativeAvailable: false,
-    totalRamMb: 0,
-    freeDiskMb: 0,
-    metered: false,
-  },
-  models: PINNED_LOCAL_MODELS,
-};
+function defaultLocalLlmCatalog(): LocalLlmCatalogSnapshot {
+  if (isIOS()) {
+    return {
+      status: {
+        mode: "local",
+        activeModelId: iosOnDeviceEngine(),
+        loaded: true,
+        nativeAvailable: false,
+        totalRamMb: 0,
+        freeDiskMb: 0,
+        metered: false,
+      },
+      models: [],
+    };
+  }
+  return {
+    status: {
+      mode: "cloud",
+      activeModelId: DEFAULT_LOCAL_MODEL_ID,
+      loaded: false,
+      nativeAvailable: false,
+      totalRamMb: 0,
+      freeDiskMb: 0,
+      metered: false,
+    },
+    models: PINNED_LOCAL_MODELS,
+  };
+}
 
 const localLlmStores = new WeakMap<AccountRuntime, LocalLlmStore>();
 
@@ -198,7 +216,7 @@ function localLlmStoreFor(runtime: AccountRuntime): LocalLlmStore {
   if (held !== undefined) return held;
   const listeners = new Set<() => void>();
   let state: LocalLlmStoreState = {
-    catalog: initialLocalLlmCatalog,
+    catalog: defaultLocalLlmCatalog(),
     loading: false,
     busyModelId: undefined,
     notice: undefined,

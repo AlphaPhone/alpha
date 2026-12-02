@@ -22,6 +22,7 @@ import * as Editor from "../../gen/app__calendar__editor.ts";
 import * as Link from "../../gen/app__calendar__link.ts";
 import { useMachine as useLink } from "../../gen/app__calendar__link.react.ts";
 import { setUp } from "./link.vibe";
+import { isIOS } from "../platform/index.vibe";
 import { shallow, useStore, useTimed } from "../runtime/ui.tsx";
 import { untimed } from "../runtime/index.vibe";
 import type { Alpha, Resident } from "../runtime/ui.tsx";
@@ -53,6 +54,7 @@ import { ReminderReview } from "./ReminderReview.tsx";
 import { testMocks } from "../platform/index.vibe";
 import { allows } from "../../gen/kit__permission.ts";
 import { civilDay, dateOf, dayStart, localWallTime, minutesOf, monthStart, readWindow, shiftDays, wallDateTime, wallSpan, weekStart } from "./time.ts";
+import { From } from "../runtime/index.vibe";
 
 export interface CalendarProps {
   /** Provides Calendar's machines and scoped stores, `Calendared` of calendar.vibe. */
@@ -770,7 +772,7 @@ function EventPage({ runtime, row, today, inert }: CalendarProps & { row: Row; t
       {uncertain ? <div role="status" className="mt-3 flex items-center gap-2 rounded-sm bg-secondary p-3 text-meta"><span aria-hidden className="size-2 rounded-full bg-warn" /><span className="flex-1">Unconfirmed</span></div> : null}
       {notices}
       {view.can({ type: "openInGoogle" }) ? <CalendarEventAction aria-label="Open in Google Calendar" onClick={() => void view.send({ type: "openInGoogle" })}><CalendarIcon aria-hidden />Open in Google Calendar</CalendarEventAction> : null}
-      {view.can(androidView) ? <CalendarEventAction aria-label="Open in Android Calendar" onClick={() => void view.send(androidView)}><CalendarIcon aria-hidden />Open in Android Calendar</CalendarEventAction> : null}
+      {!isIOS() && view.can(androidView) ? <CalendarEventAction aria-label="Open in Android Calendar" onClick={() => void view.send(androidView)}><CalendarIcon aria-hidden />Open in Android Calendar</CalendarEventAction> : null}
       {invited && (row.answerable || decline) ? (
         <CalendarAnswers initials={initials(organizer?.name ?? "")}>
           <CalendarAnswer chosen={row.answer === "AnsweredGoing" ? "going" : undefined} disabled={!editor.can(going)} onClick={() => void editor.send(going)}>Going</CalendarAnswer>
@@ -1415,7 +1417,7 @@ export function Proposal({ runtime, className = "mx-4 mb-2", request: bound }: C
       <CalendarNotice
         className={className}
         actions={agent.can(dismiss, "Owner") ? (
-          <CalendarNoticeAction aria-label="Dismiss calendar notice" onClick={() => void agent.send(dismiss, "Owner")}>
+          <CalendarNoticeAction aria-label="Dismiss calendar notice" onClick={() => void agent.send(dismiss, From.owner)}>
             <X aria-hidden />
           </CalendarNoticeAction>
         ) : undefined}
@@ -1453,8 +1455,8 @@ export function Proposal({ runtime, className = "mx-4 mb-2", request: bound }: C
       {a.complete ? null : <p className="text-meta text-muted-foreground">Incomplete change</p>}
       {a.stage === "Sending" || a.stage === "ReadingBack" ? <Spinner size="sm" /> : null}
       <div className="mt-3 flex flex-wrap gap-2">
-        {agent.can(decline, "Owner") ? <button type="button" className={cn(insetFocus, "min-h-11 rounded-full bg-background px-4 py-2 font-semibold")} onClick={() => void agent.send(decline, "Owner")}>Decline</button> : null}
-        {!expired && agent.can(approve, "Owner") ? <button type="button" className={cn(insetFocus, "min-h-11 rounded-full bg-alpha px-4 py-2 font-semibold text-alpha-foreground")} onClick={() => void agent.send(approve, "Owner")}>Approve</button> : null}
+        {agent.can(decline, "Owner") ? <button type="button" className={cn(insetFocus, "min-h-11 rounded-full bg-background px-4 py-2 font-semibold")} onClick={() => void agent.send(decline, From.owner)}>Decline</button> : null}
+        {!expired && agent.can(approve, "Owner") ? <button type="button" className={cn(insetFocus, "min-h-11 rounded-full bg-alpha px-4 py-2 font-semibold text-alpha-foreground")} onClick={() => void agent.send(approve, From.owner)}>Approve</button> : null}
       </div>
     </section>
   );

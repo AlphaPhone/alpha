@@ -1,5 +1,5 @@
 // spec/app/update/page.md, "Story: Open Alpha while an update is pending"; spec/app/update/page.md, "Story: Save my work before Alpha updates"; spec/app/update/page.md, "Story: Carry on after the update"
-import { LauncherActivations, LauncherClock, LauncherUpdatePage, followLauncherPage, launcherActivations } from "@elizaos/os-bridges"
+import { LauncherActivations, LauncherClock, LauncherPageMachine, followLauncherPage, launcherActivations } from "@elizaos/os-bridges"
 import * as Page from "../../gen/app__update__page.effect.vibe"
 import type { Effect as Out, Engaged, Event } from "../../gen/app__update__page.effect.vibe"
 import * as Layers from "../../gen/app__shell__layers.effect.vibe"
@@ -65,7 +65,7 @@ const followed = started(effect {
   const page = try Page.Machine
   const time = try Time
   const front = Stream.filter((try Device).visible, (shown) => shown)
-  provide LauncherUpdatePage.Machine = page, LauncherClock = time { try followLauncherPage(front) }
+  provide LauncherPageMachine = page, LauncherClock = time { try followLauncherPage(front) }
 }, "following Android's activation of an update")
 
 // spec/app/update/page.md, "A mounted page's navigation is frozen exactly while an update is pending"; spec/app/shell/layers.md, "Something holds the phone until it lets go, and each holder holds it once"

@@ -73,8 +73,7 @@ import { useMachine as useLayers, useMachineSelector as useLayersValue } from ".
 import type { Machine as LayersMachine } from "../../gen/app__shell__layers.effect.vibe";
 import { type Layers as LayersState, listed, pageInert, top } from "../../gen/app__shell__layers.ts";
 import type { Alpha } from "../runtime/ui.tsx";
-import type { Device } from "../platform/index.vibe";
-import type { SystemSettings } from "../platform/index.vibe";
+import { isIOS, type Device, type SystemSettings } from "../platform/index.vibe";
 import { type Readable, shallow, useStore, useTimed } from "../runtime/ui.tsx";
 import { untimed } from "../runtime/index.vibe";
 import type { Time } from "../runtime/index.vibe";
@@ -96,6 +95,7 @@ import { ProtonPass } from "./ProtonPass.tsx";
 import { InboxNotices } from "../inbox/notices.vibe";
 import type * as BrowserAlerts from "../../gen/app__notices__browserAlerts.effect.vibe";
 import { useMachine as useBrowserAlerts } from "../../gen/app__notices__browserAlerts.react.ts";
+import { From } from "../runtime/index.vibe";
 
 /** What every Settings page reads: where the owner is, the phone's facts, the hand-overs to Android, the preferences, the reset and the developer tools. */
 export type SettingsRuntime = ManagedRuntime.ManagedRuntime<PagesMachine | CalendarAccount | FactsMachine | PasswordProviderShelf | AccessSurface | ActivityMachine | RecordsMachine | AndroidMachine | PrefsMachine | ResetMachine | DeveloperMachine | ListenerMachine | ShellMachine | LayersMachine | Time | Device | SystemSettings | InboxNotices | BrowserAlerts.Machine, unknown>;
@@ -261,7 +261,7 @@ function useDevice(runtime: SettingsRuntime, alpha: Alpha) {
   if (!state) return undefined;
   const read = deviceRead(state);
   const offer = <E extends PrefsGen.Event>(event: (value: boolean) => E) => (value: boolean) => {
-    if (can(event(value), "Owner")) void send(event(value), "Owner");
+    if (can(event(value), "Owner")) void send(event(value), From.owner);
   };
   const recover = { type: "recover", at: untimed } as const;
   return {
@@ -283,7 +283,7 @@ function useDevice(runtime: SettingsRuntime, alpha: Alpha) {
         destructive
         onConfirm={() => {
           closeDialog();
-          if (can(recover, "Owner")) void send(recover, "Owner");
+          if (can(recover, "Owner")) void send(recover, From.owner);
         }}
         onCancel={closeDialog}
       >
@@ -352,6 +352,7 @@ function General({ runtime, alpha, common }: PageProps) {
       alerts={onPhone ? reading(facts, "Alerts") : browserAlertReading(browserAlerts)}
       image={image}
       onPhone={onPhone}
+      showCarrier={!isIOS()}
       reviewing={reset.state !== undefined && loading(reset.state.review)}
       onErase={reset.can(erase) ? () => void reset.send(erase) : undefined}
       said={reset.state && saidNames[reset.state.said]}
@@ -371,7 +372,7 @@ function Display({ runtime, common }: PageProps) {
   if (!state) return null;
   const size = ([75, 100, 115, 130, 150] as const).find((percent) => percent === state.size) ?? 0;
   const choose = (event: PrefsGen.Event) => {
-    if (can(event, "Owner")) void send(event, "Owner");
+    if (can(event, "Owner")) void send(event, From.owner);
   };
   return (
     <SettingsDisplayPage
@@ -400,7 +401,7 @@ function Privacy({ runtime, alpha, common }: PageProps) {
   return (
     <>
       {recovery}
-      <SettingsPrivacyPage {...common} {...shown} onPhone={phone} onSetUpAccess={reviewable ? () => void send(reviewAll) : undefined}>
+      <SettingsPrivacyPage {...common} {...shown} onPhone={phone} showAccessSetup={!isIOS()} onSetUpAccess={reviewable ? () => void send(reviewAll) : undefined}>
         {alpha.slot("settings/voice")}
         <ListenerControls runtime={runtime} common={common} />
       </SettingsPrivacyPage>
@@ -497,6 +498,7 @@ function App({ runtime, alpha, common, app }: PageProps & { app: SettingsAppPage
       {...common}
       app={app}
       onPhone={phone}
+      showAndroidRows={!isIOS()}
       calendarStatus={app === "calendar" ? calendarStatuses[status] : undefined}
       inboxWatch={notices?.supported && delivery ? {
         phase: delivery.notificationsAllowed === false ? "noLongerAllowed" : inboxWatchPhases[delivery.status],
@@ -614,7 +616,7 @@ function Notifications({ runtime, alpha, common }: PageProps) {
     reading: !web || web.phase === "Reading",
     saving: web?.phase === "Writing",
     saveFailed: web?.saveFailed,
-    onChoose: can(change, "Owner") ? (enabled: boolean) => void send({ type: "choose", desired: enabled }, "Owner") : undefined,
+    onChoose: can(change, "Owner") ? (enabled: boolean) => void send({ type: "choose", desired: enabled }, From.owner) : undefined,
   };
   return <SettingsNotificationsPage {...common} onPhone={phone} browserAlerts={browserAlerts}
     backLabel={page === "PrivacyNotifications" ? "Back to Privacy" : "Back to General"}

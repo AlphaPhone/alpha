@@ -19,6 +19,7 @@ import { button, closeAll, drawn, hardware, later, only, open, openOver, press, 
 import { scene } from "./fakes/scene.ts";
 import { fakeWorld } from "./fakes/world.vibe";
 import { textReview } from "./fakes/text-review.ts";
+import * as From from "../src/runtime/senders.auth.vibe";
 
 underAct();
 afterEach(closeAll);
@@ -464,8 +465,8 @@ describe("Camera on a phone", () => {
     const { alpha, runtime, world } = cameraSession;
     await startVideoRecording(cameraSession);
 
-    await drawn(() => runtime.runPromise(Effect.flatMap(Machine, (m) => m.send({ type: "chunk", piece: 10_000, now: 0 }, "Phone"))));
-    await drawn(() => runtime.runPromise(Effect.flatMap(Machine, (m) => m.send({ type: "chunk", piece: 104_857_600, now: 0 }, "Phone"))));
+    await drawn(() => runtime.runPromise(Effect.flatMap(Machine, (m) => m.send({ type: "chunk", piece: 10_000, now: 0 }, From.phone))));
+    await drawn(() => runtime.runPromise(Effect.flatMap(Machine, (m) => m.send({ type: "chunk", piece: 104_857_600, now: 0 }, From.phone))));
     await until(alpha, runtime, Machine, (state) => state.film.stage === "Saved" && state.film.truncated && state.film.checked);
     expect(world.camera.savedVideos).toHaveLength(1);
   });

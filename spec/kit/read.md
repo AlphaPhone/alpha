@@ -65,3 +65,27 @@ pure def lawADroppedOrRetiredReadRefusesAnswers(status: Status, ticket: int, off
     and not(canAnswer(t, offered)) and t.ticket == ticket
     and (status != Loading implies t == r)
 ```
+
+### A read asked while the owner types goes out only once typing pauses, and an answer to an earlier asking is refused at once
+
+A search field asks again at each key. The asking takes its ticket at once,
+so whatever answers an earlier asking is refused, but the read is sent only
+once no key has been typed for `typingPause` milliseconds. The wait is behind as
+soon as the read is asked again, answered, dropped or retired.
+
+```quint
+type TypingPause = { ticket: int, at: int }
+
+pure val noTypingPause: TypingPause = { ticket: 0, at: 0 }
+
+pure val typingPause = 300
+
+pure def pauseTyping(r: Read, now: int): TypingPause = { ticket: r.ticket, at: now + typingPause }
+
+pure def pausedForTyping(w: TypingPause, r: Read): bool = r.status == Loading and w.ticket == r.ticket
+
+pure def typingPaused(w: TypingPause, r: Read, now: int): bool = pausedForTyping(w, r) and now >= w.at
+
+pure def lawATypingPauseIsBehindOnceAskedAgain(ticket: int, at: int): bool =
+  not(pausedForTyping({ ticket: ticket, at: at }, ask({ status: Loading, ticket: ticket })))
+```

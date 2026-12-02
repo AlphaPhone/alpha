@@ -15,11 +15,8 @@ import { Machine as Shell, showing } from "../../gen/app__shell.effect.vibe"
 import { Machine as Layers, pageInert } from "../../gen/app__shell__layers.effect.vibe"
 import { Machine as Toasts, duration } from "../../gen/app__notices__toasts.effect.vibe"
 import { type Said, offer, say, withdraw } from "../notices/index.vibe"
-import type { Agent } from "../platform/index.vibe"
-import { Device } from "../platform/index.vibe"
-import { NoteStore, noteStore } from "../platform/index.vibe"
-import { ownerAt } from "../platform/index.vibe"
-import { type Job, answer, reacting, run, started, stream, together, untimed } from "../runtime/index.vibe"
+import { Agent, Device, NoteStore, withDomainRefreshes, isIOS, noteStore, ownerAt } from "../platform/index.vibe"
+import { type Job, answer, reacting, run, started, stream, together, untimed, type SentBy } from "../runtime/index.vibe"
 import { Time } from "../runtime/index.vibe"
 import { actions } from "./actions.vibe"
 import { NoteContent, audioIdOf, formatChanged, fromSaved, noteContent, numberOf, savedVoice } from "./content.vibe"
@@ -31,8 +28,10 @@ import { transfers } from "./transfer.vibe"
 import { VoiceReview, sides } from "./sides.vibe"
 import { trashing } from "./trash.vibe"
 import { Recovery, voiceDeletion } from "./voiceDeletion.vibe"
+import { From } from "../runtime/index.vibe"
+import type { Sender } from "vibestack/machine"
 
-const phone: Actor = "Phone"
+const phone = From.phone
 type DeleteSelection = Extract<Notes.Effect, { readonly tag: "DeletesSelection" }>
 type SelectionDeleted = Extract<Notes.Event, { readonly type: "selectionDeleted" }>
 type DeletedNote = { readonly id: number; readonly record: string; readonly deletedAt: string }
@@ -49,7 +48,7 @@ export effect function deleteSelection() {
   const bin = try (try Trash.Machine).get()
   const active = try (try Editor.Machine).get()
   const available = !active.showing && !Editor.waiting(active) && !bin.showing && Trash.ready(bin)
-  if (available) try ignore((try Notes.Machine).send({ type: "deleteSelection", available }, "Owner"))
+  if (available) try ignore((try Notes.Machine).send({ type: "deleteSelection", available }, From.owner))
 }
 
 effect function trashOutcome(bin: Trash.Machine.Shape, owner: number, ticket: number) {
@@ -77,7 +76,7 @@ effect function selectedDeletion(fx: DeleteSelection) {
     if (note === undefined) return result(true)
     const audio = audioIdOf(note)
     const event: Trash.Event = { type: "discardSelected", id, revision, recording: audio === "" ? 0 : numberOf("recording", audio), now: untimed }
-    const sent = bin.send(event, "Owner") catch () => undefined
+    const sent = bin.send(event, From.owner) catch () => undefined
     if (sent === undefined) return result(true)
     const outcome = try trashOutcome(bin, fx.owner, sent.state.attempt.id)
     if (outcome !== "Confirmed") return result(outcome !== "Unknown")
@@ -100,7 +99,7 @@ effect function restoreSelection(identity: string, notes: ReadonlyArray<DeletedN
     if (latest?.trash?.some((row) => row.note.id === note.record && row.deletedAt === note.deletedAt) !== true ||
       (ownerAt() catch () => "") !== identity) break
     const event: Trash.Event = { type: "recoverSelected", id: note.id, revision: latest.revision + 1, deletedAt: Date.parse(note.deletedAt), now: untimed }
-    const sent = bin.send(event, "Owner") catch () => undefined
+    const sent = bin.send(event, From.owner) catch () => undefined
     if (sent === undefined) break
     const outcome = try trashOutcome(bin, owner, sent.state.attempt.id)
     if (outcome !== "Confirmed") {
@@ -191,14 +190,14 @@ effect function written(owner: number, ticket: number, change: Notes.Change): No
 
 // spec/app/notes/index.md, "The owner opens a note the list shows, when nothing else of Notes is open, and it opens as listed"; spec/app/notes/index.md, "The agent opens the one note the owner named, as the list last read it, once for the owner's current request, and is told whether it opened"
 /** Open `row` as its kind needs, in the name of `by` and for the owner's request `req` an agent's open carries. */
-effect function opened(row: Notes.Row, by: Actor, req: Request) {
+effect function opened(row: Notes.Row, by: Sender<Actor>, req: Request) {
   const content = try NoteContent
   const current = try content.collection()
   const note = current.noteByNumber.get(row.id)
   if (note === undefined || current.version !== row.revision || (ownerAt() catch () => "") !== current.owner) return
   const { id, revision, kind, origin, source: link } = row
   if (Notes.viewFor(kind) === "Visiting") {
-    try ignore((try Link.Machine).send({ type: "openLink", note: id, revision, kind, origin, link, covered: false }, "Owner"))
+    try ignore((try Link.Machine).send({ type: "openLink", note: id, revision, kind, origin, link, covered: false }, From.owner))
   } else if (Notes.viewFor(kind) === "Listening") {
     const saved = savedVoice(note)
     if (saved === undefined) return
@@ -215,24 +214,24 @@ effect function opened(row: Notes.Row, by: Actor, req: Request) {
 
 /** Open what the agent named, then tell whoever waits on it whether the editor or voice note holds it now. */
 effect function openedForAgent(row: Notes.Row, req: Request) {
-  try opened(row, "Agent", req)
+  try opened(row, From.agent, req)
   const editor = try (try Editor.Machine).get()
   const voice = try (try Voice.Machine).get()
   try (try Opens).settle(req.turn, (editor.showing && editor.note === row.id) || (voice.showing && voice.note === row.id))
 }
 
 /** Open what the list hands over; an agent's open, however its job ends, is told once whether it opened. */
-effect function shown(row: Notes.Row, by: Actor, req: Request) {
+effect function shown(row: Notes.Row, by: Sender<Actor>, req: Request) {
   if (by !== "Agent") return try opened(row, by, req)
   const opens = try Opens
   try Effect.ensuring(openedForAgent(row, req), opens.settle(req.turn, false))
 }
 
-function carry(fx: Notes.Effect): Job<Notes.Event, SelectionUndo | Notes.Machine | Editor.Machine | NoteEditor | NoteContent | Shell | Layers | Device | Link.Machine | Voice.Machine | Opens, [Actor]> {
+function carry(fx: Notes.Effect): Job<Notes.Event, SelectionUndo | Notes.Machine | Editor.Machine | NoteEditor | NoteContent | Shell | Layers | Device | Link.Machine | Voice.Machine | Opens, SentBy<Actor>> {
   return match (fx) {
     when { tag: "Lists" }: answer("list", listed(fx.owner, fx.ticket), { type: "listed", ticket: fx.ticket, ok: false, version: 0, rows: [], folders: [], shelf: 0 }, phone);
     when { tag: "Writes" }: answer(`write ${fx.ticket}`, written(fx.owner, fx.ticket, fx.change), { type: "changeWritten", ticket: fx.ticket, ok: false, known: false }, phone);
-    when { tag: "Shows" }: run(fx.by === "Agent" ? `agent open ${fx.req.turn}` : "open", shown(fx.row, fx.by, fx.req), phone);
+    when { tag: "Shows" }: run(fx.by === "Agent" ? `agent open ${fx.req.turn}` : "open", shown(fx.row, From.recorded(fx.by), fx.req), phone);
     when { tag: "OpensAccount" }: run("account", effect { try ignore((try Shell).send({ type: "openView", view: "Settings" })) }, phone);
     when { tag: "NotOpened" }: run("not opened", effect { try (try Opens).settle(fx.turn, false) }, phone);
     when { tag: "DeletesSelection" }: stream(`selection ${fx.turn}`, Stream.unwrap(effect {
@@ -246,12 +245,12 @@ function carry(fx: Notes.Effect): Job<Notes.Event, SelectionUndo | Notes.Machine
 /** Move a non-editor note (such as a voice or link note) into Recently deleted, closing its detail view if open. */
 export effect function discardNote(id: number, revision: number, recording: number): boolean!!(Trash.Machine | Voice.Machine | Link.Machine) {
   const bin = try Trash.Machine
-  const sent = bin.send({ type: "discard", id, revision, recording, asked: 1, now: untimed, storage: true }, "Owner") catch () => undefined
+  const sent = bin.send({ type: "discard", id, revision, recording, asked: 1, now: untimed, storage: true }, From.owner) catch () => undefined
   if (sent === undefined) return false
   const voice = try Voice.Machine
-  if ((try voice.get()).showing && (try voice.get()).note === id) try ignore(voice.send({ type: "back" }, "Owner"))
+  if ((try voice.get()).showing && (try voice.get()).note === id) try ignore(voice.send({ type: "back" }, From.owner))
   const link = try Link.Machine
-  if ((try link.get()).showing && (try link.get()).note === id) try ignore(link.send({ type: "back" }, "Owner"))
+  if ((try link.get()).showing && (try link.get()).note === id) try ignore(link.send({ type: "back" }, From.owner))
   return true
 }
 
@@ -362,13 +361,18 @@ const opening = started(effect {
 // spec/app/notes/index.md, "Story: See my notes"
 /** Refresh the Notes list now when idle, without disturbing an open editor, bin, link, voice view, or active selection. */
 export effect function syncNotesNow(): void!!(Notes.Machine | Editor.Machine | Trash.Machine | Link.Machine | Voice.Machine) {
+  try refreshUndisturbed((read) => read === "Loaded")
+}
+
+/** Refresh the Notes list when its read is `ready` and nothing open would be disturbed: no editor, bin, link, voice view or selection. */
+effect function refreshUndisturbed(ready: (read: Notes.Notes["read"]["status"]) => boolean): void!!(Notes.Machine | Editor.Machine | Trash.Machine | Link.Machine | Voice.Machine) {
   const list = try Notes.Machine
   const state = try list.get()
   const editor = try (try Editor.Machine).get()
   const binOpen = (try (try Trash.Machine).get()).showing
   const linkOpen = (try (try Link.Machine).get()).showing
   const voiceOpen = (try (try Voice.Machine).get()).showing
-  if (!editor.showing && !Editor.waiting(editor) && !binOpen && !linkOpen && !voiceOpen && state.selection === "NoSelection" && state.read.status === "Loaded" && Notes.canRefresh(state)) {
+  if (!editor.showing && !Editor.waiting(editor) && !binOpen && !linkOpen && !voiceOpen && state.selection === "NoSelection" && ready(state.read.status) && Notes.canRefresh(state)) {
     try ignore(list.send({ type: "refresh" }, phone))
   }
 }
@@ -377,6 +381,7 @@ export effect function syncNotesNow(): void!!(Notes.Machine | Editor.Machine | T
 const liveRefresh = started(effect {
   const shell = try Shell
   const device = try Device
+  const agent = try Agent
   const active = Stream.changes(Stream.map(
     Stream.zipLatest(
       Stream.map(shell.changes, (state) => showing(state, "Notes")),
@@ -384,13 +389,16 @@ const liveRefresh = started(effect {
     ),
     ([onNotes, visible]) => onNotes && visible,
   ))
-  try Stream.runDrain(Stream.switchMap(active, (live) =>
-    live
-      ? Stream.mapEffect(Stream.fromSchedule(Schedule.spaced("30 seconds")), effect () => {
-          if (!(try inFront())) return
-          try syncNotesNow()
-        })
-      : Stream.empty))
+  const refreshNotes = (fromLiveEvent: boolean) => effect {
+    if (!(try inFront())) return
+    try refreshUndisturbed(fromLiveEvent ? (read) => read !== "Idle" : (read) => read === "Loaded")
+  }
+  try Stream.runDrain(Stream.switchMap(active, (live) => {
+    if (!live) return Stream.empty
+    const periodic = Stream.mapEffect(Stream.fromSchedule(Schedule.spaced("30 seconds")), () => refreshNotes(false))
+    if (!isIOS()) return periodic
+    return withDomainRefreshes(periodic, agent.feed("view"), "notes", () => refreshNotes(true))
+  }))
 }, "auto-refreshing Notes")
 
 /** The Notes view observes these resident machines. The agent's store is opened only when Notes is requested; Ask Alpha waits here on the agent's open of a note. */
@@ -406,32 +414,32 @@ effect function took() {
   const trash = try Trash.Machine
   const list = try Notes.Machine
   if (Previous.canBack(try prior.get())) {
-    try ignore(prior.send({ type: "back" }, "Owner"))
+    try ignore(prior.send({ type: "back" }, From.owner))
     return true
   }
   if (Recorder.canBack(try recorder.get())) {
-    try ignore(recorder.send({ type: "back" }, "Owner"))
+    try ignore(recorder.send({ type: "back" }, From.owner))
     return true
   }
   const mic = try Mic.Machine
   if (Mic.canCloseBrowserDenial(try mic.get(), "Owner")) {
-    try ignore(mic.send({ type: "closeBrowserDenial" }, "Owner"))
+    try ignore(mic.send({ type: "closeBrowserDenial" }, From.owner))
     return true
   }
   if (Link.canBack(try link.get())) {
-    try ignore(link.send({ type: "back" }, "Owner"))
+    try ignore(link.send({ type: "back" }, From.owner))
     return true
   }
   if (Voice.canBack(try voice.get())) {
-    try ignore(voice.send({ type: "back" }, "Owner"))
+    try ignore(voice.send({ type: "back" }, From.owner))
     return true
   }
   if (Trash.canBack(try trash.get())) {
-    try ignore(trash.send({ type: "back" }, "Owner"))
+    try ignore(trash.send({ type: "back" }, From.owner))
     return true
   }
   if (Actions.canBack(try actionsMachine.get())) {
-    try ignore(actionsMachine.send({ type: "back" }, "Owner"))
+    try ignore(actionsMachine.send({ type: "back" }, From.owner))
     return true
   }
   if (Editor.canBack(try editor.get())) {
@@ -439,7 +447,7 @@ effect function took() {
     return true
   }
   if (Notes.canBack(try list.get())) {
-    try ignore(list.send({ type: "back" }, "Owner"))
+    try ignore(list.send({ type: "back" }, From.owner))
     return true
   }
   return false

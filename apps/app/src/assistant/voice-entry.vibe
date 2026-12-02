@@ -13,6 +13,7 @@ import { contained, started, untimed } from "../runtime/index.vibe"
 import { keyboardVoice } from "../shell/index.vibe"
 import { currentSurface } from "../surface.ts"
 import { Talk } from "./talk.vibe"
+import { From } from "../runtime/index.vibe"
 
 // spec/app/voice/index.md, "Talk started from the bar or the pill stays there with speech on the phone; with Cloud speech or while typing it brings up the sheet"
 /**
@@ -67,7 +68,7 @@ export const commsVoicePanel = started(effect {
   const speaking = Stream.map(voice.changes, (state) => !Voice.quiet(state))
   const visible = Stream.changes(Stream.map(Stream.zipLatest(open, speaking), ([showing, active]) => showing && active))
   try Stream.runForEach(visible, effect (on) => {
-    if ((try comms.get()).voice !== on) try contained(comms.send({ type: "voiceChanged", on }, "Device"), "placing End in the communications stage")
+    if ((try comms.get()).voice !== on) try contained(comms.send({ type: "voiceChanged", on }, From.device), "placing End in the communications stage")
   })
 }, "observing the communications Talk panel")
 

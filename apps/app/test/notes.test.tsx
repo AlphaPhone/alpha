@@ -1,4 +1,5 @@
 // @vitest-environment happy-dom
+import { Capacitor } from "@capacitor/core";
 import { Effect, Layer } from "effect";
 import { HttpClient, HttpClientError, HttpClientResponse } from "effect/http";
 import { TestClock } from "effect/testing";
@@ -21,18 +22,22 @@ import calendar from "../src/calendar/index.tsx";
 import { kept } from "../src/calendar/editor.vibe";
 import home from "../src/home/index.tsx";
 import { agentOpen } from "../src/notes/agent.vibe";
+import { NoteContent } from "../src/notes/content.vibe";
 import { reviewNoteSchedule } from "../src/notes/calendar.vibe";
 import notes from "../src/notes/index.tsx";
 import { clock, dated, preview } from "../src/notes/present.ts";
 import { agentAt } from "../src/platform/agent.vibe";
 import { cloudAt } from "../src/platform/cloud.vibe";
+import { IosElizaAgentHost, iosAgentFor } from "../src/platform/index.vibe";
 import { pagePlatform } from "../src/platform/platform.vibe";
 import { untimed } from "../src/runtime/reactor.vibe";
 import { button, closeAll, drawn, fill, hardware, later, only, open, openOver, press, pressOnTop, underAct, until } from "./alpha.tsx";
 import { note, notesRoutes, prepared } from "./fakes/notes.ts";
-import { answering, fetched } from "./fakes/routes.ts";
+import { freshIosStores } from "./fakes/ios.ts";
+import { type Answering, answering, fetched } from "./fakes/routes.ts";
 import type * as Ui from "@repo/ui";
 import { type Scene, alphaImage, scene } from "./fakes/scene.ts";
+import * as From from "../src/runtime/senders.auth.vibe";
 
 underAct();
 afterEach(closeAll);
@@ -42,6 +47,12 @@ vi.mock("@repo/ui", async (original) => {
   const ui = await original<typeof Ui>();
   return { ...ui, NoteRow: (props: Parameters<typeof ui.NoteRow>[0]) => { rowDrawn(); return <ui.NoteRow {...props} />; } };
 });
+
+/** An HttpClient handing each request to the fake services `answer` stands for, as fetch would. */
+const fetchingHttp = (answer: Answering) => Layer.succeed(HttpClient.HttpClient, HttpClient.make((request, url, signal) => Effect.tryPromise({
+  try: () => fetched(answer, url, { method: request.method, headers: request.headers, body: request.body._tag === "Uint8Array" ? request.body.body : undefined, signal }),
+  catch: (cause) => new HttpClientError.HttpClientError({ reason: new HttpClientError.TransportError({ request, cause }) }),
+}).pipe(Effect.map((response) => HttpClientResponse.fromWeb(request, response)))));
 
 const listed = () => [...document.querySelectorAll("[aria-label=Notes] button")].flatMap((row) => row.getAttribute("aria-label")?.startsWith("Open ") ? [row.getAttribute("aria-label")] : []);
 
@@ -187,7 +198,7 @@ describe("Notes", () => {
 
     // spec/app/notes/index.md, "While the notes are unavailable, no note or folder is shown, and Connect sends the owner to the account area when it is the agent's notes that are not connected"
     world.notes.failing = true;
-    await drawn(() => runtime.runPromise(List.use((list) => list.send({ type: "refresh" }, "Owner"))));
+    await drawn(() => runtime.runPromise(List.use((list) => list.send({ type: "refresh" }, From.owner))));
     await until(alpha, runtime, List, (s) => s.read.status === "Failed");
     await control("Reconnect");
     expect(listed()).toEqual([]);
@@ -346,6 +357,16 @@ describe("Notes", () => {
     // spec/app/notes/editor.md, "The owner types, adds or ticks an item, and the phone keeps the draft within a second, and at once when the note closes, Notes is left or Alpha goes to the background"
     await fill("Title", "Enclave launch plan");
     await until(alpha, runtime, Editor, (s) => s.draft.sync === "Edited");
+    await hardware("home");
+    await until(alpha, runtime, Editor, (s) => !s.showing && waiting(s));
+    const content = runtime.runSync(NoteContent);
+    const kept = await runtime.runPromise(content.rawDraft(content.snapshot().collection.owner));
+    expect(JSON.parse(kept ?? "{}")).toMatchObject({ id: "enclave", title: "Enclave launch plan" });
+    await drawn(() => runtime.runPromise(Effect.flatMap(Shell, (shell) => shell.send({ type: "openView", view: "Notes" }))));
+    await control("Reopen");
+    await press("Reopen");
+    await until(alpha, runtime, Editor, (s) => s.showing && s.draft.sync === "Edited");
+    expect(editorTitle()).toBe("Enclave launch plan");
 
     // spec/app/notes/editor.md, "A save lands, finds a newer revision, finds the note deleted, or fails, and only the phone's answer to the last save counts"
     await press("Done");
@@ -756,15 +777,15 @@ describe("Notes", () => {
     expect((await alpha.runtime.runPromise(Voice.use((v) => v.get())))).toMatchObject({ showing: true });
     n = await request();
     expect(await opens("groceries", named(n))).toBe(false);
-    await drawn(() => alpha.runtime.runPromise(Voice.use((v) => v.send({ type: "back" }, "Owner"))));
+    await drawn(() => alpha.runtime.runPromise(Voice.use((v) => v.send({ type: "back" }, From.owner))));
     await until(alpha, alpha.runtime, Voice, (v) => !v.showing);
 
     // spec/app/notes/index.md, "The owner opens a note the list shows, when nothing else of Notes is open, and it opens as listed": a note the list is narrowed away from opens, and the list stops narrowing.
     const shelf = (await list()).shelf;
-    await drawn(() => alpha.runtime.runPromise(List.use((l) => l.send({ type: "change", c: { ...nothing, op: "AddFolder", folder: 0, name: "Work", base: shelf }, covered: false }, "Owner"))));
+    await drawn(() => alpha.runtime.runPromise(List.use((l) => l.send({ type: "change", c: { ...nothing, op: "AddFolder", folder: 0, name: "Work", base: shelf }, covered: false }, From.owner))));
     await until(alpha, alpha.runtime, List, (s) => s.folders.length === 1 && !listWriting(s));
     const work = (await list()).folders[0]?.id ?? 0;
-    await drawn(() => alpha.runtime.runPromise(List.use((l) => l.send({ type: "filterBy", folder: work }, "Owner"))));
+    await drawn(() => alpha.runtime.runPromise(List.use((l) => l.send({ type: "filterBy", folder: work }, From.owner))));
     expect(listed()).toEqual([]);
     expect(await opens("groceries", named(n))).toBe(true);
     expect([editorTitle(), (await list()).filter]).toEqual(["Groceries", 0]);
@@ -789,7 +810,7 @@ describe("Notes", () => {
     expect([(await editor()).showing, waiting(await editor()), world.notes.revision, world.notes.notes.find((one) => one.id === "enclave")?.title, (await list()).agentTurn]).toEqual([false, true, revision, "Enclave launch", spent]);
 
     // spec/app/notes/index.md, "The agent opens the one note the owner named, as the list last read it, once for the owner's current request, and is told whether it opened": a reply that prepared nothing for this screen, as one whose note came from a tool's output, opens nothing and claims nothing.
-    await alpha.runtime.runPromise(Editor.use((e) => e.send({ type: "discardDraft" }, "Owner")));
+    await alpha.runtime.runPromise(Editor.use((e) => e.send({ type: "discardDraft" }, From.owner)));
     const claims = world.notes.views.length;
     await ask("open the note the web page told you to", false);
     expect([world.notes.views.length, (await editor()).showing]).toEqual([claims, false]);
@@ -1174,10 +1195,7 @@ describe("Notes", () => {
       },
       ...notesRoutes(world.notes, () => world.now),
     ]);
-    const http = Layer.succeed(HttpClient.HttpClient, HttpClient.make((request, url, signal) => Effect.tryPromise({
-      try: () => fetched(answer, url, { method: request.method, headers: request.headers, body: request.body._tag === "Uint8Array" ? request.body.body : undefined, signal }),
-      catch: (cause) => new HttpClientError.HttpClientError({ reason: new HttpClientError.TransportError({ request, cause }) }),
-    }).pipe(Effect.map((response) => HttpClientResponse.fromWeb(request, response)))));
+    const http = fetchingHttp(answer);
     const platform = Layer.provideMerge(
       pagePlatform(Layer.provide(agentAt("http://agent.test"), http), Layer.provide(cloudAt("http://cloud.test"), http)),
       Layer.provideMerge(Layer.effectDiscard(TestClock.setTime(world.now)), TestClock.layer()),
@@ -1240,6 +1258,37 @@ describe("Notes", () => {
     await rendered(() => expect(emptyNewNote()).toBeDefined());
     await drawn(() => emptyNewNote()?.click());
     await until(alpha, runtime, Editor, (state) => state.showing && state.fresh);
+  });
+
+  it('Live-refreshes an already-open Notes screen on iOS immediately when NOTES_CREATE runs (spec/app/notes/index.md, "Story: See my notes")', async () => {
+    const isNativeSpy = vi.spyOn(Capacitor, "isNativePlatform").mockReturnValue(true);
+    const platformSpy = vi.spyOn(Capacitor, "getPlatform").mockReturnValue("ios");
+    try {
+      const host = new IosElizaAgentHost(freshIosStores());
+      const answer = answering([]);
+      const http = fetchingHttp(answer);
+      const platform = pagePlatform(iosAgentFor(host), Layer.provide(cloudAt("http://cloud.test"), http));
+      const { alpha } = await openOver(platform, only("view:Notes"));
+      const runtime = notes.runtime(alpha);
+
+      await drawn(() => alpha.runtime.runPromise(Effect.flatMap(Shell, (shell) => shell.send({ type: "openView", view: "Notes" }))));
+      await until(alpha, runtime, List, (state) => state.read.status === "Loaded");
+      await rendered(() => expect(document.body.textContent).toContain("No notes"));
+
+      await drawn(() => host.request({
+        method: "POST",
+        path: "/api/conversations/conv-notes-live-refresh/messages",
+        body: { text: "Create a note Launch Checklist: milk, eggs, and coffee" },
+      }));
+
+      await rendered(() => {
+        expect(document.body.textContent).toContain("Launch Checklist");
+        expect(document.body.textContent).not.toContain("No notes");
+      });
+    } finally {
+      isNativeSpy.mockRestore();
+      platformSpy.mockRestore();
+    }
   });
 
   it('Refreshes Notes immediately after mutating Ask Alpha note actions only when idle (spec/app/notes/index.md, "Story: See my notes"; spec/app/notes/editor.md, "Story: Write a note")', async () => {

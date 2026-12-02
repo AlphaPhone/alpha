@@ -4,7 +4,7 @@ import { type Context, Effect, Exit, Layer, type ManagedRuntime, Stream } from "
 import * as KeyValueStore from "effect/persistence/KeyValueStore";
 import { TestClock } from "effect/testing";
 import { createRoot } from "react-dom/client";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import * as Resident from "../gen/app__account.effect.vibe";
 import * as Access from "../gen/app__account__access.effect.vibe";
 import * as Billing from "../gen/app__account__billing.effect.vibe";
@@ -25,8 +25,8 @@ import * as UpdatePage from "../gen/app__update__page.effect.vibe";
 import { AccountShelf } from "../src/account/bridge.vibe";
 import { AccountStatus, accountPanelOverlay, accountRuntime } from "../src/account/index.tsx";
 import { normalizePhoneNumber } from "../src/account/phone.ts";
-import { accountLayer, accountProfile, openAccount, profileShelf } from "../src/account/profile.vibe";
-import { AI_MODE_KEY, DEFAULT_LOCAL_MODEL_ID, LLM_MODE_KEY, LOCAL_MODEL_KEY, PINNED_LOCAL_MODELS, VOICE_MODE_KEY } from "../src/platform/index.vibe";
+import { accountLayer, accountProfile, openAccount, profileLive, profileShelf } from "../src/account/profile.vibe";
+import { AI_MODE_KEY, DEFAULT_LOCAL_MODEL_ID, LLM_MODE_KEY, LOCAL_MODEL_KEY, PINNED_LOCAL_MODELS, VOICE_MODE_KEY, saveIosAgentHostConfig, saveIosPairedMacName } from "../src/platform/index.vibe";
 import type { Platform } from "../src/platform/platform.vibe";
 import type { Alpha, Resident as RootResident } from "../src/runtime/area.tsx";
 import { rooted, storeKey, together, untimed, whole } from "../src/runtime/index.vibe";
@@ -92,15 +92,21 @@ async function waitFor<I, S>(
   await drawn(() => runtime.runPromise(Effect.flatMap(key, (machine) => Stream.runHead(Stream.filter(machine.changes, predicate)))));
 }
 
-async function bootAccount(overrides: Partial<AccountScene> = {}) {
+async function bootAccount(overrides: Partial<AccountScene> = {}, options: { readonly liveProfile?: boolean } = {}) {
   const scene = accountScene(overrides);
   const platform = accountPlatform(scene);
+  const profileLayer = options.liveProfile
+    ? Layer.provideMerge(Layer.unwrap(Effect.map(profileShelf, (shelf) => profileLive(shelf))), accountProfile)
+    : accountProfile;
   const minimalRoot = Layer.provideMerge(
-    whole(together(Shell.machine(), Layers.machine(), Pages.machine(), UpdatePage.machine(), accountProfile)),
+    whole(together(Shell.machine(), Layers.machine(), Pages.machine(), UpdatePage.machine(), profileLayer)),
     platform,
   );
   const root = rooted(minimalRoot);
   await root.runtime.runPromise(Effect.void);
+  if (options.liveProfile) {
+    await root.runtime.runPromise(Shell.Machine.use((m) => m.send({ type: "openView", view: "Settings" })));
+  }
   const alpha: Alpha = {
     runtime: root.runtime as unknown as ManagedRuntime.ManagedRuntime<RootResident, unknown>,
     over: (layer) => root.over(layer as never),
@@ -116,7 +122,7 @@ async function bootAccount(overrides: Partial<AccountScene> = {}) {
   await drawn(async () => {
     reactRoot.render(
       <>
-        <AccountStatus alpha={alpha} />
+        <div data-testid="settings-status"><AccountStatus alpha={alpha} /></div>
         <OverlayScreen />
       </>,
     );
@@ -132,7 +138,26 @@ async function bootAccount(overrides: Partial<AccountScene> = {}) {
     scene.now += ms;
     await drawn(() => root.runtime.runPromise(TestClock.adjust(ms)));
   };
-  return { alpha, scene, runtime, root, advance };
+  return { alpha, scene, runtime, root, container, advance };
+}
+
+async function openAccountSheet(alpha: Alpha) {
+  await drawn(() => alpha.runtime.runPromise(openAccount()));
+  await waitFor(alpha.runtime, Layers.Machine, (l) => Layers.listed(l, accountLayer));
+}
+
+async function completeEmailOtpSignIn(runtime: ReturnType<typeof accountRuntime>, email: string, code: string) {
+  await press("Sign in");
+  await waitFor(runtime, SignIn.Machine, (s) => s.step === "Choose");
+  await submitInput("#account-signin-address", email);
+  await waitFor(runtime, SignIn.Machine, (s) => s.step === "Code" && s.work === "Resting");
+  await submitInput("#account-signin-code", code);
+}
+
+async function confirmPanelSignOut() {
+  await press("Sign out");
+  await vi.waitFor(() => expect(document.body.textContent).toContain("Confirm sign out"));
+  await pressOnTop("Confirm sign out");
 }
 
 /** A signed-out account whose owner opened sign-in and sees the ways `offered` describes. */
@@ -155,6 +180,109 @@ async function submitInput(selector: string, value: string) {
   await drawn(() => { field.form?.requestSubmit(); });
 }
 
+interface IosPluginHeader {
+  readonly name: string;
+  readonly methods: ReadonlyArray<{ readonly name: string; readonly rtype?: string }>;
+}
+
+interface IosCapacitor {
+  __alphaIOS?: boolean;
+  PluginHeaders?: IosPluginHeader[];
+  nativePromise?: (plugin: string, method: string, args: unknown) => Promise<unknown>;
+  nativeCallback?: (plugin: string, method: string, args: { eventName?: string; callbackId?: string }, hear?: (data: unknown) => void) => string;
+}
+
+/** The `ElizaLocalLlm` plugin as an iOS host lists it for a page that reads its catalog and status. */
+const localLlmListing: IosPluginHeader = {
+  name: "ElizaLocalLlm",
+  methods: [
+    { name: "getCatalog", rtype: "promise" },
+    { name: "getStatus", rtype: "promise" },
+    { name: "addListener" },
+    { name: "removeListener" },
+  ],
+};
+
+/** `ElizaLocalLlm` with no downloadable models listed, `activeModelId` loaded or none, answering `method`. */
+function uncataloguedLocalLlm(method: string, activeModelId: string | null, activeEmbeddingModelId: string | null): Promise<unknown> {
+  if (method === "getCatalog") {
+    return Promise.resolve({
+      models: [],
+      deviceRamBytes: 8 * 1024 * 1024 * 1024,
+      freeDiskBytes: 32 * 1024 * 1024 * 1024,
+      engineAvailable: true,
+      activeModelId,
+      activeEmbeddingModelId,
+    });
+  }
+  if (method === "getStatus") {
+    return Promise.resolve({
+      engineAvailable: true,
+      activeModelId,
+      activeEmbeddingModelId,
+      state: activeModelId ? "ready" : "idle",
+      loadingProgress: activeModelId ? 1 : 0,
+      error: null,
+    });
+  }
+  return Promise.resolve({ ok: true });
+}
+
+/**
+ * Makes the page an iOS host whose `plugins` answer through `answer` and `listen`; a call either leaves unanswered reaches
+ * the plugins that were there. Returns the way back to that host.
+ */
+function attachIosPlugins(
+  plugins: readonly IosPluginHeader[],
+  answer: (pluginName: string, method: string, payload: Record<string, unknown>) => Promise<unknown> | undefined,
+  listen: (pluginName: string, args: { eventName?: string; callbackId?: string }, hear?: (data: unknown) => void) => string | undefined,
+): () => void {
+  const cap = (globalThis as { Capacitor?: IosCapacitor }).Capacitor!;
+  const prevAlphaIos = cap.__alphaIOS;
+  const prevHeaders = cap.PluginHeaders;
+  const prevPromise = cap.nativePromise;
+  const prevCallback = cap.nativeCallback;
+  const names = plugins.map((plugin) => plugin.name);
+  cap.__alphaIOS = true;
+  cap.PluginHeaders = [...(prevHeaders ?? []).filter((header) => !names.includes(header.name)), ...plugins];
+  cap.nativePromise = (pluginName, method, args) =>
+    answer(pluginName, method, (typeof args === "object" && args !== null ? args : {}) as Record<string, unknown>)
+      ?? (prevPromise ? prevPromise(pluginName, method, args) : Promise.reject(new Error(`${pluginName}.${method} unimplemented`)));
+  cap.nativeCallback = (pluginName, method, args, hear) =>
+    listen(pluginName, args, hear) ?? (prevCallback ? prevCallback(pluginName, method, args, hear) : "");
+  return () => {
+    if (prevAlphaIos === undefined) delete cap.__alphaIOS;
+    else cap.__alphaIOS = prevAlphaIos;
+    if (prevHeaders === undefined) delete cap.PluginHeaders;
+    else cap.PluginHeaders = prevHeaders;
+    if (prevPromise === undefined) delete cap.nativePromise;
+    else cap.nativePromise = prevPromise;
+    if (prevCallback === undefined) delete cap.nativeCallback;
+    else cap.nativeCallback = prevCallback;
+  };
+}
+
+/** Opens Account on an iOS host, with AccountStatus drawn beside it when `statusHost` is given, runs `check`, then takes it all down. */
+async function onIosAccount(alpha: Alpha, detach: () => void, check: (statusHost: HTMLElement) => Promise<void>, showStatus = true): Promise<void> {
+  const statusHost = document.body.appendChild(document.createElement("div"));
+  const statusRoot = createRoot(statusHost);
+  try {
+    if (showStatus) {
+      await drawn(() => {
+        statusRoot.render(<AccountStatus alpha={alpha} />);
+      });
+    }
+    await drawn(() => alpha.runtime.runPromise(openAccount()));
+    await waitFor(alpha.runtime, Layers.Machine, (l) => Layers.listed(l, accountLayer));
+    await check(statusHost);
+  } finally {
+    await drawn(() => statusRoot.unmount());
+    statusHost.remove();
+    detach();
+    for (const dispose of disposers.splice(0)) await dispose();
+  }
+}
+
 describe("Account", () => {
   it("normalizes typed phone numbers to E.164 without guessing other countries (spec/app/account/signIn.md, \"The phone writes a typed number in international form, and leaves a number already in that form as it is\")", () => {
     expect(normalizePhoneNumber(" (415) 555-0100 ")).toBe("+14155550100");
@@ -169,17 +297,25 @@ describe("Account", () => {
     }
   });
 
-  it("signs in by email and E.164 phone OTP, enforces resend cooldown, and adopts Google tab return (spec/app/account/signIn.md, \"Story: Sign in with a code\")", async () => {
+  it("signs in by email and E.164 phone OTP, enforces resend cooldown, and adopts Google tab return, with the AI kept on the phone (spec/app/account/signIn.md, \"Story: Sign in with a code\"; spec/app/account/session.md, \"Story: Use Alpha before signing in\")", async () => {
     // spec/app/account/signIn.md, "A restart ends whatever was under way and orphans an open browser visit"
     localStorage.setItem(storeKey(SignIn.Machine.key, 1), JSON.stringify({
       ...SignIn.initial, step: "Second", factor: "Passkey", ticket: 41, attempt: 23,
     }));
+    localStorage.setItem(LLM_MODE_KEY, "local");
+    onTestFinished(() => localStorage.removeItem(LLM_MODE_KEY));
     const { alpha, scene, runtime, advance } = await bootAccount({ signedIn: false });
     await waitFor(runtime, Session.Machine, (s) => s.known && s.account === 0);
     expect(await runtime.runPromise(SignIn.Machine.use((m) => m.get()))).toMatchObject({
       step: "Closed", factor: "Totp", ticket: 41, attempt: 23,
     });
     await drawn(() => alpha.runtime.runPromise(openAccount()));
+
+    // spec/app/account/session.md, "Alpha asks for a sign-in only when the phone has said none is saved and neither the owner's own key nor on-device AI is in use": signed out with the AI on the phone, Overview says the account is signed out and what needs it, offers Sign in, and names where the AI runs, with no second way to choose the model there.
+    const panel = () => document.querySelector('[role="dialog"]')?.textContent ?? "";
+    await vi.waitFor(() => expect(panel()).toContain("Language model"));
+    expect([panel().includes("Alpha account"), panel().includes("Signed out"), panel().includes("Mail, Calendar and Slack need an account."), panel().includes("This phone"), Boolean(button("Sign in")), Boolean(button("Use on-device AI"))])
+      .toEqual([true, true, true, true, true, false]);
 
     await runtime.runPromise(SignIn.Machine.use((m) => m.send({ type: "begin", origin: "ByOwner" })));
     await waitFor(runtime, SignIn.Machine, (s) => s.step === "Choose" && s.sms && s.google);
@@ -215,6 +351,13 @@ describe("Account", () => {
     await waitFor(runtime, SignIn.Machine, (s) => s.step === "Closed" && s.ended === "HandedOver");
     await waitFor(runtime, Session.Machine, (s) => s.account > 0 && s.work === "Resting" && s.how === "Phone");
     await waitFor(runtime, Resident.Machine, (s) => s.phase === "Up" && !s.forSignIn);
+
+    // spec/app/account/session.md, "Alpha asks for a sign-in only when the phone has said none is saved and neither the owner's own key nor on-device AI is in use": signed in, the AI stays on the phone, and the row opens where it is chosen.
+    await vi.waitFor(() => expect(panel()).toContain("Signed in"));
+    expect([panel().includes("This phone"), panel().includes("Mail, Calendar and Slack need an account."), localStorage.getItem(LLM_MODE_KEY), runtime.runSync(AccountShelf.use((s) => Effect.succeed(s.snapshot()))).aiMode])
+      .toEqual([true, false, "local", "local"]);
+    await press(/^Language model/);
+    await vi.waitFor(() => expect([document.querySelector('[data-tab="provider"]')?.getAttribute("aria-selected"), panel().includes("Language Model")]).toEqual(["true", true]));
 
     // spec/app/account/signIn.md, "Story: Sign in with Google"
     await runtime.runPromise(SignIn.Machine.use((m) => m.send({ type: "begin", origin: "ByOwner" })));
@@ -679,7 +822,7 @@ describe("Account", () => {
     await drawn(() => alpha.runtime.runPromise(openAccount()));
     await waitFor(alpha.runtime, Layers.Machine, (l) => Layers.listed(l, accountLayer));
     expect(document.querySelector('[role="dialog"]')?.textContent).toContain("Account");
-    expect(document.querySelector('[role="dialog"]')?.textContent).toContain("Alpha Cloud session");
+    expect(document.querySelector('[role="dialog"]')?.textContent).toContain("Alpha account");
 
     // spec/app/account/index.md, "Story: Come back after a failure"; spec/app/account/index.md, "After that the owner starts the agent only when asked, from Account or from the assistant's card, and the agent never starts itself"
     scene.agentStartFailuresLeft = Resident.maxTries;
@@ -726,8 +869,9 @@ describe("Account", () => {
       await startupRoot.runtime.runPromise(Effect.void);
     });
 
-    expect(container.textContent).toContain("Use On-Device AI (No Sign-In)");
-    const localBtn = Array.from(container.querySelectorAll("button")).find((btn) => btn.textContent?.includes("Use On-Device AI"));
+    // spec/app/account/signIn.md, "Saving the owner's own key, or continuing without an account, ends a required sign-in, and drops any code on screen"
+    expect(container.textContent).toContain("The language model runs on this phone. Mail, Calendar and Slack need an account.");
+    const localBtn = Array.from(container.querySelectorAll("button")).find((btn) => btn.textContent === "Continue without an account");
     expect(localBtn).toBeDefined();
     await drawn(async () => {
       localBtn?.click();
@@ -771,7 +915,7 @@ describe("Account", () => {
       coldReactRoot.render(<AccountStatus alpha={coldAlpha} />);
       await coldRoot.runtime.runPromise(Effect.map(profileShelf, (shelf) => { shelf.publish({ tag: "SignInRequired" }); }));
     });
-    await vi.waitFor(() => expect(coldHost.textContent).toContain("On-device AI"));
+    await vi.waitFor(() => expect(coldHost.textContent).toContain("Signed out"));
   });
 
   it("counts down first-run sign-in resend from 60s in milliseconds, unlocks resend after 60s, and expires verification after 10 minutes (spec/app/account/signIn.md, \"Story: Sign in with a code\")", async () => {
@@ -892,7 +1036,7 @@ describe("Account", () => {
     });
     expect(runtime.runSync(AccountShelf.use((s) => Effect.succeed(s.snapshot()))).aiMode).toBe("local");
 
-    const cloudVoiceBtn = Array.from(document.querySelectorAll<HTMLButtonElement>("[data-alpha-voice-selector] button")).find((btn) => btn.textContent === "Eliza Cloud");
+    const cloudVoiceBtn = Array.from(document.querySelectorAll<HTMLButtonElement>("[data-alpha-voice-selector] button")).find((btn) => btn.textContent === "Alpha Cloud");
     await drawn(async () => {
       cloudVoiceBtn?.click();
       await vi.waitFor(() => expect(runtime.runSync(AccountShelf.use((s) => Effect.succeed(s.snapshot()))).voiceMode).toBe("cloud"));
@@ -917,6 +1061,843 @@ describe("Account", () => {
       continueStripeBtn?.click();
       await vi.waitFor(() => expect(scene.openedExternalUrls.some((u) => u.includes("checkout.stripe.test"))).toBe(true));
     });
+  });
+
+  it("renders the redesigned iOS On-Device control center, lands directly on AI, hides dead AOSP cards, and updates AccountStatus across Apple Intelligence and Metal GGUF states (spec/app/account/provider.md, \"Story: See where my requests go\")", async () => {
+    const attachIosLocalLlm = (options: {
+      readonly activeModelId: string | null;
+      readonly activeEmbeddingModelId: string | null;
+    }): { readonly detach: () => void; readonly unloadCalls: Array<Record<string, unknown>> } => {
+      let currentActiveModelId = options.activeModelId;
+      const unloadCalls: Array<Record<string, unknown>> = [];
+
+      const buildCatalog = () => ({
+        models: [
+          {
+            id: "gemma-4-e2b-it-q4",
+            name: "Gemma 4 E2B IT (Q4_0)",
+            family: "gemma4",
+            role: "chat",
+            sizeBytes: 2_841_481_184,
+            minRamBytes: 6_144 * 1024 * 1024,
+            eligible: true,
+            state: currentActiveModelId === "gemma-4-e2b-it-q4" ? "active" : "not_downloaded",
+            downloadedBytes: currentActiveModelId === "gemma-4-e2b-it-q4" ? 2_841_481_184 : 0,
+            active: currentActiveModelId === "gemma-4-e2b-it-q4",
+            recommended: true,
+            description: "Gemma 4 E2B chat model.",
+          },
+          {
+            id: "qwen3.5-4b-q4",
+            name: "Qwen 3.5 4B (Q4_K_M)",
+            family: "qwen35",
+            role: "chat",
+            sizeBytes: 2_740_937_888,
+            minRamBytes: 6_144 * 1024 * 1024,
+            eligible: true,
+            state: currentActiveModelId === "qwen3.5-4b-q4" ? "active" : "not_downloaded",
+            downloadedBytes: currentActiveModelId === "qwen3.5-4b-q4" ? 2_740_937_888 : 0,
+            active: currentActiveModelId === "qwen3.5-4b-q4",
+            recommended: false,
+            description: "Qwen 3.5 4B chat model.",
+          },
+          {
+            id: "bge-small-en-v1.5-f16",
+            name: "BGE Small EN v1.5 (F16)",
+            family: "bge",
+            role: "embedding",
+            sizeBytes: 67_308_128,
+            minRamBytes: 1_024 * 1024 * 1024,
+            eligible: true,
+            state: options.activeEmbeddingModelId === "bge-small-en-v1.5-f16" ? "active" : "not_downloaded",
+            downloadedBytes: options.activeEmbeddingModelId === "bge-small-en-v1.5-f16" ? 67_308_128 : 0,
+            active: options.activeEmbeddingModelId === "bge-small-en-v1.5-f16",
+            description: "384-d embeddings.",
+          },
+        ],
+        deviceRamBytes: 8 * 1024 * 1024 * 1024,
+        freeDiskBytes: 32 * 1024 * 1024 * 1024,
+        engineAvailable: true,
+        activeModelId: currentActiveModelId,
+        activeEmbeddingModelId: options.activeEmbeddingModelId,
+      });
+      const buildStatus = () => ({
+        engineAvailable: true,
+        activeModelId: currentActiveModelId,
+        activeEmbeddingModelId: options.activeEmbeddingModelId,
+        state: currentActiveModelId ? "ready" : "idle",
+        loadingProgress: currentActiveModelId ? 1 : 0,
+        error: null,
+      });
+
+      const detach = attachIosPlugins(
+        [
+        {
+          name: "ElizaLocalLlm",
+          methods: [
+            { name: "getCatalog", rtype: "promise" },
+            { name: "getStatus", rtype: "promise" },
+            { name: "downloadModel", rtype: "promise" },
+            { name: "cancelDownload", rtype: "promise" },
+            { name: "activateModel", rtype: "promise" },
+            { name: "unloadModel", rtype: "promise" },
+            { name: "unloadEmbedding", rtype: "promise" },
+            { name: "deleteModel", rtype: "promise" },
+            { name: "addListener" },
+            { name: "removeListener" },
+          ],
+        },
+        ],
+        (pluginName, method, payload) => {
+          if (pluginName !== "ElizaLocalLlm") return undefined;
+          if (method === "getCatalog") return Promise.resolve(buildCatalog());
+          if (method === "getStatus") return Promise.resolve(buildStatus());
+          if (method === "unloadModel") {
+            unloadCalls.push(payload);
+            currentActiveModelId = null;
+            return Promise.resolve({ ok: true });
+          }
+          return Promise.resolve({ ok: true });
+        },
+        (pluginName) => (pluginName === "ElizaLocalLlm" ? "ios-local-llm-listener" : undefined),
+      );
+      return { detach, unloadCalls };
+    };
+
+    saveIosAgentHostConfig({ mode: "on-device", remoteUrl: "", hasToken: false });
+    saveIosPairedMacName("");
+
+    {
+      const { alpha } = await bootAccount({ signedIn: false });
+      const { detach } = attachIosLocalLlm({ activeModelId: null, activeEmbeddingModelId: null });
+      await onIosAccount(alpha, detach, async (statusHost) => {
+        const tabLabels = Array.from(document.querySelectorAll('[role="tab"]')).map((el) => el.textContent);
+        expect(tabLabels).toEqual(["AI", "Account", "Billing", "Google"]);
+
+        await vi.waitFor(() => {
+          expect(statusHost.textContent).toContain("Apple Intelligence");
+          const banner = document.querySelector('[data-testid="ios-active-engine-banner"]');
+          expect(banner?.textContent).toContain("Apple Intelligence · Built-in");
+          expect(document.querySelector('[data-testid="ios-model-apple-intelligence"]')?.textContent).toContain("Built-in · 0 MB · Fast");
+          expect(document.querySelector('[data-testid="ios-model-apple-intelligence"]')?.textContent).toContain("Active");
+          expect(document.querySelector('[data-testid="ios-model-gemma-4-e2b-it-q4"]')?.textContent).toContain("2.65 GB · Recommended");
+          expect(document.querySelector('[data-testid="ios-model-qwen3.5-4b-q4"]')?.textContent).toContain("2.55 GB · Best tools");
+          expect(document.querySelector('[data-testid="ios-embed-bge-small-en-v1.5-f16"]')?.textContent).toContain("Better offline photo & chat search");
+        });
+
+        const pageText = document.body.textContent ?? "";
+        expect(pageText).not.toContain("On-Device (No Sign-In)");
+        expect(pageText).not.toContain("Saved keys");
+        expect(pageText).not.toContain("Cerebras text key");
+        expect(pageText).not.toContain("Unified ElizaOS Agent (iOS)");
+        expect(pageText).not.toContain("Inspect runtime");
+        expect(pageText).not.toContain("TEXT_SMALL & TEXT_LARGE");
+      });
+    }
+
+    {
+      const { alpha } = await bootAccount({ signedIn: false });
+      const { detach, unloadCalls } = attachIosLocalLlm({
+        activeModelId: "qwen3.5-4b-q4",
+        activeEmbeddingModelId: "bge-small-en-v1.5-f16",
+      });
+      await onIosAccount(alpha, detach, async (statusHost) => {
+        await vi.waitFor(() => {
+          expect(statusHost.textContent).toContain("Qwen 3.5 4B");
+          const banner = document.querySelector('[data-testid="ios-active-engine-banner"]');
+          expect(banner?.textContent).toContain("Qwen 3.5 4B · Local Metal");
+          expect(document.querySelector('[data-testid="ios-embed-bge-small-en-v1.5-f16"]')?.textContent).toContain("Active · 384-d vectors");
+        });
+
+        const appleRow = document.querySelector('[data-testid="ios-model-apple-intelligence"]') as HTMLElement;
+        const useAppleBtn = Array.from(appleRow.querySelectorAll("button")).find((btn) => btn.textContent === "Use");
+        expect(useAppleBtn).toBeDefined();
+        await drawn(() => { useAppleBtn?.click(); });
+        await vi.waitFor(() => {
+          expect(unloadCalls).toHaveLength(1);
+          expect(document.querySelector('[data-testid="ios-active-engine-banner"]')?.textContent).toContain("Apple Intelligence · Built-in");
+          expect(statusHost.textContent).toContain("Apple Intelligence");
+        });
+      });
+    }
+
+    {
+      const { alpha } = await bootAccount({ signedIn: false });
+      const { detach } = attachIosLocalLlm({
+        activeModelId: "gemma-4-e2b-it-q4",
+        activeEmbeddingModelId: null,
+      });
+      await onIosAccount(alpha, detach, async (statusHost) => {
+        await vi.waitFor(() => {
+          expect(document.querySelector('[data-testid="ios-active-engine-banner"]')?.textContent).toContain("Gemma 4 E2B · Local Metal");
+          expect(statusHost.textContent).toContain("Gemma 4 E2B");
+        });
+      });
+    }
+  });
+
+  it("switches cleanly across iOS API Key, Mac, Cloud modes and collapsible Cartesia Voice without exposing raw URLs, UUIDs, or writing keys to localStorage (spec/app/account/provider.md, \"Story: Use my own key\")", async () => {
+    saveIosAgentHostConfig({ mode: "on-device", remoteUrl: "", hasToken: false });
+    saveIosPairedMacName("");
+
+    const { alpha } = await bootAccount({ signedIn: false });
+
+    let llmConfig = {
+      enabled: false,
+      configured: false,
+      provider: "cerebras" as "cerebras" | "openai" | "openrouter" | "anthropic" | "custom",
+      baseUrl: "https://api.cerebras.ai/v1",
+      model: "qwen-3.8-27b",
+      maskedKey: "",
+    };
+    let voiceConfig = {
+      enabled: false,
+      configured: false,
+      provider: "apple" as "cartesia" | "apple",
+      modelId: "sonic-3.5",
+      voiceId: "db6b0ed5-d5d3-463d-ae85-518a07d3c2b4",
+      maskedKey: "",
+    };
+    const savedLlmPayloads: Array<Record<string, unknown>> = [];
+    const testedLlmPayloads: Array<Record<string, unknown>> = [];
+    const savedVoicePayloads: Array<Record<string, unknown>> = [];
+
+    const detach = attachIosPlugins(
+      [
+        localLlmListing,
+        {
+          name: "ElizaDirectLlm",
+          methods: [
+            { name: "getConfig", rtype: "promise" },
+            { name: "saveConfig", rtype: "promise" },
+            { name: "clearConfig", rtype: "promise" },
+            { name: "testConnection", rtype: "promise" },
+          ],
+        },
+        {
+          name: "ElizaDirectVoice",
+          methods: [
+            { name: "getVoiceConfig", rtype: "promise" },
+            { name: "saveVoiceConfig", rtype: "promise" },
+          ],
+        },
+        {
+          name: "ElizaQrScanner",
+          methods: [
+            { name: "isAvailable", rtype: "promise" },
+            { name: "scan", rtype: "promise" },
+          ],
+        },
+      ],
+      (pluginName, method, payload) => {
+        if (pluginName === "ElizaLocalLlm") return uncataloguedLocalLlm(method, "qwen3.5-4b-q4", "bge-small-en-v1.5-f16");
+        if (pluginName === "ElizaDirectLlm") {
+          if (method === "getConfig") return Promise.resolve({ ...llmConfig });
+          if (method === "saveConfig") {
+            savedLlmPayloads.push(payload);
+            const nextApiKey = typeof payload.apiKey === "string" ? payload.apiKey.trim() : "";
+            const clearKey = payload.clearKey === true;
+            const nextConfigured = clearKey ? false : (nextApiKey !== "" ? true : llmConfig.configured);
+            const nextMasked = clearKey
+              ? ""
+              : nextApiKey !== ""
+                ? `${nextApiKey.slice(0, 4)}...${nextApiKey.slice(-4)}`
+                : llmConfig.maskedKey;
+            llmConfig = {
+              enabled: typeof payload.enabled === "boolean" ? payload.enabled : llmConfig.enabled,
+              configured: nextConfigured,
+              provider: (typeof payload.provider === "string" ? payload.provider : llmConfig.provider) as typeof llmConfig.provider,
+              baseUrl: typeof payload.baseUrl === "string" ? payload.baseUrl : llmConfig.baseUrl,
+              model: typeof payload.model === "string" ? payload.model : llmConfig.model,
+              maskedKey: nextMasked,
+            };
+            return Promise.resolve({ ok: true, config: { ...llmConfig } });
+          }
+          if (method === "clearConfig") {
+            llmConfig = { ...llmConfig, enabled: false, configured: false, maskedKey: "" };
+            return Promise.resolve({ ok: true, config: { ...llmConfig } });
+          }
+          if (method === "testConnection") {
+            testedLlmPayloads.push(payload);
+            return Promise.resolve({ ok: true, latencyMs: 64, models: ["qwen-3.8-27b", "gemma-4-31b"] });
+          }
+        }
+        if (pluginName === "ElizaDirectVoice") {
+          if (method === "getVoiceConfig") return Promise.resolve({ ...voiceConfig });
+          if (method === "saveVoiceConfig") {
+            savedVoicePayloads.push(payload);
+            const nextKey = typeof payload.apiKey === "string" ? payload.apiKey.trim() : "";
+            const clearKey = payload.clearKey === true;
+            const nextConfigured = clearKey ? false : (nextKey !== "" ? true : voiceConfig.configured);
+            const nextEnabled = clearKey ? false : (typeof payload.enabled === "boolean" ? payload.enabled : voiceConfig.enabled);
+            voiceConfig = {
+              enabled: nextEnabled,
+              configured: nextConfigured,
+              provider: nextEnabled && nextConfigured ? "cartesia" : "apple",
+              modelId: typeof payload.modelId === "string" && payload.modelId.trim() !== "" ? payload.modelId : voiceConfig.modelId,
+              voiceId: typeof payload.voiceId === "string" && payload.voiceId.trim() !== "" ? payload.voiceId : voiceConfig.voiceId,
+              maskedKey: clearKey ? "" : (nextKey !== "" ? `${nextKey.slice(0, 6)}...${nextKey.slice(-4)}` : voiceConfig.maskedKey),
+            };
+            return Promise.resolve({ ok: true, config: { ...voiceConfig } });
+          }
+        }
+        return undefined;
+      },
+      (pluginName) => (pluginName === "ElizaLocalLlm" || pluginName === "ElizaDirectLlm" ? "ios-direct-listener" : undefined),
+    );
+
+    await onIosAccount(alpha, detach, async (statusHost) => {
+      await vi.waitFor(() => {
+        expect(document.querySelector('[data-testid="ios-active-engine-banner"]')?.textContent).toContain("Qwen 3.5 4B · Local Metal");
+        expect(document.querySelector('[data-testid="ios-voice-toggle"]')?.getAttribute("aria-expanded")).toBe("false");
+        expect(document.querySelector('[data-testid="ios-direct-voice-card"]')?.textContent).toContain("Apple Voice");
+      });
+      expect(document.querySelector('[data-testid="ios-voice-panel"]')).toBeNull();
+      expect(document.body.textContent).not.toContain("db6b0ed5-d5d3-463d-ae85-518a07d3c2b4");
+
+      const modePicker = document.querySelector('[data-testid="ios-mode-picker"]') as HTMLElement;
+      const apiKeyModeBtn = Array.from(modePicker.querySelectorAll("button")).find((btn) => btn.textContent === "API Key");
+      const macModeBtn = Array.from(modePicker.querySelectorAll("button")).find((btn) => btn.textContent === "Mac");
+      const cloudModeBtn = Array.from(modePicker.querySelectorAll("button")).find((btn) => btn.textContent === "Cloud");
+      expect(apiKeyModeBtn).toBeDefined();
+      expect(macModeBtn).toBeDefined();
+      expect(cloudModeBtn).toBeDefined();
+
+      await drawn(() => { apiKeyModeBtn?.click(); });
+      const directLlmCard = document.querySelector('[data-testid="ios-direct-llm-card"]') as HTMLElement;
+      expect(directLlmCard).not.toBeNull();
+      expect(document.getElementById("ios-direct-llm-base-url")).toBeNull();
+      expect(directLlmCard.textContent).toContain("gpt-oss-120b");
+
+      const llmAdvancedBtn = Array.from(directLlmCard.querySelectorAll("button")).find((btn) => btn.textContent?.includes("Advanced"));
+      await drawn(() => { llmAdvancedBtn?.click(); });
+      expect(document.getElementById("ios-direct-llm-base-url")).not.toBeNull();
+
+      const openAiPreset = Array.from(directLlmCard.querySelectorAll("button")).find((btn) => btn.textContent === "OpenAI");
+      const anthropicPreset = Array.from(directLlmCard.querySelectorAll("button")).find((btn) => btn.textContent === "Anthropic");
+      const cerebrasPreset = Array.from(directLlmCard.querySelectorAll("button")).find((btn) => btn.textContent === "Cerebras");
+      await drawn(() => { openAiPreset?.click(); });
+      expect((document.getElementById("ios-direct-llm-base-url") as HTMLInputElement).value).toBe("https://api.openai.com/v1");
+      expect((document.getElementById("ios-direct-llm-model") as HTMLInputElement).value).toBe("gpt-4o-mini");
+
+      await drawn(() => { anthropicPreset?.click(); });
+      expect((document.getElementById("ios-direct-llm-base-url") as HTMLInputElement).value).toBe("https://api.anthropic.com/v1");
+      expect((document.getElementById("ios-direct-llm-model") as HTMLInputElement).value).toBe("claude-sonnet-4-5");
+
+      await drawn(() => { cerebrasPreset?.click(); });
+      expect((document.getElementById("ios-direct-llm-base-url") as HTMLInputElement).value).toBe("https://api.cerebras.ai/v1");
+      expect((document.getElementById("ios-direct-llm-model") as HTMLInputElement).value).toBe("qwen-3.8-27b");
+
+      await fill("Direct API Key", "csk-test-secret-9999");
+      const saveKeyBtn = Array.from(directLlmCard.querySelectorAll("button")).find((btn) => btn.textContent === "Save & Use");
+      await drawn(() => { saveKeyBtn?.click(); });
+
+      await vi.waitFor(() => {
+        expect(document.querySelector('[data-testid="ios-active-engine-banner"]')?.textContent).toContain("Cerebras · qwen-3.8-27b");
+        expect(statusHost.textContent).toContain("Cerebras · qwen-3.8-27b");
+        expect(directLlmCard.textContent).toContain("Saved in Keychain: csk-...9999");
+      });
+      expect(savedLlmPayloads[0]).toMatchObject({
+        enabled: true,
+        provider: "cerebras",
+        baseUrl: "https://api.cerebras.ai/v1",
+        model: "qwen-3.8-27b",
+        apiKey: "csk-test-secret-9999",
+      });
+
+      const testConnBtn = Array.from(directLlmCard.querySelectorAll("button")).find((btn) => btn.textContent === "Test");
+      await drawn(() => { testConnBtn?.click(); });
+      await vi.waitFor(() => {
+        expect(document.querySelector('[data-testid="ios-direct-llm-test-status"]')?.textContent).toContain("Verified · 64 ms");
+      });
+      expect(testedLlmPayloads).toHaveLength(1);
+
+      await drawn(() => { macModeBtn?.click(); });
+      const macCard = document.querySelector('[data-testid="ios-mac-pairing-card"]') as HTMLElement;
+      expect(macCard).not.toBeNull();
+      expect(macCard.textContent).toContain("Scan QR Code");
+      expect(document.getElementById("ios-remote-agent-url")).toBeNull();
+      const manualBtn = Array.from(macCard.querySelectorAll("button")).find((btn) => btn.textContent?.includes("Manual setup"));
+      await drawn(() => { manualBtn?.click(); });
+      expect(document.getElementById("ios-remote-agent-url")).not.toBeNull();
+
+      await drawn(() => { cloudModeBtn?.click(); });
+      expect(document.querySelector('[data-testid="ios-cloud-mode-card"]')?.textContent).toContain("Use Alpha Cloud");
+
+      const voiceToggle = document.querySelector('[data-testid="ios-voice-toggle"]') as HTMLElement;
+      await drawn(() => { voiceToggle.click(); });
+      const voicePanel = document.querySelector('[data-testid="ios-voice-panel"]') as HTMLElement;
+      expect(voicePanel).not.toBeNull();
+      const voicePicker = voicePanel.querySelector('[data-testid="ios-voice-engine-picker"]') as HTMLElement;
+      const cartesiaBtn = Array.from(voicePicker.querySelectorAll("button")).find((btn) => btn.textContent === "Cartesia");
+      await drawn(() => { cartesiaBtn?.click(); });
+      expect(voicePanel.textContent).toContain("Alpha Default");
+      expect(document.getElementById("ios-direct-voice-id")).toBeNull();
+
+      const voiceAdvBtn = Array.from(voicePanel.querySelectorAll("button")).find((btn) => btn.textContent?.includes("Advanced"));
+      await drawn(() => { voiceAdvBtn?.click(); });
+      expect((document.getElementById("ios-direct-voice-id") as HTMLInputElement).value).toBe("db6b0ed5-d5d3-463d-ae85-518a07d3c2b4");
+
+      await fill("Cartesia API Key", "sk_car_secret_voice_4321");
+      const sonic36Btn = Array.from(voicePanel.querySelectorAll("button")).find((btn) => btn.textContent === "sonic-3.6");
+      await drawn(() => { sonic36Btn?.click(); });
+      const saveVoiceBtn = Array.from(voicePanel.querySelectorAll("button")).find((btn) => btn.textContent === "Save");
+      await drawn(() => { saveVoiceBtn?.click(); });
+
+      await vi.waitFor(() => {
+        expect(document.querySelector('[data-testid="ios-direct-voice-card"]')?.textContent).toContain("Cartesia · sonic-3.6");
+        expect(voicePanel.textContent).toContain("Saved in Keychain: sk_car...4321");
+      });
+      expect(savedVoicePayloads[0]).toMatchObject({
+        enabled: true,
+        provider: "cartesia",
+        preferredProvider: "cartesia",
+        apiKey: "sk_car_secret_voice_4321",
+        modelId: "sonic-3.6",
+        voiceId: "db6b0ed5-d5d3-463d-ae85-518a07d3c2b4",
+      });
+
+      const allLocalStorageValues = Array.from({ length: globalThis.localStorage.length }, (_, idx) => {
+        const key = globalThis.localStorage.key(idx);
+        return key ? (globalThis.localStorage.getItem(key) ?? "") : "";
+      }).join("\n");
+      expect(allLocalStorageValues).not.toContain("csk-test-secret-9999");
+      expect(allLocalStorageValues).not.toContain("sk_car_secret_voice_4321");
+
+      const clearVoiceBtn = Array.from(voicePanel.querySelectorAll("button")).find((btn) => btn.textContent === "Clear");
+      await drawn(() => { clearVoiceBtn?.click(); });
+
+      await drawn(() => { apiKeyModeBtn?.click(); });
+      const apiCardAgain = document.querySelector('[data-testid="ios-direct-llm-card"]') as HTMLElement;
+      const clearKeyBtn = Array.from(apiCardAgain.querySelectorAll("button")).find((btn) => btn.textContent === "Clear");
+      await drawn(() => { clearKeyBtn?.click(); });
+
+      await vi.waitFor(() => {
+        expect(document.querySelector('[data-testid="ios-active-engine-banner"]')?.textContent).toContain("Qwen 3.5 4B · Local Metal");
+        expect(document.querySelector('[data-testid="ios-direct-voice-card"]')?.textContent).toContain("Apple Voice");
+      });
+    });
+  });
+
+  it("manages iOS 4-way Voice settings across Neural (download, progress, cancel, voice pills, preview, delete), Apple compact hint, Cartesia, and OpenAI TTS (spec/app/account/provider.md, \"Story: Use my own key\")", async () => {
+    saveIosAgentHostConfig({ mode: "on-device", remoteUrl: "", hasToken: false });
+    saveIosPairedMacName("");
+
+    const { alpha } = await bootAccount({ signedIn: false });
+
+    let localVoiceProgressListener: ((data: unknown) => void) | undefined;
+    let localVoiceStatus = {
+      available: true,
+      installed: false,
+      downloading: false,
+      progress: 0,
+      statusText: "Not downloaded",
+      activeEngine: "none",
+      activeVoiceId: "af_heart",
+      voices: [
+        { id: "af_heart", label: "Heart (Warm US Female)", downloaded: false, sizeBytes: 522_240 },
+        { id: "af_bella", label: "Bella (Clear US Female)", downloaded: false, sizeBytes: 522_240 },
+        { id: "af_sarah", label: "Sarah (Calm US Female)", downloaded: false, sizeBytes: 522_240 },
+        { id: "af_sky", label: "Sky (Bright US Female)", downloaded: false, sizeBytes: 522_240 },
+        { id: "am_puck", label: "Puck (Natural US Male)", downloaded: false, sizeBytes: 522_240 },
+        { id: "am_michael", label: "Michael (Warm US Male)", downloaded: false, sizeBytes: 522_240 },
+        { id: "am_adam", label: "Adam (Deep US Male)", downloaded: false, sizeBytes: 522_240 },
+      ],
+      sileroVadInstalled: false,
+      totalInstalledBytes: 0,
+      bundleSizeBytes: 169_789_682,
+    };
+    let voiceConfig = {
+      enabled: false,
+      configured: false,
+      provider: "apple" as "auto" | "local_neural" | "apple" | "cartesia" | "openai",
+      preferredProvider: "auto" as "auto" | "local_neural" | "apple" | "cartesia" | "openai",
+      modelId: "sonic-3.5",
+      voiceId: "db6b0ed5-d5d3-463d-ae85-518a07d3c2b4",
+      maskedKey: "",
+      openaiVoice: "coral",
+      openAiVoiceId: "coral",
+      openAiModelId: "gpt-4o-mini-tts",
+      openAiFallbackKeyAvailable: true,
+      activeVoiceQuality: "compact" as "premium" | "enhanced" | "compact",
+      appleVoiceName: "Samantha",
+      sileroVadActive: false,
+      vadEngine: "rms",
+      highFidelityPlayback: true,
+      localNeuralAvailable: true,
+      localNeuralDownloaded: false,
+      localNeuralEngine: "",
+    };
+
+    const downloadedVoiceIds: string[] = [];
+    const selectedVoiceIds: string[] = [];
+    const previewedVoiceIds: string[] = [];
+    let cancelCount = 0;
+    let deleteCount = 0;
+    const savedVoicePayloads: Array<Record<string, unknown>> = [];
+
+    const detach = attachIosPlugins(
+      [
+        localLlmListing,
+        {
+          name: "ElizaDirectLlm",
+          methods: [
+            { name: "getConfig", rtype: "promise" },
+          ],
+        },
+        {
+          name: "ElizaDirectVoice",
+          methods: [
+            { name: "getVoiceConfig", rtype: "promise" },
+            { name: "saveVoiceConfig", rtype: "promise" },
+            { name: "getDirectVoiceConfig", rtype: "promise" },
+            { name: "setDirectVoiceConfig", rtype: "promise" },
+          ],
+        },
+        {
+          name: "AlphaLocalVoice",
+          methods: [
+            { name: "getLocalVoiceStatus", rtype: "promise" },
+            { name: "downloadLocalVoice", rtype: "promise" },
+            { name: "cancelLocalVoiceDownload", rtype: "promise" },
+            { name: "selectLocalVoice", rtype: "promise" },
+            { name: "previewLocalVoice", rtype: "promise" },
+            { name: "deleteLocalVoice", rtype: "promise" },
+            { name: "addListener" },
+            { name: "removeListener" },
+          ],
+        },
+      ],
+      (pluginName, method, payload) => {
+        if (pluginName === "ElizaLocalLlm") return uncataloguedLocalLlm(method, null, null);
+        if (pluginName === "ElizaDirectLlm") {
+          return Promise.resolve({
+            enabled: false,
+            configured: false,
+            provider: "openai",
+            baseUrl: "https://api.openai.com/v1",
+            model: "gpt-4o-mini",
+            maskedKey: "",
+          });
+        }
+        if (pluginName === "AlphaLocalVoice") {
+          if (method === "getLocalVoiceStatus") {
+            return Promise.resolve({ ...localVoiceStatus, voices: [...localVoiceStatus.voices] });
+          }
+          if (method === "downloadLocalVoice") {
+            const voiceId = typeof payload.voiceId === "string" ? payload.voiceId : "af_heart";
+            downloadedVoiceIds.push(voiceId);
+            localVoiceStatus = {
+              ...localVoiceStatus,
+              downloading: true,
+              progress: 0.12,
+              statusText: "Downloading Kokoro-82M (12%)...",
+            };
+            return Promise.resolve({ ok: true, started: true, voiceId, status: { ...localVoiceStatus } });
+          }
+          if (method === "cancelLocalVoiceDownload") {
+            cancelCount += 1;
+            localVoiceStatus = {
+              ...localVoiceStatus,
+              downloading: false,
+              progress: 0.12,
+              statusText: "Download paused",
+            };
+            return Promise.resolve({ ok: true, cancelled: true, status: { ...localVoiceStatus } });
+          }
+          if (method === "selectLocalVoice") {
+            const voiceId = typeof payload.voiceId === "string" ? payload.voiceId : "af_heart";
+            selectedVoiceIds.push(voiceId);
+            localVoiceStatus = {
+              ...localVoiceStatus,
+              installed: true,
+              downloading: false,
+              activeEngine: "kokoro",
+              activeVoiceId: voiceId,
+              voices: localVoiceStatus.voices.map((v) => (v.id === voiceId ? { ...v, downloaded: true } : v)),
+            };
+            voiceConfig = {
+              ...voiceConfig,
+              configured: true,
+              provider: "local_neural",
+              preferredProvider: "local_neural",
+              modelId: "kokoro-82m-v1.0",
+              voiceId,
+              sileroVadActive: true,
+              vadEngine: "silero-vad-v5",
+              localNeuralDownloaded: true,
+              localNeuralEngine: "kokoro-82m",
+            };
+            return Promise.resolve({ ok: true, status: { ...localVoiceStatus }, config: { ...voiceConfig } });
+          }
+          if (method === "previewLocalVoice") {
+            const voiceId = typeof payload.voiceId === "string" ? payload.voiceId : "af_heart";
+            previewedVoiceIds.push(voiceId);
+            return Promise.resolve({ ok: true, playbackId: "preview-1", status: { ...localVoiceStatus } });
+          }
+          if (method === "deleteLocalVoice") {
+            deleteCount += 1;
+            localVoiceStatus = {
+              ...localVoiceStatus,
+              installed: false,
+              downloading: false,
+              progress: 0,
+              statusText: "Not downloaded",
+              activeEngine: "none",
+              sileroVadInstalled: false,
+              totalInstalledBytes: 0,
+              voices: localVoiceStatus.voices.map((v) => ({ ...v, downloaded: false })),
+            };
+            voiceConfig = {
+              ...voiceConfig,
+              configured: false,
+              provider: "apple",
+              preferredProvider: "auto",
+              sileroVadActive: false,
+              vadEngine: "rms",
+              localNeuralDownloaded: false,
+              localNeuralEngine: "",
+            };
+            return Promise.resolve({ ok: true, status: { ...localVoiceStatus }, config: { ...voiceConfig } });
+          }
+        }
+        if (pluginName === "ElizaDirectVoice") {
+          if (method === "getVoiceConfig" || method === "getDirectVoiceConfig") {
+            return Promise.resolve({ ...voiceConfig });
+          }
+          if (method === "saveVoiceConfig" || method === "setDirectVoiceConfig") {
+            savedVoicePayloads.push(payload);
+            const clearKey = payload.clearKey === true;
+            const nextKey = typeof payload.apiKey === "string" ? payload.apiKey.trim() : "";
+            const nextPref = (typeof payload.preferredProvider === "string"
+              ? payload.preferredProvider
+              : typeof payload.provider === "string"
+                ? payload.provider
+                : voiceConfig.preferredProvider) as typeof voiceConfig.preferredProvider;
+            const nextEnabled = clearKey ? false : (typeof payload.enabled === "boolean" ? payload.enabled : voiceConfig.enabled);
+            const nextOpenAiVoice = typeof payload.openaiVoice === "string" && payload.openaiVoice.trim() !== ""
+              ? payload.openaiVoice.trim()
+              : (nextPref === "openai" && typeof payload.voiceId === "string" && payload.voiceId.trim() !== ""
+                  ? payload.voiceId.trim()
+                  : voiceConfig.openaiVoice);
+            const nextMasked = clearKey
+              ? ""
+              : nextKey !== ""
+                ? `${nextKey.slice(0, 4)}...${nextKey.slice(-4)}`
+                : voiceConfig.maskedKey;
+            const nextProvider: typeof voiceConfig.provider = nextPref === "apple"
+              ? "apple"
+              : nextPref === "openai" && nextEnabled && (nextKey !== "" || voiceConfig.openAiFallbackKeyAvailable || nextMasked.startsWith("sk-"))
+                ? "openai"
+                : nextPref === "cartesia" && nextEnabled && (nextKey !== "" || (nextMasked !== "" && !nextMasked.startsWith("sk-")))
+                  ? "cartesia"
+                  : nextPref === "local_neural" && localVoiceStatus.installed
+                    ? "local_neural"
+                    : localVoiceStatus.installed
+                      ? "local_neural"
+                      : "apple";
+            voiceConfig = {
+              ...voiceConfig,
+              enabled: nextEnabled,
+              configured: nextProvider === "local_neural" || nextProvider === "openai" || nextProvider === "cartesia",
+              provider: nextProvider,
+              preferredProvider: nextPref,
+              modelId: typeof payload.modelId === "string" && payload.modelId.trim() !== "" ? payload.modelId : voiceConfig.modelId,
+              voiceId: nextProvider === "openai"
+                ? nextOpenAiVoice
+                : typeof payload.voiceId === "string" && payload.voiceId.trim() !== ""
+                  ? payload.voiceId
+                  : voiceConfig.voiceId,
+              maskedKey: nextMasked,
+              openaiVoice: nextOpenAiVoice,
+              openAiVoiceId: nextOpenAiVoice,
+            };
+            return Promise.resolve({ ok: true, config: { ...voiceConfig } });
+          }
+        }
+        return undefined;
+      },
+      (pluginName, args, hear) => {
+        if (pluginName === "AlphaLocalVoice" && args?.eventName === "localVoiceDownloadProgress") {
+          localVoiceProgressListener = hear;
+          return "ios-local-voice-progress-listener";
+        }
+        if (pluginName === "ElizaLocalLlm" || pluginName === "ElizaDirectLlm") return "ios-voice-test-listener";
+        return undefined;
+      },
+    );
+
+    await onIosAccount(alpha, detach, async () => {
+      await vi.waitFor(() => {
+        expect(document.querySelector('[data-testid="ios-voice-toggle"]')?.getAttribute("aria-expanded")).toBe("false");
+        expect(document.querySelector('[data-testid="ios-direct-voice-card"]')?.textContent).toContain("Apple Voice");
+      });
+
+      const voiceToggle = document.querySelector('[data-testid="ios-voice-toggle"]') as HTMLElement;
+      await drawn(() => { voiceToggle.click(); });
+      const voicePanel = document.querySelector('[data-testid="ios-voice-panel"]') as HTMLElement;
+      const picker = voicePanel.querySelector('[data-testid="ios-voice-engine-picker"]') as HTMLElement;
+      const segmentLabels = Array.from(picker.querySelectorAll("button")).map((btn) => btn.textContent);
+      expect(segmentLabels).toEqual(["Neural", "Apple", "Cartesia", "OpenAI"]);
+
+      expect(document.querySelector('[data-testid="ios-voice-apple-panel"]')?.textContent).toContain("Wideband AVSpeechSynthesizer");
+      expect(document.querySelector('[data-testid="ios-voice-apple-compact-tip"]')?.textContent).toContain(
+        "For richer offline speech, use Neural (Local) or install a Premium voice in iOS Settings → Accessibility → Spoken Content.",
+      );
+
+      const neuralTab = Array.from(picker.querySelectorAll("button")).find((btn) => btn.textContent === "Neural");
+      const appleTab = Array.from(picker.querySelectorAll("button")).find((btn) => btn.textContent === "Apple");
+      const openAiTab = Array.from(picker.querySelectorAll("button")).find((btn) => btn.textContent === "OpenAI");
+
+      await drawn(() => { neuralTab?.click(); });
+      expect(document.querySelector('[data-testid="ios-voice-neural-install"]')?.textContent).toContain("Offline · 24 kHz · Zero API key");
+      const downloadBtn = Array.from(voicePanel.querySelectorAll("button")).find((btn) => btn.textContent === "Download Neural Voice");
+      expect(downloadBtn).toBeDefined();
+      await drawn(() => { downloadBtn?.click(); });
+      expect(downloadedVoiceIds).toEqual(["af_heart"]);
+
+      await drawn(() => {
+        localVoiceProgressListener?.({
+          progress: 0.42,
+          percent: 42,
+          statusText: "Downloading Kokoro-82M (42%)...",
+          state: "downloading",
+          phase: "downloading",
+        });
+      });
+      await vi.waitFor(() => {
+        expect(document.querySelector('[data-testid="ios-voice-neural-downloading"]')?.textContent).toContain("42%");
+      });
+
+      const cancelDownloadBtn = Array.from(voicePanel.querySelectorAll("button")).find((btn) => btn.textContent === "Cancel");
+      await drawn(() => { cancelDownloadBtn?.click(); });
+      await vi.waitFor(() => {
+        expect(cancelCount).toBe(1);
+        expect(document.querySelector('[data-testid="ios-voice-neural-install"]')).not.toBeNull();
+      });
+
+      const downloadAgainBtn = Array.from(voicePanel.querySelectorAll("button")).find((btn) => btn.textContent === "Download Neural Voice");
+      await drawn(() => { downloadAgainBtn?.click(); });
+      localVoiceStatus = {
+        ...localVoiceStatus,
+        installed: true,
+        downloading: false,
+        progress: 1,
+        statusText: "Ready (Kokoro-82M)",
+        activeEngine: "kokoro",
+        activeVoiceId: "af_heart",
+        sileroVadInstalled: true,
+        totalInstalledBytes: 169_789_682,
+        voices: localVoiceStatus.voices.map((v) => (v.id === "af_heart" ? { ...v, downloaded: true } : v)),
+      };
+      voiceConfig = {
+        ...voiceConfig,
+        configured: true,
+        provider: "local_neural",
+        preferredProvider: "local_neural",
+        modelId: "kokoro-82m-v1.0",
+        voiceId: "af_heart",
+        sileroVadActive: true,
+        vadEngine: "silero-vad-v5",
+        localNeuralDownloaded: true,
+        localNeuralEngine: "kokoro-82m",
+      };
+      await drawn(() => {
+        localVoiceProgressListener?.({
+          progress: 1,
+          percent: 100,
+          statusText: "Ready (Kokoro-82M)",
+          state: "completed",
+          phase: "completed",
+          status: { ...localVoiceStatus },
+          voiceConfig: { ...voiceConfig },
+        });
+      });
+
+      await vi.waitFor(() => {
+        expect(document.querySelector('[data-testid="ios-direct-voice-card"]')?.textContent).toContain("Kokoro Neural · Heart");
+        const installedPanel = document.querySelector('[data-testid="ios-voice-neural-installed"]');
+        expect(installedPanel).not.toBeNull();
+        for (const voiceName of ["Heart", "Bella", "Sarah", "Sky", "Puck", "Michael", "Adam"]) {
+          expect(installedPanel?.textContent).toContain(voiceName);
+        }
+      });
+
+      const bellaBtn = Array.from(voicePanel.querySelectorAll("button")).find((btn) => btn.textContent === "Bella");
+      await drawn(() => { bellaBtn?.click(); });
+      await vi.waitFor(() => {
+        expect(selectedVoiceIds).toContain("af_bella");
+        expect(document.querySelector('[data-testid="ios-direct-voice-card"]')?.textContent).toContain("Kokoro Neural · Bella");
+      });
+
+      const previewBtn = Array.from(voicePanel.querySelectorAll("button")).find((btn) => btn.textContent?.includes("Preview"));
+      await drawn(() => { previewBtn?.click(); });
+      await vi.waitFor(() => {
+        expect(previewedVoiceIds).toContain("af_bella");
+      });
+
+      await drawn(() => { openAiTab?.click(); });
+      const openAiPanel = document.querySelector('[data-testid="ios-voice-openai-panel"]') as HTMLElement;
+      expect(openAiPanel).not.toBeNull();
+      for (const chip of ["coral", "marin", "alloy", "nova"]) {
+        expect(openAiPanel.textContent).toContain(chip);
+      }
+      const openAiKeyInput = document.getElementById("ios-direct-voice-openai-key") as HTMLInputElement;
+      expect(openAiKeyInput.placeholder).toBe("Optional if OpenAI LLM key is saved");
+      expect(openAiPanel.textContent).toContain("Using saved OpenAI LLM key");
+
+      const novaBtn = Array.from(openAiPanel.querySelectorAll("button")).find((btn) => btn.textContent === "nova");
+      await drawn(() => { novaBtn?.click(); });
+      const saveOpenAiBtn = Array.from(openAiPanel.querySelectorAll("button")).find((btn) => btn.textContent === "Save");
+      await drawn(() => { saveOpenAiBtn?.click(); });
+
+      await vi.waitFor(() => {
+        expect(document.querySelector('[data-testid="ios-direct-voice-card"]')?.textContent).toContain("OpenAI · nova");
+      });
+      expect(savedVoicePayloads.at(-1)).toMatchObject({
+        enabled: true,
+        provider: "openai",
+        preferredProvider: "openai",
+        modelId: "gpt-4o-mini-tts",
+        voiceId: "nova",
+        openaiVoice: "nova",
+      });
+
+      await fill("OpenAI Voice API Key", "sk-openai-voice-secret-8888");
+      const marinBtn = Array.from(openAiPanel.querySelectorAll("button")).find((btn) => btn.textContent === "marin");
+      await drawn(() => { marinBtn?.click(); });
+      const saveOpenAiAgainBtn = Array.from(openAiPanel.querySelectorAll("button")).find((btn) => btn.textContent === "Save");
+      await drawn(() => { saveOpenAiAgainBtn?.click(); });
+      await vi.waitFor(() => {
+        expect(document.querySelector('[data-testid="ios-direct-voice-card"]')?.textContent).toContain("OpenAI · marin");
+        expect(openAiPanel.textContent).toContain("Saved in Keychain: sk-o...8888");
+      });
+
+      const allStorage = Array.from({ length: globalThis.localStorage.length }, (_, idx) => {
+        const key = globalThis.localStorage.key(idx);
+        return key ? (globalThis.localStorage.getItem(key) ?? "") : "";
+      }).join("\n");
+      expect(allStorage).not.toContain("sk-openai-voice-secret-8888");
+
+      const clearOpenAiBtn = Array.from(openAiPanel.querySelectorAll("button")).find((btn) => btn.textContent === "Clear");
+      await drawn(() => { clearOpenAiBtn?.click(); });
+      await vi.waitFor(() => {
+        expect(document.querySelector('[data-testid="ios-direct-voice-card"]')?.textContent).toContain("Kokoro Neural · Bella");
+      });
+
+      await drawn(() => { neuralTab?.click(); });
+      const deleteNeuralBtn = voicePanel.querySelector<HTMLButtonElement>('button[aria-label="Delete Neural Voice"]');
+      expect(deleteNeuralBtn).not.toBeNull();
+      await drawn(() => { deleteNeuralBtn?.click(); });
+      await vi.waitFor(() => {
+        expect(deleteCount).toBe(1);
+        expect(document.querySelector('[data-testid="ios-direct-voice-card"]')?.textContent).toContain("Apple Voice");
+        expect(document.querySelector('[data-testid="ios-voice-neural-install"]')).not.toBeNull();
+      });
+
+      await drawn(() => { appleTab?.click(); });
+      expect(document.querySelector('[data-testid="ios-voice-apple-compact-tip"]')).not.toBeNull();
+    }, false);
   });
 
   it('settles Google sign-in back to Choose when the native sign-in bridge fails to open (spec/app/account/signIn.md, "Story: Sign in with Google")', async () => {
@@ -1142,5 +2123,98 @@ describe("Account", () => {
     expect(groupHeading).toBeDefined();
     expect(dialog?.firstElementChild?.contains(groupHeading ?? null)).toBe(false);
     expect(groupHeading?.className).toContain("text-caption");
+  });
+
+  it("completes interactive email OTP sign-in when native signInSettled fires before verify resolves, and while a read of the phone's sign-in started before it is still unanswered, keeping Resident unheld for subsequent sign-out (spec/app/account/session.md, \"Story: Store a new sign-in\"; spec/app/account/session.md, \"Story: Sign out\"; spec/app/account/session.md, \"Adopting a sign-in made outside Alpha never ends what is under way\")", async () => {
+    const { alpha, scene, runtime } = await bootAccount({
+      signedIn: false,
+      emitSignInSettledOnVerify: true,
+    });
+    await waitFor(runtime, Session.Machine, (s) => s.known && s.account === 0 && s.work === "Resting");
+    const statusGate = Promise.withResolvers<void>();
+    const stopGate = Promise.withResolvers<void>();
+    scene.holdSignInStatus = statusGate.promise;
+    await seen(false);
+    await seen(true);
+    await vi.waitFor(() => expect(scene.holdSignInStatus).toBeUndefined());
+    await openAccountSheet(alpha);
+
+    scene.holdAgentStop = stopGate.promise;
+    await completeEmailOtpSignIn(runtime, "owner@alpha.test", "123456");
+    await waitFor(runtime, SignIn.Machine, (s) => s.step === "Closed" && s.ended === "HandedOver");
+    await waitFor(runtime, Session.Machine, (s) => s.work === "Holding" && !s.deferred);
+    statusGate.resolve();
+    await drawn(() => statusGate.promise);
+    stopGate.resolve();
+    await waitFor(runtime, Session.Machine, (s) => s.account > 0 && s.known && s.work === "Resting" && s.how === "Email");
+    await waitFor(runtime, Resident.Machine, (r) => r.phase === "Up" && !r.forSignIn);
+    expect((await runtime.runPromise(Session.Machine.use((m) => m.get()))).trouble).toBe("Fine");
+
+    await confirmPanelSignOut();
+    await waitFor(runtime, Session.Machine, (s) => s.account === 0 && s.notice === "SignedOut" && s.work === "Resting");
+    await waitFor(runtime, Resident.Machine, (r) => !r.forSignIn);
+    expect(scene.signOutCalls).toBe(1);
+  });
+
+  it("shows signing-out progress and refreshes AccountStatus and VerifiedProfileSummary after sign-out and sign-in settle (spec/app/account/session.md, \"Story: Sign out\"; spec/app/account/session.md, \"Story: Hold the account signed in\")", async () => {
+    const { alpha, scene, runtime, container } = await bootAccount(
+      { signedIn: true, emitSignInSettledOnVerify: true },
+      { liveProfile: true },
+    );
+    const statusText = () => container.querySelector('[data-testid="settings-status"]')?.textContent ?? "";
+    await waitFor(runtime, Session.Machine, (s) => s.account > 0 && s.known && s.work === "Resting");
+    await waitFor(runtime, Resident.Machine, (r) => r.phase === "Up");
+    await vi.waitFor(() => expect(statusText()).toContain("owner@alpha.test"));
+
+    await openAccountSheet(alpha);
+
+    const stopGate = Promise.withResolvers<void>();
+    scene.holdAgentStop = stopGate.promise;
+    await confirmPanelSignOut();
+    await waitFor(runtime, Session.Machine, (s) => s.work === "Leaving");
+    await vi.waitFor(() => expect(document.body.textContent).toContain("Signing out…"));
+
+    stopGate.resolve();
+    await waitFor(runtime, Session.Machine, (s) => s.account === 0 && s.notice === "SignedOut" && s.work === "Resting");
+    await vi.waitFor(() => {
+      const dialog = document.querySelector('[role="dialog"]')?.textContent ?? "";
+      expect(dialog).toContain("Alpha accountSigned out");
+      expect(dialog).not.toContain("owner@alpha.test");
+    });
+
+    await press("Close Account");
+    await waitFor(alpha.runtime, Layers.Machine, (l) => !Layers.listed(l, accountLayer));
+    await vi.waitFor(() => expect(statusText()).toContain("Signed out"));
+    expect(statusText()).not.toContain("owner@alpha.test");
+
+    await openAccountSheet(alpha);
+    await completeEmailOtpSignIn(runtime, "owner@alpha.test", "123456");
+    await waitFor(runtime, Session.Machine, (s) => s.account > 0 && s.known && s.work === "Resting");
+    await vi.waitFor(() => expect(document.querySelector('[role="dialog"]')?.textContent).toContain("owner@alpha.test"));
+
+    await press("Close Account");
+    await waitFor(alpha.runtime, Layers.Machine, (l) => !Layers.listed(l, accountLayer));
+    await vi.waitFor(() => expect(statusText()).toContain("owner@alpha.test"));
+  });
+
+  it("reconciles an external phone sign-out and sign-in on resume (spec/app/account/session.md, \"Story: Keep my sign-in across a restart\")", async () => {
+    const { scene, runtime } = await bootAccount({ signedIn: true });
+    await waitFor(runtime, Session.Machine, (s) => s.account > 0 && s.known && s.work === "Resting");
+
+    scene.online = false;
+    await runtime.runPromise(AccountShelf.use((s) => s.setOnline(false)));
+    scene.signedIn = false;
+    await seen(false);
+    await seen(true);
+    await waitFor(runtime, Session.Machine, (s) => s.account === 0 && s.known && s.work === "Resting");
+    expect(scene.signOutCalls).toBe(0);
+
+    scene.online = true;
+    await runtime.runPromise(AccountShelf.use((s) => s.setOnline(true)));
+    scene.signedIn = true;
+    await seen(false);
+    await seen(true);
+    await waitFor(runtime, Session.Machine, (s) => s.account > 0 && s.known && s.work === "Resting");
+    expect(scene.signOutCalls).toBe(0);
   });
 });

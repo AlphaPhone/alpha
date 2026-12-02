@@ -5,10 +5,12 @@ import type * as Notices from "../../gen/app__notices.effect.vibe"
 import type * as Posting from "../../gen/app__notices__posting.effect.vibe"
 import type { Grant } from "../../gen/kit__permission.ts"
 import { SystemSettings } from "../platform/index.vibe"
-import { type Job, answer, contained, due, reacting, run, started, together, untimed } from "../runtime/index.vibe"
+import { type Job, answer, contained, due, reacting, run, started, together, untimed, type SentBy } from "../runtime/index.vibe"
 import { createDeskStore } from "./desk.ts"
 import { type NoticeDesk, askAboutWaitingTap, tapNotice } from "./notices.vibe"
 import { markNoticeSpent } from "./posting.vibe"
+import { From } from "../runtime/index.vibe"
+import type { Sender } from "vibestack/machine"
 
 /** A single notification row collected from another app. */
 export interface ShadeRow {
@@ -207,7 +209,7 @@ const shadeShelf = Layer.sync(ShadeShelf, () => {
   }
 })
 
-function carry(fx: Collection.Effect): Job<Collection.Event, ShadeShelf | SystemSettings | Posting.Machine, [Actor]> {
+function carry(fx: Collection.Effect): Job<Collection.Event, ShadeShelf | SystemSettings | Posting.Machine, SentBy<Actor>> {
   return match (fx.act) {
     when "Listing": answer(
       `collection-list-${fx.ticket}`,
@@ -216,17 +218,17 @@ function carry(fx: Collection.Effect): Job<Collection.Event, ShadeShelf | System
         return { type: "listed", ticket: fx.ticket, ok: res.ok, rows: res.rows, secret: res.secret, at: untimed } as const
       },
       { type: "listed", ticket: fx.ticket, ok: false, rows: 0, secret: false, at: untimed } as const,
-      "Phone" as Actor,
+      From.phone,
     );
-    when "Open": run("collection-open", effect { try (try ShadeShelf).performOpen(fx.ticket) }, "Phone" as Actor);
-    when "Dismiss": run("collection-dismiss", effect { try (try ShadeShelf).performDismiss(fx.ticket) }, "Phone" as Actor);
-    when "ClearAll": run("collection-clear-all", effect { try (try ShadeShelf).performClearAll(fx.ticket) }, "Phone" as Actor);
-    when "OpenSettings": run("collection-settings", effect { try (try ShadeShelf).performOpenSettings() }, "Phone" as Actor);
-    when "DismissOwn": run("collection-dismiss-own", effect { try (try ShadeShelf).performDismissOwn() }, "Phone" as Actor);
-    when "ApplyPolicy": run("collection-apply-policy", succeed(undefined), "Phone" as Actor);
-    when "ReadPolicy": run("collection-read-policy", succeed(undefined), "Phone" as Actor);
-    when "ReadPolicyApps": run("collection-read-policy-apps", succeed(undefined), "Phone" as Actor);
-    when "ReadPolicyHistory": run("collection-read-policy-history", succeed(undefined), "Phone" as Actor);
+    when "Open": run("collection-open", effect { try (try ShadeShelf).performOpen(fx.ticket) }, From.phone);
+    when "Dismiss": run("collection-dismiss", effect { try (try ShadeShelf).performDismiss(fx.ticket) }, From.phone);
+    when "ClearAll": run("collection-clear-all", effect { try (try ShadeShelf).performClearAll(fx.ticket) }, From.phone);
+    when "OpenSettings": run("collection-settings", effect { try (try ShadeShelf).performOpenSettings() }, From.phone);
+    when "DismissOwn": run("collection-dismiss-own", effect { try (try ShadeShelf).performDismissOwn() }, From.phone);
+    when "ApplyPolicy": run("collection-apply-policy", succeed(undefined), From.phone);
+    when "ReadPolicy": run("collection-read-policy", succeed(undefined), From.phone);
+    when "ReadPolicyApps": run("collection-read-policy-apps", succeed(undefined), From.phone);
+    when "ReadPolicyHistory": run("collection-read-policy-history", succeed(undefined), From.phone);
   }
 }
 
@@ -235,7 +237,7 @@ const collectionMachine = reacting(Collection, {
   timers: (state) => {
     const dueAt = state.keptSince + Collection.historyAge
     return Collection.canForget(state, dueAt, "Phone")
-      ? [due<Collection.Event, [Actor]>("collection-forget-history", dueAt, { type: "forget", now: dueAt }, "Phone")]
+      ? [due<Collection.Event, SentBy<Actor>>("collection-forget-history", dueAt, { type: "forget", now: dueAt }, From.phone)]
       : []
   },
 })
@@ -252,7 +254,7 @@ const syncingShelf = started(effect {
 export effect function switchCollectionOwner(signedIn: number): boolean!!Collection.Machine {
   const machine = try Collection.Machine
   if (!Collection.canSwitchOwner(try machine.get(), signedIn, "Phone")) return false
-  return try contained(machine.send({ type: "switchOwner", signedIn }, "Phone"), "switching collection owner")
+  return try contained(machine.send({ type: "switchOwner", signedIn }, From.phone), "switching collection owner")
 }
 
 // spec/app/notices/collection.md, "Only the owner signed in turns collection, previews and history on or off; previews and history need collection on"
@@ -262,7 +264,7 @@ export effect function setCollectionConsent(
   preview: boolean,
   keep: boolean,
   signedIn: number,
-  by: Actor = "Owner",
+  by: Sender<Actor> = From.owner,
 ): boolean!!Collection.Machine {
   const machine = try Collection.Machine
   if (!Collection.canConsent(try machine.get(), on, preview, keep, signedIn, by)) return false
@@ -271,7 +273,7 @@ export effect function setCollectionConsent(
 
 // spec/app/notices/collection.md, "The owner pauses and resumes collection, and chooses the app to collect from"
 /** Pause or resume notification collection. */
-export effect function pauseCollection(paused: boolean, by: Actor = "Owner"): boolean!!Collection.Machine {
+export effect function pauseCollection(paused: boolean, by: Sender<Actor> = From.owner): boolean!!Collection.Machine {
   const machine = try Collection.Machine
   if (!Collection.canPause(try machine.get(), paused, by)) return false
   return try contained(machine.send({ type: "pause", paused }, by), "pausing collection")
@@ -279,7 +281,7 @@ export effect function pauseCollection(paused: boolean, by: Actor = "Owner"): bo
 
 // spec/app/notices/collection.md, "The owner pauses and resumes collection, and chooses the app to collect from"
 /** Choose the app to collect notifications from. */
-export effect function chooseCollectionApp(by: Actor = "Owner"): boolean!!Collection.Machine {
+export effect function chooseCollectionApp(by: Sender<Actor> = From.owner): boolean!!Collection.Machine {
   const machine = try Collection.Machine
   if (!Collection.canChoose(try machine.get(), by)) return false
   return try contained(machine.send({ type: "choose" }, by), "choosing collection app")
@@ -287,7 +289,7 @@ export effect function chooseCollectionApp(by: Actor = "Owner"): boolean!!Collec
 
 // spec/app/notices/collection.md, "Listener access is granted only in Android's Settings, which Alpha opens for the owner"
 /** Open Android NotificationListener Settings for the owner. */
-export effect function openListenerSettings(by: Actor = "Owner"): boolean!!Collection.Machine {
+export effect function openListenerSettings(by: Sender<Actor> = From.owner): boolean!!Collection.Machine {
   const machine = try Collection.Machine
   if (!Collection.canOpenSettings(try machine.get(), by)) return false
   return try contained(machine.send({ type: "openSettings" }, by), "opening notification listener settings")
@@ -297,7 +299,7 @@ export effect function openListenerSettings(by: Actor = "Owner"): boolean!!Colle
 /** Observe Android's listener permission grant and chosen app signer continuity. */
 export effect function observeListenerAccess(grant: Grant, sameSigner: boolean): boolean!!Collection.Machine {
   const machine = try Collection.Machine
-  return try contained(machine.send({ type: "observe", grant, sameSigner }, "Phone"), "observing listener access")
+  return try contained(machine.send({ type: "observe", grant, sameSigner }, From.phone), "observing listener access")
 }
 
 // spec/app/notices/collection.md, "The phone says when it locks, and a locked phone shows no rows"
@@ -305,7 +307,7 @@ export effect function observeListenerAccess(grant: Grant, sameSigner: boolean):
 export effect function setPhoneLocked(locked: boolean): boolean!!Collection.Machine {
   const machine = try Collection.Machine
   if (!Collection.canLock(try machine.get(), locked, "Phone")) return false
-  return try contained(machine.send({ type: "lock", locked }, "Phone"), "updating phone lock state")
+  return try contained(machine.send({ type: "lock", locked }, From.phone), "updating phone lock state")
 }
 
 // spec/app/notices/collection.md, "The phone lists Alpha's own notices still out while their channel is on and the phone unlocked, whatever the listener consent"
@@ -314,12 +316,12 @@ export effect function showOwnNotices(rows: ReadonlyArray<OwnShadeRow>, channel:
   ;(try ShadeShelf).setOwnRows(rows)
   const machine = try Collection.Machine
   if (!Collection.canShowOwn(try machine.get(), rows.length, "Phone")) return false
-  return try contained(machine.send({ type: "showOwn", rows: rows.length, channel }, "Phone"), "showing Alpha own notices")
+  return try contained(machine.send({ type: "showOwn", rows: rows.length, channel }, From.phone), "showing Alpha own notices")
 }
 
 // spec/app/notices/collection.md, "A row is opened only through its own app, never when it is secret, and only while the phone is unlocked"
 /** Open a collected notification row through its owning app. */
-export effect function openShadeRow(row: ShadeRow, by: Actor = "Owner"): boolean!!(Collection.Machine | ShadeShelf) {
+export effect function openShadeRow(row: ShadeRow, by: Sender<Actor> = From.owner): boolean!!(Collection.Machine | ShadeShelf) {
   const machine = try Collection.Machine
   if (!Collection.canOpen(try machine.get(), row.owned, row.secret, by)) return false
   ;(try ShadeShelf).setPendingActionRow(row)
@@ -328,7 +330,7 @@ export effect function openShadeRow(row: ShadeRow, by: Actor = "Owner"): boolean
 
 // spec/app/notices/collection.md, "A row its app lets be cleared can be dismissed, and Clear all dismisses every row, each against the listing shown, never while locked"
 /** Dismiss a single clearable notification row. */
-export effect function dismissShadeRow(row: ShadeRow, by: Actor = "Owner"): boolean!!(Collection.Machine | ShadeShelf) {
+export effect function dismissShadeRow(row: ShadeRow, by: Sender<Actor> = From.owner): boolean!!(Collection.Machine | ShadeShelf) {
   const machine = try Collection.Machine
   if (!Collection.canDismiss(try machine.get(), row.clearable, by)) return false
   ;(try ShadeShelf).setPendingActionRow(row)
@@ -337,7 +339,7 @@ export effect function dismissShadeRow(row: ShadeRow, by: Actor = "Owner"): bool
 
 // spec/app/notices/collection.md, "A row its app lets be cleared can be dismissed, and Clear all dismisses every row, each against the listing shown, never while locked"
 /** Dismiss all collected rows on an unlocked phone. */
-export effect function clearAllShadeRows(by: Actor = "Owner"): boolean!!Collection.Machine {
+export effect function clearAllShadeRows(by: Sender<Actor> = From.owner): boolean!!Collection.Machine {
   const machine = try Collection.Machine
   if (!Collection.canClearAll(try machine.get(), by)) return false
   return try contained(machine.send({ type: "clearAll" }, by), "clearing all shade rows")
@@ -345,7 +347,7 @@ export effect function clearAllShadeRows(by: Actor = "Owner"): boolean!!Collecti
 
 // spec/app/notices/collection.md, "The owner can clear the history"
 /** Clear retained shade history. */
-export effect function clearShadeHistory(by: Actor = "Owner"): boolean!!Collection.Machine {
+export effect function clearShadeHistory(by: Sender<Actor> = From.owner): boolean!!Collection.Machine {
   const machine = try Collection.Machine
   if (!Collection.canClearHistory(try machine.get(), by)) return false
   return try contained(machine.send({ type: "clearHistory" }, by), "clearing shade history")
@@ -353,7 +355,7 @@ export effect function clearShadeHistory(by: Actor = "Owner"): boolean!!Collecti
 
 // spec/app/notices/collection.md, "An own notice is dismissed only on an unlocked phone, which withdraws its delivery"
 /** Dismiss one of Alpha's own notices from the shade, withdrawing its delivery. */
-export effect function dismissOwnRow(id: number, by: Actor = "Owner"): boolean!!(Collection.Machine | ShadeShelf) {
+export effect function dismissOwnRow(id: number, by: Sender<Actor> = From.owner): boolean!!(Collection.Machine | ShadeShelf) {
   const machine = try Collection.Machine
   if (!Collection.canDismissOwn(try machine.get(), by)) return false
   ;(try ShadeShelf).setPendingOwnDismiss(id)

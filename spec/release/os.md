@@ -466,10 +466,20 @@ pure def observeOsPointer(s: Os, observedTimestamp: int): Os =
 
 ### An admitted OS archive is uploaded immutably above the channel's current timestamp; an existing object of the same name is reused, never overwritten
 
+Both standalone and combined releases publish the entire signed OTA as one
+GitHub asset. At 2 GiB or larger, publication stops before uploading anything
+or changing the public OS manifest. Factory image parts belong to the
+versioned download page. The phone still admits OS manifests up to 12 GiB.
+
 ```quint
+pure def osGithubBytesFit(bytes: int): bool = bytes > 0 and bytes < 2147483648
+
 pure def canUploadOs(s: Os, manifest: OsManifest, existing: bool): bool =
   (s.channel.stage == OsIdle or s.channel.stage == OsAbandoned or (s.channel.stage == OsPublished and s.channel.pointerRead))
-    and osManifestValid(manifest) and manifest.timestamp > s.channel.pointerTimestamp
+    and osManifestValid(manifest) and osGithubBytesFit(manifest.bytes) and manifest.timestamp > s.channel.pointerTimestamp
+
+pure def lawAnOversizedGithubOtaCannotBeUploaded(s: Os, manifest: OsManifest, existing: bool): bool =
+  manifest.bytes >= 2147483648 implies not(canUploadOs(s, manifest, existing))
 
 pure def uploadOs(s: Os, manifest: OsManifest, existing: bool): Os =
   {

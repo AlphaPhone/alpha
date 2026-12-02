@@ -1,7 +1,9 @@
 # Agent requests
 
-What the agent may ask of the phone: a call, a text, or a contact added,
-changed or deleted. The agent names a number or a contact by search text; the search
+What the agent may ask of the phone: a call, a text, or a contact changed
+or deleted. A new contact the agent asks for opens Contacts' own form
+instead, holding what the owner gave, for the owner to save there
+([Contacts](./)). The agent names a number or a contact by search text; the search
 runs on the phone and the agent never receives the address book. The owner
 sees the exact number, or the contact before and after, on the phone and
 approves each request; nothing happens without that. A call or a text to a
@@ -26,8 +28,7 @@ type Actor = Owner | Agent | Device
 ### What a request holds
 
 One request at a time and its ticket: what was asked, how far it got, how many contacts
-or numbers the search found, whether more matched than are shown, how many
-contacts already hold a new contact's name or number, whether a text names
+or numbers the search found, whether more matched than are shown, whether a text names
 a number the owner wrote, whether the number is an emergency number, the
 exact number, text and contact the request acts on, the search, the review
 shown to the owner, the action taken and how the request ended.
@@ -37,17 +38,17 @@ import read as R from "../../kit/read"
 import review as V from "../../kit/review"
 import attempt as A from "../../kit/attempt"
 
-type Ask = Dial | Text | AddContact | ChangeContact | DeleteContact
+type Ask = Dial | Text | ChangeContact | DeleteContact
 type Stage = Quiet | Looking | Choosing | Shown | Acting | Confirming | Ended
 type Ending = Done | Declined | Withdrawn | NotFound | Unavailable | EmergencyRefused | NotWritten | Unchanged | NotDone | Unsure
 type Request = {
-  request: int, stage: Stage, ask: Ask, matches: int, more: bool, twins: int, addressed: bool, emergency: bool,
+  request: int, stage: Stage, ask: Ask, matches: int, more: bool, addressed: bool, emergency: bool,
   number: str, text: str, contact: str,
   lookup: R::Read, review: V::Review, attempt: A::Attempt, ending: Ending,
 }
 
 pure val initial: Request = {
-  request: 0, stage: Quiet, ask: Dial, matches: 0, more: false, twins: 0, addressed: false, emergency: false,
+  request: 0, stage: Quiet, ask: Dial, matches: 0, more: false, addressed: false, emergency: false,
   number: "", text: "", contact: "",
   lookup: R::unread, review: V::unreviewed, attempt: A::plan(0), ending: Done,
 }
@@ -103,7 +104,7 @@ pure val weight_approve = 3
 ### Only the agent asks, and only when no other request is open
 
 A call or a text to a number is shown at once. A call or a text to a
-contact, a new contact, and a change or deletion first search the contacts
+contact, and a change or deletion first search the contacts
 on the phone. A call to an emergency number is refused at once, with the
 reason. Locking the phone leaves a request that is looking, offering a
 choice or shown as it is: nothing but the events below ends it.
@@ -126,7 +127,7 @@ pure def stepEveryNewRequestTakesANewTicket(before: Request, via: str, after: Re
 
 pure def asked(r: Request, ask: Ask, byName: bool, emergency: bool, written: bool, pictures: bool, number: str, text: str, by: Actor): Moved =
   val fresh = {
-    ...r, request: r.request + 1, ask: ask, matches: 0, more: false, twins: 0, contact: "",
+    ...r, request: r.request + 1, ask: ask, matches: 0, more: false, contact: "",
     number: if (reachesANumber(ask) and not(byName)) number else "", text: if (ask == Text) text else "",
     addressed: reachesANumber(ask) and not(byName), emergency: ask == Dial and emergency and not(byName),
   }
@@ -167,22 +168,19 @@ matching contact is one choice, and the owner always picks the exact
 number, even when only one was found. For a change or a deletion it finds
 contacts: none ends the request, one is shown and several are offered for
 the owner to choose. A change that would leave the one contact found as it
-is ends at once, since it is never offered. A new contact is always shown,
-and the contacts that already hold its name or number are counted, to be
-shown first. A failed search ends the request as unavailable.
+is ends at once, since it is never offered. A failed search ends the request as unavailable.
 
 ```quint
 pure def canFound(r: Request, ticket: int, matches: int, contact: str, by: Actor): bool =
   by == Device and r.stage == Looking and R::canAnswer(r.lookup, ticket) and matches >= 0
-    and ((matches == 1 and not(reachesANumber(r.ask)) and r.ask != AddContact) implies contact != "")
+    and ((matches == 1 and not(reachesANumber(r.ask))) implies contact != "")
 
 pure def found(r: Request, ticket: int, ok: bool, matches: int, more: bool, unchanged: bool, contact: str, by: Actor): Moved =
   val searched = {
     ...r, lookup: R::answer(r.lookup, ok), matches: matches, more: ok and more and matches >= 1,
-    contact: if (ok and matches == 1 and not(reachesANumber(r.ask)) and r.ask != AddContact) contact else "",
+    contact: if (ok and matches == 1 and not(reachesANumber(r.ask))) contact else "",
   }
   if (not(ok)) finish(Unavailable, searched)
-  else if (r.ask == AddContact) { state: { ...searched, stage: Shown, matches: 1, twins: matches, review: anew(r.review) }, out: List() }
   else if (matches == 0) finish(NotFound, searched)
   else if (reachesANumber(r.ask) or matches >= 2) { state: { ...searched, stage: Choosing }, out: List() }
   else if (r.ask == ChangeContact and unchanged) finish(Unchanged, searched)
@@ -220,9 +218,7 @@ short, that says in words what the change does to it: Remove, with the value
 struck through; Add, with the value in bold; or Keep. A deletion reads the
 contact first and shows each of its lines as Remove. A new name also shows
 "Rename from" with the old name. A new number that is already saved under
-another contact's name shows that contact's name beside it, and a new
-contact whose name or number is already in Contacts shows those contacts
-first, with "Add (keep existing)" in bold. A name is looked up in at most
+another contact's name shows that contact's name beside it. A name is looked up in at most
 ten contacts, and the review says when more matched.
 
 ```quint
@@ -241,8 +237,7 @@ pure def alwaysAShownRequestNamesWhatItActsOn(r: Request): bool =
     ((reachesANumber(r.ask) implies r.number != "") and ((r.ask == ChangeContact or r.ask == DeleteContact) implies r.contact != ""))
 
 pure def alwaysMoreMatchedOnlyAfterASearch(r: Request): bool =
-  (r.more implies (r.lookup.status == R::Loaded and r.matches >= 1))
-    and (r.twins > 0 implies (r.ask == AddContact and r.lookup.status == R::Loaded))
+  r.more implies (r.lookup.status == R::Loaded and r.matches >= 1)
 ```
 
 ### A text's review says when it likely goes as several linked texts
@@ -287,7 +282,6 @@ pure def alwaysOnlyOneIsShown(r: Request): bool =
 pure def sometimesChoosing(r: Request): bool = r.stage == Choosing and r.ask == ChangeContact
 pure def sometimesTheOnlyNumberIsPicked(r: Request): bool = r.stage == Choosing and r.ask == Text and r.matches == 1
 pure def sometimesMoreMatched(r: Request): bool = r.stage == Choosing and r.more
-pure def sometimesATwinIsShownFirst(r: Request): bool = r.stage == Shown and r.ask == AddContact and r.twins >= 1
 pure def sometimesUnchanged(r: Request): bool = r.ending == Unchanged
 pure def sometimesShownCall(r: Request): bool = r.stage == Shown and r.ask == Dial and r.lookup.status == R::Loaded
 pure def sometimesNotFound(r: Request): bool = r.stage == Ended and r.ending == NotFound

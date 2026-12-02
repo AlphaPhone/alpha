@@ -7,12 +7,13 @@ import type { Effect as Out, Event, Kind } from "../../gen/app__inbox__sending.e
 import type { Actor } from "../../gen/app__inbox__access.ts"
 import type { MailOperation } from "@elizaos/cloud"
 import { Cloud, earlierSlot } from "../platform/index.vibe"
-import { type Attempts, Time, type Job, answer, contained, hearing, reacting, run, started, stop, together, untimed } from "../runtime/index.vibe"
+import { type Attempts, Time, type Job, answer, contained, hearing, reacting, run, started, stop, together, untimed, type SentBy } from "../runtime/index.vibe"
 import * as Drafts from "../../gen/app__inbox__drafts.effect.vibe"
 import type { Event as DraftEvent } from "../../gen/app__inbox__drafts.effect.vibe"
 import { type Attached, Letters } from "./composer.vibe"
 import { Mail, type Proposal, asked, operate, operationStoreVersion, recorded, relabel } from "./gmail.vibe"
 import { ownerChanges } from "./mailbox.vibe"
+import { From } from "../runtime/index.vibe"
 
 const labels = {
   Archive: "archive", Trash: "trash", Unarchive: "unarchive", Untrash: "untrash",
@@ -181,33 +182,33 @@ effect function takeIn(account: number, grant: string, user: string, organizatio
     const event = { type: "earlierFound", kind, account, draft: -(now.attempts + 1) } as const
     if (!Sending.canEarlierFound(now, kind, account, event.draft, "World")) continue
     held.take(now.attempts + 1, requestId, proposal.kind as Proposal["kind"])
-    const taken = try exit(operations.send(event, "World"))
+    const taken = try exit(operations.send(event, From.world))
     if (Exit.isSuccess(taken)) try ignore(slot.clear())
   }
 }
 
 /** Queue one draft lifecycle event in emission order so a later effect never cancels or overtakes an earlier one. */
-function tellDraft(queue: Queue.Queue<DraftEvent>, event: DraftEvent): Job<Event, never, [by: Actor]> {
+function tellDraft(queue: Queue.Queue<DraftEvent>, event: DraftEvent): Job<Event, never, SentBy<Actor>> {
   Queue.offerUnsafe(queue, event)
   return stop("draft")
 }
 
-function carry(fx: Out, draftEvents: Queue.Queue<DraftEvent>): Job<Event, Cloud | Mail | Letters | Inbox.Machine | Earlier, [by: Actor]> {
+function carry(fx: Out, draftEvents: Queue.Queue<DraftEvent>): Job<Event, Cloud | Mail | Letters | Inbox.Machine | Earlier, SentBy<Actor>> {
   return match (fx) {
     when { tag: "ReadRecord", let attempt, let kind, let account }:
-      answer(`record ${attempt}`, settled(attempt, kind, account), { type: "replyLost", attempt }, "World");
+      answer(`record ${attempt}`, settled(attempt, kind, account), { type: "replyLost", attempt }, From.world);
     when { tag: "Request", kind: "Send", let attempt, let access, let draft, let gmail }:
-      answer(`request ${attempt}`, sent(attempt, access.account, draft, gmail), { type: "replyLost", attempt }, "World");
+      answer(`request ${attempt}`, sent(attempt, access.account, draft, gmail), { type: "replyLost", attempt }, From.world);
     when { tag: "Request", kind: "SaveDraft", let attempt, let access, let draft, let gmail }:
-      answer(`request ${attempt}`, drafted(attempt, "SaveDraft", access.account, draft, gmail), { type: "replyLost", attempt }, "World");
+      answer(`request ${attempt}`, drafted(attempt, "SaveDraft", access.account, draft, gmail), { type: "replyLost", attempt }, From.world);
     when { tag: "Request", kind: "ReplaceDraft", let attempt, let access, let draft, let gmail }:
-      answer(`request ${attempt}`, drafted(attempt, "ReplaceDraft", access.account, draft, gmail), { type: "replyLost", attempt }, "World");
+      answer(`request ${attempt}`, drafted(attempt, "ReplaceDraft", access.account, draft, gmail), { type: "replyLost", attempt }, From.world);
     when { tag: "Request", kind: "DeleteDraft", let attempt, let access, let draft, let gmail }:
-      answer(`request ${attempt}`, drafted(attempt, "DeleteDraft", access.account, draft, gmail), { type: "replyLost", attempt }, "World");
+      answer(`request ${attempt}`, drafted(attempt, "DeleteDraft", access.account, draft, gmail), { type: "replyLost", attempt }, From.world);
     when { tag: "Request", let attempt, let kind, let access, let messages, let revision }:
-      answer(`request ${attempt}`, changed(attempt, kind, access.account, messages, revision), { type: "replyLost", attempt }, "World");
+      answer(`request ${attempt}`, changed(attempt, kind, access.account, messages, revision), { type: "replyLost", attempt }, From.world);
     // spec/app/inbox/index.md, "Messages handed to an operation are no longer chosen; once a change to the account's mail ends the first page is read again, and when its outcome is unknown the list says it may be out of date until Refresh"
-    when { tag: "Changed", let account, let known }: run("changed", effect { try ignore((try Inbox.Machine).send({ type: "changed", account, known })) }, "World");
+    when { tag: "Changed", let account, let known }: run("changed", effect { try ignore((try Inbox.Machine).send({ type: "changed", account, known })) }, From.world);
     // spec/app/inbox/sending.md, "While the account's grant lacks consent to send, nothing is sent, and Turn on opens Google authorization": the tap's authorization effect consumes this output with its reserved browser.
     when { tag: "OpenGoogleAccess" }: stop("access");
     // spec/app/inbox/drafts.md, "The draft an operation is confirmed for is handed to it, and the hand-over is written to the phone before the operation goes out"
@@ -232,7 +233,7 @@ const released = started(effect {
   })) |> Stream.changesWith(%, (a, b) => a.holding === b.holding && a.until === b.until && a.modify === b.modify)
   try Stream.runForEach(Stream.switchMap(held, (state) => (state.holding === "Held" && state.modify ? Stream.fromEffect(time.until(state.until)) : Stream.empty)), effect () => {
     const access = accessOf(try list.get(), (try operations.get()).account)
-    try contained(operations.send({ type: "dispatchNow", access, revision: 0, kept: false, now: untimed }, "World"), "releasing a held change")
+    try contained(operations.send({ type: "dispatchNow", access, revision: 0, kept: false, now: untimed }, From.world), "releasing a held change")
   })
 }, "releasing a held change")
 
@@ -253,7 +254,7 @@ const dispatched = started(effect {
   try Stream.runForEach(Stream.changesWith(ready, (a, b) => JSON.stringify(a) === JSON.stringify(b)), effect (fact) => {
     if (!fact.recorded) return
     if (fact.draft && !fact.kept) return
-    try ignore(operations.send({ type: "dispatchNow", access: fact.access, revision: fact.draft ? fact.revision : 0, kept: fact.draft, now: untimed }, "World"))
+    try ignore(operations.send({ type: "dispatchNow", access: fact.access, revision: fact.draft ? fact.revision : 0, kept: fact.draft, now: untimed }, From.world))
   })
 }, "dispatching a recorded operation")
 
@@ -275,12 +276,12 @@ const told = started(effect {
     }
   })
   try Stream.runForEach(Stream.changesWith(facts, (a, b) => JSON.stringify(a) === JSON.stringify(b)), effect (fact) => {
-    try contained(operations.send({ type: "accessChanged", access: fact.access }, "World"), "the grant of the change")
-    if (fact.review) try ignore(operations.send({ type: "outdated", revision: fact.revision }, "World"))
+    try contained(operations.send({ type: "accessChanged", access: fact.access }, From.world), "the grant of the change")
+    if (fact.review) try ignore(operations.send({ type: "outdated", revision: fact.revision }, From.world))
   })
 }, "following the list")
 
-const sessions = hearing(ownerChanges, Sending.Machine, (): Event => ({ type: "sessionChanged" }), "World")
+const sessions = hearing(ownerChanges, Sending.Machine, (): Event => ({ type: "sessionChanged" }), From.world)
 
 // spec/app/inbox/sending.md, "What the earlier Alpha sent, or never heard the answer to, is taken in as the operation in flight, is never sent again, and ends as Gmail's record of it says"
 /** Each answer naming the accounts looks for what the earlier Alpha kept of each one's operation. */
@@ -307,11 +308,11 @@ const draftRelay = Layer.unwrap(effect {
       if ((try drafts.get()).load.status === "Loading") {
         try Stream.runHead(Stream.filter(drafts.changes, (state) => state.load.status !== "Loading"))
       }
-      try contained(drafts.send(event, "World"), "telling the composer")
+      try contained(drafts.send(event, From.world), "telling the composer")
     })
   }, "telling the composer")
   return together(
-    reacting(Sending, { keep: operationStoreVersion, open: [{ type: "restart" }, "World"], carry: (fx) => carry(fx, draftEvents) }),
+    reacting(Sending, { keep: operationStoreVersion, open: [{ type: "restart" }, From.world], carry: (fx) => carry(fx, draftEvents) }),
     deliverDrafts,
   )
 })

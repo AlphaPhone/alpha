@@ -8,6 +8,7 @@ import * as Chats from "../../gen/app__assistant__chats.effect.vibe";
 import type { useMachine as useChats } from "../../gen/app__assistant__chats.react.ts";
 import * as Composer from "../../gen/app__assistant__composer.effect.vibe";
 import type { useMachine as useSearch } from "../../gen/app__assistant__search.react.ts";
+import { isIOS } from "../platform/index.vibe";
 import type { MessageSelection } from "./message-actions.vibe";
 import { pictureOf } from "./attachments.vibe";
 import { MapsCardView, mapsCardsOf } from "./maps-cards.tsx";
@@ -153,7 +154,7 @@ export function useMessageRows({ runtime, board, lines, later, chats, writing, r
           <UntoldSteps untold={untold} />
           {line.failure === undefined ? null : <ReplyFailure kind={line.failure} onSettings={onSettings} />}
         </>,
-        onFork: recorded && Chats.enabled(chats, fork) ? () => chat(fork, (current) => current.chosen === chats.chosen && current.page.ticket === chats.page.ticket) : undefined,
+        onFork: !isIOS() && recorded && Chats.enabled(chats, fork) ? () => chat(fork, (current) => current.chosen === chats.chosen && current.page.ticket === chats.page.ticket) : undefined,
         onQuote: Composer.enabled(writing, quote) ? () => compose(quote) : undefined,
         onCopy: copy && Chats.copyableText(recorded, blank) ? () => copy(selection) : undefined,
         onUseInEmail: addToEmail && Chats.textForEmail(recorded, blank, line.mine) ? () => addToEmail(selection) : undefined,
@@ -172,41 +173,37 @@ export function useMessageRows({ runtime, board, lines, later, chats, writing, r
 }
 
 // spec/app/assistant/search.md, "Story: Search my conversations"; spec/app/assistant/chats.md, "The list of conversations is read whenever it is shown"
-export function useHistorySheets(
-  chats: ReturnType<typeof useChats>,
-  search: ReturnType<typeof useSearch>,
-  seen: Pick<Seen, "hits" | "titles">,
-  free: { replying: boolean; holding: boolean },
-  beginSearch: (() => void) | undefined,
-  returnSearchFocus: () => void,
-) {
+/** Search over every conversation, in its sheet over Ask Alpha. */
+export function HistorySheets({ chats, search, seen, free, returnSearchFocus }: {
+  chats: ReturnType<typeof useChats>;
+  search: ReturnType<typeof useSearch>;
+  seen: Pick<Seen, "hits" | "titles">;
+  free: { replying: boolean; holding: boolean };
+  returnSearchFocus: () => void;
+}) {
   const shown = chats.state;
   const finding = search.state;
-  const searchHistory = beginSearch !== undefined && search.can({ type: "openSearch" }) ? beginSearch : undefined;
-  const sheets = shown && finding ? (
-    <>
-      <AssistantSearchSheet
-        open={finding.open}
-        onReturnFocus={returnSearchFocus}
-        onOpenChange={(open) => { if (!open && search.can({ type: "closeSearch" })) void search.send({ type: "closeSearch" }); }}
-        search={{
-          hits: seen.hits.slice(0, finding.shown).map((hit, at) => ({ id: String(at + 1), chat: seen.titles.get(hit.conversation) ?? "Ask Alpha", snippet: hit.text })),
-          status: finding.hits.status === "Idle" ? "idle" : finding.hits.status === "Loading" ? "loading" : finding.hits.status === "Failed" ? "failed" : "loaded",
-          blocked: free.replying || free.holding,
-          onWordsChange: (words) => {
-            const find = { type: "find", words: words.trim() } as const;
-            if (search.can(find)) void search.send(find);
-          },
-          onMore: search.can({ type: "more" }) ? () => void search.send({ type: "more" }) : undefined,
-          onOpenHit: (id) => {
-            const hit = seen.hits[Number(id) - 1];
-            if (hit === undefined) return;
-            const open = { type: "openHit", hit: Number(id), conversation: hit.conversation, message: hit.message, here: hit.conversation === shown.chosen, ...free } as const;
-            if (search.can(open)) void search.send(open);
-          },
-        }}
-      />
-    </>
+  return shown && finding ? (
+    <AssistantSearchSheet
+      open={finding.open}
+      onReturnFocus={returnSearchFocus}
+      onOpenChange={(open) => { if (!open && search.can({ type: "closeSearch" })) void search.send({ type: "closeSearch" }); }}
+      search={{
+        hits: seen.hits.slice(0, finding.shown).map((hit, at) => ({ id: String(at + 1), chat: seen.titles.get(hit.conversation) ?? "Ask Alpha", snippet: hit.text })),
+        status: finding.hits.status === "Idle" ? "idle" : finding.hits.status === "Loading" ? "loading" : finding.hits.status === "Failed" ? "failed" : "loaded",
+        blocked: free.replying || free.holding,
+        onWordsChange: (words) => {
+          const find = { type: "find", words: words.trim() } as const;
+          if (search.can(find)) void search.send(find);
+        },
+        onMore: search.can({ type: "more" }) ? () => void search.send({ type: "more" }) : undefined,
+        onOpenHit: (id) => {
+          const hit = seen.hits[Number(id) - 1];
+          if (hit === undefined) return;
+          const open = { type: "openHit", hit: Number(id), conversation: hit.conversation, message: hit.message, here: hit.conversation === shown.chosen, ...free } as const;
+          if (search.can(open)) void search.send(open);
+        },
+      }}
+    />
   ) : null;
-  return { search: searchHistory, sheets };
 }

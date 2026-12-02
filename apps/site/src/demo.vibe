@@ -6,12 +6,12 @@ const untimed = 0
 
 export const demo = Layer.provide(Layer.effect(Demo.Machine, effect {
   const inner = try Demo.Machine
-  effect function send(event: Event) {
+  effect function send<E extends Event>(event: E, isCurrent?: (state: Demo.Demo) => boolean) {
     const now = try Clock.currentTimeMillis
-    return try inner.send({ ...event, now })
+    return try inner.send({ ...event, now }, isCurrent)
   }
   const told = (event: Event) => ignore(send(event))
-  const receive = (input: unknown) => flatMap(Demo.decodeEvent(input), send)
+  const receive = (input: unknown) => flatMap(Demo.decodeEvent(input), (event) => send(event))
   // spec/site/index.md, "When the page opens the phone is on Home and starts to play"
   try told({ type: "start", now: untimed })
   // spec/site/index.md, "A beat moves on once its time has come, and a scene's last beat leads to the next scene, the spoken note back to Home"

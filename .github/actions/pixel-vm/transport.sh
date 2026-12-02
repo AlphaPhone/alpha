@@ -61,13 +61,19 @@ case "$1" in
       -i "$directory/client" "$user@$machine")
     case "$1" in
       prepare)
+        [[ "$PIXEL_SOURCE" =~ ^[0-9a-f]{40}$ ]]
+        checkout=$PIXEL_SOURCE
+        if [[ "$PIXEL_ROLE" == sign ]]; then checkout=$GITHUB_SHA; fi
+        test "$(git rev-parse --verify "$PIXEL_SOURCE^{commit}")" = "$PIXEL_SOURCE"
         "${remote[@]}" 'sudo -n mkdir -m 700 /srv/alpha /srv/alpha-release'
         tar -czf - .git | "${remote[@]}" 'sudo -n tar -xzf - -C /srv/alpha'
-        "${remote[@]}" "sudo -n bash -s -- prepare $GITHUB_SHA" < "$guest/guest.sh"
+        "${remote[@]}" 'sudo -n tee /srv/alpha-release/guest.sh >/dev/null' < "$guest/guest.sh"
+        "${remote[@]}" "sudo -n bash /srv/alpha-release/guest.sh prepare $checkout"
         "${remote[@]}" 'sudo -n tee /srv/alpha-release/input.json >/dev/null' < "$2"
         ;;
       build)
-        "${remote[@]}" "sudo -n systemd-run --unit=alpha-pixel-build --working-directory=/srv/alpha /bin/bash /srv/alpha/$guest/guest.sh build $GITHUB_SHA $GITHUB_RUN_ID $PIXEL_ATTEMPT $purpose"
+        [[ "$PIXEL_SOURCE" =~ ^[0-9a-f]{40}$ && "$PIXEL_ROLE" == build ]]
+        "${remote[@]}" "sudo -n systemd-run --unit=alpha-pixel-build --working-directory=/srv/alpha /bin/bash /srv/alpha-release/guest.sh build $PIXEL_SOURCE $GITHUB_RUN_ID $PIXEL_ATTEMPT $purpose"
         ;;
       wait)
         deadline=$((SECONDS + $2))
@@ -88,8 +94,8 @@ case "$1" in
         printf 'ready=false\n' >> "$GITHUB_OUTPUT"
         ;;
       sign)
-        [[ "$BUILD_SHA" =~ ^[a-f0-9]{64}$ && "$LAUNCHER_SHA" =~ ^[a-f0-9]{64}$ ]]
-        "${remote[@]}" "sudo -n /bin/bash /srv/alpha/$guest/guest.sh sign $GITHUB_SHA $GITHUB_RUN_ID $PIXEL_ATTEMPT $BUILD_SHA $LAUNCHER_SHA $purpose"
+        [[ "$PIXEL_SOURCE" =~ ^[0-9a-f]{40}$ && "$PIXEL_ROLE" == sign && "$BUILD_SHA" =~ ^[a-f0-9]{64}$ && "$LAUNCHER_SHA" =~ ^[a-f0-9]{64}$ ]]
+        "${remote[@]}" "sudo -n /bin/bash /srv/alpha-release/guest.sh sign $PIXEL_SOURCE $GITHUB_RUN_ID $PIXEL_ATTEMPT $BUILD_SHA $LAUNCHER_SHA $purpose $GITHUB_SHA"
         ;;
       receipt)
         "${remote[@]}" 'sudo -n cat /srv/alpha-release/sign-receipt.json' > "$RUNNER_TEMP/sign-receipt.json"

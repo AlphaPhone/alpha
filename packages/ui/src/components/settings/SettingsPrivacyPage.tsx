@@ -14,6 +14,8 @@ const connectedShares: SettingsShare[] = ["gmail-changes", "calendar-edits", "te
 export type SettingsPrivacyPageProps = SettingsPlaceProps & {
   /** The phone can share its Android location. */
   onPhone?: boolean;
+  /** Whether the Access setup walkthrough row is offered on this host. */
+  showAccessSetup?: boolean;
   /** How the phone's read of the device preferences stands. */
   read: SettingsDeviceSwitchProps["read"];
   /** Whether Alpha asks before it acts, or the safe value when it could not be read. */
@@ -48,7 +50,7 @@ export type SettingsPrivacyPageProps = SettingsPlaceProps & {
  * Password manager, the apps with something of their own to set.
  * @model spec/app/settings/index.md
  */
-export function SettingsPrivacyPage({ onPhone = true, read, askFirst, saving, recovering, onAskFirstChange, shares = {}, onShareChange, onRecover, onBack, onOpen, onSetUpAccess, onListener, place, onPlace, children }: SettingsPrivacyPageProps) {
+export function SettingsPrivacyPage({ onPhone = true, showAccessSetup = true, read, askFirst, saving, recovering, onAskFirstChange, shares = {}, onShareChange, onRecover, onBack, onOpen, onSetUpAccess, onListener, place, onPlace, children }: SettingsPrivacyPageProps) {
   const at = (row: number) => placed({ place, onPlace }, row);
   const permissionSwitch = (share: SettingsShare) => (
     <SettingsDeviceSwitch key={share} setting={share} read={read} checked={read === "loaded" && shares[share] === true} saving={saving} onChange={onShareChange && ((on) => onShareChange(share, on))} />
@@ -72,9 +74,11 @@ export function SettingsPrivacyPage({ onPhone = true, read, askFirst, saving, re
           <SettingsNavRow title="Listener" icon={<Ear />} onOpen={onListener} {...at(2)} />
         </ListGroup>
       ) : null}
-      <ListGroup>
-        <SettingsNavRow title="Access setup" aria-label="Review access setup" icon={<ListChecks />} onOpen={onSetUpAccess} {...at(1)} />
-      </ListGroup>
+      {showAccessSetup ? (
+        <ListGroup>
+          <SettingsNavRow title="Access setup" aria-label="Review access setup" icon={<ListChecks />} onOpen={onSetUpAccess} {...at(1)} />
+        </ListGroup>
+      ) : null}
       <ListGroup>
         {connectedShares.map(permissionSwitch)}
       </ListGroup>

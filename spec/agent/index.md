@@ -190,14 +190,18 @@ pure def lawTelegramNeedsBoth(id: str, hash: str): bool = telegramIdentityGiven(
 The old agent had no allowlist: every action its plugins registered could
 run. The pack's plugins register those same actions under the pinned
 eliza's names, and Alpha's `alpha-apps` product plugin registers
-`CLOCK_ALARM`, `CLOCK_TIMER`, `CLOCK_WORLD`, `REMINDERS_MANAGE` and
-`DEVICE_CONTROL`.
+`CLOCK_ALARM`, `CLOCK_TIMER`, `CLOCK_WORLD`, `REMINDERS_MANAGE`,
+`DEVICE_CONTROL`, `MEMORY_GRAPH` and `SAFARI_COPILOT`.
 `CLOCK_ALARM` tells the model that an alarm rings at a clock time, that
 being woken up is an alarm, and that a reminder never stands in for one,
 as the old phone's agent was told; which tool a request needs stays the
 model's to decide. `DEVICE_CONTROL` lets the agent observe and act inside
 an owner-approved third-party app within the lease and screen-safety rules
-of `spec/app/control/index.md`. Eliza's
+of `spec/app/control/index.md`. `MEMORY_GRAPH` searches the owner's unified
+on-device Safari and Photo Graph memory (saved places, receipts, return
+deadlines) and `SAFARI_COPILOT` inspects the active non-sensitive Safari tab
+and proposes owner-approved Safari actions without ever executing without
+owner approval. Eliza's
 wallet module registers `WALLET`, which reads the wallet and asks for a
 transfer and can approve none.
 Slack's module registers `SLACK_LIST_CONVERSATIONS`, `SLACK_READ_MESSAGES`,
@@ -221,7 +225,7 @@ calculator.
 ```quint
 pure val productPluginName: str = "alpha-apps"
 pure val coreActions: List[str] = List("REPLY", "IGNORE", "NONE")
-pure val alphaAppActions: List[str] = List("CLOCK_ALARM", "CLOCK_TIMER", "CLOCK_WORLD", "REMINDERS_MANAGE", "DEVICE_CONTROL")
+pure val alphaAppActions: List[str] = List("CLOCK_ALARM", "CLOCK_TIMER", "CLOCK_WORLD", "REMINDERS_MANAGE", "DEVICE_CONTROL", "MEMORY_GRAPH", "SAFARI_COPILOT")
 pure def concatNames(a: List[str], b: List[str]): List[str] = a.concat(b)
 pure val allowedActions: List[str] = concatNames(coreActions, List(
   "OWNER_REMINDERS", "OWNER_GOALS", "TODO", "OWNER_ROUTINES", "BRIEF",
@@ -233,7 +237,7 @@ pure val allowedActions: List[str] = concatNames(coreActions, List(
   "BROWSER", "BROWSER_BACK", "BROWSER_FORWARD", "BROWSER_RELOAD", "BROWSER_OPEN",
   "NOTES_LIST", "NOTES_GET", "NOTES_CREATE", "NOTES_UPDATE", "NOTES_DELETE", "NOTES_RESTORE", "NOTES_MOVE",
   "PROPOSE_DEVICE_ACTION", "VIEWS",
-  "CLOCK_ALARM", "CLOCK_TIMER", "CLOCK_WORLD", "REMINDERS_MANAGE", "DEVICE_CONTROL",
+  "CLOCK_ALARM", "CLOCK_TIMER", "CLOCK_WORLD", "REMINDERS_MANAGE", "DEVICE_CONTROL", "MEMORY_GRAPH", "SAFARI_COPILOT",
   "WALLET",
   "SLACK_LIST_CONVERSATIONS", "SLACK_READ_MESSAGES", "SLACK_SEARCH_MESSAGES", "SLACK_SEND_MESSAGE",
   "TELEGRAM_LIST_CHATS", "TELEGRAM_READ_MESSAGES", "TELEGRAM_SEARCH_MESSAGES", "TELEGRAM_SEND_MESSAGE"
@@ -588,6 +592,9 @@ pure val pageRoutesTasksWallet: List[Route] = List(
   { method: Post, path: "/api/alpha/local-llm/mode", stream: false },
   { method: Post, path: "/api/alpha/local-llm/activate", stream: false },
   { method: Post, path: "/api/alpha/local-llm/delete", stream: false },
+  { method: Get, path: "/api/alpha/memory/search", stream: false },
+  { method: Post, path: "/api/alpha/memory/records", stream: false },
+  { method: Post, path: "/api/alpha/memory/safari-action", stream: false },
 )
 pure val controlLeasePath = "/api/alpha/control/lease"
 pure val controlStopPath = "/api/alpha/control/stop"
@@ -597,6 +604,10 @@ pure val localLlmModePath = "/api/alpha/local-llm/mode"
 pure val localLlmActivatePath = "/api/alpha/local-llm/activate"
 pure val localLlmDeletePath = "/api/alpha/local-llm/delete"
 pure val localLlmControlLimit = 1024
+pure val memoryRecordsPath = "/api/alpha/memory/records"
+pure val memoryRecordsLimit = 65536
+pure val memorySafariActionPath = "/api/alpha/memory/safari-action"
+pure val memorySafariActionLimit = 4096
 pure val pageRoutesMessaging: List[Route] = List(
   { method: Get, path: "/api/slack/accounts", stream: false },
   { method: Post, path: "/api/slack/oauth/start", stream: false },
@@ -981,6 +992,41 @@ import cloud as C from "../cloud"
 type Environment = Local | Staging | Production
 pure val cloudModel: str = C::alphaModel
 pure def packedFor(e: Environment): bool = e != Local
+```
+
+### In local mode the phone fetches the chosen on-device model over an unmetered network
+
+The phone keeps the chosen model's file itself, so local mode works only once
+that file is on the device. While local mode is chosen and the file is not
+there, the phone starts fetching it, resuming any part already fetched,
+whenever the agent starts, the owner chooses local mode or another model, or
+a local reply cannot open the model, and the network is not metered. On a metered network,
+or without room for the file beside what other fetches still have to write, it waits for
+the owner to start the download in Account. Once the owner cancels the model's download or
+deletes it, the phone leaves that model to the owner until they download it again or choose
+another. Cloud and the owner's own key never fetch it.
+
+```quint
+type Network = Unmetered | Metered
+pure def fetchesLocalModel(localMode: bool, onDevice: bool, network: Network, room: bool, ownerStopped: bool): bool =
+  localMode and not(onDevice) and network == Unmetered and room and not(ownerStopped)
+```
+
+### In local mode a text turn is answered on the phone or not at all
+
+While local mode is chosen, the agent's text model stays pinned to the
+phone's own provider, `alpha-local-llm`, whether or not the agent was given
+a way to reach the phone's model. Without one, eliza finds no handler for
+the pinned provider and the turn fails; it never falls through to Cloud,
+which would answer it and bill the owner's account. In Cloud mode and with
+the owner's own key nothing is pinned. Being signed in to Alpha Cloud, for
+mail or anything else, never changes this.
+
+```quint
+pure val localTextProvider: str = "alpha-local-llm"
+pure def brainPin(localMode: bool, transport: bool): str = if (localMode) localTextProvider else ""
+pure def lawLocalModeNeverUnpins(localMode: bool, transport: bool): bool =
+  (brainPin(localMode, transport) == localTextProvider) iff localMode
 ```
 
 ## Story: Build the pack only from the pinned eliza

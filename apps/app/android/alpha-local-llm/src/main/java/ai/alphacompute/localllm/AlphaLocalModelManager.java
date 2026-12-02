@@ -1,3 +1,4 @@
+// spec/agent/index.md, "In local mode the phone fetches the chosen on-device model over an unmetered network"
 package ai.alphacompute.localllm;
 
 import android.app.ActivityManager;
@@ -124,6 +125,7 @@ public final class AlphaLocalModelManager {
         return thread;
     });
     private final Map<String, ActiveDownload> activeDownloads = new ConcurrentHashMap<>();
+    private final Set<String> stoppedByOwner = ConcurrentHashMap.newKeySet();
     private final Map<String, DownloadProgress> lastProgress = new ConcurrentHashMap<>();
     private final Set<ProgressListener> progressListeners = new CopyOnWriteArraySet<>();
     private final Object stateLock = new Object();
@@ -345,13 +347,14 @@ public final class AlphaLocalModelManager {
     public DownloadProgress startDownload(String modelId, boolean allowMetered, ProgressListener listener)
         throws ModelRefusedException {
         AlphaLocalLlmCatalog.ModelEntry entry = requireEntry(modelId);
+        stoppedByOwner.remove(entry.id());
         if (!allowMetered && isNetworkMetered()) {
             throw new ModelRefusedException(ERROR_METERED_NETWORK, "Connect to Wi-Fi or confirm cellular download");
         }
         AlphaLocalLlmCatalog.DeviceFit fit = AlphaLocalLlmCatalog.deviceFit(
             entry,
             metricsProvider.totalRamMb(),
-            metricsProvider.freeDiskMb()
+            metricsProvider.freeDiskMb() - otherDownloadsStillNeedMb(entry.id())
         );
         if (!fit.fitsDisk()) {
             throw new ModelRefusedException("INSUFFICIENT_STORAGE", fit.reason());
@@ -389,6 +392,31 @@ public final class AlphaLocalModelManager {
             }
         });
         return started;
+    }
+
+    /** Megabytes the downloads running for other models still have to write, which free space must also hold. */
+    private long otherDownloadsStillNeedMb(String modelId) {
+        long bytes = 0L;
+        for (String running : activeDownloads.keySet()) {
+            if (running.equals(modelId)) continue;
+            AlphaLocalLlmCatalog.ModelEntry other = AlphaLocalLlmCatalog.byId(running);
+            if (other != null) bytes += Math.max(0L, other.sizeBytes() - existingPartialBytes(other));
+        }
+        return bytes / (1024L * 1024L);
+    }
+
+    /**
+     * Starts fetching the selected chat model while text runs on the device and the network is unmetered,
+     * resuming any partial file; a metered network or a full disk leaves the download to the owner.
+     */
+    public void fetchSelectedWhenLocal() {
+        if (!"local".equals(mode())) return;
+        String chosen = activeModelId();
+        if (stoppedByOwner.contains(chosen)) return;
+        try {
+            startDownload(chosen, false, null);
+        } catch (ModelRefusedException waitingForOwner) {
+        }
     }
 
     /** Synchronously downloads (resuming from any existing {@code .part} file) and verifies an artifact. */
@@ -542,9 +570,13 @@ public final class AlphaLocalModelManager {
         }
     }
 
-    /** Cancels an active download while preserving the {@code .part} file for future resume. */
+    /**
+     * Cancels an active download while preserving the {@code .part} file for future resume. The download keeps its
+     * slot until its worker stops, and the automatic fetch leaves the model to the owner until they download it again.
+     */
     public boolean cancelDownload(String modelId) {
-        ActiveDownload active = activeDownloads.remove(modelId);
+        stoppedByOwner.add(modelId);
+        ActiveDownload active = activeDownloads.get(modelId);
         if (active == null) return false;
         active.cancelled.set(true);
         Future<?> future = active.future;

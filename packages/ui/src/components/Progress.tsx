@@ -1,4 +1,4 @@
-import type { ComponentProps, ReactNode } from "react";
+import { type ComponentProps, type ReactNode } from "react";
 import * as ProgressPrimitive from "@radix-ui/react-progress";
 import { cn } from "../lib/cn.ts";
 
@@ -24,8 +24,8 @@ const known = "size-full origin-left rounded-full bg-alpha transition-transform 
 const ring = "relative flex size-9 items-center justify-center rounded-full";
 
 /**
- * A bar for work whose length is known, and a shimmer while it is not; or a ring that fills around what it holds. It
- * must be named, with `aria-label` or `aria-labelledby`.
+ * A bar for work whose length is known, and a shimmer while it is not known; or
+ * a ring that fills around what it holds. It must be named, with `aria-label` or `aria-labelledby`.
  */
 export function Progress({ value, max = 100, shape = "bar", className, children, ...props }: ProgressProps) {
   const limit = Number.isFinite(max) && max > 0 ? max : 100;

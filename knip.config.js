@@ -3,6 +3,8 @@
 //   ignore vibestack/examples/**            standalone projects with their own install, outside the workspace
 //   ignore **/test/fixtures/**              inputs the tools' tests read as text, never imported
 //   ignoreIssues server.vibe exports        AGENTS is used in its own file, in a body ignoreExportsUsedInFile cannot see
+//   ignoreIssues senders.auth.vibe exports  From.* namespace members are read inside .vibe bodies that vibelang/knip strips
+//   studio vibestack                        imported as vibestack/machine by vibestack/studio/gen/*.effect.vibe, outside studio's project globs
 //   root lemmascript                        run as an executable by vibestack/prove.ts
 //   eliza-harness openssl                   the system's own, run by packages/eliza-harness/src/services.ts for the local cloud's certificate
 //   root @vitest/browser                    loaded by Vitest's browser mode, beside @vitest/browser-playwright
@@ -30,11 +32,13 @@ export default {
   "ignore": [
     "legacy/**",
     "vibestack/examples/**",
-    "**/test/fixtures/**"
+    "**/test/fixtures/**",
+    "prototype/**"
   ],
   "ignoreExportsUsedInFile": true,
   "ignoreIssues": {
-    "vibestack/studio/src/server.vibe": ["exports"]
+    "vibestack/studio/src/server.vibe": ["exports"],
+    "apps/app/src/runtime/senders.auth.vibe": ["exports"]
   },
   "workspaces": {
     ".": {
@@ -44,6 +48,7 @@ export default {
         "vibestack/remote-cache.ts",
         "vibestack/alchemy.ts",
         "vibestack/vite.ts",
+        "vibestack/machine.ts",
         "vibestack/remote/box.ts",
         "vibestack/*/test/*.test.ts",
         "vibestack/testing/test/fixture/*/src/*.{schema,contract}.{ts,vibe}"
@@ -55,7 +60,8 @@ export default {
       "ignoreBinaries": [
         "alchemy",
         "boat",
-        "systemd-run"
+        "systemd-run",
+        "xz"
       ],
       "ignoreDependencies": [
         "lemmascript",
@@ -160,7 +166,8 @@ export default {
         "scripts/*.mjs"
       ],
       "ignoreDependencies": [
-        "tailwindcss"
+        "tailwindcss",
+        "vibestack"
       ]
     },
     "apps/*": app,

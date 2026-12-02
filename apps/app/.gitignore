@@ -26,3 +26,4 @@ dist-suite/
 /android/.android-user/
 /android/capacitor-cordova-android-plugins/
 /android/capacitor.settings.gradle
+/ios/public/

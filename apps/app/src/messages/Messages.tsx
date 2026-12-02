@@ -15,13 +15,14 @@ import { useMachine as useShell } from "../../gen/app__shell.react.ts";
 import { useMachine as useCanvas } from "../../gen/app__shell__keyboard.react.ts";
 import { delivered, sentAll, uncertain } from "../../gen/app__messages__sending.ts";
 import { useMachine as useComposer } from "../../gen/app__messages__composer.react.ts";
+import type { Composer as ComposerState } from "../../gen/app__messages__composer.ts";
 import { Time } from "../runtime/index.vibe";
 import { addressees, callerInitials, displayNumber, sameDay, sameNumber, shortCode, shortWhen, writingTo } from "../comms/index.vibe";
 import { Drafts, type NewMessageHandoff, attachAll, discardMessageDraft, editNewMessage, messageRecipients, newDraftHeld, openMessageDraft, prepare, removeMessagePicture, retryMessageHandoff, sameSubscription, startNewMessage, supported, takeSavedMessageDraft, writeMessageDraft } from "./composer.vibe";
 import { Conversations, type CopyReport, Inbox, type Texts, titleOf } from "./messages.vibe";
 import { CommsBar, useCommsDock } from "../comms/ui.tsx";
 import { commsHeld } from "../comms/index.vibe";
-import { type Resident, useStore, useTyped } from "../runtime/ui.tsx";
+import { type Resident, shallow, useStore, useTyped } from "../runtime/ui.tsx";
 import { externalStore, untimed } from "../runtime/index.vibe";
 import { useMachine as useVoice } from "../../gen/app__voice.react.ts";
 import { dictateMessage, type voiceArea } from "./dictation.vibe";
@@ -93,6 +94,20 @@ const routeOf = (shell: Shell | undefined) => shell?.route;
 const launcherOf = (canvas: Canvas | undefined) => canvas?.launcher ?? false;
 const startOfDay = (at: number) => new Date(at).setHours(0, 0, 0, 0);
 
+const wholeComposer = (composer: ComposerState | undefined) => composer;
+/** What the conversation's composer shows, and its guards read, of its draft: who wrote it, whether it is kept, in conflict or to be saved again, and whether it was ever saved. */
+const draftLook = ({ slot: { author, draft }, saveFailed }: ComposerState) =>
+  `${author}:${draft.sync === "Kept" || draft.sync === "Conflicted" ? draft.sync : saveFailed && draft.sync === "Edited" ? "Retry" : "Unsaved"}:${draft.base > 0}`;
+/**
+ * Whether two states of the composer differ only in how its draft is being edited and saved, which each key moves: the
+ * conversation's composer, whose field shows the typed text itself, is drawn again only when what it shows of the
+ * draft, or the suggestion's read, changes. @throws {never}
+ */
+const besideTheEdits = (previous: ComposerState | undefined, next: ComposerState | undefined) =>
+  previous === next || previous !== undefined && next !== undefined
+    && shallow({ ...previous, slot: next.slot, suggestion: next.suggestion, carriedDraft: next.carriedDraft, saved: next.saved }, next)
+    && draftLook(previous) === draftLook(next)
+    && previous.suggestion.status === next.suggestion.status && previous.suggestion.ticket === next.suggestion.ticket;
 const threadsOf = (texts: Texts) => texts.threads;
 const soughtOf = (texts: Texts) => texts.sought;
 const namesOf = (texts: Texts) => texts.names;
@@ -150,12 +165,17 @@ function Threads({ runtime, messages: { state, can, send }, onBack, handoff, dis
   const sought = useStore(texts, soughtOf);
   const names = useStore(texts, namesOf);
   const search = (typed: string) => {
-    const event = { type: "search", typed: typed.trim() !== "" } as const;
+    const event = { type: "search", typed: typed.trim() !== "", now: untimed } as const;
     if (!can(event)) return;
     runtime.runSync(Effect.flatMap(Inbox, (inbox) => inbox.set({ sought: typed })));
     return send(event);
   };
   const [query, typeQuery] = useTyped(state?.sought ? sought : "", search);
+  const dropSearch = () => {
+    if (!can({ type: "searchAsked" })) return;
+    runtime.runSync(Effect.flatMap(Inbox, (inbox) => inbox.set({ sought: "" })));
+    void send({ type: "searchAsked" });
+  };
   const open = useCallback((row: ThreadRow) => {
     clearChoice(runtime);
     const thread = runtime.runSync(Effect.flatMap(Conversations, (numbering) => numbering.of({ id: row.id, addresses: "incomplete" in row ? [] : row.addresses })));
@@ -232,7 +252,7 @@ function Threads({ runtime, messages: { state, can, send }, onBack, handoff, dis
         </>
       )}
       <CommsBar runtime={runtime} closed={smsNeeded(state) ? undefined : (ask, talk) => (
-        <form className="flex min-w-0 flex-1 items-center gap-1" onSubmit={(event) => { event.preventDefault(); ask(query.trim()); }}>
+        <form className="flex min-w-0 flex-1 items-center gap-1" onSubmit={(event) => { event.preventDefault(); const asked = query.trim(); dropSearch(); ask(asked); }}>
           <Input data-alpha-composer aria-label="Search or ask" placeholder="Search or ask" value={query} onChange={(event) => typeQuery(event.target.value)} className="h-11 min-w-0 flex-1 rounded-none border-0 bg-transparent py-2.75 pr-0.5 pl-2 shadow-none focus-visible:outline-none" />
           {query.trim() !== "" ? <Button size="icon" variant="ghost" type="submit" aria-label="Ask Alpha"><ArrowUp /></Button>
             : talk && <Button size="icon" variant="ghost" type="button" aria-label="Talk" onClick={talk}><Mic /></Button>}
@@ -593,7 +613,7 @@ function Conversation({ runtime, messages: { state, can, send }, onOpenLink, vie
 
 /** The thread's one person-target input, or its complete draft while the Alpha sheet is up. */
 function Compose({ runtime, title, labels, addresses, thread }: MessagesProps & { title: string; labels: ReadonlyArray<string>; addresses: ReadonlyArray<string>; thread: number }) {
-  const composer = useComposer(runtime);
+  const composer = useComposer(runtime, wholeComposer, besideTheEdits);
   const phone = usePhone(runtime).state;
   const dock = useCommsDock(runtime);
   const voice = useVoice(runtime);
@@ -779,7 +799,8 @@ function PicturePicker({ runtime, messages: { state, can, send } }: MessagesProp
   const find = (text: string) => {
     setTyped(text);
     runtime.runSync(Effect.flatMap(Inbox, (inbox) => inbox.set({ typed: text.split(",").at(-1)?.trim() ?? "" })));
-    if (can({ type: "findChoices" })) void send({ type: "findChoices" });
+    const typing = { type: "typeChoices", now: untimed } as const;
+    if (can(typing)) void send(typing);
   };
   const choice = (typedIn: boolean) => ({ type: state.offeredPicture > 0 ? "choosePictureRecipient" : "choose", thread: 1, typed: typedIn }) as const;
   const open = (addresses: ReadonlyArray<string>, typedIn: boolean) => {
@@ -897,15 +918,16 @@ function NewMessage({ runtime, messages: { state, can, send }, handoff, discardH
   const showList = fresh.picking || chosen.length === 0;
   const openContacts = { type: "openNewContacts", visit: fresh.visit } as const;
   const closeContacts = { type: "closeNewContacts", visit: fresh.visit } as const;
-  const lookFor = (text: string) => {
+  const lookFor = (text: string, typing: boolean) => {
     runtime.runSync(Effect.flatMap(Inbox, (inbox) => inbox.set({ typed: text.trim() })));
+    const find = typing ? { type: "typeChoices", now: untimed } as const : { type: "findChoices" } as const;
     if (can(openContacts)) void send(openContacts);
-    else if (can({ type: "findChoices" })) void send({ type: "findChoices" });
+    else if (can(find)) void send(find);
   };
-  const search = (text: string) => {
+  const search = (text: string, typing: boolean) => {
     setQuery(text);
     setSelected(undefined);
-    lookFor(text);
+    lookFor(text, typing);
   };
   const address = (numbers: ReadonlyArray<string>) => {
     if (!editable) return;
@@ -924,7 +946,7 @@ function NewMessage({ runtime, messages: { state, can, send }, handoff, discardH
     const rest = left.join(", ");
     if (rest !== "" || query !== "") {
       setQuery(rest);
-      lookFor(rest);
+      lookFor(rest, false);
     } else if (can(openContacts)) void send(openContacts);
   };
   const remove = (number: string) => address(chosen.filter((one) => one !== number));
@@ -936,11 +958,11 @@ function NewMessage({ runtime, messages: { state, can, send }, handoff, discardH
     const first = state.picker.status === "Loaded" && looked === parts[0] ? rows.find((row) => !row.on) : undefined;
     if (parts.length > 0 && numbers.length === parts.length) add(...numbers);
     else if (parts.length === 1 && first !== undefined) add(first.phone);
-    else search(text.replace(/[,;]\s*$/u, ""));
+    else search(text.replace(/[,;]\s*$/u, ""), false);
   };
   const typing = (text: string) => {
     if (/[,;]/u.test(text)) commit(text);
-    else search(text);
+    else search(text, true);
   };
   // spec/app/messages/index.md, "Backspace in an empty To field selects the last tag, and a second Backspace removes it"
   const pressed = (key: "Backspace" | "Other") => {

@@ -3,6 +3,12 @@ description: Authenticate the protected Pixel release workflow to its dedicated 
 runs:
   using: composite
   steps:
+    - name: Load the exact product commit before allocating the guest
+      if: env.PIXEL_SOURCE != ''
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: bash "$GITHUB_ACTION_PATH/source.sh"
     - name: Read the enrolled Compute Engine image
       shell: bash
       env:

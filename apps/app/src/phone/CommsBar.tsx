@@ -15,6 +15,7 @@ import { currentSurface } from "../surface.ts";
 import { Dialer, type Dialing } from "./phone.vibe";
 import { CommsPrompts, commsHeld } from "./comms.vibe";
 import { shallow, useStore, useTyped } from "../runtime/ui.tsx";
+import { From } from "../runtime/index.vibe";
 
 /** The services for the targets in the communications dock. */
 export type CommsServices = CommsMachine | ShellMachine | PhoneMachine | Dialer | CommsPrompts;
@@ -88,7 +89,7 @@ export function CommsBar({ runtime, closed, person, actions }: CommsBarProps) {
     }
     const about = comms.state?.key;
     const request = about !== undefined ? ({ type: "requestTyped", about, request: text } as const) : undefined;
-    if (text !== "" && request !== undefined && comms.can(request, "Owner")) await comms.send(request, "Owner");
+    if (text !== "" && request !== undefined && comms.can(request, "Owner")) await comms.send(request, From.owner);
     const raised = await shell.send(raise);
     if (Exit.isSuccess(raised) && text !== "" && about !== undefined) {
       await runtime.runPromise(Effect.flatMap(CommsPrompts, (prompts) => prompts.submit({ about, text })));
@@ -158,7 +159,9 @@ function CommsQuery({ runtime, phone, placeholder, onAsk, onTalk }: { runtime: D
     <form className="flex min-w-0 flex-1 items-center gap-1" onSubmit={(event) => {
       event.preventDefault();
       const value = new FormData(event.currentTarget).get("query");
-      if (typeof value === "string") onAsk(value.trim());
+      if (typeof value !== "string") return;
+      type("");
+      onAsk(value.trim());
     }}>
       <Input key={owned ? "search" : "ask"} name="query" data-alpha-composer="" aria-label={placeholder} placeholder={placeholder}
         value={query} maxLength={owned?.maxLength} onChange={(event) => type(event.currentTarget.value)}

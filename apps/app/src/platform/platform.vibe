@@ -3,7 +3,8 @@ import * as KeyValueStore from "effect/persistence/KeyValueStore"
 import { type Install, install, type Time, timeOver } from "../runtime/index.vibe"
 import { type Agent, agentAt, relayedAgent } from "./agent.vibe"
 import { type Cloud, cloudAt, relayedCloud } from "./cloud.vibe"
-import { Device, browserDevice, phoneDevice } from "./device.vibe"
+import { Device, browserDevice, isIOS, phoneDevice } from "./device.vibe"
+import { iosAgent } from "./iosAgent.vibe"
 import { type Plugins, browserPlugins, phonePlugins } from "./plugins.vibe"
 import { sharedStore } from "./sharedStore.vibe"
 import { currentSurface, lockNameFor } from "../surface.ts"
@@ -44,9 +45,10 @@ const store = Layer.unwrap(sync(() => {
   }), whole)
 }))
 
-/** The phone: each service through eliza's client of its Capacitor plugin, with the agent's token and the cloud's key kept in native code; the plugins' services may tell the time. */
+/** The phone: each service through eliza's client of its Capacitor plugin, with iOS routing through the unified `@elizaos/core` runtime + remote host proxy. */
 export function phonePlatform(): Layer.Layer<Platform> {
-  return Layer.provideMerge(phonePlugins, Layer.provideMerge(grounded, Layer.provideMerge(Layer.mergeAll(phoneDevice, relayedVault, relayedAgent, relayedCloud), sharedStore(store))))
+  const activeAgent = isIOS() ? iosAgent : relayedAgent
+  return Layer.provideMerge(phonePlugins, Layer.provideMerge(grounded, Layer.provideMerge(Layer.mergeAll(phoneDevice, relayedVault, activeAgent, relayedCloud), sharedStore(store))))
 }
 
 /** A page that is no phone: `agent` and `cloud` as they are reached from it, and no image, plugins or secrets. */

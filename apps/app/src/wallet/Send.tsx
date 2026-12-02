@@ -21,8 +21,9 @@ export function Send({ ledger, sending }: { ledger: Ledger; sending: Transferrin
   const [chosen, setChosen] = useState(() => (sendable[0] === undefined ? undefined : keyOf(sendable[0])));
   const [recipient, setRecipient] = useState("");
   const [amount, setAmount] = useState("");
-  if (chosen === undefined && sendable[0] !== undefined) setChosen(keyOf(sendable[0]));
-  const from = chosen === undefined ? sendable[0] : sendable.find((holding) => keyOf(holding) === chosen);
+  const matched = chosen === undefined ? undefined : sendable.find((holding) => keyOf(holding) === chosen);
+  const from = matched ?? sendable[0];
+  if (from !== undefined && chosen !== keyOf(from)) setChosen(keyOf(from));
   const close = { type: "close" } as const;
   const ask = {
     type: "ask", family: from?.family ?? "Evm", asset: from?.asset ?? "native", recipient: recipient.trim(), amount: amount.trim(),

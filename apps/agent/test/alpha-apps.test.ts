@@ -11,8 +11,9 @@ import { Effect } from "effect";
 import { describe, expect, it } from "vitest";
 import { pageQueries } from "../gen/agent.ts";
 import {
-  AlphaAppsStore, AlphaControlCoordinator, CONTROL_ACTION_NAME, MAX_LEASE_OPS, alphaAppsModule, alphaAppsPluginName,
-  createAlphaAppsPlugin, isBlockedTarget, notesTranscriptionRoutes, parseControlOp,
+  AlphaAppsStore, AlphaControlCoordinator, AlphaMemoryGraphCoordinator, CONTROL_ACTION_NAME, MAX_LEASE_OPS,
+  MEMORY_GRAPH_ACTION_NAME, SAFARI_COPILOT_ACTION_NAME, alphaAppsModule, alphaAppsPluginName,
+  createAlphaAppsPlugin, isBlockedTarget, isSensitiveSafariDomain, notesTranscriptionRoutes, parseControlOp,
 } from "../src/plugins/index.ts";
 import { BLOCKED_PACKAGES } from "../src/plugins/control.ts";
 import {
@@ -26,6 +27,15 @@ const emptyMessage = (text: string, metadata?: Record<string, unknown>) =>
   ({ content: { text }, metadata }) as unknown as Parameters<AgentAction["handler"]>[1];
 
 const emptyState = {} as unknown as NonNullable<Parameters<AgentAction["handler"]>[2]>;
+
+function settingsFake() {
+  const settings = new Map<string, string | boolean | null>();
+  return {
+    settings,
+    setSetting: (key: string, value: string | boolean | null) => { settings.set(key, value); },
+    getSetting: (key: string) => settings.get(key),
+  };
+}
 
 function reloadAfterDamage(dir: string, name: "clock.json" | "reminders.json", damaged: string) {
   const appsDir = path.join(dir, "alpha-apps");
@@ -1132,6 +1142,67 @@ describe("Bounded external app control in the Alpha product plugin", () => {
   });
 });
 
+describe("Unified Safari Co-Pilot and Photo Graph memory in the Alpha product plugin", () => {
+  // spec/agent/index.md, "The agent may run the actions the old phone's agent ran plus Alpha's Clock, Reminders and Device Control actions and the owner's Slack and Telegram actions, and every other action the bundle registers is listed as refused with its reason"
+  // spec/app/browser/safariCopilot.md, "Sensitive domains are never passively captured or acted upon, and every executed Safari action requires owner approval"
+  it("serves unified memory routes, blocks sensitive Safari domains, injects MEMORY_GRAPH_CONTEXT, and requires owner approval for Safari actions", async () => {
+    const memory = new AlphaMemoryGraphCoordinator();
+    const { plugin } = createAlphaAppsPlugin({ memoryGraph: memory });
+    const routes = plugin.routes!;
+    const memoryAction = actionOf(plugin, MEMORY_GRAPH_ACTION_NAME);
+    const safariAction = actionOf(plugin, SAFARI_COPILOT_ACTION_NAME);
+    const provider = plugin.providers!.find((entry) => entry.name === "MEMORY_GRAPH_CONTEXT")!;
+    const { runtime } = makeFakeRuntime();
+
+    expect(isSensitiveSafariDomain("https://secure.chase.com/login")).toBe(true);
+    expect(isSensitiveSafariDomain("https://www.zillow.com/homedetails/123")).toBe(false);
+
+    const synced = await callRoute(routes, "POST", "/api/alpha/memory/records", {
+      body: {
+        records: [
+          { id: "r1", source: "screenshot", kind: "place", title: "Ramen Nagi", summary: "541 Bryant St, Palo Alto", placeName: "Ramen Nagi" },
+          { id: "r2", source: "screenshot", kind: "receipt", title: "Zara Return", summary: "$189.00", deadlineAt: "2026-12-02" },
+          { id: "r3", source: "safariPage", kind: "note", title: "Bank Balance", summary: "Secret", url: "https://secure.chase.com/balances" },
+        ],
+        activeTab: { url: "https://www.zillow.com/homedetails/123", title: "123 Main St — Zillow", text: "HOA $650/mo" },
+      },
+    });
+    expect(synced.status).toBe(200);
+    expect(synced.body.total).toBe(2);
+
+    const searchRes = await callRoute(routes, "GET", "/api/alpha/memory/search", { query: { q: "Ramen" } });
+    expect(searchRes.status).toBe(200);
+    expect((searchRes.body.records as Array<{ title: string }>).map((r) => r.title)).toEqual(["Ramen Nagi"]);
+
+    const context = await provider.get(runtime, emptyMessage("context"), emptyState);
+    expect(context.text).toContain("123 Main St — Zillow");
+    expect(context.text).toContain("Ramen Nagi");
+    expect(context.text).toContain("Zara Return");
+
+    const foundPlaces = await memoryAction.handler(runtime, emptyMessage("Where is Ramen Nagi?"), emptyState, { parameters: { mode: "places" } });
+    expect(foundPlaces?.success).toBe(true);
+    expect(foundPlaces?.text).toContain("Ramen Nagi");
+
+    const blockedProposal = await callRoute(routes, "POST", "/api/alpha/memory/safari-action", {
+      body: { kind: "click", targetDomain: "secure.chase.com", reason: "Click transfer" },
+    });
+    expect(blockedProposal.status).toBe(403);
+
+    const proposed = await safariAction.handler(runtime, emptyMessage("Extract HOA"), emptyState, {
+      parameters: { mode: "propose", kind: "extract", targetDomain: "www.zillow.com", reason: "Extract HOA fees" },
+    });
+    expect(proposed?.success).toBe(true);
+    const proposal = (proposed?.data as { proposal: { id: string; status: string } }).proposal;
+    expect(proposal.status).toBe("pending_owner_approval");
+
+    const decided = await callRoute(routes, "POST", "/api/alpha/memory/safari-action", {
+      body: { decisionId: proposal.id, approved: true },
+    });
+    expect(decided.status).toBe(200);
+    expect((decided.body.proposal as { status: string }).status).toBe("approved");
+  });
+});
+
 describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
   // spec/agent/index.md, "Story: Run Alpha's agent on the phone"
   it("keeps short prompts untouched and compacts oversized prompts preserving persona header and latest turn tail", () => {
@@ -1227,7 +1298,7 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
         return { id, ok: true, text: `local-reply-${localCalls}`, finishReason: "stop" };
       },
       async ({ dir, sock }) => {
-        const settings = new Map<string, string | boolean | null>();
+        const { settings, ...settingAccess } = settingsFake();
         const registered: { modelType: string; provider: string; priority: number; handler: (rt: unknown, p: unknown) => Promise<unknown> }[] = [];
         const fakeRuntime = {
           registerModel: (
@@ -1238,10 +1309,7 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
           ) => {
             registered.push({ modelType, provider, priority, handler });
           },
-          setSetting: (key: string, value: string | boolean | null) => {
-            settings.set(key, value);
-          },
-          getSetting: (key: string) => settings.get(key),
+          ...settingAccess,
         };
 
         let cloudCalls = 0;
@@ -1295,6 +1363,43 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
     );
   });
 
+  it("keeps a local-mode turn off Cloud when the phone gave the agent no local transport, and unpins in cloud mode (spec/agent/index.md, \"In local mode a text turn is answered on the phone or not at all\")", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "alpha-local-no-transport-"));
+    try {
+      const { settings, ...settingAccess } = settingsFake();
+      const registered: { modelType: string; provider: string }[] = [];
+      let cloudCalls = 0;
+      const fakeRuntime = {
+        registerModel: (modelType: string, _handler: unknown, provider: string) => { registered.push({ modelType, provider }); },
+        ...settingAccess,
+      };
+      fakeRuntime.registerModel("TEXT_SMALL", undefined, "eliza-cloud");
+      const dispatch = () => {
+        const pinned = String(settings.get("ELIZA_BRAIN_PROVIDER") ?? "").trim();
+        const candidates = registered.filter((entry) => entry.modelType === "TEXT_SMALL" && (pinned === "" || entry.provider === pinned));
+        if (candidates.length === 0) return Promise.reject(Object.assign(new Error(`The selected model provider "${pinned}" has no TEXT_SMALL handler`), { code: "MODEL_PROVIDER_PIN_UNAVAILABLE" }));
+        cloudCalls += 1;
+        return Promise.resolve("cloud-reply");
+      };
+
+      const { plugin } = createAlphaAppsPlugin({
+        stateDirectory: dir,
+        launchBackend: "cloud",
+        environment: { ALPHA_LLM_MODE: "local" },
+      });
+      await plugin.init?.({}, fakeRuntime as never);
+      expect([settings.get("ELIZA_BRAIN_PROVIDER"), registered.map(({ provider }) => provider)]).toEqual(["alpha-local-llm", ["eliza-cloud"]]);
+      await expect(dispatch()).rejects.toMatchObject({ code: "MODEL_PROVIDER_PIN_UNAVAILABLE" });
+      expect(cloudCalls).toBe(0);
+
+      const toCloud = await callRoute(plugin.routes!, "POST", "/api/alpha/local-llm/mode", { body: { mode: "cloud" } });
+      expect(toCloud.status).toBe(200);
+      expect([settings.get("ELIZA_BRAIN_PROVIDER"), await dispatch(), cloudCalls]).toEqual(["", "cloud-reply", 1]);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   // spec/agent/index.md, "Story: Run Alpha's agent on the phone"
   it("gives explicit ALPHA_LLM_MODE/ALPHA_LOCAL_MODEL env precedence over stale persisted state and syncs ELIZA_BRAIN_PROVIDER on activate", async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "alpha-local-precedence-"));
@@ -1327,10 +1432,8 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
         activeStatus: "idle",
       });
 
-      const settings = new Map<string, string | boolean | null>();
-      envOverride.bindRuntime({
-        setSetting: (key: string, value: string | boolean | null) => { settings.set(key, value); },
-      });
+      const { settings, setSetting } = settingsFake();
+      envOverride.bindRuntime({ setSetting });
       expect(settings.get("ELIZA_BRAIN_PROVIDER")).toBe("");
 
       const activated = await envOverride.activate("gemma-4-e2b-it-q4");

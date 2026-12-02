@@ -20,11 +20,11 @@ recipients it has, when this machine opens one.
 
 Whether Messages is showing and which pane; SMS read access and address-book
 access; the conversation list as last read, with its search, whether the
-search field is open over the list, the filter chip and "Older
-conversations"; the unread count the phone reports; the open
+search field is open over the list, the filter chip, a search waiting for
+typing to pause and "Older conversations"; the unread count the phone reports; the open
 conversation's messages as last read; a "Delete message?" question and the
 last removal; whether Alpha is the phone's SMS app; and the recipient
-picker's choices. A New visit holds its own draft revision and recipient,
+picker's choices, with their own wait for typing to pause. A New visit holds its own draft revision and recipient,
 independently of any existing conversation. A page counts the messages read,
 those whose send failed, and those whose content Alpha cannot show. Messages
 also holds whether the open conversation lists its people, and the
@@ -42,10 +42,10 @@ type Page = { rows: int, failed: int, partial: int }
 type NewDraft = { visit: int, revision: int, recipient: int, picking: bool }
 type Messages = {
   front: bool, pane: Pane, sms: P::Permission, book: P::Permission,
-  list: R::Read, threads: int, moreThreads: bool, sought: bool, searching: bool, chip: Filter, unread: int,
+  list: R::Read, threads: int, moreThreads: bool, sought: bool, searching: bool, chip: Filter, unread: int, listWait: R::TypingPause,
   thread: int, page: R::Read, shown: Page, earlier: bool, smsApp: bool,
   confirming: bool, removal: A::Attempt,
-  picker: R::Read, choices: int, moreChoices: bool, offeredPicture: int,
+  picker: R::Read, choices: int, moreChoices: bool, pickerWait: R::TypingPause, offeredPicture: int,
   newDraft: NewDraft, people: bool, returning: int,
 }
 
@@ -54,10 +54,10 @@ pure val blankNew: NewDraft = { visit: 0, revision: 0, recipient: 0, picking: fa
 
 pure val initial: Messages = {
   front: false, pane: Threads, sms: P::unasked, book: P::unasked,
-  list: R::unread, threads: 0, moreThreads: false, sought: false, searching: false, chip: AllThreads, unread: 0,
+  list: R::unread, threads: 0, moreThreads: false, sought: false, searching: false, chip: AllThreads, unread: 0, listWait: R::noTypingPause,
   thread: 0, page: R::unread, shown: blankPage, earlier: false, smsApp: false,
   confirming: false, removal: A::plan(0),
-  picker: R::unread, choices: 0, moreChoices: false, offeredPicture: 0,
+  picker: R::unread, choices: 0, moreChoices: false, pickerWait: R::noTypingPause, offeredPicture: 0,
   newDraft: blankNew, people: false, returning: 0,
 }
 ```
@@ -105,6 +105,7 @@ pure val visitValues = Set(1, 2, 3)
 pure val revisionValues = Set(0, 1, 2, 3)
 pure val onlyValues = Set(0, 1)
 pure val countValues = Set(-1, 0, 1, 2)
+pure val nowValues = Set(0, 300, 600)
 pure val seenValues = Set(
   blankPage,
   { rows: 2, failed: 1, partial: 0 },
@@ -162,7 +163,11 @@ pure def canLeave(s: Messages): bool = s.front
 pure def leave(s: Messages): Messages = { ...cleared(Threads, s), front: false, searching: false, returning: s.returning }
 ```
 
-### The filter chip and the search start a new list, and Retry reads it again
+### The filter chip starts a new list at once, the search once typing pauses, and Retry reads it again
+
+Each key typed into the search empties the list and asks afresh, so an
+answer to what was typed before is refused, but the phone is read only once
+[typing pauses](../../kit/read.md).
 
 ```quint
 pure def narrowed(s: Messages): bool = s.sought or s.chip != AllThreads
@@ -176,11 +181,41 @@ pure def pickChip(s: Messages, chip: Filter): Moved = relisted(s.sought, chip, s
 
 pure def canSearch(s: Messages, typed: bool): bool = showingPane(s, Threads) and readable(s) and (typed or s.sought)
 
-pure def search(s: Messages, typed: bool): Moved = relisted(typed, s.chip, s)
+pure def search(s: Messages, typed: bool, now: int): Moved =
+  val list = R::ask(s.list)
+  { state: { ...s, sought: typed, threads: 0, moreThreads: false, list: list, listWait: R::pauseTyping(list, now) }, out: List() }
+
+pure def searchWaits(s: Messages): bool = showingPane(s, Threads) and R::pausedForTyping(s.listWait, s.list)
+
+pure def canSearchDue(s: Messages, now: int): bool = showingPane(s, Threads) and R::typingPaused(s.listWait, s.list, now)
+
+pure def searchDue(s: Messages, now: int): Moved =
+  { state: { ...s, listWait: R::noTypingPause }, out: List(ReadThreads({ ticket: s.list.ticket, further: false })) }
+
+pure def stepTypingReadsNothingAtOnce(before: Messages, via: str, after: Messages, out: List[Effect]): bool =
+  via == "search" implies out == List()
+
+pure def sometimesASearchWaitsForTypingToPause(s: Messages): bool = searchWaits(s) and s.sought
 
 pure def canRetryThreads(s: Messages): bool = showingPane(s, Threads) and s.list.status == R::Failed
 
 pure def retryThreads(s: Messages): Moved = askThreads(false, s)
+```
+
+### Asking Alpha from the bar drops the search it typed and reads the whole list at once
+
+The bar searches the list as it is typed, but what is sent from it goes to
+Alpha as a question, not a search: sending it drops the search at once, so
+the list reads every conversation again and no chip is left naming the
+question.
+
+```quint
+pure def canSearchAsked(s: Messages): bool = canSearch(s, false) and s.sought
+
+pure def searchAsked(s: Messages): Moved = relisted(false, s.chip, { ...s, listWait: R::noTypingPause })
+
+pure def stepAskingAlphaLeavesNoSearch(before: Messages, via: str, after: Messages): bool =
+  via == "searchAsked" implies not(after.sought)
 ```
 
 ### The search field opens over the list, and Back closes it with what it typed
@@ -200,13 +235,13 @@ pure def canOpenSearch(s: Messages): bool = showingPane(s, Threads) and readable
 
 pure def openSearch(s: Messages): Moved =
   val opened = { ...s, searching: true }
-  if (s.sought) search(opened, false) else { state: opened, out: List() }
+  if (s.sought) relisted(false, s.chip, opened) else { state: opened, out: List() }
 
 pure def canCloseSearch(s: Messages): bool = showingPane(s, Threads) and s.searching
 
 pure def closeSearch(s: Messages): Moved =
   val closed = { ...s, searching: false }
-  if (s.sought and canSearch(s, false)) search(closed, false) else { state: closed, out: List() }
+  if (s.sought and canSearch(s, false)) relisted(false, s.chip, closed) else { state: closed, out: List() }
 
 pure def alwaysTheSearchIsOpenOnlyInFront(s: Messages): bool = s.searching implies s.front
 ```
@@ -1004,12 +1039,34 @@ pure def stepASentNewMessageOpensItsConversation(before: Messages, via: str, aft
     and after.newDraft == { ...blankNew, visit: before.newDraft.visit })
 ```
 
-### A search starts the choices afresh, and more are read only when the phone said there are more
+### A search starts the choices afresh, the one typed in To once typing pauses, and more are read only when the phone said there are more
+
+Retry and the To field's submit read at once. Each key typed into To
+empties the choices and asks afresh, so an answer to what was typed before
+is refused, but the phone is read only once [typing pauses](../../kit/read.md).
 
 ```quint
 pure def canFindChoices(s: Messages): bool = holdsChoices(s) and P::allows(s.book)
 
 pure def findChoices(s: Messages): Moved = askChoices(false, { ...s, choices: 0, moreChoices: false })
+
+pure def canTypeChoices(s: Messages, now: int): bool = canFindChoices(s)
+
+pure def typeChoices(s: Messages, now: int): Moved =
+  val picker = R::ask(s.picker)
+  { state: { ...s, choices: 0, moreChoices: false, picker: picker, pickerWait: R::pauseTyping(picker, now) }, out: List() }
+
+pure def choicesWait(s: Messages): bool = holdsChoices(s) and R::pausedForTyping(s.pickerWait, s.picker)
+
+pure def canChoicesDue(s: Messages, now: int): bool = holdsChoices(s) and R::typingPaused(s.pickerWait, s.picker, now)
+
+pure def choicesDue(s: Messages, now: int): Moved =
+  { state: { ...s, pickerWait: R::noTypingPause }, out: List(ReadChoices({ ticket: s.picker.ticket, further: false })) }
+
+pure def stepTypingInToReadsNothingAtOnce(before: Messages, via: str, after: Messages, out: List[Effect]): bool =
+  via == "typeChoices" implies out == List()
+
+pure def sometimesTheChoicesWaitForTypingToPause(s: Messages): bool = choicesWait(s)
 
 pure def canLoadMoreChoices(s: Messages): bool = holdsChoices(s) and s.moreChoices and s.picker.status == R::Loaded
 

@@ -8,7 +8,7 @@ import * as Timers from "../../gen/app__clock__timers.effect.vibe"
 import type { Timer } from "../../gen/app__clock__timers.effect.vibe"
 import * as Shell from "../../gen/app__shell.effect.vibe"
 import * as World from "../../gen/app__clock__world.effect.vibe"
-import { Agent, Device, PhoneClockAlerts, ask, launchSiblingApp } from "../platform/index.vibe"
+import { Agent, Device, PhoneClockAlerts, ask, withDomainRefreshes, isIOS, launchSiblingApp } from "../platform/index.vibe"
 import { contained, started, together, Time } from "../runtime/index.vibe"
 import { alarms, persistClockMeta } from "./alarms.vibe"
 import { alert } from "./alert.vibe"
@@ -518,6 +518,7 @@ const syncOnBootAndForeground = started(effect {
 
 const syncWhileClockOpen = started(effect {
   const device = try Device
+  const agent = try Agent
   const shell = Context.getOption(try Effect.context<never>(), Shell.Machine)
   const shellStream = Option.isSome(shell) ? shell.value.changes : Stream.concat(Stream.succeed(undefined), Stream.never)
   const visibleStream = Stream.concat(Stream.succeed(try device.showing()), device.visible)
@@ -529,13 +530,15 @@ const syncWhileClockOpen = started(effect {
   )
   try Stream.runDrain(Stream.switchMap(active, (open) => {
     if (!open) return Stream.empty
-    return Stream.fromEffectDrain(effect {
+    const periodic = Stream.fromEffectDrain(effect {
       try syncClockNow()
       for (;;) {
         try sleep(30_000)
         try syncClockNow()
       }
     })
+    if (!isIOS()) return periodic
+    return withDomainRefreshes(periodic, agent.feed("view"), "clock", () => Effect.asVoid(syncClockNow()))
   }))
 }, "auto-polling Clock from agent while open")
 

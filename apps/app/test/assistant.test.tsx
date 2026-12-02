@@ -27,6 +27,7 @@ import { button, chatAction, closeAll, drawn, fill, hardware, later, open, press
 import { draftKey, untoldStep } from "./fakes/ask.ts";
 import { scene } from "./fakes/scene.ts";
 import { textReview } from "./fakes/text-review.ts";
+import * as From from "../src/runtime/senders.auth.vibe";
 
 underAct();
 afterEach(closeAll);
@@ -164,6 +165,57 @@ async function openAssistantWithPreferences(world: ReturnType<typeof scene>) {
   return opening;
 }
 
+type Opened = Awaited<ReturnType<typeof openAssistant>>;
+
+/** Send `prompt` from the composer and wait until the agent's echo of it shows in the conversation. */
+async function sendTurn({ alpha, runtime }: Opened, prompt: string) {
+  const before = (await runtime.runPromise(Effect.flatMap(Conversation, (machine) => machine.get()))).turn.send.id;
+  write(prompt);
+  await until(alpha, runtime, Composer, (s) => s.draft.sync === "Kept" && s.editor.text && !s.long);
+  await press("Send");
+  await until(alpha, runtime, Conversation, (s) => s.turn.send.id === before + 1 && s.turn.reply === "Complete");
+  await until(alpha, runtime, Composer, (s) => s.away === "Free" && s.draft.sync === "Kept");
+  await drawn(() => vi.waitFor(() => expect(lines()).toContain(`You said: ${prompt}`)));
+}
+
+/** Start a new chat, which becomes chat 2, then go back to chat 1, sending `inNew` in the new one and `backInFirst` in the first. */
+async function acrossChats(opened: Opened, inNew: readonly string[], checkNew: () => Promise<void>, backInFirst: string) {
+  const { alpha, runtime } = opened;
+  await runtime.runPromise(Effect.flatMap(Chats, (chats) => chats.send({ type: "start", replying: false, holding: false })));
+  await until(alpha, runtime, Chats, (s) => s.chosen === 2 && s.page.status === "Loaded");
+  await until(alpha, runtime, Composer, (s) => s.binding.conversation === 2 && s.slot === "Open");
+  for (const prompt of inNew) await sendTurn(opened, prompt);
+  await checkNew();
+  await runtime.runPromise(Effect.flatMap(Chats, (chats) => chats.send({ type: "choose", conversation: 1, replying: false, holding: false })));
+  await until(alpha, runtime, Chats, (s) => s.chosen === 1 && s.page.status === "Loaded");
+  await until(alpha, runtime, Composer, (s) => s.binding.conversation === 1 && s.slot === "Open");
+  await sendTurn(opened, backInFirst);
+}
+
+/** What the owner sends first, in chat 1, in the read-aloud journeys across chats. */
+const firstChatPrompts = ["First prompt", "Second prompt", "Third prompt"];
+/** The replies those journeys read aloud after coming back to chat 1, and how the local voice spoke them. */
+const readAcrossChats = ["You said: First prompt", "You said: Second prompt", "You said: Fourth prompt back in chat one"];
+const spokenAcrossChats = [
+  { text: "You said, First prompt", channel: "local" },
+  { text: "You said, Second prompt", channel: "local" },
+  { text: "You said, Fourth prompt back in chat one", channel: "local" },
+];
+
+/** Read each of `targets` aloud from its message menu in turn, waiting for each to finish speaking, and return what was spoken. */
+async function readAloudInTurn({ alpha, runtime }: Opened, world: ReturnType<typeof scene>, targets: readonly string[]) {
+  let expectedTicket = 0;
+  for (const target of targets) {
+    expectedTicket += 1;
+    onMessage(target, "Read aloud");
+    await until(alpha, runtime, Speaker, (s) => s.ticket === expectedTicket && s.stage === "Silent" && s.outcome === "Finished" && !s.retiring);
+    act(() => {
+      document.querySelector("[role=menu]")?.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    });
+  }
+  return world.voice.spoken.map(({ text, channel }) => ({ text, channel }));
+}
+
 /** The location carried on the observation of `metadata`, if any. */
 function locationIn(metadata: unknown): { latitude?: number; longitude?: number; accuracyMeters?: number; capturedAt?: number } | undefined {
   return (metadata as { observation?: { location?: { latitude?: number; longitude?: number; accuracyMeters?: number; capturedAt?: number } } } | undefined)?.observation?.location;
@@ -296,16 +348,7 @@ it("Hear a brief acknowledgment and still get the whole answer: the replying dot
 
 it('Read aloud and New chat from here stay on every reply across chats (spec/app/assistant/chats.md, "Read aloud hands a message of Alpha\'s in the conversation showing to the voice area"; spec/app/assistant/chats.md, "A fork is asked for from a message of the conversation showing")', async () => {
   const world = { ...scene(), phone: true };
-  const { alpha, runtime } = await openAssistant(world);
-  const sendTurn = async (prompt: string) => {
-    const before = (await runtime.runPromise(Effect.flatMap(Conversation, (machine) => machine.get()))).turn.send.id;
-    write(prompt);
-    await until(alpha, runtime, Composer, (s) => s.draft.sync === "Kept" && s.editor.text && !s.long);
-    await press("Send");
-    await until(alpha, runtime, Conversation, (s) => s.turn.send.id === before + 1 && s.turn.reply === "Complete");
-    await until(alpha, runtime, Composer, (s) => s.away === "Free" && s.draft.sync === "Kept");
-    await drawn(() => vi.waitFor(() => expect(lines()).toContain(`You said: ${prompt}`)));
-  };
+  const opened = await openAssistant(world);
 
   const expectReplyActions = async (replies: readonly string[]) => {
     for (const replyText of replies) {
@@ -317,28 +360,19 @@ it('Read aloud and New chat from here stay on every reply across chats (spec/app
     }
   };
 
-  await sendTurn("First prompt");
-  await sendTurn("Second prompt");
-  await sendTurn("Third prompt");
+  for (const prompt of firstChatPrompts) await sendTurn(opened, prompt);
 
-  for (const ownerText of ["First prompt", "Second prompt", "Third prompt"]) {
+  for (const ownerText of firstChatPrompts) {
     const actions = messageActionLabels(ownerText);
     expect(actions).toContain("New chat from here");
     expect(actions).not.toContain("Read aloud");
   }
   await expectReplyActions(["You said: First prompt", "You said: Second prompt", "You said: Third prompt"]);
 
-  await runtime.runPromise(Effect.flatMap(Chats, (chats) => chats.send({ type: "start", replying: false, holding: false })));
-  await until(alpha, runtime, Chats, (s) => s.chosen === 2 && s.page.status === "Loaded");
-  await sendTurn("Fresh chat first");
-  await sendTurn("Fresh chat second");
-
-  await expectReplyActions(["You said: Fresh chat first", "You said: Fresh chat second"]);
-  expect(messageActionLabels("Fresh chat first")).toContain("New chat from here");
-
-  await runtime.runPromise(Effect.flatMap(Chats, (chats) => chats.send({ type: "choose", conversation: 1, replying: false, holding: false })));
-  await until(alpha, runtime, Chats, (s) => s.chosen === 1 && s.page.status === "Loaded");
-  await sendTurn("Fourth prompt back in chat one");
+  await acrossChats(opened, ["Fresh chat first", "Fresh chat second"], async () => {
+    await expectReplyActions(["You said: Fresh chat first", "You said: Fresh chat second"]);
+    expect(messageActionLabels("Fresh chat first")).toContain("New chat from here");
+  }, "Fourth prompt back in chat one");
 
   await expectReplyActions([
     "You said: First prompt",
@@ -347,20 +381,7 @@ it('Read aloud and New chat from here stay on every reply across chats (spec/app
     "You said: Fourth prompt back in chat one",
   ]);
 
-  let expectedTicket = 0;
-  for (const target of ["You said: First prompt", "You said: Second prompt", "You said: Fourth prompt back in chat one"]) {
-    expectedTicket += 1;
-    onMessage(target, "Read aloud");
-    await until(alpha, runtime, Speaker, (s) => s.ticket === expectedTicket && s.stage === "Silent" && s.outcome === "Finished" && !s.retiring);
-    act(() => {
-      document.querySelector("[role=menu]")?.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
-    });
-  }
-  expect(world.voice.spoken.map(({ text, channel }) => ({ text, channel }))).toEqual([
-    { text: "You said, First prompt", channel: "local" },
-    { text: "You said, Second prompt", channel: "local" },
-    { text: "You said, Fourth prompt back in chat one", channel: "local" },
-  ]);
+  expect(await readAloudInTurn(opened, world, readAcrossChats)).toEqual(spokenAcrossChats);
 });
 
 describe.each([["a browser", false], ["a phone", true]])("in %s", (_where, phone) => {
@@ -428,14 +449,6 @@ describe.each([["a browser", false], ["a phone", true]])("in %s", (_where, phone
     const said = await runtime.runPromise(Effect.flatMap(Reply, (machine) => machine.get()));
     expect([said.acks, said.ackUnits, said.final]).toEqual([1, "Let me look".length, "You said: Again".length]);
     expect(lines()).toEqual(["Hello", "You said: Hello", "Again", "You said: Again"]);
-
-    openMenuOf("Hello");
-    const offeredActions = [...document.querySelectorAll("[role=menuitem]")].map((one) => one.getAttribute("aria-label") ?? one.textContent);
-    expect(offeredActions).not.toContain("New chat from here");
-    expect(offeredActions).toContain("Reply");
-    act(() => {
-      document.querySelector("[role=menu]")?.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
-    });
 
     // spec/app/assistant/chats.md, "A fork is asked for from a message of the conversation showing"
     // spec/app/assistant/chats.md, "A conversation made new here shows what it holds while its page is read": a fork shows as loading until its page answers.
@@ -539,7 +552,7 @@ describe.each([["a browser", false], ["a phone", true]])("in %s", (_where, phone
 
     if (phone) {
       // spec/app/assistant/context.md, "Turning Location for Alpha off, or Android taking the permission away, forgets every fix and answer, and leaves what was being read behind"
-      await alpha.runtime.runPromise(Effect.flatMap(Prefs.Machine, (prefs) => prefs.send({ type: "setShare", share: "AgentLocation", on: false, at: untimed }, "Owner")));
+      await alpha.runtime.runPromise(Effect.flatMap(Prefs.Machine, (prefs) => prefs.send({ type: "setShare", share: "AgentLocation", on: false, at: untimed }, From.owner)));
       await until(alpha, alpha.runtime, Prefs.Machine, (s) => !Prefs.allows(s, "AgentLocation"));
       await until(alpha, runtime, Locator, (s) => !s.enabled && s.gpsAt === -1);
       write("Where am I?");
@@ -548,7 +561,7 @@ describe.each([["a browser", false], ["a phone", true]])("in %s", (_where, phone
       expect(locationIn(world.ask.metadata?.at(-1))).toBe(undefined);
 
       // spec/app/assistant/context.md, "A turn carries the location only while the owner allows it, from a screen that is not sensitive, to a peer that declares it, and only a GPS fix at most thirty minutes old or a network answer that still stands": a fix older than thirty minutes is never sent.
-      await alpha.runtime.runPromise(Effect.flatMap(Prefs.Machine, (prefs) => prefs.send({ type: "setShare", share: "AgentLocation", on: true, at: untimed }, "Owner")));
+      await alpha.runtime.runPromise(Effect.flatMap(Prefs.Machine, (prefs) => prefs.send({ type: "setShare", share: "AgentLocation", on: true, at: untimed }, From.owner)));
       await until(alpha, alpha.runtime, Prefs.Machine, (s) => Prefs.allows(s, "AgentLocation"));
       await until(alpha, runtime, Locator, (s) => s.enabled);
       write("Refresh");
@@ -608,6 +621,20 @@ describe.each([["a browser", false], ["a phone", true]])("in %s", (_where, phone
         await vi.waitFor(() => expect(world.settings.copied.at(-1)).toBe(plain));
       }
     }
+
+    // spec/app/assistant/chats.md, "A question of Alpha's is answered once, and again only when its answer could not be sent": an answer tapped twice is sent as the owner's words once.
+    const asked = (await runtime.runPromise(Effect.flatMap(Conversation, (machine) => machine.get()))).turn.send.id;
+    world.ask.nextReplyChunks = ["It is a short walk.\n[CHOICE:maps-share id=maps-share-1]\nYes, share the location of Blue Bottle.=Share location\nNo, do not share it.=Don't share\n[/CHOICE]"];
+    write("How far is Blue Bottle?");
+    await press("Send");
+    await until(alpha, runtime, Conversation, (s) => s.turn.send.id === asked + 1 && s.turn.reply === "Complete");
+    await until(alpha, runtime, Reply, (s) => s.status === "Settled");
+    await drawn(() => vi.waitFor(() => expect(button("Share location")).toBeDefined()));
+    const share = button("Share location");
+    act(() => { share?.click(); share?.click(); });
+    await until(alpha, runtime, Conversation, (s) => s.turn.send.id === asked + 2 && s.turn.reply === "Complete");
+    await until(alpha, runtime, Chats, (s) => s.answered.includes("maps-share-1"));
+    expect(world.ask.said.filter((words) => words === "Yes, share the location of Blue Bottle.")).toHaveLength(1);
   });
 
   // spec/app/assistant/search.md, "Story: Search my conversations"; spec/app/assistant/chats.md, "Story: Open a message that search found"
@@ -1247,7 +1274,7 @@ describe.each([["a browser", false], ["a phone", true]])("in %s", (_where, phone
       messagingContext: { platform: "telegram", accountLabel: "@owner", conversation: { id: "chat-1", title: "Alex" } },
     });
 
-    await drawn(() => alpha.runtime.runPromise(Effect.flatMap(Prefs.Machine, (prefs) => prefs.send({ type: "setShare", share: "TelegramContext", on: false, at: 0 }, "Owner"))));
+    await drawn(() => alpha.runtime.runPromise(Effect.flatMap(Prefs.Machine, (prefs) => prefs.send({ type: "setShare", share: "TelegramContext", on: false, at: 0 }, From.owner))));
     await until(alpha, alpha.runtime, Prefs.Machine, (s) => !Prefs.allows(s, "TelegramContext"));
     await until(alpha, runtime, Conversation, (s) => !s.context.selected);
     await until(alpha, runtime, Composer, (s) => s.slot === "Open" && s.away === "Free");
@@ -1828,5 +1855,66 @@ describe('Keep what I am writing, settled without a word by the field (spec/app/
     await until(second.alpha, second.runtime, Composer, (s) => !s.unsettled && s.draft.sync === "Kept" && s.editor.text);
     const { text, sending } = kept(world, dinner(world));
     expect([composerText(), { text, sending }, card(), world.ask.said]).toEqual(["Book the table\nfor four", { text: "Book the table\nfor four", sending: false }, [], ["Book the table"]]);
+  });
+
+  // spec/app/assistant/chats.md, "Read aloud hands a message of Alpha's in the conversation showing to the voice area"
+  it("offers Read aloud consistently on first, middle, and latest assistant messages across chats while keeping fork on non-iOS", async () => {
+    const world = { ...scene(), phone: true };
+    const opened = await openAssistant(world);
+    for (const prompt of firstChatPrompts) await sendTurn(opened, prompt);
+
+    for (const ownerText of firstChatPrompts) {
+      const actions = messageActionLabels(ownerText);
+      expect(actions).toContain("More message actions");
+      expect(actions).not.toContain("Read aloud");
+    }
+    for (const replyText of ["You said: First prompt", "You said: Second prompt", "You said: Third prompt"]) {
+      await drawn(() => vi.waitFor(() => expect(messageActionLabels(replyText)).toContain("Read aloud")));
+      expect(messageActionLabels(replyText)).toContain("More message actions");
+    }
+
+    await acrossChats(opened, ["Fresh chat first", "Fresh chat second"], async () => {
+      for (const replyText of ["You said: Fresh chat first", "You said: Fresh chat second"]) {
+        await drawn(() => vi.waitFor(() => expect(messageActionLabels(replyText)).toContain("Read aloud")));
+      }
+    }, "Fourth prompt back in chat one");
+
+    const allReplies = [
+      "You said: First prompt",
+      "You said: Second prompt",
+      "You said: Third prompt",
+      "You said: Fourth prompt back in chat one",
+    ];
+    for (const replyText of allReplies) {
+      await drawn(() => vi.waitFor(() => expect(messageActionLabels(replyText)).toContain("Read aloud")));
+    }
+
+    expect(await readAloudInTurn(opened, world, readAcrossChats)).toEqual(spokenAcrossChats);
+  });
+
+  // spec/app/assistant/chats.md, "Read aloud hands a message of Alpha's in the conversation showing to the voice area"
+  it("hides New chat from here on iOS while keeping Read aloud on assistant messages", async () => {
+    const cap = (globalThis as { Capacitor?: { __alphaIOS?: boolean } }).Capacitor;
+    const prevAlphaIos = cap?.__alphaIOS;
+    if (cap) cap.__alphaIOS = true;
+    else (globalThis as { Capacitor?: { __alphaIOS?: boolean } }).Capacitor = { __alphaIOS: true };
+    try {
+      const world = { ...scene(), phone: true };
+      const opened = await openAssistant(world);
+      await sendTurn(opened, "Hello iPhone");
+
+      expect(messageActionLabels("Hello iPhone")).not.toContain("More message actions");
+      expect(messageActionLabels("Hello iPhone")).not.toContain("New chat from here");
+      await drawn(() => vi.waitFor(() => expect(messageActionLabels("You said: Hello iPhone")).toContain("Read aloud")));
+      expect(messageActionLabels("You said: Hello iPhone")).not.toContain("More message actions");
+      expect(messageActionLabels("You said: Hello iPhone")).not.toContain("New chat from here");
+    } finally {
+      if (cap) {
+        if (prevAlphaIos === undefined) delete cap.__alphaIOS;
+        else cap.__alphaIOS = prevAlphaIos;
+      } else {
+        delete (globalThis as { Capacitor?: { __alphaIOS?: boolean } }).Capacitor;
+      }
+    }
   });
 });

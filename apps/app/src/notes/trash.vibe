@@ -4,7 +4,7 @@ import * as Trash from "../../gen/app__notes__trash.effect.vibe"
 import type { Actor } from "../../gen/app__notes__note.effect.vibe"
 import { Machine as Notes } from "../../gen/app__notes.effect.vibe"
 import { Machine as Editor } from "../../gen/app__notes__editor.effect.vibe"
-import { Attempts } from "../runtime/index.vibe"
+import { Attempts, type SentBy } from "../runtime/index.vibe"
 import { type Job, answer, reacting, run, started, together, untimed } from "../runtime/index.vibe"
 import { NoteContent, audioIdOf, numberOf } from "./content.vibe"
 import { ownerAt } from "../platform/index.vibe"
@@ -12,8 +12,9 @@ import { NoteStore } from "../platform/index.vibe"
 import { NoteDevice } from "../platform/index.vibe"
 import { Device } from "../platform/index.vibe"
 import type { Agent } from "../platform/index.vibe"
+import { From } from "../runtime/index.vibe"
 
-const phone: Actor = "Phone"
+const phone = From.phone
 
 function isTrashFull(cause: unknown): boolean {
   if (typeof cause === "object" && cause !== null) {
@@ -133,7 +134,7 @@ effect function cleanRecorded(ids: ReadonlyArray<number>): { readonly ok: boolea
   return (ownerAt() catch () => "") === identity ? { ok: true, known: true } : unknown
 }
 
-function carry(fx: Trash.Effect): Job<Trash.Event, Agent | NoteStore | NoteDevice | NoteContent | Trash.Machine | KeyValueStore.KeyValueStore | Notes | Editor, [Actor]> {
+function carry(fx: Trash.Effect): Job<Trash.Event, Agent | NoteStore | NoteDevice | NoteContent | Trash.Machine | KeyValueStore.KeyValueStore | Notes | Editor, SentBy<Actor>> {
   return match (fx) {
     when { tag: "Lists" }: answer("trash", listed(fx.owner, fx.ticket), { type: "listed", ticket: fx.ticket, ok: false, entries: [] }, phone);
     when { tag: "Keeps" }: answer(`keep ${fx.ticket}`, effect {

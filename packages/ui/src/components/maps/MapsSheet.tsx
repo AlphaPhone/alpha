@@ -63,10 +63,10 @@ export function useGlide(at: unknown) {
 /** The sheet that rises over the foot of the map: the search, a place or its directions. */
 export function MapsSheet({ height, grows = false, className, style, children, ...props }: MapsSheetProps) {
   const size = typeof height === "number" ? `${height}px` : height;
-  const glide = useGlide(size);
+  const glideRef = useGlide(size);
   return (
     <section
-      ref={glide}
+      ref={glideRef}
       style={{ ...style, ...(grows ? { minHeight: `min(${size}, ${highest})` } : { height }), maxHeight: highest }}
       className={cn(
         "absolute inset-x-0 bottom-0 z-20 flex flex-col rounded-t-sheet border-t border-border/60 bg-popover text-popover-foreground shadow-sheet motion-safe:animate-rise after:absolute after:inset-x-0 after:top-full after:h-dvh after:bg-popover dark:border-border dark:shadow-sheet-dark",

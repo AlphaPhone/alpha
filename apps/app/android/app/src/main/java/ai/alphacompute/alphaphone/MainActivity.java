@@ -1,4 +1,4 @@
-// spec/app/platform/index.md, "Story: Reach the phone's native capabilities"; spec/app/platform/index.md, "A tap opens what its notice is about only when the phone showed that notice for the account signed in now"; spec/app/shell/index.md, "Phone and Messages exist only on an Alpha image, and Contacts only where that image admits it"
+// spec/app/platform/index.md, "Story: Reach the phone's native capabilities"; spec/app/platform/index.md, "A tap opens what its notice is about only when the phone showed that notice for the account signed in now"; spec/app/shell/index.md, "Phone and Messages exist only on an Alpha image, and Contacts only where that image admits it"; spec/app/startup/instance.md, "Story: Stay one Home"
 package ai.alphacompute.alphaphone;
 
 import android.app.Activity;
@@ -6,6 +6,7 @@ import android.app.ActivityManager;
 import android.app.role.RoleManager;
 import android.content.Context;
 import android.content.Intent;
+import android.content.res.Configuration;
 import android.graphics.Bitmap;
 import android.graphics.Color;
 import android.os.Bundle;
@@ -23,6 +24,7 @@ import com.getcapacitor.BridgeWebChromeClient;
 import com.getcapacitor.CapConfig;
 import com.getcapacitor.WebViewListener;
 import java.lang.ref.WeakReference;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicLong;
 
@@ -45,6 +47,7 @@ public class MainActivity extends BridgeActivity {
  private static int unansweredFrontStarts;
  private boolean homeTask;
  private boolean handingOff;
+ private boolean webViewEnded;
  private boolean telephonyAdmitted;
  private volatile boolean resumed;
  private volatile boolean windowFocused;
@@ -188,13 +191,11 @@ public class MainActivity extends BridgeActivity {
   if (incoming == null || !TEXT_ASK.equals(incoming.getAction())) HostedDigestDelivery.get().capture(incoming);
   InboxNoticeDelivery.get(this).capture(incoming);
   MainActivity live = livePage.get();
-  boolean frontStart = isFrontStart(getIntent());
-  if (!isViewTask() && live != null && live != this && !live.isFinishing() && !live.isDestroyed()
-      && (!handoffUnavailable || frontStart)) {
+  if (!isViewTask() && handoffOrRetireLive(incoming)) {
    handingOff = true;
    super.onCreate(null);
    endWebView();
-   handoffTo(live, frontStart);
+   finishHandoff(live, incoming);
    return;
   }
   AlphaAgentNoticesPlugin.opened(this, incoming);
@@ -329,6 +330,13 @@ public class MainActivity extends BridgeActivity {
   state.putBoolean(HOME_TASK, homeTask);
  }
 
+ @Override public void onConfigurationChanged(Configuration newConfig) {
+  super.onConfigurationChanged(newConfig);
+  if (handingOff || webViewEnded || getBridge() == null) return;
+  WebView page = getBridge().getWebView();
+  if (page != null) page.getSettings().setTextZoom(AlphaDevicePlugin.effectiveTextZoom(this, 100));
+ }
+
  @Override public void onResume() {
   composerVisit.incrementAndGet();
   super.onResume();
@@ -346,12 +354,7 @@ public class MainActivity extends BridgeActivity {
  }
 
  @Override public void onDestroy() {
-  resumed = false;
-  windowFocused = false;
-  tornDown = true;
-  composerVisit.incrementAndGet();
-  SmsDraftOpenRequest.retire(this);
-  if (livePage.get() == this) livePage.clear();
+  tearDown();
   super.onDestroy();
   endWebView();
  }
@@ -418,7 +421,7 @@ public class MainActivity extends BridgeActivity {
   HostedDigestDelivery.get().capture(intent);
   InboxNoticeDelivery.get(this).capture(intent);
   if (isFrontStart(intent)) {
-   if (!handingOff) unansweredFrontStarts = 0;
+   if (!handingOff && livePage.get() == this) unansweredFrontStarts = 0;
    return;
   }
   boolean home = isHome(intent);
@@ -460,8 +463,14 @@ public class MainActivity extends BridgeActivity {
   }
  }
 
- private static boolean isHomeTaskStart(Intent intent) {
-  return isHome(intent) && intent.getCategories().size() == 1 && intent.getData() == null && intent.getType() == null;
+ static boolean isHomeTaskStart(Intent intent) {
+  if (!isHome(intent) || intent.getData() != null || intent.getType() != null) return false;
+  Set<String> categories = intent.getCategories();
+  if (categories == null) return false;
+  for (String category : categories) {
+   if (!Intent.CATEGORY_HOME.equals(category) && !Intent.CATEGORY_DEFAULT.equals(category)) return false;
+  }
+  return true;
  }
 
  /** Whether this page is one app held in a task of its own rather than the launcher's Home. */
@@ -486,30 +495,83 @@ public class MainActivity extends BridgeActivity {
   }
  }
 
- private void endWebView() {
-  WebView page = findViewById(com.getcapacitor.android.R.id.webview);
+ void endWebView() {
+  if (webViewEnded) return;
+  WebView page = getBridge() != null ? getBridge().getWebView() : null;
+  if (page == null) page = findViewById(com.getcapacitor.android.R.id.webview);
   if (page == null) return;
+  webViewEnded = true;
+  page.stopLoading();
   if (page.getParent() instanceof ViewGroup parent) parent.removeView(page);
   page.destroy();
  }
 
- private void handoffTo(MainActivity live, boolean frontStart) {
-  Intent request = getIntent();
-  boolean sameTask = getTaskId() == live.getTaskId();
+ private void tearDown() {
+  resumed = false;
+  windowFocused = false;
+  tornDown = true;
+  composerVisit.incrementAndGet();
+  SmsDraftOpenRequest.retire(this);
+  if (livePage.get() == this) livePage.clear();
+ }
+
+ void retireForTakeover() {
+  tearDown();
+  endWebView();
+  if (!isFinishing() && !isDestroyed()) {
+   if (homeTask) finish();
+   else finishAndRemoveTask();
+  }
+ }
+
+ // spec/app/startup/instance.md, "A start reaches the page in its task, builds the first page, or hands itself to the owner"; spec/app/startup/instance.md, "When Android refuses to bring the owner forward, a page is built in the task of the start that asked, and the starts handed to the owner go with it"; spec/app/startup/instance.md, "Trust in handing off does not come back while Alpha runs"
+ boolean handoffOrRetireLive(Intent incoming) {
+  MainActivity live = livePage.get();
+  boolean frontStart = isFrontStart(incoming);
+  if (frontStart) incoming.removeExtra(FRONT_START);
+  if (live == null || live == this) return false;
+  if (!live.isFinishing() && !live.isDestroyed() && tryHandoff(live, incoming, frontStart)) {
+   return true;
+  }
+  unansweredFrontStarts = 0;
+  live.retireForTakeover();
+  return false;
+ }
+
+ private boolean tryHandoff(MainActivity live, Intent request, boolean frontStart) {
   if (frontStart) {
    handoffUnavailable = true;
-  } else {
-   if (request != null) live.onNewIntent(new Intent(request));
-   if (!sameTask && (!bringToFront(live) || ++unansweredFrontStarts >= MAX_UNANSWERED_FRONT_STARTS)) {
-    handoffUnavailable = true;
-   }
+   return false;
   }
+  if (handoffUnavailable) return false;
+  boolean sameTask = isSameTask(live);
+  if (sameTask) {
+   if (request != null) live.onNewIntent(new Intent(request));
+   return true;
+  }
+  if (unansweredFrontStarts + 1 >= MAX_UNANSWERED_FRONT_STARTS || !bringToFront(live)) {
+   handoffUnavailable = true;
+   return false;
+  }
+  if (request != null) live.onNewIntent(new Intent(request));
+  if (live.resumed) unansweredFrontStarts = 0;
+  else unansweredFrontStarts++;
+  return true;
+ }
+
+ boolean isSameTask(MainActivity live) {
+  int currentTask = getTaskId();
+  return currentTask != -1 && currentTask == live.getTaskId();
+ }
+
+ private void finishHandoff(MainActivity live, Intent request) {
+  boolean sameTask = live != null && isSameTask(live);
   if (sameTask || isHome(request)) finish();
   else finishAndRemoveTask();
   overridePendingTransition(0, 0);
  }
 
- private boolean bringToFront(MainActivity live) {
+ boolean bringToFront(MainActivity live) {
   if (!live.homeTask && moveOwnTaskToFront(live.getTaskId())) return true;
   Intent front = live.homeTask
     ? new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME).setPackage(getPackageName())

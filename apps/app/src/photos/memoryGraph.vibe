@@ -1,0 +1,492 @@
+// spec/app/photos/memoryGraph.md, "Story: Index screenshots on device for Photo Graph"
+import * as Graph from "../../gen/app__photos__memoryGraph.effect.vibe"
+import type { Effect as Out, Event, MemoryFilter } from "../../gen/app__photos__memoryGraph.effect.vibe"
+import {
+  PhotoGraph,
+  type PhotoGraphAccess,
+  type PhotoGraphAnswer,
+  type PhotoGraphInsights,
+  type PhotoGraphRecord,
+  type PhotoGraphScanProgress,
+  type PhotoGraphSimilarMatch,
+} from "../platform/index.vibe"
+import { type Job, answer, contained, createShelf, reacting, run, started, together } from "../runtime/index.vibe"
+
+/** Snapshot of indexed Photo Graph records, live scan progress, places, deadlines, and latest on-device answer. */
+export interface PhotoGraphSnapshot {
+  readonly records: readonly PhotoGraphRecord[]
+  readonly places: readonly PhotoGraphRecord[]
+  readonly deadlines: readonly PhotoGraphRecord[]
+  readonly totalIndexed: number
+  readonly totalInLibrary: number
+  readonly remainingUnindexed: number
+  readonly skippedCount: number
+  readonly photoAccess: PhotoGraphAccess
+  readonly screenshotsOnly: boolean
+  readonly pickingPhotos: boolean
+  readonly enriching: boolean
+  readonly scanProgress?: PhotoGraphScanProgress
+  readonly insights?: PhotoGraphInsights
+  readonly statusText: string
+  readonly pendingQuestion: string
+  readonly answer?: PhotoGraphAnswer
+}
+
+const scanAllBatchSize = 0
+
+const emptySnapshot: PhotoGraphSnapshot = {
+  records: [],
+  places: [],
+  deadlines: [],
+  totalIndexed: 0,
+  totalInLibrary: 0,
+  remainingUnindexed: 0,
+  skippedCount: 0,
+  photoAccess: "notDetermined",
+  screenshotsOnly: true,
+  pickingPhotos: false,
+  enriching: false,
+  statusText: "",
+  pendingQuestion: "",
+}
+
+/** Reactive shelf holding Photo Graph rows, live progress, and answers beside the verified state machine. */
+export service PhotoGraphShelf {
+  readonly snapshot: () => PhotoGraphSnapshot
+  readonly subscribe: (listener: () => void) => () => void
+  set(next: Partial<PhotoGraphSnapshot>): void
+  setQuestion(question: string): void
+}
+
+const shelfLayer = Layer.sync(PhotoGraphShelf, () => {
+  const shelf = createShelf<PhotoGraphSnapshot>(emptySnapshot, { reset: () => emptySnapshot })
+  return {
+    snapshot: shelf.snapshot,
+    subscribe: shelf.subscribe,
+    set: (next: Partial<PhotoGraphSnapshot>) => {
+      shelf.set({ ...shelf.snapshot(), ...next })
+    },
+    setQuestion: (pendingQuestion: string) => {
+      shelf.set({ ...shelf.snapshot(), pendingQuestion })
+    },
+  }
+})
+
+type PhotoGraphWorld = PhotoGraph | PhotoGraphShelf | Graph.Machine
+
+function isPlaceRecord(record: PhotoGraphRecord): boolean {
+  return record.kind === "place" || record.placeName !== null
+}
+
+function isDeadlineRecord(record: PhotoGraphRecord): boolean {
+  return record.deadlineAt !== null && record.deadlineAt !== ""
+}
+
+function upsertRecord(list: readonly PhotoGraphRecord[], record: PhotoGraphRecord, cap = 400): readonly PhotoGraphRecord[] {
+  return [record, ...list.filter((item) => item.id !== record.id)].slice(0, cap)
+}
+
+effect function refreshSnapshot(searchQuery = ""): {
+  readonly records: readonly PhotoGraphRecord[]
+  readonly places: readonly PhotoGraphRecord[]
+  readonly deadlines: readonly PhotoGraphRecord[]
+  readonly totalIndexed: number
+  readonly remainingUnindexed: number
+}!!(PhotoGraph | PhotoGraphShelf) {
+  const service = try PhotoGraph
+  const shelf = try PhotoGraphShelf
+  const prev = shelf.snapshot()
+  const screenshotsOnly = prev.screenshotsOnly
+  const status = service.status(screenshotsOnly) catch () => undefined
+  const page = service.searchMemory(searchQuery, 400, screenshotsOnly) catch () => ({
+    records: [] as readonly PhotoGraphRecord[],
+    totalCount: 0,
+    remainingUnindexed: prev.remainingUnindexed,
+  })
+  const places = service.savedPlaces() catch () => [] as readonly PhotoGraphRecord[]
+  const deadlines = service.upcomingDeadlines(30) catch () => [] as readonly PhotoGraphRecord[]
+  const insights = service.insights() catch () => prev.insights
+  const totalIndexed = Math.max(page.records.length, page.totalCount, status?.totalCount ?? 0)
+  const totalInLibrary = status?.totalInLibrary ?? prev.totalInLibrary
+  const remainingUnindexed = status?.remainingUnindexed ?? page.remainingUnindexed
+  const skippedCount = status?.skippedCount ?? prev.skippedCount
+  const photoAccess = status?.photoAccess ?? prev.photoAccess
+  const nativeIdle = status !== undefined && !status.isScanning
+  shelf.set({
+    records: page.records,
+    places,
+    deadlines,
+    totalIndexed,
+    totalInLibrary,
+    remainingUnindexed,
+    skippedCount,
+    photoAccess,
+    ...(insights !== undefined ? { insights } : {}),
+    ...(nativeIdle ? { scanProgress: undefined, pickingPhotos: false } : {}),
+  })
+  return { records: page.records, places, deadlines, totalIndexed, remainingUnindexed }
+}
+
+effect function runScan(ticket: number): Event!!PhotoGraphWorld {
+  const service = try PhotoGraph
+  const shelf = try PhotoGraphShelf
+  const prev = shelf.snapshot()
+  const screenshotsOnly = prev.screenshotsOnly
+  const scopeWord = screenshotsOnly ? "screenshots" : "photos"
+  const plannedBatch = prev.remainingUnindexed > 0 ? prev.remainingUnindexed : 1
+  shelf.set({
+    scanProgress: {
+      totalInLibrary: prev.totalInLibrary,
+      batchTotal: plannedBatch,
+      scannedInBatch: 0,
+      newlyIndexed: 0,
+      remainingUnindexed: prev.remainingUnindexed,
+      isScanning: true,
+      statusText: `Scanning ${scopeWord}…`,
+    },
+    statusText: `Scanning ${scopeWord}…`,
+  })
+  const scan = service.scanScreenshots(scanAllBatchSize, screenshotsOnly) catch () => undefined
+  const loaded = try refreshSnapshot()
+  const added = scan?.newlyIndexed ?? 0
+  shelf.set({
+    scanProgress: undefined,
+    ...(scan !== undefined
+      ? {
+          totalInLibrary: scan.totalInLibrary,
+          remainingUnindexed: scan.remainingUnindexed,
+          statusText: scan.statusText,
+        }
+      : {}),
+  })
+  return {
+    type: "finishScan",
+    ticket,
+    added: Math.max(0, added),
+    places: loaded.places.length,
+    deadlines: loaded.deadlines.length,
+  }
+}
+
+effect function runCancelScan(): void!!PhotoGraphWorld {
+  const service = try PhotoGraph
+  const shelf = try PhotoGraphShelf
+  const _cancelled = service.cancelScan(shelf.snapshot().screenshotsOnly) catch () => false
+  shelf.set({ scanProgress: undefined, pickingPhotos: false, statusText: "Scan stopped" })
+  try refreshSnapshot()
+}
+
+effect function syncGeofences(): void!!PhotoGraphWorld {
+  const service = try PhotoGraph
+  const shelf = try PhotoGraphShelf
+  const reply = service.armGeofences() catch () => undefined
+  if (reply !== undefined) {
+    shelf.set({ statusText: reply.ok ? `Armed ${reply.armedCount} place geofences` : "Geofences unavailable" })
+  }
+}
+
+effect function runAsk(ticket: number): Event!!PhotoGraphWorld {
+  const service = try PhotoGraph
+  const shelf = try PhotoGraphShelf
+  const question = shelf.snapshot().pendingQuestion.trim()
+  if (question === "") return { type: "answerMemory", ticket, ok: false }
+  const reply = service.askMemory(question) catch () => undefined
+  if (reply === undefined) return { type: "answerMemory", ticket, ok: false }
+  shelf.set({ answer: reply })
+  return { type: "answerMemory", ticket, ok: true }
+}
+
+function carry(fx: Out): Job<Event, PhotoGraphWorld, []> {
+  return match (fx) {
+    when { tag: "RunScan", let ticket }: answer("photo-graph-scan", runScan(ticket), { type: "finishScan", ticket, added: 0, places: 0, deadlines: 0 });
+    when { tag: "CancelScan" }: run("photo-graph-scan", runCancelScan());
+    when { tag: "SyncGeofences", let count }: run(`photo-graph-geofences-${count}`, syncGeofences());
+    when { tag: "AskPhotoMemory", let ticket }: answer(`photo-graph-ask-${ticket}`, runAsk(ticket), { type: "answerMemory", ticket, ok: false });
+  }
+}
+
+const bindOnStart = started(effect {
+  const service = try PhotoGraph
+  const machine = try Graph.Machine
+  if (Graph.canBind(try machine.get(), service.present)) {
+    try contained(machine.send({ type: "bind", present: service.present }), "binding Photo Graph availability")
+  }
+  if (!service.present) return
+  try refreshSnapshot()
+}, "binding Photo Graph host")
+
+const watchScanProgress = started(effect {
+  const service = try PhotoGraph
+  if (!service.present) return
+  const shelf = try PhotoGraphShelf
+  try Stream.runForEach(service.scanProgress, effect (progress) => {
+    shelf.set({
+      scanProgress: progress.isScanning ? progress : undefined,
+      totalInLibrary: progress.totalInLibrary,
+      remainingUnindexed: progress.remainingUnindexed,
+      statusText: progress.statusText,
+    })
+  })
+}, "streaming Photo Graph scan progress")
+
+const watchMemoryChanged = started(effect {
+  const service = try PhotoGraph
+  if (!service.present) return
+  const shelf = try PhotoGraphShelf
+  try Stream.runForEach(service.memoryChanged, effect (change) => {
+    const prev = shelf.snapshot()
+    if (change.record !== undefined) {
+      const nextRecords = upsertRecord(prev.records, change.record)
+      const nextPlaces = isPlaceRecord(change.record) ? upsertRecord(prev.places, change.record) : prev.places
+      const nextDeadlines = isDeadlineRecord(change.record) ? upsertRecord(prev.deadlines, change.record) : prev.deadlines
+      shelf.set({
+        records: nextRecords,
+        places: nextPlaces,
+        deadlines: nextDeadlines,
+        totalIndexed: Math.max(nextRecords.length, change.totalCount ?? prev.totalIndexed),
+        remainingUnindexed: change.remainingUnindexed ?? prev.remainingUnindexed,
+      })
+      return
+    }
+    if (change.deletedId !== undefined) {
+      const nextRecords = prev.records.filter((item) => item.id !== change.deletedId)
+      const nextPlaces = prev.places.filter((item) => item.id !== change.deletedId)
+      const nextDeadlines = prev.deadlines.filter((item) => item.id !== change.deletedId)
+      shelf.set({
+        records: nextRecords,
+        places: nextPlaces,
+        deadlines: nextDeadlines,
+        totalIndexed: change.totalCount ?? Math.max(0, prev.totalIndexed - 1),
+        remainingUnindexed: change.remainingUnindexed ?? prev.remainingUnindexed,
+      })
+      return
+    }
+    try refreshSnapshot()
+  })
+}, "watching Photo Graph memory changes")
+
+/** Trigger an on-device Vision OCR scan batch of device screenshots or photos. */
+export const scanPhotoGraph = effect {
+  const machine = try Graph.Machine
+  if (!Graph.canStartScan(try machine.get())) return false
+  return try contained(machine.send({ type: "startScan" }), "starting Vision OCR screenshot scan")
+}
+
+/** Stop an in-flight Vision OCR scan or picked-photo import cleanly. */
+export const cancelPhotoGraphScan = effect {
+  const machine = try Graph.Machine
+  const service = try PhotoGraph
+  const shelf = try PhotoGraphShelf
+  if (Graph.canCancelScan(try machine.get())) {
+    return try contained(machine.send({ type: "cancelScan" }), "cancelling Vision OCR screenshot scan")
+  }
+  const _cancelled = service.cancelScan(shelf.snapshot().screenshotsOnly) catch () => false
+  shelf.set({ scanProgress: undefined, pickingPhotos: false, statusText: "Scan stopped" })
+  try refreshSnapshot()
+  return true
+}
+
+/** Query the full on-device SQLite FTS5 and semantic memory index across all stored records. */
+export const searchPhotoGraphMemory = (query: string) => effect {
+  const service = try PhotoGraph
+  const shelf = try PhotoGraphShelf
+  const prev = shelf.snapshot()
+  const page = service.searchMemory(query.trim(), 400, prev.screenshotsOnly) catch () => undefined
+  if (page === undefined) return false
+  shelf.set({
+    records: page.records,
+    totalIndexed: Math.max(page.records.length, page.totalCount, prev.totalIndexed),
+  })
+  return true
+}
+
+/** Find visually and semantically similar memories for one indexed record. */
+export const findSimilarPhotoMemories = (id: string, limit = 6) => effect {
+  const service = try PhotoGraph
+  const matches: readonly PhotoGraphSimilarMatch[] = service.findSimilar(id, limit) catch () => []
+  return matches
+}
+
+/** Run Apple Intelligence structured enrichment on recent un-enriched photo memories. */
+export const enrichPhotoMemoriesWithAI = (limit = 15) => effect {
+  const service = try PhotoGraph
+  const shelf = try PhotoGraphShelf
+  if (!service.present || shelf.snapshot().enriching) return 0
+  shelf.set({ enriching: true, statusText: "Upgrading memory cards with Apple Intelligence…" })
+  const count = service.enrichWithAI(limit) catch () => 0
+  shelf.set({
+    enriching: false,
+    statusText: count > 0 ? `Enriched ${count} memory cards with Apple Intelligence.` : "Recent memory cards are already enriched.",
+  })
+  try refreshSnapshot()
+  return count
+}
+
+/** Switch whether library scanning targets screenshots only or all photos in the library. */
+export const setPhotoGraphScope = (screenshotsOnly: boolean) => effect {
+  const shelf = try PhotoGraphShelf
+  if (shelf.snapshot().screenshotsOnly === screenshotsOnly) return false
+  shelf.set({ screenshotsOnly })
+  try refreshSnapshot()
+  return true
+}
+
+/** Open the native iOS multi-photo picker and index selected images directly on device. */
+export const pickPhotoGraphImages = effect {
+  const service = try PhotoGraph
+  const shelf = try PhotoGraphShelf
+  if (!service.present || shelf.snapshot().pickingPhotos) return false
+  shelf.set({ pickingPhotos: true })
+  const res = service.pickPhotos(0) catch () => undefined
+  shelf.set({
+    pickingPhotos: false,
+    scanProgress: undefined,
+    ...(res !== undefined && res.statusText !== "" ? { statusText: res.statusText } : {}),
+  })
+  try refreshSnapshot()
+  return res !== undefined && res.newlyIndexed > 0
+}
+
+/** Open iOS Limited Photos Picker so the owner can grant access to more photos. */
+export const selectMorePhotoGraphPhotos = effect {
+  const service = try PhotoGraph
+  const ok = service.selectMorePhotos() catch () => false
+  try refreshSnapshot()
+  return ok
+}
+
+/** Open iOS Settings for this app so the owner can enable Full Photos Access. */
+export const openPhotoGraphSettings = effect {
+  const service = try PhotoGraph
+  return service.openPhotoSettings() catch () => false
+}
+
+/** Clear skipped-photo records and immediately start re-scanning them. */
+export const resetSkippedPhotoGraphAssets = effect {
+  const service = try PhotoGraph
+  const shelf = try PhotoGraphShelf
+  const graph = try Graph.Machine
+  const ok = service.resetSkipped() catch () => false
+  if (!ok) {
+    try refreshSnapshot()
+    return false
+  }
+  shelf.set({ skippedCount: 0, statusText: "Cleared skipped photos — starting re-scan…" })
+  try refreshSnapshot()
+  if (Graph.enabled(try graph.get(), { type: "startScan" })) {
+    try contained(graph.send({ type: "startScan" }), "re-scanning skipped photos")
+  }
+  return true
+}
+
+/** Reload Photo Graph records, places, deadlines, and unindexed photo counts from the host. */
+export const refreshPhotoGraph = effect {
+  try refreshSnapshot()
+  return true
+}
+
+/** Delete one indexed memory record from the on-device Photo Graph database. */
+export const deletePhotoGraphRecord = (id: string) => effect {
+  const service = try PhotoGraph
+  const shelf = try PhotoGraphShelf
+  const ok = service.deleteRecord(id) catch () => false
+  if (!ok) return false
+  const prev = shelf.snapshot()
+  const nextRecords = prev.records.filter((item) => item.id !== id)
+  const nextPlaces = prev.places.filter((item) => item.id !== id)
+  const nextDeadlines = prev.deadlines.filter((item) => item.id !== id)
+  shelf.set({
+    records: nextRecords,
+    places: nextPlaces,
+    deadlines: nextDeadlines,
+    totalIndexed: Math.max(0, prev.totalIndexed - 1),
+  })
+  try refreshSnapshot()
+  return true
+}
+
+/** Open an external http, https, or Apple Maps URL through the native iOS host. */
+export const openPhotoGraphUrl = (url: string) => effect {
+  const service = try PhotoGraph
+  return service.openUrl(url) catch () => false
+}
+
+/** Arm local CoreLocation geofences for saved places, capped at twenty regions. */
+export const armPhotoGraphGeofences = effect {
+  const machine = try Graph.Machine
+  const shelf = try PhotoGraphShelf
+  const requested = shelf.snapshot().places.length
+  if (!Graph.canArmGeofences(try machine.get(), requested)) return false
+  return try contained(machine.send({ type: "armGeofences", requested }), "arming Photo Graph place geofences")
+}
+
+/** Switch the active Photo Graph category filter. */
+export const selectPhotoGraphFilter = (category: MemoryFilter) => effect {
+  const machine = try Graph.Machine
+  if (!Graph.canSetFilter(try machine.get(), category)) return false
+  return try contained(machine.send({ type: "setFilter", category }), "changing Photo Graph filter")
+}
+
+/** Ask an on-device question over the indexed Photo Graph memory. */
+export const askPhotoGraphMemory = (question: string) => effect {
+  const trimmed = question.trim()
+  if (trimmed === "") return false
+  const machine = try Graph.Machine
+  const shelf = try PhotoGraphShelf
+  if (!Graph.canAskMemory(try machine.get())) return false
+  shelf.setQuestion(trimmed)
+  return try contained(machine.send({ type: "askMemory" }), "asking Photo Graph memory")
+}
+
+/** Build an Apple Maps deep link for a memory record with coordinates or a place name. */
+export function appleMapsUrlForRecord(record: PhotoGraphRecord): string | null {
+  const label = (record.placeName ?? record.title).trim()
+  if (record.latitude !== null && record.longitude !== null) {
+    const query = label !== "" ? `&q=${encodeURIComponent(label)}` : ""
+    return `https://maps.apple.com/?ll=${record.latitude},${record.longitude}${query}`
+  }
+  if (record.placeName !== null && record.placeName.trim() !== "") {
+    return `https://maps.apple.com/?q=${encodeURIComponent(record.placeName.trim())}`
+  }
+  return null
+}
+
+/** Filter Photo Graph records by the verified machine's selected category and optional keyword search. */
+export function filterPhotoGraphRecords(
+  records: readonly PhotoGraphRecord[],
+  category: MemoryFilter,
+  query = "",
+): readonly PhotoGraphRecord[] {
+  const byCategory = category === "AllMemories"
+    ? records
+    : category === "Places"
+      ? records.filter(isPlaceRecord)
+      : category === "Deadlines"
+        ? records.filter(isDeadlineRecord)
+        : category === "Receipts"
+          ? records.filter((r) => r.kind === "receipt")
+          : records.filter((r) => r.source === "safari_page" || r.source === "safariPage")
+  const needle = query.trim().toLowerCase()
+  if (needle === "") return byCategory
+  return byCategory.filter((record) => {
+    const haystack = [
+      record.title,
+      record.summary,
+      record.placeName ?? "",
+      record.merchant ?? "",
+      record.amountText ?? "",
+      record.rawText ?? "",
+      record.url ?? "",
+    ].join(" ").toLowerCase()
+    return haystack.includes(needle)
+  })
+}
+
+/** Photo Graph state machine, reactive shelf, live event watchers, and host binder for the Photos area. */
+export const memoryGraph = together(
+  shelfLayer,
+  reacting(Graph, { carry }),
+  bindOnStart,
+  watchScanProgress,
+  watchMemoryChanged,
+)

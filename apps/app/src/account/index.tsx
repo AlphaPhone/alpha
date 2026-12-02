@@ -3,7 +3,7 @@ import { AuthMark, Button, cn, Dialog, DialogContent, DialogTitle, Input, Sheet,
 import { ChevronDown, RotateCw, Ticket } from "lucide-react";
 import { normalizeSubscriptionCode, type SnapshotSubscription } from "@elizaos/cloud";
 import { Effect, Exit, Layer } from "effect";
-import { type ReactNode, useCallback, useRef, useState, useSyncExternalStore } from "react";
+import { type ComponentType, type ReactNode, useCallback, useRef, useState, useSyncExternalStore } from "react";
 import type * as Billing from "../../gen/app__account__billing.effect.vibe";
 import { useMachine as useCodes } from "../../gen/app__account__codes.react.ts";
 import { useMachine as useBilling } from "../../gen/app__account__billing.react.ts";
@@ -12,16 +12,10 @@ import { useMachine } from "../../gen/app__shell__layers.react.ts";
 import { type Layers, listed, top } from "../../gen/app__shell__layers.ts";
 import { useMachine as useShell } from "../../gen/app__shell.react.ts";
 import { showing } from "../../gen/app__shell.ts";
-import {
-  AI_MODE_KEY,
-  type AiMode,
-  LLM_MODE_KEY,
-  parseAiMode,
-  readStoredLlmMode,
-  subscribeSharedPreferences,
-} from "../platform/index.vibe";
+import { isIOS } from "../platform/index.vibe";
 import { area, type Alpha, type Area, type Resident, type Shown, useStore } from "../runtime/ui.tsx";
 import { AccountPanel } from "./AccountPanel.tsx";
+import { useIosLiveAiSummary } from "./ProviderView.tsx";
 import { accountMachines, sheetMachines, usesSheetCommerce } from "./account.vibe";
 import { type checkout, choosePurchase, recheckPlan, tierOf } from "./billing.vibe";
 import { checkCodePlan, type codes, readReferral, referralCode, submitCode } from "./codes.vibe";
@@ -255,83 +249,33 @@ function profileStoreFor(alpha: Alpha): ProfileStore {
   return held;
 }
 
-interface AiModeStore {
-  readonly subscribe: (listener: () => void) => () => void;
-  readonly snapshot: () => AiMode | undefined;
-}
-
-const aiModeStores = new WeakMap<Alpha, AiModeStore>();
-
-function aiModeStoreFor(alpha: Alpha): AiModeStore {
-  let held = aiModeStores.get(alpha);
-  if (held !== undefined) return held;
-  const listeners = new Set<() => void>();
-  let current: AiMode | undefined;
-  let hydrated = false;
-  let stopPrefs: (() => void) | undefined;
-
-  const notify = () => {
-    for (const listener of listeners) listener();
-  };
-
-  const syncMode = alpha.runtime.runSyncExit(readStoredLlmMode());
-  if (Exit.isSuccess(syncMode)) {
-    current = syncMode.value;
-    hydrated = true;
-  }
-
-  held = {
-    subscribe: (listener) => {
-      listeners.add(listener);
-      if (!hydrated) {
-        hydrated = true;
-        void alpha.runtime.runPromise(readStoredLlmMode()).then((mode) => {
-          if (mode !== current) {
-            current = mode;
-            notify();
-          }
-        }, () => undefined);
-      }
-      if (stopPrefs === undefined) {
-        stopPrefs = subscribeSharedPreferences((change) => {
-          if (change.key !== LLM_MODE_KEY && change.key !== AI_MODE_KEY) return;
-          const next = parseAiMode(change.value);
-          if (next !== current) {
-            current = next;
-            notify();
-          }
-        });
-      }
-      return () => {
-        listeners.delete(listener);
-        if (listeners.size === 0) {
-          stopPrefs?.();
-          stopPrefs = undefined;
-        }
-      };
-    },
-    snapshot: () => current,
-  };
-  aiModeStores.set(alpha, held);
-  return held;
-}
-
 /** The verified account shown below the Account row in Settings. */
 export function AccountStatus({ alpha }: { alpha: Alpha }) {
-  const shelf = profileStoreFor(alpha);
-  const modeStore = aiModeStoreFor(alpha);
-  const current = useStore(shelf);
-  const aiMode = useStore(modeStore);
+  const current = useStore(profileStoreFor(alpha));
+  const iosSummary = useIosLiveAiSummary(false);
+  const onIOS = isIOS();
+
+  if (onIOS) {
+    if (current.tag === "Read") {
+      return <StatusDot status="ok" label={current.contact || "Signed in"} showLabel
+        className="flex gap-3 text-caption leading-normal text-muted-foreground [&_circle]:fill-current [&_circle]:stroke-none [&_svg]:size-2 [&_svg]:text-status-ok" />;
+    }
+    if (iosSummary !== undefined) {
+      return <StatusDot status="ok" label={iosSummary.shortLabel} showLabel
+        className="flex gap-3 text-caption leading-normal text-muted-foreground [&_circle]:fill-current [&_circle]:stroke-none [&_svg]:size-2 [&_svg]:text-status-ok" />;
+    }
+    if (current.tag === "Reading") return null;
+    const label = current.tag === "SignInRequired" ? "Signed out" : "Account unavailable";
+    return <StatusDot status="off" label={label} showLabel
+      className="flex gap-3 text-caption leading-normal text-muted-foreground [&_circle]:fill-current [&_circle]:stroke-none [&_svg]:size-2 [&_svg]:text-current" />;
+  }
   if (current.tag === "Reading") return null;
-  const localActive = current.tag === "SignInRequired" && aiMode === "local";
-  const ok = current.tag === "Read" || localActive;
+  const ok = current.tag === "Read";
   const label = current.tag === "Read"
     ? current.contact || "Signed in"
-    : localActive
-      ? "On-device AI"
-      : current.tag === "SignInRequired"
-        ? "Signed out"
-        : "Account unavailable";
+    : current.tag === "SignInRequired"
+      ? "Signed out"
+      : "Account unavailable";
   return <StatusDot status={ok ? "ok" : "off"} label={label} showLabel
     className={cn("flex gap-3 text-caption leading-normal text-muted-foreground [&_circle]:fill-current [&_circle]:stroke-none [&_svg]:size-2 [&_svg]:text-current", ok && "[&_svg]:text-status-ok")} />;
 }
@@ -346,9 +290,9 @@ function BrowserAccount({ open, reading, inbox, retry, close }: { open: boolean;
       const document = node.ownerDocument;
       const page = document.querySelector("[data-alpha-shell-page]");
       const active = document.activeElement;
-      const connectCloud = '[data-focus-key="inbox-connect-cloud"]';
-      openerRef.current = inbox && active?.matches(`${connectCloud}, input[type=search]`) && page?.contains(active) ? active
-        : page?.querySelector(inbox ? connectCloud : 'button[data-settings-row="account"]') ?? null;
+      const signIn = '[data-focus-key="inbox-signedOut"]';
+      openerRef.current = inbox && active?.matches(`${signIn}, input[type=search]`) && page?.contains(active) ? active
+        : page?.querySelector(inbox ? signIn : 'button[data-settings-row="account"]') ?? null;
     }
     setHost(node);
   }, [inbox]);
@@ -455,7 +399,12 @@ function AccountSheetFrame({ open, onClose, children }: { open: boolean; onClose
       <SheetContent
         title="Account"
         closeLabel="Close Account"
-        className="max-w-105 gap-2.5 bg-background px-6.5 pt-9 pb-[max(--spacing(7),var(--alpha-safe-bottom))] text-foreground [&>div:first-child>h2]:flex [&>div:first-child>h2]:min-h-12 [&>div:first-child>h2]:items-center [&>div:first-child>h2]:text-title"
+        className={cn(
+          "max-w-105 gap-2.5 bg-background text-foreground [&>div:first-child>h2]:flex [&>div:first-child>h2]:items-center [&>div:first-child>h2]:text-title",
+          isIOS()
+            ? "max-h-[min(84dvh,calc(var(--alpha-viewport-height,100dvh)_-_var(--alpha-safe-top)_-_--spacing(31)))] px-6 pt-7 pb-[max(--spacing(5),var(--alpha-safe-bottom))] [&>div:first-child>h2]:min-h-10"
+            : "px-6.5 pt-9 pb-[max(--spacing(7),var(--alpha-safe-bottom))] [&>div:first-child>h2]:min-h-12",
+        )}
         actions={<Button variant="secondary" className="mt-2 rounded-lg" onClick={onClose}>Done</Button>}
       >
         {children}
@@ -466,7 +415,7 @@ function AccountSheetFrame({ open, onClose, children }: { open: boolean; onClose
 
 type SheetCommerce = Shown<Resident | CheckoutRuntime | CodeRuntime | PlanRuntime>["runtime"];
 
-function AccountSheetBody({ runtime, alpha, commerce, open, onClose }: Shown<Resident> & { commerce?: SheetCommerce; open: boolean; onClose: () => void }) {
+function AccountSheetBody({ runtime, alpha, commerce, panel, open, onClose }: Shown<Resident> & { commerce?: SheetCommerce; panel?: AccountRuntime; open: boolean; onClose: () => void }) {
   const profile = profileStoreFor(alpha);
   const { state: settings } = useSettings(runtime);
   const { state: shell } = useShell(runtime);
@@ -478,7 +427,9 @@ function AccountSheetBody({ runtime, alpha, commerce, open, onClose }: Shown<Res
   }
   return (
     <AccountSheetFrame open={open} onClose={onClose}>
-      <AccountDetails profile={shown} />
+      {shown.tag === "SignInRequired" && panel
+        ? <ShelvedPanel runtime={panel} shelf={profile} />
+        : <AccountDetails profile={shown} />}
       {settingsAccount && commerce && shown.tag === "Read" ? <>
         {shown.purchase === "Matches" ? <PurchaseStatus runtime={commerce} /> : null}
         <Plans runtime={commerce} shelf={profile}
@@ -491,16 +442,25 @@ function AccountSheetBody({ runtime, alpha, commerce, open, onClose }: Shown<Res
   );
 }
 
-function AccountSheet({ runtime, alpha, commerce }: Shown<Resident> & { commerce?: SheetCommerce }) {
+function AccountSheet({ runtime, alpha, commerce, panel }: Shown<Resident> & { commerce?: SheetCommerce; panel?: AccountRuntime }) {
   const { state: open, can, send } = useMachine(runtime, accountAt);
   if (open === undefined) return null;
   const close = { type: "closeLayer", id: accountLayer } as const;
-  return <AccountSheetBody runtime={runtime} alpha={alpha} commerce={commerce} open={open} onClose={() => { if (can(close)) void send(close); }} />;
+  return <AccountSheetBody runtime={runtime} alpha={alpha} commerce={commerce} panel={panel} open={open} onClose={() => { if (can(close)) void send(close); }} />;
 }
 
 const sheetAccount = area(sheetMachines, ({ alpha, runtime }) => <AccountSheet alpha={alpha} runtime={runtime} commerce={runtime} />);
 
 const profileAccount = area(Layer.unwrap(Effect.map(profileShelf, (shelf) => profileLive(shelf))), AccountSheet);
+
+/** Account over Inbox, whose signed-out owner signs in on the full panel, its runtime made with the sheet's. */
+function profileAccountOpen(alpha: Alpha): ComponentType {
+  const runtime = profileAccount.runtime(alpha);
+  const panel = accountAreaFor(alpha).runtime(alpha);
+  return function AccountOverInbox() {
+    return <AccountSheet runtime={runtime} alpha={alpha} panel={panel} />;
+  };
+}
 
 function hasSheetCommerce(alpha: Alpha) {
   return usesSheetCommerce((place) => alpha.slot(place) != null);
@@ -509,14 +469,14 @@ function hasSheetCommerce(alpha: Alpha) {
 /** Account above Inbox or Settings, sharing the active Settings surface's checkout owner. */
 export default {
   open(alpha, place) {
-    return (hasSheetCommerce(alpha) ? sheetAccount : profileAccount).open(alpha, place);
+    return hasSheetCommerce(alpha) ? sheetAccount.open(alpha, place) : profileAccountOpen(alpha);
   },
 } satisfies Area;
 
 /** The full Account panel, over the profile the store holds now. */
 function ShelvedPanel({ runtime, shelf }: { runtime: AccountRuntime; shelf: ProfileStore }) {
   const profile = useStore(shelf);
-  return <AccountPanel runtime={runtime} profile={profile} onRefresh={shelf.refresh} />;
+  return <AccountPanel runtime={runtime} profile={profile} />;
 }
 
 const accountAreaMap = new WeakMap<Alpha, ReturnType<typeof area<Layer.Success<typeof accountMachines>, never>>>();

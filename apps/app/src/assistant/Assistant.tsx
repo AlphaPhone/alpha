@@ -55,7 +55,7 @@ import { AttachmentPicker, choosePickerRow, clearPickerChoice, importPickerFiles
 import { askComms, checkAgain, damagedCopyKept, draftCardOf, freedom, holdAndSend, itWasSent, keepBoth, openChatSearch, openDockSheet, restTyping, startAndSend } from "./assistant.vibe";
 import { contactChatActionsId } from "./contact-chat-id.ts";
 import { acceptedFiles, acceptedPhotos, attachmentAuthority, pictureOf, previewFile, removeContactFile, removeFile, retireTranscript, sameBinding } from "./attachments.vibe";
-import { chip, type MessageActions, useHistorySheets, useSeen } from "./history.tsx";
+import { chip, HistorySheets, type MessageActions, useSeen } from "./history.tsx";
 import { ChatScrim, DragStrip, useSheetFollow } from "./follow.tsx";
 import { type Attached, type Board, type Line, type Seen, Talk } from "./talk.vibe";
 import { back, LiveTranscript } from "./transcript.tsx";
@@ -63,6 +63,7 @@ import { CommsTarget, type CommsTargetServices } from "../comms/ui.tsx";
 import { CommsBriefing, commsViewOf } from "../comms/index.vibe";
 import { wordsOf } from "./words.ts";
 import { type DictationKeyboard, useTalkKeyboard } from "../voice/useTalkKeyboard.ts";
+import { From } from "../runtime/index.vibe";
 
 export interface AssistantProps {
   runtime: ManagedRuntime.ManagedRuntime<ConversationMachine | AttachmentMachine | ChatsMachine | ComposerMachine | SearchMachine | ReplyMachine | DockMachine | ShellMachine | CanvasMachine | CommsMachine | ContactMachine | CommsTargetServices | CommsBriefing | Talk | MailQuestions | MessagingBridge | LayersMachine | MediaReview | Documents | AttachmentPicker | Agent | Device | KeyValueStore.KeyValueStore | NoteStore | NotesMachine | Backs | InboxMachine | DraftsMachine | Letters | Mail, unknown>;
@@ -449,7 +450,7 @@ export function Assistant({ runtime, messageActions, speech, canReadAloud = fals
     if (origin?.tag !== "ContactDock") returnChatFocus();
     else if (origin.route === searchRoute) document.getElementById(contactChatActionsId(origin.route, origin.person))?.focus();
   };
-  const history = useHistorySheets(chats, search, seen, free, beginSearch, returnSearchFocus);
+  const searchHistory = beginSearch !== undefined && search.can({ type: "openSearch" }) ? beginSearch : undefined;
   const subject = onComms ? comms.state?.key : undefined;
   const priorStage = comms.state?.stage.at(-1);
   const returnTo = priorStage === undefined ? undefined : commsViewOf(priorStage.app);
@@ -460,7 +461,7 @@ export function Assistant({ runtime, messageActions, speech, canReadAloud = fals
   const { send: sendComposer } = composer;
   const type = useCallback((text: string) => {
     if (subject !== undefined) {
-      void sendComms({ type: "requestTyped", about: subject, request: text }, "Owner");
+      void sendComms({ type: "requestTyped", about: subject, request: text }, From.owner);
       return;
     }
     board.type(text);
@@ -636,7 +637,7 @@ export function Assistant({ runtime, messageActions, speech, canReadAloud = fals
             if (next instanceof Element && (event.currentTarget.contains(next) || next.closest("[role='menu'], [role='dialog'], [role='alertdialog']"))) return;
             void runtime.runPromise(restTyping);
           } : undefined,
-          onSearch: history.search,
+          onSearch: searchHistory,
           onRemoveAttachment: onComms ? contactDraft === undefined || inFlight(talking.turn) ? undefined : (id) => {
             void runtime.runPromise(removeContactFile(contactDraft.target, id));
           } : (id) => removeAttachmentById(id, runtime, composer, mail),
@@ -645,7 +646,7 @@ export function Assistant({ runtime, messageActions, speech, canReadAloud = fals
         }}
       />}
       <MailReviewDialogs open={!onComms && open} review={reviewed} attach={attachMail} dismiss={dismissMail} />
-      {history.sheets}
+      <HistorySheets chats={chats} search={search} seen={seen} free={free} returnSearchFocus={returnSearchFocus} />
     </>
   );
 }

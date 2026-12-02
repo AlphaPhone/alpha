@@ -32,6 +32,7 @@ import type { TrashFacts } from "./trashFacts.vibe";
 import { Scan } from "./Scan.tsx";
 import { fileRowHeld, selectListedFile } from "./files.vibe";
 import { type scan, startScan } from "./scan.vibe";
+import { From } from "../runtime/index.vibe";
 
 export interface FilesProps {
   /** Provides Files and its Trash, `files` of files.vibe, the numbers of the phone's storage and Alpha's time. */
@@ -154,7 +155,7 @@ interface ListingProps {
 /** What a folder or category lists, re-rendered only when the listing, the marks or the machine change, never for a draft or a dialog of Files. */
 const Listing = memo(function Listing({ runtime, state, sorted, marks, selecting, day, can, send, hold }: ListingProps) {
   const owner = <E extends Parameters<typeof can>[0]>(event: E) => can(event, "Owner");
-  const tell = <E extends Parameters<typeof send>[0]>(event: E) => void send(event, "Owner");
+  const tell = <E extends Parameters<typeof send>[0]>(event: E) => void send(event, From.owner);
   const grid = state.layout === "Grid";
   const today = new Date(day);
   const showFolder = state.inCategory && state.category !== "Download";
@@ -228,7 +229,7 @@ export function Files({ runtime, alpha }: FilesProps) {
   if (cause) return <div className={frame}>{header("Files")}<Alert variant="destructive" className="m-4">Couldn't open Files</Alert></div>;
   if (!state) return <section aria-label="Files" aria-busy className={frame}>{header("Files")}</section>;
   const owner = <E extends Parameters<typeof can>[0]>(event: E) => can(event, "Owner");
-  const tell = <E extends Parameters<typeof send>[0]>(event: E) => void send(event, "Owner");
+  const tell = <E extends Parameters<typeof send>[0]>(event: E) => void send(event, From.owner);
   const shown = browse(state);
   const label = (handle: number) => labelOf(runtime, handle);
   if (shown === "Closed") return <section aria-label="Files" className={frame}>{header("Files")}</section>;
@@ -305,7 +306,7 @@ export function Files({ runtime, alpha }: FilesProps) {
               <MenuTrigger asChild><Button variant="ghost" size="icon" aria-label={atTop ? "Files tools" : "Files options"} className={atTop ? "size-11! min-w-11!" : undefined}><Ellipsis /></Button></MenuTrigger>
               <MenuContent {...(atTop ? { className: "w-max min-w-0" } : { sideOffset: 44, alignOffset: 4, className: optionsPanel })}>
                 {canScan && <MenuItem className={topRow} onSelect={() => void runtime.runPromise(startScan())}>Scan document</MenuItem>}
-                {canPick && <MenuItem className={topRow} onSelect={() => void recent.send(pickFile, "Owner")}>Open and remember a file</MenuItem>}
+                {canPick && <MenuItem className={topRow} onSelect={() => void recent.send(pickFile, From.owner)}>Open and remember a file</MenuItem>}
                 {makeFolder && <MenuItem className={atTop ? topRow : optionRow} onSelect={newFolder}>{!atTop && <Plus />}New folder</MenuItem>}
                 {!atTop && owner(changeLayout) && <MenuItem className={optionRow} onSelect={() => tell(changeLayout)}>{grid ? <Rows /> : <LayoutGrid />}{grid ? "List view" : "Grid view"}</MenuItem>}
                 {!atTop && sorts.map(([order, reversed, name, Icon]) => owner({ type: "sortBy", order }) && (
@@ -334,7 +335,7 @@ export function Files({ runtime, alpha }: FilesProps) {
           </nav>
         )}
         {filtering && showFilter && <FilterForm key={draft.from} draft={draft} search={(wanted) => tell({ type: "searchFor", wanted })} close={() => setFiltering(false)} />}
-        <div className={cn("min-h-0 flex-1 touch-pan-y overflow-y-auto px-2", selecting ? "pb-[calc(--spacing(24)+max(var(--alpha-dock-overlap,5.75rem),var(--alpha-safe-bottom,0px)))]" : dockClearance)}>
+        <div className={cn("min-h-0 flex-1 touch-pan-y overflow-y-auto px-2", selecting ? "pb-[calc(--spacing(24)+max(var(--alpha-dock-overlap,5.75rem),var(--alpha-safe-bottom,env(safe-area-inset-bottom,0px))))] scroll-pb-[calc(--spacing(24)+max(var(--alpha-dock-overlap,5.75rem),var(--alpha-safe-bottom,env(safe-area-inset-bottom,0px))))]" : dockClearance)}>
           <div className="mb-2 flex flex-col gap-2 empty:hidden">
             {state.missing && <Alert variant="warn">Folder removed</Alert>}
             {(ended === "Refused" || ended === "Unknown") && <Alert variant="warn">{ended === "Unknown" ? `Couldn't confirm ${changeWords[change.work]}` : `Couldn't ${changeWords[change.work]}`}</Alert>}

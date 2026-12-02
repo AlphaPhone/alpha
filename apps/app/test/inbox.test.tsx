@@ -28,6 +28,7 @@ import { Cloud } from "../src/platform/cloud.vibe";
 import { untimed } from "../src/runtime/reactor.vibe";
 import { type InboxNoticeScene, letter } from "./fakes/inbox.ts";
 import { type Scene, scene } from "./fakes/scene.ts";
+import * as From from "../src/runtime/senders.auth.vibe";
 
 underAct();
 afterEach(closeAll);
@@ -98,7 +99,7 @@ const sibling = (snippet: string) => drawn(() => {
 });
 const search = (text: string) => fill("Search mail", text).then(() => document.querySelector("form[role=search]")?.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })));
 const inboxMounts = only("home", "view:Inbox", "view:Browser", "view:Settings", "assistant", "notice");
-const inboxAccountMounts = [...inboxMounts, { at: "overlay", load: () => import("../src/account/index.tsx") } as const];
+const inboxAccountMounts = [...inboxMounts, ...only("settings/account"), { at: "overlay", load: () => import("../src/account/index.tsx") } as const];
 
 async function homeIsReady(alpha: Alpha) {
   await afterDraw(async () => {
@@ -530,9 +531,11 @@ describe.each([["a browser", false], ["a phone", true]])("in %s", (_where, phone
   });
 });
 
-it(`Open and close Cloud sign-in without leaving Inbox (spec/app/inbox/index.md, "Story: Connect Gmail and keep to its grant")`, async () => {
+it(`Open and close Cloud sign-in without leaving Inbox, with the AI kept on the phone (spec/app/inbox/index.md, "Story: Connect Gmail and keep to its grant"; spec/app/account/provider.md, "Story: See where my requests go")`, async () => {
   const world = scene();
   world.signedIn = false;
+  localStorage.setItem("alpha.llmMode", "local");
+  onTestFinished(() => localStorage.removeItem("alpha.llmMode"));
   const { alpha } = await open(world, inboxAccountMounts);
   await openInboxFromHome(alpha);
   await until(alpha, alpha.runtime, Shell, (s) => showing(s, "Inbox"));
@@ -541,13 +544,15 @@ it(`Open and close Cloud sign-in without leaving Inbox (spec/app/inbox/index.md,
   const searchField = () => document.querySelector<HTMLInputElement>('input[aria-label="Search mail"]');
   const ready = () => vi.waitFor(() => expect(sheet()?.textContent).toContain("Unavailable"));
 
+  // spec/app/inbox/index.md, "The owner can be signed out, have no account connected, have several to choose from, lack read access, be asked to reconnect Gmail, and a check can be asked again before the last answers": signed out with the AI on the phone, the list says mail needs the Alpha account and offers one Sign in.
   expect(sheet()).toBeNull();
-  await drawn(() => button("Connect Eliza Cloud")?.focus());
-  await press("Connect Eliza Cloud");
+  expect([told().includes("Sign in to Alpha"), told().includes("language model can stay on this phone"), told().includes("Connect Eliza Cloud")]).toEqual([true, true, false]);
+  await drawn(() => button("Sign in")?.focus());
+  await press("Sign in");
   await ready();
   await pressOnTop("Back");
   await until(alpha, alpha.runtime, Layers.Machine, (s) => !Layers.listed(s, "account"));
-  await vi.waitFor(() => expect(document.activeElement).toBe(button("Connect Eliza Cloud")));
+  await vi.waitFor(() => expect(document.activeElement).toBe(button("Sign in")));
 
   await press("Search email");
   await search("standup");
@@ -564,6 +569,14 @@ it(`Open and close Cloud sign-in without leaving Inbox (spec/app/inbox/index.md,
   await until(alpha, alpha.runtime, Shell, (s) => showing(s, "Inbox") && s.route !== visit.route);
   await drawn(() => alpha.runtime.runPromise(openInboxAccount(visit.route)));
   expect(sheet()).toBeNull();
+
+  // spec/app/inbox/index.md, "Mail is read only while signed in, for a selected account whose grant allows reading, and not once Google refused it as withdrawn"; spec/agent/index.md, "In local mode a text turn is answered on the phone or not at all": once signed in, Inbox reads the mail and the AI stays on the phone.
+  world.signedIn = true;
+  await hardware("home");
+  await openInboxFromHome(alpha);
+  await until(alpha, inbox.runtime(alpha), List, (s) => s.signedIn && s.list.status === "Loaded" && s.pages >= 1);
+  await afterDraw(() => expect(rows().length).toBeGreaterThan(0));
+  expect([Boolean(button("Sign in")), localStorage.getItem("alpha.llmMode")]).toEqual([false, "local"]);
 });
 
 it("Connect Gmail and keep to its grant (spec/app/inbox/index.md, \"Story: Connect Gmail and keep to its grant\")", async () => {
@@ -586,10 +599,20 @@ it("Connect Gmail and keep to its grant (spec/app/inbox/index.md, \"Story: Conne
   await press("Search email");
   await search("standup");
   await until(alpha, alpha.runtime, Layers.Machine, (s) => Layers.top(s).id === "account");
-  await vi.waitFor(() => expect(document.querySelector('[role="dialog"]')?.textContent).toContain("Sign-in required"));
-  expect(showing(await alpha.runtime.runPromise(Shell.use((shell) => shell.get())), "Inbox")).toBe(true);
+  // spec/app/account/session.md, "Alpha asks for a sign-in only when the phone has said none is saved and neither the owner's own key nor on-device AI is in use": on the phone, Account over Inbox offers the sign-in mail needs.
+  await vi.waitFor(() => expect(document.querySelector('[role="dialog"]')?.textContent).toContain("Mail, Calendar and Slack need an account."));
+  expect([showing(await alpha.runtime.runPromise(Shell.use((shell) => shell.get())), "Inbox"), [...document.querySelectorAll('[role="dialog"] button')].some((one) => one.textContent === "Sign in")])
+    .toEqual([true, true]);
+  await drawn(() => [...document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')].find((one) => one.textContent === "Sign in")?.click());
+  await vi.waitFor(() => expect(document.querySelector('[role="dialog"]')?.textContent).toContain("Send code"));
   expect(world.mailLease.asked).toBe(0);
+
+  // spec/app/inbox/index.md, "Opening Inbox, and every change to Google access, checks the accounts again, even while a check is out": signed in from Account above Inbox, Done brings the owner back to an Inbox that checks again in place.
   world.signedIn = true;
+  await pressOnTop("Done");
+  await until(alpha, alpha.runtime, Layers.Machine, (s) => !Layers.listed(s, "account"));
+  await until(alpha, runtime, List, (s) => s.signedIn && s.accounts.status === "Failed");
+  expect([document.querySelector<HTMLInputElement>('input[aria-label="Search mail"]')?.value, told().includes("Sign in to Alpha")]).toEqual(["standup", false]);
   await hardware("home");
 
   // spec/app/inbox/index.md, "The answer names the connected accounts, their credentials and grants; the account chosen stays selected while it is connected, else the one account that may be read, else none and the owner chooses": a failed check changes nothing, and with nothing listed the list says mail could not be read and offers to check again
@@ -632,22 +655,22 @@ it("Connect Gmail and keep to its grant (spec/app/inbox/index.md, \"Story: Conne
   }
   const after = await runtime.runPromise(List.use((list) => list.get()));
   const words = await alpha.runtime.runPromise(Letters.use((letters) => Effect.sync(() => letters.words(9))));
-  expect([after.signedIn, after.connected, after.selected, after.revision, await generation(), words, told().includes("Connect Eliza Cloud")])
-    .toEqual([true, before.connected, before.selected, before.revision, kept, draft, true]);
+  expect([after.signedIn, after.connected, after.selected, after.revision, await generation(), words, told().includes("Reconnect Gmail on this phone"), told().includes("Sign in to Alpha")])
+    .toEqual([true, before.connected, before.selected, before.revision, kept, draft, true, false]);
 
   // spec/app/platform/index.md, "The owner's tap on a mail sign-in control starts the phone's one more sign-in for mail where the phone wants it, then reads again once": the owner cancels that sign-in, and Inbox stays as it was, reading nothing and opening nothing.
   world.mailLease.answer = "Cancels";
   const heldBack = world.mailLease.heldBack;
-  await press("Connect Eliza Cloud");
+  await press("Reconnect Gmail");
   await vi.waitFor(() => expect(world.mailLease.asked).toBe(1));
   await drawn(() => {});
   const cancelled = await runtime.runPromise(List.use((list) => list.get()));
-  expect([world.mailLease.held, world.mailLease.heldBack, cancelled.accounts.ticket, showing(await alpha.runtime.runPromise(Shell.use((shell) => shell.get())), "Settings"), told().includes("Connect Eliza Cloud")])
+  expect([world.mailLease.held, world.mailLease.heldBack, cancelled.accounts.ticket, showing(await alpha.runtime.runPromise(Shell.use((shell) => shell.get())), "Settings"), told().includes("Reconnect Gmail on this phone")])
     .toEqual([false, heldBack, after.accounts.ticket, false, true]);
 
   // spec/app/platform/index.md, "The owner's tap on a mail sign-in control starts the phone's one more sign-in for mail where the phone wants it, then reads again once"; spec/app/inbox/index.md, "The answer names the connected accounts, their credentials and grants; the account chosen stays selected while it is connected, else the one account that may be read, else none and the owner chooses": the owner signs in for mail, and Inbox checks the accounts again, once, with the lease, which ends the wait.
   world.mailLease.answer = "SignsIn";
-  await press("Connect Eliza Cloud");
+  await press("Reconnect Gmail");
   await until(alpha, runtime, List, (s) => s.failure === "Fine" && s.accounts.status === "Loaded" && s.connected.length === 1);
   const signedIn = await runtime.runPromise(List.use((list) => list.get()));
   expect([world.mailLease.held, world.mailLease.asked, world.mailLease.heldBack, signedIn.accounts.ticket, signedIn.signedIn, await generation()])
@@ -685,7 +708,7 @@ it("Connect Gmail and keep to its grant (spec/app/inbox/index.md, \"Story: Conne
   await hardware("home");
   await openInboxFromHome(alpha);
   await until(alpha, runtime, List, (s) => s.failure === "LeaseNeeded");
-  expect([rows(), Boolean(button("Reconnect Gmail")), told().includes("Connect Eliza Cloud")]).toEqual([shown, true, false]);
+  expect([rows(), Boolean(button("Reconnect Gmail")), told().includes("needs one more Google sign-in"), told().includes("Sign in to Alpha")]).toEqual([shown, true, true, false]);
 
   // spec/app/inbox/message.md, "Only the newest read's answer is shown, while its account may still be read; a read that fails says why": a message the phone cannot read for want of the lease closes, back to the list and its Reconnect, never a Retry that cannot work.
   await row(shown[0] ?? "");
@@ -703,7 +726,7 @@ it("Connect Gmail and keep to its grant (spec/app/inbox/index.md, \"Story: Conne
   await hardware("home");
   await openInboxFromHome(alpha);
   await until(alpha, runtime, List, (s) => !s.signedIn);
-  expect([rows(), Boolean(button("Connect Eliza Cloud"))]).toEqual([[], true]);
+  expect([rows(), Boolean(button("Sign in"))]).toEqual([[], true]);
 });
 
 it("Send a draft I reviewed (spec/app/inbox/sending.md, \"Story: Send a draft I reviewed\"; spec/app/inbox/drafts.md, \"Story: Write a message\"; spec/app/inbox/drafts.md, \"Story: Set a draft aside or discard it\"; spec/app/inbox/adding.md, \"Story: Add files and people to my draft\"; spec/app/inbox/suggestion.md, \"Story: Review what is offered into my email\"; spec/app/inbox/sending.md, \"Story: Save my draft to Gmail, or delete it there, knowingly\"; spec/app/inbox/drafts.md, \"Story: Find out whether a send went\")", async () => {
@@ -1268,7 +1291,7 @@ it(`Persists a suggestion inserted into a shelved draft across restart (spec/app
     const state = yield* (yield* Writing).get();
     const letter = letterNamed(state, shelvedId);
     const text = (yield* Offers).add("Appended from Alpha.", undefined);
-    return Exit.isSuccess(yield* Effect.exit((yield* Offering).send({ type: "suggest", text, draft: shelvedId, revision: letter.revision }, "Agent")));
+    return Exit.isSuccess(yield* Effect.exit((yield* Offering).send({ type: "suggest", text, draft: shelvedId, revision: letter.revision }, From.agent)));
   }));
   expect(offered).toBe(true);
   await press("Review email suggestion");
@@ -1372,8 +1395,8 @@ it(`Delivers draft HandOver, Ended, and Cleanup transitions in FIFO order withou
     const changes = yield* Changes;
     const mailbox = yield* (yield* List).get();
     const access = accessOf(mailbox, beforeStop.letter.account);
-    yield* changes.send({ type: "confirm", revision: beforeStop.letter.revision, access, now: untimed }, "Owner");
-    yield* changes.send({ type: "outdated", revision: beforeStop.letter.revision + 1 }, "World");
+    yield* changes.send({ type: "confirm", revision: beforeStop.letter.revision, access, now: untimed }, From.owner);
+    yield* changes.send({ type: "outdated", revision: beforeStop.letter.revision + 1 }, From.world);
   }));
   await until(alpha, runtime, Writing, (s) => s.write.ticket >= beforeStop.write.ticket + 2 && !s.pending && s.write.status === "Loaded");
   const afterStop = await runtime.runPromise(Effect.flatMap(Writing, (m) => m.get()));
@@ -1413,8 +1436,8 @@ it(`Delivers draft HandOver, Ended, and Cleanup transitions in FIFO order withou
       const changes = yield* Changes;
       const mailbox = yield* (yield* List).get();
       const access = accessOf(mailbox, shelvedLetter.account);
-      yield* changes.send({ type: "prepare", kind: "Send", access, letter: shelvedLetter, kept: true, again: false }, "Owner");
-      yield* changes.send({ type: "confirm", revision: shelvedLetter.revision, access, now: untimed }, "Owner");
+      yield* changes.send({ type: "prepare", kind: "Send", access, letter: shelvedLetter, kept: true, again: false }, From.owner);
+      yield* changes.send({ type: "confirm", revision: shelvedLetter.revision, access, now: untimed }, From.owner);
     }));
     await until(alpha, runtime, Changes, (s) => s.draft === shelvedId && s.attempt.outcome === "Sent");
     await until(alpha, runtime, Writing, (s) => letterNamed(s, shelvedId).sending !== 0);
@@ -1424,9 +1447,9 @@ it(`Delivers draft HandOver, Ended, and Cleanup transitions in FIFO order withou
       const changes = yield* Changes;
       const mailbox = yield* (yield* List).get();
       const access = accessOf(mailbox, openDraft.letter.account);
-      yield* changes.send({ type: "answered", attempt: inFlight.attempt.id, done: true, matches: true, gmail: 0 }, "World");
-      yield* changes.send({ type: "prepare", kind: "Send", access, letter: openDraft.letter, kept: true, again: false }, "Owner");
-      yield* changes.send({ type: "confirm", revision: openDraft.letter.revision, access, now: untimed }, "Owner");
+      yield* changes.send({ type: "answered", attempt: inFlight.attempt.id, done: true, matches: true, gmail: 0 }, From.world);
+      yield* changes.send({ type: "prepare", kind: "Send", access, letter: openDraft.letter, kept: true, again: false }, From.owner);
+      yield* changes.send({ type: "confirm", revision: openDraft.letter.revision, access, now: untimed }, From.owner);
     }));
 
     await until(alpha, runtime, Changes, (s) => s.draft === openDraft.letter.id && s.attempt.outcome === "Confirmed");

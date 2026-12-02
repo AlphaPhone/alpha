@@ -1,7 +1,8 @@
 name: release
+run-name: ${{ inputs.ci-run && format('Launcher {0} for CI {1}', inputs.operation, inputs.ci-run) || (github.event_name == 'push' && format('Reserve launcher version for {0}', github.sha)) || format('Launcher {0}', inputs.operation) }}
 
 # Alpha's launcher release (spec/release/index.md, `pnpm release` in apps/app). A main push queues
-# a protected build of its exact commit. The unsigned APK stays in private storage. Its version is
+# a version reservation. Successful main CI queues its versioned draft, protected build and signing. The unsigned APK stays in private storage. Its version is
 # the push run number plus 1000. The release owner reads the plan and
 # dispatches `operation: deliver` on main with the candidate's run and the plan's digest:
 # the protected `release` environment signs exactly that plan's APK with Alpha's one key, verifies it
@@ -18,10 +19,20 @@ on:
     branches: [main]
   workflow_dispatch:
     inputs:
+      ci-run:
+        description: Exact successful main push CI run for an automatic release cut
+        required: false
+        type: string
+      ci-attempt:
+        description: Exact CI attempt for the automatic release
+        required: false
+        default: '1'
+        type: string
       operation:
-        description: Prepare, deliver, publish or reconcile a qualified publication
+        description: Cut, prepare, deliver, publish or reconcile a qualified publication
         type: choice
         options:
+          - cut
           - prepare
           - deliver
           - publish
@@ -59,7 +70,7 @@ on:
         type: string
 
 concurrency:
-  group: release
+  group: ${{ (github.event_name == 'push' || inputs.operation == 'cut') && format('launcher-intake-{0}', github.run_id) || 'release' }}
   queue: max
 
 permissions:
@@ -70,20 +81,105 @@ env:
   STORAGE: https://storage.googleapis.com
 
 jobs:
-  queue-candidate:
+  reserve-version:
     if: github.event_name == 'push' && github.repository_id == '1396333361' && github.ref == 'refs/heads/main'
-    runs-on: ubuntu-latest
-    permissions:
-      actions: write
+    runs-on: ubuntu-24.04
+    permissions: {}
     steps:
-      - name: Queue the protected candidate for this main push
+      - name: Reserve the version for this main push
+        run: echo "Launcher version $((1000 + GITHUB_RUN_NUMBER)) reserved for \`$GITHUB_SHA\`." >> "$GITHUB_STEP_SUMMARY"
+
+  cut:
+    if: github.event_name == 'workflow_dispatch' && inputs.operation == 'cut' && github.repository_id == '1396333361' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    concurrency:
+      group: launcher-drafts
+      queue: max
+    outputs:
+      source: ${{ steps.register.outputs.source }}
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Register the exact versioned draft
+        id: register
         env:
           GH_TOKEN: ${{ github.token }}
+          CI_RUN: ${{ inputs.ci-run }}
+          CI_ATTEMPT: ${{ inputs.ci-attempt }}
         run: |
-          gh workflow run release.yml --repo "$GITHUB_REPOSITORY" --ref main \
-            -f operation=prepare -f candidate="$GITHUB_RUN_ID" -f attempt="$GITHUB_RUN_ATTEMPT"
+          source=$(python3 scripts/ci/app_update_producer.py launcher-register "$CI_RUN" "$CI_ATTEMPT")
+          echo "source=$source" >> "$GITHUB_OUTPUT"
+
+  resume-cut:
+    needs: cut
+    if: needs.cut.outputs.source != ''
+    runs-on: ubuntu-24.04
+    concurrency:
+      group: release
+      queue: max
+    permissions:
+      actions: write
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Resume protected work for the registered draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PUSH_RUN: ${{ fromJSON(needs.cut.outputs.source).pushRun }}
+          PUSH_ATTEMPT: ${{ fromJSON(needs.cut.outputs.source).pushAttempt }}
+        run: python3 scripts/ci/app_update_producer.py launcher-resume "$PUSH_RUN" "$PUSH_ATTEMPT"
+
+  admit-launcher:
+    if: github.event_name == 'workflow_dispatch' && github.repository_id == '1396333361' && github.ref == 'refs/heads/main' && (inputs.operation == 'prepare' || inputs.operation == 'deliver')
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: read
+      contents: write
+    outputs:
+      source: ${{ steps.admit.outputs.source }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0
+        if: inputs.operation == 'deliver'
+        with:
+          name: release-candidate-${{ inputs.candidate }}-${{ inputs.attempt }}
+          run-id: ${{ inputs.candidate }}
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/prepared
+      - name: Bind the requested launcher to its registered release source
+        id: admit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          OPERATION: ${{ inputs.operation }}
+          SOURCE_RUN: ${{ inputs.candidate }}
+          SOURCE_ATTEMPT: ${{ inputs.attempt }}
+          CI_RUN: ${{ inputs.ci-run }}
+          CI_ATTEMPT: ${{ inputs.ci-attempt }}
+        run: |
+          set -euo pipefail
+          if [[ "$OPERATION" == deliver ]]; then
+            file="$RUNNER_TEMP/prepared/unsigned-receipt.json"
+            SOURCE_RUN=$(jq -er '.pushRun | strings' "$file")
+            SOURCE_ATTEMPT=$(jq -er '.pushAttempt | strings' "$file")
+          fi
+          source=$(python3 scripts/ci/app_update_producer.py launcher-admit-build "$SOURCE_RUN" "$SOURCE_ATTEMPT" "$CI_RUN" "$CI_ATTEMPT" | jq -ce .)
+          echo "source=$source" >> "$GITHUB_OUTPUT"
 
   candidate:
+    needs: admit-launcher
+    outputs:
+      plan-sha256: ${{ steps.plan.outputs.sha256 }}
+      attempt: ${{ steps.plan.outputs.attempt }}
     if: github.event_name == 'workflow_dispatch' && github.repository_id == '1396333361' && github.ref == 'refs/heads/main' && inputs.operation == 'prepare'
     environment: release
     permissions:
@@ -97,22 +193,10 @@ jobs:
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
-      - name: Admit the successful source push and its version
-        id: source
-        env:
-          GH_TOKEN: ${{ github.token }}
-          SOURCE_RUN: ${{ inputs.candidate }}
-          SOURCE_ATTEMPT: ${{ inputs.attempt }}
-        run: |
-          set -euo pipefail
-          private="$RUNNER_TEMP/candidate"
-          mkdir -m 700 "$private"
-          cp scripts/ci/app_update_producer.py "$RUNNER_TEMP/launcher-storage.py"
-          python3 "$RUNNER_TEMP/launcher-storage.py" launcher-source "$SOURCE_RUN" "$SOURCE_ATTEMPT" > "$private/source.json"
-          jq -r '"sha=\(.sourceSha)\nversion=\(.version)"' "$private/source.json" >> "$GITHUB_OUTPUT"
+      - run: cp scripts/ci/app_update_producer.py "$RUNNER_TEMP/launcher-storage.py"
       - uses: actions/checkout@v7
         with:
-          ref: ${{ steps.source.outputs.sha }}
+          ref: ${{ fromJSON(needs.admit-launcher.outputs.source).sourceSha }}
           persist-credentials: false
       - uses: ./.github/actions/setup
         with:
@@ -146,8 +230,8 @@ jobs:
           SLACK_CLIENT_ID: ${{ vars.SLACK_CLIENT_ID }}
           TELEGRAM_API_ID: ${{ vars.TELEGRAM_API_ID }}
           TELEGRAM_API_HASH: ${{ secrets.TELEGRAM_API_HASH }}
-          ELIZAOS_VERSION_CODE: ${{ steps.source.outputs.version }}
-          SOURCE_SHA: ${{ steps.source.outputs.sha }}
+          ELIZAOS_VERSION_CODE: ${{ fromJSON(needs.admit-launcher.outputs.source).version }}
+          SOURCE_SHA: ${{ fromJSON(needs.admit-launcher.outputs.source).sourceSha }}
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
@@ -174,10 +258,11 @@ jobs:
                   raise SystemExit("The Android launcher web assets contain a Telegram registration secret.")
           PYAPK
       - name: Build the candidate, mirror it and plan its signing
+        id: plan
         working-directory: apps/app
         env:
           GH_TOKEN: ${{ github.token }}
-          ELIZAOS_VERSION_CODE: ${{ steps.source.outputs.version }}
+          ELIZAOS_VERSION_CODE: ${{ fromJSON(needs.admit-launcher.outputs.source).version }}
         run: |
           private="$RUNNER_TEMP/candidate"
           mkdir -p "$private"
@@ -185,6 +270,8 @@ jobs:
           pnpm -s release candidate --run "$private/run.json" --number "$ELIZAOS_VERSION_CODE" --attempt "$GITHUB_RUN_ATTEMPT" --apk-manifest artifacts/apk-manifest.json --upstream "$private/upstream.json"
           pnpm -s release mirror --run "$private/run.json" --apk artifacts/launcher-release-unsigned.apk --to "$private"
           pnpm -s release plan --run "$private/run.json" --apk artifacts/launcher-release-unsigned.apk --out "$private/plan.json" | tee "$private/plan-answer.json"
+          echo "sha256=$(sha256sum "$private/plan.json" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+          echo "attempt=$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
           echo "Signing plan: \`$(node -p 'require(process.argv[1]).planSha256' "$private/plan-answer.json")\`" >> "$GITHUB_STEP_SUMMARY"
       - id: storage_auth
         uses: google-github-actions/auth@v3
@@ -213,10 +300,36 @@ jobs:
             ${{ runner.temp }}/candidate/plan.json
             ${{ runner.temp }}/candidate/run.json
             ${{ runner.temp }}/candidate/upstream.json
-          retention-days: 1
+          retention-days: ${{ inputs.ci-run && 90 || 1 }}
           if-no-files-found: error
 
+  queue-delivery:
+    needs: candidate
+    if: success() && inputs.ci-run != ''
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: write
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Queue the protected signer for the retained plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_RUN: ${{ inputs.candidate }}
+          SOURCE_ATTEMPT: ${{ inputs.attempt }}
+          CI_RUN: ${{ inputs.ci-run }}
+          CI_ATTEMPT: ${{ inputs.ci-attempt }}
+          BUILD_ATTEMPT: ${{ needs.candidate.outputs.attempt }}
+          PLAN: ${{ needs.candidate.outputs.plan-sha256 }}
+        run: |
+          python3 scripts/ci/app_update_producer.py launcher-auto-deliver "$SOURCE_RUN" "$SOURCE_ATTEMPT" \
+            "$CI_RUN" "$CI_ATTEMPT" "$GITHUB_RUN_ID" "$BUILD_ATTEMPT" "$PLAN"
+
   deliver:
+    needs: admit-launcher
     if: github.event_name == 'workflow_dispatch' && github.repository_id == '1396333361' && github.ref == 'refs/heads/main' && inputs.operation == 'deliver'
     runs-on: ubuntu-latest
     timeout-minutes: 90
@@ -280,6 +393,12 @@ jobs:
           PLAN_SHA256: ${{ inputs.plan-sha256 }}
         run: |
           python3 scripts/ci/app_update_producer.py launcher-fetch "$CANDIDATE" "$ATTEMPT" "$RUNNER_TEMP/candidate" "$PLAN_SHA256"
+      - name: Match the verified private candidate to the admitted source
+        env:
+          ADMITTED_SOURCE: ${{ needs.admit-launcher.outputs.source }}
+        run: |
+          jq -e --argjson source "$ADMITTED_SOURCE" \
+            '{pushRun,pushAttempt,sourceSha,version} == $source' "$RUNNER_TEMP/candidate/unsigned-receipt.json"
       - name: Review, sign, verify and stage private delivery
         working-directory: apps/app
         env:

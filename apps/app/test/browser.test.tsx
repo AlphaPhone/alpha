@@ -1308,4 +1308,25 @@ describe("The Browser on a phone", () => {
     await until(alpha, page, Page, (p) => p.find.status === "Loaded" && p.matches === 2 && p.position === 1);
     expect(document.querySelector('[role="search"][aria-label="Find in page"] [role="status"]')?.textContent).toBe("1 of 2");
   });
+
+  it('Marks underlying Browser bar inert while fullscreen Library or Tabs Switcher covers it (spec/app/browser/index.md, "Story: Open, pick and close tabs"; spec/app/browser/library.md, "Story: Keep bookmarks")', async () => {
+    const { alpha, runtime } = await openHydratedPhoneBrowser();
+    const barButton = () => button(/^Edit address/);
+    expect(barButton()?.closest("[inert]")).toBeNull();
+
+    const assertInertWhile = async (layer: "Library" | "Switcher", openLayer: () => Promise<void>) => {
+      await openLayer();
+      await until(alpha, runtime, Tabs, (s) => s.layer === layer);
+      expect(barButton()?.closest("[inert]")).not.toBeNull();
+      await press("Back to page");
+      await until(alpha, runtime, Tabs, (s) => s.layer === "Uncovered");
+      expect(barButton()?.closest("[inert]")).toBeNull();
+    };
+
+    await assertInertWhile("Library", async () => {
+      await press("Menu");
+      await press("Library, bookmarks and history");
+    });
+    await assertInertWhile("Switcher", () => press(/^Tabs,/));
+  });
 });

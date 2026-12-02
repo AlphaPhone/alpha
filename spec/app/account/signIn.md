@@ -207,7 +207,12 @@ pure def lawTheRequiredChoiceHasNoBack(entry: Entry): bool =
     and canCancel({ ...initial, step: Code, entry: entry, attempt: 1, address: "owner@example.com" })
 ```
 
-### Saving the owner's own key ends a required sign-in, and drops any code on screen
+### Saving the owner's own key, or continuing without an account, ends a required sign-in, and drops any code on screen
+
+Continue without an account keeps the AI on the phone (local mode, the
+[agent](../../agent/index.md)'s) and makes the account optional, as the
+owner's own key does; it ends the sign-in the same way. Mail, Calendar and
+Slack then wait for the owner to sign in from Account.
 
 ```quint
 pure def canKeyInUse(s: SignIn, ownKey: bool): bool =
@@ -231,7 +236,7 @@ pure def sometimesARequiredSignInWaitsForStartup(s: SignIn): bool = s.waiting
 pure def sometimesARequiredChoice(s: SignIn): bool = s.entry == Required and s.step == Choose and not(canCancel(s))
 ```
 
-### The owner's own key can end a required sign-in
+### The owner's own key, or continuing without an account, can end a required sign-in
 
 ```quint
 pure def sometimesOwnKeyEndsTheRequiredSignIn(s: SignIn): bool = s.ended == OwnKeyInstead and s.step == Closed

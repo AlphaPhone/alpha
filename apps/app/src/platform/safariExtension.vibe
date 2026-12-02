@@ -1,0 +1,146 @@
+// spec/app/platform/index.md, "On-device Safari co-pilot and Photo Graph stay gated to hosts that register their native plugins"; spec/app/browser/safariCopilot.md, "Story: Co-pilot Safari with privacy controls and owner-approved actions"
+import { nativeExtensionAdmitted } from "../../gen/app__platform.effect.vibe"
+import { native, openedThrough, pluginChanges, registered } from "./device.vibe"
+
+/** One captured Safari page summary returned by the native Safari Web Extension bridge. */
+export interface SafariPageSummary {
+  readonly id: string
+  readonly url: string
+  readonly domain: string
+  readonly title: string
+  readonly summary: string
+  readonly kind: string
+  readonly amountText: string | null
+  readonly capturedAt: string
+}
+
+/** Live status snapshot of the phone's Safari Web Extension bridge and privacy policy. */
+export interface SafariExtensionStatus {
+  readonly ok: boolean
+  readonly engine: string
+  readonly passiveCaptureEnabled: boolean
+  readonly overlayPillEnabled: boolean
+  readonly allowedDomains: readonly string[]
+  readonly blockedDomains: readonly string[]
+  readonly activeTabUrl: string | null
+  readonly activeTabTitle: string | null
+  readonly capturedCount: number
+}
+
+/** Owner-approved browser action payload queued for the Safari Web Extension content script. */
+export interface SafariActionPayload {
+  readonly id?: string
+  readonly kind: "navigate" | "click" | "type" | "submit" | "scroll" | "extract"
+  readonly targetDomain: string
+  readonly selector?: string
+  readonly value?: string
+  readonly url?: string
+  readonly reason: string
+  readonly approvedByOwner: boolean
+}
+
+/** Result of an on-device active Safari tab analysis or BS/fee check. */
+export interface SafariTabAnalysis {
+  readonly ok: boolean
+  readonly answer: string
+  readonly engine: string
+}
+
+/** Policy update patch accepted by the native Safari Web Extension bridge. */
+export interface SafariPolicyPatch {
+  readonly passiveCaptureEnabled?: boolean
+  readonly overlayPillEnabled?: boolean
+  readonly allowedDomains?: readonly string[]
+  readonly blockedDomains?: readonly string[]
+}
+
+/** The phone's Safari Web Extension bridge could not be reached or refused the call. */
+export error SafariExtensionUnread { cause: unknown }
+
+module held {
+  import { plugin as capacitorPlugin } from "./capacitor.ts"
+  import type { SafariActionPayload, SafariExtensionStatus, SafariPageSummary, SafariPolicyPatch, SafariTabAnalysis } from "./safariExtension.vibe"
+
+  interface SafariExtensionPlugin {
+    getStatus(): Promise<SafariExtensionStatus>
+    getCapturedPages(options?: { readonly query?: string; readonly limit?: number }): Promise<{ readonly pages: readonly SafariPageSummary[] }>
+    updatePolicy(options: SafariPolicyPatch): Promise<{ readonly ok: boolean }>
+    enqueueAction(options: SafariActionPayload): Promise<{ readonly ok: boolean; readonly id: string }>
+    analyzeActiveTab(options?: { readonly question?: string }): Promise<SafariTabAnalysis>
+    openUrl(options: { readonly url: string }): Promise<{ readonly opened: boolean }>
+    addListener(eventName: "memoryChanged", listener: () => void): Promise<{ remove(): Promise<void> }>
+  }
+
+  let made: SafariExtensionPlugin | undefined
+  /** Capacitor proxy for `ElizaSafariExtension`, bound once for the life of the page. @throws {never} */
+  export function client(): SafariExtensionPlugin {
+    return (made ??= capacitorPlugin<SafariExtensionPlugin>("ElizaSafariExtension"))
+  }
+
+  const sensitiveHosts = [
+    "bank", "chase", "wellsfargo", "bofa", "bankofamerica", "citi", "capitalone", "amex",
+    "paypal", "venmo", "stripe", "coinbase", "schwab", "fidelity", "vanguard",
+    "1password", "bitwarden", "accounts.google", "login.microsoftonline", "appleid.apple", "okta", "auth0",
+  ] as const
+
+  /** Whether `rawUrl` belongs to a sensitive banking, payment, or authentication domain. @throws {never} */
+  export function isSensitiveSafariUrl(rawUrl: string | null | undefined): boolean {
+    if (rawUrl === null || rawUrl === undefined || rawUrl.trim() === "") return false
+    const parsed = URL.parse(rawUrl)
+    if (parsed === null) return false
+    const host = parsed.hostname.toLowerCase()
+    if (parsed.protocol !== "https:" && parsed.protocol !== "http:") return true
+    return sensitiveHosts.some((token) => host.includes(token))
+  }
+}
+import { client, isSensitiveSafariUrl } from held
+export { isSensitiveSafariUrl }
+
+/** The phone's Safari Web Extension bridge, gated to hosts that register `ElizaSafariExtension`. */
+export service SafariExtension {
+  readonly present: boolean
+  readonly memoryChanged: Stream.Stream<void>
+  status(): SafariExtensionStatus!SafariExtensionUnread
+  capturedPages(query?: string, limit?: number): ReadonlyArray<SafariPageSummary>!SafariExtensionUnread
+  updatePolicy(patch: SafariPolicyPatch): boolean!SafariExtensionUnread
+  enqueueAction(action: SafariActionPayload): { readonly ok: boolean; readonly id: string }!SafariExtensionUnread
+  analyzeActiveTab(question?: string): SafariTabAnalysis!SafariExtensionUnread
+  openUrl(url: string): boolean!SafariExtensionUnread
+}
+
+const pluginName = "ElizaSafariExtension"
+
+const absent = (): SafariExtensionUnread => new SafariExtensionUnread({ cause: "no Safari Web Extension plugin on this host" })
+
+/** On the phone: native `ElizaSafariExtension` plugin when registered by the host. */
+export const phoneSafariExtension = Layer.sync(SafariExtension, () => {
+  const present = nativeExtensionAdmitted(native(), registered(pluginName))
+  const called = <A>(run: () => Promise<A>) => present
+    ? tryPromise({ try: run, catch: (cause) => new SafariExtensionUnread({ cause }) })
+    : fail(absent())
+  const memoryChanged = present
+    ? pluginChanges((notify) => client().addListener("memoryChanged", notify))
+    : Stream.empty
+  return {
+    present,
+    memoryChanged,
+    status: () => called(() => client().getStatus()),
+    capturedPages: (query = "", limit = 100) => Effect.map(called(() => client().getCapturedPages({ query, limit })), (reply) => reply.pages),
+    updatePolicy: (patch: SafariPolicyPatch) => Effect.map(called(() => client().updatePolicy(patch)), (reply) => reply.ok),
+    enqueueAction: (action: SafariActionPayload) => called(() => client().enqueueAction(action)),
+    analyzeActiveTab: (question?: string) => called(() => client().analyzeActiveTab(question === undefined ? undefined : { question })),
+    openUrl: openedThrough(called, (options) => client().openUrl(options)),
+  }
+})
+
+/** In a browser: no native Safari Web Extension plugin. */
+export const browserSafariExtension = Layer.succeed(SafariExtension, {
+  present: false,
+  memoryChanged: Stream.empty,
+  status: () => fail(absent()),
+  capturedPages: () => fail(absent()),
+  updatePolicy: () => fail(absent()),
+  enqueueAction: () => fail(absent()),
+  analyzeActiveTab: () => fail(absent()),
+  openUrl: () => fail(absent()),
+})

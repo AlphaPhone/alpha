@@ -18,9 +18,10 @@ import { useMachine as useDrafts } from "../../gen/app__inbox__drafts.react.ts";
 import { changedOn, folderLocation, parentPath, sized, validFileName } from "./entries.vibe";
 import { Handles } from "./handles.vibe";
 import { Opened, emailAccount, pictureFits } from "./preview.vibe";
-import { native } from "../platform/index.vibe";
+import { isAndroidNative } from "../platform/index.vibe";
 import { launcherInnerHeader, launcherTop } from "../shell/ui.tsx";
 import { shallow, useStore } from "../runtime/ui.tsx";
+import { From } from "../runtime/index.vibe";
 
 /** Develop's File actions: a 220px panel under the header, ringed, with 44px rows and 20px icons. */
 const actionsPanel = "w-55 min-w-0 rounded-tile p-1.5 ring-1 ring-border shadow-popup dark:shadow-popup-dark";
@@ -68,7 +69,7 @@ export const Preview = memo(function Preview({ runtime, day }: PreviewProps) {
     mediaRef.current = node;
     if (!node) return;
     if (playing && node.paused) {
-      void node.play().catch(() => { if (can({ type: "play" }, "Owner")) void send({ type: "play" }, "Owner"); });
+      void node.play().catch(() => { if (can({ type: "play" }, "Owner")) void send({ type: "play" }, From.owner); });
     } else if (!playing && !node.paused) {
       node.pause();
     }
@@ -76,7 +77,7 @@ export const Preview = memo(function Preview({ runtime, day }: PreviewProps) {
   const focusOnOpen = useCallback((node: HTMLElement | null) => node?.focus({ preventScroll: true }), []);
   if (!state || !recent.state || !showing(state) || files?.covered) return null;
   const owner = <E extends Parameters<typeof can>[0]>(event: E) => can(event, "Owner");
-  const tell = <E extends Parameters<typeof send>[0]>(event: E) => void send(event, "Owner");
+  const tell = <E extends Parameters<typeof send>[0]>(event: E) => void send(event, From.owner);
   const mine = content.viewer === state.viewer && loaded(state);
   const grant = recent.state.shown.key === state.item ? recent.state.shown.grant : 0;
   const file = Option.getOrUndefined(runtime.runSync(Effect.flatMap(Opened, (opened) => opened.grant(grant))));
@@ -146,7 +147,7 @@ export const Preview = memo(function Preview({ runtime, day }: PreviewProps) {
                 {email && <MenuItem aria-label="Use in email" className={actionRow} onSelect={() => tell(offer)}><Mail />Email</MenuItem>}
                 {askAlpha && <MenuItem className={actionRow} onSelect={() => tell({ type: "askAlpha" })}><LogoMark className="size-5" />Ask Alpha</MenuItem>}
                 {owner(picture) && <MenuItem className={actionRow} onSelect={() => tell(picture)}><MessageCircle />Use in Messages</MenuItem>}
-                {openElsewhere && <MenuItem className={actionRow} onSelect={() => tell({ type: "openElsewhere" })}><ExternalLink />{native() ? "Open in Android" : "Open elsewhere"}</MenuItem>}
+                {openElsewhere && <MenuItem className={actionRow} onSelect={() => tell({ type: "openElsewhere" })}><ExternalLink />{isAndroidNative() ? "Open in Android" : "Open elsewhere"}</MenuItem>}
                 {showRename && !renameTitle && <MenuItem className={actionRow} onSelect={startRename}><Pencil />Rename</MenuItem>}
                 {forget && <MenuItem className={actionRow} onSelect={() => tell({ type: "forget" })}><X />Forget</MenuItem>}
                 {showDetails && <MenuItem className={actionRow} onSelect={() => setDetails({ viewer: state.viewer, revision: state.revision })}><Info />Details</MenuItem>}
@@ -266,7 +267,7 @@ export function RecentFiles({ runtime }: Pick<PreviewProps, "runtime">) {
         const name = nameOf(runtime, row.grant) ?? remembered ?? Option.getOrElse(runtime.runSync(Effect.flatMap(Handles, (handles) => handles.label(row.key))), () => "A file to select again");
         const reselect = { type: "openPicker", replacing: row.key } as const;
         const action = row.grant === 0 ? reselect : reopen;
-        return <FilesRow key={`${row.origin} ${row.key}`} size="place" name={name} aria-label={row.grant === 0 ? `Select again: ${name}` : name} icon={<FileText />} detail={row.grant === 0 ? "Select again" : undefined} disabled={!can(action, "Owner")} onClick={() => void send(action, "Owner")} />;
+        return <FilesRow key={`${row.origin} ${row.key}`} size="place" name={name} aria-label={row.grant === 0 ? `Select again: ${name}` : name} icon={<FileText />} detail={row.grant === 0 ? "Select again" : undefined} disabled={!can(action, "Owner")} onClick={() => void send(action, From.owner)} />;
       })}
     </div>
   );
