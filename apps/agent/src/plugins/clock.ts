@@ -204,12 +204,29 @@ function inferWorldOp(params: Record<string, unknown>): string {
 }
 
 
+/** One alarm as the model reads it: its time, label, state, when it next rings, and its id. */
+function alarmLine(alarm: ClockAlarmRecord, timeZone: string): string {
+  return `${formatHourMinute(alarm.hour, alarm.minute)}${alarm.label ? ` "${alarm.label}"` : ""} ${alarm.enabled ? alarm.phase : "off"}${nextRing(alarm, timeZone)} [${alarm.id}]`;
+}
+
+/** When an enabled alarm next rings, in the owner's zone, so a question about today or tomorrow is answered from it. */
+function nextRing(alarm: ClockAlarmRecord, timeZone: string): string {
+  return alarm.enabled && alarm.fireAtMs !== null ? `, next rings ${formatClockTime(alarm.fireAtMs, timeZone)}` : "";
+}
+
 function handleClockAlarm(store: AlphaAppsStore, timeZone: string, params: Record<string, unknown>) {
   const op = inferAlarmOp(params);
   const snapshot = store.getClock();
   if (op === "list") {
-    const lines = snapshot.alarms.map((a) => `${formatHourMinute(a.hour, a.minute)}${a.label ? ` (${a.label})` : ""} — ${a.enabled ? a.phase : "off"} [${a.id}]`);
-    return { success: true, text: lines.length === 0 ? "No alarms set." : `Alarms:\n${lines.join("\n")}`, data: { op, alarms: snapshot.alarms, readOnlyOperation: true } };
+    const now = `Now: ${formatClockTime(store.now(), timeZone)}.`;
+    const lines = snapshot.alarms.map((alarm) => alarmLine(alarm, timeZone));
+    return { success: true, text: lines.length === 0 ? "No alarms set." : `${now}\nAlarms:\n${lines.join("\n")}`, data: { op, alarms: snapshot.alarms, readOnlyOperation: true } };
+  }
+  if (op === "delete_all") {
+    const removed = snapshot.alarms.flatMap((alarm) => store.deleteAlarm(alarm.id) ?? []);
+    const left = store.getClock().alarms.length;
+    const told = removed.length === 0 ? "There were no alarms to delete." : `Deleted ${removed.length} alarm${removed.length === 1 ? "" : "s"}: ${removed.map((alarm) => formatHourMinute(alarm.hour, alarm.minute)).join(", ")}.`;
+    return { success: left === 0, text: left === 0 ? told : `${told} ${left} could not be deleted.`, data: { op, alarms: removed } };
   }
   if (op === "set" || op === "create") {
     const parsed = parseAlarmTime(params);
@@ -282,6 +299,12 @@ function handleClockTimer(store: AlphaAppsStore, params: Record<string, unknown>
   if (op === "list") {
     const lines = snapshot.timers.map((t) => `${t.label || "Timer"}: ${formatDuration(t.remainingMs)} (${t.status}) [${t.id}]`);
     return { success: true, text: lines.length === 0 ? "No timers active." : `Timers:\n${lines.join("\n")}`, data: { op, timers: snapshot.timers, readOnlyOperation: true } };
+  }
+  if (op === "cancel_all") {
+    const removed = snapshot.timers.flatMap((timer) => store.deleteTimer(timer.id) ?? []);
+    const left = store.getClock().timers.length;
+    const told = removed.length === 0 ? "There were no timers to cancel." : `Cancelled ${removed.length} timer${removed.length === 1 ? "" : "s"}.`;
+    return { success: left === 0, text: left === 0 ? told : `${told} ${left} could not be cancelled.`, data: { op, timers: removed } };
   }
   if (op === "start" || op === "create") {
     const durationMs = parseTimerDurationMs(params);
@@ -378,9 +401,9 @@ export function clockActions(store: AlphaAppsStore, timeZone: string): AgentActi
     makeClockAction(
       "CLOCK_ALARM",
       ["SET_ALARM", "MANAGE_ALARM", "SNOOZE_ALARM", "DISMISS_ALARM"],
-      "Alarms in Alpha Clock, which ring at a clock time. Being woken up is an alarm, and a reminder never stands in for an alarm.",
+      "Alarms in Alpha Clock, which ring at a clock time. Being woken up is an alarm, and a reminder never stands in for an alarm. list names when each alarm next rings; delete_all deletes every alarm, only when the owner asks for all of them.",
       [
-        { name: "action", description: "Op.", required: true, schema: { type: "string", enum: ["set", "update", "toggle", "snooze", "dismiss", "delete", "list"] } },
+        { name: "action", description: "Op.", required: true, schema: { type: "string", enum: ["set", "update", "toggle", "snooze", "dismiss", "delete", "delete_all", "list"] } },
         { name: "hour", description: "24h hour.", required: false, schema: { type: "integer", minimum: 0, maximum: 23 } },
         { name: "minute", description: "Minute.", required: false, schema: { type: "integer", minimum: 0, maximum: 59 } },
         { name: "days", description: "Repeat days (omit for one-time).", required: false, schema: { type: "array", items: { type: "string" } } },
@@ -394,9 +417,9 @@ export function clockActions(store: AlphaAppsStore, timeZone: string): AgentActi
     makeClockAction(
       "CLOCK_TIMER",
       ["START_TIMER", "SET_TIMER", "PAUSE_TIMER", "CANCEL_TIMER"],
-      "Alpha Clock countdown timers.",
+      "Alpha Clock countdown timers. cancel_all cancels every timer, only when the owner asks for all of them. The stopwatch is no timer and no action starts, stops or laps it: show the Stopwatch view with VIEWS and say it is open, never that it started.",
       [
-        { name: "action", description: "Op.", required: true, schema: { type: "string", enum: ["start", "pause", "resume", "add_time", "reset", "cancel", "dismiss", "list"] } },
+        { name: "action", description: "Op.", required: true, schema: { type: "string", enum: ["start", "pause", "resume", "add_time", "reset", "cancel", "cancel_all", "dismiss", "list"] } },
         { name: "durationSeconds", description: "Sec (start/add_time).", required: false, schema: { type: "integer", minimum: 1 } },
         labelParameter(),
         idParameter(),
@@ -439,7 +462,7 @@ export function clockProvider(store: AlphaAppsStore, timeZone: string): AgentPro
       const nextAlarm = upcoming[0];
       if (snapshot.alarms.length > 0) {
         lines.push("Alarms:");
-        for (const a of snapshot.alarms) lines.push(`- Alarm [${a.id}] ${formatHourMinute(a.hour, a.minute)}${a.label ? ` "${a.label}"` : ""} ${a.enabled ? a.phase : "off"}`);
+        for (const a of snapshot.alarms) lines.push(`- Alarm [${a.id}] ${formatHourMinute(a.hour, a.minute)}${a.label ? ` "${a.label}"` : ""} ${a.enabled ? a.phase : "off"}${nextRing(a, timeZone)}`);
       }
       if (nextAlarm !== undefined) {
         lines.push(`Next alarm: ${formatHourMinute(nextAlarm.hour, nextAlarm.minute)}${nextAlarm.label ? ` "${nextAlarm.label}"` : ""} (${nextAlarm.phase}) [${nextAlarm.id}]`);
