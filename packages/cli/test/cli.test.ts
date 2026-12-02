@@ -318,9 +318,11 @@ describe("project CLI", () => {
       vi.stubEnv("BUNDLE_TEST_GITHUB", dir); vi.stubEnv("BUNDLE_TEST_GH_CLI", fakeGh);
       vi.stubEnv("PATH", dir + path.delimiter + process.env.PATH); vi.stubEnv("PIXEL_STORAGE_TOKEN", "fixture");
       const downloaded: string[] = [];
+      let onObject: (() => void) | undefined;
       vi.stubGlobal("fetch", (target: string | URL, options: RequestInit) => {
         const url = new URL(target);
         if (url.hostname === "storage.googleapis.com") {
+          onObject?.(); onObject = undefined;
           expect(options.headers).toEqual({ authorization: "Bearer fixture" });
           expect(url.searchParams.get("generation")).toBe("77");
           const data = objects.get(decodeURIComponent(url.pathname.split("/o/")[1]));
@@ -371,12 +373,21 @@ describe("project CLI", () => {
       expect((await execute("--check")).message).toContain("Conflicting release asset");
       put("github.json", unexpected);
       expect(githubState().writes).toEqual([]);
+      const selected = unexpected.releases[0];
+      onObject = () => put("github.json", { ...unexpected, releases: [
+        { ...selected, tag_name: "moved-draft" }, { ...selected, id: 55, assets: [] },
+      ] });
+      expect((await execute()).code).toBe(1);
+      expect(githubState().writes).toEqual([]);
+      put("github.json", unexpected);
       fs.writeFileSync(path.join(dir, "interrupt-avb_pkmd.bin"), "");
       expect((await execute()).code).toBe(1);
       expect(githubState().releases[0].draft).toBe(true);
+      fs.writeFileSync(path.join(dir, "publish-on-index-upload"), "");
       expect((await execute()).code).toBe(0);
       const first = githubState(), before = [...first.writes];
       expect(before.filter(x => x.startsWith("recover:"))).toEqual(["recover:avb_pkmd.bin"]);
+      expect(before).not.toContain("publish:alpha-v1009");
       expect(downloaded.sort()).toEqual(["alpha-phone-1009.apk", "alpha-pixel10a-alpha.77.1-fastboot.zip", "alpha-release-bundle.json", "alpha-release-source.json", "avb_pkmd.bin"]);
       expect((await execute()).code).toBe(0);
       expect(githubState().writes).toEqual(before);
