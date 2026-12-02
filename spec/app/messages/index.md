@@ -204,6 +204,22 @@ pure def canRetryThreads(s: Messages): bool = showingPane(s, Threads) and s.list
 pure def retryThreads(s: Messages): Moved = askThreads(false, s)
 ```
 
+### Asking Alpha from the bar drops the search it typed and reads the whole list at once
+
+The bar searches the list as it is typed, but what is sent from it goes to
+Alpha as a question, not a search: sending it drops the search at once, so
+the list reads every conversation again and no chip is left naming the
+question.
+
+```quint
+pure def canSearchAsked(s: Messages): bool = canSearch(s, false) and s.sought
+
+pure def searchAsked(s: Messages): Moved = relisted(false, s.chip, { ...s, listWait: R::noTypingPause })
+
+pure def stepAskingAlphaLeavesNoSearch(before: Messages, via: str, after: Messages): bool =
+  via == "searchAsked" implies not(after.sought)
+```
+
 ### The search field opens over the list, and Back closes it with what it typed
 
 As in Sunday's v119, Search opens a search field in place of the list's

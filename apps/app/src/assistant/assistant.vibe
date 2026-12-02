@@ -16,6 +16,7 @@ import * as Search from "../../gen/app__assistant__search.effect.vibe"
 import * as Alarms from "../../gen/app__clock__alarms.effect.vibe"
 import * as Timers from "../../gen/app__clock__timers.effect.vibe"
 import * as World from "../../gen/app__clock__world.effect.vibe"
+import * as Stopwatch from "../../gen/app__clock__stopwatch.effect.vibe"
 import * as Contacts from "../../gen/app__contacts.effect.vibe"
 import * as Messages from "../../gen/app__messages.effect.vibe"
 import * as Notes from "../../gen/app__notes.effect.vibe"
@@ -34,7 +35,7 @@ import { Machine as Layers } from "../../gen/app__shell__layers.effect.vibe"
 import { asked as calendarAsks, directCalendarChanged, type Ran } from "../calendar/asked.ts"
 import { CalendarReviews } from "../calendar/reviews.vibe"
 import { syncClockNow } from "../clock/sync.vibe"
-import { type CalendarObject, calendarSubjects, dateOfDay, subjectNow } from "../calendar/selection.ts"
+import { type AgendaSource, type CalendarObject, calendarSubjects, dateOfDay, subjectNow } from "../calendar/selection.ts"
 import type { Selected as MapsSelected } from "../maps/maps.vibe"
 import { type NoteTranscript, type NotesSelection, type RendererNote, noteSubjects, notesSelection, transcriptCurrent } from "../notes/selection.vibe"
 import { syncNotesNow } from "../notes/notes.vibe"
@@ -454,7 +455,7 @@ effect function safariFrontOf(revision: number, now: number): (PageInFront | und
 type ScreenContext = Locator.Machine | Prefs.Machine | MessagingBridge | Location | Time | Talk | NotesSelection | NoteStore | SmsSelectionContext | Telephony | TabHost | SafariExtension | Shell | Dock.Machine | OverlayScreen
 
 interface ScreenTold {
-  readonly metadata: TurnContext | undefined
+  readonly metadata: (TurnContext & { readonly clientDevice?: { readonly calendarAgendaSource: AgendaSource } }) | undefined
   readonly sms: MessageSmsRequest | undefined
   readonly attachment: Attached | undefined
 }
@@ -490,7 +491,9 @@ effect function screenTold(told: boolean, context: Conversation.Context, transcr
     ? try safariFrontOf(context.revision, now)
     : undefined
   const front = localFront ?? safariFront ?? (seeSelection ? remoteFrontOf(overlayContext, context.revision, Prefs.allows(prefState, "BrowserPage"), now) : undefined)
-  const metadata = observed(told, context, location, bridge, prefState, note ?? selection?.observation ?? event ?? (file === undefined ? place : documentObservation(file)), front, email, transcript !== undefined, chatHeight)
+  const turnContext = observed(told, context, location, bridge, prefState, note ?? selection?.observation ?? event ?? (file === undefined ? place : documentObservation(file)), front, email, transcript !== undefined, chatHeight)
+  const agenda = turnContext?.observation?.calendarDay === undefined || view !== "calendar" ? undefined : subjectNow().agenda
+  const metadata = turnContext === undefined || agenda === undefined ? turnContext : { ...turnContext, clientDevice: { calendarAgendaSource: agenda } }
   const sms = view === "messages" ? { selection: metadata?.observation?.selectedObject?.kind === "sms-subscription" ? selection : undefined } : undefined
   return { metadata, sms, attachment }
 }
@@ -666,11 +669,13 @@ effect function syncAlphaApps(actionResults: ReadonlyArray<Ran>, reply: { readon
     const alarms = Context.getOption(ctx, Alarms.Machine)
     const timers = Context.getOption(ctx, Timers.Machine)
     const world = Context.getOption(ctx, World.Machine)
-    if (Option.isSome(alarms) && Option.isSome(timers) && Option.isSome(world)) {
+    const stopwatch = Context.getOption(ctx, Stopwatch.Machine)
+    if (Option.isSome(alarms) && Option.isSome(timers) && Option.isSome(world) && Option.isSome(stopwatch)) {
       try ignore(Effect.provide(syncClockNow(), Layer.mergeAll(
         Layer.succeed(Alarms.Machine, alarms.value),
         Layer.succeed(Timers.Machine, timers.value),
         Layer.succeed(World.Machine, world.value),
+        Layer.succeed(Stopwatch.Machine, stopwatch.value),
       )))
     }
   }
@@ -805,7 +810,7 @@ effect function settleReplied(input: {
   }
   if (continueFiles !== undefined) try views.hold(ticket, { asked, continueFiles })
   else if (page !== undefined) try views.hold(ticket, { asked, page })
-  else if (openAsked !== undefined && (prepared === undefined || prepared.navigationBinding.viewId.toLowerCase() === "browser")) try views.hold(ticket, { asked, openAsked })
+  else if (openAsked !== undefined && (prepared === undefined || ["browser", "phone", "contacts", "calendar"].includes(prepared.navigationBinding.viewId.toLowerCase()))) try views.hold(ticket, { asked, openAsked })
   else if (prepared !== undefined) try views.hold(ticket, { asked, handoff: prepared })
 }
 

@@ -2,6 +2,10 @@
 
 A precision stopwatch with start, pause, resume, lap recording, reset, and
 fastest/slowest lap identification once at least two laps are recorded.
+The resident agent keeps the same stopwatch in its Clock, so asking Ask
+Alpha to start, stop, lap or reset it changes the stopwatch Clock shows
+(`spec/agent/index.md`, "The agent runs the stopwatch by Clock's own
+stopwatch rules").
 
 ## Story: Time laps with the stopwatch
 
@@ -95,6 +99,28 @@ pure def canReopen(s: Stopwatch, now: int): bool = now >= 0
 
 pure def reopen(s: Stopwatch, now: int): Stopwatch =
   if (s.status == Running and now < s.startedAt) { ...s, startedAt: now } else s
+```
+
+### Syncing from the resident agent admits only a stopwatch that keeps every stopwatch rule
+
+The phone takes the agent's stopwatch whole, as it takes its timers, and
+only when that stopwatch keeps the invariants below: its times are not
+negative, a reset stopwatch is empty, and its laps are numbered in order
+with splits that add up.
+
+```quint
+pure val syncedValues = Set(
+  initial,
+  { status: Running, startedAt: 1000, accumulatedMs: 0, laps: List() },
+  { status: Paused, startedAt: 0, accumulatedMs: 3000, laps: List({ number: 1, totalMs: 2000, splitMs: 2000 }) }
+)
+
+pure def validStopwatch(s: Stopwatch): bool =
+  alwaysElapsedNonNegative(s) and alwaysResetIsEmpty(s) and alwaysLapsMonotonic(s)
+
+pure def canApplySync(s: Stopwatch, synced: Stopwatch): bool = validStopwatch(synced)
+
+pure def applySync(s: Stopwatch, synced: Stopwatch): Stopwatch = synced
 ```
 
 ### Stopwatch invariants and step rules hold in every state

@@ -476,6 +476,36 @@ pure def sometimesDrawerOpen(s: Shell): bool = s.drawer
 pure def sometimesContactsShowing(s: Shell): bool = showing(s, Contacts)
 ```
 
+## Story: Open each app in its own task
+
+> As the phone's owner, I want each app I open from Alpha's Home to be an
+> app of its own on the phone, so that Android's Recents switches between
+> them and closes one with a fling, and Back steps through the app I am in.
+
+On a launcher built to open each app in its own task, Home's page stays on
+Home: an app that would rise over Home opens in a task of its own, and a
+second open of it brings that task back. The task draws its app as the
+shell always draws it, under its title with Ask Alpha over it, and shows
+only that app. An app opened from it opens in that app's own task. Where
+the shell would go Home, the task steps out of the way instead, back to
+Home or to the app it was opened from, and it still shows its own app when
+the owner comes back to it. Each task keeps its own states, apart from
+Home's and every other task's, as a standalone app does. A launcher built
+to show every app in its one page opens no app in a task of its own: Home,
+Ask Alpha and every app stay on that one page, and an app's task an
+earlier build left in Recents opens Home instead.
+
+### A task shows its own app again after stepping out of the way
+
+Going Home and opening the task's app leaves that app alone on the trail,
+with Ask Alpha resting as a bar, whatever the trail held before.
+
+```quint
+pure def lawATaskShowsOnlyItsOwnApp(s: Shell, view: View): bool =
+  val held = openView(goHome(s), view)
+  held.trail == List(view) and held.assistant == Bar and not(held.drawer)
+```
+
 ## Story: Open text Ask Alpha from Android
 
 > As the owner, I want an Android assistant invocation on my Alpha image

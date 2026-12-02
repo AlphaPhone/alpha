@@ -13,8 +13,8 @@ import { classifyDialNumber } from "../comms/index.vibe"
 import { draftFrom, removeContact } from "./contacts.vibe"
 import { From } from "../runtime/index.vibe"
 
-/** The agent's operations the phone answers as a request: a call, a text, or a contact added, changed or deleted. */
-export type Asking = Extract<DeviceOperation, { type: "phone_call" | "phone_dial" | "sms_send" | "mms_send" | "sms_compose" | "contact_create" | "contact_update" | "contact_delete" }>
+/** The agent's operations the phone answers as a request: a call, a text, or a contact changed or deleted. */
+export type Asking = Extract<DeviceOperation, { type: "phone_call" | "phone_dial" | "sms_send" | "mms_send" | "sms_compose" | "contact_update" | "contact_delete" }>
 
 /** A contact's lines as a change leaves them: its name, numbers and addresses. */
 export interface Lines {
@@ -59,10 +59,8 @@ function askOf(operation: Asking): { readonly ask: Ask; readonly number: string;
       return { ask: "Text", number: operation.recipients[0], search: "", text: operation.body, pictures: true }
     case "sms_compose": {
       const target = "target" in operation ? operation.target : { kind: "contact" as const, query: operation.query }
-      return { ask: "Text", number: target.kind === "number" ? target.number : "", search: target.kind === "contact" ? target.query : "", text: operation.body, pictures: false }
+      return { ask: "Text", number: target.kind === "number" ? target.number : "", search: target.kind === "contact" ? target.query : "", text: operation.body ?? "", pictures: false }
     }
-    case "contact_create":
-      return { ask: "AddContact", number: "", search: operation.contact.displayName, text: "", pictures: false }
     case "contact_update":
       return { ask: "ChangeContact", number: "", search: operation.query, text: "", pictures: false }
     case "contact_delete":
@@ -114,9 +112,8 @@ export effect function withdrawn(): boolean!!Agent.Machine {
   return try contained(machine.send({ type: "withdraw", request }, From.device), "withdrawing the agent's request")
 }
 
-/** The contact as the request would leave it: a new contact, or `before` with the change applied. */
+/** The contact as the request would leave it: `before` with the change applied. */
 export function afterOf(operation: Asking | undefined, before: Lines): Lines {
-  if (operation?.type === "contact_create") return { name: operation.contact.displayName, phones: operation.contact.phoneNumbers, emails: operation.contact.emailAddresses }
   if (operation?.type !== "contact_update") return before
   const change = (field: "phoneNumbers" | "emailAddresses", held: ReadonlyArray<string>) => {
     const set = operation.set?.[field]
@@ -172,12 +169,9 @@ effect function searched(ticket: number): Event!!(Telephony | Requested | Agent.
   const state = try (try Agent.Machine).get()
   const failed: Event = { type: "found", ticket, ok: false, matches: 0, more: false, unchanged: false, contact: "" }
   if (operation === undefined) return failed
-  const searches = operation.type === "contact_create"
-    ? [...new Set([operation.contact.displayName, ...operation.contact.phoneNumbers].map((text) => text.trim()).filter((text) => text !== ""))]
-    : [askOf(operation).search]
   const pages = effect {
     try readAddressBook("open contacts", (c) => c.open())
-    return try Effect.forEach(searches, (query) => readAddressBook("search contacts", (c) => c.list({ query, limit: Agent.maxMatches + 1 })))
+    return [try readAddressBook("search contacts", (c) => c.list({ query: askOf(operation).search, limit: Agent.maxMatches + 1 }))]
   } catch () => undefined
   if (pages === undefined) return failed
   const all = Array.from(new Map(complete(pages.flatMap((page) => page.contacts)).map((one) => [one.id, one] as const)).values())
@@ -192,7 +186,7 @@ effect function searched(ticket: number): Event!!(Telephony | Requested | Agent.
     return document === undefined ? one : { ...one, name: document.displayName, phones: document.phoneNumbers.map(({ number }) => number), emails: document.emailAddresses.map(({ address }) => address) }
   })
   const more = all.length > Agent.maxMatches || pages.some((page) => page.next !== null && page.next !== undefined)
-  const added = operation.type === "contact_create" ? operation.contact.phoneNumbers : operation.type === "contact_update" ? [...(operation.set?.phoneNumbers ?? []), ...(operation.add?.phoneNumbers ?? [])] : []
+  const added = operation.type === "contact_update" ? [...(operation.set?.phoneNumbers ?? []), ...(operation.add?.phoneNumbers ?? [])] : []
   const saved = try namesOf("call", added)
   const fresh = try (try Agent.Machine).get()
   const matches = Agent.reachesANumber(fresh.ask) ? choicesOf(found).length : found.length
@@ -260,12 +254,6 @@ effect function acted(id: number, ask: Ask, number: string, text: string, contac
       try store.set({ sent: review })
       const first = try telephony("sendSms", (c) => c.messages.sendSms(review, operation))
       return { type: "acted", id, ...settled(try watched(review, operation, first)) } satisfies Event
-    }
-    if (ask === "AddContact") {
-      const after = afterOf(held.operation, { name: "", phones: [], emails: [] })
-      const done = try telephony("createContact", (c) => c.contacts.createContact(draftFrom(undefined, after)))
-      if (done.status === "saved" || done.status === "unknown") try contactsChanged()
-      return { type: "acted", id, done: done.status === "saved", known: done.status !== "unknown" } satisfies Event
     }
     const shown = held.matches.find((one) => one.id === contact)
     const card = held.reviewed.get(contact)

@@ -1,13 +1,14 @@
 // spec/agent/index.md, "Story: Run Alpha's agent on the phone"
 import type {
-  ClockAlarmPhase, ClockAlarmRecord, ClockSnapshot, ClockSound, ClockTimerRecord, ClockTimerStatus, WorldCityRecord,
+  ClockAlarmPhase, ClockAlarmRecord, ClockSnapshot, ClockSound, ClockStopwatchRecord, ClockTimerRecord, ClockTimerStatus, WorldCityRecord,
   ReminderItemRecord, ReminderListColor, ReminderListIcon, ReminderListRecord, ReminderPriority,
   ReminderRecurrence, ReminderSubtaskRecord, RemindersSnapshot,
 } from "@repo/launcher-records";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { clockDeletions, clockRecordReplaced, nextDueDate } from "../../gen/agent.ts";
+import { type StopwatchCommand, clockDeletions, clockRecordReplaced, nextDueDate, stopwatchCommanded } from "../../gen/agent.ts";
+import { type Stopwatch, initial as resetStopwatch, validStopwatch } from "../../gen/app__clock__stopwatch.ts";
 import { type CivilDate, type Repeat, validDate } from "../../gen/app__reminders__recurrence.ts";
 import { maxTombstones, remembered } from "../../gen/kit__merge.ts";
 
@@ -273,6 +274,50 @@ function parseTimerRecord(value: unknown): ClockTimerRecord | undefined {
   };
 }
 
+const stopwatchStatusOf = { reset: "Reset", running: "Running", paused: "Paused" } as const;
+const stopwatchWireStatusOf = { Reset: "reset", Running: "running", Paused: "paused" } as const;
+
+/** The stopwatch a wire record holds, as Clock's stopwatch rules read it. */
+export function stopwatchOf(record: ClockStopwatchRecord | undefined): Stopwatch {
+  if (record === undefined) return resetStopwatch;
+  return {
+    status: stopwatchStatusOf[record.status],
+    startedAt: record.startedAtMs ?? 0,
+    accumulatedMs: record.accumulatedMs,
+    laps: record.laps.map(({ number, totalMs, splitMs }) => ({ number, totalMs, splitMs })),
+  };
+}
+
+function stopwatchRecord(stopwatch: Stopwatch, revision: number, updatedAtMs: number): ClockStopwatchRecord {
+  return {
+    status: stopwatchWireStatusOf[stopwatch.status],
+    startedAtMs: stopwatch.status === "Running" ? stopwatch.startedAt : null,
+    accumulatedMs: stopwatch.accumulatedMs,
+    laps: stopwatch.laps,
+    revision,
+    updatedAtMs,
+  };
+}
+
+function isWholeNumber(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+}
+
+function parseStopwatchRecord(value: unknown): ClockStopwatchRecord | undefined {
+  if (!isPlainRecord(value) || !Array.isArray(value.laps)) return undefined;
+  if (value.status !== "reset" && value.status !== "running" && value.status !== "paused") return undefined;
+  if (!isWholeNumber(value.accumulatedMs) || !isWholeNumber(value.revision) || !isWholeNumber(value.updatedAtMs)) return undefined;
+  if (value.startedAtMs !== null && !isWholeNumber(value.startedAtMs)) return undefined;
+  const laps = value.laps.flatMap((lap) => isPlainRecord(lap) && isWholeNumber(lap.number) && isWholeNumber(lap.totalMs) && isWholeNumber(lap.splitMs)
+    ? [{ number: lap.number, totalMs: lap.totalMs, splitMs: lap.splitMs }]
+    : []);
+  if (laps.length !== value.laps.length) return undefined;
+  const record: ClockStopwatchRecord = {
+    status: value.status, startedAtMs: value.startedAtMs, accumulatedMs: value.accumulatedMs, laps, revision: value.revision, updatedAtMs: value.updatedAtMs,
+  };
+  return validStopwatch(stopwatchOf(record)) ? record : undefined;
+}
+
 function parseWorldCityRecord(value: unknown, order: number): WorldCityRecord | undefined {
   if (!isPlainRecord(value)) return undefined;
   if (typeof value.id !== "string" || value.id.trim() === "") return undefined;
@@ -452,7 +497,8 @@ export function parseClockSyncPayload(raw: unknown): Partial<ClockSnapshot> | un
     if (!Array.isArray(raw.deletedTimerIds) || raw.deletedTimerIds.some((id) => typeof id !== "string" || id.trim() === "")) return undefined;
     deletedTimerIds = raw.deletedTimerIds as string[];
   }
-  return { version, alarms, timers, world, deletedAlarmIds, deletedTimerIds };
+  const stopwatch = raw.stopwatch === undefined ? undefined : parseStopwatchRecord(raw.stopwatch);
+  return { version, alarms, timers, world, deletedAlarmIds, deletedTimerIds, ...(stopwatch === undefined ? {} : { stopwatch }) };
 }
 
 /** Persistent store for Alpha Clock and Reminders inside the resident agent's state directory. */
@@ -545,6 +591,11 @@ export class AlphaAppsStore {
       }, [])
       : this.clock.world;
     const incomingVersion = typeof incoming.version === "number" && Number.isFinite(incoming.version) ? incoming.version : 0;
+    const keptStopwatch = this.clock.stopwatch;
+    const incomingStopwatch = incoming.stopwatch === undefined ? undefined : parseStopwatchRecord(incoming.stopwatch);
+    const stopwatch = incomingStopwatch !== undefined && (keptStopwatch === undefined || clockRecordReplaced(incomingStopwatch, keptStopwatch))
+      ? incomingStopwatch
+      : keptStopwatch;
     return this.saveClock({
       version: Math.max(this.clock.version, incomingVersion) + 1,
       updatedAtMs: nowMs,
@@ -553,6 +604,7 @@ export class AlphaAppsStore {
       world,
       deletedAlarmIds,
       deletedTimerIds,
+      ...(stopwatch === undefined ? {} : { stopwatch }),
     });
   }
 
@@ -801,6 +853,18 @@ export class AlphaAppsStore {
     const deletedTimerIds = appendTombstone(this.clock.deletedTimerIds, id);
     this.saveClock({ ...this.clock, version: this.clock.version + 1, updatedAtMs: nowMs, timers, deletedTimerIds });
     return existing;
+  }
+
+  /** Move the stopwatch by Clock's stopwatch rules; `changed` is false when its state did not allow `command`. */
+  commandStopwatch(command: StopwatchCommand): { readonly stopwatch: ClockStopwatchRecord; readonly changed: boolean } {
+    const nowMs = this.now();
+    const kept = this.clock.stopwatch;
+    const before = stopwatchOf(kept);
+    const after = stopwatchCommanded(before, command, nowMs);
+    if (JSON.stringify(after) === JSON.stringify(before)) return { stopwatch: kept ?? stopwatchRecord(before, 0, 0), changed: false };
+    const stopwatch = stopwatchRecord(after, (kept?.revision ?? 0) + 1, nowMs);
+    this.saveClock({ ...this.clock, version: this.clock.version + 1, updatedAtMs: nowMs, stopwatch });
+    return { stopwatch, changed: true };
   }
 
   addWorldCity(input: { readonly id?: string; readonly city: string; readonly region?: string; readonly timeZone: string }): WorldCityRecord {

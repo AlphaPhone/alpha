@@ -1,6 +1,7 @@
 // spec/app/assistant/index.md, "Story: Let Alpha open what it is talking about"; spec/app/browser/index.md, "Story: Let the agent open a page"; spec/app/assistant/context.md, "A spoken turn carries what a typed turn sent at that moment would, the view claim included"
 import type { TurnResult } from "@elizaos/agent"
 import * as Conversation from "../../gen/app__assistant.effect.vibe"
+import * as ClockView from "../../gen/app__clock.effect.vibe"
 import { screenViews } from "../../gen/app__assistant.effect.vibe"
 import { resent } from "../../gen/app__assistant__context.effect.vibe"
 import type { Machine as ConversationMachine } from "../../gen/app__assistant.effect.vibe"
@@ -71,9 +72,13 @@ interface SpokenView {
 /** The id the launch declares Home by (spec/agent/index.md, "The launch names Home and every Alpha app but Notes and Browser as a view the agent may show, by the id the phone opens it by"). */
 const homeViewId = "home"
 
-/** The place an agent's view id names: Home by its id, else the app of the same name, compared without its case, as the shell's own events name views. */
+/** The Clock tab each of Clock's tab views opens on, by the id the launch declares it by (spec/agent/index.md, "The launch names Home and every Alpha app but Notes and Browser as a view the agent may show, by the id the phone opens it by"). */
+const clockTabs: ReadonlyMap<string, ClockView.Tab> = new Map([["world", "World"], ["alarms", "Alarms"], ["timers", "Timers"], ["stopwatch", "Stopwatch"]])
+
+/** The place an agent's view id names: Home by its id, Clock for one of its tabs, else the app of the same name, compared without its case, as the shell's own events name views. */
 function viewPlace(viewId: string): Place | undefined {
   if (viewId.toLowerCase() === homeViewId) return "Home"
+  if (clockTabs.has(viewId.toLowerCase())) return "Clock"
   const opened = parseEvent({ type: "openView", view: `${viewId.charAt(0).toUpperCase()}${viewId.slice(1).toLowerCase()}` })
   return opened?.type === "openView" ? opened.view : undefined
 }
@@ -109,7 +114,7 @@ export service Views {
 // spec/app/assistant/index.md, "A turn tells the agent the views this screen can show, so a reply never promises one it cannot open"
 /** The ids the agent declares the views of a shell that is or is not an image, and does or does not admit Contacts, by. */
 export function screenViewIds(image: boolean, contacts: boolean): readonly string[] {
-  return [homeViewId, ...screenViews(image, contacts).map((view) => view.toLowerCase())]
+  return [homeViewId, ...screenViews(image, contacts).flatMap((view) => view === "Clock" ? ["clock", ...clockTabs.keys()] : [view.toLowerCase()])]
 }
 
 export const handoffs = Layer.effect(Views, effect {
@@ -292,6 +297,19 @@ effect function carriedOut<R>(held: Held, front: boolean!!R) {
 }
 
 // spec/app/assistant/index.md, "A complete reply may open one view, once, while the screen it was asked from still shows"; spec/app/assistant/index.md, "A complete reply may take the owner Home, once, as it may open a view"; spec/app/browser/index.md, "A page the owner's whole message asked for opens at once, typed or spoken, and any other page waits for the owner's Open"; spec/app/notes/index.md, "The agent opens the one note the owner named, as the list last read it, once for the owner's current request, and is told whether it opened"
+/** Bring `handoff`'s place to the front as `front` does and, for one of Clock's tabs, show that tab; whether the view the handoff names shows. A sheet open over Clock keeps its tab. */
+effect function inTab<R>(handoff: Handoff, front: boolean!!R) {
+  if (!(try front)) return false
+  const tab = clockTabs.get(handoff.navigationBinding.viewId.toLowerCase())
+  if (tab === undefined) return true
+  const view = Context.getOption(try Effect.context<never>(), ClockView.Machine)
+  if (Option.isNone(view)) return false
+  const shown = try view.value.get()
+  if (shown.tab === tab) return true
+  if (!ClockView.canSelectTab(shown, tab)) return false
+  return try contained(view.value.send({ type: "selectTab", tab }), "showing the Clock tab a reply named")
+}
+
 /** Carry out the view the complete reply of `ticket` prepared for this screen, if Alpha has that view or it is Home. */
 effect function openPrepared(ticket: number) {
   const views = try Views
@@ -305,7 +323,7 @@ effect function openPrepared(ticket: number) {
     return
   }
   const place = placeFor(held.value.handoff)
-  if (place !== undefined) try carriedOut(held.value, navigated(ticket, place, savedNote(held.value.handoff)))
+  if (place !== undefined) try carriedOut(held.value, inTab(held.value.handoff, navigated(ticket, place, savedNote(held.value.handoff))))
 }
 
 // spec/app/assistant/index.md, "A complete reply may open one view, once, while the screen it was asked from still shows"
@@ -330,6 +348,6 @@ export const carriedAloud = started(effect {
     }
     const place = placeFor(held.handoff)
     if (place === undefined) return
-    try contained(carriedOut(held, work.front(place, savedNote(held.handoff))), "opening what a spoken reply prepared")
+    try contained(carriedOut(held, inTab(held.handoff, work.front(place, savedNote(held.handoff)))), "opening what a spoken reply prepared")
   }, asVoid(Deferred.succeed(work.completed, undefined))))
 }, "opening what a spoken reply prepared")

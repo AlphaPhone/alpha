@@ -11,7 +11,8 @@ import { ClockRecords, ClockSyncState, activeClockTicks } from "./shelf.vibe"
 export const deviceClock = started(effect {
   const host = try PhoneClockAlerts
   const surface = currentSurface()
-  if (!host.present || surface.mode === "overlay" || (surface.mode === "app" && surface.view !== "Clock")) return
+  const owner = surface.mode === "monolith" || surface.mode === "launcher" || (surface.mode === "app" && surface.view === "Clock")
+  if (!host.present || !owner) return
   const alarms = try Alarms.Machine
   const timers = try Timers.Machine
   const view = try ClockView.Machine
@@ -61,7 +62,7 @@ export const deviceClock = started(effect {
     if (tap === undefined) return
     const target = desired.find((item) => item.kind === tap.kind && item.remoteId === tap.remoteId)
     if (target === undefined && !snapshot.ready) return
-    if (surface.mode === "monolith" && Option.isSome(shell)) {
+    if ((surface.mode === "monolith" || surface.mode === "launcher") && Option.isSome(shell)) {
       const current = try shell.value.get()
       const opening = current.trail.at(-1) !== "Clock"
       try Ref.set(notificationRoute, opening ? current.route + 1 : current.route)

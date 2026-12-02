@@ -44,14 +44,14 @@ export function calendarOperation(value: DeviceOperation): CalendarOperation | u
 
 const capabilities: ReadonlyArray<readonly [Offer, string]> = [
   ["LocalEvent", CALENDAR_CAPABILITY], ["CreateOnPhone", "calendar.create.v1"], ["NextRead", "calendar.next-read.v1"], ["NamedRead", CALENDAR_NAMED_READ_CAPABILITY],
-  ["AvailabilityRead", CALENDAR_AVAILABILITY_CAPABILITY],
+  ["AvailabilityRead", CALENDAR_AVAILABILITY_CAPABILITY], ["AgendaRead", "calendar.agenda-read.v1"],
 ]
 
-// spec/app/calendar/sharing.md, "A local event is always offered; the agenda read only in a browser; every other action only when the agent offers it"
-/** Of the capabilities the agent `offered`, those Calendar advertises from the phone; a named change also needs the agent's named target. */
+// spec/app/calendar/sharing.md, "A local event is always offered; every other action only when the agent offers it"
+/** Of the capabilities the agent `offered`, those Calendar advertises from the phone; a named change also needs the agent's named target, and a new event opens Calendar's own form. */
 export function calendarCapabilities(offered: readonly string[]): string[] {
-  const names = capabilities.filter(([offer, name]) => advertised(offer, offered.includes(name), false)).map(([, name]) => name)
-  return offered.includes("device.named-target.v1") ? [...names, "device.named-target.v1"] : names
+  const names = capabilities.filter(([offer, name]) => advertised(offer, offered.includes(name))).map(([, name]) => name)
+  return [...names, ...["device.named-target.v1", "calendar.draft.v1"].filter((name) => offered.includes(name))]
 }
 
 const spoken = (at: string, zone: string) => {
@@ -59,23 +59,29 @@ const spoken = (at: string, zone: string) => {
   return Number.isFinite(ms) ? new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short", timeZone: zone }).format(ms) : at
 }
 
-function when(fields: Fields): string {
+function when(fields: Pick<Fields, "start" | "end" | "timeZone">): string {
   return `${spoken(fields.start, fields.timeZone)} – ${spoken(fields.end, fields.timeZone)} (${fields.timeZone})`
 }
 
 /** What a reviewed change says: the event, where it lands, and that nobody is invited. */
-function detailOf(fields: Fields, where: "phone" | "chosen" | "open"): string {
-  const calendar = where === "phone" ? "Calendar: the calendar kept on this phone. No account calendar is changed."
-    : where === "chosen" ? "Calendar: the calendar you chose." : "Calendar: the calendar of the event you have open."
+function detailOf(fields: Fields, where: "chosen" | "open"): string {
+  const calendar = where === "chosen" ? "Calendar: the calendar you chose." : "Calendar: the calendar of the event you have open."
   const people = where === "open" ? "Attendees: existing attendees are kept." : "Attendees: none. No invitations are sent."
   return [fields.title, when(fields), fields.location === "" ? "" : `Location: ${fields.location}`, calendar, people,
     fields.description.trim() === "" ? "" : `Description: ${fields.description.trim()}`].filter((line) => line.trim() !== "").join("\n")
 }
 
+/** What the owner gave for a new event, as its form will open with it. */
+function newEventWords({ title, start, end, timeZone, location }: Partial<Fields>): string {
+  const span = start === undefined || end === undefined || timeZone === undefined ? "" : when({ start, end, timeZone })
+  const lines = [title ?? "", span, location === undefined || location === "" ? "" : `Location: ${location}`].filter((line) => line !== "")
+  return lines.length === 0 ? "A new event" : lines.join("\n")
+}
+
 /** How the owner's card names one Calendar action. */
 export function calendarOperationWords(op: CalendarOperation): { readonly title: string; readonly detail: string } {
   switch (op.type) {
-    case "calendar_create_local": return { title: "Add an event to this phone’s calendar", detail: detailOf(op.fields, "phone") }
+    case "calendar_create_local": return { title: "Open a new event in Calendar", detail: newEventWords(op.fields) }
     case "calendar_read_next": return { title: "Share your next Calendar event", detail: "The phone reads its own calendar and shows you the event before it is shared." }
     case "calendar_create": return { title: "Add an event to the calendar you chose", detail: detailOf(op.fields, "chosen") }
     case "calendar_read_selected": return { title: "Share the event you have open", detail: "Only the open event is shared, after you review it." }
@@ -127,7 +133,6 @@ function sameTitle(title: string, name: string): boolean {
 
 function actOf(op: CalendarOperation): Action | undefined {
   switch (op.type) {
-    case "calendar_create_local": return "CreateOnPhone"
     case "calendar_read_next": return "ReadNext"
     case "calendar_read_selected": return "ReadOpen"
     case "calendar_update": return "ChangeOpen"

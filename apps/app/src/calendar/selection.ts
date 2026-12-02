@@ -11,13 +11,20 @@ export type CalendarObject =
   | { readonly kind: "canonical-calendar-event"; readonly id: string; readonly revision: string }
   | { readonly kind: "calendar-event" | "calendar-source"; readonly id: string; readonly revision: string; readonly accountId: string; readonly sourceRevision: string };
 
-/** What Calendar gives Ask Alpha now: the civil day shown (0 for none), or the open event or the form's calendar, never both. */
+/** The phone's own calendar as the phone named it, whose events on the day shown the agent may ask to read (eliza's `calendarAgendaSource`). */
+export interface AgendaSource {
+  readonly sourceId: string;
+  readonly sourceRevision: string;
+}
+
+/** What Calendar gives Ask Alpha now: the civil day shown (0 for none) with the phone's own calendar it may read, or the open event or the form's calendar, never both. */
 export interface CalendarSubject {
   readonly day: number;
   readonly event: CalendarObject | undefined;
+  readonly agenda: AgendaSource | undefined;
 }
 
-export const noSubject: CalendarSubject = { day: 0, event: undefined };
+export const noSubject: CalendarSubject = { day: 0, event: undefined, agenda: undefined };
 
 const identifier = /^[A-Za-z0-9][A-Za-z0-9._:@=+-]{0,511}$/;
 const token = /^[A-Za-z0-9][A-Za-z0-9._:@=+-]{0,255}$/;
@@ -34,7 +41,7 @@ export function dateOfDay(day: number): string {
   return new Date(day * 86_400_000).toISOString().slice(0, 10);
 }
 
-const same = (a: CalendarSubject, b: CalendarSubject) => a.day === b.day && JSON.stringify(a.event) === JSON.stringify(b.event);
+const same = (a: CalendarSubject, b: CalendarSubject) => a.day === b.day && JSON.stringify(a.event) === JSON.stringify(b.event) && JSON.stringify(a.agenda) === JSON.stringify(b.agenda);
 
 const inspections = new Map<number, CalendarObject>();
 

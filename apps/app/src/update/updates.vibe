@@ -1,5 +1,5 @@
 // spec/app/update/index.md, "Story: Read the update channel"; spec/app/update/index.md, "Story: Check for updates"; spec/app/update/index.md, "Story: Install an update"; spec/app/update/index.md, "Story: Start again where Alpha left off"
-import { LauncherClock, LauncherUpdate, UpdateNames, followLauncher, scheduleLauncherUpdates, updateNames } from "@elizaos/os-bridges"
+import { LauncherClock, LauncherUpdateMachine, UpdateNames, followLauncher, scheduleLauncherUpdates, updateNames } from "@elizaos/os-bridges"
 import * as KeyValueStore from "effect/persistence/KeyValueStore"
 import { Machine as Bar } from "../../gen/app__phone__call.effect.vibe"
 import * as Pages from "../../gen/app__settings.effect.vibe"
@@ -146,7 +146,7 @@ const phone = started(effect {
   const updates = try Updates.Machine
   const time = try Time
   const front = Stream.filter((try Device).visible, (shown) => shown)
-  provide LauncherUpdate.Machine = updates, LauncherClock = time { try followLauncher(front) }
+  provide LauncherUpdateMachine = updates, LauncherClock = time { try followLauncher(front) }
 }, "reading what the phone reports for updates")
 
 /** Runtime-scoped reactive shelf recording whether Android exposes a system updater screen on this phone. */
@@ -228,7 +228,7 @@ const activity = started(effect {
 export const scheduleAutomaticUpdates = effect {
   const updates = try Updates.Machine
   const time = try Time
-  provide LauncherUpdate.Machine = updates, LauncherClock = time { try scheduleLauncherUpdates() }
+  provide LauncherUpdateMachine = updates, LauncherClock = time { try scheduleLauncherUpdates() }
 }
 
 /** Alpha's launcher updates, from launch: checks and automatic updates run whether or not Settings was ever opened. */

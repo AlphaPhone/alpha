@@ -215,6 +215,18 @@ describe("Alpha product plugin: Clock acts only on what the model named", () => 
     expect([unnamed?.success, noLength?.success, named?.success, store.getClock().timers.map(({ label }) => label)]).toEqual([false, false, true, ["pasta"]]);
     await run("CLOCK_TIMER", { action: "cancel", label: "pasta" });
     expect([store.getClock().alarms, store.getClock().timers]).toEqual([[], []]);
+    await run("CLOCK_ALARM", { action: "set", hour: 6, minute: 0 });
+    await run("CLOCK_ALARM", { action: "set", hour: 7, minute: 30 });
+    await run("CLOCK_TIMER", { action: "start", durationSeconds: 300, label: "pasta" });
+    await run("CLOCK_TIMER", { action: "start", durationSeconds: 600, label: "tea" });
+    const listed = await run("CLOCK_ALARM", { action: "list" });
+    expect(listed?.text).toContain("7:30 AM idle, next rings Tue, Nov 24, 7:30 AM UTC");
+    expect(listed?.text).toContain("6:00 AM idle, next rings Wed, Nov 25, 6:00 AM UTC");
+    const alarmsGone = await run("CLOCK_ALARM", { action: "delete_all" });
+    const timersGone = await run("CLOCK_TIMER", { action: "cancel_all" });
+    const nothingLeft = await run("CLOCK_TIMER", { action: "cancel_all" });
+    expect([alarmsGone?.text, timersGone?.text, nothingLeft?.text, store.getClock().alarms, store.getClock().timers])
+      .toEqual(["Deleted 2 alarms: 6:00 AM, 7:30 AM.", "Cancelled 2 timers.", "There were no timers to cancel.", [], []]);
   });
 
   it("snoozes or dismisses only an alarm that rings, matches a label among live timers only, and never reports a timer it could not keep", async () => {

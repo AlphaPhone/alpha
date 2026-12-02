@@ -4,7 +4,6 @@ import * as ClockView from "../../gen/app__clock.effect.vibe";
 import { area } from "../runtime/ui.tsx";
 import { together } from "../runtime/index.vibe";
 import { Clock } from "./Clock.tsx";
-import { stopwatch } from "./stopwatch.vibe";
 import { ensureClockResident } from "./sync.vibe";
 import { clockScreenTick } from "./ticker.vibe";
 
@@ -13,5 +12,5 @@ const back = Effect.gen(function* () {
   return yield* Effect.match(view.send({ type: "back" }), { onFailure: () => false, onSuccess: () => true });
 });
 
-/** Clock, mounted at `view:Clock`: adds the area-scoped stopwatch and live screen ticker to resident Clock machines. */
-export default area(together(ensureClockResident, stopwatch, clockScreenTick), Clock, { back });
+/** Clock, mounted at `view:Clock`: adds the live screen ticker to resident Clock machines. */
+export default area(together(ensureClockResident, clockScreenTick), Clock, { back });

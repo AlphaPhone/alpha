@@ -33,7 +33,7 @@ const nodeLicenceBySource = new Map([
 const mockSwitches = ["ELIZA_DEV_ALLOW_TEST_MOCKS", "VITE_ELIZA_DEV_ALLOW_TEST_MOCKS", "ALPHA_FAKES", "ALPHA_PHONE", "SPEC_TESTS"];
 const surfaceOverrides = ["VITE_ALPHA_SURFACE", "VITE_ALPHA_VIEW"];
 const signingNames = ["ELIZAOS_KEYSTORE_PATH", "ELIZAOS_KEYSTORE_PASSWORD", "ELIZAOS_KEY_ALIAS", "ELIZAOS_KEY_PASSWORD"];
-const usage = "Usage: node scripts/android.ts <pin|inputs|pack|stage|web|host|build [--release] [--flavor launcher|core]|verify [--debug-only|--release-only] [--flavor launcher|core]|audit DIR>";
+const usage = "Usage: node scripts/android.ts <pin|inputs|pack|stage|web [--view-tasks]|host|build [--release] [--view-tasks] [--flavor launcher|core]|verify [--debug-only|--release-only] [--flavor launcher|core]|audit DIR>";
 
 function resolveFlavor(explicit?: string, env: NodeJS.ProcessEnv = process.env): string {
   const candidate = (explicit ?? env.ALPHA_FLAVOR ?? DEFAULT_FLAVOR).trim();
@@ -328,12 +328,15 @@ export function keepGzipAssets(assets: string) {
   }
 }
 
-/** The page, built with the test mocks off, and the record that says so. */
-export function buildWeb() {
+/** How the launcher shows its apps: all in its one page, or each in a task of its own that Recents lists. */
+export type LauncherMode = "monolith" | "tasks";
+
+/** The page, built with the test mocks off for the launcher's `mode`, and the record that says so. */
+export function buildWeb(mode: LauncherMode = "monolith") {
   run("pnpm", ["run", "build", "--mode", "android", "--outDir", androidPaths.web, "--emptyOutDir"], {
-    env: { ...environment(), NODE_ENV: "production" },
+    env: { ...environment(), NODE_ENV: "production", VITE_ALPHA_SURFACE: mode === "tasks" ? "launcher" : "", VITE_ALPHA_VIEW: "" },
   });
-  writeJson(join(app, androidPaths.web, "build-flags.json"), { testMocks: false });
+  writeJson(join(app, androidPaths.web, "build-flags.json"), { testMocks: false, launcher: mode });
 }
 
 const REQUIRED_DIRECTIVES: readonly (readonly [string, readonly string[]])[] = [
@@ -478,7 +481,7 @@ interface BuildConsumer {
 const consumerModule: string = "@elizaos/os/android/build-consumer.mjs";
 
 /** Both distributions of the launcher: the debug APK, its instrumentation APK and, with `release`, the unsigned release APK and its mapping. */
-export async function build(release: boolean, flavor?: string) {
+export async function build(release: boolean, flavor?: string, mode: LauncherMode = "monolith") {
   const env = environment();
   const variant = resolveFlavor(flavor, env);
   refuseOn(inputProblems(env));
@@ -486,7 +489,7 @@ export async function build(release: boolean, flavor?: string) {
   const voice = await stageVoice(env);
   buildPack();
   const runtime = await stageRuntime();
-  buildWeb();
+  buildWeb(mode);
   const findings = auditBundle(join(app, androidPaths.web));
   if (findings.length > 0) throw new Error(`The production bundle audit failed:\n${findings.join("\n")}`);
   const host = await generateHost(runtime);
@@ -841,7 +844,7 @@ async function main(argv: readonly string[]) {
       process.stdout.write(`Staged the agent runtime in ${relative(app, await stageRuntime())}\n`);
       return 0;
     case "web":
-      buildWeb();
+      buildWeb(parseFlavorFlag(rest, new Set(["--view-tasks"])).flags.has("--view-tasks") ? "tasks" : "monolith");
       return auditOutcome(join(app, androidPaths.web));
     case "audit":
       return auditOutcome(resolve(rest[0] ?? join(app, androidPaths.web)));
@@ -851,8 +854,8 @@ async function main(argv: readonly string[]) {
       return 0;
     }
     case "build": {
-      const parsed = parseFlavorFlag(rest, new Set(["--release"]));
-      await build(parsed.flags.has("--release"), parsed.flavor);
+      const parsed = parseFlavorFlag(rest, new Set(["--release", "--view-tasks"]));
+      await build(parsed.flags.has("--release"), parsed.flavor, parsed.flags.has("--view-tasks") ? "tasks" : "monolith");
       return 0;
     }
     case "verify": {

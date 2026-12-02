@@ -343,7 +343,12 @@ uses that exact thread only while Android still shows the same sole
 recipient there. Its text becomes Alpha's draft there, for the owner to
 edit and send. A draft already written, or one held by a send, is
 left as it is, and the agent is told the draft is occupied; with no
-conversation open it is told none is selected.
+conversation open it is told none is selected. A draft with no text
+only opens a conversation, at once and with no card, as the owner asked
+("open my messages with Sam"): the conversation of a number the owner
+wrote, or of the one number the contacts the owner named hold on the
+phone. Nothing is written into it. When no contact matches, or the
+matches hold several numbers, nothing opens and the agent is told which.
 
 ```quint
 pure def canAgentDrafted(c: Composer, thread: int): bool = c.thread > 0 and thread == c.thread

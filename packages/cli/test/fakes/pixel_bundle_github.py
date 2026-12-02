@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import re
 import sys
+from urllib.parse import parse_qs, urlsplit
 
 storage = Path(os.environ["BUNDLE_TEST_GITHUB"])
 state_file = storage / "github.json"
@@ -27,9 +28,13 @@ def by_id(number):
     return next(r for r in state["releases"] if r["id"] == int(number))
 
 
-if args[:2] == ["release", "upload"]:
-    source = Path(args[3])
-    release = next(r for r in state["releases"] if r["tag_name"] == args[2])
+if args[:3] == ["api", "--method", "POST"] and args[3].startswith("https://uploads.github.com/"):
+    url = urlsplit(args[3])
+    source = Path(args[args.index("--input") + 1])
+    match = re.fullmatch(r"/repos/AlphaPhone/alpha/releases/(\d+)/assets", url.path)
+    assert match and parse_qs(url.query) == {"name": [source.name]}
+    assert "Content-Type: application/octet-stream" in args and f"Content-Length: {source.stat().st_size}" in args
+    release = by_id(match[1])
     assert release["draft"] and not any(a["name"] == source.name for a in release["assets"])
     interrupt = storage / ("interrupt-" + source.name)
     if interrupt.exists():
@@ -42,10 +47,19 @@ if args[:2] == ["release", "upload"]:
     state["last"] += 1
     (storage / str(state["last"])).write_bytes(data)
     release["assets"].append(dict(id=state["last"], name=source.name, state="uploaded", size=len(data), digest="sha256:" + hashlib.sha256(data).hexdigest()))
+    if source.name == "alpha-release-bundle.json" and (storage / "publish-on-index-upload").exists():
+        (storage / "publish-on-index-upload").unlink()
+        release["draft"] = False
     record("upload:" + source.name)
+elif args[:2] == ["api", "graphql"]:
+    tag = next(arg[4:] for arg in args if arg.startswith("tag="))
+    nodes = [dict(databaseId=r["id"], tagName=r["tag_name"]) for r in state["releases"]]
+    exact = next((row for row in nodes if row["tagName"] == tag), None)
+    inventory = dict(nodes=nodes, totalCount=len(nodes), pageInfo=dict(hasNextPage=False, endCursor=None))
+    output([dict(data=dict(repository=dict(databaseId=1396333361, release=exact, releases=inventory)))])
 elif route.startswith("releases?"):
     for release in state["releases"]:
-        if json.dumps(release["tag_name"]) in args[-1]:
+        if not release["draft"] and json.dumps(release["tag_name"]) in args[-1]:
             output(release)
 elif route.startswith("git/matching-refs/tags/"):
     tag = route.split("/")[-1]
@@ -79,7 +93,9 @@ elif route == "releases" and "POST" in args:
     state["releases"].append(release)
     record("create:" + release["tag_name"])
     output(release)
-elif release_id and "PATCH" in args:
+elif release_id and "PATCH" not in args:
+    output({**by_id(release_id[1]), **state.get("releaseOverride", {})})
+elif release_id:
     release = by_id(release_id[1])
     release.update(json.load(sys.stdin))
     record("publish:" + release["tag_name"])

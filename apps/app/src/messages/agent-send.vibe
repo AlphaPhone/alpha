@@ -89,8 +89,9 @@ export effect function sendReviewedCompose(op: Compose, call: ExecutorCall, curr
   selection: SmsSelection | undefined, contact: ReviewedPhoneContact | undefined, approval: Omit<SmsApproval, "attemptId"> | undefined) {
   if (line === undefined || line.fromMessages !== (selection !== undefined)) return refused
   const recipient = composeRecipient(op)
+  const body = op.body ?? ""
   const number = normalizePhoneNumber(recipient.kind === "number" ? recipient.number : contact?.number)
-  if (number === null || !addressedSend(composeDraftOnly(op), number, op.body, line.subscription.id, selection?.subscription.id ?? line.subscription.id)
+  if (number === null || !addressedSend(composeDraftOnly(op), number, body, line.subscription.id, selection?.subscription.id ?? line.subscription.id)
     || (recipient.kind === "contact" && (contact === undefined || contact.query !== recipient.query.trim()))) return refused
   const live = effect {
     return (tryPromise(current) catch () => false) && (contact === undefined || (try currentPhoneContact(contact)))
@@ -100,7 +101,7 @@ export effect function sendReviewedCompose(op: Compose, call: ExecutorCall, curr
   const scope = approval === undefined ? undefined : contact === undefined ? approval : {
     ...approval, contact: { id: contact.contact, lookup: contact.lookup, version: contact.version },
   }
-  const sms: Sms = { type: "sms_send", recipients: [number], body: op.body, subscriptionId: line.subscription.id }
+  const sms: Sms = { type: "sms_send", recipients: [number], body, subscriptionId: line.subscription.id }
   const sent = try reviewAgentSms(sms, call, checked, selection, scope, line)
   if (sent === undefined || sent.kind !== "applied") return sent === undefined ? undefined : refused
   return { kind: "applied", result: { kind: "sms-compose", status: sent.result.status } } as const

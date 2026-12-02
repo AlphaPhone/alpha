@@ -94,6 +94,27 @@ public class AlphaLocalSpeechPlugin extends LocalSpeechBridgePlugin {
  void onOverlayPause() { handleOnPause(); }
  void onOverlayDestroy() { handleOnDestroy(); }
 
+ @Override @PluginMethod public void holdSpeechEngine(PluginCall call) {
+  keepScreenOn(true);
+  super.holdSpeechEngine(call);
+ }
+
+ @Override @PluginMethod public void releaseSpeechEngineHold(PluginCall call) {
+  keepScreenOn(false);
+  super.releaseSpeechEngineHold(call);
+ }
+
+ @Override public void removeAllListeners() {
+  keepScreenOn(false);
+  super.removeAllListeners();
+ }
+
+ private void keepScreenOn(boolean on) {
+  com.getcapacitor.Bridge bridge = getBridge();
+  android.webkit.WebView page = bridge == null ? null : bridge.getWebView();
+  if (page != null) mainHandler().post(() -> page.setKeepScreenOn(on));
+ }
+
  @PluginMethod public void dictationForeground(PluginCall call) {
   mainHandler().post(() -> call.resolve(new JSObject().put("available", speechInFront())));
  }

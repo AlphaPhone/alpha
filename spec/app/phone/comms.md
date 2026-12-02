@@ -55,7 +55,9 @@ pure val ringValues = Set("", "ring1")
 ### The bar addresses Alpha exactly while the conversation is open, and the left slot holds the other target
 
 Closed: the left slot is the Alpha button, and the field reads "Text Maya",
-"Search or ask", "Call or ask", "Ask during call" or "Ask about Maya". Open:
+"Search or ask", "Call or ask", "Ask during call" or "Ask about Maya"; what
+"Search or ask" and "Call or ask" type searches the list below them until it
+is sent, and sending it asks Alpha and leaves the list unsearched. Open:
 the left slot is the person's avatar (a conversation or a contact) or a call
 icon (a call), and lists, Recents and the keypad leave it empty. The Alpha
 field reads "Ask Alpha"; the person field is plain. Holding the Alpha button
@@ -166,6 +168,8 @@ pure def stepPhoneTabReturnDoesNotAddHistory(before: Comms, via: str, after: Com
 
 Full shows the live strip: avatar, name and app, Mute and End during a call,
 Send when a draft is waiting; tapping it or dragging down returns to open.
+As over Home, pulling the closed bar up opens the conversation, and a tap on
+its field stays a tap.
 
 ```quint
 pure def canHeightChanged(c: Comms, height: Height, by: Actor): bool = by != Agent and height != SheetClosed and c.height != SheetClosed
