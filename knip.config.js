@@ -30,7 +30,8 @@ export default {
   "ignore": [
     "legacy/**",
     "vibestack/examples/**",
-    "**/test/fixtures/**"
+    "**/test/fixtures/**",
+    "prototype/**"
   ],
   "ignoreExportsUsedInFile": true,
   "ignoreIssues": {
