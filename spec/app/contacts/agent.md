@@ -496,7 +496,9 @@ read, the agent is told none is selected. A read asks the phone nothing
 new and changes nothing. The agent may also open the keypad filled in with
 a number, as a number handed to [Phone](../phone/), or Contacts on a
 search, learning only whether a contact matched: only the owner's tap then
-calls or changes anything.
+calls or changes anything. The keypad, empty or filled in, and the new-contact
+form the owner asked for open at once, with no card to approve in Ask Alpha,
+once the reply that offered them is complete; placing a call keeps its card.
 
 ```quint
 type Opened = NothingOpen | OpenUnread | OpenRead

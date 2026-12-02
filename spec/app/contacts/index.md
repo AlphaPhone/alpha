@@ -498,8 +498,8 @@ pure def sometimesANumberHandedOver(s: Contacts): bool = s.brought and s.form ==
 
 ### A new contact the agent proposed opens the form holding what the owner gave
 
-Once the owner approves the agent's new contact, Contacts comes to the front
-and the form opens on a new contact holding the name, numbers and addresses
+When the owner asked the agent for a new contact, Contacts comes to the front
+at once, with no card to approve in Ask Alpha, and the form opens on a new contact holding the name, numbers and addresses
 the owner gave the agent, any of them or none, for the owner to check,
 complete and save as any new contact. Nothing is saved until the owner saves
 it. Where the phone does not let Alpha write contacts, the phone's own contact

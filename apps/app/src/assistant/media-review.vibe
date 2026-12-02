@@ -308,15 +308,17 @@ function reviewFromReply(proposal: Proposal, opened: Session, actions: ReadonlyM
   return proposal.payload.requestMessageId === undefined && actions.get(proposal.id) === "Review" && fromThisEnrollment(proposal, opened)
 }
 
-/**
- * The reply to `message` offered this page open as asked by the owner's whole message, to run at once on this enrollment
- * while `atOnce`: the owner's preferences let Alpha act on the web without asking.
- */
+/** Whether `type` opens at once as the owner asked: a page while `atOnce`, the owner's preferences letting Alpha act on the web without asking, and always the keypad and the new-contact form the owner finishes. */
+function opensAtOnceAsAsked(type: DeviceOperation["type"] | undefined, atOnce: boolean): boolean {
+  return type === "browser_navigate" ? atOnce : type === "phone_keypad" || type === "contact_create"
+}
+
+/** The reply to `message` offered this page, keypad or new-contact form as asked by the owner's message, to open at once on this enrollment. */
 function askedOpen(proposal: Proposal, opened: Session, message: string, actions: ReadonlyMap<string, ReplyAction>, at: number, atOnce: boolean): boolean {
   const expires = Date.parse(proposal.expiresAt)
-  return atOnce && proposal.state === "pending" && proposal.payload.workflow === undefined && Number.isFinite(expires) && expires > at
+  return proposal.state === "pending" && proposal.payload.workflow === undefined && Number.isFinite(expires) && expires > at
     && proposal.payload.requestMessageId === message && actions.get(proposal.id) === "Direct" && fromThisEnrollment(proposal, opened)
-    && readOperation(proposal.payload.operation)?.operation.type === "browser_navigate"
+    && opensAtOnceAsAsked(readOperation(proposal.payload.operation)?.operation.type, atOnce)
 }
 
 export function namedReviewQuery(operation: DeviceOperation): string | undefined {
@@ -661,7 +663,7 @@ export service MediaReview {
   hasSpokenReview(session: Session, message: string, reply: DeviceActionReply): boolean!!
   spokenFiles(session: Session, message: string, request: DirectFiles, actions: DeviceActionReply["actionResults"]): boolean!!
   spokenFilesFrom(session: Session, message: string, request: FilesContinuation, route: FilesRouteSteps, actions: DeviceActionReply["actionResults"]): boolean!!
-  /** Opens at once, through the approvals path, the one page the reply to `message` offered as asked by the owner's whole message, while `current`. */
+  /** Opens at once, through the approvals path, the one page, keypad or new-contact form the reply to `message` offered as asked by the owner's message, while `current`. */
   openAsked(session: Session, message: string, actions: DeviceActionReply["actionResults"], current: Effect.Effect<boolean>): boolean!!
   /** Whether the reply proposed a text to send (sms_send) for the owner's review on this enrollment, read from the proposals it names. */
   proposedText(session: Session, actions: DeviceActionReply["actionResults"]): boolean!!
@@ -1002,23 +1004,24 @@ function filesActions(context: FilesReviewContext) {
   return { methods: { filesContext, filesOrigin, spokenFiles, spokenFilesFrom }, actOnFiles, continueInFiles }
 }
 
-// spec/app/browser/index.md, "A page the owner's whole message asked for opens at once, typed or spoken, and any other page waits for the owner's Open"
+// spec/app/browser/index.md, "A page the owner's whole message asked for opens at once, typed or spoken, and any other page waits for the owner's Open"; spec/app/contacts/agent.md, "The agent reads only the conversation, voicemail or contact open on screen, as the phone last read it"; spec/app/contacts/index.md, "A new contact the agent proposed opens the form holding what the owner gave"
 function askedOpens(context: AskedOpenContext): MediaReview.Shape["openAsked"] {
   const { preferences, lock, scopes, isLatest, enrollmentIsCurrent, proposals } = context
   const atOnce = Effect.map(preferences.get(), opensAtOnce)
   return effect (opened: Session, message: string, results: DeviceActionReply["actionResults"], current: Effect.Effect<boolean>) => {
     const actions = repliedDeviceActions(results)
-    if (![...actions.values()].some((action) => action === "Direct") || !(try current) || !(try atOnce)) return false
+    if (![...actions.values()].some((action) => action === "Direct") || !(try current)) return false
     const answer = try proposals(opened)
     const at = try Clock.currentTimeMillis
-    const asked = answer?.filter((proposal) => askedOpen(proposal, opened, message, actions, at, true))
+    const allowed = try atOnce
+    const asked = answer?.filter((proposal) => askedOpen(proposal, opened, message, actions, at, allowed))
     const offer = asked?.length === 1 ? asked[0] : undefined
     const exact = offer === undefined ? undefined : readOperation(offer.payload.operation)
-    if (offer === undefined || exact === undefined || exact.operation.type !== "browser_navigate" || !mayRunDirectly(exact, "NoBinding", true)) return false
+    if (offer === undefined || exact === undefined || !mayRunDirectly(exact, "NoBinding", true)) return false
     const { id, digest } = offer
     const expiresAt = Date.parse(offer.expiresAt)
     return try lock.withPermits(1)(effect {
-      const active = effect { return isLatest(opened) && (try current) && (try atOnce) && (try enrollmentIsCurrent(opened)) && (try Clock.currentTimeMillis) < expiresAt }
+      const active = effect { return isLatest(opened) && (try current) && opensAtOnceAsAsked(exact.operation.type, try atOnce) && (try enrollmentIsCurrent(opened)) && (try Clock.currentTimeMillis) < expiresAt }
       if (!(try active)) return false
       scopes.set(id, { active })
       const done = (tryPromise(() => opened.execute.approve({ id, digest, expiresAt, operation: exact.operation }, {
