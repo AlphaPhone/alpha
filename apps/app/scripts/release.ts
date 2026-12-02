@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// spec/release/index.md, "Story: Build a candidate"; spec/release/index.md, "Story: Sign a release"; spec/release/index.md, "Story: Qualify and publish a release"; spec/release/index.md, "A build is a candidate only when its verification recorded it distributable: no test mocks, the production bundle audit passed, Alpha's one signer, the runtime packaged with its notices, an on-device voice slot, and for an image its platform certificate"; spec/release/index.md, "An APK is admitted to the channel only as Alpha's launcher, first signed by Alpha's one key, at the candidate's version, not debuggable, of at most 2 GiB, and with only the entries a release may hold"; spec/release/index.md, "Phones read the launcher channel from the stable release of Alpha's repository, AlphaPhone/alpha, known by its permanent id; APKs kept under the repository's earlier names stay valid"; spec/release/index.md, "The anonymous download must return the exact size and digest before anything else moves"; spec/release/index.md, "The manifest is moved only after the download was verified, with the APK still in the channel's final inventory, the channel unchanged since publishing began, and the version above the floor and the published version as they are then"; spec/release/pilot.md, "Story: Update a pilot phone by cable"; spec/release/index.md, "Story: Read back a phone that updated itself"; spec/release/index.md, "A candidate is built only from an eliza pin that the branch its lock names reaches, by a compare made for exactly that pin"; spec/release/index.md, "The protected keys are proven to be the enrolled ones: each of the nine OS certificates, the two verified-boot keys and Alpha's app key pairs with its committed public identity, none is a test key, and no two are the same"; spec/release/os.md, "Story: Sign a preserving OS update"; spec/release/os.md, "Story: Publish a signed OS update"; spec/release/os.md, "Story: Recover an image"
+// spec/release/index.md, "Story: Build a candidate"; spec/release/index.md, "Story: Sign a release"; spec/release/index.md, "Story: Publish a release"; spec/release/index.md, "A build is a candidate only when its verification recorded it distributable: no test mocks, the production bundle audit passed, Alpha's one signer, the runtime packaged with its notices, an on-device voice slot, and for an image its platform certificate"; spec/release/index.md, "An APK is admitted to the channel only as Alpha's launcher, first signed by Alpha's one key, at the candidate's version, not debuggable, of at most 2 GiB, and with only the entries a release may hold"; spec/release/index.md, "Phones read the launcher channel from the stable release of Alpha's repository, AlphaPhone/alpha, known by its permanent id; APKs kept under the repository's earlier names stay valid"; spec/release/index.md, "The anonymous download must return the exact size and digest before anything else moves"; spec/release/index.md, "The manifest is moved only after the download was verified, with the APK still in the channel's final inventory, the channel unchanged since publishing began, and the version above the floor and the published version as they are then"; spec/release/pilot.md, "Story: Update a pilot phone by cable"; spec/release/index.md, "Story: Read back a phone that updated itself"; spec/release/index.md, "A candidate is built only from an eliza pin that the branch its lock names reaches, by a compare made for exactly that pin"; spec/release/index.md, "The protected keys are proven to be the enrolled ones: each of the nine OS certificates, the two verified-boot keys and Alpha's app key pairs with its committed public identity, none is a test key, and no two are the same"; spec/release/os.md, "Story: Sign a preserving OS update"; spec/release/os.md, "Story: Publish a signed OS update"; spec/release/os.md, "Story: Recover an image"
 import { execFileSync, spawnSync } from "node:child_process";
 import { constants as cryptoConstants, createHash, createPrivateKey, randomBytes, sign as signBytes, verify as verifyBytes, X509Certificate } from "node:crypto";
 import { closeSync, constants, copyFileSync, createWriteStream, existsSync, fstatSync, linkSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync, writeSync } from "node:fs";
@@ -11,7 +11,7 @@ import { isDeepStrictEqual } from "node:util";
 import { fileURLToPath } from "node:url";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
-  aaptManifestTree, apkReleaseBlockers, apkUpdateAdmission, apkUpdateReceipt, integrityQuery, listAndroidArtifactEntries, manifestFacts, qaEvidenceAdmission,
+  aaptManifestTree, apkReleaseBlockers, apkUpdateAdmission, apkUpdateReceipt, integrityQuery, listAndroidArtifactEntries, manifestFacts,
   readApkBuildFlags, readApkSignerDigest, readbackInventory, releaseArchiveEntries, reviewAppliedCandidateChallenge, snapshotAndroidArtifact,
   type AppliedCandidateChallenge,
 } from "@elizaos/os";
@@ -54,7 +54,6 @@ const USAGE = [
   "pnpm release review --run FILE --plan FILE --plan-sha256 HEX",
   "pnpm release sign --run FILE --plan FILE --apk UNSIGNED --out NEW_FILE --keystore FILE --key-label LABEL [--apksigner PATH]",
   "pnpm release deliver --run FILE --apk SIGNED --apk-manifest FILE --to DIR",
-  "pnpm release qualify --run FILE --apk SIGNED --evidence FILE",
   "pnpm release publish --run FILE --apk SIGNED --manifest FILE [--execute|--reconcile]",
   "pnpm release record --run FILE --manifest FILE",
   "pnpm release status",
@@ -571,7 +570,7 @@ export const reconcilePublication = (publication: LauncherPublication) => Effect
   return run.state;
 });
 
-/** Uploads the qualified APK and moves the pointer once, then waits for the ordinary anonymous URL to serve the exact manifest. */
+/** Uploads the delivered APK and moves the pointer once, then waits for the ordinary anonymous URL to serve the exact manifest. */
 export const publishRelease = (publication: LauncherPublication, delays: readonly number[] = [2000, 3000, 5000, 10000, 15000, 15000, 20000, 20000]) => Effect.gen(function* () {
   const { run, port, apk, manifestFile, read } = publication;
   const number = run.state.number;
@@ -616,7 +615,7 @@ export const publishRelease = (publication: LauncherPublication, delays: readonl
       return yield* new ReleaseRefused({ message: `the channel advanced to ${after.version} while publishing ${number}` });
     }
     if (after.version === number) {
-      if (after.digest !== digest) return yield* new ReleaseRefused({ message: "the served manifest for this version differs from the qualified manifest" });
+      if (after.digest !== digest) return yield* new ReleaseRefused({ message: "the served manifest for this version differs from the manifest being published" });
       const finalInventory = yield* launcherInventory(port, number);
       if (!finalInventory.present || finalInventory.otherFloor >= number || finalInventory.apkDigest !== read.sha256 || (yield* port.assetDigest(channelManifest)) !== digest) {
         return yield* new ReleaseRefused({ message: "the retained inventory or origin changed while reading back the launcher" });
@@ -1011,15 +1010,6 @@ const commands = {
       const receipt = { number: state.number, attempt: state.attempt, sha256: read.sha256, sizeBytes: read.apk.bytes, deliveredAt: state.deliveredAt, expiresAt: state.deliveredAt + Channel.receiptHours };
       writeFileSync(join(to, "receipt.json"), `${JSON.stringify(receipt, null, 2)}\n`, { flag: "wx" });
       return { delivered: target, receipt, state };
-    });
-  }),
-  qualify: (argv: readonly string[], _port: ChannelPort) => Effect.gen(function* () {
-    const [file = "", apk = "", evidence = ""] = yield* attempt(() => flags(argv, ["run", "apk", "evidence"]).need("run", "apk", "evidence"));
-    const run = yield* attempt(() => runOf(file));
-    return yield* attempt(() => {
-      const receipt = qaEvidenceAdmission(sha256File(apk), JSON.parse(readFileSync(evidence, "utf8")), sha256File(evidence));
-      const passed = receipt.tag === "QaRecorded" && receipt.outcome === "QaPassed";
-      return { receipt, state: run.take({ type: "qualify", now: hours(), passed }) };
     });
   }),
   publish: (argv: readonly string[], port: ChannelPort) => Effect.gen(function* () {

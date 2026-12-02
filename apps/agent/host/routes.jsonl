@@ -164,6 +164,7 @@
 { "method": "POST", "path": "/api/telegram/account/sign-in/back", "maxBodyBytes": 1024 }
 { "method": "POST", "path": "/api/telegram/account/sign-out", "maxBodyBytes": 64 }
 { "method": "GET", "path": "/api/telegram/account/chats", "query": [{ "key": "filter", "accepts": { "kind": "any" } }, { "key": "folder", "accepts": { "kind": "any" } }, { "key": "query", "accepts": { "kind": "any" } }, { "key": "cursor", "accepts": { "kind": "any" } }, { "key": "limit", "accepts": { "kind": "any" } }] }
+{ "method": "GET", "path": "/api/telegram/account/photo", "query": [{ "key": "chat", "accepts": { "kind": "pattern", "pattern": "(?:user|chat|channel):[1-9][0-9]{0,15}" } }, { "key": "revision", "accepts": { "kind": "pattern", "pattern": "-?[1-9][0-9]{0,19}" } }] }
 { "method": "GET", "path": "/api/telegram/account/history", "query": [{ "key": "chat", "accepts": { "kind": "any" } }, { "key": "cursor", "accepts": { "kind": "any" } }, { "key": "limit", "accepts": { "kind": "any" } }] }
 { "method": "GET", "path": "/api/telegram/account/search", "query": [{ "key": "query", "accepts": { "kind": "any" } }, { "key": "chat", "accepts": { "kind": "any" } }, { "key": "cursor", "accepts": { "kind": "any" } }, { "key": "limit", "accepts": { "kind": "any" } }] }
 { "method": "POST", "path": "/api/telegram/account/send", "maxBodyBytes": 16384 }

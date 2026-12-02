@@ -138,11 +138,15 @@ export async function executeMedia(alpha: Alpha, operation: DeviceOperation, cal
     const { systemAction } = await import("../settings/agent.vibe");
     return alpha.runtime.runPromise(systemAction(operation, authority.current));
   }
-  if (operation.type.startsWith("browser_")) {
-    const [{ default: browser }, { browserControl, controlApproved, openApproved }] = await Promise.all([import("../browser/index.tsx"), import("../browser/agent.vibe")]);
-    const control = browserControl(operation);
-    const done = operation.type === "browser_navigate" ? openApproved(operation.url, authority.current) : control === undefined ? undefined : controlApproved(control, authority.current);
-    return done !== undefined && (await browser.runtime(alpha).runPromise(done)) ? { kind: "applied" } : refused;
+  if (operation.type === "browser_navigate") {
+    const [{ default: browser }, { openApproved }] = await Promise.all([import("../browser/index.tsx"), import("../browser/agent.vibe")]);
+    return (await browser.runtime(alpha).runPromise(openApproved(operation.url, authority.current))) ? { kind: "applied" } : refused;
+  }
+  if (operation.type === "browser_search" || operation.type === "browser_tab_new" || operation.type === "browser_tab_switch"
+    || operation.type === "browser_tab_close" || operation.type === "browser_tabs_show" || operation.type === "browser_find"
+    || operation.type === "browser_history") {
+    const [{ default: browser }, { runBrowserControl }] = await Promise.all([import("../browser/index.tsx"), import("../browser/agent.vibe")]);
+    return (await browser.runtime(alpha).runPromise(runBrowserControl(operation, authority.current))) ? { kind: "applied" } : refused;
   }
   if (operation.type.startsWith("files_")) {
     const [{ default: files }, { fileAction }] = await Promise.all([import("../files/index.tsx"), import("../files/agent.vibe")]);

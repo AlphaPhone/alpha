@@ -1,5 +1,4 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- The monolith's animate-rise: 460 ms, fading in from 1.75rem below, on cubic-bezier(0.19, 1, 0.22, 1). -->
 <set xmlns:android="http://schemas.android.com/apk/res/android" android:duration="460" android:shareInterpolator="true">
  <pathInterpolator android:controlX1="0.19" android:controlY1="1" android:controlX2="0.22" android:controlY2="1" />
  <alpha android:fromAlpha="0" android:toAlpha="1" />

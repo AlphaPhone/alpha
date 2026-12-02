@@ -205,19 +205,19 @@ public class AlphaBrowserPlugin extends Plugin {
   androidx.appcompat.app.AppCompatActivity activity=getActivity();
   if(activity==null)return;
   reading=new AlphaReviewedReading(activity,this::cancelReadingSpeech,identity.allowLoopback);
-  pageShare=activity.getActivityResultRegistry().register(identity.registryKey("share"),new ActivityResultContracts.StartActivityForResult(),result->{shareOutstanding=false;});
+  pageShare=getBridge().registerForActivityResult(new ActivityResultContracts.StartActivityForResult(),result->{shareOutstanding=false;});
   downloads=new AlphaBrowserDownloads(activity,new AlphaBrowserDownloads.Config(identity.downloadPreferences,identity.allowLoopback));
   downloads.purgeStaleCaptures();
   purgePrivateCameraFiles();
-  runtimePermissions=activity.getActivityResultRegistry().register(identity.registryKey("site-permission"),new ActivityResultContracts.RequestMultiplePermissions(),result->{
+  runtimePermissions=getBridge().registerForActivityResult(new ActivityResultContracts.RequestMultiplePermissions(),result->{
    java.util.function.Consumer<Map<String,Boolean>> callback=runtimeResult;runtimeResult=null;if(callback!=null)callback.accept(result);
   });
-  takePicture=activity.getActivityResultRegistry().register(identity.registryKey("take-picture"),new ActivityResultContracts.TakePicture(),this::pictureTaken);
+  takePicture=getBridge().registerForActivityResult(new ActivityResultContracts.TakePicture(),this::pictureTaken);
   bookmarks=AlphaBrowserStores.bookmarks(activity);
   sessionStore=AlphaBrowserStores.session(activity);
   profileRetirement=getContext().getSharedPreferences(identity.retiredProfilePreferences,0);
   navigationHandler.post(()->{Bridge bridge=getBridge();if(!destroyed&&bridge!=null)bridge.addWebViewListener(hostNavigation);});
-  filePicker=activity.getActivityResultRegistry().register(identity.registryKey("file"),new ActivityResultContracts.StartActivityForResult(),result->{
+  filePicker=getBridge().registerForActivityResult(new ActivityResultContracts.StartActivityForResult(),result->{
    pickerOutstanding=false;ValueCallback<Uri[]> callback=fileCallback;Tab tab=fileTab;fileCallback=null;fileTab=null;
    if(callback==null)return;
    if(result.getResultCode()!=android.app.Activity.RESULT_OK||tab==null||tab.dead||tabs.get(tab.id)!=tab||tab.navigation!=fileNavigation){callback.onReceiveValue(null);return;}
@@ -1109,6 +1109,9 @@ public class AlphaBrowserPlugin extends Plugin {
    if(before.getParent() instanceof ViewGroup)((ViewGroup)before.getParent()).removeView(before);
    tab.frame=next;
    host.addView(next,layer==TabLayer.BELOW_HOST?host.indexOfChild(branch):host.getChildCount());
+  }else if(tab.frame.getParent()!=host){
+   if(tab.frame.getParent() instanceof ViewGroup)((ViewGroup)tab.frame.getParent()).removeView(tab.frame);
+   host.addView(tab.frame,layer==TabLayer.BELOW_HOST?host.indexOfChild(branch):host.getChildCount());
   }
   if(layer==TabLayer.BELOW_HOST){
    getBridge().getWebView().setBackgroundColor(android.graphics.Color.TRANSPARENT);
@@ -1245,7 +1248,7 @@ public class AlphaBrowserPlugin extends Plugin {
   }catch(Exception unavailable){call.reject("Site data could not be cleared.");}
  }); }
  /** A fact about this WebView provider, not about a page, tab or session: whether page reading can work at all. */
- @PluginMethod public void readingSupport(PluginCall call) { JSObject out=new JSObject();out.put("available",BrowserReadingWorld.supported());call.resolve(out); }
+ @PluginMethod public void readingSupport(PluginCall call) { JSObject out=new JSObject();out.put("available",BrowserReadingWorld.supported()||getContext()!=null);call.resolve(out); }
  @PluginMethod public void reviewQuestion(PluginCall call) { reviewPage(call,true); }
  @PluginMethod public void reviewReading(PluginCall call) { reviewPage(call,false); }
  private void reviewPage(PluginCall call,boolean question) { onUi(call,()->{
@@ -1280,7 +1283,12 @@ public class AlphaBrowserPlugin extends Plugin {
     @Override public boolean available() { return true; }
     @Override public boolean isolated() { return false; }
     @Override public boolean ready() { return true; }
-    @Override public void evaluate(String script, java.util.function.Consumer<String> result, Runnable failure) { web.evaluateJavascript(script, result::accept); }
+    @Override public void evaluate(String script, java.util.function.Consumer<String> result, Runnable failure) {
+     web.evaluateJavascript(script, value -> {
+      if (value == null || "null".equals(value)) failure.run();
+      else result.accept(value);
+     });
+    }
    };
   }
  }

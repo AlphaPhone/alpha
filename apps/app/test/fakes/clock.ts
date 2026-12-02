@@ -1,5 +1,5 @@
 // spec/agent/index.md, "The page reaches exactly the routes its platform services call, and nothing else"
-import type { ClockAlarmRecord, ClockTimerRecord, WorldCityRecord } from "@repo/launcher-records";
+import type { ClockAlarmRecord, ClockStopwatchRecord, ClockTimerRecord, WorldCityRecord } from "@repo/launcher-records";
 import { type Stamp, remembered, supersedes } from "../../gen/kit__merge.ts";
 import type { ClockProjection, ClockTap } from "../../src/platform/clock-alerts.vibe";
 import { plugIn } from "./phone.ts";
@@ -48,6 +48,7 @@ export interface ClockScene {
   alarms: ClockAlarmRecord[];
   timers: ClockTimerRecord[];
   world: WorldCityRecord[];
+  stopwatch?: ClockStopwatchRecord;
   deletedAlarmIds: string[];
   deletedTimerIds: string[];
   nextId: number;
@@ -68,6 +69,7 @@ const snapshotOf = (scene: ClockScene) => ({
   alarms: scene.alarms,
   timers: scene.timers,
   world: scene.world,
+  ...(scene.stopwatch === undefined ? {} : { stopwatch: scene.stopwatch }),
   deletedAlarmIds: scene.deletedAlarmIds,
   deletedTimerIds: scene.deletedTimerIds,
 });
@@ -76,12 +78,13 @@ interface Revised extends Stamp {
   readonly id: string;
 }
 
-interface ClockLists<A extends Revised, T extends Revised, W, S extends Stamp> {
+interface ClockLists<A extends Revised, T extends Revised, W, S extends Stamp = ClockStopwatchRecord> {
   readonly version: number;
   readonly stopwatch?: S;
   readonly alarms: readonly A[];
   readonly timers: readonly T[];
   readonly world: readonly W[];
+  readonly stopwatch?: S;
   readonly deletedAlarmIds: readonly string[];
   readonly deletedTimerIds: readonly string[];
 }
@@ -97,16 +100,23 @@ function newest<R extends Revised>(current: readonly R[], incoming: readonly R[]
 }
 
 /** The resident agent's merge of a Clock `PUT` by the kit's merge rules it keeps (spec/agent/index.md, "The agent merges the phone's Clock by the kit's merge rules"). */
-export function syncedClock<A extends Revised, T extends Revised, W, S extends Stamp>(current: ClockLists<A, T, W, S>, incoming: Partial<ClockLists<A, T, W, S>>, ts: number) {
-  const stopwatch = incoming.stopwatch !== undefined && (current.stopwatch === undefined || supersedes(incoming.stopwatch, current.stopwatch)) ? incoming.stopwatch : current.stopwatch;
+export function syncedClock<A extends Revised, T extends Revised, W, S extends Stamp = ClockStopwatchRecord>(
+  current: ClockLists<A, T, W, S>,
+  incoming: Partial<ClockLists<A, T, W, S>>,
+  ts: number,
+) {
   const deletedAlarms = [...current.deletedAlarmIds, ...(incoming.deletedAlarmIds ?? [])];
   const deletedTimers = [...current.deletedTimerIds, ...(incoming.deletedTimerIds ?? [])];
+  const stopwatch = incoming.stopwatch !== undefined && (current.stopwatch === undefined || supersedes(incoming.stopwatch, current.stopwatch))
+    ? incoming.stopwatch
+    : current.stopwatch;
   return {
     version: Math.max(current.version, incoming.version ?? 0) + 1,
     updatedAtMs: ts,
     alarms: newest(current.alarms, incoming.alarms, deletedAlarms),
     timers: newest(current.timers, incoming.timers, deletedTimers),
     world: [...(incoming.world ?? current.world)],
+    ...(stopwatch === undefined ? {} : { stopwatch }),
     deletedAlarmIds: remembered([...current.deletedAlarmIds], [...(incoming.deletedAlarmIds ?? [])]),
     deletedTimerIds: remembered([...current.deletedTimerIds], [...(incoming.deletedTimerIds ?? [])]),
     ...(stopwatch === undefined ? {} : { stopwatch }),

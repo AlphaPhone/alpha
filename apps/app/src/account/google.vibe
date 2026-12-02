@@ -4,7 +4,7 @@ import * as Access from "../../gen/app__account__access.effect.vibe"
 import * as Google from "../../gen/app__account__google.effect.vibe"
 import * as Session from "../../gen/app__account__session.effect.vibe"
 import { afterMailSignIn, leaseRefusalReason } from "../../gen/app__platform.effect.vibe"
-import { Cloud, Device, Refused, ask, mailSignIn, parseGoogleAuthUrl } from "../platform/index.vibe"
+import { Cloud, Device, Refused, ask, googleConnectReturn, mailSignIn, native, parseGoogleAuthUrl } from "../platform/index.vibe"
 import { type Job, answer, contained, due, reacting, run, started, together, untimed } from "../runtime/index.vibe"
 import { AccountShelf, type ConnectedGoogleAccount } from "./bridge.vibe"
 import { accountIdNumber } from "./clock.vibe"
@@ -54,7 +54,9 @@ schema GoogleConnectReply { authUrl: string }
 /** Google's consent page for `capabilities`, as the cloud answers the phone's device key or the browser's session, or nothing where it did not. */
 effect function initiateGoogleConnect(capabilities: ReadonlyArray<GoogleCapability>): (string | undefined)!!Cloud {
   return effect {
-    const reply = try ask(Cloud, HttpClientRequest.bodyJsonUnsafe(HttpClientRequest.post("/api/v1/eliza/google/connect/initiate"), { capabilities }), GoogleConnectReply)
+    const redirectUrl = native() ? try googleConnectReturn() : undefined
+    const body = redirectUrl === undefined ? { capabilities } : { capabilities, redirectUrl }
+    const reply = try ask(Cloud, HttpClientRequest.bodyJsonUnsafe(HttpClientRequest.post("/api/v1/eliza/google/connect/initiate"), body), GoogleConnectReply)
     return parseGoogleAuthUrl(reply.authUrl)?.href
   } catch () => undefined
 }

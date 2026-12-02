@@ -8,7 +8,7 @@ import { type Plugin, defineConfig } from "vite";
 import { eliza } from "@repo/eliza-harness";
 import { fakePhone, fakes } from "./test/fakes/serve.ts";
 import { localOcrAssets } from "./scripts/ocr-assets.ts";
-import { type AlphaSurface, allowsPlace, drawsShell, needsLocalOcr, parseSurface } from "./src/surface.ts";
+import { type AlphaSurface, allowsPlace, needsLocalOcr, parseSurface } from "./src/surface.ts";
 
 /**
  * `pnpm dev` serves the page over eliza's agent and cloud; the explore stage, and `ALPHA_FAKES=1 pnpm dev`, over the
@@ -100,12 +100,12 @@ function pruneSurfaceMounts(surface: AlphaSurface): Plugin {
     name: "alpha-prune-surface-mounts",
     apply: "build",
     transform(code, id) {
-      if (drawsShell(surface)) return null;
+      if (surface.mode === "monolith") return null;
       const normalized = id.replace(/\\/g, "/");
       if (!normalized.endsWith("/src/areas.ts")) return null;
       const filteredLines = code.split("\n").filter((line) => {
         if (line.trim() === 'import home from "./home/index.tsx";') return allowsPlace(surface, "home");
-        const entry = line.match(/^\s*(?:(?:heavy|launcherOnly)\()?(?:at|first)\("([^"]+)"/);
+        const entry = line.match(/^\s*(?:heavy\()?(?:at|first)\("([^"]+)"/);
         if (entry === null) return true;
         return allowsPlace(surface, entry[1] ?? "");
       });

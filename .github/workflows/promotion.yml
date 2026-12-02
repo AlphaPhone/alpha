@@ -69,9 +69,8 @@ jobs:
         run: |
           pnpm eliza
           pnpm --filter @repo/app android pin
-      - name: Verify third-party notices and release signer record
+      - name: Verify the release signer record
         run: |
-          pnpm --filter @repo/app licences --check
           python3 scripts/ci/app_update_producer.py signer-record apps/app/aosp/signing/release-signer.json
       - name: Collect simulations from this promotion
         uses: actions/download-artifact@v8

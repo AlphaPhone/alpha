@@ -683,6 +683,9 @@ describe("Account", () => {
     await runtime.runPromise(Google.Machine.use((m) => m.send({ type: "connect", read: true, modify: false, send: false, signIn, origin: "ByOwner", now: untimed })));
     await waitFor(runtime, Google.Machine, (g) => g.tab.open);
     expect(scene.openedExternalUrls.some((u) => u.startsWith("https://accounts.google.com/o/oauth2/v2/auth"))).toBe(true);
+    expect(scene.googleConnectRedirectUrls).toEqual([
+      expect.stringMatching(/^https:\/\/cloud\.alphaphone\.dev\/alphaphone\/connect\/return\?state=[A-Za-z0-9_-]{43}$/),
+    ]);
     const existingGoogle = scene.googleAccounts[0];
     scene.googleAccounts = [{ ...existingGoogle, grantedCapabilities: ["google.basic_identity", "google.gmail.triage"] }];
     await runtime.runPromise(Google.Machine.use((m) => m.send({ type: "stopWaiting" })));
@@ -711,6 +714,9 @@ describe("Account", () => {
       expect(scene.openedExternalUrls).toEqual(["https://accounts.google.com/o/oauth2/v2/auth?state=alpha-account-test"]);
     });
     expect(scene.googleReauthCalls).toEqual([]);
+    expect(scene.googleConnectRedirectUrls).toEqual([
+      expect.stringMatching(/^https:\/\/cloud\.alphaphone\.dev\/alphaphone\/connect\/return\?state=[A-Za-z0-9_-]{43}$/),
+    ]);
     expect((await runtime.runPromise(Google.Machine.use((m) => m.get()))).tab.open).toBe(true);
 
     scene.googleAccounts = [{

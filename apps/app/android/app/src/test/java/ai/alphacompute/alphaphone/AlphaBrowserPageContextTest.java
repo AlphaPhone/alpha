@@ -9,8 +9,13 @@ import static org.junit.Assert.assertTrue;
 import static org.robolectric.Shadows.shadowOf;
 
 import ai.alphacompute.alphaphone.browser.AlphaPageContext;
+import ai.alphacompute.alphaphone.browser.AlphaReviewedReading;
+import ai.eliza.plugins.browsersurface.BrowserPageReading;
+import android.app.Activity;
+import android.app.AlertDialog;
 import android.content.Context;
 import android.os.Looper;
+import android.webkit.ValueCallback;
 import android.webkit.WebView;
 import com.getcapacitor.JSObject;
 import com.getcapacitor.PluginCall;
@@ -23,10 +28,12 @@ import java.util.function.Consumer;
 import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
+import org.robolectric.Robolectric;
 import org.robolectric.RobolectricTestRunner;
 import org.robolectric.RuntimeEnvironment;
 import org.robolectric.annotation.Config;
 import org.robolectric.annotation.LooperMode;
+import org.robolectric.shadows.ShadowAlertDialog;
 
 /**
  * Verifies bounded isolated-world readiness and empty-capture retries in
@@ -43,9 +50,18 @@ public final class AlphaBrowserPageContextTest {
  static final class Engine extends WebView {
   String shown = PAGE_URL;
   String pageTitle = "Loading";
+  final Queue<String> scriptedEvaluations = new ArrayDeque<>();
+  int evaluateCalls;
   Engine(Context context) { super(context); }
   @Override public String getUrl() { return shown; }
   @Override public String getTitle() { return pageTitle; }
+  @Override public void evaluateJavascript(String script, ValueCallback<String> callback) {
+   evaluateCalls++;
+   if (callback != null && !scriptedEvaluations.isEmpty()) {
+    String next = scriptedEvaluations.poll();
+    callback.onReceiveValue("__NULL__".equals(next) ? null : next);
+   }
+  }
  }
 
  static final class TestCall extends PluginCall {
@@ -313,5 +329,68 @@ public final class AlphaBrowserPageContextTest {
   assertEquals(1, linksOnly.evaluateCalls);
   assertFalse(linksCall.answer.has("withheld"));
   assertEquals(1, linksCall.answer.getJSONArray("links").length());
+ }
+
+ @Test public void pageWorldFallbackRetriesNullEvaluationAndRecovers() throws Exception {
+  engine.scriptedEvaluations.add("null");
+  engine.scriptedEvaluations.add("__NULL__");
+  engine.scriptedEvaluations.add("{\"text\":\"Recovered via page world\",\"truncated\":false}");
+  TestCall call = pageContextCall();
+
+  plugin.readPageContext(call, AlphaBrowserPlugin.PageWorld.of(null, engine));
+  assertEquals(0, call.settlements);
+  assertEquals(1, engine.evaluateCalls);
+
+  advanceMs(AlphaPageContext.READ_RETRY_MS);
+  assertEquals(0, call.settlements);
+  assertEquals(2, engine.evaluateCalls);
+
+  advanceMs(AlphaPageContext.READ_RETRY_MS);
+  assertEquals(1, call.settlements);
+  assertNull(call.failure);
+  assertNotNull(call.answer);
+  assertEquals("Recovered via page world", call.answer.getString("text"));
+  assertFalse(call.answer.has("withheld"));
+ }
+
+ @Test public void reviewedReadingFallsBackToPageWorldWhenIsolatedWorldIsUnavailable() throws Exception {
+  try (var controller = Robolectric.buildActivity(Activity.class).setup()) {
+   Activity activity = controller.get();
+   Engine page = new Engine(activity);
+   page.shown = PAGE_URL;
+   page.scriptedEvaluations.add("{\"text\":\"Reviewed excerpt from page world\",\"truncated\":false}");
+   AlphaReviewedReading reviewed = new AlphaReviewedReading(activity, ignored -> {}, false);
+   TestCall askCall = new TestCall(new JSObject());
+
+   reviewed.reviewQuestion(askCall, TAB_ID, page, null, () -> true);
+   assertEquals(0, askCall.settlements);
+   AlertDialog dialog = ShadowAlertDialog.getLatestAlertDialog();
+   assertNotNull(dialog);
+   dialog.getButton(AlertDialog.BUTTON_POSITIVE).performClick();
+   shadowOf(Looper.getMainLooper()).idle();
+
+   assertEquals(1, askCall.settlements);
+   assertNull(askCall.failure);
+   assertNotNull(askCall.answer);
+   assertEquals("Reviewed excerpt from page world", askCall.answer.getString("text"));
+
+   page.scriptedEvaluations.add("{\"text\":\"Dismissed excerpt\",\"truncated\":false}");
+   TestCall cancelledCall = new TestCall(new JSObject());
+   reviewed.reviewQuestion(cancelledCall, TAB_ID, page, null, () -> true);
+   AlertDialog cancelDialog = ShadowAlertDialog.getLatestAlertDialog();
+   assertNotNull(cancelDialog);
+   cancelDialog.getButton(AlertDialog.BUTTON_NEGATIVE).performClick();
+   shadowOf(Looper.getMainLooper()).idle();
+   assertEquals(1, cancelledCall.settlements);
+   assertEquals(AlphaReviewedReading.READING_CANCELLED, cancelledCall.code);
+
+   page.shown = "https://accounts.google.com/signin";
+   int callsBeforeSensitive = page.evaluateCalls;
+   TestCall sensitiveCall = new TestCall(new JSObject());
+   reviewed.reviewQuestion(sensitiveCall, TAB_ID, page, null, () -> true);
+   assertEquals(1, sensitiveCall.settlements);
+   assertEquals(BrowserPageReading.SENSITIVE_PAGE, sensitiveCall.code);
+   assertEquals(callsBeforeSensitive, page.evaluateCalls);
+  }
  }
 }

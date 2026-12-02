@@ -9,9 +9,6 @@ export const ECHO_SHARE = 0.6
 /** Heard words are Alpha's echo only when at least this many of them, or all of fewer, run on exactly as Alpha said them: common words scattered through a reply are no echo. */
 export const ECHO_RUN = 3
 
-/** Heard words this short are Alpha's echo only when they are among the last words Alpha said: a short word of the owner's is a barge-in. */
-const SHORT_ECHO_TAIL_WORDS = 12
-
 /** A recognizer's final arrives up to this long after the words it holds ended: its end-of-speech silence and its decoding. */
 export const FINAL_LAG_MS = 2000
 
@@ -31,6 +28,22 @@ export function localSpeechLastsMs(text: string): number {
 /** The words of `text`, lower case, without punctuation. @throws {never} */
 export function spokenWords(text: string): string[] {
   return text.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter((word) => word !== "")
+}
+
+/** Whether `heard` appears as consecutive words inside `said`. @throws {never} */
+function containsPhrase(heard: ReadonlyArray<string>, said: ReadonlyArray<string>): boolean {
+  if (heard.length === 0 || heard.length > said.length) return false
+  for (let i = 0; i <= said.length - heard.length; i++) {
+    let match = true
+    for (let j = 0; j < heard.length; j++) {
+      if (said[i + j] !== heard[j]) {
+        match = false
+        break
+      }
+    }
+    if (match) return true
+  }
+  return false
 }
 
 /** How many of `heard`, in order, are found in order within `said`. @throws {never} */
@@ -114,12 +127,16 @@ export class SpokenReference {
     return this.near(at - FINAL_LAG_MS)
   }
 
-  /** Whether `heard` is mostly Alpha's own words, in the order Alpha said them, with a run of them word for word; a few words count only as the last ones Alpha said. @throws {never} */
-  echoes(heard: string): boolean {
+  /** Whether `heard` is mostly Alpha's own words, in the order Alpha said them, with a run of them word for word; one word is Alpha's only as a word of what it says now while still being heard, or as all it said once heard, and two only as words Alpha said together. @throws {never} */
+  echoes(heard: string, partial = false): boolean {
     const words = spokenWords(heard).slice(0, HEARD_WORDS)
     if (words.length === 0) return false
+    if (words.length === 1) {
+      if (partial) return containsPhrase(words, this.#current)
+      return this.#current.length === 1 && this.#current[0] === words[0]
+    }
+    if (words.length === 2) return containsPhrase(words, this.#current) || containsPhrase(words, this.#previous)
     const said = [...this.#previous, ...this.#current]
-    if (words.length < ECHO_RUN) return longestRun(words, said.slice(-SHORT_ECHO_TAIL_WORDS)) === words.length
     return longestRun(words, said) >= ECHO_RUN && inOrder(words, said) >= Math.ceil(words.length * ECHO_SHARE)
   }
 }

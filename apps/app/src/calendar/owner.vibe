@@ -63,11 +63,28 @@ effect function probeConnected(): (boolean | undefined)!!(Agent | Shown) {
   } catch (failure) => (failure instanceof Refused && !Link.cloudRetryable(failure.status) ? false : undefined)
 }
 
+/** Settled once Calendar has read who is signed in on start, so cold-start drafts never open under owner 0 before owner 1 arrives. */
+export service OwnerReady {
+  wait(): void!!
+  mark(): void!!
+}
+
+const ownerReady = Layer.effect(OwnerReady, effect {
+  const settled = try Deferred.make<void>()
+  return {
+    wait: () => Deferred.await(settled),
+    mark: () => Effect.asVoid(Deferred.succeed(settled, undefined)),
+  }
+})
+
 // spec/app/calendar/index.md, "Google's rows are only ever an owner's who is signed in and connected"; spec/app/calendar/index.md, "Connecting an account reads the day from Google; disconnecting takes its rows away at once"; spec/app/calendar/link.md, "Cloud overload is unavailable and retryable, never a changed account"
 /** Tell Calendar's machines who is signed in: the view, the form, the deletions and the Google link change owner together, and whether the agent has Google. */
-effect function tellOwner() {
+effect function tellOwner(settled?: () => void!!) {
   const who = try account()
-  if (who === undefined) return
+  if (who === undefined) {
+    if (settled !== undefined) try settled()
+    return
+  }
   const owner = try numberOf(who)
   const hidden = try hiddenOf(owner)
   const view = try View.Machine
@@ -84,6 +101,7 @@ effect function tellOwner() {
   try contained((try Held.Machine).send({ type: "ownerChanged", owner }), "telling the deletions who is signed in")
   try contained((try Editor.Machine).send({ type: "ownerChanged", owner }), "telling the form who is signed in")
   try contained((try Link.Machine).send({ type: "ownerChanged", owner }), "telling the Google link who is signed in")
+  if (settled !== undefined) try settled()
   if (owner === 0) return
   if (!changed && before.connected) return
   const connected = try probeConnected()
@@ -93,7 +111,8 @@ effect function tellOwner() {
 // spec/app/calendar/index.md, "Story: See only my own account's calendar"
 /** Who is signed in, read when Calendar is built and again each time the shell brings Calendar forward, so a sign-in, a sign-out, a switch of account or a change of Google made elsewhere is followed. */
 const session = started(effect {
-  try tellOwner()
+  const gate = try OwnerReady
+  try Effect.ensuring(tellOwner(() => gate.mark()), gate.mark())
   const forward = Stream.filter(Stream.changes(Stream.map((try Shell.Machine).changes, (shell) => Shell.showing(shell, "Calendar"))), (front) => front)
   try Stream.runForEach(forward, () => contained(tellOwner(), "reading who is signed in"))
 }, "reading who is signed in")
@@ -124,4 +143,4 @@ const remembered = started(effect {
 }, "keeping the hidden calendars")
 
 /** Who Calendar reads for: told to every machine of the area, and the hidden calendars kept per owner. */
-export const owners = together(session, editorOwner, remembered)
+export const owners = Layer.provideMerge(together(session, editorOwner, remembered), ownerReady)

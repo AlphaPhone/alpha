@@ -309,7 +309,7 @@ it('Keeps a trail from before the Apps drawer while reopening (spec/app/shell/in
   localStorage.setItem("alpha/app/shell/index@1", JSON.stringify(earlier));
   const { alpha } = await open(scene(), only("home"));
   await until(alpha, alpha.runtime, Shell, (state) => state.trail.at(-1) === "Notes" && state.assistant === "Bar");
-  expect(JSON.parse(localStorage.getItem("alpha/app/shell/index@5") ?? "null")).toMatchObject({ trail: ["Notes"], drawer: false, assistant: "Bar" });
+  expect(JSON.parse(localStorage.getItem("alpha/app/shell/index@6") ?? "null")).toMatchObject({ trail: ["Notes"], drawer: false, assistant: "Bar" });
   await closeAll();
   localStorage.setItem("alpha/app/shell/index@2", JSON.stringify({ ...earlier, trail: ["Files"], drawer: false }));
   const reopened = await open(scene(), only("home"));
@@ -318,18 +318,24 @@ it('Keeps a trail from before the Apps drawer while reopening (spec/app/shell/in
   localStorage.setItem("alpha/app/shell/index@3", JSON.stringify({ ...earlier, trail: ["Calendar"], drawer: false, route: 20 }));
   const beforeTalkMark = await open(scene(), only("home"));
   await until(beforeTalkMark.alpha, beforeTalkMark.alpha.runtime, Shell, (state) => state.trail.at(-1) === "Calendar" && state.assistant === "Bar");
-  expect(JSON.parse(localStorage.getItem("alpha/app/shell/index@5") ?? "null")).toMatchObject({ trail: ["Calendar"], route: 21, spokenRoute: 0 });
+  expect(JSON.parse(localStorage.getItem("alpha/app/shell/index@6") ?? "null")).toMatchObject({ trail: ["Calendar"], route: 21, spokenRoute: 0 });
   await closeAll();
-  localStorage.removeItem("alpha/app/shell/index@5");
+  localStorage.removeItem("alpha/app/shell/index@6");
   localStorage.setItem("alpha/app/shell/index@4", JSON.stringify({ ...earlier, trail: ["Maps"], drawer: false, route: 30, spokenRoute: 30 }));
   const beforeTextAsk = await open(scene(), only("home"));
   await until(beforeTextAsk.alpha, beforeTextAsk.alpha.runtime, Shell, (state) => state.trail.at(-1) === "Maps" && state.assistant === "Bar");
-  expect(JSON.parse(localStorage.getItem("alpha/app/shell/index@5") ?? "null")).toMatchObject({ trail: ["Maps"], route: 31, spokenRoute: 30, textAsk: { tag: "NoTextAsk" }, textAskThrough: 0 });
+  expect(JSON.parse(localStorage.getItem("alpha/app/shell/index@6") ?? "null")).toMatchObject({ trail: ["Maps"], route: 31, spokenRoute: 30, textAsk: { tag: "NoTextAsk" }, textAskThrough: 0 });
+  await closeAll();
+  localStorage.removeItem("alpha/app/shell/index@6");
+  localStorage.setItem("alpha/app/shell/index@5", JSON.stringify({ ...earlier, trail: ["Photos"], drawer: false, route: 40, spokenRoute: 40, textAsk: { tag: "NoTextAsk" }, textAskThrough: 0 }));
+  const beforeWindows = await open(scene(), only("home"));
+  await until(beforeWindows.alpha, beforeWindows.alpha.runtime, Shell, (state) => state.trail.at(-1) === "Photos" && state.assistant === "Bar");
+  expect(JSON.parse(localStorage.getItem("alpha/app/shell/index@6") ?? "null")).toMatchObject({ trail: ["Photos"], route: 41, front: { tag: "HomeFront" } });
 });
 
 // spec/app/platform/index.md, "Story: Keep my phone's state across restarts"
 it("Keep my phone's state across restarts: a kept value Alpha can no longer read is set aside, and no copy waiting is written over (spec/app/platform/index.md, \"Story: Keep my phone's state across restarts\")", async () => {
-  const kept = "alpha/app/shell/index@5";
+  const kept = "alpha/app/shell/index@6";
   let waiting: [string, string][] = [];
   const storedAsides = (): [string, string][] => Array.from({ length: localStorage.length }, (_, index) => localStorage.key(index))
     .filter((key): key is string => key !== null && key.startsWith(`${kept}.unreadable`))

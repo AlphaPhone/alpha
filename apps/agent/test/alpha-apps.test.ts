@@ -296,13 +296,25 @@ describe("Alpha product plugin: Clock acts only on what the model named", () => 
   });
 });
 
+function makeClockHarness(startMs = Date.UTC(2026, 10, 24, 14, 0, 0)) {
+  let nowMs = startMs;
+  const store = new AlphaAppsStore({ now: () => nowMs });
+  const { runtime } = makeFakeRuntime();
+  const { plugin } = createAlphaAppsPlugin({ store, timeZone: "UTC", runtime });
+  return {
+    store,
+    runtime,
+    plugin,
+    advance: (deltaMs: number) => {
+      nowMs += deltaMs;
+    },
+  };
+}
+
 describe("Alpha product plugin: Clock actions, provider, and routes", () => {
   // spec/agent/index.md, "The agent may run the actions the old phone's agent ran plus Alpha's Clock, Reminders and Device Control actions and the owner's Slack and Telegram actions, and every other action the bundle registers is listed as refused with its reason"
   it("runs CLOCK_ALARM, CLOCK_TIMER, CLOCK_WORLD actions and injects CLOCK_CONTEXT", async () => {
-    let nowMs = Date.UTC(2026, 10, 24, 14, 0, 0);
-    const store = new AlphaAppsStore({ now: () => nowMs });
-    const { runtime } = makeFakeRuntime();
-    const { plugin } = createAlphaAppsPlugin({ store, timeZone: "UTC", runtime });
+    const { store, runtime, plugin, advance } = makeClockHarness();
     expect(plugin.name).toBe(alphaAppsPluginName);
     // spec/agent/index.md, "The launch names Home and every Alpha app but Notes and Browser as a view the agent may show, by the id the phone opens it by": the product plugin loads after eliza's views module, so Clock and Reminders are the launch's views, not the plugin's.
     expect(plugin.views).toBeUndefined();
@@ -342,7 +354,7 @@ describe("Alpha product plugin: Clock actions, provider, and routes", () => {
     expect(timerStart?.success).toBe(true);
     const timerId = ((timerStart?.data as { timer: { id: string } }).timer).id;
 
-    nowMs += 60_000;
+    advance(60_000);
     await timerAction.handler(runtime, emptyMessage("Pause timer"), emptyState, { parameters: { action: "pause", id: timerId } });
     expect(store.getClock().timers[0]?.status).toBe("paused");
     expect(store.getClock().timers[0]?.remainingMs).toBe(240_000);
@@ -357,7 +369,7 @@ describe("Alpha product plugin: Clock actions, provider, and routes", () => {
     expect(timeIn?.success).toBe(true);
     expect(timeIn?.text).toContain("London");
 
-    nowMs += 300_000;
+    advance(300_000);
     const context = await provider.get(runtime, emptyMessage("stop it"), emptyState);
     expect(context.text).toContain("Ringing right now");
     expect(context.text).toContain("Tokyo");
@@ -769,11 +781,13 @@ function createRemindersTestHarness(nowMs: number, initialTasks: Parameters<type
       { method: "POST" as const, target: "/api/lifeops/calendar/sync-control" },
       { method: "GET" as const, target: "/api/lifeops/calendar/sync-control/destinations" },
       { method: "GET" as const, target: "/api/lifeops/calendar/links" },
+      { method: "GET" as const, target: "/api/telegram/account/photo?chat=channel%3A9&revision=-911" },
     ];
     for (const check of required) {
       const admission = gate.admit({ method: check.method, target: check.target, streamed: false, body: undefined });
       expect({ ...check, tag: admission.tag }).toEqual({ ...check, tag: "Admitted" });
     }
+    expect(gate.admit({ method: "GET", target: "/api/telegram/account/photo?chat=channel%3A9&revision=invalid", streamed: false, body: undefined }).tag).not.toBe("Admitted");
   });
 
   // spec/agent/index.md, "Story: Run Alpha's agent on the phone"
@@ -905,6 +919,134 @@ function createRemindersTestHarness(nowMs: number, initialTasks: Parameters<type
     expect((await run({ op: "delete", title: "Water basil" }))?.success).toBe(true);
     expect(Object.keys(milk())).toEqual(expect.arrayContaining([upcoming.id]));
     expect(Object.keys(milk())).not.toContain(finished.id);
+  });
+
+  it("handles Clock world catalog aliases, same-timezone cities, city IDs, and timer duration/state guards (spec/agent/index.md, \"Story: Run Alpha's agent on the phone\")", async () => {
+    const { store, runtime, plugin, advance } = makeClockHarness();
+    const worldAction = actionOf(plugin, "CLOCK_WORLD");
+    const timerAction = actionOf(plugin, "CLOCK_TIMER");
+    const provider = plugin.providers!.find((p) => p.name === "CLOCK_CONTEXT")!;
+
+    for (const city of ["Miami", "Phoenix", "Boston", "Barcelona", "Vienna", "Manila", "Tel Aviv", "Perth"]) {
+      const timeRes = await worldAction.handler(runtime, emptyMessage(""), emptyState, { parameters: { action: "time_in", city } });
+      expect(timeRes?.success, city).toBe(true);
+      expect(timeRes?.text, city).toContain(city);
+    }
+
+    const nyc = await worldAction.handler(runtime, emptyMessage(""), emptyState, { parameters: { action: "add_city", city: "NYC" } });
+    const miami = await worldAction.handler(runtime, emptyMessage(""), emptyState, { parameters: { action: "add_city", city: "Miami" } });
+    expect([nyc?.success, miami?.success, store.getClock().world.map((c) => c.city)]).toEqual([true, true, ["New York", "Miami"]]);
+    const nycId = store.getClock().world[0]?.id ?? "";
+    const miamiId = store.getClock().world[1]?.id ?? "";
+    expect(nycId).not.toBe(miamiId);
+
+    const listedWorld = await worldAction.handler(runtime, emptyMessage(""), emptyState, { parameters: { action: "list" } });
+    const ctx = await provider.get(runtime, emptyMessage(""), emptyState);
+    expect(listedWorld?.text).toContain(`[${nycId}]`);
+    expect(listedWorld?.text).toContain(`[${miamiId}]`);
+    expect(ctx.text).toContain(`[${nycId}]`);
+
+    const ambiguousZone = await worldAction.handler(runtime, emptyMessage(""), emptyState, { parameters: { action: "remove_city", timeZone: "America/New_York" } });
+    expect([ambiguousZone?.success, store.getClock().world.map((c) => c.city)]).toEqual([false, ["New York", "Miami"]]);
+    const removeByAlias = await worldAction.handler(runtime, emptyMessage(""), emptyState, { parameters: { action: "remove_city", city: "NYC" } });
+    expect([removeByAlias?.success, store.getClock().world.map((c) => c.city)]).toEqual([true, ["Miami"]]);
+    const removeUnpinnedSameZone = await worldAction.handler(runtime, emptyMessage(""), emptyState, { parameters: { action: "remove_city", city: "Boston" } });
+    expect([removeUnpinnedSameZone?.success, store.getClock().world.map((c) => c.city)]).toEqual([false, ["Miami"]]);
+    const removeById = await worldAction.handler(runtime, emptyMessage(""), emptyState, { parameters: { action: "remove_city", id: miamiId } });
+    expect([removeById?.success, store.getClock().world]).toEqual([true, []]);
+
+    const started = await timerAction.handler(runtime, emptyMessage(""), emptyState, { parameters: { action: "start", durationSeconds: 120, label: "tea" } });
+    const timerId = ((started?.data as { timer: { id: string } }).timer).id;
+    const zeroAdd = await timerAction.handler(runtime, emptyMessage(""), emptyState, { parameters: { action: "add_time", id: timerId, durationSeconds: 0 } });
+    const negAdd = await timerAction.handler(runtime, emptyMessage(""), emptyState, { parameters: { action: "add_time", id: timerId, addMs: -5_000 } });
+    const dismissRunning = await timerAction.handler(runtime, emptyMessage(""), emptyState, { parameters: { action: "dismiss", id: timerId } });
+    const resumeRunning = await timerAction.handler(runtime, emptyMessage(""), emptyState, { parameters: { action: "resume", id: timerId } });
+    expect([zeroAdd?.success, negAdd?.success, dismissRunning?.success, resumeRunning?.success]).toEqual([false, false, false, false]);
+    expect(store.getClock().timers[0]).toMatchObject({ status: "running", remainingMs: 120_000 });
+
+    const defaultAdd = await timerAction.handler(runtime, emptyMessage(""), emptyState, { parameters: { action: "add_time", id: timerId } });
+    expect([defaultAdd?.success, store.getClock().timers[0]?.remainingMs]).toEqual([true, 180_000]);
+
+    advance(180_000);
+    const pauseRinging = await timerAction.handler(runtime, emptyMessage(""), emptyState, { parameters: { action: "pause", id: timerId } });
+    expect([pauseRinging?.success, store.getClock().timers[0]?.status]).toEqual([false, "ringing"]);
+    const dismissRinging = await timerAction.handler(runtime, emptyMessage(""), emptyState, { parameters: { action: "dismiss", id: timerId } });
+    expect([dismissRinging?.success, store.getClock().timers[0]?.status]).toEqual([true, "ready"]);
+  });
+
+  it("validates Reminders lists, ISO datetimes, due times, exact subtask toggles, schema args, and OWNER_REMINDERS sync (spec/agent/index.md, \"Story: Run Alpha's agent on the phone\")", async () => {
+    const nowMs = Date.UTC(2026, 10, 24, 15, 0, 0);
+    const { store, runtime, tasks, action } = createRemindersTestHarness(nowMs, [
+      {
+        taskId: "owner-rename-1",
+        kind: "personal-assistant.reminder",
+        ownerVisible: true,
+        promptInstructions: "Original title",
+        status: "Scheduled",
+        trigger: { kind: "once", atIso: "2026-11-24T17:00:00.000Z" },
+        metadata: { title: "Original title" },
+      },
+      {
+        taskId: "owner-cron-1",
+        kind: "personal-assistant.reminder",
+        ownerVisible: true,
+        promptInstructions: "Take vitamins",
+        status: "Scheduled",
+        trigger: { kind: "cron" },
+        nextAt: "2026-11-25T08:30:00.000Z",
+        metadata: { title: "Take vitamins" },
+      },
+    ]);
+    const run = (parameters: Record<string, unknown>) => action.handler(runtime, emptyMessage(""), emptyState, { parameters: parameters as never });
+
+    const work = await run({ op: "create_list", name: "Work" });
+    const workId = ((work?.data as { list: { id: string } }).list).id;
+    expect(validateToolArgs(action, { op: "create", title: "Pack bag", listId: workId, subtasks: ["Passport", "Charger"] }).errors).toEqual([]);
+    expect(validateToolArgs(action, { op: "delete_list", listId: workId, mode: "reassign" }).errors).toEqual([]);
+
+    const missingCreateList = await run({ op: "create", title: "Orphan", listName: "DoesNotExist" });
+    const missingListQuery = await run({ op: "list", listName: "DoesNotExist" });
+    const badDate = await run({ op: "create", title: "Bad date", dueDate: "not-a-date" });
+    const badTime = await run({ op: "create", title: "Bad time", dueDate: "2026-11-25", dueTime: "25:99" });
+    const timeWithoutDate = await run({ op: "create", title: "Time only", dueMinute: 1080 });
+    expect([missingCreateList?.success, missingListQuery?.success, badDate?.success, badTime?.success, timeWithoutDate?.success])
+      .toEqual([false, false, false, false, false]);
+    expect(missingCreateList?.text).toContain("Work");
+    expect(missingListQuery?.text).toContain("DoesNotExist");
+
+    const isoCreated = await run({ op: "create", title: "Flight check-in", dueDate: "2026-11-25T17:30:00Z", subtasks: ["Check", "Check almond milk", "Check oat milk"] });
+    expect(isoCreated?.success).toBe(true);
+    const createdItem = (isoCreated?.data as { item: ReminderItemRecord }).item;
+    expect([createdItem.dueDate, createdItem.dueMinute, createdItem.alertMinutes]).toEqual(["2026-11-25", 17 * 60 + 30, 0]);
+
+    const moved = await run({ op: "move", id: createdItem.id, listName: "Work" });
+    expect(moved?.success).toBe(true);
+    expect(moved?.text).toContain('"Work"');
+    expect(moved?.text).not.toContain(workId);
+
+    const exactSub = await run({ op: "toggle_subtask", id: createdItem.id, subtaskTitle: "Check" });
+    expect(exactSub?.success).toBe(true);
+    expect(store.getReminders().items.find((i) => i.id === createdItem.id)?.subtasks.map((s) => s.done)).toEqual([true, false, false]);
+    const ambiguousSub = await run({ op: "toggle_subtask", id: createdItem.id, subtaskTitle: "milk" });
+    expect(ambiguousSub?.success).toBe(false);
+    expect(store.getReminders().items.find((i) => i.id === createdItem.id)?.subtasks.map((s) => s.done)).toEqual([true, false, false]);
+
+    const subId = store.getReminders().items.find((i) => i.id === createdItem.id)?.subtasks[1]?.id ?? "";
+    expect(validateToolArgs(action, { op: "toggle_subtask", id: createdItem.id, subtaskId: subId }).errors).toEqual([]);
+    const bySubId = await run({ op: "toggle_subtask", id: createdItem.id, subtaskId: subId });
+    expect(bySubId?.success).toBe(true);
+    expect(store.getReminders().items.find((i) => i.id === createdItem.id)?.subtasks.map((s) => s.done)).toEqual([true, true, false]);
+
+    const cronMirrored = store.getReminders().items.find((i) => i.agentTaskId === "owner-cron-1");
+    expect(cronMirrored).toMatchObject({ title: "Take vitamins", dueDate: "2026-11-25", dueMinute: 8 * 60 + 30, recurrence: "daily", alertMinutes: 0 });
+
+    const renamedOwn = await run({ op: "update", id: createdItem.id, newTitle: "Flight boarding" });
+    expect(renamedOwn?.success).toBe(true);
+    tasks[0] = { ...tasks[0], promptInstructions: "Renamed dentist", trigger: { kind: "once", atIso: "2026-11-26T19:15:00.000Z" } };
+    await run({ op: "list" });
+    expect(store.getReminders().items.find((i) => i.id === createdItem.id)?.title).toBe("Flight boarding");
+    const syncedRenamed = store.getReminders().items.find((i) => i.agentTaskId === "owner-rename-1");
+    expect(syncedRenamed).toMatchObject({ title: "Renamed dentist", dueDate: "2026-11-26", dueMinute: 19 * 60 + 15 });
   });
 });
 

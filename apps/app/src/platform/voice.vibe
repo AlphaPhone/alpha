@@ -982,7 +982,7 @@ function cloudMicController(config: CloudMicConfig) {
         credentialId,
         assertCurrent: makeSessionGuard(config.currentSession, session),
         onInterim: (text) => {
-          if (config.currentSession() !== session || echoOfAlpha(owner, text)) return
+          if (config.currentSession() !== session || echoOfAlpha(owner, text, true)) return
           tellOwnerWords(owner)
           const current = config.getPreview()
           if (current?.session !== session) return
@@ -1029,6 +1029,7 @@ function cloudMicController(config: CloudMicConfig) {
           onSegment: (text) => {
             if (text !== null && echoOfAlpha(owner, text)) {
               gap.segment(null)
+              owner.nearAlpha = config.reference.near(nowMs())
               return
             }
             if (text !== null && text.trim() !== "") tellOwnerWords(owner)
@@ -1077,7 +1078,7 @@ function cloudMicController(config: CloudMicConfig) {
     return capture.fullDuplex
   }
   // spec/app/voice/index.md, "The owner speaking over Alpha interrupts it and starts the next turn, but Alpha's own voice never does": words that began while Alpha spoke, or a moment after, and are mostly Alpha's own are its echo.
-  const echoOfAlpha = (owner: CloudVoiceSession, text: string): boolean => owner.nearAlpha && config.reference.echoes(text)
+  const echoOfAlpha = (owner: CloudVoiceSession, text: string, partial = false): boolean => owner.nearAlpha && config.reference.echoes(text, partial)
   const tellOwnerWords = (owner: CloudVoiceSession): void => {
     if (owner.told || config.currentSession() !== owner.session) return
     owner.told = true

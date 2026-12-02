@@ -193,6 +193,8 @@ function AlarmEditorForm({ runtime, existing, existingMeta, hour24, onClose }: A
             placeholder="Label"
             maxLength={200}
             value={label}
+            className="scroll-mb-24"
+            onFocus={(event) => { event.currentTarget.scrollIntoView?.({ block: "center" }); }}
             onChange={(event) => setLabel(event.target.value)}
           />
 

@@ -1,5 +1,6 @@
 // spec/app/platform/index.md, "Story: Reach the phone's native capabilities"
 import type { View } from "../../gen/app__shell.ts"
+import { Schemas as ShellSchemas } from "../../gen/app__shell.effect.vibe"
 import { registered } from "./device.vibe"
 
 /** Bounded foreground context snapshot published by a standalone Alpha app to `AlphaCore`. */
@@ -131,9 +132,10 @@ module bridge {
       readonly uri?: string
       readonly extrasJson?: string
     }): Promise<{ readonly launched?: boolean }>
-    openViewTask?(options: { readonly view: string }): Promise<{ readonly opened?: boolean }>
-    settleViewTask?(): Promise<void>
-    revealViewTask?(): Promise<void>
+    showFront?(options: { readonly view?: string }): Promise<void>
+    frontDrawn?(options: { readonly ticket: number }): Promise<void>
+    currentFront?(): Promise<unknown>
+    addListener?(event: "frontChanged", heard: (change: unknown) => void): Promise<{ remove(): Promise<void> }>
   }
 
   let contextCache: AlphaContextPlugin | undefined
@@ -551,27 +553,51 @@ export effect function launchSiblingApp(target: string, uri?: string, extrasJson
   return reply?.launched === true
 }
 
-/** Open `view` in its own task of this launcher, or bring its task to the front where it is open already. */
-export effect function openViewTask(view: View): boolean!! {
-  if (!registered(deviceName)) return false
-  const open = deviceBridgePlugin().openViewTask
-  if (typeof open !== "function") return false
-  const reply = tryPromise(() => open({ view })) catch () => undefined
-  return reply?.opened === true
+/** What the window in front holds, an app or Home, under the ticket that the page's drawing of it answers. */
+export interface Front {
+  readonly view: View | undefined
+  readonly ticket: number
 }
 
-/** Show an app's own task, held unseen over Home until its page starts to rise. */
-export effect function revealViewTask(): void!! {
-  if (!registered(deviceName)) return
-  const reveal = deviceBridgePlugin().revealViewTask
-  if (typeof reveal === "function") try ignore(tryPromise(() => reveal()))
+const FrontChange = Schema.Struct({ ticket: Schema.Number, view: Schema.optional(ShellSchemas.View) })
+
+function frontOf(raw: unknown): Front | undefined {
+  const change = Option.getOrUndefined(Schema.decodeUnknownOption(FrontChange)(raw))
+  return change === undefined ? undefined : { view: change.view, ticket: change.ticket }
 }
 
-/** Make an app's own task opaque once its page has risen over Home. */
-export effect function settleViewTask(): void!! {
+/** Ask for the window of `view`, or Home's for none: the page is told to draw it, then that window takes the page. */
+export effect function showFront(view: View | undefined): void!! {
   if (!registered(deviceName)) return
-  const settle = deviceBridgePlugin().settleViewTask
-  if (typeof settle === "function") try ignore(tryPromise(() => settle()))
+  const show = deviceBridgePlugin().showFront
+  if (typeof show === "function") try ignore(tryPromise(() => show(view === undefined ? {} : { view })))
+}
+
+/** The page has drawn the front its ticket named. */
+export effect function frontDrawn(ticket: number): void!! {
+  if (!registered(deviceName)) return
+  const drawn = deviceBridgePlugin().frontDrawn
+  if (typeof drawn === "function") try ignore(tryPromise(() => drawn({ ticket })))
+}
+
+/** The front the page is in now, for a page that starts after its window already took it. */
+export effect function currentFront(): (Front | undefined)!! {
+  if (!registered(deviceName)) return undefined
+  const current = deviceBridgePlugin().currentFront
+  if (typeof current !== "function") return undefined
+  return frontOf(tryPromise(() => current()) catch () => undefined)
+}
+
+/** Each front a window takes the page for, whoever brought that window forward. */
+export function fronts(): Stream.Stream<Front> {
+  if (!registered(deviceName)) return Stream.empty
+  return Stream.callback<Front>((queue) => Effect.asVoid(acquireRelease(
+    Effect.option(tryPromise(() => deviceBridgePlugin().addListener?.("frontChanged", (raw) => {
+      const told = frontOf(raw)
+      if (told !== undefined) Queue.offerUnsafe(queue, told)
+    }) ?? Promise.reject(new Error("no front changes")))),
+    (handle) => Option.isSome(handle) ? ignore(tryPromise(() => handle.value.remove())) : Effect.void,
+  )))
 }
 
 /** Wire overlay touchable regions, IME focusability, and assist-context forwarding for an overlay root element. */

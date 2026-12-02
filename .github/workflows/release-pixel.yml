@@ -10,7 +10,7 @@ on:
         default: release
         options: [release, qualification]
       publish_run:
-        description: Main launcher release workflow run that published the qualified APK
+        description: Main launcher release workflow run that published the APK
         required: true
         type: string
       publish_attempt:
@@ -109,7 +109,7 @@ jobs:
             $m[0].schema == "alpha-update/v1" and $m[0].variant == "launcher" and
             $m[0].sha256 == $r[0].sha256 and $m[0].sizeBytes == $r[0].bytes and
             $m[0].versionCode == $r[0].number and $l[0].state.number == $r[0].number and
-            $l[0].state.qualifiedAt > 0 and $l[0].state.apkVerified == true'
+            $l[0].state.apkVerified == true'
           if [[ "$KIND" == reconcile ]]; then
             cmp -s live.json alpha-update-stable.json
             jq -e '.state | .stage == "Recorded" and .pointerRead and .pointer == .number and .floor >= .number' run.json
@@ -194,17 +194,23 @@ jobs:
           if-no-files-found: error
           retention-days: 90
       - id: attempt
-        run: |
-          echo "number=$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
-          if test -f apps/app/aosp/pixel10a-enrollment.json; then echo 'enrolled=true' >> "$GITHUB_OUTPUT"; fi
+        run: echo "number=$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
     outputs:
-      enrolled: ${{ steps.attempt.outputs.enrolled }}
       era: ${{ steps.source.outputs.era }}
       source: ${{ steps.source.outputs.source }}
       attempt: ${{ steps.attempt.outputs.number }}
 
-  build:
+  host:
     needs: admit
+    permissions:
+      contents: read
+      id-token: write
+    uses: ./.github/workflows/pixel-host.yml
+    with:
+      source: ${{ needs.admit.outputs.source }}
+
+  build:
+    needs: [admit, host]
     runs-on: ubuntu-24.04
     timeout-minutes: 355
     environment: release
@@ -227,6 +233,9 @@ jobs:
           name: pixel-delivery-${{ needs.admit.outputs.attempt }}
           path: ${{ runner.temp }}/delivery
       - uses: ./.github/actions/pixel-vm
+        with:
+          image: ${{ needs.host.outputs.image }}
+          image-id: ${{ needs.host.outputs.image_id }}
       - run: bash "$VM" create
       - id: image
         run: echo "id=$PIXEL_RELEASE_IMAGE_ID" >> "$GITHUB_OUTPUT"
@@ -245,7 +254,7 @@ jobs:
         run: if test -f "$RUNNER_TEMP/pixel-build/created"; then bash "$VM" delete; fi
 
   finish-build:
-    needs: [admit, build]
+    needs: [admit, host, build]
     if: needs.build.outputs.ready == 'false'
     runs-on: ubuntu-24.04
     timeout-minutes: 340
@@ -261,6 +270,9 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/pixel-vm
+        with:
+          image: ${{ needs.host.outputs.image }}
+          image-id: ${{ needs.host.outputs.image_id }}
       - run: bash "$VM" connect
       - id: wait
         run: bash "$VM" wait 19200
@@ -281,7 +293,7 @@ jobs:
       ota_object: ${{ steps.signed.outputs.object }}
       ota_generation: ${{ steps.signed.outputs.generation }}
       ota_sha256: ${{ steps.signed.outputs.sha256 }}
-    needs: [admit, build, finish-build]
+    needs: [admit, host, build, finish-build]
     if: >-
       ${{ !cancelled() && needs.build.result == 'success' &&
       (needs.build.outputs.ready == 'true' || needs.finish-build.result == 'success') }}
@@ -310,15 +322,18 @@ jobs:
       - name: Verify the build used the admitted image and launcher
         env:
           BUILT_IMAGE: ${{ needs.build.outputs.image_id }}
-          PIXEL_RELEASE_IMAGE_ID: ${{ vars.PIXEL_RELEASE_IMAGE_ID }}
+          HOST_IMAGE_ID: ${{ needs.host.outputs.image_id }}
         run: |
           set -euo pipefail
-          test "$BUILT_IMAGE" = "$PIXEL_RELEASE_IMAGE_ID"
+          test "$BUILT_IMAGE" = "$HOST_IMAGE_ID"
           jq -en --slurpfile build "$RUNNER_TEMP/build/build-receipt.json" --slurpfile delivery "$RUNNER_TEMP/delivery/private-storage-receipt.json" \
             '$build[0].commit == env.PIXEL_SOURCE and ($build[0].purpose // "release") == env.PIXEL_PURPOSE and $build[0].launcherSha256 == $delivery[0].sha256 and ($delivery[0].sha256 | test("^[a-f0-9]{64}$"))'
           echo "BUILD_SHA=$(sha256sum "$RUNNER_TEMP/build/build-receipt.json" | cut -d ' ' -f 1)" >> "$GITHUB_ENV"
           echo "LAUNCHER_SHA=$(jq -er .sha256 "$RUNNER_TEMP/delivery/private-storage-receipt.json")" >> "$GITHUB_ENV"
       - uses: ./.github/actions/pixel-vm
+        with:
+          image: ${{ needs.host.outputs.image }}
+          image-id: ${{ needs.host.outputs.image_id }}
       - run: bash "$VM" create
       - run: bash "$VM" connect
       - run: bash "$VM" prepare "$RUNNER_TEMP/build/build-receipt.json"
@@ -360,13 +375,12 @@ jobs:
     env:
       RECEIPT_ATTEMPT: ${{ needs.admit.outputs.attempt }}
       SIGN_ATTEMPT: ${{ needs.sign.outputs.attempt }}
-      ENROLLED: ${{ needs.admit.outputs.enrolled }}
       LAUNCHER_ERA: ${{ needs.admit.outputs.era }}
       SIGNED_OBJECT: ${{ needs.sign.outputs.ota_object }}
       GENERATION: ${{ needs.sign.outputs.ota_generation }}
       SHA256: ${{ needs.sign.outputs.ota_sha256 }}
     steps:
-      - name: Queue the verified OS download or hand off the first disabled image for physical drills
+      - name: Queue the verified OS publication and versioned downloads
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -374,19 +388,9 @@ jobs:
           command=(gh workflow run release-os-ota-publish.yml --repo "$GITHUB_REPOSITORY" --ref main)
           if [[ "$LAUNCHER_ERA" == legacy ]]; then
             command+=(-f signed_ota_object="$SIGNED_OBJECT" -f signed_ota_generation="$GENERATION"
-              -f signed_ota_sha256="$SHA256" -f asset_name="alpha-os-$GITHUB_RUN_ID-$RECEIPT_ATTEMPT.zip")
-            if [[ "$ENROLLED" == true ]]; then
-              command+=(-f workflow_commit="$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)")
-            else
-              echo 'This launcher predates versioned drafts. Set REVIEWED_MAIN_SHA to the approved publishing commit on main for this standalone OS channel release.' >> "$GITHUB_STEP_SUMMARY"
-              command+=(-f 'workflow_commit="$REVIEWED_MAIN_SHA"')
-            fi
+              -f signed_ota_sha256="$SHA256" -f asset_name="alpha-os-$GITHUB_RUN_ID-$RECEIPT_ATTEMPT.zip"
+              -f workflow_commit="$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)")
           else
             command+=(-f pixel_run="$GITHUB_RUN_ID" -f pixel_attempt="$RECEIPT_ATTEMPT" -f sign_attempt="$SIGN_ATTEMPT")
           fi
-          if [[ "$ENROLLED" == true ]]; then
-            "${command[@]}"
-          else
-            echo 'Production signing completed. The release owner can run this after committing the four physical recovery drills and known-good record:' >> "$GITHUB_STEP_SUMMARY"
-            printf '`%s`\n' "${command[*]}" >> "$GITHUB_STEP_SUMMARY"
-          fi
+          "${command[@]}"

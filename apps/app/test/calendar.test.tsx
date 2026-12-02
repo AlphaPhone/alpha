@@ -2440,13 +2440,13 @@ describe("the agent on a phone", () => {
     const { world, alpha, runtime } = await onGrantedPhone();
 
     // spec/app/calendar/index.md, "The assistant is given the open event only while it shows, and the day shown only on a plain, current day"
-    await vi.waitFor(() => expect(subjectNow()).toEqual({ day: world.today, event: undefined }));
+    await vi.waitFor(() => expect(subjectNow()).toEqual({ day: world.today, event: undefined, agenda: { sourceId: "local", sourceRevision: "0".repeat(64) } }));
     await tap("Standup");
     await until(alpha, runtime, View, (s) => s.open !== 0 && s.detail === "Showing");
     await vi.waitFor(() => expect(subjectNow()).toEqual({ day: 0, event: { kind: "canonical-calendar-event", id: "ev-standup", revision: "1" } }));
     await hardware("back");
     await until(alpha, runtime, View, (s) => s.open === 0);
-    await vi.waitFor(() => expect(subjectNow()).toEqual({ day: world.today, event: undefined }));
+    await vi.waitFor(() => expect(subjectNow()).toEqual({ day: world.today, event: undefined, agenda: { sourceId: "local", sourceRevision: "0".repeat(64) } }));
   });
 
   it("Let the agent change my phone's calendar only through my reviews (spec/app/calendar/actions.md, \"Story: Let the agent change my phone's calendar only through my reviews\"; spec/app/calendar/sharing.md, \"Story: Let a reviewed step read my phone's calendars for the range I approved\"; spec/app/calendar/sharing.md, \"Story: Be told plainly what the agent was shown of an event I named\")", async () => {
@@ -2467,10 +2467,15 @@ describe("the agent on a phone", () => {
     expect(await executeMedia(alpha, { type: "calendar_read_next" }, call("next-1"), approved)).toEqual({ kind: "refused", code: "cancelled" });
     expect(world.calendar.reviewed).toEqual(["calendar_read_next next-1"]);
 
+    world.calendar.review = "applied";
+    const createOnPhone = { type: "calendar_create", source: { sourceId: "local", sourceRevision: "1".repeat(64) }, fields: { title: "Dentist", description: "Annual checkup", location: "Main St", start: fields.start, end: fields.end, timeZone: "UTC" } } as const;
+    expect(await executeMedia(alpha, createOnPhone, call("create-phone-1"), approved)).toMatchObject({ kind: "applied" });
+    expect(world.calendar.reviewed).toContain("calendar_create create-phone-1");
+
     // spec/app/calendar/actions.md, "There is no direct path: the only way in is the owner's card on the bound screen": no event is open, so nothing reaches the phone's review.
     const target = { sourceId: "local", sourceRevision: "1".repeat(64), eventId: "p1", revision: "2".repeat(64) };
     expect(await executeMedia(alpha, { type: "calendar_delete", target }, call("delete-1"), approved)).toEqual({ kind: "refused", code: NOT_DISPATCHED });
-    expect(world.calendar.reviewed).toHaveLength(1);
+    expect(world.calendar.reviewed).toHaveLength(2);
 
     // spec/app/calendar/sharing.md, "The phone's Share review is offered only for the event open on a Calendar screen that is not sensitive"; spec/app/calendar/sharing.md, "What Calendar tells the agent says shared exactly when the event was shared, and otherwise why not"
     expect(await executeMedia(alpha, { type: "calendar_named", action: "read", name: "Gym" }, call("named-1"), approved)).toEqual({
@@ -2774,5 +2779,27 @@ describe("the agent on a phone", () => {
       expect(explicitLabel, `missing explicit label[for] for ${name}`).not.toBeNull();
       expect(control?.labels?.length).toBeGreaterThanOrEqual(1);
     }
+  });
+
+  it('Keeps a cold-start calendar_create_local draft open after owner settles and defaults a missing end time to one hour (spec/app/calendar/editor.md, "A note or a scan opens a new event already filled in, as edits to review, only when no other draft is kept")', async () => {
+    const world = morning(true);
+    world.calendar.granted = true;
+    const { alpha } = await open(world, only("home", "view:Calendar"));
+    await coverLifted(alpha);
+    const startMs = world.at(1, 14);
+    const approved = { current: () => Promise.resolve(true) };
+    const op = { type: "calendar_create_local", fields: { title: "Flight", start: new Date(startMs).toISOString(), timeZone: "UTC" } } as const;
+
+    expect(await executeMedia(alpha, op, { proposalId: "cold-1", operationId: "cold-1", attemptId: 1 }, approved)).toEqual({
+      kind: "applied", result: { kind: "calendar-draft", status: "opened" },
+    });
+    const runtime = calendar.runtime(alpha);
+    await until(alpha, runtime, Editor, (state) => state.owner === 1 && state.shown && state.form === "NewEvent" && state.kept);
+    await later(alpha, 50);
+    const settled = await runtime.runPromise(Effect.flatMap(Editor, (machine) => machine.get()));
+    expect([settled.owner, settled.shown, settled.form]).toEqual([1, true, "NewEvent"]);
+    const savedRaw = localStorage.getItem("alpha.calendar.form.1");
+    expect(savedRaw).not.toBeNull();
+    expect(JSON.parse(savedRaw!)).toMatchObject({ title: "Flight", begin: startMs, end: startMs + 3_600_000 });
   });
 });

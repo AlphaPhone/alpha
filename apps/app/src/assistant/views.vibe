@@ -5,17 +5,17 @@ import * as ClockView from "../../gen/app__clock.effect.vibe"
 import { screenViews } from "../../gen/app__assistant.effect.vibe"
 import { resent } from "../../gen/app__assistant__context.effect.vibe"
 import type { Machine as ConversationMachine } from "../../gen/app__assistant.effect.vibe"
-import { type Detent, Machine as Shell, type View, parseEvent } from "../../gen/app__shell.effect.vibe"
+import { type Detent, Machine as Shell, type View, parseEvent, showing } from "../../gen/app__shell.effect.vibe"
 import { opensWithoutCard } from "../../gen/app__browser.effect.vibe"
 import * as Prefs from "../../gen/app__settings__preferences.effect.vibe"
 import { readOperation } from "@elizaos/agent"
-import { Agent, AgentPages, type AgentPage, ask, dismissOverlayHost, openAppViaOverlayAndWait } from "../platform/index.vibe"
+import { Agent, AgentPages, type AgentBrowserReply, type AgentPage, Device, ask, dismissOverlayHost, openAppViaOverlayAndWait } from "../platform/index.vibe"
 import { agentOpen, mayAgentOpen } from "../notes/agent.vibe"
 import { AccountSections, accountSections } from "../account/sections.vibe"
 import { FilesPlaces, filesPlaces } from "../files/places.vibe"
 import { PhotosTabs, photosTabs } from "../photos/tabs.vibe"
 import { agentNewReminder } from "../reminders/agent.vibe"
-import { contained, started } from "../runtime/index.vibe"
+import { contained, started, together } from "../runtime/index.vibe"
 import { currentSurface } from "../surface.ts"
 
 module web {
@@ -344,13 +344,82 @@ effect function openPrepared(ticket: number) {
   if (place !== undefined) try carriedOut(held.value, inTab(held.value.handoff, navigated(ticket, place, savedNote(held.value.handoff))))
 }
 
+schema BrowserSelection {
+  readonly id: Schema.NonEmptyString
+  readonly revision: Schema.NonEmptyString
+  readonly navigation?: Schema.NonEmptyString
+}
+schema BrowserSubaction { readonly subaction: "back" | "forward" | "reload" }
+schema BrowserCommandParams {
+  readonly command: BrowserSubaction
+  readonly selection?: BrowserSelection
+}
+schema ViewInteract {
+  readonly type: "view:interact"
+  readonly installationId: Schema.NonEmptyString
+  readonly viewId: "browser"
+  readonly viewType: "gui"
+  readonly capability: "browser-command"
+  readonly params: Schema.Unknown
+  readonly requestId: Schema.NonEmptyString
+}
+const interactOf = Schema.decodeUnknownOption(ViewInteract)
+const browserCommandOf = Schema.decodeUnknownOption(BrowserCommandParams)
+
+effect function runBrowserInteract(clientId: string, raw: unknown) {
+  const frame = Option.getOrUndefined(interactOf(raw))
+  if (frame === undefined) return
+  const binding: Binding = {
+    requestId: frame.requestId,
+    clientId,
+    viewId: frame.viewId,
+    viewType: frame.viewType,
+    installationId: frame.installationId,
+  }
+  const claim = ask(Agent, HttpClientRequest.post("/api/views/interact-claim") |> HttpClientRequest.bodyJsonUnsafe(%, binding), Claimed) catch () => undefined
+  if (claim === undefined) return
+  const parsed = Option.getOrUndefined(browserCommandOf(frame.params))
+  const outcome: AgentBrowserReply = parsed === undefined
+    ? { ok: false, code: "UNSUPPORTED", message: "This mounted browser supports back, forward and reload without server tab IDs" }
+    : try (try AgentPages).history({ subaction: parsed.command.subaction, ...(parsed.selection === undefined ? {} : { selection: parsed.selection }) })
+  try ignore(ask(Agent, HttpClientRequest.post("/api/views/interact-result") |> HttpClientRequest.bodyJsonUnsafe(%, { ...binding, claimId: claim.claimId, success: true, result: outcome }), Answered))
+}
+
+const browserCommands = started(effect {
+  const agent = try Agent
+  const shell = try Shell
+  const device = try Device
+  const views = try Views
+  const onBrowser = Stream.map(shell.changes, (state) => showing(state, "Browser"))
+  const visible = Stream.concat(Stream.fromEffect(device.showing()), device.visible)
+  const initialStatus = agent.life.status() catch () => ({ available: false, state: "stopped" as const, epoch: 0, requestBodyLimit: 0 })
+  const running = Stream.map(
+    Stream.concat(Stream.succeed(initialStatus), Stream.catch(agent.life.changes, () => Stream.empty)),
+    (status) => status.state === "running",
+  )
+  const active = Stream.changes(Stream.map(
+    Stream.zipLatestAll(onBrowser, visible, running),
+    ([browserShown, front, ready]) => browserShown && front && ready && currentSurface().mode !== "overlay",
+  ))
+  try Stream.runDrain(Stream.switchMap(active, (listening) =>
+    listening
+      ? Stream.mapEffect(
+        Stream.catch(agent.feed("view", views.clientId), () => Stream.empty),
+        (frame) => contained(runBrowserInteract(views.clientId, frame), "running a Browser view command"),
+      )
+      : Stream.empty,
+  ))
+}, "listening for Browser view commands")
+
 // spec/app/assistant/index.md, "A complete reply may open one view, once, while the screen it was asked from still shows"
 /** Each typed reply that completes has what it prepared for this screen carried out once, to its end, whatever the turn does next. */
-export const carried = started(effect {
+const carriedViews = started(effect {
   const conversation = try Conversation.Machine
   const complete = Stream.filter(conversation.changes, (c) => c.turn.reply === "Complete")
   try Stream.runForEach(Stream.changesWith(complete, (a, b) => a.turn.send.id === b.turn.send.id), (c) => contained(openPrepared(c.turn.send.id), "opening what a reply prepared"))
 }, "opening what a reply prepared")
+
+export const carried = together(carriedViews, browserCommands)
 
 // spec/app/assistant/context.md, "A spoken turn carries what a typed turn sent at that moment would, the view claim included"
 /** Carry out the completed reply's prepared view, or show the page it asked for on the Browser's card, through the spoken turn's own navigation claim. */

@@ -1,6 +1,7 @@
 // spec/app/assistant/index.md, "Story: Ask Alpha something"; spec/app/assistant/index.md, "Story: Stop a reply"
 import { BrowserPage, type ClientMessageId, ConversationRecord, TurnController, encodeTurnContext, findStoppedUserTurn, learnPeer, notLearned, sendsOptionalFields, statusRead, type ChatHeight, type LocationObservation, type PhoneStatus, type ReviewedEmail, type TurnContext, type TurnReply, type TurnResult, type TurnTransport } from "@elizaos/agent"
 import { systemNoticeText } from "@elizaos/core"
+import type { NoteFolder } from "@elizaos/plugin-notes-client"
 import * as KeyValueStore from "effect/persistence/KeyValueStore"
 import * as Conversation from "../../gen/app__assistant.effect.vibe"
 import * as Attachments from "../../gen/app__assistant__attachments.effect.vibe"
@@ -37,7 +38,7 @@ import { CalendarReviews } from "../calendar/reviews.vibe"
 import { syncClockNow } from "../clock/sync.vibe"
 import { type AgendaSource, type CalendarObject, calendarSubjects, dateOfDay, subjectNow } from "../calendar/selection.ts"
 import type { Selected as MapsSelected } from "../maps/maps.vibe"
-import { type NoteTranscript, type NotesSelection, type RendererNote, noteFoldersTold, noteSubjects, notesSelection, transcriptCurrent } from "../notes/selection.vibe"
+import { type NoteTranscript, type NotesSelection, type RendererNote, noteSubjects, notesFolders, notesSelection, transcriptCurrent } from "../notes/selection.vibe"
 import { syncNotesNow } from "../notes/notes.vibe"
 import type { NoteStore } from "../platform/index.vibe"
 import { captureSmsSelection, type MessageSmsRequest, type SmsSelection, type SmsSelectionContext } from "../messages/agent-sim.vibe"
@@ -67,7 +68,7 @@ import { MapsContext, relayingMaps } from "./maps-context.vibe"
 import { MediaReview, mediaReview, noted, ranDirect, standing } from "./media-review.vibe"
 import { agentWarmUp } from "./warm-up.vibe"
 import { type ContactAttachmentScope, contactFileSendCurrent, contactFileTargetCurrent } from "./contact-attachments.vibe"
-import { type Attached, type Board, type CommsRequest, type DraftSeat, type HistoryBounds, type Line, type Mending, type PostedMessage, type StoredNotice, Talk, keepUpTo, talk } from "./talk.vibe"
+import { type Attached, type Board, type BrowserPageOffer, type CommsRequest, type DraftSeat, type HistoryBounds, type Line, type Mending, type PostedMessage, type StoredNotice, Talk, keepUpTo, talk } from "./talk.vibe"
 import { Views, carried, carriedAloud, delivery, handoffs, pageIn, preparedIn, resendWithoutMode } from "./views.vibe"
 import { attachmentAuthority, dropFiles, readFiles, rememberFiles, retireTranscript, sameBinding, stageFiles } from "./attachments.vibe"
 import { readMessage } from "./read-aloud.vibe"
@@ -226,6 +227,7 @@ function ended(ticket: number, heard: boolean, result: TurnResult | undefined): 
   if (result === undefined) return { type: "lose", ticket }
   return match (result) {
     when { kind: "Replied" }: { type: "finish", ticket };
+    when { kind: "AgentFailed", let reply }: !heard && reply !== undefined ? { type: "finish", ticket } : { type: "lose", ticket };
     when { kind: "NotAccepted" }: heard ? { type: "lose", ticket } : { type: "refuse", ticket };
     when { kind: "RefusedBusy" }: heard ? { type: "lose", ticket } : { type: "refuse", ticket };
     when { kind: "RefusedStopUnconfirmed" }: heard ? { type: "lose", ticket } : { type: "refuse", ticket };
@@ -461,17 +463,34 @@ effect function safariFrontOf(revision: number, now: number): (PageInFront | und
   return { selection: { kind: "browser-tab", id: "safari-active", revision: rev }, page: decoded.value }
 }
 
+function attachedFrontOf(attachedPage: BrowserPageOffer | undefined, now: number): PageInFront | undefined {
+  if (attachedPage === undefined) return undefined
+  const tabId = attachedPage.tabId ?? `attached:${attachedPage.host}`
+  const rev = attachedPage.revision ?? "1"
+  const rawText = attachedPage.text?.trim()
+  const decoded = remoteBrowserPage({
+    tabId,
+    revision: rev,
+    url: attachedPage.url,
+    title: attachedPage.title ?? attachedPage.host,
+    capturedAt: Math.trunc(now),
+    ...(rawText !== undefined && rawText !== "" ? { text: rawText.slice(0, 6000), truncated: rawText.length > 6000 } : { withheld: "unreadable" }),
+  })
+  if (Option.isNone(decoded)) return undefined
+  return { selection: { kind: "browser-tab", id: tabId, revision: rev }, page: decoded.value }
+}
+
 type ScreenContext = Locator.Machine | Prefs.Machine | MessagingBridge | Location | Time | Talk | NotesSelection | NoteStore | SmsSelectionContext | Telephony | TabHost | SafariExtension | Shell | Dock.Machine | OverlayScreen
 
 interface ScreenTold {
-  readonly metadata: (TurnContext & { readonly clientDevice?: { readonly calendarAgendaSource: AgendaSource }; readonly notesFolders?: ReadonlyArray<{ readonly id: string; readonly name: string }>; readonly phoneStatus?: PhoneStatus }) | undefined
+  readonly metadata: (TurnContext & { readonly clientDevice?: { readonly calendarAgendaSource: AgendaSource }; readonly notesFolders?: readonly NoteFolder[]; readonly phoneStatus?: PhoneStatus }) | undefined
   readonly sms: MessageSmsRequest | undefined
   readonly attachment: Attached | undefined
 }
 
 // spec/app/assistant/context.md, "A turn asked while Files shows a readable document attaches it for that turn"; spec/app/assistant/context.md, "A turn carries the page Browser hands it for the tab in front, beside the observation, only to a peer that declares it"; spec/app/assistant/context.md, "A turn reports the assistant overlay height from the shell detent and dock state, only when the screen is not sensitive and the peer takes optional fields"; spec/app/settings/preferences.md, "Alpha shares the phone's location, the Browser page open, or Telegram or Slack screen context with a chat turn, and changes Gmail or Calendar, only when the phone read that the owner allowed it"
 /** What a turn sent now tells the agent of the screen, read as it is sent: a review from Messages uses the same selected SIM its observation names, the open Files document goes as the turn's attachment, the Browser page in front beside the observation, and the live assistant overlay height. */
-effect function screenTold(told: boolean, context: Conversation.Context, transcript?: NoteTranscript, email?: ReviewedEmail): ScreenTold!!ScreenContext {
+effect function screenTold(told: boolean, context: Conversation.Context, transcript?: NoteTranscript, email?: ReviewedEmail, attachedPage?: BrowserPageOffer): ScreenTold!!ScreenContext {
   const location = try whereabouts(context.sensitive, told)
   const bridge = try MessagingBridge
   const prefState = try (try Prefs.Machine).get()
@@ -499,12 +518,16 @@ effect function screenTold(told: boolean, context: Conversation.Context, transcr
   const safariFront = localFront === undefined && seeSelection && view === "browser" && Prefs.allows(prefState, "BrowserPage")
     ? try safariFrontOf(context.revision, now)
     : undefined
-  const front = localFront ?? safariFront ?? (seeSelection ? remoteFrontOf(overlayContext, context.revision, Prefs.allows(prefState, "BrowserPage"), now) : undefined)
+  const explicitFront = seeSelection ? attachedFrontOf(attachedPage, now) : undefined
+  const front = explicitFront ?? localFront ?? safariFront ?? (seeSelection ? remoteFrontOf(overlayContext, context.revision, Prefs.allows(prefState, "BrowserPage"), now) : undefined)
   const turnContext = observed(told, context, location, bridge, prefState, note ?? selection?.observation ?? event ?? (file === undefined ? place : documentObservation(file)), front, email, transcript !== undefined, chatHeight)
   const agenda = turnContext?.observation?.calendarDay === undefined || view !== "calendar" ? undefined : subjectNow().agenda
-  const notesFolders = seeSelection && turnContext !== undefined ? try noteFoldersTold() : undefined
-  const placed = turnContext === undefined || agenda === undefined ? turnContext : { ...turnContext, clientDevice: { calendarAgendaSource: agenda } }
-  const foldered = placed === undefined || notesFolders === undefined ? placed : { ...placed, notesFolders }
+  const folders = seeSelection && turnContext !== undefined ? try notesFolders() : undefined
+  const foldered = turnContext === undefined ? undefined : {
+    ...turnContext,
+    ...(agenda === undefined ? {} : { clientDevice: { calendarAgendaSource: agenda } }),
+    ...(folders === undefined ? {} : { notesFolders: folders }),
+  }
   const status = told ? try phoneStatus() : undefined
   const metadata = foldered === undefined || status === undefined || !Locator.sendsPhoneStatus(true, { takes: told, declaresLocation: location !== undefined, declaresPage: front !== undefined }) ? foldered : { ...foldered, phoneStatus: status }
   const sms = view === "messages" ? { selection: metadata?.observation?.selectedObject?.kind === "sms-subscription" ? selection : undefined } : undefined
@@ -938,7 +961,8 @@ function posted(ticket: number, told: boolean, context: Conversation.Context): S
     const voicemail = enrolled === undefined ? undefined : try review.voicemailTarget()
     try ignore(reply.send({ type: "begin", turn: ticket }))
     const transcript = staged?.transcript
-    const effectiveTold = try ensureOptionalFieldsSupport(told, held.mail || held.transcript)
+    const attachedPage = sameBinding(board.snapshot().page?.binding, composer.binding) ? board.snapshot().page : undefined
+    const effectiveTold = try ensureOptionalFieldsSupport(told, held.mail || held.transcript || attachedPage !== undefined)
     const mailReview = try reviewedEmailForSend(held.mail, staged?.mail, effectiveTold)
     if (!mailReview.ok) return try endRefused(queue, ticket, true)
     const authority = staged?.authority
@@ -948,7 +972,7 @@ function posted(ticket: number, told: boolean, context: Conversation.Context): S
       return try endRefused(queue, ticket, true)
     }
     // spec/app/assistant/context.md, "A reviewed email or voice-note transcript flag travels in structured turn context, never inside the owner's request text"
-    const { metadata: screen, sms, attachment: openFile } = try screenTold(effectiveTold, context, transcript?.offered, mailReview.email)
+    const { metadata: screen, sms, attachment: openFile } = try screenTold(effectiveTold, context, transcript?.offered, mailReview.email, attachedPage?.offered)
     const selected = screen?.observation?.selectedObject
     const owns = try ownsSeat(board, seat)
     const checkedOwner = owns ? seat?.authority : undefined
@@ -1085,7 +1109,7 @@ function posted(ticket: number, told: boolean, context: Conversation.Context): S
     // spec/app/assistant/reply.md, "Read again from history, a reply the owner stopped here before any text settled keeps no bubble, any other stopped or dropped one only says it did not finish, and text that settled before a Stop stays"
     const stoppedAt = try reply.get()
     if (result?.kind === "StoppedByOwner" && stoppedAt.turn === ticket && stoppedAt.stopped) board.ownerStops.set(result.clientMessageId, !Reply.stoppedBeforeSettled(stoppedAt))
-    if (request !== undefined && (heard || event.type === "finish")) {
+    if (request !== undefined && (heard || event.type !== "refuse")) {
       const comms = try Comms.Machine
       const current = (try comms.get()).requests.find((one) => one.about === request.about)
       const sameDraft = contactDraft === undefined || board.snapshot().contactDraft === contactDraft
@@ -1098,6 +1122,9 @@ function posted(ticket: number, told: boolean, context: Conversation.Context): S
         ticket, told, context, seat, chosen: chats.chosen, conversationId: known.record.id, pageTicket, mine, asked,
         directFiles, requestedFiles, outsideOrigin, enrolled, messageTarget, voicemail, sms, transcript, result, untold,
       })
+    } else if (result?.kind === "AgentFailed" && finishing && result.reply?.userMessageId !== undefined && result.reply.userMessageId !== "") {
+      board.messageNumber(result.reply.userMessageId)
+      board.rename(pageTicket, mine, result.reply.userMessageId)
     }
     if (event.type === "refuse") board.drop(pageTicket, mine)
     Queue.offerUnsafe(queue, event)
@@ -1245,7 +1272,7 @@ effect function settled(hold: number, sent: boolean): void!!(Talk | Composer.Mac
   const event: Composer.Event = sent ? { type: "commit", hold } : { type: "release", hold }
   if (!Composer.enabled(try composer.get(), event)) return
   const staged = board.staged
-  if (sent) board.change({ files: [], filesBinding: undefined, filesAuthority: undefined, transcript: undefined, attachmentNotice: "" })
+  if (sent) board.change({ files: [], filesBinding: undefined, filesAuthority: undefined, transcript: undefined, page: undefined, attachmentNotice: "" })
   else giveBack(board)
   try contained(composer.send(event), "settling the composer")
   if (!sent) {
@@ -2243,6 +2270,8 @@ const bound = started(effect {
     if (board.draftSeat === undefined || writing.binding.owner !== board.draftSeat.number) return
     const offered = board.snapshot().transcript
     if (offered !== undefined && offered.binding.owner !== writing.binding.owner) board.change({ transcript: undefined })
+    const offeredPage = board.snapshot().page
+    if (offeredPage !== undefined && offeredPage.binding.owner !== writing.binding.owner) board.change({ page: undefined })
     const staged = board.staged
     if (staged !== undefined && staged.binding.owner !== writing.binding.owner) {
       board.staged = undefined
@@ -2263,6 +2292,10 @@ const bound = started(effect {
       const transcript = board.snapshot().transcript
       if (bound && transcript !== undefined && sameBinding(transcript.binding, writing.binding)) {
         board.change({ transcript: moving ? { ...transcript, binding: { owner: writing.binding.owner, conversation: shown.chosen } } : undefined })
+      }
+      const page = board.snapshot().page
+      if (bound && page !== undefined && sameBinding(page.binding, writing.binding)) {
+        board.change({ page: moving ? { ...page, binding: { owner: writing.binding.owner, conversation: shown.chosen } } : undefined })
       }
       return
     }

@@ -64,14 +64,6 @@ export effect function notesSelection(): (RendererNote | undefined)!!NotesSelect
   return { kind: "canonical-note-source", id: "notes", revision: String(snapshot.version - 1) }
 }
 
-// spec/app/notes/index.md, "The agent proposes a change, one at a time, and only one that makes sense"
-/** The signed-in owner's folders as the phone keeps them now, by id and name: what a turn tells the agent so it can name one. Nothing where no owner is signed in or the folders cannot be read. */
-export effect function noteFoldersTold(): (ReadonlyArray<NoteFolder> | undefined)!!NotesSelection {
-  const identity = ownerAt() catch () => ""
-  if (identity === "") return undefined
-  return try (try NoteContent).keptFolders(identity)
-}
-
 /** Read the exact saved voice note while the same owner and opening remain in front. */
 export effect function savedVoiceRecord(transcript: TranscriptSource): (StickyNote | undefined)!!(NotesSelection | NoteStore) {
   if (!showing(try (try Shell).get(), "Notes") || !(try (try Device).showing()) ||
@@ -93,6 +85,13 @@ export effect function savedTranscriptRecord(source: TranscriptSource): (StickyN
   const note = try savedVoiceRecord(source)
   const voice = try (try Voice).get()
   return note !== undefined && voice.added > 0 && (savedVoice(note)?.lines.length ?? 0) > 0 ? note : undefined
+}
+
+/** The signed-in owner's device-created note folders, sent as `notesFolders` so Ask Alpha can see folders and run `NOTES_MOVE`. */
+export effect function notesFolders(): (readonly NoteFolder[] | undefined)!!(Agent | NoteContent) {
+  const identity = ownerAt() catch () => ""
+  if (identity === "") return undefined
+  return try (try NoteContent).folderList(identity)
 }
 
 export effect function transcriptCurrent(transcript: TranscriptSource): boolean!!(NotesSelection | NoteStore) {

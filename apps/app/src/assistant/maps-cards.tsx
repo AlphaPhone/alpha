@@ -36,6 +36,25 @@ function lines(card: MapsCard): string[] {
   }
 }
 
+function placeQuery(place: { readonly name: string; readonly formattedAddress?: string }): string | undefined {
+  const name = place.name.trim();
+  const address = place.formattedAddress?.trim() ?? "";
+  if (name === "" && address === "") return undefined;
+  if (address === "" || address.toLowerCase().includes(name.toLowerCase())) return address || name;
+  return name === "" ? address : `${name}, ${address}`;
+}
+
+/** The search text Maps opens for `card`: the listed search query, or the named place or destination of a place, route, handoff or locate card. */
+export function mapsCardQuery(card: MapsCard): string | undefined {
+  switch (card.kind) {
+    case "place": return placeQuery(card.place);
+    case "places": return card.query.trim() || undefined;
+    case "route": return placeQuery(card.destination);
+    case "handoff": return placeQuery(card.place);
+    case "locate": return card.query?.trim() || (card.destination ? placeQuery(card.destination) : undefined);
+  }
+}
+
 /** A reply's Maps cards, read with eliza's own recognizer, and its text without them. */
 export function mapsCardsOf(text: string): { readonly text: string; readonly cards: readonly MapsCard[] } {
   const cards = recognizedMapsCards(text).map(({ card }) => card);

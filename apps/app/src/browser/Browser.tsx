@@ -1,6 +1,6 @@
 // spec/app/browser/index.md, "Story: Open, pick and close tabs"; spec/app/browser/index.md, "Story: Let the agent open a page"; spec/app/browser/share.md, "Story: Share the page"; spec/app/browser/share.md, "Story: Open the page in another browser"; spec/app/browser/address.md, "Story: Go where I typed"; spec/app/browser/address.md, "Story: Watch a page load"; spec/app/browser/address.md, "Story: Browse privately"
-import { Button, BrowserAddressBar, type BrowserAddressChoice, BrowserAddressChoices, BrowserFindBar, BrowserBar, BrowserLibrary, type BrowserMenuItem, BrowserMenu, BrowserNewTab, BrowserQuestion, BrowserReadAloud, BrowserReview, BrowserTabs, ConfirmDialog, Mark, PrivateMark } from "@repo/ui";
-import { ArrowUpRight, AudioLines, ChevronLeft, Clock, Download, ExternalLink, Link, ListFilter, Lock, Mail, Monitor, Plus, RotateCw, Search, Share2, Smartphone, Square, Star } from "lucide-react";
+import { Button, BrowserAddressBar, type BrowserAddressChoice, BrowserAddressChoices, BrowserFindBar, BrowserBar, BrowserLibrary, type BrowserMenuItem, BrowserMenu, BrowserNewTab, BrowserReview, BrowserTabs, ConfirmDialog, Mark, PrivateMark } from "@repo/ui";
+import { ChevronLeft, Clock, ExternalLink, Link, Lock, Plus, RotateCw, Share2, Star } from "lucide-react";
 import { Effect, Option } from "effect";
 import { useCallback, useState, useSyncExternalStore } from "react";
 import { canCancelErase, canConfirmErase, canOpenTab } from "../../gen/app__browser.ts";
@@ -26,11 +26,11 @@ import { AppBack } from "../shell/ui.tsx";
 import { desktopPreview } from "../shell/index.vibe";
 import type { ManagedRuntime } from "effect";
 import { Reviewing, approve, decline } from "./agent.vibe";
-import { Pages, type PageRuntime, addressOf, overPageChrome, idOf, inputOf, openDownloads, openFindFromMenu, openPasswords, placed, toggleDesktopSite } from "./browser.vibe";
+import { Pages, type PageRuntime, addressOf, overPageChrome, idOf, inputOf, openPasswords, placed } from "./browser.vibe";
 import { LibraryRows, cancelHistory, editHistory, markPage, setMark } from "./library.vibe";
-import { reviewPage, cancelReading, confirmQuestion, editPageExcerpt, editQuestion, PageReading, readPageExcerpt, sensitiveReadingText, READING_UNSUPPORTED_MESSAGE, SENSITIVE_READING_MESSAGE } from "./reading.vibe";
-import { SharePages, cancelExternal, confirmExternal, mailTarget, offerNativeHandoff, offerShare } from "./share.vibe";
-import { type SitePage, type SiteRows, clearSiteShown, siteShown } from "./site.vibe";
+import { askAboutPage, PageReading, SENSITIVE_READING_MESSAGE } from "./reading.vibe";
+import { SharePages, cancelExternal, confirmExternal, offerShare } from "./share.vibe";
+import type { SiteRows } from "./site.vibe";
 import type { Machine as SafariCopilotMachine } from "../../gen/app__browser__safariCopilot.effect.vibe";
 import type { SafariCopilotShelf } from "./safariCopilot.vibe";
 import { SafariCopilotPanel } from "./SafariCopilotPanel.tsx";
@@ -140,9 +140,7 @@ function Tab({ runtime, alpha, tabs, page }: BrowserProps & { tabs: State; page:
   const [typed, setTyped] = useState("");
   const [refusal, setRefusal] = useState<{ readonly from: "Address" | "NewTab"; readonly message: string }>();
   const [finding, setFinding] = useState("");
-  const [clearingSite, setClearingSite] = useState<SitePage>();
-  const { review, support } = runtime.runSync(PageReading);
-  const cannotRead = useSyncExternalStore(support.subscribe, support.snapshot, support.snapshot) === "unavailable";
+  const { review } = runtime.runSync(PageReading);
   if (!state) return null;
   const tab = tabs.selected;
   const findShown = state.finding && tabs.layer === "Uncovered";
@@ -196,13 +194,10 @@ function Tab({ runtime, alpha, tabs, page }: BrowserProps & { tabs: State; page:
     ? tabHost.web === undefined ? tabHost.session.pageBinding(idOf(tab)) : tabHost.web.current(idOf(tab), state.load)
     : undefined;
   const canShare = share.can({ type: "openPanel", ready: binding !== undefined });
-  const nativePage = binding !== undefined && "navigation" in binding && state.secure ? binding : undefined;
   const reviewed = share.state?.handoff.showing
     ? runtime.runSync(Effect.map(SharePages, ({ external }) => external.page))
     : undefined;
-  // spec/app/browser/share.md, "Choosing where to send the page sends it once, if it is still the page the panel opened on, and closes the panel": Email, as v121, only while Inbox can take a new email.
   const nativeReview = reviewed !== undefined && !("load" in reviewed) ? reviewed : undefined;
-  const canMail = native && canShare && binding !== undefined && runtime.runSync(mailTarget) !== undefined;
   const booked = binding !== undefined && bookmarks.some((entry) => entry.url === binding.url);
   const canBookmark = library.can(booked ? { type: "unmark" } : { type: "mark", secure: state.secure, userInfo: false });
   const chooseBookmark = () => {
@@ -219,35 +214,19 @@ function Tab({ runtime, alpha, tabs, page }: BrowserProps & { tabs: State; page:
     : library.state?.notice === "Full" ? "Bookmarks full"
       : library.state?.notice === "Failed" ? "Couldn't update bookmark"
         : library.state?.notice === "HistoryFailed" ? "Couldn't update history" : undefined;
-  const clearable = native && tabs.layer === "Menu" ? runtime.runSync(siteShown()) : undefined;
-  const desktopSite = native && tabs.native.includes(tab) ? runtime.runSync(Effect.flatMap(Pages, (pages) => pages.desktop(tab))) : false;
   const readingPage = review.held;
   const readingNotice = readingPage?.purpose === "Aloud" ? undefined : reader.state?.phase === "Blocked" ? SENSITIVE_READING_MESSAGE : reader.state?.phase === "Unavailable"
-    ? cannotRead ? READING_UNSUPPORTED_MESSAGE : readingPage === undefined && reader.state.purpose === "Ask" ? "HTTPS page required" : "Page reading unavailable" : undefined;
-  const question = reader.state?.phase === "Reviewing" && readingPage?.purpose === "Ask" ? readingPage : undefined;
-  const aloud = readingPage?.purpose === "Aloud" && tabs.layer === "ReadingReview" ? readingPage : undefined;
-  const speechPurpose = native ? "OnPhone" : "Aloud";
+    ? readingPage === undefined && reader.state.purpose === "Ask" ? "HTTPS page required" : "Page reading unavailable" : undefined;
   const offered: (BrowserMenuItem | false)[] = [
     (native || can({ type: "reload" })) && { label: "Reload", name: "Reload page", icon: <RotateCw />, onSelect: () => { void browser.send({ type: "uncover" }).then(() => can({ type: "reload" }) ? send({ type: "reload" }) : undefined); } },
-    can({ type: "stop" }) && { label: "Stop", name: "Stop loading", icon: <Square />, onSelect: () => { void browser.send({ type: "uncover" }).then(() => send({ type: "stop" })); } },
     canOpenTab(tabs, "Normal") && { label: "New tab", icon: <Plus />, onSelect: () => opening("Normal")?.() },
     canOpenTab(tabs, "Private") && { label: "Private tab", name: "New private tab", icon: <PrivateMark aria-hidden className="size-5" />, onSelect: () => opening("Private")?.() },
     hasLibrary && { label: booked ? "Bookmarked" : "Bookmark", icon: <Star fill={booked ? "currentColor" : "none"} />, disabled: !canBookmark, onSelect: chooseBookmark },
     hasLibrary && { label: "Library", name: "Library, bookmarks and history", icon: <Clock />, onSelect: openLibrary },
     native && canShare && { label: "Share", icon: <Share2 />, onSelect: () => void runtime.runPromise(offerShare("System", binding)) },
-    canShare && binding !== undefined && { label: "Copy link", icon: <Link />, onSelect: () => void runtime.runPromise(offerShare("Copy", binding)) },
-    native && { label: "Find", name: "Find in page", icon: <Search />, onSelect: () => {
-      void runtime.runPromise(openFindFromMenu(tab)).then((opened) => { if (opened) setFinding(""); });
-    } },
+    !native && canShare && binding !== undefined && { label: "Copy link", icon: <Link />, onSelect: () => void runtime.runPromise(offerShare("Copy", binding)) },
     { label: "Passwords", name: "Password manager", icon: <Lock />, onSelect: () => void runtime.runPromise(openPasswords) },
-    native && canShare && { label: "Open externally", name: "Open externally, passkeys unsupported here", icon: <ArrowUpRight />, onSelect: () => void runtime.runPromise(offerNativeHandoff(nativePage)) },
-    clearable !== undefined && { label: "Clear site", name: "Clear site data", icon: <ListFilter />, onSelect: () => { setClearingSite(clearable); void browser.send({ type: "uncover" }); } },
-    hasLibrary && { label: "Downloads", icon: <Download />, onSelect: () => void runtime.runPromise(openDownloads) },
-    (native || binding !== undefined) && reader.can({ type: "request", purpose: "Ask", secure: state.secure, supported: true }) && { label: "Ask", name: "Ask about page", icon: <Mark aria-hidden className="size-5" />, onSelect: () => void runtime.runPromise(reviewPage(tab, "Ask")) },
-    (native || binding !== undefined) && reader.can({ type: "request", purpose: speechPurpose, secure: state.secure, supported: true }) && { label: "Read aloud", icon: <AudioLines />, onSelect: () => void runtime.runPromise(reviewPage(tab, speechPurpose)) },
-    native && cannotRead && { label: "Read aloud", name: "Page reading unavailable", icon: <AudioLines />, reason: READING_UNSUPPORTED_MESSAGE },
-    canMail && { label: "Email", name: "Email this page", icon: <Mail />, onSelect: () => void runtime.runPromise(offerShare("Email", binding)) },
-    native && tabs.native.includes(tab) && { label: desktopSite ? "Mobile site" : "Desktop site", name: desktopSite ? "Request mobile site" : "Request desktop site", icon: desktopSite ? <Smartphone /> : <Monitor />, onSelect: () => { void browser.send({ type: "uncover" }).then(() => runtime.runPromise(toggleDesktopSite(tab))); } },
+    !privateTab && (native || binding !== undefined) && { label: "Ask", name: "Ask about page", icon: <Mark aria-hidden className="size-5" />, onSelect: () => void runtime.runPromise(askAboutPage(tab)) },
   ];
   const seek = (text: string) => {
     setFinding(text);
@@ -341,25 +320,6 @@ function Tab({ runtime, alpha, tabs, page }: BrowserProps & { tabs: State; page:
         {nativeReview ? `Open ${URL.parse(nativeReview.url)?.hostname ?? nativeReview.url} externally?\n${nativeReview.url}` : undefined}
       </BrowserReview>
       <AgentPageCard runtime={runtime} />
-      {question && <BrowserQuestion source={question.source} question={question.question} excerpt={question.excerpt}
-        ready={reader.can({ type: "confirm", safe: true })}
-        status={sensitiveReadingText(question.excerpt) ? "Remove secrets first" : undefined}
-        onQuestion={(value) => void runtime.runPromise(editQuestion("question", value))}
-        onExcerpt={(value) => void runtime.runPromise(editQuestion("excerpt", value))}
-        onConfirm={() => void runtime.runPromise(confirmQuestion())}
-        onCancel={() => void runtime.runPromise(cancelReading())} />}
-      {aloud && <BrowserReadAloud origin={URL.parse(aloud.page.url)?.origin ?? aloud.page.url} excerpt={aloud.excerpt}
-        pending={reader.state?.phase === "Reading"} reading={reader.state?.phase === "Sent"} blocked={reader.state?.phase === "Blocked"}
-        status={reader.state?.phase === "Blocked" ? "Contains secrets" : aloud.status}
-        onExcerpt={(value) => void runtime.runPromise(editPageExcerpt(value))}
-        onRead={() => void runtime.runPromise(readPageExcerpt())}
-        onStop={() => void runtime.runPromise(cancelReading())}
-        onClose={() => void runtime.runPromise(cancelReading())} />}
-      <BrowserReview open={clearingSite !== undefined} title={`Clear data for ${clearingSite?.host ?? ""}?`} confirmLabel="Clear data" destructive
-        onConfirm={() => { if (clearingSite !== undefined) void runtime.runPromise(clearSiteShown(clearingSite)); setClearingSite(undefined); }}
-        onCancel={() => setClearingSite(undefined)}>
-        {`Signs you out of ${clearingSite?.host ?? ""}.`}
-      </BrowserReview>
       <BrowserReview open={tabs.erasing === "Asked"} title="Clear browsing data?" confirmLabel="Clear data" destructive
         onConfirm={() => { if (canConfirmErase(tabs)) void browser.send({ type: "confirmErase" }); }}
         onCancel={() => { if (canCancelErase(tabs)) void browser.send({ type: "cancelErase" }); }}>

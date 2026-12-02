@@ -34,6 +34,7 @@ function createInitialState() {
     theme: "light",
     scenario: "happy",
     view: "Home",
+    telegram: { chat: null, menu: false, signedOut: false },
     trail: [],
     homeTiles: BUILTIN_APPS.filter((a) => a.onHome).map((a) => `view:${a.id}`),
     homeEditing: false,

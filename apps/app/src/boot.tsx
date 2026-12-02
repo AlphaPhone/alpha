@@ -1,7 +1,7 @@
 import { AppHeader, Skeleton } from "@repo/ui";
 import { Context, Effect, Layer, Stream } from "effect";
 import { type ComponentType, type ReactElement, Suspense, useSyncExternalStore } from "react";
-import { captureReviewedDraft, MediaHandoff, stageAttachment, stageTranscript } from "./assistant/attachments.vibe";
+import { captureReviewedDraft, MediaHandoff, stageAttachment, stageBrowserPage, stageTranscript } from "./assistant/attachments.vibe";
 import { readPage, stopPage } from "./assistant/read-aloud.vibe";
 import { executeMedia } from "./assistant/media-executors.ts";
 import { FileContext } from "./assistant/file-context.vibe";
@@ -144,6 +144,15 @@ function crossAreaLayers(getAlpha: () => Alpha) {
         return assistant.runtime(getAlpha()).runPromise(stageTranscript(transcript));
       }).pipe(Effect.catchCause(() => Effect.succeed(false)));
     }),
+    offerBrowserPage: (page) => Effect.suspend(() => {
+      if (currentSurface().mode === "app") {
+        return openAlphaOverlay("browser-page-handoff", undefined, false);
+      }
+      return Effect.promise(async () => {
+        const { default: assistant } = await import("./assistant/index.tsx");
+        return assistant.runtime(getAlpha()).runPromise(stageBrowserPage(page));
+      }).pipe(Effect.catchCause(() => Effect.succeed(false)));
+    }),
     reviewedDraft: () => Effect.promise(async () => {
       const { default: assistant } = await import("./assistant/index.tsx");
       return assistant.runtime(getAlpha()).runPromise(captureReviewedDraft());
@@ -238,6 +247,15 @@ function crossAreaLayers(getAlpha: () => Alpha) {
         const [{ default: browser }, { openAgentPage }] = await Promise.all([import("./browser/index.tsx"), import("./browser/agent.vibe")]);
         return browser.runtime(getAlpha()).runPromise(openAgentPage({ ...page, current }));
       }).pipe(Effect.orElseSucceed(() => false));
+    }),
+    history: (command) => Effect.suspend(() => {
+      if (currentSurface().mode === "overlay") {
+        return Effect.succeed({ ok: false, code: "UNAVAILABLE", message: "Browser is not showing." } as const);
+      }
+      return Effect.tryPromise(async () => {
+        const [{ default: browser }, { runAgentHistory }] = await Promise.all([import("./browser/index.tsx"), import("./browser/agent.vibe")]);
+        return browser.runtime(getAlpha()).runPromise(runAgentHistory(command));
+      }).pipe(Effect.orElseSucceed(() => ({ ok: false, code: "UNAVAILABLE", message: "Browser is unavailable." } as const)));
     }),
   });
   const inboxLinks = Layer.succeed(InboxBrowserLinks, {

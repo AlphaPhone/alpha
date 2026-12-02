@@ -190,6 +190,7 @@ export service NoteContent {
   readonly subscribe: (listener: () => void) => () => void
   readonly updateDraft: (fn: (current: DraftWords) => DraftWords) => DraftWords | undefined
   collection(): Collection!!
+  folderList(owner: string): (readonly NoteFolder[] | undefined)!!
   publish(owner: string, state: NotesSnapshot): Collection!UnreadableNotes
   clear(): void!!
   draft(): (DraftWords | undefined)!!
@@ -202,8 +203,6 @@ export service NoteContent {
   dropCapture(ticket: number, sent: DraftWords): void!!
   take(ticket: number): (DraftWords | undefined)!!
   changeFolders(owner: string, seen: number, op: "AddFolder" | "RenameFolder" | "RemoveFolder", folder: number, entered: string): void!(UnreadableNotes | FolderChanged)
-  /** The folders the phone keeps for `owner` now, read from where they are kept, or nothing where they cannot be read. */
-  keptFolders(owner: string): (ReadonlyArray<NoteFolder> | undefined)!!
 }
 
 const slotFor = (kind: "draft" | "folders", owner: string): Slot => `notes-${kind}:${numberOf("owner", owner)}`
@@ -245,6 +244,10 @@ export const noteContent = Layer.effect(NoteContent, effect {
       return next
     },
     collection: () => sync(() => state.collection),
+    folderList: (owner: string) => effect {
+      const document = folders(owner) catch () => undefined
+      return document?.folders
+    },
     effect publish(owner: string, reply: NotesSnapshot) {
       const version = reply.revision + 1
       const document = try folders(owner)
@@ -303,7 +306,6 @@ export const noteContent = Layer.effect(NoteContent, effect {
     capture: (ticket: number, sent: DraftWords) => sync(() => { saves.set(ticket, sent) }),
     dropCapture: (ticket: number, sent: DraftWords) => sync(() => { if (saves.get(ticket) === sent) saves.delete(ticket) }),
     take: (ticket: number) => sync(() => { const sent = saves.get(ticket); saves.delete(ticket); return sent }),
-    keptFolders: (owner: string) => Effect.map(Effect.option(folders(owner)), (kept) => Option.isSome(kept) ? kept.value.folders : undefined),
     changeFolders: (owner: string, seen: number, op: "AddFolder" | "RenameFolder" | "RemoveFolder", key: number, entered: string) =>
       gate.withPermit(effect {
         const document = try folders(owner)

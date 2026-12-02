@@ -55,7 +55,7 @@ import { AttachmentSources, type AttachmentSourceRow } from "./AttachmentSources
 import { AttachmentPicker, choosePickerRow, clearPickerChoice, importPickerFiles, openAttachmentPicker, openContactAttachmentPicker, pickSystemDocument, selectPickerVolume, upPickerFolder } from "./attachment-picker.vibe";
 import { askComms, checkAgain, damagedCopyKept, draftCardOf, freedom, holdAndSend, itWasSent, keepBoth, openChatSearch, openDockSheet, restTyping, startAndSend } from "./assistant.vibe";
 import { contactChatActionsId } from "./contact-chat-id.ts";
-import { acceptedFiles, acceptedPhotos, attachmentAuthority, pictureOf, previewFile, removeContactFile, removeFile, retireTranscript, sameBinding } from "./attachments.vibe";
+import { acceptedFiles, acceptedPhotos, attachmentAuthority, pictureOf, previewFile, removeContactFile, removeFile, retireBrowserPage, retireTranscript, sameBinding } from "./attachments.vibe";
 import { chip, HistorySheets, type MessageActions, useSeen } from "./history.tsx";
 import { ChatScrim, DragStrip, useSheetFollow } from "./follow.tsx";
 import { type Attached, type Board, type Line, type Seen, Talk } from "./talk.vibe";
@@ -65,6 +65,7 @@ import { CommsBriefing, commsViewOf } from "../comms/index.vibe";
 import { wordsOf } from "./words.ts";
 import { type DictationKeyboard, useTalkKeyboard } from "../voice/useTalkKeyboard.ts";
 import { From } from "../runtime/index.vibe";
+import { currentSurface, drawnView } from "../surface.ts";
 
 export interface AssistantProps {
   runtime: ManagedRuntime.ManagedRuntime<ConversationMachine | AttachmentMachine | ChatsMachine | ComposerMachine | SearchMachine | ReplyMachine | DockMachine | ShellMachine | CanvasMachine | CommsMachine | ContactMachine | CommsTargetServices | CommsBriefing | Talk | MailQuestions | MessagingBridge | LayersMachine | MediaReview | Documents | AttachmentPicker | Agent | Device | KeyValueStore.KeyValueStore | NoteStore | NotesMachine | Backs | InboxMachine | DraftsMachine | Letters | Mail | Telephony, unknown>;
@@ -86,12 +87,13 @@ function noticeOf(writing: Writing): AssistantDraftNoticeProps["status"] | undef
   return undefined;
 }
 
-function waiting(writing: Writing, files: readonly Attached[], transcriptTitle: string | undefined): AssistantAttachment[] {
+function waiting(writing: Writing, files: readonly Attached[], transcriptTitle: string | undefined, pageLabel: string | undefined): AssistantAttachment[] {
   const { editor } = writing;
   return [
     ...files.slice(0, editor.files).map(chip),
     ...(editor.mail ? [{ id: "mail", kind: "mail", name: "Mail" } as const] : []),
     ...(editor.transcript && transcriptTitle !== undefined ? [{ id: "transcript", kind: "transcript", name: transcriptTitle } as const] : []),
+    ...(pageLabel !== undefined ? [{ id: "page", kind: "page", name: pageLabel } as const] : []),
     ...(editor.shown ? [{ id: "shown", kind: "image", name: "Photo" } as const] : []),
   ];
 }
@@ -336,7 +338,9 @@ function removeAttachmentById(
   composer: ReturnType<typeof useComposer>,
   mail: MailQuestions.Shape,
 ) {
-  if (id === "transcript") {
+  if (id === "page") {
+    void runtime.runPromise(retireBrowserPage());
+  } else if (id === "transcript") {
     if (composer.can({ type: "detach", kind: "Transcript" })) void runtime.runPromise(retireTranscript());
   } else if (id === "mail" || id === "shown") {
     const event = { type: "detach", kind: detached[id] } as const;
@@ -386,7 +390,7 @@ function useMailReview(runtime: AssistantProps["runtime"], board: Board, compose
 /** The board's words the composer, the header and search show, and the pages a quote is read from: never the reply being written, so a streamed token leaves them alone. */
 const composerSeen = (seen: Seen) => ({
   pages: seen.pages, typed: seen.typed, contactDraft: seen.contactDraft, saved: seen.saved, files: seen.files, filesBinding: seen.filesBinding,
-  transcript: seen.transcript, preview: seen.preview, attachmentNotice: seen.attachmentNotice, titles: seen.titles, hits: seen.hits, mending: seen.mending,
+  transcript: seen.transcript, page: seen.page, preview: seen.preview, attachmentNotice: seen.attachmentNotice, titles: seen.titles, hits: seen.hits, mending: seen.mending,
 });
 const nothing = () => undefined;
 const dockSeen = (dock: ReturnType<typeof useDock>["state"]) => dock === undefined ? undefined : { tucked: dock.tucked, voice: dock.voice, placed: dock.placed, kept: dock.kept };
@@ -424,7 +428,7 @@ export function Assistant({ runtime, messageActions, speech, canReadAloud = fals
   const keyboardOwner = useCallback(() => keyboardScope(runtime), [runtime]);
   const { onDictationKeyboard, takeFocus } = useTalkKeyboard(composerRef, keyboardOwner);
   const voicePanel = renderDictation?.(onDictationKeyboard);
-  const currentView = shell.state?.trail.at(-1);
+  const currentView = shell.state === undefined ? undefined : drawnView(currentSurface(), shell.state);
   const onComms = isCommsView(currentView);
   const assistantDetent = shell.state?.assistant ?? "Bar";
   const compact = shell.state !== undefined && !onComms && dockPill(shell.state, dock.state?.tucked ?? false);
@@ -469,10 +473,15 @@ export function Assistant({ runtime, messageActions, speech, canReadAloud = fals
     void sendComposer({ type: "edit", blank: text.trim() === "", long: text.length > textLimit });
   }, [board, sendComms, sendComposer, subject]);
   const retryLastSent = useCallback(() => {
-    if (subject !== undefined || board.lastSent === "") return;
-    const current = board.snapshot().typed;
+    if (board.lastSent === "") return;
+    const current = subject === undefined
+      ? board.snapshot().typed
+      : (() => {
+        const state = runtime.runSyncExit(Effect.flatMap(CommsMachine, (machine) => machine.get()));
+        return state._tag === "Success" ? (state.value.requests.find((draft) => draft.about === subject)?.request ?? "") : "";
+      })();
     type(current.trim() === "" ? board.lastSent : `${current}\n${board.lastSent}`);
-  }, [board, subject, type]);
+  }, [board, runtime, subject, type]);
   const briefed = subject !== undefined && comms.state?.briefed === subject && currentView === "Phone";
   const briefing = useMemo(() => {
     const brief = subject !== undefined && briefed ? runtime.runSync(Effect.flatMap(CommsBriefing, (reading) => reading.forSubject(subject))) : "";
@@ -498,6 +507,7 @@ export function Assistant({ runtime, messageActions, speech, canReadAloud = fals
   const heldDraft = onComms ? undefined : draftCard(runtime, writing, seen, composer, conversation);
   const draftFiles = sameBinding(seen.filesBinding, writing.binding) ? seen.files : [];
   const transcriptTitle = sameBinding(seen.transcript?.binding, writing.binding) ? seen.transcript?.offered.title : undefined;
+  const pageLabel = sameBinding(seen.page?.binding, writing.binding) ? seen.page?.offered.label : undefined;
   const previewed = seen.preview?.ticket === attachments.state?.preview ? seen.preview?.file : undefined;
 
   const send = () => {
@@ -609,7 +619,7 @@ export function Assistant({ runtime, messageActions, speech, canReadAloud = fals
           closed: subject === undefined && !draftEditable,
           notice: notice === undefined || onComms ? undefined : { status: notice },
           unavailable: !talking.ready ? "away" : talking.context.sensitive ? "sensitive" : undefined,
-          attachments: onComms ? contactFiles.map(chip) : waiting(writing, draftFiles, transcriptTitle),
+          attachments: onComms ? contactFiles.map(chip) : waiting(writing, draftFiles, transcriptTitle, pageLabel),
           onPreviewAttachment: canPreview ? (id) => {
             const file = (onComms ? contactFiles : draftFiles).find((one) => one.id === id);
             if (file) preview(file);

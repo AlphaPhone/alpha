@@ -155,10 +155,12 @@ export const later = (alpha: Alpha, ms: number) => drawn(() => {
   return alpha.runtime.runPromise(TestClock.adjust(ms));
 });
 
-/** Let the startup cover lift, as it does at the latest 2.5 s after start when Home is mounted over TestClock. */
+/** Wait for the shell to mount Home, advance its startup clock and wait for React to remove the cover. */
 export async function coverLifted(alpha: Alpha) {
   const cover = () => document.querySelector('[role="status"][aria-label="Loading Alpha"]');
+  await expect.poll(() => document.querySelector("[data-alpha-home-layer]")).not.toBeNull();
   for (let waited = 0; waited < 2500 && cover(); waited += 500) await later(alpha, 500);
+  await expect.poll(cover).toBeNull();
 }
 
 /** Let `ms` pass in the world while no Alpha is open: the next one opens that much later. */

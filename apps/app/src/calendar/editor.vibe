@@ -13,7 +13,7 @@ import { loadedReads } from "./deletions.vibe"
 import { editForm } from "../../gen/app__calendar__sharing.effect.vibe"
 import { allows } from "../../gen/kit__permission.effect.vibe"
 import { type Readback, type WriteKind, agentCalendarAccepts, answerReadback, defaultStart, deviceRoute, newEventTarget, readbackSeen } from "../../gen/app__calendar__writing.effect.vibe"
-import { Agent } from "../platform/index.vibe"
+import { Agent, draftOpened } from "../platform/index.vibe"
 import { Device } from "../platform/index.vibe"
 import { ask, attemptedWith } from "../platform/index.vibe"
 import type { AndroidCalendarEditorFields } from "@elizaos/os-bridges"
@@ -28,6 +28,7 @@ import { answer, contained, filledStore, hearing, reacting, run, started, stream
 import { Time } from "../runtime/index.vibe"
 import { calendarInFront } from "./calendar.vibe"
 import { type Target, eventKey, originOwner, storeOrigin } from "./noteOrigin.vibe"
+import { OwnerReady } from "./owner.vibe"
 import { type EventEdit, candidates, civilOf, pointedAt, retimed, sharedEvent } from "./pointed.ts"
 import { type Row, androidWindowOf, deletionScope, pickOf } from "./shown.ts"
 import { Shown } from "./stores.vibe"
@@ -231,8 +232,9 @@ type NewEvent = Extract<DeviceOperation, { type: "calendar_create_local" }>
 /** The form a new event the agent proposed opens with: what the owner gave over a blank event, at its own time when the owner gave one. */
 function draftFields({ fields }: NewEvent, now: number): Fields {
   const begin = fields.start === undefined ? Number.NaN : Date.parse(fields.start)
-  const end = fields.end === undefined ? Number.NaN : Date.parse(fields.end)
-  const timed = Number.isFinite(begin) && end > begin
+  const rawEnd = fields.end === undefined ? Number.NaN : Date.parse(fields.end)
+  const end = Number.isFinite(rawEnd) && rawEnd > begin ? rawEnd : begin + 3_600_000
+  const timed = Number.isFinite(begin)
   return {
     ...blank(timed ? civilDay(begin) : civilDay(now), now), title: fields.title ?? "", place: fields.location ?? "", notes: fields.description ?? "",
     ...(timed ? { begin, end } : {}),
@@ -243,6 +245,10 @@ function draftFields({ fields }: NewEvent, now: number): Fields {
 effect function calendarForward(current: () => Promise<boolean>): boolean!!(Device | Shell.Machine) {
   const approved = tryPromise(current) catch () => false
   if (!approved || !(try (try Device).showing())) return false
+  const ready = Context.getOption(try Effect.context<never>(), OwnerReady)
+  if (Option.isSome(ready)) try ready.value.wait()
+  const still = tryPromise(current) catch () => false
+  if (!still || !(try (try Device).showing())) return false
   const shell = try Shell.Machine
   if (!Shell.showing(try shell.get(), "Calendar") && !(try contained(shell.send({ type: "agentOpenView", view: "Calendar" }), "opening Calendar for the agent's form"))) return false
   if ((try shell.get()).assistant === "Full" && !(try contained(shell.send({ type: "goBack" }), "showing the form beside Ask Alpha"))) return false
@@ -261,9 +267,7 @@ export effect function draftEvent(operation: NewEvent, current: () => Promise<bo
   if (!opened && !Editor.canFromNote(try (try Editor.Machine).get()) && (tryPromise(current) catch () => false)) {
     try say("Save or discard the event open in Calendar first", true)
   }
-  const result = readResult(operation, { kind: "calendar-draft", status: opened ? "opened" : "unavailable" })
-  if (result === undefined) return undefined
-  return opened ? { kind: "applied", result } : { kind: "refused", code: NOT_DISPATCHED, result }
+  return draftOpened(operation, "calendar-draft", opened)
 }
 
 const readsSettleWithin = "10 seconds"
