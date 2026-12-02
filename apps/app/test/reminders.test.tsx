@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-// spec/app/reminders/index.md, "Story: Organize reminders across smart views and custom lists"; spec/app/reminders/index.md, "Story: Create, update, flag, move, complete and delete reminders with Undo"; spec/app/reminders/alerts.md, "Story: Alert on due reminders and act from the banner"; spec/app/reminders/recurrence.md, "Story: Repeat reminders cleanly across months and leap years"
+// spec/app/reminders/index.md, "Story: Organize reminders across smart views and custom lists"; spec/app/reminders/index.md, "Story: Create, update, move, complete and delete reminders with Undo"; spec/app/reminders/alerts.md, "Story: Alert on due reminders and act from the banner"; spec/app/reminders/recurrence.md, "Story: Repeat reminders cleanly across months and leap years"
 import type { AndroidReminderCancelInput, AndroidReminderTarget } from "@elizaos/os-bridges";
 import type { ReminderItemRecord, ReminderListRecord, RemindersSnapshot } from "@repo/launcher-records";
 import { HttpClient, HttpClientResponse } from "effect/http";
@@ -34,7 +34,6 @@ import {
   saveReminderDraft,
   syncRemindersNow,
   toggleReminderComplete,
-  toggleReminderFlag,
   updateReminderList,
 } from "../src/reminders/reminders.vibe";
 import { RemindersShelf } from "../src/reminders/shelf.vibe";
@@ -220,15 +219,21 @@ afterEach(async () => {
 
 describe("Reminders recurrence laws", () => {
   // spec/app/reminders/recurrence.md, "Story: Repeat reminders cleanly across months and leap years"
-  it("advances daily, weekday, weekly, monthly (clamped) and yearly (leap-clamped) dates strictly later", () => {
+  it("advances daily, weekday, weekend, weekly, two-weekly, monthly, three- and six-monthly (clamped) and yearly (leap-clamped) dates strictly later", () => {
     expect(advanceDueDate("2026-05-01", "daily")).toBe("2026-05-02");
     expect(advanceDueDate("2026-05-01", "weekdays")).toBe("2026-05-04");
+    expect(["2026-05-01", "2026-05-02", "2026-05-03"].map((date) => advanceDueDate(date, "weekends"))).toEqual(["2026-05-02", "2026-05-03", "2026-05-09"]);
     expect(advanceDueDate("2026-05-01", "weekly")).toBe("2026-05-08");
+    expect(advanceDueDate("2026-12-25", "biweekly")).toBe("2027-01-08");
     expect(advanceDueDate("2026-01-31", "monthly")).toBe("2026-02-28");
+    expect(advanceDueDate("2026-11-30", "quarterly")).toBe("2027-02-28");
+    expect(advanceDueDate("2026-08-31", "halfyearly")).toBe("2027-02-28");
     expect(advanceDueDate("2024-01-31", "monthly")).toBe("2024-02-29");
     expect(advanceDueDate("2024-02-29", "yearly")).toBe("2025-02-28");
     expect(advanceDueDate("2027-02-28", "yearly")).toBe("2028-02-28");
     expect(formatRelativeDue("2026-05-01", 540, dueInstantMs("2026-05-01", 480)!, false)).toContain("Today");
+    // spec/app/reminders/index.md, "A dated reminder with no time comes due at nine in the morning of its date"
+    expect(dueInstantMs("2026-05-01", null)).toBe(new Date(2026, 4, 1, 9, 0).getTime());
   });
 });
 
@@ -284,7 +289,8 @@ describe("Reminders full journeys", () => {
     await press(/^Phone reminder/);
     await until(alpha, runtime, RemindersMachine.Machine, (s) => s.sync.status === "Loaded");
     await until(alpha, runtime, Editor, (s) => s.open);
-    await pressOnTop("Cancel");
+    await press("Back");
+    await until(alpha, runtime, Editor, (s) => !s.open);
   });
 
   it("organizes smart lists, custom lists (rename + reassign/cascade delete), search and editor creation", async () => {
@@ -327,8 +333,6 @@ describe("Reminders full journeys", () => {
       dueMinute: 23 * 60,
       recurrence: "daily",
       priority: "high",
-      flagged: true,
-      subtasks: [{ id: "s1", title: "Run Dafny", done: true }, { id: "s2", title: "Test banner", done: false }],
     }));
     await waitConfirmedAfter(prev);
 
@@ -341,16 +345,15 @@ describe("Reminders full journeys", () => {
     }));
     await waitConfirmedAfter(prev);
 
-    // spec/app/reminders/index.md, "Smart-list counts stay mathematically consistent across Overdue, Today, Scheduled, Flagged, All and Completed"
+    // spec/app/reminders/index.md, "Smart-list counts stay mathematically consistent across Overdue, Today, Scheduled, All and Completed"
     const counts = computeSmartCounts(storeView().snapshot.items, storeView().hiddenIds, world.now);
     expect(counts.OverdueView).toBe(1);
     expect(counts.TodayView).toBe(2);
     expect(counts.ScheduledView).toBe(2);
-    expect(counts.FlaggedView).toBe(1);
     expect(counts.AllView).toBe(2);
     expect(counts.CompletedView).toBe(0);
 
-    // spec/app/reminders/index.md, "Smart-list counts stay mathematically consistent across Overdue, Today, Scheduled, Flagged, All and Completed": a reminder whose time today has come is overdue on the screen
+    // spec/app/reminders/index.md, "Smart-list counts stay mathematically consistent across Overdue, Today, Scheduled, All and Completed": a reminder whose time today has come is overdue on the screen
     const at = new Date(world.now);
     prev = await writeId();
     await runtime.runPromise(createReminderItem({ listId: errands!.id, title: "Call the bank", dueDate: today, dueMinute: Math.max(0, at.getHours() * 60 + at.getMinutes() - 30) }));
@@ -361,8 +364,8 @@ describe("Reminders full journeys", () => {
     expect(document.body.textContent).toContain("Call the bank");
     await press("Back");
 
-    // spec/app/reminders/index.md, "Switching smart views, custom lists, sort, filter, search and item selection keeps every reference valid": live search across notes and subtasks
-    await fill("Search reminders", "Dafny");
+    // spec/app/reminders/index.md, "Switching smart views, custom lists, sort, filter, search and item selection keeps every reference valid": live search across notes
+    await fill("Search reminders", "proofs");
     expect(document.body.textContent).toContain("Ship Alpha Reminders");
     await fill("Search reminders", "");
 
@@ -410,11 +413,13 @@ describe("Reminders full journeys", () => {
     await until(alpha, runtime, RemindersMachine.Machine, (s) => s.undo.holding === "Undone" && s.write.id > prev && s.write.outcome === "Confirmed");
     expect(storeView().snapshot.items.find((i) => i.id === recurring!.id)?.dueDate).toBe(today);
 
-    // spec/app/reminders/index.md, "Creating, updating, flagging and moving a reminder validates its list, due time and recurrence and sends one write at a time"
+    // spec/app/reminders/index.md, "Creating, updating and moving a reminder validates its list, due time and recurrence and sends one write at a time"
     prev = await writeId();
-    await drawn(() => runtime.runPromise(toggleReminderFlag(recurring!.id)));
+    await drawn(() => runtime.runPromise(beginEditReminder(storeView().snapshot.items.find((i) => i.id === recurring!.id)!)));
+    await drawn(() => runtime.runPromise(updateEditorDraft({ priority: "high" })));
+    await drawn(() => runtime.runPromise(saveReminderDraft()));
     await waitConfirmedAfter(prev);
-    expect(storeView().snapshot.items.find((i) => i.id === recurring!.id)?.flagged).toBe(true);
+    expect(storeView().snapshot.items.find((i) => i.id === recurring!.id)?.priority).toBe("high");
 
     // spec/app/reminders/index.md, "Undo within five seconds restores a hidden deletion or reverts the completed reminder's exact prior state"
     await drawn(() => runtime.runPromise(deleteReminderItem(recurring!.id)));
@@ -493,7 +498,7 @@ describe("Reminders full journeys", () => {
     await press(/^Empty the bin/);
     await until(alpha, runtime, Editor, (s) => s.open);
     expect(button("Delete")?.disabled).toBe(false);
-    await pressOnTop("Delete");
+    await press("Delete");
     await until(alpha, runtime, RemindersMachine.Machine, (s) => s.undo.holding === "Held" && s.undoData.kind === "UndoDelete");
     expect({ completed: recorder.snapshot.items.filter((item) => item.id === cat!.id || item.id === letter!.id).map((item) => item.completed), hidden: [...storeView().hiddenIds] })
       .toEqual({ completed: [true, true], hidden: [bin!.id] });
@@ -519,7 +524,7 @@ describe("Reminders full journeys", () => {
     expect(recorder.snapshot.items.some((item) => item.title === "Buy stamps")).toBe(true);
   });
 
-  // spec/app/reminders/index.md, "Creating, updating, flagging and moving a reminder validates its list, due time and recurrence and sends one write at a time"
+  // spec/app/reminders/index.md, "Creating, updating and moving a reminder validates its list, due time and recurrence and sends one write at a time"
   it("a full Reminders refuses another add and says so, instead of showing one that vanishes", async () => {
     const held: ReminderItemRecord[] = Array.from({ length: 200 }, (_, n) => ({
       id: `rem-full-${n}`, listId: DEFAULT_LIST_ID, title: `Reminder ${n}`, notes: "", dueDate: null, dueMinute: null, alertMinutes: null,
@@ -657,13 +662,26 @@ describe("Reminders full journeys", () => {
     await until(alpha, runtime, RemindersMachine.Machine, (s) => s.sync.status === "Loaded" && !s.again && s.items.length >= 2);
     expect(storeView().snapshot.items.some((i) => i.id === "rem_chat_1")).toBe(true);
 
-    // spec/app/reminders/editor.md, "Story: Create and edit a reminder safely"
+    // spec/app/reminders/editor.md, "Story: Create and edit a reminder safely": one way to add, a page of its own with Back and Save
     prev = await writeId();
+    expect(offered("New reminder").length).toBe(1);
     await press("New reminder");
+    expect({ title: input("Title")?.value, lists: document.querySelector('section[aria-label="Smart lists"]'), saves: offered("Save").length }).toEqual({ title: "", lists: null, saves: 0 });
     await fill("Title", "Pack passport");
-    await pressOnTop("Save");
+    // spec/app/reminders/editor.md, "Editing any field marks the draft edited and keeps the time and repeat dependent on a date": a time set with no date dates it today
+    await drawn(() => document.getElementById("reminder-time")?.click());
+    await until(alpha, runtime, Editor, (e) => e.hasDueTime && e.hasDueDate && e.page === "FormPage");
+    // spec/app/reminders/editor.md, "Each choice opens from the form as a page of its own, Back returns to the form, and the repeat and alert pages need a date"
+    await press(/^Repeat/);
+    await until(alpha, runtime, Editor, (e) => e.page === "RepeatPage");
+    await hardware("back");
+    await until(alpha, runtime, Editor, (e) => e.open && e.page === "FormPage");
+    await press(/^Repeat/);
+    await press("Weekends");
+    await until(alpha, runtime, Editor, (e) => e.open && e.page === "FormPage" && e.hasRepeat);
+    await press("Save");
     await waitConfirmedAfter(prev);
-    expect(storeView().snapshot.items.some((i) => i.title === "Pack passport")).toBe(true);
+    expect(storeView().snapshot.items.find((i) => i.title === "Pack passport")).toMatchObject({ dueDate: formatCivilDate(civilDateAt(world.now)), dueMinute: 540, recurrence: "weekends" });
 
     // spec/app/reminders/index.md, "Story: Sync with the resident agent and recover across restarts"
     await first.close();
@@ -749,14 +767,16 @@ describe("Reminders full journeys", () => {
     await until(alpha, runtime, RemindersMachine.Machine, (s) => s.view.tag === "Overview");
     expect((await alpha.runtime.runPromise(Shell.use((m) => m.get()))).trail).toEqual(["Reminders"]);
 
-    // spec/app/reminders/index.md, "Creating, updating, flagging and moving a reminder validates its list, due time and recurrence and sends one write at a time"
+    // spec/app/reminders/index.md, "Creating, updating and moving a reminder validates its list, due time and recurrence and sends one write at a time"
     let prev = await writeId();
-    await drawn(() => runtime.runPromise(toggleReminderFlag("rem_synced_1")));
+    await drawn(() => runtime.runPromise(beginEditReminder(storeView().snapshot.items.find((i) => i.id === "rem_synced_1")!)));
+    await drawn(() => runtime.runPromise(updateEditorDraft({ priority: "low" })));
+    await drawn(() => runtime.runPromise(saveReminderDraft()));
     await waitConfirmedAfter(prev);
-    expect(storeView().snapshot.items.find((i) => i.id === "rem_synced_1")?.flagged).toBe(true);
+    expect(storeView().snapshot.items.find((i) => i.id === "rem_synced_1")?.priority).toBe("low");
     expect(recorder.calls.some((c) => c.method === "PATCH" && c.path.includes("/items/rem_synced_1"))).toBe(true);
 
-    // spec/app/reminders/index.md, "Story: Create, update, flag, move, complete and delete reminders with Undo"
+    // spec/app/reminders/index.md, "Story: Create, update, move, complete and delete reminders with Undo"
     prev = await writeId();
     await drawn(() => runtime.runPromise(clearCompletedReminders()));
     await waitConfirmedAfter(prev);
@@ -1011,7 +1031,7 @@ describe("Reminders full journeys", () => {
     expect(document.querySelector("[role=alertdialog]")?.textContent).toContain("Check oven");
   });
 
-  // spec/app/reminders/index.md, "Creating, updating, flagging and moving a reminder validates its list, due time and recurrence and sends one write at a time"; spec/app/reminders/index.md, "Creating, renaming and deleting custom lists protects the default Reminders list and keeps every item in a valid list"; spec/app/reminders/index.md, "Deleting a reminder hides it immediately and holds it for five seconds before committing the deletion"
+  // spec/app/reminders/index.md, "Creating, updating and moving a reminder validates its list, due time and recurrence and sends one write at a time"; spec/app/reminders/index.md, "Creating, renaming and deleting custom lists protects the default Reminders list and keeps every item in a valid list"; spec/app/reminders/index.md, "Deleting a reminder hides it immediately and holds it for five seconds before committing the deletion"
   it("keeps what was typed in Quick Add and the list editor when Reminders fills, and closes the editor before deleting", async () => {
     const nearFullItems: ReminderItemRecord[] = Array.from({ length: 199 }, (_, n) => ({
       id: `rem-cap-${n}`, listId: DEFAULT_LIST_ID, title: `Item ${n}`, notes: "", dueDate: null, dueMinute: null, alertMinutes: null,
@@ -1049,7 +1069,7 @@ describe("Reminders full journeys", () => {
 
     await drawn(() => runtime.runPromise(beginEditReminder(nearFullItems[0])));
     await until(alpha, runtime, EditorMachine.Machine, (e) => e.open);
-    await pressOnTop("Delete");
+    await press("Delete");
     await until(alpha, runtime, EditorMachine.Machine, (e) => !e.open);
     await until(alpha, runtime, RemindersMachine.Machine, (s) => s.undo.holding === "Held");
     expect(storeView().hiddenIds.has(nearFullItems[0].id)).toBe(true);

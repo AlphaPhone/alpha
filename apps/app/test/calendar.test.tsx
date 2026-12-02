@@ -692,12 +692,12 @@ it('Shows the newly verified Google grant when Calendar Settings reopens (spec/a
   const { alpha } = await open(world, only("view:Settings"));
   await drawn(() => alpha.runtime.runPromise(Shell.use((shell) => shell.send({ type: "openView", view: "Settings" }))));
   await until(alpha, alpha.runtime, Settings, (state) => state.page === "Top");
-  await press("Apps");
+  await press("Privacy");
   await press("Calendar");
   await vi.waitFor(() => expect(calendarSettings()?.textContent).toContain("Google CalendarFinish setup"));
 
-  await press("Back to Apps");
-  await until(alpha, alpha.runtime, Settings, (state) => state.page === "Apps");
+  await press("Back to Privacy");
+  await until(alpha, alpha.runtime, Settings, (state) => state.page === "Privacy");
   world.inbox.google = { email: "owner@alpha.test", connection: "google-owner", capabilities: ["google.calendar.read", "google.calendar.write"] };
   await press("Calendar");
   await vi.waitFor(() => expect(calendarSettings()?.textContent).toContain("Google CalendarConnected"));
@@ -2609,6 +2609,7 @@ describe("the agent on a phone", () => {
 
     world.calendar.acknowledgeFails = true;
     await openPhoneForm("Phone Event One");
+    expect(document.documentElement.hasAttribute("data-alpha-covers-assistant")).toBe(false);
     await saved(2);
     const [first = ""] = world.calendar.creations.keys();
     expect([uuid4.test(first), held()]).toEqual([true, [first]]);

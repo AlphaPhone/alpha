@@ -43,13 +43,14 @@ const base64 = (bytes: Uint8Array) => btoa(Array.from(bytes, (one) => String.fro
  * agent's body, null for none, or its text; `requestStream` answers `{ id }`, then emits a head and each chunk as
  * `streamData` and one `streamEnd`; `abort` ends either. It relays a path under `/api/`, a JSON object and the headers
  * its channel admits; `subscribeEvents` answers `{ id }`, then emits each event the agent publishes on the topic as
- * `agentEvent`, until `unsubscribeEvents`. `stop` answers the status the host had before it took the stop, which it
- * then reports on `status`, as `AgentService.stop` only queues the stop.
+ * `agentEvent`, until `unsubscribeEvents`. `start` and `stop` answer the status the host had before it took them, and
+ * report the change on `status` after, as `AgentService` only starts its service or queues the stop; a start reports
+ * starting, then running, under a newer epoch.
  */
 export function elizaAgent(agent: Answering, platform: Pick<PlatformScene, "abortFails" | "agentCredentialMissing" | "unlisted">, recovery?: RecoveryScene): Faked {
   return plugin<ElizaAgentPlugin, AgentEvents>((emit, onUnplug) => {
     const calls = new Map<string, AbortController>();
-    let state: "running" | "stopped" | "failed" = recovery === undefined ? "running" : "failed";
+    let state: "running" | "starting" | "stopped" | "failed" = recovery === undefined ? "running" : "failed";
     let epoch = 1;
     const requestBodyLimit = 1_048_576;
     onUnplug?.(() => {
@@ -132,7 +133,14 @@ export function elizaAgent(agent: Answering, platform: Pick<PlatformScene, "abor
     };
     return {
       getStatus: () => Promise.resolve(status()),
-      start: () => { if (recovery !== undefined) recovery.starts += 1; return set("running", true); },
+      start: () => {
+        if (recovery !== undefined) recovery.starts += 1;
+        const before = status();
+        state = "starting";
+        epoch += 1;
+        void Promise.resolve().then(() => { emit("status", status()); return set("running"); });
+        return Promise.resolve(before);
+      },
       stop: () => {
         const before = status();
         void set("stopped");

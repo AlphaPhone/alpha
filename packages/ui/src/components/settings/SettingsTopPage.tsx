@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { Code, Info, LayoutGrid, Mic, Settings, Shield, UserRound } from "lucide-react";
+import { Code, Info, Mic, Settings, Shield, UserRound } from "lucide-react";
 import { ListGroup } from "../ListGroup.tsx";
 import { StatusDot } from "../StatusDot.tsx";
 import { SettingsAndroidRow } from "./SettingsAndroidRow.tsx";
@@ -35,12 +35,11 @@ export type SettingsTopPageProps = SettingsAndroidProps &
 const links: SettingsPageLink[] = [
   { page: "general", title: "General", icon: <Settings /> },
   { page: "privacy", title: "Privacy", icon: <Shield /> },
-  { page: "apps", title: "Apps", icon: <LayoutGrid /> },
   { page: "about", title: "About", icon: <Info /> },
 ];
 
 /**
- * The first page of Settings: the account on its own card, General, Privacy, Apps and About, Android's own settings, and in a
+ * The first page of Settings: the account on its own card, General, Privacy and About, Android's own settings, and in a
  * development build the Developer page. Rows are numbered by slot, so a row keeps its place whether or not the ones
  * above it are shown.
  * @model spec/app/settings/index.md

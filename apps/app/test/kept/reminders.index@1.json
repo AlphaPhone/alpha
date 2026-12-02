@@ -1,10 +1,10 @@
 {
   "key": "alpha/app/reminders/index@1",
   "spec": "spec/app/reminders/index.md",
-  "shape": "d439745f616560db",
+  "shape": "ba42d52ca0f7dec3",
   "sealed": {
-    "shape": "d439745f616560db",
-    "state": "6907f495dbd3f847"
+    "shape": "ba42d52ca0f7dec3",
+    "state": "3c0f238f6ef54053"
   },
   "state": {
     "owner": 1,
@@ -34,7 +34,6 @@
         "dueMinute": 0,
         "repeat": "NoRepeat",
         "priority": "MediumPriority",
-        "flagged": true,
         "completed": false,
         "snoozedUntil": 0,
         "revision": 1
@@ -48,7 +47,6 @@
     "sort": "SortDue",
     "filter": {
       "showCompleted": false,
-      "flaggedOnly": false,
       "priority": "NoPriority"
     },
     "searchOpen": false,
@@ -132,6 +130,72 @@
           "prevHasDue": false,
           "prevSnoozedUntil": 0,
           "prevRevision": 0
+        },
+        "front": false,
+        "again": false
+      }
+    },
+    {
+      "from": "7ae89f4e0 (#2035)",
+      "until": "7a653883f2",
+      "state": {
+        "owner": 1,
+        "sync": {
+          "status": "Idle",
+          "ticket": 0
+        },
+        "write": {
+          "id": 0,
+          "outcome": "Planned"
+        },
+        "lists": [
+          {
+            "id": 1,
+            "isDefault": true,
+            "revision": 1
+          }
+        ],
+        "nextListId": 2,
+        "items": [
+          {
+            "id": 1,
+            "listId": 1,
+            "hasDue": true,
+            "dueDay": 11,
+            "hasDueTime": false,
+            "dueMinute": 0,
+            "repeat": "NoRepeat",
+            "priority": "MediumPriority",
+            "flagged": true,
+            "completed": false,
+            "snoozedUntil": 0,
+            "revision": 1
+          }
+        ],
+        "nextItemId": 2,
+        "hiddenId": 0,
+        "view": {
+          "tag": "Overview"
+        },
+        "sort": "SortDue",
+        "filter": {
+          "showCompleted": false,
+          "flaggedOnly": false,
+          "priority": "NoPriority"
+        },
+        "searchOpen": false,
+        "selectedId": 0,
+        "undo": {
+          "holding": "Free",
+          "until": 0
+        },
+        "undoData": {
+          "kind": "NoUndo",
+          "itemId": 0,
+          "prevCompleted": false,
+          "prevDueDay": 0,
+          "prevSnoozedUntil": 0,
+          "attemptId": 0
         },
         "front": false,
         "again": false

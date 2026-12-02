@@ -341,6 +341,10 @@ describe("Account", () => {
     const signedOut = await runtime.runPromise(AccountShelf.use((shelf) => Effect.sync(() => shelf.snapshot())));
     expect([signedOut.snapshot, signedOut.subscription]).toEqual([undefined, undefined]);
     expect(scene.signOutCalls).toBe(1);
+
+    // spec/app/account/index.md, "The change ends when its holder lets go, and an agent stopped for it is then started on the new sign-in or key"
+    await waitFor(runtime, Resident.Machine, (r) => r.phase === "Up" && !r.forSignIn);
+    expect(scene.agentState).toBe("running");
   });
 
   it("answers a typed key as one that could not be checked, keeps no key and leaves where requests go as it was (spec/app/account/provider.md, \"Story: Use my own key\")", async () => {
@@ -655,7 +659,7 @@ describe("Account", () => {
   });
 
   it("reviews and archives kept records after an agent storage failure and renders Account sheet UI (spec/app/account/records.md, \"Story: Restart after a failure that kept records\")", async () => {
-    const { alpha, scene, runtime } = await bootAccount({
+    const { alpha, scene, runtime, advance } = await bootAccount({
       signedIn: true,
       agentState: "failed",
       agentFailure: "storage",
@@ -676,6 +680,21 @@ describe("Account", () => {
     await waitFor(alpha.runtime, Layers.Machine, (l) => Layers.listed(l, accountLayer));
     expect(document.querySelector('[role="dialog"]')?.textContent).toContain("Account");
     expect(document.querySelector('[role="dialog"]')?.textContent).toContain("Alpha Cloud session");
+
+    // spec/app/account/index.md, "Story: Come back after a failure"; spec/app/account/index.md, "After that the owner starts the agent only when asked, from Account or from the assistant's card, and the agent never starts itself"
+    scene.agentStartFailuresLeft = Resident.maxTries;
+    scene.agentState = "failed";
+    scene.emitAgentStatus?.({ available: true, epoch: 1, requestBodyLimit: 1_048_576, state: "failed", failure: "runtime" });
+    await waitFor(runtime, Resident.Machine, (r) => r.phase === "Down" && r.why === "FoundDead");
+    for (let tries = 0; tries < Resident.maxTries; tries += 1) {
+      await advance(Resident.wait(tries));
+      await waitFor(runtime, Resident.Machine, (r) => r.phase === "Down" && r.why === "StartFailed" && r.tries === tries + 1);
+    }
+    expect(scene.agentStartFailuresLeft).toBe(0);
+    await vi.waitFor(() => expect(button("Start agent")).toBeTruthy());
+    await press("Start agent");
+    await waitFor(runtime, Resident.Machine, (r) => r.phase === "Up" && r.tries === 0);
+    expect(scene.agentState).toBe("running");
     await press("Close Account");
     await waitFor(alpha.runtime, Layers.Machine, (l) => !Layers.listed(l, accountLayer));
   });

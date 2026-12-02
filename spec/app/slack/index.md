@@ -103,6 +103,28 @@ pure def lawSlackBrowserCancelRetiresOnlyItsOpening(pending: SlackBrowserPending
   else slackBrowserAfterCancel(pending, sameOpening) == pending
 ```
 
+### When Slack hands its sign-in to Slack's own app, the launcher opens the waiting consent again once
+
+Slack's sign-in in the phone's browser can end on a page that hands the
+session to Slack's own app through a `slack:` link instead of going on to
+the consent. The launcher takes that link. It reads nothing from it and
+keeps nothing of it. While a consent waits, the launcher opens that same
+consent again in the browser, which is now signed in, so the owner
+approves Alpha there and its return brings them back to Slack in Alpha. It
+does so once for each consent, so a page that keeps handing off cannot
+send the owner round in a loop; a second hand-off, or one with no consent
+waiting, brings Alpha to the front. A hand-off settles no attempt and
+starts none.
+
+```quint
+pure def slackHandoffReopens(pending: SlackBrowserPending, reopened: bool): bool =
+  pending.awaiting and pending.surface != UnknownSlackSurface and not(reopened)
+
+pure def lawSlackHandoffReopensOnlyAWaitingConsentOnce(pending: SlackBrowserPending, reopened: bool): bool =
+  (slackHandoffReopens(pending, reopened) implies (pending.awaiting and not(reopened)))
+    and not(slackHandoffReopens(pending, true))
+```
+
 ### The web return offers to reopen Alpha without carrying the sign-in
 
 An HTTPS return reached by a browser page can open Alpha on Android through

@@ -1,5 +1,5 @@
 // spec/app/reminders/index.md, "Story: Organize reminders across smart views and custom lists"
-import type { ReminderListColor, ReminderListIcon, ReminderPriority } from "@repo/launcher-records";
+import type { ReminderListColor, ReminderListIcon, ReminderPriority, ReminderRecurrence } from "@repo/launcher-records";
 import { cn } from "@repo/ui";
 import { Bookmark, BriefcaseBusiness, Heart, House, ListChecks, ShoppingCart, Star, Zap } from "lucide-react";
 
@@ -8,6 +8,20 @@ export const LIST_COLORS: readonly ReminderListColor[] = ["accent", "blue", "gre
 
 /** All selectable icons for custom reminder lists. */
 export const LIST_ICONS: readonly ReminderListIcon[] = ["list", "home", "work", "shopping", "heart", "star", "bookmark", "bolt"];
+
+/** What the owner reads for each repeat rule. */
+export const REPEAT_LABELS: Readonly<Record<ReminderRecurrence, string>> = {
+  none: "Never",
+  daily: "Daily",
+  weekdays: "Weekdays",
+  weekends: "Weekends",
+  weekly: "Weekly",
+  biweekly: "Biweekly",
+  monthly: "Monthly",
+  quarterly: "Every 3 months",
+  halfyearly: "Every 6 months",
+  yearly: "Yearly",
+};
 
 const COLOR_BADGE: Readonly<Record<ReminderListColor, string>> = {
   accent: "bg-accent text-accent-foreground",

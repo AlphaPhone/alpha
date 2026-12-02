@@ -1,13 +1,13 @@
-// spec/app/reminders/index.md, "Back from an open list returns to the overview before leaving Reminders, and leaving the app resets the overview"; spec/app/reminders/editor.md, "Story: Create and edit a reminder safely"
+// spec/app/reminders/index.md, "Back from an open list returns to the overview before leaving Reminders, and leaving the app resets the overview"; spec/app/reminders/editor.md, "Each choice opens from the form as a page of its own, Back returns to the form, and the repeat and alert pages need a date"
 import { Effect } from "effect";
 import * as RemindersMachine from "../../gen/app__reminders.effect.vibe";
 import { area } from "../runtime/ui.tsx";
 import { stepping } from "../shell/index.vibe";
-import { closeReminderEditor } from "./editor.vibe";
+import { backFromReminderEditor } from "./editor.vibe";
 import { Reminders } from "./Reminders.tsx";
 
 const back = Effect.gen(function* () {
-  if (yield* closeReminderEditor()) return true;
+  if (yield* backFromReminderEditor()) return true;
   const reminders = yield* RemindersMachine.Machine;
   const tried: ReadonlyArray<Effect.Effect<unknown, unknown>> = [
     reminders.send({ type: "closeItem" }),

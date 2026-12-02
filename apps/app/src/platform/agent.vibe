@@ -424,6 +424,15 @@ function statusOf(status: AgentStatus): RuntimeStatus {
   return { available: status.available && status.state !== "failed" && status.state !== "unavailable", state, requestBodyLimit: status.requestBodyLimit }
 }
 
+/**
+ * A start the phone took, as eliza's client waits on one. The phone answers a start with the status it had before
+ * taking it, so an agent that was stopped, or failed in a way a start can fix, is now starting.
+ */
+function taken(before: AgentStatus): RuntimeStatus {
+  const startable = before.state === "stopped" || (before.state === "failed" && before.failure !== "storage")
+  return startable ? { available: before.available, state: "starting", requestBodyLimit: before.requestBodyLimit } : statusOf(before)
+}
+
 /** What eliza's client asks of a bridge, as the plugin reads it: the headers it admitted go with it. */
 function routed(input: { readonly path: string; readonly method: "GET" | "POST"; readonly body?: unknown; readonly headers?: RuntimeRequestHeaders }): AgentRoute {
   return {
@@ -437,7 +446,7 @@ function routed(input: { readonly path: string; readonly method: "GET" | "POST";
 function pluginBridge(plugin: ElizaAgentPlugin): RuntimeJsonBridge {
   return {
     status: async () => statusOf(await plugin.getStatus()),
-    start: async () => statusOf(await plugin.start()),
+    start: async () => taken(await plugin.start()),
     restart: async () => statusOf(await plugin.restart()),
     request: (input) => {
       const id = fresh()
