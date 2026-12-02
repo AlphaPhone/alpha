@@ -27,6 +27,7 @@ import { button, chatAction, closeAll, drawn, fill, hardware, later, open, press
 import { draftKey, untoldStep } from "./fakes/ask.ts";
 import { scene } from "./fakes/scene.ts";
 import { textReview } from "./fakes/text-review.ts";
+import * as From from "../src/runtime/senders.auth.vibe";
 
 underAct();
 afterEach(closeAll);
@@ -539,7 +540,7 @@ describe.each([["a browser", false], ["a phone", true]])("in %s", (_where, phone
 
     if (phone) {
       // spec/app/assistant/context.md, "Turning Location for Alpha off, or Android taking the permission away, forgets every fix and answer, and leaves what was being read behind"
-      await alpha.runtime.runPromise(Effect.flatMap(Prefs.Machine, (prefs) => prefs.send({ type: "setShare", share: "AgentLocation", on: false, at: untimed }, "Owner")));
+      await alpha.runtime.runPromise(Effect.flatMap(Prefs.Machine, (prefs) => prefs.send({ type: "setShare", share: "AgentLocation", on: false, at: untimed }, From.owner)));
       await until(alpha, alpha.runtime, Prefs.Machine, (s) => !Prefs.allows(s, "AgentLocation"));
       await until(alpha, runtime, Locator, (s) => !s.enabled && s.gpsAt === -1);
       write("Where am I?");
@@ -548,7 +549,7 @@ describe.each([["a browser", false], ["a phone", true]])("in %s", (_where, phone
       expect(locationIn(world.ask.metadata?.at(-1))).toBe(undefined);
 
       // spec/app/assistant/context.md, "A turn carries the location only while the owner allows it, from a screen that is not sensitive, to a peer that declares it, and only a GPS fix at most thirty minutes old or a network answer that still stands": a fix older than thirty minutes is never sent.
-      await alpha.runtime.runPromise(Effect.flatMap(Prefs.Machine, (prefs) => prefs.send({ type: "setShare", share: "AgentLocation", on: true, at: untimed }, "Owner")));
+      await alpha.runtime.runPromise(Effect.flatMap(Prefs.Machine, (prefs) => prefs.send({ type: "setShare", share: "AgentLocation", on: true, at: untimed }, From.owner)));
       await until(alpha, alpha.runtime, Prefs.Machine, (s) => Prefs.allows(s, "AgentLocation"));
       await until(alpha, runtime, Locator, (s) => s.enabled);
       write("Refresh");
@@ -1247,7 +1248,7 @@ describe.each([["a browser", false], ["a phone", true]])("in %s", (_where, phone
       messagingContext: { platform: "telegram", accountLabel: "@owner", conversation: { id: "chat-1", title: "Alex" } },
     });
 
-    await drawn(() => alpha.runtime.runPromise(Effect.flatMap(Prefs.Machine, (prefs) => prefs.send({ type: "setShare", share: "TelegramContext", on: false, at: 0 }, "Owner"))));
+    await drawn(() => alpha.runtime.runPromise(Effect.flatMap(Prefs.Machine, (prefs) => prefs.send({ type: "setShare", share: "TelegramContext", on: false, at: 0 }, From.owner))));
     await until(alpha, alpha.runtime, Prefs.Machine, (s) => !Prefs.allows(s, "TelegramContext"));
     await until(alpha, runtime, Conversation, (s) => !s.context.selected);
     await until(alpha, runtime, Composer, (s) => s.slot === "Open" && s.away === "Free");

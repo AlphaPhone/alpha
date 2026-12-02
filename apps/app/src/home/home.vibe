@@ -13,7 +13,7 @@ import { Machine as Canvas } from "../../gen/app__shell__keyboard.effect.vibe"
 import * as Layers from "../../gen/app__shell__layers.effect.vibe"
 import { Device } from "../platform/index.vibe"
 import { Launcher, type Why } from "../platform/index.vibe"
-import { type Job, answer, contained, due, filledStore, following, hearing, reacting, run, started, untimed, together } from "../runtime/index.vibe"
+import { type Job, answer, contained, due, filledStore, following, hearing, reacting, run, started, untimed, together, type SentBy } from "../runtime/index.vibe"
 import { createShelf } from "../runtime/index.vibe"
 import type { HomeAsk, HomeNoticeMessage } from "@repo/ui"
 import { type Said, say } from "../notices/index.vibe"
@@ -24,6 +24,7 @@ import { addHomeLayer, reconcileAddHome } from "./addHome.vibe"
 import { catalog, labelOf } from "./catalog.vibe"
 import { parsedTiles, savedKey, written } from "./saved.vibe"
 import { waiting as homeWaiting } from "./waiting.vibe"
+import { From } from "../runtime/index.vibe"
 
 module words {
   import { type HomeNoticeMessage, homeNoticeWords } from "@repo/ui"
@@ -34,7 +35,7 @@ module words {
 }
 import { wordsOf } from words
 
-const owner: Actor = "Owner"
+const owner = From.owner
 
 // spec/app/home/tiles.md, "What was saved comes back as it was saved, an empty Home included; with no record Home shows its defaults"
 effect function readSaved(ticket: number): Event!!KeyValueStore.KeyValueStore {
@@ -302,7 +303,7 @@ effect function go(view: View, route: number, beside: boolean) {
   try contained(shell.send({ type: "openView", view }, (where) => admits(Effect.runSync(home.get()), where) !== undefined), "opening an app from Home")
 }
 
-function carry(fx: Out): Job<Event, KeyValueStore.KeyValueStore | Launcher | Device | Shell.Machine | Home.Machine | Canvas | Layers.Machine | Toasts | Said, [Actor]> {
+function carry(fx: Out): Job<Event, KeyValueStore.KeyValueStore | Launcher | Device | Shell.Machine | Home.Machine | Canvas | Layers.Machine | Toasts | Said, SentBy<Actor>> {
   return match (fx) {
     when { tag: "ReadSaved", let ticket }: answer("saved", readSaved(ticket), { type: "savedRead", ticket, found: "Unreadable", tiles: [] }, owner);
     when { tag: "SaveHome", let tiles, let ticket }: answer("save", saveTiles(tiles, ticket), { type: "homeSaved", ticket, ok: false }, owner);

@@ -8,7 +8,8 @@ import * as Layers from "../../gen/app__shell__layers.effect.vibe"
 import { Device, registered } from "../platform/index.vibe"
 import { CLOUD_ENVIRONMENT, signInAccounts, VoiceBridge } from "../platform/index.vibe"
 import { noticesOf } from "../platform/index.vibe"
-import { type Job, answer, contained, reacting, started, stop, together } from "../runtime/index.vibe"
+import { type Job, answer, contained, reacting, started, stop, together, type SentBy } from "../runtime/index.vibe"
+import { From } from "../runtime/index.vibe"
 
 type Surroundings = Device | Settings.Machine | Shell.Machine | Layers.Machine
 
@@ -46,8 +47,8 @@ const visit = started(effect {
   try Stream.runForEach(viewChanged, effect (accountChanged) => {
     const opened = try inFront()
     const old = try machine.get()
-    if (old.panel.here && (!opened || accountChanged)) try contained(machine.send({ type: "policyVisit", here: false }, "Phone"), "retire notification collection Settings")
-    if (opened && (!old.panel.here || accountChanged)) try contained(machine.send({ type: "policyVisit", here: true }, "Phone"), "open notification collection Settings")
+    if (old.panel.here && (!opened || accountChanged)) try contained(machine.send({ type: "policyVisit", here: false }, From.phone), "retire notification collection Settings")
+    if (opened && (!old.panel.here || accountChanged)) try contained(machine.send({ type: "policyVisit", here: true }, From.phone), "open notification collection Settings")
   })
 }, "watch notification collection Settings")
 
@@ -130,13 +131,13 @@ effect function history(ticket: number): Collection.Event!!ReadWork {
     ({ id, appLabel, at: Math.trunc(at), word: state })) }
 }
 
-function carry(fx: Collection.Effect): Job<Collection.Event, ReadWork, [Actor]> {
+function carry(fx: Collection.Effect): Job<Collection.Event, ReadWork, SentBy<Actor>> {
   const { act, ticket } = fx
   switch (act) {
-    case "ReadPolicy": return answer("read notification policy", policy(ticket, false), answerPolicy(ticket, undefined, true), "Phone")
-    case "ApplyPolicy": return answer("apply notification policy", policy(ticket, true), answerPolicy(ticket, undefined, true), "Phone")
-    case "ReadPolicyApps": return answer("read notification choices", choices(ticket), { type: "policyApps", ticket, failed: true, choices: [] }, "Phone")
-    case "ReadPolicyHistory": return answer("read notification history", history(ticket), { type: "policyHistory", ticket, failed: true, history: [] }, "Phone")
+    case "ReadPolicy": return answer("read notification policy", policy(ticket, false), answerPolicy(ticket, undefined, true), From.phone)
+    case "ApplyPolicy": return answer("apply notification policy", policy(ticket, true), answerPolicy(ticket, undefined, true), From.phone)
+    case "ReadPolicyApps": return answer("read notification choices", choices(ticket), { type: "policyApps", ticket, failed: true, choices: [] }, From.phone)
+    case "ReadPolicyHistory": return answer("read notification history", history(ticket), { type: "policyHistory", ticket, failed: true, history: [] }, From.phone)
     default: return stop("notification listing")
   }
 }

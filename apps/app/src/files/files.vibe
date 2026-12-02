@@ -10,7 +10,7 @@ import { Device } from "../platform/index.vibe"
 import type { Machine as Toasts } from "../../gen/app__notices__toasts.effect.vibe"
 import { type Said, say } from "../notices/index.vibe"
 import { Files, FilesFailed, called } from "../platform/index.vibe"
-import { type Job, answer, applying, due, fieldsOf, filledStore, following, hearing, reacting, run, together, untimed, withFields } from "../runtime/index.vibe"
+import { type Job, answer, applying, due, fieldsOf, filledStore, following, hearing, reacting, run, together, untimed, withFields, type SentBy } from "../runtime/index.vibe"
 import { scopedShelf, type Shelf } from "../runtime/index.vibe"
 import { scan, scanBack } from "./scan.vibe"
 import type { Machine as ScanMachine } from "../../gen/app__files__scan.effect.vibe"
@@ -24,6 +24,7 @@ import * as Recent from "../../gen/app__files__recent.effect.vibe"
 import type { Documents } from "../platform/index.vibe"
 import { type Opened, preview, taken, view } from "./preview.vibe"
 import { Answers, type Receipt, type ReviewedBatch, answers } from "./agent.vibe"
+import { From } from "../runtime/index.vibe"
 
 module names {
   /** Whether `name` contains `text`, as the owner reads it: letters compared without their case. @throws {never} */
@@ -496,17 +497,17 @@ effect function reportReceipt(fx: { readonly ticket: number; readonly ran: boole
   try answers.receipt(fx.ticket, { ran: fx.ran, outcome: fx.outcome, ...(bound === undefined ? {} : { done: fx.done }) })
 }
 
-function carry(fx: Out): Job<Event, Files | Handles | Browser.Machine | Bin.Machine | Documents | Opened | Recent.Machine | Shown.Machine | Answers | CategoryGroups | Device | Shell | Toasts | Said | Trashing, [by: Actor]> {
+function carry(fx: Out): Job<Event, Files | Handles | Browser.Machine | Bin.Machine | Documents | Opened | Recent.Machine | Shown.Machine | Answers | CategoryGroups | Device | Shell | Toasts | Said | Trashing, SentBy<Actor>> {
   return match (fx) {
-    when { tag: "AskAccess" }: answer("access", allowed(false), { type: "accessReported", grant: "Denied", supported: true }, "Phone");
-    when { tag: "OpenSettings" }: answer("access", allowed(true), { type: "accessReported", grant: "Denied", supported: true }, "Phone");
-    when { tag: "Measure", let ticket }: answer("measure", measured(ticket), { type: "storageRead", ticket, ok: false, volumes: [], tally: Browser.untallied }, "Phone");
-    when { tag: "Look", let ticket, let trail, let category, let inCategory }: answer("look", looked(ticket, trail, category, inCategory), { type: "listed", ticket, ok: false, gone: false, complete: false, entries: [] }, "Phone");
-    when { tag: "Search", let ticket, let where, let filter }: answer("search", searched(ticket, where, filter), { type: "searched", ticket, ok: false, complete: false, entries: [] }, "Phone");
-    when { tag: "LookInto", let ticket, let trail }: answer("sheet", destination(ticket, trail), { type: "destRead", ticket, ok: false, entries: [] }, "Phone");
-    when { tag: "AgentLook", let ticket, let folder, let filter }: answer("peek", peeked(ticket, folder, filter), { type: "agentLooked", ticket, ok: false, entries: [] }, "Phone");
-    when { tag: "Tell", let request, let ok, let items, let complete }: run(`tell ${request}`, effect { try (try Answers).tell(request, { ok, items, complete }) }, "Phone");
-    when { tag: "Perform", let ticket, let work, let items, let name, let folder, let dest, let replace, let downloads }: answer(`perform ${ticket}`, performed(ticket, work, items, name, folder, dest, replace, downloads), { type: "finished", ticket, done: [], failed: [] }, "Phone");
+    when { tag: "AskAccess" }: answer("access", allowed(false), { type: "accessReported", grant: "Denied", supported: true }, From.phone);
+    when { tag: "OpenSettings" }: answer("access", allowed(true), { type: "accessReported", grant: "Denied", supported: true }, From.phone);
+    when { tag: "Measure", let ticket }: answer("measure", measured(ticket), { type: "storageRead", ticket, ok: false, volumes: [], tally: Browser.untallied }, From.phone);
+    when { tag: "Look", let ticket, let trail, let category, let inCategory }: answer("look", looked(ticket, trail, category, inCategory), { type: "listed", ticket, ok: false, gone: false, complete: false, entries: [] }, From.phone);
+    when { tag: "Search", let ticket, let where, let filter }: answer("search", searched(ticket, where, filter), { type: "searched", ticket, ok: false, complete: false, entries: [] }, From.phone);
+    when { tag: "LookInto", let ticket, let trail }: answer("sheet", destination(ticket, trail), { type: "destRead", ticket, ok: false, entries: [] }, From.phone);
+    when { tag: "AgentLook", let ticket, let folder, let filter }: answer("peek", peeked(ticket, folder, filter), { type: "agentLooked", ticket, ok: false, entries: [] }, From.phone);
+    when { tag: "Tell", let request, let ok, let items, let complete }: run(`tell ${request}`, effect { try (try Answers).tell(request, { ok, items, complete }) }, From.phone);
+    when { tag: "Perform", let ticket, let work, let items, let name, let folder, let dest, let replace, let downloads }: answer(`perform ${ticket}`, performed(ticket, work, items, name, folder, dest, replace, downloads), { type: "finished", ticket, done: [], failed: [] }, From.phone);
     when { tag: "ToTrash", let items, let approval }: run("trash", effect {
       if (approval === 0 || (try (try Answers).reviewed(approval)) === undefined) {
         const shown = (try (try Browser.Machine).get()).items
@@ -517,15 +518,15 @@ function carry(fx: Out): Job<Event, Files | Handles | Browser.Machine | Bin.Mach
           return next
         })
       }
-      const sent = try exit((try Bin.Machine).send({ type: "moveToTrash", items, approval }, "Phone"))
+      const sent = try exit((try Bin.Machine).send({ type: "moveToTrash", items, approval }, From.phone))
       if (Exit.isFailure(sent) && approval > 0) {
         try (try Answers).receipt(approval, { ran: false, outcome: "Refused" })
       }
-    }, "Phone");
-    when { tag: "Show", let item, let siblings, let owner }: run("show", view(item, siblings, owner), "Phone");
-    when { tag: "Share", let ticket, let channel, let items, let approval }: answer(`share ${ticket}`, shared(ticket, channel, items, approval), { type: "shareEnded", ticket, opened: false, known: false }, "Phone");
-    when { tag: "Receipt" }: run(`receipt ${fx.ticket}`, reportReceipt(fx), "Phone");
-    when { tag: "Taken", let items }: run("taken", taken(items), "Phone");
+    }, From.phone);
+    when { tag: "Show", let item, let siblings, let owner }: run("show", view(item, siblings, owner), From.phone);
+    when { tag: "Share", let ticket, let channel, let items, let approval }: answer(`share ${ticket}`, shared(ticket, channel, items, approval), { type: "shareEnded", ticket, opened: false, known: false }, From.phone);
+    when { tag: "Receipt" }: run(`receipt ${fx.ticket}`, reportReceipt(fx), From.phone);
+    when { tag: "Taken", let items }: run("taken", taken(items), From.phone);
   }
 }
 
@@ -546,10 +547,10 @@ function stored(key: string, start = Browser.initial) {
   }, Browser.parseState))
 }
 
-const browsing = reacting({ ...Browser, stored }, { keep: 1, open: [{ type: "restart" }, "Phone"], carry })
+const browsing = reacting({ ...Browser, stored }, { keep: 1, open: [{ type: "restart" }, From.phone], carry })
 
 // spec/app/files/index.md, "Opening Files reads the storage and the place it left, and leaving Files drops every read, the selection, the confirmation and the sheets"
-const onScreen = following(Shell, (shell) => showing(shell, "Files"), Browser.Machine, (shown): Event => ({ type: shown ? "enter" : "leave" }), "Phone")
+const onScreen = following(Shell, (shell) => showing(shell, "Files"), Browser.Machine, (shown): Event => ({ type: shown ? "enter" : "leave" }), From.phone)
 
 // spec/app/files/index.md, "When the phone says Alpha may read the storage the place is read, and when it takes access away, or says the storage cannot be reached at all, everything read is dropped"
 const access = hearing(
@@ -559,7 +560,7 @@ const access = hearing(
   }),
   Browser.Machine,
   (event: Event) => event,
-  "Phone",
+  From.phone,
 )
 
 // spec/app/files/index.md, "The place showing is read again when asked, and only its newest answer is taken; a folder that no longer exists brings the owner back to the top and says so, never that the storage is unavailable": when the phone says the storage changed, and when Alpha comes back to the front
@@ -571,7 +572,7 @@ const changes = hearing(
   }),
   Browser.Machine,
   (): Event => ({ type: "refresh" }),
-  "Phone",
+  From.phone,
 )
 
 /** A volume's Trash: each item by its id, the file it was. */
@@ -736,17 +737,17 @@ effect function erased(number: number, entries: ReadonlyArray<Bin.Entry>): Bin.E
   return jobDone(number, results, known)
 }
 
-function carryBin(fx: Bin.Effect): Job<Bin.Event, Files | Handles | Bin.Machine | Browser.Machine | Recent.Machine | Shown.Machine | Answers | Device | Shell | TrashFacts | Trashing, [by: Bin.Actor]> {
+function carryBin(fx: Bin.Effect): Job<Bin.Event, Files | Handles | Bin.Machine | Browser.Machine | Recent.Machine | Shown.Machine | Answers | Device | Shell | TrashFacts | Trashing, SentBy<Bin.Actor>> {
   return match (fx) {
-    when { tag: "Look", let ticket }: answer("look", binLooked(ticket), { type: "listed", ticket, ok: false, rows: [], now: untimed }, "Phone");
-    when { tag: "Bin", let ticket, let items }: answer(`job ${ticket}`, binned(ticket, items), jobDone(ticket, [], false), "Phone");
-    when { tag: "Restore", let ticket, let entries }: answer(`job ${ticket}`, restored(ticket, entries), jobDone(ticket, [], false), "Phone");
-    when { tag: "Erase", let ticket, let entries }: answer(`job ${ticket}`, erased(ticket, entries), jobDone(ticket, [], false), "Phone");
+    when { tag: "Look", let ticket }: answer("look", binLooked(ticket), { type: "listed", ticket, ok: false, rows: [], now: untimed }, From.phone);
+    when { tag: "Bin", let ticket, let items }: answer(`job ${ticket}`, binned(ticket, items), jobDone(ticket, [], false), From.phone);
+    when { tag: "Restore", let ticket, let entries }: answer(`job ${ticket}`, restored(ticket, entries), jobDone(ticket, [], false), From.phone);
+    when { tag: "Erase", let ticket, let entries }: answer(`job ${ticket}`, erased(ticket, entries), jobDone(ticket, [], false), From.phone);
     when { tag: "Binned", let items }: run("binned", ignore(effect {
       try taken(items)
-      try (try Browser.Machine).send({ type: "refresh" }, "Phone")
-    }), "Phone");
-    when { tag: "Receipt" }: run(`receipt ${fx.ticket}`, reportReceipt(fx), "Phone");
+      try (try Browser.Machine).send({ type: "refresh" }, From.phone)
+    }), From.phone);
+    when { tag: "Receipt" }: run(`receipt ${fx.ticket}`, reportReceipt(fx), From.phone);
   }
 }
 
@@ -760,14 +761,14 @@ function storedTrash(key: string, start = Bin.initial) {
 }
 const binning = reacting({ ...Bin, stored: storedTrash }, {
   keep: 1,
-  open: [{ type: "restart" }, "Phone"],
+  open: [{ type: "restart" }, From.phone],
   carry: carryBin,
-  timers: (s) => (s.undo.holding === "Held" ? [due("undo", s.undo.until, { type: "letGo", now: untimed } as Bin.Event, "Phone" as Bin.Actor)] : []),
+  timers: (s) => (s.undo.holding === "Held" ? [due("undo", s.undo.until, { type: "letGo", now: untimed } as Bin.Event, From.phone)] : []),
 })
 
 // spec/app/files/trash.md, "Looking at the Trash reads its list when it is free and Alpha may read the storage; leaving it, or losing access, drops the list but what a job or the moment to undo still holds"
-const trashAccess = following(Browser.Machine, Browser.allowed, Bin.Machine, (allowed): Bin.Event => ({ type: "accessReported", allowed }), "Phone")
-const trashShown = following(Browser.Machine, (state) => ({ shows: Browser.trashShows(state), allowed: Browser.allowed(state) }), Bin.Machine, ({ shows, allowed }): Bin.Event => (shows ? { type: "enter", allowed } : { type: "leave" }), "Phone")
+const trashAccess = following(Browser.Machine, Browser.allowed, Bin.Machine, (allowed): Bin.Event => ({ type: "accessReported", allowed }), From.phone)
+const trashShown = following(Browser.Machine, (state) => ({ shows: Browser.trashShows(state), allowed: Browser.allowed(state) }), Bin.Machine, ({ shows, allowed }): Bin.Event => (shows ? { type: "enter", allowed } : { type: "leave" }), From.phone)
 // spec/app/files/trash.md, "The list is read again when asked while the Trash is seen and free, and only its newest answer is taken"
 const trashChanges = hearing(
   Stream.unwrap(effect {
@@ -782,7 +783,7 @@ const trashChanges = hearing(
   }),
   Bin.Machine,
   (): Bin.Event => ({ type: "refresh" }),
-  "Phone",
+  From.phone,
 )
 
 /** The place the phone watches for changes while Files shows it: a folder by its path, a category, or none at the top or away. */
@@ -824,7 +825,7 @@ effect function downloadsAt(fromBrowser: boolean): void!!(Files | Handles | Brow
   const folder = root?.status === "ready" ? (root.entries ?? []).find((entry) => entry.directory && entry.path === "Download") : undefined
   const trail = folder === undefined ? [] : [try numbered.of({ volume: main, path: "" }), try numbered.of({ volume: main, path: folder.path })]
   if (fromBrowser && !showing(try shell.get(), "Browser")) return
-  try ignore((try Browser.Machine).send({ type: "showDownloads", trail }, "Phone"))
+  try ignore((try Browser.Machine).send({ type: "showDownloads", trail }, From.phone))
   try ignore(shell.send({ type: "openView", view: "Files" }))
 }
 
@@ -840,7 +841,7 @@ export effect function selectListedFile(target: number): void!!Browser.Machine {
   const files = try Browser.Machine
   const state = try files.get()
   if (!state.picked.includes(target) && Browser.canToggle(state, target, "Owner")) {
-    try ignore(files.send({ type: "toggle", target }, "Owner"))
+    try ignore(files.send({ type: "toggle", target }, From.owner))
   }
 }
 
@@ -850,22 +851,22 @@ export const back: boolean!!(Browser.Machine | Shown.Machine | Recent.Machine | 
   if (try scanBack) return true
   const recent = try Recent.Machine
   if ((try recent.get()).live !== 0) {
-    return effect { try recent.send({ type: "cancelPicker" }, "Owner"); return true } catch () => false
+    return effect { try recent.send({ type: "cancelPicker" }, From.owner); return true } catch () => false
   }
   const machine = try Browser.Machine
   const s = try machine.get()
   const preview = try Shown.Machine
   if (Shown.showing(try preview.get()) && !s.sheet.open && !s.deleting.showing && !s.change.clash.showing) {
-    return effect { try preview.send({ type: "close" }, "Owner"); return true } catch () => false
+    return effect { try preview.send({ type: "close" }, From.owner); return true } catch () => false
   }
   if (s.trash) {
     const bin = try Bin.Machine
     const trash = try bin.get()
     if (Bin.canKeepThem(trash, "Owner")) {
-      return effect { try bin.send({ type: "keepThem" }, "Owner"); return true } catch () => false
+      return effect { try bin.send({ type: "keepThem" }, From.owner); return true } catch () => false
     }
     if (Bin.canCloseItemDetails(trash, "Owner")) {
-      return effect { try bin.send({ type: "closeItemDetails" }, "Owner"); return true } catch () => false
+      return effect { try bin.send({ type: "closeItemDetails" }, From.owner); return true } catch () => false
     }
   }
   const step: Event | undefined = match (Browser.backLayer(s)) {
@@ -882,5 +883,5 @@ export const back: boolean!!(Browser.Machine | Shown.Machine | Recent.Machine | 
     when "NoLayer": undefined;
   }
   if (step === undefined) return false
-  return effect { try machine.send(step, "Owner"); return true } catch () => false
+  return effect { try machine.send(step, From.owner); return true } catch () => false
 }

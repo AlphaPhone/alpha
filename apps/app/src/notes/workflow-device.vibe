@@ -6,6 +6,7 @@ import { Machine as Notes } from "../../gen/app__notes.effect.vibe"
 import type { Agent } from "../platform/index.vibe"
 import { NoteStore } from "../platform/index.vibe"
 import { ownerAt } from "../platform/index.vibe"
+import { From } from "../runtime/index.vibe"
 
 type Authority = () => Promise<boolean>
 type NotesRead = Extract<WorkflowReadResult, { readonly kind: "notes" }>
@@ -66,7 +67,7 @@ export effect function createWorkflowNote(operation: CreateNote, call: ExecutorC
     if (note === undefined || !saved.state.notes.some((one) => one.id === note.id) || !(try owned(owner, current))) return undefined
     const projected = projectNoteForModel(note)
     if (projected.title !== title || projected.body !== body || note.format?.kind !== "text") return undefined
-    try ignore((try Notes).send({ type: "storeChanged" }, "Phone"))
+    try ignore((try Notes).send({ type: "storeChanged" }, From.phone))
     return applied
   } catch (error) => error.known ? refused : undefined
 }

@@ -8,8 +8,10 @@ import * as Viewer from "../../gen/app__photos__viewer.effect.vibe"
 import * as Changes from "../../gen/app__photos__changes.effect.vibe"
 import { PhotosPort } from "../platform/index.vibe"
 import { say } from "../notices/index.vibe"
-import { reacting, run, started, together, type Job } from "../runtime/index.vibe"
+import { reacting, run, started, together, type Job, type SentBy } from "../runtime/index.vibe"
 import { Catalog, type Row } from "./catalog.vibe"
+import { From } from "../runtime/index.vibe"
+import type { Sender } from "vibestack/machine"
 
 module mediaIds {
   import { Schema } from "effect"
@@ -46,7 +48,7 @@ const filters: Record<Assistant.Narrowing, { readonly kind?: "image" | "video"; 
   CameraAlbum: undefined, Screenshots: undefined,
 }
 
-effect function accepted(event: Assistant.Event, by: Actor) {
+effect function accepted(event: Assistant.Event, by: Sender<Actor>) {
   return try exit((try Assistant.Machine).send(event, by))
 }
 
@@ -66,8 +68,8 @@ effect function read(op: Extract<Operation, { type: "photo_library_search" | "ph
   const wanted: Assistant.Event = inspect
     ? { type: "askInspect", photo: requestedPhoto ?? 0, ...fields }
     : { type: "askSearch", narrowing, earliest: op.from ?? 0, latest: op.to ?? unbounded, limit: op.limit ?? 20, ...fields }
-  if (!Exit.isSuccess(try accepted(wanted, "Agent"))) return undefined
-  const confirmed = try accepted({ type: "confirm", revision: current.revision }, "Owner")
+  if (!Exit.isSuccess(try accepted(wanted, From.agent))) return undefined
+  const confirmed = try accepted({ type: "confirm", revision: current.revision }, From.owner)
   if (!Exit.isSuccess(confirmed)) return undefined
   const ticket = confirmed.value.state.read.ticket
   const asked = confirmed.value.out[0]
@@ -89,7 +91,7 @@ effect function read(op: Extract<Operation, { type: "photo_library_search" | "ph
   }
   const after = try library.get()
   const allowed = Library.unlocked(after) && after.revision === current.revision
-  const answered = try accepted({ type: "answered", ticket, ok: allowed && receipt !== undefined, rows: allowed ? count : 0 }, "Phone")
+  const answered = try accepted({ type: "answered", ticket, ok: allowed && receipt !== undefined, rows: allowed ? count : 0 }, From.phone)
   return allowed && Exit.isSuccess(answered) ? receipt : undefined
 }
 
@@ -117,7 +119,7 @@ export effect function photoAction(input: DeviceOperation): (Receipt | undefined
       const number = handle(input.id, now.rows, rows)
       if (number === undefined) return undefined
       const reviewing = (try (try Assistant.Machine).get()).stage === "Shown"
-      const sent = try exit(viewer.send({ type: "openItem", photo: number, listed: true, secure: false, only: [], reviewing, origin: "LibraryItem" }, "Agent"))
+      const sent = try exit(viewer.send({ type: "openItem", photo: number, listed: true, secure: false, only: [], reviewing, origin: "LibraryItem" }, From.agent))
       if (!Exit.isSuccess(sent)) return undefined
       const ticket = sent.value.state.read.ticket
       const waited = try Effect.timeoutOption(
@@ -135,7 +137,7 @@ export effect function photoAction(input: DeviceOperation): (Receipt | undefined
         return number === undefined ? [] : [number]
       }))]
       if (selected.length === 0) return { kind: "photo_library_select", selected: 0, missing: uniqueIds.length }
-      const result = try exit(library.send({ type: "agentSelect", items: selected }, "Agent"))
+      const result = try exit(library.send({ type: "agentSelect", items: selected }, From.agent))
       return Exit.isSuccess(result) ? { kind: "photo_library_select", selected: selected.length, missing: uniqueIds.length - selected.length } : undefined
     }
     case "photos_filter": {
@@ -148,7 +150,7 @@ export effect function photoAction(input: DeviceOperation): (Receipt | undefined
       if (now.tab === "Library" && now.filter === narrowing && now.query === query) {
         return { kind: "photos_filter", shown: now.rows.length, more: now.more }
       }
-      const selected = try exit(library.send({ type: "narrow", narrowing, query }, "Agent"))
+      const selected = try exit(library.send({ type: "narrow", narrowing, query }, From.agent))
       if (!Exit.isSuccess(selected)) return undefined
       const ticket = selected.value.state.library.ticket
       const waited = try Effect.timeoutOption(
@@ -199,7 +201,7 @@ export effect function photoAction(input: DeviceOperation): (Receipt | undefined
       const event: Assistant.Event = input.type === "photos_album_create"
         ? { type: "proposeAlbum", name: input.name, letters: Array.from(input.name).length, ...facts }
         : { type: "propose", change: input.type === "photos_share" ? "Share" : changes[input.action], ...facts }
-      const sent = try accepted(event, "Agent")
+      const sent = try accepted(event, From.agent)
       if (!Exit.isSuccess(sent) || sent.value.state.stage !== "Shown") return undefined
       return input.type === "photo_library_review"
         ? { kind: input.type, status: "review_opened", action: input.action, count: picked.length }
@@ -212,19 +214,19 @@ export effect function photoAction(input: DeviceOperation): (Receipt | undefined
 
 type AgentCarryNeeds = Library.Machine | Effect.Services<ReturnType<typeof say>>
 
-function carry(fx: Assistant.Effect): Job<Assistant.Event, AgentCarryNeeds, [Actor]> {
+function carry(fx: Assistant.Effect): Job<Assistant.Event, AgentCarryNeeds, SentBy<Actor>> {
   return match (fx) {
     when { tag: "Hand", let change, let items, let basis }: run("apply", effect {
-      const sent = try exit((try Library.Machine).send({ type: "confirmProposal", change, items, basis }, "Owner"))
+      const sent = try exit((try Library.Machine).send({ type: "confirmProposal", change, items, basis }, From.owner))
       if (Exit.isFailure(sent)) try say("Couldn’t apply the confirmed photo change.", true)
-    }, "Phone");
+    }, From.phone);
     when { tag: "HandAlbum", let name, let letters, let items, let basis }: run("album", effect {
-      const sent = try exit((try Library.Machine).send({ type: "confirmAlbum", name, letters, items, basis }, "Owner"))
+      const sent = try exit((try Library.Machine).send({ type: "confirmAlbum", name, letters, items, basis }, From.owner))
       if (Exit.isFailure(sent)) try say("Couldn’t create the confirmed album.", true)
-    }, "Phone");
-    when { tag: "SearchLibrary" }: run("search", Effect.void, "Phone");
-    when { tag: "InspectItem" }: run("inspect", Effect.void, "Phone");
-    when { tag: "Answer" }: run("answer", Effect.void, "Phone");
+    }, From.phone);
+    when { tag: "SearchLibrary" }: run("search", Effect.void, From.phone);
+    when { tag: "InspectItem" }: run("inspect", Effect.void, From.phone);
+    when { tag: "Answer" }: run("answer", Effect.void, From.phone);
   }
 }
 
@@ -232,7 +234,7 @@ const leaving = started(effect {
   const library = try Library.Machine
   const agent = try Assistant.Machine
   try Stream.runForEach(Stream.changes(Stream.map(library.changes, Library.unlocked)), effect (unlocked) => {
-    if (!unlocked) try ignore(agent.send({ type: "leave" }, "Phone"))
+    if (!unlocked) try ignore(agent.send({ type: "leave" }, From.phone))
   })
 }, "Photos agent review visibility")
 

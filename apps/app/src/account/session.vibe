@@ -15,10 +15,11 @@ import { type AccountIdentity, AccountShelf, type NativeVerdict, identityFromSig
 import { resetBillingFor } from "./billing.vibe"
 import { AccountClock, nowMillis } from "./clock.vibe"
 import { normalizePhoneNumber } from "./phone.ts"
+import { From } from "../runtime/index.vibe"
 
 SignIn.opaque.international = normalizePhoneNumber
 
-const signInChanger: Resident.Changer = "SignInChange"
+const signInChanger = From.signInChange
 
 type SessionPorts = Cloud | AccountShelf | Time | Resident.Machine | Plan.Machine | Billing.Machine | Change.Machine | Codes.Machine | Google.Machine | Access.Machine
 

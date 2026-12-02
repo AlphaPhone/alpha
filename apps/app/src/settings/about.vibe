@@ -6,6 +6,7 @@ import * as Pages from "../../gen/app__settings.effect.vibe"
 import { appVersion, Device, native, type PhoneReport, type Problem, SystemSettings, VoiceBridge } from "../platform/index.vibe"
 import { type Job, answer, due, following, reacting, run, stop, together, untimed, type Shelf, createShelf, Time } from "../runtime/index.vibe"
 import { development } from "./build.ts"
+import { From } from "../runtime/index.vibe"
 
 module web {
   let activeDownloadUrl: string | undefined
@@ -200,7 +201,7 @@ effect function exported(exporting: number): Developer.Event!!(SystemSettings | 
 
 // spec/app/settings/developer.md, "Saved data that cannot be read is listed, and each such store is handed to its owner to recover"
 const recoverPreferences = effect {
-  try ignore((try Prefs.Machine).send({ type: "recover", at: untimed }, "Owner"))
+  try ignore((try Prefs.Machine).send({ type: "recover", at: untimed }, From.owner))
 }
 
 function carryDeveloper(fx: Developer.Effect): Job<Developer.Event, SystemSettings | Device | Time | VoiceBridge | Prefs.Machine | Developer.Machine, []> {

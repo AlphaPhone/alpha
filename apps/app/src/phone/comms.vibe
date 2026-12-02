@@ -9,6 +9,7 @@ import { Machine as Phone, clear, liveCall } from "../../gen/app__phone.effect.v
 import { Machine as Voicemail } from "../../gen/app__phone__voicemail.effect.vibe"
 import { contained, filledStore, following, reacting, started, together, withoutFields } from "../runtime/index.vibe"
 import { Dialer } from "./phone.vibe"
+import { From } from "../runtime/index.vibe"
 
 /** The actual shell app an entry in the communications stage can return to. */
 export function commsViewOf(app: Comms.CommsApp): "Phone" | "Messages" | "Contacts" {
@@ -21,7 +22,7 @@ function stored(key: string, start = Comms.initial) {
   return Layer.provide(Comms.stored(key, start), filledStore(key, (kept) => withoutFields(kept, ["proposal", "past", "approved"]), Comms.parseState))
 }
 
-const machine = reacting({ ...Comms, stored }, { keep: 1, open: [{ type: "voiceChanged", on: false }, "Device"] })
+const machine = reacting({ ...Comms, stored }, { keep: 1, open: [{ type: "voiceChanged", on: false }, From.device] })
 
 /** A request handed from owner-side search to the open Ask Alpha sheet. */
 export interface CommsPrompt {
@@ -56,10 +57,10 @@ export effect function commsHeld(held: () => void): void!! {
 }
 
 // spec/app/phone/comms.md, "End is above the view when closed, in the call card when open, in the strip when full, and on the voice panel during a voice turn"
-const calls = following(Phone, (phone) => ({ live: liveCall(phone), emergencyCall: liveCall(phone) && !clear(phone) }), Comms.Machine, (call): Event => ({ type: "callChanged", ...call }), "Device")
+const calls = following(Phone, (phone) => ({ live: liveCall(phone), emergencyCall: liveCall(phone) && !clear(phone) }), Comms.Machine, (call): Event => ({ type: "callChanged", ...call }), From.device)
 
 // spec/app/phone/comms.md, "A ring shows its card in the stage and clears when the ring ends"
-const rings = following(Strip, (strip) => (strip.calls.some((call) => call.phase === "Ringing") ? shownCall(strip.calls).id : ""), Comms.Machine, (ring): Event => (ring === "" ? { type: "ringEnded" } : { type: "ringStarted", ring }), "Device")
+const rings = following(Strip, (strip) => (strip.calls.some((call) => call.phase === "Ringing") ? shownCall(strip.calls).id : ""), Comms.Machine, (ring): Event => (ring === "" ? { type: "ringEnded" } : { type: "ringStarted", ring }), From.device)
 
 // spec/app/phone/comms.md, "The bar addresses Alpha exactly while the conversation is open, and the left slot holds the other target"
 const detents = started(effect {
@@ -68,12 +69,12 @@ const detents = started(effect {
   try Stream.runForEach(Stream.changes(Stream.map(shell.changes, (where) => where.assistant)), effect (detent) => {
     const state = try comms.get()
     if (detent === "Bar" || detent === "Typing") {
-      if (state.height !== "SheetClosed") try contained(comms.send({ type: "chatClosed" }, "Device"), "closing Ask Alpha")
+      if (state.height !== "SheetClosed") try contained(comms.send({ type: "chatClosed" }, From.device), "closing Ask Alpha")
       return
     }
-    if (state.height === "SheetClosed") try contained(comms.send({ type: "alphaOpened" }, "Owner"), "opening Ask Alpha")
+    if (state.height === "SheetClosed") try contained(comms.send({ type: "alphaOpened" }, From.owner), "opening Ask Alpha")
     const height = detent === "Full" ? "SheetFull" : "SheetOpen"
-    if ((try comms.get()).height !== height) try contained(comms.send({ type: "heightChanged", height }, "Device"), "moving the comms sheet")
+    if ((try comms.get()).height !== height) try contained(comms.send({ type: "heightChanged", height }, From.device), "moving the comms sheet")
   })
 }, "comms sheet detents")
 
@@ -128,7 +129,7 @@ const subjects = started(effect {
       return
     }
     const reported: Event = returning ? { type: "phoneTabReturned", subject: event.subject, key: event.key } : event
-    if ((try contained(comms.send(reported, "Device"), "the subject on screen")) && returning) returnRoute = -1
+    if ((try contained(comms.send(reported, From.device), "the subject on screen")) && returning) returnRoute = -1
   })
 }, "comms subjects")
 
@@ -169,7 +170,7 @@ const phoneBriefing = started(effect {
     ].filter((line) => line !== "").join(" ")
     if (text === "") return
     try brief.put(stage.key, text)
-    if (!(try contained(comms.send({ type: "briefingShown", key: stage.key }, "Device"), "showing the Phone briefing"))) try brief.put("", "")
+    if (!(try contained(comms.send({ type: "briefingShown", key: stage.key }, From.device), "showing the Phone briefing"))) try brief.put("", "")
   })
 }, "briefing Phone from its reported facts")
 

@@ -16,6 +16,7 @@ import { Time } from "../runtime/index.vibe";
 import { Device } from "../platform/index.vibe";
 import { fadeIn } from "../shell/ui.tsx";
 import { launcherInnerHeader, launcherTop } from "../shell/ui.tsx";
+import { From } from "../runtime/index.vibe";
 
 const filters: readonly Look[] = ["Original", "Vivid", "Warm", "Cool", "Mono", "Fade", "Noir"];
 const messages = {
@@ -197,7 +198,7 @@ export function MediaViewer({ runtime, before, after, row, inTrash, albumNamesFo
     { label: "Albums", value: albumNamesFor(info.id).join(", ") },
   ].filter(({ value }) => value !== "");
   function action(event: Event) {
-    if (can(event, "Owner")) void send(event, "Owner");
+    if (can(event, "Owner")) void send(event, From.owner);
   }
   function editAction(event: Event) {
     videoRef.current?.pause();
@@ -217,8 +218,8 @@ export function MediaViewer({ runtime, before, after, row, inTrash, albumNamesFo
     scrub.drop();
     clip.currentTime = position / 10;
     const playing = clip.play();
-    void send({ type: "play" }, "Owner");
-    void playing.catch(() => { if (videoRef.current === clip && clip.getAttribute("src") === current.uri) void send({ type: "pause" }, "Owner"); });
+    void send({ type: "play" }, From.owner);
+    void playing.catch(() => { if (videoRef.current === clip && clip.getAttribute("src") === current.uri) void send({ type: "pause" }, From.owner); });
   }
   function toggle() {
     const clip = videoRef.current;
@@ -229,7 +230,7 @@ export function MediaViewer({ runtime, before, after, row, inTrash, albumNamesFo
     } else if (allows({ type: "play" })) {
       playClip(clip, state.position);
     } else if (replay) {
-      void send(rewind, "Owner").then((rewound) => {
+      void send(rewind, From.owner).then((rewound) => {
         if (Exit.isSuccess(rewound) && videoRef.current === clip && clip.getAttribute("src") === current.uri && canPlay(rewound.value.state, "Owner")) playClip(clip, rewind.position);
       });
     }
@@ -240,8 +241,8 @@ export function MediaViewer({ runtime, before, after, row, inTrash, albumNamesFo
     const end = state.editing ? state.edit.end : state.duration;
     const position = ended ? end : Math.min(end, Math.max(0, Math.round(clip.currentTime * 10)));
     if (position >= end) clip.pause();
-    if ((position !== state.position || ended) && can({ type: "played", position }, "Phone")) void send({ type: "played", position }, "Phone");
-    else if (ended && can({ type: "pause" }, "Owner")) void send({ type: "pause" }, "Owner");
+    if ((position !== state.position || ended) && can({ type: "played", position }, "Phone")) void send({ type: "played", position }, From.phone);
+    else if (ended && can({ type: "pause" }, "Owner")) void send({ type: "pause" }, From.owner);
   }
   const close = () => {
     videoRef.current?.pause();
