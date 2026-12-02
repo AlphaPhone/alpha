@@ -12,7 +12,9 @@ import {
   Refused,
   ask,
   createOwnerReauth,
+  googleConnectReturn,
   mailSignIn,
+  native,
   parseGoogleAuthUrl,
   tryGoogleReauth,
 } from "../platform/index.vibe"
@@ -72,7 +74,9 @@ type ConnectInitiate =
 
 effect function initiateGoogleConnect(capabilities: ReadonlyArray<GoogleCapability>): ConnectInitiate!!Cloud {
   return effect {
-    const reply = try ask(Cloud, HttpClientRequest.bodyJsonUnsafe(HttpClientRequest.post("/api/v1/eliza/google/connect/initiate"), { capabilities }), GoogleConnectReply)
+    const redirectUrl = native() ? try googleConnectReturn() : undefined
+    const body = redirectUrl === undefined ? { capabilities } : { capabilities, redirectUrl }
+    const reply = try ask(Cloud, HttpClientRequest.bodyJsonUnsafe(HttpClientRequest.post("/api/v1/eliza/google/connect/initiate"), body), GoogleConnectReply)
     const validated = parseGoogleAuthUrl(reply.authUrl)
     return validated !== undefined ? { kind: "Opened" as const, authUrl: validated.href } : { kind: "Failed" as const }
   } catch (cause) => (

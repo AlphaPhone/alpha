@@ -156,6 +156,12 @@ public final class AlphaAgentNoticesPlugin extends Plugin {
   };
  }
 
+ // GET /api/notifications (with its nativeTransport=true query rules) is admitted on the renderer route gate
+ // (apps/agent/host/routes.jsonl); AgentService.request checks CallerKind.NATIVE (nativeRoutes) and refuses it.
+ static CompletableFuture<AgentChannel.Response> requestNoticePage(AgentChannel channel, String path) {
+  return channel.request(ChannelPolicy.CallerKind.RENDERER, "GET", path, null);
+ }
+
  private static final class NoticeFeed implements NativeNotificationProjection.Agent {
   private final ResidentDigestChannel resident;
   private final String owner;
@@ -200,7 +206,7 @@ public final class AlphaAgentNoticesPlugin extends Plugin {
    CompletableFuture<AgentChannel.Response> pending;
    synchronized (policy) {
     check();
-    pending = AgentService.request("GET", path, null);
+    pending = requestNoticePage(AgentService.channel(), path);
    }
    AgentChannel.Response answer = pending.get(30, TimeUnit.SECONDS);
    check();
