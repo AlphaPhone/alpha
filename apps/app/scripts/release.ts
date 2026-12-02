@@ -283,7 +283,7 @@ function singleAnonymousHop(
     let sink: ReturnType<typeof createWriteStream> | undefined;
     const req = https.request(
       url,
-      { method: "GET", headers: { "user-agent": "AlphaPhone-release", "cache-control": "no-store", "accept-encoding": "identity" }, timeout: IDLE_TIMEOUT_MS },
+      { method: "GET", headers: { "user-agent": "AlphaPhone-release", "cache-control": "no-cache, no-store", "accept-encoding": "identity" }, timeout: IDLE_TIMEOUT_MS },
       (res) => {
         const statusCode = res.statusCode ?? 0;
         const location = typeof res.headers.location === "string" ? res.headers.location : null;
@@ -582,7 +582,7 @@ export const reconcilePublication = (publication: LauncherPublication) => Effect
 });
 
 /** Uploads the delivered APK and moves the pointer once, then waits for the ordinary anonymous URL to serve the exact manifest. */
-export const publishRelease = (publication: LauncherPublication, delays: readonly number[] = [2000, 3000, 5000, 10000, 15000, 15000, 20000, 20000]) => Effect.gen(function* () {
+export const publishRelease = (publication: LauncherPublication, delays: readonly number[] = [5_000, 10_000, 15_000, ...Array<number>(19).fill(30_000)]) => Effect.gen(function* () {
   const { run, port, apk, manifestFile, read } = publication;
   const number = run.state.number;
   const name = `alpha-phone-${number}.apk`;
