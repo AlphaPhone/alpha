@@ -9,9 +9,9 @@ import org.json.JSONObject;
 
 /**
  * The open Browser page for a chat turn (Settings, Privacy, Browser page for Alpha). Alpha runs
- * {@link #SCRIPT} only in the selected tab's isolated JavaScript world (the shared
- * BrowserReadingWorld), never in the page's own world, and only for a non-private tab with a
- * committed HTTPS page whose address the shared sensitive-address policy did not refuse.
+ * {@link #SCRIPT} in the selected tab's isolated JavaScript world (the shared BrowserReadingWorld)
+ * where the WebView offers one, else in the committed page's own world, and only for a non-private
+ * tab with a committed HTTPS page whose address the shared sensitive-address policy did not refuse.
  *
  * <p>The script reads visible text of the page's main content as lines (headings and list items
  * marked), the owner's selection and up to {@link #LINKS_MAX} visible links, headline-like links
