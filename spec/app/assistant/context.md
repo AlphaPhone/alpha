@@ -16,14 +16,16 @@ permission itself.
 ## Story: Let my agent know where I am when I allow it
 
 > As the owner, I want my ordinary chats to carry my last known location
-> while Location for Alpha is on, indoors too, so that "near me" and "how
-> long to get home" just work without my message waiting for a fix, and I
-> want it gone the moment I turn it off.
+> while Location for Alpha is on, indoors too, the first one after Alpha
+> starts included, so that "near me" and "how long to get home" just work,
+> with my message waiting at most a moment for a position and never when I
+> turned it off or Android refuses it, and I want it gone the moment I turn
+> it off.
 
 ### The locator holds whether the owner allows it, the time last told, the last GPS fix and the last network answer, each read once under its ticket, and when each may be read again
 
-A turn never waits for the phone's position: it sends what the locator
-holds. Times are Alpha's, in milliseconds; a fix or an answer that is none is at -1.
+A turn sends what the locator holds, after waiting for a read only as the
+rule on waiting below allows. Times are Alpha's, in milliseconds; a fix or an answer that is none is at -1.
 Location for Alpha is on until the owner turns it off.
 
 ```quint
@@ -115,10 +117,15 @@ pure def fixed(l: Locator, ticket: int, ok: bool, taken: int, now: int): Locator
 
 ### The network is looked up only when GPS has nothing current, and its answer is reused before it is asked again
 
-The resident connection's warm-up, a Maps action or a locate card looks
-up, warm, after its GPS read left no current fix. A chat turn never waits
-for an answer: only when it has no position at all does it start one
-lookup behind it, so the next turn carries the answer. An answer is reused
+Alpha reads the position at the moments it warms the agent: at launch, on
+return to the foreground, after a sign-in and when Ask Alpha is raised from
+its bar ([Ask Alpha](./index.md), "Alpha asks the agent to warm up at
+launch, on return to the foreground, after a sign-in and when Ask Alpha is
+raised from its bar, only while the agent can answer, and shows nothing of
+it"), once the phone has read whether the owner allows it. That warm-up, a
+Maps action or a locate card looks up, warm, after its GPS read left no
+current fix. A chat turn that has no position at all starts one lookup
+beside its GPS read, and waits for them as the next rule says. An answer is reused
 for fifteen minutes; after that the same visible networks keep it,
 confirmed without a request, for up to an hour from when it was resolved; a
 failed lookup is not tried again for two minutes. An answer Maps looked up
@@ -144,6 +151,30 @@ pure def canConfirm(l: Locator, now: int): bool =
   allowed(l) and now >= l.clock and networkCurrent(l, now) and l.network.status != R::Loading
 
 pure def confirm(l: Locator, now: int): Locator = { ...l, clock: now, networkNext: now + networkReuseMs }
+```
+
+### A turn the locator holds no position for waits at most a second and a half for the reads under way, and never while the owner or Android withholds the location
+
+So the first "near me" after Alpha starts carries where the phone is. A
+turn waits only while the owner allows the location, the locator holds no
+current fix or answer, and a GPS read or a network lookup is still under
+way; it goes as soon as one answers with a position, both have answered,
+or `waitMs` has passed, with what the locator holds then. A turn that holds
+a position, or that the owner or Android withholds it from, never waits.
+
+```quint
+pure val waitMs = 1500
+
+pure def waitsForPosition(l: Locator, now: int): bool =
+  allowed(l) and not(located(l, now)) and (l.gps.status == R::Loading or l.network.status == R::Loading)
+
+pure def lawNothingIsWaitedForWithoutLeave(l: Locator, now: int): bool =
+  not(allowed(l)) implies not(waitsForPosition(l, now))
+
+pure def lawAHeldPositionIsNeverWaitedFor(l: Locator, now: int): bool =
+  located(l, now) implies not(waitsForPosition(l, now))
+
+pure def sometimesATurnWaitsForAPosition(l: Locator): bool = waitsForPosition(l, l.clock)
 ```
 
 ### A turn carries the location only while the owner allows it, from a screen that is not sensitive, to a peer that declares it, and only a GPS fix at most thirty minutes old or a network answer that still stands

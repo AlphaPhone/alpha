@@ -202,9 +202,7 @@
         "Photos",
         "Albums"
       ],
-      "operations": [
-        "screen_press"
-      ],
+      "operations": [],
       "actions": [],
       "card": "none",
       "replyMatches": "[Aa]lbum",
@@ -225,9 +223,7 @@
         "Photos",
         "Library"
       ],
-      "operations": [
-        "screen_press"
-      ],
+      "operations": [],
       "actions": [],
       "card": "none",
       "replyMatches": "[Ll]ibrary|[Pp]hotos",

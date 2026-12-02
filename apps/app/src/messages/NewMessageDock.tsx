@@ -126,7 +126,7 @@ export function NewMessageDock({ runtime, scope, contactsAllowed, draft, textare
             chooserRevisionRef.current = undefined;
             if (picked !== undefined && files.length > 0) void runtime.runPromise(attachNewPictures(visit, picked, files));
           }} />)}
-        {hasContent && <Button size="icon" className="disabled:opacity-100" aria-label={checking ? "Check send status" : "Send"} data-alpha-bar-send disabled={!canSend}
+        {hasContent && <Button size="icon" className="disabled:opacity-100" aria-label={checking ? "Check send status" : "Send"} data-alpha-bar-send data-screen-withheld="" disabled={!canSend}
           onClick={(event) => {
             const trusted = event.nativeEvent.isTrusted;
             if (textIsSaved()) void closeContacts().then(() => runtime.runPromise(sendNewMessage(visit, revision, selected, trusted)));

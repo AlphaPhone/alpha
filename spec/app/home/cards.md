@@ -1,13 +1,15 @@
 # Home cards
 
-The daily overview above Home's tiles: one row of cards for the agenda,
-Messages, Phone, mail, Telegram, Slack, the brief and Workflows. Home reads
+The daily overview above Home's tiles: one row of cards for a running
+Clock timer, the agenda, Messages, Phone, mail, Telegram, Slack, the brief,
+Workflows and the next alarm. Home reads
 the agenda itself, from the phone's calendar and from the agent's calendar.
 Every other card shows what its own area already holds, passed in as it is:
 reminders saved on the phone, which calendars Calendar hides, Inbox's
 summary of unread mail, Telegram's and Slack's summaries of unread chats and
 mentions, the rows waiting in Messages and Phone, Workflows' enabled rows,
-and the brief the digests area kept for Home.
+the brief the digests area kept for Home, and whether Clock has a timer
+going or an alarm set.
 Each card shows only what was really read, says when that is not up to
 date, and is not drawn when it has nothing to show. The
 [launcher](./index.md) owns the tiles below and says whether the cards
@@ -67,14 +69,17 @@ pure val quietMessaging: Messaging = { connected: false, unread: 0, mentions: 0,
 pure val othersValues = Set(
   { image: false, reminders: List(), hidden: Set(), mail: quiet, telegram: quietMessaging, slack: quietMessaging,
     messages: List(), phone: List(),
-    flows: { rows: List(), freshness: UpToDate }, brief: NoBrief },
+    flows: { rows: List(), freshness: UpToDate }, brief: NoBrief, clock: NoClockNote },
+  { image: false, reminders: List(), hidden: Set(), mail: quiet, telegram: quietMessaging, slack: quietMessaging,
+    messages: List(), phone: List(),
+    flows: { rows: List(), freshness: UpToDate }, brief: NoBrief, clock: NextAlarm },
   { image: true, reminders: List(reminder, { ...reminder, id: 6, done: true }), hidden: Set(2),
     mail: { connected: true, unread: 3, rows: List({ title: "Lunch", detail: "Ana" }), current: true },
     telegram: { connected: true, unread: 2, mentions: 1, rows: List({ title: "Alex", detail: "See you at 5" }), current: true },
     slack: { connected: true, unread: 4, mentions: 2, rows: List({ title: "#design", detail: "@you review?" }), current: false },
     messages: List({ title: "Ana", detail: "On my way" }), phone: List({ title: "Ben", detail: "Missed call" }),
     flows: { rows: List({ title: "a", detail: "" }, { title: "b", detail: "" }, { title: "c", detail: "" }), freshness: Stale },
-    brief: RunFailed })
+    brief: RunFailed, clock: ActiveTimer })
 pure val cardsValues = Set(initial).union(Set({ ...initial, today: 1,
   calendar: { ...unfed, read: { status: R::Loaded, ticket: 1 }, source: Ready, day: 1,
     items: List({ id: 1, origin: PhoneCalendar, calendar: 2, begin: 90000000, end: 93600000, allDay: false, overdue: false, done: false }) } }))
@@ -297,7 +302,7 @@ type Flows = { rows: List[Row], freshness: Freshness }
 type Outcome = NoBrief | Finished | RunFailed
 type Others = {
   image: bool, reminders: List[Item], hidden: Set[int], mail: Mail, telegram: Messaging, slack: Messaging,
-  messages: List[Row], phone: List[Row], flows: Flows, brief: Outcome,
+  messages: List[Row], phone: List[Row], flows: Flows, brief: Outcome, clock: ClockNote,
 }
 
 pure def hiddenItem(i: Item, o: Others): bool =
