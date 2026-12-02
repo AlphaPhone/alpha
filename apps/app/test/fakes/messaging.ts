@@ -2,7 +2,7 @@
 import type {
   SlackAccountView, SlackActivityView, SlackConversationView, SlackDraftView, SlackMessageView, SlackSendRequest, SlackUserView,
 } from "@elizaos/plugin-slack-client";
-import type { Person, Proposal, Status, TelegramChat, TelegramMessage } from "@elizaos/plugin-telegram-client";
+import type { Person, Proposal, Status, TelegramChat, TelegramChatPhoto, TelegramMessage } from "@elizaos/plugin-telegram-client";
 import { type Faked, plugin } from "./phone.ts";
 import { type Route, readJsonBody } from "./routes.ts";
 
@@ -297,6 +297,8 @@ export interface TelegramScene {
   password: string | undefined;
   me: Person;
   chats: TelegramChat[];
+  readonly photos: Map<string, TelegramChatPhoto | Promise<TelegramChatPhoto | undefined>>;
+  readonly photoReads: string[];
   /** Each chat's messages, newest first. */
   readonly messages: Map<string, TelegramMessage[]>;
   readonly people: Person[];
@@ -314,7 +316,7 @@ const auth = (stage: Status["auth"]["stage"], credentialRev = 0): Status["auth"]
 export function telegramScene(): TelegramScene {
   return {
     served: true, configured: true, status: { configured: true, auth: auth("SignedOut"), now: 1 }, code: "12345", password: undefined,
-    me: { id: 7, firstName: "Owner" }, chats: [], messages: new Map(), people: [], proposal: undefined, sent: [], read: [], searched: [],
+    me: { id: 7, firstName: "Owner" }, chats: [], photos: new Map(), photoReads: [], messages: new Map(), people: [], proposal: undefined, sent: [], read: [], searched: [],
   };
 }
 
@@ -363,6 +365,12 @@ export function telegramRoutes(scene: TelegramScene, now: () => number): Route[]
         const chat = typeof body.chat === "string" ? body.chat : url.searchParams.get("chat") ?? "";
         const shown = scene.messages.get(chat) ?? [];
         switch (path) {
+          case "photo": {
+            const key = `${chat}@${url.searchParams.get("revision") ?? ""}`;
+            scene.photoReads.push(key);
+            const photo = await scene.photos.get(key);
+            return Response.json(photo === undefined ? {} : { photo });
+          }
           case "chats": {
             const filter = url.searchParams.get("filter") ?? "all";
             const query = (url.searchParams.get("query") ?? "").toLowerCase();

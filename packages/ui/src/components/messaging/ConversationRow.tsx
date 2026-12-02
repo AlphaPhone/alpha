@@ -80,7 +80,7 @@ export function ConversationRow({
       )}
       {...props}
     >
-      {isChannel ? (
+      {isChannel && avatarSrc === undefined ? (
         <span aria-hidden className="flex size-10 shrink-0 items-center justify-center rounded-lg bg-secondary text-secondary-foreground">
           {kind === "channel-private" ? <Lock className="size-4.5" /> : <Hash className="size-4.5" />}
         </span>

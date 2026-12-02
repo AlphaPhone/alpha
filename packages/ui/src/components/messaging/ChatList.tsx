@@ -5,7 +5,7 @@ import { ConversationRow, type ConversationRowProps } from "./ConversationRow.ts
 /** One conversation of a chat list, already projected from its app's wire shape. */
 export type ChatListEntry = Pick<
   ConversationRowProps,
-  "title" | "kind" | "online" | "time" | "preview" | "previewSender" | "muted" | "pinned" | "unreadCount" | "mentionCount"
+  "title" | "kind" | "avatarSrc" | "online" | "time" | "preview" | "previewSender" | "muted" | "pinned" | "unreadCount" | "mentionCount"
 > & {
   /** Key naming the conversation; `onSelect` is called with it. */
   id: string;

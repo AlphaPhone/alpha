@@ -759,11 +759,13 @@ function createRemindersTestHarness(nowMs: number, initialTasks: Parameters<type
       { method: "POST" as const, target: "/api/lifeops/calendar/sync-control" },
       { method: "GET" as const, target: "/api/lifeops/calendar/sync-control/destinations" },
       { method: "GET" as const, target: "/api/lifeops/calendar/links" },
+      { method: "GET" as const, target: "/api/telegram/account/photo?chat=channel%3A9&revision=-911" },
     ];
     for (const check of required) {
       const admission = gate.admit({ method: check.method, target: check.target, streamed: false, body: undefined });
       expect({ ...check, tag: admission.tag }).toEqual({ ...check, tag: "Admitted" });
     }
+    expect(gate.admit({ method: "GET", target: "/api/telegram/account/photo?chat=channel%3A9&revision=invalid", streamed: false, body: undefined }).tag).not.toBe("Admitted");
   });
 
   // spec/agent/index.md, "Story: Run Alpha's agent on the phone"
