@@ -285,8 +285,8 @@ it('Send one reviewed email as context to my resident agent (spec/app/inbox/mess
   });
   const review = () => document.querySelector("[role=alertdialog]")?.textContent ?? "";
   await waitForScreen(() => expect(review()).toContain(source.body));
-  const prompt = "Who owns the onboarding copy?";
-  const reply = "Maya owns the onboarding copy.";
+  const prompt = "Can you summarize this email?";
+  const reply = "The standup notes say Maya owns the onboarding copy.";
   // spec/app/assistant/context.md, "A reviewed email or voice-note transcript flag travels in structured turn context, never inside the owner's request text"
   const hostLead = `${prompt}\n\nNote from the agent host, not the person:\n`;
   const carrying = async () => (await mine.asked()).map((request) => request.findLast((message) => message.role === "user")?.content)
