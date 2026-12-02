@@ -68,7 +68,7 @@ type Environment = Production | Staging
 type ReturnUrl = { origin: str, path: str }
 type Registration = {
   clientId: str, environment: Environment, displayName: str, androidPackage: str,
-  certFingerprints: List[str], signInReturn: ReturnUrl, billingReturn: ReturnUrl
+  certFingerprints: List[str], signInReturn: ReturnUrl, billingReturn: ReturnUrl, connectReturn: ReturnUrl
 }
 
 pure val alphaPackage = "ai.alphacompute.alphaphone"
@@ -101,21 +101,28 @@ pure def lawTheReleaseSignerIsNoDebugSigner(environment: Environment): bool =
   not(debugSigners.includes(releaseSigner)) and signersOf(environment).nthOr(0, "") == releaseSigner
 ```
 
-### Each return is on the environment's web origin, at the paths Alpha's App Links have always opened, and Alpha keeps no connect return
+### Each return is on the environment's web origin, at the paths Alpha's App Links open, and a Google connection returns to Alpha's own connect return
 
 The sign-in and billing returns are the paths phones installed before this
 rebuild already open (`/alphaphone/auth/callback`,
-`/alphaphone/billing/return`). A Google connection finished for Alpha shows
-eliza's own page as connected (`spec/cloud/returnPages.md`, "A Google
+`/alphaphone/billing/return`). A Google connection finished for Alpha
+redirects to `/alphaphone/connect/return`, which Alpha's App Link opens in
+Alpha, so the owner is brought back rather than left on a page that only
+says the connection is finished (`spec/cloud/returnPages.md`, "A Google
 connection finished for an enabled registration without a connect return
-shows ReturnToApp as connected, with no action").
+shows ReturnToApp as connected, with no action"). Where the App Link did not
+open Alpha, the cloud shows its page for that return, whose one action
+opens Alpha.
 
 ```quint
+pure val connectReturnPath = "/alphaphone/connect/return"
+
 pure def registrationOf(environment: Environment, web: str): Registration = {
   clientId: alphaPackage, environment: environment, displayName: alphaName, androidPackage: alphaPackage,
   certFingerprints: signersOf(environment),
   signInReturn: { origin: web, path: "/alphaphone/auth/callback" },
-  billingReturn: { origin: web, path: "/alphaphone/billing/return" }
+  billingReturn: { origin: web, path: "/alphaphone/billing/return" },
+  connectReturn: { origin: web, path: connectReturnPath }
 }
 ```
 
@@ -130,6 +137,7 @@ could never be applied.
 ```quint
 pure def returnsOffApi(registration: Registration, api: str): bool =
   registration.signInReturn.origin != api and registration.billingReturn.origin != api
+    and registration.connectReturn.origin != api
 ```
 
 ### An environment's asset links hold exactly one statement for Alpha's package, naming that environment's signers

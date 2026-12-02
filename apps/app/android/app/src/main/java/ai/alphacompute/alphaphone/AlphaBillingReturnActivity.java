@@ -30,7 +30,7 @@ public final class AlphaBillingReturnActivity extends Activity {
                 getPackageName()
             );
             if (target != null && !target.isBlank()) {
-                bringPackageToFront(target);
+                bringPackageToFront(this, target);
             }
         }
         finish();
@@ -56,16 +56,16 @@ public final class AlphaBillingReturnActivity extends Activity {
         return corePackage;
     }
 
-    private void bringPackageToFront(String packageName) {
+    static void bringPackageToFront(Activity from, String packageName) {
         try {
-            Intent launch = getPackageManager().getLaunchIntentForPackage(packageName);
+            Intent launch = from.getPackageManager().getLaunchIntentForPackage(packageName);
             if (launch == null) {
                 launch = new Intent(Intent.ACTION_MAIN)
                     .addCategory(Intent.CATEGORY_LAUNCHER)
                     .setPackage(packageName);
             }
             launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_REORDER_TO_FRONT);
-            startActivity(launch);
+            from.startActivity(launch);
         } catch (RuntimeException ignored) {
         }
     }

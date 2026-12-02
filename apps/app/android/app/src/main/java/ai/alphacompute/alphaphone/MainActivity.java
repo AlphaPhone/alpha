@@ -62,6 +62,11 @@ public class MainActivity extends BridgeActivity {
   return live != null && !live.isFinishing() && !live.isDestroyed();
  }
 
+ static int liveTaskId() {
+  MainActivity live = livePage.get();
+  return live != null && !live.isFinishing() && !live.isDestroyed() ? live.getTaskId() : -1;
+ }
+
  static void notifyBillingReturn() {
   MainActivity live = livePage.get();
   if (live == null || live.isFinishing() || live.isDestroyed()) return;
