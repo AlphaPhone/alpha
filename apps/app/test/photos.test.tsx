@@ -9,12 +9,16 @@ import { Machine as Adding } from "../gen/app__inbox__adding.effect.vibe";
 import inbox from "../src/inbox/index.tsx";
 import { Incoming } from "../src/inbox/adding.vibe";
 import { Machine as MessageComposer } from "../gen/app__messages__composer.effect.vibe";
+import { Machine as Conversation } from "../gen/app__assistant.effect.vibe";
+import { Machine as Shell } from "../gen/app__shell.effect.vibe";
+import assistant from "../src/assistant/index.tsx";
 import { Drafts as MessageDrafts } from "../src/messages/composer.vibe";
 import photosArea from "../src/photos/index.tsx";
 import { photoAction as agentAsks } from "../src/photos/agent.vibe";
 import { headingOf } from "../src/runtime/dateHeading.ts";
 import { button, closeAll, drawn, fill, hardware, later, only, open, press, readInboxFirst, underAct, until } from "./alpha.tsx";
 import { scene } from "./fakes/scene.ts";
+import { alsoPending, textReview } from "./fakes/text-review.ts";
 import type { FixturePicture, PhotosScene } from "./fakes/photos.ts";
 
 underAct();
@@ -412,4 +416,44 @@ it('Check a saved copy the earlier Alpha left pending instead of forgetting it (
   await press("Photos");
   await until(first.alpha, photosArea.runtime(first.alpha), Library, (state) => state.library.status === "Loaded");
   await vi.waitFor(() => expect([world.photos.editLookups, world.photos.saves, localStorage.getItem(previous)]).toEqual([["alpha-test-photo-edit"], [], null]));
+});
+
+it('Shows and executes Ask Alpha review cards for selected-photo share and album creation (spec/app/photos/agent.md, "Story: Let Alpha read my library")', async () => {
+  const world = { ...scene(), phone: true, image: true };
+  world.photos.access = { scope: "full", images: "full", videos: "full" };
+  const review = textReview(world.notes.owner, "photos-share-selected", { type: "photos_share", selected: true });
+  alsoPending(review, "photos-album-selected", { type: "photos_album_create", name: "Weekend", selected: true });
+  world.telephony.textReview = review;
+  const { alpha } = await open(world, only("home", "assistant", "view:Photos", "notice"));
+  await press("Photos");
+  const runtime = photosArea.runtime(alpha);
+  await until(alpha, runtime, Library, (state) => state.library.status === "Loaded");
+  await press("Park.jpg");
+  await until(alpha, runtime, Viewer, (state) => state.read.status === "Loaded" && state.open > 0);
+
+  const askRuntime = assistant.runtime(alpha);
+  await until(alpha, askRuntime, Conversation, (c) => c.ready);
+  await press("Open conversation");
+  await until(alpha, alpha.runtime, Shell, (s) => s.assistant === "Sheet");
+  world.ask.nextReplyChunks = ["Ready to share this photo."];
+  world.ask.nextActions = () => [
+    { action: "PROPOSE_DEVICE_ACTION", data: { proposalId: review.proposal.id, state: "pending", executed: false, approvalRequired: true, awaitingUserInput: true } },
+    { action: "PROPOSE_DEVICE_ACTION", data: { proposalId: "photos-album-selected", state: "pending", executed: false, approvalRequired: true, awaitingUserInput: true } },
+  ];
+  await fill("Message Alpha", "Share this photo");
+  await vi.waitFor(() => expect(button("Send")?.disabled).toBe(false));
+  await press("Send");
+  await until(alpha, askRuntime, Conversation, (c) => c.turn.reply === "Complete");
+  await drawn(() => vi.waitFor(() => {
+    expect(document.body.textContent).toContain("Review photos to share");
+    expect(document.body.textContent).toContain("Review a new album");
+    expect(document.body.textContent).toContain("Weekend");
+  }));
+  await press("Approve");
+  await vi.waitFor(() => expect(review.receipts.length).toBe(1));
+  expect(review.receipts[0]).toMatchObject({
+    outcome: "applied",
+    operationId: "photos-share-selected",
+    result: { kind: "photos_share", status: "review_opened", count: 1, missing: 0 },
+  });
 });

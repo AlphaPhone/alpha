@@ -508,20 +508,24 @@ describe("Voice Bug 1 & Bug 3 journeys", () => {
     ]);
   });
 
-  // spec/app/voice/index.md, "The owner speaking over Alpha interrupts it and starts the next turn, but Alpha's own voice never does"; spec/app/voice/index.md, "Alpha's reply is spoken a sentence at a time, sentences streamed before the reply is complete included, and only for the current turn"
-  it("over the Cloud relay, hushes Alpha once the owner's words are heard over its reply and sends them as the next turn, and never takes Alpha's own words for the owner's", async () => {
+  async function beginCloudSpeaking(prompt: string, reply: string) {
     const world = { ...scene(), phone: true };
     world.voice.onDevice = false;
     const runtime = await startListening(world);
     const relay = world.voice.activeMicSession;
     const playing = Promise.withResolvers<void>();
     world.voice.cloudAudioHold = () => playing.promise;
-    world.ask.nextReplyChunks = ["Once there was a lighthouse on a quiet shore."];
+    world.ask.nextReplyChunks = [reply];
     world.voice.emitCloud?.({ type: "speech-start", sessionId: relay });
-    world.voice.emitCloud?.({ type: "speech-end", sessionId: relay, text: "Tell me a story" });
+    world.voice.emitCloud?.({ type: "speech-end", sessionId: relay, text: prompt });
     await advance(runtime, CLOUD_TURN_GAP_MS);
     await until(runtime, Voice.Machine, (s) => s.phase === "Speaking" && s.mic === "On" && s.duplex);
-    const hushed = world.voice.hushCalls;
+    return { world, runtime, relay, playing, hushed: world.voice.hushCalls };
+  }
+
+  // spec/app/voice/index.md, "The owner speaking over Alpha interrupts it and starts the next turn, but Alpha's own voice never does"; spec/app/voice/index.md, "Alpha's reply is spoken a sentence at a time, sentences streamed before the reply is complete included, and only for the current turn"
+  it("over the Cloud relay, hushes Alpha once the owner's words are heard over its reply and sends them as the next turn, and never takes Alpha's own words for the owner's", async () => {
+    const { world, runtime, relay, playing, hushed } = await beginCloudSpeaking("Tell me a story", "Once there was a lighthouse on a quiet shore.");
 
     world.voice.emitCloud?.({ type: "speech-start", sessionId: relay });
     world.voice.emitCloud?.({ type: "transcript", sessionId: relay, text: "once there was a lighthouse", final: false });
@@ -533,12 +537,35 @@ describe("Voice Bug 1 & Bug 3 journeys", () => {
     world.voice.emitCloud?.({ type: "speech-start", sessionId: relay });
     world.voice.emitCloud?.({ type: "transcript", sessionId: relay, text: "what time is it", final: false });
     await until(runtime, Voice.Machine, (s) => s.phase === "Listening" && s.heard && s.mic === "On");
+    await untilCondition(runtime, () => world.voice.hushCalls > hushed, () => ({ hushed, calls: world.voice.hushCalls }));
     expect(world.voice.hushCalls).toBeGreaterThan(hushed);
     playing.resolve();
     world.voice.emitCloud?.({ type: "speech-end", sessionId: relay, text: "What time is it" });
     await advance(runtime, CLOUD_TURN_GAP_MS);
     await until(runtime, Voice.Machine, (s) => s.sent === 2);
     expect(world.ask.said).toEqual(["Tell me a story", "What time is it"]);
+  });
+
+  // spec/app/voice/index.md, "The owner speaking over Alpha interrupts it and starts the next turn, but Alpha's own voice never does"
+  it("never swallows a short one-word owner reply within the echo tail while still suppressing Alpha's own words", async () => {
+    const { world, runtime, relay, playing, hushed } = await beginCloudSpeaking(
+      "Message Shaw",
+      "I found Shaw in your messages. Would you like me to send hello? Say yes or no.",
+    );
+
+    world.voice.emitCloud?.({ type: "speech-start", sessionId: relay });
+    world.voice.emitCloud?.({ type: "transcript", sessionId: relay, text: "found", final: false });
+    await advance(runtime, 50);
+    expect([(await getVoice(runtime)).phase, world.voice.hushCalls]).toEqual(["Speaking", hushed]);
+
+    playing.resolve();
+    await until(runtime, Voice.Machine, (s) => s.phase === "Listening" && s.mic === "On");
+    world.ask.nextReplyChunks = ["Sent."];
+    world.voice.emitCloud?.({ type: "speech-start", sessionId: relay });
+    world.voice.emitCloud?.({ type: "speech-end", sessionId: relay, text: "Yes" });
+    await advance(runtime, CLOUD_TURN_GAP_MS);
+    await until(runtime, Voice.Machine, (s) => s.sent === 2);
+    expect(world.ask.said).toEqual(["Message Shaw", "Yes"]);
   });
 
   // spec/app/assistant/reply.md, "A spoken acknowledgment starts at once; a reply ready before it is audible drops it, and an audible one finishes before the reply, within 2.5 s"

@@ -24,6 +24,22 @@ export function spokenWords(text: string): string[] {
   return text.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter((word) => word !== "")
 }
 
+/** Whether `heard` appears as consecutive words inside `said`. @throws {never} */
+function containsPhrase(heard: ReadonlyArray<string>, said: ReadonlyArray<string>): boolean {
+  if (heard.length === 0 || heard.length > said.length) return false
+  for (let i = 0; i <= said.length - heard.length; i++) {
+    let match = true
+    for (let j = 0; j < heard.length; j++) {
+      if (said[i + j] !== heard[j]) {
+        match = false
+        break
+      }
+    }
+    if (match) return true
+  }
+  return false
+}
+
 /** How many of `heard`, in order, are found in order within `said`. @throws {never} */
 function inOrder(heard: ReadonlyArray<string>, said: ReadonlyArray<string>): number {
   let row = new Array<number>(said.length + 1).fill(0)
@@ -85,9 +101,16 @@ export class SpokenReference {
   }
 
   /** Whether `heard` is mostly Alpha's own words, in the order Alpha said them. @throws {never} */
-  echoes(heard: string): boolean {
+  echoes(heard: string, partial = false): boolean {
     const words = spokenWords(heard).slice(0, HEARD_WORDS)
     if (words.length === 0) return false
+    if (words.length === 1) {
+      if (partial) return containsPhrase(words, this.#current)
+      return this.#current.length === 1 && this.#current[0] === words[0]
+    }
+    if (words.length === 2) {
+      return containsPhrase(words, this.#current) || containsPhrase(words, this.#previous)
+    }
     return inOrder(words, [...this.#previous, ...this.#current]) >= Math.ceil(words.length * ECHO_SHARE)
   }
 }

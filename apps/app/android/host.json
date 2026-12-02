@@ -54,6 +54,7 @@
     { "module": "system" },
     { "module": "calendar" },
     { "module": "contacts" },
+    { "module": "reminders" },
     { "module": "action-journal" },
     { "module": "notifications" },
     { "module": "media" },

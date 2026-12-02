@@ -1291,8 +1291,7 @@ describe("Notes", () => {
     }
   });
 
-  it('Refreshes Notes immediately after mutating Ask Alpha note actions only when idle (spec/app/notes/index.md, "Story: See my notes"; spec/app/notes/editor.md, "Story: Write a note")', async () => {
-    const world = scene();
+  async function openNotesWithAssistant(world = scene()) {
     const { alpha } = await open(world, only("assistant", "view:Notes"));
     const runtime = assistant.runtime(alpha);
     const notesRuntime = notes.runtime(alpha);
@@ -1300,9 +1299,6 @@ describe("Notes", () => {
     await until(alpha, notesRuntime, List, (state) => state.read.status === "Loaded");
     await until(alpha, runtime, Composer, (state) => state.slot === "Open");
     await until(alpha, runtime, Conversation, (state) => state.ready);
-
-    const readList = () => notesRuntime.runPromise(Effect.flatMap(List, (machine) => machine.get()));
-    const readEditor = () => notesRuntime.runPromise(Effect.flatMap(Editor, (machine) => machine.get()));
     const sendTurn = async (prompt: string, replyText: string, actions: readonly { readonly action: string; readonly data: Record<string, unknown> }[]) => {
       world.ask.nextReplyChunks = [replyText];
       world.ask.nextActions = () => actions;
@@ -1317,6 +1313,13 @@ describe("Notes", () => {
       await until(alpha, runtime, Conversation, (machine) => machine.turn.send.id === before + 1 && machine.turn.reply === "Complete");
       await drawn(() => undefined);
     };
+    return { world, alpha, runtime, notesRuntime, sendTurn };
+  }
+
+  it('Refreshes Notes immediately after mutating Ask Alpha note actions only when idle (spec/app/notes/index.md, "Story: See my notes"; spec/app/notes/editor.md, "Story: Write a note")', async () => {
+    const { world, alpha, runtime, notesRuntime, sendTurn } = await openNotesWithAssistant();
+    const readList = () => notesRuntime.runPromise(Effect.flatMap(List, (machine) => machine.get()));
+    const readEditor = () => notesRuntime.runPromise(Effect.flatMap(Editor, (machine) => machine.get()));
 
     const initialTicket = (await readList()).read.ticket;
     await sendTurn("List my notes", "Here are your notes.", [{ action: "NOTES_LIST", data: {} }]);
@@ -1339,5 +1342,32 @@ describe("Notes", () => {
     await sendTurn("Update my note", "Updated the note.", [{ action: "NOTES_UPDATE", data: { noteId: "enclave" } }]);
     expect((await readList()).read.ticket).toBe(ticketWhileEditing);
     expect([(await readEditor()).showing, editorTitle()]).toEqual([true, "Enclave launch"]);
+  });
+
+  it('Sends device note folders in Ask Alpha metadata for NOTES_MOVE and refreshes Recently deleted when open (spec/app/notes/index.md, "Story: Organise my notes"; spec/app/notes/trash.md, "Story: Delete a note and get it back")', async () => {
+    const world = scene();
+    world.now = Date.now();
+    world.ask.metadata = [];
+    const { alpha, runtime, notesRuntime, sendTurn } = await openNotesWithAssistant(world);
+
+    const shelf = (await notesRuntime.runPromise(List.use((list) => list.get()))).shelf;
+    await drawn(() => notesRuntime.runPromise(List.use((list) => list.send({ type: "change", c: { ...nothing, op: "AddFolder", folder: 0, name: "Trips", base: shelf }, covered: false }, From.owner))));
+    await until(alpha, notesRuntime, List, (state) => state.folders.some((folder) => folder.name === "Trips") && !listWriting(state));
+
+    await sendTurn("Move Groceries to Trips", "Done.", [{ action: "NOTES_MOVE", data: { noteId: "groceries" } }]);
+    const sentMeta = world.ask.metadata.at(-1) as { notesFolders?: readonly { id: string; name: string }[] } | undefined;
+    expect(sentMeta?.notesFolders).toEqual([expect.objectContaining({ name: "Trips" })]);
+
+    await drawn(() => runtime.runPromise(Effect.flatMap(Shell, (shell) => shell.send({ type: "goBack" }))));
+    await until(alpha, runtime, Shell, (state) => state.assistant === "Bar");
+    await openRecentlyDeleted(alpha, notesRuntime, 0);
+    const trashTicketBefore = (await notesRuntime.runPromise(Effect.flatMap(Trash, (machine) => machine.get()))).read.ticket;
+    const removed = world.notes.notes.splice(0, 1)[0];
+    expect(removed).toBeDefined();
+    world.notes.trash.push({ note: removed, deletedAt: new Date(world.now).toISOString() });
+    world.notes.revision += 1;
+    await sendTurn("Delete that note", "Done.", [{ action: "NOTES_DELETE", data: { noteId: removed.id } }]);
+    await until(alpha, notesRuntime, Trash, (state) => state.read.ticket > trashTicketBefore && state.read.status === "Loaded");
+    expect((await notesRuntime.runPromise(Effect.flatMap(Trash, (machine) => machine.get()))).entries.length).toBeGreaterThanOrEqual(1);
   });
 });

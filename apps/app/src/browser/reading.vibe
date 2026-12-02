@@ -175,10 +175,7 @@ effect function excerpt(ticket: number): Reader.Event!!Inputs {
         (result) => ({ kind: "read" as const, result }),
         (failure: unknown) => ({ kind: "failed" as const, failure }),
       ))
-      if (read.kind === "failed") {
-        const failure = read.failure
-        return outcome(ticket, typeof failure === "object" && failure !== null && "code" in failure && failure.code === SENSITIVE_PAGE ? "Sensitive" : "Failed")
-      }
+      if (read.kind === "failed") return try failedReading(question, ticket, read.failure)
       words = read.result.text
       if (words.trim() !== "" || attempt >= 4) break
     }
@@ -189,6 +186,22 @@ effect function excerpt(ticket: number): Reader.Event!!Inputs {
   question.excerpt = words?.slice(0, question.purpose === "Ask" ? 12000 : 5000) ?? ""
   if (question.purpose === "Aloud" && question.excerpt.trim() === "") question.status = "Paste text"
   return outcome(ticket, question.excerpt.trim() === "" ? "Unreadable" : "Visible")
+}
+
+const READING_CANCELLED = "reading-cancelled"
+
+function failureCode(failure: unknown): string | undefined {
+  return typeof failure === "object" && failure !== null && "code" in failure && typeof failure.code === "string" ? failure.code : undefined
+}
+
+effect function failedReading(review: Review, ticket: number, failure: unknown): Reader.Event!!PageReading {
+  const code = failureCode(failure)
+  if (code === READING_CANCELLED) {
+    const holder = (try PageReading).review
+    if (holder.held === review) holder.held = undefined
+    return { type: "cancel" }
+  }
+  return outcome(ticket, code === SENSITIVE_PAGE ? "Sensitive" : "Failed")
 }
 
 function blocked(review: Review, ticket: number): Reader.Event {
@@ -214,7 +227,7 @@ effect function nativeExcerpt(review: OnPhone, page: BrowserPageBinding, ticket:
     (reply) => ({ kind: "read" as const, reply }),
     (failure: unknown) => ({ kind: "failed" as const, failure }),
   ))
-  if (raw.kind === "failed") return outcome(ticket, typeof raw.failure === "object" && raw.failure !== null && "code" in raw.failure && raw.failure.code === SENSITIVE_PAGE ? "Sensitive" : "Failed")
+  if (raw.kind === "failed") return try failedReading(review, ticket, raw.failure)
   const receipt = Option.getOrUndefined(nativeToken(raw.reply))
   if (receipt === undefined) return outcome(ticket, "Failed")
   if (!(try current(review)) || !sameResidentOwner(owner, try residentOwner())) return outcome(ticket, "Late")

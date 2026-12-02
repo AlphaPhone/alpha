@@ -31,6 +31,7 @@ import type { AssistantProps } from "./Assistant.tsx";
 import { checkAgain, damagedCopyKept, draftCardOf, freedom, holds, itWasSent, keepBoth } from "./assistant.vibe";
 import { EmailDraftReview } from "./EmailDraftReview.tsx";
 import { HeldConversation, useMessageRows, useSeen } from "./history.tsx";
+import { mapsCardQuery } from "./maps-cards.tsx";
 import { type MediaCard, type MediaNote, MediaReview, namedReviewQuery } from "./media-review.vibe";
 import { holdMessagePress } from "./message-actions.vibe";
 import { ReplyFailure, UntoldSteps } from "./ReplyFailure.tsx";
@@ -288,16 +289,16 @@ export const LiveTranscript = memo(function LiveTranscript({ runtime, messageAct
     if (settingsAction) void runtime.runPromiseExit(Effect.flatMap(ShellMachine, (machine) => machine.send(settingsAction)));
   }, [runtime, settingsAction]);
   const { send: sendChats } = chats;
+  const mapsShowing = Boolean(shell.state && showing(shell.state, "Maps"));
+  const mapsAction = shell.can(maps) ? maps : (mapsShowing && shell.state?.assistant !== "Bar" && shell.can(back)) ? back : undefined;
   // spec/app/maps/index.md, "A map card in the conversation opens its place on the phone's map once Maps is on screen, never over navigation": a search card hands Maps its search; spec/app/assistant/chats.md, "A map card opens Maps once for the message it is in"
   const onOpenMaps = useCallback((card: MapsCard, message: number) => {
     void sendChats({ type: "openedMaps", message }).then((opened) => {
       if (opened._tag !== "Success") return;
-      const query = card.kind === "places" || card.kind === "locate" ? card.query : undefined;
-      handToMaps(query !== undefined && query.trim() !== "" ? query : undefined);
-      void runtime.runPromiseExit(Effect.flatMap(ShellMachine, (machine) => machine.send(maps)));
+      handToMaps(mapsCardQuery(card));
+      if (mapsAction) void runtime.runPromiseExit(Effect.flatMap(ShellMachine, (machine) => machine.send(mapsAction)));
     });
-  }, [runtime, sendChats]);
-  const mapsShowing = Boolean(shell.state && showing(shell.state, "Maps"));
+  }, [mapsAction, runtime, sendChats]);
   // spec/app/maps/index.md, "Story: Let the agent help with Maps"; spec/app/assistant/chats.md, "A question of Alpha's is answered once, and again only when its answer could not be sent"
   const onChoose = useCallback((question: string, value: string) => {
     if (board.snapshot().typed.trim() !== "") return;

@@ -1233,7 +1233,7 @@ public class AlphaBrowserPlugin extends Plugin {
   }catch(Exception unavailable){call.reject("Site data could not be cleared.");}
  }); }
  /** A fact about this WebView provider, not about a page, tab or session: whether page reading can work at all. */
- @PluginMethod public void readingSupport(PluginCall call) { JSObject out=new JSObject();out.put("available",BrowserReadingWorld.supported());call.resolve(out); }
+ @PluginMethod public void readingSupport(PluginCall call) { JSObject out=new JSObject();out.put("available",BrowserReadingWorld.supported()||getContext()!=null);call.resolve(out); }
  @PluginMethod public void reviewQuestion(PluginCall call) { reviewPage(call,true); }
  @PluginMethod public void reviewReading(PluginCall call) { reviewPage(call,false); }
  private void reviewPage(PluginCall call,boolean question) { onUi(call,()->{
@@ -1263,7 +1263,12 @@ public class AlphaBrowserPlugin extends Plugin {
    return new PageWorld() {
     @Override public boolean available() { return true; }
     @Override public boolean ready() { return true; }
-    @Override public void evaluate(String script, java.util.function.Consumer<String> result, Runnable failure) { web.evaluateJavascript(script, result::accept); }
+    @Override public void evaluate(String script, java.util.function.Consumer<String> result, Runnable failure) {
+     web.evaluateJavascript(script, value -> {
+      if (value == null || "null".equals(value)) failure.run();
+      else result.accept(value);
+     });
+    }
    };
   }
  }
