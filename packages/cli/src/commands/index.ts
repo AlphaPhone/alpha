@@ -1,7 +1,8 @@
 import type { RegisteredCommand } from "../runner.ts";
 import { alphaNextCommand } from "./alpha-next.ts";
 import { otaCommand } from "./ota/index.ts";
+import { pixelBundleCommand } from "./pixel-bundle.ts";
 import { pixelReleaseCommand } from "./pixel-release.ts";
 import { statusCommand } from "./status.ts";
 
-export const commands: readonly RegisteredCommand[] = [statusCommand, alphaNextCommand, otaCommand, pixelReleaseCommand];
+export const commands: readonly RegisteredCommand[] = [statusCommand, alphaNextCommand, otaCommand, pixelReleaseCommand, pixelBundleCommand];
