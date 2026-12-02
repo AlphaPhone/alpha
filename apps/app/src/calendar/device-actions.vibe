@@ -44,13 +44,13 @@ export function calendarOperation(value: DeviceOperation): CalendarOperation | u
 
 const capabilities: ReadonlyArray<readonly [Offer, string]> = [
   ["LocalEvent", CALENDAR_CAPABILITY], ["CreateOnPhone", "calendar.create.v1"], ["NextRead", "calendar.next-read.v1"], ["NamedRead", CALENDAR_NAMED_READ_CAPABILITY],
-  ["AvailabilityRead", CALENDAR_AVAILABILITY_CAPABILITY],
+  ["AvailabilityRead", CALENDAR_AVAILABILITY_CAPABILITY], ["AgendaRead", "calendar.agenda-read.v1"],
 ]
 
-// spec/app/calendar/sharing.md, "A local event is always offered; the agenda read only in a browser; every other action only when the agent offers it"
+// spec/app/calendar/sharing.md, "A local event is always offered; every other action only when the agent offers it"
 /** Of the capabilities the agent `offered`, those Calendar advertises from the phone; a named change also needs the agent's named target, and a new event opens Calendar's own form. */
 export function calendarCapabilities(offered: readonly string[]): string[] {
-  const names = capabilities.filter(([offer, name]) => advertised(offer, offered.includes(name), false)).map(([, name]) => name)
+  const names = capabilities.filter(([offer, name]) => advertised(offer, offered.includes(name))).map(([, name]) => name)
   return [...names, ...["device.named-target.v1", "calendar.draft.v1"].filter((name) => offered.includes(name))]
 }
 

@@ -24,7 +24,9 @@ asked for, opening, on or closing. Voice also tracks whether the speech
 pipeline has been prewarmed for the current foreground and account, whether
 the native speech engine is held open for the active conversation, and
 whether an agent action is waiting for the owner's review in chat while
-voice keeps listening.
+voice keeps listening. It also tracks whether the open microphone's
+capture cancels Alpha's own voice out of what it hears, as the capture
+reported when it opened.
 
 ```quint
 import dictation as D from "./dictation"
@@ -37,7 +39,7 @@ type Mic = Off | Asking | Opening | On | Closing
 type Output = SpeakerUnknown | SpeakerChecking | SpeakerUnavailable | SpeakerOn | SpeakerMuting | SpeakerOff | SpeakerUnmuting
 
 type Voice = {
-  phase: Phase, session: int, turn: int, sent: int, mic: Mic, muted: bool, heard: bool,
+  phase: Phase, session: int, turn: int, sent: int, mic: Mic, muted: bool, heard: bool, duplex: bool,
   speaker: Output, speakerTicket: int,
   network: bool, disclosing: bool, retries: int, retryAt: int,
   queued: int, played: int, replied: bool, playing: int,
@@ -47,7 +49,7 @@ type Voice = {
 }
 
 pure val initial: Voice = {
-  phase: Idle, session: 0, turn: 0, sent: 0, mic: Off, muted: false, heard: false,
+  phase: Idle, session: 0, turn: 0, sent: 0, mic: Off, muted: false, heard: false, duplex: false,
   speaker: SpeakerUnknown, speakerTicket: 0,
   network: false, disclosing: false, retries: 0, retryAt: 0,
   queued: 0, played: 0, replied: false, playing: 0,
@@ -134,7 +136,7 @@ pure def opened(m: Mic): bool = m == Opening or m == On
 
 pure def alphaResponds(v: Voice): bool = v.phase == Transcribing or v.phase == Thinking or v.phase == Speaking
 
-pure def hearsOverAlpha(v: Voice): bool = not(v.network)
+pure def hearsOverAlpha(v: Voice): bool = v.duplex
 
 pure def mayListen(v: Voice): bool = v.phase == Listening or (v.phase == Speaking and hearsOverAlpha(v))
 
@@ -347,13 +349,20 @@ pure def sometimesListeningAfterTheFirstGrant(v: Voice): bool =
 
 ### The microphone opens for the current session only, and a microphone that cannot open fails the conversation
 
-```quint
-pure def canMicOpened(v: Voice, session: int): bool = v.mic == Opening and session == v.session and talking(v)
+The microphone says, as it opens, whether its capture cancels Alpha's own
+voice: the phone's echo canceller is on for it, on the phone's own
+recognizer and on the Cloud speech relay alike. A microphone that opens
+without it while Alpha speaks is closed again until Alpha has finished.
 
-pure def micOpened(v: Voice, session: int): Change =
-  val listening = { ...v, mic: On, phase: if (v.phase == Starting) Listening else v.phase }
+```quint
+pure def canMicOpened(v: Voice, session: int, duplex: bool): bool = v.mic == Opening and session == v.session and talking(v)
+
+pure def micOpened(v: Voice, session: int, duplex: bool): Change =
+  val listening = { ...v, mic: On, duplex: duplex, phase: if (v.phase == Starting) Listening else v.phase }
   val ticket = v.speakerTicket + 1
-  if (v.speaker != SpeakerUnknown) { state: listening, out: List() }
+  if (v.phase == Speaking and not(duplex))
+    { state: { ...v, mic: Closing, duplex: false }, out: List(CloseMicrophone({ session: v.session })) }
+  else if (v.speaker != SpeakerUnknown) { state: listening, out: List() }
   else
     { state: { ...listening, speaker: SpeakerChecking, speakerTicket: ticket },
       out: List(SetSpeakerOutput({ session: session, speakerTicket: ticket, muted: false })) }
@@ -454,7 +463,7 @@ pure def stepATurnIsSentOnlyOnceTheMicrophoneHasClosed(before: Voice, via: str, 
 pure def lawAGapThatEndsWhileTheMicrophoneOpensEndsTheTurnOnceItIsOpen(session: int): bool =
   val reopening = { ...initial, phase: Listening, session: session, turn: 1, heard: true, network: true, mic: Opening }
   turnEndWaits(reopening, session) and not(canTurnEnded(reopening, session))
-    and canTurnEnded(micOpened(reopening, session).state, session)
+    and canTurnEnded(micOpened(reopening, session, false).state, session)
 
 pure def lawAGapThatEndsWhileTheMicrophoneClosesEndsTheTurnAsItCloses(session: int): bool =
   val closing = { ...initial, phase: Listening, session: session, turn: 1, heard: true, network: true, mic: Closing }
@@ -502,14 +511,18 @@ copied, quoted, emailed or spoken, and a reply still being written holds
 back what may become one"), and a streamed reply that ends in what may
 become one is not said past it until the next words decide.
 
-On the phone's own recognizer the first sentence opens the microphone
-again, so the owner speaking over Alpha interrupts it, as the Sunday demo
-build kept the phone's microphone open through the reply (v119
-apps/app/src/prototype/voice-adapter.ts:885-889). On the Cloud speech
-relay the microphone stays closed until the whole reply has been heard, as
-v119 held its Cloud streaming input closed through the reply
-(voice-adapter.ts:889 and 984-986): the relay has no way to interrupt Alpha,
-so nothing the owner says over the reply leaves the phone.
+Where the microphone's capture cancels Alpha's own voice, the first
+sentence opens the microphone again, so the owner speaking over Alpha
+interrupts it, as the Sunday demo build kept the phone's microphone open
+through the reply (v119 apps/app/src/prototype/voice-adapter.ts:885-889).
+This holds on the phone's own recognizer and on the Cloud speech relay
+alike: the relay hears the owner while it plays the reply, and says when
+speech starts. Discovered on the owner's Pixel: the relay's microphone was
+held closed through every reply, so speaking over Alpha never stopped it.
+Where the capture does not cancel Alpha's voice, the microphone stays
+closed until the whole reply has been heard, as v119 held its Cloud
+streaming input closed through the reply (voice-adapter.ts:889 and
+984-986), so Alpha's own voice never reaches it.
 
 ```quint
 pure def canSentence(v: Voice, session: int, turn: int): bool =
@@ -860,10 +873,10 @@ or speaking) with the microphone really closed, it waits, dimmed, and shows
 the microphone paused, as the Sunday demo build held it ("Microphone paused
 while Alpha responds" only while its input was held closed, v119
 apps/app/src/prototype/voice-adapter.ts:1116-1118 and 1631-1633,
-phone.css:920; demo frames v89-064, v89-072, v89-076). On the Cloud speech
-relay that is the whole reply. Where the phone's own recognizer opens the
-microphone again while Alpha speaks, so that speaking over Alpha interrupts
-it, the control shows it open and mutes it, as v119 kept the phone's
+phone.css:920; demo frames v89-064, v89-072, v89-076). Where the
+microphone's capture does not cancel Alpha's voice that is the whole reply.
+Where the microphone opens again while Alpha speaks, so that speaking over
+Alpha interrupts it, the control shows it open and mutes it, as v119 kept the phone's
 microphone open through the reply and offered Mute there
 (voice-adapter.ts:885-889, 1117 and 1631). The control never shows the
 microphone paused or off while it is open, and an open microphone can
@@ -892,7 +905,7 @@ pure def sometimesMutedWhileListening(v: Voice): bool = v.muted and v.phase == L
 pure def alwaysAnOpenMicrophoneCanBeShut(v: Voice): bool =
   (alphaResponds(v) and not(v.muted) and opened(v.mic)) implies (canMute(v) and not(micHeld(v)))
 
-pure def alwaysTheRelayMicrophoneIsClosedWhileAlphaSpeaks(v: Voice): bool =
+pure def alwaysAMicrophoneThatHearsAlphaIsClosedWhileItSpeaks(v: Voice): bool =
   (v.phase == Speaking and not(hearsOverAlpha(v))) implies not(opened(v.mic) or v.mic == Asking)
 ```
 
@@ -932,10 +945,21 @@ pure def stepChangingOutputKeepsTheMicrophone(before: Voice, via: str, after: Vo
 
 ### The owner speaking over Alpha interrupts it and starts the next turn, but Alpha's own voice never does
 
-Everything Alpha is saying, streamed sentences included, is the reference
-the voice service compares what it hears with. Discovered in the existing
-app: during streamed playback that reference was empty, so Alpha's own
-reply could interrupt it.
+The owner's speech stops Alpha at once: the reply is hushed and what the
+owner says is the next turn. Everything Alpha is saying and has just said,
+streamed sentences included, is the reference the voice service compares
+what it hears with. Discovered in the existing app: during streamed
+playback that reference was empty, so Alpha's own reply could interrupt it.
+Discovered on the owner's Pixel: Alpha sometimes heard its own reply and
+answered it, again and again. The phone's echo canceller does not promise
+to take all of Alpha's voice out of the microphone, and the last of a reply
+can still sound as the microphone reopens. So words heard while Alpha speaks, or
+within a moment of its last audio, that are mostly Alpha's own words in
+order are its echo: they never interrupt it and never become a turn. A
+capture that does not cancel Alpha's voice hears only echo while Alpha
+speaks. Over the Cloud speech relay the owner interrupts once their first
+words are heard, so the relay's words can be compared; on the phone's own
+recognizer, once its voice detector hears speech over Alpha's audio.
 
 ```quint
 pure def canBargeIn(v: Voice, session: int, echo: bool): bool =
@@ -1229,16 +1253,16 @@ pure def alwaysAClaimBelongsToAnActiveConversation(v: Voice): bool =
 pure def sometimesFollowedItsNavigation(v: Voice): bool = v.followed != 0 and talking(v)
 
 pure val eval_witness_sometimesFollowedItsNavigation = (
-  ("startTalking", 0), ("answerPrompt", true), ("micOpened", 1), ("speechHeard", 1),
+  ("startTalking", 0), ("answerPrompt", true), ("micOpened", 1, false), ("speechHeard", 1),
   ("turnEnded", 1), ("micClosed", 1), ("agentNavigates", 1, 1, 1, 0), ("navigated", 1, 1, true)
 )
 
 pure def sometimesFollowedAgentNavigationWhileListening(v: Voice): bool = v.phase == Listening and v.followed != 0 and v.mic == On
 
 pure val eval_witness_sometimesFollowedAgentNavigationWhileListening = (
-  ("startTalking", 0), ("answerPrompt", true), ("micOpened", 1), ("speechHeard", 1),
+  ("startTalking", 0), ("answerPrompt", true), ("micOpened", 1, false), ("speechHeard", 1),
   ("turnEnded", 1), ("micClosed", 1), ("agentNavigates", 1, 1, 1, 0), ("navigated", 1, 1, true),
-  ("replyEnds", 1, 1, false, false), ("micOpened", 1)
+  ("replyEnds", 1, 1, false, false), ("micOpened", 1, false)
 )
 ```
 

@@ -57,8 +57,8 @@ export function createAlphaAppsPlugin(options: {
       contexts?.tryRegister?.({
         id: "clock",
         label: "Clock",
-        description: "Alarms, countdown timers, and world clock.",
-        descriptionCompressed: "Alarms, timers, and world clock.",
+        description: "Alarms, countdown timers, the stopwatch, and world clock.",
+        descriptionCompressed: "Alarms, timers, stopwatch, and world clock.",
         sensitivity: "personal",
         cacheScope: "agent",
       });

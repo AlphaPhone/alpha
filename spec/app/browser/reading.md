@@ -42,9 +42,12 @@ Only what the owner can see is read: text hidden by `display: none`,
 a box collapsed to nothing is left out, and so are field values, editable
 regions, frames, navigation and forms. Runs of six to eight digits are
 replaced, and a longer text keeps its head and its tail, marked where it was
-cut. A page whose text the WebView cannot read privately goes with its
-address and title only, marked unreadable, so that the agent says it cannot
-see the text instead of guessing.
+cut. The read runs in a world of its own where the WebView offers one, and
+otherwise in the page's own, which the phone's system WebView leaves as the
+only way to see the text; what it hands over is untrusted web content either
+way. A page whose text cannot be read, such as a document that is not HTML or
+text, goes with its address and title only, marked unreadable, so that the
+agent says it cannot see the text instead of guessing.
 
 ```quint
 type Found = Visible | Unreadable | Sensitive | Failed | Late

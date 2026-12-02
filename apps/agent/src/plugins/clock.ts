@@ -1,8 +1,9 @@
 // spec/agent/index.md, "Story: Run Alpha's agent on the phone"
-import type { ClockAlarmRecord, ClockTimerRecord } from "@repo/launcher-records";
+import type { ClockAlarmRecord, ClockStopwatchRecord, ClockTimerRecord } from "@repo/launcher-records";
 import { showsApp } from "@elizaos/agent-host";
+import { type StopwatchCommand, stopwatchElapsed } from "../../gen/agent.ts";
 import {
-  type AlphaAppsStore, AlphaStoreCapacityError, DEFAULT_SNOOZE_MINUTES, isValidTimeZone, normalizeSound, parseClockSyncPayload, parseSound,
+  type AlphaAppsStore, AlphaStoreCapacityError, DEFAULT_SNOOZE_MINUTES, isValidTimeZone, normalizeSound, parseClockSyncPayload, parseSound, stopwatchOf,
 } from "./store.ts";
 import {
   type AgentAction, type AgentProvider, type AgentRoute, asRecord, readBoolean, readNumber, readRawString, readString,
@@ -204,12 +205,29 @@ function inferWorldOp(params: Record<string, unknown>): string {
 }
 
 
+/** One alarm as the model reads it: its time, label, state, when it next rings, and its id. */
+function alarmLine(alarm: ClockAlarmRecord, timeZone: string): string {
+  return `${formatHourMinute(alarm.hour, alarm.minute)}${alarm.label ? ` "${alarm.label}"` : ""} ${alarm.enabled ? alarm.phase : "off"}${nextRing(alarm, timeZone)} [${alarm.id}]`;
+}
+
+/** When an enabled alarm next rings, in the owner's zone, so a question about today or tomorrow is answered from it. */
+function nextRing(alarm: ClockAlarmRecord, timeZone: string): string {
+  return alarm.enabled && alarm.fireAtMs !== null ? `, next rings ${formatClockTime(alarm.fireAtMs, timeZone)}` : "";
+}
+
 function handleClockAlarm(store: AlphaAppsStore, timeZone: string, params: Record<string, unknown>) {
   const op = inferAlarmOp(params);
   const snapshot = store.getClock();
   if (op === "list") {
-    const lines = snapshot.alarms.map((a) => `${formatHourMinute(a.hour, a.minute)}${a.label ? ` (${a.label})` : ""} — ${a.enabled ? a.phase : "off"} [${a.id}]`);
-    return { success: true, text: lines.length === 0 ? "No alarms set." : `Alarms:\n${lines.join("\n")}`, data: { op, alarms: snapshot.alarms, readOnlyOperation: true } };
+    const now = `Now: ${formatClockTime(store.now(), timeZone)}.`;
+    const lines = snapshot.alarms.map((alarm) => alarmLine(alarm, timeZone));
+    return { success: true, text: lines.length === 0 ? "No alarms set." : `${now}\nAlarms:\n${lines.join("\n")}`, data: { op, alarms: snapshot.alarms, readOnlyOperation: true } };
+  }
+  if (op === "delete_all") {
+    const removed = snapshot.alarms.flatMap((alarm) => store.deleteAlarm(alarm.id) ?? []);
+    const left = store.getClock().alarms.length;
+    const told = removed.length === 0 ? "There were no alarms to delete." : `Deleted ${removed.length} alarm${removed.length === 1 ? "" : "s"}: ${removed.map((alarm) => formatHourMinute(alarm.hour, alarm.minute)).join(", ")}.`;
+    return { success: left === 0, text: left === 0 ? told : `${told} ${left} could not be deleted.`, data: { op, alarms: removed } };
   }
   if (op === "set" || op === "create") {
     const parsed = parseAlarmTime(params);
@@ -283,6 +301,12 @@ function handleClockTimer(store: AlphaAppsStore, params: Record<string, unknown>
     const lines = snapshot.timers.map((t) => `${t.label || "Timer"}: ${formatDuration(t.remainingMs)} (${t.status}) [${t.id}]`);
     return { success: true, text: lines.length === 0 ? "No timers active." : `Timers:\n${lines.join("\n")}`, data: { op, timers: snapshot.timers, readOnlyOperation: true } };
   }
+  if (op === "cancel_all") {
+    const removed = snapshot.timers.flatMap((timer) => store.deleteTimer(timer.id) ?? []);
+    const left = store.getClock().timers.length;
+    const told = removed.length === 0 ? "There were no timers to cancel." : `Cancelled ${removed.length} timer${removed.length === 1 ? "" : "s"}.`;
+    return { success: left === 0, text: left === 0 ? told : `${told} ${left} could not be cancelled.`, data: { op, timers: removed } };
+  }
   if (op === "start" || op === "create") {
     const durationMs = parseTimerDurationMs(params);
     if (durationMs === undefined) return { success: false, text: "A new timer needs its durationSeconds; to run a paused timer again, resume it." };
@@ -344,6 +368,46 @@ function handleClockWorld(store: AlphaAppsStore, params: Record<string, unknown>
   return { success: true, text: `It is ${formatClockTime(nowMs, resolved.timeZone)} in ${resolved.city}.`, data: { op: "time_in", city: resolved, formatted: formatClockTime(nowMs, resolved.timeZone), readOnlyOperation: true } };
 }
 
+const stopwatchCommands: ReadonlyMap<string, StopwatchCommand> = new Map([
+  ["start", "StartStopwatch"], ["resume", "StartStopwatch"],
+  ["stop", "StopStopwatch"], ["pause", "StopStopwatch"],
+  ["lap", "LapStopwatch"],
+  ["reset", "ResetStopwatch"],
+]);
+
+const stopwatchLeaves: Readonly<Record<StopwatchCommand, ReadonlyArray<ClockStopwatchRecord["status"]>>> = {
+  StartStopwatch: ["running"],
+  StopStopwatch: ["paused", "reset"],
+  LapStopwatch: [],
+  ResetStopwatch: ["reset"],
+};
+
+function stopwatchState(stopwatch: ClockStopwatchRecord, nowMs: number): string {
+  if (stopwatch.status === "reset") return "reset to zero";
+  const elapsed = formatDuration(Math.floor(stopwatchElapsed(stopwatchOf(stopwatch), nowMs) / 1000) * 1000);
+  return `${stopwatch.status} at ${elapsed}`;
+}
+
+function handleClockStopwatch(store: AlphaAppsStore, params: Record<string, unknown>) {
+  const op = (readString(params, "action") ?? "status").toLowerCase();
+  if (op === "status") {
+    const shown: ClockStopwatchRecord = store.getClock().stopwatch ?? { status: "reset", startedAtMs: null, accumulatedMs: 0, laps: [], revision: 0, updatedAtMs: 0 };
+    return { success: true, text: `The stopwatch is ${stopwatchState(shown, store.now())}.`, data: { op, stopwatch: shown, readOnlyOperation: true } };
+  }
+  const command = stopwatchCommands.get(op);
+  if (command === undefined) return { success: false, text: `Unknown stopwatch action "${op}".` };
+  const { stopwatch, changed } = store.commandStopwatch(command);
+  const nowMs = store.now();
+  const state = stopwatchState(stopwatch, nowMs);
+  const lap = stopwatch.laps.at(-1);
+  if (changed && command === "LapStopwatch" && lap !== undefined) {
+    return { success: true, text: `Lap ${lap.number}: ${formatDuration(lap.splitMs)}, at ${formatDuration(lap.totalMs)}; the stopwatch is ${state}.`, data: { op, stopwatch } };
+  }
+  if (changed) return { success: true, text: `The stopwatch is now ${state}.`, data: { op, stopwatch } };
+  const already = stopwatchLeaves[command].includes(stopwatch.status);
+  return { success: already, text: `The stopwatch is ${state}; ${op} changed nothing.`, data: { op, stopwatch } };
+}
+
 type ClockActionResult = NonNullable<Awaited<ReturnType<AgentAction["handler"]>>>;
 
 type ClockParameters = NonNullable<AgentAction["parameters"]>;
@@ -372,15 +436,15 @@ function makeClockAction(
   return action;
 }
 
-/** Alpha Clock actions (`CLOCK_ALARM`, `CLOCK_TIMER`, `CLOCK_WORLD`) bound to the shared store. */
+/** Alpha Clock actions (`CLOCK_ALARM`, `CLOCK_TIMER`, `CLOCK_STOPWATCH`, `CLOCK_WORLD`) bound to the shared store. */
 export function clockActions(store: AlphaAppsStore, timeZone: string): AgentAction[] {
   return [
     makeClockAction(
       "CLOCK_ALARM",
       ["SET_ALARM", "MANAGE_ALARM", "SNOOZE_ALARM", "DISMISS_ALARM"],
-      "Alarms in Alpha Clock, which ring at a clock time. Being woken up is an alarm, and a reminder never stands in for an alarm.",
+      "Alarms in Alpha Clock, which ring at a clock time. Being woken up is an alarm, and a reminder never stands in for an alarm. list names when each alarm next rings; delete_all deletes every alarm, only when the owner asks for all of them.",
       [
-        { name: "action", description: "Op.", required: true, schema: { type: "string", enum: ["set", "update", "toggle", "snooze", "dismiss", "delete", "list"] } },
+        { name: "action", description: "Op.", required: true, schema: { type: "string", enum: ["set", "update", "toggle", "snooze", "dismiss", "delete", "delete_all", "list"] } },
         { name: "hour", description: "24h hour.", required: false, schema: { type: "integer", minimum: 0, maximum: 23 } },
         { name: "minute", description: "Minute.", required: false, schema: { type: "integer", minimum: 0, maximum: 59 } },
         { name: "days", description: "Repeat days (omit for one-time).", required: false, schema: { type: "array", items: { type: "string" } } },
@@ -394,14 +458,23 @@ export function clockActions(store: AlphaAppsStore, timeZone: string): AgentActi
     makeClockAction(
       "CLOCK_TIMER",
       ["START_TIMER", "SET_TIMER", "PAUSE_TIMER", "CANCEL_TIMER"],
-      "Alpha Clock countdown timers.",
+      "Alpha Clock countdown timers. cancel_all cancels every timer, only when the owner asks for all of them. The stopwatch is no timer: CLOCK_STOPWATCH runs it.",
       [
-        { name: "action", description: "Op.", required: true, schema: { type: "string", enum: ["start", "pause", "resume", "add_time", "reset", "cancel", "dismiss", "list"] } },
+        { name: "action", description: "Op.", required: true, schema: { type: "string", enum: ["start", "pause", "resume", "add_time", "reset", "cancel", "cancel_all", "dismiss", "list"] } },
         { name: "durationSeconds", description: "Sec (start/add_time).", required: false, schema: { type: "integer", minimum: 1 } },
         labelParameter(),
         idParameter(),
       ],
       (params) => handleClockTimer(store, params),
+    ),
+    makeClockAction(
+      "CLOCK_STOPWATCH",
+      ["START_STOPWATCH", "STOP_STOPWATCH", "LAP_STOPWATCH", "RESET_STOPWATCH"],
+      "Alpha Clock's stopwatch, run at once with no review: start (resumes a paused one), stop (pauses), lap, reset, status. Also show the Stopwatch view with VIEWS. Tell the owner only the state this action reports.",
+      [
+        { name: "action", description: "Op.", required: true, schema: { type: "string", enum: ["start", "stop", "lap", "reset", "status"] } },
+      ],
+      (params) => handleClockStopwatch(store, params),
     ),
     makeClockAction(
       "CLOCK_WORLD",
@@ -422,7 +495,7 @@ export function clockActions(store: AlphaAppsStore, timeZone: string): AgentActi
 export function clockProvider(store: AlphaAppsStore, timeZone: string): AgentProvider {
   return {
     name: "CLOCK_CONTEXT",
-    description: "Current local time, ringing or upcoming alarms, active timers, and pinned world clock cities.",
+    description: "Current local time, ringing or upcoming alarms, active timers, the stopwatch, and pinned world clock cities.",
     dynamic: true,
     get: () => {
       const nowMs = store.now();
@@ -439,7 +512,7 @@ export function clockProvider(store: AlphaAppsStore, timeZone: string): AgentPro
       const nextAlarm = upcoming[0];
       if (snapshot.alarms.length > 0) {
         lines.push("Alarms:");
-        for (const a of snapshot.alarms) lines.push(`- Alarm [${a.id}] ${formatHourMinute(a.hour, a.minute)}${a.label ? ` "${a.label}"` : ""} ${a.enabled ? a.phase : "off"}`);
+        for (const a of snapshot.alarms) lines.push(`- Alarm [${a.id}] ${formatHourMinute(a.hour, a.minute)}${a.label ? ` "${a.label}"` : ""} ${a.enabled ? a.phase : "off"}${nextRing(a, timeZone)}`);
       }
       if (nextAlarm !== undefined) {
         lines.push(`Next alarm: ${formatHourMinute(nextAlarm.hour, nextAlarm.minute)}${nextAlarm.label ? ` "${nextAlarm.label}"` : ""} (${nextAlarm.phase}) [${nextAlarm.id}]`);
@@ -448,6 +521,9 @@ export function clockProvider(store: AlphaAppsStore, timeZone: string): AgentPro
       if (activeTimers.length > 0) {
         lines.push("Active timers:");
         for (const t of activeTimers) lines.push(`- [${t.id}] ${t.label || "Timer"}: ${formatDuration(t.remainingMs)} (${t.status})`);
+      }
+      if (snapshot.stopwatch !== undefined && snapshot.stopwatch.status !== "reset") {
+        lines.push(`Stopwatch: ${stopwatchState(snapshot.stopwatch, nowMs)}${snapshot.stopwatch.laps.length > 0 ? `, ${snapshot.stopwatch.laps.length} laps` : ""}`);
       }
       if (snapshot.world.length > 0) {
         lines.push("Pinned world cities:");

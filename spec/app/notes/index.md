@@ -141,6 +141,11 @@ pure val weight_agentOpen = 3
 
 ### Opening Notes, or trying again, reads the owner's notes
 
+Notes coming back in front of the owner reads them as well, at once, and
+again every half minute while it stays there: when the phone wakes on it,
+and when its own task comes back to the front over Home, the list shows a
+note the agent made or changed elsewhere meanwhile, without waiting.
+
 ```quint
 pure def canRefresh(s: Notes): bool = isOwner(s.owner)
 

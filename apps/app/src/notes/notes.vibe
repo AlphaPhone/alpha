@@ -395,7 +395,7 @@ const liveRefresh = started(effect {
   }
   try Stream.runDrain(Stream.switchMap(active, (live) => {
     if (!live) return Stream.empty
-    const periodic = Stream.mapEffect(Stream.fromSchedule(Schedule.spaced("30 seconds")), () => refreshNotes(false))
+    const periodic = Stream.concat(Stream.fromEffect(refreshNotes(false)), Stream.mapEffect(Stream.fromSchedule(Schedule.spaced("30 seconds")), () => refreshNotes(false)))
     if (!isIOS()) return periodic
     return withDomainRefreshes(periodic, agent.feed("view"), "notes", () => refreshNotes(true))
   }))
