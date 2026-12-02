@@ -548,11 +548,11 @@ function accountPlugins(scene: AccountScene): Record<string, Faked> {
         return Promise.resolve(now);
       },
       stop: () => {
-        if (scene.agentStopRefused) return Promise.resolve(currentStatus());
+        const answered = currentStatus();
+        if (scene.agentStopRefused) return Promise.resolve(answered);
         scene.agentState = "stopped";
-        const now = currentStatus();
-        emit("status", now);
-        return Promise.resolve(now);
+        emit("status", currentStatus());
+        return Promise.resolve(answered);
       },
       restart: () => {
         scene.agentState = "running";

@@ -37,10 +37,19 @@ effect function launchAgent(ticket: number, joining: boolean): Resident.Event!!A
   return { type: "started", ticket, result: "Crashed", now: untimed }
 }
 
+/**
+ * Stops the agent and confirms it once the phone reports it stopped. The phone only queues a stop and answers with the
+ * status it had before taking it, then reports the change on its status feed, so a stop not yet taken is waited for
+ * there, and read once more if no report came.
+ */
 effect function haltAgent(ticket: number): Resident.Event!!Agent {
   const life = (try Agent).life
-  const stopped = life.stop() catch () => undefined
-  return { type: "halted", ticket, confirmed: stopped?.state === "stopped", now: untimed }
+  const stopped = (status: { readonly state: string }) => status.state === "stopped"
+  const answered = life.stop() catch () => undefined
+  if (answered === undefined || stopped(answered)) return { type: "halted", ticket, confirmed: answered !== undefined, now: untimed }
+  const reported = timeout(Stream.runHead(Stream.filter(Stream.merge(life.changes, Stream.fromEffect(life.status())), stopped)), "30 seconds") catch () => Option.none()
+  const settled = Option.isSome(reported) ? reported.value : life.status() catch () => undefined
+  return { type: "halted", ticket, confirmed: settled !== undefined && stopped(settled), now: untimed }
 }
 
 effect function probeAgent(check: number): Resident.Event!!Agent {
