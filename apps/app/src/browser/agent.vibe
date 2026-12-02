@@ -236,13 +236,15 @@ const siteSearched = Schema.decodeUnknownOption(Schema.Struct({ submitted: Schem
 type SiteSearchResult = "Submitted" | "Fallback" | "Changed"
 
 /** Submit the words on the first page the new tab commits. Wait for the field only while that page and tab still show. */
-effect function submittedInPage(tab: number, query: string): SiteSearchResult!!(TabHost | Pages | Tabs.Machine) {
+effect function submittedInPage(tab: number, query: string): SiteSearchResult!!(TabHost | Pages | Tabs.Machine | Shell) {
   const { session } = try TabHost
   const tabs = try Tabs.Machine
+  const shell = try Shell
   const id = idOf(tab)
+  const inFront = effect { return showing(try shell.get(), "Browser") && (try tabs.get()).selected === tab }
   let binding: BrowserPageBinding | undefined
   for (let attempt = 0; attempt < siteTries; attempt += 1) {
-    if ((try tabs.get()).selected !== tab || (binding !== undefined && !(try sync(() => session.current(binding, id))))) return "Changed"
+    if (!(try inFront) || (binding !== undefined && !(try sync(() => session.current(binding, id))))) return "Changed"
     const page = try pageOf(tab)
     if (page.phase === "Failed" || page.phase === "Stopped") return "Fallback"
     if (page.phase === "Shown") {
@@ -253,7 +255,7 @@ effect function submittedInPage(tab: number, query: string): SiteSearchResult!!(
         const answer = try Effect.orElseSucceed(hosted("searchSite", (plugin) => plugin.searchSite({ ...guard, query })), (): unknown => undefined)
         const read = Option.getOrUndefined(siteSearched(answer))
         if (read?.submitted === true) return "Submitted"
-        if ((try tabs.get()).selected !== tab || !(try sync(() => session.current(binding, id)))) return "Changed"
+        if (!(try inFront) || !(try sync(() => session.current(binding, id)))) return "Changed"
         if (read?.ready === true) return "Fallback"
       }
     }
