@@ -83,7 +83,8 @@ and Browser as a view the agent may show, by the id the phone opens it by")
 brings Reminders to the front and opens a new reminder in the default list,
 where the owner's own New reminder would open one. It never takes the place
 of an editor the owner has open on a saved reminder, and the agent is told
-whether the blank form shows.
+whether the blank form shows. When Reminders opens in its own app from the
+Ask Alpha overlay, that app confirms the handoff only when the form opens.
 
 ```quint
 pure def canOpenNew(e: Editor, listId: int): bool = not(e.open) and listId >= 1

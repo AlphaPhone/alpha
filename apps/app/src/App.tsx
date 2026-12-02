@@ -3,6 +3,7 @@ import { Alert, AppHeader, SHEET_EASE, StartupFailureScreen, StartupMark, cn, pa
 import { Effect, Stream } from "effect";
 import { type MouseEvent, type PointerEvent, type ReactNode, type SyntheticEvent, type TouchEvent, useCallback, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { useMachineSelector as useComms } from "../gen/app__phone__comms.react.ts";
+import * as ClockView from "../gen/app__clock.effect.vibe";
 import type { Comms } from "../gen/app__phone__comms.ts";
 import * as Pages from "../gen/app__settings.effect.vibe";
 import { Machine as ShellMachine } from "../gen/app__shell.effect.vibe";
@@ -19,6 +20,7 @@ import { useMachineSelector as usePage } from "../gen/app__update__page.react.ts
 import { type Page, dialogShown, editorsMounted } from "../gen/app__update__page.ts";
 import { accountSections } from "./account/sections.vibe";
 import { BrowserFrames } from "./browser/BrowserFrames.tsx";
+import { showClockTab } from "./clock/clock.vibe";
 import { OverlayControlBanner } from "./control/ControlBanner.tsx";
 import { addLayerAt } from "./home/addHome.vibe";
 import { MessagingBridge } from "./messaging/bridge.vibe";
@@ -369,6 +371,20 @@ async function handleAppViewIntent(
   detail: AlphaIntentDetail,
 ): Promise<AlphaIntentResult> {
   const payload = parseIntentPayload(detail.payloadJson);
+  if (view === "Clock" && payload.clockTab !== undefined) {
+    const selected = ClockView.parseEvent({ type: "selectTab", tab: payload.clockTab });
+    if (selected?.type === "selectTab" && await alpha.runtime.runPromise(Effect.flatMap(ClockView.Machine, (clock) => showClockTab(clock, selected.tab)))) {
+      return { switched: true, result: { view, uri: detail.uri, clockTab: selected.tab } };
+    }
+    return { switched: false, errorCode: "ClockTabUnavailable" };
+  }
+  if (view === "Reminders" && payload.reminderForm === "new") {
+    const { agentNewReminder } = await import("./reminders/agent.vibe");
+    if (await alpha.runtime.runPromise(agentNewReminder())) {
+      return { switched: true, result: { view, uri: detail.uri, reminderForm: "new" } };
+    }
+    return { switched: false, errorCode: "ReminderFormUnavailable" };
+  }
   if (view === "Notes") {
     const target = typeof payload.target === "object" && payload.target !== null
       ? (payload.target as Record<string, unknown>)
