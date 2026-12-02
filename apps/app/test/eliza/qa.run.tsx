@@ -145,21 +145,49 @@ async function quiet(heard: readonly Exchange[], ms: number) {
   }
 }
 
+/** Open the Inbox message whose row holds `subject`, and wait until its body (including any formatted frame) renders. */
+async function openSeededMail(subject: string) {
+  let row: HTMLButtonElement | undefined;
+  await vi.waitFor(async () => {
+    await drawn(() => undefined);
+    row = [...document.querySelectorAll<HTMLButtonElement>('[data-alpha-subview="inbox-list"] button')]
+      .find((button) => !button.disabled && (button.textContent ?? "").includes(subject));
+    expect(row).toBeDefined();
+  }, { timeout: 25_000, interval: 200 });
+  await drawn(() => row?.click());
+  await vi.waitFor(async () => {
+    await drawn(() => undefined);
+    const detail = document.querySelector<HTMLElement>('[data-alpha-subview="inbox-detail"]');
+    expect(detail).not.toBeNull();
+    expect(detail?.classList.contains("hidden")).toBe(false);
+    const frame = detail?.querySelector<HTMLIFrameElement>('iframe[title="Formatted email"]');
+    if (frame !== null && frame !== undefined) {
+      expect(frame.contentDocument?.body?.textContent?.trim() ?? "").not.toBe("");
+      return;
+    }
+    const paragraphs = [...(detail?.querySelectorAll("p") ?? [])].map((node) => node.textContent?.trim() ?? "").filter((text) => text !== "");
+    expect(paragraphs.length).toBeGreaterThan(0);
+  }, { timeout: 25_000, interval: 200 });
+}
+
 /** Put the owner on the view `startView` names, as the shell's own event opens it, and answer what of it could not be done. */
-async function startOn(alpha: Alpha, startView: string): Promise<string[]> {
+async function startOn(alpha: Alpha, startView: string, openMail?: string): Promise<string[]> {
   const [, view = "", detail] = /^([^(]+?)\s*(?:\((.*)\))?$/su.exec(startView.trim()) ?? [];
   const shell = () => alpha.runtime.runPromise(Effect.flatMap(Shell, (machine) => machine.get()));
-  const unmet = detail === undefined ? [] : [`the start view's "${detail}"`];
+  const openingMail = typeof openMail === "string" && openMail.trim() !== "" ? openMail.trim() : undefined;
+  const unmet = detail === undefined || openingMail !== undefined ? [] : [`the start view's "${detail}"`];
   if (view.toLowerCase() === "home" || view === "") {
     if ((await shell()).trail.length > 0) await drawn(() => alpha.runtime.runPromise(Effect.flatMap(Shell, (machine) => machine.send({ type: "goHome" }))));
     return unmet;
   }
   const event = parseEvent({ type: "openView", view: `${view.charAt(0).toUpperCase()}${view.slice(1)}` });
   if (event?.type !== "openView") return [...unmet, `the start view ${view} is no app of Alpha's`];
-  if ((await shell()).trail.at(-1) === event.view) return unmet;
-  await drawn(() => alpha.runtime.runPromise(Effect.flatMap(Shell, (machine) => machine.send(event))));
-  await within(20_000, `opening ${event.view}`, until(alpha, alpha.runtime, Shell, (state) => state.trail.at(-1) === event.view));
-  await pause(1_500);
+  if ((await shell()).trail.at(-1) !== event.view) {
+    await drawn(() => alpha.runtime.runPromise(Effect.flatMap(Shell, (machine) => machine.send(event))));
+    await within(20_000, `opening ${event.view}`, until(alpha, alpha.runtime, Shell, (state) => state.trail.at(-1) === event.view));
+    await pause(1_500);
+  }
+  if (openingMail !== undefined) await openSeededMail(openingMail);
   return unmet;
 }
 
@@ -224,7 +252,7 @@ async function say(page: Page, one: Planned, unmet: string[]) {
   const mark = heard.length;
   const cloudMark = cloudHeard.length;
   try {
-    unmet.push(...await startOn(alpha, one.startView));
+    unmet.push(...await startOn(alpha, one.startView, typeof one.setup.openMail === "string" ? one.setup.openMail : undefined));
     await within(30_000, "the composer opening", until(alpha, chat, Composer, (state) => state.slot === "Open" && state.away === "Free"));
     const previousPhoneReply = one.replySource === "phone" ? await latestPhoneReply(chat, one.prompt) : undefined;
     await write(one.prompt);
@@ -364,11 +392,16 @@ for (const cases of plan.conversations) {
     let page: Page;
     const setupUnmet: string[] = [];
     try {
-      agent = await services.agent();
+      const useGmail = cases.some((one) => one.setup.gmail === true);
+      agent = await services.agent(useGmail ? { gmail: true } : undefined);
       started.push(agent);
       const direct = agent;
+      const activeKey = agent.key ?? services.key;
+      const mailForward = activeKey.mailBroker === undefined
+        ? undefined
+        : { origin: new URL(activeKey.mailBroker.url).origin, token: activeKey.mailBroker.token };
       for (const one of cases) setupUnmet.push(...await seed(world, (route, body) => said(`${direct.origin}${route}`, { token: direct.token, body }), one.setup));
-      const { alpha } = await openOver(phoneWorld(world, { agent: forward(agent.origin, agent.token, heard), cloud: forward(services.cloud.local, services.key.token, cloudHeard) }), mounts);
+      const { alpha } = await openOver(phoneWorld(world, { agent: forward(agent.origin, agent.token, heard), cloud: forward(services.cloud.local, activeKey.token, cloudHeard, mailForward) }), mounts);
       const chat = assistant.runtime(alpha);
       await within(90_000, "Ask Alpha becoming ready", until(alpha, chat, Conversation, (state) => state.ready));
       await quiet(heard, 20_000);

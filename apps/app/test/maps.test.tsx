@@ -1044,6 +1044,56 @@ describe("Maps in a browser", () => {
     expect(await asks({ kind: "stop" })).toEqual({ failed: { code: "MAPS_DEVICE_UNAVAILABLE", message: "No guidance is running to stop." } });
   });
 
+  it('Proposes a route from Home on cold Maps start and after permission is granted without prompting Android (spec/app/maps/index.md, "Story: Let the agent help with Maps")', async () => {
+    const start = { latitude: 43.7300, longitude: 7.4200 };
+    const cafe = { provider: "eliza-cloud", providerPlaceId: harbour.id, name: harbour.name, coordinates: harbour.coordinate, categories: [] };
+    const askFrom = async (runtime: ReturnType<typeof maps.runtime>, operation: Parameters<typeof navigated>[0]) => {
+      let answer: unknown;
+      await drawn(async () => { answer = await runtime.runPromise(navigated(operation)); });
+      return answer;
+    };
+
+    // spec/app/maps/index.md, "The agent may propose a route to a place from coordinates, another place or the phone, which is put to the owner when it arrives": cold start from Home observes already-granted location before proposing the route
+    const coldWorld = { ...scene(), phone: true };
+    coldWorld.maps.allowed = "granted";
+    coldWorld.maps.precision = "precise";
+    coldWorld.maps.routes = [cloudRoute("fast", start, harbour.coordinate, 400, 3)];
+    const cold = await open(coldWorld, only("home", "view:Maps"));
+    const coldRuntime = maps.runtime(cold.alpha);
+    expect(await askFrom(coldRuntime, { kind: "start", request: { destination: cafe, travelMode: "drive" } })).toEqual({
+      status: { state: "awaiting-confirmation", placeName: "Harbour Cafe", travelMode: "drive" },
+    });
+    await until(cold.alpha, coldRuntime, Screen, (s) => s.trip.route !== 0 && s.question === "StartTrip" && s.trip.guidance === "Stopped");
+    expect((await coldRuntime.runPromise(Effect.flatMap(Screen, (screen) => screen.get()))).link.location).toEqual({ grant: "Granted", asked: false });
+    expect(coldWorld.maps.asked.at(-1)?.body).toMatchObject({ from: start, to: harbour.coordinate, mode: "drive" });
+    await cold.close();
+
+    // spec/app/maps/index.md, "What Android reports about location is taken at once; guidance without it ends": re-entering Maps from Home after Android grants location observes it without prompting
+    const laterWorld = { ...scene(), phone: true };
+    laterWorld.maps.allowed = "denied";
+    laterWorld.maps.routes = [cloudRoute("fast", start, harbour.coordinate, 400, 3)];
+    const reopened = await openMaps(laterWorld);
+    await hardware("home");
+    await until(reopened.alpha, reopened.alpha.runtime, Shell, (s) => s.trail.at(-1) !== "Maps");
+    laterWorld.maps.allowed = "granted";
+    laterWorld.maps.precision = "precise";
+    expect(await askFrom(reopened.runtime, { kind: "start", request: { destination: cafe, travelMode: "drive" } })).toEqual({
+      status: { state: "awaiting-confirmation", placeName: "Harbour Cafe", travelMode: "drive" },
+    });
+    await until(reopened.alpha, reopened.runtime, Screen, (s) => s.trip.route !== 0 && s.question === "StartTrip" && s.trip.guidance === "Stopped");
+    expect((await reopened.runtime.runPromise(Effect.flatMap(Screen, (screen) => screen.get()))).link.location.asked).toBe(false);
+    await reopened.close();
+
+    const promptWorld = { ...scene(), phone: true };
+    promptWorld.maps.allowed = "prompt";
+    const unasked = await open(promptWorld, only("home", "view:Maps"));
+    const unaskedRuntime = maps.runtime(unasked.alpha);
+    expect(await askFrom(unaskedRuntime, { kind: "start", request: { destination: cafe, travelMode: "drive" } })).toEqual({
+      status: { state: "awaiting-location", placeName: "Harbour Cafe" },
+    });
+    expect((await unaskedRuntime.runPromise(Effect.flatMap(Screen, (screen) => screen.get()))).link.location).toEqual({ grant: "Unasked", asked: false });
+  });
+
   it("A Calendar event hands Maps its place's words, and Back goes back to the event (spec/app/maps/index.md, \"Story: Come from a Calendar event\")", async () => {
     const world = scene();
     localStorage.setItem("alpha.maps.saved-places.v1", JSON.stringify({ version: 1, items: [

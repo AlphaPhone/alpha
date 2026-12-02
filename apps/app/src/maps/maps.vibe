@@ -228,7 +228,7 @@ effect function planned(ticket: number, origin: Origin, travel: Travel, place: n
   } catch () => ({ type: "answerRoute", ticket, ok: false, turns: 0, routes: 0 })
 }
 
-function allowedOf(grant: Grant): Allowed {
+export function allowedOf(grant: Grant): Allowed {
   return grant === "precise" ? "Granted" : grant === "approximate" ? "Limited" : grant === "denied" ? "Denied" : "Unasked"
 }
 
