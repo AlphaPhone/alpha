@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { createHash, createPublicKey } from "node:crypto";
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync as readdir, realpathSync, rmSync, statSync, truncateSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync as readdir, realpathSync, rmSync, statSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { verifyDeviceSource } from "@elizaos/os";
@@ -1292,9 +1292,19 @@ describe("Sign a preserving OS update (spec/release/os.md, \"Story: Sign a prese
       "META/misc_info.txt": misc, "META/ab_partitions.txt": "system\nvendor\n", "META/liblz4.so": "incremental library",
       "SYSTEM/build.prop": "ro.system.build.type=user\n", "SYSTEM/bin/[": "tool", "SYSTEM/framework/arm64/boot@app.oat": "code",
     };
-    await Effect.runPromise(admitPixelTargetFiles(zipped(directory, "pixel-user", admitted)));
+    const portable = zipped(directory, "pixel-user", admitted);
+    const contents = join(directory, "pixel-user-entries");
+    symlinkSync("[", join(contents, "SYSTEM/bin/sh"));
+    execFileSync("zip", ["-qy", portable, "SYSTEM/bin/sh"], { cwd: contents });
+    await Effect.runPromise(admitPixelTargetFiles(portable));
+    symlinkSync("misc_info.txt", join(contents, "META/linked.txt"));
+    execFileSync("zip", ["-qy", portable, "META/linked.txt"], { cwd: contents });
+    const linked = await Effect.runPromiseExit(admitPixelTargetFiles(portable));
+    expect(Exit.isFailure(linked) && Cause.squash(linked.cause)).toBeInstanceOf(ReleaseRefused);
     for (const [name, updates] of [
       ["tool", { "META/misc_info.txt": misc.replace("avb_avbtool=avbtool", "avb_avbtool=/unreviewed/avbtool") }],
+      ["ext-image-tool", { "META/misc_info.txt": `${misc}ext_mkuserimg=unsupported-image-tool\n` }],
+      ["unknown-footer-option", { "META/misc_info.txt": `${misc}avb_system_add_hashtree_footer_args=--unsupported 1\n` }],
       ["helper", { "META/misc_info.txt": `${misc}avb_boot_add_hash_footer_args=--signing_"helper" helper\n` }],
       ["extension", { "META/misc_info.txt": misc.replace("vendor/google_devices/stallion/../common", "other") }],
       ["hook", { "META/releasetools.pyc": "unreviewed" }],
