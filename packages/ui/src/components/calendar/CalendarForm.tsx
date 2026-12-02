@@ -40,8 +40,8 @@ export function CalendarFormPage({ onBack, onSave, actions, saving = false, clas
 /** The form's title, in the display face. */
 export function CalendarFormTitle({ className, ...props }: InputProps) {
   return (
-    <div className="px-6">
-      <input aria-label="Title" placeholder="Title" className={cn(focusRing, "w-full rounded-sm border-0 bg-transparent py-1.5 font-display text-display-sm font-light text-foreground placeholder:text-muted-foreground", className)} {...props} />
+    <div className="px-4">
+      <input aria-label="Title" placeholder="Title" className={cn(focusRing, "w-full rounded-sm border-0 bg-transparent px-2 py-1.5 font-display text-display-sm font-light text-foreground placeholder:text-muted-foreground", className)} {...props} />
     </div>
   );
 }

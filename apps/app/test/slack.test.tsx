@@ -89,6 +89,20 @@ describe('Slack (spec/app/slack/index.md, "Story: Connect a Slack workspace from
     await vi.waitFor(() => expect(shownText()).toContain("Can you review the mockups?"));
     expect(shownText()).toContain("Specs (https://alpha.phone/specs) & ping @here");
     expect(world.slack.marked).toEqual(["C1@1700000002.000100"]);
+    const slackScroller = document.querySelector<HTMLElement>('[role="region"][aria-label="#design messages"]');
+    expect(slackScroller).not.toBeNull();
+    if (slackScroller) {
+      Object.defineProperty(slackScroller, "scrollHeight", { configurable: true, value: 1000 });
+      Object.defineProperty(slackScroller, "clientHeight", { configurable: true, value: 400 });
+      slackScroller.scrollTop = 0;
+      await drawn(() => slackScroller.dispatchEvent(new Event("scroll")));
+      expect(slackScroller.getAttribute("data-away-from-bottom")).toBe("true");
+      await press("Jump to latest");
+      await drawn(() => slackScroller.dispatchEvent(new Event("scrollend")));
+      await vi.waitFor(() => expect(slackScroller.scrollTop).toBe(1000));
+      expect(slackScroller.getAttribute("data-away-from-bottom")).toBeNull();
+      expect(document.activeElement).toBe(slackScroller);
+    }
     const muted = () => world.slack.conversations.get("T1")?.find((one) => one.id === "C1")?.muted;
     await choose("Conversation options", "Mute conversation");
     await vi.waitFor(() => expect(muted()).toBe(true));
@@ -118,18 +132,24 @@ describe('Slack (spec/app/slack/index.md, "Story: Connect a Slack workspace from
     await press("Back to channel");
     await press("Back to conversations");
 
-    world.slack.drafts = [{ id: "d1", accountId: "T1", teamName: "Acme", channel: "D1", destination: "Ana Lima", text: "On my way", revision: 1, phase: "open" }];
+    const headsUp = "Heads up <!here>, see <https://alpha.phone/specs|Specs>";
+    const onMyWay = "On my way <!here>, see <https://alpha.phone/specs|Specs>";
+    world.slack.drafts = [
+      { id: "d1", accountId: "T1", teamName: "Acme", channel: "D1", destination: "Ana Lima", text: onMyWay, revision: 1, phase: "open" },
+      { id: "d2", accountId: "T1", teamName: "Acme", channel: "C1", destination: "#design", text: headsUp, revision: 1, phase: "open" },
+    ];
     slackChanged(world.slack, { kind: "draft", accountId: "T1" });
     await drawn(() => firstActivity.resolve());
-    await vi.waitFor(() => expect(shownText()).toContain("On my way"));
-    await fill("Message to Acme · Ana Lima", "On my way, 5 min");
+    const draftEditor = () => document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message to Acme · Ana Lima"]');
+    await vi.waitFor(() => expect(draftEditor()?.value).toBe(onMyWay));
+    const editedDraft = "On my way soon <!here>, see <https://alpha.phone/specs|Specs>";
+    await fill("Message to Acme · Ana Lima", editedDraft);
     await press("Send");
     await vi.waitFor(() => expect(world.slack.drafts[0]?.phase).toBe("sent"));
-    expect(world.slack.posted.at(-1)).toEqual({ channel: "D1", text: "On my way, 5 min" });
-    const headsUp = "Heads up <!here>, see <https://alpha.phone/specs|Specs>";
-    world.slack.drafts = [...world.slack.drafts, { id: "d2", accountId: "T1", teamName: "Acme", channel: "C1", destination: "#design", text: headsUp, revision: 1, phase: "open" }];
-    slackChanged(world.slack, { kind: "draft", accountId: "T1" });
-    await vi.waitFor(() => expect(shownText()).toContain("Heads up @here"));
+    expect(world.slack.posted.at(-1)).toEqual({ channel: "D1", text: editedDraft });
+    await vi.waitFor(() => expect(document.querySelector('textarea[aria-label="Message to Acme · Ana Lima"]')).toBeNull());
+    const uneditedDraft = document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message to Acme · #design"]');
+    expect(uneditedDraft?.value).toBe(headsUp);
     await press("Send");
     await vi.waitFor(() => expect(world.slack.drafts.find((one) => one.id === "d2")?.phase).toBe("sent"));
     expect(world.slack.posted.at(-1)).toEqual({ channel: "C1", text: headsUp });
