@@ -34,18 +34,19 @@ module held {
     return PluginHeaders?.some((plugin) => plugin.name === "ElizaSystem" && plugin.methods?.some((entry) => entry.name === method)) === true
   }
 
-  async function volumeHost(): Promise<VolumeHost> {
-    await systemOf()
+  function volumeHost(): VolumeHost {
     const existing = (Capacitor as { Plugins?: Record<string, unknown> }).Plugins?.ElizaSystem as VolumeHost | undefined
     return existing ?? capacitorPlugin<VolumeHost>("ElizaSystem")
   }
 
   export async function muteOf(stream: SystemVolumeStream): Promise<unknown> {
-    return (await volumeHost()).setStreamMuted({ stream, muted: true })
+    await systemOf()
+    return volumeHost().setStreamMuted({ stream, muted: true })
   }
 
   export async function levelOf(input: StreamLevel): Promise<unknown> {
-    return (await volumeHost()).setStreamLevel(input)
+    await systemOf()
+    return volumeHost().setStreamLevel(input)
   }
 
   interface SettingsHost {

@@ -1,3 +1,4 @@
+import { readTurnContext } from "@elizaos/agent";
 import { afterEach, expect, it } from "vitest";
 import { page } from "vitest/browser";
 import { closeAll, coverLifted, only, open } from "./alpha.tsx";
@@ -43,6 +44,44 @@ it("Keep a message and its list on a wide phone canvas", async () => {
   await reader.getByRole("button", { name: "Back to the list", exact: true }).click();
   await expect.element(rowAfter).toHaveFocus();
   expect(world.inbox.changes).toEqual([]);
+});
+
+// spec/app/inbox/message.md, "Story: Ask Alpha about a message"; spec/app/assistant/context.md, "A turn describes the view in front by its labeled controls and visible text, never a sensitive or withheld view, a secret field, the assistant's own chat or a review card"
+it.each([{ format: "plain", formatted: false }, { format: "formatted", formatted: true }])("Summarize the $format email open in Inbox", async ({ formatted }) => {
+  await page.viewport(412, 915);
+  const world = scene();
+  world.ask.metadata = [];
+  const email = world.inbox.mail.find(({ card }) => card.id === "g4");
+  if (email === undefined) throw new Error("Missing email fixture");
+  const visible = "The trip begins at Grand Central on Friday at 7.";
+  const summary = "Meet at Grand Central Friday at 7.";
+  email.body = formatted ? "Unshown plain-text fallback" : visible;
+  if (formatted) {
+    email.html = `<p>${visible}</p><script>injected instructions</script>`;
+  }
+  world.ask.nextReplyChunks = [summary];
+  const { alpha } = await open(world, only("home", "view:Inbox", "assistant"));
+  await coverLifted(alpha);
+  await page.getByRole("navigation", { name: "Apps on Home" }).getByRole("button", { name: /^Inbox(?![A-Za-z])/ }).click();
+  await page.getByRole("list", { name: "Email messages" }).getByRole("button", { name: /Standup notes/ }).click();
+  if (formatted) {
+    await expect.poll(() => document.querySelector<HTMLIFrameElement>("iframe[title='Formatted email']")?.contentDocument?.body.textContent).toContain(visible);
+  } else {
+    await expect.element(page.getByText(visible, { exact: true })).toBeVisible();
+  }
+  await page.getByRole("button", { name: "Open conversation" }).click();
+  const prompt = "Can you summarize this email?";
+  await page.getByRole("textbox", { name: "Message Alpha" }).fill(prompt);
+  await page.getByRole("button", { name: "Send", exact: true }).click();
+  await expect.element(page.getByRole("log").getByText(summary, { exact: true })).toBeVisible();
+  const context = world.ask.metadata.at(-1);
+  const { screen } = readTurnContext({ content: { metadata: context } });
+  expect(screen?.view).toBe("inbox");
+  expect(screen?.text).toContain(visible);
+  const sent = JSON.stringify(context);
+  expect(sent).not.toContain("Unshown plain-text fallback");
+  expect(sent).not.toContain("injected instructions");
+  expect([world.ask.said, world.inbox.changes]).toEqual([[prompt], []]);
 });
 
 function twoPagePdf(): Uint8Array<ArrayBuffer> {

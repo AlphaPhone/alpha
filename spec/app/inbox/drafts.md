@@ -110,8 +110,10 @@ begins the same way, at once and with no tap, while Inbox can take a new
 draft: the composer comes to the front holding only what the owner gave,
 any or none of recipients, subject and text. A person the owner named in
 place of an address is looked up in the phone's contacts and joins the To
-line only when they hold exactly one email address for that name; the card
-under the reply names anyone left out. Where Inbox cannot take a draft
+line only when the phone returns one exact matching contact with one
+usable email address. The card under the reply names anyone left out.
+A lookup that returns after the owner left the view or changed accounts
+opens nothing. Where Inbox cannot take a draft
 (signed out, Gmail not connected, another draft open), nothing opens and
 the card says why and offers Inbox. Nothing is sent either way.
 

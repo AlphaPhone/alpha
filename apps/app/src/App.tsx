@@ -386,16 +386,46 @@ async function handleAppViewIntent(
       };
     }
   }
-  if (view === "Browser") {
-    const url = typeof payload.url === "string" ? payload.url : undefined;
-    if (url !== undefined && url.length > 0) {
+  if (view === "Browser" && Object.hasOwn(payload, "url")) {
+    if (payload.view !== view || typeof payload.url !== "string" || payload.url.length === 0) {
+      return { switched: false, errorCode: "IntentFailed" };
+    }
+    const url = payload.url;
+    if (payload.action === "browser_open" && typeof payload.atOnce === "boolean") {
+      const [{ default: browser }, { openAgentPage }] = await Promise.all([
+        import("./browser/index.tsx"),
+        import("./browser/agent.vibe"),
+      ]);
+      const accepted = await browser.runtime(alpha).runPromise(openAgentPage({
+        operation: { type: "browser_navigate", url },
+        atOnce: payload.atOnce,
+        current: Effect.succeed(true),
+      }));
+      return { switched: accepted, result: { view, uri: detail.uri, opened: accepted && payload.atOnce } };
+    }
+    if (payload.action === "open_link" && payload.from === "Inbox") {
       const [{ default: browser }, { openMessageLink }] = await Promise.all([
         import("./browser/index.tsx"),
         import("./browser/browser.vibe"),
       ]);
       const opened = await browser.runtime(alpha).runPromise(openMessageLink(url, "Ask Alpha"));
-      return { switched: true, result: { view, uri: detail.uri, opened } };
+      return { switched: opened, result: { view, uri: detail.uri, opened } };
     }
+    return { switched: false, errorCode: "IntentFailed" };
+  }
+  if (view === "Photos" && Object.hasOwn(payload, "photoTab")) {
+    const photoTab = payload.photoTab;
+    if (payload.view !== view || detail.claimId.length === 0 || typeof photoTab !== "string") {
+      return { switched: false, errorCode: "IntentFailed" };
+    }
+    const [{ default: photos }, { photosTabs, showTab }] = await Promise.all([
+      import("./photos/index.tsx"),
+      import("./photos/tabs.vibe"),
+    ]);
+    const tab = photosTabs.get(photoTab);
+    if (tab === undefined) return { switched: false, errorCode: "IntentFailed" };
+    const switched = await photos.runtime(alpha).runPromise(showTab(tab));
+    return { switched, result: { view, uri: detail.uri, ...(switched ? { photoTab } : {}) } };
   }
   if (view === "Settings") {
     const accountView = typeof payload.accountView === "string" ? payload.accountView : undefined;
@@ -425,9 +455,10 @@ function AppSurface({ alpha, view }: { readonly alpha: Alpha; readonly view: Vie
   const canGoBack = hasStepBack || (state !== undefined && cause === undefined && (state.trail.length > 1 || state.assistant !== "Bar"));
   const appRef = useCallback((node: HTMLElement | null) => {
     if (!node) return;
-    void send({ type: "openView", view });
+    const entered = send({ type: "openView", view });
     const stopChrome = watchChrome(node, (event) => { void alpha.runtime.runPromise(measureChrome(event)); });
     const stopApp = watchAppSurface(view, async (detail) => {
+      await entered;
       node.ownerDocument.defaultView?.dispatchEvent(new CustomEvent("alpha-view-intent", { detail }));
       return handleAppViewIntent(alpha, view, detail);
     });

@@ -6,13 +6,16 @@ import { afterAll, expect, it, vi } from "vitest";
 import { Machine as Conversation } from "../../gen/app__assistant.effect.vibe";
 import { Machine as Chats } from "../../gen/app__assistant__chats.effect.vibe";
 import { Machine as Composer } from "../../gen/app__assistant__composer.effect.vibe";
+import { Machine as Tabs } from "../../gen/app__browser.effect.vibe";
 import { Machine as Shell, parseEvent } from "../../gen/app__shell.effect.vibe";
 import { mounts } from "../../src/areas.ts";
 import assistant from "../../src/assistant/index.tsx";
 import { type MediaCard, MediaReview } from "../../src/assistant/media-review.vibe";
 import { Talk } from "../../src/assistant/talk.vibe";
+import { idOf } from "../../src/browser/browser.vibe";
+import browser from "../../src/browser/index.tsx";
 import type { Alpha } from "../../src/runtime/area.tsx";
-import { button, closeAll, drawn, heard as named, openOver, press, typeInto, underAct, until } from "../alpha.tsx";
+import { button, closeAll, drawn, heard as named, layOutNativePage, openOver, press, typeInto, underAct, until } from "../alpha.tsx";
 import type { Scene } from "../fakes/scene.ts";
 import { type Exchange, forward } from "./forward.ts";
 import { seed, seededWorld, unmetOf } from "./qa/fixture.ts";
@@ -192,6 +195,17 @@ async function latestPhoneReply(chat: Chat, prompt: string) {
 
 interface Page { readonly alpha: Alpha; readonly chat: Chat; readonly world: Scene; readonly agent: StartedAgent; readonly heard: Exchange[]; readonly cloudHeard: Exchange[] }
 
+/** The owner-visible Browser tab count and committed addresses, including which address is in front. */
+async function browserOf({ alpha, world }: Page) {
+  const { open, selected } = await browser.runtime(alpha).runPromise(Effect.flatMap(Tabs, (tabs) => tabs.get()));
+  const committed = (tab: number) => {
+    const native = world.browser.tabs.get(idOf(tab));
+    return native?.committed ? native.history[native.at] ?? null : null;
+  };
+  const pages = open.map(committed);
+  return { tabs: open.length, front: committed(selected), pages };
+}
+
 /** Say `one` to Ask Alpha as a typed turn on `page`, approve what it leaves for review, and record what was seen. */
 async function say(page: Page, one: Planned, unmet: string[]) {
   const { alpha, chat, world, agent, heard, cloudHeard } = page;
@@ -258,6 +272,7 @@ async function say(page: Page, one: Planned, unmet: string[]) {
   const proposed = exchanges.filter((exchange) => exchange.path.startsWith("/api/client-devices/proposals")).flatMap((exchange) => operationTypes(answeredJson(exchange)));
   const after = { phone: phoneOf(world), agent: await agentOf(agent) };
   const front = shell.trail.at(-1) ?? "Home";
+  const browserState = front === "Browser" && one.id.startsWith("browser.") ? await browserOf(page) : undefined;
   const observed = {
     views: [...new Set([front, ...drawnNow.tabs, ...drawnNow.headings])],
     operations: [...new Set([...operationTypes(turn?.actions ?? []), ...proposed, ...operations])],
@@ -270,6 +285,7 @@ async function say(page: Page, one: Planned, unmet: string[]) {
     unapproved,
     state: {
       screen: { view: front, trail: shell.trail, assistant: shell.assistant, ...drawnNow },
+      ...(browserState === undefined ? {} : { browser: browserState }),
       phone: changes(before.phone, after.phone),
       agent: changes(before.agent, after.agent),
     },
@@ -325,6 +341,7 @@ for (const cases of plan.conversations) {
   const [first] = cases;
   if (first === undefined) continue;
   it(cases.map((one) => one.id).join(" > "), async () => {
+    if (cases.some((one) => one.id.startsWith("browser."))) layOutNativePage(new DOMRect(0, 64, 412, 700));
     const world = seededWorld();
     const heard: Exchange[] = [];
     const cloudHeard: Exchange[] = [];

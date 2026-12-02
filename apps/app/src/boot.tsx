@@ -221,9 +221,9 @@ function crossAreaLayers(getAlpha: () => Alpha) {
     }).pipe(Effect.orElseSucceed(() => false)),
   });
   const photosTabs = Layer.succeed(PhotosTabs, {
-    show: (tab) => Effect.tryPromise(async () => {
+    show: (tab, current) => Effect.tryPromise(async (signal) => {
       const [{ default: photos }, { showTab }] = await Promise.all([import("./photos/index.tsx"), import("./photos/tabs.vibe")]);
-      return photos.runtime(getAlpha()).runPromise(showTab(tab));
+      return photos.runtime(getAlpha()).runPromise(showTab(tab, current), { signal });
     }).pipe(Effect.orElseSucceed(() => false)),
   });
   const accountSections = Layer.succeed(AccountSections, {
@@ -241,7 +241,7 @@ function crossAreaLayers(getAlpha: () => Alpha) {
           url: page.operation.url,
           atOnce: page.atOnce,
         });
-        return openAppViaOverlay("alpha://browser/open", undefined, payload);
+        return Effect.flatMap(current, (latest) => latest ? openAppViaOverlay("alpha://browser/open", undefined, payload) : Effect.succeed(false));
       }
       return Effect.tryPromise(async () => {
         const [{ default: browser }, { openAgentPage }] = await Promise.all([import("./browser/index.tsx"), import("./browser/agent.vibe")]);
