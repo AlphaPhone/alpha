@@ -550,6 +550,7 @@ it(`Open and close Cloud sign-in without leaving Inbox, with the AI kept on the 
   await drawn(() => button("Sign in")?.focus());
   await press("Sign in");
   await ready();
+  await vi.waitFor(() => expect(document.querySelector("[data-alpha-assistant-host]")?.hasAttribute("inert")).toBe(true));
   await pressOnTop("Back");
   await until(alpha, alpha.runtime, Layers.Machine, (s) => !Layers.listed(s, "account"));
   await vi.waitFor(() => expect(document.activeElement).toBe(button("Sign in")));
