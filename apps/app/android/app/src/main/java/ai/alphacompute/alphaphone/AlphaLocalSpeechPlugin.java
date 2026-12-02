@@ -35,6 +35,7 @@ public class AlphaLocalSpeechPlugin extends LocalSpeechBridgePlugin {
  private static final int TRANSCRIPT_LIMIT = 8_000;
  private final PasswordSurfaces.Listener secretSurface = visible -> {
   if (visible) {
+   keepScreenOn(false);
    stopVoicemailRead();
    retireSpeechAuthority();
   }
@@ -95,7 +96,7 @@ public class AlphaLocalSpeechPlugin extends LocalSpeechBridgePlugin {
  void onOverlayDestroy() { handleOnDestroy(); }
 
  @Override @PluginMethod public void holdSpeechEngine(PluginCall call) {
-  keepScreenOn(true);
+  if (!destroyed() && !PasswordSurfaces.visible()) keepScreenOn(true);
   super.holdSpeechEngine(call);
  }
 
@@ -243,11 +244,13 @@ public class AlphaLocalSpeechPlugin extends LocalSpeechBridgePlugin {
  }
 
  @Override protected void handleOnPause() {
+  keepScreenOn(false);
   stopVoicemailRead();
   super.handleOnPause();
  }
 
  @Override protected void handleOnDestroy() {
+  keepScreenOn(false);
   PasswordSurfaces.removeListener(secretSurface);
   if (speechOwner != null) speechOwner.close();
   stopVoicemailRead();

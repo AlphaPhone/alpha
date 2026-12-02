@@ -4,7 +4,7 @@ import { TurnController, type ConversationRecord, type TurnContext, type TurnRes
 import { Machine as Conversation, canLeave, type Context as Screen } from "../../gen/app__assistant.effect.vibe"
 import { Machine as Chats } from "../../gen/app__assistant__chats.effect.vibe"
 import { sendsOpenDocument } from "../../gen/app__assistant__context.effect.vibe"
-import { cueBoundMs, replyWaitMs, type Cue } from "../../gen/app__assistant__reply.effect.vibe"
+import { cueBoundMs, cutOffOf as replyCutOffOf, replyWaitMs, type Cue, type CutOff, type Failure, type Fix } from "../../gen/app__assistant__reply.effect.vibe"
 import { Machine as Phone, clear, liveCall } from "../../gen/app__phone.effect.vibe"
 import * as Shell from "../../gen/app__shell.effect.vibe"
 import * as Layers from "../../gen/app__shell__layers.effect.vibe"
@@ -575,6 +575,38 @@ interface VoicePost {
 
 type VoiceCompletion = Extract<Voice.Event, { type: "replyEnds" | "refusedForFunds" }>
 
+const spokenFailures: Readonly<Record<string, Failure>> = {
+  credential_invalid: "CredentialInvalid",
+  insufficient_credits: "InsufficientCredits",
+  limit_reached: "LimitReached",
+  rate_limited: "LimitReached",
+  provider_issue: "ProviderIssue",
+  timeout: "TimedOut",
+  missing_capability: "MissingCapability",
+  no_provider: "NoProvider",
+}
+
+/** The live failure card for a spoken turn whose reply did not finish, or undefined when it succeeded or was stopped by the owner. */
+function spokenTurnFailure(result: TurnResult | undefined): {
+  readonly kind: Failure
+  readonly fix: Fix
+  readonly waitMs: number
+  readonly cutOff: CutOff
+  readonly messageId?: string
+} | undefined {
+  if (result?.kind === "StoppedByOwner") return undefined
+  if (result?.kind === "Replied" && result.reply.failureKind === undefined) return undefined
+  const reply = result?.kind === "Replied" || result?.kind === "AgentFailed" ? result.reply : undefined
+  const rawKind = reply?.failureKind ?? (result?.kind === "AgentFailed" ? result.code : undefined)
+  const kind = (rawKind !== undefined ? spokenFailures[rawKind] : undefined) ?? "OtherFailure"
+  const planAction = reply?.planAction
+  const fix: Fix = planAction === "sign-in" ? "SignInFix" : planAction === "funding" ? "FundingFix" : "NoFix"
+  const waitMs = typeof reply?.retryAfterMs === "number" ? reply.retryAfterMs : -1
+  const cutOff = replyCutOffOf(true, 0, 0, reply?.cutOffEffect === "applied")
+  const messageId = reply?.messageId
+  return { kind, fix, waitMs, cutOff, ...(messageId === undefined || messageId === "" ? {} : { messageId }) }
+}
+
 /** Voice ending for spent funds, leaving the conversation showing its one fixed line for it, once, with Ask Alpha raised to show it. */
 effect function stopForFunds(session: number, turn: number, messageId?: string): Extract<Voice.Event, { type: "refusedForFunds" }>!!(Voice.Machine | Shell.Machine) {
   const chat = Option.getOrUndefined(try Effect.serviceOption(Talk))?.board
@@ -680,6 +712,29 @@ function voiceTurnOutput({ session, turn, queue, memory }: VoiceOutput) {
   }
 }
 
+/** Settle a spoken turn's stored reply (or user message on agent failure), surface any live failure card, and retire the interim bubble. */
+effect function settleSpokenOutcome(
+  lease: SpokenChatLease,
+  result: TurnResult | undefined,
+  spoken: string,
+  streamed: boolean,
+  chat: { readonly change: (patch: { readonly failure?: ReturnType<typeof spokenTurnFailure> }) => void } | undefined,
+  memory: VoiceMemory,
+): void!! {
+  if (result?.kind === "Replied") {
+    try lease.settle(result, spoken, !streamed)
+  } else if (result?.kind === "AgentFailed" && result.reply?.userMessageId !== undefined && result.reply.userMessageId !== "") {
+    try lease.settle({
+      kind: "Replied",
+      clientMessageId: result.clientMessageId,
+      reply: { ...result.reply, messageId: "", text: "", actionResults: [], failureKind: result.reply.failureKind ?? result.code ?? "other_failure" },
+    }, spoken, !streamed)
+  }
+  const failedTurn = spokenTurnFailure(result)
+  if (failedTurn !== undefined && chat !== undefined) chat.change({ failure: failedTurn })
+  memory.retireSaid(lease.session, lease.turn)
+}
+
 effect function postVoiceTurn({ session, turn, queue, lease, spoken }: VoicePost): (VoiceCompletion | undefined)!!(Agent | VoiceWords | Voice.Machine | Shell.Machine) {
   const { runtime } = try Agent
   const { memory } = try VoiceWords
@@ -782,13 +837,13 @@ effect function postVoiceTurn({ session, turn, queue, lease, spoken }: VoicePost
   const enrolled = review === undefined ? undefined : try review.session()
   const target = review === undefined || enrolled === undefined ? undefined : try review.messageTarget()
   const voicemail = review === undefined || enrolled === undefined ? undefined : try review.voicemailTarget()
-  const currentRequest = effect {
+  const sameTurn = effect {
     return (try lease.current)
-      && controller.conversation?.id === record.id && controller.conversation?.roomId === record.roomId
       && Voice.canSentence(try voice.get(), session, turn)
       && (views === undefined || (try views.current()) === asked)
       && (chats === undefined || (try chats.get()).chosen === shownChat)
   }
+  const currentRequest = effect { return (try sameTurn) && controller.conversation?.id === record.id && controller.conversation?.roomId === record.roomId }
   const stillTalking = effect {
     if (conversation === undefined || chats === undefined || shownChat === undefined || views === undefined) return false
     const now = try conversation.get()
@@ -829,13 +884,12 @@ effect function postVoiceTurn({ session, turn, queue, lease, spoken }: VoicePost
     if (controller.pending) try stopActive()
     else settled = true
   })
-  if (!(try currentRequest)) return try refusedAt("ReplyStale")
+  if (!(result?.kind === "ConversationLost" ? (try sameTurn) && controller.conversation === null : try currentRequest)) return try refusedAt("ReplyStale")
   if (isCloudFundsRefusal(result)) {
     memory.lastReply = ""
     return try stopForFunds(session, turn, result?.kind === "AgentFailed" ? result.reply?.messageId : undefined)
   }
-  if (result?.kind === "Replied") try lease.settle(result, spoken, !streamed)
-  memory.retireSaid(session, turn)
+  try settleSpokenOutcome(lease, result, spoken, streamed, chat, memory)
   let filesReport: string | undefined
   let filesRan = false
   if (output.usedDirect && direct !== undefined && review !== undefined && output.awaitingFiles && streamed
@@ -1109,6 +1163,7 @@ function carryVoice(fx: Voice.Effect): Job<Voice.Event, Agent | Device | Layers.
         return memory.playbackEpoch === epoch && Voice.canSentencePlayed(try voice.get(), session, turn)
       }
       let heard: SpokenCue | undefined
+      let finishPlayback: (() => void!!) | undefined
       try Semaphore.withPermit(memory.playLock, effect {
         if (!(try current)) return
         try bridge.awaitSpeechOutputWarmup(session)
@@ -1141,12 +1196,15 @@ function carryVoice(fx: Voice.Effect): Job<Voice.Event, Agent | Device | Layers.
           }
           if (!(try current)) return
         }
-        bridge.playSentence(session, turn, piece.text, append) catch effect (failure) => {
+        const completion = bridge.playSentence(session, turn, piece.text, append) catch effect (failure) => {
           try noteTalkTurn("PlaybackFailed", session, turn, failureName(failure))
+          return undefined
         }
+        finishPlayback = completion
       })
       const playing = heard
       if (playing !== undefined) try Effect.promise(() => playing.ended)
+      if (finishPlayback !== undefined) try finishPlayback()
       return { type: "sentencePlayed", session, turn }
     }, { type: "sentencePlayed", session, turn });
     when { tag: "Hush", let turn }: run("hush", effect {
