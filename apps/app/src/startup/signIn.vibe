@@ -364,23 +364,11 @@ function signInActions(flow: SignInFlow) {
 
   const back = () => effect {
     const model = try flow.signIn.get()
-    if (!(try flow.active()) || model.work !== "Resting" || !(try flow.foreground)) return false
-    if (model.step === "Browser") {
-      return try flow.exclusive(effect {
-        const current = try flow.signIn.get()
-        if (current.step !== "Browser" || current.work !== "Resting" || current.tab.number !== model.tab.number) return false
-        const cancelling = try flow.move({ type: "cancel" })
-        if (Option.isNone(cancelling)) return false
-        const attempt = flow.getAttempt()
-        if (attempt !== undefined) {
-          try ignore(tryPromise(() => signInAccounts().cancel({ attempt })))
-          flow.setAttempt(undefined)
-        }
-        return Option.isSome(try flow.move({ type: "cancelled", ticket: cancelling.value.state.ticket }))
-      })
-    }
     const attempt = flow.getAttempt()
-    if ((model.step !== "Code" && model.step !== "Second") || attempt === undefined) return false
+    if (
+      !(try flow.active()) || (model.step !== "Code" && model.step !== "Second") || model.work !== "Resting"
+      || attempt === undefined || !(try flow.foreground)
+    ) return false
     return try flow.exclusive(effect {
       if ((try flow.signIn.get()).ticket !== model.ticket || flow.getAttempt() !== attempt) return false
       const cancelled = tryPromise(() => signInAccounts().cancel({ attempt })) catch () => false

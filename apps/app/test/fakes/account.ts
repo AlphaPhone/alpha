@@ -387,6 +387,7 @@ function accountPlugins(scene: AccountScene): Record<string, Faked> {
       ? { signedIn: true, userId: scene.userId, organizationId: scene.organizationId, credentialId: scene.credentialId, keyExpiresAt: scene.keyExpiresAt }
       : { signedIn: false };
     const startCode = (reauth = false) => {
+      if (googleStarts.length > 0) return Promise.reject(rejection("busy"));
       requestCounter += 1;
       attemptCounter += 1;
       activeAttempts.set(attemptCounter, { secondFactorPending: false, reauth });
@@ -412,7 +413,9 @@ function accountPlugins(scene: AccountScene): Record<string, Faked> {
         }
         return startCode();
       },
-      startGoogle: () => (scene.googleStartFails ? Promise.reject(rejection("browser-unavailable")) : new Promise((answer) => googleStarts.push(answer))),
+      startGoogle: () => (googleStarts.length > 0 ? Promise.reject(rejection("busy"))
+        : scene.googleStartFails ? Promise.reject(rejection("browser-unavailable"))
+        : new Promise((answer) => googleStarts.push(answer))),
       upgradeMailLease: () => Promise.resolve({ request: ++requestCounter, attempt: ++attemptCounter, verdict: "account-confirmed" }),
       cancelMailLeaseUpgrade: () => Promise.resolve({ cancelled: true }),
       reauthenticate: (options) => {

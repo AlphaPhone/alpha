@@ -357,9 +357,4 @@ public final class AlphaCoreSignInHost {
             handleOnResume();
         }
     }
-
-    /** Reports whether the lazy headless sign-in plugin has been instantiated (for tests). */
-    boolean hasLoadedPluginForTest() {
-        return this.plugin != null;
-    }
 }
