@@ -1231,45 +1231,124 @@ public class AlphaBrowserPlugin extends Plugin {
   if(!current.getAsBoolean()){call.reject("Load a visible HTTPS page before reading");return;}
   if(question)reading.reviewQuestion(call,tab.id,tab.web,tab.readingWorld,current);else reading.review(call,tab.id,tab.web,tab.readingWorld,current);
  }); }
+ /** Isolated-world read surface used by {@link #pageContext}, wrapping {@link BrowserReadingWorld}. */
+ interface PageWorld {
+  boolean available();
+  boolean ready();
+  void evaluate(String script, java.util.function.Consumer<String> result, Runnable failure);
+  static PageWorld of(BrowserReadingWorld world) {
+   if (world == null) return null;
+   return new PageWorld() {
+    @Override public boolean available() { return world.available(); }
+    @Override public boolean ready() { return world.ready(); }
+    @Override public void evaluate(String script, java.util.function.Consumer<String> result, Runnable failure) { world.evaluate(script, result, failure); }
+   };
+  }
+ }
  /**
   * The open page for one chat turn, without a review: the owner turns this off under Settings,
   * Privacy, Browser page for Alpha, and the renderer asks only while that is on. Only the tab
   * Browser presents, with the committed HTTPS page the renderer observed; never a private tab.
-  * A sensitive address, a page without an isolated world, a slow read or a malformed result
-  * resolves as withheld, with the address (origin only for a sensitive one) and title only.
+  * A sensitive address, a page without an isolated world, a slow read, an empty capture after
+  * retrying within the deadline or a malformed result resolves as withheld, with the address
+  * (origin only for a sensitive one) and title only.
   */
- @PluginMethod public void pageContext(PluginCall call) { onUi(call,()->{
-  Tab tab=tabs.get(call.getString("id"));String owner=session,url=call.getString("url"),navigation=call.getString("navigation");
-  java.util.function.BooleanSupplier current=()->!destroyed&&!paused&&Objects.equals(owner,session)&&Objects.equals(session,call.getString("session"))&&tab!=null&&tabs.get(tab.id)==tab&&!tab.dead&&Objects.equals(presentedId,tab.id)&&tab.committed&&!tab.loading&&tab.error.isEmpty()&&Objects.equals(url,tab.url)&&Objects.equals(url,tab.web.getUrl())&&Objects.equals(navigation,String.valueOf(tab.navigation));
-  if(!current.getAsBoolean()){call.reject("Browser page changed","page-changed");return;}
-  if(tab.priv){call.reject("Private tabs are never shared","private-tab");return;}
-  String address=AlphaPageContext.address(url),title=AlphaPageContext.title(tab.web.getTitle());
-  if(address==null){call.reject("Only public HTTPS pages are shared","not-public");return;}
-  java.util.function.Consumer<String> withheld=reason->{JSObject out=new JSObject();out.put("url",AlphaPageContext.SENSITIVE_PAGE.equals(reason)?AlphaPageContext.origin(url):address);out.put("title",title);out.put("withheld",reason);call.resolve(out);};
-  if(BrowserPageReading.sensitiveUrl(url)){withheld.accept(AlphaPageContext.SENSITIVE_PAGE);return;}
-  BrowserReadingWorld world=tab.readingWorld;
-  if(world==null||!world.available()||!world.ready()){withheld.accept(AlphaPageContext.UNREADABLE);return;}
-  final boolean[] answered={false};
-  final Runnable[] timeoutRef=new Runnable[1];
-  Runnable unreadable=()->{
-   if(answered[0])return;
-   answered[0]=true;
-   if(timeoutRef[0]!=null)navigationHandler.removeCallbacks(timeoutRef[0]);
+ @PluginMethod public void pageContext(PluginCall call) {
+  onUi(call, () -> {
+   Tab tab = tabs.get(call.getString("id"));
+   readPageContext(call, tab == null ? null : PageWorld.of(tab.readingWorld));
+  });
+ }
+ void readPageContext(PluginCall call, PageWorld world) {
+  Tab tab = tabs.get(call.getString("id"));
+  String owner = session, url = call.getString("url"), navigation = call.getString("navigation");
+  java.util.function.BooleanSupplier current = () -> !destroyed && !paused
+   && Objects.equals(owner, session) && Objects.equals(session, call.getString("session"))
+   && tab != null && tabs.get(tab.id) == tab && !tab.dead
+   && Objects.equals(presentedId, tab.id)
+   && tab.committed && !tab.loading && tab.error.isEmpty()
+   && Objects.equals(url, tab.url) && Objects.equals(url, tab.web.getUrl())
+   && Objects.equals(navigation, String.valueOf(tab.navigation));
+  if (!current.getAsBoolean()) { call.reject("Browser page changed", "page-changed"); return; }
+  if (tab.priv) { call.reject("Private tabs are never shared", "private-tab"); return; }
+  String address = AlphaPageContext.address(url), initialTitle = AlphaPageContext.title(tab.web.getTitle());
+  if (address == null) { call.reject("Only public HTTPS pages are shared", "not-public"); return; }
+  java.util.function.Supplier<String> currentTitle = () -> {
+   String live = tab.dead ? "" : AlphaPageContext.title(tab.web.getTitle());
+   return live.isEmpty() ? initialTitle : live;
+  };
+  java.util.function.Consumer<String> withheld = reason -> {
+   JSObject out = new JSObject();
+   out.put("url", AlphaPageContext.SENSITIVE_PAGE.equals(reason) ? AlphaPageContext.origin(url) : address);
+   out.put("title", currentTitle.get());
+   out.put("withheld", reason);
+   call.resolve(out);
+  };
+  if (BrowserPageReading.sensitiveUrl(url)) { withheld.accept(AlphaPageContext.SENSITIVE_PAGE); return; }
+  if (world == null || !world.available()) { withheld.accept(AlphaPageContext.UNREADABLE); return; }
+  final long deadline = android.os.SystemClock.uptimeMillis() + AlphaPageContext.READ_DEADLINE_MS;
+  final boolean[] answered = {false};
+  final Runnable[] timeoutRef = new Runnable[1];
+  final Runnable[] retryRef = new Runnable[1];
+  final Runnable[] attemptRef = new Runnable[1];
+  Runnable cleanup = () -> {
+   if (timeoutRef[0] != null) { navigationHandler.removeCallbacks(timeoutRef[0]); timeoutRef[0] = null; }
+   if (retryRef[0] != null) { navigationHandler.removeCallbacks(retryRef[0]); retryRef[0] = null; }
+  };
+  Runnable pageChanged = () -> {
+   if (answered[0]) return;
+   answered[0] = true;
+   cleanup.run();
+   call.reject("Browser page changed", "page-changed");
+  };
+  Runnable unreadable = () -> {
+   if (answered[0]) return;
+   if (!current.getAsBoolean()) { pageChanged.run(); return; }
+   answered[0] = true;
+   cleanup.run();
    withheld.accept(AlphaPageContext.UNREADABLE);
   };
-  timeoutRef[0]=unreadable;
-  navigationHandler.postDelayed(unreadable,1000);
-  world.evaluate(AlphaPageContext.SCRIPT,encoded->{
-   if(answered[0])return;
-   navigationHandler.removeCallbacks(unreadable);
-   if(!current.getAsBoolean()){answered[0]=true;call.reject("Browser page changed","page-changed");return;}
-   org.json.JSONObject result;
-   try{result=AlphaPageContext.accept(new org.json.JSONTokener(encoded).nextValue());}catch(Exception error){result=null;}
-   if(result==null){unreadable.run();return;}
-   if(result.has("withheld")){answered[0]=true;withheld.accept(result.optString("withheld"));return;}
-   try{answered[0]=true;JSObject out=JSObject.fromJSONObject(result);out.put("url",address);out.put("title",title);call.resolve(out);}catch(Exception error){answered[0]=false;unreadable.run();}
-  },unreadable);
- }); }
+  Runnable scheduleRetry = () -> {
+   if (answered[0]) return;
+   if (!current.getAsBoolean()) { pageChanged.run(); return; }
+   if (!world.available()) { unreadable.run(); return; }
+   long remaining = deadline - android.os.SystemClock.uptimeMillis();
+   if (remaining < AlphaPageContext.READ_RETRY_MS) { unreadable.run(); return; }
+   Runnable next = () -> { retryRef[0] = null; attemptRef[0].run(); };
+   if (retryRef[0] != null) navigationHandler.removeCallbacks(retryRef[0]);
+   retryRef[0] = next;
+   navigationHandler.postDelayed(next, AlphaPageContext.READ_RETRY_MS);
+  };
+  attemptRef[0] = () -> {
+   if (answered[0]) return;
+   if (!current.getAsBoolean()) { pageChanged.run(); return; }
+   if (!world.available()) { unreadable.run(); return; }
+   if (!world.ready()) { scheduleRetry.run(); return; }
+   world.evaluate(AlphaPageContext.SCRIPT, encoded -> {
+    if (answered[0]) return;
+    if (!current.getAsBoolean()) { pageChanged.run(); return; }
+    org.json.JSONObject result;
+    try { result = AlphaPageContext.accept(new org.json.JSONTokener(encoded).nextValue()); }
+    catch (Exception error) { result = null; }
+    if (result == null) { unreadable.run(); return; }
+    if (result.has("withheld")) { answered[0] = true; cleanup.run(); withheld.accept(result.optString("withheld")); return; }
+    if (!AlphaPageContext.hasReadableContent(result)) { scheduleRetry.run(); return; }
+    try {
+     JSObject out = JSObject.fromJSONObject(result);
+     out.put("url", address);
+     out.put("title", currentTitle.get());
+     answered[0] = true;
+     cleanup.run();
+     call.resolve(out);
+    } catch (Exception error) {
+     unreadable.run();
+    }
+   }, scheduleRetry);
+  };
+  timeoutRef[0] = unreadable;
+  navigationHandler.postDelayed(unreadable, AlphaPageContext.READ_DEADLINE_MS);
+  attemptRef[0].run();
+ }
  @PluginMethod public void cancelReading(PluginCall call) { onUi(call,()->{if(Objects.equals(session,call.getString("session")))reading.cancel();call.resolve();}); }
  /** Releases the approved excerpt once to the host's bound speech request. */
  public String consumeReading(PluginCall call)throws Exception{return reading.consume(call);}

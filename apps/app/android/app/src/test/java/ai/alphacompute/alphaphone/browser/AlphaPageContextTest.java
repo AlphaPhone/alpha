@@ -2,8 +2,10 @@
 package ai.alphacompute.alphaphone.browser;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertTrue;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -46,5 +48,16 @@ public final class AlphaPageContextTest {
   assertNull(AlphaPageContext.accept(new JSONObject().put("text", "x").put("truncated", false).put("links", many)));
   assertNull(AlphaPageContext.accept("not an object"));
   assertNull(AlphaPageContext.accept(null));
+ }
+
+ @Test public void onlyAReadWithVisibleTextSelectionOrLinksCountsAsReadable() throws Exception {
+  assertTrue(AlphaPageContext.hasReadableContent(AlphaPageContext.accept(new JSONObject("{\"text\":\"Headline\",\"truncated\":false}"))));
+  assertTrue(AlphaPageContext.hasReadableContent(AlphaPageContext.accept(new JSONObject("{\"text\":\"\",\"truncated\":false,\"selection\":\"Picked\"}"))));
+  assertTrue(AlphaPageContext.hasReadableContent(AlphaPageContext.accept(new JSONObject("{\"text\":\"\",\"truncated\":false,\"links\":[{\"text\":\"Story\",\"url\":\"https://example.com/story\"}]}"))));
+  assertFalse(AlphaPageContext.hasReadableContent(AlphaPageContext.accept(new JSONObject("{\"text\":\"\",\"truncated\":false}"))));
+  assertFalse(AlphaPageContext.hasReadableContent(AlphaPageContext.accept(new JSONObject("{\"text\":\"   \\n\\t \",\"truncated\":false}"))));
+  assertFalse(AlphaPageContext.hasReadableContent(AlphaPageContext.accept(new JSONObject("{\"withheld\":\"sensitive-page\"}"))));
+  assertFalse(AlphaPageContext.hasReadableContent(AlphaPageContext.accept(new JSONObject("{\"withheld\":\"unreadable\"}"))));
+  assertFalse(AlphaPageContext.hasReadableContent(null));
  }
 }

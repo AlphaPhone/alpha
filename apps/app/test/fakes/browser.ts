@@ -38,6 +38,7 @@ export interface BrowserScene {
   beforeSave?: (saved: BrowserSavedState) => Promise<void>;
   reviewQuestion?: (page: BrowserPageGuard) => Promise<{ text: string }>;
   reviewReading?: BrowserTabHostPlugin["reviewReading"];
+  pageContext?: (page: BrowserPageGuard) => Promise<Record<string, unknown>>;
   readingAvailable: boolean;
   pageTitle?: (url: string) => string | undefined;
   bookmarks: { url: string; title?: string }[];
@@ -411,6 +412,7 @@ export function alphaBrowser(world: BrowserScene): Faked {
       pageContext: (options: BrowserPageGuard) => {
         if (guardedPage(options) === undefined) return Promise.reject(rejection("The Browser page changed"));
         world.calls.push("pageContext");
+        if (world.pageContext !== undefined) return world.pageContext(options);
         const text = textOf(drawn(options.url)).replace(/\s+/g, " ").trim().slice(0, 6000);
         return Promise.resolve({ url: options.url, title: titleOf(options.url), text, truncated: false });
       },
