@@ -38,6 +38,7 @@ import { Bell, BellOff, Ellipsis, Hash, LogOut, MessageSquare, Plus, SquarePen }
 import { memo, useCallback, useMemo, useState } from "react";
 import { backButton, messagingComposerClearance } from "../messaging/back.tsx";
 import { useStore } from "../runtime/ui.tsx";
+import { launcherTop } from "../shell/ui.tsx";
 import { SlackDesk, type SlackShown, sectionCounts } from "./desk.vibe";
 import {
   formatSlackText,
@@ -56,8 +57,6 @@ export interface SlackScreenProps {
 }
 
 type Desk = SlackDesk.Shape;
-
-const LAUNCHER_TOP_CLEARANCE = "in-data-[alpha-launcher]:pt-[max(--spacing(11),var(--alpha-safe-top))]";
 
 const SECTION_TABS: ReadonlyArray<{ readonly value: SlackSection; readonly label: string; readonly counted: boolean }> = [
   { value: "SlackAllSection", label: "All", counted: false },
@@ -99,7 +98,7 @@ function run(runtime: SlackRuntime, work: (desk: Desk) => ReturnType<Desk["look"
 function Connect({ runtime, shown, onBack }: { runtime: SlackRuntime; shown: SlackShown; onBack?: (() => void) | undefined }) {
   const unconfigured = shown.signIn === "unconfigured";
   return (
-    <Screen as="div" title="Slack" leading={backButton(onBack)} className={LAUNCHER_TOP_CLEARANCE} data-alpha-sensitive="true">
+    <Screen as="div" title="Slack" leading={backButton(onBack)} className={launcherTop} data-alpha-sensitive="true">
       <AuthStepFrame
         platform="Slack"
         title={shown.accounts.length > 0 ? "Add workspace" : "Connect Slack"}
@@ -124,6 +123,7 @@ function Drafts({ runtime, drafts, people }: { runtime: SlackRuntime; drafts: re
     <div className="flex flex-col gap-2">
       {waitingDrafts.map((draft) => {
         const body = edited[draft.id] ?? formatSlackText(draft.text, people);
+        const sent = edited[draft.id] ?? draft.text;
         return (
           <AssistantMessageDraftCard
             key={draft.id}
@@ -134,8 +134,8 @@ function Drafts({ runtime, drafts, people }: { runtime: SlackRuntime; drafts: re
             onBodyChange={draft.phase === "open" ? (next) => setEdited({ ...edited, [draft.id]: next }) : undefined}
             status={draft.phase === "posting" ? "sending" : draft.phase === "unconfirmed" ? "unknown" : "draft"}
             error={draft.phase === "unconfirmed" ? "Slack didn’t confirm this post. Check the conversation before sending again." : undefined}
-            onSend={draft.phase === "open" && body.trim() !== ""
-              ? () => run(runtime, (desk) => desk.approve(draft.id, draft.revision, body))
+            onSend={draft.phase === "open" && sent.trim() !== ""
+              ? () => run(runtime, (desk) => desk.approve(draft.id, draft.revision, sent))
               : undefined}
             onDecline={draft.phase === "open" ? () => run(runtime, (desk) => desk.decline(draft.id)) : undefined}
           />
@@ -264,14 +264,13 @@ function Conversation({ runtime, desk, shown }: { runtime: SlackRuntime; desk: D
   const sendable = draft.trim() !== "" && (editing !== undefined || desk.can({ type: "send" }));
   const people = useMemo(() => new Map(shown.people.map((person) => [person.id, person.realName || person.name])), [shown.people]);
   const startEdit = useCallback((message: SlackMessageView) => {
-    const readable = formatSlackText(message.text, people);
-    setEditing({ ts: message.ts, original: readable });
-    setDraft(readable);
+    setEditing({ ts: message.ts, original: formatSlackText(message.text, people) });
+    setDraft(message.text);
   }, [people]);
   return (
     <div
       data-alpha-slack-conversation
-      className={`flex h-full min-h-0 flex-col bg-background pt-[var(--alpha-safe-top)] text-foreground ${LAUNCHER_TOP_CLEARANCE}`}
+      className={`flex h-full min-h-0 flex-col bg-background text-foreground ${launcherTop}`}
     >
       <AppHeader
         title={isThread ? `Thread · ${title}` : title}
@@ -375,7 +374,7 @@ function Workspace({ runtime, desk, shown, onBack }: { runtime: SlackRuntime; de
       as="div"
       title={account?.teamName ?? "Slack"}
       leading={backButton(onBack)}
-      className={LAUNCHER_TOP_CLEARANCE}
+      className={launcherTop}
       data-alpha-slack-list
       actions={(
         <Menu>
@@ -423,7 +422,7 @@ function Workspace({ runtime, desk, shown, onBack }: { runtime: SlackRuntime; de
               <TabsTrigger
                 key={tab.value}
                 value={tab.value}
-                className="flex-none shrink-0 px-3.5 whitespace-nowrap"
+                className="flex-none shrink-0 whitespace-nowrap px-3.5"
                 onClick={(event) => {
                   event.currentTarget.scrollIntoView?.({ block: "nearest", inline: "nearest" });
                 }}
@@ -527,7 +526,7 @@ export function SlackScreen({ runtime, onBack }: SlackScreenProps) {
   const { desk, shown } = useDesk(runtime);
   if (shown.signIn === "unknown" && shown.accounts.length === 0) {
     return (
-      <Screen as="div" title="Slack" leading={backButton(onBack)} className={LAUNCHER_TOP_CLEARANCE}>
+      <Screen as="div" title="Slack" leading={backButton(onBack)} className={launcherTop}>
         <div className="flex justify-center py-8"><Spinner label="Loading Slack" /></div>
       </Screen>
     );
