@@ -790,19 +790,13 @@ describe("The Browser on a phone", () => {
     expect(world.inbox.drafts.size).toBe(0);
   });
 
-  async function openArticleToAsk() {
+  it("Let my agent read the page I have open in Browser (spec/app/assistant/context.md, \"Story: Let my agent read the page I have open in Browser\")", async () => {
     const running = await askingOnBrowser();
-    const { alpha, runtime } = running;
+    const { alpha, runtime, world } = running;
     layOutNativePage(new DOMRect(0, 64, 412, 700));
     await go("news.example/on-device-agents");
     const tab = selectedTab(runtime);
     await until(alpha, selectedPage(runtime, tab), Page, (p) => p.phase === "Shown");
-    return { ...running, tab };
-  }
-
-  it("Let my agent read the page I have open in Browser (spec/app/assistant/context.md, \"Story: Let my agent read the page I have open in Browser\")", async () => {
-    const running = await openArticleToAsk();
-    const { alpha, runtime, tab } = running;
 
     // spec/app/assistant/context.md, "A turn carries the page Browser hands it for the tab in front, beside the observation, only to a peer that declares it"
     const shown = await ask(running, "Summarize this page");
@@ -814,19 +808,8 @@ describe("The Browser on a phone", () => {
     expect(shown?.browserPage).toMatchObject({ url: "https://news.example/on-device-agents", tabId: selected?.id, revision: selected?.revision });
     expect(shown?.browserPage?.text).toContain("agent");
 
-    // spec/app/browser/reading.md, "A question asked while Browser is the open screen reads the tab in front once, only when it is a normal tab whose HTTPS page has committed and Browser page for Alpha is on"
-    await press("Menu");
-    await press("New private tab");
-    await until(alpha, runtime, Tabs, (s) => s.privates.includes(s.selected));
-    await go("news.example/on-device-agents");
-    await until(alpha, selectedPage(runtime), Page, (p) => p.phase === "Shown");
-    expect((await ask(running, "Summarize this page"))?.browserPage).toBeUndefined();
-  });
-
-  it(`Treats an empty page capture as unreadable, reads fresh on the next turn, and refuses sensitive pages (spec/app/browser/reading.md, "The read hands over the text the owner can see, at most 6,000 characters, with the page's address and title, or its address and title alone where this phone cannot read the page"; spec/app/browser/reading.md, "A page that may hold a password, a payment or a code hands over nothing, nor does a read that failed or came too late")`, async () => {
-    const running = await openArticleToAsk();
-    const { world } = running;
-
+    // spec/app/browser/reading.md, "The read hands over the text the owner can see, at most 6,000 characters, with the page's address and title, or its address and title alone where this phone cannot read the page"
+    // spec/app/browser/reading.md, "A page that may hold a password, a payment or a code hands over nothing, nor does a read that failed or came too late"
     const url = "https://news.example/on-device-agents";
     const replies: Record<string, unknown>[] = [
       { url, title: "The case for on-device agents", text: "   \n\t ", truncated: false },
@@ -852,6 +835,15 @@ describe("The Browser on a phone", () => {
     const sensitive = await ask(running, "Read this sign-in page");
     expect(sensitive?.browserPage).toBeUndefined();
     expect(reads).toBe(4);
+    world.browser.pageContext = undefined;
+
+    // spec/app/browser/reading.md, "A question asked while Browser is the open screen reads the tab in front once, only when it is a normal tab whose HTTPS page has committed and Browser page for Alpha is on"
+    await press("Menu");
+    await press("New private tab");
+    await until(alpha, runtime, Tabs, (s) => s.privates.includes(s.selected));
+    await go("news.example/on-device-agents");
+    await until(alpha, selectedPage(runtime), Page, (p) => p.phase === "Shown");
+    expect((await ask(running, "Summarize this page"))?.browserPage).toBeUndefined();
   });
 
   it("History is kept through a restart (spec/app/browser/library.md, \"Story: Look back through history\"; spec/app/browser/index.md, \"Story: Save the session\")", async () => {
