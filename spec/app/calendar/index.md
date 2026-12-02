@@ -986,7 +986,9 @@ phone's own calendar, as the phone named it, while the form shows. The day
 is given only while Calendar is in front and uncovered, every source it may
 read answered for that day, nothing is open over it (an event, a reminder,
 a form, a delete review, the month dialog, search or a sheet), no write is
-under way, and an owner is signed in.
+under way, and an owner is signed in. With the day goes the phone's own
+calendar, as the phone named it, so the agent asked what is on that day reads
+it from the phone through the agenda read rather than from its own calendar.
 
 ```quint
 pure def selectedEvent(s: Calendar): int =

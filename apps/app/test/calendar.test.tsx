@@ -2496,7 +2496,7 @@ describe("the agent on a phone", () => {
     await coverLifted(alpha);
     const check = availabilityCheck(world, 13, 13.5);
 
-    // spec/app/calendar/sharing.md, "A local event is always offered; the agenda read only in a browser; every other action only when the agent offers it"
+    // spec/app/calendar/sharing.md, "A local event is always offered; every other action only when the agent offers it"
     expect(calendarCapabilities([CALENDAR_CAPABILITY, CALENDAR_AVAILABILITY_CAPABILITY])).toContain(CALENDAR_AVAILABILITY_CAPABILITY);
     expect(calendarCapabilities([CALENDAR_CAPABILITY])).not.toContain(CALENDAR_AVAILABILITY_CAPABILITY);
 
