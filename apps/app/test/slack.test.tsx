@@ -139,13 +139,6 @@ describe('Slack (spec/app/slack/index.md, "Story: Connect a Slack workspace from
     await press("Send");
     await vi.waitFor(() => expect(world.slack.drafts.find((one) => one.id === "d2")?.phase).toBe("sent"));
     expect(world.slack.posted.at(-1)).toEqual({ channel: "C1", text: headsUp });
-    const headsUp = "Heads up <!here>, see <https://alpha.phone/specs|Specs>";
-    world.slack.drafts = [...world.slack.drafts, { id: "d2", accountId: "T1", teamName: "Acme", channel: "C1", destination: "#design", text: headsUp, revision: 1, phase: "open" }];
-    slackChanged(world.slack, { kind: "draft", accountId: "T1" });
-    await vi.waitFor(() => expect(shownText()).toContain("Heads up @here"));
-    await press("Send");
-    await vi.waitFor(() => expect(world.slack.drafts.find((one) => one.id === "d2")?.phase).toBe("sent"));
-    expect(world.slack.posted.at(-1)).toEqual({ channel: "C1", text: headsUp });
 
     await choose("Slack options", "New message");
     await fill("Find a person", "ben");
