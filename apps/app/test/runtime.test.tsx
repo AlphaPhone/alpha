@@ -11,7 +11,7 @@ import { Attempts, Install, install } from "../src/runtime/attempts.vibe";
 import { Contained } from "../src/runtime/contained.tsx";
 import { type Job, answer, due, reacting, stamped, stream, tell, untimed, whole } from "../src/runtime/reactor.vibe";
 import { type Shelf, createBoundedCache, createShelf, scopedShelf } from "../src/runtime/shelf.vibe";
-import { single } from "../src/runtime/single.ts";
+import { single, whenFree } from "../src/runtime/single.ts";
 import { Time, timeOver } from "../src/runtime/time.vibe";
 
 const react = globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean };
@@ -440,55 +440,29 @@ describe("single.ts lock error handling", () => {
     }
   });
 
-  // spec/app/startup/instance.md, "Story: Stay one Home"
-  it("waits briefly for a retiring page lock when waitMs is given, and aborts cleanly on timeout (spec/app/startup/instance.md, \"Story: Stay one Home\")", async () => {
+  it("settles whenFree once the page holding the lock lets it go (spec/app/startup/instance.md, \"Story: Stay one Home\")", async () => {
     const descriptor = Object.getOwnPropertyDescriptor(navigator, "locks");
     try {
-      let held = false;
+      const held = Promise.withResolvers<void>();
       Object.defineProperty(navigator, "locks", {
         configurable: true,
-        value: {
-          request: (_name: string, opts: { signal?: AbortSignal }, cb: (lock: { name: string }) => unknown) =>
-            new Promise<unknown>((resolve, reject) => {
-              let done = false;
-              void Promise.resolve().then(() => {
-                if (done || opts.signal?.aborted) return;
-                done = true;
-                held = true;
-                resolve(cb({ name: "alpha.page" }));
-              });
-              opts.signal?.addEventListener("abort", () => {
-                if (done) return;
-                done = true;
-                reject(new DOMException("aborted", "TimeoutError"));
-              }, { once: true });
-            }),
-        },
+        value: { request: (name: string, cb: (lock: { name: string }) => unknown) => held.promise.then(() => cb({ name })) },
       });
-      expect(await single(undefined, 200)).toBe(true);
-      expect(held).toBe(true);
-
-      let aborted = false;
-      Object.defineProperty(navigator, "locks", {
-        configurable: true,
-        value: {
-          request: (_name: string, opts: { signal?: AbortSignal }) =>
-            new Promise<never>((_resolve, reject) => {
-              opts.signal?.addEventListener("abort", () => {
-                aborted = true;
-                reject(new DOMException("aborted", "TimeoutError"));
-              }, { once: true });
-            }),
-        },
+      let freed = false;
+      const waiting = whenFree().then(() => {
+        freed = true;
       });
-      expect(await single(undefined, 25)).toBe(false);
-      expect(aborted).toBe(true);
+      await Promise.resolve();
+      expect(freed).toBe(false);
+      held.resolve();
+      await waiting;
+      expect(freed).toBe(true);
 
       Object.defineProperty(navigator, "locks", {
         configurable: true,
         value: { request: () => Promise.reject(new DOMException("opaque origin", "SecurityError")) },
       });
-      expect(await single(undefined, 50)).toBe(true);
+      await expect(whenFree()).resolves.toBeUndefined();
     } finally {
       if (descriptor) Object.defineProperty(navigator, "locks", descriptor);
       else delete (navigator as { locks?: unknown }).locks;

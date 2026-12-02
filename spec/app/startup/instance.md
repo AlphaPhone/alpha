@@ -3,7 +3,9 @@
 Android can start Alpha again while it is up: a press of HOME, the launcher
 icon, a notification, the return from sign-in. There is one page that keeps
 Alpha's state, and a start that lands elsewhere hands itself to that page
-instead of building another. A page is known by its task: Android's Home
+instead of building another. When a hand-off cannot be trusted, the start
+builds its own page and the page before it is retired, so there is never a
+second page. A page is known by its task: Android's Home
 task or an ordinary one, which is fixed for the task's life, so a task
 that is finished and started again is a new one. Android decides where a
 start lands before any page runs, so Alpha's Android activity keeps this
@@ -52,12 +54,15 @@ anywhere it builds one, which becomes the owner. Otherwise it asks Android
 to bring the owner forward with its request and builds nothing, until the
 owner has left two such requests unanswered: the third start then stops
 trusting hand-offs and builds its own page, which becomes the owner, and
-Android's answer to the hand-off before it no longer counts.
+Android's answer to the hand-off before it no longer counts. Once trust is
+lost, a start that finds no page in its task builds one there in the same
+way. A page built this way retires the owner, and the starts handed to the
+owner go with it.
 
 ```quint
 pure def built(home: bool, s: Instance): Instance =
   {
-    ...s, owner: if (home) InHome else InOrdinary, homePage: s.homePage or home, ordinaryPage: s.ordinaryPage or not(home),
+    ...s, owner: if (home) InHome else InOrdinary, homePage: home, ordinaryPage: not(home),
     forward: if (s.forward.status == R::Loading) R::answer(s.forward, false) else s.forward,
   }
 
@@ -68,13 +73,17 @@ pure def start(s: Instance, home: bool): Started =
   else if (s.owner == Nobody) { state: { ...built(home, counted), delivered: s.delivered + 1 }, out: List(BuildAndDeliver({ home: home })) }
   else if (s.trusted and s.unanswered + 1 < maxUnanswered)
     { state: { ...counted, unanswered: s.unanswered + 1, forward: asking, waitingHome: home }, out: List(HandOff({ ticket: asking.ticket })) }
-  else { state: { ...built(home, counted), trusted: false, delivered: s.delivered + 1 }, out: List(BuildAndDeliver({ home: home })) }
+  else {
+    state: { ...built(home, counted), trusted: false, delivered: s.delivered + 1, lost: s.lost + s.unanswered, unanswered: 0 },
+    out: List(BuildAndDeliver({ home: home })),
+  }
 ```
 
-### When Android refuses to bring the owner forward, the start that asked builds its own page, and every start waiting on the owner is delivered to it
+### When Android refuses to bring the owner forward, a page is built in the task of the start that asked, and the starts handed to the owner go with it
 
 Android answers the newest hand-off only. A refusal ends trust in handing
-off.
+off. The page built retires the owner, and every start handed to it, the
+one that asked included, is lost with it.
 
 ```quint
 pure def canForwarded(s: Instance, ticket: int): bool = R::canAnswer(s.forward, ticket)
@@ -82,7 +91,7 @@ pure def canForwarded(s: Instance, ticket: int): bool = R::canAnswer(s.forward, 
 pure def forwarded(s: Instance, ticket: int, brought: bool): Started =
   if (brought) { state: { ...s, forward: R::answer(s.forward, true) }, out: List() }
   else {
-    state: { ...built(s.waitingHome, s), trusted: false, delivered: s.delivered + s.unanswered, unanswered: 0 },
+    state: { ...built(s.waitingHome, s), trusted: false, lost: s.lost + s.unanswered, unanswered: 0 },
     out: List(BuildAndDeliver({ home: s.waitingHome })),
   }
 ```
@@ -95,22 +104,19 @@ pure def canFront(s: Instance): bool = s.owner != Nobody and s.unanswered > 0
 pure def front(s: Instance): Instance = { ...s, unanswered: 0, delivered: s.delivered + s.unanswered }
 ```
 
-### When the owner's page goes, another page that is up owns Alpha, and the starts handed to it go with it
+### When the owner's page goes, no page owns Alpha, and the starts handed to it go with it
 
 ```quint
 pure def canGone(s: Instance): bool = s.owner != Nobody
 
 pure def gone(s: Instance): Instance =
-  val dropped = { ...s, unanswered: 0, lost: s.lost + s.unanswered }
-  if (s.owner == InHome) { ...dropped, homePage: false, owner: if (s.ordinaryPage) InOrdinary else Nobody }
-  else { ...dropped, ordinaryPage: false, owner: if (s.homePage) InHome else Nobody }
+  { ...s, owner: Nobody, homePage: false, ordinaryPage: false, unanswered: 0, lost: s.lost + s.unanswered }
 ```
 
-### There is one page as long as handing off is trusted
+### There is never more than one page
 
 ```quint
-pure def alwaysOnePageWhileHandOffIsTrusted(s: Instance): bool =
-  (s.homePage and s.ordinaryPage) implies not(s.trusted)
+pure def alwaysAtMostOnePage(s: Instance): bool = not(s.homePage and s.ordinaryPage)
 ```
 
 ### The owner is a page that is up, and no page is up without an owner
@@ -155,11 +161,12 @@ pure def alwaysEveryStartIsDeliveredOnce(s: Instance): bool =
   s.starts == s.delivered + s.unanswered + s.lost and s.delivered >= 0 and s.lost >= 0
 ```
 
-### A start handed off is lost only with the page it was handed to
+### A start handed off is lost only with the page it was handed to, when that page goes or a page built without trust retires it
 
 ```quint
 pure def stepAHandOffIsLostOnlyWithItsPage(before: Instance, via: str, after: Instance): bool =
-  after.lost >= before.lost and (after.lost > before.lost implies via == "gone")
+  after.lost >= before.lost
+    and (after.lost > before.lost implies (via == "gone" or ((via == "start" or via == "forwarded") and not(after.trusted))))
 ```
 
 ### Every start handed off is answered in the end
@@ -185,16 +192,24 @@ pure def stepLostTrustStaysLost(before: Instance, after: Instance): bool =
 pure def sometimesAHandOffWaits(s: Instance): bool = s.unanswered > 0 and s.trusted
 ```
 
-### A refused hand-off builds a second page
+### A refused hand-off hands Alpha to a new page
+
+Before any third start, so it is the refusal that built it.
 
 ```quint
-pure def sometimesARefusalBuildsAPage(s: Instance): bool = s.homePage and s.ordinaryPage and s.forward.status == R::Failed and s.delivered >= 3
+pure def sometimesARefusalTakesOver(s: Instance): bool =
+  not(s.trusted) and s.owner != Nobody and s.forward.status == R::Failed and s.starts < maxUnanswered
+
+pure val eval_witness_sometimesARefusalTakesOver = (("start", true), ("start", false), ("forwarded", 1, false))
 ```
 
-### An owner that never comes forward ends with a second page
+### An owner that never comes forward is taken over by the third start
 
 ```quint
-pure def sometimesASecondPageIsBuilt(s: Instance): bool = s.homePage and s.ordinaryPage and s.unanswered == 2
+pure def sometimesTheThirdStartTakesOver(s: Instance): bool =
+  not(s.trusted) and s.owner != Nobody and s.lost == maxUnanswered - 1
+
+pure val eval_witness_sometimesTheThirdStartTakesOver = (("start", true), ("start", false), ("start", false), ("start", false))
 ```
 
 ### A start handed to a page that went can be lost

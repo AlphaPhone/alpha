@@ -360,9 +360,7 @@ public class MainActivity extends BridgeActivity {
 
  @Override public void onConfigurationChanged(Configuration newConfig) {
   super.onConfigurationChanged(newConfig);
-  var bridge = getBridge();
-  WebView page = bridge == null ? null : bridge.getWebView();
-  if (page != null) page.getSettings().setTextZoom(AlphaDevicePlugin.effectiveTextZoom(this, 100));
+  AlphaDevicePlugin.applyTextScale(this);
  }
 
  @Override public void onResume() {
@@ -382,12 +380,7 @@ public class MainActivity extends BridgeActivity {
  }
 
  @Override public void onDestroy() {
-  resumed = false;
-  windowFocused = false;
-  tornDown = true;
-  composerVisit.incrementAndGet();
-  SmsDraftOpenRequest.retire(this);
-  if (livePage.get() == this) livePage.clear();
+  tearDown();
   super.onDestroy();
   endWebView();
  }
@@ -524,15 +517,6 @@ public class MainActivity extends BridgeActivity {
   }
  }
 
- private static void clearFrontStart(Intent intent) {
-  if (intent == null) return;
-  try {
-   intent.removeExtra(FRONT_START);
-  } catch (RuntimeException foreignExtras) {
-   // Ignore foreign unparcelable extras.
-  }
- }
-
  void endWebView() {
   if (webViewEnded) return;
   WebView page = getBridge() != null ? getBridge().getWebView() : null;
@@ -544,13 +528,17 @@ public class MainActivity extends BridgeActivity {
   page.destroy();
  }
 
- void retireForTakeover() {
+ private void tearDown() {
   resumed = false;
   windowFocused = false;
   tornDown = true;
   composerVisit.incrementAndGet();
   SmsDraftOpenRequest.retire(this);
   if (livePage.get() == this) livePage.clear();
+ }
+
+ void retireForTakeover() {
+  tearDown();
   endWebView();
   if (!isFinishing() && !isDestroyed()) {
    if (homeTask) finish();
@@ -558,11 +546,11 @@ public class MainActivity extends BridgeActivity {
   }
  }
 
- // spec/app/startup/instance.md, "A start reaches the page in its task, builds the first page, or hands itself to the owner"; spec/app/startup/instance.md, "When Android refuses to bring the owner forward, the start that asked builds its own page, and every start waiting on the owner is delivered to it"; spec/app/startup/instance.md, "Trust in handing off does not come back while Alpha runs"
+ // spec/app/startup/instance.md, "A start reaches the page in its task, builds the first page, or hands itself to the owner"; spec/app/startup/instance.md, "When Android refuses to bring the owner forward, a page is built in the task of the start that asked, and the starts handed to the owner go with it"; spec/app/startup/instance.md, "Trust in handing off does not come back while Alpha runs"
  boolean handoffOrRetireLive(Intent incoming) {
   MainActivity live = livePage.get();
   boolean frontStart = isFrontStart(incoming);
-  if (frontStart) clearFrontStart(incoming);
+  if (frontStart) incoming.removeExtra(FRONT_START);
   if (live == null || live == this) return false;
   if (!live.isFinishing() && !live.isDestroyed() && tryHandoff(live, incoming, frontStart)) {
    return true;

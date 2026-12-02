@@ -2,7 +2,7 @@ import { Capacitor } from "@capacitor/core";
 import { Alert, Button, StartupFailureScreen, StartupMark } from "@repo/ui";
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
-import { single } from "./runtime/single.ts";
+import { single, whenFree } from "./runtime/single.ts";
 import "./main.css";
 
 if (typeof URL.parse !== "function") {
@@ -21,7 +21,7 @@ const root = createRoot(document.getElementById("root")!);
 const opening = () => Promise.all([import("./App.tsx"), import("./boot.tsx"), import("./platform/device.vibe"), import("./platform/platform.vibe")]);
 
 root.render(<StrictMode><StartupMark className="fixed inset-0 z-sheet" /></StrictMode>);
-if (await single(undefined, Capacitor.isNativePlatform() ? 1500 : 0)) {
+if (await single()) {
   try {
     const [{ App }, { boot }, { native }, { browserPlatform, phonePlatform }] = await opening();
     root.render(<StrictMode><App alpha={boot(native() ? phonePlatform() : browserPlatform(location.origin), undefined, native())} /></StrictMode>);
@@ -38,11 +38,14 @@ if (await single(undefined, Capacitor.isNativePlatform() ? 1500 : 0)) {
       </StrictMode>,
     );
   }
-} else root.render(
-  <StrictMode>
-    <main className="flex min-h-dvh flex-col items-center justify-center gap-4 bg-background p-6 pt-[max(--spacing(6),var(--alpha-safe-top))] pb-[max(--spacing(6),var(--alpha-safe-bottom))] text-foreground">
-      <Alert variant="warn" className="max-w-sm">Alpha is open in another window</Alert>
-      <Button variant="secondary" onClick={() => location.reload()}>Try again</Button>
-    </main>
-  </StrictMode>,
-);
+} else {
+  root.render(
+    <StrictMode>
+      <main className="flex min-h-dvh flex-col items-center justify-center gap-4 bg-background p-6 pt-[max(--spacing(6),var(--alpha-safe-top))] pb-[max(--spacing(6),var(--alpha-safe-bottom))] text-foreground">
+        <Alert variant="warn" className="max-w-sm">Alpha is open in another window</Alert>
+        <Button variant="secondary" onClick={() => location.reload()}>Try again</Button>
+      </main>
+    </StrictMode>,
+  );
+  void whenFree().then(() => location.reload());
+}

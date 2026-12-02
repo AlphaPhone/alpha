@@ -1,4 +1,4 @@
-// spec/app/startup/instance.md, "Story: Stay one Home"; spec/app/startup/instance.md, "A start reaches the page in its task, builds the first page, or hands itself to the owner"; spec/app/startup/instance.md, "When Android refuses to bring the owner forward, the start that asked builds its own page, and every start waiting on the owner is delivered to it"; spec/app/startup/instance.md, "Trust in handing off does not come back while Alpha runs"
+// spec/app/startup/instance.md, "Story: Stay one Home"; spec/app/startup/instance.md, "A start reaches the page in its task, builds the first page, or hands itself to the owner"; spec/app/startup/instance.md, "When Android refuses to bring the owner forward, a page is built in the task of the start that asked, and the starts handed to the owner go with it"; spec/app/startup/instance.md, "Trust in handing off does not come back while Alpha runs"
 package ai.alphacompute.alphaphone;
 
 import static org.junit.Assert.assertEquals;
@@ -216,7 +216,6 @@ public final class MainActivityInstanceTest {
   activity.endWebView();
   assertEquals(0, container.getChildCount());
 
-  // Second call (e.g. delayed onDestroy after retireForTakeover) is a clean no-op.
   activity.endWebView();
   assertEquals(0, container.getChildCount());
  }
