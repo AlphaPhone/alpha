@@ -1,5 +1,6 @@
 // spec/app/browser/index.md, "Story: Let the agent open a page"; spec/app/browser/index.md, "The agent opens only an HTTPS address with no user name or password in it, in a new normal tab, one at a time"; spec/app/browser/index.md, "The agent searches, opens, switches, lists and closes tabs and moves through a tab's pages only as the owner's own taps would"; spec/app/browser/index.md, "The agent gives its tab up when it is done"; spec/app/browser/index.md, "A page the owner's whole message asked for opens at once, typed or spoken, and any other page waits for the owner's Open"; spec/app/shell/index.md, "A page the agent opens in Browser lowers Ask Alpha to its bar"
 import type { DeviceOperation } from "@elizaos/agent"
+import type { BrowserPageBinding } from "@elizaos/os-bridges"
 import * as Tabs from "../../gen/app__browser.effect.vibe"
 import * as Address from "../../gen/app__browser__address.effect.vibe"
 import { Machine as Shell, canAgentShowPage, showing } from "../../gen/app__shell.effect.vibe"
@@ -179,49 +180,88 @@ effect function bringBrowserFront(): boolean!!(Tabs.Machine | Shell) {
   return Option.isSome(steady) && showing(try shell.get(), "Browser")
 }
 
-effect function resolveTab(tabs: Tabs.Browser, target: string): (number | undefined)!!(Pages | TabHost) {
+const tabFiller = new Set(["the", "tab", "www", "http", "https", "com", "org", "net"])
+
+function tabWords(text: string): readonly string[] {
+  return (text.match(/[\p{L}\p{N}]+/gu) ?? []).filter((word) => !tabFiller.has(word))
+}
+
+effect function matchingTabs(tabs: Tabs.Browser, target: string): number[]!!(Pages | TabHost) {
   const needle = target.trim().toLowerCase()
-  if (needle === "") return undefined
-  if (/^[1-9]\d*$/.test(needle)) return tabs.open[Number(needle) - 1]
+  if (needle === "") return []
+  if (/^[1-9]\d*$/.test(needle)) {
+    const tab = tabs.open[Number(needle) - 1]
+    return tab === undefined ? [] : [tab]
+  }
   if (needle === "next" || needle === "previous" || needle === "prev") {
     const at = tabs.open.indexOf(tabs.selected)
-    if (tabs.open.length < 2 || at < 0) return undefined
-    return tabs.open[(at + (needle === "next" ? 1 : tabs.open.length - 1)) % tabs.open.length]
+    if (tabs.open.length < 2 || at < 0) return []
+    const tab = tabs.open[(at + (needle === "next" ? 1 : tabs.open.length - 1)) % tabs.open.length]
+    return tab === undefined ? [] : [tab]
   }
   const host = try TabHost
   const pages = try Pages
-  let fallback: number | undefined
+  const words = tabWords(needle)
+  const exact: number[] = []
+  const sites: number[] = []
+  const fallback: number[] = []
   for (const tab of tabs.open) {
     const id = idOf(tab)
     const info = try sync(() => host.web !== undefined ? host.web.info(id) : host.session.info(id))
     const aimed = Option.getOrUndefined(try pages.aimed(tab))
     const title = (info?.title ?? "").trim().toLowerCase()
-    const url = (info?.url ?? aimed ?? "").trim().toLowerCase()
+    const url = (info?.url || aimed || "").trim().toLowerCase()
     const hostName = try sync(() => URL.parse(url)?.hostname.toLowerCase() ?? "")
-    if (title === needle || hostName === needle || url === needle) return tab
-    if (fallback === undefined && (title.includes(needle) || url.includes(needle))) fallback = tab
+    const labels = tabWords(hostName)
+    if (title === needle || hostName === needle || url === needle) exact.push(tab)
+    else if (words.length > 0 && words.every((word) => labels.includes(word))) sites.push(tab)
+    else if (words.length > 0 && words.every((word) => title.includes(word) || url.includes(word))) fallback.push(tab)
   }
-  return fallback
+  return exact.length > 0 ? exact : sites.length > 0 ? sites : fallback
+}
+
+effect function showTabSwitcher(tabs: Tabs.Browser): boolean!!(Tabs.Machine | Shell) {
+  if (tabs.layer !== "Switcher") {
+    if (Tabs.canUncover(tabs) && !(try tellTabs({ type: "uncover" }))) return false
+    const uncovered = try (try Tabs.Machine).get()
+    if (!Tabs.canCover(uncovered, "Switcher") || !(try tellTabs({ type: "cover", layer: "Switcher" }))) return false
+  }
+  try lowered
+  return true
 }
 
 const siteTries = 20
 const siteRetry = 600
 const siteSearched = Schema.decodeUnknownOption(Schema.Struct({ submitted: Schema.Boolean, ready: Schema.Boolean }))
+type SiteSearchResult = "Submitted" | "Fallback" | "Changed"
 
-/** Whether the page of `tab` took `query` in its own search field and submitted it, asked again while the page is still loading its document, `siteTries` times at most. */
-effect function submittedInPage(tab: number, query: string): boolean!!(TabHost | Pages) {
+/** Submit the words on the first page the new tab commits. Wait for the field only while that page and tab still show. */
+effect function submittedInPage(tab: number, query: string): SiteSearchResult!!(TabHost | Pages | Tabs.Machine | Shell) {
+  const { session } = try TabHost
+  const tabs = try Tabs.Machine
+  const shell = try Shell
+  const id = idOf(tab)
+  const inFront = effect { return showing(try shell.get(), "Browser") && (try tabs.get()).selected === tab }
+  let binding: BrowserPageBinding | undefined
   for (let attempt = 0; attempt < siteTries; attempt += 1) {
+    if (!(try inFront) || (binding !== undefined && !(try sync(() => session.current(binding, id))))) return "Changed"
     const page = try pageOf(tab)
-    if (page.phase === "Failed" || page.phase === "Stopped") return false
+    if (page.phase === "Failed" || page.phase === "Stopped") return "Fallback"
     if (page.phase === "Shown") {
-      const answer = try Effect.orElseSucceed(hosted("searchSite", (plugin, session) => plugin.searchSite({ session, id: idOf(tab), query })), (): unknown => undefined)
-      const read = Option.getOrUndefined(siteSearched(answer))
-      if (read?.submitted === true) return true
-      if (read?.ready === true) return false
+      binding ??= try sync(() => session.pageBinding(id, { https: true }))
+      if (binding?.private) return "Changed"
+      if (binding !== undefined) {
+        const guard = session.guard(binding)
+        const answer = try Effect.orElseSucceed(hosted("searchSite", (plugin) => plugin.searchSite({ ...guard, query })), (): unknown => undefined)
+        const read = Option.getOrUndefined(siteSearched(answer))
+        if (read?.submitted === true) return "Submitted"
+        if (!(try inFront) || !(try sync(() => session.current(binding, id)))) return "Changed"
+        if (read?.ready === true) return "Fallback"
+      }
     }
-    try sleep(siteRetry)
+    if (attempt + 1 < siteTries) try sleep(siteRetry)
   }
-  return false
+  return "Fallback"
 }
 
 /** A search of `site` for `query`: the site opens in a tab of the agent's and its own search field takes the words, or the same tab searches the web for the words and the site. */
@@ -229,7 +269,10 @@ effect function searchedSite(site: string, query: string): boolean!!(Tabs.Machin
   if (!opens(site)) return false
   const tab = try shownTab(site, site)
   if (tab === undefined) return false
-  if (Option.isSome((try TabHost).plugin) && (try submittedInPage(tab, query))) return true
+  if (Option.isSome((try TabHost).plugin)) {
+    const result = try submittedInPage(tab, query)
+    if (result !== "Fallback") return result === "Submitted"
+  }
   const words = `${query} ${URL.parse(site)?.hostname ?? site}`
   try (try Pages).aim(tab, addressOf(words, true))
   return try tellPage(tab, { type: "submit", i: inputOf(words) })
@@ -254,7 +297,10 @@ export effect function runBrowserControl(operation: BrowserControlOp, current: (
       return true
     }
     case "browser_tab_switch": {
-      const target = try resolveTab(tabs, operation.target)
+      const matches = try matchingTabs(tabs, operation.target)
+      const target = matches[0]
+      const found = matches.length > 1 ? "SeveralTabsMatch" : target === undefined ? "NoTabMatches" : "OneTabMatches"
+      if (Tabs.switched(found) === "SwitcherShown") return try showTabSwitcher(tabs)
       if (target === undefined) return false
       if (target !== tabs.selected) {
         if (!Tabs.canPick(tabs, target) || !(try tellTabs({ type: "pick", tab: target }))) return false
@@ -265,21 +311,16 @@ export effect function runBrowserControl(operation: BrowserControlOp, current: (
       return true
     }
     case "browser_tab_close": {
-      const target = "target" in operation && operation.target !== undefined ? try resolveTab(tabs, operation.target) : tabs.selected
-      if (target === undefined) return false
+      const matches = "target" in operation && operation.target !== undefined ? try matchingTabs(tabs, operation.target) : [tabs.selected]
+      const target = matches[0]
+      if (target === undefined || matches.length !== 1) return false
       const instead = tabs.open.find((tab) => tab !== target) ?? 0
       if (!Tabs.canCloseTab(tabs, target, instead) || !(try tellTabs({ type: "closeTab", tab: target, instead }))) return false
       try lowered
       return true
     }
     case "browser_tabs_show": {
-      if (tabs.layer !== "Switcher") {
-        if (Tabs.canUncover(tabs) && !(try tellTabs({ type: "uncover" }))) return false
-        const uncovered = try (try Tabs.Machine).get()
-        if (!Tabs.canCover(uncovered, "Switcher") || !(try tellTabs({ type: "cover", layer: "Switcher" }))) return false
-      }
-      try lowered
-      return true
+      return try showTabSwitcher(tabs)
     }
     case "browser_find": {
       if (Option.isNone((try TabHost).plugin)) return false

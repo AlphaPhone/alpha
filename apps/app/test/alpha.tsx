@@ -2,7 +2,7 @@ import { Cause, type Context, Effect, Exit, type Layer, type ManagedRuntime, Str
 import { TestClock } from "effect/testing";
 import { act } from "react";
 import { createRoot } from "react-dom/client";
-import { expect, vi } from "vitest";
+import { expect, onTestFinished, vi } from "vitest";
 import { Machine as Inbox } from "../gen/app__inbox.effect.vibe";
 import { Machine as Phone } from "../gen/app__phone.effect.vibe";
 import { Machine as Shell } from "../gen/app__shell.effect.vibe";
@@ -28,6 +28,20 @@ export async function drawn(work: () => unknown) {
 /** Run React under act: for a journey in Node, before `open`. */
 export function underAct() {
   environment.IS_REACT_ACT_ENVIRONMENT = true;
+}
+
+/** Give the native Browser fake the page bounds a device would supply. */
+export function layOutNativePage(rectangle: DOMRect | ((node: HTMLElement) => DOMRect | undefined)): void {
+  const measure: unknown = Reflect.get(HTMLElement.prototype, "getBoundingClientRect");
+  if (typeof measure !== "function") throw new Error("The DOM fixture cannot measure elements");
+  const laidOut = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+    const custom = typeof rectangle === "function" ? rectangle(this) : this.hasAttribute("data-alpha-browser-page") ? rectangle : undefined;
+    if (custom !== undefined) return custom;
+    const measured: unknown = Reflect.apply(measure, this, []);
+    if (!(measured instanceof DOMRect)) throw new Error("The DOM fixture measured an invalid rectangle");
+    return measured;
+  });
+  onTestFinished(() => laidOut.mockRestore());
 }
 
 /** Alpha's screens at `places` alone: what a journey passes `open`, so that it loads only what it draws. */

@@ -3,14 +3,18 @@
 //   ignore vibestack/examples/**            standalone projects with their own install, outside the workspace
 //   ignore **/test/fixtures/**              inputs the tools' tests read as text, never imported
 //   ignoreIssues server.vibe exports        AGENTS is used in its own file, in a body ignoreExportsUsedInFile cannot see
+//   ignoreIssues screen-control.vibe exports  viewNamed is used in its own file, in a body ignoreExportsUsedInFile cannot see
 //   ignoreIssues senders.auth.vibe exports  From.* namespace members are read inside .vibe bodies that vibelang/knip strips
 //   ignoreIssues filesClient.ts exports     loadFilesClient() namespace members are read inside .vibe bodies that vibelang/knip strips
 //   studio vibestack                        imported as vibestack/machine by vibestack/studio/gen/*.effect.vibe, outside studio's project globs
 //   root lemmascript                        run as an executable by vibestack/prove.ts
+//   cli adb                                 the system's own, run by packages/cli/src/commands/qa/device-adb.ts
 //   eliza-harness openssl                   the system's own, run by packages/eliza-harness/src/services.ts for the local cloud's certificate
+//   eliza-harness entry src/qa.ts           spawned as a standalone service by packages/cli/src/commands/qa/services.ts
 //   root @vitest/browser                    loaded by Vitest's browser mode, beside @vitest/browser-playwright
 //   root @repo/design-system                read as files by vibestack/design/test/design.test.ts
 //   apps adb, openssl                       the system's own, run by apps/app/scripts/release.ts and its tests for pilot updates, readback and key custody
+//   apps/app entry test/eliza/qa.run.tsx    run by packages/cli/src/commands/qa/run.ts via vitest --config test/eliza/qa.config.ts
 //   apps @capacitor/android                 native Android Gradle/Capacitor sync dependency
 //   apps tesseract.js, tesseract.js-core, @tesseract.js-data/eng  native/OCR runtime dependencies
 //   tailwindcss (ui, design-system, studio, apps)  resolved by @tailwindcss/vite and the lint plugin from CSS
@@ -39,6 +43,7 @@ export default {
   "ignoreExportsUsedInFile": true,
   "ignoreIssues": {
     "vibestack/studio/src/server.vibe": ["exports"],
+    "apps/app/src/assistant/screen-control.vibe": ["exports"],
     "apps/app/src/runtime/senders.auth.vibe": ["exports"],
     "apps/app/src/files/filesClient.ts": ["exports"]
   },
@@ -101,6 +106,9 @@ export default {
         "src/**/*.ts",
         "test/**/*.ts"
       ],
+      "ignoreBinaries": [
+        "adb"
+      ],
       "ignoreDependencies": [
         "vibestack"
       ]
@@ -108,6 +116,7 @@ export default {
     "packages/eliza-harness": {
       "entry": [
         "src/index.ts",
+        "src/qa.ts",
         "scripts/no-bun.ts",
         "test/**/*.test.{ts,vibe}"
       ],
@@ -175,7 +184,7 @@ export default {
     "apps/*": app,
     "apps/app": {
       ...app,
-      entry: [...app.entry, "src/slack-browser.tsx"],
+      entry: [...app.entry, "src/slack-browser.tsx", "test/eliza/qa.run.tsx"],
       ignoreDependencies: [...app.ignoreDependencies, "@capacitor/android", "@tesseract.js-data/eng", "tesseract.js", "tesseract.js-core"]
     }
   }

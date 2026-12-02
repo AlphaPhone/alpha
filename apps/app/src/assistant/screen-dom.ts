@@ -38,6 +38,11 @@ export function frontDocument(): Document | undefined {
   return typeof document === "undefined" ? undefined : document;
 }
 
+/** A viewfinder setting the Camera itself assigned to its visible control. @throws {never} */
+export function cameraSettingOf(element: HTMLElement): string | null {
+  return element.closest("[data-alpha-camera-root]") === null ? null : element.getAttribute("data-alpha-camera-setting");
+}
+
 function frontShellPage(doc: Document): Element | undefined {
   return doc.querySelector("[data-alpha-shell-page]") ?? undefined;
 }

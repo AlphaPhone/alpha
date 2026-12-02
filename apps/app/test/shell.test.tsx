@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { Machine as Shell } from "../gen/app__shell.effect.vibe";
 import { Machine as Focus } from "../gen/app__shell__focus.effect.vibe";
 import { Machine as Canvas } from "../gen/app__shell__keyboard.effect.vibe";
@@ -186,6 +186,9 @@ describe("the shell", () => {
 
   it('Open each app in its own task (spec/app/shell/index.md, "Story: Open each app in its own task")', async () => {
     const world = { ...scene(), phone: true };
+    world.launcher.standalone = true;
+    vi.stubEnv("VITE_ALPHA_SURFACE", "launcher");
+    onTestFinished(() => { vi.unstubAllEnvs(); });
     const launcher: AlphaSurface = { mode: "launcher" };
     const { alpha } = await openOver(fakeWorld(world), mountsFor(launcher, every), { world, surface: launcher });
     const appDrawn = () => document.querySelector("[data-alpha-home-layer]")?.nextElementSibling !== null;
@@ -213,6 +216,22 @@ describe("the shell", () => {
     await later(alpha, 100);
     await until(alpha, alpha.runtime, Shell, (s) => s.front.tag === "HomeFront");
     expect(world.launcher.fronts).toEqual(["Notes", undefined, "Notes", undefined]);
+    await press("Clock");
+    await later(alpha, 100);
+    await until(alpha, alpha.runtime, Shell, (s) => s.trail.length === 0 && world.launcher.siblings.length === 1);
+    expect([world.launcher.siblings, world.launcher.fronts, (await alpha.runtime.runPromise(Shell.use((s) => s.get()))).front.tag])
+      .toEqual([["Clock"], ["Notes", undefined, "Notes", undefined], "HomeFront"]);
+    await drawn(() => alpha.runtime.runPromise(Shell.use((s) => s.send({ type: "raise", detent: "Sheet" }))));
+    await drawn(() => alpha.runtime.runPromise(Shell.use((s) => s.send({ type: "agentOpenView", view: "Clock" }))));
+    await later(alpha, 100);
+    await until(alpha, alpha.runtime, Shell, (s) => s.trail.length === 0 && world.launcher.siblings.length === 2);
+    await later(alpha, 100);
+    expect([world.launcher.siblings.length, world.launcher.fronts.length, (await alpha.runtime.runPromise(Shell.use((s) => s.get()))).trail]).toEqual([2, 4, []]);
+    world.launcher.standalone = false;
+    await press("Clock");
+    await later(alpha, 100);
+    await until(alpha, alpha.runtime, Shell, (s) => s.front.tag === "AppFront");
+    expect([world.launcher.siblings, world.launcher.fronts.at(-1)]).toEqual([["Clock", "Clock"], "Clock"]);
   });
 
   // spec/app/shell/index.md, "On Phone, Messages and Contacts the app's own bar stands in for Ask Alpha at rest, until Ask Alpha rises"

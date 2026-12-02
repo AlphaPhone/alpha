@@ -22,6 +22,7 @@ import { accountRuntime } from "../src/account/index.tsx";
 import { executeMedia } from "../src/assistant/media-executors.ts";
 import home from "../src/home/index.tsx";
 import { reportOf } from "../src/settings/about.vibe";
+import { systemOperation } from "../src/settings/agent.vibe";
 import type { Place } from "../src/areas.ts";
 import settings from "../src/settings/index.tsx";
 import { Found } from "../src/settings/phone.vibe";
@@ -764,6 +765,12 @@ describe("Settings", () => {
     await until(alpha, alpha.runtime, Prefs.Machine, (s) => s.size === 100 && s.keeping.read.status !== "Loading");
     const asked = (operation: DeviceOperation, current = true) => executeMedia(alpha, operation, { proposalId: "asked", operationId: "asked", attemptId: 1 }, { current: () => Promise.resolve(current) });
     const level = (stream: string) => world.settings.volumes.find((one) => one.stream === stream)?.current;
+    expect([
+      systemOperation({ type: "system_volume", stream: "media", change: "max" }),
+      systemOperation({ type: "system_appearance", theme: "dark" }),
+      systemOperation({ type: "system_text_size", percent: 115 }),
+      systemOperation({ type: "browser_navigate", url: "https://example.com" }),
+    ]).toEqual([true, true, true, false]);
     // spec/app/settings/facts.md, "A volume step is taken on the stream's own levels, stays within them, and an unmute brings back the level it had"
     expect(await asked({ type: "system_volume", stream: "media", change: "max" })).toEqual({ kind: "applied", result: { kind: "system_volume", stream: "media", percent: 100, muted: false } });
     expect(await asked({ type: "system_volume", stream: "media", change: "down" })).toEqual({ kind: "applied", result: { kind: "system_volume", stream: "media", percent: 88, muted: false } });

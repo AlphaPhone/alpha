@@ -2,12 +2,13 @@
 import { NOT_DISPATCHED, chooseScreenControl, screenControlRun, type DeviceOperation, type ScreenDescription } from "@elizaos/agent"
 import { Machine as Conversation, type Showing } from "../../gen/app__assistant.effect.vibe"
 import { describesScreen, screenStepAllowed, type ScreenView } from "../../gen/app__assistant__context.effect.vibe"
-import { describeScreen, fillElement, frontDocument, isScreenTargetProtected, pressElement, screenWithheld, seeScreen, type SeenControl } from "./screen-dom.ts"
+import { cameraSettingOf, describeScreen, fillElement, frontDocument, isScreenTargetProtected, pressElement, screenWithheld, seeScreen, type SeenControl } from "./screen-dom.ts"
 
 export type ScreenOperation = Extract<DeviceOperation, { type: "screen_press" | "screen_fill" }>
 
 /** How a press or fill of the control a label names may run now: at once, after the owner's review, or not at all. */
 export type ScreenRun = ReturnType<typeof screenControlRun>
+export type ConfirmedPress = (setting: string, press: () => boolean) => Promise<boolean>
 
 const refused = { kind: "refused", code: NOT_DISPATCHED } as const
 const settleMillis = 150
@@ -55,14 +56,31 @@ export function screenWords(operation: ScreenOperation): { readonly title: strin
 }
 
 /** Presses or fills the one control `operation` names in the view in front, while the owner's request is still `current`: never on a sensitive or withheld view, and a consequential control only when `reviewed`. */
-export effect function screenAction(operation: ScreenOperation, current: () => Promise<boolean>, reviewed: boolean) {
+export effect function screenAction(operation: ScreenOperation, current: () => Promise<boolean>, reviewed: boolean, confirmPress?: ConfirmedPress) {
   const still = tryPromise(current) catch () => false
-  const { context } = try (try Conversation).get()
-  if (!screenStepAllowed(context.sensitive, shownAs(viewNamed(context.showing)), still)) return refused
+  const conversation = try Conversation
+  const { context, turn } = try conversation.get()
+  const view = viewNamed(context.showing)
+  if (!screenStepAllowed(context.sensitive, shownAs(view), still)) return refused
   const target = named(operation)
   if (target === undefined || isScreenTargetProtected(target.element) || screenControlRun(target.control, reviewed) !== "ControlRunsNow") return refused
+  const setting = operation.type === "screen_press" && view === "camera" ? cameraSettingOf(target.element) : null
   if (operation.type === "screen_fill") {
     if (!fillElement(target.element, operation.value)) return refused
+  } else if (setting !== null) {
+    if (confirmPress === undefined) return refused
+    const press = () => {
+      const ready = named(operation)
+      if (ready?.element !== target.element || isScreenTargetProtected(ready.element) ||
+        cameraSettingOf(ready.element) !== setting || screenControlRun(ready.control, reviewed) !== "ControlRunsNow") return false
+      pressElement(ready.element)
+      return true
+    }
+    const confirmed = tryPromise(() => confirmPress(setting, press)) catch () => false
+    const after = try conversation.get()
+    const stillFront = viewNamed(after.context.showing) === view && after.context.revision === context.revision &&
+      !after.context.sensitive && after.turn.send.id === turn.send.id && !after.turn.stopping
+    return confirmed && stillFront ? { kind: "applied" } as const : refused
   } else {
     pressElement(target.element)
   }

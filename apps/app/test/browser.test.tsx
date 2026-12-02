@@ -30,11 +30,13 @@ import inbox from "../src/inbox/index.tsx";
 import { Offers } from "../src/inbox/suggestion.vibe";
 import { say } from "../src/notices/toasts.vibe";
 import { TabHost } from "../src/platform/browser.vibe";
-import { button, closeAll, drawn, fill, hardware, later, only, open, pick, press, pressOnTop, readInboxFirst, typeInto, underAct, until } from "./alpha.tsx";
+import { button, closeAll, drawn, fill, hardware, later, layOutNativePage, only, open, openOver, pick, press, pressOnTop, readInboxFirst, typeInto, underAct, until } from "./alpha.tsx";
 import { memoryIndexedDB } from "./fakes/indexeddb.ts";
+import { prepared } from "./fakes/notes.ts";
 import { publish } from "./fakes/platform.ts";
 import { scene } from "./fakes/scene.ts";
 import { askedPage, textReview } from "./fakes/text-review.ts";
+import { fakeWorld } from "./fakes/world.vibe";
 
 underAct();
 afterEach(closeAll);
@@ -124,7 +126,7 @@ async function askingOnBrowser(world = { ...scene(), phone: true, image: true })
 }
 
 /** Ask Alpha from the bar over the Browser, and wait for the reply to end. */
-async function ask(running: Awaited<ReturnType<typeof askingOnBrowser>>, text: string) {
+async function ask(running: Pick<Awaited<ReturnType<typeof askingOnBrowser>>, "alpha" | "asking" | "world">, text: string) {
   const { alpha, asking, world } = running;
   world.ask.metadata = [];
   await drawn(() => {
@@ -180,20 +182,6 @@ const placeNative = () => {
   if (!surface) throw new Error("Browser has no native page slot");
   Object.defineProperty(surface, "getBoundingClientRect", { value: () => new DOMRect(0, 104, 390, 650) });
 };
-
-/** Give native Browser pages a laid-out surface in the DOM fixture. */
-function layOutNativePage(rectangle: DOMRect | ((node: HTMLElement) => DOMRect | undefined)): void {
-  const measure: unknown = Reflect.get(HTMLElement.prototype, "getBoundingClientRect");
-  if (typeof measure !== "function") throw new Error("The DOM fixture cannot measure elements");
-  const laidOut = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
-    const custom = typeof rectangle === "function" ? rectangle(this) : this.hasAttribute("data-alpha-browser-page") ? rectangle : undefined;
-    if (custom !== undefined) return custom;
-    const measured: unknown = Reflect.apply(measure, this, []);
-    if (!(measured instanceof DOMRect)) throw new Error("The DOM fixture measured an invalid rectangle");
-    return measured;
-  });
-  onTestFinished(() => laidOut.mockRestore());
-}
 
 /** The time range history clears over, picked from the Select's list by the keyboard, as a person can. */
 const historyRange = async (label: string) => {
@@ -899,6 +887,20 @@ describe("The Browser on a phone", () => {
     const sensitive = await ask(running, "Read this sign-in page");
     expect(sensitive?.browserPage).toBeUndefined();
     expect(reads).toBe(4);
+
+    const reading = Promise.withResolvers<void>();
+    const captured = Promise.withResolvers<Record<string, unknown>>();
+    world.browser.pageContext = () => {
+      reading.resolve();
+      return captured.promise;
+    };
+    const whenPageChanged = ask(running, "What do you see on screen?");
+    await reading.promise;
+    const load = selectedPage(runtime, tab).runSync(Effect.flatMap(Page, (page) => Effect.map(page.get(), (state) => state.load)));
+    await drawn(() => world.browser.navigateFromPage?.(`tab${tab}`, "https://enclave.example/keys-in-hardware"));
+    await until(alpha, selectedPage(runtime, tab), Page, (p) => p.phase === "Shown" && p.load > load);
+    captured.resolve({ url, title: "Original page", text: "The original document is no longer showing.", truncated: false });
+    expect((await whenPageChanged)?.browserPage).toBeUndefined();
     world.browser.pageContext = undefined;
 
     // spec/app/browser/reading.md, "A question asked while Browser is the open screen reads the tab in front once, only when it is a normal tab whose HTTPS page has committed and Browser page for Alpha is on"
@@ -1072,6 +1074,121 @@ describe("The Browser on a phone", () => {
     await vi.waitFor(() => expect(review.receipts).toEqual([expect.objectContaining({ outcome: "applied", operationId: "page-open" })]), { timeout: 10_000 });
     expect(showing(await alpha.runtime.runPromise(Effect.flatMap(Shell, (sh) => sh.get())), "Browser")).toBe(true);
     await drawn(() => vi.waitFor(async () => expect(await front()).toBe(url), { timeout: 10_000 }));
+  });
+
+  it('A page handed to standalone Browser waits for Open unless the owner already asked for that address (spec/app/browser/index.md, "A page the owner\'s whole message asked for opens at once, typed or spoken, and any other page waits for the owner\'s Open")', async () => {
+    const world = { ...scene(), phone: true };
+    const { alpha } = await openOver(fakeWorld(world), only("view:Browser"), { world, surface: { mode: "app", view: "Browser" } });
+    const runtime = browser.runtime(alpha);
+    await until(alpha, runtime, Tabs, (s) => s.hydrated);
+    const dispatch = (payload: Record<string, unknown>) => drawn(() => {
+      window.dispatchEvent(new CustomEvent("alpha-intent", {
+        detail: { uri: "alpha://browser/open", payload: JSON.stringify({ view: "Browser", ...payload }) },
+      }));
+    });
+    const front = (url: string) => drawn(() => vi.waitFor(async () => expect(await committedAddress(runtime, world.browser.tabs)).toBe(url)));
+    const article = "https://en.wikipedia.org/w/index.php?search=felines";
+    await dispatch({ action: "browser_open", url: article, atOnce: false });
+    await drawn(() => vi.waitFor(() => expect(button("Open")).toBeDefined()));
+    expect([...world.browser.tabs.values()].some((tab) => tab.history.includes(article))).toBe(false);
+    await press("Open");
+    await front(article);
+
+    const google = "https://google.com/";
+    await dispatch({ action: "browser_open", url: google, atOnce: true });
+    await front(google);
+    expect(button("Open")).toBeUndefined();
+
+    const inboxLink = "https://example.test/article";
+    await dispatch({ action: "open_link", url: inboxLink, from: "Inbox" });
+    await front(inboxLink);
+  });
+
+  it('Opens Browser on request, searches Wikipedia, reads each newly shown page and returns to the Wikipedia tab (spec/app/assistant/index.md, "Story: Let Alpha open what it is talking about"; spec/app/browser/index.md, "Story: Let the agent open a page"; spec/app/browser/index.md, "Story: Open, pick and close tabs"; spec/app/assistant/context.md, "Story: Let my agent read the page I have open in Browser")', async () => {
+    const wikipediaSite = "https://wikipedia.com/";
+    const wikipedia = "https://en.wikipedia.org/w/index.php?search=felines";
+    const google = "https://google.com/";
+    const unrelated = "https://www.google.com/search?q=wikipedia";
+    const world = { ...scene(), phone: true, image: true };
+    world.browser.saved = { ...world.browser.saved, cur: "tab1", tabs: [{ id: "tab1", url: unrelated, title: "Wikipedia - Google Search" }] };
+    world.browser.siteSearch = (site, query) => site === wikipediaSite && query === "felines" ? wikipedia : undefined;
+    world.browser.pageContext = ({ url }) => Promise.resolve(url === wikipedia
+      ? { url, title: "Feline - Wikipedia", text: "Felinae includes domestic cats and smaller wild cats.", truncated: false }
+      : { url, title: "Google", text: "Google Search. Images. Privacy. Terms.", truncated: false });
+    const command = (id: string, operation: Parameters<typeof textReview>[2]) => {
+      const review = textReview(world.notes.owner, id, operation);
+      review.extraCapabilities = ["files.browser.v1", "files.shown-target.v1", "browser.open-direct.v1", "browser.open-new-tab.v1", "browser.search.v1", "browser.tabs.v1"];
+      world.telephony.textReview = review;
+      return review;
+    };
+    const search = command("wikipedia-search", { type: "browser_search", site: wikipediaSite, query: "felines" });
+    const { alpha, ask: asking, runtime } = await askingBeside(world);
+    layOutNativePage(new DOMRect(0, 64, 412, 700));
+    await until(alpha, alpha.runtime, Preferences, (s) => s.document.read.status === "Loaded" && !s.askFirst);
+    await press("Open conversation");
+
+    world.ask.nextReplyChunks = ["Opening Browser."];
+    world.ask.nextActions = (metadata) => (typeof metadata === "object" && metadata !== null && "viewClientId" in metadata && typeof metadata.viewClientId === "string"
+      ? [prepared(metadata.viewClientId, "browser", false)]
+      : []);
+    await sendFromComposer(alpha, asking, "Open the browser");
+    await until(alpha, alpha.runtime, Shell, (s) => showing(s, "Browser"));
+    await until(alpha, runtime, Tabs, (s) => s.hydrated);
+
+    const offer = (review: ReturnType<typeof textReview>) => {
+      world.ask.nextReplyChunks = ["Doing that in Browser."];
+      world.ask.nextActions = (_, capabilities) => askedPage(review, `m${world.ask.said.length}u`, capabilities);
+    };
+    const front = () => committedAddress(runtime, world.browser.tabs);
+    const committed = (url: string) => drawn(() => vi.waitFor(async () => expect(await front()).toBe(url), { timeout: 10_000 }));
+    const tabIds = () => runtime.runSync(Effect.flatMap(Tabs, (tabs) => tabs.get())).open;
+    const settled = (review: ReturnType<typeof textReview>) =>
+      vi.waitFor(() => expect(review.receipts).toContainEqual(expect.objectContaining({ operationId: review.proposal.id, outcome: "applied" })), { timeout: 10_000 });
+    const sheet = async () => {
+      if (button("Open conversation") !== undefined) await press("Open conversation");
+      await until(alpha, alpha.runtime, Shell, (s) => s.assistant === "Sheet");
+    };
+
+    await sheet();
+    const startTab = selectedTab(runtime);
+    const beforeSearch = tabIds();
+    offer(search);
+    await sendFromComposer(alpha, asking, "Go to wikipedia.com and search for felines");
+    await until(alpha, runtime, Tabs, (s) => s.selected !== startTab);
+    await until(alpha, selectedPage(runtime), Page, (p) => p.phase === "Shown");
+    await later(alpha, 600);
+    await settled(search);
+    await committed(wikipedia);
+    const wikipediaTab = selectedTab(runtime);
+    expect(tabIds()).toEqual([...beforeSearch, wikipediaTab]);
+
+    const context = { alpha, asking, world };
+    expect(await ask(context, "Can you summarize the page")).toMatchObject({
+      browserPage: { url: wikipedia, title: "Feline - Wikipedia", text: "Felinae includes domestic cats and smaller wild cats." },
+    });
+
+    await sheet();
+    const beforeGoogle = tabIds();
+    const newTab = command("google-tab", { type: "browser_navigate", url: google, newTab: true });
+    offer(newTab);
+    await sendFromComposer(alpha, asking, "Make a new tab and go to google.com");
+    await settled(newTab);
+    await committed(google);
+    const googleTab = selectedTab(runtime);
+    expect(tabIds()).toEqual([...beforeGoogle, googleTab]);
+
+    expect(await ask(context, "What on you see on screen?")).toMatchObject({
+      browserPage: { url: google, title: "Google", text: "Google Search. Images. Privacy. Terms." },
+    });
+
+    await sheet();
+    const switched = command("switch-to-wikipedia", { type: "browser_tab_switch", target: "wikipedia" });
+    offer(switched);
+    await sendFromComposer(alpha, asking, "Can you switch back to the wikipedia tab");
+    await settled(switched);
+    await committed(wikipedia);
+    expect(selectedTab(runtime)).toBe(wikipediaTab);
+    expect(tabIds()).toEqual([...beforeGoogle, googleTab]);
   });
 
   it(`A page my whole message asked for opens at once, with no card, and Ask Alpha lowers to its bar over it; a page I did not ask for whole still waits for my Open (spec/app/browser/index.md, "A page the owner's whole message asked for opens at once, typed or spoken, and any other page waits for the owner's Open"; spec/app/shell/index.md, "A page the agent opens in Browser lowers Ask Alpha to its bar"; spec/app/browser/index.md, "The agent opens only an HTTPS address with no user name or password in it, in a new normal tab, one at a time")`, async () => {
@@ -1481,6 +1598,14 @@ describe("The Browser on a phone", () => {
     expect(await runtime.runPromise(runBrowserControl({ type: "browser_tab_close", all: true }, alwaysCurrent))).toBe(false);
     expect(await runtime.runPromise(runBrowserControl({ type: "browser_tab_close", target: String(runtime.runSync(Effect.flatMap(Tabs, (m) => m.get())).open.indexOf(privateTab) + 1) }, alwaysCurrent))).toBe(true);
     await until(alpha, runtime, Tabs, (s) => !s.open.includes(privateTab));
+
+    expect(await runtime.runPromise(runBrowserControl({ type: "browser_tab_switch", target: "the reddit tab" }, alwaysCurrent))).toBe(false);
+    expect(selectedTab(runtime)).toBe(searchTab);
+    expect(await runtime.runPromise(runBrowserControl({ type: "browser_tab_new" }, alwaysCurrent))).toBe(true);
+    const otherGoogle = await goSecure(alpha, runtime, "https://www.google.com/");
+    expect(await runtime.runPromise(runBrowserControl({ type: "browser_tab_switch", target: "the google.com tab" }, alwaysCurrent))).toBe(true);
+    await until(alpha, runtime, Tabs, (s) => s.layer === "Switcher" && s.selected === otherGoogle.tab);
+    expect(await runtime.runPromise(runBrowserControl({ type: "browser_tab_close", target: "google" }, alwaysCurrent))).toBe(false);
   });
 
   it(`Cancelling the native page reading dialog ends the reading cleanly without an unavailable banner (spec/app/browser/reading.md, "Cancel, Back, Alpha going to the background and the page loading something else all end the reading, and sending nothing")`, async () => {

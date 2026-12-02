@@ -73,7 +73,7 @@ function Lights({ video, choices, busy }: { video: boolean; choices: readonly Li
   return (
     <div role="radiogroup" aria-label={noun} aria-busy={busy} data-alpha-camera="light" className="flex h-13 shrink-0 items-center">
       {choices.map(({ setting, chosen, choose }) => (
-        <button key={setting} type="button" role="radio" aria-checked={chosen} aria-label={`${noun} ${lightNames[setting]}`} disabled={!chosen && choose === undefined} className={cn("grid size-11 place-items-center rounded-full", focusRing)} onClick={choose}>
+        <button key={setting} type="button" role="radio" aria-checked={chosen} aria-label={`${noun} ${lightNames[setting]}`} data-alpha-camera-setting={setting} disabled={!chosen && choose === undefined} className={cn("grid size-11 place-items-center rounded-full", focusRing)} onClick={choose}>
           <span className={cn("relative grid size-10 place-items-center rounded-full transition-colors duration-base motion-reduce:transition-none", chosen ? "bg-foreground text-background" : "text-foreground/55")}>
             {setting === "FlashOff" ? <ZapOff className="size-5" aria-hidden /> : <Zap className="size-5" aria-hidden />}
             {setting === "FlashAuto" && <span aria-hidden className="absolute right-1 bottom-0.5 text-camera-badge font-bold">A</span>}
@@ -396,7 +396,7 @@ export function Camera({ runtime, alpha }: Shown<Runtime>) {
             <span aria-hidden className="size-1.75 rounded-full bg-record motion-safe:animate-blink" />{timed(state.film)}
           </span>
         )}
-        {!inProgress && <button type="button" className={headerButton} aria-label={flipLabels[state.lens]} disabled={!can({ type: "flip" })} onClick={() => fire({ type: "flip" })}><SwitchCamera className="size-5.5" aria-hidden /></button>}
+        {!inProgress && <button type="button" className={headerButton} aria-label={flipLabels[state.lens]} data-alpha-camera-setting={state.lens === "Back" ? "Front" : "Back"} disabled={!can({ type: "flip" })} onClick={() => fire({ type: "flip" })}><SwitchCamera className="size-5.5" aria-hidden /></button>}
         {lens?.flash && (writingLight || lights.some(({ choose }) => choose !== undefined)) && <Lights video={video} choices={lights} busy={writingLight} />}
       </header>
 
@@ -427,6 +427,7 @@ export function Camera({ runtime, alpha }: Shown<Runtime>) {
               role="radio"
               aria-label={`${mode} mode`}
               aria-checked={state.mode === mode}
+              data-alpha-camera-setting={mode}
               disabled={!can({ type: "setMode", mode })}
               className={cn("flex min-h-11 shrink-0 flex-col items-center justify-center gap-1.25 px-3.5 text-subject font-semibold transition-colors duration-base disabled:opacity-60 landscape:rounded-tile landscape:bg-background/62", state.mode === mode ? "text-foreground" : "text-foreground/55", focusRing)}
               onClick={() => fire({ type: "setMode", mode })}
