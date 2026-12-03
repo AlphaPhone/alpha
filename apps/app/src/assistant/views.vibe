@@ -2,10 +2,12 @@
 import type { TurnResult } from "@elizaos/agent"
 import * as Conversation from "../../gen/app__assistant.effect.vibe"
 import * as ClockView from "../../gen/app__clock.effect.vibe"
+import * as Pages from "../../gen/app__settings.effect.vibe"
 import { screenViews } from "../../gen/app__assistant.effect.vibe"
 import { resent } from "../../gen/app__assistant__context.effect.vibe"
 import type { Machine as ConversationMachine } from "../../gen/app__assistant.effect.vibe"
 import { type Detent, Machine as Shell, type View, parseEvent, showing } from "../../gen/app__shell.effect.vibe"
+import { Machine as Layers, listed as layerListed } from "../../gen/app__shell__layers.effect.vibe"
 import { showClockTab } from "../clock/clock.vibe"
 import { opensWithoutCard } from "../../gen/app__browser.effect.vibe"
 import * as Prefs from "../../gen/app__settings__preferences.effect.vibe"
@@ -20,6 +22,7 @@ import { agentNewReminder, agentReminderLists } from "../reminders/agent.vibe"
 import { contained, started, together } from "../runtime/index.vibe"
 import { currentSurface } from "../surface.ts"
 import { MapsContext, type MapsStart } from "./maps-context.vibe"
+import { accountLayerId } from "./account-context.ts"
 
 module web {
   /** A fresh id for this page as a renderer of the agent's views. @throws {never} */
@@ -93,14 +96,26 @@ const clockTabs: ReadonlyMap<string, ClockView.Tab> = new Map([["world", "World"
 /** Reminders' blank New Reminder form, by the id the launch declares it by (spec/agent/index.md, "The launch names Home and every Alpha app but Notes and Browser as a view the agent may show, by the id the phone opens it by"). */
 const newReminderViewId = "new-reminder"
 
-/** The place an agent's view id names: Home by its id, Clock for one of its tabs, Reminders for its New Reminder form, Settings for a section of the account or Alpha updates, else the app of the same name, compared without its case, as the shell's own events name views. */
+/** The addressable Settings section each Settings section view opens on (spec/app/settings/index.md, "A notice or Ask Alpha may open a section directly, at its top, and Back from it goes to its parent"). */
+const settingsSections: ReadonlyMap<string, Pages.Page> = new Map([
+  ["general", "General"],
+  ["display", "Display"],
+  ["sound", "Sound"],
+  ["notifications", "Notifications"],
+  ["battery", "Battery"],
+  ["privacy", "Privacy"],
+  ["permissions", "Permissions"],
+])
+
+/** The place an agent's view id names: Home by its id, Clock for one of its tabs, Reminders for its New Reminder form, Settings for a section of the account, Alpha updates or one of its addressable sections, else the app of the same name, compared without its case, as the shell's own events name views. */
 function viewPlace(viewId: string): Place | undefined {
-  if (viewId.toLowerCase() === homeViewId) return "Home"
-  if (clockTabs.has(viewId.toLowerCase())) return "Clock"
-  if (filesPlaces.has(viewId.toLowerCase())) return "Files"
-  if (photosTabs.has(viewId.toLowerCase())) return "Photos"
-  if (accountSections.has(viewId.toLowerCase()) || viewId.toLowerCase() === updatesViewId) return "Settings"
-  if (viewId.toLowerCase() === newReminderViewId) return "Reminders"
+  const lowered = viewId.toLowerCase()
+  if (lowered === homeViewId) return "Home"
+  if (clockTabs.has(lowered)) return "Clock"
+  if (filesPlaces.has(lowered)) return "Files"
+  if (photosTabs.has(lowered)) return "Photos"
+  if (accountSections.has(lowered) || lowered === updatesViewId || settingsSections.has(lowered)) return "Settings"
+  if (lowered === newReminderViewId) return "Reminders"
   const opened = parseEvent({ type: "openView", view: `${viewId.charAt(0).toUpperCase()}${viewId.slice(1).toLowerCase()}` })
   return opened?.type === "openView" ? opened.view : undefined
 }
@@ -136,7 +151,7 @@ export service Views {
 // spec/app/assistant/index.md, "A turn tells the agent the views this screen can show, so a reply never promises one it cannot open"
 /** The ids the agent declares the views of a shell that is or is not an image, and does or does not admit Contacts, by. */
 export function screenViewIds(image: boolean, contacts: boolean): readonly string[] {
-  return [homeViewId, ...screenViews(image, contacts).flatMap((view) => view === "Clock" ? ["clock", ...clockTabs.keys()] : view === "Reminders" ? ["reminders", newReminderViewId] : view === "Files" ? ["files", ...filesPlaces.keys()] : view === "Photos" ? ["photos", ...photosTabs.keys()] : view === "Settings" ? ["settings", ...accountSections.keys(), updatesViewId] : [view.toLowerCase()])]
+  return [homeViewId, ...screenViews(image, contacts).flatMap((view) => view === "Clock" ? ["clock", ...clockTabs.keys()] : view === "Reminders" ? ["reminders", newReminderViewId] : view === "Files" ? ["files", ...filesPlaces.keys()] : view === "Photos" ? ["photos", ...photosTabs.keys()] : view === "Settings" ? ["settings", ...accountSections.keys(), updatesViewId, ...settingsSections.keys()] : [view.toLowerCase()])]
 }
 
 export const handoffs = Layer.effect(Views, effect {
@@ -360,8 +375,23 @@ effect function carriedOut<R>(held: Held, front: boolean!!R, atSource: boolean!!
   try ignore(ask(Agent, HttpClientRequest.post("/api/views/interact-result") |> HttpClientRequest.bodyJsonUnsafe(%, { ...binding, claimId: claim.claimId, success: done.switched, result }), Answered))
 }
 
+/** Show Settings itself, with the account closed, at `section` when one is named; whether it shows. */
+effect function settingsSection(section: Pages.Page | undefined) {
+  const layers = Context.getOption(try Effect.context<never>(), Layers)
+  if (Option.isSome(layers) && layerListed(try layers.value.get(), accountLayerId)) {
+    try contained(layers.value.send({ type: "closeLayer", id: accountLayerId }), "closing Account to show Settings")
+  }
+  if (section === undefined) return true
+  const settings = Context.getOption(try Effect.context<never>(), Pages.Machine)
+  if (Option.isNone(settings)) return false
+  const shown = try settings.value.get()
+  if (shown.page === section) return true
+  if (!Pages.canOpenSection(shown, section)) return false
+  return try contained(settings.value.send({ type: "openSection", page: section }), "showing the Settings section a reply named")
+}
+
 // spec/app/assistant/index.md, "A complete reply may open one view, once, while the screen it was asked from still shows"; spec/app/assistant/index.md, "A complete reply may take the owner Home, once, as it may open a view"; spec/app/browser/index.md, "A page the owner's whole message asked for opens at once, typed or spoken, and any other page waits for the owner's Open"; spec/app/notes/index.md, "The agent opens the one note the owner named, as the list last read it, once for the owner's current request, and is told whether it opened"; spec/app/reminders/editor.md, "Closing discards the open editor from any of its pages, and reopening after a restart keeps an open unsaved draft editable"
-/** Bring the held view to the front and open its destination when named: one of Clock's tabs, Reminders' blank New Reminder form or its lists, a Files place, a section of the account over Settings, or Alpha updates with a check started; whether the view the handoff names shows. A sheet open over Clock keeps its tab. */
+/** Bring the held view to the front and open its destination when named: one of Clock's tabs, Reminders' blank New Reminder form or its lists, a Files place, a section of the account over Settings, Alpha updates with a check started, or one of Settings' addressable sections; whether the view the handoff names shows. A sheet open over Clock keeps its tab. */
 effect function inTab<R>(held: Held, front: boolean!!R) {
   if (!(try front)) return false
   const { handoff } = held
@@ -375,6 +405,8 @@ effect function inTab<R>(held: Held, front: boolean!!R) {
   const accountSection = accountSections.get(handoff.navigationBinding.viewId.toLowerCase())
   if (accountSection !== undefined) return try (try AccountSections).show(accountSection)
   if (handoff.navigationBinding.viewId.toLowerCase() === updatesViewId) return try checkFromAgent()
+  const section = settingsSections.get(handoff.navigationBinding.viewId.toLowerCase())
+  if (section !== undefined || handoff.navigationBinding.viewId.toLowerCase() === "settings") return try settingsSection(section)
   const tab = clockTabs.get(handoff.navigationBinding.viewId.toLowerCase())
   if (tab === undefined) return true
   const view = Context.getOption(try Effect.context<never>(), ClockView.Machine)

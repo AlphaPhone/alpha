@@ -728,7 +728,7 @@ describe("Settings", () => {
     world.settings.hostFacts.permissions.Microphone = true;
     await seen(false);
     await seen(true);
-    await vi.waitFor(() => expect(document.querySelector('[role="dialog"] [aria-current="step"]')?.textContent).toContain("Allowed"));
+    await vi.waitFor(() => expect(document.querySelector('[role="dialog"] [aria-current="step"]')?.textContent).toContain("Only while using"));
     await press("Done");
     await vi.waitFor(() => expect(document.querySelector('[role="dialog"]')).toBeNull());
     expect(await page(alpha)).toBe("Privacy");

@@ -77,8 +77,23 @@ asks. Asked to check for updates, the model answered that the phone's app
 store handles them, so the prompt also tells the agent that Alpha updates
 itself from its own update channel, never through an app store, and that
 showing the Alpha updates view checks that channel at once and installs
-nothing. The model still decides what a request means; nothing matches the
-owner's words, and nothing is taken out of a reply. The words are in `apps/agent/host/character.json`.
+nothing. The prompt also grounds Alpha in its actual on-screen setup paths
+and capability boundaries: exact labels for connecting Gmail (`Inbox >
+Connect Gmail` or `Settings > Account > Google > Connect Google`, not a phone
+settings change or nonexistent providers), Calendar, Slack, Telegram,
+Voice/Listening, and Permissions; using the open Settings or Account section
+identifier instead of repeating already-open steps or guessing unseen screen
+contents; explaining plainly when Contacts, Phone, or Messages are
+unavailable because they belong only to the Alpha phone system image (not
+the installed Alpha app on stock Android) while using them normally when
+offered; changing the volume, the appearance and the text size itself when
+asked, and explaining plainly that Alpha cannot change other Android system
+settings (such as brightness, Wi-Fi, Bluetooth, battery saver, or Do Not
+Disturb) directly, opening the matching Settings section instead; and
+telling the owner to tap Open or Approve on an existing approval card rather
+than re-proposing when they confirm in chat. The model still decides what a
+request means; nothing matches the owner's words, and nothing is taken out
+of a reply. The words are in `apps/agent/host/character.json`.
 
 The model searches from the phone's current location for nearby places,
 chooses the first matching result in distance order for a nearest place,
@@ -509,12 +524,20 @@ the app's name in lower case, which the phone's renderer opens as that app.
 Clock's four tabs follow Clock as views of their own, by a path inside
 Clock: World Clock, Alarms, Timers and Stopwatch, which the phone opens as
 Clock on that tab, so asking for the stopwatch opens the Stopwatch tab and
-not Clock's first one. Reminders keeps the other names the product plugin
-gave it, at most four, as a launch allows, and its New Reminder form follows
-it as a view of its own, by a path inside Reminders, which the phone opens
-as Reminders on a blank new reminder: asking for a new reminder with no
-title opens the form to fill in, where `REMINDERS_MANAGE` would have
-nothing to save. Home is also named the home screen and
+not Clock's first one. Settings' seven addressable sections
+(`spec/app/settings/index.md`, "A notice or Ask Alpha may open a section
+directly, at its top, and Back from it goes to its parent") follow Settings
+the same way, by paths under `/settings/`: General Settings, Display
+Settings, Sound Settings, Notifications Settings, Battery Settings, Privacy
+Settings, and App Permissions, so asking about brightness, battery saver,
+Wi-Fi, privacy, or permissions opens that Settings section directly instead
+of Settings' first page; the volume, the appearance and the text size are
+the phone's own system actions, not a section's names. Reminders keeps the
+other names the product plugin gave it, at most four, as a launch allows,
+and its New Reminder form follows it as a view of its own, by a path inside
+Reminders, which the phone opens as Reminders on a blank new reminder:
+asking for a new reminder with no title opens the form to fill in, where
+`REMINDERS_MANAGE` would have nothing to save. Home is also named the home screen and
 the launcher, the phone's own names for it, so that next to Maps' directions
 home it reads as a screen and not a place. Four places of Files follow Files as views of their own, by a
 path inside Files: Downloads, All files, Documents and its Trash, which the
@@ -532,7 +555,7 @@ phone opens as Settings on General with a check of Alpha's own update
 channel started, as Check for updates there starts one: asked to check for
 an update, the model answered that the phone's app store handles them,
 where Alpha updates itself from its own channel and a check installs
-nothing. The launch names 33 views, within the 48 eliza's launch allows.
+nothing. The launch names 40 views, within the 48 eliza's launch allows.
 The model chooses which view a request means, by one of
 these names; nothing matches the owner's words. Whether a prepared view
 opens is the phone's: an app the phone does not admit, or any app over a
@@ -575,6 +598,13 @@ pure val launchViews: List[LaunchView] = List(
   { id: "ai", label: "AI settings", path: "/settings/ai", aliases: List("ai provider", "language model", "ai voice") },
   { id: "google", label: "Google settings", path: "/settings/google", aliases: List("google account") },
   { id: "updates", label: "Alpha updates", path: "/settings/updates", aliases: List("software update", "app update", "check for updates") },
+  { id: "general", label: "General Settings", path: "/settings/general", aliases: List("wifi", "bluetooth") },
+  { id: "display", label: "Display Settings", path: "/settings/display", aliases: List() },
+  { id: "sound", label: "Sound Settings", path: "/settings/sound", aliases: List("do not disturb") },
+  { id: "notifications", label: "Notifications Settings", path: "/settings/notifications", aliases: List("alerts") },
+  { id: "battery", label: "Battery Settings", path: "/settings/battery", aliases: List("battery saver") },
+  { id: "privacy", label: "Privacy Settings", path: "/settings/privacy", aliases: List() },
+  { id: "permissions", label: "App Permissions", path: "/settings/permissions", aliases: List("access", "permission settings") },
 )
 pure def viewsAdmitted(views: List[LaunchView]): bool = views == launchViews
 ```

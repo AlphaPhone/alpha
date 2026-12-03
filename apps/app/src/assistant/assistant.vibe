@@ -32,7 +32,8 @@ import * as Voice from "../../gen/app__voice.effect.vibe"
 import { Machine as Speaker } from "../../gen/app__voice__output.effect.vibe"
 import { Machine as Shell, type Shell as Placed, type View, askAlphaDrawn, barApp, canAgentGoHome, canAgentShowInside, canAgentShowView, canReturnCommsView, showing } from "../../gen/app__shell.effect.vibe"
 import { Machine as Canvas } from "../../gen/app__shell__keyboard.effect.vibe"
-import { Machine as Layers } from "../../gen/app__shell__layers.effect.vibe"
+import { Machine as Layers, listed as layerListed } from "../../gen/app__shell__layers.effect.vibe"
+import { accountLayerId, accountSectionNow, accountSections, accountTabOf } from "./account-context.ts"
 import { asked as calendarAsks, directCalendarChanged, type Ran } from "../calendar/asked.ts"
 import { CalendarReviews } from "../calendar/reviews.vibe"
 import { syncClockNow } from "../clock/sync.vibe"
@@ -344,7 +345,7 @@ function observed(
   location: LocationObservation | undefined,
   bridge: MessagingBridgeApi,
   prefs: Prefs.Preferences,
-  selected?: RendererNote | CalendarObject | MapsSelected | SmsSelection["observation"] | ReturnType<typeof documentObservation>,
+  selected?: RendererNote | CalendarObject | MapsSelected | SmsSelection["observation"] | ReturnType<typeof documentObservation> | { readonly kind: "settings"; readonly id: string },
   front?: PageInFront,
   email?: ReviewedEmail,
   useTranscript = false,
@@ -361,7 +362,7 @@ function observed(
   const section = Pages.selectionOf(context.section)
   const sensitive = context.sensitive || !shareAllowed
   const timeZone = Locator.zoneOf(context.zone, "", "", zone())
-  const selectedObject = sensitive ? undefined : front?.selection ?? (section === "" ? selected : { kind: "settings", id: section })
+  const selectedObject = sensitive ? undefined : front?.selection ?? (selected?.kind === "settings" ? selected : section === "" ? selected : { kind: "settings", id: section })
   const carriesEmail = Locator.sendsReviewedEmail(email !== undefined, email !== undefined, told)
   const carriesTranscript = Locator.sendsVoiceNoteTranscript(useTranscript, selectedObject?.kind === "canonical-note", sensitive, told)
   const carriesChatHeight = chatHeight !== undefined && Locator.sendsChatHeight(!sensitive, told)
@@ -471,7 +472,7 @@ function attachedFrontOf(attachedPage: BrowserPageOffer | undefined, now: number
   return { selection: { kind: "browser-tab", id: tabId, revision: rev }, page: decoded.value }
 }
 
-type ScreenContext = Locator.Machine | Prefs.Machine | MessagingBridge | Location | Time | Talk | NotesSelection | NoteStore | SmsSelectionContext | Telephony | TabHost | SafariExtension | Shell | Dock.Machine | OverlayScreen
+type ScreenContext = Locator.Machine | Prefs.Machine | MessagingBridge | Location | Time | Talk | NotesSelection | NoteStore | SmsSelectionContext | Telephony | TabHost | SafariExtension | Shell | Layers | Dock.Machine | OverlayScreen
 
 interface ScreenTold {
   readonly metadata: (TurnContext & { readonly clientDevice?: { readonly calendarAgendaSource: AgendaSource }; readonly notesFolders?: readonly NoteFolder[]; readonly phoneStatus?: PhoneStatus }) | undefined
@@ -486,6 +487,7 @@ effect function screenTold(told: boolean, context: Conversation.Context, transcr
   const bridge = try MessagingBridge
   const prefState = try (try Prefs.Machine).get()
   const shellState = try (try Shell).get()
+  const layerState = try (try Layers).get()
   const dockState = try (try Dock.Machine).get()
   const overlayContext = currentSurface().mode === "overlay" ? (try OverlayScreen).snapshot() : undefined
   const chatHeight = wireChatHeight[Locator.chatHeightOf(
@@ -495,6 +497,11 @@ effect function screenTold(told: boolean, context: Conversation.Context, transcr
   )]
   const view = viewOf(context.showing)
   const seeSelection = told && !context.sensitive
+  // spec/app/assistant/context.md, "An open Account panel reports its fixed section and tab name, and never while signing in"
+  const accountOpen = (view === "settings" || view === "inbox") && layerListed(layerState, accountLayerId)
+  const account = accountOpen ? accountSectionNow() : undefined
+  const accountId = Locator.accountSelection(accountOpen, account?.signingIn === true, accountTabOf(account?.tab))
+  const accountSelected = seeSelection && accountId !== "" ? { kind: "settings" as const, id: accountId } : undefined
   const seen = seeSelection && view === "notes" ?
     (transcript === undefined ? try notesSelection() : (try transcriptCurrent(transcript)) ? transcript.record : undefined) : undefined
   const remoteNote = seeSelection && view === "notes" ? remoteNoteOf(overlayContext) : undefined
@@ -511,7 +518,7 @@ effect function screenTold(told: boolean, context: Conversation.Context, transcr
     : undefined
   const explicitFront = seeSelection ? attachedFrontOf(attachedPage, now) : undefined
   const front = explicitFront ?? localFront ?? safariFront ?? (seeSelection ? remoteFrontOf(overlayContext, context.revision, Prefs.allows(prefState, "BrowserPage"), now) : undefined)
-  const turnContext = observed(told, context, location, bridge, prefState, note ?? selection?.observation ?? event ?? (file === undefined ? place : documentObservation(file)), front, email, transcript !== undefined, chatHeight)
+  const turnContext = observed(told, context, location, bridge, prefState, accountSelected ?? note ?? selection?.observation ?? event ?? (file === undefined ? place : documentObservation(file)), front, email, transcript !== undefined, chatHeight)
   const agenda = turnContext?.observation?.calendarDay === undefined || view !== "calendar" ? undefined : subjectNow().agenda
   const folders = seeSelection && turnContext !== undefined ? try notesFolders() : undefined
   const foldered = turnContext === undefined ? undefined : {
@@ -869,8 +876,13 @@ effect function settleReplied(input: {
     if (eligible && ranDirect(result.reply.actionResults)) openAsked = review.openAsked(enrolled, result.reply.userMessageId, result.reply.actionResults, continued)
     if (board.lastSentId === result.clientMessageId && (try conversation.get()).context.revision === context.revision
       && (try history.get()).chosen === chosen) {
-      const deciding = board.snapshot().media.filter((card) => card.decision === "Deciding")
-      board.change({ media: [...deciding, ...media.filter((card) => !deciding.some((held) => held.id === card.id && held.digest === card.digest))] })
+      const kept = board.snapshot().media.filter((card) =>
+        card.decision === "Deciding" || (card.conversation === chosen && card.revision === context.revision && card.operation.type === "browser_navigate"))
+      const refreshed = kept.map((card) =>
+        card.decision !== "Deciding" && card.operation.type === "browser_navigate"
+        && media.some((next) => next.id === card.id && next.digest === card.digest)
+          ? (card.reasked ? card : { ...card, reasked: true }) : card)
+      board.change({ media: [...refreshed, ...media.filter((card) => !kept.some((held) => held.id === card.id && held.digest === card.digest))] })
       // spec/app/phone/index.md, "The agent reads the newest calls of the window the owner asked about, and only missed ones when asked"
       for (const card of media) if (card.asked === true) fork.detached review.decide(card, true)
     }
@@ -1107,7 +1119,11 @@ function posted(ticket: number, told: boolean, context: Conversation.Context): S
         if (fullText !== "") preview(fullText, false)
       },
     }
-    board.change({ media: board.snapshot().media.filter((card) => card.decision === "Deciding"), mediaNotes: standing(board.snapshot().mediaNotes) })
+    board.change({
+      media: board.snapshot().media.filter((card) =>
+        card.decision === "Deciding" || (card.conversation === chats.chosen && card.revision === context.revision && card.operation.type === "browser_navigate")),
+      mediaNotes: standing(board.snapshot().mediaNotes),
+    })
     const views = try Views
     const asked = try views.begin()
     // spec/app/assistant/context.md, "A turn asked while Files shows a readable document attaches it for that turn"
@@ -2077,6 +2093,7 @@ const reached = started(effect {
 // spec/app/assistant/index.md, "A screen that changed takes a new revision and stops the turn in flight, unless the turn's own request brought it forward; an unchanged one is ignored"; spec/app/assistant/index.md, "A sensitive screen says only that it is sensitive: no selection and no day"; spec/app/assistant/composer.md, "What a view offered is dropped when another view shows before Send"
 const looked = started(effect {
   const shell = try Shell
+  const layers = try Layers
   const settings = try Pages.Machine
   const bridge = try MessagingBridge
   const prefs = try Prefs.Machine
@@ -2097,6 +2114,7 @@ const looked = started(effect {
   }
   const tell = effect {
     const shown = try shell.get()
+    const layerState = try layers.get()
     const pages = try settings.get()
     const msgSnap = bridge.snapshot()
     const prefState = try prefs.get()
@@ -2113,18 +2131,24 @@ const looked = started(effect {
     const msgCtx = platform === undefined ? undefined : msgSnap.contexts[platform]
     const shareAllowed = platform !== undefined && Prefs.allows(prefState, shareOf(platform))
     const msgSensitive = platform !== undefined && (msgCtx?.sensitive === true || msgCtx?.pane === "auth")
-    const sensitive = (inOverlay && remote?.sensitive === true) || (view === "Settings" && Pages.sensitive(pages)) || msgSensitive
+    // spec/app/assistant/context.md, "An open Account panel reports its fixed section and tab name, and never while signing in"
+    const accountOpen = (view === "Settings" || view === "Inbox") && layerListed(layerState, accountLayerId)
+    const account = accountOpen ? accountSectionNow() : undefined
+    const accountSensitive = accountOpen && account?.signingIn === true
+    const accountId = Locator.accountSelection(accountOpen, accountSensitive, accountTabOf(account?.tab))
+    const sensitive = (inOverlay && remote?.sensitive === true) || (view === "Settings" && Pages.sensitive(pages)) || msgSensitive || accountSensitive
     const { note } = subject
     const currentZone = zone()
     const onCalendar = view === "Calendar" && !sensitive
     const msgSelected = !sensitive && platform !== undefined && shareAllowed && msgCtx !== undefined && msgCtx.authenticated && msgCtx.conversation !== undefined
     const contactSelected = view === "Contacts" && contact.front && Contacts.shown(contact) && contact.form === "Shut" && !contact.confirming
     const remoteSelected = inOverlay && !sensitive && (remote?.snapshot?.selectedObject !== undefined || remote?.webUri !== undefined)
-    const selected = (view === "Notes" && !sensitive && note > 0) || (onCalendar && calendar.event !== undefined) || msgSelected || contactSelected || remoteSelected
+    const accountSelected = !sensitive && accountId !== ""
+    const selected = (view === "Notes" && !sensitive && note > 0) || (onCalendar && calendar.event !== undefined) || msgSelected || contactSelected || remoteSelected || accountSelected
     const day = onCalendar && calendar.event === undefined ? calendar.day : 0
     const selectionKey = remoteSelected
       ? `${remote?.packageName ?? ""} ${remote?.webUri ?? ""} ${JSON.stringify(remote?.snapshot?.selectedObject ?? "")}`
-      : contactSelected ? `${contact.contact} ${contact.card.ticket}` : view === "Notes" ? note : onCalendar ? calendar.event?.id ?? "" : msgCtx?.conversation?.id ?? "msg"
+      : accountSelected ? accountId : contactSelected ? `${contact.contact} ${contact.card.ticket}` : view === "Notes" ? note : onCalendar ? calendar.event?.id ?? "" : msgCtx?.conversation?.id ?? "msg"
     const seen = `${viewKey} ${section} ${sensitive} ${currentZone} ${selected ? selectionKey : ""} ${day}`
     if (seen !== taken) {
       const event: Conversation.Event = { type: "look", showing: view === undefined ? { tag: "Home" } : { tag: "App", view }, zone: currentZone, day, selected, sensitive, section }
@@ -2167,12 +2191,14 @@ const looked = started(effect {
     : Stream.empty
   const sources = [
     Stream.as(shell.changes, undefined),
+    Stream.as(layers.changes, undefined),
     Stream.as(settings.changes, undefined),
     Stream.as(bridge.changes, undefined),
     Stream.as(prefs.changes, undefined),
     Stream.as(contacts.changes, undefined),
     Stream.tap(noteSubjects, (next) => sync(() => { subject = next })) |> Stream.as(%, undefined),
     Stream.tap(calendarSubjects, (next) => sync(() => { calendar = next })) |> Stream.as(%, undefined),
+    Stream.as(accountSections, undefined),
     Stream.as(conversation.changes, undefined),
     overlayContextStream,
   ]

@@ -1,5 +1,5 @@
 // spec/app/account/session.md, "Story: Hold the account signed in"; spec/app/account/session.md, "Story: Store a new sign-in"; spec/app/account/session.md, "Story: Sign out"; spec/app/account/signIn.md, "Story: Choose how to sign in"; spec/app/account/signIn.md, "Story: Sign in with a code"; spec/app/account/signIn.md, "Story: Sign in with Google"; spec/app/account/signIn.md, "Story: Change my mind"
-import { signInCode, type SignInAttempt } from "@elizaos/os-bridges"
+import { signInCode, SignInRefused, type SignInAttempt, type SignInReceipt } from "@elizaos/os-bridges"
 import * as Resident from "../../gen/app__account.effect.vibe"
 import * as Access from "../../gen/app__account__access.effect.vibe"
 import type * as Billing from "../../gen/app__account__billing.effect.vibe"
@@ -215,6 +215,18 @@ effect function checkMethods(check: number): SignIn.Event!! {
   return { type: "methods", ticket: check, ok: readiness.value.methodsKnown, google: readiness.value.google, sms: readiness.value.sms }
 }
 
+function attemptEndedError(error: unknown): boolean {
+  const cause = typeof error === "object" && error !== null && "cause" in error ? error.cause : error
+  return cause instanceof SignInRefused
+    && (cause.code === "Expired" || cause.code === "InvalidInput" || cause.code === "Cancelled")
+}
+
+function attemptEndedReceipt(receipt: SignInReceipt | undefined): boolean {
+  return receipt !== undefined
+    && receipt.verdict.kind === "Ended"
+    && (receipt.verdict.problem === "Expired" || receipt.verdict.problem === "Cancelled")
+}
+
 effect function sendOtpCode(ticket: number, method: Session.Method, address: string, keeps: number): SignIn.Event!!SignInPorts {
   const shelf = try AccountShelf
   const bridge = signInBridge()
@@ -222,18 +234,34 @@ effect function sendOtpCode(ticket: number, method: Session.Method, address: str
   const current = try signIn.get()
   const nextAttempt = current.attempt + 1
   if (bridge === undefined) return { type: "sent", ticket, accepted: false, now: untimed }
-  const resolved = keeps > 0
-    ? effect {
-        const prevNative = try shelf.nativeAttempt(keeps)
-        if (prevNative === undefined) return undefined
-        return try timeout(tryPromise(() => bridge.resend({ attempt: prevNative })), "10 seconds")
-      } catch () => undefined
-    : effect {
-        const opts = method === "Phone"
-          ? { method: "sms" as const, phone: address, environment: productionEnvironment }
-          : { method: "email" as const, email: address, environment: productionEnvironment }
-        return try timeout(tryPromise(() => bridge.start(opts)), "10 seconds")
-      } catch () => undefined
+  const startFresh = () => {
+    const opts = method === "Phone"
+      ? { method: "sms" as const, phone: address, environment: productionEnvironment }
+      : { method: "email" as const, email: address, environment: productionEnvironment }
+    return Effect.orElseSucceed(
+      timeout(tryPromise(() => bridge.start(opts)), "10 seconds"),
+      () => undefined,
+    )
+  }
+  let resolved: SignInReceipt | undefined
+  if (keeps > 0) {
+    const prevNative = try shelf.nativeAttempt(keeps)
+    const now = try nowMillis()
+    if (prevNative === undefined || current.spent || now >= current.expiresAt) {
+      resolved = try startFresh()
+    } else {
+      let ended = false
+      resolved = timeout(tryPromise(() => bridge.resend({ attempt: prevNative })), "10 seconds") catch (error) => {
+        ended = attemptEndedError(error)
+        return undefined
+      }
+      if (ended || attemptEndedReceipt(resolved)) {
+        resolved = try startFresh()
+      }
+    }
+  } else {
+    resolved = try startFresh()
+  }
   if (resolved === undefined || resolved.verdict.kind !== "CodeOnItsWay") {
     return { type: "sent", ticket, accepted: false, now: untimed }
   }
