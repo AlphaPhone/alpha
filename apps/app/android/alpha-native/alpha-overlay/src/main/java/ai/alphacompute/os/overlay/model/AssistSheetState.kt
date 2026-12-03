@@ -113,6 +113,31 @@ object AssistSheetReducer {
     fun toggleVoiceListening(state: AssistSheetState): AssistSheetState =
         state.copy(isVoiceListening = !state.isVoiceListening)
 
+    fun setVoiceListening(state: AssistSheetState, listening: Boolean): AssistSheetState =
+        state.copy(isVoiceListening = listening)
+
+    fun withLoadedTurns(state: AssistSheetState, persistedTurns: List<AssistTurn>): AssistSheetState {
+        if (persistedTurns.isEmpty()) return state
+        val maxReceiptSnap = persistedTurns
+            .flatMap { it.receipts }
+            .maxOfOrNull { it.readbackSnapId } ?: 15
+        return state.copy(
+            turns = persistedTurns,
+            nextSnapId = maxOf(state.nextSnapId, maxReceiptSnap + 1),
+        )
+    }
+
+    fun withForegroundContext(state: AssistSheetState, context: ActiveAppContext): AssistSheetState {
+        val existingIndex = state.contexts.indexOfFirst { it.pillLabel == context.pillLabel }
+        if (existingIndex >= 0) {
+            return state.copy(activeContextIndex = existingIndex)
+        }
+        return state.copy(
+            contexts = listOf(context) + state.contexts,
+            activeContextIndex = 0,
+        )
+    }
+
     fun cycleContext(state: AssistSheetState): AssistSheetState =
         state.copy(activeContextIndex = (state.activeContextIndex + 1) % state.contexts.size)
 
