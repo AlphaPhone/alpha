@@ -3,7 +3,7 @@ import * as KeyValueStore from "effect/persistence/KeyValueStore"
 import { Attempts, Install, attemptsOf, fresh } from "./attempts.vibe"
 import { Time } from "./time.vibe"
 import { setAside } from "../../gen/app__platform.effect.vibe"
-import type { Sender } from "vibestack/machine"
+import type { Sender } from "../../gen/_machine.ts"
 
 module pure {
   const undefinedWritten = "__alpha_undefined__"
@@ -69,6 +69,9 @@ export interface Moved<S, Fx> {
 
 /** The `By` of a machine whose events take a sender: one the host's sign-in made, in a `*.auth.vibe` module. */
 export type SentBy<By> = [by: Sender<By>]
+
+/** Every sender a machine's `admits` table lets send one of its events, as `Admitted<typeof Notes.admits>` names them. */
+export type Admitted<Admits extends { readonly [step: string]: readonly unknown[] }> = Admits[keyof Admits][number]
 
 /**
  * The members of every generated `Machine`, whatever its module. `M` is what `send` returns, the state or a `Moved`;

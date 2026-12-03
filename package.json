@@ -17,13 +17,18 @@
     "accept": "node vibestack/spec.ts accept",
     "new": "node vibestack/spec.ts new",
     "demo": "pnpm -C vibestack/examples/order demo",
-    "selftest": "node vibestack/spec.ts tasks //#selftest:tools:a //#selftest:tools:b //#selftest:tools:rest //#selftest:docs //#selftest:examples",
+    "selftest": "node vibestack/spec.ts tasks //#selftest:tools:a //#selftest:tools:b //#selftest:tools:c //#selftest:tools:rest //#selftest:docs //#selftest:examples:assistant //#selftest:examples:dashboard //#selftest:examples:fullstack //#selftest:examples:order",
     "selftest:tools:a": "node --test --test-name-pattern=\"^the tools each check catches its own kind of mistake in shard a \" vibestack/selftest.ts",
     "selftest:tools:b": "node --test --test-name-pattern=\"^the tools each check catches its own kind of mistake in shard b \" vibestack/selftest.ts",
-    "selftest:tools:rest": "node --test --test-skip-pattern=\"^the tools each check catches its own kind of mistake in shard [ab] \" vibestack/selftest.ts",
+    "selftest:tools:c": "node --test --test-name-pattern=\"^the tools each check catches its own kind of mistake in shard c \" vibestack/selftest.ts",
+    "selftest:tools:rest": "node --test --test-skip-pattern=\"^the tools each check catches its own kind of mistake in shard [abc] \" vibestack/selftest.ts",
     "selftest:docs": "node --test --test-name-pattern=\"^the documents name what exists \" vibestack/selftests/docs.ts",
-    "selftest:examples": "node --test --test-name-pattern=\"^the standalone examples \" vibestack/selftests/examples.ts",
-    "build": "node vibestack/spec.ts tasks vibestack-studio#build && node -e \"fs.rmSync('dist', { recursive: true, force: true })\" && vibelang -p tsconfig.build.json && node -e \"fs.chmodSync('dist/spec.js', 0o755); fs.mkdirSync('dist/proof', { recursive: true }); fs.copyFileSync('vibestack/proof/lib.dfy', 'dist/proof/lib.dfy'); fs.cpSync('vibestack/std', 'dist/std', { recursive: true }); fs.copyFileSync('vibestack/conformance.ts', 'dist/conformance.ts'); fs.mkdirSync('dist/remote', { recursive: true }); for (const asset of ['bootstrap.sh', 'shim.sh']) fs.copyFileSync('vibestack/remote/' + asset, 'dist/remote/' + asset)\" && node vibestack/studio/pack-page.ts",
+    "selftest:examples": "node vibestack/spec.ts tasks //#selftest:examples:assistant //#selftest:examples:dashboard //#selftest:examples:fullstack //#selftest:examples:order",
+    "selftest:examples:assistant": "node --test --test-name-pattern=\"^the standalone examples the assistant example \" vibestack/selftests/examples.ts",
+    "selftest:examples:dashboard": "node --test --test-name-pattern=\"^the standalone examples the dashboard example \" vibestack/selftests/examples.ts",
+    "selftest:examples:fullstack": "node --test --test-name-pattern=\"^the standalone examples the fullstack example \" vibestack/selftests/examples.ts",
+    "selftest:examples:order": "node --test --test-name-pattern=\"^the standalone examples the order example \" vibestack/selftests/examples.ts",
+    "build": "node vibestack/spec.ts tasks vibestack-studio#build && node -e \"fs.rmSync('dist', { recursive: true, force: true })\" && vibelang -p tsconfig.build.json && node -e \"fs.chmodSync('dist/spec.js', 0o755); fs.mkdirSync('dist/proof', { recursive: true }); fs.copyFileSync('vibestack/proof/lib.dfy', 'dist/proof/lib.dfy'); fs.cpSync('vibestack/std', 'dist/std', { recursive: true }); fs.copyFileSync('vibestack/conformance.ts', 'dist/conformance.ts'); fs.copyFileSync('vibestack/machine.ts', 'dist/machine.ts'); fs.mkdirSync('dist/remote', { recursive: true }); for (const asset of ['bootstrap.sh', 'shim.sh']) fs.copyFileSync('vibestack/remote/' + asset, 'dist/remote/' + asset)\" && node vibestack/studio/pack-page.ts",
     "pnpm:devPreinstall": "node vibestack/skill-links.ts",
     "prepare": "node vibestack/spec.ts gen --install --skip-gen-on-pack //#build",
     "prepack": "node -e \"fs.rmSync('dist', { recursive: true, force: true })\"",
@@ -36,7 +41,7 @@
     "lint:css": "stylelint \"**/*.css\" --allow-empty-input",
     "analyze": "knip && madge --circular vibestack packages apps && jscpd .",
     "quick": "node vibestack/spec.ts tasks typecheck test //#lint:js //#lint:css",
-    "verify": "node vibestack/spec.ts tasks //#no-bun build typecheck test test:browser check //#lint:js //#lint:css //#analyze //#selftest:tools:a //#selftest:tools:b //#selftest:tools:rest //#selftest:docs //#selftest:examples",
+    "verify": "node vibestack/spec.ts tasks //#no-bun build typecheck test test:browser check //#lint:js //#lint:css //#analyze //#selftest:tools:a //#selftest:tools:b //#selftest:tools:c //#selftest:tools:rest //#selftest:docs //#selftest:examples:assistant //#selftest:examples:dashboard //#selftest:examples:fullstack //#selftest:examples:order",
     "all": "node vibestack/spec.ts tasks"
   },
   "version": "0.1.0",
@@ -145,7 +150,6 @@
     "./chromium": "./vibestack/chromium.ts",
     "./config": "./vibestack/config.ts",
     "./vite": "./vibestack/vite.ts",
-    "./machine": "./vibestack/machine.ts",
     "./package.json": "./package.json"
   },
   "publishConfig": {
@@ -164,7 +168,6 @@
       "./chromium": "./dist/chromium.js",
       "./config": "./dist/config.js",
       "./vite": "./dist/vite.js",
-      "./machine": "./dist/machine.js",
       "./package.json": "./package.json"
     }
   }

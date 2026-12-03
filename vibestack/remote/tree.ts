@@ -232,32 +232,169 @@ function onDisk(worktree: string, files: readonly string[], algo: "sha1" | "sha2
   return result;
 }
 
-/** Streams blobs out of the object store in one `cat-file --batch` process. */
-async function readBlobs(worktree: string, blobs: readonly Sha[]): Promise<Map<Sha, Buffer>> {
-  const unique = [...new Set(blobs)];
-  const out = new Map<Sha, Buffer>();
-  if (!unique.length) return out;
-  const data = await new Promise<Buffer>((resolve, reject) => {
+interface BlobTargets {
+  readonly writes: { readonly full: string; readonly mode: string }[];
+  readonly keptPaths: string[];
+}
+
+function commitWriteTarget(scratch: string, full: string) {
+  try { if (fs.lstatSync(full).isDirectory()) fs.rmSync(full, { recursive: true, force: true }); } catch { /* absent */ }
+  fs.renameSync(scratch, full);
+}
+
+/** Streams blobs out of the object store in one `cat-file --batch` process directly to scratch files. */
+async function streamBlobs(worktree: string, targetsByBlob: Map<Sha, BlobTargets>, keptContent: Map<string, Buffer>): Promise<void> {
+  const unique = [...targetsByBlob.keys()];
+  if (!unique.length) return;
+  await new Promise<void>((resolve, reject) => {
     const child = spawn("git", ["cat-file", "--batch"], { cwd: worktree, stdio: ["pipe", "pipe", "pipe"] });
-    const chunks: Buffer[] = [];
     let stderr = "";
-    child.stdout.on("data", (chunk: Buffer) => chunks.push(chunk));
+    let failed: Error | null = null;
+    let mode: "header" | "body" | "trailing-lf" = "header";
+    let blobIndex = 0;
+    let headerBuf = "";
+    let remaining = 0;
+    let primaryFile: { fd: number; scratch: string; full: string } | null = null;
+    let duplicateWrites: { readonly full: string; readonly mode: string }[] = [];
+    let symlinks: { full: string }[] = [];
+    let keptPaths: string[] = [];
+    let memChunks: Buffer[] | null = null;
+
+    const cleanupCurrent = () => {
+      if (primaryFile) {
+        try { fs.closeSync(primaryFile.fd); } catch { /* ignore */ }
+        fs.rmSync(primaryFile.scratch, { force: true });
+        primaryFile = null;
+      }
+      duplicateWrites = [];
+      symlinks = [];
+      keptPaths = [];
+      memChunks = null;
+    };
+
+    const abort = (error: Error) => {
+      if (failed) return;
+      failed = error;
+      cleanupCurrent();
+      child.kill("SIGTERM");
+    };
+
+    const finalizeBlob = () => {
+      if (primaryFile) {
+        const committed = primaryFile;
+        primaryFile = null;
+        fs.closeSync(committed.fd);
+        commitWriteTarget(committed.scratch, committed.full);
+        for (const dup of duplicateWrites) {
+          fs.mkdirSync(path.dirname(dup.full), { recursive: true });
+          const dupScratch = `${dup.full}.vsr-${process.pid}`;
+          try {
+            fs.copyFileSync(committed.full, dupScratch, fs.constants.COPYFILE_FICLONE);
+          } catch {
+            fs.copyFileSync(committed.full, dupScratch);
+          }
+          fs.chmodSync(dupScratch, dup.mode === "100755" ? 0o755 : 0o644);
+          commitWriteTarget(dupScratch, dup.full);
+        }
+      }
+      duplicateWrites = [];
+      if (memChunks) {
+        const body = memChunks.length === 1 ? memChunks[0]! : Buffer.concat(memChunks);
+        for (const link of symlinks) {
+          fs.mkdirSync(path.dirname(link.full), { recursive: true });
+          const scratch = `${link.full}.vsr-${process.pid}`;
+          fs.rmSync(scratch, { force: true });
+          fs.symlinkSync(body.toString(), scratch);
+          commitWriteTarget(scratch, link.full);
+        }
+        for (const keptPath of keptPaths) keptContent.set(keptPath, body);
+      }
+      symlinks = [];
+      keptPaths = [];
+      memChunks = null;
+    };
+
+    const startBlob = (header: string) => {
+      const expected = unique[blobIndex];
+      const [sha, type, size] = header.split(" ");
+      if (type !== "blob" || sha !== expected) throw new Error(`missing object ${expected}: ${header}`);
+      remaining = Number(size);
+      if (!Number.isSafeInteger(remaining) || remaining < 0) throw new Error(`invalid blob size for ${expected}: ${header}`);
+      const targets = targetsByBlob.get(expected)!;
+      keptPaths = targets.keptPaths;
+      for (const w of targets.writes) {
+        if (w.mode === "120000") {
+          symlinks.push({ full: w.full });
+        } else if (!primaryFile) {
+          fs.mkdirSync(path.dirname(w.full), { recursive: true });
+          const scratch = `${w.full}.vsr-${process.pid}`;
+          const fd = fs.openSync(scratch, "w", w.mode === "100755" ? 0o755 : 0o644);
+          primaryFile = { fd, scratch, full: w.full };
+        } else {
+          duplicateWrites.push(w);
+        }
+      }
+      memChunks = symlinks.length > 0 || keptPaths.length > 0 ? [] : null;
+      if (remaining === 0) {
+        finalizeBlob();
+        mode = "trailing-lf";
+      } else {
+        mode = "body";
+      }
+    };
+
+    child.stdout.on("data", (chunk: Buffer) => {
+      if (failed) return;
+      try {
+        let pos = 0;
+        while (pos < chunk.length) {
+          if (mode === "header") {
+            const nl = chunk.indexOf(10, pos);
+            if (nl === -1) {
+              headerBuf += chunk.subarray(pos).toString("utf8");
+              return;
+            }
+            const line = headerBuf + chunk.subarray(pos, nl).toString("utf8");
+            headerBuf = "";
+            pos = nl + 1;
+            startBlob(line);
+          } else if (mode === "body") {
+            const take = Math.min(remaining, chunk.length - pos);
+            const slice = chunk.subarray(pos, pos + take);
+            if (primaryFile) {
+              let written = 0;
+              while (written < slice.length) written += fs.writeSync(primaryFile.fd, slice, written, slice.length - written);
+            }
+            if (memChunks) memChunks.push(Buffer.from(slice));
+            remaining -= take;
+            pos += take;
+            if (remaining === 0) {
+              finalizeBlob();
+              mode = "trailing-lf";
+            }
+          } else {
+            pos++;
+            blobIndex++;
+            mode = "header";
+          }
+        }
+      } catch (error) {
+        abort(error instanceof Error ? error : new Error(String(error)));
+      }
+    });
+
     child.stderr.on("data", (chunk: Buffer) => { stderr += chunk.toString(); });
-    child.on("error", reject);
-    child.on("close", (code) => (code === 0 ? resolve(Buffer.concat(chunks)) : reject(new Error(`git cat-file: ${stderr.trim()}`))));
+    child.stdin.on("error", () => undefined);
+    child.on("error", (error) => { cleanupCurrent(); reject(error); });
+    child.on("close", (code) => {
+      cleanupCurrent();
+      if (failed) reject(failed);
+      else if (code !== 0) reject(new Error(`git cat-file: ${stderr.trim()}`));
+      else if (blobIndex !== unique.length) reject(new Error(`git cat-file: expected ${unique.length} blobs, got ${blobIndex}`));
+      else resolve();
+    });
     child.stdin.end(unique.join("\n") + "\n");
   });
-  let offset = 0;
-  for (const blob of unique) {
-    const eol = data.indexOf(10, offset);
-    const header = data.subarray(offset, eol).toString();
-    const [sha, type, size] = header.split(" ");
-    if (type !== "blob" || sha !== blob) throw new Error(`missing object ${blob}: ${header}`);
-    const length = Number(size);
-    out.set(blob, data.subarray(eol + 1, eol + 1 + length));
-    offset = eol + 1 + length + 1;
-  }
-  return out;
 }
 
 export interface Applied {
@@ -279,31 +416,26 @@ export async function applyDelta(worktree: string, base: Sha, target: Sha, prior
   const algo = target.length === 64 ? "sha256" : "sha1";
   const disk = onDisk(worktree, delta.map((d) => d.path), algo);
   const steps = planDelta(delta, (file) => disk.get(file) ?? null, priority, ours);
-  const needed = steps.flatMap((step) => (step.kind === "write" || (step.kind === "kept" && step.entry) ? [step.entry!.blob] : []));
-  const blobs = await readBlobs(worktree, needed);
-  const keptContent = new Map<string, Buffer>();
   const root = path.resolve(worktree);
+  const targetsByBlob = new Map<Sha, BlobTargets>();
+  const targetFor = (blob: Sha): BlobTargets => {
+    let entry = targetsByBlob.get(blob);
+    if (!entry) targetsByBlob.set(blob, entry = { writes: [], keptPaths: [] });
+    return entry;
+  };
   for (const step of steps) {
     const full = path.resolve(root, step.path);
-    if (step.kind === "kept") { if (step.entry) keptContent.set(step.path, blobs.get(step.entry.blob)!); continue; }
     if (step.kind === "delete") {
       fs.rmSync(full, { force: true });
       removeEmptyParents(root, path.dirname(full));
-      continue;
+    } else if (step.kind === "write") {
+      targetFor(step.entry.blob).writes.push({ full, mode: step.entry.mode });
+    } else if (step.kind === "kept" && step.entry) {
+      targetFor(step.entry.blob).keptPaths.push(step.path);
     }
-    if (step.kind !== "write") continue;
-    const body = blobs.get(step.entry.blob)!;
-    fs.mkdirSync(path.dirname(full), { recursive: true });
-    const scratch = `${full}.vsr-${process.pid}`;
-    if (step.entry.mode === "120000") {
-      fs.rmSync(scratch, { force: true });
-      fs.symlinkSync(body.toString(), scratch);
-    } else {
-      fs.writeFileSync(scratch, body, { mode: step.entry.mode === "100755" ? 0o755 : 0o644 });
-    }
-    try { if (fs.lstatSync(full).isDirectory()) fs.rmSync(full, { recursive: true, force: true }); } catch { /* absent */ }
-    fs.renameSync(scratch, full);
   }
+  const keptContent = new Map<string, Buffer>();
+  await streamBlobs(worktree, targetsByBlob, keptContent);
   return { steps, keptContent };
 }
 

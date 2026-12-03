@@ -11,6 +11,7 @@
     "gen": "node ../../spec.ts gen",
     "accept": "node ../../spec.ts accept",
     "build": "vibelang",
+    "typecheck": "vibelang --noEmit -p tsconfig.json",
     "test": "vitest run",
     "demo": "pnpm -s gen && node --import vibelang/register src/demo.vibe"
   },

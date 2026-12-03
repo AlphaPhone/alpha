@@ -84,14 +84,19 @@ export function sshRun(target: SshTarget, command: string, options: { input?: st
     const child = spawn("ssh", [...sshOptions(target), destination(target), command], { stdio: ["pipe", "pipe", "pipe"] });
     const out: Buffer[] = [];
     let stderr = "";
+    let settled = false;
+    child.stdin.on("error", () => undefined);
     child.stdout.on("data", (chunk: Buffer) => out.push(chunk));
     child.stderr.on("data", (chunk: Buffer) => { stderr += chunk.toString(); });
     const timer = options.timeoutMs ? setTimeout(() => child.kill("SIGTERM"), options.timeoutMs) : null;
-    child.on("error", (error) => resolve({ code: 255, stdout: Buffer.alloc(0), stderr: error.message }));
-    child.on("close", (code) => {
+    const finish = (result: { code: number; stdout: Buffer; stderr: string }) => {
+      if (settled) return;
+      settled = true;
       if (timer) clearTimeout(timer);
-      resolve({ code: code ?? 255, stdout: Buffer.concat(out), stderr });
-    });
+      resolve(result);
+    };
+    child.on("error", (error) => finish({ code: 255, stdout: Buffer.alloc(0), stderr: error.message }));
+    child.on("close", (code) => finish({ code: code ?? 255, stdout: Buffer.concat(out), stderr }));
     child.stdin.end(options.input ?? "");
   });
 }

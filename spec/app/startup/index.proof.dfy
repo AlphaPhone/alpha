@@ -19,7 +19,7 @@ lemma learn_ensures(s: Boot, ticket: int, launcher: bool, assistant: bool, image
 {
   if inv(s) && canLearn(s, ticket) {
     var after := learn(s, ticket, launcher, assistant, image, pregrants, contacts, locale, hours);
-    assert after.out[0] in after.out && admits(after.out[0]);
+    assert after.out[0] in after.out && isAdmit(after.out[0]);
     assert after.out[1] in after.out && formats(after.out[1]);
     if !s.known {
       assert after.out[2] in after.out && presents(after.out[2]);
@@ -51,7 +51,7 @@ lemma miss_ensures(s: Boot, ticket: int)
 {
   if inv(s) && canMiss(s, ticket) {
     var after := miss(s, ticket);
-    assert after.out[0] in after.out && admits(after.out[0]);
+    assert after.out[0] in after.out && isAdmit(after.out[0]);
     if !s.known {
       assert after.out[1] in after.out && presents(after.out[1]);
       if !after.state.assistant {
@@ -82,7 +82,7 @@ lemma late_ensures(s: Boot, ticket: int, now: int)
 {
   if inv(s) && canLate(s, ticket, now) {
     var after := late(s, ticket, now);
-    assert after.out[0] in after.out && admits(after.out[0]);
+    assert after.out[0] in after.out && isAdmit(after.out[0]);
     if !s.known {
       assert after.out[1] in after.out && presents(after.out[1]);
       if !after.state.assistant {
