@@ -13,7 +13,7 @@ import { answer, applying, reacting, run, started, together, type Job, migratedS
 import { createShelf, type Shelf } from "../runtime/index.vibe"
 import { say, type Said } from "../notices/index.vibe"
 import { handOver } from "../inbox/adding.vibe"
-import { attachToAlpha } from "../assistant/attachments.vibe"
+import { attachToAlpha } from "../assistant/handoff.vibe"
 import { handOverPicture, pictureBytes, pictureMessagingReady } from "../messages/composer.vibe"
 import { Machine as Shell, showing } from "../../gen/app__shell.effect.vibe"
 import type { Machine as Toasts } from "../../gen/app__notices__toasts.effect.vibe"
