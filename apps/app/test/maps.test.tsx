@@ -1330,6 +1330,13 @@ describe("Maps in a browser", () => {
     await draw(12);
     await draw(12);
     expect(world.maps.tiles.slice(asked)).toEqual(["5/9/11", "5/9/11", "5/9/12", "5/9/12"]);
+
+    // spec/app/maps/connection.md, "A tile is asked of Cloud once at a time: another drawing of it waits on the same answer, and the read stops only when nothing waits on it": two drawings of one tile ask Cloud once, and a drawing no longer wanting it stops waiting at once
+    const both = await Promise.all([draw(13), draw(13)]);
+    expect([both.map((bytes) => bytes.byteLength > 0), world.maps.tiles.slice(asked).filter((key) => key === "5/9/13")]).toEqual([[true, true], ["5/9/13"]]);
+    const gone = new AbortController();
+    gone.abort();
+    await expect(runtime.runPromise(tile(5, 9, 14, gone.signal))).rejects.toThrow();
   });
 
   it(`Falls back to AlphaNetworkLocation after 4 seconds indoors and offsets the search bar by the safe top inset (spec/app/maps/connection.md, "Story: Use my location")`, async () => {
