@@ -18,7 +18,7 @@ import { mapsSelected, readSelected } from "../src/maps/agent.vibe";
 import { measured, meters, pointIn, toLine } from "../src/maps/geometry.ts";
 import { handToMaps } from "../src/maps/handoff.ts";
 import maps from "../src/maps/index.tsx";
-import { handedOver, tile } from "../src/maps/maps.vibe";
+import { handedOver, tile, tileAhead } from "../src/maps/maps.vibe";
 import { navigated } from "../src/maps/relay.vibe";
 import type { Alpha } from "../src/runtime/area.tsx";
 import { button, closeAll, drawn, fill, hardware, later, only, open, openOver, press, pressOnTop, seen, underAct, until } from "./alpha.tsx";
@@ -1368,6 +1368,14 @@ describe("Maps in a browser", () => {
     const gone = new AbortController();
     gone.abort();
     await expect(runtime.runPromise(tile(5, 9, 14, gone.signal))).rejects.toThrow();
+
+    // spec/app/maps/credits.md, "By the owner's choice, a moving map asks ahead for the tiles it is about to show": a tile asked ahead is drawn from memory, once, without asking Cloud again
+    const aheadFrom = world.maps.tiles.length;
+    await runtime.runPromise(tileAhead(5, 9, 20));
+    const drawnAhead = await draw(20);
+    expect([drawnAhead.byteLength > 0, world.maps.tiles.slice(aheadFrom)]).toEqual([true, ["5/9/20"]]);
+    await draw(20);
+    expect(world.maps.tiles.slice(aheadFrom)).toEqual(["5/9/20", "5/9/20"]);
 
     // spec/app/maps/connection.md, "A tile is kept only in memory, only as long as Cloud's answer to it allows, and is forgotten with the account"
     const delayed = Promise.withResolvers<void>();

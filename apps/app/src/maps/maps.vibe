@@ -607,6 +607,8 @@ function carryCredits(fx: CreditsOut): Job<CreditsEv, Cloud | Time | Screen.Mach
 
 const credits = reacting(Credits, { carry: carryCredits })
 
+const tileReadKey = (link: State["link"], key: string): string => `${link.account}/${link.coverage.ticket}/${key}`
+
 // spec/app/maps/credits.md, "A failed tile never breaks a surface whose style has loaded, and a cancelled tile breaks nothing"; spec/app/maps/connection.md, "A tile is kept only in memory, only as long as Cloud's answer to it allows, and is forgotten with the account"; spec/app/maps/connection.md, "A tile is asked of Cloud once at a time: another drawing of it waits on the same answer, and the read stops only when nothing waits on it"
 /** The provider's tile at `z/x/y` for the map drawing it, cancelled with `signal`, and refused while Cloud's wait holds. */
 export effect function tile(z: number, x: number, y: number, signal: AbortSignal): Uint8Array!Unanswered!(Cloud | Time | Screen.Machine | Atlas) {
@@ -617,15 +619,31 @@ export effect function tile(z: number, x: number, y: number, signal: AbortSignal
   const { link } = try (try Screen.Machine).get()
   if (holding(link)) throw new Unanswered({ cause: "Cloud asked Alpha to wait" })
   const { client } = try Cloud
-  const readKey = `${link.account}/${link.coverage.ticket}/${key}`
+  const readKey = tileReadKey(link, key)
   const joined: TileAnswer!Unanswered = tryPromise({ try: () => store.joinTile(readKey, signal, (own) => client.mapsTile({ z, x, y }, { signal: own })), catch: (cause) => new Unanswered({ cause }) })
   const found = try Effect.tapError(joined, (failure) => tileHeld(failure.cause, link.account))
   const current = (try (try Screen.Machine).get()).link
-  if (current.account !== link.account || current.coverage.ticket !== link.coverage.ticket) {
+  if (tileReadKey(current, key) !== readKey) {
     throw new Unanswered({ cause: new DOMException("The map tile is no longer needed.", "AbortError") })
   }
   if (found.maxAgeSeconds > 0) store.putTile(key, found.bytes, found.maxAgeSeconds, try (try Time).now())
   return found.bytes
+}
+
+// spec/app/maps/credits.md, "By the owner's choice, a moving map asks ahead for the tiles it is about to show"
+/** Asks Cloud ahead of the map for the tile at `z/x/y`, unless one is held or Cloud asks Alpha to wait, and keeps the answer for the map. */
+export effect function tileAhead(z: number, x: number, y: number): void!!(Cloud | Time | Screen.Machine | Atlas) {
+  const store = try Atlas
+  const key = `${z}/${x}/${y}`
+  if (store.holdsTile(key, try (try Time).now())) return
+  const { link } = try (try Screen.Machine).get()
+  if (link.basemap !== "Cloud" || !Credits.asksAhead(true, false, holding(link))) return
+  const { client } = try Cloud
+  const readKey = tileReadKey(link, key)
+  const asked: TileAnswer!Unanswered = tryPromise({ try: () => store.askTileAhead(readKey, (own) => client.mapsTile({ z, x, y }, { signal: own })), catch: (cause) => new Unanswered({ cause }) })
+  const found = try Effect.option(Effect.tapError(asked, (failure) => tileHeld(failure.cause, link.account)))
+  const current = (try (try Screen.Machine).get()).link
+  if (Option.isSome(found) && tileReadKey(current, key) === readKey) store.putTile(key, found.value.bytes, found.value.maxAgeSeconds, try (try Time).now())
 }
 
 // spec/app/maps/connection.md, "Signing in, out or to another account retires the provider and reads the new account's coverage"; spec/app/maps/index.md, "Another account hides every route, place and search of the last one, and ends its guidance"

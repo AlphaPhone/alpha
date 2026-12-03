@@ -105,3 +105,47 @@ describe('Pan (spec/app/maps/credits.md, "Under the provider\'s map lies the sam
     expect([atOnce.sharp < 0.95, coarseIn.bare < floor + 0.01, farAtOnce.bare > floor + 0.5, farCoarseIn.bare < floor + 0.01, farCoarseIn.sharp < 0.05]).toEqual([true, true, true, true, true]);
   });
 });
+
+describe('Moving map (spec/app/maps/credits.md, "By the owner\'s choice, a moving map asks ahead for the tiles it is about to show")', () => {
+  it("asks ahead east while it moves east", async ({ annotate }) => {
+    const asked: Array<{ z: number; x: number; y: number }> = [];
+    let settledZoom = 4;
+    const answer = solidTile(channels[5] ?? [0, 0, 255]);
+    const host = document.createElement("div");
+    host.style.cssText = "width:412px;height:915px;position:relative";
+    const sized = document.createElement("style");
+    sized.textContent = "[role=application]{width:412px;height:915px}";
+    document.head.append(sized);
+    document.body.append(host);
+    const root = createRoot(host);
+    unmount = () => { act(() => root.unmount()); host.remove(); sized.remove(); };
+    const props = (camera: MapCamera): MapViewProps => ({
+      label: "Map", surface: 1, pins: [], camera, compass: () => false, zoomControls: false, className: "h-full rounded-none",
+      opening: { at: { lat: 0, lng: 0 }, zoom: 4 },
+      style: {
+        kind: "raster", tileSize: 256, minZoom: 0, maxZoom: 10, coarseMaxZoom: 9, coarsestMaxZoom: 8, tile: () => answer,
+        ahead: { frames: 20, limit: 8, tile: (z, x, y) => { asked.push({ z, x, y }); } },
+      },
+      onReady: () => undefined, onTrouble: () => undefined, onPin: () => undefined, onPress: () => undefined, onPressMove: () => undefined,
+      onPressEnd: () => undefined, onSettled: ({ zoom }) => { settledZoom = zoom; },
+    });
+    act(() => { root.render(createElement(MapView, props({ kind: "keep" }))); });
+    await expect.poll(async () => (await shares(host)).sharp, { timeout: 10_000 }).toBeGreaterThan(0.95);
+    act(() => { root.render(createElement(MapView, props({ kind: "follow", key: "east", at: { lat: 0, lng: 20 } }))); });
+    await expect.poll(() => asked.length, { timeout: 10_000 }).toBeGreaterThan(0);
+    const startColumn = 2 ** sharpZoom / 2;
+    await annotate(`asked ahead while moving east: ${asked.length} tiles, columns ${[...new Set(asked.map((one) => one.x))].sort((a, b) => a - b).join(",")} (the view began around column ${startColumn})`);
+    expect([asked.every((one) => one.z >= sharpZoom - 1 && one.x >= startColumn), new Set(asked.map((one) => `${one.z}/${one.x}/${one.y}`)).size === asked.length]).toEqual([true, true]);
+
+    await expect.poll(() => settledZoom, { timeout: 10_000 }).toBeGreaterThan(4);
+    const beforeZoomOut = settledZoom;
+    const canvas = host.querySelector("canvas");
+    if (canvas === null) throw new Error("the map did not mount");
+    const bounds = canvas.getBoundingClientRect();
+    canvas.dispatchEvent(new WheelEvent("wheel", {
+      bubbles: true, cancelable: true, deltaY: 4_000,
+      clientX: bounds.left + bounds.width / 2, clientY: bounds.top + bounds.height / 2,
+    }));
+    await expect.poll(() => settledZoom, { timeout: 10_000 }).toBeLessThan(beforeZoomOut);
+  });
+});

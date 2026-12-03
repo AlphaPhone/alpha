@@ -48,6 +48,10 @@ export function sharedReads<A>() {
         );
       });
     },
+    /** The answer for `key`, asked ahead by a drawing that never stops waiting, so the read runs until Cloud answers. @throws {never} */
+    ahead(key: string, read: (signal: AbortSignal) => Promise<A>): Promise<A> {
+      return this.join(key, new AbortController().signal, read);
+    },
     /** Stops every read under way when its account is retired or the runtime closes. @throws {never} */
     clear(): void {
       for (const reading of readings.values()) reading.stop.abort();

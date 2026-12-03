@@ -334,9 +334,10 @@ pure def alwaysASurfaceIsNumbered(c: Connection): bool = c.plane > 0
 A tile is kept in the phone's memory for the max-age Cloud's answer to it
 names, and never past a day. Coming back to Maps then draws the tiles
 already seen without asking Cloud again. A tile whose answer names no
-max-age is not kept, except the first tile read with the coverage, which is
-handed to the map once. Nothing is kept on storage, nothing is asked for
-before the map needs it, the kept tiles take at most 32 MiB with the least
+max-age is not kept, except the first tile read with the coverage and a tile
+a moving map asks ahead, each handed to the map once. Nothing is kept on
+storage, nothing is asked for before the map needs it except what a moving
+map asks ahead (credits.md), the kept tiles take at most 32 MiB with the least
 recently drawn going first, and every kept tile is forgotten when the
 account changes.
 
@@ -358,10 +359,11 @@ pure def lawNoTileIsKeptPastADay(maxAge: int, takenAt: int, now: int): bool =
 
 ### A tile is asked of Cloud once at a time: another drawing of it waits on the same answer, and the read stops only when nothing waits on it
 
-Both layers of the map, and a map drawn again while a tile is on its way,
-ask for the same tile: the second waits on the first answer instead of
-asking Cloud again. A drawing that no longer needs the tile stops waiting
-at once; Cloud's read of it stops when no drawing waits on it any more.
+The map's layers, a new drawing, and a moving map asking ahead can all need
+the same tile. Each waits on the first answer. A drawing that no longer
+needs the tile stops waiting at once. An advance request waits until Cloud
+answers or the account changes. Cloud's read stops once no drawing or
+advance request waits on it.
 
 ```quint
 pure def tileReadStops(waiting: int): bool = waiting <= 0
