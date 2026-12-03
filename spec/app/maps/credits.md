@@ -63,6 +63,21 @@ pure def lawTheCoarserLayerStaysWithinTheProvidersZooms(minZoom: int, maxZoom: i
   minZoom <= maxZoom implies (coarserMaxZoom(minZoom, maxZoom) >= minZoom and coarserMaxZoom(minZoom, maxZoom) <= maxZoom)
 ```
 
+### Under both lies the map two zooms coarser, reaching further past the view for a long drag or a zoom out
+
+A handful of its tiles cover the whole view with a margin as wide as the
+view on every side, so a long drag in any direction, or a step out, shows the
+map at once, coarsest first, then sharper as the layers above arrive. Like
+the others it asks only for tiles it draws. It stops two zooms short of the
+provider's greatest, never below its least.
+
+```quint
+pure def coarsestMaxZoom(minZoom: int, maxZoom: int): int = if (maxZoom - 2 < minZoom) minZoom else maxZoom - 2
+
+pure def lawTheCoarsestLayerStaysWithinTheProvidersZooms(minZoom: int, maxZoom: int): bool =
+  minZoom <= maxZoom implies (coarsestMaxZoom(minZoom, maxZoom) >= minZoom and coarsestMaxZoom(minZoom, maxZoom) <= coarserMaxZoom(minZoom, maxZoom))
+```
+
 ### A failed tile never breaks a surface whose style has loaded, and a cancelled tile breaks nothing
 
 Tiles draw as they arrive. Once the style has loaded, a tile the provider
