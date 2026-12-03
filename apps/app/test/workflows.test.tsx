@@ -44,8 +44,8 @@ const choose = (name: string) => drawn(() => {
   row.click();
 });
 
-const recap = {
-  id: "daily-recap", displayName: "Nightly recap", revision: 7, enabled: true, instructions:  string) => drawn(() => {
+/** Open the workflow actions disclosure and choose its visible action. */
+const pressWorkflowAction = (name: string) => drawn(() => {
   const opener = document.querySelector<HTMLElement>("summary[aria-label='Workflow actions']");
   const menu = opener?.parentElement;
   if (opener === null || !(menu instanceof HTMLDetailsElement)) throw new Error("no workflow actions disclosure");
