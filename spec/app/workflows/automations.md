@@ -128,7 +128,8 @@ pure def canAutomationsRead(a: Automations, ticket: int, count: int, issues: int
 
 A new read closes the open review before it can rely on an old row. A list
 read while the answer is still awaited settles nothing, a list missing a
-source settles nothing, and a list never settles a run, a creation or an edit.
+source settles nothing, a read set aside for a fresh one settles nothing, and
+a list never settles a run, a snooze, a creation or an edit.
 
 ```quint
 pure def proves(a: Automations, present: bool, on: bool, status: Status): bool =
@@ -154,7 +155,10 @@ pure def automationsRead(a: Automations, ticket: int, ok: bool, complete: bool, 
   }, out: List() }
 ```
 
-### A change is settled by the list only when the list is complete, the answer lost, and the list shows it
+### A change is settled by the list only when the list is complete, the answer lost, no fresh read owed, and it is not a run, a creation or an edit
+
+That the list also shows what was asked is checked where the read is taken,
+in the rule above.
 
 ```quint
 pure def stepOnlyACompleteListSettles(before: Automations, via: str, after: Automations): bool =
@@ -392,6 +396,11 @@ pure def stepOnlyTheOwnerRecordsAChange(before: Automations, via: str, after: Au
 ```
 
 ### The agent is asked only for the change recorded, with what was reviewed, once when sent and once per resend the owner asked for
+
+Every list read goes out under a new ticket for the owner signed in, and
+never while another is loading, except for the fresh read owed when the
+current one answers. Every reading of the agent's record goes out under the
+record's current ticket and names the current change's number.
 
 ```quint
 pure def stepTheAgentIsAskedForTheRecordedChange(before: Automations, via: str, after: Automations, out: List[Effect]): bool =
