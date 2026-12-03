@@ -13665,7 +13665,7 @@
         "e77300cbc3f8"
       ],
       "Story: See the map / A tile is kept only in memory, only as long as Cloud's answer to it allows, and is forgotten with the account": [
-        "00073a4e2072",
+        "2f531599f952",
         "9901fcb64b11"
       ],
       "Story: See the map / A tile is asked of Cloud once at a time: another drawing of it waits on the same answer, and the read stops only when nothing waits on it": [
@@ -13760,6 +13760,10 @@
         "904efea306e4",
         "e922c3f3abe6",
         "84dbb6d01da7"
+      ],
+      "Story: See the map for what I am looking at / By the owner's choice, a moving map asks ahead for the tiles it is about to show": [
+        "cec30eb78e45",
+        "eafdade83229"
       ],
       "Story: See the map for what I am looking at / A failed tile never breaks a surface whose style has loaded, and a cancelled tile breaks nothing": [
         "6594ca338804",
