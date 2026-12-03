@@ -99,7 +99,9 @@ describe("Stage Alpha into an image (spec/app/image/index.md, \"Story: Stage Alp
     const checked = await Effect.runPromise(verifyDeviceSource(request));
     expect([checked.reference.sha256, checked.state.lock.digest, checked.state.verdict, checked.problems]).toEqual([review.catalogSha256, inventorySha256, "Match", []]);
     const camera = (file = inventory) => Effect.runPromise(stageCameraSource(request, { inventory: file, contract }).pipe(Effect.provide(NodeServices.layer)));
-    expect(await camera()).toMatchObject({ source: { tag: "CameraSourceVerified" }, reviewedOverrides: expect.arrayContaining([patchedAudio]) });
+    const admittedCamera = await camera();
+    expect(admittedCamera.source.tag).toBe("CameraSourceVerified");
+    expect(admittedCamera.reviewedOverrides).toContainEqual(patchedAudio);
     const protectedContract = write(directory, "camera-with-pinned-audio.json", { schemaVersion: 1, modules: [
       { path: module, commit: revision, files: { "core/Camera.java": cameraFile.sha256, [audioPath]: stockAudio.sha256 } },
     ] });
