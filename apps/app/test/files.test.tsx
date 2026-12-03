@@ -25,6 +25,7 @@ import type { Place } from "../src/areas.ts";
 import browser from "../src/browser/index.tsx";
 import files from "../src/files/index.tsx";
 import { called, Files } from "../src/platform/files.vibe";
+import { hosted } from "../src/platform/browser.vibe";
 import { button, closeAll, drawn, fill, hardware, later, only, open, openOver, press, pressOnTop, seen, underAct, until } from "./alpha.tsx";
 import { scene } from "./fakes/scene.ts";
 import { textReview, type TextReviewScene } from "./fakes/text-review.ts";
@@ -281,8 +282,7 @@ describe("Files on a phone", () => {
     await openFromHome("Browser");
     await until(alpha, browser.runtime(alpha), Tabs, (s) => s.hydrated);
     const showInFiles = async () => {
-      await press("Menu");
-      await press("Downloads");
+      await drawn(() => browser.runtime(alpha).runPromise(hosted("downloads", (plugin, session) => plugin.downloads({ session }))));
       await drawn(() => {
         const choose = world.browser.showInFiles;
         if (choose === undefined) throw new Error("the phone did not open Browser Downloads");

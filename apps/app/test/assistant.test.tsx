@@ -2068,7 +2068,7 @@ describe('Keep what I am writing, settled without a word by the field (spec/app/
   });
 
   // spec/app/assistant/reply.md, "A failed reply offers the fix the agent named, and a limit reached shows its live wait, never sending the message again"
-  it("settles a provider_issue reply without Check for reply or stuck draft and restores the prompt on Retry", async () => {
+  it("settles a provider_issue reply without Check for reply or stuck draft and restores the prompt on Try again", async () => {
     const world = { ...scene(), phone: true };
     const { alpha, runtime } = await openAssistant(world);
     world.ask.refusal = { failureKind: "provider_issue", planAction: "retry" };
@@ -2085,12 +2085,12 @@ describe('Keep what I am writing, settled without a word by the field (spec/app/
       conv.turn.reply,
       composerText(),
       logText.includes("Provider error"),
-      Boolean(button("Retry")),
+      Boolean(button("Try again")),
       button("Check for reply"),
       document.querySelector('[aria-label="May not have arrived"]'),
     ]).toEqual(["Confirmed", "Complete", "", true, true, undefined, null]);
 
-    await press("Retry");
+    await press("Try again");
     await until(alpha, runtime, Composer, (s) => s.editor.text);
     expect(composerText()).toBe("Shaw walters");
 
