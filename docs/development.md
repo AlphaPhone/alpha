@@ -573,7 +573,7 @@ Android's OS updater fetches the same whole archive from its reviewed pilot mani
 
 A Pixel build for an existing launcher publication can be dispatched with
 `gh workflow run release-pixel.yml --repo AlphaPhone/alpha --ref main -f publish_run="$PUBLISH_RUN" -f publish_attempt="$PUBLISH_ATTEMPT"`.
-Use a fresh run for a failed or partially stored release. Output writes are create-only.
+Output writes are create-only under each job's attempt prefix, so a failed build or sign job can be recovered with "Re-run failed jobs" once the enrolled signer includes the attempt-scoped prefix; otherwise use a fresh run.
 For a versioned release, the automatic Pixel build uses the launcher's verified
 commit when its Pixel release inputs (board release configuration, `eliza.lock.json`,
 the Pixel descriptor, channel and enrollment records and `apps/app/aosp/signing`)

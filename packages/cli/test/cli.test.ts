@@ -7,7 +7,7 @@ import os from "node:os";
 import path from "node:path";
 import { describe, expect, test, vi } from "vitest";
 import { generateLocalTlsCerts, startLocalOtaServer } from "../src/commands/ota/emulator.ts";
-import { verifyPixelLauncher } from "../src/commands/pixel-release.ts";
+import { pixelObjectPrefix, pixelOtaAttemptKey, verifyPixelLauncher } from "../src/commands/pixel-release.ts";
 import { bundleParts } from "../src/commands/pixel-bundle.ts";
 import { pixelReleaseMapping, pixelReleaseMappingSha256 } from "../src/commands/pixel-release-mapping.ts";
 import { type Expect, type Placement, ruleOf, voiceCases } from "../src/commands/qa/voice-cases.ts";
@@ -228,7 +228,6 @@ describe("project CLI", () => {
     try {
       const file = path.join(directory, "receipt.json");
       const commit = "a".repeat(40);
-      const options = ["--commit", commit, "--run", "42", "--attempt", "2", "--json"];
       const mapping = { keyMap: {}, apexKeys: {} };
       const approved = "d".repeat(64);
       const qualification = {
@@ -237,6 +236,23 @@ describe("project CLI", () => {
         qualificationSha256: approved, enrollment: { qualificationSha256: approved },
         mapping, mappingSha256: pixelReleaseMappingSha256(mapping),
       };
+      const buildObject = (object: string) => ({
+        bucket: "alpha-aosp-lab-20261024-private-apks", object, generation: "7", bytes: 100, sha256: "b".repeat(64),
+      });
+      const retriedBuild = {
+        schema: "alpha-pixel-build/v1", commit, run: "42", attempt: "1", buildAttempt: "2", buildNumber: "alpha.42.1",
+        sdkCommit: "e".repeat(40), sourceLockSha256: "f".repeat(64), launcherSha256: "c".repeat(64),
+        mapping, mappingSha256: pixelReleaseMappingSha256(mapping),
+        targetFiles: buildObject("pixel-builds/42/1/2/build/target-files.zip"),
+        product: buildObject("pixel-builds/42/1/2/build/physical-product.json"),
+      };
+      expect(pixelObjectPrefix("release", "42", "1", "1")).toBe("pixel-builds/42/1");
+      expect(pixelObjectPrefix("release", "42", "1", "2")).toBe("pixel-builds/42/1/2");
+      expect(pixelObjectPrefix("qualification", "42", "2", "2")).toBe("pixel-qualification/42/2");
+      expect(pixelObjectPrefix("qualification", "42", "2", "3")).toBe("pixel-qualification/42/2/3");
+      expect(pixelOtaAttemptKey("42", "1", "1")).toBe(createHash("sha256").update("42:1").digest("hex").slice(0, 32));
+      expect(pixelOtaAttemptKey("42", "1", "2")).toBe(createHash("sha256").update("42:1:2").digest("hex").slice(0, 32));
+      expect(pixelOtaAttemptKey("42", "1", "2")).not.toBe(pixelOtaAttemptKey("42", "1", "1"));
       for (const testCase of [
         {
           args: ["build", "--delivery"],
@@ -247,9 +263,32 @@ describe("project CLI", () => {
           message: "Launcher receipt is not an exact private delivery",
         },
         {
+          args: ["build", "--delivery"], extra: ["--job-attempt", "1"],
+          receipt: {
+            public: false, bucket: "alpha-aosp-lab-20261024-private-apks", object: "delivered/10-1/alpha-phone-1174.apk",
+            generation: "123", bytes: 100, sha256: "b".repeat(64), number: 1174,
+          },
+          message: "--job-attempt cannot precede --attempt",
+        },
+        {
           args: ["sign", "--build"],
           receipt: { schema: "alpha-pixel-build/v1", commit, run: "42", attempt: "1", buildNumber: "alpha.42.1" },
           message: "Build receipt is not from this exact Pixel release attempt",
+        },
+        {
+          args: ["sign", "--build"], attempt: "1", extra: ["--job-attempt", "2"],
+          receipt: { ...retriedBuild, buildAttempt: "3" },
+          message: "Build receipt job attempt is outside this Pixel release attempt",
+        },
+        {
+          args: ["sign", "--build"], attempt: "1", extra: ["--job-attempt", "3"],
+          receipt: { ...retriedBuild, targetFiles: buildObject("pixel-builds/42/1/build/target-files.zip") },
+          message: "Artifact is outside its expected private release location",
+        },
+        {
+          args: ["sign", "--build"], attempt: "1", extra: ["--job-attempt", "3"],
+          receipt: retriedBuild,
+          message: "Guest Alpha commit differs from the reviewed main commit",
         },
         {
           args: ["sign", "--build"], purpose: "qualification",
@@ -271,12 +310,13 @@ describe("project CLI", () => {
       ]) {
         const contents = JSON.stringify(testCase.receipt);
         fs.writeFileSync(file, contents);
+        const runOptions = ["--commit", commit, "--run", "42", "--attempt", testCase.attempt ?? "2", ...(testCase.extra ?? []), "--json"];
         const signing = testCase.args[0] === "sign" ? [
           "--build-sha256", createHash("sha256").update(contents).digest("hex"), "--launcher-sha256", "c".repeat(64),
         ] : [];
         const result = createRecorder();
         expect(await runCli({
-          argv: ["pixel-release", ...testCase.args, file, ...options, ...signing, ...(testCase.purpose === undefined ? [] : ["--purpose", testCase.purpose])],
+          argv: ["pixel-release", ...testCase.args, file, ...runOptions, ...signing, ...(testCase.purpose === undefined ? [] : ["--purpose", testCase.purpose])],
           commands, rootDir: templateRoot, cwd: directory, io: result.io,
         })).toBe(1);
         expect(parseJson(result.out())).toMatchObject({ ok: false, error: testCase.message });
@@ -329,7 +369,7 @@ describe("project CLI", () => {
         PIXEL_RELEASE_IMAGE: "https://www.googleapis.com/compute/v1/projects/alpha-aosp-lab-20261024/global/images/alpha-pixel-signer-" + tool,
         PIXEL_RELEASE_IMAGE_ID: "102", BUILDER_IMAGE_ID: "101", RESOLVED_IMAGE_ID: "101", TOOL_COMMIT: tool,
         PIXEL_SOURCE: product, GITHUB_SHA: product, PIXEL_PURPOSE: "release", PIXEL_ROLE: "sign", PIXEL_ATTEMPT: "1",
-        GITHUB_RUN_ID: "42", LAUNCHER_SHA: "d".repeat(64), BUILD_SHA: "e".repeat(64),
+        GITHUB_RUN_ID: "42", GITHUB_RUN_ATTEMPT: "2", LAUNCHER_SHA: "d".repeat(64), BUILD_SHA: "e".repeat(64),
       };
       const run = (script: string, args: string[], extra: Record<string, string> = {}, input = "") =>
         execFileSync("bash", [path.join(vm, script), ...args], { cwd: root, env: { ...env, ...extra }, input, stdio: "pipe", timeout: 12_000 });
@@ -365,7 +405,11 @@ import os, select, sys, time
 from pathlib import Path
 root = Path(os.environ["RUNNER_TEMP"])
 request = sys.argv[-1]
+if "guest.sh build " in request:
+    (root / "build-cmd").write_text(request)
+    sys.exit(0)
 if "guest.sh sign " in request:
+    (root / "sign-cmd").write_text(request)
     if os.environ["TEST_GUEST"] == "reject":
         if select.select([sys.stdin], [], [], 0.15)[0]:
             (root / "received").write_bytes(sys.stdin.buffer.readline())
@@ -388,12 +432,17 @@ sys.exit(2)
         fs.writeFileSync(path.join(root, "pixel-" + role, "user"), "operator\n");
       }
       const sentinel = "synthetic signing envelope\n";
+      expect(() => run("transport.sh", ["create"], { TEST_BOOT_ID: "102", GITHUB_RUN_ATTEMPT: "" })).toThrow();
+      expect(() => run("transport.sh", ["create"], { TEST_BOOT_ID: "102", PIXEL_ATTEMPT: "2", GITHUB_RUN_ATTEMPT: "1" })).toThrow();
+      run("transport.sh", ["build"], { PIXEL_ROLE: "build" });
+      expect(fs.readFileSync(path.join(root, "build-cmd"), "utf8")).toContain(`guest.sh build ${product} 42 1 release 2`);
       expect(() => run("transport.sh", ["sign"], { TEST_GUEST: "reject", PIXEL_ROLE: "build" }, sentinel)).toThrow();
       expect(() => run("transport.sh", ["sign"], { TEST_GUEST: "reject" }, sentinel)).toThrow();
       expect(fs.existsSync(path.join(root, "received"))).toBe(false);
       expect(fs.existsSync(path.join(root, "pixel-sign/key-pipe"))).toBe(false);
       fs.unlinkSync(path.join(root, "refused"));
       run("transport.sh", ["sign"], { TEST_GUEST: "ready" }, sentinel);
+      expect(fs.readFileSync(path.join(root, "sign-cmd"), "utf8")).toContain(`guest.sh sign ${product} 42 1 ${"e".repeat(64)} ${"d".repeat(64)} release ${product} 2`);
       expect(fs.readFileSync(path.join(root, "received"), "utf8")).toBe(sentinel);
       expect(fs.existsSync(path.join(root, "pixel-sign/key-pipe"))).toBe(false);
     } finally {
@@ -419,17 +468,19 @@ sys.exit(2)
     const stored = (object: string, data: Buffer) => { objects.set(object, data); return { bucket: "alpha-aosp-lab-20261024-private-apks",
       object, generation: "77", bytes: data.length, sha256: digest(data) }; };
     const delivery = { ...stored("delivered/31-1/alpha-phone-1009.apk", apk), number: 1009, public: false };
-    const prepare = (run: string, purpose?: "qualification") => {
+    const prepare = (run: string, options: { purpose?: "qualification"; buildAttempt?: string; signAttempt?: string } = {}) => {
+      const { purpose, buildAttempt, signAttempt } = options;
       const buildNumber = "alpha." + run + ".1";
       const shared = { run, attempt: "1", commit: pixel, sdkCommit: sdk, buildNumber, purpose };
-      const build = { ...shared, schema: "alpha-pixel-build/v1", launcherSha256: digest(apk), sourceLockSha256: inventory };
+      const build = { ...shared, ...(buildAttempt ? { buildAttempt } : {}), schema: "alpha-pixel-build/v1", launcherSha256: digest(apk), sourceLockSha256: inventory };
       const fingerprint = "Alpha/alpha_stallion_phone/stallion:17/CP2A.260605.016/" + buildNumber + ":user/release-keys";
-      const prefix = "pixel-builds/" + run + "/1/sign/";
-      const key = createHash("sha256").update(run + ":1").digest("hex").slice(0, 32);
-      const signed = { ...shared, schema: "alpha-pixel-signing/v1", fingerprint, launcherSha256: digest(apk),
+      const objectAttempt = signAttempt ?? "1";
+      const prefix = pixelObjectPrefix("release", run, "1", objectAttempt) + "/sign/";
+      const key = pixelOtaAttemptKey(run, "1", objectAttempt);
+      const signed = { ...shared, ...(signAttempt ? { buildAttempt: buildAttempt ?? "1", signAttempt } : {}), schema: "alpha-pixel-signing/v1", fingerprint, launcherSha256: digest(apk),
         image: stored(prefix + "fastboot-image.zip", Buffer.from("signed fastboot image " + run)),
         avb: stored(prefix + "avb_pkmd.bin", avb), ota: stored("signed/os-ota/" + digest(ota) + "/" + key + "/ota.zip", ota) };
-      put("pins.json", { run, attempt: "1", signAttempt: "2", launcher: source, source: pixel, sdk, inventory, avb: digest(avb), otaObject: signed.ota.object, otaGeneration: "77" });
+      put("pins.json", { run, attempt: "1", signAttempt: signAttempt ?? "2", launcher: source, source: pixel, sdk, inventory, avb: digest(avb), otaObject: signed.ota.object, otaGeneration: "77" });
       put("manifest.json", { schema: 1, product: "alpha_stallion_phone", device: "stallion", sizeBytes: ota.length, sha256: digest(ota), buildFingerprint: fingerprint,
         url: "https://github.com/AlphaPhone/alpha/releases/download/os-pilot/approved.zip" });
       put("build-receipt.json", build); put("sign-receipt.json", signed); put("private-storage-receipt.json", delivery);
@@ -471,8 +522,22 @@ sys.exit(2)
           commands, cwd: dir, rootDir: path.resolve(import.meta.dirname, "../../.."), io: io.io });
         return { code, message: io.err() + io.out() };
       };
-      prepare("77", "qualification");
+      prepare("77", { purpose: "qualification" });
       expect((await execute("--check")).message).toContain("Different Pixel production attempt");
+      const { signed: retriedSigned, build: retriedBuild } = prepare("77", { buildAttempt: "2", signAttempt: "3" });
+      expect((await execute("--check")).code).toBe(0);
+      put("sign-receipt.json", { ...retriedSigned, signAttempt: "2" });
+      expect((await execute("--check")).message).toContain("Different Pixel production attempt");
+      put("sign-receipt.json", { ...retriedSigned, buildAttempt: "1" });
+      expect((await execute("--check")).message).toContain("Different Pixel production attempt");
+      put("build-receipt.json", { ...retriedBuild, buildAttempt: "4" });
+      put("sign-receipt.json", { ...retriedSigned, buildAttempt: "4" });
+      expect((await execute("--check")).message).toContain("Different Pixel production attempt");
+      put("build-receipt.json", retriedBuild);
+      put("sign-receipt.json", { ...retriedSigned, image: { ...retriedSigned.image, object: "pixel-builds/77/1/sign/fastboot-image.zip" } });
+      expect((await execute("--check")).message).toContain("Unexpected production object");
+      put("sign-receipt.json", { ...retriedSigned, ota: { ...retriedSigned.ota, object: "signed/os-ota/" + digest(ota) + "/" + pixelOtaAttemptKey("77", "1", "1") + "/ota.zip" } });
+      expect((await execute("--check")).message).toContain("Unexpected production object");
       const { signed, build } = prepare("77");
       const manifest = JSON.parse(fs.readFileSync(path.join(dir, "manifest.json"), "utf8")) as { sizeBytes: number };
       for (const bytes of [2 ** 31 - 1, 2 ** 31]) {
@@ -519,7 +584,7 @@ sys.exit(2)
       expect(downloaded.sort()).toEqual(["alpha-phone-1009.apk", "alpha-pixel10a-alpha.77.1-fastboot.zip", "alpha-release-bundle.json", "alpha-release-source.json", "avb_pkmd.bin"]);
       expect((await execute()).code).toBe(0);
       expect(githubState().writes).toEqual(before);
-      prepare("78");
+      prepare("78", { buildAttempt: "2", signAttempt: "3" });
       expect((await execute()).code).toBe(0);
       const final = githubState();
       expect(final.releases.map(r => [r.tag_name, r.draft])).toEqual([["alpha-v1009", false], ["alpha-os-alpha.78.1", false]]);
