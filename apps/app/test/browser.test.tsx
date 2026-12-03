@@ -582,7 +582,7 @@ describe("The Browser on a phone", () => {
     let pageMode: "visible" | "sensitive" = "visible";
     world.browser.pageContext = ({ url }) => Promise.resolve(pageMode === "sensitive"
       ? { url, title: "Sign in", withheld: "sensitive-page" }
-      : { url, title: "Example Article", text: "Clean article excerpt for Ask Alpha.", truncated: false });
+      : { url, title: "Example Article", text: "Clean article excerpt for Ask Alpha.", truncated: true, pageWorld: true });
     const { alpha } = await open(world, only("home", "assistant", "notice", "view:Browser"));
     const askRuntime = assistant.runtime(alpha);
     const runtime = browser.runtime(alpha);
@@ -632,7 +632,7 @@ describe("The Browser on a phone", () => {
     await sendFromComposer(alpha, askRuntime, "What does this say?");
     expect(world.ask.said.at(-1)).toBe("What does this say?");
     const sentMeta = world.ask.metadata.at(-1) as { browserPage?: { url?: string; text?: string } } | undefined;
-    expect(sentMeta?.browserPage).toMatchObject({ url: "https://example.test/article", text: "Clean article excerpt for Ask Alpha." });
+    expect(sentMeta?.browserPage).toMatchObject({ url: "https://example.test/article", text: "Clean article excerpt for Ask Alpha.", truncated: true, pageWorld: true });
     await drawn(() => vi.waitFor(() => expect(button("Remove Example Article - example.test")).toBeUndefined()));
 
     pageMode = "sensitive";
@@ -860,12 +860,12 @@ describe("The Browser on a phone", () => {
     expect(shown?.browserPage).toMatchObject({ url: "https://news.example/on-device-agents", tabId: selected?.id, revision: selected?.revision });
     expect(shown?.browserPage?.text).toContain("agent");
 
-    // spec/app/browser/reading.md, "The read hands over the text the owner can see, at most 6,000 characters, with the page's address and title, or its address and title alone where this phone cannot read the page"
+    // spec/app/browser/reading.md, "A read shares up to 6,000 characters with the address and title, labels text reported by page scripts as unverified, and shares only the address and title when unreadable"
     // spec/app/browser/reading.md, "A page that may hold a password, a payment or a code hands over nothing, nor does a read that failed or came too late"
     const url = "https://news.example/on-device-agents";
     const replies: Record<string, unknown>[] = [
       { url, title: "The case for on-device agents", text: "   \n\t ", truncated: false },
-      { url, title: "The case for on-device agents", text: "Hydrated article body", truncated: false },
+      { url, title: "The case for on-device agents", text: "Hydrated article body", truncated: false, pageWorld: true, selection: "Page claim", links: [{ text: "Story", url: "https://news.example/reported" }] },
       { url, title: "The case for on-device agents", text: "", truncated: false, links: [{ text: "Read story", url: "https://news.example/story" }] },
       { url: "https://news.example", title: "The case for on-device agents", withheld: "sensitive-page" },
     ];
@@ -877,7 +877,9 @@ describe("The Browser on a phone", () => {
     expect(empty?.browserPage?.text).toBeUndefined();
 
     const hydrated = await ask(running, "Try summarizing again");
-    expect(hydrated?.browserPage).toMatchObject({ url, title: "The case for on-device agents", text: "Hydrated article body" });
+    expect(hydrated?.browserPage).toMatchObject({ url, title: "The case for on-device agents", text: "Hydrated article body", pageWorld: true });
+    expect(hydrated?.browserPage).not.toHaveProperty("links");
+    expect(hydrated?.browserPage).not.toHaveProperty("selection");
     expect(hydrated?.browserPage?.withheld).toBeUndefined();
 
     const withLinks = await ask(running, "What links are here?");
