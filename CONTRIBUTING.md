@@ -156,8 +156,9 @@ then builds, signs and publishes automatically.
    uploads it to `app-stable-alphacompute`, checks its anonymous download, and
    only then moves `alpha-update-stable.json`, which phones install from. It
    reads the manifest back, checks channel health and records the floor.
-3. `queue-pixel` starts the [Pixel release](.github/workflows/release-pixel.yml),
-   which builds and signs the Pixel 10a image with that APK inside and then
+3. `queue-pixel` starts the [Pixel release](.github/workflows/release-pixel.yml) and
+   waits for it to admit this APK while the launcher channel still names it. The
+   admitted release takes its turn on GCP, signs the Pixel 10a image with that APK inside and then
    queues [the OS publication](.github/workflows/release-os-ota-publish.yml). It
    publishes the signed OTA to `os-pilot` and finalizes `alpha-v<version>` with
    the signed APK, fastboot image, AVB public key and `alpha-release-bundle.json`.
