@@ -17,9 +17,10 @@ function todayAt(now: number, hour: number, minutes = 0): number {
  * The fake phone a QA case starts on: an Alpha image whose clock is the real one, holding the reference people, calls,
  * voicemail and conversations (`developTelephony`) with the owner's own contact "Shaw Walters" among them, a
  * conversation with Shaw from today, a call with Shaw earlier today and one missed, the phone's own calendar granted
- * with a "test event" at 5 PM today, its photos, files and location granted, and a precise fix in Washington, DC, where
- * the lever's cloud seeds its Maps places (`qaMaps` of `@repo/eliza-harness`). Nothing here calls, texts or writes
- * anything outside the run.
+ * with a "test event" at 5 PM today, its photos granted with one album, its files granted, the Browser of a new phone
+ * (no saved tab, so it opens on one empty tab), and location granted with a precise fix in Washington, DC, where the
+ * lever's cloud seeds its Maps places (`qaMaps` of `@repo/eliza-harness`). This is the one fixture the matrix's
+ * `fixture` clauses are read against (`met` below). Nothing here calls, texts or writes anything outside the run.
  */
 export function seededWorld(): Scene {
   const now = Date.now();
@@ -48,6 +49,8 @@ export function seededWorld(): Scene {
     { id: "102", calendarId: "local", title: "Standup", begin: todayAt(now, 9, 30), end: todayAt(now, 9, 45), allDay: false, recurring: false },
   ];
   world.photos.access = { scope: "full", images: "full", videos: "full" };
+  world.photos.albums.push({ id: "album-1", name: "Trips", revision: "1", count: 2, memberIds: [world.photos.rows[0]?.id ?? "", world.photos.rows[2]?.id ?? ""] });
+  world.browser.saved = { history: [], tabs: [], cur: "" };
   world.files.drawsPages = true;
   world.maps.here = { latitude: 38.9072, longitude: -77.0369, accuracy: 8 };
   world.files.now = now;
@@ -191,18 +194,22 @@ export async function seed(world: Scene, agentSays: AgentSays, setup: Readonly<R
 /** The clauses of a case's `fixture` that the seeded phone and a fresh agent already meet, as their words begin. */
 const met = [
   /^none$/i, /^telephony image$/i, /access granted/i, /permission granted/i, /^no call live$/i, /^contact Shaw Walters \+14153024399( with no email( address saved)?)?$/i,
-  /^no (alarms|timers|reminders|workflows|scheduled prompts)$/i, /^stopwatch reset to zero$/i, /^signed[- ]in( owner| to Alpha Cloud)$/i, /^no contact (named Test User|holds 4159611510)$/i,
+  /^no (alarms|timers|reminders|workflows|scheduled prompts)$/i, /^stopwatch reset to zero$/i, /^signed[- ]in( owner| to Alpha Cloud)$/i,
   /^Notes holds no (note and no folder|folder)$/i, /^an open conversation$/i, /^no draft open/i, /^(Telegram|Slack) signed out$/i, /signed out: either way the view opens$/i,
   /^no Gmail account connected$/i, /^one Gmail account connected/i, /^Gmail connected/i, /^the new message to /i,
   /^the inbox holds mail from Lena Ruiz/i, /^one unread important message from Lena Ruiz/i,
   /^the plain-text email from Lena Ruiz/i, /^a formatted \(HTML\) email from Acme Billing/i,
   /^the agent's scheduled task 'Morning check-in'/i, /^Location for Alpha on/i,
+  /^no contact( and no conversation)? (named Test User|holds 4159611510|for 4159611510)$/i, /^one active SIM$/i, /^the lever's seeded phone: /i,
+  /^Notes (on its list|list, with no notes yet)$/i,
   /^Cloud Maps funded for the account/i, /^a places search for (coffee shops|starbucks) near it answers/i, /^the reverse lookup there answers an address in Washington, DC$/i,
-  /^the nearest Starbucks is found and a route to it answers$/i,
+  /^the nearest Starbucks is found and a route to it answers$/i, /^Browser has one empty tab$/i,
+  /^a back lens with a flash and a front lens$/i, /^camera granted, photo mode, back lens$/i, /^a library with photos and at least one album$/i, /^at least one album$/i,
+  /^Photos last left on the Library tab$/i, /^internal storage holds a Download folder \(lease\.pdf, beach\.jpg\) and a Documents folder \(notes\.txt\)$/i,
+  /^an SD card holds song\.mp3$/i, /^the Files Trash is empty$/i, /^Files is at its top\b/i, /^Home with its app tiles$/i, /^no dialog open$/i,
+  /^Clock (with no alarm ringing|on its World tab)$/i, /^Settings (on its top page|open on its first page|admits its account section)$/i,
+  /^Wallet showing a balance and an address$/i, /^the appearance (and text size )?the fake phone starts with/i,
 ];
-
-/** A clause a case carries over from the case it follows, in the same conversation. */
-const carried = [/^as left by /i, /^the same /i, /of the case before/i];
 
 /**
  * What of a case's `fixture`, clause by clause, the lever did not set up: every clause but those the seeded phone
@@ -225,8 +232,7 @@ export function unmetOf(fixture: string, follows: boolean, setup: Readonly<Recor
       if (past !== (timed[1]?.toLowerCase() === "after")) skip = `its fixture needs "${clause}", and the clock here reads ${now.toTimeString().slice(0, 5)}`;
       continue;
     }
-    if (met.some((known) => known.test(clause)) || (follows && carried.some((known) => known.test(clause)))) continue;
-    if (!seeded) unmet.push(clause);
+    if (!seeded && !follows && !met.some((known) => known.test(clause))) unmet.push(clause);
   }
   return { unmet, ...(skip === undefined ? {} : { skip }) };
 }

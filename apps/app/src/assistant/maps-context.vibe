@@ -27,20 +27,14 @@ const phone = {}
 
 /**
  * `send`, a turn of `conversationId`, with the agent's Maps requests carried to the Maps screen while it runs:
- * eliza's relay asks the agent through `ask`, and a phone or an agent that takes no relay sends the turn as it is. A
- * request that brings Maps forward first claims it for the turn through `bringing`, and is refused once the turn is
- * no longer awaited.
+ * eliza's relay asks the agent through `ask`, and a phone or an agent that takes no relay sends the turn as it is.
  */
-export effect function relayingMaps<A, E, R>(conversationId: string, ask: (path: string, body: unknown) => Promise<unknown>, bringing: boolean!!, send: A!E!R): A!E!R {
+export effect function relayingMaps<A, E, R>(conversationId: string, ask: (path: string, body: unknown) => Promise<unknown>, send: A!E!R): A!E!R {
   const navigate = (try MapsContext).navigate
   if (navigate === undefined) return try send
-  const brought = (operation: DeviceNavigationOperation): void!DeviceNavigationFailure =>
-    operation.kind !== "select" && operation.kind !== "start" ? Effect.void
-      : Effect.flatMap(bringing, (claimed) => claimed ? Effect.void
-        : Effect.fail(new DeviceNavigationFailure({ code: "MAPS_DEVICE_UNAVAILABLE", message: "The turn that asked is no longer running." })))
   const host: MapsRelayHost<object> = {
     current: () => phone,
-    execute: (_owner, operation) => Effect.flatMap(Effect.andThen(brought(operation), navigate(operation)), (done): MapsDeviceNavigationStatus!DeviceNavigationFailure =>
+    execute: (_owner, operation) => Effect.flatMap(navigate(operation), (done): MapsDeviceNavigationStatus!DeviceNavigationFailure =>
       "failed" in done ? Effect.fail(new DeviceNavigationFailure(done.failed)) : Effect.succeed(done.status)),
     connected: () => undefined,
   }

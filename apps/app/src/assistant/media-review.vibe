@@ -137,7 +137,7 @@ const readReceipt = Schema.Struct({ ...journalBinding.fields, operationId: Schem
   agentAttemptId: Schema.NonEmptyString, acknowledged: Schema.Literal(true), evidence: Schema.Struct({ result: Schema.Unknown }),
 })
 type ReadOrigin = typeof readOrigin.Type
-type ReviewedRead = Extract<DeviceOperation, { type: "sms_latest_sender" | "messages_read_selected" | "voicemail_read_selected" | "calendar_availability" | "calls_read_recent" | "messages_read_recent" | "calendar_read_day" | "calendar_edit_local" }>
+type ReviewedRead = Extract<DeviceOperation, { type: "sms_latest_sender" | "messages_read_selected" | "voicemail_read_selected" | "calendar_availability" | "calls_read_recent" | "messages_read_recent" | "calendar_read_day" | "calendar_create_local" | "calendar_edit_local" }>
 interface BoundRead { readonly origin: ReadOrigin; readonly pageTicket: number }
 
 type Proposal = typeof listed.Type.proposals[number]
@@ -325,7 +325,7 @@ function reviewFromReply(proposal: Proposal, opened: Session, actions: ReadonlyM
   return proposal.payload.requestMessageId === undefined && actions.get(proposal.id) === "Review" && fromThisEnrollment(proposal, opened)
 }
 
-/** Whether `operation` opens at once as the owner asked: a page or non-destructive Browser control while `atOnce`, the owner's preferences letting Alpha act on the web without asking, and always the keypad, a person's conversation, the new-contact form, the new-event form the owner finishes, the phone's volume, appearance and text size, and a screen control that needs no review. */
+/** Whether `operation` opens at once as the owner asked: a page or non-destructive Browser control, and a press or fill of a control that is not consequential, while `atOnce`, the owner's preferences letting Alpha act on the web without asking, and always the keypad, a person's conversation, the new-contact form, the new-event form the owner finishes, the phone's volume, appearance and text size, and a screen control that needs no review. */
 function opensAtOnceAsAsked(operation: DeviceOperation | undefined, atOnce: boolean): boolean {
   switch (operation?.type) {
     case "browser_navigate":
@@ -339,7 +339,7 @@ function opensAtOnceAsAsked(operation: DeviceOperation | undefined, atOnce: bool
     case "phone_keypad": case "contact_create": case "calendar_create_local": return true
     case "system_volume": case "system_appearance": case "system_text_size": return true
     case "sms_compose": return composeOpensOnly(operation)
-    case "screen_press": case "screen_fill": return screenRunNow(operation, false) === "ControlRunsNow"
+    case "screen_press": case "screen_fill": return atOnce && screenRunNow(operation, false) === "ControlRunsNow"
     default: return false
   }
 }
@@ -376,13 +376,13 @@ export function namedReviewQuery(operation: DeviceOperation): string | undefined
 function reviewedRead(operation: DeviceOperation): operation is ReviewedRead {
   return operation.type === "sms_latest_sender" || operation.type === "messages_read_selected"
     || operation.type === "voicemail_read_selected" || operation.type === "calendar_availability" || operation.type === "calls_read_recent"
-    || operation.type === "messages_read_recent" || operation.type === "calendar_read_day" || operation.type === "calendar_edit_local"
+    || operation.type === "messages_read_recent" || operation.type === "calendar_read_day" || operation.type === "calendar_create_local" || operation.type === "calendar_edit_local"
 }
 
 /** Whether `operation` is a read that runs at once, with no card, when the owner's own message asked for it: its result goes only to the owner's agent, to answer that message. */
 function readsAsAsked(operation: DeviceOperation): boolean {
   return operation.type === "calls_read_recent" || operation.type === "messages_read_recent"
-    || operation.type === "calendar_read_day" || operation.type === "calendar_edit_local"
+    || operation.type === "calendar_read_day" || operation.type === "calendar_create_local" || operation.type === "calendar_edit_local"
 }
 
 function acceptsRead(opened: Session, operation: ReviewedRead): boolean {
@@ -392,6 +392,7 @@ function acceptsRead(opened: Session, operation: ReviewedRead): boolean {
   if (operation.type === "calendar_availability") return capabilities.has("calendar.availability-read.v1")
   if (operation.type === "calendar_read_day") return capabilities.has("calendar.day-read.v1")
   if (operation.type === "calendar_edit_local") return capabilities.has("calendar.edit-draft.v1")
+  if (operation.type === "calendar_create_local") return capabilities.has("calendar.draft.v1")
   if (operation.type === "calls_read_recent") return capabilities.has("calls.recent-read.v1")
   if (operation.type === "messages_read_recent") return capabilities.has("messages.recent-read.v1")
   return capabilities.has("sms.latest-sender.v2") || (!("includeAddress" in operation) && capabilities.has("sms.latest-sender.v1"))
@@ -575,10 +576,11 @@ function offeredBy(reply: DeviceActionReply, actions: ReadonlyMap<string, ReplyA
 }
 
 /** What a reviewed read found, in v119's words (Alpha 45f6bed30: `ui/telephony/telephony-receipt-text.ts:179-196`). */
-function readSaid(result: NonNullable<ReturnType<typeof latestSenderResult>> | { readonly kind: "messages-read" | "voicemail-read" | "calendar_availability" | "calls-recent" | "messages-recent" } | { readonly kind: "calendar_read_day" | "calendar_edit_local"; readonly status: string }): string {
+function readSaid(result: NonNullable<ReturnType<typeof latestSenderResult>> | { readonly kind: "messages-read" | "voicemail-read" | "calendar_availability" | "calls-recent" | "messages-recent" } | { readonly kind: "calendar_read_day" | "calendar_edit_local" | "calendar-draft"; readonly status: string }): string {
   switch (result.kind) {
     case "calendar_read_day": return result.status === "read" ? "Read your phone’s calendar." : "Calendar needs access to your phone’s calendar."
     case "calendar_edit_local": return result.status === "opened" ? "Check the change in Calendar and save it." : "No event was changed."
+    case "calendar-draft": return result.status === "opened" ? "Check the new event in Calendar and save it." : "No new event opened."
     case "calls-recent": return "Shared your recent calls."
     case "messages-recent": return "Shared your recent texts."
     case "messages-read": return "Shared the open thread."
@@ -1634,6 +1636,10 @@ const mediaReviewContext = effect {
       const answered = operation.type === "calendar_read_day"
         ? readResult<"calendar_read_day">(operation, entry.evidence.result) : readResult<"calendar_edit_local">(operation, entry.evidence.result)
       return answered === undefined ? undefined : { attempt: entry.agentAttemptId, said: readSaid(answered) }
+    }
+    if (operation.type === "calendar_create_local") {
+      const drafted = readResult<"calendar_create_local">(operation, entry.evidence.result)
+      return drafted === undefined ? undefined : { attempt: entry.agentAttemptId, said: readSaid(drafted) }
     }
     if (operation.type === "messages_read_recent") {
       const texts = readResult<"messages_read_recent">(operation, entry.evidence.result)
