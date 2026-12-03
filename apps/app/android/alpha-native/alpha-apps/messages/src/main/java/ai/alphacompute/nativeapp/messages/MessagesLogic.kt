@@ -10,6 +10,11 @@ enum class MessageTransportKind(val label: String) {
     SMS("SMS"),
 }
 
+enum class MessagesDataSource {
+    SYSTEM_TELEPHONY,
+    LOCAL_PREVIEW,
+}
+
 data class MessageBubble(
     val id: String,
     val fromMe: Boolean,
@@ -38,6 +43,8 @@ data class MessageThread(
 
 data class MessagesUiState(
     val threads: List<MessageThread> = defaultMessageThreads(),
+    val dataSource: MessagesDataSource = MessagesDataSource.LOCAL_PREVIEW,
+    val permissions: SmsPermissionsSnapshot = SmsPermissionsSnapshot(),
     val activeThreadId: String? = null,
     val searchQuery: String = "",
     val composerText: String = "",
@@ -50,10 +57,24 @@ data class MessagesUiState(
 }
 
 /**
- * Pure-Kotlin sorting, search, and privacy-safe grouped notification summary formatter.
+ * Pure-Kotlin sorting, search, and fail-closed OTP-redacting grouped notification summary formatter.
  */
 object MessagesOrganizer {
     private val otpCodeRegex = Regex("\\b\\d{4,8}\\b")
+    private val otpKeywords = listOf(
+        "code",
+        "verification",
+        "verify",
+        "otp",
+        "passcode",
+        "2fa",
+        "one-time",
+        "one time",
+        "security pin",
+        "login pin",
+        "sign-in",
+        "auth",
+    )
 
     /**
      * Sorts threads matching stock Android Messages:
@@ -84,20 +105,29 @@ object MessagesOrganizer {
     fun totalUnreadCount(threads: List<MessageThread>): Int =
         threads.sumOf { it.unreadCount.coerceAtLeast(0) }
 
+    /**
+     * Fail-closed 2FA / OTP detector applied before any unread notification summary formatting.
+     */
     fun looksLikeSensitiveOtp(thread: MessageThread): Boolean {
         if (thread.isVerificationOtp) return true
-        val latest = thread.latestBody.lowercase()
-        val hasCodeKeyword = latest.contains("code") ||
-            latest.contains("verification") ||
-            latest.contains("otp") ||
-            latest.contains("passcode") ||
-            latest.contains("2fa")
-        return hasCodeKeyword && otpCodeRegex.containsMatchIn(latest)
+        val digitsOnlySender = thread.phoneNumber.filter(Char::isDigit)
+        val isShortCodeSender = digitsOnlySender.length in 3..6
+        return thread.messages.takeLast(3).any { msg ->
+            if (msg.fromMe) return@any false
+            val lower = msg.body.lowercase()
+            val hasCodeDigits = otpCodeRegex.containsMatchIn(lower)
+            val hasKeyword = otpKeywords.any { lower.contains(it) }
+            hasCodeDigits && (hasKeyword || isShortCodeSender)
+        }
+    }
+
+    fun redactSensitiveTokens(text: String): String {
+        return otpCodeRegex.replace(text, "••••••")
     }
 
     /**
      * Builds a concise Android 16 grouped notification summary subtitle for unread threads
-     * while strictly excluding 2FA/OTP verification codes from summary text.
+     * while strictly redacting 2FA/OTP verification codes fail-closed.
      */
     fun buildGroupedNotificationSummary(threads: List<MessageThread>): String? {
         val unreadThreads = sortThreads(threads).filter { it.unreadCount > 0 }
@@ -109,16 +139,18 @@ object MessagesOrganizer {
             .take(2)
             .map { thread ->
                 val firstName = thread.senderName.substringBefore(" ")
-                val snippet = thread.notificationDigestHint ?: thread.latestBody.take(36)
-                "$firstName: $snippet"
+                val rawSnippet = thread.notificationDigestHint ?: thread.latestBody.take(36)
+                "$firstName: ${redactSensitiveTokens(rawSnippet)}"
             }
 
         val redactedOtpCount = unreadThreads.count { looksLikeSensitiveOtp(it) }
         val prefix = "$totalUnread unread"
         val details = buildList {
             addAll(safeFragments)
-            if (redactedOtpCount > 0) {
+            if (redactedOtpCount == 1) {
                 add("1 verification code redacted")
+            } else if (redactedOtpCount > 1) {
+                add("$redactedOtpCount verification codes redacted")
             }
         }
         return if (details.isEmpty()) prefix else "$prefix · ${details.joinToString(" · ")}"
@@ -279,6 +311,7 @@ fun defaultMessageThreads(): List<MessageThread> = listOf(
 )
 
 class MessagesStore(
+    private val smsProvider: SmsSystemProvider = NoOpSmsSystemProvider(),
     initialThreads: List<MessageThread> = defaultMessageThreads(),
 ) {
     private val _uiState = MutableStateFlow(MessagesUiState(threads = initialThreads))
@@ -286,6 +319,23 @@ class MessagesStore(
 
     private var messageCounter = 100
     private var epochClock = 1_764_710_000L
+
+    /**
+     * Reads real Android `Telephony.Sms` threads when `READ_SMS` is granted and device SMS exist;
+     * keeps clean local preview state only when ungranted or empty.
+     */
+    fun refreshFromSystemTelephony() {
+        val perms = smsProvider.permissionsSnapshot()
+        val sysThreads = if (perms.readSms) smsProvider.readSystemThreads() else null
+        val useSystem = !sysThreads.isNullOrEmpty()
+        _uiState.update { state ->
+            state.copy(
+                permissions = perms,
+                threads = if (useSystem) sysThreads!! else state.threads,
+                dataSource = if (useSystem) MessagesDataSource.SYSTEM_TELEPHONY else MessagesDataSource.LOCAL_PREVIEW,
+            )
+        }
+    }
 
     fun updateSearch(query: String) {
         _uiState.update { it.copy(searchQuery = query) }
@@ -324,33 +374,54 @@ class MessagesStore(
         _uiState.update { it.copy(showAttachSheet = open) }
     }
 
-    fun sendMessage(explicitBody: String? = null) {
-        val threadId = _uiState.value.activeThreadId ?: return
+    /**
+     * Sends a message strictly when triggered by an explicit user tap (`userInitiatedTap = true`).
+     * Non-user-initiated calls are rejected fail-closed and NEVER call `SmsManager`.
+     */
+    fun sendMessage(
+        explicitBody: String? = null,
+        userInitiatedTap: Boolean = true,
+    ): SmsDispatchOutcome {
+        if (!userInitiatedTap) return SmsDispatchOutcome.BLOCKED_SAFETY_GATE
+        val thread = _uiState.value.activeThread ?: return SmsDispatchOutcome.BLOCKED_SAFETY_GATE
         val body = (explicitBody ?: _uiState.value.composerText).trim()
-        if (body.isEmpty()) return
+        if (body.isEmpty()) return SmsDispatchOutcome.BLOCKED_SAFETY_GATE
+
+        val outcome = smsProvider.sendUserInitiatedSms(
+            destinationAddress = thread.phoneNumber,
+            body = body,
+            userInitiatedTap = true,
+        )
+        if (outcome == SmsDispatchOutcome.BLOCKED_SAFETY_GATE) {
+            return outcome
+        }
 
         epochClock += 60L
+        val delivery = when {
+            outcome == SmsDispatchOutcome.SENT_VIA_CARRIER -> "Sent · SMS"
+            thread.transport == MessageTransportKind.RCS -> "Delivered · RCS"
+            else -> "Saved locally"
+        }
         val bubble = MessageBubble(
             id = "out-${++messageCounter}",
             fromMe = true,
             body = body,
             timeLabel = "Just now",
             dateGroup = "Today",
-            deliveryLabel = "Delivered · RCS",
+            deliveryLabel = delivery,
         )
 
         _uiState.update { state ->
-            val updated = state.threads.map { thread ->
-                if (thread.id == threadId) {
-                    val delivery = if (thread.transport == MessageTransportKind.RCS) "Delivered · RCS" else "Sent · SMS"
-                    thread.copy(
+            val updated = state.threads.map { candidate ->
+                if (candidate.id == thread.id) {
+                    candidate.copy(
                         lastUpdatedEpochSec = epochClock,
                         timeLabel = "Now",
                         unreadCount = 0,
-                        messages = thread.messages + bubble.copy(deliveryLabel = delivery),
+                        messages = candidate.messages + bubble,
                     )
                 } else {
-                    thread
+                    candidate
                 }
             }
             state.copy(
@@ -359,9 +430,20 @@ class MessagesStore(
                 showAttachSheet = false,
             )
         }
+        return outcome
     }
 
-    fun startOrOpenChat(recipientName: String, phoneNumber: String, initialMessage: String = "") {
+    /**
+     * Opens or creates a conversation. Only dispatches `initialMessage` when `userInitiatedSend`
+     * is explicitly true (e.g., tapping Start inside the New Conversation dialog); intent launches
+     * (`ACTION_SENDTO`) only pre-fill the composer and NEVER auto-send.
+     */
+    fun startOrOpenChat(
+        recipientName: String,
+        phoneNumber: String,
+        initialMessage: String = "",
+        userInitiatedSend: Boolean = false,
+    ) {
         val cleanName = recipientName.trim().ifEmpty { phoneNumber.trim() }
         val cleanPhone = phoneNumber.trim().ifEmpty { cleanName }
         if (cleanName.isEmpty()) return
@@ -374,7 +456,11 @@ class MessagesStore(
         if (existing != null) {
             openThread(existing.id)
             if (initialMessage.isNotBlank()) {
-                sendMessage(initialMessage)
+                if (userInitiatedSend) {
+                    sendMessage(explicitBody = initialMessage, userInitiatedTap = true)
+                } else {
+                    updateComposer(initialMessage.trim())
+                }
             }
             _uiState.update { it.copy(showNewChatDialog = false) }
             return
@@ -382,30 +468,15 @@ class MessagesStore(
 
         epochClock += 60L
         val newId = "msg-${++messageCounter}"
-        val initialMessages = if (initialMessage.isNotBlank()) {
-            listOf(
-                MessageBubble(
-                    id = "init-${++messageCounter}",
-                    fromMe = true,
-                    body = initialMessage.trim(),
-                    timeLabel = "Now",
-                    dateGroup = "Today",
-                    deliveryLabel = "Delivered · RCS",
-                ),
-            )
-        } else {
-            emptyList()
-        }
-
         val created = MessageThread(
             id = newId,
             senderName = cleanName,
             phoneNumber = cleanPhone,
-            transport = MessageTransportKind.RCS,
+            transport = MessageTransportKind.SMS,
             lastUpdatedEpochSec = epochClock,
             timeLabel = "Now",
             unreadCount = 0,
-            messages = initialMessages,
+            messages = emptyList(),
         )
 
         _uiState.update { state ->
@@ -413,8 +484,12 @@ class MessagesStore(
                 threads = listOf(created) + state.threads,
                 activeThreadId = newId,
                 showNewChatDialog = false,
-                composerText = "",
+                composerText = if (userInitiatedSend) "" else initialMessage.trim(),
             )
+        }
+
+        if (userInitiatedSend && initialMessage.isNotBlank()) {
+            sendMessage(explicitBody = initialMessage, userInitiatedTap = true)
         }
     }
 }

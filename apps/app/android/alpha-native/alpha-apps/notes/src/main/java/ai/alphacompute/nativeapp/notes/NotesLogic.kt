@@ -169,13 +169,30 @@ fun defaultNotes(): List<NoteEntry> = listOf(
 
 class NotesStore(
     private val transport: AlphaAgentTransport,
-    initialNotes: List<NoteEntry> = defaultNotes(),
+    private val persistence: NotesPersistence = InMemoryNotesPersistence(),
+    initialSeedNotes: List<NoteEntry> = defaultNotes(),
 ) {
-    private val _uiState = MutableStateFlow(NotesUiState(notes = initialNotes))
-    val uiState: StateFlow<NotesUiState> = _uiState.asStateFlow()
+    private val _uiState: MutableStateFlow<NotesUiState>
+    val uiState: StateFlow<NotesUiState>
 
     private var idCounter = 200
-    private var epochClock = 1_764_710_000L
+    private var epochClock = System.currentTimeMillis() / 1_000L
+
+    init {
+        val loaded = if (!persistence.isSeeded()) {
+            persistence.upsertAll(initialSeedNotes)
+            persistence.markSeeded()
+            persistence.loadAll()
+        } else {
+            persistence.loadAll()
+        }
+        val maxExistingEpoch = loaded.maxOfOrNull { it.updatedEpochSec } ?: 0L
+        if (epochClock <= maxExistingEpoch) {
+            epochClock = maxExistingEpoch + 1L
+        }
+        _uiState = MutableStateFlow(NotesUiState(notes = loaded))
+        uiState = _uiState.asStateFlow()
+    }
 
     fun updateSearch(query: String) {
         _uiState.update { it.copy(searchQuery = query) }
@@ -190,25 +207,31 @@ class NotesStore(
     }
 
     fun closeEditor() {
-        _uiState.update { state ->
-            val currentId = state.editingNoteId
-            val cleanedNotes = if (currentId != null) {
-                val target = state.notes.firstOrNull { it.id == currentId }
-                if (target != null && target.title.isBlank() && target.body.isBlank() && target.checklist.isEmpty()) {
-                    state.notes.filterNot { it.id == currentId }
-                } else {
-                    state.notes
+        val currentId = _uiState.value.editingNoteId
+        if (currentId != null) {
+            val target = _uiState.value.notes.firstOrNull { it.id == currentId }
+            if (target != null && target.title.isBlank() && target.body.isBlank() && target.checklist.isEmpty()) {
+                persistence.delete(currentId)
+                _uiState.update { state ->
+                    state.copy(
+                        notes = state.notes.filterNot { it.id == currentId },
+                        editingNoteId = null,
+                        alphaAnalysis = null,
+                    )
                 }
-            } else {
-                state.notes
+                return
             }
-            state.copy(notes = cleanedNotes, editingNoteId = null, alphaAnalysis = null)
         }
+        _uiState.update { it.copy(editingNoteId = null, alphaAnalysis = null) }
     }
 
-    fun createNote(initialTitle: String = "", initialBody: String = ""): String {
-        epochClock += 60L
-        val id = "note-${++idCounter}"
+    fun createNote(
+        initialTitle: String = "",
+        initialBody: String = "",
+        openInEditor: Boolean = true,
+    ): String {
+        epochClock += 1L
+        val id = "note-${epochClock}-${++idCounter}"
         val fresh = NoteEntry(
             id = id,
             title = initialTitle,
@@ -216,10 +239,11 @@ class NotesStore(
             updatedEpochSec = epochClock,
             editedLabel = "Edited just now",
         )
+        persistence.upsert(fresh)
         _uiState.update { state ->
             state.copy(
                 notes = listOf(fresh) + state.notes,
-                editingNoteId = id,
+                editingNoteId = if (openInEditor) id else state.editingNoteId,
                 alphaAnalysis = null,
             )
         }
@@ -239,29 +263,41 @@ class NotesStore(
     }
 
     fun togglePin(noteId: String) {
-        epochClock += 60L
+        epochClock += 1L
+        var updatedNote: NoteEntry? = null
         _uiState.update { state ->
             state.copy(
                 notes = state.notes.map { note ->
-                    if (note.id == noteId) NotesOrganizer.togglePin(note, epochClock) else note
+                    if (note.id == noteId) {
+                        NotesOrganizer.togglePin(note, epochClock).also { updatedNote = it }
+                    } else {
+                        note
+                    }
                 },
             )
         }
+        updatedNote?.let(persistence::upsert)
     }
 
     fun toggleChecklistItem(noteId: String, itemId: String) {
-        epochClock += 60L
+        epochClock += 1L
+        var updatedNote: NoteEntry? = null
         _uiState.update { state ->
             state.copy(
                 notes = state.notes.map { note ->
-                    if (note.id == noteId) NotesOrganizer.toggleChecklistItem(note, itemId, epochClock) else note
+                    if (note.id == noteId) {
+                        NotesOrganizer.toggleChecklistItem(note, itemId, epochClock).also { updatedNote = it }
+                    } else {
+                        note
+                    }
                 },
             )
         }
+        updatedNote?.let(persistence::upsert)
     }
 
     fun addChecklistItem(noteId: String, text: String = "") {
-        val item = ChecklistItem(id = "chk-${++idCounter}", text = text, checked = false)
+        val item = ChecklistItem(id = "chk-${epochClock}-${++idCounter}", text = text, checked = false)
         mutateNote(noteId) { note ->
             note.copy(
                 checklist = note.checklist + item,
@@ -297,15 +333,16 @@ class NotesStore(
                 .map { it.trim().trimStart('-', '*', '•').trim() }
                 .filter { it.isNotEmpty() }
             val items = if (lines.isEmpty()) {
-                listOf(ChecklistItem(id = "chk-${++idCounter}", text = ""))
+                listOf(ChecklistItem(id = "chk-${epochClock}-${++idCounter}", text = ""))
             } else {
-                lines.map { line -> ChecklistItem(id = "chk-${++idCounter}", text = line) }
+                lines.map { line -> ChecklistItem(id = "chk-${epochClock}-${++idCounter}", text = line) }
             }
             note.copy(body = "", checklist = items, editedLabel = "Edited just now")
         }
     }
 
     fun deleteNote(noteId: String) {
+        persistence.delete(noteId)
         _uiState.update { state ->
             state.copy(
                 notes = state.notes.filterNot { it.id == noteId },
@@ -348,13 +385,19 @@ class NotesStore(
     }
 
     private fun mutateNote(noteId: String, transform: (NoteEntry) -> NoteEntry) {
-        epochClock += 60L
+        epochClock += 1L
+        var updatedNote: NoteEntry? = null
         _uiState.update { state ->
             state.copy(
                 notes = state.notes.map { note ->
-                    if (note.id == noteId) transform(note).copy(updatedEpochSec = epochClock) else note
+                    if (note.id == noteId) {
+                        transform(note).copy(updatedEpochSec = epochClock).also { updatedNote = it }
+                    } else {
+                        note
+                    }
                 },
             )
         }
+        updatedNote?.let(persistence::upsert)
     }
 }

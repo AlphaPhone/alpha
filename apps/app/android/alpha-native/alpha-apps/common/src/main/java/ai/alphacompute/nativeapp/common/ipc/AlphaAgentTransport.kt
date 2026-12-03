@@ -4,28 +4,53 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.ServiceConnection
+import android.os.Binder
 import android.os.IBinder
 import android.os.Parcel
+import android.os.ParcelFileDescriptor
 import android.os.RemoteException
+import java.io.ByteArrayOutputStream
+import java.io.FileInputStream
+import java.nio.charset.StandardCharsets
+import java.util.UUID
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
- * Binder IPC constants aligned with `ai.alphacompute.ipc.AlphaIpcContract`.
+ * Binder IPC constants aligned with `ai.alphacompute.ipc.AlphaIpcContract` and `IAlphaAgentBroker.aidl`.
  */
 object AlphaBinderContract {
     const val CORE_PACKAGE = "ai.alphacompute.alphaphone"
     const val ACTION_AGENT_BROKER = "ai.alphacompute.ipc.ACTION_AGENT_BROKER"
     const val AGENT_BROKER_DESCRIPTOR = "ai.alphacompute.ipc.IAlphaAgentBroker"
+    const val REQUEST_CALLBACK_DESCRIPTOR = "ai.alphacompute.ipc.IAlphaRequestCallback"
     const val ACTION_TEXT_ASK = "ai.alphacompute.alphaphone.TEXT_ASK"
     const val ACTION_SETTINGS = "ai.alphacompute.action.SETTINGS"
     const val DEFAULT_LOCAL_MODEL = "Gemma 4 E2B"
 
-    // Matches IAlphaAgentBroker.aidl declaration order (getStatusJson is method index 0).
-    const val TRANSACTION_GET_STATUS_JSON = IBinder.FIRST_CALL_TRANSACTION
+    const val PATH_CHAT = "/api/chat"
+    const val PATH_CONTROL_STATE = "/api/alpha/control/state"
+    const val PATH_NOTIFICATIONS_STATUS = "/api/alpha/notifications/status"
+    const val PATH_NOTES_ASK = "/api/notes/ask"
+    const val PATH_PHONE_LOOKUP = "/api/views/phone/lookup"
+
+    const val INLINE_BODY_LIMIT_BYTES = 65_536
+    const val DEFAULT_REQUEST_TIMEOUT_MS = 6_000L
+
+    // Matches IAlphaAgentBroker.aidl method declaration order.
+    const val TRANSACTION_GET_STATUS_JSON = IBinder.FIRST_CALL_TRANSACTION + 0
+    const val TRANSACTION_LIFECYCLE_COMMAND = IBinder.FIRST_CALL_TRANSACTION + 1
+    const val TRANSACTION_REQUEST = IBinder.FIRST_CALL_TRANSACTION + 2
+    const val TRANSACTION_ABORT = IBinder.FIRST_CALL_TRANSACTION + 4
+
+    // Matches IAlphaRequestCallback.aidl method declaration order.
+    const val CALLBACK_TRANSACTION_ON_RESPONSE = IBinder.FIRST_CALL_TRANSACTION + 0
+    const val CALLBACK_TRANSACTION_ON_ERROR = IBinder.FIRST_CALL_TRANSACTION + 1
 }
 
 enum class TransportMode {
@@ -37,6 +62,8 @@ data class AgentConnectionState(
     val mode: TransportMode = TransportMode.LOCAL_FALLBACK,
     val modelLabel: String = AlphaBinderContract.DEFAULT_LOCAL_MODEL,
     val detail: String = "On-device local runtime",
+    val controlBridgeStatus: String = "Standby",
+    val notificationsStatus: String = "Local privacy filter ready",
 )
 
 enum class ToolReceiptCategory {
@@ -74,6 +101,138 @@ data class NoteAgentAnalysis(
     val modelLabel: String = AlphaBinderContract.DEFAULT_LOCAL_MODEL,
 )
 
+data class BrokerRequestFrame(
+    val callId: String,
+    val method: String,
+    val path: String,
+    val bodyJson: String? = null,
+    val headersJson: String = """{"content-type":"application/json"}""",
+) {
+    fun inlineBodyBytes(): ByteArray = bodyJson?.toByteArray(StandardCharsets.UTF_8) ?: ByteArray(0)
+}
+
+data class BrokerResponseFrame(
+    val callId: String,
+    val status: Int,
+    val bodyJson: String,
+    val errorCode: String? = null,
+    val errorMessage: String? = null,
+) {
+    val isSuccess: Boolean
+        get() = errorCode == null && status in 200..299
+}
+
+/**
+ * Pure-Kotlin JSON framing & lightweight extraction helpers for Binder requests/responses.
+ * Avoids Android's unmocked `org.json` stub traps during local JVM unit tests.
+ */
+object BinderJsonCodec {
+    fun escape(value: String): String {
+        val sb = StringBuilder(value.length + 8)
+        for (ch in value) {
+            when (ch) {
+                '\\' -> sb.append("\\\\")
+                '"' -> sb.append("\\\"")
+                '\n' -> sb.append("\\n")
+                '\r' -> sb.append("\\r")
+                '\t' -> sb.append("\\t")
+                else -> {
+                    if (ch.code < 0x20) {
+                        sb.append("\\u").append(ch.code.toString(16).padStart(4, '0'))
+                    } else {
+                        sb.append(ch)
+                    }
+                }
+            }
+        }
+        return sb.toString()
+    }
+
+    fun buildChatRequestBody(prompt: String, threadId: String? = null): String {
+        return buildString {
+            append("""{"message":"""")
+            append(escape(prompt))
+            append('"')
+            if (!threadId.isNullOrBlank()) {
+                append(""","threadId":"""")
+                append(escape(threadId))
+                append('"')
+            }
+            append(""","source":"native-assistant"}""")
+        }
+    }
+
+    fun buildNoteAskRequestBody(title: String, body: String, uncheckedItems: List<String>): String {
+        val itemsJson = uncheckedItems.joinToString(",") { "\"${escape(it)}\"" }
+        return """{"title":"${escape(title)}","body":"${escape(body)}","uncheckedItems":[$itemsJson],"source":"native-notes"}"""
+    }
+
+    fun buildPhoneLookupRequestBody(phoneNumber: String, displayName: String?): String {
+        val namePart = if (displayName.isNullOrBlank()) "null" else "\"${escape(displayName)}\""
+        return """{"phoneNumber":"${escape(phoneNumber)}","displayName":$namePart,"source":"native-phone"}"""
+    }
+
+    fun extractStringField(json: String?, vararg keys: String): String? {
+        if (json.isNullOrBlank()) return null
+        for (key in keys) {
+            val pattern = Regex(""""${Regex.escape(key)}"\s*:\s*"((?:\\.|[^"\\])*)"""")
+            val match = pattern.find(json) ?: continue
+            val raw = match.groupValues.getOrNull(1) ?: continue
+            val unescaped = unescape(raw).trim()
+            if (unescaped.isNotEmpty()) return unescaped
+        }
+        return null
+    }
+
+    fun extractStringArrayField(json: String?, key: String): List<String> {
+        if (json.isNullOrBlank()) return emptyList()
+        val arrayPattern = Regex(""""${Regex.escape(key)}"\s*:\s*\[(.*?)]""", RegexOption.DOT_MATCHES_ALL)
+        val inner = arrayPattern.find(json)?.groupValues?.getOrNull(1) ?: return emptyList()
+        val itemPattern = Regex(""""((?:\\.|[^"\\])*)"""")
+        return itemPattern.findAll(inner)
+            .map { unescape(it.groupValues[1]).trim() }
+            .filter { it.isNotEmpty() }
+            .toList()
+    }
+
+    fun unescape(raw: String): String {
+        val sb = StringBuilder(raw.length)
+        var i = 0
+        while (i < raw.length) {
+            val ch = raw[i]
+            if (ch == '\\' && i + 1 < raw.length) {
+                when (val next = raw[i + 1]) {
+                    '"' -> { sb.append('"'); i += 2 }
+                    '\\' -> { sb.append('\\'); i += 2 }
+                    'n' -> { sb.append('\n'); i += 2 }
+                    'r' -> { sb.append('\r'); i += 2 }
+                    't' -> { sb.append('\t'); i += 2 }
+                    'u' -> {
+                        if (i + 5 < raw.length) {
+                            val code = raw.substring(i + 2, i + 6).toIntOrNull(16)
+                            if (code != null) {
+                                sb.append(code.toChar())
+                                i += 6
+                            } else {
+                                sb.append(next)
+                                i += 2
+                            }
+                        } else {
+                            sb.append(next)
+                            i += 2
+                        }
+                    }
+                    else -> { sb.append(next); i += 2 }
+                }
+            } else {
+                sb.append(ch)
+                i += 1
+            }
+        }
+        return sb.toString()
+    }
+}
+
 /**
  * Guardrail enforcing zero canned acknowledgement filler across local-first fallback responses.
  */
@@ -106,17 +265,26 @@ interface AlphaAgentTransport {
     fun connect()
     fun disconnect()
 
-    suspend fun sendAssistantPrompt(prompt: String): AssistantAgentReply
+    suspend fun refreshRuntimeStatus()
+    suspend fun sendAssistantPrompt(prompt: String, threadId: String? = null): AssistantAgentReply
     suspend fun lookupCallerOrVoicemail(phoneNumber: String, displayName: String?): CallAgentInsight?
     suspend fun analyzeNote(title: String, body: String, uncheckedItems: List<String>): NoteAgentAnalysis
 }
 
 /**
- * Low-level Binder probe abstraction so transport fallback logic is 100% unit-testable on JVM.
+ * Low-level Binder probe abstraction so Binder request/response framing & fallback are 100% JVM unit-testable.
  */
 interface BinderBrokerProbe {
+    val isConnected: Boolean
+        get() = false
+
     fun tryBind(onConnected: (statusJson: String?) -> Unit, onDisconnected: () -> Unit): Boolean
     fun unbind()
+
+    suspend fun request(
+        frame: BrokerRequestFrame,
+        timeoutMs: Long = AlphaBinderContract.DEFAULT_REQUEST_TIMEOUT_MS,
+    ): BrokerResponseFrame? = null
 }
 
 /**
@@ -241,7 +409,7 @@ class LocalFirstAgentBackend(
             )
             displayName == null && digits.length >= 7 -> CallAgentInsight(
                 label = "Local caller lookup",
-                detail = "No spam reports on device · San Francisco area code",
+                detail = "No spam reports on device · Local area code",
                 isVoicemailSummary = false,
             )
             else -> null
@@ -275,7 +443,9 @@ class LocalFirstAgentBackend(
 
 /**
  * Transport coordinator that attempts a live Binder connection to `IAlphaAgentBroker`
- * and seamlessly falls back to [LocalFirstAgentBackend] when unavailable.
+ * and executes real Binder `request(...)` calls (`POST /api/chat`, `GET /api/alpha/control/state`,
+ * `GET /api/alpha/notifications/status`, `POST /api/notes/ask`), seamlessly falling back to
+ * [LocalFirstAgentBackend] when the resident agent daemon is unavailable.
  */
 class ResilientAlphaAgentTransport(
     private val probe: BinderBrokerProbe,
@@ -296,7 +466,7 @@ class ResilientAlphaAgentTransport(
                 onConnected = { statusJson ->
                     val parsedModel = parseModelFromStatusJson(statusJson)
                         ?: AlphaBinderContract.DEFAULT_LOCAL_MODEL
-                    _connectionState.value = AgentConnectionState(
+                    _connectionState.value = _connectionState.value.copy(
                         mode = TransportMode.BINDER_LIVE,
                         modelLabel = parsedModel,
                         detail = "Binder IPC · ${AlphaBinderContract.CORE_PACKAGE}",
@@ -330,36 +500,173 @@ class ResilientAlphaAgentTransport(
         )
     }
 
-    override suspend fun sendAssistantPrompt(prompt: String): AssistantAgentReply {
+    override suspend fun refreshRuntimeStatus() {
+        if (_connectionState.value.mode != TransportMode.BINDER_LIVE) return
+
+        val controlResp = probe.request(
+            BrokerRequestFrame(
+                callId = nextCallId("ctrl"),
+                method = "GET",
+                path = AlphaBinderContract.PATH_CONTROL_STATE,
+            ),
+        )
+        val notifResp = probe.request(
+            BrokerRequestFrame(
+                callId = nextCallId("notif"),
+                method = "GET",
+                path = AlphaBinderContract.PATH_NOTIFICATIONS_STATUS,
+            ),
+        )
+
+        val controlSummary = if (controlResp?.isSuccess == true) {
+            BinderJsonCodec.extractStringField(controlResp.bodyJson, "mode", "state", "status")
+                ?: "Connected"
+        } else {
+            _connectionState.value.controlBridgeStatus
+        }
+
+        val notifSummary = if (notifResp?.isSuccess == true) {
+            BinderJsonCodec.extractStringField(notifResp.bodyJson, "mode", "status", "summary")
+                ?: "Active"
+        } else {
+            _connectionState.value.notificationsStatus
+        }
+
+        _connectionState.value = _connectionState.value.copy(
+            controlBridgeStatus = controlSummary,
+            notificationsStatus = notifSummary,
+        )
+    }
+
+    override suspend fun sendAssistantPrompt(prompt: String, threadId: String?): AssistantAgentReply {
+        if (_connectionState.value.mode == TransportMode.BINDER_LIVE) {
+            val frame = BrokerRequestFrame(
+                callId = nextCallId("chat"),
+                method = "POST",
+                path = AlphaBinderContract.PATH_CHAT,
+                bodyJson = BinderJsonCodec.buildChatRequestBody(prompt, threadId),
+            )
+            val response = runCatching { probe.request(frame) }.getOrNull()
+            if (response?.isSuccess == true) {
+                val replyText = BinderJsonCodec.extractStringField(
+                    response.bodyJson,
+                    "reply",
+                    "text",
+                    "message",
+                    "content",
+                )
+                if (!replyText.isNullOrBlank() && !AntiSlopGuard.containsCannedAck(replyText)) {
+                    val toolTitle = BinderJsonCodec.extractStringField(response.bodyJson, "toolTitle", "actionTitle")
+                    val toolSummary = BinderJsonCodec.extractStringField(response.bodyJson, "toolSummary", "actionSummary")
+                    val tier = BinderJsonCodec.extractStringField(response.bodyJson, "executionTier", "tier") ?: "Binder IPC"
+                    val receipts = if (!toolTitle.isNullOrBlank() && !toolSummary.isNullOrBlank()) {
+                        listOf(
+                            ToolCallReceipt(
+                                id = "rcpt-live-${frame.callId}",
+                                category = inferReceiptCategory(toolTitle),
+                                title = toolTitle,
+                                summary = toolSummary,
+                                executionTier = tier,
+                                verified = true,
+                            ),
+                        )
+                    } else {
+                        emptyList()
+                    }
+                    return AssistantAgentReply(
+                        text = replyText,
+                        receipts = receipts,
+                        modelLabel = _connectionState.value.modelLabel,
+                    )
+                }
+            }
+        }
         return localBackend.answerPrompt(prompt)
     }
 
     override suspend fun lookupCallerOrVoicemail(phoneNumber: String, displayName: String?): CallAgentInsight? {
+        if (_connectionState.value.mode == TransportMode.BINDER_LIVE) {
+            val frame = BrokerRequestFrame(
+                callId = nextCallId("phone"),
+                method = "POST",
+                path = AlphaBinderContract.PATH_PHONE_LOOKUP,
+                bodyJson = BinderJsonCodec.buildPhoneLookupRequestBody(phoneNumber, displayName),
+            )
+            val response = runCatching { probe.request(frame) }.getOrNull()
+            if (response?.isSuccess == true) {
+                val label = BinderJsonCodec.extractStringField(response.bodyJson, "label", "caller")
+                val detail = BinderJsonCodec.extractStringField(response.bodyJson, "detail", "summary")
+                if (!label.isNullOrBlank() && !detail.isNullOrBlank()) {
+                    return CallAgentInsight(
+                        label = label,
+                        detail = detail,
+                        isVoicemailSummary = response.bodyJson.contains("\"isVoicemailSummary\":true"),
+                    )
+                }
+            }
+        }
         return localBackend.lookupCaller(phoneNumber, displayName)
     }
 
     override suspend fun analyzeNote(title: String, body: String, uncheckedItems: List<String>): NoteAgentAnalysis {
+        if (_connectionState.value.mode == TransportMode.BINDER_LIVE) {
+            val frame = BrokerRequestFrame(
+                callId = nextCallId("note"),
+                method = "POST",
+                path = AlphaBinderContract.PATH_NOTES_ASK,
+                bodyJson = BinderJsonCodec.buildNoteAskRequestBody(title, body, uncheckedItems),
+            )
+            val response = runCatching { probe.request(frame) }.getOrNull()
+            if (response?.isSuccess == true) {
+                val summary = BinderJsonCodec.extractStringField(response.bodyJson, "summary", "reply", "text")
+                if (!summary.isNullOrBlank() && !AntiSlopGuard.containsCannedAck(summary)) {
+                    val actions = BinderJsonCodec.extractStringArrayField(response.bodyJson, "actionItems")
+                    return NoteAgentAnalysis(
+                        summary = summary,
+                        actionItems = actions,
+                        modelLabel = _connectionState.value.modelLabel,
+                    )
+                }
+            }
+        }
         return localBackend.analyzeNote(title, body, uncheckedItems)
     }
 
-    companion object {
-        private val modelKeyRegex = Regex("\"(?:model|localModel)\"\\s*:\\s*\"([^\"]+)\"")
+    private fun inferReceiptCategory(title: String): ToolReceiptCategory {
+        val lower = title.lowercase()
+        return when {
+            lower.contains("calendar") -> ToolReceiptCategory.CALENDAR
+            lower.contains("message") || lower.contains("sms") -> ToolReceiptCategory.MESSAGES
+            lower.contains("note") -> ToolReceiptCategory.NOTES
+            lower.contains("phone") && !lower.contains("phone use") -> ToolReceiptCategory.CONTACTS
+            else -> ToolReceiptCategory.PHONE_USE
+        }
+    }
 
+    private fun nextCallId(prefix: String): String = "$prefix-${UUID.randomUUID().toString().take(8)}"
+
+    companion object {
         internal fun parseModelFromStatusJson(statusJson: String?): String? {
-            if (statusJson.isNullOrBlank()) return null
-            val match = modelKeyRegex.find(statusJson) ?: return null
-            return match.groupValues.getOrNull(1)?.trim()?.takeIf { it.isNotEmpty() }
+            return BinderJsonCodec.extractStringField(statusJson, "model", "localModel")
         }
     }
 }
 
 /**
  * Android Binder implementation binding to `ai.alphacompute.ipc.ACTION_AGENT_BROKER` on `AlphaCore`.
- * Falls back cleanly without crashing if `AlphaCore` is not installed or denies binding.
+ * Implements both `getStatusJson()` and async `request(...)` with oneway `IAlphaRequestCallback`
+ * handling inline bodies and `ParcelFileDescriptor` transfers. Falls back cleanly if `AlphaCore`
+ * is absent or denies binding.
  */
 class AndroidBinderBrokerProbe(private val context: Context) : BinderBrokerProbe {
     private var connection: ServiceConnection? = null
+    @Volatile
+    private var remoteBinder: IBinder? = null
+    @Volatile
     private var isBound: Boolean = false
+
+    override val isConnected: Boolean
+        get() = isBound && remoteBinder?.isBinderAlive == true
 
     override fun tryBind(onConnected: (statusJson: String?) -> Unit, onDisconnected: () -> Unit): Boolean {
         val intent = Intent(AlphaBinderContract.ACTION_AGENT_BROKER).apply {
@@ -367,11 +674,13 @@ class AndroidBinderBrokerProbe(private val context: Context) : BinderBrokerProbe
         }
         val serviceConnection = object : ServiceConnection {
             override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
+                remoteBinder = service
                 val statusJson = service?.let { queryStatusJson(it) }
                 onConnected(statusJson)
             }
 
             override fun onServiceDisconnected(name: ComponentName?) {
+                remoteBinder = null
                 isBound = false
                 onDisconnected()
             }
@@ -401,8 +710,113 @@ class AndroidBinderBrokerProbe(private val context: Context) : BinderBrokerProbe
         if (isBound) {
             runCatching { context.applicationContext.unbindService(conn) }
         }
+        remoteBinder = null
         isBound = false
         connection = null
+    }
+
+    override suspend fun request(frame: BrokerRequestFrame, timeoutMs: Long): BrokerResponseFrame? {
+        val binder = remoteBinder ?: return null
+        if (!binder.isBinderAlive) return null
+
+        val deferred = CompletableDeferred<BrokerResponseFrame?>()
+        val callbackStub = object : Binder() {
+            override fun onTransact(code: Int, data: Parcel, reply: Parcel?, flags: Int): Boolean {
+                return when (code) {
+                    AlphaBinderContract.CALLBACK_TRANSACTION_ON_RESPONSE -> {
+                        data.enforceInterface(AlphaBinderContract.REQUEST_CALLBACK_DESCRIPTOR)
+                        val callId = data.readString().orEmpty()
+                        val status = data.readInt()
+                        val inlineBytes = data.createByteArray()
+                        val pfd = if (data.readInt() != 0) {
+                            ParcelFileDescriptor.CREATOR.createFromParcel(data)
+                        } else {
+                            null
+                        }
+                        val bodyBytes = when {
+                            pfd != null -> readAndClosePfd(pfd)
+                            inlineBytes != null -> inlineBytes
+                            else -> ByteArray(0)
+                        }
+                        deferred.complete(
+                            BrokerResponseFrame(
+                                callId = callId,
+                                status = status,
+                                bodyJson = String(bodyBytes, StandardCharsets.UTF_8),
+                            ),
+                        )
+                        true
+                    }
+                    AlphaBinderContract.CALLBACK_TRANSACTION_ON_ERROR -> {
+                        data.enforceInterface(AlphaBinderContract.REQUEST_CALLBACK_DESCRIPTOR)
+                        val callId = data.readString().orEmpty()
+                        val failCode = data.readString().orEmpty()
+                        val message = data.readString().orEmpty()
+                        deferred.complete(
+                            BrokerResponseFrame(
+                                callId = callId,
+                                status = 500,
+                                bodyJson = "",
+                                errorCode = failCode,
+                                errorMessage = message,
+                            ),
+                        )
+                        true
+                    }
+                    else -> super.onTransact(code, data, reply, flags)
+                }
+            }
+        }
+
+        val dispatched = withContext(Dispatchers.IO) {
+            val data = Parcel.obtain()
+            val reply = Parcel.obtain()
+            try {
+                val payload = frame.inlineBodyBytes()
+                if (payload.size > AlphaBinderContract.INLINE_BODY_LIMIT_BYTES) {
+                    return@withContext false
+                }
+                data.writeInterfaceToken(AlphaBinderContract.AGENT_BROKER_DESCRIPTOR)
+                data.writeString(frame.callId)
+                data.writeString(frame.method)
+                data.writeString(frame.path)
+                data.writeByteArray(payload)
+                data.writeInt(0) // null ParcelFileDescriptor bodyFd
+                data.writeString(frame.headersJson)
+                data.writeStrongBinder(callbackStub)
+                val ok = binder.transact(AlphaBinderContract.TRANSACTION_REQUEST, data, reply, 0)
+                if (ok) reply.readException()
+                ok
+            } catch (_: RemoteException) {
+                false
+            } catch (_: SecurityException) {
+                false
+            } finally {
+                data.recycle()
+                reply.recycle()
+            }
+        }
+
+        if (!dispatched) return null
+        return withTimeoutOrNull(timeoutMs) { deferred.await() }
+    }
+
+    private fun readAndClosePfd(pfd: ParcelFileDescriptor): ByteArray {
+        return pfd.use { descriptor ->
+            FileInputStream(descriptor.fileDescriptor).use { input ->
+                val out = ByteArrayOutputStream()
+                val buf = ByteArray(8_192)
+                var total = 0
+                val limit = 2 * 1024 * 1024
+                while (total < limit) {
+                    val read = input.read(buf)
+                    if (read <= 0) break
+                    out.write(buf, 0, read)
+                    total += read
+                }
+                out.toByteArray()
+            }
+        }
     }
 
     private fun queryStatusJson(binder: IBinder): String? {

@@ -718,7 +718,12 @@ private fun RuntimeInfoBottomSheet(
             }
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
             Text(
-                text = "Alpha runs locally on device and talks to system capabilities through structured AppFunctions and VirtualDisplay Phone Use.",
+                text = "Control bridge: ${connectionState.controlBridgeStatus}",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurface,
+            )
+            Text(
+                text = "Notifications: ${connectionState.notificationsStatus}",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )

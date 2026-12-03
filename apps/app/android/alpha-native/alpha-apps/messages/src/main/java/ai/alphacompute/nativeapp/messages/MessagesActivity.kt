@@ -21,14 +21,9 @@ class MessagesActivity : ComponentActivity() {
         enableAlphaEdgeToEdge()
 
         transport = AlphaAgentTransportFactory.create(applicationContext)
-        store = MessagesStore()
-
-        if (intent?.action == Intent.ACTION_SENDTO) {
-            val number = intent.data?.schemeSpecificPart?.trim().orEmpty()
-            if (number.isNotEmpty()) {
-                store.startOrOpenChat(recipientName = number, phoneNumber = number)
-            }
-        }
+        store = MessagesStore(smsProvider = AndroidSmsSystemProvider(applicationContext))
+        store.refreshFromSystemTelephony()
+        handleIntent(intent)
 
         setContent {
             AlphaAppTheme {
@@ -44,15 +39,30 @@ class MessagesActivity : ComponentActivity() {
                     onOpenThread = store::openThread,
                     onCloseThread = store::closeThread,
                     onComposerChange = store::updateComposer,
-                    onSendMessage = { store.sendMessage() },
-                    onSendAttachmentCaption = { caption -> store.sendMessage(explicitBody = caption) },
+                    onSendMessage = { store.sendMessage(userInitiatedTap = true) },
+                    onSendAttachmentCaption = { caption ->
+                        store.sendMessage(explicitBody = caption, userInitiatedTap = true)
+                    },
                     onDismissDigest = store::dismissDigest,
                     onNewChatDialogChange = store::setNewChatDialogOpen,
                     onAttachSheetChange = store::setAttachSheetOpen,
-                    onStartChat = store::startOrOpenChat,
+                    onStartChat = { name, phone, firstMsg ->
+                        store.startOrOpenChat(
+                            recipientName = name,
+                            phoneNumber = phone,
+                            initialMessage = firstMsg,
+                            userInitiatedSend = true,
+                        )
+                    },
                 )
             }
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleIntent(intent)
     }
 
     override fun onStart() {
@@ -60,8 +70,32 @@ class MessagesActivity : ComponentActivity() {
         transport.connect()
     }
 
+    override fun onResume() {
+        super.onResume()
+        store.refreshFromSystemTelephony()
+    }
+
     override fun onStop() {
         transport.disconnect()
         super.onStop()
+    }
+
+    private fun handleIntent(intent: Intent?) {
+        if (intent == null) return
+        if (intent.action == Intent.ACTION_SENDTO || intent.action == Intent.ACTION_SEND) {
+            val number = intent.data?.schemeSpecificPart?.trim().orEmpty()
+            val draftBody = intent.getStringExtra("sms_body")
+                ?: intent.getStringExtra(Intent.EXTRA_TEXT)
+                ?: ""
+            if (number.isNotEmpty()) {
+                // Strictly pre-fills draft only; NEVER auto-sends on intent launch!
+                store.startOrOpenChat(
+                    recipientName = number,
+                    phoneNumber = number,
+                    initialMessage = draftBody,
+                    userInitiatedSend = false,
+                )
+            }
+        }
     }
 }
