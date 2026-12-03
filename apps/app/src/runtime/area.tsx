@@ -1,6 +1,6 @@
 import type { Machine as SignInMachine } from "../../gen/app__account__signIn.effect.vibe";
 import type { StartupSignIn } from "../startup/signIn.vibe";
-import type { Effect, Layer, ManagedRuntime } from "effect";
+import { Effect, type Layer, type ManagedRuntime } from "effect";
 import type { ComponentType, ReactNode } from "react";
 import type { Place } from "../areas.ts";
 import type { MediaHandoff } from "../assistant/attachments.vibe";
@@ -41,15 +41,18 @@ export interface Shown<R> {
 export interface Area {
   /** The screen at `place` over the area's runtime, which is made here, when the screen is first loaded, and never during a render. */
   open(alpha: Alpha, place: Place): ComponentType;
+  /** Starts the area's machines before its screen is first drawn, for an area that reads ahead what its first opening needs. */
+  warm?(alpha: Alpha): void;
 }
 
 /**
  * An area's screen and the machines only it needs, which live from the screen's first load until Alpha closes and
  * may follow or tell the resident ones. The screen's `runtime` prop names the machines it reads: where `layer` and
  * the resident machines do not provide each of them, this does not compile. `back` is the screen's own step back,
- * such as from a thread to its list: it says whether it took one.
+ * such as from a thread to its list: it says whether it took one. With `warm`, Alpha starts the machines once the
+ * area's code is read in an idle moment, before the screen is first drawn.
  */
-export function area<I, E>(layer: Layer.Layer<I, E, Resident | NoInfer<I> | Whole>, Screen: ComponentType<Shown<NoInfer<I> | Resident>>, options: { back?: Effect.Effect<boolean, never, NoInfer<I> | Resident> } = {}) {
+export function area<I, E>(layer: Layer.Layer<I, E, Resident | NoInfer<I> | Whole>, Screen: ComponentType<Shown<NoInfer<I> | Resident>>, options: { back?: Effect.Effect<boolean, never, NoInfer<I> | Resident>; warm?: true } = {}) {
   const opened = new WeakMap<Alpha, ManagedRuntime.ManagedRuntime<I | Resident, unknown>>();
   function runtime(alpha: Alpha) {
     const known = opened.get(alpha);
@@ -60,6 +63,7 @@ export function area<I, E>(layer: Layer.Layer<I, E, Resident | NoInfer<I> | Whol
   }
   return {
     runtime,
+    ...(options.warm ? { warm: (alpha: Alpha) => void runtime(alpha).runPromiseExit(Effect.void) } : {}),
     open(alpha: Alpha, place: Place): ComponentType {
       const shown = runtime(alpha);
       const { back } = options;
