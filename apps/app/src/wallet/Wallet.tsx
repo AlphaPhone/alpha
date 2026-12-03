@@ -1,10 +1,12 @@
-// spec/app/wallet/index.md, "Story: Make my wallet"; spec/app/wallet/index.md, "Story: See what I hold"; spec/app/wallet/index.md, "Story: Decide what my agent asked"; spec/app/wallet/index.md, "Story: See what happened"; spec/app/wallet/index.md, "Story: Switch the wallet off and on"
-import { Alert, Banner, Button, EmptyState, ListGroup, ListRow, Spinner, StatusDot, WalletAmount, cn, dockClearance } from "@repo/ui";
+// spec/app/wallet/index.md, "Story: Make my wallet"; spec/app/wallet/index.md, "Story: See what I hold"; spec/app/wallet/index.md, "Story: Decide what my agent asked"; spec/app/wallet/index.md, "Story: See what happened"; spec/app/wallet/index.md, "Story: Switch the wallet off and on"; spec/app/wallet/passes.md, "Story: Hold my passes, boarding passes, tickets, loyalty cards, and safe bank links"
+import { Alert, Banner, Button, EmptyState, ListGroup, ListRow, Spinner, StatusDot, Tabs, TabsContent, TabsList, TabsTrigger, WalletAmount, cn, dockClearance } from "@repo/ui";
 import type { ManagedRuntime } from "effect";
 import { ArrowDownLeft, ArrowUpRight, Bot, PowerOff, Wallet as WalletIcon, X } from "lucide-react";
 import type { Machine } from "../../gen/app__wallet.effect.vibe";
 import { type Account, type Fate, type Past, type Request, agents, own, readingOf } from "../../gen/app__wallet.ts";
 import { useMachine } from "../../gen/app__wallet.react.ts";
+import type { Machine as PassesMachine } from "../../gen/app__wallet__passes.effect.vibe";
+import { useMachine as usePasses } from "../../gen/app__wallet__passes.react.ts";
 import type { Machine as Sending, Said } from "../../gen/app__wallet__transfer.effect.vibe";
 import { useMachine as useTransfer } from "../../gen/app__wallet__transfer.react.ts";
 import { type Alpha, useTimed } from "../runtime/ui.tsx";
@@ -13,6 +15,8 @@ import { SignInView } from "../account/SignInView.tsx";
 import { useMachine as useSignIn } from "../../gen/app__account__signIn.react.ts";
 import type { Time } from "../runtime/index.vibe";
 import type { Ledger, Transferring } from "./machines.ts";
+import { Passes } from "./Passes.tsx";
+import type { PassRecords } from "./passes.vibe";
 import { Receive } from "./Receive.tsx";
 import { Review } from "./Review.tsx";
 import { Send } from "./Send.tsx";
@@ -20,8 +24,8 @@ import { shownUnits } from "@elizaos/plugin-wallet-client";
 
 export interface WalletProps {
   alpha: Alpha;
-  /** Provides the wallet and the transfer under way, `wallet` and `transfer` of this area, and Alpha's time, at which `can` is asked. */
-  runtime: ManagedRuntime.ManagedRuntime<Machine | Sending | Time, unknown>;
+  /** Provides the wallet, transfer under way, local passes & cards deck, and Alpha's time, at which `can` is asked. */
+  runtime: ManagedRuntime.ManagedRuntime<Machine | Sending | PassesMachine | PassRecords | Time, unknown>;
 }
 
 const fates: Record<Fate, { status: "off" | "busy" | "ok" | "error"; label: string }> = {
@@ -173,39 +177,59 @@ function WalletSignIn({ alpha }: { alpha: Alpha }) {
 export function Wallet({ runtime, alpha }: WalletProps) {
   const ledger = useMachine(runtime);
   const sending = useTimed(runtime, useTransfer);
-  if (ledger.cause || sending.cause) return <Alert variant="destructive" className="m-4">Wallet unavailable</Alert>;
-  if (!ledger.state || !sending.state) return null;
+  const deck = usePasses(runtime);
+  if (ledger.cause || sending.cause || deck.cause) return <Alert variant="destructive" className="m-4">Wallet unavailable</Alert>;
+  if (!ledger.state || !sending.state || !deck.state) return null;
   const { state, can, send } = ledger;
   const held = { ...ledger, state };
   const under = { ...sending, state: sending.state };
+  const passing = { ...deck, state: deck.state };
   const make = { type: "make" } as const;
   const on = { type: "switchWallet", wanted: true } as const;
   const refresh = { type: "refresh" } as const;
   const read = state.standing.status === "Loaded";
   const refused = state.changing.outcome === "Refused";
   const making = state.change === "Making" && state.changing.outcome === "Sent";
+  const activeTab = passing.state.tab === "PassesTab" ? "passes" : "crypto";
   return (
     <section aria-label="Wallet" className={cn("flex min-h-0 flex-1 touch-pan-y flex-col gap-4 overflow-y-auto px-4 pt-2", dockClearance)}>
-      {state.standing.status === "Failed" && (
-        <Banner variant="warn" action={can(refresh) && <Button size="sm" variant="secondary" onClick={() => void send(refresh)}>Try again</Button>}>
-          Wallet unreachable
-        </Banner>
-      )}
-      {state.custody === "SignInRequired" && <WalletSignIn alpha={alpha} />}
-      {refused && <Alert variant="warn">{state.change === "Making" ? "Couldn’t create wallet" : "Couldn’t switch wallet"}</Alert>}
-      {state.custody === "NoWallet" && making && <Spinner label="Setting up your wallet" className="self-center" />}
-      {state.custody === "NoWallet" && !making && !read && state.standing.status !== "Failed" && <Spinner label="Reading the wallet" className="self-center" />}
-      {state.custody === "NoWallet" && !making && read && (
-        <EmptyState icon={<WalletIcon />} title={state.canHold ? "No wallet" : "Wallet unsupported"}>
-          {can(make) && <Button onClick={() => void send(make)}>Make wallet</Button>}
-        </EmptyState>
-      )}
-      {state.custody === "Off" && (
-        <EmptyState icon={<PowerOff />} title="Wallet off">
-          {(can(on) || state.changing.outcome === "Sent") && <Button loading={!can(on)} onClick={() => void send(on)}>Turn on</Button>}
-        </EmptyState>
-      )}
-      {(state.custody === "Ready" || state.custody === "Unavailable") && <Serving ledger={held} sending={under} />}
+      <Tabs
+        value={activeTab}
+        onValueChange={(value) => {
+          const tab = value === "passes" ? "PassesTab" : "CryptoTab";
+          if (passing.can({ type: "switchTab", tab })) void passing.send({ type: "switchTab", tab });
+        }}
+      >
+        <TabsList aria-label="Wallet sections">
+          <TabsTrigger value="crypto">Crypto</TabsTrigger>
+          <TabsTrigger value="passes">Passes &amp; Cards</TabsTrigger>
+        </TabsList>
+        <TabsContent value="crypto" className="flex flex-col gap-4">
+          {state.standing.status === "Failed" && (
+            <Banner variant="warn" action={can(refresh) && <Button size="sm" variant="secondary" onClick={() => void send(refresh)}>Try again</Button>}>
+              Wallet unreachable
+            </Banner>
+          )}
+          {state.custody === "SignInRequired" && <WalletSignIn alpha={alpha} />}
+          {refused && <Alert variant="warn">{state.change === "Making" ? "Couldn’t create wallet" : "Couldn’t switch wallet"}</Alert>}
+          {state.custody === "NoWallet" && making && <Spinner label="Setting up your wallet" className="self-center" />}
+          {state.custody === "NoWallet" && !making && !read && state.standing.status !== "Failed" && <Spinner label="Reading the wallet" className="self-center" />}
+          {state.custody === "NoWallet" && !making && read && (
+            <EmptyState icon={<WalletIcon />} title={state.canHold ? "No wallet" : "Wallet unsupported"}>
+              {can(make) && <Button onClick={() => void send(make)}>Make wallet</Button>}
+            </EmptyState>
+          )}
+          {state.custody === "Off" && (
+            <EmptyState icon={<PowerOff />} title="Wallet off">
+              {(can(on) || state.changing.outcome === "Sent") && <Button loading={!can(on)} onClick={() => void send(on)}>Turn on</Button>}
+            </EmptyState>
+          )}
+          {(state.custody === "Ready" || state.custody === "Unavailable") && <Serving ledger={held} sending={under} />}
+        </TabsContent>
+        <TabsContent value="passes" className="flex flex-col gap-4">
+          <Passes passing={passing} runtime={runtime} />
+        </TabsContent>
+      </Tabs>
       {state.receiving && <Receive ledger={held} />}
       {state.custody !== "SignInRequired" && (under.state.stage === "Writing" || under.state.stage === "Asking") && <Send ledger={held} sending={under} />}
       {state.custody !== "SignInRequired" && (under.state.stage === "Opening" || under.state.stage === "Reviewing" || under.state.stage === "Stale" || (under.state.stage === "Deciding" && under.state.approving)) && <Review sending={under} />}

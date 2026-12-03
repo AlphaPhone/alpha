@@ -5,7 +5,7 @@ import { Machine } from "../../gen/app__maps.effect.vibe";
 import { Machine as Credits } from "../../gen/app__maps__credits.effect.vibe";
 import { area } from "../runtime/ui.tsx";
 import type { Maps as MapsScreen } from "./Maps.tsx";
-import { maps } from "./maps.vibe";
+import { maps, readAhead } from "./maps.vibe";
 
 const Drawn = lazy(() => import("./Maps.tsx").then(({ Maps: screen }) => ({ default: screen })));
 
@@ -26,4 +26,4 @@ const back = Effect.gen(function* () {
 });
 
 /** Maps, at its view (areas.ts): its machines start in an idle moment after Alpha starts, to read ahead, and live until Alpha closes. */
-export default area(maps, Maps, { back, warm: true });
+export default area(maps, Maps, { back, warm: readAhead() });

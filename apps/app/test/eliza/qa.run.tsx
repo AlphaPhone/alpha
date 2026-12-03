@@ -173,23 +173,26 @@ async function openSeededMail(subject: string) {
 }
 
 /** Put the owner on the view `startView` names, as the shell's own event opens it, and answer what of it could not be done. */
-async function startOn(alpha: Alpha, startView: string, openMail?: string): Promise<string[]> {
+async function startOn(alpha: Alpha, startView: string, openMail?: string, openWords?: string): Promise<string[]> {
   const [, view = "", detail] = /^([^(]+?)\s*(?:\((.*)\))?$/su.exec(startView.trim()) ?? [];
   const shell = () => alpha.runtime.runPromise(Effect.flatMap(Shell, (machine) => machine.get()));
-  const openingMail = typeof openMail === "string" && openMail.trim() !== "" ? openMail.trim() : undefined;
-  const unmet = detail === undefined || openingMail !== undefined ? [] : [`the start view's "${detail}"`];
-  if (view.toLowerCase() === "home" || view === "") {
+  const openingMail = openMail?.trim() || undefined;
+  const openingRow = openWords?.trim() || undefined;
+  const home = view.toLowerCase() === "home" || view === "";
+  const unmet = detail === undefined || openingMail !== undefined || openingRow !== undefined ? [] : [`the start view's "${detail}"`];
+  if (home) {
     if ((await shell()).trail.length > 0) await drawn(() => alpha.runtime.runPromise(Effect.flatMap(Shell, (machine) => machine.send({ type: "goHome" }))));
-    return unmet;
+  } else {
+    const event = parseEvent({ type: "openView", view: `${view.charAt(0).toUpperCase()}${view.slice(1)}` });
+    if (event?.type !== "openView") return [...unmet, `the start view ${view} is no app of Alpha's`];
+    if ((await shell()).trail.at(-1) !== event.view) {
+      await drawn(() => alpha.runtime.runPromise(Effect.flatMap(Shell, (machine) => machine.send(event))));
+      await within(20_000, `opening ${event.view}`, until(alpha, alpha.runtime, Shell, (state) => state.trail.at(-1) === event.view));
+      await pause(1_500);
+    }
   }
-  const event = parseEvent({ type: "openView", view: `${view.charAt(0).toUpperCase()}${view.slice(1)}` });
-  if (event?.type !== "openView") return [...unmet, `the start view ${view} is no app of Alpha's`];
-  if ((await shell()).trail.at(-1) !== event.view) {
-    await drawn(() => alpha.runtime.runPromise(Effect.flatMap(Shell, (machine) => machine.send(event))));
-    await within(20_000, `opening ${event.view}`, until(alpha, alpha.runtime, Shell, (state) => state.trail.at(-1) === event.view));
-    await pause(1_500);
-  }
-  if (openingMail !== undefined) await openSeededMail(openingMail);
+  if (!home && openingMail !== undefined) await openSeededMail(openingMail);
+  else if (openingRow !== undefined) unmet.push(...await openRow(openingRow));
   return unmet;
 }
 
@@ -270,7 +273,7 @@ async function say(page: Page, one: Planned, unmet: string[]) {
   const mark = heard.length;
   const cloudMark = cloudHeard.length;
   try {
-    unmet.push(...await startOn(alpha, one.startView, typeof one.setup.openMail === "string" ? one.setup.openMail : undefined));
+    unmet.push(...await startOn(alpha, one.startView, typeof one.setup.openMail === "string" ? one.setup.openMail : undefined, one.open));
     await within(30_000, "the composer opening", until(alpha, chat, Composer, (state) => state.slot === "Open" && state.away === "Free"));
     const previousPhoneReply = one.replySource === "phone" ? await latestPhoneReply(chat, one.prompt) : undefined;
     await write(one.prompt);

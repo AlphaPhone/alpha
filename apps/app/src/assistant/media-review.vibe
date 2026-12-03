@@ -327,7 +327,7 @@ function reviewFromReply(proposal: Proposal, opened: Session, actions: ReadonlyM
   return proposal.payload.requestMessageId === undefined && actions.get(proposal.id) === "Review" && fromThisEnrollment(proposal, opened)
 }
 
-/** Whether `operation` opens at once as the owner asked: a page or non-destructive Browser control, and a press or fill of a control that is not consequential, while `atOnce`, the owner's preferences letting Alpha act on the web without asking, and always the keypad, a person's conversation, the new-contact form, the new-event form the owner finishes, and the phone's volume, appearance and text size. */
+/** Whether `operation` opens at once as asked. `atOnce` governs opening a Browser page or a non-destructive Browser control. An eligible screen press or fill, keypad, conversation, new-contact or new-event form, volume, appearance and text size can open directly. */
 function opensAtOnceAsAsked(operation: DeviceOperation | undefined, atOnce: boolean, visit: ScreenVisit | undefined): boolean {
   switch (operation?.type) {
     case "browser_navigate":

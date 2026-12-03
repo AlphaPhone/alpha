@@ -400,7 +400,7 @@ pure def alwaysRecordedAfterReadBack(s: Channel): bool =
 ### A manifest names the release by a version name of 1 to 64 characters with no control character, and by notes of at most 500, as phones show them
 
 A name or notes a phone would not show are refused when the manifest is
-written, not published for phones to drop.
+written, not published for phones to drop. The limits count Unicode code points.
 
 ```quint
 pure val maxName = 64
@@ -411,7 +411,7 @@ pure def manifestNamed(name: int, control: bool, notes: int): bool = name >= 1 a
 pure def lawOverlongNotesAreRefused(name: int, notes: int): bool = notes > maxNotes implies not(manifestNamed(name, false, notes))
 ```
 
-### The channel is healthy only while its manifest names a launcher of Alpha's one key, above the retired channel and the last recorded release, at an address it keeps, served with exactly its size and digest
+### The channel is healthy only while its manifest names a launcher of Alpha's one key, above the retired channel and at least the last recorded release, at an address it keeps, served with exactly its size and digest
 
 `pnpm release status` reads the channel anonymously, as a phone does.
 
