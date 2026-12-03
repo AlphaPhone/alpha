@@ -266,21 +266,19 @@ export function discoverLocalModels(modelsDir: string): readonly DiscoveredLocal
   return discovered;
 }
 
-/** Render `AlphaLocalModelManager` `state.json` pre-selecting local mode and active Gemma 4 model. */
+/** Render `AlphaLocalModelManager` `state.json` naming the staged Gemma 4 model ready, leaving where the AI runs to the owner and their sign-in. */
 export function renderLocalModelStateJson(activeModelId = DEFAULT_LOCAL_MODEL_ID): string {
   return `${JSON.stringify({
-    mode: "local",
     activeModelId,
     activeStatus: "ready",
   }, null, 2)}\n`;
 }
 
-/** Render `AlphaPreferencesProvider` SharedPreferences XML configuring offline local AI mode. */
+/** Render `AlphaPreferencesProvider` SharedPreferences XML naming the staged on-device model, leaving where the AI runs to the owner and their sign-in. */
 export function renderSharedPrefsXml(activeModelId = DEFAULT_LOCAL_MODEL_ID): string {
   return [
     "<?xml version='1.0' encoding='utf-8' standalone='yes' ?>",
     "<map>",
-    '    <string name="alpha.aiMode">local</string>',
     `    <string name="alpha.localModel">${activeModelId}</string>`,
     "</map>",
     "",
