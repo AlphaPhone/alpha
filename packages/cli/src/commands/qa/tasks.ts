@@ -7,6 +7,7 @@ import { type Adb, adbFor, ALPHA_PACKAGE, isSerial, pressKey, readySerials, type
 import { openPage, type Page, type PageState } from "./device-page.ts";
 import { type DeviceSession, runDeviceCase, steady, until } from "./device-run.ts";
 import { agentStateDir } from "./device-store.ts";
+import { endTalk, home, startTalk } from "./device-talk.ts";
 import type { deviceFlags } from "./device.ts";
 import type { QaCase } from "./matrix.ts";
 
@@ -72,11 +73,6 @@ async function settle(run: Run, done: (state: PageState) => boolean): Promise<{ 
 
 function checked(name: string, held: boolean, reason: string, at: { readonly front: Front; readonly state: PageState }): TaskCheck {
   return { name, verdict: held ? "pass" : "fail", reason, front: at.front, view: at.state.drawn, voice: at.state.voice };
-}
-
-async function home(run: Run): Promise<void> {
-  await pressKey(run.adb, "HOME");
-  await settle(run, (state) => state.drawn === "Home");
 }
 
 async function openTile(run: Run, view: string): Promise<{ readonly front: Front; readonly state: PageState }> {
@@ -148,11 +144,7 @@ async function chatAcrossTasks(run: Run): Promise<readonly TaskCheck[]> {
 }
 
 async function talkThroughMoves(run: Run): Promise<readonly TaskCheck[]> {
-  await home(run);
-  const talk = (await steady(run.look, (state) => state.talk?.at)).talk;
-  if (talk === undefined) throw new Error("Ask Alpha shows no Talk button at Home.");
-  await tap(run.adb, talk.at);
-  const listening = await settle(run, (state) => state.voice === "Listening");
+  const listening = { state: await startTalk(run), front: await frontOf(run.adb) };
   const startedOk = checked(TALK_STARTS, listening.state.voice === "Listening", `Talk shows ${listening.state.voice || "nothing"}`, listening);
   await fromRecents(run, (centre) => tap(run.adb, centre));
   const moved = { front: await frontOf(run.adb), state: await run.look() };
@@ -162,15 +154,6 @@ async function talkThroughMoves(run: Run): Promise<readonly TaskCheck[]> {
     reason: `${moved.front.activity} drawing ${moved.state.drawn}; Talk shows ${moved.state.voice || "nothing"} (spec/app/voice/index.md: a move the conversation did not ask for ends Talk)${ended}`,
     front: moved.front, view: moved.state.drawn, voice: moved.state.voice,
   }];
-}
-
-async function endTalk(run: Run): Promise<string> {
-  const stop = (state: PageState) => state.endTalk?.at;
-  const control = (await run.look()).endTalk ?? (await home(run).then(() => steady(run.look, stop))).endTalk;
-  if (control === undefined) return "the lever found no Stop voice conversation control, so Talk may still be on";
-  await tap(run.adb, control.at);
-  const after = await settle(run, (one) => one.voice === "");
-  return after.state.voice === "" ? `the lever ended Talk with ${control.label}` : `the lever pressed ${control.label} and Talk still shows ${after.state.voice}`;
 }
 
 /** Each check of the launcher with the titles of the rows it reports, so that a check that throws keeps its rows' names. */
