@@ -2653,7 +2653,7 @@ describe("Talk from Ask Alpha's composer (spec/app/voice/index.md, \"Story: Hold
     await drawnUntil(alpha, area, Voice.Machine, (s) => s.phase === "Idle");
   });
 
-  // spec/app/assistant/context.md, "A turn asked while Files shows a readable document attaches it for that turn"
+  // spec/app/assistant/context.md, "A turn asked while Files shows a readable document attaches it for that turn"; spec/app/files/preview.md, "A file that holds a verification code or another secret is never handed to Ask Alpha"; spec/app/assistant/context.md, "A turn describes the view in front by its labeled controls and visible text, never a sensitive or withheld view, a secret field, the assistant's own chat or a review card"
   it.each([
     { text: "The shipment arrives on Wednesday", secret: false },
     { text: "Your verification code is 482913", secret: true },
@@ -2691,7 +2691,7 @@ describe("Talk from Ask Alpha's composer (spec/app/voice/index.md, \"Story: Hold
     speakUtterance(world, "Please summarize this file");
     await drawnUntil(alpha, area, Voice.Machine, (state) => state.sent === 2 && state.phase === "Listening");
     expect(world.ask.spokenFiles?.at(-1)).toEqual(attached);
-    expect(JSON.stringify(world.ask.metadata)).not.toContain(text);
+    expect(JSON.stringify(world.ask.metadata).includes(text)).toBe(!secret);
     await press("Stop voice conversation");
     await drawnUntil(alpha, area, Voice.Machine, (state) => state.phase === "Idle");
   });
