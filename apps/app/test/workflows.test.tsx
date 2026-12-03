@@ -976,25 +976,43 @@ const openStepsBuilder = async (alpha: Awaited<ReturnType<typeof open>>["alpha"]
     await until(alpha, area, Automations, (state) => state.list.status === "Loaded" && state.status === "Scheduled");
     await press("Run now");
     expect(button("Confirm Run now")).toBeDefined();
-    const entered = Promise.withResolvers<void>();
-    const answer = Promise.withResolvers<void>();
+    const actionsBeforeRefresh = [...world.workflows.taskActions];
+    const parentRead = Promise.withResolvers<void>();
+    const parentAnswer = Promise.withResolvers<void>();
+    const detailRead = Promise.withResolvers<void>();
+    const detailAnswer = Promise.withResolvers<void>();
     world.workflows.failingPrompts = true;
+    world.workflows.beforePromptList = () => {
+      parentRead.resolve();
+      return parentAnswer.promise;
+    };
     world.workflows.beforeTaskRead = () => {
-      entered.resolve();
-      return answer.promise;
+      detailRead.resolve();
+      return detailAnswer.promise;
     };
     try {
       await drawn(() => area.runPromise(refresh()));
-      await entered.promise;
+      await parentRead.promise;
+      await until(alpha, area, Listing, (state) => state.list.status === "Loading");
+      await until(alpha, area, Automations, (state) => !state.complete && !state.review.showing);
+      expect(button("Confirm Run now")).toBeUndefined();
+      delete world.workflows.beforePromptList;
+      await drawn(() => parentAnswer.resolve());
+      await detailRead.promise;
       await until(alpha, area, Automations, (state) => state.list.status === "Loading");
       expect(button("Confirm Run now")).toBeUndefined();
     } finally {
+      delete world.workflows.beforePromptList;
       delete world.workflows.beforeTaskRead;
-      await drawn(() => answer.resolve());
+      await drawn(() => {
+        parentAnswer.resolve();
+        detailAnswer.resolve();
+      });
     }
     await until(alpha, area, Automations, (state) => state.list.status === "Loaded" && !state.complete && state.present);
     expect(button("Confirm Run now")).toBeUndefined();
     expect(button("Run now")).toBeUndefined();
+    expect(world.workflows.taskActions).toEqual(actionsBeforeRefresh);
     world.workflows.failingPrompts = false;
     await drawn(() => area.runPromise(refresh()));
     await until(alpha, area, Automations, (state) => state.list.status === "Loaded" && state.complete);
@@ -1010,6 +1028,16 @@ const openStepsBuilder = async (alpha: Awaited<ReturnType<typeof open>>["alpha"]
     expect(document.querySelector('[aria-label="Automation controls"] [role="alert"]')).toBeNull();
     expect(document.querySelector('[aria-label="Automation controls"] [role="status"]')?.textContent).toContain("The agent ran it.");
     expect(world.workflows.tasks.find((task) => task.taskId === "morning-checkin")?.state.status).toBe("fired");
+
+    await drawn(() => alpha.back());
+    await until(alpha, area, Listing, (state) => state.place.tag === "ListingRows");
+    await choose("Weekly review");
+    await until(alpha, area, Automations, (state) => state.present && state.list.status === "Loaded" && state.complete);
+    expect(document.querySelector('[aria-label="Automation controls"] [role="status"]')).toBeNull();
+    await press("Run now");
+    await press("Confirm Run now");
+    await until(alpha, area, Automations, (state) => state.list.status === "Loaded" && state.fired === "Dispatched");
+    expect(world.workflows.taskActions.at(-1)).toEqual({ taskId: "weekly", verb: "fire" });
 
     const previous = await area.runPromise(Automations.use((machine) => machine.get()));
     world.notes.ownerIdentity = "another-workflows-owner";
