@@ -628,7 +628,7 @@ effect function spokenChat(session: number, turn: number, current: boolean!!): (
       if (!readAfterSwitch) return false
       const sameChat = effect {
         const now = try chats.get()
-        return now.around === 0 && now.page.ticket === live.page.ticket && (try sourceCurrent) && (try verified)
+        return now.around === 0 && now.page.ticket === live.page.ticket && (try sourceCurrent) && (try selected)
       }
       fork.detached Effect.interruptible(Effect.provideContext(sayVoiceSwitch(session, turn, answer, sameChat, retired), audio))
       return true
