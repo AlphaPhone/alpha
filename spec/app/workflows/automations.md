@@ -309,9 +309,9 @@ pure val eval_witness_sometimesARefreshWaitsForARead = (
 ### A change with no answer stays kept, locks the panel's changes, and is settled by the agent's record or let go by the owner once it was checked
 
 Found, it was applied. Not found, it is offered to be sent again under its
-own number. Let go, it is never sent again and its outcome stays unknown.
-Only losing the answer to the current numbered change can leave it waiting
-for recovery.
+own number. Letting go leaves an unanswered change unknown and an offered
+retry refused. Neither is sent again. Only losing the answer to the current
+numbered change can leave it waiting for recovery.
 
 ```quint
 pure def canChangeUnanswered(a: Automations, id: int): bool = Q::canAnswer(a.change, id)
@@ -490,7 +490,8 @@ pure def closeEditor(a: Automations): Automations = { ...a, editing: false, revi
 
 ### The text has 1 to 2000 characters, a workflow automation names the workflow it runs, and the schedule is set as any schedule is
 
-Every change voids the review.
+The editor may hold empty text or an unchosen workflow while drafting.
+Those limits apply to the draft offered for review. Every edit voids the review.
 
 ```quint
 pure def voided(r: V::Review): V::Review = V::dismiss(V::revise(r))
@@ -536,8 +537,8 @@ pure def alwaysTheScheduleIsWellFormed(a: Automations): bool = and {
 
 ### Creating or editing is reviewed with its text, and a workflow automation with its workflow, then confirmed
 
-The review says when it runs, in which zone, and notes when the phone's
-zone differs. An existing row still has to offer the same kind of edit.
+The reviewed draft carries when it runs and its zone, which can differ
+from the phone's. An existing row still has to offer the same kind of edit.
 
 ```quint
 pure def reviewPreparationReady(a: Automations): bool =
