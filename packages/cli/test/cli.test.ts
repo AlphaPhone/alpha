@@ -208,6 +208,10 @@ describe("project CLI", () => {
         },
       },
     });
+
+    const lint = createRecorder();
+    expect(await runCli({ argv: ["qa", "lint", "--json"], commands, rootDir: templateRoot, cwd: templateRoot, io: lint.io })).toBe(0);
+    expect((parseJson(lint.out()) as { data: { problems: readonly string[] } }).data.problems).toEqual([]);
   });
 
   test('Pixel signing rejects public delivery and build receipts for a different attempt, purpose, plan or bucket (spec/app/image/index.md, "Story: Sign Alpha\'s releases with one key"; spec/release/os.md, "Story: Enrol the image\'s updater")', async () => {
