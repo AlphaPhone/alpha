@@ -180,6 +180,7 @@ export function elizaAgent(agent: Answering, platform: Pick<PlatformScene, "abor
       },
       unsubscribeEvents: aborted,
       ...unavailableWalletKeys,
+      reviewScheduledMessages: () => Promise.resolve({ kind: "unavailable" }),
       reviewRecovery: () => Promise.resolve(recovery !== undefined && state === "failed"
         ? { kind: "reviewable", reviewToken: "1.check", retainedCount: recovery.retained }
         : { kind: "unavailable" }),

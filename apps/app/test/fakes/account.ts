@@ -598,6 +598,7 @@ function accountPlugins(scene: AccountScene): Record<string, Faked> {
       subscribeEvents: ({ id }) => Promise.resolve({ id }),
       unsubscribeEvents: () => Promise.resolve({ aborted: false }),
       ...unavailableWalletKeys,
+      reviewScheduledMessages: () => Promise.resolve({ kind: "unavailable" }),
       reviewRecovery: () => Promise.resolve(scene.agentState === "failed" && scene.agentFailure === "storage" && scene.retainedRecords > 0
         ? { kind: "reviewable", reviewToken: "rec-tok-1", retainedCount: scene.retainedRecords }
         : { kind: "unavailable" }),
