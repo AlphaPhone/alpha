@@ -445,6 +445,38 @@ describe("Slack user-account HTTP+SSE provider", () => {
     expect(unaffected.status).toBe(200);
     expect(unaffected.json.ok).toBe(true);
   });
+
+  it("supports relative on:today, on:yesterday, and after:yesterday date filters in search.messages", async () => {
+    const authHeader = { authorization: "Bearer xoxp-alpha-team-owner-initial" };
+    const injected = await postJson<{ ok: boolean; ts: string }>(
+      `${slack.origin}/__control/inject`,
+      { channel: "D01MAYA", user: "U02MAYA", text: "Today direct ping from Maya" },
+    );
+    expect(injected.json.ok).toBe(true);
+
+    const todaySearch = await postJson<{ ok: boolean; messages: { matches: { ts: string; text: string }[] } }>(
+      `${slack.origin}/api/search.messages`,
+      { query: "to:me on:today" },
+      authHeader,
+    );
+    expect(todaySearch.json.ok).toBe(true);
+    expect(todaySearch.json.messages.matches.map((item) => item.text)).toContain("Today direct ping from Maya");
+    expect(todaySearch.json.messages.matches.map((item) => item.text)).not.toContain("Grabbing coffee and joining in 5.");
+
+    const afterYesterday = await postJson<{ ok: boolean; messages: { matches: { ts: string; text: string }[] } }>(
+      `${slack.origin}/api/search.messages`,
+      { query: "to:me after:yesterday" },
+      authHeader,
+    );
+    expect(afterYesterday.json.messages.matches.map((item) => item.text)).toContain("Today direct ping from Maya");
+
+    const yesterdaySearch = await postJson<{ ok: boolean; messages: { matches: { ts: string; text: string }[] } }>(
+      `${slack.origin}/api/search.messages`,
+      { query: "to:me on:yesterday" },
+      authHeader,
+    );
+    expect(yesterdaySearch.json.messages.matches.map((item) => item.text)).not.toContain("Today direct ping from Maya");
+  });
 });
 
 describe("Provider persistence", () => {
