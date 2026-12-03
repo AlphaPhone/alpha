@@ -3,6 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "@effect/vitest";
 import { type RunningProvider, scratch, startSlackProvider } from "../src/index.ts";
+import { googleGmailFake, qaGmail } from "../src/providers/google-gmail.ts";
 import { googleMapsFake, qaHere, qaMaps } from "../src/providers/google-maps.ts";
 
 interface SseEvent {
@@ -519,5 +520,85 @@ describe("Google Maps QA fake", () => {
     expect(ok?.status).toBe(200);
     const parsed = JSON.parse(Buffer.from(ok!.body).toString("utf8")) as { places: { id: string }[] };
     expect(parsed.places[0]?.id).toBe("qa-starbucks-16th-k");
+
+    const partial = fake("POST", url, { "x-goog-api-key": "qa-maps-key" }, JSON.stringify({ textQuery: "Farragut" }));
+    expect(partial?.status).toBe(200);
+    const partialParsed = JSON.parse(Buffer.from(partial!.body).toString("utf8")) as { places: { id: string }[] };
+    expect(partialParsed.places.map((one) => one.id)).toContain("qa-farragut-coffee");
+  });
+});
+
+describe("Google OAuth + Gmail QA fake", () => {
+  it("completes PKCE OAuth, enforces bearer auth, filters Gmail queries, and serves plain and formatted bodies", () => {
+    const seed = qaGmail(Date.now(), "gmail@alpha.test");
+    const secret = "qa-google-secret";
+    const fake = googleGmailFake(seed, secret);
+
+    const verifier = "pkce-verifier-google-gmail-qa-0123456789abcdef";
+    const challenge = createHash("sha256").update(verifier, "ascii").digest("base64url");
+    const authorizeUrl = new URL(`https://local.test/accounts?${new URLSearchParams({
+      client_id: "qa-google-client",
+      redirect_uri: "https://api.staging.example.com/api/v1/oauth/google/callback",
+      response_type: "code",
+      state: "st-gmail",
+      code_challenge: challenge,
+      code_challenge_method: "S256",
+      scope: "https://www.googleapis.com/auth/gmail.readonly",
+      access_type: "offline",
+    })}`);
+    const authz = fake("GET", authorizeUrl, { "x-qa-google-email": "gmail@alpha.test" }, "");
+    expect(authz?.status).toBe(302);
+    const redirect = new URL(authz!.location!);
+    const code = redirect.searchParams.get("code")!;
+    expect(redirect.searchParams.get("state")).toBe("st-gmail");
+
+    const badSecret = fake("POST", new URL("https://local.test/token"), {}, new URLSearchParams({
+      grant_type: "authorization_code",
+      code,
+      client_id: "qa-google-client",
+      client_secret: "wrong",
+      redirect_uri: "https://api.staging.example.com/api/v1/oauth/google/callback",
+      code_verifier: verifier,
+    }).toString());
+    expect(badSecret?.status).toBe(401);
+
+    const tokenRes = fake("POST", new URL("https://local.test/token"), {}, new URLSearchParams({
+      grant_type: "authorization_code",
+      code,
+      client_id: "qa-google-client",
+      client_secret: secret,
+      redirect_uri: "https://api.staging.example.com/api/v1/oauth/google/callback",
+      code_verifier: verifier,
+    }).toString());
+    expect(tokenRes?.status).toBe(200);
+    const tokens = JSON.parse(Buffer.from(tokenRes!.body).toString("utf8")) as { access_token: string; refresh_token: string };
+    expect(tokens.access_token).toMatch(/^qa_goog_at_/);
+    expect(tokens.refresh_token).toMatch(/^qa_goog_rt_/);
+
+    expect(fake("GET", new URL("https://local.test/oauth2/v2/userinfo"), {}, "")?.status).toBe(401);
+    const auth = { authorization: `Bearer ${tokens.access_token}` };
+    const info = fake("GET", new URL("https://local.test/oauth2/v2/userinfo"), auth, "");
+    expect(JSON.parse(Buffer.from(info!.body).toString("utf8"))).toMatchObject({ id: "qa-google-owner", email: "gmail@alpha.test", verified_email: true });
+
+    const todayList = fake("GET", new URL("https://local.test/gmail/v1/users/me/messages?q=in:inbox+newer_than:1d"), auth, "");
+    const todayIds = (JSON.parse(Buffer.from(todayList!.body).toString("utf8")) as { messages: { id: string }[] }).messages.map((m) => m.id);
+    expect(todayIds).toEqual(["qa-msg-contract", "qa-msg-invoice", "qa-msg-tacos"]);
+
+    const importantList = fake("GET", new URL("https://local.test/gmail/v1/users/me/messages?q=in:inbox+is:important+is:unread"), auth, "");
+    const importantIds = (JSON.parse(Buffer.from(importantList!.body).toString("utf8")) as { messages: { id: string }[] }).messages.map((m) => m.id);
+    expect(importantIds).toEqual(["qa-msg-contract"]);
+
+    const invoiceRes = fake("GET", new URL("https://local.test/gmail/v1/users/me/messages/qa-msg-invoice?format=full"), auth, "");
+    const invoice = JSON.parse(Buffer.from(invoiceRes!.body).toString("utf8")) as { payload: { parts: { parts: { mimeType: string; body: { data: string } }[] }[] } };
+    const htmlPart = invoice.payload.parts[0]?.parts.find((part) => part.mimeType === "text/html");
+    expect(Buffer.from(htmlPart!.body.data, "base64url").toString("utf8")).toContain("$42.10");
+
+    const refreshedRes = fake("POST", new URL("https://local.test/token"), {}, new URLSearchParams({
+      grant_type: "refresh_token",
+      refresh_token: tokens.refresh_token,
+      client_id: "qa-google-client",
+      client_secret: secret,
+    }).toString());
+    expect(refreshedRes?.status).toBe(200);
   });
 });
