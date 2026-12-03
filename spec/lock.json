@@ -84,7 +84,7 @@
         "df6f9d4280f4"
       ],
       "Story: Time laps with the stopwatch / Syncing from the resident agent admits only a stopwatch that keeps every stopwatch rule": [
-        "ad57a8cadb88",
+        "8a1b261dcd94",
         "d5bcfe85be8a",
         "71004eb6359d"
       ],
@@ -270,13 +270,13 @@
         "24c14dfe3457",
         "2f0d9257d8d7"
       ],
-      "Story: Run Alpha's agent on the phone / The agent may run the actions the old phone's agent ran plus Alpha's Clock, Reminders and Device Control actions and the owner's Slack and Telegram actions, and every other action the bundle registers is listed as refused with its reason": [
-        "cf1ff7e18705",
+      "Story: Run Alpha's agent on the phone / The agent may run the actions the old phone's agent ran plus Alpha's Clock, Reminders and Device Control actions, the wallet's action and the owner's Slack and Telegram actions, and every other action the bundle registers is listed as refused": [
+        "085a245dd2b0",
         "46dbb3f1565c",
         "5c5599d3bc0d"
       ],
       "Story: Run Alpha's agent on the phone / Ask Alpha reports Telegram senders from the current local day and says when the read is partial": [
-        "064984974869",
+        "1f5dd71e5d37",
         "674ebee931f9"
       ],
       "Story: Run Alpha's agent on the phone / Slack questions use the owner's dated message history, and an exact Slack send waits for review": [
@@ -319,47 +319,52 @@
         "86d5e945762e"
       ],
       "Story: Run Alpha's agent on the phone / The launch names Home and every Alpha app but Notes and Browser as a view the agent may show, by the id the phone opens it by": [
-        "d20154137dcf",
+        "f225ab021483",
         "cb7c14b8762e"
       ],
       "Story: Run Alpha's agent on the phone / The page reaches exactly the routes its platform services call, and nothing else": [
-        "db8b27d31ad0",
-        "38be66fe6002"
+        "4a9e03fe76a6",
+        "4fb92368f119"
       ],
       "Story: Run Alpha's agent on the phone / The local browser can request a private transcription of a reviewed note": [
-        "aef7c656c4cb",
+        "db92a6bc67d0",
         "ff98bb9d4aff",
-        "2a137a3ae8b1"
+        "596fc986051a"
       ],
       "Story: Run Alpha's agent on the phone / Only Android's native speech transport can call the resident recognizer": [
         "dbec7b4f08a1",
         "ab70a2c6afa7",
-        "2a137a3ae8b1"
+        "596fc986051a"
       ],
       "Story: Run Alpha's agent on the phone / Android's digest inbox verifies the launch before admitting results": [
         "9d632bdbf825",
         "c468c6340334",
-        "2a137a3ae8b1"
+        "596fc986051a"
       ],
       "Story: Run Alpha's agent on the phone / A browser can confirm only its own recording cleanup": [
         "3585f69a5637",
         "8e2d0eb2311d",
-        "2a137a3ae8b1"
+        "596fc986051a"
       ],
       "Story: Run Alpha's agent on the phone / Only the phone's native channel can verify that a reviewed recording was erased": [
-        "d0c47e124ad2",
-        "2bd3dc7a4d44",
-        "6a3f82d4ded2"
+        "429cf7e30424",
+        "a4c446b61f97",
+        "d92830b11c6b"
       ],
       "Story: Run Alpha's agent on the phone / Only Android's native control executor can post UI observations, poll queued operations, submit receipts, or fire native interrupts": [
         "a0e6594c1123",
         "bcd1b83a0537",
-        "d1caaf3042c6"
+        "32b917c3cd37"
+      ],
+      "Story: Run Alpha's agent on the phone / Only the phone's own review of a recap's Phone Messages can prepare or record it": [
+        "a5e5b6d3d0f8",
+        "0304fb76fcd3",
+        "4afaaf93581c"
       ],
       "Story: Run Alpha's agent on the phone / The page names the query values each gated route can receive": [
-        "4d252ea65009",
+        "0653eb1d903b",
         "31ce68bba116",
-        "2a137a3ae8b1"
+        "596fc986051a"
       ],
       "Story: Run Alpha's agent on the phone / The agent keeps its memory across restarts, without embeddings": [
         "7e7151f98cf5",
@@ -397,12 +402,12 @@
       "Story: Build the pack only from the pinned eliza / A pack is admitted only when its manifest names the pinned commit, Node 26, the local speech module, the plugins it carries, the Alpha product plugin, a pinned workflow worker and every allowed action": [
         "379d0278aaf7",
         "9663462a5dd2",
-        "fd561a9b00c1"
+        "d07d9c2adaef"
       ],
       "Story: Build the pack only from the pinned eliza / Every package the bundle carries is the pinned eliza's, except the pack's entry and Alpha's product plugin": [
         "1184ef8f65bc",
         "dafeeb185755",
-        "fd561a9b00c1"
+        "d07d9c2adaef"
       ],
       "Story: Build the pack only from the pinned eliza / The launch names the pack's pinned workflow worker, and the agent refuses any other with its configuration code": [
         "a8f3daf1f3eb",
@@ -1881,7 +1886,7 @@
         "eb73b94598ad"
       ],
       "## Story: Choose Cloud or my key": [
-        "6c887a806176"
+        "28d51f64470f"
       ],
       "Story: Choose Cloud or my key / Choosing shows what that provider sends, from Account or from the assistant's card, and only a choice the owner confirmed for the provider as it is now is carried out": [
         "e3b0c44298fc",
@@ -3391,7 +3396,7 @@
         "4fce76ac2cad"
       ],
       "Story: Keep a summary / At most one pending open-page review waits in a conversation, and asking for the same page again keeps its card": [
-        "8a6180e1b163",
+        "f514aea0c8ec",
         "a15abc7f8e95"
       ],
       "Story: Keep a summary / What the simulator tries": [
@@ -3867,7 +3872,7 @@
         "e565f725524b"
       ],
       "Story: Send what I wrote / A send holds the message: the composer clears, and the slot is marked as sending before anything is asked": [
-        "4b29a8a95e8d",
+        "2cb03917fa50",
         "fbdc3fcb88bc",
         "662c9359a03b"
       ],
@@ -4008,7 +4013,7 @@
         "db2740396f30"
       ],
       "Story: Move between Home and the apps / The shell holds the apps opened on the way here, the Apps drawer, how far Ask Alpha is raised, and what this phone admits": [
-        "c83005e7c4be",
+        "2f836e3d04f7",
         "2bac836745b0"
       ],
       "Story: Move between Home and the apps / Changing the open app trail, drawer or panel takes a new route number": [
@@ -4137,15 +4142,15 @@
         "f332f8cb348b"
       ],
       "## Story: Open each app in its own task": [
-        "78690e1abf34"
+        "b4817e568890"
       ],
       "Story: Open each app in its own task / Android bringing an app's window forward shows that app, with Ask Alpha where it was": [
-        "478b38f0b1ee",
+        "1d4be12fb555",
         "40dcac746f29",
         "aba99427ce0c"
       ],
       "Story: Open each app in its own task / The app drawn is the one whose window is in front": [
-        "e3b0c44298fc",
+        "ac0b2c10d10a",
         "e27d045a83ac",
         "1ee11ce82019"
       ],
@@ -4238,8 +4243,8 @@
         "0d9a7e494f97"
       ],
       "Story: Tell my agent what my screen shows, and nothing more / A turn carries what the phone reads of itself as it is sent: the battery, the volumes, the appearance, the text size and the account signed in": [
-        "0d05afc93322",
-        "348b4008d75c",
+        "cb13225032d1",
+        "4c0fc80a4c33",
         "e74ec73b2f8e"
       ],
       "Story: Tell my agent what my screen shows, and nothing more / A spoken turn carries what a typed turn sent at that moment would, the view claim included": [
@@ -4276,12 +4281,12 @@
         "e1b8a82e361b"
       ],
       "Story: Let my agent see the screen in front and work its controls / A turn describes the view in front by its labeled controls and visible text, never a sensitive or withheld view, a secret field, the assistant's own chat or a review card": [
-        "d869e80856fb",
+        "ff01f2c3450d",
         "0f521049b52a",
         "e74ec73b2f8e"
       ],
       "Story: Let my agent see the screen in front and work its controls / A screen press or fill reaches one control of the view in front through the handlers the owner's own tap and typing reach, and a consequential one only after its review": [
-        "49f288b16b2b",
+        "1b2c292a7a20",
         "431690944116",
         "ac00b0552619"
       ],
@@ -4337,7 +4342,7 @@
         "dcb407717b58"
       ],
       "Story: Drag Ask Alpha where I want it / A released drag lands on the bar, a sheet at a height, or the full screen": [
-        "e568af66b7f3",
+        "17ef3ff1762b",
         "09787e8e9731",
         "8fc50f37e5d4"
       ],
@@ -4357,7 +4362,7 @@
         "e83dc026c9d3"
       ],
       "Story: Drag Ask Alpha where I want it / Pulled down from the bar or from typing, Ask Alpha rests on the bar": [
-        "c09ff2a6c651",
+        "7ebc35bf413c",
         "a384c150f25c",
         "e83dc026c9d3"
       ],
@@ -4381,7 +4386,7 @@
         "154f51adbf6d"
       ],
       "Story: Drag Ask Alpha where I want it / The dock holds the gesture under the finger, where it started, until when a click is ignored, the height the sheet was left at, whether a resting bar was tucked to the pill, and whether a drag left the bar or pill in place": [
-        "e3b0c44298fc",
+        "bba19703e268",
         "df7a48b11078",
         "88bcfa4f8eaa"
       ],
@@ -4415,7 +4420,7 @@
         "a686f77af594"
       ],
       "Story: Drag Ask Alpha where I want it / A gesture under the finger is dropped when the shell changes beneath it": [
-        "91dd12ee8e57",
+        "96d66b9651ba",
         "a78afabdbfee",
         "4e60af3fce55"
       ],
@@ -4430,7 +4435,7 @@
         "4e60af3fce55"
       ],
       "Story: Drag Ask Alpha where I want it / Ask Alpha put away forgets the height its sheet was left at": [
-        "e3b0c44298fc",
+        "06aecbcee2b9",
         "587547887bba",
         "a686f77af594"
       ],
@@ -4445,12 +4450,12 @@
         "a686f77af594"
       ],
       "Story: Drag Ask Alpha where I want it / The dock's clock never goes back": [
-        "e3b0c44298fc",
+        "6957a6c05354",
         "f40232852abb",
         "b88d73858ce6"
       ],
       "Story: Drag Ask Alpha where I want it / A drag can be under way, a sheet can keep its height, and a click can be ignored": [
-        "e3b0c44298fc",
+        "81b725f76848",
         "94274f69afbb",
         "a686f77af594"
       ],
@@ -4477,7 +4482,7 @@
         "c8287bb01bba"
       ],
       "Story: Type without losing the composer / A tap of Alpha's mark opens the sheet, and a tap of the open sheet's handle fills the screen": [
-        "70cf8d96748e",
+        "781b450d94cd",
         "f29c6d7a429f",
         "8df89cda2ff8"
       ],
@@ -4490,7 +4495,7 @@
         "e901057598da"
       ],
       "Story: Keep the app's screen while Ask Alpha rests / Inside an app other than the Browser, Ask Alpha at rest is the pill; Type raises it to typing, where the whole bar shows, and a swipe up from it opens the sheet": [
-        "76d888c48565",
+        "f1c2867ae947",
         "12cc6631f3b7",
         "77991c018fe6"
       ]
@@ -4611,7 +4616,7 @@
         "8bb451be0333"
       ],
       "Story: Find a setting and come back / A notice or Ask Alpha may open a section directly, at its top, and Back from it goes to its parent": [
-        "6d26baf32a26",
+        "ad2843cb2161",
         "155f8c9a7f9c",
         "8bb451be0333"
       ],
@@ -4707,7 +4712,7 @@
         "4af1b13fd5f0"
       ],
       "Story: Ask Alpha something / The conversation knows whether the agent can be reached and takes the screen, what the screen is, how a stopped reply was checked, and the view opened for a reply": [
-        "923090a86b7c",
+        "97bd0d54ddfd",
         "97e7f8f637f6",
         "1b1ff559f8de"
       ],
@@ -4717,7 +4722,7 @@
         "2fb305c3589a"
       ],
       "Story: Ask Alpha something / What the simulator tries": [
-        "9bbb805735b6",
+        "aa6cb2f22d52",
         "701339d109b9",
         "600ec82992a5"
       ],
@@ -4777,7 +4782,7 @@
         "d61c334769f5"
       ],
       "Story: Ask Alpha something / An explicit voice mode command can answer on this phone": [
-        "c877449c6c9e",
+        "b1f51894058e",
         "a166c90f2329",
         "d61c334769f5"
       ],
@@ -4983,12 +4988,12 @@
         "a00400b8d833"
       ],
       "Story: Tell the agent what I am looking at / A turn's own request may bring one view forward while the turn is awaited": [
-        "e0d9b6fe9b8c",
+        "7d9ae46752ef",
         "f4f1cbbdb1fc",
         "8df5f9d435ab"
       ],
       "Story: Tell the agent what I am looking at / A reply is awaited only for the screen it was asked from": [
-        "e3b0c44298fc",
+        "ed91de7f7198",
         "8db7ad7e04e4",
         "600ec82992a5"
       ],
@@ -5011,7 +5016,7 @@
         "56f9f6f37b0c"
       ],
       "Story: Let Alpha open what it is talking about / A complete reply may open one view, once, while the screen it was asked from still shows": [
-        "da3b8639301f",
+        "f0adfb56f8d8",
         "406c28bac6bd",
         "2c976a2414ef"
       ],
@@ -5021,7 +5026,7 @@
         "2c976a2414ef"
       ],
       "Story: Let Alpha open what it is talking about / A turn tells the agent the views this screen can show, so a reply never promises one it cannot open": [
-        "fb548e3bbb41",
+        "145e4c199559",
         "59047aa175a2",
         "aba99427ce0c"
       ],
@@ -5106,7 +5111,7 @@
         "de409955c5d2"
       ],
       "Story: Understand why a reply did not finish / A failed reply offers the fix the agent named, and a limit reached shows its live wait, never sending the message again": [
-        "551249d697af",
+        "04bf986894f3",
         "a94f63e53418",
         "f96f43d0d90e"
       ],
@@ -5928,21 +5933,21 @@
         "27a2140f6bb7"
       ],
       "Story: Co-pilot Safari with privacy controls and owner-approved actions / Safari Co-Pilot tracks availability, capture policy, active tab sensitivity, analysis state, and owner-approved actions": [
-        "e3b0c44298fc",
+        "51ee11d28b89",
         "bc073537473c"
       ],
       "Story: Co-pilot Safari with privacy controls and owner-approved actions / The host binds availability, and losing the extension clears active tab, analysis, and pending actions": [
-        "e3b0c44298fc",
+        "9ba850a45cd1",
         "236701b22140",
         "c81db4fa4796"
       ],
       "Story: Co-pilot Safari with privacy controls and owner-approved actions / Only the owner changes passive capture and overlay pill policy": [
-        "e3b0c44298fc",
+        "4209bef562a4",
         "8e09dd10ba60",
         "c81db4fa4796"
       ],
       "Story: Co-pilot Safari with privacy controls and owner-approved actions / Changing or losing the active page clears its analysis and pending or approved actions": [
-        "dce656e86736",
+        "0b4ead5c4f04",
         "3d62d404ed1c",
         "c81db4fa4796"
       ],
@@ -5952,7 +5957,7 @@
         "c81db4fa4796"
       ],
       "Story: Co-pilot Safari with privacy controls and owner-approved actions / Active-tab analysis runs one at a time on a non-sensitive active tab and ignores stale replies": [
-        "b4ef033b27fd",
+        "df4ddf7d5a7b",
         "be7baa2820f8",
         "c81db4fa4796"
       ],
@@ -6112,7 +6117,7 @@
     },
     "spec/app/calendar/actions.md": {
       "@document": [
-        "380568263220"
+        "85f5b340e711"
       ],
       "## Story: Let the agent change my phone's calendar only through my reviews": [
         "699f4357168d"
@@ -7274,8 +7279,8 @@
         "1cb0373b3418"
       ],
       "Story: Hear what is on my days, and change the event I pointed at, without a card / A change the owner asked for opens the one event they pointed at in its form, and otherwise says why not": [
-        "d49f56a5bf55",
-        "e70b714427db"
+        "8f61902ca21e",
+        "6cbbc3aec49d"
       ],
       "## Story: Be told plainly what the agent was shown of an event I named": [
         "9e9cd7e0d455"
@@ -7303,7 +7308,7 @@
         "0b2c4c62ca35"
       ],
       "Story: Offer the agent only the Calendar actions this phone runs / A local event is always offered; every other action only when the agent offers it": [
-        "24e58ee16a2c",
+        "c6885aa68ea1",
         "e119f0faba87"
       ]
     },
@@ -7717,7 +7722,7 @@
         "687d7cf48e9b"
       ],
       "Domain / What the viewfinder holds": [
-        "7bfee40a6d95",
+        "4ce9dc7be097",
         "3ca03abfe433"
       ],
       "Domain / What Camera asks of the phone": [
@@ -7753,7 +7758,7 @@
         "29e553036cce"
       ],
       "Story: Open the camera / What the phone reports about camera access replaces what Camera believed": [
-        "9c4b21aa615c",
+        "ecc4f77b3a80",
         "35fa88eb1d06",
         "4c9a2c5c376a"
       ],
@@ -7864,12 +7869,12 @@
         "687d7cf48e9b"
       ],
       "Story: Frame the shot / The browser torch changes only when its current back camera confirms the new setting": [
-        "342bd6ccebfd",
+        "91aee66606b8",
         "28b0c6de03a3",
         "c492169ac0c1"
       ],
       "Story: Frame the shot / Alpha confirms a Camera setting on the viewfinder that accepted its press": [
-        "c81b790698fe",
+        "9bd64f475ac4",
         "8744325a9c3a",
         "687d7cf48e9b"
       ],
@@ -7879,7 +7884,7 @@
         "687d7cf48e9b"
       ],
       "Story: Frame the shot / The front lens has no flash and no zoom, and zoom stays within its range": [
-        "e3b0c44298fc",
+        "ae79cc538595",
         "bfab05d8d24b",
         "687d7cf48e9b"
       ],
@@ -8035,7 +8040,7 @@
         "33c959178ab6"
       ],
       "Story: Let Alpha take a photo / A request fails only for a cause Camera names: left, no access, a failed preview, a busy camera or a protected screen": [
-        "3e308b26d0b1",
+        "58ff7d541840",
         "42d60062e7a9",
         "2cab5cc0d431"
       ],
@@ -8296,7 +8301,7 @@
     },
     "spec/app/contacts/agent.md": {
       "@document": [
-        "162041f5dadc"
+        "f2f35d69475c"
       ],
       "## Domain": [
         "e3b0c44298fc"
@@ -8306,7 +8311,7 @@
         "ad32b5b9b652"
       ],
       "Domain / What a request holds": [
-        "db27fd2308c8",
+        "4c86f9bd774b",
         "1bae4d0b47e1",
         "25557bdf425f"
       ],
@@ -8328,7 +8333,7 @@
         "1f444c22c15a"
       ],
       "Story: Let the agent ask for a call or a contact change / A call or a text to a number reaches only a number the owner wrote": [
-        "088935a21110",
+        "17379eb8d33b",
         "f7ac7b303d2c",
         "e8a267374cea"
       ],
@@ -8353,7 +8358,7 @@
         "5bbc47e44892"
       ],
       "Story: Let the agent ask for a call or a contact change / A change is shown line by line, and a removed value never reads as kept": [
-        "bdb68c92e376",
+        "ce53da9823dd",
         "6ed00460cc39",
         "e8a267374cea"
       ],
@@ -8395,7 +8400,7 @@
         "bd7c80675fdb"
       ],
       "Story: Approve what the agent asked / A direct call or text can show a number the owner wrote without a contact search": [
-        "e3b0c44298fc",
+        "4732f150324c",
         "cdb4b018f941",
         "e8a267374cea"
       ],
@@ -8423,7 +8428,7 @@
         "4c45a5a92a7e"
       ],
       "Story: Learn how the request ended / Only the phone answers the action, and the request ends as that answer says": [
-        "293c779d8ddf",
+        "018eae8a0577",
         "980442344413",
         "ea82cf22f00c"
       ],
@@ -8629,7 +8634,7 @@
         "deeccf8c90ac"
       ],
       "Story: Add or change a contact / A new contact the agent proposed opens the form holding what the owner gave": [
-        "fccaae920839",
+        "8fc76b04c591",
         "7cea353d7290",
         "20df84fd7612"
       ],
@@ -10985,7 +10990,7 @@
         "254b3b4e6ed4"
       ],
       "Story: The other cards / The Telegram and Slack cards show unread and mention counts with up to two preview rows, marked not up to date when stale, and are not drawn when disconnected or with nothing unread": [
-        "ac7be8f9ee3b",
+        "28ce37f9b474",
         "b1385d0c8308",
         "164b5544e1de"
       ],
@@ -11021,17 +11026,17 @@
         "5e57d0627d34"
       ],
       "Story: Open my day from a card / A card opens its app: the agenda Calendar, Messages and Phone their own, mail Inbox, Telegram and Slack their own, the brief and Workflows Workflows; the agenda asks its calendar again if the last read did not succeed": [
-        "e9c1522b2a9b",
+        "b72cbb9f7928",
         "fff7775feb3f",
         "5e71a0de9b18"
       ],
       "Story: Open my day from a card / A Workflows or Brief card beside the landscape Ask sheet opens Workflows from the same Home visit": [
-        "7943a9929ada",
+        "81421da55591",
         "a9755ca7757a",
         "a905828f5006"
       ],
       "Story: Open my day from a card / The unread mail card opens Inbox without a search or message open": [
-        "1fda65f13d7b",
+        "fd19eef83973",
         "95ec62112a9c",
         "efe4138118aa"
       ],
@@ -11262,7 +11267,7 @@
         "41cd71688e0f"
       ],
       "Story: Start Home / Once the saved tiles are read, the phone's apps are read if Home holds an installed app, and a record that could not be read is told": [
-        "e3b0c44298fc",
+        "5ecc564b1c1f",
         "83ca5846ec19",
         "4ae5a1244f95"
       ],
@@ -11335,10 +11340,10 @@
         "0d81f3ab88a8"
       ],
       "## Story: Find an installed app in Apps": [
-        "af559a6a8793"
+        "22a07abeafc3"
       ],
       "Story: Find an installed app in Apps / The Apps tile and Apps drawer are suppressed on Home": [
-        "a29c5a3e614d",
+        "4fbf4cfde9b5",
         "f0267b2a3f9e",
         "6564d74872b1"
       ],
@@ -11381,7 +11386,7 @@
         "41cd71688e0f"
       ],
       "Story: Open an app / Android's answer ends the wait; a refusal is told with its reason, and the apps are read again": [
-        "1764e2ae21d3",
+        "6b67ce5c7de7",
         "25dc5a51b48a",
         "b27bd8f48630"
       ],
@@ -11477,7 +11482,7 @@
         "c7a76e33fd30"
       ],
       "Story: Edit Home / Back closes one layer of Home's own: Add to Home, then editing; Done ends editing": [
-        "4858d597e688",
+        "2a44197b83a5",
         "4c578215bd98",
         "41cd71688e0f"
       ],
@@ -11895,7 +11900,7 @@
         "ecbe584d9075"
       ],
       "Story: Sign a release / Signing happens only in the protected environment, from the reviewed plan of the same attempt, with one signer and no key rotation": [
-        "e3b0c44298fc",
+        "13a31f17958c",
         "6350953057d0",
         "ecbe584d9075"
       ],
@@ -12004,7 +12009,7 @@
         "ad4fa539b9e2"
       ],
       "Story: Publish a release / The channel is healthy only while its manifest names a launcher of Alpha's one key, above the retired channel and at least the last recorded release, at an address it keeps, served with exactly its size and digest": [
-        "ffbd855876ef",
+        "8948bb5646dd",
         "f19e5c070eed",
         "ecbe584d9075"
       ],
@@ -12070,7 +12075,7 @@
         "0f02eed93a99"
       ],
       "Story: Stage Alpha into an image / A stage puts the launcher into the Cuttlefish phone or the Pixel 10a, as a development or a production build, with the listener and source patches it names": [
-        "7e2955661b4c",
+        "2e5abcbeedae",
         "4d0a01507471"
       ],
       "Story: Stage Alpha into an image / A production stage, and every listener image, needs a reviewed launcher descriptor and a product with no field unset": [
@@ -14318,7 +14323,7 @@
         "9264d725ff2f"
       ],
       "Story: Let the agent help with Maps / The agent may propose a route to a place from coordinates, another place or the phone, which is put to the owner when it arrives": [
-        "9f2cd205f87b",
+        "d2ca55e3668f",
         "7bf99dee6ad3",
         "2f8b68135bcd"
       ],
@@ -14746,12 +14751,12 @@
         "5d717ddb069b"
       ],
       "Story: See my conversations / Asking Alpha from the bar drops the search it typed and reads the whole list at once": [
-        "87c1fd6610e3",
+        "9a4d5b17eab8",
         "338d321ed240",
         "3a670f453849"
       ],
       "Story: See my conversations / The search field opens over the list, and Back closes it with what it typed": [
-        "f97068d5e72a",
+        "7b3a276f297f",
         "e6fec196098e",
         "3a670f453849"
       ],
@@ -15170,7 +15175,7 @@
         "0f701c473010"
       ],
       "Story: Write a note / The owner types, adds or ticks an item, and the phone keeps the draft within a second, and at once when the note closes, Notes is left or Alpha goes to the background": [
-        "fd67035be95f",
+        "91afeed73d61",
         "8024fe81efa2",
         "aac42e97a09e"
       ],
@@ -15200,7 +15205,7 @@
         "08ed37a4324d"
       ],
       "Story: Write a note / The store says the open note changed or was removed: a note with no unsaved edits follows it, and a draft keeps its revision so its next save meets the change": [
-        "aab0235200e7",
+        "b21c202ac21c",
         "fe1529fd4705",
         "19dce16312d3"
       ],
@@ -15265,7 +15270,7 @@
         "992c6a538aaa"
       ],
       "Story: Write a note / More over a saved note stays offered while an edit waits to be saved or a save is on its way, and its Share and Delete wait for the save to land, as v119's did": [
-        "7d72ce1f312a",
+        "152a1ebe960f",
         "79cacb463ce0",
         "39c2d585dcaf"
       ],
@@ -15283,7 +15288,7 @@
         "d1cd13e359bd"
       ],
       "Story: Delete the note I am writing / A deletion ends as Recently deleted answers: the note closes once it is there, and otherwise stays open and says it was refused, could not be told, or found no room": [
-        "796fb4ddc3fd",
+        "2365b577e588",
         "15137d82ef5a",
         "19dce16312d3"
       ],
@@ -18251,7 +18256,7 @@
         "b253512b0e83"
       ],
       "Story: Let the agent answer about my calls / The agent reads the newest calls of the window the owner asked about, and only missed ones when asked": [
-        "09221ac6c4e6",
+        "cbe4b3cd519a",
         "697d88db4a13"
       ],
       "## Story: Give Alpha the call log": [
@@ -18877,7 +18882,7 @@
         "a26185fe6fcb"
       ],
       "Domain / The library": [
-        "fc28cbb073ed",
+        "e5c80deeabea",
         "c7eea6145065",
         "6f4be62f64e1"
       ],
@@ -18890,7 +18895,7 @@
         "544ba519e914"
       ],
       "Story: Choose an image in the browser / Only the owner can open the browser chooser and act on its current image": [
-        "0b4c775f28fd",
+        "d80da058dfcd",
         "5e4b4a110074",
         "bc618d214e06"
       ],
@@ -18932,7 +18937,7 @@
         "bc618d214e06"
       ],
       "Story: Give Photos access / Nothing in the library changes, and nothing is asked of Android, without access, while hidden or from the lock screen": [
-        "e3b0c44298fc",
+        "547387e3eeb7",
         "41f1a257db5e",
         "bc618d214e06"
       ],
@@ -18978,17 +18983,17 @@
         "fac9e00a3726"
       ],
       "Story: Browse the library / While Photos is open, the owner can pinch the grid between three, four and five columns": [
-        "115eb74b776c",
+        "8c587ab2f5ed",
         "a5328a7f9486",
         "bc618d214e06"
       ],
       "Story: Browse the library / Switching between Library and Albums lists the new tab afresh and ends the selection": [
-        "bbc58d28e2db",
+        "f49f63aca423",
         "17d86bf99dc5",
         "fac9e00a3726"
       ],
       "Story: Browse the library / The owner, or the agent, narrows the Library to favourites, videos, or a search, without changing it": [
-        "a10cb2822fae",
+        "d387a66145f4",
         "cb92881f1476",
         "fac9e00a3726"
       ],
@@ -19054,7 +19059,7 @@
         "bc618d214e06"
       ],
       "Story: Select photos / The agent can select items the owner is looking at, while no change runs": [
-        "30e68dde63da",
+        "7ee4e7facc70",
         "f47999915f65",
         "bc618d214e06"
       ],
@@ -19122,17 +19127,17 @@
         "bc618d214e06"
       ],
       "Story: Change albums from what I am looking at / Saving a new or renamed album, deleting one once confirmed, adding the selection to one, or taking it out of the album showing sends one album change": [
-        "1e317159c097",
+        "11ca3bf4b707",
         "cd91c11d51d2",
         "bc618d214e06"
       ],
       "Story: Change albums from what I am looking at / An album change is the owner's, carries exactly the selection or the items confirmed, to an album listed or the album showing": [
-        "e3b0c44298fc",
+        "12e427010141",
         "8f0f201da1e7",
         "bc618d214e06"
       ],
       "Story: Change albums from what I am looking at / An album change ends as the phone answers it; the albums are read again, a change that carried the selection ends it, and a deleted album showing closes": [
-        "e3b0c44298fc",
+        "d8cf1606bdbd",
         "974816a45f82",
         "e4679e6c31d7"
       ],
@@ -19176,7 +19181,7 @@
         "ccc9299ce86b"
       ],
       "Story: Index screenshots on device for Photo Graph / Availability is bound by the host, and losing the plugin cancels pending scan and question state": [
-        "e3b0c44298fc",
+        "df52208fc0e6",
         "402cdb8b818a",
         "a18994218714"
       ],
@@ -19206,7 +19211,7 @@
         "a18994218714"
       ],
       "Story: Index screenshots on device for Photo Graph / On-device memory questions run one at a time and ignore stale answers": [
-        "352f3ce7d54d",
+        "51f07862eb35",
         "05ca6ceb665f",
         "a18994218714"
       ],
@@ -19860,7 +19865,7 @@
         "df12b8c6383a"
       ],
       "Story: Create and edit a reminder safely / Closing discards the open editor from any of its pages, and reopening after a restart keeps an open unsaved draft editable": [
-        "1b9a2ebcf5b9",
+        "03b5d0d831d2",
         "ab28211c826c",
         "ff88b9728a91"
       ],
@@ -20911,7 +20916,7 @@
         "58727f7cc501"
       ],
       "Story: Choose how Alpha looks / Alpha is light or dark as chosen, and follows the phone when the choice is System": [
-        "78d552f0de70",
+        "bd635c32e479",
         "ec98cccc8246",
         "c145a9411151"
       ],
@@ -20959,7 +20964,7 @@
         "d76a34a976cb"
       ],
       "Story: Make the text larger or smaller / Text is 75, 100, 115, 130 or 150 percent, applied by the phone, one change or read at a time": [
-        "e3b0c44298fc",
+        "6eb92f8bc53d",
         "64549e2a7037",
         "101d318f80a4"
       ],
@@ -20969,7 +20974,7 @@
         "fbbdef7af8b4"
       ],
       "Story: Make the text larger or smaller / The size shown is the one the phone says it applied; when it cannot say, Alpha says so and reads the size again": [
-        "c7dad2f95c8a",
+        "e27c2d13701c",
         "b13114c4b9eb",
         "9100308394e9"
       ],
@@ -20984,7 +20989,7 @@
         "58727f7cc501"
       ],
       "Story: Make the text larger or smaller / The size is one of the five, or unavailable, and is unavailable while the phone is being asked": [
-        "e3b0c44298fc",
+        "7d9209225198",
         "e2d2d41f06fb",
         "e81dd097a0ef"
       ],
@@ -21020,8 +21025,8 @@
         "b9e815bad9a0",
         "2438cc11ec5f"
       ],
-      "Story: Decide whether Alpha asks before it acts / The device preferences are read when Alpha starts, when Settings opens, when Alpha comes back while Settings shows, and after a change the phone did not answer in time, with ten seconds to answer, never while a change or a recovery is in flight": [
-        "b6700fd6fb5f",
+      "Story: Decide whether Alpha asks before it acts / The device preferences are read when Alpha starts, when Settings opens, when Alpha comes back while Settings shows, after a change the phone did not answer in time and when that recovery ends, with ten seconds to answer, never while a change or a recovery is in flight": [
+        "42869d9847fc",
         "a7e44276131e",
         "101d318f80a4"
       ],
@@ -21063,7 +21068,7 @@
       "Story: Decide whether Alpha asks before it acts / A change takes effect when the phone saved it; when the phone refuses it, Alpha says it was not saved and nothing changes; when the phone does not answer in time, Alpha says it was not saved and reads the device preferences again": [
         "e3b0c44298fc",
         "2814bd8b8f79",
-        "96e689bda101"
+        "9ffa191081c8"
       ],
       "Story: Decide whether Alpha asks before it acts / Every save of the device preferences ends": [
         "e3b0c44298fc",
@@ -21078,7 +21083,7 @@
       "Story: Decide whether Alpha asks before it acts / When the device preferences cannot be read, the owner can recover them: the phone resets them to its defaults, and they are read again": [
         "18b02fe447fa",
         "1a8675a59c8a",
-        "96e689bda101"
+        "9ffa191081c8"
       ],
       "Story: Decide whether Alpha asks before it acts / Every recovery ends": [
         "e3b0c44298fc",
@@ -21121,10 +21126,10 @@
       "Story: Keep my preferences through a restart / Alpha starts with the appearance and legible text it kept, or Light and ordinary text when nothing readable was kept, and the phone's look; it reads the text size and the device preferences again, and drops what was in flight": [
         "eb5d13cca47b",
         "55efeb92fd6d",
-        "4697f725f430"
+        "8b1e2e3ceecc"
       ],
       "Story: Keep my preferences through a restart / The appearance kept changes only when the phone kept the owner's choice, or when Alpha starts with what it kept": [
-        "e3b0c44298fc",
+        "18e6c44ef8a2",
         "3046cb739a1c",
         "58727f7cc501"
       ]
@@ -22756,7 +22761,7 @@
         "95dabe5fbb00"
       ],
       "Story: Keep the offer that fits this phone / The saved offer is always the launcher signed by this phone's root, or waits for the phone's first report after a restart": [
-        "e3b0c44298fc",
+        "546097924ed5",
         "d5ec8f466cdd",
         "95dabe5fbb00"
       ],
@@ -22769,7 +22774,7 @@
         "ca99703c596b"
       ],
       "Story: Start again where Alpha left off / A restart keeps the saved offer, the last check, the failed checks and the deferrals, reads the installed version, the signing root and the permission again, and forgets the owner's activity, a check or install under way, the note and what the channel offered other builds": [
-        "be80d9617372",
+        "88fd7db62fdb",
         "6d4a1e8db608",
         "124fc3abff8a"
       ],
@@ -22827,7 +22832,7 @@
         "0fad486840ee"
       ],
       "Story: Check for updates / Only the answer to the newest check is taken: a complete manifest replaces the offer, a withdrawn one removes it, and anything else keeps it": [
-        "42b636bedaba",
+        "f32886a66260",
         "a6ecebcda409",
         "6cf3b3d8bbe2"
       ],
@@ -22910,7 +22915,7 @@
         "6d288be43311"
       ],
       "Story: Install an update / An automatic update Android put off is tried again after a minute, then two, four and eight, and then every fifteen": [
-        "103384f3672c",
+        "38f9352af1ae",
         "d13cffd8a834",
         "3af6bc22c11b"
       ],
@@ -22975,7 +22980,7 @@
         "cb3c518f116c"
       ],
       "Story: Settings rows / Check for updates says when it is checking": [
-        "e3b0c44298fc",
+        "8506e0ae5928",
         "6ad1e754722b",
         "95dabe5fbb00"
       ],
@@ -23287,7 +23292,7 @@
         "d7a94c77daeb"
       ],
       "Story: Hold a spoken conversation / Voice holds the conversation's phase, its session and turn, the microphone, what was heard, the reply being spoken, and the recorder, permission and route it shares": [
-        "463c266aaf4d",
+        "1eb46d02cd00",
         "4e3e0d42a561",
         "11a049b36de5"
       ],
@@ -23307,7 +23312,7 @@
         "bf7ba9c34123"
       ],
       "Story: Hold a spoken conversation / Starting asks for the microphone the first time, opens it once it is allowed, and holds the speech engine while talking": [
-        "8c3a803954a0",
+        "d33b652a9959",
         "c55f068f5c67",
         "b615f7ebb3e5"
       ],
@@ -23395,7 +23400,7 @@
         "bf7ba9c34123"
       ],
       "Story: Hold a spoken conversation / A quiet or stopping conversation holds nothing: no disclosure, no speech, no engine hold, no review notice and no claim, and a quiet one no microphone": [
-        "e3b0c44298fc",
+        "4cf3edf5de56",
         "8fadfeb27a4f",
         "bf7ba9c34123"
       ],
@@ -23433,7 +23438,7 @@
         "bf7ba9c34123"
       ],
       "Story: Mute, interrupt and stop / The owner speaking over Alpha interrupts it and starts the next turn, but Alpha's own voice never does": [
-        "8d51ba2bccf8",
+        "6812cafe556a",
         "70af7b90bdc6",
         "8dab4980d071"
       ],
@@ -24640,7 +24645,7 @@
     },
     "spec/app/workflows/index.md": {
       "@document": [
-        "729506daab22"
+        "3861f8038ab0"
       ],
       "## Story: Open a workflow": [
         "2658dd3d33da"
@@ -24800,7 +24805,7 @@
         "ae2f23a552f4"
       ],
       "Story: Find a workflow / The list is read from the agent for the owner signed in, one reading at a time": [
-        "23df4d7efee4",
+        "fcdc80e2856b",
         "1ebf1f50f1a1",
         "885df43e13c8"
       ],
@@ -24861,6 +24866,59 @@
         "e3b0c44298fc",
         "f9c14ba2c210",
         "955c580059f6"
+      ]
+    },
+    "spec/app/workflows/recap.md": {
+      "@document": [
+        "e7bab2446bf4"
+      ],
+      "## Story: Let a recap read my Phone Messages": [
+        "9d00e979932e"
+      ],
+      "Story: Let a recap read my Phone Messages / The panel holds the owner, the recap in focus, the one review asked of the phone and what it answered": [
+        "8f5f00013f55",
+        "f069b7bfa108",
+        "72bf5a04a492"
+      ],
+      "Story: Let a recap read my Phone Messages / The recap in focus is the Automations row as last read for the owner signed in": [
+        "7cf89bad5434",
+        "167c2f082a03",
+        "bc91ef22ab35"
+      ],
+      "Story: Let a recap read my Phone Messages / Allowing or stopping asks the phone once for its review of the recap shown, while no other review is open": [
+        "6326c9651ec2",
+        "f4e9e6636adb",
+        "f66c99eebcbe"
+      ],
+      "Story: Let a recap read my Phone Messages / The phone's answer to the open review says what happened: allowed, stopped, changed since it was read, unavailable, dismissed, or unclear": [
+        "0371a29b2eac",
+        "691e3a608dc5",
+        "f36d942cfab0"
+      ],
+      "Story: Let a recap read my Phone Messages / When another owner signs in, the recap is forgotten and a review still open is unclear": [
+        "a6f32bab4010",
+        "b0ec6bc0e023",
+        "7958918e1395"
+      ],
+      "Story: Let a recap read my Phone Messages / What is shown names only what the phone answered": [
+        "72bbc25d64e3",
+        "3aad438f270f",
+        "bc91ef22ab35"
+      ],
+      "Story: Let a recap read my Phone Messages / Each review comes from one tap, names the recap shown, and an approval lasts 30 days": [
+        "e3b0c44298fc",
+        "416b8ecdb4ea",
+        "7958918e1395"
+      ],
+      "Story: Let a recap read my Phone Messages / An open review ends": [
+        "e3b0c44298fc",
+        "8215f006a836",
+        "7958918e1395"
+      ],
+      "Story: Let a recap read my Phone Messages / A recap can be allowed and stopped, the phone can answer that it changed or is unavailable, and a review can be dismissed or left unclear": [
+        "e3b0c44298fc",
+        "744a63ae13be",
+        "bc91ef22ab35"
       ]
     },
     "spec/app/workflows/runs.md": {
@@ -25368,8 +25426,8 @@
         "8e3e49bfee7d"
       ],
       "Story: Render a deployment only when it is provisioned / The rendered Alpha Cloud profile includes Maps with every valid plan": [
-        "8cc18a32bfb8",
-        "22f5222f18d6"
+        "f5f3cbb50ec1",
+        "5ee86ce341b5"
       ],
       "## Story: Serve one reviewed profile from the API Worker": [
         "4b2851c38414"
