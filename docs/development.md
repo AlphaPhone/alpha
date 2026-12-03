@@ -677,7 +677,8 @@ spare that actually runs the updater.
 3. From the reviewed main commit, manually dispatch the private lane. Use the
    qualified launcher's successful public release run and attempt, as for an OS-only
    release. A publication that used the original release ledger also needs its
-   `delivery_run`. Approve build and sign separately. Repeat for a newer build.
+   `delivery_run`. Once the workflow admits those inputs, it builds and signs
+   automatically. Dispatch a second run for the newer qualification image.
    The private signer writes a signed fastboot image, OTA, lab manifest and receipts
    into the separate bucket under `pixel-qualification/RUN/ATTEMPT/sign/`.
 
@@ -785,9 +786,9 @@ gh workflow run release-pixel-resolution.yml --repo AlphaPhone/alpha --ref main 
   -f challenge_generation="$generation"
 ```
 
-Approve the exact challenge and action in the protected release job. After success,
-download the signature and import it on the same phone before the one-hour challenge
-expires. Generate a fresh challenge if the device boot, engine status, offer or expiry
+The protected job checks the action and applied OTA digest against the exact challenge
+the authorized operator submitted. After it succeeds, download the signature and
+import it on the same phone before the one-hour challenge expires. Generate a fresh challenge if the device boot, engine status, offer or expiry
 has changed.
 
 ```bash
