@@ -1,7 +1,7 @@
 lemma LeadStep(xs: seq<Item>, last: Item, now: int)
-  ensures lead(xs + [last], now) == (if !(ongoing(last, now)) then lead(xs, now) else (if (|lead(xs, now)| == 0) then [last] else (if precedes(last, (if ((0 <= 0) && (0 < |lead(xs, now)|)) then lead(xs, now)[0] else last)) then [last] else lead(xs, now))))
+  ensures lead(xs + [last], now) == (if !(ongoing(last, now)) then lead(xs, now) else (if (|lead(xs, now)| == 0) then [last] else (if precedes(last, nthOr0_app__home__cards(lead(xs, now), 0, last)) then [last] else lead(xs, now))))
 {
-  ProofLib.FoldLeftAppend((best: seq<Item>, i: Item) => (if !(ongoing(i, now)) then best else (if (|best| == 0) then [i] else (if precedes(i, (if ((0 <= 0) && (0 < |best|)) then best[0] else i)) then [i] else best))), [], xs, last);
+  ProofLib.FoldLeftAppend((best: seq<Item>, i: Item) => (if !(ongoing(i, now)) then best else (if (|best| == 0) then [i] else (if precedes(i, nthOr0_app__home__cards(best, 0, i)) then [i] else best))), [], xs, last);
 }
 
 lemma LeadFacts(items: seq<Item>, now: int)
