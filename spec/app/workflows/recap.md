@@ -33,14 +33,14 @@ import attempt as A from "../../kit/attempt"
 
 type Decision = Allow | Stop
 type Outcome = NoOutcome | Allowed | Stopped | Changed | Unavailable | Dismissed | Unclear
-type Asked = { row: int, revision: int, decision: Decision }
+type Asked = { row: int, revision: int, decision: Decision, until: int }
 type Effect = PresentReview({ id: int, owner: int, row: int, revision: int, decision: Decision, grantExpiresAt: int })
 type Recap = { owner: int, row: int, revision: int, offered: bool, review: A::Attempt, asked: Asked, outcome: Outcome }
 type Moved = { state: Recap, out: List[Effect] }
 
 pure val grantDays = 30
 pure val dayMillis = 86400000
-pure val nothingAsked: Asked = { row: 0, revision: 0, decision: Allow }
+pure val nothingAsked: Asked = { row: 0, revision: 0, decision: Allow, until: 0 }
 
 pure val initial: Recap = { owner: 0, row: 0, revision: 0, offered: false, review: A::plan(0), asked: nothingAsked, outcome: NoOutcome }
 
@@ -69,7 +69,10 @@ pure def showRow(r: Recap, row: int, revision: int, offered: bool): Recap =
 
 ### Allowing or stopping asks the phone once for its review of the recap shown, while no other review is open
 
-Allowing asks for 30 days from the tap; stopping asks no expiry.
+Allowing asks for 30 days from the tap, and says until when; stopping asks
+no expiry. Once the phone confirms allowing or stopping the recap shown,
+that same choice is not offered for it again until the other one is asked,
+so an allowed recap offers Stop and a stopped one offers Allow.
 
 ```quint
 pure def inFlight(r: Recap): bool = A::inFlight(r.review)
@@ -77,12 +80,16 @@ pure def inFlight(r: Recap): bool = A::inFlight(r.review)
 pure def grantFor(decision: Decision, now: int): int =
   if (decision == Allow) now + grantDays * dayMillis else 0
 
+pure def confirmed(r: Recap, decision: Decision): bool =
+  r.asked.row == r.row and r.asked.revision == r.revision and r.asked.decision == decision
+    and (r.outcome == Allowed or r.outcome == Stopped)
+
 pure def canAsk(r: Recap, decision: Decision, now: int): bool =
-  r.owner >= 1 and r.offered and r.row >= 1 and not(inFlight(r)) and now >= 0
+  r.owner >= 1 and r.offered and r.row >= 1 and not(inFlight(r)) and now >= 0 and not(confirmed(r, decision))
 
 pure def ask(r: Recap, decision: Decision, now: int): Moved =
   val sent = A::dispatch(A::record(A::plan(r.review.id + 1)))
-  { state: { ...r, review: sent, asked: { row: r.row, revision: r.revision, decision: decision }, outcome: NoOutcome },
+  { state: { ...r, review: sent, asked: { row: r.row, revision: r.revision, decision: decision, until: grantFor(decision, now) }, outcome: NoOutcome },
     out: List(PresentReview({ id: sent.id, owner: r.owner, row: r.row, revision: r.revision, decision: decision,
       grantExpiresAt: grantFor(decision, now) })) }
 ```
@@ -142,7 +149,7 @@ pure def stepOneReviewPerTap(before: Recap, via: str, after: Recap, out: List[Ef
         p.id == before.review.id + 1, p.id == after.review.id, after.review.outcome == A::Sent,
         p.owner == before.owner, p.row == before.row, p.revision == before.revision,
         p.decision == after.asked.decision, p.row == after.asked.row, p.revision == after.asked.revision,
-        if (p.decision == Allow) p.grantExpiresAt > 0 else p.grantExpiresAt == 0,
+        if (p.decision == Allow) p.grantExpiresAt > 0 else p.grantExpiresAt == 0, p.grantExpiresAt == after.asked.until,
       }
   }),
   after.review.id != before.review.id implies out.length() == 1,
@@ -150,6 +157,9 @@ pure def stepOneReviewPerTap(before: Recap, via: str, after: Recap, out: List[Ef
 
 pure def lawAnApprovalLastsThirtyDays(now: int): bool =
   now >= 0 implies (grantFor(Allow, now) == now + 2592000000 and grantFor(Stop, now) == 0)
+
+pure def alwaysAConfirmedChoiceIsNotOfferedAgain(r: Recap): bool =
+  Set(Allow, Stop).forall(decision => confirmed(r, decision) implies not(canAsk(r, decision, 0)))
 ```
 
 ### An open review ends
