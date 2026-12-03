@@ -1326,7 +1326,7 @@ describe("Files on a phone", () => {
     const { alpha, runtime, world } = await onFiles();
     world.files.texts["Documents/notes.txt"] = text;
     await until(alpha, runtime, Browser, (s) => s.storage.status === "Loaded");
-    await drawn(() => runtime.runPromise(showPlace("Documents")));
+    await drawn(() => runtime.runPromise(showPlace("Documents", Effect.succeed(true))));
     await until(alpha, runtime, Browser, (s) => s.inCategory && s.category === "Document" && s.listing.status === "Loaded");
     await press("notes.txt");
     await until(alpha, runtime, Shown, (s) => s.content.status === "Loaded" && s.secret === secret);
@@ -1342,7 +1342,7 @@ describe("Files on a phone", () => {
     const heading = () => document.querySelector("h1")?.textContent;
     const goTo = async (place: Parameters<typeof showPlace>[0]) => {
       let ok = false;
-      await drawn(async () => { ok = await runtime.runPromise(showPlace(place)); });
+      await drawn(async () => { ok = await runtime.runPromise(showPlace(place, Effect.succeed(true))); });
       return ok;
     };
 

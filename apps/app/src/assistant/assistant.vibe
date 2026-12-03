@@ -63,7 +63,7 @@ import { type Job, answer, applying, asides, contained, fieldsOf, filledStore, f
 import { Time } from "../runtime/index.vibe"
 import { type SpokenChatContext, type SpokenChatLease, type TalkTurnGuard, VoiceWords, noteTalkTurn } from "../voice/voice.vibe"
 import { FileContext, documentObservation } from "./file-context.vibe"
-import { screenShown } from "./screen-control.vibe"
+import { inboxDraftOnScreen, screenShown, type InboxScreenDraft } from "./screen-control.vibe"
 import { MapsContext, mapsDirectionsIn, relayingMaps } from "./maps-context.vibe"
 import { MediaReview, mediaReview, noted, ranDirect, standing } from "./media-review.vibe"
 import { agentWarmUp } from "./warm-up.vibe"
@@ -779,6 +779,7 @@ effect function settleReplied(input: {
   readonly messageTarget: Effect.Success<ReturnType<MediaReview.Shape["messageTarget"]>>
   readonly voicemail: Effect.Success<ReturnType<MediaReview.Shape["voicemailTarget"]>>
   readonly sms: Effect.Success<ReturnType<typeof screenTold>>["sms"]
+  readonly inboxDraft: InboxScreenDraft | undefined
   readonly transcript: ReturnType<Board["snapshot"]>["transcript"]
   readonly result: Extract<TurnResult, { kind: "Replied" }>
   readonly untold: readonly string[]
@@ -789,7 +790,7 @@ effect function settleReplied(input: {
   const conversation = try Conversation.Machine
   const views = try Views
   const review = try MediaReview
-  const { ticket, told, context, seat, chosen, conversationId, pageTicket, mine, asked, directFiles, requestedFiles, outsideOrigin, enrolled, messageTarget, voicemail, sms, transcript, result, untold } = input
+  const { ticket, told, context, seat, chosen, conversationId, pageTicket, mine, asked, directFiles, requestedFiles, outsideOrigin, enrolled, messageTarget, voicemail, sms, inboxDraft, transcript, result, untold } = input
   const prepared = told ? preparedIn(result.reply.actionResults, views.clientId) : undefined
   const page = told ? pageIn(result.reply.actionResults, views.clientId) : undefined
   let continueFiles: Effect.Effect<void> | undefined
@@ -835,10 +836,11 @@ effect function settleReplied(input: {
     const media = try review.pending(enrolled, result.reply.userMessageId, chosen, context.revision, messageTarget,
       { messageId: result.reply.messageId, clientMessageId: result.clientMessageId, conversationId, pageTicket,
         actionResults: replied ? result.reply.actionResults : [], ...(sms === undefined ? {} : { sms }),
+        ...(inboxDraft === undefined ? {} : { inboxDraft }),
         ...(voicemail === undefined ? {} : { voicemail }), ...(inFiles === undefined ? {} : { directFiles: inFiles }),
         ...(outsideFiles === undefined ? {} : { outsideFiles }) })
     // spec/app/browser/index.md, "A page the owner's whole message asked for opens at once, typed or spoken, and any other page waits for the owner's Open"
-    if (eligible && ranDirect(result.reply.actionResults)) openAsked = Effect.asVoid(review.openAsked(enrolled, result.reply.userMessageId, result.reply.actionResults, continued))
+    if (eligible && ranDirect(result.reply.actionResults)) openAsked = Effect.asVoid(review.openAsked(enrolled, result.reply.userMessageId, result.reply.actionResults, continued, inboxDraft))
     if (board.lastSentId === result.clientMessageId && (try conversation.get()).context.revision === context.revision
       && (try history.get()).chosen === chosen) {
       const deciding = board.snapshot().media.filter((card) => card.decision === "Deciding")
@@ -976,6 +978,7 @@ function posted(ticket: number, told: boolean, context: Conversation.Context): S
     }
     // spec/app/assistant/context.md, "A reviewed email or voice-note transcript flag travels in structured turn context, never inside the owner's request text"
     const { metadata: screen, sms, attachment: openFile } = try screenTold(effectiveTold, context, transcript?.offered, mailReview.email, attachedPage?.offered)
+    const inboxDraft = screen?.screen?.view === "inbox" ? inboxDraftOnScreen() : undefined
     const selected = screen?.observation?.selectedObject
     const owns = try ownsSeat(board, seat)
     const checkedOwner = owns ? seat?.authority : undefined
@@ -1150,7 +1153,7 @@ function posted(ticket: number, told: boolean, context: Conversation.Context): S
     if (result?.kind === "Replied" && finishing) {
       try settleReplied({
         ticket, told, context, seat, chosen: chats.chosen, conversationId: known.record.id, pageTicket, mine, asked,
-        directFiles, requestedFiles, outsideOrigin, enrolled, messageTarget, voicemail, sms, transcript, result, untold,
+        directFiles, requestedFiles, outsideOrigin, enrolled, messageTarget, voicemail, sms, inboxDraft, transcript, result, untold,
       })
     } else if (result?.kind === "AgentFailed" && finishing && result.reply?.userMessageId !== undefined && result.reply.userMessageId !== "") {
       board.messageNumber(result.reply.userMessageId)

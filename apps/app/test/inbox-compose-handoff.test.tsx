@@ -186,10 +186,12 @@ describe("Ask Alpha inline email draft card", () => {
     const title = "test input";
     const body = "Hey this is a test email";
     const rewritten = "Hello, I am sending this test email to confirm delivery.";
+    const ownerUpdate = "Please ignore this test message.";
     const steps = [
-      { request: 'Edit the email title to be "test input"', label: "Subject", value: title, subject: title, text: "" },
-      { request: 'Draft email text "Hey this is a test email"', label: "Message", value: body, subject: title, text: body },
-      { request: "Can you rewrite the email draft to be more professional", label: "Message", value: rewritten, subject: title, text: rewritten },
+      { request: 'Edit the email title to be "test input"', label: "Subject", value: title, subject: title, text: "", approval: false },
+      { request: 'Draft email text "Hey this is a test email"', label: "Message", value: body, subject: title, text: body, approval: false },
+      { request: "Can you rewrite the email draft to be more professional", label: "Message", value: rewritten, subject: title, text: rewritten, approval: true },
+      { request: "Can you rewrite the email draft to be more professional", label: "Message", value: "This message is a test.", subject: title, text: ownerUpdate, approval: true, stale: true },
     ].map((step, index) => ({
       ...step,
       review: textReview(world.notes.owner, `fill-inbox-${index}`, { type: "screen_fill", label: step.label, value: step.value }),
@@ -205,11 +207,12 @@ describe("Ask Alpha inline email draft card", () => {
 
     for (const step of steps) {
       world.telephony.textReview = step.review;
-      world.ask.nextReplyChunks = ["I updated your draft."];
+      world.ask.nextReplyChunks = [step.approval ? "Review the suggested wording." : "I am updating your draft."];
       world.ask.nextActions = () => {
-        step.review.proposal.payload.requestMessageId = `m${world.ask.said.length}u`;
+        step.review.proposal.payload.requestMessageId = step.approval ? undefined : `m${world.ask.said.length}u`;
         return [{ action: "PROPOSE_DEVICE_ACTION", data: { proposalId: step.review.proposal.id, state: "pending",
-          executed: false, approvalRequired: false, awaitingDeviceExecution: true, directRequest: true } }];
+          executed: false, ...(step.approval ? { approvalRequired: true, awaitingUserInput: true }
+            : { approvalRequired: false, awaitingDeviceExecution: true, directRequest: true }) } }];
       };
       await drawn(() => alpha.runtime.runPromise(Shell.use((shell) => shell.send({ type: "raise", detent: "Sheet" }))));
       await vi.waitFor(async () => {
@@ -218,16 +221,25 @@ describe("Ask Alpha inline email draft card", () => {
       }, { timeout: 10_000 });
       await fill("Message Alpha", step.request);
       await press("Send");
-      await vi.waitFor(() => {
-        expect(step.review.claims, `The phone should claim ${step.label} from the completed reply`).toContain(step.review.proposal.id);
-        const control = document.querySelector<HTMLInputElement | HTMLTextAreaElement>(`[aria-label="${step.label}"]`);
-        expect(control?.value, `The phone should type in ${step.label} after claiming the screen step`).toBe(step.value);
-      }, { timeout: 10_000 });
-      await later(alpha, 150);
-      await vi.waitFor(() => {
-        expect(step.review.receipts).toHaveLength(1);
-        expect(step.review.receipts[0]).toMatchObject({ outcome: "applied", operationId: step.review.proposal.id });
-      }, { timeout: 10_000 });
+      if (step.approval) {
+        await vi.waitFor(() => expect(document.body.textContent).toContain(step.value), { timeout: 10_000 });
+        const words = await alpha.runtime.runPromise(Effect.map(Letters, (letters) => letters.words(draftId)));
+        expect({ text: words.text, decisions: step.review.decisions, claims: step.review.claims }).toEqual({ text: step.stale ? rewritten : body, decisions: [], claims: [] });
+        if (step.stale) await fill("Message", ownerUpdate);
+        await press("Approve");
+      }
+      if (step.stale) {
+        await vi.waitFor(() => expect(document.body.textContent).toContain("That review expired"), { timeout: 10_000 });
+        expect({ decisions: step.review.decisions, claims: step.review.claims, receipts: step.review.receipts }).toEqual({ decisions: [], claims: [], receipts: [] });
+      } else {
+        await vi.waitFor(() => {
+          expect(step.review.claims, `The phone should claim ${step.label} from the completed reply`).toContain(step.review.proposal.id);
+          const control = document.querySelector<HTMLInputElement | HTMLTextAreaElement>(`[aria-label="${step.label}"]`);
+          expect(control?.value, `The phone should type in ${step.label} after claiming the screen step`).toBe(step.value);
+        }, { timeout: 10_000 });
+        await later(alpha, 150);
+        await vi.waitFor(() => expect(step.review.receipts).toEqual([expect.objectContaining({ outcome: "applied", operationId: step.review.proposal.id })]), { timeout: 10_000 });
+      }
       await vi.waitFor(async () => {
         const state = await chat.runPromise(Conversation.use((machine) => machine.get()));
         expect(state.turn.reply, `The reply completes after filling ${step.label}`).toBe("Complete");
@@ -243,7 +255,7 @@ describe("Ask Alpha inline email draft card", () => {
       }, { timeout: 10_000 });
     }
 
-    const { screen } = readTurnContext({ content: { metadata: world.ask.metadata.at(-1) } });
+    const { screen } = readTurnContext({ content: { metadata: world.ask.metadata.at(-2) } });
     expect({ view: screen?.view, subject: screen?.controls.find(({ label }) => label === "Subject")?.value,
       message: screen?.controls.find(({ label }) => label === "Message")?.value }).toEqual({ view: "inbox", subject: title, message: body });
     expect(world.inbox.changes).toEqual([]);

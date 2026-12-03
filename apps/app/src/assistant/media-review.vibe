@@ -35,7 +35,7 @@ import { ownerAt } from "../platform/index.vibe"
 import { Telephony, telephony as callTelephony } from "../platform/index.vibe"
 import { Talk, keepUpTo } from "./talk.vibe"
 import { navigateFilesForReply, opensAtOnce } from "./views.vibe"
-import { isScreenOperation, screenPlace, screenRunNow, screenSpotNow, screenWords } from "./screen-control.vibe"
+import { isScreenOperation, sameInboxScreenDraft, screenPlace, screenRunNow, screenSpotNow, screenWords, type InboxScreenDraft } from "./screen-control.vibe"
 
 /** Area-owned equipment and approved executors. The resident protocol never receives a media bridge handle. */
 export service MediaExecutors {
@@ -236,6 +236,7 @@ interface DeviceActionReply {
   readonly pageTicket: number
   readonly voicemail?: VoicemailTarget
   readonly sms?: MessageSmsRequest
+  readonly inboxDraft?: InboxScreenDraft
   readonly actionResults: readonly { readonly action: string; readonly data: unknown }[]
 }
 
@@ -465,6 +466,7 @@ export interface MediaCard {
   readonly asked?: true
   /** Where the screen control a press or fill card names stood as the card showed it. */
   readonly screen?: string
+  readonly inboxDraft?: InboxScreenDraft
 }
 
 /** The reply that offered a review card, and whether offering that one review was all the reply did. */
@@ -758,7 +760,7 @@ export service MediaReview {
   spokenFiles(session: Session, message: string, request: DirectFiles, actions: DeviceActionReply["actionResults"]): boolean!!
   spokenFilesFrom(session: Session, message: string, request: FilesContinuation, route: FilesRouteSteps, actions: DeviceActionReply["actionResults"]): boolean!!
   /** Opens at once, through the approvals path, the one page, keypad, conversation or new-contact form the reply to `message` offered as asked by the owner's message, while `current`. */
-  openAsked(session: Session, message: string, actions: DeviceActionReply["actionResults"], current: Effect.Effect<boolean>): boolean!!
+  openAsked(session: Session, message: string, actions: DeviceActionReply["actionResults"], current: Effect.Effect<boolean>, inboxDraft?: InboxScreenDraft): boolean!!
   /** Whether the reply proposed a text to send (sms_send) for the owner's review on this enrollment, read from the proposals it names. */
   proposedText(session: Session, actions: DeviceActionReply["actionResults"]): boolean!!
   messageTarget(): (MessageDraftTarget | undefined)!!
@@ -1111,7 +1113,7 @@ function filesActions(context: FilesReviewContext) {
 function askedOpens(context: AskedOpenContext): MediaReview.Shape["openAsked"] {
   const { preferences, lock, scopes, isLatest, enrollmentIsCurrent, proposals } = context
   const atOnce = Effect.map(preferences.get(), opensAtOnce)
-  return effect (opened: Session, message: string, results: DeviceActionReply["actionResults"], current: Effect.Effect<boolean>) => {
+  return effect (opened: Session, message: string, results: DeviceActionReply["actionResults"], current: Effect.Effect<boolean>, inboxDraft?: InboxScreenDraft) => {
     const actions = repliedDeviceActions(results)
     if (![...actions.values()].some((action) => action === "Direct") || !(try current)) return false
     const answer = try proposals(opened)
@@ -1133,7 +1135,8 @@ function askedOpens(context: AskedOpenContext): MediaReview.Shape["openAsked"] {
         if (exact === undefined || !mayRunDirectly(exact, "NoBinding", true)) return false
         const { id, digest } = offer
         const expiresAt = Date.parse(offer.expiresAt)
-        const active = effect { return isLatest(opened) && (try current) && (place === undefined || screenPlace() === place) && opensAtOnceAsAsked(exact.operation, try atOnce) && (try enrollmentIsCurrent(opened)) && (try Clock.currentTimeMillis) < expiresAt }
+        const sameDraft = () => exact.operation.type !== "screen_fill" || inboxDraft === undefined || sameInboxScreenDraft(inboxDraft, false)
+        const active = effect { return isLatest(opened) && (try current) && (place === undefined || screenPlace() === place) && sameDraft() && opensAtOnceAsAsked(exact.operation, try atOnce) && (try enrollmentIsCurrent(opened)) && (try Clock.currentTimeMillis) < expiresAt }
         if (!(try active)) return false
         scopes.set(id, { active })
         const done = (tryPromise(() => opened.execute.approve({ id, digest, expiresAt, operation: exact.operation }, {
@@ -1217,6 +1220,8 @@ function pendingProposals(context: PendingReviewContext): MediaReview.Shape["pen
       if (proposal.id === continued?.id || askedOpen(proposal, opened, message, actions, at, atOnce)) return undefined
       const spot = isScreenOperation(op) && screenRunNow(op, false) !== "ControlNotRun" ? screenSpotNow(op) : undefined
       if (isScreenOperation(op) && spot === undefined) return undefined
+      const inboxDraft = op.type === "screen_fill" ? reply.inboxDraft : undefined
+      if (inboxDraft !== undefined && !sameInboxScreenDraft(inboxDraft, true)) return undefined
       const readsContent = reviewedRead(op)
       const origin = readsContent ? exactReadOrigin(proposal, message, reply) : undefined
       if (readsContent && !acceptsRead(opened, op)) return undefined
@@ -1294,7 +1299,8 @@ function pendingProposals(context: PendingReviewContext): MediaReview.Shape["pen
         ...(notice === undefined ? {} : { notice }),
         ...(spoken === undefined && offer !== undefined ? { offeredBy: offer } : {}),
         ...(asked ? { asked: true } : {}),
-        ...(spot === undefined ? {} : { screen: spot }) }
+        ...(spot === undefined ? {} : { screen: spot }),
+        ...(inboxDraft === undefined ? {} : { inboxDraft }) }
       return { card, fromTerminal: request === undefined && origin === undefined }
     }, { concurrency: 4 })
     if (spoken !== undefined && (!(try enrollmentIsCurrent(opened)) || !isLatest(opened) ||
@@ -1743,8 +1749,9 @@ export const mediaReview = Layer.effect(MediaReview, effect {
         return (try sameReviewRequest(card, board.lastSentId))
           && (card.reviewRequest === undefined || (try reviewContext(card.revision, conversation)))
       }
-      effect function current(session: Session): boolean!! {
+      effect function current(session: Session, approving = false): boolean!! {
         return (try matches(session)) && (try enrollmentIsCurrent(session)) && (try matches(session))
+          && (!approving || card.inboxDraft === undefined || sameInboxScreenDraft(card.inboxDraft, true))
       }
       effect function completeRead(session: Session): (string | undefined)!! {
         if (card.read === undefined) return undefined
@@ -1776,7 +1783,7 @@ export const mediaReview = Layer.effect(MediaReview, effect {
         if (card.decision !== undefined || !board.snapshot().media.includes(card) || (approve && card.notice !== undefined)
           || (approve && namedReviewQuery(card.operation) !== undefined && card.phone?.tag !== "Exact")) return
         const held = try session()
-        const live = held !== undefined && (try current(held))
+        const live = held !== undefined && (try current(held, approve))
         if (!board.snapshot().media.includes(card)) return
         const deciding: MediaCard | undefined = spoken === undefined ? undefined : { ...card, decision: "Deciding" }
         if (deciding !== undefined) board.change({ media: board.snapshot().media.map((one) => one === card ? deciding : one) })
@@ -1826,7 +1833,7 @@ export const mediaReview = Layer.effect(MediaReview, effect {
           ? { id: card.voicemail.id, opening: card.voicemail.opening, witness: card.voicemail.witness, expiresAt: card.expiresAt } : undefined
         const approvedText = sendsReviewedText
           ? { digest: card.digest, expiresAt: card.expiresAt, ...(textAskTicket === 0 ? {} : { textAskTicket }) } : undefined
-        scopes.set(card.id, { active: current(held), ...(card.voicemail === undefined ? {} : { voicemail: card.voicemail }), reportFiles: (outcome) => { filesOutcome = outcome }, ...(card.operation.type === "sms_compose" ? { continueDraft: continueDraft(held) } : {}), ...(card.target === undefined ? {} : { target: card.target }), ...(card.files === undefined ? {} : { files: card.files }),
+        scopes.set(card.id, { active: current(held, true), ...(card.voicemail === undefined ? {} : { voicemail: card.voicemail }), reportFiles: (outcome) => { filesOutcome = outcome }, ...(card.operation.type === "sms_compose" ? { continueDraft: continueDraft(held) } : {}), ...(card.target === undefined ? {} : { target: card.target }), ...(card.files === undefined ? {} : { files: card.files }),
           ...(voicemailDeletion === undefined ? {} : { voicemailDeletion }),
           ...(approvedText === undefined ? {} : { approvedText }),
           ...(card.composeLine === undefined ? {} : { composeLine: card.composeLine }),
