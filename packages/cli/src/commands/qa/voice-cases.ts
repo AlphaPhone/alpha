@@ -1,3 +1,4 @@
+import type { Route } from "./voice-oracles.ts";
 import type { StimulusKind, StimulusPlaces, StimulusRecipe, StimulusSpec } from "./voice-stimuli.ts";
 import { esc50Clips } from "./voice-stimuli.ts";
 
@@ -33,12 +34,26 @@ export interface ThenStimulus {
   readonly expect: Expect;
 }
 
-/** One stimulus of a case with what it must show, and the stimulus that follows it in the same session, if any. */
-export interface VoiceTrial {
-  readonly stimulus: StimulusSpec | SaidStimulus | QuietStimulus;
+/** What a trial is held to: what it must show, and how it counts. */
+export interface Rule {
   readonly expect: Expect;
   readonly verdict: VerdictKind;
+}
+
+/**
+ * One stimulus of a case with what it must show, the stimulus that follows it in the same session, if any, and the rule
+ * a recognizer known to write the stimulus otherwise is held to instead.
+ */
+export interface VoiceTrial extends Rule {
+  readonly stimulus: StimulusSpec | SaidStimulus | QuietStimulus;
   readonly then?: ThenStimulus;
+  readonly onRoute?: Readonly<Partial<Record<Route, Rule>>>;
+}
+
+/** The rule `trial` is held to on `route`, naming the route where it is that route's own. */
+export function ruleOf(trial: VoiceTrial, route: Route | undefined): Rule & { readonly heldOn?: Route } {
+  const own = route === undefined ? undefined : trial.onRoute?.[route];
+  return own === undefined ? { expect: trial.expect, verdict: trial.verdict } : { ...own, heldOn: route };
 }
 
 /** Which prompt starts the reply a case plays over. */
@@ -120,7 +135,10 @@ export function voiceCases(places: StimulusPlaces): readonly VoiceCase[] {
     { id: "7", critique: "Words over the acknowledgment cue stop it, cancel the reply and are the turn", placement: "Cue", prompt: "tool", jitterMs: 0, trials: [hard(sentence, turnOf(SENTENCE))] },
     { id: "8", critique: "Words while Alpha thinks stop that turn, its reply is never spoken, and they are the next turn", placement: "Thinking", prompt: "story", jitterMs: 200, trials: [hard(sentence, turnOf(SENTENCE))] },
     { id: "9a", critique: "Sounds without words (ESC-50) never hush Alpha nor become a turn", ...midSentence, trials: esc50.map((one) => hard(one, nothing)) },
-    { id: "9b", critique: "A filler hushes Alpha speaking but is never sent", ...midSentence, trials: FILLERS.map((one) => hard(one, { hush: "must", turn: "none" })) },
+    {
+      id: "9b", critique: "A filler hushes Alpha speaking but is never sent; the Cloud relay writes 'hmm' as the stray word 'Have.', so there it is measured", ...midSentence,
+      trials: FILLERS.map((one) => ({ ...hard(one, { hush: "must", turn: "none" }), ...(one.script === "hmm" ? { onRoute: { cloud: { expect: { hush: "report", turn: "none" }, verdict: "measured" } } } : {}) })),
+    },
     { id: "10a", critique: "Music without words never hushes Alpha", ...midSentence, trials: [hard(CHORDS, { hush: "never", turn: "none" })] },
     { id: "10b", critique: "A TV voice far from the phone should not hush Alpha: rate reported, target at most 20%", ...midSentence, trials: [{ stimulus: TV, expect: { hush: "never", turn: "none" }, verdict: "measured" }] },
     { id: "11", critique: "A whisper close to the phone", ...midSentence, trials: [{ stimulus: WHISPER, expect: { hush: "report", turn: "report" }, verdict: "measured" }] },

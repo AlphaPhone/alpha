@@ -7,7 +7,7 @@ import { type Adb, adbFor, ALPHA_PACKAGE, isSerial, readySerials, versionCode, w
 import { openPage, type Page } from "./device-page.ts";
 import { endTalk } from "./device-talk.ts";
 import type { deviceFlags } from "./device.ts";
-import { type VoiceCase, voiceCases } from "./voice-cases.ts";
+import { ruleOf, type VoiceCase, voiceCases } from "./voice-cases.ts";
 import { phoneZone } from "./voice-dumpsys.ts";
 import { type HostAudio, type HostAudioState, takeHostAudio } from "./voice-host-audio.ts";
 import { record, text } from "./device-data.ts";
@@ -31,10 +31,11 @@ export const voiceFlags = {
 const GOAL = "In Talk, Alpha stops speaking only when the owner says recognised words over it; sounds without words, sound tags and Alpha's own echo never stop it nor become a turn; a far TV should not interrupt it.";
 const ASSISTANT_STREAMS = [3, 11] as const;
 
-/** One stimulus of one case across its reps, as the report counts it. */
+/** One stimulus of one case across its reps, as the report counts it, apart per recognizer where the case holds one to its own rule. */
 export interface VoiceGroup {
   readonly caseId: string;
   readonly stimulus: string;
+  readonly heldOn?: Route;
   readonly verdictKind: string;
   readonly outcome: "pass" | "fail" | "measured" | "invalid" | "unheard";
   readonly hushed: number;
@@ -67,6 +68,8 @@ export interface HeardClip {
   readonly interims: readonly string[];
   readonly finals: readonly string[];
   readonly sent: readonly string[];
+  /** Turns of one or two words that are neither the clip's words nor Alpha's echo, which Alpha was not speaking to make: the recognizer's own. */
+  readonly stray: readonly string[];
   /** Finals and turns that came once Alpha replied to the clip's turn, which the clip did not make. */
   readonly afterReply: { readonly finals: readonly string[]; readonly sent: readonly string[] };
   readonly wer: number | undefined;
@@ -163,14 +166,16 @@ function trialsOf(results: readonly TrialResult[]): readonly TrialResult[] {
 }
 
 function groupsOf(results: readonly TrialResult[]): readonly VoiceGroup[] {
-  const keys = [...new Set(results.map((one) => `${one.caseId}\u0000${one.stimulus}`))];
+  const keyOf = (one: TrialResult) => `${one.caseId}\u0000${one.stimulus}\u0000${one.heldOn ?? ""}`;
+  const keys = [...new Set(results.map(keyOf))];
   return keys.map((key) => {
-    const of = results.filter((one) => `${one.caseId}\u0000${one.stimulus}` === key);
+    const of = results.filter((one) => keyOf(one) === key);
     const first = of[0];
     const valid = of.filter((one) => one.verdict.outcome === "pass" || one.verdict.outcome === "fail");
     return {
       caseId: first?.caseId ?? "",
       stimulus: first?.stimulus ?? "",
+      ...(first?.heldOn === undefined ? {} : { heldOn: first.heldOn }),
       verdictKind: first?.verdictKind ?? "hard",
       outcome: first === undefined ? "invalid" : groupOutcome(first.verdictKind, first.expect, of.map((one) => one.verdict)),
       hushed: valid.filter((one) => one.observation?.hushAt !== undefined).length,
@@ -192,6 +197,7 @@ function heardClips(results: readonly TrialResult[]): readonly HeardClip[] {
       interims: seen?.interims ?? [],
       finals: seen?.finals.map((final) => final.text) ?? [],
       sent: seen?.sent ?? [],
+      stray: seen?.strayTurns ?? [],
       afterReply: seen?.afterReply ?? { finals: [], sent: [] },
       wer: one.script === undefined ? undefined : Math.round(wordErrorRate(heardText, one.script) * 100) / 100,
       finalAfterSoundMs: seen?.finals[0]?.afterSoundMs,
@@ -397,7 +403,7 @@ function written(report: VoiceQaReport, file: string): CommandResult<VoiceQaRepo
   const { groups, latency } = report;
   const lines = [
     `${String(report.cases.length)} trials on ${report.serial} (Alpha ${report.alphaVersion}, eliza ${report.elizaCommit.slice(0, 12) || "unknown"}, phone ${report.placement}, trials per speech route ${JSON.stringify(report.routes)}): ${String(groups.pass)} groups passed, ${String(groups.fail)} failed, ${String(groups.measured)} measured, ${String(groups.invalid)} invalid, ${String(groups.unheard)} unheard`,
-    ...groups.list.filter(blocks).map((one) => `  ${one.outcome} ${one.caseId} ${one.stimulus}: hushed ${String(one.hushed)} of ${String(one.valid)} graded, turns ${String(one.turns)}, unheard ${String(one.unheard)}`),
+    ...groups.list.filter(blocks).map((one) => `  ${one.outcome} ${one.caseId} ${one.stimulus}${one.heldOn === undefined ? "" : ` on ${one.heldOn}`}: hushed ${String(one.hushed)} of ${String(one.valid)} graded, turns ${String(one.turns)}, unheard ${String(one.unheard)}`),
     `hush latency: so-far p50 ${String(latency.soFar.p50 ?? "-")} p95 ${String(latency.soFar.p95 ?? "-")} ms (n ${String(latency.soFar.n)}); final p50 ${String(latency.final.p50 ?? "-")} p95 ${String(latency.final.p95 ?? "-")} ms (n ${String(latency.final.n)}); sound-only p50 ${String(latency.sound.p50 ?? "-")} ms (n ${String(latency.sound.n)})`,
     ...report.thresholds.map((one) => `  over threshold: ${one}`),
     `host audio set back: ${JSON.stringify(report.restored.host)} (was ${JSON.stringify(report.restored.hostBefore)}); phone volumes ${JSON.stringify(report.restored.phoneVolume)}`,
@@ -407,21 +413,28 @@ function written(report: VoiceQaReport, file: string): CommandResult<VoiceQaRepo
   return report.stopped === undefined && !groups.list.some(blocks) && report.thresholds.length === 0 ? { ok: true, data: report, lines } : { ok: false, message: lines.join("\n"), data: report };
 }
 
-/** Grades a run's recorded trials again with today's oracles, from its report.json and timeline.json, without the phone, into report.regraded.json beside them. */
+/**
+ * Grades a run's recorded trials again with today's oracles and case matrix, from its report.json and timeline.json,
+ * without the phone, into report.regraded.json beside them; a trial the matrix no longer holds keeps its recorded rule.
+ */
 function regrade(dir: string): CommandResult<VoiceQaReport> {
   const files = ["report.json", "timeline.json"].map((name) => path.join(dir, name));
   if (!files.every((file) => fs.existsSync(file))) return { ok: false, exitCode: 2, message: `--regrade needs a qa voice run directory holding report.json and timeline.json, not ${dir}.` };
   const [before, records] = files.map((file) => JSON.parse(fs.readFileSync(file, "utf8")) as unknown) as [VoiceQaReport, readonly VoiceRecord[]];
   const signals = signalsOf(records);
+  const matrix = voiceCases(stimulusPlaces());
   const results = before.cases.map((one): TrialResult => {
-    if (one.window === undefined) return { ...one, verdict: { ...one.verdict, always: false } };
-    const graded = { expect: one.expect, placement: one.placement, quiet: one.kind === "Quiet" };
+    const { heldOn: _was, ...recorded } = one;
+    if (one.window === undefined) return { ...recorded, verdict: { ...one.verdict, always: false } };
+    const trial = matrix.find((qa) => qa.id === one.caseId)?.trials.find((each) => each.stimulus.id === one.stimulus);
     const observation = { ...observe(signals, undefined, one.window, one.script), osPaused: one.observation?.osPaused };
-    const first = grade(observation, graded);
-    if (one.then === undefined) return { ...one, observation, verdict: first };
+    const rule: ReturnType<typeof ruleOf> = trial === undefined ? { expect: one.expect, verdict: one.verdictKind } : ruleOf(trial, observation.route);
+    const held = { expect: rule.expect, verdictKind: rule.verdict, ...(rule.heldOn === undefined ? {} : { heldOn: rule.heldOn }) };
+    const first = grade(observation, { expect: rule.expect, placement: one.placement, quiet: one.kind === "Quiet", host: one.heard });
+    if (one.then === undefined) return { ...recorded, ...held, observation, verdict: first };
     const thenSeen = observe(signals, undefined, one.then.window, one.then.script);
-    const thenVerdict = grade(thenSeen, { ...graded, placement: "MidSentence" });
-    return { ...one, observation, then: { ...one.then, observation: thenSeen, verdict: thenVerdict }, verdict: gradePair(first, thenVerdict, thenSeen, { first: one.script ?? "", second: one.then.script ?? "" }, !talkEndedBetween(signals, one.window.onsetMs, one.then.window.onsetMs)) };
+    const thenVerdict = grade(thenSeen, { expect: trial?.then?.expect ?? one.expect, placement: "MidSentence", quiet: false, host: one.then.heard });
+    return { ...recorded, ...held, observation, then: { ...one.then, observation: thenSeen, verdict: thenVerdict }, verdict: gradePair(first, thenVerdict, thenSeen, { first: one.script ?? "", second: one.then.script ?? "" }, !talkEndedBetween(signals, one.window.onsetMs, one.then.window.onsetMs)) };
   });
   return written(reportOf({ serial: before.serial, alphaVersion: before.alphaVersion, elizaCommit: before.elizaCommit ?? "", placement: before.placement ?? "unstated", outDir: dir, seed: before.seed, clockOffsetMs: before.clockOffsetMs, stopped: before.stopped, restored: before.restored }, results, records), "report.regraded.json");
 }

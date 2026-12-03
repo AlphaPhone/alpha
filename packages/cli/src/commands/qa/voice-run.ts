@@ -5,10 +5,10 @@ import { type Adb, ALPHA_PACKAGE, versionCode } from "./device-adb.ts";
 import type { Page } from "./device-page.ts";
 import { endTalk, startTalk, type Talker } from "./device-talk.ts";
 import type { Expect, Placement, PromptKind, ThenStimulus, VerdictKind, VoiceCase, VoiceTrial } from "./voice-cases.ts";
-import { PROMPTS } from "./voice-cases.ts";
+import { PROMPTS, ruleOf } from "./voice-cases.ts";
 import { type PhoneZone, readPlayback } from "./voice-dumpsys.ts";
 import { type HeardOnHost, heardOnHost, type HostAudio } from "./voice-host-audio.ts";
-import { grade, gradePair, type Observation, observe, phaseFor, type Signal, signalsOf, talkEndedBetween, type TrialWindow, type Verdict } from "./voice-oracles.ts";
+import { grade, gradePair, type Observation, observe, phaseFor, type Route, type Signal, signalsOf, talkEndedBetween, type TrialWindow, type Verdict } from "./voice-oracles.ts";
 import type { VoiceRecord, VoiceRecorder } from "./voice-recorder.ts";
 import { makeStimulus, type Stimulus, type StimulusPlaces } from "./voice-stimuli.ts";
 
@@ -42,6 +42,8 @@ export interface TrialResult {
   readonly placement: Placement;
   readonly expect: Expect;
   readonly verdictKind: VerdictKind;
+  /** The recognizer whose own rule graded this trial, where the case holds that recognizer to another rule than the rest. */
+  readonly heldOn?: Route;
   readonly script?: string;
   readonly window: TrialWindow | undefined;
   readonly heard: HeardOnHost | undefined;
@@ -265,12 +267,12 @@ export async function runTrial(session: VoiceSession, qa: VoiceCase, trial: Voic
   const os = await readPlayback(session.adb, session.zone).catch(() => undefined);
   const seen = signals(session);
   const observation = observe(seen, os, window, script);
-  const graded = (expect: Expect) => ({ expect, placement: qa.placement, quiet: stimulus === undefined });
-  const firstVerdict = grade(observation, graded(trial.expect));
+  const rule = ruleOf(trial, observation.route);
+  const firstVerdict = grade(observation, { expect: rule.expect, placement: qa.placement, quiet: stimulus === undefined, host: placed.heard });
   const second = trial.then === undefined || then === undefined ? undefined : (() => {
     const thenWindow: TrialWindow = { fromMs: then.anchoredAt, onsetMs: then.placed.onsetMs, wordsAtMs: then.placed.wordsAtMs, soundMs: then.stimulus.soundMs, untilMs: then.untilMs };
     const thenSeen = observe(seen, os, thenWindow, then.stimulus.script);
-    return { stimulus: then.stimulus.id, ...(then.stimulus.script === undefined ? {} : { script: then.stimulus.script }), window: thenWindow, heard: then.placed.heard, observation: thenSeen, verdict: grade(thenSeen, { ...graded(trial.then.expect), placement: "MidSentence" }) };
+    return { stimulus: then.stimulus.id, ...(then.stimulus.script === undefined ? {} : { script: then.stimulus.script }), window: thenWindow, heard: then.placed.heard, observation: thenSeen, verdict: grade(thenSeen, { expect: trial.then.expect, placement: "MidSentence", quiet: false, host: then.placed.heard }) };
   })();
   const verdict = trial.then === undefined ? firstVerdict
     : second === undefined ? { outcome: "fail" as const, reasons: [...firstVerdict.reasons.map((one) => `first words: ${one}`), "the first words' turn or the reply to it never came, so the second words were not played"], always: firstVerdict.always }
@@ -280,5 +282,5 @@ export async function runTrial(session: VoiceSession, qa: VoiceCase, trial: Voic
   if (!phaseFor(qa.placement).includes("Speaking") || anySent) {
     if (phaseNow(session.recorder) !== "Listening" || anySent) await restartTalk(session);
   }
-  return { ...base, ...(script === undefined ? {} : { script }), window, heard: placed.heard, observation, verdict, ...(second === undefined ? {} : { then: second }) };
+  return { ...base, expect: rule.expect, verdictKind: rule.verdict, ...(rule.heldOn === undefined ? {} : { heldOn: rule.heldOn }), ...(script === undefined ? {} : { script }), window, heard: placed.heard, observation, verdict, ...(second === undefined ? {} : { then: second }) };
 }

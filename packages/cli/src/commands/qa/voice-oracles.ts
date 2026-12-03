@@ -1,6 +1,7 @@
 import { count, list, record, text } from "./device-data.ts";
 import type { Expect, Placement, VerdictKind } from "./voice-cases.ts";
 import type { OsPlayback } from "./voice-dumpsys.ts";
+import type { HeardOnHost } from "./voice-host-audio.ts";
 import type { VoiceRecord } from "./voice-recorder.ts";
 
 /**
@@ -198,8 +199,8 @@ export interface Observation {
   readonly speakingMs: number;
   readonly bargeIns: number;
   readonly speechStarts: number;
-  /** The loudest level while the stimulus sounded over the median level of the 3 s before it, in dB. */
-  readonly levelRiseDb: number | undefined;
+  /** Voice detector speech starts whose edge fell while the stimulus sounded, or within 500 ms of its end; Alpha's residual echo starts one about every two minutes it speaks. */
+  readonly edgesInSound: number;
   /** Words heard so far, each once; an empty or tag-only interim is no words and is only counted. */
   readonly interims: readonly string[];
   readonly noWordInterims: number;
@@ -207,6 +208,8 @@ export interface Observation {
   readonly sent: readonly string[];
   readonly afterReply: AfterReply;
   readonly echoTurn: boolean;
+  /** Turns of one or two words that are neither the stimulus's words nor Alpha's echo: what a recognizer wrote for a sound. */
+  readonly strayTurns: readonly string[];
   readonly tagTurn: boolean;
   readonly aborted: boolean;
   /** Sentences Alpha handed to speech after it was hushed or its turn aborted, before the next turn was sent. */
@@ -241,8 +244,9 @@ export function phaseMs(signals: readonly Signal[], wanted: string, fromMs: numb
 
 const ONSET_SLACK_MS = 150;
 const OS_SLACK_MS = 1000;
-const BEFORE_MS = 3000;
-const median = (values: readonly number[]) => [...values].sort((one, other) => one - other)[Math.floor(values.length / 2)];
+const EDGE_TAIL_MS = 500;
+/** How long after Alpha stops speaking its words can still come back as a final: the playback tail and a recognizer's final lag. */
+const ECHO_TAIL_MS = 2600;
 
 /** What `signals` and the OS audio log show of the trial in `window` that played `script`. */
 export function observe(signals: readonly Signal[], os: readonly OsPlayback[] | undefined, window: TrialWindow, script?: string): Observation {
@@ -262,18 +266,17 @@ export function observe(signals: readonly Signal[], os: readonly OsPlayback[] | 
   const sent = sentAll.filter((one) => one.at < cutoff).map((one) => one.text);
   const later = sentAll.filter((one) => one.at >= cutoff).map((one) => one.text);
   const lastSentBefore = signals.findLast((one) => one.kind === "sent" && one.at < window.onsetMs)?.at ?? window.fromMs;
-  const replySaid = of("say", lastSentBefore, firstSent?.at ?? window.untilMs).map((one) => one.text);
-  const speaking = of("say", lastSentBefore, window.onsetMs).slice(-2).map((one) => one.text);
+  const alphaAudible = phaseMs(signals, "Speaking", window.onsetMs - ECHO_TAIL_MS, soundEnd) > 0;
+  const replySaid = alphaAudible ? of("say", lastSentBefore, firstSent?.at ?? window.untilMs).map((one) => one.text) : [];
+  const speaking = alphaAudible ? of("say", lastSentBefore, window.onsetMs).slice(-2).map((one) => one.text) : [];
   const reply = of("say", cutoff, window.untilMs).map((one) => one.text);
   const ownWords = (one: string) => script !== undefined && wordErrorRate(one, script) <= WER_LIMIT;
   const ends = of("audioEnd", from, cutoff).filter((one) => !one.interrupted);
   const starts = of("audioStart", from, cutoff).map((one) => one.at);
   const gaps = ends.flatMap((end) => starts.filter((at) => at >= end.at).slice(0, 1).map((at) => at - end.at));
-  const levelsIn = (one: number, other: number) => of("level", one, other).map((level) => level.dbfs);
-  const during = levelsIn(window.onsetMs, soundEnd + 300);
-  const before = levelsIn(window.onsetMs - BEFORE_MS, window.onsetMs - 1);
+  const during = of("level", window.onsetMs, soundEnd + 300).map((level) => level.dbfs);
   const peak = during.length === 0 ? undefined : Math.max(...during);
-  const quietBefore = median(before);
+  const echoOfSent = (one: string) => !ownWords(one) && isEcho(one, replySaid, speaking);
   const interimsBefore = hush === undefined ? [] : of("interim", from, hush.at).filter((one) => hasWords(one.text));
   const finalsBefore = hush === undefined ? [] : of("final", from, hush.at).filter((one) => hasWords(one.text));
   const cancelAt = Math.min(hush?.at ?? Infinity, of("abort", from, cutoff)[0]?.at ?? Infinity);
@@ -296,13 +299,14 @@ export function observe(signals: readonly Signal[], os: readonly OsPlayback[] | 
     speakingMs: phaseMs(signals, "Speaking", window.onsetMs, soundEnd),
     bargeIns: of("bargeIn", from, cutoff).length,
     speechStarts: of("speechStart", from, cutoff).length,
-    levelRiseDb: peak === undefined || quietBefore === undefined ? undefined : peak - quietBefore,
+    edgesInSound: of("speechStart", from, cutoff).filter((one) => one.edgeAt >= from && one.edgeAt <= soundEnd + EDGE_TAIL_MS).length,
     interims: [...new Set(of("interim", from, cutoff).map((one) => one.text).filter(hasWords))],
     noWordInterims: of("interim", from, cutoff).filter((one) => !hasWords(one.text)).length,
     finals: finals.filter((one) => one.at < cutoff).map((one) => ({ text: one.text, afterSoundMs: one.at - soundEnd, fromSpeechEndMs: one.fromSpeechEndMs })),
     sent,
     afterReply: { finals: finals.filter((one) => one.at >= cutoff).map((one) => one.text), sent: later },
-    echoTurn: sent.some((one) => !ownWords(one) && isEcho(one, replySaid, speaking)) || later.some((one) => isEcho(one, reply, reply.slice(0, 2))),
+    echoTurn: sent.some(echoOfSent) || later.some((one) => isEcho(one, reply, reply.slice(0, 2))),
+    strayTurns: sent.filter((one) => hasWords(one) && spokenWords(one).length < ECHO_RUN && !ownWords(one) && !echoOfSent(one)),
     tagTurn: sentAll.some((one) => one.text.trim() !== "" && spokenWords(one.text).length === 0),
     aborted: of("abort", from, cutoff).length > 0,
     saidAfterHush: Number.isFinite(cancelAt) ? signals.filter((one) => one.kind === "say" && one.at > cancelAt && one.at < sentAfterCancel).length : 0,
@@ -331,7 +335,9 @@ export function phaseFor(placement: Placement): readonly string[] {
 
 /**
  * How one trial fared: `invalid` when the stimulus missed its placement, Alpha was hushed before it, its capture failed
- * or Alpha's reply ended under it, and `unheard` when a sound Alpha must not stop for never reached the phone's capture.
+ * or Alpha's reply ended under it, and `unheard` when nothing shows a sound Alpha must not stop for reached the phone: no
+ * speech start while it sounded, and no clear match of it on this machine's microphone. A level rise is no sign of it, since
+ * Alpha's own residual echo rises 30 dB and more over its pauses.
  * `always` marks a failure no verdict kind excuses: Alpha's own words or a sound tag sent as a turn.
  */
 export interface Verdict {
@@ -340,16 +346,21 @@ export interface Verdict {
   readonly always: boolean;
 }
 
-/** What a trial is graded against: what it must show, where its stimulus was placed, and whether anything was played. */
+/** What a trial is graded against: what it must show, where its stimulus was placed, whether anything was played, and what this machine's microphone heard of it. */
 export interface Graded {
   readonly expect: Expect;
   readonly placement: Placement;
   readonly quiet: boolean;
+  readonly host: HeardOnHost | undefined;
 }
 
 const WER_LIMIT = 0.25;
 const COVERED = 0.9;
-const HEARD_RISE_DB = 10;
+const HOST_SCORE = 0.5;
+const HOST_DELAY_MS = 200;
+
+/** Whether this machine's microphone found the stimulus in the room as it played: its envelope matched clearly, at a delay a speaker gives. */
+const playedIntoRoom = (host: HeardOnHost | undefined) => host !== undefined && host.score >= HOST_SCORE && host.delayMs !== undefined && Math.abs(host.delayMs) <= HOST_DELAY_MS;
 
 /** Grades `seen` against what `trial` must show; echo and noise-tag turns always fail. */
 export function grade(seen: Observation, trial: Graded): Verdict {
@@ -381,13 +392,13 @@ export function grade(seen: Observation, trial: Graded): Verdict {
       ? [`the turn ${JSON.stringify(sent)} is not ${JSON.stringify(expect.turnText ?? "")} (WER ${wordErrorRate(sent, expect.turnText ?? "").toFixed(2)})`] : []),
     ...always,
   ];
-  const failedFirst = seen.errorAt !== undefined && (seen.hushAt === undefined || seen.errorAt <= seen.hushAt);
+  const failedFirst = seen.errorAt !== undefined && seen.errorAt <= Math.min(seen.hushAt ?? Infinity, overAlpha ? seen.soundMs : Infinity);
   const failedCapture = failedFirst && expect.noCaptureError !== true ? `the capture failed under the stimulus (${seen.errors.join(", ")})` : undefined;
   if (reasons.length > 0) return always.length === 0 && failedCapture !== undefined ? { outcome: "invalid", reasons: [failedCapture, ...reasons], always: false } : { outcome: "fail", reasons, always: always.length > 0 };
   if (overAlpha && failedCapture !== undefined) return invalid(failedCapture);
   if (overAlpha && seen.speakingMs < COVERED * seen.soundMs) return invalid(`Alpha spoke only ${String(seen.speakingMs)} ms while the stimulus sounded`);
-  if (overAlpha && !trial.quiet && seen.speechStarts === 0 && (seen.levelRiseDb ?? 0) < HEARD_RISE_DB) {
-    return { outcome: "unheard", reasons: [`the phone's capture never heard the stimulus: no speech start, level ${seen.levelRiseDb === undefined ? "unreported" : `${String(seen.levelRiseDb)} dB over the 3 s before`}`], always: false };
+  if (overAlpha && !trial.quiet && seen.edgesInSound === 0 && !playedIntoRoom(trial.host)) {
+    return { outcome: "unheard", reasons: [`nothing shows the stimulus reached the phone: no speech start while it sounded, and this machine's microphone ${trial.host === undefined ? "recorded nothing" : `matched it at ${String(trial.host.score)}`}`], always: false };
   }
   return { outcome: "pass", reasons: [], always: false };
 }

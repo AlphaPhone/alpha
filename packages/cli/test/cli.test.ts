@@ -10,10 +10,11 @@ import { generateLocalTlsCerts, startLocalOtaServer } from "../src/commands/ota/
 import { verifyPixelLauncher } from "../src/commands/pixel-release.ts";
 import { bundleParts } from "../src/commands/pixel-bundle.ts";
 import { pixelReleaseMapping, pixelReleaseMappingSha256 } from "../src/commands/pixel-release-mapping.ts";
-import type { Expect, Placement } from "../src/commands/qa/voice-cases.ts";
+import { type Expect, type Placement, ruleOf, voiceCases } from "../src/commands/qa/voice-cases.ts";
 import { playbackOf } from "../src/commands/qa/voice-dumpsys.ts";
 import { grade, gradePair, groupOutcome, groupPasses, isEcho, observe, quietRates, signalsOf, wordErrorRate } from "../src/commands/qa/voice-oracles.ts";
 import type { VoiceRecord } from "../src/commands/qa/voice-recorder.ts";
+import { stimulusPlaces } from "../src/commands/qa/voice-stimuli.ts";
 import {
   REQUIRED_CORE_COMPONENTS,
   WALKTHROUGH_VIEWS,
@@ -1579,7 +1580,8 @@ describe('qa voice grades what Alpha did with each sound (spec/app/voice/index.m
   const window = { fromMs: at - 4000, onsetMs: at, wordsAtMs: at, soundMs: 1500, untilMs: at + 12_000 };
   const never = { hush: "never", turn: "none" } as const;
   const words = { hush: "must", turn: "text", turnText: "wait what time is it" } as const;
-  const over = (expect: Expect, placement: Placement = "MidSentence") => ({ expect, placement, quiet: false });
+  const inRoom = { delayMs: 50, score: 0.8, peakDbfs: -27 } as const;
+  const over = (expect: Expect, placement: Placement = "MidSentence") => ({ expect, placement, quiet: false, host: inRoom });
   const post = (ms: number, said: string) => call(ms, "ElizaAgent", "request", { path: "/api/conversations/c1/messages", method: "POST", text: said });
   const passed = { outcome: "pass", reasons: [], always: false } as const;
 
@@ -1602,7 +1604,7 @@ describe('qa voice grades what Alpha did with each sound (spec/app/voice/index.m
       cueDropped.alphaStops, grade(cueDropped, over(never)).outcome,
       grade(seen([cloud(600, "error", { code: "unavailable" }), phase(700, "Listening")]), over(never)).outcome,
       grade(seen([phase(700, "Stopping"), call(710, "AlphaVoiceCloud", "stopPlayback"), phase(800, "Off")]), over(never)).reasons,
-      grade(observe(signalsOf(speaking), undefined, window), over(never)).outcome,
+      grade(observe(signalsOf(speaking), undefined, window), { ...over(never), host: undefined }).outcome,
       observe(signalsOf(speaking), undefined, window).playbackGapMaxMs,
     ]).toEqual([1, "pass", "invalid", ["Talk ended while the stimulus sounded"], "unheard", undefined]);
     const coughThenWait = observe(signalsOf([...speaking, cloud(250, "speech-start"), phase(280, "Listening"), call(290, "AlphaVoiceCloud", "stopPlayback"), cloud(2600, "speech-end", { text: "Wait." }), post(3000, "Wait.")]), undefined, { ...window, wordsAtMs: at + 1200 }, "wait");
@@ -1617,6 +1619,42 @@ describe('qa voice grades what Alpha did with each sound (spec/app/voice/index.m
     expect([afterTranscribing.hushAt, afterTranscribing.alphaStops]).toEqual([undefined, 1]);
     const thinking = observe(signalsOf([phase(-500, "Thinking"), call(2000, "ElizaAgent", "request", { path: "/api/turns/r1/abort", method: "POST" }), post(3000, "Actually, tell me about the moon instead.")]), undefined, window);
     expect(grade(thinking, over({ hush: "must", turn: "text", turnText: "actually tell me about the moon instead" }, "Thinking"))).toEqual(passed);
+  });
+
+  test("a never-hush stimulus is heard only by a speech start while it sounded or a clear match on this machine's microphone, never by Alpha's echo raising the level", () => {
+    const echoRise = [cloud(-2000, "level", { peak: 0.0001 }), cloud(-1000, "level", { peak: 0.0001 }), cloud(400, "level", { peak: 0.1 }), cloud(6000, "speech-start")];
+    const seen = (more: readonly VoiceRecord[] = []) => observe(signalsOf([...speaking, ...echoRise, ...more]), undefined, window);
+    const outcome = (host?: typeof inRoom | { readonly delayMs: number | undefined; readonly score: number; readonly peakDbfs: number }, more: readonly VoiceRecord[] = []) => grade(seen(more), { ...over(never), host }).outcome;
+    expect([
+      seen().edgesInSound,
+      outcome(undefined),
+      outcome({ delayMs: undefined, score: 0.45, peakDbfs: -30 }),
+      outcome({ delayMs: 1500, score: 0.9, peakDbfs: -30 }),
+      outcome(inRoom),
+      outcome(undefined, [cloud(500, "speech-start")]),
+    ]).toEqual([0, "unheard", "unheard", "unheard", "pass", "pass"]);
+  });
+
+  test("a capture error makes a never-hush trial invalid only while the stimulus sounded, and Alpha's words are echo only while Alpha could be heard", () => {
+    const silence = { ...window, soundMs: 30_000, untilMs: at + 36_000 };
+    const fallback = [cloud(30_494, "error", { code: "unavailable" }), phase(30_516, "Off")];
+    expect([
+      grade(observe(signalsOf([...speaking, ...fallback]), undefined, silence), { expect: never, placement: "Reply", quiet: true, host: undefined }),
+      grade(observe(signalsOf([...speaking, cloud(2000, "error", { code: "unavailable" }), phase(2020, "Off")]), undefined, window), over(never)).outcome,
+      grade(observe(signalsOf([...speaking, cloud(20_000, "error", { code: "unavailable" }), phase(20_020, "Off")]), undefined, silence), { expect: never, placement: "Reply", quiet: true, host: undefined }).outcome,
+    ]).toEqual([passed, "pass", "invalid"]);
+    const listening = (endedMs: number) => observe(signalsOf([phase(-3900, "Speaking"), call(-3890, "ElizaCloudSpeech", "speakCloudSpeech", { text: "Oh, the sea was calm that night." }), phase(endedMs, "Listening"), post(3000, "Oh.")]), undefined, window);
+    expect([listening(-3000), listening(-1000)].map((one) => [one.echoTurn, one.strayTurns])).toEqual([[false, ["Oh."]], [true, []]]);
+  });
+
+  test("the Cloud relay's 'Have.' for 'hmm' is measured there, while a filler stays a must-hush on the phone's own recognizer", () => {
+    const fillers = voiceCases(stimulusPlaces("/nowhere")).find((one) => one.id === "9b")?.trials ?? [];
+    const [um, hmm] = [fillers.find((one) => one.stimulus.id === "filler-um"), fillers.find((one) => one.stimulus.id === "filler-hmm")];
+    expect([hmm && ruleOf(hmm, "cloud"), hmm && ruleOf(hmm, "phone"), um && ruleOf(um, "cloud")]).toEqual([
+      { expect: { hush: "report", turn: "none" }, verdict: "measured", heldOn: "cloud" },
+      { expect: { hush: "must", turn: "none" }, verdict: "hard" },
+      { expect: { hush: "must", turn: "none" }, verdict: "hard" },
+    ]);
   });
 
   test("two words in one session pass only with no late final of the first after the second", () => {
