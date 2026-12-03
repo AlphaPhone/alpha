@@ -714,7 +714,7 @@ export function Inbox({ runtime, alpha }: InboxProps & { alpha: Alpha }) {
           onFocusCapture={() => { lastPaneRef.current = "reader"; }} className="min-h-0 min-w-0 flex-1">
           <Opened runtime={runtime} list={state} onRefresh={refresh} onBegin={onBegin} />
         </div> : null}
-        {composingNow ? <div data-alpha-subview="inbox-composing" className="min-h-0 min-w-0 flex-1"><Compose runtime={runtime} list={state} /></div> : null}
+        {composingNow ? <Compose runtime={runtime} list={state} /> : null}
       </div>
       <InboxDiscardDialog open={selectingDrafts && shelf.reviewing}
         drafts={shelf.picks.map(({ draft }) => ({ id: draft, subject: localLetters.words(draft).subject || "(No subject)" }))}

@@ -444,6 +444,13 @@ function consentOf(account: GmailAccount) {
   return { read, send: read && has("google.gmail.send"), modify: read && (has("google.gmail.manage") || has("google.gmail.mailbox")) }
 }
 
+/** Whether Android explicitly refused the request as offline before it left the phone. */
+export function confirmedOffline(failed: unknown): boolean {
+  const cause = failed instanceof Asked ? failed.cause : failed
+  return cause instanceof CloudError && cause.failure.tag === "CloudNetwork"
+    && cause.cause instanceof TypeError && cause.cause.message === "the phone has no network"
+}
+
 /** The failure of a read, as the list tells it: offline, access withdrawn, a phone that needs one more sign-in for its mail lease, or Gmail not reached for another reason. */
 export function failureOf(failed: unknown): Failure {
   const cause = failed instanceof Asked ? failed.cause : failed

@@ -10,6 +10,8 @@ import { Machine as Screen, type Maps as ScreenState } from "../gen/app__maps.ef
 import { Machine as Credits } from "../gen/app__maps__credits.effect.vibe";
 import { Machine as Shell } from "../gen/app__shell.effect.vibe";
 import { Machine as Canvas } from "../gen/app__shell__keyboard.effect.vibe";
+import { Machine as Layers } from "../gen/app__shell__layers.effect.vibe";
+import { listed as layerListed } from "../gen/app__shell__layers.ts";
 import assistant from "../src/assistant/index.tsx";
 import { Atlas } from "../src/maps/atlas.vibe";
 import { mapsSelected, readSelected } from "../src/maps/agent.vibe";
@@ -1110,6 +1112,57 @@ describe("Maps in a browser", () => {
     expect(await asks({ kind: "stop" })).toEqual({ failed: { code: "MAPS_DEVICE_UNAVAILABLE", message: "No guidance is running to stop." } });
   });
 
+  it('Proposes a route from Home on cold Maps start and after permission is granted without prompting Android (spec/app/maps/index.md, "Story: Let the agent help with Maps")', async () => {
+    const start = { latitude: 43.7300, longitude: 7.4200 };
+    const cafe = { provider: "eliza-cloud", providerPlaceId: harbour.id, name: harbour.name, coordinates: harbour.coordinate, categories: [] };
+    const askFrom = async (runtime: ReturnType<typeof maps.runtime>, operation: Parameters<typeof navigated>[0]) => {
+      let answer: unknown;
+      await drawn(async () => { answer = await runtime.runPromise(navigated(operation)); });
+      return answer;
+    };
+
+    // spec/app/maps/index.md, "The agent may propose a route to a place from coordinates, another place or the phone, which is put to the owner when it arrives": cold start from Home observes already-granted location before proposing the route
+    const coldWorld = { ...scene(), phone: true };
+    coldWorld.maps.allowed = "granted";
+    coldWorld.maps.precision = "precise";
+    coldWorld.maps.routes = [cloudRoute("fast", start, harbour.coordinate, 400, 3)];
+    const cold = await open(coldWorld, only("home", "view:Maps"));
+    const coldRuntime = maps.runtime(cold.alpha);
+    expect(await askFrom(coldRuntime, { kind: "start", request: { destination: cafe, travelMode: "drive" } })).toEqual({
+      status: { state: "awaiting-confirmation", placeName: "Harbour Cafe", travelMode: "drive" },
+    });
+    await until(cold.alpha, coldRuntime, Screen, (s) => s.trip.route !== 0 && s.question === "StartTrip" && s.trip.guidance === "Stopped");
+    expect((await coldRuntime.runPromise(Effect.flatMap(Screen, (screen) => screen.get()))).link.location).toEqual({ grant: "Granted", asked: false });
+    expect(coldWorld.maps.asked.at(-1)?.body).toMatchObject({ from: start, to: harbour.coordinate, mode: "drive" });
+    await cold.close();
+
+    // spec/app/maps/index.md, "What Android reports about location is taken at once; guidance without it ends": re-entering Maps from Home after Android grants location observes it without prompting
+    const laterWorld = { ...scene(), phone: true };
+    laterWorld.maps.allowed = "denied";
+    laterWorld.maps.routes = [cloudRoute("fast", start, harbour.coordinate, 400, 3)];
+    const reopened = await openMaps(laterWorld);
+    await hardware("home");
+    await until(reopened.alpha, reopened.alpha.runtime, Shell, (s) => s.trail.at(-1) !== "Maps");
+    laterWorld.maps.allowed = "granted";
+    laterWorld.maps.precision = "precise";
+    expect(await askFrom(reopened.runtime, { kind: "start", request: { destination: cafe, travelMode: "drive" } })).toEqual({
+      status: { state: "awaiting-confirmation", placeName: "Harbour Cafe", travelMode: "drive" },
+    });
+    await until(reopened.alpha, reopened.runtime, Screen, (s) => s.trip.route !== 0 && s.question === "StartTrip" && s.trip.guidance === "Stopped");
+    expect((await reopened.runtime.runPromise(Effect.flatMap(Screen, (screen) => screen.get()))).link.location.asked).toBe(false);
+    await reopened.close();
+
+    const promptWorld = { ...scene(), phone: true };
+    promptWorld.maps.allowed = "prompt";
+    const unasked = await open(promptWorld, only("home", "view:Maps"));
+    const unaskedRuntime = maps.runtime(unasked.alpha);
+    expect(await askFrom(unaskedRuntime, { kind: "start", request: { destination: cafe, travelMode: "drive" } })).toEqual({
+      status: { state: "awaiting-location", placeName: "Harbour Cafe" },
+    });
+    expect((await unaskedRuntime.runPromise(Effect.flatMap(Screen, (screen) => screen.get()))).link.location).toEqual({ grant: "Unasked", asked: false });
+    await unasked.close();
+  });
+
   it("A Calendar event hands Maps its place's words, and Back goes back to the event (spec/app/maps/index.md, \"Story: Come from a Calendar event\")", async () => {
     const world = scene();
     localStorage.setItem("alpha.maps.saved-places.v1", JSON.stringify({ version: 1, items: [
@@ -1190,6 +1243,18 @@ describe("Maps in a browser", () => {
     await until(alpha, runtime, Screen, (s) => s.link.provider !== 0 && s.link.basemap === "Cloud");
     const limited = await runtime.runPromise(Effect.flatMap(Screen, (screen) => screen.get()));
     expect([limited.link.held, limited.link.google, world.maps.tiles.length - probes]).toEqual([0, true, 1]);
+
+    // spec/app/maps/connection.md, "A tile is kept only in memory, only as long as Cloud's answer to it allows, and is forgotten with the account": a tile is asked once while its max-age lasts and again after it, and a tile with no max-age every time
+    const draw = (y: number) => runtime.runPromise(tile(5, 9, y, new AbortController().signal));
+    const asked = world.maps.tiles.length;
+    await draw(11);
+    await draw(11);
+    await later(alpha, 61_000);
+    await draw(11);
+    world.maps.tileMaxAge = 0;
+    await draw(12);
+    await draw(12);
+    expect(world.maps.tiles.slice(asked)).toEqual(["5/9/11", "5/9/11", "5/9/12", "5/9/12"]);
   });
 
   it(`Falls back to AlphaNetworkLocation after 4 seconds indoors and offsets the search bar by the safe top inset (spec/app/maps/connection.md, "Story: Use my location")`, async () => {
@@ -1244,5 +1309,27 @@ describe("Maps in a browser", () => {
     await press("Pharmacy");
     await until(alpha, runtime, Screen, (s) => s.search.status === "Loaded");
     expect((world.maps.asked.at(-1)?.body as { query?: string } | undefined)?.query).toBe("pharmacy");
+  });
+
+  it(`Offers a Sign in action in the signed-out status pill and spaces attribution cleanly beside Recenter (spec/app/maps/connection.md, "Story: Serve Maps through my cloud account"; spec/app/maps/credits.md, "Story: See the map for what I am looking at")`, async () => {
+    const world = { ...scene(), phone: true };
+    world.signedIn = false;
+    const { alpha } = await openMaps(world, (s) => s.link.known && s.link.account === 0);
+
+    const statusCard = document.querySelector<HTMLElement>("[role=status][aria-label='Maps status']");
+    expect(statusCard?.textContent).toContain("Sign in required");
+    expect(statusCard?.className).toContain("shadow-float");
+    expect(button("Sign in")).toBeDefined();
+
+    const creditLink = [...document.querySelectorAll<HTMLAnchorElement>("section[aria-label=Maps] a")].find((link) => link.textContent === "OpenFreeMap");
+    const creditPill = creditLink?.closest("span");
+    const creditRow = creditPill?.parentElement;
+    expect(creditPill?.textContent).toContain("OpenMapTiles");
+    expect(creditPill?.textContent).toContain("OpenStreetMap");
+    expect(creditPill?.className).toContain("[&_a]:no-underline");
+    expect(creditRow?.className).toContain("right-21");
+
+    await press("Sign in");
+    await until(alpha, alpha.runtime, Layers, (state) => layerListed(state, "account"));
   });
 });

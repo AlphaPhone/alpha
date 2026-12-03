@@ -48,6 +48,14 @@ export interface PageState {
   readonly turn: PageTurn | undefined;
   readonly cards: readonly PageCard[];
   readonly tiles: readonly PageControl[];
+  /** Ask Alpha's Talk button, where it is shown. */
+  readonly talk: PageControl | undefined;
+  /** The control that stops a voice conversation, where Talk shows one. */
+  readonly endTalk: PageControl | undefined;
+  /** Talk's phase as its waveform shows it, empty while Talk is not shown. */
+  readonly voice: string;
+  /** The app the page draws by its own mark, or Home, whatever its heading says. */
+  readonly drawn: string;
   readonly tabs: readonly PageTab[];
 }
 
@@ -122,6 +130,10 @@ const LOOK = String.raw`(prompt, known) => {
     cards,
     minimize: (() => { const button = first('button[aria-label="Minimize chat"]'); return button ? control(button) : null; })(),
     tiles: view === "Home" ? all("button").map(control).filter((tile) => tile.label !== "").slice(0, 60) : [],
+    talk: (() => { const button = first('button[aria-label="Talk"]'); return button ? control(button) : null; })(),
+    endTalk: (() => { const button = first('button[aria-label="Stop voice conversation"]'); return button ? control(button) : null; })(),
+    voice: [...document.querySelectorAll("[data-alpha-voice-animation]")].map((el) => el.dataset.phase || "").find(Boolean) || "",
+    drawn: [...document.querySelectorAll("[data-alpha-view]")].filter((el) => !el.closest("[inert],[hidden]")).map((el) => el.dataset.alphaView || "").findLast(Boolean) || (home && !home.inert ? "Home" : view),
     tabs: all('[role="tab"]').map((tab) => ({ ...control(tab), selected: tab.getAttribute("aria-selected") === "true" })),
   };
 }`;
@@ -174,6 +186,10 @@ function stateOf(value: unknown): PageState {
     turn: text(turn.messageId) === "" ? undefined : { messageId: text(turn.messageId), replies: texts(turn.replies) },
     cards: list(seen.cards).map(cardOf),
     tiles: list(seen.tiles).flatMap((one) => controlOf(one) ?? []),
+    talk: controlOf(seen.talk),
+    endTalk: controlOf(seen.endTalk),
+    voice: text(seen.voice),
+    drawn: text(seen.drawn),
     tabs: list(seen.tabs).flatMap((one) => {
       const tab = controlOf(one);
       return tab ? [{ ...tab, selected: record(one).selected === true }] : [];

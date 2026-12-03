@@ -292,7 +292,7 @@ function AccountMenu({ owner, avatarSrc, onNewChat, onSignOut }: { owner: Person
   );
 }
 
-function Proposal({ runtime, shown }: { runtime: TelegramRuntime; shown: TelegramShown }) {
+function proposalContent(runtime: TelegramRuntime, shown: TelegramShown): ReactNode {
   const { proposal, decided } = shown;
   if (proposal !== undefined) {
     return (
@@ -310,6 +310,12 @@ function Proposal({ runtime, shown }: { runtime: TelegramRuntime; shown: Telegra
   if (decided === "NotDelivered") return <Banner variant="destructive">Not sent</Banner>;
   if (decided === "Unsure" || decided === "Stale") return <Banner variant="warn">Telegram didn’t confirm Alpha’s message. Check the chat before sending again.</Banner>;
   return null;
+}
+
+function Proposal({ runtime, shown, className }: { runtime: TelegramRuntime; shown: TelegramShown; className?: string }) {
+  const content = proposalContent(runtime, shown);
+  if (content === null) return null;
+  return className === undefined ? content : <div className={className}>{content}</div>;
 }
 
 function opening(chat: TelegramChat) {
@@ -644,6 +650,11 @@ function Chat({ runtime, desk, shown, photos }: { runtime: TelegramRuntime; desk
           </Menu>
         ) : null}
       </AppHeader>
+      <Proposal
+        runtime={runtime}
+        shown={shown}
+        className="mx-auto max-h-[45%] w-full max-w-(--breakpoint-md) shrink-0 overflow-y-auto px-3 pt-2"
+      />
       <div
         key={state.chat}
         ref={bindScroller}

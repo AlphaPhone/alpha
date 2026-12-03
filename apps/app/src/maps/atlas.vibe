@@ -3,6 +3,7 @@ import type { CloudClient } from "../platform/index.vibe"
 import { fresh } from "../runtime/index.vibe"
 import { createShelf } from "../runtime/index.vibe"
 import type { Point } from "./geometry.ts"
+import { tileKept } from "../../gen/app__maps__connection.ts"
 
 /** What Cloud answered about the account's Maps: its provider, coverage, tiles and credits. */
 export type Coverage = Awaited<ReturnType<CloudClient["mapsCapabilities"]>>
@@ -76,7 +77,15 @@ export interface Seen {
 }
 
 const maxCached = 12
-const maxCachedTiles = 4
+const maxKeptTileBytes = 32 * 1024 * 1024
+
+/** A tile in memory: its bytes, when Cloud answered it and the max-age it named, or handed to the map once where it named none. */
+interface KeptTile {
+  readonly bytes: Uint8Array
+  readonly takenAt: number
+  readonly maxAge: number
+  readonly once: boolean
+}
 
 const empty = (): Seen => ({
   spots: new Map(), results: [], origins: [], ways: new Map(), here: undefined, coverages: new Map(), view: undefined, credited: undefined, showings: 0,
@@ -135,8 +144,10 @@ export service Atlas {
   readonly showMe: () => void
   readonly covered: (ticket: number, coverage: Coverage) => void
   readonly coverage: (ticket: number) => Coverage | undefined
-  readonly putTile: (key: string, bytes: Uint8Array) => void
-  readonly takeTile: (key: string) => Uint8Array | undefined
+  /** Keeps a tile Cloud answered at `takenAt` for the `maxAge` seconds it named, or for one taking where it named none. */
+  readonly putTile: (key: string, bytes: Uint8Array, maxAge: number, takenAt: number) => void
+  /** The tile kept under `key` that is still fresh `now`, which becomes the most recently drawn. */
+  readonly takeTile: (key: string, now: number) => Uint8Array | undefined
   readonly viewed: (view: View) => void
   readonly creditedFor: (credited: View) => void
   readonly accountOf: (id: string) => number
@@ -157,9 +168,21 @@ function createAtlas(): AtlasStore & { readonly reset: () => void } {
   const accounts = new Map<string, number>()
   const byProvider = new Map<string, number>()
   const handles = new Map<number, string>()
-  const tiles = new Map<string, Uint8Array>()
+  const tiles = new Map<string, KeptTile>()
+  let tileBytes = 0
   let next = 1
   let seen: number | undefined
+
+  const dropTile = (key: string): void => {
+    const kept = tiles.get(key)
+    if (kept === undefined) return
+    tiles.delete(key)
+    tileBytes -= kept.bytes.byteLength
+  }
+  const clearTiles = (): void => {
+    tiles.clear()
+    tileBytes = 0
+  }
 
   const change = (patch: Partial<Seen>): void => {
     shelf.update((current) => ({ ...current, ...patch }))
@@ -215,19 +238,26 @@ function createAtlas(): AtlasStore & { readonly reset: () => void } {
       shelf.update((current) => ({ ...current, coverages: boundedMap(current.coverages, ticket, coverage, maxCached) }))
     },
     coverage: (ticket: number): Coverage | undefined => shelf.get().coverages.get(ticket),
-    putTile(key: string, bytes: Uint8Array): void {
-      tiles.delete(key)
-      while (tiles.size >= maxCachedTiles) {
+    // spec/app/maps/connection.md, "A tile is kept only in memory, only as long as Cloud's answer to it allows, and is forgotten with the account"
+    putTile(key: string, bytes: Uint8Array, maxAge: number, takenAt: number): void {
+      dropTile(key)
+      tiles.set(key, { bytes, takenAt, maxAge, once: !tileKept(maxAge, takenAt, takenAt) })
+      tileBytes += bytes.byteLength
+      while (tileBytes > maxKeptTileBytes) {
         const oldest = tiles.keys().next()
         if (oldest.done) break
-        tiles.delete(oldest.value)
+        dropTile(oldest.value)
       }
-      tiles.set(key, bytes)
     },
-    takeTile(key: string): Uint8Array | undefined {
-      const found = tiles.get(key)
-      if (found !== undefined) tiles.delete(key)
-      return found
+    takeTile(key: string, now: number): Uint8Array | undefined {
+      const kept = tiles.get(key)
+      if (kept === undefined) return undefined
+      dropTile(key)
+      if (kept.once) return kept.bytes
+      if (!tileKept(kept.maxAge, kept.takenAt, now)) return undefined
+      tiles.set(key, kept)
+      tileBytes += kept.bytes.byteLength
+      return kept.bytes
     },
     viewed(view: View): void {
       change({ view })
@@ -258,7 +288,7 @@ function createAtlas(): AtlasStore & { readonly reset: () => void } {
     forget(): void {
       byProvider.clear()
       handles.clear()
-      tiles.clear()
+      clearTiles()
       shelf.update((current) => {
         const kept = new Map<number, Spot>()
         for (const [place, spot] of current.spots) {
@@ -274,7 +304,7 @@ function createAtlas(): AtlasStore & { readonly reset: () => void } {
       accounts.clear()
       byProvider.clear()
       handles.clear()
-      tiles.clear()
+      clearTiles()
       next = 1
       shelf.reset()
     },

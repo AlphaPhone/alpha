@@ -4,10 +4,10 @@ import { readTurnContext } from "@elizaos/agent";
 import { Effect } from "effect";
 import { act } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { Machine as Conversation } from "../gen/app__assistant.effect.vibe";
-import { Machine as Composer } from "../gen/app__assistant__composer.effect.vibe";
 import { Machine as Inbox } from "../gen/app__inbox.effect.vibe";
 import { Machine as Drafts } from "../gen/app__inbox__drafts.effect.vibe";
+import { Machine as Conversation } from "../gen/app__assistant.effect.vibe";
+import { Machine as Composer } from "../gen/app__assistant__composer.effect.vibe";
 import * as Prefs from "../gen/app__settings__preferences.effect.vibe";
 import { Machine as Shell, showing } from "../gen/app__shell.effect.vibe";
 import assistant from "../src/assistant/index.tsx";
@@ -186,10 +186,12 @@ describe("Ask Alpha inline email draft card", () => {
     const title = "test input";
     const body = "Hey this is a test email";
     const rewritten = "Hello, I am sending this test email to confirm delivery.";
+    const ownerUpdate = "Please ignore this test message.";
     const steps = [
-      { request: 'Edit the email title to be "test input"', label: "Subject", value: title, subject: title, text: "" },
-      { request: 'Draft email text "Hey this is a test email"', label: "Message", value: body, subject: title, text: body },
-      { request: "Can you rewrite the email draft to be more professional", label: "Message", value: rewritten, subject: title, text: rewritten },
+      { request: 'Edit the email title to be "test input"', label: "Subject", value: title, subject: title, text: "", approval: false },
+      { request: 'Draft email text "Hey this is a test email"', label: "Message", value: body, subject: title, text: body, approval: false },
+      { request: "Can you rewrite the email draft to be more professional", label: "Message", value: rewritten, subject: title, text: rewritten, approval: true },
+      { request: "Can you rewrite the email draft to be more professional", label: "Message", value: "This message is a test.", subject: title, text: ownerUpdate, approval: true, stale: true },
     ].map((step, index) => ({
       ...step,
       review: textReview(world.notes.owner, `fill-inbox-${index}`, { type: "screen_fill", label: step.label, value: step.value }),
@@ -205,11 +207,12 @@ describe("Ask Alpha inline email draft card", () => {
 
     for (const step of steps) {
       world.telephony.textReview = step.review;
-      world.ask.nextReplyChunks = ["I updated your draft."];
+      world.ask.nextReplyChunks = [step.approval ? "Review the suggested wording." : "I am updating your draft."];
       world.ask.nextActions = () => {
-        step.review.proposal.payload.requestMessageId = `m${world.ask.said.length}u`;
+        step.review.proposal.payload.requestMessageId = step.approval ? undefined : `m${world.ask.said.length}u`;
         return [{ action: "PROPOSE_DEVICE_ACTION", data: { proposalId: step.review.proposal.id, state: "pending",
-          executed: false, approvalRequired: false, awaitingDeviceExecution: true, directRequest: true } }];
+          executed: false, ...(step.approval ? { approvalRequired: true, awaitingUserInput: true }
+            : { approvalRequired: false, awaitingDeviceExecution: true, directRequest: true }) } }];
       };
       await drawn(() => alpha.runtime.runPromise(Shell.use((shell) => shell.send({ type: "raise", detent: "Sheet" }))));
       await vi.waitFor(async () => {
@@ -218,16 +221,33 @@ describe("Ask Alpha inline email draft card", () => {
       }, { timeout: 10_000 });
       await fill("Message Alpha", step.request);
       await press("Send");
-      await vi.waitFor(() => {
-        expect(step.review.claims, `The phone should claim ${step.label} from the completed reply`).toContain(step.review.proposal.id);
-        const control = document.querySelector<HTMLInputElement | HTMLTextAreaElement>(`[aria-label="${step.label}"]`);
-        expect(control?.value, `The phone should type in ${step.label} after claiming the screen step`).toBe(step.value);
-      }, { timeout: 10_000 });
-      await later(alpha, 150);
-      await vi.waitFor(() => {
-        expect(step.review.receipts).toHaveLength(1);
-        expect(step.review.receipts[0]).toMatchObject({ outcome: "applied", operationId: step.review.proposal.id });
-      }, { timeout: 10_000 });
+      if (step.approval) {
+        await vi.waitFor(() => expect(document.body.textContent).toContain(step.value), { timeout: 10_000 });
+        const words = await alpha.runtime.runPromise(Effect.map(Letters, (letters) => letters.words(draftId)));
+        expect({ text: words.text, decisions: step.review.decisions, claims: step.review.claims }).toEqual({ text: step.stale ? rewritten : body, decisions: [], claims: [] });
+        if (step.stale) {
+          const revision = (await currentDraft()).letter.revision;
+          await fill("Message", ownerUpdate);
+          await vi.waitFor(async () => {
+            const draft = await currentDraft();
+            expect(draft.letter.revision).toBeGreaterThan(revision);
+            expect(document.querySelector("[data-alpha-draft-revision]")?.getAttribute("data-alpha-draft-revision")).toBe(String(draft.letter.revision));
+          }, { timeout: 10_000 });
+        }
+        await press("Approve");
+      }
+      if (step.stale) {
+        await vi.waitFor(() => expect(document.body.textContent).toContain("That review expired"), { timeout: 10_000 });
+        expect({ decisions: step.review.decisions, claims: step.review.claims, receipts: step.review.receipts }).toEqual({ decisions: [], claims: [], receipts: [] });
+      } else {
+        await vi.waitFor(() => {
+          expect(step.review.claims, `The phone should claim ${step.label} from the completed reply`).toContain(step.review.proposal.id);
+          const control = document.querySelector<HTMLInputElement | HTMLTextAreaElement>(`[aria-label="${step.label}"]`);
+          expect(control?.value, `The phone should type in ${step.label} after claiming the screen step`).toBe(step.value);
+        }, { timeout: 10_000 });
+        await later(alpha, 150);
+        await vi.waitFor(() => expect(step.review.receipts).toEqual([expect.objectContaining({ outcome: "applied", operationId: step.review.proposal.id })]), { timeout: 10_000 });
+      }
       await vi.waitFor(async () => {
         const state = await chat.runPromise(Conversation.use((machine) => machine.get()));
         expect(state.turn.reply, `The reply completes after filling ${step.label}`).toBe("Complete");
@@ -243,7 +263,7 @@ describe("Ask Alpha inline email draft card", () => {
       }, { timeout: 10_000 });
     }
 
-    const { screen } = readTurnContext({ content: { metadata: world.ask.metadata.at(-1) } });
+    const { screen } = readTurnContext({ content: { metadata: world.ask.metadata.at(-2) } });
     expect({ view: screen?.view, subject: screen?.controls.find(({ label }) => label === "Subject")?.value,
       message: screen?.controls.find(({ label }) => label === "Message")?.value }).toEqual({ view: "inbox", subject: title, message: body });
     expect(world.inbox.changes).toEqual([]);
@@ -270,6 +290,37 @@ describe("Ask Alpha inline email draft card", () => {
     const draftState = await alpha.runtime.runPromise(Effect.flatMap(Drafts, (machine) => machine.get()));
     const words = await alpha.runtime.runPromise(Effect.map(Letters, (letters) => letters.words(draftState.letter.id)));
     expect({ to: words.to, subject: words.subject, text: words.text, changes: world.inbox.changes }).toEqual({ to, subject: "", text: "", changes: [] });
+  });
+
+  it("leaves an open draft the owner is writing as it is when Alpha hands another, and says why (spec/app/inbox/drafts.md, \"A new message, a reply, a reply to all or a forward begins as [one draft](./letter.md) says; a reply to a message with no usable address is refused and the owner told\")", async () => {
+    const world = scene();
+    const { alpha } = await askForEmailDraft(
+      world,
+      false,
+      "Create a new email to lena@ruiz.example",
+      "A new email is open for you.",
+      { to: ["lena@ruiz.example"], subject: "", body: "" },
+    );
+    await until(alpha, alpha.runtime, Drafts, (state) => state.open && state.stored && !state.pending);
+    const initialId = (await alpha.runtime.runPromise(Effect.flatMap(Drafts, (machine) => machine.get()))).letter.id;
+    await fill("Subject", "Owner's own subject");
+    await until(alpha, alpha.runtime, Drafts, (state) => state.open && state.letter.id === initialId && state.stored && !state.pending);
+
+    world.ask.nextReplyChunks = ["Drafted the email body."];
+    world.ask.nextActions = () => [composeActionResult(`m${world.ask.said.length}u`, { to: ["lena@ruiz.example"], subject: "test input", body: "Hey this is a test email" })];
+    await drawn(() => alpha.runtime.runPromise(Effect.flatMap(Shell, (shell) => shell.send({ type: "raise", detent: "Sheet" }))));
+    await drawn(() => vi.waitFor(() => expect(document.querySelector("textarea[aria-label='Message Alpha']")).not.toBeNull()));
+    act(() => {
+      const box = document.querySelector<HTMLTextAreaElement>("textarea[aria-label='Message Alpha']");
+      if (!box) throw new Error("no composer");
+      typeInto(box, 'Draft email text "Hey this is a test email"');
+    });
+    await press("Send");
+    await drawn(() => vi.waitFor(() => expect(document.body.textContent).toContain("Finish or close the current draft in Inbox first.")));
+
+    const words = await alpha.runtime.runPromise(Effect.map(Letters, (letters) => letters.words(initialId)));
+    expect({ id: (await alpha.runtime.runPromise(Effect.flatMap(Drafts, (machine) => machine.get()))).letter.id, to: words.to, subject: words.subject, text: words.text, changes: world.inbox.changes })
+      .toEqual({ id: initialId, to: ["lena@ruiz.example"], subject: "Owner's own subject", text: "", changes: [] });
   });
 
   it("keeps the offer pending when the phone cannot save the opened draft (spec/app/inbox/drafts.md, \"Story: Keep my draft on the phone\")", async () => {

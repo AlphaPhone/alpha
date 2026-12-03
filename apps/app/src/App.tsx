@@ -632,7 +632,7 @@ function MonolithApp({ alpha, surface: given }: { readonly alpha: Alpha; readonl
   const accessHolding = enrolled && (!access || !access.begun || !access.completed || access.allSet);
   const accessMayShow = accessHolding && !accessCovered;
   const accessStage = access !== undefined && access.panel;
-  const accessShowing = accessMayShow && (accessStage === "Walkthrough" || accessStage === "AllSet");
+  const accessShowing = accessMayShow && (accessStage === "Walkthrough" || accessStage === "AllSet" || accessStage === "Review");
   const [homeShown, setHomeShown] = useState(() => !alpha.slot("home"));
   const homeLayer = useCallback((node: HTMLDivElement | null) => {
     const main = node?.closest("main");
@@ -744,6 +744,7 @@ function MonolithApp({ alpha, surface: given }: { readonly alpha: Alpha; readonl
               {showing !== undefined && (
                 <div
                   ref={holdLayer}
+                  data-alpha-view={showing}
                   onAnimationEnd={(event) => { if (event.target === event.currentTarget) risenOver(); }}
                   className={cn("relative flex min-h-0 flex-1 flex-col in-data-[alpha-camera-native]:bg-transparent in-data-[alpha-browser-under]:bg-transparent", !windowed && "motion-safe:animate-rise", showing === "Camera" ? "bg-camera-panel" : "bg-background")}
                 >

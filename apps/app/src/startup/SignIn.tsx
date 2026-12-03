@@ -3,7 +3,7 @@ import { Button, StartupSignIn as SignInScreen } from "@repo/ui";
 import { Exit } from "effect";
 import { useMemo, useSyncExternalStore } from "react";
 import { useMachine } from "../../gen/app__account__signIn.react.ts";
-import type { SignIn as State, Trouble } from "../../gen/app__account__signIn.ts";
+import { cooldown, type SignIn as State, type Trouble } from "../../gen/app__account__signIn.ts";
 import type { Alpha } from "../runtime/ui.tsx";
 import {
   cancelSignInStep,
@@ -121,7 +121,7 @@ export function SignIn({ alpha, read, state }: { alpha: Alpha; read?: FirstRun; 
         {state.step === "Code" ? (
           <SignInScreen stage="Code" attempt={state.attempt} method={method} address={state.address} busy={busy} problem={issue} connection={connection}
             onVerify={onVerify} onBack={onBack}
-            resendIn={Math.ceil(Math.max(0, state.resendAt - currentMs) / 1000)} onResend={online ? () => { alpha.runtime.runFork(resendSignInCode); } : undefined} />
+            resendIn={Math.ceil(Math.min(cooldown, Math.max(0, state.resendAt - currentMs)) / 1000)} onResend={online ? () => { alpha.runtime.runFork(resendSignInCode); } : undefined} />
         ) : state.step === "Second" ? (
           <SignInScreen stage="Second" attempt={state.attempt} factor={state.factor === "Sms" ? "sms" : "totp"}
             busy={busy} problem={issue} connection={connection} onVerify={onVerify} onBack={onBack} />

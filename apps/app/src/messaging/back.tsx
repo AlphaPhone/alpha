@@ -1,9 +1,9 @@
 import { Button } from "@repo/ui";
-import { ArrowLeft } from "lucide-react";
+import { ChevronLeft } from "lucide-react";
 
 /** The header's way back in Telegram and Slack, named `label`, drawn only while there is somewhere to go back to. */
 export function backButton(onBack: (() => void) | undefined, label = "Back") {
-  return onBack ? <Button variant="ghost" size="icon" aria-label={label} onClick={onBack}><ArrowLeft /></Button> : undefined;
+  return onBack ? <Button variant="ghost" size="icon" aria-label={label} onClick={onBack}><ChevronLeft aria-hidden /></Button> : undefined;
 }
 
 /** Clear Ask Alpha and the bottom inset while resting in the launcher, collapsing under a keyboard or thin app shell. */

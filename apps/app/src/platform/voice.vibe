@@ -48,6 +48,7 @@ interface LiveCapture {
   openingStop: Promise<{ captureId: string; serverClosed: boolean }> | undefined
   echoCancelled: boolean
   heardOverAlpha: boolean
+  nearAlpha: boolean
 }
 
 interface DictationClip extends RecordedClip {
@@ -87,7 +88,7 @@ module capacitor {
     liveCaptureStatus(options: Record<string, never>): Promise<{ available?: boolean; nativeTransport?: boolean }>
     startLiveCapture(options: { captureId: string; nativeAsr: boolean; echoCancel: boolean; bargeIn: boolean; reopen: boolean }): Promise<{ captureId: string; nativeAsr: boolean; echoCancelled: boolean }>
     stopLiveCapture(options: { captureId: string; discard: boolean }): Promise<{ captureId: string; serverClosed: boolean }>
-    synthesizeLocal(options: { requestId: string; text: string; append?: boolean; replace?: boolean }): Promise<{ playbackId?: string }>
+    synthesizeLocal(options: { requestId: string; text: string; append?: boolean; replace?: boolean }): Promise<{ playbackId?: string; appended?: boolean }>
     synthesizeLocalBrowserReading(options: NativePageSpeech & { readonly requestId: string; readonly replace: false }): Promise<{ playbackId?: string; execution?: string }>
     play(options: { playbackId: string; replace?: boolean }): Promise<unknown>
     setSpeechOutputMuted(options: { muted: boolean }): Promise<void>
@@ -222,7 +223,7 @@ export service VoiceBridge {
   openMic(session: number, network: boolean, preview?: VoicePreview): boolean!VoiceBridgeFailed!Agent
   closeMic(session: number): void!VoiceBridgeFailed
   awaitSpeechOutputWarmup(session: number): void!!
-  playSentence(session: number, turn: number, text: string, append: boolean): void!VoiceBridgeFailed
+  playSentence(session: number, turn: number, text: string, append: boolean): ((() => void!!) | undefined)!VoiceBridgeFailed
   /** Speak a turn's acknowledgment in place of anything playing, running `started` at its first audible playback (never at synthesis); settles once it has played, failed or was hushed. */
   playCue(session: number, turn: number, text: string, started: () => void): void!VoiceBridgeFailed
   setSpeakerMuted(session: number, muted: boolean): boolean!!
@@ -365,7 +366,7 @@ function retireNativePreview(capture: LiveCapture): void {
   capture.preview?.retire()
 }
 
-effect function hearNativePreview(capture: LiveCapture, current: () => boolean, lifetime: Scope.Scope): void!!Agent {
+effect function hearNativePreview(capture: LiveCapture, current: () => boolean, lifetime: Scope.Scope, reference: SpokenReference): void!!Agent {
   const preview = capture.preview
   if (preview === undefined) return
   const heard = (try Agent).feed("voice")
@@ -375,6 +376,7 @@ effect function hearNativePreview(capture: LiveCapture, current: () => boolean, 
     const words = parseVoiceTranscriptEnvelope({ type: "event", event }, capture.captureId)
     if (words === undefined) return
     if (words.kind === "speechStart") {
+      capture.nearAlpha = reference.near(nowMs())
       if (turn?.id !== words.turnId) {
         preview.clear()
         turn = { id: words.turnId, sequence: 0, open: true }
@@ -389,6 +391,7 @@ effect function hearNativePreview(capture: LiveCapture, current: () => boolean, 
       return
     }
     if (capture.phase !== "Listening" || words.seq <= turn.sequence) return
+    if (capture.nearAlpha && reference.echoes(words.text)) return
     turn.sequence = words.seq
     preview.show(words.text)
   }))
@@ -435,6 +438,12 @@ function makeNativeEvents(
             const stopped = Schema.decodeUnknownOption(recordingStop)(raw)
             if (Option.isSome(stopped)) stoppedRecording(stopped.value)
           })), () => undefined),
+          register("liveCaptureFrames", (data, live) => {
+            if (Array.isArray(data.vad) && data.vad.some((edge) => asRecord(edge)?.type === "speech-start")) {
+              live.nearAlpha = reference.near(nowMs())
+            }
+            return []
+          }),
           register("liveCaptureTranscript", (data, live) => {
             const { session } = live
             const failure = asString(data.error)
@@ -444,8 +453,9 @@ function makeNativeEvents(
             }
             const text = asString(asRecord(data.final)?.text).trim()
             // spec/app/voice/index.md, "The owner speaking over Alpha interrupts it and starts the next turn, but Alpha's own voice never does"
-            const nearAlpha = live.heardOverAlpha || reference.nearFinal(nowMs())
+            const nearAlpha = live.heardOverAlpha || live.nearAlpha || reference.nearFinal(nowMs())
             live.heardOverAlpha = false
+            live.nearAlpha = false
             if (text === "" || (nearAlpha && reference.echoes(text))) {
               live.preview?.clear()
               return []
@@ -1112,7 +1122,7 @@ effect function stopLocalPlayback(requests: Set<string>): boolean!! {
 }
 
 /** Per-session sentence and acknowledgment playback with turn-scoped interruption. */
-function phonePlayback(
+effect function phonePlayback(
   readActiveSession: () => number,
   readCloudStream: (session: number) => CloudStreamingSpeech | undefined,
   reading: () => boolean,
@@ -1122,6 +1132,47 @@ function phonePlayback(
   let latestLocalRequest: string | undefined
   const speech = cloudTurnSpeech(reference)
   const localPlaybackRequests = new Set<string>()
+  const localPlaybacks = new Map<string, Deferred.Deferred<void>>()
+  const playbackSettlers = new Map<string, Set<() => void>>()
+
+  function settlePlayback(playbackId: string): void {
+    const settlers = playbackSettlers.get(playbackId)
+    playbackSettlers.delete(playbackId)
+    for (const settle of settlers ?? []) settle()
+  }
+
+  function finishLocalPlayback(playbackId: string): void {
+    settlePlayback(playbackId)
+    const done = localPlaybacks.get(playbackId)
+    if (done === undefined) return
+    localPlaybacks.delete(playbackId)
+    runFork(Deferred.succeed(done, undefined))
+  }
+
+  function finishLocalPlaybacksExcept(keep?: string): void {
+    for (const id of [...playbackSettlers.keys()]) if (id !== keep) settlePlayback(id)
+    for (const [id, done] of [...localPlaybacks.entries()]) {
+      if (id === keep) continue
+      localPlaybacks.delete(id)
+      runFork(Deferred.succeed(done, undefined))
+    }
+  }
+
+  if (registered(LOCAL_PLUGIN)) {
+    const plugin = localPlugin()
+    const watch = (event: "playbackEnded" | "playbackFailed" | "playbackStopped") =>
+      Effect.orElseSucceed(tryPromise(() => plugin.addListener(event, (data) => {
+        const playbackId = asString(asRecord(data)?.playbackId)
+        if (playbackId !== "") finishLocalPlayback(playbackId)
+      })), () => undefined)
+    uninterruptible {
+      const handles = try Effect.all([watch("playbackEnded"), watch("playbackFailed"), watch("playbackStopped")], { concurrency: "unbounded" })
+      try addFinalizer(() => effect {
+        finishLocalPlaybacksExcept()
+        for (const handle of handles) if (handle !== undefined) try ignore(tryPromise(() => handle.remove()))
+      })
+    }
+  }
 
   effect function speakCloud(session: number, text: string, started: () => void): boolean!VoiceBridgeFailed {
     const stream = readCloudStream(session)
@@ -1138,26 +1189,71 @@ function phonePlayback(
     return requestId
   }
 
-  effect function playSentence(session: number, turn: number, text: string, append: boolean): void!VoiceBridgeFailed {
-    if (readActiveSession() !== session) return
+  effect function playSentence(session: number, turn: number, text: string, append: boolean): ((() => void!!) | undefined)!VoiceBridgeFailed {
+    if (readActiveSession() !== session) return undefined
     activePlaybackSession = session
     speech.track(turn)
-    if (try speakCloud(session, text, () => undefined)) return
+    if (try speakCloud(session, text, () => undefined)) return undefined
     const requestId = try localRequest()
-    reference.spoken(text, nowMs(), localSpeechLastsMs(text))
-    try ensuring(effect {
-      const prepared = try tryPromise({
+    reference.saying(text)
+    let settled = false
+    const settleRef = () => {
+      if (settled) return
+      settled = true
+      localPlaybackRequests.delete(requestId)
+      reference.said(nowMs())
+    }
+    const prepared = onInterrupt(
+      tryPromise({
         try: () => localPlugin().synthesizeLocal({ requestId, text, append, replace: !append }),
         catch: (cause) => new VoiceBridgeFailed({ method: "synthesizeLocal", cause }),
-      })
-      if (readActiveSession() === session && latestLocalRequest === requestId && prepared.playbackId !== undefined && prepared.playbackId !== "") {
-        const playbackId = prepared.playbackId
-        try tryPromise({
-          try: () => localPlugin().play({ playbackId, replace: !append }),
-          catch: (cause) => new VoiceBridgeFailed({ method: "play", cause }),
-        })
+      }),
+      () => sync(settleRef),
+    ) catch effect (failure) => {
+      settleRef()
+      throw failure
+    }
+    const playbackId = prepared.playbackId
+    if (readActiveSession() !== session || latestLocalRequest !== requestId || playbackId === undefined || playbackId === "") {
+      settleRef()
+      return undefined
+    }
+    const boundMs = Math.max(30_000, localSpeechLastsMs(text) * 4)
+    playbackSettlers.set(playbackId, (playbackSettlers.get(playbackId) ?? new Set()).add(settleRef))
+    if (prepared.appended === true) {
+      const existing = localPlaybacks.get(playbackId)
+      if (existing === undefined) {
+        settleRef()
+        return undefined
       }
-    }, sync(() => { localPlaybackRequests.delete(requestId) }))
+      return () => Effect.ensuring(Effect.asVoid(Effect.timeoutOption(Deferred.await(existing), boundMs)), sync(settleRef))
+    }
+    if (!append) finishLocalPlaybacksExcept(playbackId)
+    let done = localPlaybacks.get(playbackId)
+    const created = done === undefined
+    if (done === undefined) {
+      done = try Deferred.make<void>()
+      localPlaybacks.set(playbackId, done)
+    }
+    onInterrupt(
+      tryPromise({
+        try: () => localPlugin().play({ playbackId, replace: !append }),
+        catch: (cause) => new VoiceBridgeFailed({ method: "play", cause }),
+      }),
+      () => sync(() => {
+        if (created) finishLocalPlayback(playbackId)
+        settleRef()
+      }),
+    ) catch effect (failure) => {
+      if (created) finishLocalPlayback(playbackId)
+      settleRef()
+      throw failure
+    }
+    const completion = done
+    return () => Effect.ensuring(effect {
+      const finished = try Effect.timeoutOption(Deferred.await(completion), boundMs)
+      if (Option.isNone(finished) && created) finishLocalPlayback(playbackId)
+    }, sync(settleRef))
   }
 
   // spec/app/assistant/reply.md, "A spoken acknowledgment starts at once; a reply ready before it is audible drops it, and an audible one finishes before the reply, within 2.5 s": audible is the first playback the speaker reports.
@@ -1168,10 +1264,13 @@ function phonePlayback(
     try speech.withCue((stop) => effect {
       if (try speakCloud(session, text, started)) return
       const requestId = try localRequest()
-      reference.spoken(text, nowMs(), localSpeechLastsMs(text))
+      reference.saying(text)
       try ensuring(
         playLocalCue(text, requestId, () => readActiveSession() === session && latestLocalRequest === requestId, started, stop),
-        sync(() => { localPlaybackRequests.delete(requestId) }),
+        sync(() => {
+          localPlaybackRequests.delete(requestId)
+          reference.said(nowMs())
+        }),
       )
     })
   }
@@ -1179,6 +1278,7 @@ function phonePlayback(
   effect function hush(turn: number): void!! {
     if (!(try speech.hush(turn))) return
     latestLocalRequest = undefined
+    finishLocalPlaybacksExcept()
     try stopLocalPlayback(localPlaybackRequests)
   }
 
@@ -1202,11 +1302,13 @@ function phonePlayback(
         }
         try speech.hush(0)
         latestLocalRequest = undefined
+        finishLocalPlaybacksExcept()
         left = claimedPlayback(localPlaybackRequests)
       } else if (left.includes(undefined) && reading()) {
         return false
       }
       left = try stopPlaybackOf(left)
+      if (left.length === 0 && activePlaybackSession === 0) reference.clear()
       return left.length === 0
     }
   }
@@ -1263,6 +1365,7 @@ function phoneNativeCapture(
   lifetime: Scope.Scope,
   readActiveSession: () => number,
   restoreLocalOutput: (retiring: (owner: number) => boolean) => boolean!!,
+  reference: SpokenReference,
 ) {
   let nativeCapture: LiveCapture | undefined
 
@@ -1306,12 +1409,12 @@ function phoneNativeCapture(
     if (nativeCapture !== undefined) retireNativePreview(nativeCapture)
     const capture: LiveCapture = {
       session, captureId: fresh(), preview, stopPreview: undefined, phase: "Opening",
-      requested: false, openingStop: undefined, echoCancelled: false, heardOverAlpha: false,
+      requested: false, openingStop: undefined, echoCancelled: false, heardOverAlpha: false, nearAlpha: false,
     }
     nativeCapture = capture
     const start = effect {
       try hearNativePreview(capture, () => nativeCapture === capture && readActiveSession() === session
-        && (capture.phase === "Opening" || capture.phase === "Listening") && capture.stopPreview !== undefined, lifetime)
+        && (capture.phase === "Opening" || capture.phase === "Listening") && capture.stopPreview !== undefined, lifetime, reference)
       if (nativeCapture !== capture || capture.phase !== "Opening" || readActiveSession() !== session) {
         throw new VoiceBridgeFailed({ method: "startLiveCapture", cause: "session-changed" })
       }
@@ -1426,10 +1529,10 @@ export const phoneVoiceBridge = Layer.effect(VoiceBridge, effect {
   let accountEpoch = 0
   let cloudPreview: { readonly session: number; readonly outlet: VoicePreview | undefined } | undefined
   const { restoreLocalOutput, setLocalSpeakerMuted } = try phoneSpeaker()
-  const nativeCap = phoneNativeCapture(lifetime, () => activeSession, restoreLocalOutput)
-  const { readAloud, silenceReading, reading } = phoneReading(() => restoreLocalOutput(() => true))
   const reference = new SpokenReference()
-  const playback = phonePlayback(() => activeSession, (session) => (cloudSpeech?.session === session ? cloudSpeech.stream : undefined), reading, reference)
+  const nativeCap = phoneNativeCapture(lifetime, () => activeSession, restoreLocalOutput, reference)
+  const { readAloud, silenceReading, reading } = phoneReading(() => restoreLocalOutput(() => true))
+  const playback = try phonePlayback(() => activeSession, (session) => (cloudSpeech?.session === session ? cloudSpeech.stream : undefined), reading, reference)
   const unconfirmed = try unconfirmedStops()
   const eventSubscribers = new Set<(event: VoiceEvent) => void>()
 
@@ -1642,6 +1745,7 @@ export const browserVoiceBridge = Layer.effect(VoiceBridge, effect {
       activeSession = 0
       speech.reset()
       try hush(0)
+      reference.clear()
     }
     const owner = cloudSpeech
     if (owner?.session !== session) return true
@@ -1664,7 +1768,7 @@ export const browserVoiceBridge = Layer.effect(VoiceBridge, effect {
     openMic,
     closeMic,
     awaitSpeechOutputWarmup: () => Effect.void,
-    playSentence: (session, turn, text) => speak(session, turn, text, () => undefined),
+    playSentence: (session, turn, text) => Effect.as(speak(session, turn, text, () => undefined), undefined),
     playCue: (session, turn, text, started) => speech.withCue((stop) => Effect.raceFirst(speak(session, turn, text, started), Deferred.await(stop))),
     setSpeakerMuted,
     hush,

@@ -16,7 +16,7 @@ const states = {
   notConnected: { icon: <Mail />, title: "Connect Gmail", body: "Google will ask for access to read, send, and organize mail.", action: "Connect Gmail" },
   needsAccess: { icon: <Lock />, title: "Alpha cannot read this mail", body: "Google will ask for access to read, send, and organize mail.", action: "Give access" },
   unavailable: { icon: <Ban />, title: "Not available here" },
-  offline: { icon: <WifiOff />, title: "Cannot reach Gmail", action: "Try again" },
+  offline: { icon: <WifiOff />, title: "Cannot reach Alpha Cloud", action: "Try again" },
   failed: { icon: <TriangleAlert />, title: "Mail could not be read", action: "Try again" },
 } as const;
 

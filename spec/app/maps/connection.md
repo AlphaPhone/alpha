@@ -307,6 +307,33 @@ pure def stepANewSurfaceReplacesTheOld(before: Connection, via: str, after: Conn
 pure def alwaysASurfaceIsNumbered(c: Connection): bool = c.plane > 0
 ```
 
+### A tile is kept only in memory, only as long as Cloud's answer to it allows, and is forgotten with the account
+
+A tile is kept in the phone's memory for the max-age Cloud's answer to it
+names, and never past a day. Coming back to Maps then draws the tiles
+already seen without asking Cloud again. A tile whose answer names no
+max-age is not kept, except the first tile read with the coverage, which is
+handed to the map once. Nothing is kept on storage, nothing is asked for
+before the map needs it, the kept tiles take at most 32 MiB with the least
+recently drawn going first, and every kept tile is forgotten when the
+account changes.
+
+```quint
+pure val tileKeepLimitSeconds: int = 86400
+
+pure def tileKept(maxAge: int, takenAt: int, now: int): bool =
+  val kept = if (maxAge < tileKeepLimitSeconds) maxAge else tileKeepLimitSeconds
+  kept > 0 and now >= takenAt and now < takenAt + kept * 1000
+
+pure val maxAgeValues = Set(-1, 0, 1, 60, 86400, 86401)
+pure val takenAtValues = Set(0, 1000)
+
+pure def lawATileWithNoMaxAgeIsNeverKept(takenAt: int, now: int): bool = not(tileKept(0, takenAt, now))
+
+pure def lawNoTileIsKeptPastADay(maxAge: int, takenAt: int, now: int): bool =
+  tileKept(maxAge, takenAt, now) implies now < takenAt + tileKeepLimitSeconds * 1000
+```
+
 ### The map can be broken
 
 ```quint

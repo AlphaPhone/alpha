@@ -663,6 +663,11 @@ function NotesList({ alpha, runtime }: { readonly alpha: Alpha; readonly runtime
   const canAddFolder = available && can(folderChange("AddFolder", 0, "New"));
   const canRenameFolder = folder !== undefined && available;
   const canRemoveFolder = folder !== undefined && can(folderChange("RemoveFolder", folder.id, ""));
+  const hiddenNote = !writing.showing && draftWaiting ? writing.note : undefined;
+  const shownEmptyActions = !selecting && state.filter === 0
+    && state.read.status === "Loaded" && state.owner !== 0
+    && Notes.shown(state).every((item) => item.id === hiddenNote)
+    && (canNewNote || canStartRecord);
   const hasOptionsMenu = canSelect || canOpenTrash || canShowPrevious || canAddFolder || canRenameFolder || canRemoveFolder;
   return <Layers>
     <Under covered={over !== undefined}>
@@ -671,7 +676,7 @@ function NotesList({ alpha, runtime }: { readonly alpha: Alpha; readonly runtime
         <Button size="icon" variant="ghost" aria-label="Delete selected notes" disabled={!can(reviewSelection)} onClick={() => listEvent(reviewSelection)}><Trash2 /></Button>
         <Button variant="ghost" className="h-11 px-3 font-semibold" disabled={busy} onClick={closeSelection}>Done</Button>
       </AppHeader> : <AppHeader title="Notes" className={launcherFirstHeader} leading={<AppBack alpha={alpha} firstPage />}>
-        {(canStartRecord || canNewNote) && (
+        {!shownEmptyActions && (canStartRecord || canNewNote) && (
           <div className="flex shrink-0 items-center gap-2">
             {canStartRecord && <Button size="icon" variant="secondary" aria-label="Record voice note" onClick={() => void runtime.runPromise(record)}><Mic aria-hidden className="size-5" /></Button>}
             {canNewNote && <Button size="icon" variant="primary" aria-label="New note" onClick={() => void runtime.runPromise(writer.newNote("Text", available, state.filter, draftWaiting))}><Plus aria-hidden className="size-5" /></Button>}
@@ -721,7 +726,7 @@ function NotesList({ alpha, runtime }: { readonly alpha: Alpha; readonly runtime
         runtime={runtime}
         collection={collection}
         covered={draftWaiting}
-        hidden={!writing.showing && draftWaiting ? writing.note : undefined}
+        hidden={hiddenNote}
         available={available}
         canNewNote={canNewNote}
         canStartRecord={canStartRecord}

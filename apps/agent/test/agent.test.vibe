@@ -158,6 +158,20 @@ describe("Build the pack only from the pinned eliza", () => {
     expect({ loaded: plugins.load, proposals: proposalsAdmitted(plugins.load, actions.allowed) }).toEqual({ loaded: loadList, proposals: true })
     expect({ google: googleAdmitted(host.google.gmailChanges, host.google.calendarEdits), consented: host.google }).toEqual({ google: true, consented: { gmailChanges, calendarEdits } })
     expect(viewsAdmitted(host.views.map(({ id, label, path, aliases }) => ({ id, label, path, aliases: aliases ?? [] })))).toBe(true)
+    expect(host.views.filter(({ path }) => path.startsWith("/settings/")).map(({ id, path }) => [id, path])).toEqual([
+      ["account", "/settings/account"],
+      ["billing", "/settings/billing"],
+      ["ai", "/settings/ai"],
+      ["google", "/settings/google"],
+      ["updates", "/settings/updates"],
+      ["general", "/settings/general"],
+      ["display", "/settings/display"],
+      ["sound", "/settings/sound"],
+      ["notifications", "/settings/notifications"],
+      ["battery", "/settings/battery"],
+      ["privacy", "/settings/privacy"],
+      ["permissions", "/settings/permissions"],
+    ])
     expect(coreActions.every((name) => actions.allowed.includes(name))).toBe(true)
     expect(Object.values(actions.refused).every((reason) => reason.trim() !== "")).toBe(true)
     expect(workerAdmitted(packagedWorkflowWorker().sha256, built.workflowWorkerSha256 ?? "")).toBe(true)

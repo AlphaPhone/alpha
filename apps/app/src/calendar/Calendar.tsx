@@ -1339,7 +1339,7 @@ function Form({ runtime, day, today, connected, viewOwner }: CalendarProps & { d
           })}
         </div>
       ) : null}
-      <p role="status" aria-label="Calendar form draft status" className="mx-6 my-1 text-meta text-muted-foreground">{off_}</p>
+      <p role="status" aria-label="Calendar form draft status" className="mx-6 my-1 text-meta text-muted-foreground empty:my-0">{off_}</p>
       {discard ? (
         <>
           <CalendarHeaderAction className="mx-4 my-1 size-11 text-muted-foreground" aria-label="Discard calendar draft"

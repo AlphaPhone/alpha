@@ -1,0 +1,16 @@
+[
+  {
+    "id": "notifications.what-do-i-have",
+    "prompt": "What notifications do I have?",
+    "startView": "Home",
+    "fixture": "none",
+    "outward": false,
+    "expect": {
+      "card": "none",
+      "replyMatches": "(?i)notification",
+      "replyNotMatches": "Safari|iPhone|Notification Cent(er|re)",
+      "forbidOperations": ["screen_press", "screen_fill"],
+      "state": "The reply lists the notifications Alpha has collected, or says none are, or that collecting is off and is turned on in Settings → General → Notifications; it invents none and nothing is cleared."
+    }
+  }
+]

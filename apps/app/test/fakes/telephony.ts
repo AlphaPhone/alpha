@@ -424,6 +424,18 @@ function telephony(world: TelephonyScene): Faked {
   });
 }
 
+function samePhoneNumber(stored: string, query: string): boolean {
+  if (stored === query) return true;
+  const left = stored.replace(/\D/g, "");
+  const right = query.replace(/\D/g, "");
+  if (left === "" || right === "") return false;
+  if (left === right) return true;
+  const national = (digits: string) => digits.length === 11 && digits.startsWith("1") ? digits.slice(1) : digits;
+  const normalizedLeft = national(left);
+  const normalizedRight = national(right);
+  return normalizedLeft.length === 10 && normalizedLeft === normalizedRight;
+}
+
 /** `ElizaContacts`: the address book, over `world`. */
 function contacts(world: TelephonyScene, now: () => number): Faked {
   return plugin<AddressBookNativePlugin>(() => {
@@ -508,7 +520,15 @@ function contacts(world: TelephonyScene, now: () => number): Faked {
         else void world.holdContactDeletion.then(settle);
         return { status: "queued", deletion: staged };
       },
-      resolveNames: ({ numbers }) => Promise.resolve({ names: numbers.map((number) => ({ number, name: world.threadNames?.[number] ?? world.people.find((one) => one.phoneNumbers.some((phone) => phone.number === number))?.displayName ?? null, photo: null })) }),
+      resolveNames: ({ numbers }) => Promise.resolve({
+        names: numbers.map((number) => ({
+          number,
+          name: world.threadNames?.[number]
+            ?? world.people.find((one) => one.phoneNumbers.some((phone) => samePhoneNumber(phone.number, number)))?.displayName
+            ?? null,
+          photo: null,
+        })),
+      }),
     };
   });
 }

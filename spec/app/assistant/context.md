@@ -415,6 +415,36 @@ pure def lawATypedAndASpokenTurnTakeTheSameDocument(doc: OpenDocumentTurn): bool
   sendsOpenDocument(Typed, doc) == sendsOpenDocument(Spoken, doc)
 ```
 
+### An open Account panel reports its fixed section and tab name, and never while signing in
+
+While the Account layer is open over Settings or Inbox and the owner is
+not in the sign-in flow, Ask Alpha reports the Account section and active
+tab (`settings-account-overview`, `settings-account-billing`,
+`settings-account-ai`, `settings-account-google`, or `settings-account`
+before a tab reports) as a Settings selection, with no email address,
+account identifier, billing amount, or key. While Account sign-in is open,
+the screen is sensitive and carries no selection.
+
+```quint
+type AccountTab = OverviewTab | BillingTab | AiTab | GoogleTab | UnknownTab
+
+pure def accountSelection(open: bool, signingIn: bool, tab: AccountTab): str =
+  if (not(open) or signingIn) ""
+  else match tab {
+    | OverviewTab => "settings-account-overview"
+    | BillingTab => "settings-account-billing"
+    | AiTab => "settings-account-ai"
+    | GoogleTab => "settings-account-google"
+    | UnknownTab => "settings-account"
+  }
+
+pure def lawClosedOrSigningInAccountSendsNoSelection(open: bool, signingIn: bool, tab: AccountTab): bool =
+  (not(open) or signingIn) implies accountSelection(open, signingIn, tab) == ""
+
+pure def lawOpenAccountOutsideSignInNamesItsSection(tab: AccountTab): bool =
+  accountSelection(true, false, tab) != ""
+```
+
 ## Story: Let my agent read the page I have open in Browser
 
 > As the owner, when I ask about the page I have open in Browser, I want my
@@ -550,6 +580,9 @@ where it stands (the layer, tab and heading in front, the group it sits in,
 and the fields of that group with what they hold), and the press happens
 only when the owner approves it, and only while the control stands where
 the card showed it.
+An Inbox draft field stays bound to the composer session, account and
+draft in front at the time of the request. An offered rewrite also stops
+if that draft's revision changes before approval.
 Whether a control is consequential is decided on the phone when it runs,
 whatever the agent was told. A control inside a review or approval card is
 never described and never matched, so no press of the agent's can approve

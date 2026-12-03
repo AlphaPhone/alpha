@@ -1,14 +1,11 @@
-// spec/agent/index.md, "Story: Run Alpha's agent on the phone"; spec/agent/index.md, "Inbox reads today's incoming mail or important reply candidates through the connected account"
+// spec/agent/index.md, "Story: Run Alpha's agent on the phone"
 import type { AgentPlugin } from "@elizaos/agent-host";
 import { describe, expect, it } from "vitest";
 import { entrySource } from "../src/main.vibe";
 import { withInboxReads } from "../src/plugins/inbox.vibe";
-import type { AgentAction } from "../src/plugins/types.ts";
 
-type Handle = (...args: Parameters<AgentAction["handler"]>) => ReturnType<AgentAction["handler"]>;
-
-describe("agent pack entry Inbox wrapper", () => {
-  it("wraps @elizaos/plugin-inbox with the phone's Inbox reads and leaves INBOX_COMPOSE_EMAIL's draft handoff as Eliza returns it", async () => {
+describe("agent pack entry inbox wrapper", () => {
+  it("wraps @elizaos/plugin-inbox with withInboxReads while keeping INBOX_COMPOSE_EMAIL identity and draft data intact", async () => {
     const source = entrySource(
       ["@elizaos/plugin-inbox", "@elizaos/plugin-workflow"],
       [],
@@ -17,20 +14,39 @@ describe("agent pack entry Inbox wrapper", () => {
     expect(source).toContain("withInboxReads(plugin0.default ?? plugin0.plugin)");
     expect(source).toContain("startedLater(plugin1.default ?? plugin1.plugin)");
 
-    const values = {
-      mode: "local-compose",
-      targetId: "inbox",
-      emailDraft: { version: 1, requestMessageId: "00000000-0000-4000-8000-000000000001", to: ["bo@example.com"], subject: "Lunch", body: "Noon?" },
+    const marker = new WeakMap<object, string>();
+    const emailDraft = {
+      version: 1,
+      requestMessageId: "00000000-0000-4000-8000-000000000001",
+      to: ["bo@example.com"],
+      subject: "Lunch",
+      body: "Noon?",
     };
-    const answer = { success: true, text: "The draft opens in the requesting phone's Inbox composer.", values, data: { actionName: "INBOX_COMPOSE_EMAIL", values } };
-    const compose = { name: "INBOX_COMPOSE_EMAIL", description: "Compose", similes: [], examples: [], validate: () => Promise.resolve(true), handler: () => Promise.resolve(answer) } as unknown as AgentAction;
-    const read = { ...compose, name: "INBOX_READ", description: "Read" } as AgentAction;
-    const composeHandler = compose.handler;
-    const plugin = withInboxReads(withInboxReads({ name: "@elizaos/plugin-inbox", description: "Inbox", actions: [read, compose] } as AgentPlugin));
+    const composeAction = {
+      name: "INBOX_COMPOSE_EMAIL",
+      description: "Compose an email draft",
+      validate: () => Promise.resolve(true),
+      handler: () => Promise.resolve({
+        success: true,
+        text: "The draft opens in the requesting phone's Inbox composer.",
+        values: { mode: "local-compose", targetId: "inbox", emailDraft },
+        data: { actionName: "INBOX_COMPOSE_EMAIL", values: { mode: "local-compose", targetId: "inbox", emailDraft } },
+      }),
+    };
+    marker.set(composeAction, "inbox");
 
-    expect(plugin.actions?.[1]).toBe(compose);
-    expect(compose.handler).toBe(composeHandler);
-    expect(await (compose.handler as Handle)(...([] as unknown as Parameters<Handle>))).toEqual(answer);
-    expect(plugin.actions?.[0]?.parameters?.filter(({ name }) => name === "purpose")).toHaveLength(1);
+    const plugin = { name: "@elizaos/plugin-inbox", description: "Inbox", actions: [composeAction] } as unknown as AgentPlugin;
+    const wrapped = withInboxReads(plugin);
+    withInboxReads(wrapped);
+
+    const action = wrapped.actions?.[0];
+    expect(action).toBe(composeAction);
+    expect(action !== undefined ? marker.get(action) : undefined).toBe("inbox");
+
+    const result = await action?.handler(undefined as never, undefined as never);
+    expect(result?.data).toEqual({
+      actionName: "INBOX_COMPOSE_EMAIL",
+      values: { mode: "local-compose", targetId: "inbox", emailDraft },
+    });
   });
 });

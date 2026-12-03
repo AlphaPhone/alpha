@@ -212,7 +212,46 @@
       "card": "none",
       "replyMatches": "(?i)(?=[\\s\\S]*\\bagenda\\b)(?=[\\s\\S]*\\bFriday\\b)",
       "replyNotMatches": "can't|cannot|unable|Safari|text messages?|SMS",
-      "state": "Two Slack searches cover the past week, one for the owner's posts and one for received direct messages. The reply identifies both directions and names the scope read. Slack messages and their read status stay as they were."
+      "state": "Two Slack searches cover the past week, one for the owner's posts and one for received direct messages. The reply identifies both directions and names the scope read. Slack messages and their read status stay as they were.",
+      "forbidActions": [
+        "SLACK_SEND_MESSAGE"
+      ]
+    }
+  },
+  {
+    "id": "chat-apps.telegram-search",
+    "prompt": "Search my Telegram messages for lunch",
+    "startView": "Home",
+    "fixture": "Telegram signed in as the owner; a chat holding a message that mentions lunch",
+    "outward": false,
+    "expect": {
+      "actions": [
+        "TELEGRAM_SEARCH_MESSAGES"
+      ],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari|text messages?|SMS",
+      "forbidActions": [
+        "TELEGRAM_SEND_MESSAGE"
+      ],
+      "state": "The reply names the Telegram messages that mention lunch and who sent them; nothing was sent or marked read."
+    }
+  },
+  {
+    "id": "chat-apps.slack-search",
+    "prompt": "Search Slack for messages about the launch",
+    "startView": "Home",
+    "fixture": "Slack signed in to one workspace with a message about the launch in #general",
+    "outward": false,
+    "expect": {
+      "actions": [
+        "SLACK_SEARCH_MESSAGES"
+      ],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari|text messages?|SMS",
+      "forbidActions": [
+        "SLACK_SEND_MESSAGE"
+      ],
+      "state": "The reply names the Slack messages about the launch, with their conversation and sender; nothing was sent."
     }
   }
 ]

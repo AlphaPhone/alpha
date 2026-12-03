@@ -1,7 +1,10 @@
 import path from "node:path";
 import { defineCommand } from "../../runner.ts";
 import { deviceFlags, runQaDevice } from "./device.ts";
+import { lintMatrix } from "./lint.ts";
+import { matrixDirectory } from "./matrix.ts";
 import { rebuild } from "./rebuild.ts";
+import { runQaTasks } from "./tasks.ts";
 import { run } from "./run.ts";
 import { runningServices, stopServices } from "./services.ts";
 import { insideHeavy } from "./shell.ts";
@@ -9,12 +12,13 @@ import { insideHeavy } from "./shell.ts";
 /**
  * The QA lever: `run` puts the owner's QA matrix to the real agent and model over a fake phone on this machine,
  * `rebuild` brings what a run reads back in step with the source trees, `services` shows or stops the cloud and
- * agents runs share, and `device` puts the matrix to the real phone.
+ * agents runs share, `device` puts the matrix to the real phone, `tasks` walks the launcher that opens each app in its
+ * own task on the real phone, and `lint` checks the matrix against the names and keys a run can see.
  */
 export const qaCommand = defineCommand({
   name: "qa",
   summary: "Run the QA matrix over the real agent with a fake phone, and rebuild what a run reads",
-  usage: "pnpm cli qa <run|rebuild|services|device> [options] [--json]",
+  usage: "pnpm cli qa <run|rebuild|services|device|tasks|lint> [options] [--json]",
   flags: {
     ...deviceFlags,
     jobs: { kind: "string", description: "run: how many pages run cases at once, 1 to 4 (default 1)" },
@@ -26,6 +30,12 @@ export const qaCommand = defineCommand({
   run: async ({ flags, positionals }, ctx) => {
     const [sub] = positionals;
     if (sub === "device") return runQaDevice(flags, ctx);
+    if (sub === "tasks") return runQaTasks(flags, ctx);
+    if (sub === "lint") {
+      const found = lintMatrix(ctx.rootDir, matrixDirectory(ctx.rootDir, ctx.cwd, flags.matrix));
+      const summary = `${String(found.cases)} cases, ${String(found.problems.length)} problems`;
+      return found.problems.length === 0 ? { ok: true, data: found, lines: [summary] } : { ok: false, message: [...found.problems, summary].join("\n"), data: found };
+    }
     if ((sub === "rebuild" || sub === "run") && insideHeavy()) {
       return { ok: false, exitCode: 2, message: `Run "pnpm cli qa ${sub}" without "heavy": it takes a heavy slot for each of its own steps, after the locks they need.` };
     }
@@ -50,7 +60,7 @@ export const qaCommand = defineCommand({
       if (!Number.isInteger(jobs) || jobs < 1 || jobs > 4) return { ok: false, exitCode: 2, message: "--jobs is 1 to 4: each page is a Vitest process and an agent" };
       if (!Number.isFinite(timeoutSeconds) || timeoutSeconds < 10) return { ok: false, exitCode: 2, message: "--timeout is seconds, at least 10" };
       const report = await run({
-        root: ctx.rootDir, matrix: flags.matrix === undefined ? path.join(ctx.rootDir, "packages/cli/src/commands/qa/matrix") : path.resolve(ctx.cwd, flags.matrix),
+        root: ctx.rootDir, matrix: matrixDirectory(ctx.rootDir, ctx.cwd, flags.matrix),
         ...(flags.area === undefined ? {} : { area: flags.area }), ...(flags.only === undefined ? {} : { only: flags.only }), jobs, timeoutSeconds,
       }, (line) => ctx.io.writeErr(`${line}\n`));
       if ("refused" in report) return { ok: false, exitCode: 2, message: report.refused };
@@ -58,6 +68,6 @@ export const qaCommand = defineCommand({
       const summary = `${pass} passed, ${fail} failed, ${error} could not run, ${skipped} skipped of ${report.results.length} on model ${report.model} in ${Math.round(report.ms / 1000)} s; report ${path.join(report.out, "report.json")}`;
       return fail + error === 0 ? { ok: true, data: report.results, lines: [summary] } : { ok: false, message: summary, data: report.results };
     }
-    return { ok: false, message: `Unknown qa subcommand "${sub ?? ""}": run, rebuild, services or device`, exitCode: 2 };
+    return { ok: false, message: `Unknown qa subcommand "${sub ?? ""}": run, rebuild, services, device, tasks or lint`, exitCode: 2 };
   },
 });

@@ -77,6 +77,54 @@ pure def lawAnUndecidedReviewIsNeverDroppedInSilence(offeredFor: int, screen: in
   offeredFor != screen implies reviewShown(offeredFor, screen, false, false) == ReviewWithdrawn
 ```
 
+### A pending phone-step review card stays anchored to the turn that offered it
+
+A pending review card stands under the reply that offered it when that
+reply is drawn, else under the assistant reply directly following the
+request that asked for it, else under that request itself, and falls back
+to the end of the transcript only when none of those rows is on the page.
+Later messages therefore never push an earlier review card below them.
+
+```quint
+type ReviewAnchor = OfferReply | RequestReply | RequestMessage | TranscriptFoot
+
+pure def reviewCardAnchor(offerReplyDrawn: bool, requestDrawn: bool, requestReplyDrawn: bool): ReviewAnchor =
+  if (offerReplyDrawn) OfferReply
+  else if (requestDrawn and requestReplyDrawn) RequestReply
+  else if (requestDrawn) RequestMessage
+  else TranscriptFoot
+
+pure def lawADrawnTurnAlwaysAnchorsItsReviewCard(offerReplyDrawn: bool, requestDrawn: bool, requestReplyDrawn: bool): bool =
+  (offerReplyDrawn or requestDrawn) implies reviewCardAnchor(offerReplyDrawn, requestDrawn, requestReplyDrawn) != TranscriptFoot
+```
+
+### At most one pending open-page review waits in a conversation, and asking for the same page again keeps its card
+
+When a pending open-page review is already waiting in the conversation and
+a later turn proposes the same canonical page (ignoring case, a leading
+`www.`, or a trailing slash on the root path), the existing card stays in
+place with a tap-Open prompt instead of adding a second card. When a later
+turn proposes a different page, the newer review replaces the earlier
+unanswered open-page card; a decision already in flight is never replaced.
+
+```quint
+type PageReviewChoice = AddPageCard | ReusePageCard | ReplacePageCard
+
+pure def pageReviewChoice(hasPending: bool, deciding: bool, samePage: bool): PageReviewChoice =
+  if (not(hasPending) or deciding) AddPageCard
+  else if (samePage) ReusePageCard
+  else ReplacePageCard
+
+pure def lawSamePageReusesExistingCard(samePage: bool): bool =
+  samePage implies pageReviewChoice(true, false, samePage) == ReusePageCard
+
+pure def lawDifferentPageReplacesPendingCard(samePage: bool): bool =
+  not(samePage) implies pageReviewChoice(true, false, samePage) == ReplacePageCard
+
+pure def lawDecidingPageCardIsNeverReplaced(hasPending: bool, samePage: bool): bool =
+  pageReviewChoice(hasPending, true, samePage) == AddPageCard
+```
+
 ### What the simulator tries
 
 ```quint
