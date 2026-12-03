@@ -671,17 +671,6 @@ function words(value: NonNullable<ReturnType<typeof operation>>): { title: strin
     case "notes_move":
     case "notes_folder_create":
     case "notes_restore": return notesOperationWords(value)
-    case "calendar_create_local":
-    case "calendar_edit_local":
-    case "calendar_read_day":
-    case "calendar_read_next":
-    case "calendar_create":
-    case "calendar_read_selected":
-    case "calendar_update":
-    case "calendar_delete":
-    case "calendar_named":
-    case "read_calendar_range":
-    case "calendar_availability": return calendarOperationWords(value)
     case "phone_keypad": return { title: "Open the keypad", detail: value.number ?? "Phone" }
     case "contact_create": return { title: "Add a contact", detail: newContactWords(value) }
     case "contact_update": return { title: "Change a contact", detail: `${value.query}\n${contactChangeWords(value)}` }
@@ -735,6 +724,7 @@ function words(value: NonNullable<ReturnType<typeof operation>>): { title: strin
         ? "Share the route open in Maps with the agent: where it starts and ends, how you travel, its distance and time, and its provider."
         : "Share the place open in Maps with the agent: its name, position and provider.",
     }
+    default: return calendarOperationWords(value)
   }
 }
 
