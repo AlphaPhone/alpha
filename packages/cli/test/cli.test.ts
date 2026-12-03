@@ -878,27 +878,44 @@ sys.exit(2)
     expect(invalid.issues.some((issue) => issue.includes('wildcard "*"'))).toBe(true);
   });
 
-  test("scans security invariants and flags sharedUserId, proprietary APKs, loopback IPC, and captureSecureLayers", () => {
+  test("scans security invariants and flags sharedUserId, proprietary APKs, loopback IPC, captureSecureLayers, Google priv-app grants, SELinux network, NAS over-privilege, and raw oklch", () => {
     const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "alpha-next-sec-"));
     try {
       const manifestFile = path.join(tmpRoot, "apps/app/android/alpha-ipc/src/main/AndroidManifest.xml");
       const playApk = path.join(tmpRoot, "apps/app/aosp/sandboxed-play/gms.apk");
       const ipcJava = path.join(tmpRoot, "apps/app/android/alpha-ipc/src/main/java/Bad.java");
       const bridgeJava = path.join(tmpRoot, "apps/app/aosp/control-bridge/src/ai/alphacompute/control/AlphaControlBridgeService.java");
-      for (const file of [manifestFile, playApk, ipcJava, bridgeJava]) {
+      const playPrivapp = path.join(tmpRoot, "apps/app/aosp/sandboxed-play/privapp-permissions-alpha-play.xml");
+      const bridgeSepolicy = path.join(tmpRoot, "apps/app/aosp/control-bridge/sepolicy/alpha_control_bridge.te");
+      const nasManifest = path.join(tmpRoot, "apps/app/aosp/notification-assistant/AndroidManifest.xml");
+      const themeColors = path.join(tmpRoot, "apps/app/aosp/themes/ink-dark/res/values/colors.xml");
+      for (const file of [manifestFile, playApk, ipcJava, bridgeJava, playPrivapp, bridgeSepolicy, nasManifest, themeColors]) {
         fs.mkdirSync(path.dirname(file), { recursive: true });
       }
       fs.writeFileSync(manifestFile, '<manifest android:sharedUserId="ai.alphacompute.shared" />', "utf8");
       fs.writeFileSync(playApk, "fake-apk", "utf8");
       fs.writeFileSync(ipcJava, 'String url = "http://127.0.0.1:8080";', "utf8");
       fs.writeFileSync(bridgeJava, "boolean captureSecureLayers = true;", "utf8");
+      fs.writeFileSync(playPrivapp, '<permissions><privapp-permissions package="com.google.android.gms" /></permissions>', "utf8");
+      fs.writeFileSync(bridgeSepolicy, "net_domain(alpha_control_bridge)\n", "utf8");
+      fs.writeFileSync(nasManifest, '<manifest><uses-permission android:name="android.permission.INTERNET" /></manifest>', "utf8");
+      fs.writeFileSync(themeColors, '<resources><color name="bg">oklch(0.1 0 0)</color></resources>', "utf8");
 
       const findings = scanSecurityInvariants(tmpRoot);
+      expect(findings).toHaveLength(8);
       expect(findings.every((item) => !item.passed)).toBe(true);
 
       fs.writeFileSync(bridgeJava, "boolean captureSecureLayers = false;", "utf8");
-      const afterBridgeFix = scanSecurityInvariants(tmpRoot).find((item) => item.id === "capture-secure-layers-disabled");
-      expect(afterBridgeFix?.passed).toBe(true);
+      fs.writeFileSync(playPrivapp, '<permissions><privapp-permissions package="ai.alphacompute.playinstaller" /></permissions>', "utf8");
+      fs.writeFileSync(bridgeSepolicy, "neverallow alpha_control_bridge self:tcp_socket create;\n", "utf8");
+      fs.writeFileSync(nasManifest, '<manifest><service android:permission="android.permission.BIND_NOTIFICATION_ASSISTANT_SERVICE" /></manifest>', "utf8");
+      fs.writeFileSync(themeColors, '<resources><color name="bg">#111111</color></resources>', "utf8");
+      const afterFixes = Object.fromEntries(scanSecurityInvariants(tmpRoot).map((item) => [item.id, item.passed]));
+      expect(afterFixes["capture-secure-layers-disabled"]).toBe(true);
+      expect(afterFixes["no-google-privapp-grants"]).toBe(true);
+      expect(afterFixes["control-bridge-no-network"]).toBe(true);
+      expect(afterFixes["nas-least-privilege"]).toBe(true);
+      expect(afterFixes["themes-no-raw-oklch"]).toBe(true);
     } finally {
       fs.rmSync(tmpRoot, { recursive: true, force: true });
     }
@@ -1199,7 +1216,12 @@ sys.exit(2)
 
     const script = renderGcpBootstrapScript(planPayload.data.plan);
     expect(script).toContain("fetch-gmscompat.py");
+    expect(script).toContain("core-launcher/manifest.json");
+    expect(script).toContain("system-entry/apply.py");
+    expect(script).toContain("suite validate --full-alpha-next");
     expect(script).toContain("suite stage");
+    expect(script).toContain("--full-alpha-next");
+    expect(script).toContain('REPO_BRANCH="${ALPHA_REPO_BRANCH:-alpha-next}"');
     expect(script).toContain("alpha_stallion_phone-cp2a-userdebug");
     expect(script).toContain("sudo shutdown -h now");
 

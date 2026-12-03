@@ -393,6 +393,7 @@ export function renderGcpBootstrapScript(plan: GcpAospPlan): string {
     "",
     'AOSP_ROOT="${ALPHA_AOSP_ROOT:-/mnt/aosp}"',
     'REPO_DIR="${ALPHA_REPO_DIR:-/mnt/alphaphone}"',
+    'REPO_BRANCH="${ALPHA_REPO_BRANCH:-alpha-next}"',
     `AOSP_TAG="${plan.aospTag}"`,
     `LUNCH_TARGET="${plan.lunchTarget}"`,
     `DEVICE_CODENAME="${plan.deviceCodename}"`,
@@ -429,7 +430,7 @@ export function renderGcpBootstrapScript(plan: GcpAospPlan): string {
     'sudo chown -R "$(id -u):$(id -g)" "${AOSP_ROOT}" "${REPO_DIR}"',
     "",
     'if [ ! -d "${REPO_DIR}/.git" ]; then',
-    '  git clone --branch alpha-next --depth 1 https://github.com/AlphaPhone/alpha.git "${REPO_DIR}"',
+    '  git clone --branch "${REPO_BRANCH}" --depth 1 https://github.com/AlphaPhone/alpha.git "${REPO_DIR}"',
     "fi",
     "",
     'cd "${AOSP_ROOT}"',
@@ -444,6 +445,10 @@ export function renderGcpBootstrapScript(plan: GcpAospPlan): string {
     'if [ -f "${REPO_DIR}/apps/app/aosp/launcher3/patches/alpha-qsb-ask-bar.patch" ]; then',
     '  git -C "${AOSP_ROOT}/packages/apps/Launcher3" apply "${REPO_DIR}/apps/app/aosp/launcher3/patches/alpha-qsb-ask-bar.patch" || true',
     "fi",
+    'if [ -f "${REPO_DIR}/apps/app/aosp/branding/core-launcher/manifest.json" ] && [ -f "${REPO_DIR}/apps/app/aosp/branding/system-entry/apply.py" ]; then',
+    '  python3 "${REPO_DIR}/apps/app/aosp/branding/system-entry/apply.py" "${AOSP_ROOT}/frameworks/base" \\',
+    '    --manifest "${REPO_DIR}/apps/app/aosp/branding/core-launcher/manifest.json" --apply',
+    "fi",
     "",
     'python3 "${REPO_DIR}/apps/app/aosp/sandboxed-play/fetch-gmscompat.py" --aosp-root "${AOSP_ROOT}"',
     "",
@@ -457,14 +462,13 @@ export function renderGcpBootstrapScript(plan: GcpAospPlan): string {
         "fi",
         "",
       ]),
+    'node "${REPO_DIR}/apps/app/scripts/aosp.ts" suite validate --full-alpha-next',
     'rm -rf "${AOSP_ROOT}/vendor/alphaphone"',
     'node "${REPO_DIR}/apps/app/scripts/aosp.ts" suite stage \\',
     `  --target ${stageTarget} \\`,
     '  --output "${AOSP_ROOT}/vendor/alphaphone" \\',
     '  --apks-dir "${REPO_DIR}/apps/app/android/suite/out" \\',
-    "  --with-launcher3 \\",
-    "  --with-control-bridge \\",
-    "  --with-sandboxed-play",
+    "  --full-alpha-next",
     "",
     'export GOGC=100',
     `export GOMEMLIMIT="${String(Math.max(64, Math.floor(plan.machine.ramGb * 0.75)))}GiB"`,
@@ -569,7 +573,7 @@ export function runGcpAosp(
   }
 
   if (flags.action === "provision") {
-    const targetScript = flags.out ? path.resolve(ctx.cwd, flags.out) : "/tmp/alpha-next-gcp-aosp-bootstrap.sh";
+    const targetScript = flags.out ? path.resolve(ctx.cwd, flags.out) : `/tmp/alpha-next-gcp-aosp-${plan.target}-bootstrap.sh`;
     fs.mkdirSync(path.dirname(targetScript), { recursive: true });
     fs.writeFileSync(targetScript, script, { mode: 0o755, encoding: "utf8" });
   }

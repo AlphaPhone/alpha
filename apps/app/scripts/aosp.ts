@@ -4,7 +4,7 @@
 import { createHash } from "node:crypto";
 import { appendFileSync, copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { crc32 } from "node:zlib";
 import {
@@ -51,6 +51,56 @@ const SUITE_LAUNCHER3_DIR = "aosp/launcher3";
 const SUITE_BRANDING_DIR = "aosp/branding";
 const SUITE_BRANDING_MAKEFILE = "aosp/branding/branding.mk";
 const SUITE_BRANDING_LAUNCHER_POLICY_DIR = "aosp/branding/launcher-policy";
+const SUITE_CORE_LAUNCHER_DIR = "aosp/branding/core-launcher";
+const SUITE_CORE_LAUNCHER_APPLY_SCRIPT = "aosp/branding/system-entry/apply.py";
+const SUITE_NOTIFICATION_ASSISTANT_DIR = "aosp/notification-assistant";
+const SUITE_THEMES_DIR = "aosp/themes";
+const CONTROL_BRIDGE_V1_METHODS = [
+  "getProtocolVersion",
+  "getCapabilities",
+  "captureDisplay",
+  "injectKeyEvent",
+  "injectMotionEvent",
+  "setAlphaAccessibilityEnabled",
+] as const;
+const CONTROL_BRIDGE_V2_METHODS = [
+  "createVirtualDisplay",
+  "releaseVirtualDisplay",
+  "launchPackageOnDisplay",
+  "listVirtualDisplays",
+  "injectKeyEventOnDisplay",
+  "injectMotionEventOnDisplay",
+] as const;
+const FORBIDDEN_NAS_PERMISSIONS = [
+  "android.permission.INTERNET",
+  "android.permission.WRITE_SECURE_SETTINGS",
+  "android.permission.INSTALL_PACKAGES",
+  "android.permission.DELETE_PACKAGES",
+  "android.permission.READ_FRAME_BUFFER",
+  "android.permission.READ_SMS",
+  "android.permission.CALL_PHONE",
+  "android.permission.READ_CALL_LOG",
+  "android.permission.CAMERA",
+  "android.permission.RECORD_AUDIO",
+  "android.permission.ACCESS_FINE_LOCATION",
+] as const;
+const CURATED_THEME_SLUGS = [
+  "ink-dark",
+  "crisp-light",
+  "tokyo-night",
+  "gruvbox",
+  "catppuccin",
+  "everforest",
+] as const;
+const SUITE_SWITCHES = [
+  "with-launcher3",
+  "with-control-bridge",
+  "with-sandboxed-play",
+  "with-core-launcher",
+  "with-notification-assistant",
+  "with-themes",
+  "full-alpha-next",
+] as const;
 const ALPHA_NEXT_ROLES_OVERLAY_MODULE = "AlphaNextRolesOverlay";
 const ALPHA_SUITE_PRIVAPP_PERMISSIONS_MODULE = "AlphaSuitePrivappPermissions";
 const ALPHA_SUITE_DEFAULT_PERMISSIONS_MODULE = "AlphaSuiteDefaultPermissions";
@@ -123,8 +173,8 @@ const USAGE = [
   "pnpm aosp enrollment-check",
   "pnpm aosp qualification-check",
   "pnpm aosp os --ledger FILE stage | pass --gate GATE | enable | check --from RECORD|stock --to RECORD | start | interrupt | resume | finish | retain-known-good | fallback --to stock --image FILE | fallback --to known-good | drill --drill DRILL --passed|--failed",
-  "pnpm aosp suite validate [--registry FILE] [--with-launcher3] [--with-control-bridge] [--with-sandboxed-play]",
-  "pnpm aosp suite stage --target cuttlefish|pixel10a --output NEW_DIR [--registry FILE] [--apks-dir DIR] [--with-launcher3] [--with-control-bridge] [--with-sandboxed-play]",
+  "pnpm aosp suite validate [--registry FILE] [--with-launcher3] [--with-control-bridge] [--with-sandboxed-play] [--with-core-launcher] [--with-notification-assistant] [--with-themes] [--full-alpha-next]",
+  "pnpm aosp suite stage --target cuttlefish|pixel10a --output NEW_DIR [--registry FILE] [--apks-dir DIR] [--with-launcher3] [--with-control-bridge] [--with-sandboxed-play] [--with-core-launcher] [--with-notification-assistant] [--with-themes] [--full-alpha-next]",
 ].join("\n");
 
 interface Flags {
@@ -706,6 +756,10 @@ export interface SuiteModuleSelection {
   readonly launcher3: boolean;
   readonly controlBridge: boolean;
   readonly sandboxedPlay: boolean;
+  readonly coreLauncher?: boolean;
+  readonly notificationAssistant?: boolean;
+  readonly themes?: boolean;
+  readonly requireControlBridgeV2?: boolean;
 }
 
 interface SuiteModuleStatus {
@@ -714,6 +768,33 @@ interface SuiteModuleStatus {
   readonly makefile: string | null;
   readonly makefileSha256: string | null;
   readonly blueprint: string | null;
+  readonly protocolVersion?: number | null;
+  readonly v2Ready?: boolean;
+  readonly patchManifest?: string | null;
+  readonly patchFile?: string | null;
+  readonly patchSha256?: string | null;
+  readonly revision?: string | null;
+  readonly overlayPackages?: readonly string[];
+  readonly themePacks?: readonly string[];
+}
+
+interface SuiteModulesMap {
+  readonly launcher3: SuiteModuleStatus;
+  readonly controlBridge: SuiteModuleStatus;
+  readonly sandboxedPlay: SuiteModuleStatus;
+  readonly coreLauncher: SuiteModuleStatus;
+  readonly notificationAssistant: SuiteModuleStatus;
+  readonly themes: SuiteModuleStatus;
+}
+
+interface SuiteSourcePatch {
+  readonly name: string;
+  readonly project: string;
+  readonly revision: string | null;
+  readonly manifest: string | null;
+  readonly patch: string;
+  readonly patchSha256: string;
+  readonly applyTool: string | null;
 }
 
 const isRecord = (value: unknown): value is Readonly<Record<string, unknown>> =>
@@ -811,52 +892,125 @@ function checkModuleFiles(
   label: string,
   requiredFiles: readonly string[],
   enabled: boolean,
+  root: string = app,
 ): { readonly present: boolean; readonly problems: string[] } {
-  const missing = requiredFiles.filter((relative) => !existsSync(place(relative)));
+  const missing = requiredFiles.filter((relative) => !existsSync(join(root, relative)));
   return {
     present: missing.length === 0,
     problems: enabled ? missing.map((relative) => `${label} missing ${relative}`) : [],
   };
 }
 
-function validateControlBridgeModule(enabled: boolean, signerHex: string): { readonly status: SuiteModuleStatus; readonly problems: readonly string[] } {
+function collectForbiddenBinaries(directory: string, label: string): string[] {
+  const problems: string[] = [];
+  for (const file of walkFiles(directory)) {
+    const lower = file.toLowerCase();
+    if ([...FORBIDDEN_BINARY_EXTENSIONS].some((suffix) => lower.endsWith(suffix))) {
+      problems.push(`${label} must not contain binary artifact ${file}`);
+    }
+  }
+  return problems;
+}
+
+function parseOverlayManifestPackages(directory: string): readonly string[] {
+  const packages = new Set<string>();
+  for (const file of walkFiles(directory)) {
+    if (!file.endsWith(".xml")) continue;
+    const content = readFileSync(file, "utf8");
+    if (!content.includes("<overlay")) continue;
+    const match = /\bpackage="([^"]+)"/.exec(content);
+    if (match?.[1]) packages.add(match[1]);
+  }
+  return [...packages].sort();
+}
+
+function parseBlueprintModuleNames(directory: string, moduleType: string): readonly string[] {
+  const names = new Set<string>();
+  const blockPattern = new RegExp(`${moduleType}\\s*\\{([\\s\\S]*?)\\}`, "g");
+  for (const file of walkFiles(directory)) {
+    if (basename(file) !== "Android.bp") continue;
+    const content = readFileSync(file, "utf8");
+    for (const block of content.matchAll(blockPattern)) {
+      const nameMatch = /\bname\s*:\s*"([^"]+)"/.exec(block[1] ?? "");
+      if (nameMatch?.[1]) names.add(nameMatch[1]);
+    }
+  }
+  return [...names].sort();
+}
+
+function validateControlBridgeModule(
+  enabled: boolean,
+  signerHex: string,
+  requireV2: boolean,
+  root: string = app,
+): { readonly status: SuiteModuleStatus; readonly problems: readonly string[] } {
   const makefile = `${SUITE_CONTROL_BRIDGE_DIR}/control-bridge.mk`;
   const blueprint = `${SUITE_CONTROL_BRIDGE_DIR}/Android.bp`;
+  const aidlPath = `${SUITE_CONTROL_BRIDGE_DIR}/aidl/ai/alphacompute/control/IAlphaControlBridge.aidl`;
+  const servicePath = `${SUITE_CONTROL_BRIDGE_DIR}/src/ai/alphacompute/control/AlphaControlBridgeService.java`;
   const requiredFiles = [
     blueprint,
     makefile,
     `${SUITE_CONTROL_BRIDGE_DIR}/AndroidManifest.xml`,
     `${SUITE_CONTROL_BRIDGE_DIR}/privapp-permissions-alpha-control.xml`,
-    `${SUITE_CONTROL_BRIDGE_DIR}/aidl/ai/alphacompute/control/IAlphaControlBridge.aidl`,
-    `${SUITE_CONTROL_BRIDGE_DIR}/src/ai/alphacompute/control/AlphaControlBridgeService.java`,
+    aidlPath,
+    servicePath,
     `${SUITE_CONTROL_BRIDGE_DIR}/sepolicy/alpha_control_bridge.te`,
     `${SUITE_CONTROL_BRIDGE_DIR}/sepolicy/seapp_contexts`,
   ];
-  const { present, problems } = checkModuleFiles("control-bridge", requiredFiles, enabled);
-  if (enabled && present) {
-    const manifest = readFileSync(place(`${SUITE_CONTROL_BRIDGE_DIR}/AndroidManifest.xml`), "utf8");
-    if (manifest.includes("android.permission.INTERNET")) problems.push("control-bridge manifest must not request INTERNET");
-    const sepolicy = readFileSync(place(`${SUITE_CONTROL_BRIDGE_DIR}/sepolicy/alpha_control_bridge.te`), "utf8");
-    if (!sepolicy.includes("neverallow alpha_control_bridge") || sepolicy.includes("net_domain(")) {
-      problems.push("control-bridge sepolicy must deny network sockets via neverallow");
+  const { present, problems } = checkModuleFiles("control-bridge", requiredFiles, enabled, root);
+  let protocolVersion: number | null = null;
+  let v2Ready = false;
+  if (present) {
+    const aidl = readFileSync(join(root, aidlPath), "utf8");
+    const service = readFileSync(join(root, servicePath), "utf8");
+    const versionMatch = /\bPROTOCOL_VERSION\s*=\s*(\d+)\b/.exec(service);
+    protocolVersion = versionMatch?.[1] !== undefined ? Number(versionMatch[1]) : null;
+    const missingV1Aidl = CONTROL_BRIDGE_V1_METHODS.filter((method) => !new RegExp(`\\b${method}\\s*\\(`).test(aidl));
+    const presentV2Aidl = CONTROL_BRIDGE_V2_METHODS.filter((method) => new RegExp(`\\b${method}\\s*\\(`).test(aidl));
+    const missingV2Aidl = CONTROL_BRIDGE_V2_METHODS.filter((method) => !presentV2Aidl.includes(method));
+    const missingV2Service = CONTROL_BRIDGE_V2_METHODS.filter((method) => !new RegExp(`\\b${method}\\s*\\(`).test(service));
+    v2Ready = protocolVersion !== null && protocolVersion >= 2 && missingV2Aidl.length === 0 && missingV2Service.length === 0;
+    if (enabled) {
+      const manifest = readFileSync(join(root, `${SUITE_CONTROL_BRIDGE_DIR}/AndroidManifest.xml`), "utf8");
+      if (manifest.includes("android.permission.INTERNET")) problems.push("control-bridge manifest must not request INTERNET");
+      if (manifest.includes("android:sharedUserId")) problems.push("control-bridge manifest must not declare android:sharedUserId");
+      const sepolicy = readFileSync(join(root, `${SUITE_CONTROL_BRIDGE_DIR}/sepolicy/alpha_control_bridge.te`), "utf8");
+      const deniesNetworkSockets = sepolicy.includes("neverallow alpha_control_bridge")
+        && sepolicy.includes("tcp_socket")
+        && sepolicy.includes("udp_socket")
+        && !sepolicy.includes("net_domain(");
+      if (!deniesNetworkSockets) {
+        problems.push("control-bridge sepolicy must deny network sockets via neverallow");
+      }
+      if (!service.includes("CAPTURE_SECURE_LAYERS = false") || /CAPTURE_SECURE_LAYERS\s*=\s*true/.test(service)) {
+        problems.push("control-bridge must hardcode CAPTURE_SECURE_LAYERS = false");
+      }
+      if (!signerBytesInSource(service, signerHex)) problems.push("control-bridge ALPHA_SIGNER_SHA256 does not match release-signer.json");
+      if (missingV1Aidl.length > 0) problems.push(`control-bridge AIDL missing v1 methods: ${missingV1Aidl.join(", ")}`);
+      const enforceV2 = requireV2 || (protocolVersion !== null && protocolVersion >= 2) || presentV2Aidl.length > 0;
+      if (enforceV2) {
+        if (protocolVersion === null || protocolVersion < 2) problems.push("control-bridge PROTOCOL_VERSION must be >= 2 for v2 AIDL");
+        if (missingV2Aidl.length > 0) problems.push(`control-bridge v2 AIDL missing methods: ${missingV2Aidl.join(", ")}`);
+        if (missingV2Service.length > 0) problems.push(`control-bridge service missing v2 implementations: ${missingV2Service.join(", ")}`);
+      }
     }
-    const service = readFileSync(place(`${SUITE_CONTROL_BRIDGE_DIR}/src/ai/alphacompute/control/AlphaControlBridgeService.java`), "utf8");
-    if (!service.includes("CAPTURE_SECURE_LAYERS = false")) problems.push("control-bridge must hardcode CAPTURE_SECURE_LAYERS = false");
-    if (!signerBytesInSource(service, signerHex)) problems.push("control-bridge ALPHA_SIGNER_SHA256 does not match release-signer.json");
   }
   return {
     status: {
       enabled,
       present,
       makefile: present ? makefile : null,
-      makefileSha256: present ? sha256File(place(makefile)) : null,
+      makefileSha256: present ? sha256File(join(root, makefile)) : null,
       blueprint: present ? blueprint : null,
+      protocolVersion,
+      v2Ready,
     },
     problems,
   };
 }
 
-function validateSandboxedPlayModule(enabled: boolean): { readonly status: SuiteModuleStatus; readonly problems: readonly string[] } {
+function validateSandboxedPlayModule(enabled: boolean, root: string = app): { readonly status: SuiteModuleStatus; readonly problems: readonly string[] } {
   const makefile = `${SUITE_SANDBOXED_PLAY_DIR}/sandboxed-play.mk`;
   const blueprint = `${SUITE_SANDBOXED_PLAY_DIR}/Android.bp`;
   const pinFile = `${SUITE_SANDBOXED_PLAY_DIR}/gmscompat-pin.json`;
@@ -871,20 +1025,20 @@ function validateSandboxedPlayModule(enabled: boolean): { readonly status: Suite
     `${SUITE_SANDBOXED_PLAY_DIR}/installer/src/ai/alphacompute/playinstaller/PlayPackageVerifier.java`,
     `${SUITE_SANDBOXED_PLAY_DIR}/installer/src/ai/alphacompute/playinstaller/AlphaPlayInstallerService.java`,
   ];
-  const { present, problems } = checkModuleFiles("sandboxed-play", requiredFiles, enabled);
+  const { present, problems } = checkModuleFiles("sandboxed-play", requiredFiles, enabled, root);
   if (enabled) {
-    for (const file of walkFiles(place(SUITE_SANDBOXED_PLAY_DIR))) {
-      const lower = file.toLowerCase();
-      if ([...FORBIDDEN_BINARY_EXTENSIONS].some((suffix) => lower.endsWith(suffix))) {
-        problems.push(`sandboxed-play must not contain binary artifact ${file}`);
-      }
-    }
+    problems.push(...collectForbiddenBinaries(join(root, SUITE_SANDBOXED_PLAY_DIR), "sandboxed-play"));
     if (present) {
-      const privapp = readFileSync(place(`${SUITE_SANDBOXED_PLAY_DIR}/privapp-permissions-alpha-play.xml`), "utf8");
+      const privapp = readFileSync(join(root, `${SUITE_SANDBOXED_PLAY_DIR}/privapp-permissions-alpha-play.xml`), "utf8");
       if (privapp.includes("com.google.android") || privapp.includes("com.android.vending")) {
         problems.push("sandboxed-play privapp-permissions must never grant privileges to Google packages");
       }
-      const pinRaw = json(pinFile);
+      for (const match of privapp.matchAll(/<privapp-permissions\s+[^>]*package="([^"]+)"/g)) {
+        if (match[1] !== "ai.alphacompute.playinstaller") {
+          problems.push(`sandboxed-play privapp-permissions must only target ai.alphacompute.playinstaller, got ${match[1]}`);
+        }
+      }
+      const pinRaw = JSON.parse(readFileSync(join(root, pinFile), "utf8")) as unknown;
       if (placeholders(pinRaw) > 0) problems.push("gmscompat-pin.json contains placeholder values");
       if (!isRecord(pinRaw) || pinRaw.schemaVersion !== 1 || pinRaw.failClosed !== true || pinRaw.proprietaryBinariesInRepo !== false) {
         problems.push("gmscompat-pin.json must declare schemaVersion 1, failClosed true, proprietaryBinariesInRepo false");
@@ -911,18 +1065,18 @@ function validateSandboxedPlayModule(enabled: boolean): { readonly status: Suite
       enabled,
       present,
       makefile: present ? makefile : null,
-      makefileSha256: present ? sha256File(place(makefile)) : null,
+      makefileSha256: present ? sha256File(join(root, makefile)) : null,
       blueprint: present ? blueprint : null,
     },
     problems,
   };
 }
 
-function validateLauncher3Module(enabled: boolean): { readonly status: SuiteModuleStatus; readonly problems: readonly string[] } {
+function validateLauncher3Module(enabled: boolean, root: string = app): { readonly status: SuiteModuleStatus; readonly problems: readonly string[] } {
   const blueprint = `${SUITE_LAUNCHER3_DIR}/Android.bp`;
   const makefile = `${SUITE_LAUNCHER3_DIR}/launcher3.mk`;
-  const hasBlueprint = existsSync(place(blueprint));
-  const hasMakefile = existsSync(place(makefile));
+  const hasBlueprint = existsSync(join(root, blueprint));
+  const hasMakefile = existsSync(join(root, makefile));
   const problems: string[] = [];
   if (enabled && !hasBlueprint) problems.push(`launcher3 missing ${blueprint}`);
   return {
@@ -930,26 +1084,276 @@ function validateLauncher3Module(enabled: boolean): { readonly status: SuiteModu
       enabled,
       present: hasBlueprint,
       makefile: hasMakefile ? makefile : null,
-      makefileSha256: hasMakefile ? sha256File(place(makefile)) : null,
+      makefileSha256: hasMakefile ? sha256File(join(root, makefile)) : null,
       blueprint: hasBlueprint ? blueprint : null,
     },
     problems,
   };
 }
 
-function suiteModuleSelection(switches: ReadonlySet<string>): SuiteModuleSelection {
-  const explicit = switches.has("with-launcher3") || switches.has("with-control-bridge") || switches.has("with-sandboxed-play");
+function validateCoreLauncherModule(enabled: boolean, root: string = app): { readonly status: SuiteModuleStatus; readonly problems: readonly string[] } {
+  const manifestPath = `${SUITE_CORE_LAUNCHER_DIR}/manifest.json`;
+  const inputsPath = `${SUITE_CORE_LAUNCHER_DIR}/SOURCE-INPUTS.json`;
+  const patchPath = `${SUITE_CORE_LAUNCHER_DIR}/alpha-core-launcher.patch`;
+  const requiredFiles = [
+    manifestPath,
+    inputsPath,
+    patchPath,
+    `${SUITE_CORE_LAUNCHER_DIR}/AlphaCoreLauncherPolicy.java`,
+    `${SUITE_CORE_LAUNCHER_DIR}/AlphaQsDefaultsPolicy.java`,
+    `${SUITE_CORE_LAUNCHER_DIR}/AlphaSharedStoragePolicy.java`,
+    SUITE_CORE_LAUNCHER_APPLY_SCRIPT,
+  ];
+  const { present, problems } = checkModuleFiles("core-launcher", requiredFiles, enabled, root);
+  let patchSha256: string | null = null;
+  let revision: string | null = null;
+  if (present) {
+    patchSha256 = sha256File(join(root, patchPath));
+    const manifestRaw = JSON.parse(readFileSync(join(root, manifestPath), "utf8")) as unknown;
+    const inputsRaw = JSON.parse(readFileSync(join(root, inputsPath), "utf8")) as unknown;
+    if (isRecord(manifestRaw) && typeof manifestRaw.revision === "string") revision = manifestRaw.revision;
+    if (enabled) {
+      if (!isRecord(manifestRaw) || manifestRaw.schema !== 1 || manifestRaw.project !== "frameworks/base"
+        || typeof manifestRaw.revision !== "string" || !HEX_40.test(manifestRaw.revision)
+        || manifestRaw.targetAppId !== "ai.alphacompute.alphaphone"
+        || manifestRaw.patch !== "alpha-core-launcher.patch"
+        || typeof manifestRaw.patchSha256 !== "string" || !HEX_64.test(manifestRaw.patchSha256)
+        || !Array.isArray(manifestRaw.files) || manifestRaw.files.length === 0) {
+        problems.push("core-launcher manifest.json has invalid schema, project, revision, targetAppId, or files");
+      } else {
+        if (manifestRaw.patchSha256 !== patchSha256) {
+          problems.push("core-launcher alpha-core-launcher.patch SHA-256 differs from manifest.json");
+        }
+        if (!isRecord(inputsRaw) || inputsRaw.project !== manifestRaw.project || inputsRaw.revision !== manifestRaw.revision) {
+          problems.push("core-launcher SOURCE-INPUTS.json project or revision differs from manifest.json");
+        }
+        const expectedHeaders: string[] = [];
+        for (const entry of manifestRaw.files) {
+          if (!isRecord(entry) || typeof entry.path !== "string" || typeof entry.afterSha256 !== "string" || !HEX_64.test(entry.afterSha256)) {
+            problems.push("core-launcher manifest.json contains malformed file entry");
+            continue;
+          }
+          expectedHeaders.push(entry.beforeSha256 === null ? "--- /dev/null" : `--- a/${entry.path}`, `+++ b/${entry.path}`);
+          if (entry.new === true) {
+            const bundled = join(root, SUITE_CORE_LAUNCHER_DIR, basename(entry.path));
+            if (!existsSync(bundled) || sha256File(bundled) !== entry.afterSha256) {
+              problems.push(`core-launcher bundled source ${basename(entry.path)} differs from manifest afterSha256`);
+            }
+          }
+        }
+        const actualHeaders = readFileSync(join(root, patchPath), "utf8")
+          .split(/\r?\n/)
+          .filter((line) => line.startsWith("--- ") || line.startsWith("+++ "));
+        if (actualHeaders.join("\n") !== expectedHeaders.join("\n")) {
+          problems.push("core-launcher patch diff headers do not match manifest.json file scope");
+        }
+      }
+    }
+  }
+  return {
+    status: {
+      enabled,
+      present,
+      makefile: null,
+      makefileSha256: null,
+      blueprint: null,
+      patchManifest: present ? manifestPath : null,
+      patchFile: present ? patchPath : null,
+      patchSha256,
+      revision,
+    },
+    problems,
+  };
+}
+
+function validateNotificationAssistantModule(enabled: boolean, root: string = app): { readonly status: SuiteModuleStatus; readonly problems: readonly string[] } {
+  const dir = join(root, SUITE_NOTIFICATION_ASSISTANT_DIR);
+  const blueprint = `${SUITE_NOTIFICATION_ASSISTANT_DIR}/Android.bp`;
+  const makefile = `${SUITE_NOTIFICATION_ASSISTANT_DIR}/notification-assistant.mk`;
+  const manifestPath = `${SUITE_NOTIFICATION_ASSISTANT_DIR}/AndroidManifest.xml`;
+  const privappPath = `${SUITE_NOTIFICATION_ASSISTANT_DIR}/privapp-permissions-alpha-notification-assistant.xml`;
+  const sepolicyPath = `${SUITE_NOTIFICATION_ASSISTANT_DIR}/sepolicy/alpha_notification_assistant.te`;
+  const readmePath = `${SUITE_NOTIFICATION_ASSISTANT_DIR}/README.md`;
+  const requiredFiles = [blueprint, manifestPath, privappPath, sepolicyPath, readmePath];
+  const { present: basePresent, problems } = checkModuleFiles("notification-assistant", requiredFiles, enabled, root);
+  const allFiles = walkFiles(dir);
+  const serviceFiles = allFiles.filter((file) => basename(file) === "AlphaNotificationAssistantService.java");
+  const hasService = serviceFiles.length > 0;
+  if (enabled && !hasService) {
+    problems.push(`notification-assistant missing ${SUITE_NOTIFICATION_ASSISTANT_DIR}/.../AlphaNotificationAssistantService.java`);
+  }
+  const present = basePresent && hasService;
+  const hasMakefile = existsSync(join(root, makefile));
+  const overlayPackages = present ? parseOverlayManifestPackages(dir) : [];
+  if (enabled) {
+    problems.push(...collectForbiddenBinaries(dir, "notification-assistant"));
+    if (present) {
+      const manifest = readFileSync(join(root, manifestPath), "utf8");
+      if (manifest.includes("android:sharedUserId")) {
+        problems.push("notification-assistant manifest must not declare android:sharedUserId");
+      }
+      if (!manifest.includes("android.permission.BIND_NOTIFICATION_ASSISTANT_SERVICE")
+        || !manifest.includes("android.service.notification.NotificationAssistantService")) {
+        problems.push("notification-assistant manifest must declare NotificationAssistantService protected by BIND_NOTIFICATION_ASSISTANT_SERVICE");
+      }
+      for (const forbidden of FORBIDDEN_NAS_PERMISSIONS) {
+        if (manifest.includes(forbidden)) problems.push(`notification-assistant manifest must not request ${forbidden}`);
+      }
+      const privapp = readFileSync(join(root, privappPath), "utf8");
+      if (privapp.includes("com.google.android") || privapp.includes("com.android.vending")) {
+        problems.push("notification-assistant privapp-permissions must never grant privileges to Google packages");
+      }
+      for (const forbidden of FORBIDDEN_NAS_PERMISSIONS) {
+        if (privapp.includes(forbidden)) problems.push(`notification-assistant privapp-permissions must not grant ${forbidden}`);
+      }
+      const sepolicy = readFileSync(join(root, sepolicyPath), "utf8");
+      const deniesNasSockets = sepolicy.includes("neverallow alpha_notification_assistant")
+        && sepolicy.includes("tcp_socket")
+        && sepolicy.includes("udp_socket")
+        && !sepolicy.includes("net_domain(");
+      if (!deniesNasSockets) {
+        problems.push("notification-assistant sepolicy must deny network sockets via neverallow without net_domain");
+      }
+      const xmlSources = allFiles.filter((file) => file.endsWith(".xml")).map((file) => readFileSync(file, "utf8"));
+      const hasNasOverlayConfig = xmlSources.some(
+        (xml) => xml.includes("config_defaultAssistantAccessComponent") && xml.includes("config_systemNotificationIntelligence"),
+      );
+      if (!hasNasOverlayConfig) {
+        problems.push("notification-assistant must configure config_defaultAssistantAccessComponent and config_systemNotificationIntelligence overlay");
+      }
+      const codeSources = allFiles.filter((file) => /\.(?:java|kt)$/.test(file)).map((file) => readFileSync(file, "utf8"));
+      const hasCodePrivacyGuard = codeSources.some((src) => /NotificationPrivacyFilter|redact|otp|2fa|sensitive/i.test(src));
+      const readme = readFileSync(join(root, readmePath), "utf8");
+      const hasPrivacyDocs = /privacy|redact|otp|2fa|sensitive/i.test(readme);
+      if (!hasCodePrivacyGuard || !hasPrivacyDocs) {
+        problems.push("notification-assistant must include fail-closed privacy redaction policy in service code and README");
+      }
+    }
+  }
+  return {
+    status: {
+      enabled,
+      present,
+      makefile: hasMakefile ? makefile : null,
+      makefileSha256: hasMakefile ? sha256File(join(root, makefile)) : null,
+      blueprint: existsSync(join(root, blueprint)) ? blueprint : null,
+      overlayPackages,
+    },
+    problems,
+  };
+}
+
+function validateThemesModule(enabled: boolean, root: string = app): { readonly status: SuiteModuleStatus; readonly problems: readonly string[] } {
+  const dir = join(root, SUITE_THEMES_DIR);
+  const blueprint = `${SUITE_THEMES_DIR}/Android.bp`;
+  const makefile = `${SUITE_THEMES_DIR}/themes.mk`;
+  const hasBlueprint = existsSync(join(root, blueprint));
+  const hasMakefile = existsSync(join(root, makefile));
+  const problems: string[] = [];
+  if (enabled && !hasBlueprint) problems.push(`themes missing ${blueprint}`);
+  const allFiles = walkFiles(dir);
+  const overlayPackages = hasBlueprint ? parseOverlayManifestPackages(dir) : [];
+  const discoveredSlugs: string[] = [];
+  if (hasBlueprint) {
+    const normalizedCorpus = [
+      ...allFiles.map((file) => file.toLowerCase()),
+      ...overlayPackages.map((pkg) => pkg.toLowerCase()),
+      readFileSync(join(root, blueprint), "utf8").toLowerCase(),
+    ].join("\n");
+    for (const slug of CURATED_THEME_SLUGS) {
+      const underscore = slug.replaceAll("-", "_");
+      const compact = slug.replaceAll("-", "");
+      if (normalizedCorpus.includes(slug) || normalizedCorpus.includes(underscore) || normalizedCorpus.includes(compact)) {
+        discoveredSlugs.push(slug);
+      }
+    }
+  }
+  if (enabled) {
+    problems.push(...collectForbiddenBinaries(dir, "themes"));
+    if (hasBlueprint) {
+      if (overlayPackages.length === 0) {
+        problems.push("themes must contain generated RRO overlay manifests");
+      }
+      let colorXmlCount = 0;
+      for (const file of allFiles) {
+        if (file.endsWith(".xml")) {
+          const xml = readFileSync(file, "utf8");
+          if (xml.includes("android:sharedUserId")) problems.push(`themes manifest must not declare android:sharedUserId: ${file}`);
+          if (/oklch\(/i.test(xml)) problems.push(`themes XML must contain compiled hex colors, not raw oklch(): ${file}`);
+          if (xml.includes("<overlay")) {
+            if (!xml.includes("android:targetPackage=")) problems.push(`themes RRO manifest missing android:targetPackage: ${file}`);
+            if (!xml.includes('android:hasCode="false"')) problems.push(`themes RRO manifest must set android:hasCode="false": ${file}`);
+          }
+          if (basename(file) === "colors.xml") {
+            colorXmlCount += 1;
+            if (!/#[0-9a-fA-F]{6}(?:[0-9a-fA-F]{2})?/.test(xml)) {
+              problems.push(`themes colors.xml contains no hex colors: ${file}`);
+            }
+          }
+        } else if (file.endsWith(".json")) {
+          const parsed = JSON.parse(readFileSync(file, "utf8")) as unknown;
+          if (placeholders(parsed) > 0) problems.push(`themes metadata contains placeholder values: ${file}`);
+        }
+      }
+      if (colorXmlCount === 0) {
+        problems.push("themes must contain generated res/values/colors.xml resources");
+      }
+      const missingThemes = CURATED_THEME_SLUGS.filter((slug) => !discoveredSlugs.includes(slug));
+      if (missingThemes.length > 0) {
+        problems.push(`themes missing curated OKLCH theme packs: ${missingThemes.join(", ")}`);
+      }
+    }
+  }
+  return {
+    status: {
+      enabled,
+      present: hasBlueprint && overlayPackages.length > 0,
+      makefile: hasMakefile ? makefile : null,
+      makefileSha256: hasMakefile ? sha256File(join(root, makefile)) : null,
+      blueprint: hasBlueprint ? blueprint : null,
+      overlayPackages,
+      themePacks: discoveredSlugs,
+    },
+    problems,
+  };
+}
+
+/** Resolves the modular AOSP suite selection from CLI switches. */
+export function suiteModuleSelection(switches: ReadonlySet<string>, root: string = app): SuiteModuleSelection {
+  if (switches.has("full-alpha-next")) {
+    return {
+      launcher3: true,
+      controlBridge: true,
+      sandboxedPlay: true,
+      coreLauncher: true,
+      notificationAssistant: true,
+      themes: true,
+      requireControlBridgeV2: true,
+    };
+  }
+  const explicit = switches.has("with-launcher3")
+    || switches.has("with-control-bridge")
+    || switches.has("with-sandboxed-play")
+    || switches.has("with-core-launcher")
+    || switches.has("with-notification-assistant")
+    || switches.has("with-themes");
   if (explicit) {
     return {
       launcher3: switches.has("with-launcher3"),
       controlBridge: switches.has("with-control-bridge"),
       sandboxedPlay: switches.has("with-sandboxed-play"),
+      coreLauncher: switches.has("with-core-launcher"),
+      notificationAssistant: switches.has("with-notification-assistant"),
+      themes: switches.has("with-themes"),
     };
   }
   return {
-    launcher3: existsSync(place(`${SUITE_LAUNCHER3_DIR}/Android.bp`)),
+    launcher3: existsSync(join(root, `${SUITE_LAUNCHER3_DIR}/Android.bp`)),
     controlBridge: true,
     sandboxedPlay: true,
+    coreLauncher: existsSync(join(root, `${SUITE_CORE_LAUNCHER_DIR}/manifest.json`)),
+    notificationAssistant: existsSync(join(root, `${SUITE_NOTIFICATION_ASSISTANT_DIR}/Android.bp`)),
+    themes: existsSync(join(root, `${SUITE_THEMES_DIR}/Android.bp`)),
   };
 }
 
@@ -1178,18 +1582,53 @@ function writeCuttlefishProductFiles(outputDir: string): { readonly androidProdu
   return { androidProducts, productMakefile };
 }
 
+function writePixel10aProductFiles(outputDir: string): { readonly androidProducts: string; readonly productMakefile: string } {
+  const androidProductsContent = [
+    "PRODUCT_MAKEFILES := \\",
+    "    $(LOCAL_DIR)/alpha_stallion_phone.mk",
+    "",
+    "COMMON_LUNCH_CHOICES := \\",
+    "    alpha_stallion_phone-cp2a-userdebug \\",
+    "    alpha_stallion_phone-cp2a-user",
+    "",
+  ].join("\n");
+  const productMakefileContent = [
+    "# Alpha NEXT Pixel 10a (stallion) phone product definition.",
+    "alpha_product_dir := $(patsubst %/,%,$(dir $(lastword $(MAKEFILE_LIST))))",
+    "",
+    "USE_STOCK_KERNEL := true",
+    "$(call inherit-product, vendor/google_devices/stallion/stallion.mk)",
+    "$(call inherit-product, $(alpha_product_dir)/alpha-suite.mk)",
+    "",
+    "PRODUCT_NAME := alpha_stallion_phone",
+    "PRODUCT_DEVICE := stallion",
+    "PRODUCT_BRAND := Alpha",
+    "PRODUCT_MANUFACTURER := Google",
+    "PRODUCT_MODEL := Alpha Phone Pixel 10a",
+    "PRODUCT_VIRTUAL_AB_COMPRESSION_METHOD := lz4",
+    "",
+  ].join("\n");
+  const androidProducts = join(outputDir, "AndroidProducts.mk");
+  const productMakefile = join(outputDir, "alpha_stallion_phone.mk");
+  writeFileSync(androidProducts, androidProductsContent, { flag: "wx" });
+  writeFileSync(productMakefile, productMakefileContent, { flag: "wx" });
+  return { androidProducts, productMakefile };
+}
+
 function writeSuiteOverlayConfig(
   outputDir: string,
-  modules: { readonly launcher3: SuiteModuleStatus; readonly sandboxedPlay: SuiteModuleStatus },
+  modules: SuiteModulesMap,
+  root: string = app,
 ): string {
   const overlayConfigDir = join(outputDir, "overlay-config");
   mkdirSync(overlayConfigDir, { recursive: true });
-  const hasBranding = existsSync(place(SUITE_BRANDING_MAKEFILE));
+  const hasBranding = existsSync(join(root, SUITE_BRANDING_MAKEFILE));
   const immutablePackages = [
     ...(hasBranding ? ["ai.alphacompute.alpha.overlay.framework"] : []),
     "ai.alphacompute.alpha.overlay.roles",
     ...(modules.sandboxedPlay.enabled ? ["ai.alphacompute.alpha.overlay.webview"] : []),
     ...(modules.launcher3.enabled ? ["ai.alphacompute.alpha.overlay.launcher3"] : []),
+    ...(modules.notificationAssistant.enabled ? (modules.notificationAssistant.overlayPackages ?? []) : []),
     ...(hasBranding
       ? [
         "ai.alphacompute.alpha.overlay.settingsprovider",
@@ -1198,10 +1637,15 @@ function writeSuiteOverlayConfig(
       ]
       : []),
   ];
+  const uniqueImmutable = [...new Set(immutablePackages)];
+  const mutableThemePackages = modules.themes.enabled
+    ? (modules.themes.overlayPackages ?? []).filter((pkg) => !uniqueImmutable.includes(pkg))
+    : [];
   const xml = [
     '<?xml version="1.0" encoding="utf-8"?>',
     "<config>",
-    ...immutablePackages.map((pkg) => `    <overlay package="${pkg}" mutable="false" enabled="true" />`),
+    ...uniqueImmutable.map((pkg) => `    <overlay package="${pkg}" mutable="false" enabled="true" />`),
+    ...mutableThemePackages.map((pkg) => `    <overlay package="${pkg}" mutable="true" enabled="false" />`),
     '    <overlay package="com.android.internal.systemui.navbar.gestural" mutable="true" enabled="true" />',
     '    <overlay package="com.android.internal.systemui.navbar.threebutton" mutable="true" enabled="false" />',
     "</config>",
@@ -1214,7 +1658,8 @@ function writeSuiteOverlayConfig(
 function renderSuiteMakefile(
   target: Target,
   apps: readonly SuiteAppEntry[],
-  modules: { readonly launcher3: SuiteModuleStatus; readonly controlBridge: SuiteModuleStatus; readonly sandboxedPlay: SuiteModuleStatus },
+  modules: SuiteModulesMap,
+  root: string = app,
 ): string {
   const packages = [
     ...apps.map((entry) => suiteModuleName(entry)),
@@ -1233,11 +1678,15 @@ function renderSuiteMakefile(
     "    $(alpha_suite_dir)/overlay-config/config.xml:$(TARGET_COPY_OUT_PRODUCT)/overlay/config/config.xml",
     "TARGET_FS_CONFIG_GEN += $(alpha_suite_dir)/config.fs",
   ];
-  if (existsSync(place(SUITE_BRANDING_MAKEFILE))) {
+  if (existsSync(join(root, SUITE_BRANDING_MAKEFILE))) {
     lines.push("$(call inherit-product, $(alpha_suite_dir)/branding/branding.mk)");
   }
-  if (existsSync(place(SUITE_BRANDING_LAUNCHER_POLICY_DIR))) {
+  if (existsSync(join(root, SUITE_BRANDING_LAUNCHER_POLICY_DIR))) {
     lines.push("SYSTEM_EXT_PRIVATE_SEPOLICY_DIRS += $(alpha_suite_dir)/branding/launcher-policy");
+  }
+  if (modules.coreLauncher.enabled && modules.coreLauncher.patchManifest !== null && modules.coreLauncher.patchManifest !== undefined) {
+    lines.push("ALPHA_CORE_LAUNCHER_PATCH_MANIFEST := $(alpha_suite_dir)/branding/core-launcher/manifest.json");
+    lines.push("ALPHA_CORE_LAUNCHER_APPLY_SCRIPT := $(alpha_suite_dir)/branding/system-entry/apply.py");
   }
   if (modules.launcher3.enabled) {
     if (modules.launcher3.makefile !== null) {
@@ -1251,6 +1700,27 @@ function renderSuiteMakefile(
   }
   if (modules.sandboxedPlay.enabled && modules.sandboxedPlay.makefile !== null) {
     lines.push("$(call inherit-product, $(alpha_suite_dir)/sandboxed-play/sandboxed-play.mk)");
+  }
+  if (modules.notificationAssistant.enabled) {
+    if (modules.notificationAssistant.makefile !== null) {
+      lines.push("$(call inherit-product, $(alpha_suite_dir)/notification-assistant/notification-assistant.mk)");
+    } else {
+      const nasModules = [
+        ...parseBlueprintModuleNames(join(root, SUITE_NOTIFICATION_ASSISTANT_DIR), "android_app"),
+        ...parseBlueprintModuleNames(join(root, SUITE_NOTIFICATION_ASSISTANT_DIR), "prebuilt_etc"),
+        ...parseBlueprintModuleNames(join(root, SUITE_NOTIFICATION_ASSISTANT_DIR), "runtime_resource_overlay"),
+      ];
+      if (nasModules.length > 0) lines.push(`PRODUCT_PACKAGES += ${nasModules.join(" ")}`);
+      lines.push("SYSTEM_EXT_PRIVATE_SEPOLICY_DIRS += $(alpha_suite_dir)/notification-assistant/sepolicy");
+    }
+  }
+  if (modules.themes.enabled) {
+    if (modules.themes.makefile !== null) {
+      lines.push("$(call inherit-product, $(alpha_suite_dir)/themes/themes.mk)");
+    } else {
+      const themeModules = parseBlueprintModuleNames(join(root, SUITE_THEMES_DIR), "runtime_resource_overlay");
+      if (themeModules.length > 0) lines.push(`PRODUCT_PACKAGES += ${themeModules.join(" ")}`);
+    }
   }
   return `${lines.join("\n")}\n`;
 }
@@ -1437,35 +1907,246 @@ function resolveStagedApkSource(apksDir: string, appId: string): string | undefi
   return undefined;
 }
 
-function readReleaseSignerSha256(): string {
-  const raw = json(RELEASE_SIGNER);
+function readReleaseSignerSha256(root: string = app): string {
+  const file = join(root, RELEASE_SIGNER);
+  const raw = JSON.parse(readFileSync(file, "utf8")) as unknown;
   if (!isRecord(raw) || typeof raw.signerSha256 !== "string" || !HEX_64.test(raw.signerSha256)) {
     throw new InputUnreadable({ message: `${RELEASE_SIGNER} does not contain a valid signerSha256` });
   }
   return raw.signerSha256;
 }
 
+function collectSuiteSourcePatches(modules: SuiteModulesMap, root: string): readonly SuiteSourcePatch[] {
+  const patches: SuiteSourcePatch[] = [];
+  if (modules.coreLauncher.enabled && modules.coreLauncher.patchFile && modules.coreLauncher.patchSha256) {
+    patches.push({
+      name: "core-launcher",
+      project: "frameworks/base",
+      revision: modules.coreLauncher.revision ?? null,
+      manifest: "branding/core-launcher/manifest.json",
+      patch: "branding/core-launcher/alpha-core-launcher.patch",
+      patchSha256: modules.coreLauncher.patchSha256,
+      applyTool: "branding/system-entry/apply.py",
+    });
+  }
+  const qsbPatch = join(root, `${SUITE_LAUNCHER3_DIR}/patches/alpha-qsb-ask-bar.patch`);
+  if (modules.launcher3.enabled && existsSync(qsbPatch)) {
+    patches.push({
+      name: "launcher3-qsb-ask-bar",
+      project: "packages/apps/Launcher3",
+      revision: null,
+      manifest: null,
+      patch: "launcher3/patches/alpha-qsb-ask-bar.patch",
+      patchSha256: sha256File(qsbPatch),
+      applyTool: null,
+    });
+  }
+  return patches;
+}
+
 /** Validates the multi-APK suite registry and selected AOSP platform modules. */
-export function validateSuiteState(options: { readonly registryFile?: string; readonly selection: SuiteModuleSelection }) {
-  const registryPath = options.registryFile ?? place(SUITE_REGISTRY);
+export function validateSuiteState(options: {
+  readonly registryFile?: string;
+  readonly selection: SuiteModuleSelection;
+  readonly rootDir?: string;
+  readonly signerSha256?: string;
+}) {
+  const root = options.rootDir ?? app;
+  const registryPath = options.registryFile ?? join(root, SUITE_REGISTRY);
   if (!existsSync(registryPath)) {
     throw new StageRefused({ problems: [`missing suite registry ${registryPath}`], message: `Refusing suite command: missing ${registryPath}` });
   }
   const parsed = parseSuiteRegistry(JSON.parse(readFileSync(registryPath, "utf8")) as unknown);
-  const signerHex = readReleaseSignerSha256();
-  const launcher3 = validateLauncher3Module(options.selection.launcher3);
-  const controlBridge = validateControlBridgeModule(options.selection.controlBridge, signerHex);
-  const sandboxedPlay = validateSandboxedPlayModule(options.selection.sandboxedPlay);
-  const problems = [...parsed.problems, ...launcher3.problems, ...controlBridge.problems, ...sandboxedPlay.problems];
+  const signerHex = options.signerSha256 ?? readReleaseSignerSha256(root);
+  const launcher3 = validateLauncher3Module(options.selection.launcher3, root);
+  const controlBridge = validateControlBridgeModule(
+    options.selection.controlBridge,
+    signerHex,
+    options.selection.requireControlBridgeV2 === true,
+    root,
+  );
+  const sandboxedPlay = validateSandboxedPlayModule(options.selection.sandboxedPlay, root);
+  const coreLauncher = validateCoreLauncherModule(options.selection.coreLauncher === true, root);
+  const notificationAssistant = validateNotificationAssistantModule(options.selection.notificationAssistant === true, root);
+  const themes = validateThemesModule(options.selection.themes === true, root);
+  const problems = [
+    ...parsed.problems,
+    ...launcher3.problems,
+    ...controlBridge.problems,
+    ...sandboxedPlay.problems,
+    ...coreLauncher.problems,
+    ...notificationAssistant.problems,
+    ...themes.problems,
+  ];
   if (problems.length > 0 || parsed.registry === undefined) {
     throw new StageRefused({ problems, message: `Refusing Alpha suite: ${problems.join("; ")}` });
   }
+  const modules: SuiteModulesMap = {
+    launcher3: launcher3.status,
+    controlBridge: controlBridge.status,
+    sandboxedPlay: sandboxedPlay.status,
+    coreLauncher: coreLauncher.status,
+    notificationAssistant: notificationAssistant.status,
+    themes: themes.status,
+  };
   return {
     registryPath,
     registrySha256: sha256File(registryPath),
     signerSha256: signerHex,
     registry: parsed.registry,
-    modules: { launcher3: launcher3.status, controlBridge: controlBridge.status, sandboxedPlay: sandboxedPlay.status },
+    modules,
+  };
+}
+
+/** Stages a validated multi-APK Alpha NEXT suite into a fresh output directory. */
+export function stageSuiteDirectory(options: {
+  readonly target: Target;
+  readonly output: string;
+  readonly registryFile?: string;
+  readonly apksDir?: string;
+  readonly selection: SuiteModuleSelection;
+  readonly rootDir?: string;
+  readonly signerSha256?: string;
+}) {
+  const root = options.rootDir ?? app;
+  const checked = validateSuiteState({
+    ...(options.registryFile === undefined ? {} : { registryFile: options.registryFile }),
+    selection: options.selection,
+    rootDir: root,
+    ...(options.signerSha256 === undefined ? {} : { signerSha256: options.signerSha256 }),
+  });
+  if (existsSync(options.output)) {
+    throw new UsageError({ message: `--output ${options.output} already exists; provide a new directory` });
+  }
+  const missingApks: string[] = [];
+  const resolvedApks = checked.registry.apps.map((entry) => {
+    const apkFile = options.apksDir === undefined ? undefined : resolveStagedApkSource(options.apksDir, entry.id);
+    if (options.apksDir !== undefined && apkFile === undefined) missingApks.push(`missing APK for ${entry.id} in ${options.apksDir}`);
+    return { entry, apkFile, apkSha256: apkFile !== undefined ? sha256File(apkFile) : null };
+  });
+  if (missingApks.length > 0) {
+    throw new StageRefused({ problems: missingApks, message: `Refusing suite stage: ${missingApks.join("; ")}` });
+  }
+  const abi = NATIVE_ABI[options.target];
+  const arch = NATIVE_ARCH[options.target];
+  const extractedNative: { readonly item: StagedNativeLibrary; readonly data: Buffer }[] = [];
+  for (const { entry, apkFile } of resolvedApks) {
+    if (apkFile === undefined) continue;
+    const libs = extractStoredNativeLibraries(apkFile, abi);
+    if (entry.id === "core" && libs.length === 0) {
+      throw new StageRefused({
+        problems: [`core APK has no lib/${abi}/*.so native libraries`],
+        message: `Refusing suite stage: core APK has no lib/${abi}/*.so native libraries`,
+      });
+    }
+    const moduleName = suiteModuleName(entry);
+    const privileged = suiteAppIsPrivileged(entry);
+    const dirKind = privileged ? "priv-app" : "app";
+    for (const [index, lib] of libs.entries()) {
+      extractedNative.push({
+        item: {
+          appId: entry.id,
+          moduleName,
+          nativeModuleName: `${moduleName}_native_${String(index)}`,
+          name: lib.name,
+          src: `native-${arch}/${entry.id}/${lib.name}`,
+          relativeInstallPath: `${moduleName}/lib/${arch}`,
+          installPath: `product/${dirKind}/${moduleName}/lib/${arch}/${lib.name}`,
+          mode: EXECUTABLE_NATIVE_LIBS.has(lib.name) ? "0755" : "0644",
+          privileged,
+          sha256: lib.sha256,
+        },
+        data: lib.data,
+      });
+    }
+  }
+  const stagedNativeLibraries = extractedNative.map((record) => record.item);
+  const stagedApps = resolvedApks.map(({ entry, apkSha256 }) => ({
+    id: entry.id,
+    moduleName: suiteModuleName(entry),
+    applicationId: entry.applicationId,
+    surface: entry.surface,
+    privileged: suiteAppIsPrivileged(entry),
+    preprocessedNative: entry.id === "core" || stagedNativeLibraries.some((lib) => lib.appId === entry.id),
+    imageOnly: entry.imageOnly,
+    defaultRoles: entry.defaultRoles,
+    apkSha256,
+  }));
+  const makefileContent = renderSuiteMakefile(options.target, checked.registry.apps, checked.modules, root);
+  const blueprintContent = renderSuiteBlueprint(checked.registry.apps, stagedNativeLibraries);
+  const configFsContent = renderSuiteConfigFs(options.target, stagedNativeLibraries);
+  const sourcePatches = collectSuiteSourcePatches(checked.modules, root);
+  const stagedDirs: string[] = [];
+  mkdirSync(options.output, { recursive: true });
+  const copyTargets: readonly { readonly enabled: boolean; readonly rel: string; readonly dest: string }[] = [
+    { enabled: true, rel: SUITE_BRANDING_DIR, dest: "branding" },
+    { enabled: checked.modules.launcher3.enabled, rel: SUITE_LAUNCHER3_DIR, dest: "launcher3" },
+    { enabled: checked.modules.controlBridge.enabled, rel: SUITE_CONTROL_BRIDGE_DIR, dest: "control-bridge" },
+    { enabled: checked.modules.sandboxedPlay.enabled, rel: SUITE_SANDBOXED_PLAY_DIR, dest: "sandboxed-play" },
+    { enabled: checked.modules.notificationAssistant.enabled, rel: SUITE_NOTIFICATION_ASSISTANT_DIR, dest: "notification-assistant" },
+    { enabled: checked.modules.themes.enabled, rel: SUITE_THEMES_DIR, dest: "themes" },
+  ];
+  for (const item of copyTargets) {
+    if (item.enabled && existsSync(join(root, item.rel))) {
+      copyDirectoryTreeClean(join(root, item.rel), join(options.output, item.dest));
+      stagedDirs.push(item.dest);
+    }
+  }
+  if (options.apksDir !== undefined) {
+    const apksOut = join(options.output, "apks");
+    mkdirSync(apksOut, { recursive: true });
+    for (const item of resolvedApks) {
+      if (item.apkFile !== undefined) copyFileSync(item.apkFile, join(apksOut, `${item.entry.id}.apk`));
+    }
+    stagedDirs.push("apks");
+  }
+  if (extractedNative.length > 0) {
+    for (const record of extractedNative) {
+      const destination = join(options.output, record.item.src);
+      mkdirSync(dirname(destination), { recursive: true });
+      writeFileSync(destination, record.data, { flag: "wx" });
+    }
+    stagedDirs.push(`native-${arch}`);
+  }
+  const permissionFiles = writeSuitePermissionsAndPreferredHome(options.output, checked.registry.apps);
+  stagedDirs.push("permissions", "default-permissions", "preferred-apps");
+  const overlayConfigFile = writeSuiteOverlayConfig(options.output, checked.modules, root);
+  stagedDirs.push("overlay-config");
+  const roles = writeAlphaNextRolesOverlay(options.output);
+  stagedDirs.push("roles");
+  const productFiles = options.target === "Cuttlefish"
+    ? writeCuttlefishProductFiles(options.output)
+    : writePixel10aProductFiles(options.output);
+  const manifest = {
+    schemaVersion: 1,
+    target: options.target,
+    abi,
+    arch,
+    registrySha256: checked.registrySha256,
+    signerSha256: checked.signerSha256,
+    modules: checked.modules,
+    sourcePatches,
+    stagedDirectories: stagedDirs,
+    permissionFiles,
+    overlayConfigFile,
+    roleOverrides: roles.roles,
+    nativeLibraries: stagedNativeLibraries,
+    apps: stagedApps,
+    claims: "suite staging only: not an image build, a boot, an update or acceptance",
+  };
+  writeFileSync(join(options.output, "alpha-suite.mk"), makefileContent, { flag: "wx" });
+  writeFileSync(join(options.output, "Android.bp"), blueprintContent, { flag: "wx" });
+  writeFileSync(join(options.output, "config.fs"), configFsContent, { flag: "wx" });
+  writeFileSync(join(options.output, "suite-stage-manifest.json"), `${JSON.stringify(manifest, null, 2)}\n`, { flag: "wx" });
+  return {
+    output: options.output,
+    makefile: join(options.output, "alpha-suite.mk"),
+    blueprint: join(options.output, "Android.bp"),
+    configFs: join(options.output, "config.fs"),
+    androidProducts: productFiles.androidProducts,
+    productMakefile: productFiles.productMakefile,
+    manifestFile: join(options.output, "suite-stage-manifest.json"),
+    ...manifest,
   };
 }
 
@@ -1483,7 +2164,7 @@ const suite = (argv: readonly string[]) => Effect.gen(function* () {
     case "validate": {
       const found = yield* attempt(() => flags(rest, {
         valued: ["registry"],
-        switches: ["with-launcher3", "with-control-bridge", "with-sandboxed-play"],
+        switches: SUITE_SWITCHES,
       }));
       const checked = yield* attempt(() => validateSuiteFor(found.switches, found.values.registry));
       return {
@@ -1502,167 +2183,21 @@ const suite = (argv: readonly string[]) => Effect.gen(function* () {
     case "stage": {
       const found = yield* attempt(() => flags(rest, {
         valued: ["target", "output", "registry", "apks-dir"],
-        switches: ["with-launcher3", "with-control-bridge", "with-sandboxed-play"],
+        switches: SUITE_SWITCHES,
       }));
       const [targetName = "", output = ""] = yield* attempt(() => required(found, "target", "output"));
       if (targetName !== "cuttlefish" && targetName !== "pixel10a") {
         return yield* new UsageError({ message: "--target must be cuttlefish or pixel10a" });
       }
       const target: Target = targetName === "pixel10a" ? "Pixel10a" : "Cuttlefish";
-      const checked = yield* attempt(() => validateSuiteFor(found.switches, found.values.registry));
-      if (existsSync(output)) {
-        return yield* new UsageError({ message: `--output ${output} already exists; provide a new directory` });
-      }
-      const apksDir = found.values["apks-dir"];
-      const resolvedApks = yield* attempt(() => {
-        const missing: string[] = [];
-        const rows = checked.registry.apps.map((entry) => {
-          const apkFile = apksDir === undefined ? undefined : resolveStagedApkSource(apksDir, entry.id);
-          if (apksDir !== undefined && apkFile === undefined) missing.push(`missing APK for ${entry.id} in ${apksDir}`);
-          return {
-            entry,
-            apkFile,
-            apkSha256: apkFile !== undefined ? sha256File(apkFile) : null,
-          };
-        });
-        if (missing.length > 0) {
-          throw new StageRefused({ problems: missing, message: `Refusing suite stage: ${missing.join("; ")}` });
-        }
-        return rows;
-      });
-      const abi = NATIVE_ABI[target];
-      const arch = NATIVE_ARCH[target];
-      const extractedNative = yield* attempt(() => {
-        const records: { readonly item: StagedNativeLibrary; readonly data: Buffer }[] = [];
-        for (const { entry, apkFile } of resolvedApks) {
-          if (apkFile === undefined) continue;
-          const libs = extractStoredNativeLibraries(apkFile, abi);
-          if (entry.id === "core" && libs.length === 0) {
-            throw new StageRefused({
-              problems: [`core APK has no lib/${abi}/*.so native libraries`],
-              message: `Refusing suite stage: core APK has no lib/${abi}/*.so native libraries`,
-            });
-          }
-          const moduleName = suiteModuleName(entry);
-          const privileged = suiteAppIsPrivileged(entry);
-          const dirKind = privileged ? "priv-app" : "app";
-          for (const [index, lib] of libs.entries()) {
-            records.push({
-              item: {
-                appId: entry.id,
-                moduleName,
-                nativeModuleName: `${moduleName}_native_${String(index)}`,
-                name: lib.name,
-                src: `native-${arch}/${entry.id}/${lib.name}`,
-                relativeInstallPath: `${moduleName}/lib/${arch}`,
-                installPath: `product/${dirKind}/${moduleName}/lib/${arch}/${lib.name}`,
-                mode: EXECUTABLE_NATIVE_LIBS.has(lib.name) ? "0755" : "0644",
-                privileged,
-                sha256: lib.sha256,
-              },
-              data: lib.data,
-            });
-          }
-        }
-        return records;
-      });
-      const stagedNativeLibraries = extractedNative.map((record) => record.item);
-      const stagedApps = resolvedApks.map(({ entry, apkSha256 }) => ({
-        id: entry.id,
-        moduleName: suiteModuleName(entry),
-        applicationId: entry.applicationId,
-        surface: entry.surface,
-        privileged: suiteAppIsPrivileged(entry),
-        preprocessedNative: entry.id === "core" || stagedNativeLibraries.some((lib) => lib.appId === entry.id),
-        imageOnly: entry.imageOnly,
-        defaultRoles: entry.defaultRoles,
-        apkSha256,
-      }));
-      const makefileContent = renderSuiteMakefile(target, checked.registry.apps, checked.modules);
-      const blueprintContent = renderSuiteBlueprint(checked.registry.apps, stagedNativeLibraries);
-      const configFsContent = renderSuiteConfigFs(target, stagedNativeLibraries);
-      const stagedDirs: string[] = [];
-      const stageOutputs = yield* attempt(() => {
-        mkdirSync(output, { recursive: true });
-        if (existsSync(place(SUITE_BRANDING_DIR))) {
-          copyDirectoryTreeClean(place(SUITE_BRANDING_DIR), join(output, "branding"));
-          stagedDirs.push("branding");
-        }
-        if (checked.modules.launcher3.enabled && existsSync(place(SUITE_LAUNCHER3_DIR))) {
-          copyDirectoryTreeClean(place(SUITE_LAUNCHER3_DIR), join(output, "launcher3"));
-          stagedDirs.push("launcher3");
-        }
-        if (checked.modules.controlBridge.enabled && existsSync(place(SUITE_CONTROL_BRIDGE_DIR))) {
-          copyDirectoryTreeClean(place(SUITE_CONTROL_BRIDGE_DIR), join(output, "control-bridge"));
-          stagedDirs.push("control-bridge");
-        }
-        if (checked.modules.sandboxedPlay.enabled && existsSync(place(SUITE_SANDBOXED_PLAY_DIR))) {
-          copyDirectoryTreeClean(place(SUITE_SANDBOXED_PLAY_DIR), join(output, "sandboxed-play"));
-          stagedDirs.push("sandboxed-play");
-        }
-        if (apksDir !== undefined) {
-          const apksOut = join(output, "apks");
-          mkdirSync(apksOut, { recursive: true });
-          for (const item of resolvedApks) {
-            if (item.apkFile !== undefined) {
-              copyFileSync(item.apkFile, join(apksOut, `${item.entry.id}.apk`));
-            }
-          }
-          stagedDirs.push("apks");
-        }
-        if (extractedNative.length > 0) {
-          for (const record of extractedNative) {
-            const destination = join(output, record.item.src);
-            mkdirSync(dirname(destination), { recursive: true });
-            writeFileSync(destination, record.data, { flag: "wx" });
-          }
-          stagedDirs.push(`native-${arch}`);
-        }
-        const permissionFiles = writeSuitePermissionsAndPreferredHome(output, checked.registry.apps);
-        stagedDirs.push("permissions", "default-permissions", "preferred-apps");
-        const overlayConfigFile = writeSuiteOverlayConfig(output, checked.modules);
-        stagedDirs.push("overlay-config");
-        const roles = writeAlphaNextRolesOverlay(output);
-        stagedDirs.push("roles");
-        const productFiles = target === "Cuttlefish" ? writeCuttlefishProductFiles(output) : null;
-        return { roles, permissionFiles, overlayConfigFile, productFiles };
-      });
-      const manifest = {
-        schemaVersion: 1,
+      const selection = suiteModuleSelection(found.switches);
+      return yield* attempt(() => stageSuiteDirectory({
         target,
-        abi,
-        arch,
-        registrySha256: checked.registrySha256,
-        signerSha256: checked.signerSha256,
-        modules: checked.modules,
-        stagedDirectories: stagedDirs,
-        permissionFiles: stageOutputs.permissionFiles,
-        overlayConfigFile: stageOutputs.overlayConfigFile,
-        roleOverrides: stageOutputs.roles.roles,
-        nativeLibraries: stagedNativeLibraries,
-        apps: stagedApps,
-        claims: "suite staging only: not an image build, a boot, an update or acceptance",
-      };
-      yield* attempt(() => {
-        writeFileSync(join(output, "alpha-suite.mk"), makefileContent, { flag: "wx" });
-        writeFileSync(join(output, "Android.bp"), blueprintContent, { flag: "wx" });
-        writeFileSync(join(output, "config.fs"), configFsContent, { flag: "wx" });
-        writeFileSync(join(output, "suite-stage-manifest.json"), `${JSON.stringify(manifest, null, 2)}\n`, { flag: "wx" });
-      });
-      return {
         output,
-        makefile: join(output, "alpha-suite.mk"),
-        blueprint: join(output, "Android.bp"),
-        configFs: join(output, "config.fs"),
-        ...(stageOutputs.productFiles !== null
-          ? {
-            androidProducts: stageOutputs.productFiles.androidProducts,
-            productMakefile: stageOutputs.productFiles.productMakefile,
-          }
-          : {}),
-        manifestFile: join(output, "suite-stage-manifest.json"),
-        ...manifest,
-      };
+        ...(found.values.registry === undefined ? {} : { registryFile: found.values.registry }),
+        ...(found.values["apks-dir"] === undefined ? {} : { apksDir: found.values["apks-dir"] }),
+        selection,
+      }));
     }
     default:
       return yield* new UsageError({ message: `suite takes validate or stage, not ${subcommand ?? "nothing"}` });
