@@ -14,6 +14,11 @@ Safari browser action executes before the owner explicitly approves it.
 
 ### Safari Co-Pilot tracks availability, capture policy, active tab sensitivity, analysis state, and owner-approved actions
 
+Co-Pilot starts with the extension unavailable, no active tab, nothing
+captured, and no analysis or action. Passive capture and the overlay pill
+start on: capture is not opt-in, so once the phone reports the extension, a
+non-sensitive page may be captured before the owner changes any policy.
+
 ```quint
 type Actor = Owner | Agent | Phone
 type Effect =
@@ -69,6 +74,13 @@ pure val weight_completeAction = 15
 
 ### The host binds availability, and losing the extension clears active tab, analysis, and pending actions
 
+Only the phone reports the extension, and only when its presence changes.
+Losing it forgets the active tab and its sensitivity, drops any analysis, and
+drops both a pending action and one already approved and sent out to run. That
+approved action's later completion is refused and is not counted as executed.
+When the extension comes back, Co-Pilot marks it available and restores
+nothing else.
+
 ```quint
 pure def canBind(s: SafariCopilot, present: bool, by: Actor): bool =
   by == Phone and s.available != present
@@ -88,6 +100,10 @@ pure def bind(s: SafariCopilot, present: bool, by: Actor): SafariCopilot =
 ```
 
 ### Only the owner changes passive capture and overlay pill policy
+
+The owner changes it only while the extension is available, so not before it
+first binds or after it is lost. A change must differ from the current policy,
+and each change saves the new policy.
 
 ```quint
 pure def canSetPolicy(s: SafariCopilot, passiveCapture: bool, overlayPill: bool, by: Actor): bool =

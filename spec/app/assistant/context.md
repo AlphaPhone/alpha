@@ -484,11 +484,13 @@ pure def lawAPageBrowserWithheldIsNeverSent(peer: Peer): bool = not(sendsPage(tr
 
 ### A turn describes the view in front by its labeled controls and visible text, never a sensitive or withheld view, a secret field, the assistant's own chat or a review card
 
-Every told turn, typed or spoken, from Home and from every view, carries a
+Every told turn, typed or spoken, from Home and from every view, sent to an
+agent that said, on this connection, that it takes the screen, carries a
 description of what the view in front draws as the turn is sent, beside the
 observation and bound to its view and revision
 (eliza's turn context, `spec/agent/conversation/turnContext.md` there, has
-its form and bounds). Alpha reads it from the view's own accessibility tree, with no code
+its form and bounds); an agent that does not take the screen gets no
+description. Alpha reads it from the view's own accessibility tree, with no code
 of the view's own: each control a person could press or fill, by its role
 (button, field, toggle, tab, link or option) and its accessible name (its
 `aria-label`, the element that labels it, its `<label>`, its placeholder or
@@ -587,6 +589,12 @@ Whether a control is consequential is decided on the phone when it runs,
 whatever the agent was told. A control inside a review or approval card is
 never described and never matched, so no press of the agent's can approve
 one.
+
+The model below holds only that no step runs on a sensitive screen, on a
+withheld view, or once the owner's request is no longer the current one.
+The rest of this rule, the exact label, the disabled and read-only
+controls, the review card and its approval, is kept by the phone's shell
+when it runs the step, and the model does not check it.
 
 ```quint
 pure def screenStepAllowed(sensitive: bool, shown: ScreenView, stillAsked: bool): bool =

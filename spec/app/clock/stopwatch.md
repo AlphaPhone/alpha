@@ -106,12 +106,12 @@ pure def reopen(s: Stopwatch, now: int): Stopwatch =
 The phone takes the agent's stopwatch whole, as it takes its timers, and
 only when that stopwatch keeps the invariants below: its times are not
 negative, a reset stopwatch is empty, and its laps are numbered in order
-with splits that add up. It takes it only when the agent's stamp
-supersedes the one the phone's stopwatch carries. The phone keeps that
-stamp with the stopwatch across restarts, gives it a new revision only
-when the owner changed the stopwatch since it was last sent or taken,
-and a stopwatch never sent or taken carries revision 0, so the agent's
-first stopwatch command is taken.
+with splits that add up. This rule checks only the stopwatch it
+receives, not the one the phone holds, and does not order one sync
+against another: this model carries no stamp or revision for the
+stopwatch. Which of two stopwatch records is newer is left to the shell,
+by the stamp comparison of `spec/agent/index.md` ("The agent merges the
+phone's Clock by the kit's merge rules").
 
 ```quint
 pure val syncedValues = Set(

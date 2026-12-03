@@ -210,14 +210,16 @@ change (a new start, day, length, title, place or notes). It runs with no
 card. Calendar reads the day given, or today, again from every source it
 may read, and looks among the events it shows: on the day given, else on
 the first day from today that has a match; starting at the time given;
-titled exactly as given where any is, else holding those words. Exactly one match that Calendar's own form
-may change opens in that form, in front beside Ask Alpha, holding the
+titled exactly as given where any is, else holding those words. Every
+event that matches counts, whether or not Calendar's form may change it.
+Only when exactly one matches, and Calendar's own form may change it, does
+it open in that form, in front beside Ask Alpha, holding the
 change as its first edit: the event keeps its day, its length and every
 other field unless the owner changed it, and an all-day event moves only
 to another day. Nothing is saved until the owner saves the form. The agent
 is told the form opened, with the event as found and as the form holds it;
-or that no event matched; that several did, with the first five; that the
-event is one Calendar's form cannot change (read-only, or one of the
+or that no event matched; that several did, with the first five, even
+when only one of them could be changed; that the one event is one Calendar's form cannot change (read-only, or one of the
 phone's that repeats or lasts all day, which Android Calendar edits); that
 another form or draft is in the way; or that Calendar may read no
 calendar. Only then, with nothing opened, does Ask Alpha show the agent's
@@ -317,14 +319,16 @@ pure def lawANoNeverDeletes(firstReply: bool, targetMatches: bool): bool =
 
 ### A local event is always offered; every other action only when the agent offers it
 
-The agenda read is how the agent answers what is on the day Calendar shows
-from the phone's own calendar, so the phone advertises it whenever the agent
-offers it, as it does the next event and range reads. A new event
-the agent proposes opens Calendar's own new-event form
-(`calendar.draft.v1`), advertised whenever the agent offers it, like the
-named target a named change needs. So are the day read
-(`calendar.day-read.v1`) and the form of an event the owner asked to change
-(`calendar.edit-draft.v1`).
+The phone always advertises a local event, one the owner keeps on the
+phone's own calendar. The agenda read is how the agent answers what is on
+the day Calendar shows from the phone's own calendar, so the phone
+advertises it whenever the agent offers it, and never otherwise, as it does
+the next event and range reads. A new event the agent proposes opens
+Calendar's own new-event form (`calendar.draft.v1`), advertised only when
+the agent offers it, like the named target a named change needs. The day
+read (`calendar.day-read.v1`) and the form of an event the owner asked to
+change (`calendar.edit-draft.v1`) are not among the actions this rule
+covers.
 
 ```quint
 type Action = LocalEvent | AgendaRead | CreateOnPhone | NextRead | AvailabilityRead | NamedRead

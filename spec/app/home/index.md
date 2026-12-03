@@ -439,8 +439,10 @@ pure def stepNothingOpensWhileEditing(before: Home, via: str, after: Home, out: 
 ### Android's answer ends the wait; a refusal is told with its reason, and the apps are read again
 
 The reason is Android's: the app has gone, is turned off, its profile is
-locked, Alpha is not in front, or Android was unable. An opening that
-succeeded is not announced.
+locked, Alpha is not in front, or Android was unable. A refused app is
+followed by a quiet read of the phone's apps; a refused shade is only told,
+and the apps are not read again. An opening that succeeded, of an app or of
+the shade, is not announced.
 
 ```quint
 pure def canAnswered(h: Home, ticket: int): bool = N::canAnswered(h.handoff, ticket)

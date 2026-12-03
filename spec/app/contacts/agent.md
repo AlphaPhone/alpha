@@ -3,8 +3,10 @@
 What the agent may ask of the phone: a call, a text, or a contact changed
 or deleted. A new contact the agent asks for opens Contacts' own form
 instead, holding what the owner gave, for the owner to save there
-([Contacts](./)). The agent names a number or a contact by search text; the search
-runs on the phone and the agent never receives the address book. The owner
+([Contacts](./)). The agent names a contact by search text; the search runs
+on the phone and the agent never receives the address book. A call or a
+text may instead name a number the owner wrote in the request, and such a
+number is never searched for. The owner
 sees the exact number, or the contact before and after, on the phone and
 approves each request; nothing happens without that. A call or a text to a
 contact always lets the owner pick the exact number, even when only one was
@@ -28,8 +30,8 @@ type Actor = Owner | Agent | Device
 ### What a request holds
 
 One request at a time and its ticket: what was asked, how far it got, how many contacts
-or numbers the search found, whether more matched than are shown, whether a text names
-a number the owner wrote, whether the number is an emergency number, the
+or numbers the search found, whether more matched than are shown, whether a call or a text
+names a number the owner wrote rather than a contact, whether the number is an emergency number, the
 exact number, text and contact the request acts on, the search, the review
 shown to the owner, the action taken and how the request ended.
 
@@ -144,7 +146,9 @@ pure def asked(r: Request, ask: Ask, byName: bool, emergency: bool, written: boo
 The agent may name a number only when the owner wrote that number in the
 request; any other number, such as one taken from a message's body or
 written in place of a contact, ends the request at once, saying the number
-is not one the owner wrote. A number is never searched for.
+is not one the owner wrote. A call to an emergency number is refused as an
+emergency call first, whether or not the owner wrote it. A number is never
+searched for.
 
 ```quint
 pure def alwaysOnlyANumberIsRefusedAsNotWritten(r: Request): bool =
@@ -218,8 +222,10 @@ short, that says in words what the change does to it: Remove, with the value
 struck through; Add, with the value in bold; or Keep. A deletion reads the
 contact first and shows each of its lines as Remove. A new name also shows
 "Rename from" with the old name. A new number that is already saved under
-another contact's name shows that contact's name beside it. A name is looked up in at most
-ten contacts, and the review says when more matched.
+another contact's name shows that contact's name beside it. The phone looks
+a name up in at most ten contacts; that limit is the phone's, not the
+model's. When a search that succeeded and found at least one reports that
+more matched, the review says so.
 
 ```quint
 type LineChange = RemoveLine | AddLine | KeepLine
@@ -431,9 +437,10 @@ exact change over whatever is in front, and the agent is answered as that
 request ended: saved or deleted when done; not found; unchanged, where the
 contact already held those details; cancelled, where the owner declined or
 left the review unanswered for two minutes, after which it is withdrawn;
-failed where the phone refused the write; and unavailable where the search
-failed. An unsure ending answers nothing, so the action stays unsettled in
-the agent's history and is never repeated.
+failed where the phone refused the write; unavailable where the search
+failed; and unsure where Alpha cannot tell. An unsure answer settles
+nothing, so the action stays unsettled in the agent's history and is never
+repeated.
 
 ```quint
 pure def canActed(r: Request, id: int, by: Actor): bool = by == Device and r.stage == Acting and A::canConclude(r.attempt, id)

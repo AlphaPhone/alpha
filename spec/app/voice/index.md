@@ -24,9 +24,12 @@ asked for, opening, on or closing. Voice also tracks whether the speech
 pipeline has been prewarmed for the current foreground and account, whether
 the native speech engine is held open for the active conversation, and
 whether an agent action is waiting for the owner's review in chat while
-voice keeps listening. It also tracks whether the open microphone's
-capture cancels Alpha's own voice out of what it hears, as the capture
-reported when it opened.
+voice keeps listening. It also remembers whether the microphone's capture
+cancels Alpha's own voice out of what it hears: what the capture reported
+the last time a microphone opened, or not when one that could not was
+closed again because Alpha was speaking. The answer is kept while the
+microphone is closed and into later conversations, until a restart, and it
+decides whether the microphone may reopen while Alpha speaks.
 
 ```quint
 import dictation as D from "./dictation"
@@ -229,8 +232,11 @@ pure def sometimesWarmedBeforeTalking(v: Voice): bool = quiet(v) and v.warmed an
 
 A conversation starts only when no other voice is running: the recorder is
 closed, no stop is left unconfirmed, and Android's prompt is not showing.
-Each start is a new session and a new turn. A conversation that starts over
-while muted listens with the microphone off until the owner unmutes. Holding
+Nor does one start while a stop made while Alpha was hidden waits to be
+explained: after Alpha's hiding, or a call while it was hidden, ended a
+conversation, Talk starts again only once Alpha shows again or the phone
+reports the call while Alpha is in the foreground. Each start is a new
+session and a new turn. A conversation that starts over while muted listens with the microphone off until the owner unmutes. Holding
 the speech engine while talking keeps models warm across turns until the
 conversation stops or fails. Speaking to Alpha and hearing its reply are the
 owner's use of the phone, so the phone holds the screen on with the engine
@@ -756,6 +762,8 @@ pure def alwaysTheMicrophoneIsAskedForOnlyWhileStarting(v: Voice): bool =
 
 ### A quiet or stopping conversation holds nothing: no disclosure, no speech, no engine hold, no review notice and no claim, and a quiet one no microphone
 
+Nor does it hold a quiet retry waiting.
+
 ```quint
 pure def alwaysAQuietConversationHoldsNothing(v: Voice): bool =
   (quiet(v) implies v.mic == Off)
@@ -959,7 +967,11 @@ to take all of Alpha's voice out of the microphone, and the last of a reply
 can still sound as the microphone reopens. So words that began while Alpha
 spoke, or within a moment of its last audio, that are mostly Alpha's own
 words in order, with at least three of them word for word as Alpha said
-them, are its echo: they never interrupt it and never become a turn. One or
+them, are its echo. The voice service decides what is echo and says so with
+each interruption it reports. While Alpha speaks, echo never interrupts it,
+and nothing heard then becomes a turn. Once Alpha listens again, the voice
+service never reports echo as the owner's speech, so it never becomes a
+turn: the rules here take every reported utterance as the owner's. One or
 two words are echo only when they are among the last words Alpha said, so
 the owner's short "no" or "wait" still interrupts. When they began is when
 the speech started, not when the recognizer's final arrived after its

@@ -239,9 +239,10 @@ pure def sometimesAnOfferApplies(s: Updates): bool = applies(s)
 The installed version, the signing root, the permission and the activity
 are read again, after a reboot too, when Android may be starting once more
 and the installed Alpha may be another. Until the phone has reported, no
-offer applies. A check under way is taken as failed, so
-its late answer is refused; an offer kept from before waits for a check
-that succeeds before an automatic update. A state kept before Alpha counted
+offer applies. A check under way is ended without an answer, so its late
+answer is refused. It does not count as a failed check: the last check, its
+time and the failed checks stay as they were. An offer kept from before
+waits for a check that succeeds before an automatic update. A state kept before Alpha counted
 the failed checks is read with one failed check if its last check failed,
 and with none otherwise.
 
@@ -377,9 +378,10 @@ pure def stepACheckStartsOnlyWhenFree(before: Updates, after: Updates, out: List
 
 The channel answers with a manifest, says it is withdrawn (the manifest is
 gone), or cannot be read. A manifest that is not complete counts as
-unreadable. Settings then says whether a compatible update is ready, none
-was offered, the channel's newer release is signed for another build, or
-the check failed.
+unreadable. When the check came from Settings, Settings then says whether
+a compatible update is ready, none was offered, the channel's newer release
+is signed for another build, or the check failed. A check Alpha started on
+its own leaves what Settings says unchanged.
 
 ```quint
 type Reply = Withdrawn | Unreadable | Answered(Feed)
