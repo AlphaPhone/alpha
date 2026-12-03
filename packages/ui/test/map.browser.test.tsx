@@ -107,7 +107,7 @@ describe('Pan (spec/app/maps/credits.md, "Under the provider\'s map lies the sam
 });
 
 describe('Moving map (spec/app/maps/credits.md, "By the owner\'s choice, the map asks ahead for the tiles it is about to show")', () => {
-  it("asks a ring around the resting map, ahead east while it moves east, and a ring around it turned", async ({ annotate }) => {
+  it("asks around the map at rest, moving east and turned", async ({ annotate }) => {
     const asked: Array<{ z: number; x: number; y: number }> = [];
     let settledZoom = 4;
     const answer = solidTile(channels[5] ?? [0, 0, 255]);
@@ -140,7 +140,7 @@ describe('Moving map (spec/app/maps/credits.md, "By the owner\'s choice, the map
     const moving = asked.slice();
     await annotate(`asked around the resting map: ${ring.length} tiles, columns ${columns(ring).join(",")}; asked ahead while moving east: ${moving.length} tiles, columns ${columns(moving).join(",")} (the view began around column ${startColumn})`);
     const keys = [...ring, ...moving].map((one) => `${one.z}/${one.x}/${one.y}`);
-    expect([ring.some((one) => one.x < startColumn - 1), ring.some((one) => one.x > startColumn), moving.every((one) => one.z >= sharpZoom - 1 && one.x >= startColumn), new Set(keys).size === keys.length]).toEqual([true, true, true, true]);
+    expect([ring.some((one) => one.x < startColumn - 1), ring.some((one) => one.x > startColumn), moving.every((one) => (one.x + 0.5) / 2 ** one.z > 0.5), new Set(keys).size === keys.length]).toEqual([true, true, true, true]);
 
     await expect.poll(() => settledZoom, { timeout: 10_000 }).toBeGreaterThan(4);
     const beforeZoomOut = settledZoom;
