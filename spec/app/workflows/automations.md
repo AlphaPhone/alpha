@@ -83,12 +83,20 @@ pure val rowValues = Set(0, 1, 2)
 
 ### Changing the focused row closes its editor and actions when no change is kept
 
+A row never shows the outcome of a change made on another row. The new
+row keeps the counters that distinguish later answers from earlier ones.
+
 ```quint
+pure def clearReportedChange(q: Q::Request): Q::Request =
+  val clean = Q::numbered(q.attempt.id)
+  { ...clean, record: R::drop(q.record) }
+
 pure def canFocusRow(a: Automations, row: int): bool = a.owner >= 1 and row >= 0 and row != a.row and Q::canFile(a.change)
 
 pure def focusRow(a: Automations, row: int): Automations = {
-  ...a, row: row, list: R::drop(a.list), refreshOwed: false, present: false, on: false, issue: false,
+  ...invalidateAutomationList(a), row: row, present: false, on: false, issue: false,
   editing: false, review: V::dismiss(V::revise(a.review)),
+  change: clearReportedChange(a.change), changing: Create, asked: nothingAsked, fired: NotFired,
 }
 ```
 
@@ -96,10 +104,16 @@ pure def focusRow(a: Automations, row: int): Automations = {
 
 If a change answers or loses its answer during a read, the panel waits for
 that read to finish, sets its old answer aside, and asks once more. The
-read belongs to the current owner and focused row.
+read belongs to the current owner, focused row and parent list. While the
+parent list is reloading, the previous detail read and its review are retired.
 
 ```quint
 pure def canReadAutomations(a: Automations): bool = a.list.status != R::Loading and a.owner >= 1
+
+pure def canInvalidateAutomationList(a: Automations): bool = a.list.status != R::Idle
+
+pure def invalidateAutomationList(a: Automations): Automations =
+  { ...a, list: R::drop(a.list), refreshOwed: false, complete: false, review: V::dismiss(a.review) }
 
 pure def readAutomations(a: Automations): Moved =
   val asked = R::ask(a.list)
@@ -183,7 +197,9 @@ pure def sometimesARowHasAnIssue(a: Automations): bool = a.list.status == R::Loa
 
 ### Nothing is changed until the whole list was read, nor while another change is kept
 
-Every confirmation requires the current list to be complete.
+A new change is recorded only when the current list is complete, including
+when a review is confirmed. A recorded change can be sent under the number
+already given to it.
 
 ```quint
 pure def wholeList(a: Automations): bool = a.list.status == R::Loaded and a.complete
@@ -193,6 +209,9 @@ pure def free(a: Automations): bool =
 ```
 
 ### A row that ended (done, dismissed, skipped, expired or failed) offers only Reopen; a scheduled row offers every other control
+
+Controls apply to the selected row. For example, only a prompt can be
+enabled or paused, and it offers only the action that changes its power.
 
 ```quint
 pure def ended(status: Status): bool = status != Scheduled
@@ -237,9 +256,11 @@ pure def canCancelReview(a: Automations): bool = a.review.showing
 
 pure def cancelReview(a: Automations): Automations = { ...a, review: V::dismiss(a.review) }
 
+pure def reviewOffered(a: Automations): bool =
+  a.proposed == Create or (offers(a, a.proposed) and (a.proposed == Edit implies a.kind == a.rowKind))
+
 pure def canConfirmChange(a: Automations): bool =
-  wholeList(a) and V::canConfirm(a.review) and Q::canFile(a.change)
-    and (a.proposed == Create or a.proposed == Edit or offers(a, a.proposed))
+  wholeList(a) and V::canConfirm(a.review) and Q::canFile(a.change) and reviewOffered(a)
 
 pure def confirmChange(a: Automations): Automations =
   val content = if (a.proposed == Create or a.proposed == Edit) { kind: a.kind, when: a.when, text: a.text, target: a.target, minutes: 0 }
@@ -261,7 +282,8 @@ pure def sendChange(a: Automations): Moved = { state: { ...a, change: Q::send(a.
 
 ### The agent's answer settles the change and the list is read again; a run now answers whether it was dispatched, deferred, raced by another run, skipped or failed to dispatch
 
-Only a dispatched or deferred run was taken.
+Only a dispatched or deferred run was taken. Refusal of a resent copy
+still needs recovery because the earlier copy could have been applied.
 
 ```quint
 pure def taken(fired: Fired): bool = fired == Dispatched or fired == Deferred
@@ -515,12 +537,14 @@ pure def alwaysTheScheduleIsWellFormed(a: Automations): bool = and {
 ### Creating or editing is reviewed with its text, and a workflow automation with its workflow, then confirmed
 
 The review says when it runs, in which zone, and notes when the phone's
-zone differs.
+zone differs. An existing row still has to offer the same kind of edit.
 
 ```quint
+pure def canPrepareReview(a: Automations): bool =
+  wholeList(a) and a.editing and Q::canFile(a.change) and not(a.review.showing) and reviewOffered(a)
+
 pure def canReviewCreate(a: Automations): bool =
-  wholeList(a) and a.editing and a.text >= 1 and (a.kind == WorkflowTask implies a.target >= 1)
-    and Q::canFile(a.change) and not(a.review.showing)
+  canPrepareReview(a) and a.text >= 1 and (a.kind == WorkflowTask implies a.target >= 1)
 
 pure def reviewCreate(a: Automations): Automations = { ...a, review: V::present(a.review) }
 ```
@@ -568,9 +592,12 @@ pure def sometimesTheZoneIsNoted(a: Automations): bool = a.review.showing and S:
 
 ### A restart forgets the screen, keeps the change, and offers to recover one whose answer was lost
 
+The list, editor, open review and displayed run result are forgotten.
+The selected row and recorded change stay available to recovery.
+
 ```quint
 pure def restart(a: Automations): Automations = {
-  ...a, list: R::drop(a.list), refreshOwed: false, complete: false, editing: false, review: V::dismiss(a.review),
+  ...invalidateAutomationList(a), editing: false, fired: NotFired,
   change: Q::restart(a.change), recovering: a.change.attempt.outcome == A::Sent,
 }
 
@@ -593,8 +620,7 @@ only the counters it needs to recognize and ignore old answers.
 pure def canOwnerChanged(a: Automations, owner: int): bool = owner != a.owner and owner >= 0
 
 pure def ownerChanged(a: Automations, owner: int): Automations =
-  val clean = Q::numbered(a.change.attempt.id)
-  { ...initial, owner: owner, list: R::drop(a.list), change: { ...clean, record: R::drop(a.change.record) } }
+  { ...initial, owner: owner, list: R::drop(a.list), change: clearReportedChange(a.change) }
 
 pure def stepOwnerChangeDropsOldResults(before: Automations, via: str, after: Automations): bool =
   via == "ownerChanged" implies and {
