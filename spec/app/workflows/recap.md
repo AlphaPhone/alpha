@@ -50,7 +50,7 @@ pure def recapOffered(phone: bool, recapProgram: bool, repeating: bool, on: bool
 pure val ownerValues = Set(0, 1, 2)
 pure val rowValues = Set(0, 1, 2)
 pure val revisionValues = Set(0, 1, 2)
-pure val idValues = Set(1, 2, 3)
+pure val idValues = 1.to(20)
 pure val nowValues = Set(-1, 0, 1000)
 ```
 
