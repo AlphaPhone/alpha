@@ -173,7 +173,7 @@ effect function readEvent(ticket: number, id: number): Event!!(PhoneCalendar | A
 
 // spec/app/calendar/index.md, "The video call is joined, and the event opened in Android Calendar, only from the event shown"; spec/app/calendar/index.md, "The event's place opens in Maps, and coming back from Maps or Android Calendar reads the event again"
 /** Hand the open event to Maps, Android Calendar, Google Calendar or its video call. */
-effect function hand(id: number, to: "Maps" | "AndroidCalendar" | "VideoCall" | "GoogleCalendar") {
+effect function hand(id: number, to: View.Handoff) {
   const row = (try Shown).find(id)
   if (row === undefined) return
   if (to === "Maps") {

@@ -4,6 +4,7 @@ import * as KeyValueStore from "effect/persistence/KeyValueStore"
 import { TestClock } from "effect/testing"
 import * as Overlay from "../gen/app__control__overlay.effect.vibe"
 import type { Overlay as State } from "../gen/app__control__overlay.effect.vibe"
+import type { LeaseStatus } from "../gen/app__control.effect.vibe"
 import { externalControl } from "../src/control/control.vibe"
 import { install, timeOver, whole } from "../src/runtime/index.vibe"
 import { agentAnswering, jsonResponse } from "./fakes/agentHttp.ts"
@@ -21,7 +22,6 @@ module httpWire {
 }
 import { decodeBody, pathOf } from httpWire
 
-type LeaseStatus = "LeaseInactive" | "LeaseActive" | "LeaseRevoked"
 type Protection = "ScreenClear" | "SecureFlag"
 
 /** The resident agent's control routes as its coordinator answers them, at the network boundary, with what its own work does to them. */

@@ -5,7 +5,7 @@ import { CONTACT_MAX_ADDRESS, CONTACT_MAX_NAME, CONTACT_MAX_NOTES, CONTACT_MAX_N
 import { Check, ChevronDown, ChevronLeft, MessageSquare, Minus, Pencil, Plus, Trash2, Users, X, createLucideIcon } from "lucide-react";
 import { memo, useCallback, useMemo, useRef } from "react";
 import type { Machine as ContactsMachine } from "../../gen/app__contacts.effect.vibe";
-import { type Contacts as ContactsState, accessNeeded, listFailed, listedEmpty, maxEach, noMatches, pending, refused, shown, uncertain } from "../../gen/app__contacts.ts";
+import { type Contacts as ContactsState, type Part, type Reach, accessNeeded, listFailed, listedEmpty, maxEach, noMatches, pending, refused, shown, uncertain } from "../../gen/app__contacts.ts";
 import { useMachine as useContacts } from "../../gen/app__contacts.react.ts";
 import type { Machine as PhoneMachine, Tab } from "../../gen/app__phone.effect.vibe";
 import { clear } from "../../gen/app__phone.ts";
@@ -192,7 +192,7 @@ function Card({ runtime, safe, route }: ContactsProps & { safe: boolean; route: 
   const compact = useCommsDock(runtime).open;
   const card = useStore(useBook(runtime), cardOf);
   if (!state) return null;
-  const reach = (how: "Call" | "Message", number: string) => {
+  const reach = (how: Reach, number: string) => {
     if (route === undefined) return;
     const request = { how, route, contact: state.contact, card: state.card.ticket, number };
     runtime.runSync(Effect.flatMap(Rows, (rows) => rows.set({ reach: request })));
@@ -321,7 +321,7 @@ function Editor({ runtime }: ContactsProps) {
   const locked = pending(state);
   const canSave = problem !== "stale" && problem !== "not-found" && can({ type: "save", clear: safe });
   const addBlankSlot = (next: Form) => runtime.runSync(Effect.flatMap(Rows, (rows) => rows.set({ form: next })));
-  const update = (next: Form, part: "Names" | "Phones" | "Emails" | "Notes") => {
+  const update = (next: Form, part: Part) => {
     const sheet = sheetOf(next);
     const count = part === "Names" ? sheet.names : part === "Phones" ? sheet.phones : part === "Emails" ? sheet.emails : sheet.notes;
     const event = { type: "fill", part, count } as const;

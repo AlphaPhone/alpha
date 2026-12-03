@@ -240,11 +240,6 @@ export const googleMachine = together(
   watchGoogleTabClosed,
 )
 
-schema StoredAccessSchema {
-  readonly mail: boolean
-  readonly calendar: boolean
-}
-
 function accessStorageKey(account: number): string {
   return `alpha/account/google-access/${account}@1`
 }
@@ -261,7 +256,7 @@ effect function readAgentAccess(check: number): Access.Event!!AccessPorts {
   if (raw === undefined) {
     return { type: "accessRead", ticket: check, ok: true, mail: false, calendar: false }
   }
-  const decoded = Schema.decodeUnknownOption(Schema.fromJsonString(StoredAccessSchema))(raw)
+  const decoded = Schema.decodeUnknownOption(Schema.fromJsonString(Access.Schemas.Access))(raw)
   if (Option.isNone(decoded)) {
     return { type: "accessRead", ticket: check, ok: true, mail: false, calendar: false }
   }

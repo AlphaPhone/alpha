@@ -3,7 +3,7 @@ import { authoredNoteText, parseNoteFormat, projectAuthoredNoteContent } from "@
 import { noteFolderId, notesFolderName, type NoteFolder } from "@elizaos/plugin-notes-client"
 import type { NoteFormat, NotesSnapshot, StickyNote } from "@elizaos/plugin-notes-client"
 import type { Folder, Row } from "../../gen/app__notes.effect.vibe"
-import { type Kind, type Origin, type Source, unlinked } from "../../gen/app__notes__note.effect.vibe"
+import { type Kind, type Origin, type Source, Schemas, unlinked } from "../../gen/app__notes__note.effect.vibe"
 import { Vault, type Slot } from "../platform/index.vibe"
 import { fresh, Time } from "../runtime/index.vibe"
 
@@ -27,11 +27,6 @@ export function moment(note: StickyNote): number {
   return Number.isFinite(updated) ? updated : 0
 }
 
-const LinkSource = Schema.Struct({
-  tie: Schema.Literals(["NoLink", "PageLink", "FileLink", "AudioLink"]),
-  id: Schema.Int,
-  mark: Schema.Int,
-})
 schema Item { readonly t: string; readonly done: boolean; readonly id?: string }
 const Items = Schema.Array(Item)
 const Draft = Schema.Struct({
@@ -45,7 +40,7 @@ const Draft = Schema.Struct({
   title: Schema.String,
   body: Schema.String,
   items: Items,
-  link: Schema.optionalKey(LinkSource),
+  link: Schema.optionalKey(Schemas.Source),
   pinned: Schema.optionalKey(Schema.Boolean),
 })
 export type DraftWords = typeof Draft.Type

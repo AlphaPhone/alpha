@@ -7,7 +7,7 @@ import { contained, reacting, started, untimed, together } from "../runtime/inde
 module page {
   /** What a click on the page lands on, read before the control's own handler changes it. */
   export interface Clicked {
-    readonly role: "NotAControl" | "PlainButton" | "CheckboxSwitch" | "ButtonSwitch"
+    readonly role: Role
     readonly disabled: boolean
     readonly inert: boolean
     readonly checked: boolean

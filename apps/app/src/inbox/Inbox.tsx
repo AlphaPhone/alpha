@@ -12,7 +12,7 @@ import { Machine as List } from "../../gen/app__inbox.effect.vibe";
 import { useMachine as useList } from "../../gen/app__inbox.react.ts";
 import type { Machine as Marks } from "../../gen/app__inbox__marking.effect.vibe";
 import { useMachine as useMarks } from "../../gen/app__inbox__marking.react.ts";
-import type { Event as Showing, Fault } from "../../gen/app__inbox__message.ts";
+import type { Event as Showing, Fault, Handling } from "../../gen/app__inbox__message.ts";
 import type { Machine as Shown } from "../../gen/app__inbox__message.effect.vibe";
 import { imagesLoad } from "../../gen/app__inbox__message.ts";
 import { useMachine as useMessage } from "../../gen/app__inbox__message.react.ts";
@@ -351,7 +351,7 @@ function Opened({ runtime, list, onRefresh, onBegin }: { runtime: Runtime; list:
   const files = loaded ? read.attachments : [];
   const destination = runtime.runSync(InboxAttachmentFiles).destination;
   const unsure = (attachment: number) => state.unsure.some((held) => held.account === state.account && held.message === state.message && held.attachment === attachment);
-  const reviewing = (attachment: number, handling: "Opening" | "Saving") => {
+  const reviewing = (attachment: number, handling: Handling) => {
     const event = { type: "reviewAttachment", attachment, handling } as const;
     return can(event) ? () => void send(event) : undefined;
   };

@@ -67,7 +67,7 @@ module page {
   }
 
   /** What has focus: Ask Alpha's composer, another field, or nothing that takes text. @throws {never} */
-  export function focused(): "Composer" | "OtherField" | "NoField" {
+  export function focused(): Field {
     const active = document.activeElement
     if (!editable(active)) return "NoField"
     return active.closest("[data-alpha-composer]") ? "Composer" : "OtherField"

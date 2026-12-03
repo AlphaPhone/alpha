@@ -107,7 +107,7 @@ effect function read(ticket: number, owner: number): Event!!Needs {
 
 const HeldChange = Schema.fromJsonString(Schema.Struct({
   id: Schema.Int, mutation: Schema.String, workflowId: Schema.NonEmptyString,
-  version: Schema.NonEmptyString, change: Schema.Literals(["TurnOn", "TurnOff", "Rename", "Remove", "Restore"]),
+  version: Schema.NonEmptyString, change: Model.Schemas.Change,
 }))
 
 const changeKey = (owner: string, id: string) => `alpha/workflows/change/${encodeURIComponent(owner)}/${encodeURIComponent(id)}`
