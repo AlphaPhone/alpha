@@ -1158,6 +1158,7 @@ describe("Maps in a browser", () => {
       status: { state: "awaiting-location", placeName: "Harbour Cafe" },
     });
     expect((await unaskedRuntime.runPromise(Effect.flatMap(Screen, (screen) => screen.get()))).link.location).toEqual({ grant: "Unasked", asked: false });
+    await unasked.close();
   });
 
   it("A Calendar event hands Maps its place's words, and Back goes back to the event (spec/app/maps/index.md, \"Story: Come from a Calendar event\")", async () => {
