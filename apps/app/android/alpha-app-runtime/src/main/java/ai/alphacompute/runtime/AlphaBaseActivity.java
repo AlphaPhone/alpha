@@ -461,7 +461,9 @@ public abstract class AlphaBaseActivity extends BridgeActivity {
     private void dispatchIntentToPage(WebView page, JSONObject detail) {
         String encoded = JSONObject.quote(detail.toString());
         page.evaluateJavascript(
-            "(() => { window.dispatchEvent(new CustomEvent('alpha-intent', { detail: JSON.parse(" + encoded + ") })); })()",
+            "(() => { const detail = JSON.parse(" + encoded + ");"
+                + " window.__alphaPendingAppIntent = detail;"
+                + " window.dispatchEvent(new CustomEvent('alpha-intent', { detail })); })()",
             null
         );
     }

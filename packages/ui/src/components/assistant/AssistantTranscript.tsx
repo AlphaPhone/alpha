@@ -55,6 +55,7 @@ type TranscriptScroll = {
   drawnTop?: number;
   paging?: { id: string; offset: number };
   sendId?: number;
+  visible: boolean;
 };
 
 function messageRow(content: HTMLElement, id: string) {
@@ -113,15 +114,21 @@ const MessageRows = memo(function MessageRows({ messages, hold }: { messages: re
  * @model spec/app/assistant/chats.md
  */
 export function AssistantTranscript({ messages, messagesAfterLater, send, holdMessage, briefing, liveMessages, standing, interim, position, visible = true, status = "loaded", turn, onRetry, onEarlier, onLater, onReturnToOriginal, className, onScroll, ...props }: AssistantTranscriptProps) {
-  const scrollRef = useRef<TranscriptScroll>({ follows: true, seen: { height: 0, view: 0 }, top: 0, sendId: send?.id });
+  const scrollRef = useRef<TranscriptScroll>({ follows: true, seen: { height: 0, view: 0 }, top: 0, sendId: send?.id, visible });
   const contentRef = useRef<HTMLDivElement | null>(null);
   const page = position?.page;
   const around = position?.around;
   const placed = useCallback((content: HTMLDivElement | null) => {
     contentRef.current = content;
     const viewport = content?.parentElement;
-    if (!content || !viewport || !visible || status !== "loaded") return;
     const reading = scrollRef.current;
+    if (!visible) {
+      reading.visible = false;
+      return;
+    }
+    if (!content || !viewport || status !== "loaded") return;
+    const reopened = !reading.visible;
+    reading.visible = true;
     if (reading.page !== page) {
       const row = around === undefined ? undefined : messageRow(content, around);
       if (row && around !== undefined) {
@@ -135,7 +142,9 @@ export function AssistantTranscript({ messages, messagesAfterLater, send, holdMe
       reading.paging = undefined;
     } else if (reading.sendId !== undefined && send?.resumesAfter(reading.sendId)) {
       reading.follows = true;
-      reading.drawnTop = viewport.scrollTop;
+      reading.drawnTop = undefined;
+    } else if (reopened) {
+      reading.drawnTop = undefined;
     }
     reading.sendId = send?.id;
     const follow = () => followEnd(viewport, reading);

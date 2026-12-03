@@ -2,7 +2,7 @@
 import type {
   SlackAccountView, SlackActivityView, SlackConversationView, SlackDraftView, SlackMessageView, SlackSendRequest, SlackUserView,
 } from "@elizaos/plugin-slack-client";
-import type { Person, Proposal, Status, TelegramChat, TelegramChatPhoto, TelegramMessage } from "@elizaos/plugin-telegram-client";
+import type { Person, Proposal, Status, TelegramChat, TelegramChatPhoto, TelegramMediaData, TelegramMessage } from "@elizaos/plugin-telegram-client";
 import { type Faked, plugin } from "./phone.ts";
 import { type Route, readJsonBody } from "./routes.ts";
 
@@ -299,6 +299,8 @@ export interface TelegramScene {
   chats: TelegramChat[];
   readonly photos: Map<string, TelegramChatPhoto | Promise<TelegramChatPhoto | undefined>>;
   readonly photoReads: string[];
+  readonly media: Map<string, TelegramMediaData | Promise<TelegramMediaData | undefined>>;
+  readonly mediaReads: string[];
   /** Each chat's messages, newest first. */
   readonly messages: Map<string, TelegramMessage[]>;
   readonly people: Person[];
@@ -316,7 +318,7 @@ const auth = (stage: Status["auth"]["stage"], credentialRev = 0): Status["auth"]
 export function telegramScene(): TelegramScene {
   return {
     served: true, configured: true, status: { configured: true, auth: auth("SignedOut"), now: 1 }, code: "12345", password: undefined,
-    me: { id: 7, firstName: "Owner" }, chats: [], photos: new Map(), photoReads: [], messages: new Map(), people: [], proposal: undefined, sent: [], read: [], searched: [],
+    me: { id: 7, firstName: "Owner" }, chats: [], photos: new Map(), photoReads: [], media: new Map(), mediaReads: [], messages: new Map(), people: [], proposal: undefined, sent: [], read: [], searched: [],
   };
 }
 
@@ -370,6 +372,12 @@ export function telegramRoutes(scene: TelegramScene, now: () => number): Route[]
             scene.photoReads.push(key);
             const photo = await scene.photos.get(key);
             return Response.json(photo === undefined ? {} : { photo });
+          }
+          case "media": {
+            const key = `${chat}:${url.searchParams.get("message") ?? ""}@${url.searchParams.get("id") ?? ""}`;
+            scene.mediaReads.push(key);
+            const media = await scene.media.get(key);
+            return Response.json(media === undefined ? {} : { media });
           }
           case "chats": {
             const filter = url.searchParams.get("filter") ?? "all";

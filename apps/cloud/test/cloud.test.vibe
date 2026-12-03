@@ -315,6 +315,10 @@ describe(`Alpha Cloud at its hosted origins (spec/cloud/index.md, "Story: Operat
     const hosts = try hostedClouds()
     const profile = try profileNamed("candidate")
     try holds(() => assert.deepStrictEqual(hostedProfileProblems(profile, hosts), []))
+    try holds(() => assert.deepStrictEqual(
+      [profile.environments.production.inference?.models[0]?.vision, profile.environments.staging.inference?.models[0]?.vision],
+      [true, true],
+    ))
     const production = profile.environments.production
     const [model] = production.inference!.models
     const strayed: typeof profile = { ...profile, environments: { ...profile.environments, production: {
@@ -691,6 +695,56 @@ describe(`Provisioning creates only what is missing (spec/cloud/rollout.md, "Sto
     const fiftyIds = { ...created, hyperdriveId: fullPage[0]!.id }
     const checkedFifty = try reconcileResources({ ...at, ids: fiftyIds, creating: false, base: cfFifty.base })
     try holds(() => assert.deepStrictEqual(checkedFifty, fiftyIds))
+  } |> scoped(%) |> Effect.provide(%, [NodeServices.layer, FetchHttpClient.layer]), 30_000)
+
+  it.live(`retries transient Cloudflare 429 and 5xx lookups, fails fast on 400 and 403, and surfaces problem in ResourcesRefused.message (spec/cloud/rollout.md, "Each resource is kept when it is the one recorded, created only when absent and creating, and otherwise refused")`, () => effect {
+    const account = resources.production.accountId
+    const hyperdriveId = "e".repeat(32)
+    const ids = { ...resources.staging, accountId: account, hyperdriveId }
+    const recorded = [{
+      id: hyperdriveId,
+      name: `${ids.workerName}-db`,
+      origin: { scheme: "postgres", host: "DB.EXAMPLE", port: 5432, database: "alpha", user: "alpha" },
+      caching: { disabled: true },
+    }]
+    const baseAt = { ids, sibling: resources.production, apiHost: "api-staging.alphaphone.dev", webHost: "cloud-staging.alphaphone.dev", databaseUrl: provided.DATABASE_URL, accountId: account, token: "cf-token", creating: false }
+
+    const transient = try acquireRelease(tryPromise(() => startCloudflare({
+      account, zone: "alphaphone.dev", token: "cf-token", hyperdrives: recorded,
+      script: [{ status: 502, body: "<html>Bad Gateway</html>", contentType: "text/html" }, { status: 429 }],
+    })), (started) => promise(() => started.stop()))
+    const recovered = try reconcileResources({ ...baseAt, base: transient.base })
+    const zoneAttempts = transient.requests.filter((entry) => entry === "GET /zones").length
+    try holds(() => assert.deepStrictEqual([recovered, zoneAttempts], [ids, 3]))
+
+    const outage = try acquireRelease(tryPromise(() => startCloudflare({
+      account, zone: "alphaphone.dev", token: "cf-token", hyperdrives: recorded,
+      script: [{ status: 503 }, { status: 503 }, { status: 503 }],
+    })), (started) => promise(() => started.stop()))
+    const exhausted = reconcileResources({ ...baseAt, base: outage.base }) catch (failure) => [failure.problem, failure.message, String(failure)]
+    try holds(() => assert.deepStrictEqual(
+      [exhausted, outage.requests.length],
+      [["Cloudflare zone lookup failed (HTTP 503)", "Cloudflare zone lookup failed (HTTP 503)", "ResourcesRefused: Cloudflare zone lookup failed (HTTP 503)"], 3],
+    ))
+
+    const denied = try acquireRelease(tryPromise(() => startCloudflare({
+      account, zone: "alphaphone.dev", token: "cf-token", hyperdrives: recorded,
+    })), (started) => promise(() => started.stop()))
+    const forbidden = reconcileResources({ ...baseAt, token: "wrong-token", base: denied.base }) catch (failure) => [failure.problem, failure.message, String(failure)]
+    try holds(() => assert.deepStrictEqual(
+      [forbidden, denied.requests.length],
+      [["Cloudflare zone lookup failed (HTTP 403)", "Cloudflare zone lookup failed (HTTP 403)", "ResourcesRefused: Cloudflare zone lookup failed (HTTP 403)"], 1],
+    ))
+
+    const bad = try acquireRelease(tryPromise(() => startCloudflare({
+      account, zone: "alphaphone.dev", token: "cf-token", hyperdrives: recorded,
+      script: [{ status: 400 }],
+    })), (started) => promise(() => started.stop()))
+    const badRequest = reconcileResources({ ...baseAt, base: bad.base }) catch (failure) => [failure.problem, failure.message]
+    try holds(() => assert.deepStrictEqual(
+      [badRequest, bad.requests.length],
+      [["Cloudflare zone lookup failed (HTTP 400)", "Cloudflare zone lookup failed (HTTP 400)"], 1],
+    ))
   } |> scoped(%) |> Effect.provide(%, [NodeServices.layer, FetchHttpClient.layer]), 30_000)
 })
 

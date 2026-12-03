@@ -33,7 +33,7 @@ function handed(fx: Pages.Effect): Job<Pages.Event, AccessSurface | AccessStart 
       const shell = try Shell
       if (neighbour === "AccountAndPlan") {
         shownSection.set(undefined)
-        try openAccount()
+        try openAccount("Settings")
       }
       if (neighbour === "GoogleAndEmail") try ignore(shell.send({ type: "openView", view: "Inbox" }))
       if (neighbour === "CalendarAccount" || neighbour === "CalendarBackups") try ignore(shell.send({ type: "openView", view: "Calendar" }))

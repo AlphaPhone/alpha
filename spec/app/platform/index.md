@@ -365,7 +365,8 @@ says it by eliza's Wi-Fi plugin, whose read of the active network is online
 when that network offers Internet, whatever kind it is. Only a request to
 the cloud needs the network: the resident agent runs on the phone and is
 reached without one. A cloud request refused for want of a network never
-left the phone.
+left the phone. A map tile does not ask Android first: a map asks for many
+at once, and each tile's own answer says how it went.
 
 ```quint
 type Net = NetUnknown | NetOnline | NetOffline
@@ -373,6 +374,10 @@ type Net = NetUnknown | NetOnline | NetOffline
 pure def refusedOffline(network: Net): bool = network == NetOffline
 
 pure def lawOnlyAConfirmedOfflineRefuses(network: Net): bool = refusedOffline(network) iff network == NetOffline
+
+pure def asksAndroidFirst(mapTile: bool): bool = not(mapTile)
+
+pure def lawAMapTileNeverWaitsOnAndroid(network: Net): bool = asksAndroidFirst(true) == false
 ```
 
 ## Story: Know roughly where my phone is without GPS

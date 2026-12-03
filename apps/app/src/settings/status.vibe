@@ -1,5 +1,5 @@
 // spec/app/settings/facts.md, "Story: See what the phone says"; spec/app/settings/facts.md, "A volume step is taken on the stream's own levels, stays within them, and an unmute brings back the level it had"; spec/app/assistant/context.md, "A turn carries what the phone reads of itself as it is sent: the battery, the volumes, the appearance, the text size and the account signed in"
-import type { PhoneStatus } from "@elizaos/agent"
+import { phoneStatusKey, readPhoneStatus, type PhoneStatus } from "@elizaos/agent"
 import * as Session from "../../gen/app__account__session.effect.vibe"
 import { percentOfLevel } from "../../gen/app__settings__facts.effect.vibe"
 import * as Prefs from "../../gen/app__settings__preferences.effect.vibe"
@@ -20,11 +20,12 @@ effect function accountNow(): (Account | undefined)!! {
   const shelf = Context.getOption(context, AccountShelf)
   if (Option.isNone(session) || Option.isNone(shelf)) return undefined
   const state = try session.value.get()
-  if (!state.known) return undefined
+  if (!state.known || state.work !== "Resting" || state.store.status === "Loading") return undefined
   if (state.account <= 0) return { signedIn: false }
   const identity = shelf.value.snapshot().identity
-  const contact = (identity?.email || identity?.phone || "").trim()
-  return contact === "" || contact.length > 320 ? { signedIn: true } : { signedIn: true, contact }
+  if (identity === undefined || identity.id !== state.account) return { signedIn: true }
+  const contact = identity.email.trim() || identity.phone.trim()
+  return readPhoneStatus({ [phoneStatusKey]: { account: { signedIn: true, contact } } })?.account ?? { signedIn: true }
 }
 
 /** Android's answer to `call`, or nothing where it did not answer within a moment. */

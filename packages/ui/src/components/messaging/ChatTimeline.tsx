@@ -1,4 +1,4 @@
-import { type ComponentProps, memo } from "react";
+import { type ComponentProps, type ReactNode, memo } from "react";
 import { cn } from "../../lib/cn.ts";
 import { type MessageBodyPart, MessageItem } from "./MessageItem.tsx";
 import { type MessageReaction, ReactionBar } from "./ReactionBar.tsx";
@@ -17,6 +17,8 @@ export type ChatTimelineMessage = {
   time: string;
   /** Message body: text, or text between the people it mentions. */
   body: string | readonly MessageBodyPart[];
+  /** Optional media or attachment content shown above the body. */
+  media?: ReactNode;
   /** Marks the message as edited after sending. */
   edited: boolean;
   /** Author of the quoted message this one replies to. */
@@ -99,6 +101,7 @@ const ChatTimelineItem = memo(function ChatTimelineItem({
   grouped,
   time,
   body,
+  media,
   edited,
   quoteSender,
   quoteExcerpt,
@@ -130,6 +133,7 @@ const ChatTimelineItem = memo(function ChatTimelineItem({
       own={own}
       time={time}
       body={body}
+      media={media}
       edited={edited}
       highlighted={highlighted ?? false}
       replyTo={quoteSender === undefined ? undefined : {
@@ -168,7 +172,7 @@ export const ChatTimeline = memo(function ChatTimeline({
   ...props
 }: ChatTimelineProps) {
   return (
-    <div className={cn("flex flex-col", className)} {...props}>
+    <div data-screen-withheld="" className={cn("flex flex-col", className)} {...props}>
       {messages.map((message) => (
         <ChatTimelineItem
           key={message.id}

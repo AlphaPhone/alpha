@@ -102,3 +102,37 @@ export function pointOf(c: { readonly latitude: number; readonly longitude: numb
 export function degreesOf(p: Point): { lat: number; lng: number } {
   return { lat: p.lat / 1e6, lng: p.lng / 1e6 };
 }
+
+/** Where a map first stands: a point in degrees and a zoom. */
+export interface Opening {
+  readonly at: { readonly lat: number; readonly lng: number };
+  readonly zoom: number;
+}
+
+/** Where the camera settled: its centre in degrees and its whole zoom. */
+interface Settled {
+  readonly centre: { readonly lat: number; readonly lng: number };
+  readonly zoom: number;
+}
+
+/** North America, as develop opens it, a little closer on the provider's raster tiles. */
+const firstOpenings = { raster: { at: { lat: 45, lng: -98 }, zoom: 2 }, vector: { at: { lat: 45, lng: -98 }, zoom: 2.4 } } as const;
+
+const mercatorLimit = 85.051129;
+const toRadians = (degrees: number) => (Math.max(-mercatorLimit, Math.min(mercatorLimit, degrees)) * Math.PI) / 180;
+const mercatorY = (lat: number) => Math.log(Math.tan(Math.PI / 4 + toRadians(lat) / 2));
+
+/** Where a new map surface first stands: where the last one's camera settled, or North America when none has. @throws {never} */
+export function openingOf(settled: Settled | undefined, kind: keyof typeof firstOpenings): Opening {
+  return settled === undefined ? firstOpenings[kind] : { at: settled.centre, zoom: settled.zoom };
+}
+
+/** The raster tile MapLibre draws first at `opening`: the one under its middle, at the zoom a raster of `tileSize` covers it with. @throws {never} */
+export function tileUnder(opening: Opening, raster: { readonly tileSize: number; readonly minZoom: number; readonly maxZoom: number }): { z: number; x: number; y: number } {
+  const zoom = Math.max(raster.minZoom, Math.min(raster.maxZoom, opening.zoom));
+  const z = Math.max(0, raster.minZoom, Math.min(raster.maxZoom, Math.round(zoom + Math.log2(512 / raster.tileSize))));
+  const n = 2 ** z;
+  const x = Math.min(n - 1, Math.floor(((normalizeLng(opening.at.lng) + 180) / 360) * n));
+  const y = Math.min(n - 1, Math.max(0, Math.floor(((1 - mercatorY(opening.at.lat) / Math.PI) / 2) * n)));
+  return { z, x, y };
+}

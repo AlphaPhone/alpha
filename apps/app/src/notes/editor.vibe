@@ -11,7 +11,7 @@ import { fresh, type SentBy } from "../runtime/index.vibe"
 import { type Job, answer, due, filledStore, reacting, run, started, together, untimed } from "../runtime/index.vibe"
 import { type Collection, type DraftWords, NoteContent, formatOf, fromSaved, hasContent, newWords, numberOf, wordsOf } from "./content.vibe"
 import { From } from "../runtime/index.vibe"
-import type { Sender } from "vibestack/machine"
+import type { Sender } from "../../gen/_machine.ts"
 
 export type Fields = Pick<DraftWords, "title" | "body" | "items" | "kind" | "pinned">
 

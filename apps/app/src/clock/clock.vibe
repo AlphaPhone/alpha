@@ -1,6 +1,14 @@
 // spec/app/clock/index.md, "Story: Move between Clock tabs and sheets"; spec/app/clock/index.md, "Story: Hear and prioritize ringing alerts"
 import * as ClockView from "../../gen/app__clock.effect.vibe"
-import { reacting } from "../runtime/index.vibe"
+import { contained, reacting } from "../runtime/index.vibe"
 
 /** Clock screen navigation and active alert coordination machine, kept resident for the ringing overlay. */
 export const clockView = reacting(ClockView, {})
+
+/** Whether the named tab is selected after an Ask Alpha handoff. */
+export effect function showClockTab(view: ClockView.Machine.Shape, tab: ClockView.Tab): boolean!! {
+  const shown = try view.get()
+  if (shown.tab === tab) return shown.sheet.tag === "NoSheet"
+  if (!ClockView.canSelectTab(shown, tab)) return false
+  return try contained(view.send({ type: "selectTab", tab }), "showing the Clock tab a reply named")
+}

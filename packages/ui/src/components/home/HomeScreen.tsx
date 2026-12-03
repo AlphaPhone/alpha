@@ -15,8 +15,6 @@ const TileGrid = memo(HomeTileGrid);
 export type HomeScreenProps = {
   /** The cards drawn above the tiles, in order, each with its key; the row is not drawn without one, keeps its place while cards come and go, and starts again at its first card when that card changes. */
   cards?: readonly ReactNode[];
-  /** Cards an app draws itself, such as Clock's running timer, in a row of their own under the day's cards; the row is hidden while none draws. */
-  appCards?: ReactNode;
   /** The tiles shown, in Home's order; left out until what was saved has been read. */
   tiles?: readonly HomeTileItem[];
   /** Home is being edited. */
@@ -27,8 +25,6 @@ export type HomeScreenProps = {
   held?: boolean;
   /** The card rows remain visible while their controls cannot take input. */
   cardsInert?: boolean;
-  /** The separately owned app cards cannot take input while Ask is above Home. */
-  appCardsInert?: boolean;
   /** The Apps tile remains visible while it cannot take input. */
   drawerInert?: boolean;
   /** The launcher reserves the status bar above the Home cards. */
@@ -80,7 +76,7 @@ const noop = () => undefined;
  * @model spec/app/home/index.md
  */
 export function HomeScreen({
-  cards = [], appCards, tiles, editing = false, covered = false, held = false, cardsInert = false, appCardsInert = cardsInert, drawerInert = false, launcher = false, onOpenTile, onPressTile, onOpenDrawer, onBeginEditing, hold, tileGestureScope, onRemoveTile, onMoveTile, scrollRef,
+  cards = [], tiles, editing = false, covered = false, held = false, cardsInert = false, drawerInert = false, launcher = false, onOpenTile, onPressTile, onOpenDrawer, onBeginEditing, hold, tileGestureScope, onRemoveTile, onMoveTile, scrollRef,
   onShowHidden, onDone, notice, adding = false, addInFrame, hidden = [], onAddToHome, onCloseAdding = noop, className,
 }: HomeScreenProps) {
   const first = String(cards.find(isValidElement)?.key ?? "");
@@ -96,8 +92,7 @@ export function HomeScreen({
           {held ? null : <h1 className="sr-only">Home</h1>}
         </div>
         {editing ? <HomeEditBar onShowHidden={onShowHidden} onDone={onDone} notice={notice} className="pb-3" /> : null}
-        {cards.length > 0 ? <CardRow ref={startAtFirstCard} inert={cardsInert || undefined}>{cards}</CardRow> : null}
-        {appCards ? <CardRow inert={appCardsInert || undefined} aria-label={undefined} className={cn(cards.length > 0 && "pt-[calc(var(--alpha-home-spacing)*3)]")}>{appCards}</CardRow> : null}
+        {cards.length > 0 ? <CardRow ref={startAtFirstCard} inert={cardsInert || undefined} data-screen-shown={cardsInert ? "" : undefined}>{cards}</CardRow> : null}
         <div aria-hidden className="h-[calc(var(--alpha-home-spacing)*6)] shrink-0" />
         {tiles ? (
           <div className="contents" onPointerDownCapture={onPressTile ? (event) => {

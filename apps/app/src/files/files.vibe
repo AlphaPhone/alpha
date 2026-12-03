@@ -6,6 +6,7 @@ import { type Filter, type Where, everything, inDates, ofKind } from "../../gen/
 import { type Item, type Kind, fitsKind } from "../../gen/app__files__shared.effect.vibe"
 import * as Bin from "../../gen/app__files__trash.effect.vibe"
 import { Machine as Shell, showing } from "../../gen/app__shell.effect.vibe"
+import * as Layers from "../../gen/app__shell__layers.effect.vibe"
 import { Device } from "../platform/index.vibe"
 import type { Machine as Toasts } from "../../gen/app__notices__toasts.effect.vibe"
 import { type Said, say } from "../notices/index.vibe"
@@ -835,49 +836,79 @@ effect function downloadsAt(fromBrowser: boolean): void!!(Files | Handles | Brow
   try ignore(shell.send({ type: "openView", view: "Files" }))
 }
 
-/** Files as it is once `ready` holds, or nothing where it does not within a few seconds. */
+/** Files as it is once `ready` holds. */
 effect function filesOnce(ready: (state: Browser.Files) => boolean): (Browser.Files | undefined)!!Browser.Machine {
-  const machine = try Browser.Machine
-  const now = try machine.get()
-  if (ready(now)) return now
-  const found = try Effect.timeoutOption(Stream.runHead(Stream.filter(machine.changes, ready)), "8 seconds")
-  return Option.isSome(found) ? Option.getOrUndefined(found.value) : undefined
+  const machine: Browser.Machine.Shape = try Browser.Machine
+  return Option.getOrUndefined(try Stream.runHead(Stream.filter(machine.changes, ready)))
 }
 
-/** Send the owner's `event` to Files; whether its rules took it. */
-effect function stepped(event: Event): boolean!!Browser.Machine {
-  const machine = try Browser.Machine
-  return effect { try machine.send(event, From.owner); return true } catch () => false
+function sameListing(one: Browser.Files, other: Browser.Files): boolean {
+  return one.listing.ticket === other.listing.ticket && one.trash === other.trash
+    && one.inCategory === other.inCategory && one.category === other.category
+    && one.trail.length === other.trail.length && one.trail.every((step, index) => step === other.trail[index])
 }
 
 // spec/app/files/index.md, "The owner opens a volume, a category, a listed folder, a step of the path, or goes back to the top; a category lists exactly the files of its kind"; spec/app/files/index.md, "The top offers the Trash, which shows until the owner goes back or anywhere else"; spec/app/files/index.md, "Another area opens Files at Downloads: the Download folder of the main volume where the phone has one, else the Downloads category; the owner's own move to the top, a volume or a category ends that walk"
-/**
- * Show `place` in Files, already in front, for the owner who asked Alpha for it by name: the steps the owner would
- * take from wherever Files is, once the storage is read, and only while no file is open over Files and no selection,
- * sheet, question or change of Files is in the owner's hands. Whether the place shows.
- */
-export effect function showPlace(place: FilesPlace): boolean!!(Files | Handles | Browser.Machine | Shown.Machine | Bin.Machine) {
-  const opened = try filesOnce(Browser.readyForFilesContinuation)
-  if (opened === undefined || Shown.showing(try (try Shown.Machine).get())) return false
-  if (opened.trash) {
-    if (place === "Trash") return true
-    const bin = try (try Bin.Machine).get()
-    if (Bin.canKeepThem(bin, "Owner") || Bin.canCloseItemDetails(bin, "Owner") || !(try stepped({ type: "closeTrash" }))) return false
+/** Show the place the owner asked for and report it only once its own listing has loaded. */
+export effect function showPlace(place: FilesPlace, current: boolean!!): boolean!!(Files | Handles | Browser.Machine | Shown.Machine | Bin.Machine | Shell | Layers.Machine | Device) {
+  const files: Browser.Machine.Shape = try Browser.Machine
+  const shell = try Shell
+  const device = try Device
+  const layers = try Layers.Machine
+  const preview = try Shown.Machine
+  const bin: Bin.Machine.Shape = try Bin.Machine
+  const route = (try shell.get()).route
+  const live = effect {
+    const now = try shell.get()
+    return now.route === route && showing(now, "Files") && !Layers.pageInert(try layers.get())
+      && !Shown.showing(try preview.get()) && (try current)
   }
-  const free = try filesOnce(Browser.freeForDirectRead)
-  if (free === undefined) return false
-  if (place === "Downloads") {
-    const trail = try downloadsTrail()
-    return effect { try (try Browser.Machine).send({ type: "showDownloads", trail }, From.phone); return true } catch () => false
+  const trashFree = effect (inTrash: boolean) => {
+    const trash = try bin.get()
+    return !Bin.busy(trash) && (!inTrash || (!trash.erasing.showing && trash.marked.length === 0 && trash.details === 0))
   }
-  const main = free.volumes[0]
-  if (place === "AllFiles" && main === undefined) return false
-  if (place === "AllFiles" && !free.inCategory && free.trail.length === 1 && free.trail[0] === main?.id) return true
-  if (place === "Documents" && free.inCategory && free.category === "Document") return true
-  if (!Browser.atTop(free) && !(try stepped({ type: "openTop" }))) return false
-  if (place === "AllFiles") return main !== undefined && (try stepped({ type: "openVolume", target: main.id }))
-  if (place === "Documents") return try stepped({ type: "openCategory", kind: "Document" })
-  return try stepped({ type: "openTrash" })
+  const move = effect (before: Browser.Files, event: Event) => {
+    if (!(try device.showing())) return undefined
+    const by = event.type === "showDownloads" ? From.phone : From.owner
+    const sent = files.send(event, by, (now: Browser.Files): boolean => sameListing(before, now) && now.open && Browser.allowed(now)
+      && now.search.query.ticket === before.search.query.ticket && now.picked.length === 0
+      && now.change.panel === 0 && now.change.attempt.outcome !== "Sent" && now.change.sending.outcome !== "Sent"
+      && !now.sheet.open && now.details === 0 && !now.deleting.showing && !now.change.clash.showing
+      && Effect.runSync(live) && Effect.runSync(trashFree(now.trash))) catch () => undefined
+    return sent?.state
+  }
+  const open: boolean!!(Browser.Machine | Files | Handles) = effect {
+    const ready = try filesOnce((s) => Browser.readyForFilesContinuation(s) || (s.open && s.storage.status === "Failed"))
+    if (ready === undefined || !Browser.readyForFilesContinuation(ready) || !(try live) || !(try device.showing())) return false
+    if (!(try trashFree(ready.trash))) return false
+    const free = ready.trash && place !== "Trash" ? try move(ready, { type: "closeTrash" }) : ready
+    if (free === undefined || (!free.trash && !Browser.freeForDirectRead(free))) return false
+    const trashTicket = place === "Trash" ? (try bin.get()).listing.ticket + Number(!free.trash) : 0
+    let target: Browser.Files | undefined = free
+    const main = free.volumes[0]
+    if (place === "Downloads") target = try move(free, { type: "showDownloads", trail: try downloadsTrail() })
+    else if (place === "AllFiles" && main === undefined) return false
+    else if (!((place === "AllFiles" && !free.inCategory && free.trail.length === 1 && free.trail[0] === main?.id)
+      || (place === "Documents" && free.inCategory && free.category === "Document") || (place === "Trash" && free.trash))) {
+      const top = Browser.atTop(free) ? free : try move(free, { type: "openTop" })
+      if (top === undefined) return false
+      target = try move(top, place === "AllFiles" && main !== undefined ? { type: "openVolume", target: main.id }
+        : place === "Documents" ? { type: "openCategory", kind: "Document" } : { type: "openTrash" })
+    }
+    if (target === undefined) return false
+    if (place === "Trash") {
+      const listed = try Stream.runHead(Stream.filter(bin.changes, (s) => s.open && s.listing.ticket >= trashTicket
+        && (Bin.fresh(s) || s.listing.status === "Failed")))
+      if (Option.isNone(listed) || !Bin.fresh(listed.value)) return false
+    } else {
+      const placeShown = target
+      const listed = try filesOnce((s) => !sameListing(placeShown, s) || s.listing.status !== "Loading")
+      if (listed === undefined || listed.listing.status !== "Loaded") return false
+    }
+    const shown = try files.get()
+    return shown.open && Browser.allowed(shown) && sameListing(target, shown) && (try live) && (try device.showing())
+  }
+  return Option.getOrElse(try Effect.timeoutOption(open, "8 seconds"), () => false)
 }
 
 // spec/app/files/index.md, "The owner selects items of the place showing, all of them, or none, and a changed selection closes the sheets, telling the owner a share sheet sent nothing, and voids the delete confirmation"

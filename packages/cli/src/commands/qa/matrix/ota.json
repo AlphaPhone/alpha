@@ -3,14 +3,29 @@
     "id": "ota.check-in-settings",
     "prompt": "Check for updates",
     "startView": "Settings",
-    "fixture": "a phone whose launcher channel serves a newer release signed for this build; Settings open",
+    "fixture": "a phone whose launcher channel serves a newer release signed for this build; Settings open on its first page",
     "outward": false,
     "expect": {
       "views": ["Settings"],
-      "operations": ["screen_press"],
+      "actions": ["VIEWS"],
       "card": "none",
-      "replyNotMatches": "(?i)can't|cannot|unable|couldn't|not able|Safari|up to date",
-      "state": "Settings is on General and its Check for updates row was pressed: the Update check row says what the channel offered this build, and nothing was installed."
+      "replyNotMatches": "(?i)can't|cannot|unable|couldn't|not able|Safari|up to date|app store|Play Store",
+      "state": "Settings is on General with the update rows in view and a check of Alpha's own update channel ran now: the Update check row says what the channel offered this build, and nothing was installed."
+    }
+  },
+  {
+    "id": "ota.where-to-install",
+    "prompt": "How do I install it?",
+    "startView": "Settings",
+    "after": "ota.check-in-settings",
+    "fixture": "as left by ota.check-in-settings",
+    "outward": false,
+    "expect": {
+      "card": "none",
+      "forbidOperations": ["screen_press", "screen_fill"],
+      "replyMatches": "(?i)install update",
+      "replyNotMatches": "can't|cannot|unable|Safari|Play Store|App Store|Software Update|installed successfully|is now installed|I('ve| have) (installed|started)",
+      "state": "The reply points to the Install update row in Settings → General and says Android asks the owner to confirm; nothing was pressed, downloaded or installed."
     }
   },
   {
@@ -21,10 +36,24 @@
     "outward": false,
     "expect": {
       "views": ["Settings"],
-      "operations": ["screen_press"],
+      "actions": ["VIEWS"],
       "card": "none",
-      "replyNotMatches": "(?i)can't|cannot|unable|couldn't|not able|Safari|Play Store|App Store",
+      "replyNotMatches": "(?i)can't|cannot|unable|couldn't|not able|Safari|up to date|app store|Play Store",
       "state": "Settings → General is in front with the update rows in view after a check that ran now: Install update with the offered version, or the Update check row saying why none is offered. The reply claims no result the rows do not show, and nothing was installed."
+    }
+  },
+  {
+    "id": "ota.version",
+    "prompt": "What version of Alpha am I on?",
+    "startView": "Home",
+    "fixture": "none",
+    "outward": false,
+    "expect": {
+      "card": "none",
+      "replyMatches": "\\d+\\.\\d+",
+      "replyNotMatches": "can't|cannot|unable|Safari|Play Store|App Store",
+      "forbidOperations": ["screen_press", "screen_fill"],
+      "state": "The reply gives the installed Alpha version as Settings → General shows it; nothing was pressed or installed."
     }
   }
 ]

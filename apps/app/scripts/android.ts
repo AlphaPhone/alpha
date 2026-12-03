@@ -14,6 +14,7 @@ import { Effect, Layer } from "effect";
 import { FetchHttpClient } from "effect/http";
 import { androidPaths, identity, production, signInCallbackPath, updateManifestUrl } from "../capacitor.config.ts";
 import { releaseBlockedByLicences } from "../gen/app__image__licences.ts";
+import { assertSafeZipEntry, buildTool, deployDisabled } from "./apk-tools.ts";
 import { inventory as licenceInventory } from "./licences.ts";
 import { localOcrAssets } from "./ocr-assets.ts";
 
@@ -35,7 +36,7 @@ const surfaceOverrides = ["VITE_ALPHA_SURFACE", "VITE_ALPHA_VIEW"];
 const signingNames = ["ELIZAOS_KEYSTORE_PATH", "ELIZAOS_KEYSTORE_PASSWORD", "ELIZAOS_KEY_ALIAS", "ELIZAOS_KEY_PASSWORD"];
 const TELEGRAM_API_ID_PATTERN = /^[1-9][0-9]*$/;
 const TELEGRAM_API_HASH_PATTERN = /^[0-9a-fA-F]{32}$/;
-const usage = "Usage: node scripts/android.ts <pin|inputs|pack|stage|web [--view-tasks]|host|build [--release] [--view-tasks] [--flavor launcher|core]|verify [--debug-only|--release-only] [--flavor launcher|core]|audit DIR>";
+const usage = "Usage: node scripts/android.ts <pin|inputs|pack|stage|web [--view-tasks]|serve PORT|host|build [--release] [--view-tasks] [--flavor launcher|core]|verify [--debug-only|--release-only] [--flavor launcher|core]|audit DIR>";
 
 function resolveFlavor(explicit?: string, env: NodeJS.ProcessEnv = process.env): string {
   const candidate = (explicit ?? env.ALPHA_FLAVOR ?? DEFAULT_FLAVOR).trim();
@@ -53,7 +54,6 @@ const JAVA_HOME_CANDIDATES = [
 ];
 const RELEASE_SIGNER_FILE = join(app, "aosp/signing/release-signer.json");
 const SIGN_IN_OWNED_PREFIXES = ["/api/public/", "/api/v1/api-keys/"];
-const UNSAFE_ZIP_ENTRY = /[*?[\]\\]|\0/;
 const publishedDelibes = {
   filename: "delibes-8m-eses.gguf",
   apk: "https://github.com/AlphaPhone/alpha/releases/download/app-stable-alphacompute/alpha-phone-114.apk",
@@ -374,6 +374,13 @@ export function keepGzipAssets(assets: string) {
 /** How the launcher shows its apps: all in its one page, or each in a task of its own that Recents lists. */
 export type LauncherMode = "monolith" | "tasks";
 
+/** Serves the page a launcher APK builds, as Vite's development server with hot replacement, for a debug Alpha that `pnpm cli device serve` pointed at `port`. */
+export function serveWeb(port: number) {
+  run("pnpm", ["exec", "vite", "--mode", "android", "--host", "127.0.0.1", "--port", String(port), "--strictPort"], {
+    env: { ...environment(), VITE_ALPHA_SURFACE: "", VITE_ALPHA_VIEW: "" },
+  });
+}
+
 /** The page, built with the test mocks off for the launcher's `mode`, and the record that says so. */
 export function buildWeb(mode: LauncherMode = "monolith") {
   run("pnpm", ["run", "build", "--mode", "android", "--outDir", androidPaths.web, "--emptyOutDir"], {
@@ -577,12 +584,6 @@ export async function build(release: boolean, flavor?: string, mode: LauncherMod
   run(process.execPath, [join(app, "scripts/licences.ts"), "--sbom", join(artifacts, "sbom/alpha.cdx.json")], { env });
 }
 
-function buildTool(name: string, env: NodeJS.ProcessEnv): string {
-  const tool = join(env.ANDROID_HOME ?? "", "build-tools/36.0.0", name);
-  if (!existsSync(tool)) throw new Error(`Missing ${name}: install Android SDK build-tools;36.0.0`);
-  return tool;
-}
-
 const INFERENCE_ENTRY = /\.(gguf|onnx|ort|tflite|safetensors|pte|task)$|(^|\/)lib[^/]*(llama|ggml|mtmd|onnxruntime|sherpa|whisper|piper|executorch|elizainference|omnivoice)[^/]*\.so|(^|\/)llama(-omnivoice)?-server$|^assets\/([^/]+\/)*models?\//i;
 const REQUIRED_CLASSES = [
   ...["AlphaDevicePlugin", "AlphaSlackReturnActivity", "AlphaCloudSpeechPlugin", "AlphaLocalSpeechPlugin", "AlphaBrowserPlugin", "AlphaCarrierSetupPlugin", "AlphaCallStatePlugin",
@@ -596,6 +597,9 @@ const REQUIRED_CLASSES = [
   ...["PermittedPhotosPlugin", "PermittedMediaCatalog", "OwnedPhotoEdits", "OwnedVideoPlayback", "OwnedCaptures",
     "SelectedDocuments", "DocumentDestinations"].map((name) => `Lai/eliza/plugins/media/${name};`),
 ];
+/** The directories only the debug build's `AlphaDevBuild` reads a pushed page, development server and agent from; a release dex names none. */
+const DEV_ONLY_DIRECTORIES = ["alpha-dev-web", "alpha-dev-server", "alpha-dev-agent"];
+
 
 interface Row {
   readonly mode: "debug" | "release";
@@ -620,12 +624,6 @@ interface Row {
   readonly licenceBlockers: readonly string[];
   readonly distributable: boolean;
   readonly blockers: readonly string[];
-}
-
-function assertSafeZipEntry(entry: string): void {
-  if (entry === "" || entry.startsWith("/") || UNSAFE_ZIP_ENTRY.test(entry) || entry.split("/").some((part) => part === "" || part === "." || part === "..")) {
-    throw new Error(`Refusing unsafe archive entry path: ${entry}`);
-  }
 }
 
 export function verifyCloudRoutes(name: string, capacitor: Record<string, unknown>): void {
@@ -798,6 +796,11 @@ export function checkApk(file: string, mode: "debug" | "release", env: NodeJS.Pr
   const classes = execFileSync(buildTool("dexdump", env), [file], { encoding: "utf8", maxBuffer: 1024 * 1024 * 1024, stdio: ["ignore", "pipe", "ignore"] });
   const missing = REQUIRED_CLASSES.filter((descriptor) => !classes.includes(`Class descriptor  : '${descriptor}'`));
   if (missing.length > 0) throw new Error(`${name} lacks ${missing.join(", ")}`);
+  const dex = entries.filter((entry) => /^classes\d*\.dex$/.test(entry)).map((entry) => read(entry));
+  const devOnly = DEV_ONLY_DIRECTORIES.filter((directory) => dex.some((bytes) => bytes.includes(directory)));
+  if (mode === "release" && devOnly.length > 0) throw new Error(`${name} carries the debug build's pushed page and agent loader (${devOnly.join(", ")})`);
+  if (mode === "debug" && devOnly.length !== DEV_ONLY_DIRECTORIES.length) throw new Error(`${name} lacks the debug build's pushed page and agent loader`);
+  if (!deployDisabled(file, env)) throw new Error(`${name} lets a page persist another page to serve: its config.xml does not set DisableDeploy`);
   const { signed, signerSha256 } = verifyApkSignature(file, name, mode, env);
   const allRuntimeNotices = runtimeNotices && entries.includes("assets/public/licenses/THIRD_PARTY_NOTICES.txt") && entries.includes("assets/public/licenses/third-party-notices.json");
   const licenceBlockers = currentLicenceBlockers();
@@ -895,6 +898,12 @@ async function main(argv: readonly string[]) {
     case "web":
       buildWeb(parseFlavorFlag(rest, new Set(["--view-tasks"])).flags.has("--view-tasks") ? "tasks" : "monolith");
       return auditOutcome(join(app, androidPaths.web));
+    case "serve": {
+      const port = Number(rest[0]);
+      if (!Number.isInteger(port) || port < 1024 || port > 65535) throw new Error(usage);
+      serveWeb(port);
+      return 0;
+    }
     case "audit":
       return auditOutcome(resolve(rest[0] ?? join(app, androidPaths.web)));
     case "host": {

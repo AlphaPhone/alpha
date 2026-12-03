@@ -1,7 +1,7 @@
 // spec/app/telegram/index.md, "Story: Use my Telegram account on my phone"; spec/app/telegram/index.md, "Story: Sign in to Telegram again now that my agent holds it"; spec/app/home/cards.md, "The Telegram and Slack cards show unread and mention counts with up to two preview rows, marked not up to date when stale, and are not drawn when disconnected or with nothing unread"
 import {
-  ChatListMachine, ConversationMachine, TelegramAccountRefused, TelegramAccountUnreachable, chatListScreen, conversationScreen, telegramAccountClient,
-  type ChatListScreen, type ChatListView, type ConversationScreen, type ConversationView, type Person, type Proposal, type SearchPage, type Status, type TelegramAccountClient, type Told,
+  ChatListMachine, ConversationMachine, MediaMimeWire, TelegramAccountRefused, TelegramAccountUnreachable, chatListScreen, conversationScreen, telegramAccountClient, telegramMediaMaxBytes,
+  type ChatListScreen, type ChatListView, type ConversationScreen, type ConversationView, type Person, type Proposal, type SearchPage, type Status, type TelegramAccountClient, type TelegramMediaMime, type TelegramMessageMedia, type Told,
 } from "@elizaos/plugin-telegram-client"
 import { Machine as Shell, showing } from "../../gen/app__shell.effect.vibe"
 import { retiredTelegramSignIn, telegramChatBehind, telegramNoticeOpens, telegramOffered, telegramPhotoIsCurrent, telegramSearchGoesOut, telegramSearchWait, telegramShowsChats } from "../../gen/app__telegram.effect.vibe"
@@ -35,12 +35,19 @@ export interface TelegramShown {
 
 type Photo = { readonly revision: string; readonly src: string | undefined }
 export type TelegramPhotos = ReadonlyMap<string, Photo>
+export type TelegramMediaEntry =
+  | { readonly status: "loading"; readonly id: string }
+  | { readonly status: "ready"; readonly id: string; readonly mime: TelegramMediaMime; readonly base64: string; readonly src: string; readonly name?: string }
+  | { readonly status: "unavailable"; readonly id: string }
+export type TelegramMedia = ReadonlyMap<string, TelegramMediaEntry>
 
 /** The owner's Telegram account as the agent holds it, and what the Telegram screen shows of it. */
 export service TelegramDesk {
   readonly shown: Shelf<TelegramShown>
   readonly photos: Shelf<TelegramPhotos>
+  readonly media: Shelf<TelegramMedia>
   readPhotos(wanted: ReadonlyArray<readonly [string, string]>): void!!
+  readMedia(chat: string, message: number, id: string): void!!
   listCan(event: ChatListMachine.Event): boolean
   list(event: ChatListMachine.Event): void!!
   chatCan(event: ConversationMachine.Event): boolean
@@ -93,6 +100,41 @@ function wantedPhotos(shown: TelegramShown): ReadonlyArray<readonly [string, str
   })
 }
 
+const maxMediaEntries = 48
+const isAllowedMediaMime = Schema.is(MediaMimeWire)
+
+/** Cache key identifying one Telegram message's media in memory. */
+export function mediaKey(chat: string, message: number): string {
+  return `${chat}:${message}`
+}
+
+/** Plain label for a Telegram message's photo or document when there is no caption. */
+export function telegramMediaLabel(media: TelegramMessageMedia): string {
+  return media.kind === "photo" ? "Photo" : (media.name || "File")
+}
+
+/** Whether the agent media route admits this message's MIME type and declared byte size. */
+export function isDownloadableMedia(media: TelegramMessageMedia): boolean {
+  return isAllowedMediaMime(media.mime) && (media.size === undefined || media.size <= telegramMediaMaxBytes)
+}
+
+/** Whether this message media should auto-load as an inline image inside the conversation bubble. */
+export function isInlineImageMedia(media: TelegramMessageMedia): boolean {
+  return (media.kind === "photo" || media.mime.startsWith("image/")) && isDownloadableMedia(media)
+}
+
+function messageMediaIdOf(shown: TelegramShown, chat: string, message: number): string | undefined {
+  if (shown.conversation.state.chat !== chat) return undefined
+  return shown.conversation.messages.find((one) => one.id === message)?.media?.id
+}
+
+function wantedInlineMedia(shown: TelegramShown): ReadonlyArray<readonly [string, number, string]> {
+  const chat = shown.conversation.state.chat
+  if (chat === "") return []
+  return shown.conversation.messages.slice(0, 24).flatMap((message): Array<[string, number, string]> =>
+    message.media !== undefined && isInlineImageMedia(message.media) ? [[chat, message.id, message.media.id]] : [])
+}
+
 /** What Ask Alpha may be told of Telegram as it shows now: nothing secret, and only that it is sensitive while signing in. */
 function contextOf(shown: TelegramShown): MessagingContextSnapshot {
   const signedIn = shown.status !== undefined && telegramShowsChats(shown.status.auth.stage)
@@ -103,7 +145,8 @@ function contextOf(shown: TelegramShown): MessagingContextSnapshot {
     accountLabel: shown.status?.user?.firstName ?? "",
     ...(chat === "" ? {} : { conversation: { id: chat, title: row?.title ?? chat, kind: shown.conversation.state.kind, muted: (row?.muteUntil ?? 0) > 0, unreadCount: row?.unread ?? 0 } }),
     recentMessages: [...shown.conversation.messages].reverse().map((message) => ({
-      id: String(message.id), sender: message.out ? "You" : message.fromName ?? row?.title ?? "", at: message.date * 1000, text: message.text, isOwn: message.out,
+      id: String(message.id), sender: message.out ? "You" : message.fromName ?? row?.title ?? "", at: message.date * 1000,
+      text: message.text || (message.media === undefined ? "" : `[${telegramMediaLabel(message.media)}]`), isOwn: message.out,
       ...(message.replyTo === undefined ? {} : { replyToId: String(message.replyTo) }),
     })),
   }
@@ -118,6 +161,7 @@ const made = effect {
     status: undefined, absent: false, asking: false, list: try lists.view(), conversation: try chats.view(), proposal: undefined, decided: undefined, found: undefined, person: undefined, missing: false,
   })
   const photos = createShelf<TelegramPhotos>(new Map())
+  const media = createShelf<TelegramMedia>(new Map())
   let photoSession = ""
   let photoGeneration = 0
 
@@ -132,7 +176,40 @@ const made = effect {
     photoSession = account
     photoGeneration += 1
     photos.set(new Map())
+    media.set(new Map())
     return true
+  }
+
+  function setMediaEntry(key: string, entry: TelegramMediaEntry): void {
+    const next = new Map(media.get())
+    next.delete(key)
+    while (next.size >= maxMediaEntries) {
+      const oldest = next.keys().next()
+      if (oldest.done) break
+      next.delete(oldest.value)
+    }
+    next.set(key, entry)
+    media.set(next)
+  }
+
+  // spec/app/telegram/index.md, "A Telegram photo belongs to the current sign-in and photo version"
+  effect function readMedia(chat: string, message: number, id: string): void!! {
+    if (photoSession === "" || photoAccount(shown.get().status) !== photoSession) return
+    const generation = photoGeneration
+    const key = mediaKey(chat, message)
+    const existing = media.get().get(key)
+    if (existing !== undefined && existing.id === id && existing.status !== "unavailable") return
+    setMediaEntry(key, { status: "loading", id })
+    const fetched = client.messageMedia(chat, message, id) catch () => "Failed" as const
+    if (!telegramPhotoIsCurrent(photoSession !== "", generation, photoGeneration, id, messageMediaIdOf(shown.get(), chat, message) ?? "")) return
+    if (fetched === "Failed" || fetched === undefined) {
+      setMediaEntry(key, { status: "unavailable", id })
+      return
+    }
+    setMediaEntry(key, {
+      status: "ready", id, mime: fetched.mime, base64: fetched.base64, src: `data:${fetched.mime};base64,${fetched.base64}`,
+      ...(fetched.name === undefined ? {} : { name: fetched.name }),
+    })
   }
 
   // spec/app/telegram/index.md, "A Telegram photo belongs to the current sign-in and photo version"
@@ -207,7 +284,9 @@ const made = effect {
   const desk: TelegramDesk.Shape = {
     shown,
     photos,
+    media,
     readPhotos,
+    readMedia,
     listCan: (event) => ChatListMachine.enabled(shown.get().list.state, event),
     effect list(event) {
       if (event.type === "search" || event.type === "chooseFilter") typed += 1
@@ -324,18 +403,32 @@ const watching = started(effect {
   })
 }, "watching Telegram")
 
+function visibleTelegram<A>(select: (shown: TelegramShown) => A, run: (desk: TelegramDesk.Shape, value: A) => void!!, name: string) {
+  return started(effect {
+    const desk = try TelegramDesk
+    const shell = try Shell
+    const device = try Device
+    const visible = Stream.concat(Stream.fromEffect(device.showing()), device.visible)
+    const wanted = Stream.changesWith(Stream.map(Stream.zipLatest(Stream.zipLatest(shell.changes, visible), shelfChanges(desk.shown)), ([[where, front], shown]) =>
+      front && where.textAsk.tag === "NoTextAsk" && showing(where, "Telegram")
+        ? { account: photoAccount(shown.status), value: select(shown) } : undefined),
+      (before, after) => JSON.stringify(before) === JSON.stringify(after))
+    try Stream.runDrain(Stream.switchMap(wanted, (plan) => plan === undefined || plan.account === "" ? Stream.empty : Stream.fromEffect(run(desk, plan.value))))
+  }, name)
+}
+
 // spec/app/telegram/index.md, "A Telegram photo belongs to the current sign-in and photo version"
-const pictures = started(effect {
-  const desk = try TelegramDesk
-  const shell = try Shell
-  const device = try Device
-  const visible = Stream.concat(Stream.fromEffect(device.showing()), device.visible)
-  const wanted = Stream.changesWith(Stream.map(Stream.zipLatest(Stream.zipLatest(shell.changes, visible), shelfChanges(desk.shown)), ([[where, front], shown]) =>
-    front && where.textAsk.tag === "NoTextAsk" && showing(where, "Telegram")
-      ? { account: photoAccount(shown.status), peers: wantedPhotos(shown) } : undefined),
-    (before, after) => JSON.stringify(before) === JSON.stringify(after))
-  try Stream.runDrain(Stream.switchMap(wanted, (plan) => plan === undefined || plan.account === "" ? Stream.empty : Stream.fromEffect(desk.readPhotos(plan.peers))))
-}, "reading Telegram photos")
+const pictures = visibleTelegram(wantedPhotos, (desk, peers) => desk.readPhotos(peers), "reading Telegram photos")
+
+// spec/app/telegram/index.md, "A Telegram photo belongs to the current sign-in and photo version"
+const inlineMedia = visibleTelegram(
+  wantedInlineMedia,
+  (desk, items) => Effect.forEach(items, effect ([chat, message, id]) => {
+    if (desk.media.get().get(mediaKey(chat, message))?.id === id) return
+    try desk.readMedia(chat, message, id)
+  }, { concurrency: 2, discard: true }),
+  "reading Telegram message media",
+)
 
 // spec/app/home/cards.md, "The Telegram and Slack cards show unread and mention counts with up to two preview rows, marked not up to date when stale, and are not drawn when disconnected or with nothing unread"
 /** Home's Telegram card and tile, and what Ask Alpha may be told, follow what the Telegram desk shows. */
@@ -346,7 +439,10 @@ const telling = started(effect {
   try Stream.runForEach(shelfChanges(desk.shown), (now) => sync(() => {
     tell(contextOf(now))
     const { attention } = now.list
-    const rows = now.list.chats.filter((chat) => chat.unread > 0 && !chat.archived).slice(0, 2).map((chat) => ({ title: chat.title, detail: chat.lastMessage?.text ?? "" }))
+    const rows = now.list.chats.filter((chat) => chat.unread > 0 && !chat.archived).slice(0, 2).map((chat) => ({
+      title: chat.title,
+      detail: chat.lastMessage?.text || (chat.lastMessage?.media === undefined ? "" : telegramMediaLabel(chat.lastMessage.media)),
+    }))
     bridge.publishHomeCard("Telegram", { connected: attention.standing !== "SignedOut", unread: attention.unread, mentions: attention.mentions, rows, current: attention.standing === "Ready" })
     waiting.tell("Telegram", attention.standing !== "SignedOut" && attention.unread > 0 ? `${attention.unread} unread` : undefined)
   }))
@@ -387,4 +483,4 @@ export const telegramBack = effect {
 }
 
 /** The Telegram desk, kept from launch: Home's card and badge read its counts, and the Telegram screen shows it. */
-export const telegramResident = together(desk, reading, watching, pictures, telling, opening)
+export const telegramResident = together(desk, reading, watching, pictures, inlineMedia, telling, opening)

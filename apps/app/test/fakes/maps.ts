@@ -44,6 +44,8 @@ export interface MapsScene {
   here: { latitude: number; longitude: number; accuracy: number } | undefined;
   /** Where the network says the phone is when GPS is absent. */
   network?: { latitude: number; longitude: number; accuracy: number };
+  /** When set, a network location read waits for this answer. */
+  networkAnswer?: Promise<void>;
   /** Whether Android currently grants Alpha location permission. */
   allowed: "granted" | "denied" | "prompt";
   /** When set, Android's location prompt stays open until it settles. */
@@ -60,6 +62,12 @@ export interface MapsScene {
   tilesLimited: number | undefined;
   /** Tiles answer 402 insufficient_credits while true. */
   tilesInsufficientCredits?: boolean;
+  /** The max-age, in seconds, Cloud's tile answers name, as Google's do; none while 0. */
+  tileMaxAge: number;
+  /** How many times the page read the coverage. */
+  coverageReads: number;
+  /** Tiles answer 503, naming a wait of a second, this many more times, as Cloud does while it prepares an account's tiles. */
+  tilesUnavailable: number;
   /** The tiles the page fetched, as `z/x/y`. */
   readonly tiles: string[];
 }
@@ -91,6 +99,9 @@ export function mapsScene(): MapsScene {
     watches: new Set(),
     guidance: { session: undefined, title: "", text: "", arrivals: [], opened: false },
     tilesLimited: undefined,
+    tileMaxAge: 60,
+    coverageReads: 0,
+    tilesUnavailable: 0,
     tiles: [],
   };
 }
@@ -125,7 +136,11 @@ export function mapsRoutes(scene: MapsScene, now: () => number): Route[] {
     { status: 429, ...(wait > 0 ? { headers: { "retry-after": new Date(now() + wait * 1000).toUTCString() } } : {}) },
   );
   return [
-    (request, url) => (request.method === "GET" && url.pathname === "/api/v1/maps/capabilities" ? Response.json(scene.coverage) : undefined),
+    (request, url) => {
+      if (request.method !== "GET" || url.pathname !== "/api/v1/maps/capabilities") return;
+      scene.coverageReads += 1;
+      return Response.json(scene.coverage);
+    },
     (request, url) => {
       if (request.method !== "POST" || url.pathname !== "/api/v1/maps/places/search") return;
       return asked(scene, request, url).then((body) => {
@@ -162,12 +177,17 @@ export function mapsRoutes(scene: MapsScene, now: () => number): Route[] {
       if (scene.tilesInsufficientCredits) {
         return Response.json({ error: "insufficient_credits", errorDescription: "Insufficient credits.", retryable: false }, { status: 402 });
       }
+      if (scene.tilesUnavailable > 0) {
+        scene.tilesUnavailable -= 1;
+        return Response.json({ error: "service_unavailable", retryAt: now() + 1000 }, { status: 503, headers: { "retry-after": new Date(now() + 1000).toUTCString() } });
+      }
       if (scene.tilesLimited !== undefined) {
         const wait = scene.tilesLimited;
         scene.tilesLimited = undefined;
         return rateLimited(wait);
       }
-      return new Response(new Uint8Array([137, 80, 78, 71]), { headers: { "content-type": "image/png" } });
+      const cacheControl = scene.tileMaxAge > 0 ? `private, max-age=${scene.tileMaxAge}` : "no-store";
+      return new Response(new Uint8Array([137, 80, 78, 71]), { headers: { "content-type": "image/png", "cache-control": cacheControl } });
     },
     (request, url) => {
       if (request.method !== "POST" || url.pathname !== "/api/v1/maps/tiles/viewport") return;
@@ -192,9 +212,12 @@ export function elizaLocation(scene: MapsScene, now: () => number): Faked {
         if (scene.allowed === "prompt") scene.allowed = "granted";
         return { location: scene.allowed, accuracy: scene.precision };
       },
-      getCurrentPosition: (options) => {
-        const found = options?.accuracy === "low" ? scene.network : scene.here;
-        return found && scene.allowed === "granted" ? Promise.resolve({ coords: { ...found, timestamp: now() }, cached: false }) : Promise.reject(rejection("TIMEOUT"));
+      getCurrentPosition: async (options) => {
+        const rough = options?.accuracy === "low";
+        if (rough && scene.networkAnswer !== undefined) await scene.networkAnswer;
+        const found = rough ? scene.network : scene.here;
+        if (!found || scene.allowed !== "granted") throw rejection("TIMEOUT");
+        return { coords: { ...found, timestamp: now() }, cached: false };
       },
       watchPosition: () => {
         if (scene.allowed !== "granted") return Promise.reject(rejection("PERMISSION_DENIED"));

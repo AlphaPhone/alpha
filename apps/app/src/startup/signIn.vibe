@@ -3,6 +3,7 @@ import {
   type CredentialId,
   type SignInAttempt,
   type SignInReceipt,
+  SignInRefused,
   type SignInStatus,
   signInCode,
 } from "@elizaos/os-bridges"
@@ -227,10 +228,20 @@ effect function startSignInWatchers(
     Stream.concat(Stream.fromEffect(signIn.get()), signIn.changes),
     (state) => (state.step === "Code" || state.step === "Second" ? Math.max(state.expiresAt, state.resendAt) : 0),
   ))
+  const wakeTicks = Stream.merge(
+    Stream.fromEffectSchedule(nowMs, Schedule.spaced("1 second")),
+    Stream.mapEffect(Stream.merge(wakeEvents(), Stream.filter(device.visible, (shown) => shown)), () => nowMs),
+  )
   const ticks = Stream.switchMap(deadlines, (deadline) => deadline <= 0
     ? Stream.empty
-    : Stream.concat(Stream.fromEffect(nowMs), Stream.fromEffectSchedule(nowMs, Schedule.spaced("1 second"))))
-  try fork.scoped Stream.runForEach(ticks, (now) => sync(() => clockShelf.set(now)))
+    : Stream.concat(Stream.fromEffect(nowMs), wakeTicks))
+  try fork.scoped Stream.runForEach(ticks, effect (now) => {
+    try sync(() => clockShelf.set(now))
+    const current = try signIn.get()
+    if (SignIn.canExpire(current, now)) {
+      try ignore(signIn.send({ type: "expire", now }))
+    }
+  })
 }
 
 interface SignInFlow {
@@ -248,6 +259,28 @@ interface SignInFlow {
   readonly getAttempt: () => SignInAttempt | undefined
   readonly setAttempt: (next: SignInAttempt | undefined) => void
   readonly setSignedInBy: (next: CredentialId) => void
+}
+
+const endedSignInErrors = new Set(["Expired", "InvalidInput", "Cancelled"])
+const endedSignInProblems = new Set(["Expired", "Cancelled"])
+
+function attemptEndedError(error: unknown): boolean {
+  const target = error !== null && typeof error === "object" && "cause" in error ? error.cause : error
+  return target instanceof SignInRefused && endedSignInErrors.has(target.code)
+}
+
+function attemptEndedReceipt(receipt: SignInReceipt | undefined): boolean {
+  return receipt?.verdict.kind === "Ended" && endedSignInProblems.has(receipt.verdict.problem)
+}
+
+function startCodeRequest(method: SignIn.SignIn["method"], address: string) {
+  const request = method === "Phone"
+    ? { method: "sms" as const, phone: address }
+    : { method: "email" as const, email: address }
+  return Effect.orElseSucceed(
+    timeout(tryPromise(() => signInAccounts().start({ ...request, environment: CLOUD_ENVIRONMENT })), "10 seconds"),
+    () => undefined,
+  )
 }
 
 function signInActions(flow: SignInFlow) {
@@ -277,10 +310,10 @@ function signInActions(flow: SignInFlow) {
       if (!answer.factors.includes("totp")) {
         factor = "Sms"
         const sent = try Effect.option(
-          tryPromise(() => signInAccounts().sendFactorCode({ attempt: heard.attempt })),
+          timeout(tryPromise(() => signInAccounts().sendFactorCode({ attempt: heard.attempt })), "10 seconds"),
         )
         if (Option.isNone(sent) || sent.value !== heard.attempt) {
-          try ignore(tryPromise(() => signInAccounts().cancel({ attempt: heard.attempt })))
+          try ignore(timeout(tryPromise(() => signInAccounts().cancel({ attempt: heard.attempt })), "5 seconds"))
           flow.setAttempt(undefined)
           verdict = "Refused"
         }
@@ -308,12 +341,9 @@ function signInActions(flow: SignInFlow) {
     if (Option.isNone(asked)) return false
     const state = asked.value.state
     try flow.ownerTouch()
-    const request = method === "email"
-      ? { method: "email" as const, email: state.address }
-      : { method: "sms" as const, phone: state.address }
-    const receipt = tryPromise(() => signInAccounts().start({ ...request, environment: CLOUD_ENVIRONMENT })) catch () => undefined
+    const receipt = try startCodeRequest(state.method, state.address)
     const accepted = receipt?.verdict.kind === "CodeOnItsWay"
-    if (accepted) flow.setAttempt(receipt.attempt)
+    if (receipt?.verdict.kind === "CodeOnItsWay") flow.setAttempt(receipt.attempt)
     return Option.isSome(try flow.move({ type: "sent", ticket: state.ticket, accepted, now: try flow.nowMs }))
   })
 
@@ -346,33 +376,52 @@ function signInActions(flow: SignInFlow) {
     if (Option.isNone(asked)) return false
     const state = asked.value.state
     const factor = state.step === "Second" ? state.factor === "Totp" ? "totp" as const : "sms" as const : undefined
-    const receipt = tryPromise(() => signInAccounts().verify({ attempt, code: code.value, factor })) catch () =>
+    const receipt = timeout(tryPromise(() => signInAccounts().verify({ attempt, code: code.value, factor })), "10 seconds") catch () =>
       undefined
     return try applyReceipt(receipt, attempt, state.ticket, false)
   })
 
   const resend = () => flow.exclusive(effect {
-    const attempt = flow.getAttempt()
-    if (attempt === undefined || !(try flow.canAct)) return false
-    const asked = try flow.move({ type: "resend", now: try flow.nowMs, online: true })
+    if (!(try flow.canAct)) return false
+    const before = try flow.signIn.get()
+    const now = try flow.nowMs
+    const asked = try flow.move({ type: "resend", now, online: true })
     if (Option.isNone(asked)) return false
-    const receipt = tryPromise(() => signInAccounts().resend({ attempt })) catch () => undefined
+    const attempt = flow.getAttempt()
+    let receipt: SignInReceipt | undefined
+    if (attempt === undefined || before.spent || now >= before.expiresAt) {
+      receipt = try startCodeRequest(before.method, before.address)
+    } else {
+      let ended = false
+      receipt = timeout(tryPromise(() => signInAccounts().resend({ attempt })), "10 seconds") catch (error) => {
+        ended = attemptEndedError(error)
+        return undefined
+      }
+      if (ended || attemptEndedReceipt(receipt)) {
+        receipt = try startCodeRequest(before.method, before.address)
+      }
+    }
     const accepted = receipt?.verdict.kind === "CodeOnItsWay"
-    if (accepted) flow.setAttempt(receipt.attempt)
+    if (receipt?.verdict.kind === "CodeOnItsWay") flow.setAttempt(receipt.attempt)
     return Option.isSome(try flow.move({ type: "sent", ticket: asked.value.state.ticket, accepted, now: try flow.nowMs }))
   })
 
   const back = () => effect {
     const model = try flow.signIn.get()
-    const attempt = flow.getAttempt()
     if (
       !(try flow.active()) || (model.step !== "Code" && model.step !== "Second") || model.work !== "Resting"
-      || attempt === undefined || !(try flow.foreground)
+      || !(try flow.foreground)
     ) return false
     return try flow.exclusive(effect {
-      if ((try flow.signIn.get()).ticket !== model.ticket || flow.getAttempt() !== attempt) return false
-      const cancelled = tryPromise(() => signInAccounts().cancel({ attempt })) catch () => false
-      if (!cancelled) return false
+      const current = try flow.signIn.get()
+      if (
+        current.ticket !== model.ticket || current.work !== "Resting"
+        || (current.step !== "Code" && current.step !== "Second")
+      ) return false
+      const attempt = flow.getAttempt()
+      if (attempt !== undefined) {
+        try ignore(timeout(tryPromise(() => signInAccounts().cancel({ attempt })), "5 seconds"))
+      }
       flow.setAttempt(undefined)
       return Option.isSome(try flow.move({ type: "cancel" }))
     })

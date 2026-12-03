@@ -3,18 +3,37 @@ import os from "node:os";
 import path from "node:path";
 import type { CliContext, CommandResult, FlagSpecs, FlagValues } from "../../runner.ts";
 import { adbFor, ALPHA_PACKAGE, isSerial, readySerials, versionCode } from "./device-adb.ts";
+import { list, record, text } from "./device-data.ts";
 import { type DeviceCaseResult, runDeviceCase } from "./device-run.ts";
+import { type PhoneSettings, readSettings, restoreSettings, type SideEffect, sideEffectsOf } from "./device-settings.ts";
 import { agentStateDir } from "./device-store.ts";
-import { conversations, loadMatrix } from "./matrix.ts";
+import { conversations, loadMatrix, matrixDirectory } from "./matrix.ts";
 
-/** What one run of the matrix on the phone found. */
+/** A case's result in the report, with the Alpha version it ran on, since reruns into one directory add to it. */
+export type ReportedCase = DeviceCaseResult & { readonly alphaVersion: string };
+
+/** What the runs of the matrix into one directory found on the phone: the latest result of every case run there. */
 export interface DeviceQaReport {
   readonly serial: string;
   readonly alphaVersion: string;
   readonly outDir: string;
   readonly problems: readonly string[];
   readonly counts: Readonly<Record<DeviceCaseResult["status"], number>>;
-  readonly results: readonly DeviceCaseResult[];
+  readonly results: readonly ReportedCase[];
+  /** The owner's settings before the latest run, what it changed, and what could not be set back after it. */
+  readonly settings: { readonly before: PhoneSettings; readonly changed: readonly string[]; readonly notRestored: readonly string[] };
+  /** What the latest run left on the phone or in the agent, for the owner to keep or remove. */
+  readonly sideEffects: readonly SideEffect[];
+}
+
+const STATUSES = ["pass", "fail", "error", "skipped", "needs-setup"] as const satisfies readonly DeviceCaseResult["status"][];
+
+/** The results an earlier run left in `file`, kept unless this run says the same case again. */
+function earlierResults(file: string): readonly ReportedCase[] {
+  if (!fs.existsSync(file)) return [];
+  const { results, alphaVersion } = record(JSON.parse(fs.readFileSync(file, "utf8")) as unknown);
+  return list(results).filter((one): one is ReportedCase => typeof record(one).id === "string" && STATUSES.includes(record(one).status as DeviceCaseResult["status"]))
+    .map((one) => ({ ...one, alphaVersion: text(one.alphaVersion) || text(alphaVersion) }));
 }
 
 /** The flags of `qa device`; `qa run` reads area, only, timeout and matrix too. */
@@ -32,7 +51,7 @@ function line(result: DeviceCaseResult): string {
   const did = [...(seen?.actions ?? []), ...(result.device?.turn?.operations ?? []).map((operation) => `${operation.type}:${operation.phase}`)].join(", ");
   const cards = (seen?.cards ?? []).map((card) => `"${card.title}" ${card.ended}`).join(", ");
   const head = `[${result.status.toUpperCase()}] ${result.id}: ${JSON.stringify(result.prompt)} -> ${[...new Set(seen?.views ?? [])].slice(0, 6).join(" / ") || "?"}${did ? ` did ${did}` : ""}${cards ? ` card ${cards}` : ""} reply ${JSON.stringify((seen?.reply ?? "").replaceAll("\n", " ").slice(0, 140))}`;
-  return [head, ...(result.skipped === undefined ? [] : [`    ${result.skipped}`]), ...result.checks.filter((check) => check.verdict === "fail").map((check) => `    x ${check.name}: ${check.reason}`)].join("\n");
+  return [head, ...(result.skipped === undefined ? [] : [`    ${result.skipped}`]), ...(result.leftovers ?? []).map((left) => `    left on the phone: ${left}`), ...result.checks.filter((check) => check.verdict === "fail").map((check) => `    x ${check.name}: ${check.reason}`)].join("\n");
 }
 
 /** Says the chosen matrix cases to Ask Alpha on the real phone, one after another, and never approves a card. */
@@ -43,7 +62,7 @@ export async function runQaDevice(flags: FlagValues<typeof deviceFlags>, ctx: Cl
   if (!ready.includes(serial)) return { ok: false, message: `adb does not list ${serial} as a ready device.` };
   const timeoutMs = Number(flags.timeout ?? "120") * 1000;
   if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) return { ok: false, exitCode: 2, message: `--timeout takes seconds, not "${String(flags.timeout)}".` };
-  const matrixDir = flags.matrix === undefined ? path.join(ctx.rootDir, "packages/cli/src/commands/qa/matrix") : path.resolve(ctx.cwd, flags.matrix);
+  const matrixDir = matrixDirectory(ctx.rootDir, ctx.cwd, flags.matrix);
   const matrix = loadMatrix(matrixDir);
   const picked = flags.only === undefined ? matrix.cases.filter((one) => flags.area === undefined || one.area === flags.area) : matrix.cases.filter((one) => one.id === flags.only);
   if (picked.length === 0) return { ok: false, exitCode: 2, message: `No case in ${matrixDir} matches${flags.area ? ` --area ${flags.area}` : ""}${flags.only ? ` --only ${flags.only}` : ""}.` };
@@ -52,6 +71,8 @@ export async function runQaDevice(flags: FlagValues<typeof deviceFlags>, ctx: Cl
   fs.mkdirSync(outDir, { recursive: true });
   const adb = adbFor(serial);
   const session = { adb, rootDir: ctx.rootDir, outDir, stateDir: await agentStateDir(adb), timeoutMs };
+  const alphaVersion = await versionCode(adb, ALPHA_PACKAGE);
+  const before = await readSettings(adb);
   const results = new Map<string, DeviceCaseResult>();
   for (const problem of matrix.problems) ctx.io.writeErr(`[qa] matrix: ${problem}\n`);
   for (const talk of conversations(matrix.cases, chosen)) {
@@ -60,17 +81,30 @@ export async function runQaDevice(flags: FlagValues<typeof deviceFlags>, ctx: Cl
       const result: DeviceCaseResult = broken === undefined
         ? await runDeviceCase(session, qa, at === 0)
         : { id: qa.id, area: qa.area, prompt: qa.prompt, status: "skipped", checks: [], skipped: `It follows ${broken}, which could not run.` };
-      if (result.status === "error") broken = qa.id;
+      if (result.status === "error" || result.status === "needs-setup") broken = qa.id;
       if (!chosen.has(qa.id) || results.has(qa.id)) continue;
       results.set(qa.id, result);
       if (!ctx.json) ctx.io.writeErr(`${line(result)}\n`);
     }
   }
-  const found = [...results.values()];
-  const tally = (status: DeviceCaseResult["status"]) => found.filter((result) => result.status === status).length;
-  const counts = { pass: tally("pass"), fail: tally("fail"), error: tally("error"), skipped: tally("skipped") };
-  const report: DeviceQaReport = { serial, alphaVersion: await versionCode(adb, ALPHA_PACKAGE), outDir, problems: matrix.problems, counts, results: found };
-  fs.writeFileSync(path.join(outDir, "report.json"), `${JSON.stringify(report, null, 2)}\n`);
-  const summary = `${String(counts.pass)} passed, ${String(counts.fail)} failed, ${String(counts.error)} could not run, ${String(counts.skipped)} skipped of ${String(found.length)} on ${serial} (Alpha ${report.alphaVersion}); screenshots and report.json in ${outDir}`;
-  return counts.pass === found.length ? { ok: true, data: report, lines: [summary] } : { ok: false, message: summary, data: report };
+  const settings = { before, ...(await restoreSettings(adb, before)) };
+  const file = path.join(outDir, "report.json");
+  const order = new Map(matrix.cases.map((one, at) => [one.id, at]));
+  const latest = new Map([...earlierResults(file), ...[...results.values()].map((result) => ({ ...result, alphaVersion }))].map((one) => [one.id, one]));
+  const reported = [...latest.values()].sort((one, other) => (order.get(one.id) ?? order.size) - (order.get(other.id) ?? order.size));
+  const tally = (of: readonly DeviceCaseResult[]) => Object.fromEntries(STATUSES.map((status) => [status, of.filter((result) => result.status === status).length])) as Record<DeviceCaseResult["status"], number>;
+  const counts = tally(reported);
+  const report: DeviceQaReport = { serial, alphaVersion, outDir, problems: matrix.problems, counts, results: reported, settings, sideEffects: sideEffectsOf(reported) };
+  fs.writeFileSync(file, `${JSON.stringify(report, null, 2)}\n`);
+  const said = (of: Record<DeviceCaseResult["status"], number>, total: number) =>
+    `${String(of.pass)} passed, ${String(of.fail)} failed, ${String(of["needs-setup"])} need setup, ${String(of.error)} could not run, ${String(of.skipped)} skipped of ${String(total)}`;
+  const run = tally([...results.values()]);
+  const summary = [
+    `${said(run, results.size)} on ${serial} (Alpha ${alphaVersion}); screenshots in ${outDir}`,
+    `report.json holds the latest result of ${String(reported.length)} cases: ${said(counts, reported.length)}`,
+    settings.changed.length === 0 ? "the run changed none of the owner's settings" : `settings the run changed: ${settings.changed.join("; ")}${settings.notRestored.length === 0 ? ", all set back" : `; NOT set back: ${settings.notRestored.join("; ")}`}`,
+    `${String(report.sideEffects.length)} side effects left on the phone or in the agent, listed in report.json sideEffects`,
+    `${String([...results.values()].filter((result) => (result.leftovers ?? []).length > 0).length)} cases of this run left something on the phone, listed in each result's leftovers`,
+  ];
+  return run.pass === results.size ? { ok: true, data: report, lines: summary } : { ok: false, message: summary.join("\n"), data: report };
 }

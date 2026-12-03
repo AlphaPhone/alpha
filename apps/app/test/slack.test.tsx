@@ -30,6 +30,12 @@ describe('Slack (spec/app/slack/index.md, "Story: Connect a Slack workspace from
     vi.stubEnv("VITE_ALPHA_VIEW", "");
     const world = { ...scene(), phone: true };
     const firstActivity = Promise.withResolvers<void>();
+    const sendSlack = (selector: string) => drawn(() => {
+      const send = document.querySelector<HTMLButtonElement>(selector);
+      if (send === null || send.disabled) throw new Error("The selected Slack send button is unavailable");
+      send.click();
+    });
+    const composerSend = '[data-alpha-slack-conversation] button[aria-label="Send"]';
     world.slack.holdActivity = firstActivity.promise;
     onTestFinished(() => firstActivity.resolve());
     world.secrets.set("messaging-sessions:slack:v2", JSON.stringify("an old grant"));
@@ -92,6 +98,22 @@ describe('Slack (spec/app/slack/index.md, "Story: Connect a Slack workspace from
     const card = () => alpha.runtime.runSync(Effect.map(MessagingBridge, (bridge) => bridge.snapshot().cards.Slack));
     await vi.waitFor(() => expect(card()).toEqual({ connected: true, unread: 2, mentions: 1, rows: [{ title: "#design", detail: "1 mentioned you" }], current: true }));
     expect(waiting.snapshot().get("Slack")).toBe("2 unread");
+
+    // spec/app/slack/index.md, "While Slack is open the phone asks the agent what changed after the newest event it saw, and never goes back"
+    const headsUp = "Heads up <!here>, see <https://alpha.phone/specs|Specs>";
+    const onMyWay = "On my way <!here>, see <https://alpha.phone/specs|Specs>";
+    const draftEditor = () => document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message to Acme · Ana Lima"]');
+    expect(draftEditor()).toBeNull();
+    world.slack.drafts = [
+      { id: "d1", accountId: "T1", teamName: "Acme", channel: "D1", destination: "Ana Lima", text: onMyWay, revision: 1, phase: "open" },
+      { id: "d2", accountId: "T1", teamName: "Acme", channel: "C1", destination: "#design", text: headsUp, revision: 1, phase: "open" },
+    ];
+    slackChanged(world.slack, { kind: "draft", accountId: "T1" });
+    await drawn(() => firstActivity.resolve());
+    await vi.waitFor(async () => {
+      await drawn(() => undefined);
+      expect(draftEditor()?.value).toBe(onMyWay);
+    });
 
     // spec/app/slack/index.md, "A search goes to the agent once typing pauses, and clearing it shows the conversations at once"
     await fill("Search Slack", "mock");
@@ -156,42 +178,34 @@ describe('Slack (spec/app/slack/index.md, "Story: Connect a Slack workspace from
     ]));
     await drawn(() => document.querySelector('article[aria-label^="owner at "] button[aria-label="Message actions"]')?.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })));
     await drawn(() => [...document.querySelectorAll<HTMLElement>("[role=menuitem]")].find((one) => one.textContent === "Edit")?.click());
-    expect(document.querySelector<HTMLTextAreaElement>("[data-alpha-slack-conversation] textarea")?.value).toBe("Thanks @Ana Lima, see <https://alpha.phone/specs|Specs>");
+    const channelEditor = document.querySelector<HTMLTextAreaElement>('[data-alpha-slack-conversation] textarea[aria-label="Message #design"]');
+    expect(channelEditor?.value).toBe("Thanks @Ana Lima, see <https://alpha.phone/specs|Specs>");
     await fill("Message #design", "Thanks again @Ana Lima, see <https://alpha.phone/specs|Specs>");
     await press("Save edit");
     await vi.waitFor(() => expect(world.slack.messages.get("T1/C1")?.find((one) => one.ts === "1700000001.600000")).toMatchObject({ text: "Thanks again <@U2>, see <https://alpha.phone/specs|Specs>", edited: true }));
     await fill("Message #design", "Looking now");
-    await press("Send");
+    await sendSlack(composerSend);
     await vi.waitFor(() => expect(world.slack.posted).toEqual([{ channel: "C1", text: "Looking now" }]));
     await vi.waitFor(() => expect(shownText()).toContain("Looking now"));
 
     await press(/1 repl/);
     await vi.waitFor(() => expect(shownText()).toContain("Reply in the thread"));
     await fill("Reply…", "Thanks");
-    await press("Send");
+    await sendSlack(composerSend);
     await vi.waitFor(() => expect(world.slack.posted.at(-1)).toEqual({ channel: "C1", text: "Thanks", threadTs: "1700000002.000100", broadcast: false }));
     await press("Back to channel");
     await press("Back to conversations");
 
-    const headsUp = "Heads up <!here>, see <https://alpha.phone/specs|Specs>";
-    const onMyWay = "On my way <!here>, see <https://alpha.phone/specs|Specs>";
-    world.slack.drafts = [
-      { id: "d1", accountId: "T1", teamName: "Acme", channel: "D1", destination: "Ana Lima", text: onMyWay, revision: 1, phase: "open" },
-      { id: "d2", accountId: "T1", teamName: "Acme", channel: "C1", destination: "#design", text: headsUp, revision: 1, phase: "open" },
-    ];
-    slackChanged(world.slack, { kind: "draft", accountId: "T1" });
-    await drawn(() => firstActivity.resolve());
-    const draftEditor = () => document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message to Acme · Ana Lima"]');
     await vi.waitFor(() => expect(draftEditor()?.value).toBe(onMyWay));
     const editedDraft = "On my way soon <!here>, see <https://alpha.phone/specs|Specs>";
     await fill("Message to Acme · Ana Lima", editedDraft);
-    await press("Send");
+    await sendSlack('[data-alpha-review="d1"] [data-alpha-review-send]');
     await vi.waitFor(() => expect(world.slack.drafts[0]?.phase).toBe("sent"));
     expect(world.slack.posted.at(-1)).toEqual({ channel: "D1", text: editedDraft });
     await vi.waitFor(() => expect(document.querySelector('textarea[aria-label="Message to Acme · Ana Lima"]')).toBeNull());
     const uneditedDraft = document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message to Acme · #design"]');
     expect(uneditedDraft?.value).toBe(headsUp);
-    await press("Send");
+    await sendSlack('[data-alpha-review="d2"] [data-alpha-review-send]');
     await vi.waitFor(() => expect(world.slack.drafts.find((one) => one.id === "d2")?.phase).toBe("sent"));
     expect(world.slack.posted.at(-1)).toEqual({ channel: "C1", text: headsUp });
 
@@ -438,5 +452,67 @@ describe('Slack (spec/app/slack/index.md, "Story: Connect a Slack workspace from
     expect(button("Send")).toBeUndefined();
     await press("Decline");
     await vi.waitFor(() => expect(shownText()).not.toContain("Slack didn’t send this message."));
+  });
+
+  it("shows waiting drafts while a conversation or thread is open, approves or declines them in place, and keeps dismissed failures hidden across back navigation", async () => {
+    const world = { ...scene(), phone: true };
+    const camilla = conversation("D1", { kind: "direct", name: "camilla", title: "Camilla" });
+    const threadMessages = [
+      message("1700000003.000100", "Thread reply 1", { threadTs: "1700000002.000100" }),
+      message("1700000002.000100", "Mockups ready", { replyCount: 1, latestReply: "1700000003.000100" }),
+    ];
+    world.slack.messages.set("T1/C1", threadMessages);
+    world.slack.conversations.set("T1", [camilla, conversation("C1", { name: "design", title: "design" })]);
+    world.slack.accounts = [{ accountId: "T1", teamId: "T1", teamName: "Acme", userId: "U1", userName: "owner" }];
+    const { alpha } = await openSlackOnPhone(world, () => expect(shownText()).toContain("Camilla"));
+
+    await press(/^#design/);
+    await vi.waitFor(() => expect(button("Back to conversations")).toBeDefined());
+    expect(shownText()).toContain("Mockups ready");
+
+    world.slack.drafts = [
+      { id: "d-conv", accountId: "T1", teamName: "Acme", channel: "D1", destination: "Camilla", text: "hello", revision: 1, phase: "open" },
+    ];
+    slackChanged(world.slack, { kind: "draft", accountId: "T1" });
+    await later(alpha, 4500);
+    await vi.waitFor(() => expect(document.querySelector('[data-alpha-slack-conversation] [data-alpha-review="d-conv"]')).not.toBeNull());
+    await fill("Message to Acme · Camilla", "hello from channel");
+    await drawn(() => document.querySelector<HTMLButtonElement>('[data-alpha-review="d-conv"] [data-alpha-review-send]')?.click());
+    await vi.waitFor(() => expect(world.slack.drafts.find((one) => one.id === "d-conv")?.phase).toBe("sent"));
+    expect(world.slack.posted.at(-1)).toEqual({ channel: "D1", text: "hello from channel" });
+    await vi.waitFor(() => expect(document.querySelector('[data-alpha-review="d-conv"]')).toBeNull());
+    expect(shownText()).toContain("Mockups ready");
+
+    await press(/1 repl/);
+    await vi.waitFor(() => expect(shownText()).toContain("Thread reply 1"));
+    world.slack.drafts = [
+      ...world.slack.drafts,
+      { id: "d-thread", accountId: "T1", teamName: "Acme", channel: "C1", destination: "#design", text: "Joining thread", threadTs: "1700000002.000100", revision: 1, phase: "open" },
+    ];
+    slackChanged(world.slack, { kind: "draft", accountId: "T1" });
+    await later(alpha, 4500);
+    await vi.waitFor(() => expect(document.querySelector('[data-alpha-slack-conversation] [data-alpha-review="d-thread"]')).not.toBeNull());
+    await press("Decline");
+    await vi.waitFor(() => expect(world.slack.drafts.find((one) => one.id === "d-thread")?.phase).toBe("declined"));
+    await vi.waitFor(() => expect(document.querySelector('[data-alpha-review="d-thread"]')).toBeNull());
+
+    await press("Back to channel");
+    await vi.waitFor(() => expect(shownText()).toContain("Mockups ready"));
+    world.slack.drafts = [
+      ...world.slack.drafts,
+      { id: "d-failed", accountId: "T1", teamName: "Acme", channel: "C1", destination: "#design", text: "Retry later", revision: 1, phase: "not_sent" },
+    ];
+    slackChanged(world.slack, { kind: "draft", accountId: "T1" });
+    await later(alpha, 4500);
+    await vi.waitFor(() => expect(shownText()).toContain("Slack didn’t send this message."));
+    await press("Decline");
+    await vi.waitFor(() => expect(shownText()).not.toContain("Slack didn’t send this message."));
+    await press("Back to conversations");
+    await vi.waitFor(() => expect(shownText()).toContain("#design"));
+    expect(shownText()).not.toContain("Slack didn’t send this message.");
+    expect(shownText()).not.toContain("Retry later");
+    const backSvg = document.querySelector<SVGElement>("header button[aria-label='Back'] svg");
+    expect(backSvg?.classList.contains("lucide-chevron-left")).toBe(true);
+    expect(backSvg?.classList.contains("lucide-arrow-left")).toBe(false);
   });
 });

@@ -197,6 +197,7 @@ export function SafariCopilotPanel({ runtime }: SafariCopilotPanelProps) {
           <span className="text-sm text-foreground">Passive Safari capture</span>
           <Switch
             aria-label="Passive Safari capture"
+            data-consequence="outward"
             checked={state.passiveCapture}
             onCheckedChange={(checked) => {
               void runtime.runPromiseExit(updateSafariPolicy(checked, state.overlayPill));

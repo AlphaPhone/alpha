@@ -29,7 +29,7 @@ Ask Alpha is raised to and every view it opens to the [shell](../shell/).
 
 ## Story: Ask Alpha something
 
-> As the owner, I want what I ask to reach the agent exactly once, whether I
+> As the owner, I want what I ask to be handled exactly once, whether I
 > typed it or tapped a suggestion, and to be told honestly how it ended.
 
 ### A conversation has at most one turn: a message sent once, and the reply to it
@@ -48,10 +48,11 @@ import shell as S from "../shell"
 import settings as P from "../settings"
 
 type Reply = Silent | Streaming | Complete | Stopped | Broken
-type Turn = { send: A::Attempt, hold: int, attachments: int, reply: Reply, stopping: bool, revision: int }
+type Bringing = BringsNothing | Brings({ view: S::View })
+type Turn = { send: A::Attempt, hold: int, attachments: int, reply: Reply, stopping: bool, revision: int, brings: Bringing }
 
 pure def quiet(ticket: int): Turn =
-  { send: A::plan(ticket), hold: 0, attachments: 0, reply: Silent, stopping: false, revision: 0 }
+  { send: A::plan(ticket), hold: 0, attachments: 0, reply: Silent, stopping: false, revision: 0, brings: BringsNothing }
 
 pure def unheard(t: Turn): bool = t.send.outcome == A::Recorded or t.send.outcome == A::Sent
 
@@ -242,7 +243,7 @@ pure def ask(c: Conversation, hold: int, prompt: int, attachments: int): Moved =
   val ticket = c.turn.send.id + 1
   val recorded = A::record(A::plan(ticket))
   val turn = { send: if (attachments > 0) recorded else A::dispatch(recorded), hold: hold, attachments: attachments,
-    reply: Silent, stopping: false, revision: c.context.revision }
+    reply: Silent, stopping: false, revision: c.context.revision, brings: BringsNothing }
   val asked = { ...c, turn: turn, check: if (pending(c)) LookLater else Unchecked, recheck: R::drop(c.recheck) }
   { state: asked,
     out: (if (attachments > 0) List(Upload({ ticket: ticket, attachments: attachments })) else List(post(ticket, asked)))
@@ -352,6 +353,26 @@ pure def finish(c: Conversation, ticket: int): Moved =
     out: settles(c.turn, turn).append(if (unheard) kept(2, turn) else Kept({ messages: 1, attachments: 0 })) }
 ```
 
+### An explicit voice mode command can answer on this phone
+
+An explicit request to use local or cloud voice, typed by the current
+owner or heard in their active Talk turn, is handled by Account. Both
+turns require the current owner and a nonsensitive screen. A typed command
+comes from the composer without an attachment, a quote or a card prompt.
+Replies report what the area found or did. The command and its answer
+appear on this phone in the open conversation. The agent receives neither
+the command nor its answer as conversation messages.
+
+```quint
+pure def canFinishCommand(c: Conversation, ticket: int): bool =
+  A::canConclude(c.turn.send, ticket) and c.turn.hold > 0 and c.turn.attachments == 0
+    and not(c.turn.stopping)
+
+pure def finishCommand(c: Conversation, ticket: int): Moved =
+  val turn = { ...c.turn, send: A::conclude(c.turn.send, true, true), reply: Complete }
+  { state: { ...c, turn: turn }, out: settles(c.turn, turn) }
+```
+
 ### The agent keeps a message, and the attachments sent with it, only once the agent is heard
 
 The reply that follows keeps no attachment of its own.
@@ -397,6 +418,9 @@ pure def lose(c: Conversation, ticket: int): Moved =
 ```
 
 ### A reply belongs to a message the agent has
+
+A phone-handled command likewise has a reply only when its area has handled
+it under the current turn.
 
 ```quint
 pure def alwaysAReplyBelongsToAMessageTheAgentHas(c: Conversation): bool =
@@ -813,21 +837,57 @@ pure def lawASensitiveScreenTellsNothingOfItself(showing: Showing, zone: str, da
   t.day >= 0 and (t.day > 0 implies onCalendar(t.showing)) and (t.sensitive implies (not(t.selected) and t.day == 0 and t.section == P::Top))
 ```
 
-### A screen that changed takes a new revision and stops the turn in flight; an unchanged one is ignored
+### A screen that changed takes a new revision and stops the turn in flight, unless the turn's own request brought it forward; an unchanged one is ignored
 
 A reply is for the screen it was asked from. When that screen changes,
-the turn is stopped as by Stop reply.
+the turn is stopped as by Stop reply. A view the turn's own request brought
+forward is the exception: while it shows, and is not sensitive, the turn
+goes on for it as for the screen it was asked from, whatever that view
+then shows. Any other screen still stops the turn.
 
 ```quint
 pure def canLook(c: Conversation, showing: Showing, zone: str, day: int, selected: bool, sensitive: bool, section: P::Page): bool =
   told(showing, zone, day, selected, sensitive, section, c.context.revision) != c.context
 
+pure def broughtBy(t: Turn, showing: Showing): bool =
+  val brings = t.brings
+  match brings {
+    | Brings(b) => showing == App({ view: b.view })
+    | BringsNothing => false
+  }
+
 pure def look(c: Conversation, showing: Showing, zone: str, day: int, selected: bool, sensitive: bool, section: P::Page): Moved =
   val seen = { ...c, context: told(showing, zone, day, selected, sensitive, section, c.context.revision + 1) }
-  if (awaited(c.turn)) halted(c.turn.send.id, seen) else { state: seen, out: List() }
+  if (awaited(c.turn) and broughtBy(c.turn, showing) and not(seen.context.sensitive))
+    { state: { ...seen, turn: { ...c.turn, revision: seen.context.revision } }, out: List() }
+  else if (awaited(c.turn)) halted(c.turn.send.id, seen) else { state: seen, out: List() }
 
 pure def stepAChangedScreenTakesTheNextRevision(before: Conversation, via: str, after: Conversation): bool =
   after.context != before.context implies (via == "look" and after.context.revision == before.context.revision + 1)
+
+pure def stepOnlyTheViewATurnBroughtKeepsItThroughAChange(before: Conversation, via: str, after: Conversation): bool =
+  (via == "look" and awaited(before.turn) and awaited(after.turn))
+    implies (broughtBy(before.turn, after.context.showing) and not(after.context.sensitive))
+```
+
+### A turn's own request may bring one view forward while the turn is awaited
+
+The agent's Maps request over eliza's relay brings Maps in front while its
+turn runs ([Maps](../maps/index.md), "The agent may propose a route to a
+place from coordinates, another place or the phone, which is put to the
+owner when it arrives"). The phone tells the conversation which view the
+turn is bringing before it moves the screen, and only for the turn it is
+awaiting, never over a sensitive screen.
+
+```quint
+pure def canBring(c: Conversation, ticket: int, view: S::View): bool =
+  ticket == c.turn.send.id and awaited(c.turn) and not(c.context.sensitive)
+
+pure def bring(c: Conversation, ticket: int, view: S::View): Moved =
+  { state: { ...c, turn: { ...c.turn, brings: Brings({ view: view }) } }, out: List() }
+
+pure def sometimesATurnGoesOnOverTheViewItBrought(c: Conversation): bool =
+  awaited(c.turn) and broughtBy(c.turn, c.context.showing) and c.context.revision > 1
 ```
 
 ### A reply is awaited only for the screen it was asked from

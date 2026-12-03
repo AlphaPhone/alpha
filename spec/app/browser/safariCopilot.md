@@ -195,7 +195,8 @@ pure def alwaysNoActionOnSensitiveTab(s: SafariCopilot): bool =
   s.sensitiveTab implies (s.pendingAction == 0 and s.approvedAction == 0 and not(s.analyzing))
 
 pure def alwaysAnalysisBelongsToAnEligiblePage(s: SafariCopilot): bool =
-  s.analyzed implies (s.available and s.hasActiveTab and not(s.sensitiveTab) and not(s.analyzing))
+  ((s.analyzing or s.analyzed) implies (s.available and s.hasActiveTab and not(s.sensitiveTab)))
+    and not(s.analyzing and s.analyzed)
 
 pure def stepPageChangeClearsPageState(before: SafariCopilot, via: str, after: SafariCopilot, out: List[Effect]): bool =
   (via == "syncTab" or (via == "bind" and not(after.available))) implies

@@ -7,6 +7,7 @@ import os from "node:os";
 import path from "node:path";
 import { Effect } from "effect";
 import { builtPack } from "./pack.ts";
+import { qaGmail } from "./providers/google-gmail.ts";
 import { qaMaps } from "./providers/google-maps.ts";
 import { realModel } from "./serve.ts";
 import { type Agent, type Cloud, type DeviceKey, startAgent, startCloud } from "./services.ts";
@@ -22,6 +23,8 @@ export interface QaServices {
   readonly token: string;
   readonly cloud: { readonly api: string; readonly caFile: string; readonly keyFile: string; readonly local: string; readonly model: string };
   readonly key: DeviceKey;
+  /** The device key of the second owner, whose Gmail is connected over the fake mailbox `qaMail`: a conversation that asks for Gmail runs as this owner. */
+  readonly mailKey: DeviceKey;
   /** `scripted`, or the real model `ALPHA_DEV_MODEL` named when the services started. */
   readonly model: string;
   /** Where each model call of the run is logged, one JSON line each, when the model is a real one. */
@@ -32,12 +35,13 @@ export interface QaServices {
 }
 
 /** One agent of the QA services: a fresh process over state of its own, gone when it is stopped. */
-export interface QaAgent { readonly id: string; readonly origin: string; readonly token: string }
+export interface QaAgent { readonly id: string; readonly origin: string; readonly token: string; readonly key: DeviceKey }
 
 /** The state directory of the QA services, outside the repository: `ALPHA_QA_STATE`, as the lever names it for its worktree. */
 export const qaState = () => process.env.ALPHA_QA_STATE ?? path.join(os.homedir(), ".cache/alpha/qa/default");
 
 const owner = { email: "owner@alpha.test", credits: 2_000_000_000 };
+const gmailOwner = { email: "gmail@alpha.test", credits: 2_000_000_000 };
 const idleStopMs = 45 * 60_000;
 
 async function body(incoming: IncomingMessage): Promise<Record<string, unknown>> {
@@ -49,21 +53,34 @@ async function body(incoming: IncomingMessage): Promise<Record<string, unknown>>
 }
 
 /**
- * Serve the QA services until stopped or idle: one local cloud with one signed-in, funded owner, whose model is the
- * real one `ALPHA_DEV_MODEL` names or the scripted one, and an agent of the built pack for whoever asks, each over
- * fresh state in the owner's time zone, started in a few seconds and gone when its asker stops it.
+ * Serve the QA services until stopped or idle: one local cloud with two signed-in, funded owners, the second with Gmail
+ * connected over the fake mailbox `qaMail`, whose model is the real one `ALPHA_DEV_MODEL` names or the scripted one,
+ * and an agent of the built pack for whoever asks, as the owner with Gmail where it asks for `gmail`, each over
+ * fresh state in the owner's time zone, started in a few seconds and gone when its asker stops it. A start clears only
+ * what the services keep in the state directory, so the lever's run records and rebuild logs beside them stay.
  */
 export async function serveQa(): Promise<void> {
   const state = qaState();
-  fs.rmSync(state, { recursive: true, force: true });
+  for (const owned of ["agents", "harness", "model.jsonl", "services.json"]) fs.rmSync(path.join(state, owned), { recursive: true, force: true });
   fs.mkdirSync(state, { recursive: true, mode: 0o700 });
   const real = realModel();
   const modelLog = path.join(state, "model.jsonl");
   if (real !== undefined) process.env.ALPHA_MODEL_TIMING_LOG = modelLog;
   const { character } = await builtPack();
-  const cloud: Cloud = await startCloud(path.join(state, "harness"), [owner.email], owner.credits, real, undefined, qaMaps);
+  const cloud: Cloud = await startCloud(
+    path.join(state, "harness"),
+    [owner.email, gmailOwner.email],
+    owner.credits,
+    real,
+    undefined,
+    qaMaps,
+    qaGmail(Date.now(), gmailOwner.email),
+    [gmailOwner.email],
+  );
   const key = cloud.owners.get(owner.email);
   if (key === undefined) throw new Error(`missing device key for ${owner.email}`);
+  const gmailKey = cloud.owners.get(gmailOwner.email);
+  if (gmailKey === undefined) throw new Error(`missing device key for ${gmailOwner.email}`);
   const token = randomBytes(24).toString("base64url");
   const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
   const agents = new Map<string, Agent>();
@@ -73,11 +90,12 @@ export async function serveQa(): Promise<void> {
     await agent?.stop();
     fs.rmSync(directory(id), { recursive: true, force: true });
   };
-  const started = async (cloudApi: string | undefined): Promise<QaAgent> => {
+  const started = async (cloudApi: string | undefined, useGmail: boolean): Promise<QaAgent> => {
     const id = randomBytes(6).toString("hex");
-    const running = await startAgent(directory(id), cloudApi === undefined ? cloud : { ...cloud, api: cloudApi }, key, character, false, undefined, timeZone);
+    const chosenKey = useGmail ? gmailKey : key;
+    const running = await startAgent(directory(id), cloudApi === undefined ? cloud : { ...cloud, api: cloudApi }, chosenKey, character, false, undefined, timeZone);
     agents.set(id, running);
-    return { id, origin: running.origin, token: running.token };
+    return { id, origin: running.origin, token: running.token, key: chosenKey };
   };
   const stopAll = async () => {
     await Promise.allSettled([...agents].map(([id, agent]) => retire(id, agent)));
@@ -90,9 +108,10 @@ export async function serveQa(): Promise<void> {
     lastAsked = Date.now();
     const url = new URL(incoming.url ?? "/", "http://qa");
     if (incoming.method === "GET" && url.pathname === "/health") return json(outgoing, 200, { agents: agents.size });
+    if (incoming.method === "GET" && url.pathname === "/mail-lease") return json(outgoing, 200, { access: await cloud.mailAccess(url.searchParams.get("gmail") === "true" ? gmailOwner.email : owner.email) });
     if (incoming.method === "POST" && url.pathname === "/agents") {
       const asked = await body(incoming);
-      return json(outgoing, 200, await started(typeof asked.cloudApi === "string" ? asked.cloudApi : undefined));
+      return json(outgoing, 200, await started(typeof asked.cloudApi === "string" ? asked.cloudApi : undefined, asked.gmail === true));
     }
     const named = /^\/agents\/([a-f0-9]{12})$/.exec(url.pathname)?.[1];
     if (incoming.method === "DELETE" && named !== undefined) {
@@ -115,6 +134,7 @@ export async function serveQa(): Promise<void> {
     token,
     cloud: { api: cloud.api, caFile: cloud.caFile, keyFile: path.join(path.dirname(cloud.caFile), "leaf.key"), local: cloud.local, model: cloud.model },
     key,
+    mailKey: gmailKey,
     model: real === undefined ? "scripted" : process.env.ALPHA_DEV_MODEL ?? "",
     modelLog,
     built: process.env.ALPHA_QA_BUILT ?? "",

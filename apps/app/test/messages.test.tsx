@@ -750,6 +750,8 @@ describe("Messages on an Alpha image", () => {
     const world = image();
     const now = new Date(2026, 10, 24, 12).getTime();
     world.now = now;
+    world.telephony.threadPageLimit = 1;
+    world.telephony.messagePageLimit = 1;
     world.telephony.texts.push(
       { id: 2, thread: 2, address: "+14155550122", box: "inbox", date: now - 1, body: "Lunch at noon?", read: false },
       { id: 3, thread: 2, address: "+14155550122", box: "sent", date: now, body: "Sure\u202e", read: true },
@@ -768,11 +770,13 @@ describe("Messages on an Alpha image", () => {
     const five = { participant: "Maya Chen", more: false, texts: [["in", true, "See you at five"]] };
     expect(await read({ window: "today" }, false)).toEqual(refusal);
     expect([shared(await read({ window: "today" })), shared(await read({ window: "all" })), shared(await read({ window: "all", unreadOnly: true })), shared(await read({ window: "week", person: "Ben" })),
-      shared(await read({ window: "all", person: "Nobody" })), world.telephony.texts.map((one) => one.read), world.telephony.sent]).toEqual([
+      shared(await read({ window: "all", person: "Maya" })), shared(await read({ window: "all", person: "Nobody" })),
+      world.telephony.texts.map((one) => one.read), world.telephony.sent]).toEqual([
       { kind: "applied", status: "read", since: localMinute(localMidnight(now)).slice(0, 10), more: false, conversations: [lunch] },
       { kind: "applied", status: "read", since: undefined, more: false, conversations: [lunch, five] },
       { kind: "applied", status: "read", since: undefined, more: false, conversations: [{ ...lunch, texts: [lunch.texts[0]] }, five] },
       { kind: "applied", status: "read", since: localMinute(now - 7 * 24 * 60 * 60 * 1000).slice(0, 10), more: false, conversations: [lunch] },
+      { kind: "applied", status: "read", since: undefined, more: false, conversations: [five] },
       { kind: "applied", status: "not-found", since: undefined, more: undefined, conversations: undefined },
       [false, false, true], [],
     ]);
@@ -1708,7 +1712,7 @@ describe("Messages search", () => {
   });
 
   // spec/app/assistant/reply.md, "A failed reply offers the fix the agent named, and a limit reached shows its live wait, never sending the message again"
-  it("clears the Messages Ask Alpha composer on provider_issue without Check for reply and restores the prompt on Retry", async () => {
+  it("clears the Messages Ask Alpha composer on provider_issue without Check for reply and restores the prompt on Try again", async () => {
     const world = image();
     const { alpha } = await openImage(world);
     const area = assistant.runtime(alpha);
@@ -1730,12 +1734,12 @@ describe("Messages search", () => {
     const logText = document.querySelector("section[aria-label='Ask Alpha'] [role=log]")?.textContent ?? "";
     expect([
       logText.includes("Provider error"),
-      Boolean(button("Retry")),
+      Boolean(button("Try again")),
       button("Check for reply"),
       document.querySelector('[aria-label="May not have arrived"]'),
     ]).toEqual([true, true, undefined, null]);
 
-    await press("Retry");
+    await press("Try again");
     await vi.waitFor(() => expect(commsField()?.value).toBe("Shaw walters"));
 
     world.ask.refusal = undefined;

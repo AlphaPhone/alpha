@@ -28,17 +28,22 @@ const taint = (outer: boolean, inner = outer): Taint => ({ outer, inner: outer |
 /** Fails with every place a secret reaches that is not secret. */
 export function checkSecrets({ funs, vals, sig, inferred, where, variants, importedTypes = new Map() }: Flow, roles: Roles, { typedef, resolve, fields, payload, ownerOf, named }: Types) {
   /** A type that is secret itself, directly or as an alias of one, or a list, set or map of such: what is read from it is secret. */
+  const secretCache = new WeakMap<object, boolean>();
   const secret = (t: Json | undefined, seen = new Set<string>()): boolean => {
-    if (!t) return false;
+    if (!t || typeof t !== "object") return false;
+    const top = seen.size === 0;
+    const cached = top ? secretCache.get(t) : undefined;
+    if (cached !== undefined) return cached;
+    let result = false;
     if (t.kind === "const") {
       if (seen.has(t.name)) return false;
       const next = new Set(seen);
       next.add(t.name);
-      return SECRET.test(t.name.split("::").pop()) || SECRET.test(typedef(t.name).base ?? "") || secret(typedef(t.name).type, next);
-    }
-    if (t.kind === "list" || t.kind === "set") return secret(t.elem, seen);
-    if (t.kind === "fun") return secret(t.arg, seen) || secret(t.res, seen);
-    return false;
+      result = SECRET.test(t.name.split("::").pop()) || SECRET.test(typedef(t.name).base ?? "") || secret(typedef(t.name).type, next);
+    } else if (t.kind === "list" || t.kind === "set") result = secret(t.elem, seen);
+    else if (t.kind === "fun") result = secret(t.arg, seen) || secret(t.res, seen);
+    if (top) secretCache.set(t, result);
+    return result;
   };
   /** Whether a value of type `t` carries a secret anywhere inside it (including a record field or variant payload). */
   const containsSecret = (t: Json | undefined, seen = new Set<string>()): boolean => {

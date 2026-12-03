@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import type { ClockSnapshot } from "@repo/launcher-records";
-import { type Context, Effect, Layer, type Stream } from "effect";
+import { type Context, Effect, Layer, Schema, type Stream } from "effect";
 import { HttpClient, HttpClientError, HttpClientResponse } from "effect/http";
 import { TestClock } from "effect/testing";
 import { afterEach, describe, expect, it } from "vitest";
@@ -22,6 +22,7 @@ import { createClockRecords } from "../src/clock/records.ts";
 import { activeClockRecords, activeClockTicks } from "../src/clock/shelf.vibe";
 import { syncClockNow } from "../src/clock/sync.vibe";
 import { nextAlarmFireAt } from "../src/clock/time.ts";
+import { fromAreas } from "../src/home/cards.vibe";
 import home from "../src/home/index.tsx";
 import { agentAt } from "../src/platform/agent.vibe";
 import { phoneClockAlerts } from "../src/platform/clock-alerts.vibe";
@@ -29,6 +30,7 @@ import { cloudAt } from "../src/platform/cloud.vibe";
 import { pagePlatform } from "../src/platform/platform.vibe";
 import { button, choose, closeAll, drawn, fill, only, openOver, press, pressOnTop, seen, underAct, until } from "./alpha.tsx";
 import { installClockScheduler, syncedClock } from "./fakes/clock.ts";
+import { plugIn } from "./fakes/phone.ts";
 import { answering, fetched } from "./fakes/routes.ts";
 
 underAct();
@@ -269,7 +271,7 @@ describe("Clock journeys", () => {
     await waitFor(Alarms.Machine, (s) => s.items.every((a) => !a.missed));
   });
 
-  it("Concurrent timers, +1:00 extension while ringing, and alarm ring priority over timer (spec/app/clock/timers.md, \"Story: Run multiple countdown timers\"; spec/app/clock/index.md, \"A ringing alarm takes priority over a ringing timer\")", async () => {
+  it("Concurrent timers, +1:00 extension while ringing, alarm ring priority over timer, and a running timer first on Home (spec/app/clock/timers.md, \"Story: Run multiple countdown timers\"; spec/app/clock/index.md, \"A ringing alarm takes priority over a ringing timer\"; spec/app/home/cards.md, \"Story: See my running timer first\")", async () => {
     const startMs = new Date(2026, 10, 24, 9, 0, 0, 0).getTime();
     const remote = emptyRemote(startMs);
     const host = installClockScheduler();
@@ -368,6 +370,14 @@ describe("Clock journeys", () => {
     expect(document.body.textContent).toContain("Tea");
     await drawn(() => alpha.runtime.runPromise(Shell.Machine.use((m) => m.send({ type: "goHome" }))));
     expect(host.foreground()).toBe("");
+    // spec/app/home/cards.md, "A running or ringing timer is always the first card, and the next alarm is never drawn beside it": the timer is a card of the day's one row, ahead of the Workflows card, and the Breakfast alarm waits behind it
+    await drawn(() => fromAreas.flows({ rows: [{ title: "Morning brief", detail: "Daily" }], freshness: "UpToDate" }));
+    const rows = () => [...document.querySelectorAll("section[aria-label='Your day']")].map((row) => [...row.querySelectorAll("button")].map((card) => card.getAttribute("aria-label") ?? card.textContent ?? ""));
+    await expect.poll(() => {
+      const [day, ...others] = rows();
+      return { rows: 1 + others.length, first: day?.[0]?.startsWith("Clock timer: Tea "), workflows: day?.some((card) => card.startsWith("Morning brief")), alarm: day?.some((card) => card.startsWith("Clock alarm")) };
+    }).toEqual({ rows: 1, first: true, workflows: true, alarm: false });
+    await drawn(() => fromAreas.flows({ rows: [], freshness: "UpToDate" }));
     await press("Clock");
     await expect.poll(() => host.foreground()).toBe("Clock");
     await until(alpha, alpha.runtime, Shell.Machine, (s) => !Shell.showing(s, "Clock"));
@@ -399,6 +409,49 @@ describe("Clock journeys", () => {
       await expect.poll(() => host.pending()).toBeUndefined();
     });
     await expect.poll(() => document.querySelector("[role=alertdialog][aria-label='Ringing timer']")?.textContent ?? "").toContain("Tapped countdown");
+  });
+
+  it('Opens the requested tab on the standalone Clock and preserves an open editor (spec/app/clock/index.md, "Switching tabs happens when no sheet is open")', async () => {
+    const startMs = new Date(2026, 10, 24, 9).getTime();
+    const replies: { readonly claimId: string; readonly switched: boolean; readonly result: string }[] = [];
+    const unplug = plugIn({ AlphaContext: () => ({
+      publish: () => ({ published: true }),
+      clear: () => ({ cleared: true }),
+      replyAction: (receipt: (typeof replies)[number]) => {
+        replies.push(receipt);
+        return { delivered: true };
+      },
+    }) });
+    try {
+      const { alpha, close } = await openOver(makePlatform(startMs, emptyRemote(startMs)), withClock, { surface: { mode: "app", view: "Clock" } });
+      const selected = () => document.querySelector('[role="tab"][aria-selected="true"]')?.textContent;
+      const openTab = (clockTab: string, claimId: string) => drawn(() => window.dispatchEvent(new CustomEvent("alpha-intent", { detail: {
+        uri: "alpha://clock/", claimId, payload: JSON.stringify({ view: "Clock", clockTab }),
+      } })));
+      await until(alpha, alpha.runtime, Shell.Machine, (state) => Shell.showing(state, "Clock"));
+      await expect.poll(selected).toBe("World");
+      await openTab("Stopwatch", "show-stopwatch");
+      await expect.poll(selected).toBe("Stopwatch");
+      await openTab("Timers", "show-timers");
+      await expect.poll(selected).toBe("Timers");
+      await openTab("Alarms", "show-alarms");
+      await expect.poll(selected).toBe("Alarms");
+      await press("Add alarm");
+      await openTab("Stopwatch", "editor-open");
+      await openTab("Alarms", "same-tab-editor-open");
+      const payload = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Struct({ clockTab: Schema.optionalKey(Schema.String) })));
+      await expect.poll(() => replies.map(({ claimId, switched, result }) => [claimId, switched, payload(result).clockTab])).toEqual([
+        ["show-stopwatch", true, "Stopwatch"],
+        ["show-timers", true, "Timers"],
+        ["show-alarms", true, "Alarms"],
+        ["editor-open", false, undefined],
+        ["same-tab-editor-open", false, undefined],
+      ]);
+      expect(selected()).toBe("Alarms");
+      await close();
+    } finally {
+      unplug();
+    }
   });
 
   it("Stopwatch laps, fastest/slowest highlight, pause, resume, reset, and visibility ticker gating (spec/app/clock/stopwatch.md, \"Story: Time laps with the stopwatch\")", async () => {

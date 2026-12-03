@@ -1,9 +1,9 @@
 // spec/agent/index.md, "Story: Run Alpha's agent on the phone"
 import type { ClockAlarmRecord, ClockStopwatchRecord, ClockTimerRecord } from "@repo/launcher-records";
-import { showsApp } from "@elizaos/agent-host";
+import { readTurnContext, showsApp } from "@elizaos/agent-host";
 import { type StopwatchCommand, stopwatchElapsed } from "../../gen/agent.ts";
 import {
-  type AlphaAppsStore, AlphaStoreCapacityError, DEFAULT_SNOOZE_MINUTES, isValidTimeZone, normalizeSound, parseClockSyncPayload, parseSound, stopwatchOf,
+  type AlphaAppsStore, addCivilDays, AlphaStoreCapacityError, DEFAULT_SNOOZE_MINUTES, isValidTimeZone, normalizeSound, parseClockSyncPayload, parseSound, stopwatchOf, todayCivilDate,
 } from "./store.ts";
 import {
   type AgentAction, type AgentProvider, type AgentRoute, asRecord, readBoolean, readNumber, readRawString, readString,
@@ -354,7 +354,14 @@ function handleClockAlarm(store: AlphaAppsStore, timeZone: string, params: Recor
         snoozeMinutes: readNumber(params, "snoozeMinutes") ?? DEFAULT_SNOOZE_MINUTES,
         timeZone,
       });
-      return { success: true, text: `Alarm set for ${formatHourMinute(created.hour, created.minute)}${created.label ? ` (${created.label})` : ""}${repeating(created)}${created.enabled ? "" : ", turned off"}${nextRing(created, timeZone)}.`, data: { op: "set", alarm: created } };
+      const text = `Alarm set for ${formatHourMinute(created.hour, created.minute)}${created.label ? ` (${created.label})` : ""}${repeating(created)}${created.enabled ? "" : ", turned off"}${nextRing(created, timeZone)}.`;
+      const data = { op: "set", alarm: created };
+      if (created.daysMask !== 0 || created.fireAtMs === null) return { success: true, text, data };
+      const today = todayCivilDate(created.updatedAtMs, timeZone);
+      const fireDay = todayCivilDate(created.fireAtMs, timeZone);
+      const when = fireDay === today ? "today, " : fireDay === addCivilDays(today, 1) ? "tomorrow, " : "";
+      const userFacingText = `Alarm set for ${when}${formatClockTime(created.fireAtMs, timeZone)}.`;
+      return { success: true, text, userFacingText, verifiedUserFacing: true, data: { ...data, safetyCopy: true } };
     } catch (error) {
       if (error instanceof AlphaStoreCapacityError) return { success: false, text: error.message };
       throw error;
@@ -554,6 +561,12 @@ function handleClockStopwatch(store: AlphaAppsStore, params: Record<string, unkn
 type ClockActionResult = NonNullable<Awaited<ReturnType<AgentAction["handler"]>>>;
 
 type ClockParameters = NonNullable<AgentAction["parameters"]>;
+type ClockMessage = Parameters<AgentAction["handler"]>[1];
+
+function clockTimeZone(message: ClockMessage, launchZone: string): string {
+  const { observation, voiceUi } = readTurnContext(message);
+  return [observation?.timeZone, voiceUi?.uiTimeZone].find((zone) => zone !== undefined && isValidTimeZone(zone)) ?? launchZone;
+}
 
 const idParameter = (): ClockParameters[number] =>
   ({ name: "id", description: "ID from a prior list call.", required: false, schema: { type: "string" } });
@@ -565,7 +578,7 @@ function makeClockAction(
   similes: string[],
   description: string,
   parameters: ClockParameters,
-  run: (params: Record<string, unknown>) => ClockActionResult,
+  run: (params: Record<string, unknown>, message: ClockMessage) => ClockActionResult,
 ): AgentAction {
   const action: AgentAction = {
     name,
@@ -573,14 +586,14 @@ function makeClockAction(
     description,
     parameters,
     validate: () => Promise.resolve(true),
-    handler: (_runtime, _message, _state, options) => Promise.resolve(run(asRecord(asRecord(options).parameters ?? asRecord(options)))),
+    handler: (_runtime, message, _state, options) => Promise.resolve(run(asRecord(asRecord(options).parameters ?? asRecord(options)), message)),
   };
   showsApp(action, "clock");
   return action;
 }
 
 /** Alpha Clock actions (`CLOCK_ALARM`, `CLOCK_TIMER`, `CLOCK_STOPWATCH`, `CLOCK_WORLD`) bound to the shared store. */
-export function clockActions(store: AlphaAppsStore, timeZone: string): AgentAction[] {
+export function clockActions(store: AlphaAppsStore, launchZone: string): AgentAction[] {
   return [
     makeClockAction(
       "CLOCK_ALARM",
@@ -596,7 +609,7 @@ export function clockActions(store: AlphaAppsStore, timeZone: string): AgentActi
         { name: "snoozeMinutes", description: "Snooze min.", required: false, schema: { type: "integer", minimum: 1 } },
         idParameter(),
       ],
-      (params) => handleClockAlarm(store, timeZone, params),
+      (params, message) => handleClockAlarm(store, clockTimeZone(message, launchZone), params),
     ),
     makeClockAction(
       "CLOCK_TIMER",
@@ -635,12 +648,13 @@ export function clockActions(store: AlphaAppsStore, timeZone: string): AgentActi
 }
 
 /** Alpha Clock context provider injecting current local time, ringing alerts, upcoming alarms, active timers, and world cities. */
-export function clockProvider(store: AlphaAppsStore, timeZone: string): AgentProvider {
+export function clockProvider(store: AlphaAppsStore, launchZone: string): AgentProvider {
   return {
     name: "CLOCK_CONTEXT",
     description: "Current local time, ringing or upcoming alarms, active timers, the stopwatch, and pinned world clock cities.",
     dynamic: true,
-    get: () => {
+    get: (_runtime, message) => {
+      const timeZone = clockTimeZone(message, launchZone);
       const nowMs = store.now();
       const snapshot = store.getClock();
       const lines: string[] = [`# Alpha Clock (${timeZone})`, `Current local time: ${formatClockTime(nowMs, timeZone)}`];

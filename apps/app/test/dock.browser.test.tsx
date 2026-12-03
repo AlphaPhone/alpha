@@ -644,26 +644,38 @@ describe("Ask Alpha dock", () => {
     }).toEqual({ forkInRow: false, reply: true, copy: true, readAloud: true, scrolls: false, outside: 0 });
   });
 
-  // spec/app/assistant/dock.md, "Story: Type without losing the composer"; spec/app/assistant/dock.md, "A sheet keeps the share of the screen it was left at"; spec/app/assistant/chats.md, "The conversation keeps its newest message in view until the owner scrolls up from it"
-  // spec/app/assistant/dock.md, "While the keyboard covers the composer, a sheet rests at least 300 points tall, and never taller than the full screen"
-  it("Type and send from a short sheet (spec/app/assistant/dock.md, \"Story: Type without losing the composer\")", async () => {
-    const { runtime, world } = await openPhoneChat(
+  const openChatLog = async (prefix: string) => {
+    const opened = await openPhoneChat(
       Array.from({ length: 14 }, (_, at) => ({
         id: `m-${at + 1}`,
         role: at % 2 === 0 ? "user" as const : "assistant" as const,
-        text: `History line ${at + 1}: enough text to wrap comfortably across two lines inside a compact mobile sheet.`,
+        text: `${prefix} ${at + 1}: enough text to wrap comfortably across two lines inside a compact mobile sheet.`,
       })),
     );
     const section = page.getByRole("region", { name: "Ask Alpha" }).element();
     const log = section.querySelector<HTMLElement>("[role='log']");
     if (!log) throw new Error("The conversation is missing");
     await settled(section);
+    return { ...opened, section, log, fromEnd: () => log.scrollHeight - log.scrollTop - log.clientHeight };
+  };
+
+  const reopenSheet = async (runtime: Awaited<ReturnType<typeof openPhoneChat>>["runtime"], section: Element) => {
+    await runtime.runPromise(Effect.flatMap(Shell, (m) => m.send({ type: "goBack" })));
+    await expect.poll(() => section.getAttribute("data-alpha-detent")).toBe("bar");
+    await runtime.runPromise(Effect.flatMap(Shell, (m) => m.send({ type: "raise", detent: "Sheet" })));
+    await expect.poll(() => section.getAttribute("data-alpha-detent")).toBe("sheet");
+    await settled(section);
+  };
+
+  // spec/app/assistant/dock.md, "Story: Type without losing the composer"; spec/app/assistant/dock.md, "A sheet keeps the share of the screen it was left at"; spec/app/assistant/chats.md, "The conversation keeps its newest message in view until the owner scrolls up from it"
+  // spec/app/assistant/dock.md, "While the keyboard covers the composer, a sheet rests at least 300 points tall, and never taller than the full screen"
+  it("Type and send from a short sheet (spec/app/assistant/dock.md, \"Story: Type without losing the composer\")", async () => {
+    const { runtime, world, section, log, fromEnd } = await openChatLog("History line");
     const scrollToTop = async () => {
       const scrolled = new Promise<void>((done) => log.addEventListener("scroll", () => done(), { once: true }));
       log.scrollTop = 0;
       await scrolled;
     };
-    const fromEnd = () => log.scrollHeight - log.scrollTop - log.clientHeight;
     await scrollToTop();
     expect(fromEnd()).toBeGreaterThan(120);
 
@@ -691,5 +703,24 @@ describe("Ask Alpha dock", () => {
     await runtime.runPromise(Effect.flatMap(Conversation, (m) => Stream.runHead(Stream.filter(m.changes, (s) => s.turn.reply === "Complete"))));
     await expect.element(page.getByText("You said: Fresh compact check")).toBeInTheDocument();
     expect(log.scrollTop).toBe(0);
+  });
+
+  // spec/app/assistant/chats.md, "The conversation keeps its newest message in view until the owner scrolls up from it"
+  it("Reopen keeps latest message or scrolled-up place", async () => {
+    const { runtime, section, log, fromEnd } = await openChatLog("Reopen scroll line");
+    await expect.poll(fromEnd).toBeLessThan(4);
+
+    await reopenSheet(runtime, section);
+    await expect.poll(fromEnd).toBeLessThan(4);
+
+    const mid = Math.max(100, Math.round(log.scrollTop / 2));
+    const scrolled = new Promise<void>((done) => log.addEventListener("scroll", () => done(), { once: true }));
+    log.scrollTop = mid;
+    await scrolled;
+    await expect.poll(fromEnd).toBeGreaterThan(80);
+    const keptTop = log.scrollTop;
+
+    await reopenSheet(runtime, section);
+    await expect.poll(() => Math.abs(log.scrollTop - keptTop)).toBeLessThan(4);
   });
 });

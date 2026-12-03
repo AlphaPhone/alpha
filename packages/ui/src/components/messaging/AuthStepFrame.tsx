@@ -1,5 +1,5 @@
 import type { ComponentProps, ReactNode } from "react";
-import { ArrowLeft, Hash, Send, ShieldCheck } from "lucide-react";
+import { ChevronLeft, Hash, Send, ShieldCheck } from "lucide-react";
 import { cn } from "../../lib/cn.ts";
 import { Banner } from "../Banner.tsx";
 import { Button } from "../Button.tsx";
@@ -78,7 +78,7 @@ export function AuthStepFrame({
         <div className="flex items-start gap-3">
           {onBack ? (
             <Button variant="ghost" size="icon" aria-label="Back" onClick={onBack} className="-mt-1 -ml-2">
-              <ArrowLeft />
+              <ChevronLeft aria-hidden />
             </Button>
           ) : null}
           <div className="flex min-w-0 flex-1 flex-col gap-1">

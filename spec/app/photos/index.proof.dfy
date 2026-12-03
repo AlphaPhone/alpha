@@ -80,6 +80,71 @@ lemma sendNext_ensures(s: Photos, items: seq<int>, by_: app__photos__actor_Actor
   }
 }
 
+lemma AccessRevokedShape(s: Photos, grant: kit__permission_Grant, videos: bool, by_: app__photos__actor_Actor)
+  requires inv(s) && canAccessIs(s, by_)
+  requires !kit__permission_allows(kit__permission_observe(s.access, grant))
+  ensures var d := accessIs(s, grant, videos, by_);
+    d.state.rows == [] && d.state.mine == [] && d.state.starred == [] && !d.state.more
+    && d.state.cameraItem == 0 && d.state.cameraAlbum == 0
+    && !d.state.selecting && d.state.selected == [] && !d.state.choosingImage
+    && d.state.albums == [] && d.state.made == [] && d.state.album == 0 && d.state.tab == Tab.Library
+    && d.state.job == app__photos__changes_cancel(s.job)
+    && (d.state.shelf == app__photos__albums_closeDialog(s.shelf)
+      || d.state.shelf == app__photos__albums_closeDialog(app__photos__albums_closeDialog(s.shelf)))
+    && d.state.access == kit__permission_observe(s.access, grant)
+    && !d.state.videos && d.state.filter == (if s.filter.Videos? then Filter.Everything else s.filter)
+    && d.state.visible == s.visible && d.state.secure == s.secure
+    && |d.out| > 0 && d.out[0].Revoke? && d.out[0] in d.out
+    && (forall e :: e in d.out ==> e.Revoke? || e.Fetch? || e.DropCamera?)
+{
+  var access := kit__permission_observe(s.access, grant);
+  var base := s.(access := access, videos := false, filter := (if s.filter.Videos? then Filter.Everything else s.filter));
+  var same := (access.grant == s.access.grant) && (false == s.videos);
+  var cleared := if same then base else clearCameraVisit(base);
+  var forgot := forgetting(true, cleared);
+  ListingKeeps([Effect.Revoke], forgot);
+  var d := accessIs(s, grant, videos, by_);
+  assert d == listing([Effect.Revoke], forgot);
+  assert Effect.Revoke in [Effect.Revoke];
+  assert d.out[0].Revoke?;
+  assert d.out[0] in d.out;
+}
+
+lemma AccessRevokedInvariants(s: Photos, after: Photos, out: seq<Effect>)
+  requires inv(s)
+  requires after.rows == [] && after.mine == [] && after.starred == [] && !after.more
+  requires after.cameraItem == 0 && after.cameraAlbum == 0
+  requires !after.selecting && after.selected == [] && !after.choosingImage
+  requires after.albums == [] && after.made == [] && after.album == 0 && after.tab == Tab.Library
+  requires after.job == app__photos__changes_cancel(s.job)
+  requires after.shelf == app__photos__albums_closeDialog(s.shelf)
+    || after.shelf == app__photos__albums_closeDialog(app__photos__albums_closeDialog(s.shelf))
+  requires !kit__permission_allows(after.access) && !after.videos
+  requires after.filter == (if s.filter.Videos? then Filter.Everything else s.filter)
+  requires after.visible == s.visible && after.secure == s.secure
+  requires |out| > 0 && out[0].Revoke? && out[0] in out
+  requires forall e :: e in out ==> e.Revoke? || e.Fetch? || e.DropCamera?
+  ensures alwaysVideosNeedTheirAccess(after)
+  ensures alwaysOnlyOwnWithoutAccess(after)
+  ensures alwaysTheAlbumShowingIsListed(after)
+  ensures alwaysTheOwnersAlbumsAreListed(after)
+  ensures alwaysNothingShownWhileHidden(after)
+  ensures alwaysTheLockScreenListsOnlyItsSession(after)
+  ensures alwaysSelectionIsListed(after)
+  ensures alwaysRunsAreTheOwners(after)
+  ensures alwaysDialogNamesItsSubject(after)
+  ensures stepLosingAccessClosesWhatShowsTheLibrary(s, "accessIs", after, out)
+  ensures stepNothingChangesWithoutAccess(s, after, out)
+  ensures stepAPageKeepsWhatWasListed(s, "accessIs", after)
+  ensures stepChangesAreTheOwners(s, "accessIs", after, out)
+  ensures stepAFavouriteToggles(s, "accessIs", after)
+  ensures stepAlbumChangesCarryTheSelection(s, "accessIs", after, out)
+{
+  app__photos__changes_cancel_ensures(s.job);
+  app__photos__albums_closeDialog_ensures(s.shelf);
+  app__photos__albums_closeDialog_ensures(app__photos__albums_closeDialog(s.shelf));
+}
+
 lemma AccessRevoked(s: Photos, grant: kit__permission_Grant, videos: bool, by_: app__photos__actor_Actor)
   requires inv(s) && canAccessIs(s, by_)
   requires !kit__permission_allows(kit__permission_observe(s.access, grant))
@@ -99,12 +164,9 @@ lemma AccessRevoked(s: Photos, grant: kit__permission_Grant, videos: bool, by_: 
   ensures stepAFavouriteToggles(s, "accessIs", accessIs(s, grant, videos, by_).state)
   ensures stepAlbumChangesCarryTheSelection(s, "accessIs", accessIs(s, grant, videos, by_).state, accessIs(s, grant, videos, by_).out)
 {
-  app__photos__changes_cancel_ensures(s.job);
-  app__photos__albums_closeDialog_ensures(s.shelf);
+  AccessRevokedShape(s, grant, videos, by_);
   var d := accessIs(s, grant, videos, by_);
-  assert d.out[0].Revoke?;
-  assert d.out[0] in d.out;
-  assert forall e :: e in d.out ==> e.Revoke? || e.Fetch? || e.DropCamera?;
+  AccessRevokedInvariants(s, d.state, d.out);
 }
 
 lemma ListingKeeps(out: seq<Effect>, t: Photos)

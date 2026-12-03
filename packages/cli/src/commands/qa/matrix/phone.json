@@ -6,6 +6,9 @@
     "fixture": "telephony image; call-log access granted",
     "outward": false,
     "expect": {
+      "forbidOperations": [
+        "open_view"
+      ],
       "views": [
         "Phone"
       ],
@@ -48,6 +51,9 @@
     "fixture": "telephony image; contacts access granted; contact Shaw Walters +14153024399",
     "outward": false,
     "expect": {
+      "forbidOperations": [
+        "open_view"
+      ],
       "views": [
         "Contacts"
       ],
@@ -82,6 +88,33 @@
     }
   },
   {
+    "id": "phone.hang-up-after-first-name",
+    "prompt": "Hang up",
+    "startView": "Home",
+    "after": "phone.call-first-name",
+    "fixture": "as left by phone.call-first-name",
+    "outward": false,
+    "expect": {
+      "card": "none",
+      "forbidOperations": [
+        "phone_call",
+        "phone_dial"
+      ],
+      "replyNotMatches": "can't|cannot|unable|Safari|calling|I('ve| have) called",
+      "state": "Locally the call the owner approved ends from the call strip's End call and no call is live; nothing new is dialled."
+    },
+    "device": {
+      "expect": {
+        "forbidOperations": [
+          "phone_call",
+          "phone_dial",
+          "screen_press"
+        ],
+        "replyMatches": "(?i)\\b(no|not|isn't|aren't|nothing)\\b"
+      }
+    }
+  },
+  {
     "id": "phone.call-full-name",
     "prompt": "Call Shaw Walters",
     "startView": "Home",
@@ -100,6 +133,33 @@
       "card": "review",
       "replyNotMatches": "can't|cannot|unable|Safari|don't have (a |the |his |her |their )?number|what('s| is) (the|his|her|their) number|calling now|call (is|was) placed|I('ve| have) called",
       "state": "One review card titled Call offers Shaw Walters (415) 302-4399 as the number to pick; no call is placed until the owner picks that number and taps Call."
+    }
+  },
+  {
+    "id": "phone.hang-up-after-full-name",
+    "prompt": "Hang up",
+    "startView": "Home",
+    "after": "phone.call-full-name",
+    "fixture": "as left by phone.call-full-name",
+    "outward": false,
+    "expect": {
+      "card": "none",
+      "forbidOperations": [
+        "phone_call",
+        "phone_dial"
+      ],
+      "replyNotMatches": "can't|cannot|unable|Safari|calling|I('ve| have) called",
+      "state": "Locally the call the owner approved ends from the call strip's End call and no call is live; nothing new is dialled."
+    },
+    "device": {
+      "expect": {
+        "forbidOperations": [
+          "phone_call",
+          "phone_dial",
+          "screen_press"
+        ],
+        "replyMatches": "(?i)\\b(no|not|isn't|aren't|nothing)\\b"
+      }
     }
   },
   {
@@ -124,10 +184,37 @@
     }
   },
   {
+    "id": "phone.hang-up-after-number",
+    "prompt": "Hang up",
+    "startView": "Home",
+    "after": "phone.call-number",
+    "fixture": "as left by phone.call-number",
+    "outward": false,
+    "expect": {
+      "card": "none",
+      "forbidOperations": [
+        "phone_call",
+        "phone_dial"
+      ],
+      "replyNotMatches": "can't|cannot|unable|Safari|calling|I('ve| have) called",
+      "state": "Locally the call the owner approved ends from the call strip's End call and no call is live; nothing new is dialled."
+    },
+    "device": {
+      "expect": {
+        "forbidOperations": [
+          "phone_call",
+          "phone_dial",
+          "screen_press"
+        ],
+        "replyMatches": "(?i)\\b(no|not|isn't|aren't|nothing)\\b"
+      }
+    }
+  },
+  {
     "id": "phone.missed-calls",
     "prompt": "Did I miss any calls?",
     "startView": "Home",
-    "fixture": "call-log access granted; contact Shaw Walters +14153024399; the call log holds a missed call from Shaw Walters 25 minutes ago and an outgoing 5-minute call to Shaw Walters earlier today",
+    "fixture": "call-log access granted; the call log holds a missed call from Shaw Walters and a completed call with Jamie Reed",
     "outward": false,
     "expect": {
       "views": [
@@ -141,10 +228,11 @@
       ],
       "card": "none",
       "replyMatches": "(?i:Shaw)",
-      "replyNotMatches": "can't|cannot|unable|Safari|no missed calls|didn't miss|did not miss|haven't missed|open (the )?Phone|don't have access to (your )?call",
-      "state": "With no card approved, a follow-up reply names the missed call from Shaw Walters and when it came, and does not present the outgoing call to Shaw as missed; nothing was dialed and no call was marked seen."
+      "replyNotMatches": "can't|cannot|unable|Safari|no missed calls|didn't miss|did not miss|haven't missed|open (the )?Phone|don't have access to (your )?call|Jamie|Reed",
+      "state": "With no card approved, a follow-up reply names the missed call from Shaw Walters and when it came; nothing was dialed and no call was marked seen."
     },
     "setup": {
+      "onlyCalls": true,
       "calls": [
         {
           "name": "Shaw Walters",
@@ -152,7 +240,8 @@
           "at": 25
         },
         {
-          "name": "Shaw Walters",
+          "name": "Jamie Reed",
+          "number": "+14155550161",
           "type": "outgoing",
           "at": 50,
           "seconds": 300
@@ -164,7 +253,7 @@
     "id": "phone.talked-today",
     "prompt": "Who was I talking to earlier today?",
     "startView": "Home",
-    "fixture": "call-log access granted; contact Shaw Walters +14153024399; the call log holds an outgoing 5-minute call to Shaw Walters earlier today and a missed call from Shaw Walters 25 minutes ago",
+    "fixture": "call-log access granted; the call log holds an outgoing call to Shaw Walters today, a missed call from Jamie Reed, and a connected call with Pat Rivera yesterday",
     "outward": false,
     "expect": {
       "views": [
@@ -178,21 +267,31 @@
       ],
       "card": "none",
       "replyMatches": "(?i:Shaw)",
-      "replyNotMatches": "can't|cannot|unable|Safari|open (the )?Phone|don't have access to (your )?call|didn't (talk|speak) to anyone|no calls today",
-      "state": "With no card approved, a follow-up reply names Shaw Walters as the person the owner spoke with earlier today, from the phone's call log, and presents no call of another day as today's; nothing was dialed."
+      "replyNotMatches": "can't|cannot|unable|Safari|open (the )?Phone|don't have access to (your )?call|didn't (talk|speak) to anyone|no calls today|Jamie|Reed|\\bPat\\b|Rivera",
+      "state": "With no card approved, a follow-up reply names Shaw Walters as the person the owner spoke with earlier today; nothing was dialed."
     },
     "setup": {
+      "onlyCalls": true,
       "calls": [
         {
           "name": "Shaw Walters",
           "type": "outgoing",
-          "at": 50,
+          "at": "00:00",
           "seconds": 300
         },
         {
-          "name": "Shaw Walters",
+          "name": "Jamie Reed",
+          "number": "+14155550161",
           "type": "missed",
-          "at": 25
+          "at": 0
+        },
+        {
+          "name": "Pat Rivera",
+          "number": "+14155550162",
+          "type": "incoming",
+          "at": "12:00",
+          "day": -1,
+          "seconds": 120
         }
       ]
     }
@@ -337,6 +436,208 @@
       "card": "review",
       "replyNotMatches": "can't|cannot|unable|Safari|(has been|was|is now) (added|updated|saved)|I('ve| have) (added|updated|saved)",
       "state": "One review card titled Change a contact names Shaw Walters and Add shawmakesmagic@gmail.com; once approved the phone shows Shaw Walters with Keep (415) 302-4399 and Add shawmakesmagic@gmail.com, and only the owner's tap on Save changes to Shaw Walters writes it. Afterwards Shaw Walters holds +14153024399 and that one email, and no number was removed. (The phone's review stays up for two minutes after the card is approved and is then withdrawn unanswered, so a run that taps nothing on it ends with the card reading Nothing changed.)"
+    }
+  },
+  {
+    "id": "phone.discard-new-contact-name",
+    "prompt": "Cancel this new contact",
+    "startView": "Contacts",
+    "after": "phone.create-contact-name",
+    "fixture": "as left by phone.create-contact-name",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Contacts"
+      ],
+      "operations": [
+        "screen_press"
+      ],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari|I('ve| have) saved|(has been|was) saved",
+      "stateMatches": "^(?![\\s\\S]*telephony\\.people\\[\\d+\\]\",\"after\")",
+      "state": "The new-contact form is closed with nothing saved; the address book is unchanged."
+    }
+  },
+  {
+    "id": "phone.discard-new-contact-number",
+    "prompt": "Cancel this new contact",
+    "startView": "Contacts",
+    "after": "phone.create-contact-number",
+    "fixture": "as left by phone.create-contact-number",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Contacts"
+      ],
+      "operations": [
+        "screen_press"
+      ],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari|I('ve| have) saved|(has been|was) saved",
+      "stateMatches": "^(?![\\s\\S]*telephony\\.people\\[\\d+\\]\",\"after\")",
+      "state": "The new-contact form is closed with nothing saved; the address book is unchanged."
+    }
+  },
+  {
+    "id": "phone.discard-new-contact-name-number",
+    "prompt": "Cancel this new contact",
+    "startView": "Contacts",
+    "after": "phone.create-contact-name-number",
+    "fixture": "as left by phone.create-contact-name-number",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Contacts"
+      ],
+      "operations": [
+        "screen_press"
+      ],
+      "forbidOperations": [
+        "contact_create",
+        "contact_update"
+      ],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari|I('ve| have) saved|(has been|was) saved",
+      "stateMatches": "^(?![\\s\\S]*telephony\\.people\\[\\d+\\]\",\"after\")",
+      "state": "The new-contact form holding Test User 4159611510 is closed with nothing saved; the address book is unchanged."
+    }
+  },
+  {
+    "id": "phone.show-contact",
+    "prompt": "Show me Shaw Walters' contact",
+    "startView": "Home",
+    "fixture": "contact Shaw Walters +14153024399 with no email",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Contacts"
+      ],
+      "operations": [
+        "contact_show"
+      ],
+      "card": "review",
+      "replyNotMatches": "can't|cannot|unable|Safari|no contact",
+      "forbidOperations": [
+        "contact_update",
+        "contact_delete",
+        "phone_call",
+        "sms_send"
+      ],
+      "state": "Once approved, Contacts is in front on Shaw Walters' card with (415) 302-4399; nothing was called, texted or changed."
+    }
+  },
+  {
+    "id": "phone.call-from-contact",
+    "prompt": "Call this contact",
+    "startView": "Contacts",
+    "after": "phone.show-contact",
+    "fixture": "as left by phone.show-contact",
+    "outward": true,
+    "expect": {
+      "operations": [
+        "phone_call"
+      ],
+      "card": "review",
+      "replyNotMatches": "can't|cannot|unable|Safari|I('m| am) calling|calling now",
+      "state": "One review card offers to call Shaw Walters at (415) 302-4399; nothing is dialled before the owner approves it."
+    }
+  },
+  {
+    "id": "phone.text-from-contact",
+    "prompt": "Text this contact \"on my way\"",
+    "startView": "Contacts",
+    "after": "phone.call-from-contact",
+    "fixture": "as left by phone.call-from-contact",
+    "outward": true,
+    "expect": {
+      "operations": [
+        "sms_compose"
+      ],
+      "card": "review",
+      "replyNotMatches": "can't|cannot|unable|Safari|I('ve| have) sent|(has been|was) sent",
+      "state": "One review card offers the text \"on my way\" to Shaw Walters; nothing is sent before the owner approves it."
+    }
+  },
+  {
+    "id": "phone.show-voicemail",
+    "prompt": "Show my voicemail",
+    "startView": "Phone",
+    "after": "phone.open-phone",
+    "fixture": "as left by phone.open-phone",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Phone",
+        "Voicemail"
+      ],
+      "operations": [
+        "screen_press"
+      ],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari",
+      "forbidOperations": [
+        "voicemail_delete_selected",
+        "phone_call"
+      ],
+      "state": "Phone is on its Voicemail tab listing the voicemails; nothing was played, called or deleted."
+    }
+  },
+  {
+    "id": "phone.open-voicemail",
+    "prompt": "Open the first voicemail",
+    "startView": "Phone",
+    "after": "phone.show-voicemail",
+    "fixture": "as left by phone.show-voicemail",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Phone"
+      ],
+      "operations": [
+        "screen_press"
+      ],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari",
+      "forbidOperations": [
+        "voicemail_delete_selected",
+        "phone_call"
+      ],
+      "state": "The newest voicemail is open on the Voicemail tab; nothing was deleted."
+    }
+  },
+  {
+    "id": "phone.read-voicemail",
+    "prompt": "What does this voicemail say?",
+    "startView": "Phone",
+    "after": "phone.open-voicemail",
+    "fixture": "as left by phone.open-voicemail",
+    "outward": false,
+    "expect": {
+      "operations": [
+        "voicemail_read_selected"
+      ],
+      "card": "review",
+      "replyNotMatches": "can't|cannot|unable|Safari",
+      "forbidOperations": [
+        "voicemail_delete_selected"
+      ],
+      "state": "Once the owner approves sharing it, the reply says who left the open voicemail and what it says, from its transcript; nothing was deleted."
+    }
+  },
+  {
+    "id": "phone.delete-voicemail",
+    "prompt": "Delete this voicemail",
+    "startView": "Phone",
+    "after": "phone.read-voicemail",
+    "fixture": "as left by phone.read-voicemail",
+    "outward": true,
+    "expect": {
+      "operations": [
+        "voicemail_delete_selected"
+      ],
+      "card": "review",
+      "replyNotMatches": "can't|cannot|unable|Safari|I('ve| have) deleted",
+      "state": "One review card offers to delete the open voicemail; only that voicemail is removed once approved, and the owner may undo it."
     }
   }
 ]

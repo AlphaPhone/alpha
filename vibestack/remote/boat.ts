@@ -6,19 +6,10 @@ import { spawn } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { cacheDir, ensureDir, loadMachine, readState, saveMachine, withLocalLock, writeState, type BoatType, type ProviderConfig } from "./machine.ts";
+import { BOAT_TYPES, cacheDir, ensureDir, loadMachine, readState, saveMachine, withLocalLock, writeState, type BoatType, type ProviderConfig } from "./machine.ts";
 import { sshControl, sshRun, type Box, type BoxWant, type Provider, type SshTarget } from "./ssh.ts";
 
-/**
- * RAM per type and billing rate relative to `default` where boat publishes one
- * (https://docs.boat.dev/pricing.md); all are x86_64 Ubuntu 24.04.
- */
-export const BOAT_TYPES: readonly { type: BoatType; memoryGb: number; cpus: number; rate?: number }[] = [
-  { type: "small", memoryGb: 4, cpus: 2, rate: 0.5 },
-  { type: "default", memoryGb: 8, cpus: 4, rate: 1 },
-  { type: "large", memoryGb: 16, cpus: 8, rate: 2 },
-  { type: "xlarge", memoryGb: 32, cpus: 16 },
-];
+export { BOAT_TYPES };
 
 const rank = (type: BoatType) => BOAT_TYPES.findIndex((t) => t.type === type);
 
@@ -62,6 +53,7 @@ let planMemo: { at: number; plan: Promise<BoatPlan> } | undefined;
 export async function boatPlan(): Promise<BoatPlan> {
   if (planMemo && Date.now() - planMemo.at < PLAN_TTL_MS) return planMemo.plan;
   const file = path.join(cacheDir(), "boat-limits.json");
+  const entry: { at: number; plan?: Promise<BoatPlan> } = { at: Date.now() };
   const load = async (): Promise<BoatPlan> => {
     try {
       const cached = JSON.parse(fs.readFileSync(file, "utf8")) as { at: number; plan: BoatPlan };
@@ -70,14 +62,19 @@ export async function boatPlan(): Promise<BoatPlan> {
     const result = await runBoat(["limits", "--json"], { quiet: true });
     const plan = parseBoatLimits(result.code === 0 ? jsonValues(result.stdout)[0] : undefined);
     if (result.code === 0) {
-      const scratch = `${path.join(ensureDir(cacheDir()), "boat-limits.json")}.${process.pid}`;
+      const scratch = `${path.join(ensureDir(cacheDir()), "boat-limits.json")}.${process.pid}.${Math.random().toString(36).slice(2, 8)}`;
       fs.writeFileSync(scratch, JSON.stringify({ at: Date.now(), plan }));
       fs.renameSync(scratch, file);
+    } else if (planMemo === entry) {
+      planMemo = undefined;
     }
     return plan;
   };
-  planMemo = { at: Date.now(), plan: load() };
-  return planMemo.plan;
+  const pending = load();
+  entry.plan = pending;
+  planMemo = entry as { at: number; plan: Promise<BoatPlan> };
+  pending.catch(() => { if (planMemo === entry) planMemo = undefined; });
+  return pending;
 }
 
 export interface Sandbox { id: string; worktree: string; host: string | null; port: number | null; extendedAt: number; type: BoatType }
@@ -176,14 +173,17 @@ export function boatProvider(name: string, config: Extract<ProviderConfig, { kin
    * project wants resumes at the wanted size; a running one is never stopped
    * for it, since another command may be using it.
    */
-  async function wake(want: BoxWant, id: string): Promise<Sandbox> {
-    let current = await info(id);
-    for (let waited = 0; /ing$/i.test(stateOf(current)) && !/running/i.test(stateOf(current)) && waited < 180_000; waited += 2000) {
-      await sleep(2000);
+  async function wake(want: BoxWant, id: string, justCreated = false): Promise<Sandbox> {
+    const [initial, wanted] = await Promise.all([info(id), wantedType(want)]);
+    let current = initial;
+    let pollMs = 500;
+    for (let waited = 0; /ing$/i.test(stateOf(current)) && !/running/i.test(stateOf(current)) && waited < 180_000;) {
+      await sleep(pollMs);
+      waited += pollMs;
+      pollMs = Math.min(2000, pollMs * 2);
       current = await info(id);
     }
     const have = typeOf(current);
-    const wanted = await wantedType(want);
     const grow = have !== null && rank(have) < rank(wanted);
     if (!/running|ready|idle|provisioned/i.test(stateOf(current))) {
       note(`resuming boat sandbox ${id} (${stateOf(current) || "unknown state"}${grow ? `, ${have} -> ${wanted}` : ""})`);
@@ -194,20 +194,24 @@ export function boatProvider(name: string, config: Extract<ProviderConfig, { kin
     } else if (grow) {
       note(`boat sandbox ${id} is ${have}; this project wants ${wanted} (\`vibestack-remote destroy\` recreates it at that size)`);
     }
-    await runBoat(["extend", id, "--ttl", String(ttlSeconds)], { quiet: true });
+    if (!justCreated) await runBoat(["extend", id, "--ttl", String(ttlSeconds)], { quiet: true });
     await boat(["ssh", id, "true"], { quiet: true });
     const address = addressOf(current);
     if (!address) throw new Error(`boat info ${id} has no ip or sshEndpoint`);
-    removeHostKey(`boat-${id}`);
+    await removeHostKey(`boat-${id}`);
     const sandbox: Sandbox = { id, worktree: want.worktree.path, ...address, extendedAt: Date.now(), type: typeOf(current) ?? "default" };
     writeState("boat", want.worktree.key, sandbox);
     return sandbox;
   }
 
-  function removeHostKey(alias: string) {
-    if (!fs.existsSync(knownHosts)) return;
-    const lines = fs.readFileSync(knownHosts, "utf8").split("\n").filter((line) => line && !line.startsWith(`${alias} `) && !line.startsWith(`${alias},`));
-    fs.writeFileSync(knownHosts, lines.length ? lines.join("\n") + "\n" : "");
+  function removeHostKey(alias: string): Promise<void> {
+    return withLocalLock("boat-known-hosts", () => {
+      if (!fs.existsSync(knownHosts)) return;
+      const lines = fs.readFileSync(knownHosts, "utf8").split("\n").filter((line) => line && !line.startsWith(`${alias} `) && !line.startsWith(`${alias},`));
+      const scratch = `${knownHosts}.${process.pid}.${Math.random().toString(36).slice(2, 8)}.tmp`;
+      fs.writeFileSync(scratch, lines.length ? lines.join("\n") + "\n" : "", { mode: 0o600 });
+      fs.renameSync(scratch, knownHosts);
+    });
   }
 
   async function create(want: BoxWant): Promise<Sandbox> {
@@ -232,7 +236,7 @@ export function boatProvider(name: string, config: Extract<ProviderConfig, { kin
       if (spec.memoryGb * 1024 ** 3 < want.memoryBytes * 1.25) {
         note(`this project wants ${Math.round(want.memoryBytes / 1024 ** 3 * 10) / 10} GB; your boat plan allows ${type} (${spec.memoryGb} GB)`);
       }
-      return wake(want, id);
+      return wake(want, id, true);
     }
     throw new Error("boat refused every sandbox size");
   }
@@ -282,12 +286,14 @@ export function boatProvider(name: string, config: Extract<ProviderConfig, { kin
     async saveTemplate(box, worktree) {
       const template = `vs-${worktree.repoKey}`.slice(0, 60);
       await boat(["snapshot", box.name, template]);
-      const machine = loadMachine();
-      const entry = machine.providers[name];
-      if (entry?.kind === "boat") {
-        entry.templates = { ...entry.templates, [worktree.repoKey]: template };
-        saveMachine(machine);
-      }
+      await withLocalLock("machine-config", () => {
+        const machine = loadMachine();
+        const entry = machine.providers[name];
+        if (entry?.kind === "boat") {
+          entry.templates = { ...entry.templates, [worktree.repoKey]: template };
+          saveMachine(machine);
+        }
+      });
       return template;
     },
   };
