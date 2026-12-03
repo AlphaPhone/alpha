@@ -21,7 +21,7 @@ case "$1" in
     ;;
   build)
     test "$(git rev-parse HEAD)" = "$2"
-    pnpm cli pixel-release build --delivery /srv/alpha-release/input.json --commit "$2" --run "$3" --attempt "$4" --job-attempt "${6:-$4}" --purpose "${5:-release}" --json
+    pnpm cli pixel-release build --delivery /srv/alpha-release/input.json --commit "$2" --run "$3" --attempt "$4" --purpose "${5:-release}" "${@:6}" --json
     ;;
   sign)
     test "$(git rev-parse HEAD)" = "$(jq -er .toolCommit /srv/alpha-release/signer.json)"

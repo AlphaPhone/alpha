@@ -79,7 +79,9 @@ case "$1" in
         ;;
       build)
         [[ "$PIXEL_SOURCE" =~ ^[0-9a-f]{40}$ && "$PIXEL_ROLE" == build ]]
-        "${remote[@]}" "sudo -n systemd-run --unit=alpha-pixel-build --working-directory=/srv/alpha /bin/bash /srv/alpha-release/guest.sh build $PIXEL_SOURCE $GITHUB_RUN_ID $PIXEL_ATTEMPT $purpose $GITHUB_RUN_ATTEMPT"
+        retry=
+        if [[ "$GITHUB_RUN_ATTEMPT" != "$PIXEL_ATTEMPT" ]]; then retry=" --job-attempt $GITHUB_RUN_ATTEMPT"; fi
+        "${remote[@]}" "sudo -n systemd-run --unit=alpha-pixel-build --working-directory=/srv/alpha /bin/bash /srv/alpha-release/guest.sh build $PIXEL_SOURCE $GITHUB_RUN_ID $PIXEL_ATTEMPT $purpose$retry"
         ;;
       wait)
         deadline=$((SECONDS + $2))

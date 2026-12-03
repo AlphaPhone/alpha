@@ -434,8 +434,11 @@ sys.exit(2)
       const sentinel = "synthetic signing envelope\n";
       expect(() => run("transport.sh", ["create"], { TEST_BOOT_ID: "102", GITHUB_RUN_ATTEMPT: "" })).toThrow();
       expect(() => run("transport.sh", ["create"], { TEST_BOOT_ID: "102", PIXEL_ATTEMPT: "2", GITHUB_RUN_ATTEMPT: "1" })).toThrow();
+      const buildArgs = () => fs.readFileSync(path.join(root, "build-cmd"), "utf8").split("guest.sh build ")[1]?.split(" ");
+      run("transport.sh", ["build"], { PIXEL_ROLE: "build", GITHUB_RUN_ATTEMPT: "1" });
+      expect(buildArgs()).toEqual([product, "42", "1", "release"]);
       run("transport.sh", ["build"], { PIXEL_ROLE: "build" });
-      expect(fs.readFileSync(path.join(root, "build-cmd"), "utf8")).toContain(`guest.sh build ${product} 42 1 release 2`);
+      expect(buildArgs()).toEqual([product, "42", "1", "release", "--job-attempt", "2"]);
       expect(() => run("transport.sh", ["sign"], { TEST_GUEST: "reject", PIXEL_ROLE: "build" }, sentinel)).toThrow();
       expect(() => run("transport.sh", ["sign"], { TEST_GUEST: "reject" }, sentinel)).toThrow();
       expect(fs.existsSync(path.join(root, "received"))).toBe(false);
