@@ -516,12 +516,14 @@ function accountPlugins(scene: AccountScene): Record<string, Faked> {
       const etag = response.headers.get("etag");
       const contentType = response.headers.get("content-type");
       const retryAfter = response.headers.get("retry-after");
+      const cacheControl = response.headers.get("cache-control");
       return {
         status: response.status,
         body: toBase64(new Uint8Array(await response.arrayBuffer())),
         ...(etag === null ? {} : { etag }),
         ...(contentType === null ? {} : { contentType }),
         ...(retryAfter === null ? {} : { retryAfter }),
+        ...(cacheControl === null ? {} : { cacheControl }),
       };
     },
     readGrant: () => Promise.reject(rejection("grant-unknown")),

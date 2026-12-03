@@ -25,7 +25,6 @@ import type { Place } from "../src/areas.ts";
 import browser from "../src/browser/index.tsx";
 import files from "../src/files/index.tsx";
 import { called, Files } from "../src/platform/files.vibe";
-import { hosted } from "../src/platform/browser.vibe";
 import { button, closeAll, drawn, fill, hardware, later, only, open, openOver, press, pressOnTop, seen, underAct, until } from "./alpha.tsx";
 import { scene } from "./fakes/scene.ts";
 import { textReview, type TextReviewScene } from "./fakes/text-review.ts";
@@ -281,14 +280,11 @@ describe("Files on a phone", () => {
     await hardware("home");
     await openFromHome("Browser");
     await until(alpha, browser.runtime(alpha), Tabs, (s) => s.hydrated);
-    const showInFiles = async () => {
-      await drawn(() => browser.runtime(alpha).runPromise(hosted("downloads", (plugin, session) => plugin.downloads({ session }))));
-      await drawn(() => {
-        const choose = world.browser.showInFiles;
-        if (choose === undefined) throw new Error("the phone did not open Browser Downloads");
-        choose();
-      });
-    };
+    const showInFiles = () => drawn(() => {
+      const choose = world.browser.showInFiles;
+      if (choose === undefined) throw new Error("the phone's Browser is not open");
+      choose();
+    });
     await showInFiles();
     await until(alpha, runtime, Browser, (s) => s.open && s.handed && s.trail.length === 2 && s.listing.status === "Loaded");
     expect(listed().sort()).toEqual(["beach.jpg", "lease.pdf"]);
@@ -1326,7 +1322,7 @@ describe("Files on a phone", () => {
     const { alpha, runtime, world } = await onFiles();
     world.files.texts["Documents/notes.txt"] = text;
     await until(alpha, runtime, Browser, (s) => s.storage.status === "Loaded");
-    await drawn(() => runtime.runPromise(showPlace("Documents")));
+    await drawn(() => runtime.runPromise(showPlace("Documents", Effect.succeed(true))));
     await until(alpha, runtime, Browser, (s) => s.inCategory && s.category === "Document" && s.listing.status === "Loaded");
     await press("notes.txt");
     await until(alpha, runtime, Shown, (s) => s.content.status === "Loaded" && s.secret === secret);
@@ -1342,7 +1338,7 @@ describe("Files on a phone", () => {
     const heading = () => document.querySelector("h1")?.textContent;
     const goTo = async (place: Parameters<typeof showPlace>[0]) => {
       let ok = false;
-      await drawn(async () => { ok = await runtime.runPromise(showPlace(place)); });
+      await drawn(async () => { ok = await runtime.runPromise(showPlace(place, Effect.succeed(true))); });
       return ok;
     };
 

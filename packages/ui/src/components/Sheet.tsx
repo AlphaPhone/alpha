@@ -3,7 +3,7 @@ import * as DialogPrimitive from "@radix-ui/react-dialog";
 import { X } from "lucide-react";
 import { cn } from "../lib/cn.ts";
 import { useLayerSurface } from "../lib/layers.tsx";
-import { aboveDock, sheetHandle, sheetKeyboard, sheetPanel, surfaceDescription, surfaceTitle } from "../lib/styles.ts";
+import { aboveDock, aboveDockFootPadding, sheetHandle, sheetKeyboard, sheetPanel, surfaceDescription, surfaceTitle } from "../lib/styles.ts";
 import { Button } from "./Button.tsx";
 import { DialogOverlay } from "./Dialog.tsx";
 
@@ -27,9 +27,9 @@ export type SheetContentProps = Omit<ComponentProps<typeof DialogPrimitive.Conte
   closeLabel?: string;
 };
 
-const panelLook = "gap-3 border-t border-border/60 bg-popover px-5 pt-8.5 pb-[max(--spacing(9.5),var(--alpha-safe-bottom))] text-popover-foreground shadow-lift in-data-[alpha-covered]:pt-6 in-data-[alpha-covered]:pb-4 in-data-[alpha-native-keyboard=true]:pt-6 in-data-[alpha-native-keyboard=true]:pb-4 dark:border-border dark:shadow-lift-dark";
+const panelLook = "gap-3 border-t border-border/60 bg-popover px-5 pt-7 pb-[max(--spacing(9.5),var(--alpha-safe-bottom))] text-popover-foreground shadow-lift in-data-[alpha-covered]:pt-6 in-data-[alpha-covered]:pb-4 in-data-[alpha-native-keyboard=true]:pt-6 in-data-[alpha-native-keyboard=true]:pb-4 dark:border-border dark:shadow-lift-dark";
 const sheetOverlay = { placed: cn("z-sheet"), aboveDock: cn("z-sheet", aboveDock) };
-const sheetContent = { placed: cn(sheetPanel, sheetHandle, panelLook), aboveDock: cn(sheetPanel, sheetKeyboard, aboveDock, sheetHandle, panelLook) };
+const sheetContent = { placed: cn(sheetPanel, sheetHandle, panelLook), aboveDock: cn(sheetPanel, sheetKeyboard, aboveDock, sheetHandle, panelLook, aboveDockFootPadding) };
 const sheetTitle = cn(surfaceTitle, "min-w-0 flex-1 pt-1.5");
 
 /** A task that rises from the foot of the screen: holds a `SheetTrigger` and a `SheetContent`. */
@@ -68,8 +68,8 @@ export function SheetContent({ title, description, actions, container, overlayCl
           ) : null}
         </div>
         {description ? <DialogPrimitive.Description className={cn(surfaceDescription, "shrink-0")}>{description}</DialogPrimitive.Description> : null}
-        {children ? <div className="-mx-5 -my-1 min-h-0 flex-1 overflow-y-auto overscroll-contain scroll-pb-4 px-5 py-1">{children}</div> : null}
-        {actions ? <div className="mt-2 flex shrink-0 gap-2.5 *:h-13.5 *:flex-1 *:text-md">{actions}</div> : null}
+        {children ? <div className="-mx-5 -my-1 min-h-0 flex-1 overflow-y-auto overscroll-contain scroll-pb-4 px-5 pt-1 pb-2">{children}</div> : null}
+        {actions ? <div className={cn("flex shrink-0 gap-2.5 *:h-13.5 *:flex-1 *:text-md", children ? "border-t border-border/50 pt-3" : "mt-2")}>{actions}</div> : null}
       </DialogPrimitive.Content>
     </DialogPrimitive.Portal>
   );
