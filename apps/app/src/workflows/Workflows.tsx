@@ -23,8 +23,10 @@ import type { DraftWords } from "./authoring.vibe";
 import type { Machine as AutomationsMachine } from "../../gen/app__workflows__automations.effect.vibe";
 import { useMachine as useAutomations } from "../../gen/app__workflows__automations.react.ts";
 import { Automation, AutomationPower, automationSource } from "./Automation.tsx";
+import { RecapMessages } from "./Recap.tsx";
 import type { AutomationWords } from "./automations.vibe";
 import type { Machine as ClockMachine } from "../../gen/app__workflows__clock.effect.vibe";
+import type { Machine as RecapMachine } from "../../gen/app__workflows__recap.effect.vibe";
 import { useMachine as useClock } from "../../gen/app__workflows__clock.react.ts";
 import { useMachine as useBuilder } from "../../gen/app__workflows__builder.react.ts";
 import { type AlarmLabel, clockAvailable } from "./clock.vibe";
@@ -95,7 +97,7 @@ function detailWhen(row: WorkflowRow): string {
   return Number.isFinite(due) ? fullDate.format(due) : row.line;
 }
 
-type WorkflowsProps = Shown<Resident | Rows | Machine | RunSheet | HistoryWordsPort | WorkflowMachine | DefinitionWords | RunsMachine | ApprovalsMachine | ApprovalWords | BuilderMachine | GenerateMachine | DraftWords | AutomationsMachine | AutomationWords | ClockMachine | AlarmLabel | DigestMachine | DigestWords>;
+type WorkflowsProps = Shown<Resident | Rows | Machine | RunSheet | HistoryWordsPort | WorkflowMachine | DefinitionWords | RunsMachine | ApprovalsMachine | ApprovalWords | BuilderMachine | GenerateMachine | DraftWords | AutomationsMachine | AutomationWords | RecapMachine | ClockMachine | AlarmLabel | DigestMachine | DigestWords>;
 
 /** What the list reads of the automations: whether one is being edited, and whether a prompt's switch may file a change. */
 const selectAutomations = (a: Automations | undefined) => (a === undefined ? undefined : { editing: a.editing, files: canFile(a.change) });
@@ -296,6 +298,7 @@ export function Workflows({ runtime, alpha }: WorkflowsProps) {
             {selected.line !== "" && <p className="my-3.75 leading-chat">{detailWhen(selected)}</p>}
             {selected.summary !== "" && <p className="my-3.75 leading-chat whitespace-pre-wrap break-words">{selected.summary}</p>}
             <Automation runtime={runtime} row={selected} owner={state.owner} />
+            {selected.kind === "Prompt" && <RecapMessages runtime={runtime} row={selected} owner={state.owner} />}
             {selected.kind === "Prompt" && <History runtime={runtime} row={selected} owner={state.owner} />}
           </div>)}
     </Screen>

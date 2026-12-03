@@ -1,4 +1,5 @@
 // spec/app/platform/index.md, "Story: Talk to the resident agent"; spec/app/platform/index.md, "Story: Be told when to try again"; spec/app/platform/feed.md, "Story: Follow what my agent does on my screen"
+import type { ScheduledMessagesReviewOutcome, ScheduledMessagesReviewSelection } from "@elizaos/os-bridges";
 import { type Faked, type UnavailableListener, rejection } from "./phone.ts";
 import { type Route, feed } from "./routes.ts";
 
@@ -27,10 +28,12 @@ export interface PlatformScene {
    * lookup asked.
    */
   readonly network: { seen: string; lat: number; lng: number; accuracy: number; failing: boolean; readonly asked: Array<string | undefined> };
+  /** What the phone's own review of a recap's Phone Messages answers, as the owner chose there, and each recap it was asked to review. */
+  readonly messagesReview: { answer: ScheduledMessagesReviewOutcome["kind"]; readonly asked: ScheduledMessagesReviewSelection[] };
 }
 
 export function platformScene(): PlatformScene {
-  return { listening: new Set(), earlier: new Map(), unreadable: new Set(), dripping: new Set(), hanging: new Set(), unlisted: new Set(), network: { seen: "cafe", lat: 51.5, lng: -0.12, accuracy: 40, failing: false, asked: [] } };
+  return { listening: new Set(), earlier: new Map(), unreadable: new Set(), dripping: new Set(), hanging: new Set(), unlisted: new Set(), network: { seen: "cafe", lat: 51.5, lng: -0.12, accuracy: 40, failing: false, asked: [] }, messagesReview: { answer: "unavailable", asked: [] } };
 }
 
 const digest = "[a-f0-9]{64}";

@@ -1,0 +1,70 @@
+// spec/app/workflows/recap.md, "Story: Let a recap read my Phone Messages"
+import type { ScheduledMessagesReviewOutcome } from "@elizaos/os-bridges"
+import * as Model from "../../gen/app__workflows__recap.effect.vibe"
+import type { Decision, Effect as Out, Event, Outcome } from "../../gen/app__workflows__recap.effect.vibe"
+import * as Automations from "../../gen/app__workflows__automations.effect.vibe"
+import { Agent, ownerAt, registered } from "../platform/index.vibe"
+import { type Job, answer, applying, reacting, together } from "../runtime/index.vibe"
+import { Time } from "../runtime/index.vibe"
+import type { Prompt } from "./api.vibe"
+import { AutomationWords } from "./automations.vibe"
+import { Rows } from "./list.vibe"
+
+const recapProgram = "communications-recap-v1"
+
+const outcomes: Readonly<Record<ScheduledMessagesReviewOutcome["kind"], Outcome>> = {
+  authorized: "Allowed", revoked: "Stopped", stale: "Changed", unavailable: "Unavailable", dismissed: "Dismissed",
+}
+
+/** Whether `prompt` is a recap the phone can review: the phone runs eliza's agent and the saved row is a whole recap. */
+function offered(prompt: Prompt | undefined): boolean {
+  return prompt !== undefined && Model.recapOffered(registered("ElizaAgent"), prompt.program === recapProgram,
+    prompt.triggerType === "cron", prompt.enabled, prompt.deliveryConversationId !== undefined)
+}
+
+type Needs = Agent | AutomationWords | Rows | Automations.Machine
+
+effect function present(id: number, owner: number, row: number, revision: number, decision: Decision, grantExpiresAt: number): Event!!Needs {
+  const changed: Event = { type: "answered", id, answer: "Changed" }
+  const shown = try (try Automations.Machine).get()
+  const prompt = try (try AutomationWords).current(owner, row, shown.list.ticket)
+  const scope = ownerAt() catch () => ""
+  if (!(try (try Rows).sameOwner(scope, owner)) || shown.owner !== owner || shown.row !== row || prompt === undefined
+    || prompt.revision !== revision || !offered(prompt) || prompt.deliveryConversationId === undefined) return changed
+  const { life } = try Agent
+  const reviewed = life.reviewMessages({
+    triggerId: prompt.id, revision, conversationId: prompt.deliveryConversationId,
+    decision: decision === "Allow" ? "authorize" : "revoke", grantExpiresAt,
+  }) catch () => undefined
+  if (reviewed === undefined) return { type: "answered", id, answer: "Unclear" }
+  const answer = outcomes[reviewed.kind]
+  const asked = (answer === "Allowed" && decision !== "Allow") || (answer === "Stopped" && decision !== "Stop") ? "Unclear" : answer
+  return { type: "answered", id, answer: asked }
+}
+
+function carry(fx: Out): Job<Event, Needs, []> {
+  return match (fx) {
+    when { tag: "PresentReview", let id, let owner, let row, let revision, let decision, let grantExpiresAt }: answer("Phone Messages review",
+      present(id, owner, row, revision, decision, grantExpiresAt), { type: "answered", id, answer: "Unclear" });
+  }
+}
+
+/** Ask the phone to review the recap in focus, now. */
+export effect function reviewRecap(decision: Decision): void!!(Model.Machine | Time) {
+  const machine = try Model.Machine
+  const now = try (try Time).now()
+  if (!Model.canAsk(try machine.get(), decision, now)) return
+  try ignore(machine.send({ type: "ask", decision, now }))
+}
+
+const following = applying(Automations.Machine,
+  (state) => ({ owner: state.owner, row: state.row, ticket: state.list.ticket, loaded: state.list.status === "Loaded" && state.present }),
+  effect ({ owner, row, ticket, loaded }: { owner: number; row: number; ticket: number; loaded: boolean }) => {
+    const machine = try Model.Machine
+    if ((try machine.get()).owner !== owner) try ignore(machine.send({ type: "ownerChanged", owner }))
+    const prompt = loaded ? try (try AutomationWords).current(owner, row, ticket) : undefined
+    const shown = { type: "showRow", row, revision: prompt?.revision ?? 0, offered: offered(prompt) } as const
+    if (Model.canShowRow(try machine.get(), shown.row, shown.revision, shown.offered)) try ignore(machine.send(shown))
+  })
+
+export const recap = together(reacting(Model, { carry }), following)

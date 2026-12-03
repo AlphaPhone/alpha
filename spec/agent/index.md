@@ -1046,6 +1046,8 @@ pure val nativeRoutes: List[Route] = List(
   { method: Get, path: nativeControlNext, stream: false },
   { method: Post, path: nativeControlReceipt, stream: false },
   { method: Post, path: nativeControlInterrupt, stream: false },
+  { method: Post, path: nativeMessagesReviewPrepare, stream: false },
+  { method: Post, path: nativeMessagesReview, stream: false },
 )
 pure def nativeRoutesAdmitted(listed: List[Route]): bool =
   listed.length() == nativeRoutes.length() and listed.every(route => nativeRoutes.includes(route))
@@ -1064,6 +1066,28 @@ receipts.
 pure val controlRouteValues: Set[Route] = nativeControlRoutes.foldl(Set(), (routes, route) => routes.union(Set(route)))
 pure def lawControlNativeRoutesAreAbsentFromThePage(controlRoute: Route): bool =
   nativeControlRoutes.includes(controlRoute) implies not(pageRoutes.includes(controlRoute))
+```
+
+### Only the phone's own review of a recap's Phone Messages can prepare or record it
+
+eliza's native review of a scheduled communications recap first asks the
+resident for the exact saved recap and the phone's enrollment, then records
+the owner's approval or revocation. Both requests are signed by the phone's
+native review key, carry at most 4 KiB, and travel only on the native
+channel, so the page can open the review but never answer it.
+
+```quint
+pure val nativeMessagesReview = "/api/host/scheduled-messages-review"
+pure val nativeMessagesReviewPrepare = "/api/host/scheduled-messages-review/prepare"
+pure val nativeMessagesReviewLimit = 4096
+pure val nativeMessagesReviewRoutes: List[Route] = List(
+  { method: Post, path: nativeMessagesReviewPrepare, stream: false },
+  { method: Post, path: nativeMessagesReview, stream: false },
+)
+pure val messagesReviewRouteValues: Set[Route] = nativeMessagesReviewRoutes.foldl(Set(), (routes, route) => routes.union(Set(route)))
+pure def lawMessagesReviewRoutesAreAbsentFromThePage(messagesReviewRoute: Route): bool =
+  nativeMessagesReviewRoutes.includes(messagesReviewRoute) implies
+    (not(pageRoutes.includes(messagesReviewRoute)) and nativeRoutes.includes(messagesReviewRoute))
 ```
 
 ### The page names the query values each gated route can receive
