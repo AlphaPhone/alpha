@@ -2424,7 +2424,7 @@ esac
     const client = async (cwd: string, command: string) => {
       const child = spawn(process.execPath, [path.join(import.meta.dirname, "..", "cli.ts"), "exec", "vsr", "sh", "-c", command], {
         cwd, stdio: ["ignore", "pipe", "pipe"],
-        env: { ...process.env, HOME: laptop, XDG_CONFIG_HOME: "", XDG_CACHE_HOME: "", VIBESTACK_REMOTE: "", PATH: `${path.join(laptop, "bin")}:${process.env.PATH}` },
+        env: { ...process.env, HOME: laptop, XDG_CONFIG_HOME: "", XDG_CACHE_HOME: "", VIBESTACK_REMOTE: "", VIBESTACK_REMOTE_SIDE: "", PATH: `${path.join(laptop, "bin")}:${process.env.PATH}` },
       });
       let out = "", err = "";
       child.stdout.on("data", (chunk: Buffer) => { out += chunk.toString(); });
