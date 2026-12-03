@@ -1,4 +1,4 @@
-// spec/agent/index.md, "Story: Run Alpha's agent on the phone"; spec/app/platform/adoption.md, "The earlier store is brought in only for the account that signed in to the earlier Alpha"; spec/app/settings/preferences.md, "The agent is launched allowed to change Gmail and Calendar exactly as the phone last read or saved, allowed neither once it could not read them, and Alpha says nothing of it before the first answer"
+// spec/agent/index.md, "Story: Run Alpha's agent on the phone"; spec/app/platform/adoption.md, "The earlier store is brought in only for the account that signed in to the earlier Alpha"; spec/app/settings/preferences.md, "The agent is launched allowed to change Gmail and Calendar exactly as the phone last read or saved, allowed neither once it could not read them, and Alpha says nothing of it before the first answer"; spec/app/workflows/recap.md, "Story: Let a recap read my Phone Messages"
 package ai.alphacompute.alphaphone;
 
 import ai.alphacompute.alphaphone.ipc.AlphaPreferencesProvider;
@@ -14,7 +14,9 @@ import ai.eliza.os.agent.AgentCredentials;
 import ai.eliza.os.agent.AgentService;
 import ai.eliza.os.agent.ChannelPolicy.CallerKind;
 import ai.eliza.os.agent.ChannelPolicy.Outcome;
+import ai.eliza.os.agent.ScheduledMessagesTransport;
 import ai.eliza.os.agent.inference.InferenceHost;
+import ai.eliza.plugins.messages.ScheduledMessageReader;
 import ai.eliza.plugins.signin.CredentialReader;
 import ai.eliza.plugins.signin.DeviceCustody;
 import ai.eliza.voice.LocalInferenceHost;
@@ -24,15 +26,21 @@ import android.app.NotificationChannel;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.os.CancellationSignal;
+import android.os.OperationCanceledException;
 import java.io.File;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.function.BooleanSupplier;
 import org.json.JSONException;
 import org.json.JSONObject;
 
@@ -53,6 +61,11 @@ public final class AlphaAgentService extends AgentService {
   private static final Object SHARED_SPEECH_LOCK = new Object();
   private static final ExecutorService MODE_SYNC_EXECUTOR = Executors.newSingleThreadExecutor(task -> {
     Thread thread = new Thread(task, "AlphaLlmModeSync");
+    thread.setDaemon(true);
+    return thread;
+  });
+  private static final ExecutorService MESSAGES_READS = Executors.newSingleThreadExecutor(task -> {
+    Thread thread = new Thread(task, "AlphaScheduledMessages");
     thread.setDaemon(true);
     return thread;
   });
@@ -491,6 +504,33 @@ public final class AlphaAgentService extends AgentService {
 
   /** The consent the owner's Settings last gave, in place of the host file's; none until Settings first read the owner's choice. */
   @Override protected AgentConfig.GoogleConsent googleConsent() { return kept(this); }
+
+  /** The phone's Messages, read for a reviewed recap's window while the resident keeps confirming its grant; an ended read answers nothing. */
+  @Override protected ScheduledMessagesTransport.Reader scheduledMessagesReader() {
+    Context context = getApplicationContext();
+    return (window, current, canceled) -> {
+      CancellationSignal cancel = new CancellationSignal();
+      canceled.thenRun(cancel::cancel);
+      return CompletableFuture.supplyAsync(() -> readMessages(context, window, current, cancel), MESSAGES_READS);
+    };
+  }
+
+  private static ScheduledMessagesTransport.Result readMessages(Context context, ScheduledMessagesTransport.Window window,
+      BooleanSupplier current, CancellationSignal cancel) {
+    ScheduledMessageReader.Result read;
+    try {
+      read = ScheduledMessageReader.read(context, new ScheduledMessageReader.Window(window.startAt(), window.endAt()), current, cancel);
+    } catch (IllegalArgumentException | OperationCanceledException refused) {
+      return ScheduledMessagesTransport.Unavailable.INSTANCE;
+    }
+    if (!(read instanceof ScheduledMessageReader.Snapshot snapshot)) return ScheduledMessagesTransport.Unavailable.INSTANCE;
+    List<ScheduledMessagesTransport.Text> texts = new ArrayList<>(snapshot.texts().size());
+    for (ScheduledMessageReader.Text text : snapshot.texts()) {
+      texts.add(new ScheduledMessagesTransport.Text(ScheduledMessagesTransport.Kind.valueOf(text.kind().name()),
+        ScheduledMessagesTransport.Direction.valueOf(text.direction().name()), text.date(), text.body()));
+    }
+    return new ScheduledMessagesTransport.Read(texts, snapshot.partial());
+  }
 
   /**
    * Keeps {@code consent} for every launch from now on, restarting an agent that runs or is starting with another. Whether it is kept:

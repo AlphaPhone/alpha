@@ -13,11 +13,13 @@ import { Machine as Builder } from "../gen/app__workflows__builder.effect.vibe";
 import { Machine as Runs } from "../gen/app__workflows__runs.effect.vibe";
 import { Machine as Sheet } from "../gen/app__workflows__sheet.effect.vibe";
 import { Machine as Clock } from "../gen/app__workflows__clock.effect.vibe";
+import { Machine as Recap } from "../gen/app__workflows__recap.effect.vibe";
 import { Machine as Approvals } from "../gen/app__workflows__approvals.effect.vibe";
 import { Machine as Toasts } from "../gen/app__notices__toasts.effect.vibe";
 import { Machine as DigestSchedules } from "../gen/app__digests__schedules.effect.vibe";
 import { Machine as Layers } from "../gen/app__shell__layers.effect.vibe";
 import { ownerAt } from "../src/platform/owner.vibe";
+import { Time } from "../src/runtime/index.vibe";
 import { AlarmLabel } from "../src/workflows/clock.vibe";
 import { DraftWords } from "../src/workflows/authoring.vibe";
 import assistant from "../src/assistant/index.tsx";
@@ -245,6 +247,47 @@ describe("Workflows", () => {
     await until(alpha, area, Automations, (state) => state.change.attempt.outcome === "Refused");
     expect(world.workflows.promptEdits).toEqual([{ enabled: false, expectedRevision: 1 }, { enabled: true, expectedRevision: 2 }]);
     expect(world.workflows.prompts.get("desk-check")).toMatchObject({ enabled: false, instructions: "Edited elsewhere", revision: 3 });
+  });
+
+  it('Lets a scheduled recap read Phone Messages only through the phone\'s own review, for 30 days, and stops it (spec/app/workflows/recap.md, "Story: Let a recap read my Phone Messages")', async () => {
+    const world = scene();
+    world.workflows.prompts.set("evening-recap", {
+      id: "evening-recap", displayName: "Evening recap", instructions: "Summarize Slack, Telegram, email and texts", enabled: true, revision: 2,
+      triggerType: "cron", cronExpression: "0 21 * * *", timezone: "UTC", program: "communications-recap-v1", deliveryConversationId: "conversation-1",
+    });
+    world.phone = true;
+    world.platform.messagesReview.answer = "authorized";
+    const { alpha, area } = await onList(world, { complete: true });
+
+    await choose("Desk check");
+    await until(alpha, area, Automations, (state) => state.present && state.list.status === "Loaded");
+    expect(document.querySelector('[aria-label="Phone Messages"]')).toBeNull();
+    await drawn(() => alpha.back());
+    await until(alpha, area, Listing, (state) => state.place.tag === "ListingRows");
+
+    await choose("Evening recap");
+    await until(alpha, area, Recap, (state) => state.offered && state.revision === 2);
+    const clock = () => area.runPromise(Effect.flatMap(Time, (time) => time.latest()));
+    const before = await clock();
+    await press("Allow Phone Messages");
+    await until(alpha, area, Recap, (state) => state.outcome === "Allowed");
+    expect(document.querySelector('[aria-label="Phone Messages"] [role="status"]')?.textContent).toBe("This recap reads Phone Messages for 30 days");
+    const [allowed] = world.platform.messagesReview.asked;
+    expect(allowed).toMatchObject({ triggerId: "evening-recap", revision: 2, conversationId: "conversation-1", decision: "authorize" });
+    expect(allowed?.grantExpiresAt).toBeGreaterThanOrEqual(before + 30 * 86_400_000);
+    expect(allowed?.grantExpiresAt).toBeLessThanOrEqual(await clock() + 30 * 86_400_000);
+
+    world.platform.messagesReview.answer = "revoked";
+    await press("Stop Phone Messages");
+    await until(alpha, area, Recap, (state) => state.outcome === "Stopped");
+    expect(world.platform.messagesReview.asked.at(-1)).toEqual({
+      triggerId: "evening-recap", revision: 2, conversationId: "conversation-1", decision: "revoke", grantExpiresAt: 0,
+    });
+
+    world.platform.messagesReview.answer = "authorized";
+    await press("Stop Phone Messages");
+    await until(alpha, area, Recap, (state) => state.outcome === "Unclear");
+    expect(document.querySelector('[aria-label="Phone Messages"] [role="status"]')?.textContent).toBe("Couldn’t tell whether Phone Messages changed");
   });
 
   it('Keeps the saved schedule while editing prompt instructions (spec/app/workflows/automations.md, "Story: Create or edit an automation on a schedule")', async () => {
