@@ -258,6 +258,33 @@ describe('Slack (spec/app/slack/index.md, "Story: Connect a Slack workspace from
     await until(alpha, alpha.runtime, Shell, (state) => state.trail.at(-1) === "Slack");
   });
 
+  // spec/app/slack/index.md, "A Slack notice opens its conversation in its workspace, and its thread for a reply in one, while the agent holds that workspace; any other opens the list where the drafts wait"
+  it("opens a second workspace's thread from a cold-start notice while the first workspace's list is still loading", async () => {
+    vi.stubEnv("VITE_ALPHA_SURFACE", "monolith");
+    vi.stubEnv("VITE_ALPHA_VIEW", "");
+    const world = { ...scene(), phone: true };
+    const firstList = Promise.withResolvers<void>();
+    onTestFinished(() => firstList.resolve());
+    world.slack.holdConversations = new Map([["T1", firstList.promise]]);
+    world.slack.accounts = [
+      { accountId: "T1", teamId: "T1", teamName: "Acme", userId: "U1", userName: "owner" },
+      { accountId: "T2", teamId: "T2", teamName: "Beta", userId: "U9", userName: "owner" },
+    ];
+    world.slack.conversations.set("T1", [conversation("C1", { name: "design", title: "design" })]);
+    world.slack.conversations.set("T2", [conversation("C2", { name: "shipping", title: "shipping" })]);
+    world.slack.messages.set("T2/C2", [
+      message("1700000006.000100", "Beta thread reply", { threadTs: "1700000005.000100" }),
+      message("1700000005.000100", "Shipping checklist", { replyCount: 1, latestReply: "1700000006.000100" }),
+    ]);
+    tapNotice(world.noticeTaps, "alphaphone://slack/conversations/T2/C2/1700000005.000100");
+    const { alpha } = await open(world, only("home", "view:Slack"));
+    await until(alpha, alpha.runtime, Shell, (state) => state.trail.at(-1) === "Slack");
+    await vi.waitFor(() => expect({ thread: shownText().includes("Beta thread reply"), back: button("Back to channel") !== undefined, waiting: world.noticeTaps.pending }).toEqual({ thread: true, back: true, waiting: undefined }));
+    firstList.resolve();
+    await drawn(() => undefined);
+    expect(shownText()).toContain("Beta thread reply");
+  });
+
   it("connects from the standalone Slack app through its own native callback", async () => {
     vi.stubEnv("VITE_ALPHA_SURFACE", "app");
     vi.stubEnv("VITE_ALPHA_VIEW", "Slack");
