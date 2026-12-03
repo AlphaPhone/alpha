@@ -85,8 +85,9 @@ pure def answers(by: Sender): bool = by == Phone
 
 ### Alpha is light or dark as chosen, and follows the phone when the choice is System
 
-The page starts light, whatever the phone's look, and turns dark only once
-the appearance kept, or the phone under System, says so.
+Before reading its saved appearance, the page starts light. It then draws
+the saved choice, using the phone's look for System. A new choice appears
+right away while Alpha asks the phone to keep it.
 
 ```quint
 pure def shown(s: Preferences): Look =
@@ -268,7 +269,7 @@ pure def leadsToASizeAskingEnds(s: Preferences, later: Preferences): bool = T::b
 pure val fair_giveUpOnSize = "weak"
 ```
 
-### The size is one of the five, or unavailable, and is unavailable while the phone is being asked
+### The size is one of the five, or unavailable, and is unavailable while a read is pending
 
 ```quint
 pure def alwaysTheSizeIsOneOfTheFiveOrUnavailable(s: Preferences): bool =
@@ -656,7 +657,7 @@ pure def start(s: Preferences, at: int, kept: Theme, keptLegible: bool, readable
   { state: read.state, out: sized.out.concat(read.out) }
 ```
 
-### The appearance kept changes only when the phone kept the owner's choice, or when Alpha starts with what it kept
+### The appearance kept changes only when the phone saves the requested choice, or when Alpha starts with what it kept
 
 ```quint
 pure def stepTheKeptAppearanceIsTheOwners(before: Preferences, via: str, after: Preferences): bool =
