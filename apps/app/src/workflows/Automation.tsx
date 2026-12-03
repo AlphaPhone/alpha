@@ -102,7 +102,7 @@ export function AutomationPower({ runtime, row, owner }: AutomationProps & { rea
   const current = snapshot.observed?.owner === owner && snapshot.observed.row === row.number && snapshot.observed.ticket === state.list.ticket
     ? snapshot.observed.prompt
     : undefined;
-  return <Switch checked={state.on} aria-label={`Turn ${row.title} on or off`} disabled={current === undefined || !model.can(toggle)}
+  return <Switch checked={state.on} aria-label={`Turn ${row.title} on or off`} data-consequence="outward" disabled={current === undefined || !model.can(toggle)}
     className="ml-3" onCheckedChange={() => void runtime.runPromiseExit(reviewPromptPower(owner, row.number))} />;
 }
 

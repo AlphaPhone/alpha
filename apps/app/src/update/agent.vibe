@@ -1,0 +1,16 @@
+// spec/agent/index.md, "The launch names Home and every Alpha app but Notes and Browser as a view the agent may show, by the id the phone opens it by"; spec/app/update/index.md, "Check for updates checks at once, unless a check or an install is under way"; spec/app/settings/index.md, "A notice or Ask Alpha may open a section directly, at its top, and Back from it goes to its parent"
+import * as Pages from "../../gen/app__settings.effect.vibe"
+import * as Updates from "../../gen/app__update.effect.vibe"
+import { contained } from "../runtime/index.vibe"
+
+/** The id the launch declares the Alpha updates view by. */
+export const updatesViewId = "updates"
+
+/** Show Settings on General, where the update rows are, and check Alpha's update channel as Check for updates there does, unless a check or an install is under way; whether General shows. */
+export effect function checkFromAgent() {
+  const pages = try Pages.Machine
+  const updates = try Updates.Machine
+  if (Updates.canCheckNow(try updates.get())) try contained(updates.send({ type: "checkNow" }), "checking for updates as Ask Alpha asked")
+  if (!Pages.canOpenSection(try pages.get(), "General")) return false
+  return try contained(pages.send({ type: "openSection", page: "General" }), "showing the update rows Ask Alpha asked for")
+}
