@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<permissions>
+    <privapp-permissions package="ai.alphacompute.notificationassistant">
+        <permission name="android.permission.BIND_NOTIFICATION_ASSISTANT_SERVICE"/>
+        <permission name="android.permission.STATUS_BAR_SERVICE"/>
+    </privapp-permissions>
+</permissions>
