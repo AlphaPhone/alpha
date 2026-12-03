@@ -354,7 +354,7 @@ function General({ runtime, alpha, common }: PageProps) {
       onPhone={onPhone}
       showCarrier={!isIOS()}
       reviewing={reset.state !== undefined && loading(reset.state.review)}
-      onErase={reset.can(erase) ? () => void reset.send(erase) : undefined}
+      onErase={reset.can(erase, "Owner") ? () => void reset.send(erase, From.owner) : undefined}
       said={reset.state && saidNames[reset.state.said]}
       home={facts && roleWords[FactsGen.roleWord(facts, facts.home)]}
       assistant={facts && roleWords[FactsGen.roleWord(facts, facts.assistant)]}
@@ -538,7 +538,7 @@ function Developer({ runtime, common }: PageProps) {
       {...common}
       version={reading(facts, "Versions")}
       exporting={state !== undefined && loading(state.exporting)}
-      onExport={can(startExport) ? () => void send(startExport) : undefined}
+      onExport={can(startExport, "Owner") ? () => void send(startExport, From.owner) : undefined}
     />
   );
 }

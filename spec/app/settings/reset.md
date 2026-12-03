@@ -45,13 +45,25 @@ pure val atValues = Set(0, 4000, 20000)
 pure val nowValues = Set(0, 4000, 20000, 80000)
 ```
 
+### Only the owner asks to erase all data; the phone answers the review, gives it up and starts Alpha again
+
+Nothing the phone sends, and nothing the agent asks, starts the phone's review of erasing all data.
+
+```quint
+type Sender = Owner | Phone
+
+pure def owns(by: Sender): bool = by == Owner
+
+pure def answers(by: Sender): bool = by == Phone
+```
+
 ### Erase all data, on the phone, asks the phone to show its disclosure and check the device credential, one review at a time
 
 ```quint
-pure def canErase(s: Reset, at: int, onPhone: bool): bool =
-  onPhone and not(T::busy(s.review))
+pure def canErase(s: Reset, at: int, onPhone: bool, by: Sender): bool =
+  owns(by) and onPhone and not(T::busy(s.review))
 
-pure def erase(s: Reset, at: int, onPhone: bool): Erasing =
+pure def erase(s: Reset, at: int, onPhone: bool, by: Sender): Erasing =
   val asking = T::ask(s.review, at, reviewLimit)
   { state: { ...s, review: asking, said: Quiet }, out: List(ReviewReset({ review: asking.read.ticket })) }
 ```
@@ -61,18 +73,18 @@ pure def erase(s: Reset, at: int, onPhone: bool): Erasing =
 ```quint
 pure val reviewValues = Set(1, 2)
 
-pure def canReviewed(s: Reset, review: int, reply: Answer): bool = T::canAnswer(s.review, review)
+pure def canReviewed(s: Reset, review: int, reply: Answer, by: Sender): bool = answers(by) and T::canAnswer(s.review, review)
 
-pure def reviewed(s: Reset, review: int, reply: Answer): Reset =
+pure def reviewed(s: Reset, review: int, reply: Answer, by: Sender): Reset =
   { ...s, review: T::answer(s.review, false), said: if (reply == NativeCancelled) Quiet else EraseUnavailable }
 ```
 
 ### A review not answered within a minute is given up, and Alpha says reset is not available right now
 
 ```quint
-pure def canGiveUpOnReview(s: Reset, now: int): bool = T::canGiveUp(s.review, now)
+pure def canGiveUpOnReview(s: Reset, now: int, by: Sender): bool = answers(by) and T::canGiveUp(s.review, now)
 
-pure def giveUpOnReview(s: Reset, now: int): Reset =
+pure def giveUpOnReview(s: Reset, now: int, by: Sender): Reset =
   { ...s, review: T::answer(s.review, false), said: EraseUnavailable }
 ```
 
@@ -87,7 +99,9 @@ pure val fair_giveUpOnReview = "weak"
 ### Alpha starting again retires any review left in flight
 
 ```quint
-pure def launch(s: Reset): Reset = { ...s, review: T::retire(s.review), said: Quiet }
+pure def canLaunch(s: Reset, by: Sender): bool = answers(by)
+
+pure def launch(s: Reset, by: Sender): Reset = { ...s, review: T::retire(s.review), said: Quiet }
 ```
 
 ### The owner can cancel the review

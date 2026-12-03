@@ -9,7 +9,7 @@ import type * as NetworkGen from "../../gen/app__settings__network.ts";
 import { useMachine as useNetwork } from "../../gen/app__settings__network.react.ts";
 import { type Machine as NetworkMachine, Schemas as NetworkSchemas } from "../../gen/app__settings__network.effect.vibe";
 import { useTimed } from "../runtime/ui.tsx";
-import { untimed } from "../runtime/index.vibe";
+import { From, untimed } from "../runtime/index.vibe";
 import type { Time } from "../runtime/index.vibe";
 import { type Found, foundShelf } from "./phone.vibe";
 import type { Common } from "./Settings.tsx";
@@ -58,9 +58,9 @@ export function Network({ runtime, common }: PhoneProps) {
       networks={networks.map((network) => ({ name: network.name, security: securities[network.security] }))}
       joined={joins[state.joined]}
       joining={state.joining.read.status === "Loading"}
-      fits={(network, passphrase) => can(joining(network, passphrase))}
-      onJoin={(network, passphrase) => void send(joining(network, passphrase))}
-      onRescan={can(rescan) ? () => void send(rescan) : undefined}
+      fits={(network, passphrase) => can(joining(network, passphrase), "Owner")}
+      onJoin={(network, passphrase) => void send(joining(network, passphrase), From.owner)}
+      onRescan={can(rescan, "Owner") ? () => void send(rescan, From.owner) : undefined}
     />
   );
 }
@@ -100,10 +100,10 @@ export function Carrier({ runtime, common }: PhoneProps) {
       failed={state.read.read.status === "Failed"}
       smsChoice={CarrierGen.offersSmsChoice(state)}
       copied={state.copied === "CopiedIt" ? "copied" : state.copied === "CopyFailed" ? "failed" : undefined}
-      onShow={can(show) ? () => void send(show) : undefined}
-      onReadEid={can(eid) ? () => void send(eid) : undefined}
-      copyable={(value) => can(copy(value))}
-      onCopy={(value) => void send(copy(value))}
+      onShow={can(show, "Owner") ? () => void send(show, From.owner) : undefined}
+      onReadEid={can(eid, "Owner") ? () => void send(eid, From.owner) : undefined}
+      copyable={(value) => can(copy(value), "Owner")}
+      onCopy={(value) => void send(copy(value), From.owner)}
     />
   );
 }
