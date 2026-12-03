@@ -797,24 +797,25 @@ describe("Settings", () => {
     expect(await asked({ type: "system_text_size", percent: 140 })).toEqual({ kind: "applied", result: { kind: "system_text_size", percent: 130 } });
     expect(document.documentElement.style.fontSize).toBe("130%");
     // spec/app/settings/preferences.md, "The size shown is the one the phone says it applied; when it cannot say, Alpha says so and reads the size again"
-    const persist = Storage.prototype.setItem;
-    const read = Storage.prototype.getItem;
+    const persist = localStorage.setItem.bind(localStorage);
+    const read = localStorage.getItem.bind(localStorage);
     for (const result of ["unchanged", "saved", "unreadable"] as const) {
       const wanted = result === "unreadable" ? 100 : 150;
-      const write = vi.spyOn(Storage.prototype, "setItem");
-      const inspect = vi.spyOn(Storage.prototype, "getItem");
+      const write = vi.spyOn(localStorage, "setItem");
+      const inspect = vi.spyOn(localStorage, "getItem");
       try {
-        write.mockImplementation(function (this: Storage, key, value) {
-          if (key !== "alpha.textScale" || result === "saved") persist.call(this, key, value);
+        write.mockImplementation((key, value) => {
+          if (key !== "alpha.textScale" || result === "saved") persist(key, value);
           if (key === "alpha.textScale") throw new Error("Storage did not confirm the write");
         });
-        inspect.mockImplementation(function (this: Storage, key) {
+        inspect.mockImplementation((key) => {
           if (key === "alpha.textScale" && result === "unreadable") throw new Error("Storage unavailable");
-          return read.call(this, key);
+          return read(key);
         });
         const reply = await asked({ type: "system_text_size", percent: wanted });
         expect(reply).toEqual(result === "saved" ? { kind: "applied", result: { kind: "system_text_size", percent: wanted } } : undefined);
         expect((await alpha.runtime.runPromise(Prefs.Machine.use((prefs) => prefs.get()))).size).toBe({ unchanged: 130, saved: 150, unreadable: 0 }[result]);
+        expect(document.documentElement.style.fontSize).toBe(result === "unchanged" ? "130%" : "150%");
       } finally {
         inspect.mockRestore();
         write.mockRestore();

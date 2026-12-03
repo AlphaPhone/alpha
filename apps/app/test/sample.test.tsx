@@ -161,6 +161,11 @@ describe.each([["a browser", false], ["a phone", true]])("in %s", (_where, phone
     const told = () => document.querySelector("section[aria-label='Text size'] [role=alert]")?.textContent;
 
     // spec/app/sample/size.md, "When Alpha opens, the phone says the size it kept, once, and a size it does not offer counts as none": the opening asks the phone first, and the page has the kept size before its first paint.
+    localStorage.setItem("alpha.textScale", "unreadable");
+    const first = await open(world, withSize);
+    await until(first.alpha, size.runtime(first.alpha), Size.Machine, (s) => s.started && s.percent === 100);
+    expect(button("Text at 130%")).toBeDefined();
+    await first.close();
     localStorage.setItem("alpha.textScale", "130");
     const { alpha } = await open(world, withSize);
     const sizing = size.runtime(alpha);
