@@ -21,7 +21,7 @@ import { hasRoom, servedHere } from "../../gen/app__maps__places.ts";
 import { useMachine as useCanvas } from "../../gen/app__shell__keyboard.react.ts";
 import type { Canvas } from "../../gen/app__shell__keyboard.ts";
 import { Atlas, type AtlasStore, type Coverage, type Seen, type Spot, type Way } from "./atlas.vibe";
-import { degreesOf, normalizeLng, pointIn } from "./geometry.ts";
+import { degreesOf, normalizeLng, openingOf, pointIn } from "./geometry.ts";
 import googleMaps from "./google-maps-attribution.svg";
 import { liftOver } from "./lift.ts";
 import { coverageOf, settled, tile } from "./maps.vibe";
@@ -123,9 +123,6 @@ function lineOf(way: Way): ReadonlyArray<ReturnType<typeof degreesOf>> {
   degreeLines.set(way, line);
   return line;
 }
-
-/** Where the world map first stands: North America, as develop opens it, a little closer on the provider's raster tiles. */
-const openings = { raster: { at: { lat: 45, lng: -98 }, zoom: 2 }, vector: { at: { lat: 45, lng: -98 }, zoom: 2.4 } } as const;
 
 const worldMap: MapStyle = { kind: "vector", url: worldStyle };
 
@@ -300,6 +297,7 @@ function useMapInputs(runtime: MapsRuntime, { state, can, send }: Screen, store:
       : worldMap,
     [basemap, tiles, runtime],
   );
+  const opening = useMemo(() => openingOf(seen.view, style.kind), [seen.view, style.kind]);
   const pins = useMemo(() => pinsOf(store, seen, searching, results, place), [store, seen, searching, results, place]);
   const here = useMemo(() => seen.here === undefined ? undefined : degreesOf(seen.here.at), [seen.here]);
   const following = state !== undefined && followsThePhone(state) && seen.here !== undefined;
@@ -321,7 +319,7 @@ function useMapInputs(runtime: MapsRuntime, { state, can, send }: Screen, store:
       onMenu: (at) => sent({ type: "menuPin", lat: Math.round(at.lat * 1e6), lng: Math.round(normalizeLng(at.lng) * 1e6) }),
     } satisfies Partial<MapViewProps>;
   }, [runtime, can, send]);
-  return { pins, here, following, compass, mapEvents, style, coverage, tiles };
+  return { pins, here, following, compass, mapEvents, style, opening, coverage, tiles };
 }
 
 /**
@@ -339,7 +337,7 @@ export function Maps({ runtime, alpha }: Shown<ScreenMachine | CreditsMachine | 
   const { launcher, visible } = useCanvas(alpha.runtime, canvasOf, shallow).state;
   const { state, can, send } = screen;
   const setTyped = (text: string) => setField({ text, query: state?.query ?? "" });
-  const { pins, here, following, compass, mapEvents, style, coverage, tiles } = useMapInputs(runtime, screen, store, seen);
+  const { pins, here, following, compass, mapEvents, style, opening, coverage, tiles } = useMapInputs(runtime, screen, store, seen);
   if (screen.cause) return <Alert variant="destructive" className="m-4">Couldn't open Maps</Alert>;
   const info = credits.state;
   if (!state || !info) return null;
@@ -446,7 +444,7 @@ export function Maps({ runtime, alpha }: Shown<ScreenMachine | CreditsMachine | 
           zoomControls={false}
           followZoom={followZoom}
           fitPadding={fitPadding}
-          opening={openings[style.kind]}
+          opening={opening}
           compassBottom={now === "Navigating" ? 198 : floatBottom + 60}
           label={spot === undefined ? "Map" : `Map of ${placeName}`}
           surface={state.link.plane}
