@@ -513,8 +513,13 @@ describe("Home on a phone", () => {
       bridge.publishHomeCard("Telegram", { connected: true, unread: 2, mentions: 1, rows: [{ title: "Alex", detail: "See you at 5" }], current: true });
       bridge.publishHomeCard("Slack", { connected: true, unread: 0, mentions: 0, rows: [{ title: "#design", detail: "Quiet" }], current: true });
     });
-    const telegram = button(/^Telegram, 2 unread, 1 mention$/);
+    const telegram = button(/^Telegram, 2 unread, 1 mention/);
     expect(telegram?.textContent).toContain("Alex1 @");
+    expect(telegram && heard(telegram)).toMatch(/Alex.*See you at 5/u);
+    await coverLifted(alpha);
+    const screen = seeScreen(document);
+    expect(screen?.controls.find(({ element }) => element === telegram)?.control.label).toBe("Telegram, 2 unread, 1 mention");
+    expect(JSON.stringify({ controls: screen?.controls.map(({ control }) => control), text: screen?.text })).not.toMatch(/Alex|See you at 5/u);
     expect(Boolean(button(/^Slack, /))).toBe(false);
 
     // spec/app/home/cards.md, "A card opens its app: the agenda Calendar, Messages and Phone their own, mail Inbox, Telegram and Slack their own, the brief and Workflows Workflows; the agenda asks its calendar again if the last read did not succeed"
@@ -690,6 +695,14 @@ describe("Home on a phone", () => {
 
     // spec/app/assistant/context.md, "A turn describes the view in front by its labeled controls and visible text, never a sensitive or withheld view, a secret field, the assistant's own chat or a review card"
     await drawn(() => fromAreas.phone([{ title: "A private caller", detail: "A private call preview" }], 1, 0, "1 missed call"));
+    expect(["Phone", "Messages", "Inbox"].map((app) => {
+      const ownerCard = card(app);
+      return ownerCard && heard(ownerCard);
+    })).toEqual([
+      expect.stringMatching(/1 missed call.*A private caller.*A private call preview/u),
+      expect.stringMatching(/Messages.*Ana.*Lunch at one\?/u),
+      expect.stringMatching(/Inbox.*Bank.*Statement ready/u),
+    ]);
     const screen = seeScreen(document);
     const controls = ["Phone", "Messages", "Inbox"].map((app) => screen?.controls.find(({ element }) => element === card(app)));
     expect(controls.map((target) => target?.control)).toEqual([
