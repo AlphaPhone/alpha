@@ -6,9 +6,9 @@ import fs from "node:fs";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
-import { agentDigest, agentFiles, AGENT_ENTRY } from "./agent.ts";
+import { agentDigest, agentFiles, AGENT_ENTRY, bootstrapDigest } from "./agent.ts";
 import {
-  boxHomeFiles, cacheDir, digest, EXIT_UNAVAILABLE, ensureDir, loadMachine, normalizeOrigin, packRemote, readMarker, readProject, readState, withLocalLock, writeState,
+  boxHomeFiles, cacheDir, digest, EXIT_UNAVAILABLE, ensureDir, loadMachine, normalizeOrigin, packRemote, readMarker, readProject, readState, runLocal, withLocalLock, writeState,
   type MachineConfig, type Worktree,
 } from "./machine.ts";
 import type { JobListing } from "./job.ts";
@@ -56,31 +56,45 @@ function githubToken(origin: string | null): Promise<string | null> {
 // ------------------------------------------------------------- box agent
 
 /** What a box holds, keyed by its name: a boat sandbox keeps its disk across a stop, not its address. */
-interface BoxInstall { agent: string; homeFiles: string }
+interface BoxInstall { bootstrap?: string; agent: string; homeFiles: string }
 
 /** Bootstrap the box (once) and upload this agent and the machine's home files. */
 async function installAgent(box: Box, machine: MachineConfig, force: boolean, files = agentFiles(), agent = agentDigest(files)) {
   const homeFiles = boxHomeFiles(machine);
   const homeDigest = digest(homeFiles.map(([file, bytes]) => file + bytes.toString("utf8")).join("\0"));
+  const bootDigest = digest(`${bootstrapDigest(files)}\0${BOX_NODE}`);
   const known = readState<BoxInstall>("box", digest(box.name));
-  if (!force && known?.agent === agent && known.homeFiles === homeDigest) return;
+  const needsBootstrap = force || (known?.bootstrap !== undefined ? known.bootstrap !== bootDigest : known?.agent !== agent);
+  const needsAgent = force || known?.agent !== agent;
+  const needsHome = force || known?.homeFiles !== homeDigest;
+  if (!needsBootstrap && !needsAgent && !needsHome) return;
   note(`preparing box ${box.name}`);
-  const bootstrap = fs.readFileSync(files.find((file) => path.basename(file) === "bootstrap.sh")!);
-  const boot = await sshRun(box.ssh, shellQuote(["bash", "-s", "--", `v${BOX_NODE}`, os.homedir()]), { input: bootstrap });
-  if (boot.code !== 0) throw new Error(`box bootstrap failed: ${boot.stderr.trim().split("\n").slice(-3).join(" ")}`);
-  const tar = await tarFiles(files.map((file) => [file, path.basename(file)]));
-  const target = `.vibestack/agent/${agent}`;
-  const upload = await sshRun(box.ssh, `mkdir -p ${target} && tar -x -C ${target}`, { input: tar });
-  if (upload.code !== 0) throw new Error(`agent upload failed: ${upload.stderr.trim()}`);
-  if (homeFiles.length) {
-    const home = await tarFiles(homeFiles.map(([file, bytes]) => [bytes, file]));
-    const copied = await sshRun(box.ssh, "umask 077 && tar -x -C ~", { input: home });
-    if (copied.code !== 0) throw new Error(`copying home files failed: ${copied.stderr.trim()}`);
+  if (needsBootstrap) {
+    const bootstrap = fs.readFileSync(files.find((file) => path.basename(file) === "bootstrap.sh")!);
+    const boot = await sshRun(box.ssh, shellQuote(["bash", "-s", "--", `v${BOX_NODE}`, os.homedir()]), { input: bootstrap });
+    if (boot.code !== 0) throw new Error(`box bootstrap failed: ${boot.stderr.trim().split("\n").slice(-3).join(" ")}`);
   }
-  writeState("box", digest(box.name), { agent, homeFiles: homeDigest } satisfies BoxInstall);
+  const uploads: Promise<void>[] = [];
+  if (needsAgent) {
+    uploads.push((async () => {
+      const tar = await tarFiles(files.map((file) => [file, path.basename(file)]));
+      const target = `.vibestack/agent/${agent}`;
+      const upload = await sshRun(box.ssh, `mkdir -p ${target} && tar -xz -C ${target}`, { input: tar });
+      if (upload.code !== 0) throw new Error(`agent upload failed: ${upload.stderr.trim()}`);
+    })());
+  }
+  if (needsHome && homeFiles.length) {
+    uploads.push((async () => {
+      const home = await tarFiles(homeFiles.map(([file, bytes]) => [bytes, file]));
+      const copied = await sshRun(box.ssh, "umask 077 && tar -xz -C ~", { input: home });
+      if (copied.code !== 0) throw new Error(`copying home files failed: ${copied.stderr.trim()}`);
+    })());
+  }
+  await Promise.all(uploads);
+  writeState("box", digest(box.name), { bootstrap: bootDigest, agent, homeFiles: homeDigest } satisfies BoxInstall);
 }
 
-/** A tar stream of [source file or contents, name-in-archive] pairs, built with the system tar. */
+/** A gzipped tar stream of [source file or contents, name-in-archive] pairs, built with the system tar. */
 function tarFiles(entries: readonly (readonly [string | Buffer, string])[]): Promise<Buffer> {
   const staging = fs.mkdtempSync(path.join(os.tmpdir(), "vsr-"));
   for (const [source, name] of entries) {
@@ -89,7 +103,7 @@ function tarFiles(entries: readonly (readonly [string | Buffer, string])[]): Pro
     else fs.writeFileSync(path.join(staging, name), source, { mode: 0o600 });
   }
   return new Promise((resolve, reject) => {
-    execFile("tar", ["-c", "-C", staging, "--no-xattrs", "."], { encoding: "buffer", maxBuffer: 1 << 28, env: { ...process.env, COPYFILE_DISABLE: "1" } }, (error, stdout) => {
+    execFile("tar", ["-cz", "-C", staging, "--no-xattrs", "."], { encoding: "buffer", maxBuffer: 1 << 28, env: { ...process.env, COPYFILE_DISABLE: "1" } }, (error, stdout) => {
       fs.rmSync(staging, { recursive: true, force: true });
       if (error) reject(error);
       else resolve(stdout);
@@ -268,7 +282,7 @@ async function fetchAndApply(boxOf: () => Box, worktree: Worktree, frame: Extrac
  * called. Polling is the floor (fseventsd drops events on a loaded Mac);
  * fs.watch only speeds it up.
  */
-function liveSync(worktree: Worktree, include: readonly string[], linked: () => boolean, queue: (task: () => Promise<void>) => void, onSnapshot: (next: Snapshot) => Promise<void>): () => void {
+function liveSync(worktree: Worktree, include: readonly string[], linked: () => boolean, queue: (task: () => Promise<void>) => void, onSnapshot: (next: Snapshot) => Promise<boolean>): () => void {
   let busy = false;
   let interval = 2000;
   let poller: NodeJS.Timeout | null = null;
@@ -279,10 +293,12 @@ function liveSync(worktree: Worktree, include: readonly string[], linked: () => 
     busy = true;
     queue(async () => {
       const started = performance.now();
+      let changed = false;
       try {
-        await onSnapshot(await snapshot({ worktree: worktree.path, indexFile: indexFileOf(worktree) }, { include, maxFileBytes: MAX_FILE_BYTES }));
+        changed = await onSnapshot(await snapshot({ worktree: worktree.path, indexFile: indexFileOf(worktree) }, { include, maxFileBytes: MAX_FILE_BYTES }));
       } finally {
-        interval = Math.max(2000, 3 * (performance.now() - started));
+        const floor = Math.max(2000, 3 * (performance.now() - started));
+        interval = changed || !watcher ? floor : Math.min(15_000, Math.max(floor, Math.round(interval * 1.5)));
         busy = false;
       }
     });
@@ -292,6 +308,7 @@ function liveSync(worktree: Worktree, include: readonly string[], linked: () => 
   try {
     watcher = fs.watch(worktree.path, { recursive: true }, (_event, file) => {
       if (/(?:^|\/)(?:\.git|node_modules|\.turbo|\.cache)(?:\/|$)/.test(String(file ?? ""))) return;
+      interval = 2000;
       if (debounce) clearTimeout(debounce);
       debounce = setTimeout(() => { debounce = null; tick(); }, 200);
     });
@@ -319,8 +336,10 @@ interface Session {
   readonly input: Input | null;
 }
 
-/** Piped stdin, read once for the whole run so a retried attempt still gets all of it. */
-interface Input { readonly chunks: Buffer[]; ended: boolean; sink: ((frame: ToBox) => void) | null }
+/** Piped stdin, read once for the whole run so a retried attempt still gets all of it; discarded once the box accepts the run. */
+interface Input { readonly chunks: Buffer[]; bufferedBytes: number; overflowed: boolean; accepted: boolean; ended: boolean; sink: ((frame: ToBox) => void) | null }
+const MAX_PRE_WELCOME_STDIN_BYTES = 8 * 1024 * 1024;
+const STDIN_OVERFLOW = "piped stdin exceeded 8 MiB before the box agent started; retry after the agent is installed";
 
 /** How one ssh link ended. */
 interface LinkEnd { readonly code: number; readonly stderr: string; readonly gone: Extract<Link, { t: "gone" }>["why"] | null; readonly taken: boolean; readonly sawLine: boolean }
@@ -473,11 +492,22 @@ async function attempt({ worktree, agent, box: firstBox, needs, argv, target, ke
           writeLink(encode({ t: "ack", n: seen }));
           ping = setInterval(() => { acked = seen; writeLink(encode({ t: "ack", n: seen })); }, PING_MS);
           if (welcomed) { note("reconnected; the command kept running on the box"); queue(() => forwards.reopen(box)); }
+          else if (input) {
+            input.accepted = true;
+            input.chunks.length = 0;
+            input.bufferedBytes = 0;
+          }
           welcomed = true;
           outage = null;
           reconnects = 0;
           return;
       }
+    }, {
+      onOverflow: () => {
+        ending.fatal = "remote frame exceeded 16 MiB limit";
+        bye();
+        ssh.kill();
+      },
     }));
     ssh.stderr.on("data", (chunk: Buffer) => { stderr += chunk.toString(); });
     ssh.on("close", (code) => {
@@ -528,20 +558,24 @@ async function attempt({ worktree, agent, box: firstBox, needs, argv, target, ke
   const heartbeat = setInterval(() => { void keepAlive(box).catch(() => undefined); }, 60_000);
 
   const stopSync = needs.watch ? liveSync(worktree, needs.include, () => link !== null, queue, async (next) => {
-    if (next.tree === lastTree) return;
+    if (next.tree === lastTree) return false;
     debug(`live push ${next.commit.slice(0, 8)}`);
     toBox({ t: "pushed", state: next.commit, ref: await push(box, worktree, next.commit) });
     lastTree = next.tree;
+    return true;
   }) : () => undefined;
 
-  if (start) toBox({ t: "start", run: start.start });
-  if (input) {
-    for (const chunk of input.chunks) toBox({ t: "stdin", data: chunk.toString("base64") });
-    if (input.ended) toBox({ t: "stdin-end" });
-    input.sink = toBox;
+  let outcome: Attempt | null = input?.overflowed ? { kind: "unreachable", detail: STDIN_OVERFLOW } : null;
+  if (!outcome) {
+    if (start) toBox({ t: "start", run: start.start });
+    if (input) {
+      for (const chunk of input.chunks) toBox({ t: "stdin", data: chunk.toString("base64") });
+      if (input.ended) toBox({ t: "stdin-end" });
+      input.sink = toBox;
+      if (!input.ended) process.stdin.resume();
+    }
   }
-  let outcome: Attempt | null = null;
-  for (;;) {
+  while (!outcome) {
     const end = interrupted ? null : await Promise.race([connect(), whenInterrupted.then(() => null)]);
     // With the run's end here, its exit code is this command's, whoever attaches or signals meanwhile.
     if (over() && (interrupted || end?.gone || end?.taken || leaving === "detach" || (byeSent && end?.code === 0))) break;
@@ -577,19 +611,19 @@ async function attempt({ worktree, agent, box: firstBox, needs, argv, target, ke
       forwards.box = box;
     }
   }
-  if (input) input.sink = null;
-
+  if (input) {
+    input.sink = null;
+    if (!input.accepted && !input.ended && input.bufferedBytes >= MAX_PRE_WELCOME_STDIN_BYTES) process.stdin.pause();
+  }
   stopSync();
-  process.off("SIGINT", sigint);
-  process.off("SIGTERM", sigterm);
-  process.off("SIGHUP", sigterm);
+  for (const [sig, fn] of [["SIGINT", sigint], ["SIGTERM", sigterm], ["SIGHUP", sigterm]] as const) process.off(sig, fn);
   await work;
   clearInterval(heartbeat);
   await forwards.closeAll();
   if (outcome) return outcome;
   const { record, fatal, setUp } = ending;
   if (record) {
-    appendRun(record, box, worktree);
+    await appendRun(record, box, worktree);
     explain(record);
     return { kind: "done", code: record.exitCode, setUp };
   }
@@ -599,17 +633,20 @@ async function attempt({ worktree, agent, box: firstBox, needs, argv, target, ke
 
 const MAX_LOCAL_RUNS_LOG_BYTES = 5 * 1024 * 1024;
 const KEEP_LOCAL_RUNS_LOG_LINES = 5000;
-function appendRun(record: RunRecord, box: Box, worktree: Worktree) {
+async function appendRun(record: RunRecord, box: Box, worktree: Worktree) {
   const file = path.join(ensureDir(cacheDir()), "runs.jsonl");
   const line = JSON.stringify({ ...record, box: box.name, repo: worktree.repoKey }) + "\n";
   fs.appendFileSync(file, line);
   try {
     if (fs.statSync(file).size <= MAX_LOCAL_RUNS_LOG_BYTES) return;
-    const lines = fs.readFileSync(file, "utf8").trimEnd().split("\n");
-    const kept = lines.slice(-KEEP_LOCAL_RUNS_LOG_LINES).join("\n") + "\n";
-    const tmp = `${file}.${process.pid}.tmp`;
-    fs.writeFileSync(tmp, kept);
-    fs.renameSync(tmp, file);
+    await withLocalLock("runs-log", () => {
+      if (fs.statSync(file).size <= MAX_LOCAL_RUNS_LOG_BYTES) return;
+      const lines = fs.readFileSync(file, "utf8").trimEnd().split("\n");
+      const kept = lines.slice(-KEEP_LOCAL_RUNS_LOG_LINES).join("\n") + "\n";
+      const tmp = `${file}.${process.pid}.${Math.random().toString(36).slice(2, 8)}.tmp`;
+      fs.writeFileSync(tmp, kept);
+      fs.renameSync(tmp, file);
+    });
   } catch { /* best-effort rotation */ }
 }
 
@@ -727,9 +764,27 @@ export async function runRemote(inv: Invocation): Promise<number> {
   debug("agent ready");
   const token = seeded ? null : await githubToken(inv.worktree.origin ? normalizeOrigin(inv.worktree.origin)?.https ?? null : null);
   // stdin: piped input reaches the command; a terminal's stays here.
-  const input: Input | null = process.stdin.isTTY ? null : { chunks: [], ended: false, sink: null };
+  const input: Input | null = process.stdin.isTTY ? null : { chunks: [], bufferedBytes: 0, overflowed: false, accepted: false, ended: false, sink: null };
   if (input) {
-    process.stdin.on("data", (chunk: Buffer) => { input.chunks.push(chunk); input.sink?.({ t: "stdin", data: chunk.toString("base64") }); });
+    process.stdin.on("data", (chunk: Buffer) => {
+      if (input.sink) {
+        if (!input.accepted && !input.overflowed) {
+          if (input.bufferedBytes + chunk.length <= MAX_PRE_WELCOME_STDIN_BYTES) {
+            input.chunks.push(chunk);
+            input.bufferedBytes += chunk.length;
+          } else {
+            input.overflowed = true;
+            input.chunks.length = 0;
+            input.bufferedBytes = 0;
+          }
+        }
+        input.sink({ t: "stdin", data: chunk.toString("base64") });
+      } else if (!input.overflowed) {
+        input.chunks.push(chunk);
+        input.bufferedBytes += chunk.length;
+        if (input.bufferedBytes >= MAX_PRE_WELCOME_STDIN_BYTES) process.stdin.pause();
+      }
+    });
     process.stdin.once("end", () => { input.ended = true; input.sink?.({ t: "stdin-end" }); });
   }
   const env = runEnv(inv.env, needs);
@@ -753,6 +808,7 @@ export async function runRemote(inv: Invocation): Promise<number> {
       }
       if (result.kind === "unreachable") return unavailable(inv, result.detail);
       if (result.kind !== "no-agent") return leave(result);
+      if (input?.overflowed && !input.accepted) return unavailable(inv, STDIN_OVERFLOW);
       await installAgent(box, machine, true, files, agent).catch((error: unknown) => note((error as Error).message));
     }
     return unavailable(inv, "the box agent did not start");
@@ -831,35 +887,4 @@ async function unavailable(inv: Invocation, why: string): Promise<number> {
   note(`no box available: ${why}`);
   note("wait a minute and retry once; `vibestack-remote doctor` says what is wrong if it fails again");
   return EXIT_UNAVAILABLE;
-}
-
-/** The real binary for a shimmed tool: the next one on PATH after the shim's directory. */
-export function realBinary(tool: string): string | null {
-  const shimDir = process.env.VIBESTACK_SHIM_DIR;
-  for (const dir of (process.env.PATH ?? "").split(path.delimiter)) {
-    if (!dir || (shimDir && path.resolve(dir) === path.resolve(shimDir))) continue;
-    const candidate = path.join(dir, tool);
-    try {
-      fs.accessSync(candidate, fs.constants.X_OK);
-      if (shimDir && fs.realpathSync(candidate).startsWith(fs.realpathSync(shimDir))) continue;
-      return candidate;
-    } catch { /* not here */ }
-  }
-  return null;
-}
-
-export function runLocal(argv: readonly string[], cwd: string): Promise<number> {
-  const binary = realBinary(argv[0]!) ?? argv[0]!;
-  return new Promise((resolve) => {
-    const child = spawn(binary, argv.slice(1), { cwd, stdio: "inherit", env: { ...process.env, VIBESTACK_REMOTE: "off" } });
-    const relay = (signal: NodeJS.Signals) => () => child.kill(signal);
-    const handlers = (["SIGINT", "SIGTERM", "SIGHUP"] as const).map((signal) => [signal, relay(signal)] as const);
-    for (const [signal, handler] of handlers) process.on(signal, handler);
-    const done = (code: number) => {
-      for (const [signal, handler] of handlers) process.off(signal, handler);
-      resolve(code);
-    };
-    child.on("error", (error) => { process.stderr.write(`${error.message}\n`); done(127); });
-    child.on("close", (code, signal) => done(code ?? 128 + (signal ? os.constants.signals[signal] : 0)));
-  });
 }
