@@ -1010,10 +1010,17 @@ from the phone's durable removal evidence. In either phase the resident
 requires its current reserved receipt with no saved references. The Notes
 service clears the receipt only after receiving its proof in that request.
 The page can read pending receipts. It cannot complete them.
+Android also uses the native channel to prepare and confirm a Phone Messages
+review for an exact scheduled recap. The resident verifies the two native
+proofs. The page receives neither route, and the native routes accept
+buffered POST requests with at most 4096 bytes.
 
 ```quint
 pure val nativeNotesCleanup = "/api/alpha-runtime/notes-recording-cleanup"
 pure val nativeNotesCleanupLimit = 2048
+pure val nativeMessagesReview = "/api/host/scheduled-messages-review"
+pure val nativeMessagesReviewPrepare = "/api/host/scheduled-messages-review/prepare"
+pure val nativeMessagesReviewLimit = 4096
 pure val nativeControlObserve = "/api/alpha-control/observe"
 pure val nativeControlNext = "/api/alpha-control/next"
 pure val nativeControlReceipt = "/api/alpha-control/receipt"
@@ -1040,6 +1047,8 @@ pure val nativeRoutes: List[Route] = List(
   { method: Get, path: nativeControlNext, stream: false },
   { method: Post, path: nativeControlReceipt, stream: false },
   { method: Post, path: nativeControlInterrupt, stream: false },
+  { method: Post, path: nativeMessagesReviewPrepare, stream: false },
+  { method: Post, path: nativeMessagesReview, stream: false },
 )
 pure def nativeRoutesAdmitted(listed: List[Route]): bool =
   listed.length() == nativeRoutes.length() and listed.every(route => nativeRoutes.includes(route))
