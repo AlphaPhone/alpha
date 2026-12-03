@@ -22,7 +22,8 @@ import { useMachine as useReply } from "../../gen/app__assistant__reply.react.ts
 import { Machine as ShellMachine, showing } from "../../gen/app__shell.effect.vibe";
 import { useMachine as useShell } from "../../gen/app__shell.react.ts";
 import { shownInAskAlpha } from "../../gen/app__calendar__agent.ts";
-import { AskedRequest, asked, boundIn, filedBy } from "../calendar/asked.ts";
+import { AskedRequest, boundIn, filedBy } from "../calendar/asked.ts";
+import { CalendarReviews } from "../calendar/reviews.vibe";
 import { displayNumber } from "../comms/index.vibe";
 import { handToMaps } from "../maps/handoff.ts";
 import { cardPlaceShown, mapsCardDirections, openMapsDirections } from "./maps-context.vibe";
@@ -294,7 +295,8 @@ export const LiveTranscript = memo(function LiveTranscript({ runtime, messageAct
   const replyWords = useMemo(() => replyBlocks(reply, true).words, [reply]);
   const [talking, shown] = [conversation.state, chats.state];
   const replying = talking === undefined || inFlight(talking.turn);
-  const calendar = useStore(asked);
+  const filings = useMemo(() => runtime.runSync(CalendarReviews).asked, [runtime]);
+  const calendar = useStore(filings);
   const holdMessage = useCallback((held: () => void) => {
     const fiber = runtime.runFork(holdMessagePress(held));
     return () => fiber.interruptUnsafe();
