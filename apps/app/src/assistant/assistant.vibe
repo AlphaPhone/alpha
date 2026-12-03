@@ -702,19 +702,13 @@ effect function settleSpoken(board: Board, seat: DraftSeat, selected: number, re
     && now.chosen === selected && now.around === 0 && now.page.ticket === page)
 }
 
-const readOnlyWorkflowOps = new Set(["list", "search", "get", "executions", "revisions", "eval_samples"])
-
 function mutatedWorkflows(actionResults: ReadonlyArray<Ran>): boolean {
   return actionResults.some(({ action, data }) => {
     if (action !== "WORKFLOW" && action !== "OWNER_ROUTINES" && action !== "OWNER_REMINDERS") return false
     if (typeof data !== "object" || data === null) return false
     const record = data as Record<string, unknown>
     if (record.code !== undefined || record.outcome !== undefined || record.failedResult !== undefined || record.untold === true) return false
-    if (typeof record.op === "string" && readOnlyWorkflowOps.has(record.op)) return false
-    if (action === "WORKFLOW") {
-      if (Array.isArray(record.workflows) || Array.isArray(record.executions) || Array.isArray(record.revisions) || record.suite !== undefined) return false
-      return record.workflow !== undefined || record.receipt !== undefined || record.execution !== undefined || record.automation !== undefined
-    }
+    if (action === "WORKFLOW") return record.mutationApplied === true
     if (action === "OWNER_ROUTINES") {
       return !Array.isArray(record.routines) && typeof record.routineId === "string" && record.routineId !== ""
     }
