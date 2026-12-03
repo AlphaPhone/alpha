@@ -44,6 +44,8 @@ function containsPhrase(heard: ReadonlyArray<string>, said: ReadonlyArray<string
     if (match) return true
   }
   return false
+}
+
 /** Whether the edit distance between `a` and `b` is at most `max`. @throws {never} */
 function editDistanceWithin(a: string, b: string, max: number): boolean {
   if (Math.abs(a.length - b.length) > max) return false
