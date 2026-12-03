@@ -195,7 +195,7 @@ function valueOf(element: Element, role: Role): string | undefined {
 }
 
 function disabledOf(element: Element): boolean {
-  return element.matches(":disabled") || element.getAttribute("aria-disabled") === "true" || element.closest("[aria-disabled='true']") !== null;
+  return element.matches(":disabled") || element.getAttribute("aria-disabled") === "true" || element.closest("[aria-disabled='true'],[inert]") !== null;
 }
 
 function consequenceOf(element: Element, role: Role, label: string): ScreenControl["consequence"] {
