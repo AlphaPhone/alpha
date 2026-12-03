@@ -233,9 +233,11 @@ is `CLOCK_TIMER`'s `pause_all`; only a request to delete, remove or clear
 them all is `delete_all`, which deletes every alarm, as `cancel_all`
 cancels every timer, each answering with what it changed. A new alarm repeats on the days the model
 names, each by its name or together as weekdays, weekends or daily, and its
-answer names those days and when the alarm next rings, so an alarm asked for
-today at a time already past is told as tomorrow's. A new alarm and a new
-timer are made at once with no review, and each tells the model to show its
+answer names those days and when the alarm next rings. For an enabled
+one-time alarm, Clock's confirmation gives the scheduled time and says
+today or tomorrow on the phone's clock. Ask Alpha shows that confirmation
+in Clock's words. A new alarm and a new timer are made at once with no
+review, and each tells the model to show its
 Clock view beside it. The Clock action and its context use the turn's observed
 time zone, or its voice time zone, ahead of the agent's launch time zone.
 `REMINDERS_MANAGE` reads a new reminder's day as a
@@ -413,6 +415,22 @@ in the Reminders app's Today smart view.
 
 ```quint
 pure def reminderDueToday(dueDate: str, today: str): bool = dueDate != "" and dueDate == today
+```
+
+### A timed reminder uses the single clock time the owner said
+
+When creating a timed reminder, Alpha uses the owner's words if eliza can
+read one exact starting clock time from them, even if the model sent a
+different minute. A range, several clock times, a clock time in the title or
+an explicit time zone leave timing to the model's call.
+
+```quint
+type ReminderClock = NoReminderClock | ExactReminderClock({ hour: int, minute: int })
+pure def statedReminderMinute(proposed: int, clock: ReminderClock): int =
+  match clock {
+    | NoReminderClock => proposed
+    | ExactReminderClock(t) => t.hour * 60 + t.minute
+  }
 ```
 
 ### A repeating reminder completed in chat moves to the date the phone would move it to
