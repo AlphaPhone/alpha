@@ -269,7 +269,10 @@ project's `pnpm cli device`:
   the machine's state is the new layer's.
 - `--https` serves it with a self-signed certificate, for what a phone's
   browser allows only on a secure page; `--ios` and `--android` refuse it,
-  since `localhost` is already secure.
+  since `localhost` is already secure. Android Chrome opens it from its
+  warning; Safari in the iOS Simulator shows an internal error until the
+  Simulator trusts the certificate:
+  `xcrun simctl keychain booted add-root-cert .cache/device-tls/cert.pem`.
 - For Capacitor apps, use a **Dev Shell APK/IPA** in local dev: hash native
   inputs (`android/`/`ios/`, manifests, native deps) and rebuild native binaries
   only when those change; point debug-only `server.url` at

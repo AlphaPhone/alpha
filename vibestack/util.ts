@@ -1009,7 +1009,7 @@ export function packageCode(root: string): string[] {
   return packageFiles(root, (file) => /\.(?:[cm]?[jt]sx?|vibex?)$/.test(file) && !SIDECAR.test(file) && !ignored.has(file), { enters: (dir) => !ignored.has(`${dir}/`) });
 }
 
-function findGitTopLevel(root: string): string | undefined {
+export function findGitTopLevel(root: string): string | undefined {
   let dir: string;
   try { dir = fs.realpathSync(path.resolve(root)); } catch { dir = path.resolve(root); }
   for (;;) {
