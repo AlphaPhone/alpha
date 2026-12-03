@@ -1,7 +1,6 @@
 from pathlib import Path
 import json
 import os
-import re
 import subprocess
 import sys
 import tempfile
@@ -133,6 +132,9 @@ class ControlBridgePlanTest(unittest.TestCase):
             'android.permission.READ_FRAME_BUFFER',
             'android.permission.ACCESS_SURFACE_FLINGER',
             'android.permission.WRITE_SECURE_SETTINGS',
+            'android.permission.ADD_TRUSTED_DISPLAY',
+            'android.permission.CAPTURE_VIDEO_OUTPUT',
+            'android.permission.START_ACTIVITIES_FROM_BACKGROUND',
         })
         self.assertNotIn('android.permission.INTERNET', perms)
 
@@ -144,6 +146,9 @@ class ControlBridgePlanTest(unittest.TestCase):
         self.assertEqual(granted, {
             'android.permission.READ_FRAME_BUFFER',
             'android.permission.WRITE_SECURE_SETTINGS',
+            'android.permission.ADD_TRUSTED_DISPLAY',
+            'android.permission.CAPTURE_VIDEO_OUTPUT',
+            'android.permission.START_ACTIVITIES_FROM_BACKGROUND',
         })
 
         te = (ROOT / 'sepolicy' / 'alpha_control_bridge.te').read_text()
@@ -151,7 +156,15 @@ class ControlBridgePlanTest(unittest.TestCase):
         self.assertIn('app_domain(alpha_control_bridge)', te)
         self.assertNotIn('net_domain(', te)
         self.assertIn('neverallow alpha_control_bridge self:{ tcp_socket udp_socket rawip_socket icmp_socket packet_socket }', te)
-        for svc in ['window_service', 'input_service', 'surfaceflinger_service', 'accessibility_service', 'settings_service']:
+        for svc in [
+            'window_service',
+            'input_service',
+            'surfaceflinger_service',
+            'accessibility_service',
+            'settings_service',
+            'display_service',
+            'activity_task_service',
+        ]:
             self.assertIn(svc, te)
 
         seapp = (ROOT / 'sepolicy' / 'seapp_contexts').read_text().strip()
@@ -159,6 +172,22 @@ class ControlBridgePlanTest(unittest.TestCase):
         self.assertIn('name=ai.alphacompute.controlbridge', seapp)
         self.assertIn('isPrivApp=true', seapp)
         self.assertIn('domain=alpha_control_bridge', seapp)
+
+        aosp_aidl = (ROOT / 'aidl/ai/alphacompute/control/IAlphaControlBridge.aidl').read_text()
+        android_aidl = (
+            ROOT.parent.parent
+            / 'android/alpha-control/src/main/aidl/ai/alphacompute/control/IAlphaControlBridge.aidl'
+        ).read_text()
+        self.assertEqual(aosp_aidl, android_aidl, 'AOSP and alpha-control AIDL files must match')
+        for symbol in [
+            'createVirtualDisplay',
+            'releaseVirtualDisplay',
+            'launchPackageOnDisplay',
+            'listVirtualDisplays',
+            'injectKeyEventOnDisplay',
+            'injectMotionEventOnDisplay',
+        ]:
+            self.assertIn(symbol, aosp_aidl)
 
         service_src = (ROOT / 'src/ai/alphacompute/control/AlphaControlBridgeService.java').read_text()
         self.assertIn('static final boolean CAPTURE_SECURE_LAYERS = false;', service_src)
@@ -208,8 +237,13 @@ class ControlBridgePlanTest(unittest.TestCase):
             harness.write_text(f'''
 package ai.alphacompute.control;
 
+import android.hardware.display.DisplayManager;
+import android.view.Display;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
+import java.util.Arrays;
+import java.util.List;
+import java.util.Set;
 
 public final class BridgePolicyTest {{
     private static void check(boolean condition, String label) {{
@@ -227,7 +261,7 @@ public final class BridgePolicyTest {{
     }}
 
     public static void main(String[] args) {{
-        check(AlphaControlBridgeService.PROTOCOL_VERSION == 1, "protocol version");
+        check(AlphaControlBridgeService.PROTOCOL_VERSION == 2, "protocol version v2");
         check(!AlphaControlBridgeService.CAPTURE_SECURE_LAYERS, "secure layers hardcoded false");
         check("{expected_signer}".equals(toHex(AlphaControlBridgeService.ALPHA_SIGNER_SHA256)),
                 "signer digest matches release-signer.json");
@@ -280,6 +314,50 @@ public final class BridgePolicyTest {{
         check(AlphaControlBridgeService.clampMaxWidth(4096) == 1440, "clamps max width");
         check(AlphaControlBridgeService.clampJpegQuality(10) == 40, "clamps min quality");
         check(AlphaControlBridgeService.clampJpegQuality(100) == 85, "clamps max quality");
+
+        int vdFlags = AlphaControlBridgeService.virtualDisplayFlags();
+        check((vdFlags & DisplayManager.VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY) != 0, "vd own content only");
+        check((vdFlags & AlphaControlBridgeService.VIRTUAL_DISPLAY_FLAG_TRUSTED) != 0, "vd trusted flag");
+        check((vdFlags & AlphaControlBridgeService.VIRTUAL_DISPLAY_FLAG_SUPPORTS_TOUCH) != 0, "vd supports touch");
+        check((vdFlags & DisplayManager.VIRTUAL_DISPLAY_FLAG_SECURE) == 0, "vd must never set SECURE flag");
+        check((vdFlags & DisplayManager.VIRTUAL_DISPLAY_FLAG_PUBLIC) == 0, "vd must never be PUBLIC");
+
+        check(AlphaControlBridgeService.isTargetDisplayAllowed(Display.DEFAULT_DISPLAY, Set.of()),
+                "allows default display");
+        check(AlphaControlBridgeService.isTargetDisplayAllowed(7, Set.of(7, 9)),
+                "allows owned virtual display");
+        check(!AlphaControlBridgeService.isTargetDisplayAllowed(8, Set.of(7, 9)),
+                "rejects unowned virtual display");
+        check(!AlphaControlBridgeService.isTargetDisplayAllowed(-1, Set.of(7)),
+                "rejects negative displayId");
+
+        check(Arrays.equals(
+                AlphaControlBridgeService.sortedDisplayIds(List.of(12, 3, 7)),
+                new int[] {{ 3, 7, 12 }}),
+                "sorts owned virtual display ids");
+
+        check(AlphaControlBridgeService.isValidVirtualDisplayName("phone-use_1"), "accepts slug name");
+        check(!AlphaControlBridgeService.isValidVirtualDisplayName(""), "rejects empty name");
+        check(!AlphaControlBridgeService.isValidVirtualDisplayName("../bad"), "rejects path-like name");
+
+        check(AlphaControlBridgeService.isValidVirtualDisplayGeometry(1080, 2400, 420), "accepts phone geometry");
+        check(!AlphaControlBridgeService.isValidVirtualDisplayGeometry(200, 2400, 420), "rejects tiny width");
+        check(!AlphaControlBridgeService.isValidVirtualDisplayGeometry(1080, 4000, 420), "rejects huge height");
+        check(!AlphaControlBridgeService.isValidVirtualDisplayGeometry(1080, 2400, 50), "rejects tiny dpi");
+
+        check(AlphaControlBridgeService.isBlockedLaunchTarget("com.android.settings", null),
+                "blocks launching Settings on virtual display");
+        check(AlphaControlBridgeService.isBlockedLaunchTarget("com.android.permissioncontroller", null),
+                "blocks launching PermissionController on virtual display");
+        check(AlphaControlBridgeService.isBlockedLaunchTarget("ai.alphacompute.alphaphone", null),
+                "blocks launching Alpha approval host");
+        check(AlphaControlBridgeService.isBlockedLaunchTarget("com.android.vending", "BillingActivity"),
+                "blocks Play billing activity");
+        check(!AlphaControlBridgeService.isBlockedLaunchTarget("org.mozilla.firefox", "org.mozilla.fenix.HomeActivity"),
+                "allows normal app launch");
+        check(AlphaControlBridgeService.isValidActivityClassName(".HomeActivity"), "allows relative activity");
+        check(!AlphaControlBridgeService.isValidActivityClassName("bad activity!"), "rejects malformed activity");
+
         System.out.println("PASS control-bridge compile and policy tests");
     }}
 }}
