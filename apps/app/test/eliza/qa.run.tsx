@@ -196,21 +196,6 @@ async function startOn(alpha: Alpha, startView: string, openMail?: string): Prom
 /** Whether the owner can reach `element`: not hidden and not inert, as the copy under the pill is, though a dialog may keep it from assistive technology. */
 const reachable = (element: Element) => element.closest("[inert], [hidden]") === null;
 
-/** Open the row of the view in front whose name holds `words`, as the owner's tap does, once the view draws it; answer what could not be done. */
-async function openRow(words: string): Promise<string[]> {
-  const row = () => [...document.querySelectorAll<HTMLButtonElement>("button")].find((found) => reachable(found) && !found.disabled && named(found).includes(words));
-  const found = await vi.waitFor(async () => {
-    await drawn(() => undefined);
-    const one = row();
-    if (one === undefined) throw new Error(`no row reads "${words}"`);
-    return one;
-  }, { timeout: 30_000, interval: 250 }).catch(() => undefined);
-  if (found === undefined) return [`no row of the start view read "${words}" within 30 s`];
-  await drawn(() => found.click());
-  await pause(1_500);
-  return [];
-}
-
 /** The composer's field the owner can type in. */
 const composerField = () => [...document.querySelectorAll<HTMLTextAreaElement>("textarea[data-alpha-composer]")].find(reachable);
 
