@@ -43,6 +43,7 @@ effect function inFront(onlyWhileShown?: true): State!DeviceNavigationFailure!Ne
   const arrived = Stream.runHead(Stream.filter(Stream.concat(Stream.fromEffect(screen.get()), screen.changes), ready))
   const gaveUp = Effect.as(time.until((try time.now()) + patienceMs), Option.none<State>())
   const seen = try Effect.raceFirst(arrived, gaveUp)
+  if (onlyWhileShown && !showing(try shell.get(), "Maps")) throw unavailable("Maps is no longer shown on the phone.")
   if (Option.isSome(seen)) return seen.value
   throw unavailable(whyNot(try screen.get()))
 }

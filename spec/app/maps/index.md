@@ -1806,7 +1806,9 @@ then asked from the phone's own fix. During a typed turn with Maps already
 on screen, the agent's requests reach it over eliza's Maps relay. A typed
 or spoken reply that returns a directions handoff opens Maps under the
 reply's view request and prepares its route. A directions card opens the
-same route when tapped. The phone waits up to
+same route when tapped. From the Android system overlay, the signed app
+intent carries the selected place and travel mode into standalone Maps,
+which acknowledges only when it has accepted the request. The phone waits up to
 fifteen seconds for a provider to work and reports where the screen
 stands. With location not allowed, it shows the destination and waits for
 a starting point. Only the owner's Start begins guidance.

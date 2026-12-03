@@ -19,7 +19,7 @@ import { checkFromAgent, updatesViewId } from "../update/agent.vibe"
 import { agentNewReminder, agentReminderLists } from "../reminders/agent.vibe"
 import { contained, started, together } from "../runtime/index.vibe"
 import { currentSurface } from "../surface.ts"
-import { MapsContext, type MapsStart } from "./maps-context.vibe"
+import { MapsContext, openMapsDirections, type MapsStart } from "./maps-context.vibe"
 
 module web {
   /** A fresh id for this page as a renderer of the agent's views. @throws {never} */
@@ -68,7 +68,9 @@ export interface PageHeld {
   readonly page: AgentPage
 }
 
-type HeldReply = Held | PageHeld | { readonly asked: number; readonly directions: MapsStart }
+type DirectionsHeld = { readonly asked: number; readonly directions: MapsStart }
+
+type HeldReply = Held | PageHeld | DirectionsHeld
 
 type TypedHeld = HeldReply
   | { readonly asked: number; readonly continueFiles: Effect.Effect<void> }
@@ -385,9 +387,16 @@ effect function inTab<R>(held: Held, front: boolean!!R) {
 // spec/app/maps/index.md, "The agent may propose a route to a place from coordinates, another place or the phone, which is put to the owner when it arrives"
 /** Prepare directions on the in-process Maps screen after the reply's own navigation brought it forward. */
 effect function openDirections<R>(directions: MapsStart, front: boolean!!R) {
-  if (currentSurface().mode === "overlay") return
   const navigate = (try MapsContext).navigate
   if (navigate !== undefined && (try front)) try navigate(directions, true)
+}
+
+// spec/app/assistant/index.md, "A complete reply may open one view, once, while the screen it was asked from still shows"
+/** Leave the route with the one navigation effect that can open it in the standalone Maps app. */
+effect function openOverlayDirections(ticket: number, held: DirectionsHeld) {
+  const views = try Views
+  try views.hold(ticket, held)
+  try ensuring(asVoid(navigated(ticket, "Maps", true)), asVoid(views.take(ticket)))
 }
 
 effect function openHandoff(ticket: number, held: Held) {
@@ -412,7 +421,10 @@ effect function openPrepared(ticket: number) {
     }
     return
   }
-  if ("directions" in held.value) return try openDirections(held.value.directions, navigated(ticket, "Maps"))
+  if ("directions" in held.value) {
+    if (currentSurface().mode === "overlay") return try openOverlayDirections(ticket, held.value)
+    return try openDirections(held.value.directions, navigated(ticket, "Maps"))
+  }
   if ("page" in held.value) {
     const allowed = try asAllowed(held.value.page)
     if (try navigated(ticket, "Browser", !allowed.atOnce)) try (try AgentPages).open(allowed, Effect.map(views.current(), (now) => now === held.value.asked))
@@ -505,7 +517,13 @@ export const carriedAloud = started(effect {
   try Stream.runForEach(Stream.fromQueue(views.heard), (work) => Effect.ensuring(effect {
     const held = work.held
     if (held.asked !== (try views.current()) || !(try work.current)) return
-    if ("directions" in held) return try openDirections(held.directions, work.front("Maps", false))
+    if ("directions" in held) {
+      if (currentSurface().mode === "overlay") {
+        try openMapsDirections(held.directions, `maps-spoken-${views.clientId}-${held.asked}`)
+        return
+      }
+      return try openDirections(held.directions, work.front("Maps", false))
+    }
     if ("page" in held) {
       const allowed = try asAllowed(held.page)
       if (try work.front("Browser", !allowed.atOnce)) try (try AgentPages).open(allowed, Effect.map(views.current(), (now) => now === held.asked))

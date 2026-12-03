@@ -25,7 +25,8 @@ import { shownInAskAlpha } from "../../gen/app__calendar__agent.ts";
 import { AskedRequest, asked, boundIn, filedBy } from "../calendar/asked.ts";
 import { displayNumber } from "../comms/index.vibe";
 import { handToMaps } from "../maps/handoff.ts";
-import { cardPlaceShown } from "./maps-context.vibe";
+import { cardPlaceShown, mapsCardDirections, openMapsDirections } from "./maps-context.vibe";
+import { currentSurface } from "../surface.ts";
 import type { EmailDraftOffer } from "../inbox/handoff.vibe";
 import { shallow, useStore } from "../runtime/ui.tsx";
 import type { AssistantProps } from "./Assistant.tsx";
@@ -297,6 +298,11 @@ export const LiveTranscript = memo(function LiveTranscript({ runtime, messageAct
   const onOpenMaps = useCallback((card: MapsCard, message: number) => {
     void sendChats({ type: "openedMaps", message }).then(async (opened) => {
       if (opened._tag !== "Success") return;
+      const directions = mapsCardDirections(card);
+      if (directions !== undefined && currentSurface().mode === "overlay") {
+        await runtime.runPromiseExit(openMapsDirections(directions, `maps-card-${crypto.randomUUID()}`));
+        return;
+      }
       if (mapsAction) {
         const shown = await runtime.runPromiseExit(Effect.flatMap(ShellMachine, (machine) => machine.send(mapsAction)));
         if (shown._tag !== "Success") return;

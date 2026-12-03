@@ -64,7 +64,7 @@ import { Time } from "../runtime/index.vibe"
 import { type SpokenChatContext, type SpokenChatLease, type TalkTurnGuard, VoiceWords, noteTalkTurn } from "../voice/voice.vibe"
 import { FileContext, documentObservation } from "./file-context.vibe"
 import { screenShown } from "./screen-control.vibe"
-import { MapsContext, mapsDirectionsIn, relayingMaps } from "./maps-context.vibe"
+import { MapsContext, mapsDirectionsIn, openMapsDirections, relayingMaps } from "./maps-context.vibe"
 import { MediaReview, mediaReview, noted, ranDirect, standing } from "./media-review.vibe"
 import { agentWarmUp } from "./warm-up.vibe"
 import { type Locating, heldForTurn } from "./locating.vibe"
@@ -1411,6 +1411,13 @@ function giveBack(board: Board) {
   board.outgoing = ""
 }
 
+/** An admitted app opening still belongs to the completed reply and its screen. */
+function currentOpening(state: Conversation.Conversation, turn: number): boolean {
+  return state.opening.id === turn && state.opening.outcome === "Sent" && state.turn.send.id === turn
+    && state.turn.reply === "Complete" && !state.turn.stopping && !state.context.sensitive
+    && state.turn.revision === state.context.revision
+}
+
 function carryTurn(fx: Conversation.Effect): Job<Conversation.Event, Views | Agent | KeyValueStore.KeyValueStore | Turns | Talk | Chats.Machine | Attachments.Machine | Composer.Machine | Conversation.Machine | Reply.Machine | ContactAttachmentScope | MailQuestions | MediaReview | ScreenContext | NoteStore, []> {
   return match (fx) {
     when { tag: "CheckSupport", let support }: answer("support", supported(support), { type: "supported", ticket: support, ok: false, takes: false });
@@ -1433,6 +1440,14 @@ function carryTurn(fx: Conversation.Effect): Job<Conversation.Event, Views | Age
     // spec/app/shell/index.md, "Agent navigation shows an admitted app or Home, lowering Ask Alpha only where it would hide it"
     when { tag: "Navigate", let turn, let view, let inside }: answer("navigate", effect {
       if (currentSurface().mode === "overlay") {
+        if (view === "Maps" && inside) {
+          const views = try Views
+          const held = try views.take(turn)
+          const current = try (try Conversation.Machine).get()
+          const opened = currentOpening(current, turn) && Option.isSome(held) && "directions" in held.value && held.value.asked === (try views.current())
+            && (try openMapsDirections(held.value.directions, `maps-typed-${views.clientId}-${turn}`))
+          return { type: "navigated", ticket: turn, opened } as Conversation.Event
+        }
         const opened = try openAppViaOverlay(`alpha://${view.toLowerCase()}/`, `nav-${turn}`, JSON.stringify({ view, inside }))
         return { type: "navigated", ticket: turn, opened } as Conversation.Event
       }
@@ -1459,12 +1474,8 @@ function carryTurn(fx: Conversation.Effect): Job<Conversation.Event, Views | Age
       }
       const conversation = try Conversation.Machine
       const shell = try Shell
-      const opened = try contained(shell.send({ type: "agentOpenFilesFrom", source, panel, route, spoken: false }, () => {
-        const state = Effect.runSync(conversation.get())
-        return state.opening.id === turn && state.opening.outcome === "Sent" && state.turn.send.id === turn
-          && state.turn.reply === "Complete" && !state.turn.stopping && !state.context.sensitive
-          && state.turn.revision === state.context.revision
-      }), "opening Files for the completed reply")
+      const current = () => currentOpening(Effect.runSync(conversation.get()), turn)
+      const opened = try contained(shell.send({ type: "agentOpenFilesFrom", source, panel, route, spoken: false }, current), "opening Files for the completed reply")
       return { type: "navigated", ticket: turn, opened } as Conversation.Event
     }, { type: "navigated", ticket: turn, opened: false });
     when { tag: "Navigated" }: run("navigated", Effect.void);

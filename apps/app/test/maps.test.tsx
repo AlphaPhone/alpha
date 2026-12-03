@@ -2,7 +2,7 @@
 import { serializeMapsCard } from "@elizaos/plugin-maps-client";
 import { Effect } from "effect";
 import { act } from "react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { Machine as Conversation } from "../gen/app__assistant.effect.vibe";
 import { Machine as Composer } from "../gen/app__assistant__composer.effect.vibe";
 import { Machine as Reply } from "../gen/app__assistant__reply.effect.vibe";
@@ -19,9 +19,10 @@ import maps from "../src/maps/index.tsx";
 import { handedOver, tile } from "../src/maps/maps.vibe";
 import { navigated } from "../src/maps/relay.vibe";
 import type { Alpha } from "../src/runtime/area.tsx";
-import { button, closeAll, drawn, fill, hardware, later, only, open, press, pressOnTop, seen, underAct, until } from "./alpha.tsx";
+import { button, closeAll, drawn, fill, hardware, later, only, open, openOver, press, pressOnTop, seen, underAct, until } from "./alpha.tsx";
 import { cloudPlace, cloudRoute, gallery, harbour, move, speech } from "./fakes/maps.ts";
 import { scene } from "./fakes/scene.ts";
+import { fakeWorld } from "./fakes/world.vibe";
 
 underAct();
 afterEach(closeAll);
@@ -99,6 +100,69 @@ async function startHarbourGuidance(world: ReturnType<typeof scene>, ready: (s: 
 }
 
 describe("Maps on a phone", () => {
+  it.each(["completed reply", "card tap"])("Passes the directions to the nearest Starbucks to standalone Maps via %s (spec/app/maps/index.md, \"Story: Let the agent help with Maps\"; spec/app/assistant/index.md, \"A complete reply may open one view, once, while the screen it was asked from still shows\")", async (opensFrom) => {
+    const world = { ...scene(), phone: true };
+    const originalUrl = window.location.href;
+    window.history.replaceState(null, "", "?surface=overlay");
+    onTestFinished(() => {
+      window.history.replaceState(null, "", originalUrl);
+      vi.unstubAllGlobals();
+    });
+    const openAppIntent = vi.fn((_uri: string, _claimId: string, _payloadJson: string) => true);
+    vi.stubGlobal("AlphaOverlayNative", {
+      setTouchableRegions: () => undefined, setFocusable: () => undefined, dismiss: () => undefined, openAppIntent,
+    });
+    const place = { name: "Starbucks", provider: "eliza-cloud", providerPlaceId: "test:near-star" };
+    const coordinates = { latitude: 43.731, longitude: 7.421 };
+    const destination = { ...place, coordinates };
+    const reply = serializeMapsCard({
+      kind: "handoff", handoffKind: "navigate", place: { ...place, ...coordinates },
+      geoUri: "geo:43.731,7.421", appleMapsUri: "https://maps.apple.com/?daddr=43.731,7.421",
+      webUri: "https://www.openstreetmap.org/directions?to=43.731%2C7.421",
+    });
+    const done = Promise.withResolvers<void>();
+    world.ask.holdDoneAfterReady = done.promise;
+    world.ask.nextReplyChunks = [reply];
+    world.ask.nextReplyProvisional = true;
+    if (opensFrom === "completed reply") {
+      world.ask.nextActions = () => [{ action: "MAPS_NAVIGATION_START", data: { state: "handoff", destination, travelMode: "drive" } }];
+    }
+    const { alpha } = await openOver(fakeWorld(world), only("assistant"), { world, surface: { mode: "overlay" } });
+    const chat = assistant.runtime(alpha);
+    await until(alpha, chat, Composer, (s) => s.slot === "Open");
+    await until(alpha, chat, Conversation, (s) => s.ready && s.observing && !s.context.sensitive);
+    await drawn(() => vi.waitFor(() => expect(document.querySelector("textarea[aria-label='Message Alpha']")).not.toBeNull()));
+    if (document.querySelector<HTMLTextAreaElement>("textarea[aria-label='Message Alpha']")?.hidden) await press("Type");
+    await fill("Message Alpha", "Give me directions to the nearest starbucks");
+    await drawn(() => vi.waitFor(() => expect(button("Send")?.disabled).toBe(false)));
+    await press("Send");
+    try {
+      await until(alpha, chat, Reply, (s) => !s.provisional && s.shown === reply.length);
+      expect(openAppIntent).not.toHaveBeenCalled();
+    } finally {
+      done.resolve();
+    }
+    if (opensFrom === "card tap") {
+      await until(alpha, chat, Conversation, (s) => s.turn.reply === "Complete");
+      expect(openAppIntent).not.toHaveBeenCalled();
+      await drawn(() => vi.waitFor(() => expect(button("Directions to Starbucks")).toBeDefined()));
+      await press("Directions to Starbucks");
+    }
+    await drawn(() => vi.waitFor(() => expect(openAppIntent).toHaveBeenCalledTimes(1)));
+    const opened = openAppIntent.mock.calls[0];
+    if (opened === undefined) throw new Error("The native overlay did not open Maps.");
+    const [uri, claimId, payloadJson] = opened;
+    expect(uri).toBe("alpha://maps/");
+    expect(JSON.parse(payloadJson)).toEqual({ view: "Maps", mapsDirections: { kind: "start", request: { destination, travelMode: "drive" } } });
+    if (opensFrom === "completed reply") await until(alpha, chat, Conversation, (s) => s.opening.outcome === "Sent");
+    await drawn(() => {
+      window.dispatchEvent(new CustomEvent("alpha-action-result", { detail: { claimId, switched: true, resultJson: '{"mapsDirections":"accepted"}' } }));
+    });
+    if (opensFrom === "completed reply") await until(alpha, chat, Conversation, (s) => s.opening.outcome === "Confirmed");
+    else expect(button("Directions to Starbucks")).toBeUndefined();
+    expect(openAppIntent).toHaveBeenCalledTimes(1);
+  });
+
   it.each(["completed reply", "card tap"])("Open directions to the nearest Starbucks via %s and start guidance in Maps (spec/app/maps/index.md, \"Story: Let the agent help with Maps\"; spec/app/maps/index.md, \"Story: Navigate\")", async (opensFrom) => {
     const world = { ...scene(), phone: true };
     const start = { latitude: 43.73, longitude: 7.42 };
