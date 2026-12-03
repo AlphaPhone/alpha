@@ -412,6 +412,57 @@ export function scanSecurityInvariants(rootDir: string): readonly SecurityInvari
     }
   }
 
+  const googlePrivappFindings: string[] = [];
+  for (const file of walkFiles(path.join(rootDir, "apps/app/aosp"), (candidate) => path.basename(candidate).startsWith("privapp-permissions") && candidate.endsWith(".xml"))) {
+    const xml = fs.readFileSync(file, "utf8");
+    if (xml.includes("com.google.android") || xml.includes("com.android.vending")) {
+      googlePrivappFindings.push(path.relative(rootDir, file).split(path.sep).join("/"));
+    }
+  }
+
+  const sepolicyRel = "apps/app/aosp/control-bridge/sepolicy/alpha_control_bridge.te";
+  const sepolicyFile = path.join(rootDir, sepolicyRel);
+  let sepolicyPassed = true;
+  let sepolicyDetail = `${sepolicyRel} not yet staged`;
+  const sepolicyFindings: string[] = [];
+  if (fs.existsSync(sepolicyFile)) {
+    const policy = fs.readFileSync(sepolicyFile, "utf8");
+    if (!policy.includes("neverallow alpha_control_bridge") || policy.includes("net_domain(")) {
+      sepolicyPassed = false;
+      sepolicyDetail = `${sepolicyRel} must deny network sockets via neverallow without net_domain`;
+      sepolicyFindings.push(sepolicyRel);
+    } else {
+      sepolicyDetail = `${sepolicyRel} enforces socket neverallow`;
+    }
+  }
+
+  const nasForbidden = [
+    "android.permission.INTERNET",
+    "android.permission.WRITE_SECURE_SETTINGS",
+    "android.permission.INSTALL_PACKAGES",
+    "android.permission.READ_FRAME_BUFFER",
+    "android.permission.READ_SMS",
+  ];
+  const nasFindings: string[] = [];
+  for (const relPath of [
+    "apps/app/aosp/notification-assistant/AndroidManifest.xml",
+    "apps/app/aosp/notification-assistant/privapp-permissions-alpha-notification-assistant.xml",
+  ]) {
+    const full = path.join(rootDir, relPath);
+    if (!fs.existsSync(full)) continue;
+    const content = fs.readFileSync(full, "utf8");
+    for (const perm of nasForbidden) {
+      if (content.includes(perm)) nasFindings.push(`${relPath}:${perm}`);
+    }
+  }
+
+  const themeFindings: string[] = [];
+  for (const file of walkFiles(path.join(rootDir, "apps/app/aosp/themes"), (candidate) => candidate.endsWith(".xml"))) {
+    if (/oklch\(/i.test(fs.readFileSync(file, "utf8"))) {
+      themeFindings.push(path.relative(rootDir, file).split(path.sep).join("/"));
+    }
+  }
+
   return [
     {
       id: "no-shared-user-id",
@@ -436,6 +487,30 @@ export function scanSecurityInvariants(rootDir: string): readonly SecurityInvari
       passed: bridgePassed,
       detail: bridgeDetail,
       findings: bridgeFindings,
+    },
+    {
+      id: "no-google-privapp-grants",
+      passed: googlePrivappFindings.length === 0,
+      detail: googlePrivappFindings.length === 0 ? "Zero Google priv-app permission grants under apps/app/aosp" : `Found Google priv-app grant in ${String(googlePrivappFindings.length)} file(s)`,
+      findings: googlePrivappFindings,
+    },
+    {
+      id: "control-bridge-no-network",
+      passed: sepolicyPassed,
+      detail: sepolicyDetail,
+      findings: sepolicyFindings,
+    },
+    {
+      id: "nas-least-privilege",
+      passed: nasFindings.length === 0,
+      detail: nasFindings.length === 0 ? "Notification assistant enforces least-privilege permissions" : `Found forbidden NAS permission in ${String(nasFindings.length)} declaration(s)`,
+      findings: nasFindings,
+    },
+    {
+      id: "themes-no-raw-oklch",
+      passed: themeFindings.length === 0,
+      detail: themeFindings.length === 0 ? "Zero raw oklch() strings in generated Android theme XML" : `Found raw oklch() in ${String(themeFindings.length)} theme XML file(s)`,
+      findings: themeFindings,
     },
   ];
 }
