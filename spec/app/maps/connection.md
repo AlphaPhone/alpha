@@ -332,9 +332,10 @@ pure def alwaysASurfaceIsNumbered(c: Connection): bool = c.plane > 0
 A tile is kept in the phone's memory for the max-age Cloud's answer to it
 names, and never past a day. Coming back to Maps then draws the tiles
 already seen without asking Cloud again. A tile whose answer names no
-max-age is not kept, except the first tile read with the coverage, which is
-handed to the map once. Nothing is kept on storage, nothing is asked for
-before the map needs it, the kept tiles take at most 32 MiB with the least
+max-age is not kept, except the first tile read with the coverage and a tile
+a moving map asks ahead, each handed to the map once. Nothing is kept on
+storage, nothing is asked for before the map needs it except what a moving
+map asks ahead (credits.md), the kept tiles take at most 32 MiB with the least
 recently drawn going first, and every kept tile is forgotten when the
 account changes.
 
@@ -367,6 +368,26 @@ pure def tileReadStops(waiting: int): bool = waiting <= 0
 pure val waitingValues = Set(0, 1, 2)
 
 pure def lawATileStillWaitedOnIsReadOn(waiting: int): bool = waiting >= 1 implies not(tileReadStops(waiting))
+```
+
+### A tile Cloud cannot answer yet is asked again once, when the short wait it names ends
+
+Cloud answers a tile "unavailable" while it prepares the account's tiles
+after a quiet spell, naming when to ask again, about a second on. The tile is
+asked again once, when that wait ends, if the wait is at most three seconds;
+a longer wait, or a second refusal, fails the tile, which the map asks for
+again when it is next in view.
+
+```quint
+pure val tileRetryLimitMs: int = 3000
+
+pure def tileRetryInMs(until: int, now: int): int =
+  if (until <= now) 0 else if (until - now > tileRetryLimitMs) -1 else until - now
+
+pure val untilValues = Set(0, 1000, 5000)
+
+pure def lawATileIsAskedAgainWithinThreeSeconds(until: int, now: int): bool =
+  tileRetryInMs(until, now) >= -1 and tileRetryInMs(until, now) <= tileRetryLimitMs
 ```
 
 ### The map can be broken

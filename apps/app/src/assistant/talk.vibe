@@ -1,5 +1,5 @@
 // spec/app/assistant/chats.md, "Story: Find my conversations"; spec/app/assistant/composer.md, "Story: Keep what I am writing"
-import type { ClientMessageId, ConversationRecord } from "@elizaos/agent"
+import type { BrowserPage, ClientMessageId, ConversationRecord } from "@elizaos/agent"
 import * as KeyValueStore from "effect/persistence/KeyValueStore"
 import type { Binding } from "../../gen/app__assistant__composer.effect.vibe"
 import { sameArchiveAuthority, type ArchiveAuthority } from "../../gen/app__assistant__attachments.effect.vibe"
@@ -78,7 +78,7 @@ export interface BrowserPageOffer {
   readonly title?: string
   readonly host: string
   readonly label: string
-  readonly text?: string
+  readonly content?: Pick<Extract<BrowserPage, { readonly text: string }>, "text" | "truncated" | "pageWorld">
   readonly tabId?: string
   readonly revision?: string
 }
