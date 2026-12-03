@@ -145,6 +145,13 @@ pure def alwaysOnlyARecapIsOffered(r: Recap): bool = r.offered implies (r.owner 
 
 ### Each review comes from one tap, names the recap shown, and an approval lasts 30 days
 
+Each tap on a recap row that is offered, while no review is open, sends
+exactly one review to the phone, with the next review number. It names the
+owner, the row and the revision shown, and the choice asked. Allowing
+carries an expiry 30 days from the tap, the same date the panel says.
+Stopping carries none. A choice the phone has already confirmed for the
+recap shown is not offered again.
+
 ```quint
 pure def stepOneReviewPerTap(before: Recap, via: str, after: Recap, out: List[Effect]): bool = and {
   out.length() <= 1,

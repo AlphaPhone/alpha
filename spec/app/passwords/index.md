@@ -355,7 +355,8 @@ pure def stepThePasswordGoesOnlyToTheVault(before: Vault, via: str, after: Vault
 ### A typed password leaves the vault only into its own masked field, and to the vault by Save
 
 The form's password field shows what was typed there, masked, and Save
-hands it to the phone's vault; nothing else reads it.
+hands it to the phone's vault. Apart from these, the only thing read from
+it is whether it is empty ([Password entry](./entry.md)).
 
 ```quint
 pure def declassifyIntoField(p: E::SecretPassword): str = p

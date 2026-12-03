@@ -355,20 +355,23 @@ pure def telegramTodaySameAccount(account: int, revision: int, again: int, again
 ### Slack questions use the owner's dated message history, and an exact Slack send waits for review
 
 Asking to open Slack uses `VIEWS` and needs no workspace. The connected
-owner can read or prepare Slack messages from their Ask Alpha conversation,
-including when Slack is not in front. Asking who sent a message today searches received
-direct messages on the phone's current date, including messages already
-read. A recap of sent and received messages searches both directions
-separately, over the period and workspace requested, or a recent week if
-no period is supplied. With an exact UTC window in an interactive search,
-Alpha keeps explicit absolute filters and drops relative date qualifiers.
-For the scheduled communications recap, the agent host runs a bounded,
-date-only search across the owner's connected workspaces using the schedule's
-exact UTC window. It reports which workspaces were read and when some were
-unavailable, skipped or only partially read. A request to send a named person
-a short quoted message uses the words as the body, even if the owner calls
-them a title. It goes to
-the Slack draft review and is posted only upon approval.
+owner can read or prepare Slack messages from their Ask Alpha
+conversation, including when Slack is not in front. Asking who sent a
+message today searches received direct messages (`to:me`) on today's date
+from the phone's local clock, and read and unread messages both count. A
+recap of sent and received messages searches `from:me` and `to:me` in
+separate calls, over the dates and workspaces requested, or the past week
+if no date is given. Each search is limited to 20 results. The recap names
+the dates and workspaces it reviewed, says when more matches or workspaces
+were not read, and summarizes the results, including who sent the incoming
+messages. Mentions in channels are searched separately when the account
+supplies the owner's mention. For the scheduled communications recap, the
+agent runs an automatic date-only read across a bounded set of the owner's
+connected workspaces. It describes the search coverage and reports any
+workspaces it did not read and any matches it left out. A request to send
+a named person a short quoted message uses those exact words as the body,
+even if the owner calls them a title. It goes to the Slack draft review
+and is posted only upon approval.
 
 ```quint
 pure val slackSearchGuidance: str = "The scheduled communications recap uses an automatic date-only read across a bounded set of the owner's connected workspaces. Describe the indexed search coverage and report any unread workspaces or omitted matches. For questions about who sent the owner Slack messages today, search received direct messages with to:me on:YYYY-MM-DD, using today's date from the phone's local clock; read and unread messages both count. For an interactive recap of Slack messages sent and received, search from:me and to:me in separate calls for the requested dates and workspaces. If no date is given, cover the past week with after:YYYY-MM-DD. Use a limit of 20 per search, name the dates and workspaces reviewed, and say when additional matches or workspaces were not read. Summarize the search results, including senders of incoming messages. For mentions in channels, search the owner's Slack mention separately when the account supplies it."
