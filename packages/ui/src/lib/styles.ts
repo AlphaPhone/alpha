@@ -46,6 +46,16 @@ export const dialogKeyboard = cn(
  */
 export const aboveDock = "in-[html[data-alpha-assistant-shown][data-alpha-detent-drawn]:not([data-alpha-covered]):not([data-alpha-native-keyboard=true]):not([data-alpha-field-keyboard]):not([data-alpha-covers-assistant])]:bottom-27";
 
+/** Compact bottom padding while a surface already sits above Ask Alpha, keeping safe-bottom clearance when flush at the foot. */
+export const aboveDockFootPadding = "in-[html[data-alpha-assistant-shown][data-alpha-detent-drawn]:not([data-alpha-covered]):not([data-alpha-native-keyboard=true]):not([data-alpha-field-keyboard]):not([data-alpha-covers-assistant])]:pb-4";
+
+/** Reserve Ask Alpha's resting dock height below a scrolling form viewport so interactive controls never sit behind the floating pill. */
+export const dockReserve = cn(
+  "mb-[calc(var(--alpha-dock-overlap,0px)+min(var(--alpha-dock-overlap,0px),--spacing(3)))]",
+  "in-[html[data-alpha-assistant-shown][data-alpha-detent-drawn]:not([data-alpha-covered]):not([data-alpha-native-keyboard=true]):not([data-alpha-field-keyboard]):not([data-alpha-covers-assistant])]:mb-[calc(var(--alpha-dock-overlap,5.75rem)+min(var(--alpha-dock-overlap,5.75rem),--spacing(3)))]",
+  "in-data-[alpha-covered]:mb-0 in-data-[alpha-native-keyboard=true]:mb-0 in-data-[alpha-field-keyboard]:mb-0",
+);
+
 /** The panel of a sheet: it rises from the foot of the dimmed page with rounded top corners; add `aboveDock` to stop it above Ask Alpha. */
 export const sheetPanel = cn(
   "fixed inset-x-0 bottom-0 z-sheet mx-auto flex max-h-[min(85dvh,calc(var(--alpha-viewport-height,100dvh)_-_var(--alpha-safe-top,0px)_-_--spacing(35)))] max-w-xl flex-col overscroll-contain rounded-t-sheet outline-none motion-safe:animate-rise",
