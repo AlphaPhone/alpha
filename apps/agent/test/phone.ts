@@ -157,9 +157,10 @@ export function slackNetwork(origin: string): string {
 }
 
 /** The synthetic workspace owner's browser approves the agent's own OAuth request. */
-export async function consentToSlack(origin: string, authorizeUrl: string) {
+export async function consentToSlack(origin: string, authorizeUrl: string, team?: string) {
   const url = new URL(authorizeUrl);
   const consent = new URL(url.pathname + url.search, origin);
+  if (team !== undefined) consent.searchParams.set("team", team);
   const answer = await fetch(consent, { method: "POST", redirect: "manual" });
   const location = answer.headers.get("location");
   if (location === null) throw new Error(`Slack consent did not return: ${answer.status}`);

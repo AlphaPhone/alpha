@@ -343,9 +343,11 @@ schema SlackConsent { authorizeUrl: string }
 schema SlackSeed { ts: string }
 schema SlackReviews { drafts: { id: string; channel: string; destination: string; text: string; revision: Schema.Int; phase: string }[] }
 schema SlackPosted { phase: string }
+schema SlackRecapSaved { automation: { id: string } }
+schema SlackRecapHistory { messages: { role: string; text: string }[] }
 
 describe(`Ask about the Slack account I connected (spec/agent/index.md, "Slack questions use the owner's dated message history, and an exact Slack send waits for review")`, () => {
-  it.live("finds today's DM, recaps the requested range, and sends hello to Camilla only after review", () => scoped(effect {
+  it.live("finds today's DM, recaps connected workspaces, and sends hello to Camilla only after review", () => scoped(effect {
     const run = try acquireRelease(promise(() => startRun()), (started) => promise(() => started.stop()))
     const slack = try acquireRelease(promise(() => startSlackProvider()), (provider) => promise(() => provider.stop()))
     const system = "You are the owner's Slack assistant."
@@ -361,14 +363,17 @@ describe(`Ask about the Slack account I connected (spec/agent/index.md, "Slack q
       }),
       (running) => promise(() => running.stop()),
     )
-    const start = try promise(() => call(agent, "POST", "/api/slack/oauth/start", {}))
-    const { authorizeUrl } = try Schema.decodeUnknownEffect(Schema.fromJsonString(SlackConsent))(start.body)
-    const grant = try tryPromise(() => consentToSlack(slack.origin, authorizeUrl))
-    const connected = try promise(() => call(agent, "POST", "/api/slack/oauth/complete", grant))
-    try Effect.try(() => expect([start.status, connected.status], connected.body).toEqual([200, 200]))
+    const connect = effect (team?: string) => {
+      const start = try promise(() => call(agent, "POST", "/api/slack/oauth/start", {}))
+      const { authorizeUrl } = try Schema.decodeUnknownEffect(Schema.fromJsonString(SlackConsent))(start.body)
+      const grant = try tryPromise(() => consentToSlack(slack.origin, authorizeUrl, team))
+      const connected = try promise(() => call(agent, "POST", "/api/slack/oauth/complete", grant))
+      try Effect.try(() => expect([start.status, connected.status], connected.body).toEqual([200, 200]))
+    }
+    try connect()
 
-    const seed = (channel: string, user: string, text: string) =>
-      tryPromise(() => said<unknown>(slack.origin + "/__control/inject", { body: { channel, user, text } }))
+    const seed = (channel: string, user: string, text: string, team = "T01ALPHA") =>
+      tryPromise(() => said<unknown>(slack.origin + "/__control/inject", { body: { team_id: team, channel, user, text } }))
     const incoming = "Maya says the review moved to Friday."
     const outgoing = "I shared the review agenda."
     const publicPost = "A public channel announcement about lunch."
@@ -383,9 +388,9 @@ describe(`Ask about the Slack account I connected (spec/agent/index.md, "Slack q
     const controller = new TurnController(runtime)
     const { conversation } = try Schema.decodeUnknownEffect(Created)(try promise(() => runtime.request("/api/conversations", { title: "Ask Alpha about Slack" })))
     try promise(() => controller.bind(conversation))
-    const ask = effect (prompt: string, replies: readonly Reply[]) => {
+    const ask = effect (prompt: string, replies: readonly Reply[], timeZone = "UTC") => {
       for (const reply of replies) try tryPromise(() => said<unknown>(run.cloud.provider + "/operator/model", { body: { prompt, system, reply } }))
-      const answer = try promise(() => controller.send({ text: prompt, metadata: { observation: { view: "home", revision: 1, sensitive: false, timeZone: "UTC" } } }, { stream: { onPreview: () => {} } }))
+      const answer = try promise(() => controller.send({ text: prompt, metadata: { observation: { view: "home", revision: 1, sensitive: false, timeZone } } }, { stream: { onPreview: () => {} } }))
       return answer.kind === "Replied" ? answer.reply : { text: answer.kind, actionResults: [] }
     }
     const search = (query: string, descriptionIncludes: string): Reply => ({ kind: "tool", name: "SLACK_SEARCH_MESSAGES", input: { query, limit: 20 }, descriptionIncludes })
@@ -462,6 +467,58 @@ describe(`Ask about the Slack account I connected (spec/agent/index.md, "Slack q
       expect(windowEvidence).toContain("Grabbing coffee and joining in 5.")
       expect(windowEvidence).not.toContain("Let us align on the messaging rollout.")
       expect(windowEvidence).toContain("indexed-search-page")
+    })
+
+    try connect("T02DESIGN")
+    const alphaText = "The Alpha team approved the synthetic release plan."
+    const designText = "Design Guild reviewed the synthetic typography proposal."
+    const omittedText = "The end of the long Design Guild note."
+    try seed("C01GENERAL", "U01OWNER", alphaText)
+    try seed("D11SORA", "U12SORA", `${designText} ${"More design notes. ".repeat(300)}${omittedText}`, "T02DESIGN")
+
+    const zone = new Date().getUTCHours() < 12 ? "Asia/Dhaka" : "America/Regina"
+    const name = "Nightly communications recap"
+    const instruction = "Summarize Slack, Telegram and email for the day. Report any partial or unavailable source."
+    const create = try ask("Create a workflow every day at 10pm to summarize Slack, Telegram and email for the day", [
+      { kind: "tool", name: "WORKFLOW", input: { action: "create", name, instruction, cron: "0 22 * * *" } },
+    ], zone)
+    const saved = create.actionResults.find(({ action }) => action === "WORKFLOW")?.data
+    const { automation } = try Schema.decodeUnknownEffect(SlackRecapSaved)(saved)
+    const trigger = `/api/triggers/${automation.id}`
+    const recorded = try promise(() => call(agent, "GET", trigger))
+    try Effect.try(() => expect(answerOf(recorded.status, recorded.body)).toMatchObject({ status: 200, body: {
+      trigger: { program: "communications-recap-v1", deliveryConversationId: conversation.id, timezone: zone, enabled: true },
+    } }))
+
+    const fired = `Scheduled trigger "${name}" fired. Do this now: ${instruction}`
+    const summary = "The Alpha team approved the release plan. Design Guild reviewed typography."
+    const previousSearches = (try reads()).requests.length
+    const previousInferences = (try heard()).length
+    try tryPromise(() => said<unknown>(run.cloud.provider + "/operator/model", {
+      body: { prompt: fired, system, reply: { kind: "text", parts: [`[answer] ${summary}`] } },
+    }))
+    const executed = try promise(() => call(agent, "POST", `${trigger}/execute`, {}))
+    const searched = (try reads()).requests.slice(previousSearches)
+    const provided = (try heard()).slice(previousInferences).flatMap((batch) => batch.flatMap(({ role, content }) =>
+      role === "user" && typeof content === "string" && content.startsWith(fired) ? [content] : [])).join("\n")
+    const history = try promise(() => call(agent, "GET", `/api/conversations/${conversation.id}/messages`))
+    const { messages } = try Schema.decodeUnknownEffect(Schema.fromJsonString(SlackRecapHistory))(history.body)
+    const report = messages.at(-1)
+    const newPosts = (try posts()).requests.length - afterReview.length
+    try Effect.try(() => {
+      expect(answerOf(executed.status, executed.body)).toEqual({ status: 200, body: { ok: true, result: { status: "success" } } })
+      expect(searched.map(({ body }) => body)).toEqual(Array.from({ length: 2 }, () =>
+        expect.objectContaining({ query: expect.stringMatching(/^after:\d{4}-\d{2}-\d{2} before:\d{4}-\d{2}-\d{2}$/u) })))
+      expect(new Set(searched.map(({ headers }) => headers.authorization)).size).toBe(2)
+      expect(provided).toContain(alphaText)
+      expect(provided).toContain(designText)
+      expect(provided).not.toContain(omittedText)
+      expect([history.status, report?.role]).toEqual([200, "assistant"])
+      expect(report?.text).toContain(summary)
+      expect(report?.text).toContain("Slack: partial")
+      expect(report?.text).toContain("Alpha Team complete")
+      expect(report?.text).toMatch(/Design Guild partial[^)\n]*incomplete/u)
+      expect(newPosts).toBe(0)
     })
   }), 300_000)
 })
