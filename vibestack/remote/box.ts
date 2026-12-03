@@ -14,6 +14,7 @@
 //   ~/.vibestack/runs/<run>/             the job: its state and journal (job.ts)
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import fs from "node:fs";
+import { flushCompileCache } from "node:module";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
@@ -46,6 +47,7 @@ let lingering: Promise<unknown> = Promise.resolve();
 const send = (frame: FromBox): void => { active?.send(frame); };
 const say = (text: string): void => { active?.say(text); };
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+const readTrimmed = (file: string) => { try { return fs.readFileSync(file, "utf8").trim(); } catch { return ""; } };
 /**
  * Everything a command started, by the session the box gave it: its session,
  * which spans the process groups task runners such as turbo give each task,
@@ -210,7 +212,7 @@ class Session {
         return;
       }
       socket.destroy();
-    }));
+    }, { onOverflow: () => socket.destroy() }));
   }
 
   firstRun(): Promise<RunRequest | null> {
@@ -495,7 +497,7 @@ async function materialize(run: RunRequest, bare: string, wt: string, state: Sha
   await git(bare, ["update-ref", inRef, state]);
   // Show the laptop's HEAD with its edits as changes, as `git status` does there.
   const headFile = path.join(ROOT, "state", run.key, "head");
-  if (run.head && hasCommit(bare, run.head) && fs.readFileSync(headFile, { encoding: "utf8", flag: "a+" }).trim() !== run.head) {
+  if (run.head && hasCommit(bare, run.head) && readTrimmed(headFile) !== run.head) {
     await git(wt, ["update-ref", "--no-deref", "HEAD", run.head]);
     await git(wt, ["reset", "-q", run.head]);
     if (fs.existsSync(path.join(wt, ".gitmodules"))) {
@@ -656,8 +658,26 @@ function listeningPorts(pids: readonly number[]): Set<number> {
   return ports;
 }
 
+function readProcRss(pid: number): number {
+  try {
+    const stat = fs.readFileSync(`/proc/${pid}/stat`, "utf8");
+    const fields = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
+    return Number(fields[21]) * PAGE || 0;
+  } catch { return 0; }
+}
+
+function cgroupSample(cgDir: string): { pids: number[]; rss: number } | null {
+  let raw: string;
+  try { raw = fs.readFileSync(path.join(cgDir, "cgroup.procs"), "utf8"); } catch { return null; }
+  const pids = raw.trim().split("\n").map(Number).filter((pid) => Number.isSafeInteger(pid) && pid > 0);
+  let rss = 0;
+  for (const pid of pids) rss += readProcRss(pid);
+  return { pids, rss };
+}
+
 /** $1: accounting file prefix; the rest: the command. Exits with the command's code. */
-const SCOPE_WRAPPER = 'record="$1"; shift; "$@"; code=$?; cg="/sys/fs/cgroup$(cut -d: -f3 /proc/self/cgroup | head -n1)"; '
+const SCOPE_WRAPPER = 'record="$1"; shift; cg="/sys/fs/cgroup$(cut -d: -f3 /proc/self/cgroup | head -n1)"; printf "%s\\n" "$cg" > "$record.cg" 2>/dev/null; '
+  + '"$@"; code=$?; '
   + 'cat "$cg/memory.peak" > "$record.peak" 2>/dev/null; cat "$cg/memory.events" > "$record.events" 2>/dev/null; exit $code';
 
 function readAccounting(prefix: string): { peak: number; oomKills: number } {
@@ -666,6 +686,7 @@ function readAccounting(prefix: string): { peak: number; oomKills: number } {
   const oomKills = Number(read(".events").match(/^oom_kill (\d+)/m)?.[1] ?? 0);
   fs.rmSync(prefix + ".peak", { force: true });
   fs.rmSync(prefix + ".events", { force: true });
+  fs.rmSync(prefix + ".cg", { force: true });
   return { peak, oomKills };
 }
 
@@ -707,22 +728,26 @@ function canScope(): boolean {
 
 const MAX_RUNS_LOG_BYTES = 5 * 1024 * 1024;
 const KEEP_RUNS_LOG_LINES = 5000;
-function appendRunsLog(file: string, entry: unknown) {
+async function appendRunsLog(file: string, entry: unknown) {
   fs.mkdirSync(path.dirname(file), { recursive: true });
   fs.appendFileSync(file, JSON.stringify(entry) + "\n");
   try {
     if (fs.statSync(file).size <= MAX_RUNS_LOG_BYTES) return;
-    const lines = fs.readFileSync(file, "utf8").trimEnd().split("\n");
-    const kept = lines.slice(-KEEP_RUNS_LOG_LINES).join("\n") + "\n";
-    const tmp = `${file}.${process.pid}.tmp`;
-    fs.writeFileSync(tmp, kept);
-    fs.renameSync(tmp, file);
+    await lockAt(path.join(path.dirname(file), "runs-log.lock"), () => {
+      if (fs.statSync(file).size <= MAX_RUNS_LOG_BYTES) return;
+      const lines = fs.readFileSync(file, "utf8").trimEnd().split("\n");
+      const kept = lines.slice(-KEEP_RUNS_LOG_LINES).join("\n") + "\n";
+      const tmp = `${file}.${process.pid}.${Math.random().toString(36).slice(2, 8)}.tmp`;
+      fs.writeFileSync(tmp, kept);
+      fs.renameSync(tmp, file);
+    }, 60_000);
   } catch { /* best-effort rotation */ }
 }
 
 const MAINTENANCE_INTERVAL_MS = 24 * 60 * 60 * 1000;
 const AGENT_RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
-function runBoxMaintenance(bare: string) {
+const ORPHAN_RUN_AGE_MS = 60 * 60 * 1000;
+async function runBoxMaintenance(bare: string, currentRunId: string) {
   const now = Date.now();
   try {
     const gcStamp = path.join(bare, ".vs-last-gc");
@@ -741,15 +766,57 @@ function runBoxMaintenance(bare: string) {
     if (agentStat && now - agentStat.mtimeMs <= MAINTENANCE_INTERVAL_MS) return;
     fs.writeFileSync(agentStamp, `${now}\n`);
     const agentsDir = path.join(ROOT, "agent");
-    if (!fs.existsSync(agentsDir)) return;
-    const currentAgent = path.basename(import.meta.dirname);
-    for (const entry of fs.readdirSync(agentsDir, { withFileTypes: true })) {
-      if (entry.name === currentAgent) continue;
-      const full = path.join(agentsDir, entry.name);
-      const stat = fs.lstatSync(full, { throwIfNoEntry: false });
-      if (stat && now - stat.mtimeMs > AGENT_RETENTION_MS) fs.rmSync(full, { recursive: true, force: true });
+    if (fs.existsSync(agentsDir)) {
+      const currentAgent = path.basename(import.meta.dirname);
+      for (const entry of fs.readdirSync(agentsDir, { withFileTypes: true })) {
+        if (entry.name === currentAgent) continue;
+        const full = path.join(agentsDir, entry.name);
+        const stat = fs.lstatSync(full, { throwIfNoEntry: false });
+        if (stat && now - stat.mtimeMs > AGENT_RETENTION_MS) fs.rmSync(full, { recursive: true, force: true });
+      }
     }
-  } catch { /* best-effort agent prune */ }
+    const rDir = runsDir();
+    const liveRuns = new Set<string>([currentRunId]);
+    if (fs.existsSync(rDir)) {
+      const entries = fs.readdirSync(rDir);
+      for (const name of entries) {
+        if (!name.endsWith(".sock")) continue;
+        const id = name.slice(0, -5);
+        if (id === currentRunId) continue;
+        const full = path.join(rDir, name);
+        const probe = await connectTo(full);
+        if (probe) {
+          probe.destroy();
+          liveRuns.add(id);
+        } else {
+          const stat = fs.lstatSync(full, { throwIfNoEntry: false });
+          if (stat && now - stat.mtimeMs > ORPHAN_RUN_AGE_MS) fs.rmSync(full, { force: true });
+        }
+      }
+      for (const name of entries) {
+        if (!name.endsWith(".log")) continue;
+        const id = name.slice(0, -4);
+        if (liveRuns.has(id)) continue;
+        const full = path.join(rDir, name);
+        const stat = fs.lstatSync(full, { throwIfNoEntry: false });
+        if (stat && now - stat.mtimeMs > ORPHAN_RUN_AGE_MS) fs.rmSync(full, { force: true });
+      }
+    }
+    const statesDir = path.join(ROOT, "state");
+    if (fs.existsSync(statesDir)) {
+      for (const wtEntry of fs.readdirSync(statesDir, { withFileTypes: true })) {
+        if (!wtEntry.isDirectory()) continue;
+        const wtState = path.join(statesDir, wtEntry.name);
+        for (const name of fs.readdirSync(wtState)) {
+          const match = name.match(/^run-(.+)\.(?:peak|events|cg)$/);
+          if (!match || liveRuns.has(match[1]!)) continue;
+          const full = path.join(wtState, name);
+          const stat = fs.lstatSync(full, { throwIfNoEntry: false });
+          if (stat && now - stat.mtimeMs > ORPHAN_RUN_AGE_MS) fs.rmSync(full, { force: true });
+        }
+      }
+    }
+  } catch { /* best-effort maintenance */ }
 }
 
 /** OOMPolicy=continue keeps systemd from SIGTERMing the rest of the scope when the kernel kills a process. */
@@ -761,7 +828,9 @@ const inScope = (limit: number, argv: readonly string[], unit?: string) => [
 /** Keeps `current` and the newest refs under a prefix, `keep` in all: ref names lead with their run's time, and snapshot commits all share one date. */
 async function pruneRefs(bare: string, prefix: string, keep: number, current: string) {
   const refs = (await git(bare, ["for-each-ref", "--sort=-refname", "--format=%(refname)", prefix])).toString().split("\n").filter((ref) => ref && ref !== current);
-  for (const ref of refs.slice(keep - 1)) await git(bare, ["update-ref", "-d", ref]);
+  const obsolete = refs.slice(keep - 1);
+  if (!obsolete.length) return;
+  await git(bare, ["update-ref", "--stdin"], { input: obsolete.map((ref) => `delete ${ref}\n`).join("") });
 }
 
 /**
@@ -908,7 +977,7 @@ async function serve(session: Session) {
     fs.rmSync(reservationFile, { force: true });
     say(`[remote] cannot run ${run.argv[0]} in ${run.cwd || "."}: ${spawnError?.message ?? "no process"}\n`);
     const failed = record("failed", spawnError?.code === "ENOENT" ? 127 : 126, { waitedMs, setupMs });
-    appendRunsLog(path.join(ROOT, "runs.jsonl"), { ...failed, scoped });
+    await appendRunsLog(path.join(ROOT, "runs.jsonl"), { ...failed, scoped });
     send({ t: "exit", record: failed });
     return;
   }
@@ -916,8 +985,32 @@ async function serve(session: Session) {
   session.running();
   fs.writeFileSync(reservationFile, JSON.stringify({ pid: process.pid, group: pgid, boot: bootId(), bytes: reserve, worktree: run.worktree, argv: run.argv, started: startedRun } satisfies Reservation));
   for (const name of session.pendingSignals.splice(0)) killGroup(pgid, name);
-  child.stdout!.on("data", (chunk: Buffer) => send({ t: "out", data: chunk.toString("base64") }));
-  child.stderr!.on("data", (chunk: Buffer) => send({ t: "err", data: chunk.toString("base64") }));
+  const COALESCE_FLUSH_BYTES = 32 * 1024;
+  const pendingOut: Record<"out" | "err", { chunks: Buffer[]; bytes: number; timer: NodeJS.Timeout | null }> = {
+    out: { chunks: [], bytes: 0, timer: null },
+    err: { chunks: [], bytes: 0, timer: null },
+  };
+  const flushStream = (stream: "out" | "err") => {
+    const buf = pendingOut[stream];
+    if (buf.timer) { clearTimeout(buf.timer); buf.timer = null; }
+    if (!buf.chunks.length) return;
+    const merged = buf.chunks.length === 1 ? buf.chunks[0]! : Buffer.concat(buf.chunks);
+    buf.chunks = [];
+    buf.bytes = 0;
+    send({ t: stream, data: merged.toString("base64") });
+  };
+  const enqueueStream = (stream: "out" | "err", chunk: Buffer) => {
+    const buf = pendingOut[stream];
+    buf.chunks.push(chunk);
+    buf.bytes += chunk.length;
+    if (buf.bytes >= COALESCE_FLUSH_BYTES) {
+      flushStream(stream);
+    } else if (!buf.timer) {
+      buf.timer = setTimeout(() => flushStream(stream), 4);
+    }
+  };
+  child.stdout!.on("data", (chunk: Buffer) => enqueueStream("out", chunk));
+  child.stderr!.on("data", (chunk: Buffer) => enqueueStream("err", chunk));
 
   let syncing = Promise.resolve();
   applyLive = () => {
@@ -934,13 +1027,17 @@ async function serve(session: Session) {
 
   let peak = 0;
   let open = new Set<number>();
-  const watchPorts = Boolean(run.needs.watch || run.env.VIBESTACK_REMOTE_PORTS);
-  const pollMs = watchPorts || !scoped ? 1000 : 3000;
+  let cachedCgDir = "";
+  const pollMs = run.needs.watch || !scoped ? 1000 : 3000;
   const monitor = setInterval(() => {
-    const group = [...members(pgid)];
-    peak = Math.max(peak, group.reduce((sum, [, p]) => sum + p.rss, 0));
-    if (watchPorts) {
-      const ports = listeningPorts(group.map(([pid]) => pid));
+    if (scoped && !cachedCgDir) cachedCgDir = readTrimmed(`${accounting}.cg`);
+    const sampled = cachedCgDir ? cgroupSample(cachedCgDir) : null;
+    const group = sampled ? null : [...members(pgid)];
+    const rss = sampled ? sampled.rss : group!.reduce((sum, [, p]) => sum + p.rss, 0);
+    peak = Math.max(peak, rss);
+    if (run.needs.watch || Date.now() - startedRun > 3000) {
+      const pids = sampled ? sampled.pids : group!.map(([pid]) => pid);
+      const ports = listeningPorts(pids);
       for (const port of ports) if (!open.has(port)) send({ t: "port", port, open: true });
       for (const port of open) if (!ports.has(port)) send({ t: "port", port, open: false });
       open = ports;
@@ -957,6 +1054,8 @@ async function serve(session: Session) {
       child.on("close", () => { clearTimeout(settle); resolve([c, s]); });
     });
   });
+  flushStream("out");
+  flushStream("err");
   clearInterval(monitor);
   // Whatever of the session ignored SIGTERM goes now, before its memory is released.
   for (let tries = 0; tries < 30 && members(pgid).size; tries++) await sleep(100);
@@ -986,8 +1085,8 @@ async function serve(session: Session) {
   });
 
   const final = record(outcome, outcome === "cancelled" ? 130 : exitCode, { waitedMs, setupMs, durationMs: Date.now() - startedRun, peakBytes: peak, cgroupPeakBytes: measured.peak, warm });
-  appendRunsLog(path.join(ROOT, "runs.jsonl"), { ...final, scoped });
-  runBoxMaintenance(bare);
+  await appendRunsLog(path.join(ROOT, "runs.jsonl"), { ...final, scoped });
+  await runBoxMaintenance(bare, runId);
   send({ t: "exit", record: final });
   lingering = Promise.allSettled([warming.shared, gcDepot(depot.root, Date.now())]);
 }
@@ -1038,7 +1137,7 @@ async function own(runId: string) {
   fs.mkdirSync(runsDir(), { recursive: true, mode: 0o700 });
   let session: Session | null = null;
   const server = net.createServer({ allowHalfOpen: true }, (socket) => { if (session) session.attach(socket); else socket.destroy(); });
-  if (!await listen(server, socketOf(runId))) process.exit(0);
+  if (!await listen(server, socketOf(runId))) { flushCompileCache(); process.exit(0); }
   const job = new Session(runId);
   session = active = job;
   process.on("uncaughtException", (error) => {
@@ -1064,6 +1163,7 @@ async function own(runId: string) {
   fs.rmSync(socketOf(runId), { force: true });
   // The log goes last: while it is there, the owner still is, sharing results and renewing the box's stay-on for the last time.
   await Promise.all([lingering, job.stayedOn]);
+  flushCompileCache();
   fs.rmSync(logOf(runId), { force: true });
   process.exit(0);
 }
@@ -1125,7 +1225,12 @@ async function relay(requested: string, fresh: boolean, key: JobKey | null) {
     fs.mkdirSync(runsDir(), { recursive: true, mode: 0o700 });
     const log = fs.openSync(logOf(runId), "a");
     const compileCache = process.env.NODE_COMPILE_CACHE || path.join(ROOT, "node-compile-cache");
-    const owner = spawn(process.execPath, [import.meta.filename, "own", runId], { detached: true, cwd: HOME, env: { ...process.env, PATH, NODE_COMPILE_CACHE: compileCache }, stdio: ["ignore", "ignore", log] });
+    let owner: ChildProcess;
+    try {
+      owner = spawn(process.execPath, [import.meta.filename, "own", runId], { detached: true, cwd: HOME, env: { ...process.env, PATH, NODE_COMPILE_CACHE: compileCache }, stdio: ["ignore", "ignore", log] });
+    } finally {
+      fs.closeSync(log);
+    }
     owner.unref();
     owner.on("exit", () => { exited = true; });
   }

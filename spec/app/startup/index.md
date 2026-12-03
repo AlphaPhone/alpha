@@ -183,7 +183,7 @@ Contacts is admitted only on an Alpha image. Only a full answer says how
 the phone writes times.
 
 ```quint
-pure def admits(e: Effect): bool = match e { | Admit(a) => true | _ => false }
+pure def isAdmit(e: Effect): bool = match e { | Admit(a) => true | _ => false }
 
 pure def formats(e: Effect): bool = match e { | Format(f) => true | _ => false }
 
@@ -191,7 +191,7 @@ pure def answers(via: str): bool = via == "learn" or via == "miss" or via == "la
 
 pure def stepWhatThePhoneSaysIsPassedOn(before: Boot, via: str, after: Boot, out: List[Effect]): bool =
   out.every(e => match e { | Admit(a) => a.image == after.image and (a.contacts implies a.image) | _ => true })
-    and (out.some(e => admits(e)) iff answers(via))
+    and (out.some(e => isAdmit(e)) iff answers(via))
     and (out.some(e => formats(e)) iff via == "learn")
 ```
 

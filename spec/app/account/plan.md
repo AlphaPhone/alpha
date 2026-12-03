@@ -177,7 +177,7 @@ pure val answerValues = Set(
   { kind: SignInRefused, tier: Plus, until: 0, paidTo: 0, ending: false, revision: 1, usage: -1 },
 )
 
-pure def admits(answer: Verified): bool = answer.kind == Signed or answer.kind == Credits or answer.kind == Sponsored
+pure def admitsAccount(answer: Verified): bool = answer.kind == Signed or answer.kind == Credits or answer.kind == Sponsored
 
 pure def canChecked(p: Plan, ticket: int, signIn: int): bool = R::canAnswer(p.check, ticket) and signIn > 0
 
@@ -185,7 +185,7 @@ pure def checked(p: Plan, ticket: int, answer: Verified, signIn: int, now: int):
   val q = timed(now, p)
   val t = q.seen
   val ok = { ...q, check: R::answer(q.check, true), usage: answer.usage, funding: false, offline: false }
-  if (admits(answer) and answer.until > t)
+  if (admitsAccount(answer) and answer.until > t)
     { state: noted(if (answer.kind == Signed) Member else Funded, { ...ok, tier: answer.tier, until: answer.until,
         ending: answer.ending, revision: answer.revision,
         kept: if (answer.kind != Signed) { signIn: signIn, until: t + graceWindow }
