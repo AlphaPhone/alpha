@@ -971,9 +971,14 @@ them, are its echo. The voice service decides what is echo and says so with
 each interruption it reports. While Alpha speaks, echo never interrupts it,
 and nothing heard then becomes a turn. Once Alpha listens again, the voice
 service never reports echo as the owner's speech, so it never becomes a
-turn: the rules here take every reported utterance as the owner's. One or
-two words are echo only when they are among the last words Alpha said, so
-the owner's short "no" or "wait" still interrupts. When they began is when
+turn: the rules here take every reported utterance as the owner's. Two
+words are echo only when Alpha said them together. One word is echo only
+while Alpha is still saying it, or, once heard whole, when it is one of the
+first words of what Alpha is saying, where the echo canceller is still
+adapting, so the owner's short "no", "wait" or "yes" still interrupts or
+answers. Discovered on the owner's Pixel: one word was echo only when it
+was the whole reply, so the "sure" of "Sure, taking you home" came back as
+the owner's next turn. When they began is when
 the speech started, not when the recognizer's final arrived after its
 end-of-speech silence; and the phone's own voice, which does not report its
 end, is taken to say each sentence after the ones queued before it. A

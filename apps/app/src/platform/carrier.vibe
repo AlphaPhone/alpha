@@ -8,7 +8,7 @@ module held {
   export interface CarrierPlugin {
     read(): Promise<unknown>
     readEid(): Promise<unknown>
-    openSettings(input: { page: "sim" | "apn" }): Promise<{ status: "opened"; specific: boolean }>
+    openSettings(input: { page: "sim" | "apn" | "voicemail" }): Promise<{ status: "opened"; specific: boolean }>
   }
 
   interface Clipboard {
@@ -57,8 +57,8 @@ export service CarrierSetup {
   copy(text: string): boolean!!
 }
 
-/** Ask Alpha's carrier bridge for Android's SIMs or access point page. */
-export effect function openCarrierSettings(page: "sim" | "apn"): ("exact" | "nearby" | "refused")!! {
+/** Ask Alpha's carrier bridge for Android's SIMs, access point or voicemail settings page. */
+export effect function openCarrierSettings(page: "sim" | "apn" | "voicemail"): ("exact" | "nearby" | "refused")!! {
   if (!registered("AlphaCarrierSetup")) return "refused"
   const result = tryPromise(() => plugin().openSettings({ page })) catch () => undefined
   return result?.status !== "opened" ? "refused" : result.specific === true ? "exact" : "nearby"

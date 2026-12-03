@@ -23,7 +23,7 @@ const nouns = { Messages: "unread", Phone: "waiting" };
 export function HomeCallsCard({ app, lines, count, status = "", said, ...props }: HomeCallsCardProps) {
   return (
     <HomeCard iconLabel={`${app}, ${said || `${count} ${nouns[app]}`}`} icon={icons[app]} count={count} {...props}>
-      <HomeCardLines lines={lines} meta={status ? { text: status, tone: "quiet" } : undefined} />
+      <HomeCardLines withheld lines={lines} meta={status ? { text: status, tone: "quiet" } : undefined} />
     </HomeCard>
   );
 }

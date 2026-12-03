@@ -62,6 +62,7 @@ export interface VoiceScene {
   /** Whether the phone has the Cloud speech plugin; with neither it and `onDevice`, speech is unavailable. */
   cloudSpeech: boolean;
   credentialId: string;
+  userId: string;
   organizationId: string;
   streamTiming: unknown;
   stopCloudSpeechCalls: number;
@@ -128,6 +129,7 @@ export function voiceScene(): VoiceScene {
     onDevice: true,
     cloudSpeech: true,
     credentialId: "cred-1",
+    userId: "user-1",
     organizationId: "org-1",
     streamTiming: { format: "alpha-cloud-stream-timing-v1", records: [] },
     stopCloudSpeechCalls: 0,
@@ -376,7 +378,7 @@ export function elizaSignIn(voice: VoiceScene, signedIn: () => boolean, lease: M
       status: ({ environment }) => Promise.resolve({
         environment, methodsKnown: true, email: true, sms: false, google: false, googleMode: "browser",
         account: signedIn()
-          ? { signedIn: true, userId: "user-1", organizationId: voice.organizationId, credentialId: voice.credentialId, keyExpiresAt: 4_102_444_800_000 }
+          ? { signedIn: true, userId: voice.userId, organizationId: voice.organizationId, credentialId: voice.credentialId, keyExpiresAt: 4_102_444_800_000 }
           : { signedIn: false },
       }),
       ...unanswered,

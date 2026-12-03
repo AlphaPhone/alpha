@@ -2,10 +2,12 @@ package ai.alphacompute.alphaphone;
 
 import android.app.Activity;
 import android.app.role.RoleManager;
+import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.os.Build;
 import android.provider.Settings;
+import android.telecom.TelecomManager;
 import android.telephony.SubscriptionInfo;
 import android.telephony.SubscriptionManager;
 import android.telephony.TelephonyManager;
@@ -171,19 +173,46 @@ public final class AlphaCarrierSetupPlugin extends Plugin {
  @Override protected void handleOnPause(){epoch++;notifyListeners("foregroundEnded",new JSObject());super.handleOnPause();}
  @Override protected void handleOnDestroy(){destroyed=true;epoch++;reads.shutdownNow();eidReads.shutdownNow();super.handleOnDestroy();}
  private static Intent handOff(Intent intent){return intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);}
- /** Android's SIMs and APN pages, the two carrier pages ElizaSystem.openSettingsPage does not offer. Fixed destinations only;
+ static String[] settingsActions(String page,int sdkInt){
+  if(page==null)return null;
+  return switch(page){
+   case "sim" -> sdkInt>=31
+    ?new String[]{Settings.ACTION_MANAGE_ALL_SIM_PROFILES_SETTINGS,Settings.ACTION_SETTINGS}
+    :new String[]{Settings.ACTION_WIRELESS_SETTINGS,Settings.ACTION_SETTINGS};
+   case "apn" -> new String[]{Settings.ACTION_APN_SETTINGS,Settings.ACTION_SETTINGS};
+   case "voicemail" -> new String[]{
+    TelephonyManager.ACTION_CONFIGURE_VOICEMAIL,
+    TelecomManager.ACTION_SHOW_CALL_SETTINGS,
+    Settings.ACTION_DATA_ROAMING_SETTINGS,
+    Settings.ACTION_WIRELESS_SETTINGS,
+    Settings.ACTION_SETTINGS,
+   };
+   default -> null;
+  };
+ }
+ static boolean openCarrierSettings(Context context,String page,String[] actions,int sdkInt){
+  RuntimeException last=null;
+  for(int index=0;index<actions.length;index++){
+   try{
+    context.startActivity(handOff(new Intent(actions[index])));
+    return index==0&&!("sim".equals(page)&&sdkInt<31);
+   }catch(android.content.ActivityNotFoundException|SecurityException unavailable){
+    last=unavailable;
+   }
+  }
+  throw last!=null?last:new IllegalStateException("Android carrier settings are unavailable.");
+ }
+ /** Android's SIMs, APN and voicemail configuration pages, the carrier pages ElizaSystem.openSettingsPage does not offer. Fixed destinations only;
   * no component, subscription ID or URL comes from the caller. Resolves like openSettingsPage: specific is false where a broader page opened. */
  @PluginMethod public void openSettings(PluginCall call){
   String page=call.getString("page","");
-  String action=switch(page){case "sim" -> Build.VERSION.SDK_INT>=31?Settings.ACTION_MANAGE_ALL_SIM_PROFILES_SETTINGS:Settings.ACTION_WIRELESS_SETTINGS;case "apn" -> Settings.ACTION_APN_SETTINGS;default -> null;};
-  if(action==null){call.reject("Unsupported carrier settings page.");return;}
+  String[] actions=settingsActions(page,Build.VERSION.SDK_INT);
+  if(actions==null){call.reject("Unsupported carrier settings page.");return;}
   Activity activity=getActivity();if(activity==null){call.reject("Open and unlock Alpha first.");return;}
   activity.runOnUiThread(()->{
    if(!AlphaDevicePlugin.shareForeground(activity)){call.reject("Open and unlock Alpha first.");return;}
-   boolean specific=!("sim".equals(page)&&Build.VERSION.SDK_INT<31);
    try{
-    try{activity.startActivity(handOff(new Intent(action)));}
-    catch(android.content.ActivityNotFoundException missing){specific=false;activity.startActivity(handOff(new Intent(Settings.ACTION_SETTINGS)));}
+    boolean specific=openCarrierSettings(activity,page,actions,Build.VERSION.SDK_INT);
     JSObject result=new JSObject();result.put("status","opened");result.put("page",page);result.put("specific",specific);call.resolve(result);
    }catch(RuntimeException unavailable){call.reject("Android carrier settings are unavailable.");}
   });

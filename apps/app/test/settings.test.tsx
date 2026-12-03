@@ -1142,4 +1142,32 @@ describe("Settings", () => {
     await press("Show identifiers");
     await until(alpha, machines, Carrier.Machine, (s) => s.read.read.status === "Loaded" && s.fields.length > 0);
   });
+
+  it('Opens Android voicemail settings from Settings -> Phone and falls back to Mobile network when unavailable (spec/app/phone/details.md, "Story: See my SIM, carrier and number on the image")', async () => {
+    const unconfigured = { ...scene(), phone: true, image: true };
+    unconfigured.telephony.carrier = "unconfigured";
+    await settingsOpen(unconfigured);
+    await press("General");
+    await press("Phone");
+    await vi.waitFor(() => expect(titled("Set up voicemail")).toBeDefined());
+    expect(titled("Voicemail settings")).toBeUndefined();
+    expect(document.querySelector('section[aria-label="Phone details"]')?.textContent).toContain("Not set up");
+    await tap("Set up voicemail");
+    await vi.waitFor(() => expect(unconfigured.settings.opened).toEqual(["voicemail"]));
+    await tap("Mobile network");
+    await vi.waitFor(() => expect(unconfigured.settings.opened).toEqual(["voicemail", "mobile"]));
+    await closeAll();
+
+    const ready = { ...scene(), phone: true, image: true };
+    ready.telephony.carrier = "ready";
+    ready.settings.carrier.refusesSettings = true;
+    await settingsOpen(ready);
+    await press("General");
+    await press("Phone");
+    await vi.waitFor(() => expect(titled("Voicemail settings")).toBeDefined());
+    expect(titled("Set up voicemail")).toBeUndefined();
+    expect(document.querySelector('section[aria-label="Phone details"]')?.textContent).toContain("Set up");
+    await tap("Voicemail settings");
+    await vi.waitFor(() => expect(ready.settings.opened).toEqual(["mobile"]));
+  });
 });

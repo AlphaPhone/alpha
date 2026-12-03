@@ -131,7 +131,7 @@ effect function covered(ticket: number): Ev!!(Cloud | Time | Screen.Machine | At
   const store = try Atlas
   const { link } = try (try Screen.Machine).get()
   return effect {
-    const found = try tryPromise({ try: (signal) => client.mapsCapabilities({ signal }), catch: (cause) => new Unanswered({ cause }) })
+    const found = store.takeCoverageAhead(try (try Time).now(), link.account) ?? try tryPromise({ try: (signal) => client.mapsCapabilities({ signal }), catch: (cause) => new Unanswered({ cause }) })
     store.covered(ticket, found)
     if (!found.available) return { type: "answerCoverage", ticket, ok: true, covered: false, google: false, offer: noOffer }
     if (found.capabilities.map && found.tiles !== undefined) {
@@ -605,21 +605,42 @@ export effect function tile(z: number, x: number, y: number, signal: AbortSignal
 }
 
 // spec/app/maps/connection.md, "Signing in, out or to another account retires the provider and reads the new account's coverage"; spec/app/maps/index.md, "Another account hides every route, place and search of the last one, and ends its guidance"
-effect function accountRead(): void!!(Cloud | Screen.Machine | Atlas) {
+/** Reads who is signed in, from the answer read ahead while it is fresh, else from Cloud; says whether it was read ahead. */
+effect function accountRead(): boolean!!(Cloud | Time | Screen.Machine | Atlas) {
   const { client } = try Cloud
   const store = try Atlas
-  const number = try (tryPromise({ try: () => client.account(), catch: (cause) => new Unanswered({ cause }) })
+  const ahead = store.takeAccountAhead(try (try Time).now())
+  const number = ahead ?? try (tryPromise({ try: () => client.account(), catch: (cause) => new Unanswered({ cause }) })
     |> Effect.match(%, {
       onSuccess: (owner): number | undefined => store.accountOf(owner.id),
       onFailure: (failure): number | undefined => (failure.cause instanceof CloudError && failure.cause.failure.tag === "CloudCredentialInvalid" ? 0 : undefined),
     }))
-  if (number === undefined) return
+  if (number === undefined) return false
   const screen = try Screen.Machine
   const { link } = try screen.get()
-  if (link.known && link.account === number) return
+  if (link.known && link.account === number) return ahead !== undefined
   store.forget()
   try ignore(screen.send({ type: "changeAccount", account: number }))
+  return ahead !== undefined
 }
+
+// spec/app/maps/connection.md, "Soon after Alpha starts, the account and the coverage are read ahead, and an opening within ten minutes takes them"
+/** Asks Cloud who is signed in and what its Maps covers, both at once, and holds the answers for the first opening. */
+effect function readAhead(): void!!(Cloud | Time | Atlas) {
+  const { client } = try Cloud
+  const store = try Atlas
+  const readAt = try (try Time).now()
+  return effect {
+    const [owner, coverage] = try Effect.all([
+      tryPromise({ try: () => client.account(), catch: (cause) => new Unanswered({ cause }) }),
+      tryPromise({ try: (signal) => client.mapsCapabilities({ signal }), catch: (cause) => new Unanswered({ cause }) })
+        |> Effect.match(%, { onFailure: (): Coverage | undefined => undefined, onSuccess: (found): Coverage | undefined => found }),
+    ], { concurrency: "unbounded" })
+    store.readAhead(readAt, store.accountOf(owner.id), coverage)
+  } catch () => undefined
+}
+
+const readingAhead = started(readAhead(), "reading Maps ahead")
 
 // spec/app/maps/connection.md, "A failed read is tried again"; spec/app/maps/connection.md, "Opening Maps, regaining the network or Retry reads the coverage again only when no provider is working"
 const retried = started(effect {
@@ -645,7 +666,7 @@ const retried = started(effect {
   try Stream.runDrain(Stream.merge(backoff, regained))
 }, "retrying Maps")
 
-// spec/app/maps/index.md, "What Android reports about location is taken at once; guidance without it ends"; spec/app/maps/index.md, "Opening Maps with location already allowed and nothing chosen takes one fix quietly, once a visit"; spec/app/maps/connection.md, "Signing in, out or to another account retires the provider and reads the new account's coverage"
+// spec/app/maps/index.md, "What Android reports about location is taken at once; guidance without it ends"; spec/app/maps/index.md, "Opening Maps with location already allowed and nothing chosen takes one fix quietly, once a visit"; spec/app/maps/connection.md, "Signing in, out or to another account retires the provider and reads the new account's coverage"; spec/app/maps/connection.md, "Soon after Alpha starts, the account and the coverage are read ahead, and an opening within ten minutes takes them"
 const opening = started(effect {
   const shell = try Shell
   const screen = try Screen.Machine
@@ -657,9 +678,10 @@ const opening = started(effect {
     try ignore(screen.send({ type: "observeLocation", grant }))
     const caps = try device.capabilities()
     try ignore(screen.send({ type: "admitDialer", on: caps.image }))
-    try accountRead()
+    const readEarlier = try accountRead()
     try ignore(screen.send({ type: "connect" }))
     try ignore(screen.send({ type: "quietFix" }))
+    if (readEarlier) try accountRead()
   })
 }, "opening Maps")
 
@@ -808,6 +830,7 @@ export const maps = Layer.provideMerge(
   together(
     screen,
     credits,
+    readingAhead,
     retried,
     opening,
     presence,

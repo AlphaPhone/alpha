@@ -189,7 +189,7 @@ export function HomeTileGrid({ tiles, editing = false, onOpen, onOpenDrawer, dra
       ))}
       {onOpenDrawer && !editing && (
         <HomeTile label="Apps" icon={<LayoutGrid className="size-7.5" />}
-          inert={drawerInert || undefined} aria-haspopup="dialog" data-focus-key="home-apps" onClick={onOpenDrawer} />
+          inert={drawerInert || undefined} data-screen-shown={drawerInert ? "" : undefined} aria-haspopup="dialog" data-focus-key="home-apps" onClick={onOpenDrawer} />
       )}
     </nav>
   );
