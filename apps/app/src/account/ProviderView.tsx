@@ -20,6 +20,7 @@ import {
   loadIosPairedMacName,
   nativeReadingAvailable,
   parseAlphaPairingUri,
+  PINNED_LOCAL_MODELS,
   readIosAgentHostConfig,
   saveIosPairedMacName,
   scanAlphaPairingQr,
@@ -997,14 +998,19 @@ const IOS_PROVIDER_TITLES: Readonly<Record<ElizaDirectLlmProvider, string>> = {
   custom: "Custom API",
 };
 
-function formatShortGgufName(modelId: string, models: readonly ElizaLocalLlmModelEntry[]): string {
-  const lower = modelId.toLowerCase();
+/** Formats a local GGUF model id into a short human-readable display name. */
+export function formatLocalModelName(
+  modelId: string,
+  models: ReadonlyArray<{ readonly id: string; readonly name: string }> = PINNED_LOCAL_MODELS,
+): string {
+  const trimmed = modelId.trim();
+  const lower = trimmed.toLowerCase();
   if (lower.includes("gemma-4-e2b") || lower.includes("gemma4-e2b")) return "Gemma 4 E2B";
   if (lower.includes("qwen3.5-4b") || (lower.includes("qwen") && lower.includes("4b"))) return "Qwen 3.5 4B";
   if (lower.includes("gemma-4-e4b") || lower.includes("gemma4-e4b")) return "Gemma 4 E4B";
   if (lower.includes("bge-small") || lower.includes("bge")) return "BGE Small v1.5";
-  const matched = models.find((model) => model.id === modelId);
-  if (!matched) return modelId;
+  const matched = models.find((model) => model.id === trimmed);
+  if (!matched) return trimmed;
   return matched.name.replace(/\s*\([^)]*\)\s*/g, "").trim() || matched.name;
 }
 
@@ -1048,7 +1054,7 @@ function computeIosLiveAiSummary(options: {
   }
   const activeId = options.activeChatModelId?.trim() ?? "";
   if (activeId !== "") {
-    const name = formatShortGgufName(activeId, options.models);
+    const name = formatLocalModelName(activeId, options.models);
     return { mode: "on-device", shortLabel: name, headerLabel: `${name} · Local Metal` };
   }
   return { mode: "on-device", shortLabel: "Apple Intelligence", headerLabel: "Apple Intelligence · Built-in" };
@@ -1273,7 +1279,7 @@ function IOSOnDevicePanel({
   };
 
   const handleUseGgufModel = async (model: ElizaLocalLlmModelEntry) => {
-    const shortName = formatShortGgufName(model.id, models);
+    const shortName = formatLocalModelName(model.id, models);
     const ok = await iosLocalLlmStore.activate(model.id, shortName);
     if (ok) {
       await ensureOnDeviceRouting(shortName);
@@ -1330,7 +1336,7 @@ function IOSOnDevicePanel({
           </div>
 
           {chatModels.map((model) => {
-            const shortName = formatShortGgufName(model.id, models);
+            const shortName = formatLocalModelName(model.id, models);
             const isLoaded = activeChatModelId !== null
               ? activeChatModelId === model.id
               : (model.active || model.state === "active");
@@ -1360,7 +1366,7 @@ function IOSOnDevicePanel({
           <span className="block px-1 text-xs font-medium text-muted-foreground">Memory Search</span>
           <Card className="gap-0 divide-y divide-border overflow-hidden p-0">
             {embeddingModels.map((model) => {
-              const shortName = formatShortGgufName(model.id, models);
+              const shortName = formatLocalModelName(model.id, models);
               const size = formatGigabytes(model.sizeBytes);
               const isActive = activeEmbeddingModelId !== null
                 ? activeEmbeddingModelId === model.id
@@ -3134,7 +3140,7 @@ export function ProviderView({ runtime }: { readonly runtime: AccountRuntime }) 
         {aiMode === "local" ? (
           <p className="flex items-center gap-1.5 text-sm text-muted-foreground">
             <Cpu aria-hidden className="size-4 shrink-0" />
-            <span className="truncate">{shelf.localModel}</span>
+            <span className="truncate">{formatLocalModelName(shelf.localModel, localLlm.catalog.models)}</span>
           </p>
         ) : null}
         <div className="flex flex-wrap gap-2">

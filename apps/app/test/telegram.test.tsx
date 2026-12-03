@@ -25,6 +25,15 @@ const stepBack = () => drawn(() => {
 const message = (id: number, key: string, text: string, patch: Partial<TelegramMessage> = {}): TelegramMessage => ({
   id, chat: key, date: 1_700_000_000 + id, text, out: false, mentioned: false, reactions: [], fromName: "Alex", ...patch,
 });
+const signedInWorld = (now: number) => {
+  const world = { ...scene(), phone: true, now };
+  world.telegram.status = {
+    ...world.telegram.status,
+    auth: { ...world.telegram.status.auth, stage: "Authenticated", account: 1, credentialRev: 1 },
+    user: world.telegram.me,
+  };
+  return world;
+};
 
 describe('Telegram (spec/app/telegram/index.md, "Story: Use my Telegram account on my phone"; spec/app/telegram/index.md, "Story: Sign in to Telegram again now that my agent holds it"; spec/app/telegram/index.md, "Story: Open Telegram from its notice")', () => {
   it("erases the phone's own session, signs in through the agent with a code and a password, reads, writes, decides the agent's proposal, opens what a notice is about and signs out", async () => {
@@ -194,12 +203,7 @@ describe('Telegram (spec/app/telegram/index.md, "Story: Use my Telegram account 
   });
 
   it("clears the New chat input when dismissed without submitting", async () => {
-    const world = { ...scene(), phone: true, now: 1_700_000_300_000 };
-    world.telegram.status = {
-      ...world.telegram.status,
-      auth: { ...world.telegram.status.auth, stage: "Authenticated", account: 1, credentialRev: 1 },
-      user: world.telegram.me,
-    };
+    const world = signedInWorld(1_700_000_300_000);
     const { alpha } = await open(world, only("home", "view:Telegram"));
     await drawn(() => alpha.runtime.runPromise(Effect.flatMap(Shell, (shell) => shell.send({ type: "openView", view: "Telegram" }))));
     await vi.waitFor(() => expect(shownText()).toContain("No chats"));
@@ -215,5 +219,38 @@ describe('Telegram (spec/app/telegram/index.md, "Story: Use my Telegram account 
     await choose("Telegram options", "New chat");
     await vi.waitFor(() => expect(document.querySelector<HTMLInputElement>("#telegram-person")).not.toBeNull());
     expect(document.querySelector<HTMLInputElement>("#telegram-person")?.value).toBe("");
+  });
+
+  // spec/app/telegram/index.md, "Story: Use my Telegram account on my phone"
+  it("shows waiting proposals inside an open conversation and approves or declines them in place", async () => {
+    const world = signedInWorld(1_700_000_400_000);
+    world.telegram.chats = [chat("user:2", "Alex", { username: "alex_dev", lastMessage: message(1, "user:2", "Hi!") })];
+    world.telegram.messages.set("user:2", [message(1, "user:2", "Hi!")]);
+    const { alpha } = await open(world, only("home", "view:Telegram"));
+    const desk = <A,>(work: (one: TelegramDesk.Shape) => Effect.Effect<A>) => drawn(() => alpha.runtime.runPromise(Effect.flatMap(TelegramDesk, work)));
+    await drawn(() => alpha.runtime.runPromise(Effect.flatMap(Shell, (shell) => shell.send({ type: "openView", view: "Telegram" }))));
+    await vi.waitFor(() => expect(shownText()).toContain("Alex"));
+
+    await press(/Alex/);
+    await vi.waitFor(() => expect(document.querySelector("[data-alpha-telegram-conversation]")).not.toBeNull());
+    await vi.waitFor(() => expect(shownText()).toContain("Hi!"));
+
+    world.telegram.proposal = { id: 10, chat: "user:2", title: "shawmakesmagic", text: "hello", revision: 1 };
+    await desk((one) => one.look());
+    await vi.waitFor(() => expect(document.querySelector('[data-alpha-telegram-conversation] [data-alpha-review="telegram-proposal-10"]')).not.toBeNull());
+    expect(shownText()).toContain("shawmakesmagic");
+    expect(shownText()).toContain("hello");
+    await drawn(() => document.querySelector<HTMLButtonElement>('[data-alpha-review="telegram-proposal-10"] [data-alpha-review-send]')?.click());
+    await vi.waitFor(() => expect(world.telegram.sent.at(-1)).toEqual({ chat: "user:2", text: "hello", key: "proposal:10:1" }));
+    await vi.waitFor(() => expect(document.querySelector('[data-alpha-review="telegram-proposal-10"]')).toBeNull());
+    expect(shownText()).toContain("Hi!");
+
+    world.telegram.proposal = { id: 11, chat: "user:2", title: "shawmakesmagic", text: "hold off", revision: 1 };
+    await desk((one) => one.look());
+    await vi.waitFor(() => expect(document.querySelector('[data-alpha-telegram-conversation] [data-alpha-review="telegram-proposal-11"]')).not.toBeNull());
+    await press("Decline");
+    await vi.waitFor(() => expect(world.telegram.proposal).toBeUndefined());
+    await vi.waitFor(() => expect(document.querySelector('[data-alpha-review="telegram-proposal-11"]')).toBeNull());
+    expect(shownText()).toContain("Hi!");
   });
 });

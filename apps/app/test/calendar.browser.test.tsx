@@ -8,7 +8,7 @@ import calendar from "../src/calendar/index.tsx";
 import { civilDay, dayStart, utcStart } from "../src/calendar/time.ts";
 import { createReminderItem } from "../src/reminders/reminders.vibe";
 import { DEFAULT_LIST_ID } from "../src/reminders/store.ts";
-import { closeAll, only, open, until } from "./alpha.tsx";
+import { closeAll, coverLifted, only, open, until } from "./alpha.tsx";
 import { scene } from "./fakes/scene.ts";
 import "../src/main.css";
 
@@ -156,4 +156,64 @@ it('Shows the selected day across a wide canvas and at large text (spec/app/cale
     const detailHeader = document.querySelector('[data-alpha-subview="calendar-detail"] [data-host-chrome]');
     return detailHeader ? Math.round(detailHeader.getBoundingClientRect().top - main.getBoundingClientRect().top) : -1;
   }).toBe(58);
+});
+
+// spec/app/calendar/editor.md, "Story: Write an event"; spec/app/clock/alarms.md, "Story: Manage my alarms"; spec/app/shell/layers.md, "Story: Keep a sheet or a dialog above the phone"
+it("Keeps Calendar new-event and Clock add-alarm controls clear of Ask Alpha without clipping", async () => {
+  const world = { ...scene(), phone: true, signedIn: false, now: new Date(2026, 10, 25, 8).getTime() };
+  world.calendar.granted = true;
+  await page.viewport(412, 915);
+  const { alpha } = await open(world, only("home", "assistant", "notice", "view:Calendar", "view:Clock"));
+  await coverLifted(alpha);
+
+  await alpha.runtime.runPromise(Shell.use((shell) => shell.send({ type: "openView", view: "Calendar" })));
+  await expect.element(page.getByRole("button", { name: "New event", exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "New event", exact: true }).click();
+  const eventRegion = page.getByRole("region", { name: "Event details" });
+  await expect.element(eventRegion).toBeVisible();
+  const dock = () => document.querySelector<HTMLElement>('section[aria-label="Ask Alpha"]');
+  await expect.poll(() => dock()?.getBoundingClientRect().height ?? 0).toBeGreaterThan(0);
+
+  const regionEl = eventRegion.element();
+  await expect.poll(() => Math.round(regionEl.getBoundingClientRect().bottom) <= Math.round(dock()!.getBoundingClientRect().top)).toBe(true);
+
+  regionEl.scrollTop = regionEl.scrollHeight;
+  const dockTop = dock()!.getBoundingClientRect().top;
+  for (const label of ["Reminders", "This phone's calendar"]) {
+    const chip = page.getByRole("button", { name: label, exact: true }).element();
+    const box = chip.getBoundingClientRect();
+    expect(box.bottom).toBeLessThanOrEqual(dockTop);
+    const hit = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2);
+    expect(chip.contains(hit)).toBe(true);
+  }
+  const notesBox = page.getByRole("textbox", { name: "Notes" }).element().getBoundingClientRect();
+  expect(notesBox.bottom).toBeLessThanOrEqual(dockTop);
+
+  await alpha.runtime.runPromise(Shell.use((shell) => shell.send({ type: "openView", view: "Clock" })));
+  const alarmsTab = page.getByRole("tab", { name: "Alarms", exact: true });
+  await expect.element(alarmsTab).toBeVisible();
+  await alarmsTab.click();
+  await page.getByRole("button", { name: "Add alarm" }).click();
+  const alarmSheet = page.getByRole("dialog", { name: "New alarm" });
+  await expect.element(alarmSheet).toBeVisible();
+
+  const presetTops = ["Weekdays", "Weekends", "Every day", "One-time"].map((name) =>
+    Math.round(alarmSheet.getByRole("button", { name, exact: true }).element().getBoundingClientRect().top),
+  );
+  expect(new Set(presetTops).size).toBe(1);
+
+  const vibrateBox = alarmSheet.getByRole("switch", { name: "Vibrate" }).element().getBoundingClientRect();
+  const cancelBox = alarmSheet.getByRole("button", { name: "Cancel", exact: true }).element().getBoundingClientRect();
+  const clockDockTop = dock()!.getBoundingClientRect().top;
+  expect(vibrateBox.bottom).toBeLessThanOrEqual(cancelBox.top);
+  expect(cancelBox.bottom).toBeLessThan(clockDockTop);
+
+  await page.viewport(320, 640);
+  await expect.poll(() => Math.round(alarmSheet.getByRole("button", { name: "Cancel", exact: true }).element().getBoundingClientRect().bottom) < Math.round(dock()!.getBoundingClientRect().top)).toBe(true);
+  const scroller = alarmSheet.element().querySelector<HTMLElement>(".overflow-y-auto");
+  if (!scroller) throw new Error("missing alarm sheet scroller");
+  scroller.scrollTop = scroller.scrollHeight;
+  const narrowVibrate = alarmSheet.getByRole("switch", { name: "Vibrate" }).element().getBoundingClientRect();
+  const narrowCancel = alarmSheet.getByRole("button", { name: "Cancel", exact: true }).element().getBoundingClientRect();
+  expect(narrowVibrate.bottom).toBeLessThanOrEqual(narrowCancel.top);
 });

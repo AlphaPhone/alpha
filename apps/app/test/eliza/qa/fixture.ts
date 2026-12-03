@@ -104,7 +104,7 @@ function seedBrowser(world: Scene) {
 }
 
 /** The keys of a case's `setup` the lever seeds; any other key is reported as not set up. */
-export const setupKeys = ["contacts", "calls", "onlyCalls", "texts", "events", "onlyEvents", "alarms", "reminders", "camera", "browser", "photoAlbum", "phoneStatus"] as const;
+export const setupKeys = ["contacts", "calls", "onlyCalls", "texts", "events", "onlyEvents", "alarms", "reminders", "camera", "browser", "photoAlbum", "phoneStatus", "gmail", "openMail"] as const;
 
 /**
  * Seed what a case's `setup` asks for, on the fake phone and in the agent's own stores, before the page opens:
@@ -157,6 +157,8 @@ export async function seed(world: Scene, agentSays: AgentSays, setup: Readonly<R
   Object.assign(world.camera, record(setup.camera));
   if (setup.browser === "wikipedia-google") seedBrowser(world);
   else if (setup.browser !== undefined) unmet.push("setup.browser must name the wikipedia-google fixture");
+  if (setup.gmail !== undefined && typeof setup.gmail !== "boolean") unmet.push("setup.gmail must be a boolean");
+  if (setup.openMail !== undefined && words(setup.openMail).trim() === "") unmet.push("setup.openMail must name a message subject to open");
   if (setup.photoAlbum !== undefined) {
     const name = words(setup.photoAlbum).trim();
     const memberIds = world.photos.rows.slice(0, 1).map(({ id }) => id);
@@ -191,7 +193,10 @@ const met = [
   /^none$/i, /^telephony image$/i, /access granted/i, /permission granted/i, /^no call live$/i, /^contact Shaw Walters \+14153024399( with no email( address saved)?)?$/i,
   /^no (alarms|timers|reminders|workflows|scheduled prompts)$/i, /^stopwatch reset to zero$/i, /^signed[- ]in( owner| to Alpha Cloud)$/i, /^no contact (named Test User|holds 4159611510)$/i,
   /^Notes holds no (note and no folder|folder)$/i, /^an open conversation$/i, /^no draft open/i, /^(Telegram|Slack) signed out$/i, /signed out: either way the view opens$/i,
-  /^no Gmail account connected$/i, /^the agent's scheduled task 'Morning check-in'/i, /^Location for Alpha on/i,
+  /^no Gmail account connected$/i, /^one Gmail account connected/i, /^Gmail connected/i, /^the new message to /i,
+  /^the inbox holds mail from Lena Ruiz/i, /^one unread important message from Lena Ruiz/i,
+  /^the plain-text email from Lena Ruiz/i, /^a formatted \(HTML\) email from Acme Billing/i,
+  /^the agent's scheduled task 'Morning check-in'/i, /^Location for Alpha on/i,
   /^Cloud Maps funded for the account/i, /^a places search for (coffee shops|starbucks) near it answers/i, /^the reverse lookup there answers an address in Washington, DC$/i,
   /^the nearest Starbucks is found and a route to it answers$/i,
 ];

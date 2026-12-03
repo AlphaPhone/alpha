@@ -50,7 +50,7 @@ export function SettingsDisplayPage({ onPhone = true, theme, keeping, onChooseTh
       </ListGroup> : null}
       <SettingsTextSizePicker size={size} busy={sizing} onChoose={onChooseSize} />
       <ListGroup>
-        <SettingsSwitchRow title="Legible text" icon={<Type />} checked={legible} saving={keeping} onCheckedChange={onLegibleChange} />
+        <SettingsSwitchRow title="Legible text" icon={<Type />} checked={legible} saving={keeping} onCheckedChange={onLegibleChange} consequence="outward" />
       </ListGroup>
       {onPhone ? <ListGroup>
         <SettingsAndroidRow target="display-settings" title="Display settings" icon={<Smartphone />} starting={starting} onAndroid={onAndroid} />
