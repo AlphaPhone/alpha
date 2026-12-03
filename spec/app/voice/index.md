@@ -105,7 +105,8 @@ release the native speech engine across an active conversation, ask for the
 microphone, open app settings, listen or record, close the microphone, send
 a turn, play a sentence of the reply, set the speaker output, hush the reply,
 shut the conversation down, ask again after a while whether a stop that
-could not be confirmed has gone quiet, open a screen, transcribe a clip, abandon a
+could not be confirmed has gone quiet, open a screen, check whether
+recognition is ready for Ask Alpha's recorder, transcribe a clip, abandon a
 recording, or fill a field with dictated text.
 
 ```quint
@@ -237,7 +238,9 @@ Nor does one start while a stop made while Alpha was hidden waits to be
 explained: after Alpha's hiding, or a call while it was hidden, ended a
 conversation, Talk starts again only once Alpha shows again or the phone
 reports the call while Alpha is in the foreground. Each start is a new
-session and a new turn. A conversation that starts over while muted listens with the microphone off until the owner unmutes. Holding
+session and a new turn. A conversation that starts over while muted listens with the microphone off until the owner unmutes. When
+the microphone was already asked for and is not allowed, the start fails at
+once as denied, without asking again. Holding
 the speech engine while talking keeps models warm across turns until the
 conversation stops or fails. Speaking to Alpha and hearing its reply are the
 owner's use of the phone, so the phone holds the screen on with the engine
@@ -767,7 +770,9 @@ pure def alwaysAQuietConversationHoldsNothing(v: Voice): bool =
 
 ### Talk keeps what it sends in the selected Ask Alpha conversation
 
-Starting Talk leaves the selected conversation and typed draft alone. A
+Starting Talk leaves the selected conversation and typed draft alone.
+Every turn Talk counts or sends, and every running conversation, belongs to
+a session that has started. A
 first accepted utterance uses the owner's selected conversation. From a
 blank chat, the first utterance may ask Chats to make one conversation
 while the editor is empty and no other send is in hand. An unsent draft
@@ -1179,7 +1184,9 @@ pure def sometimesCallNoticeOnReturn(v: Voice): bool = v.callNotice == CallNotic
 ### A network failure before Alpha has spoken moves the conversation to the phone at once, and the failed turn is not sent again
 
 The phone's speech must be ready; the route then holds the network off. A
-failure with the phone's speech unavailable holds nothing.
+failure with the phone's speech unavailable holds nothing. A failure after
+the owner pressed Stop while speaking does not move the conversation: Talk
+ends, as Stop does.
 
 ```quint
 pure def canSpeechFailed(v: Voice, session: int, fault: R::Fault, wait: int, deviceReady: bool, now: int): bool =
