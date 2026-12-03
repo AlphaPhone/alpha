@@ -709,6 +709,42 @@ effect function spokenCommand({ session, turn, queue, lease, spoken }: VoicePost
   return finished
 }
 
+interface SpokenDirectsInput {
+  readonly review: MediaReview.Shape | undefined
+  readonly opener: Effect.Success<ReturnType<MediaReview.Shape["session"]>>
+  readonly canRead: boolean
+  readonly streamed: boolean
+  readonly result: TurnResult | undefined
+  readonly recordId: string
+  readonly conversation: number
+  readonly chat: Talk.Shape["board"] | undefined
+  readonly chats: Chats.Shape | undefined
+  readonly pageTicket: number | undefined
+  readonly atSource: boolean!!
+  readonly stillTalking: boolean!!
+}
+
+effect function runSpokenDirects(input: SpokenDirectsInput): { readonly pageOpened: boolean; readonly readRan: boolean; readonly readReport?: string }!! {
+  const { review, opener, canRead, streamed, result, recordId, conversation, chat, chats, pageTicket, atSource, stillTalking } = input
+  if (review === undefined || opener === undefined || !streamed || result?.kind !== "Replied"
+    || result.reply.userMessageId === undefined || result.reply.failureKind !== undefined || !ranDirect(result.reply.actionResults)) {
+    return { pageOpened: false, readRan: false }
+  }
+  const pageOpened = try review.openAsked(opener, result.reply.userMessageId, result.reply.actionResults, atSource)
+  if (!canRead) return { pageOpened, readRan: false }
+  const readReply = try review.spokenReads(opener, result.reply.userMessageId, {
+    clientMessageId: result.clientMessageId, conversationId: recordId, pageTicket: pageTicket ?? 0,
+    actionResults: result.reply.actionResults,
+  }, atSource, stillTalking)
+  if (readReply.reply !== undefined && chat !== undefined && chats !== undefined && pageTicket !== undefined
+    && (try chats.get()).chosen === conversation && (try chats.get()).page.ticket === pageTicket) {
+    chat.messageNumber(readReply.reply.messageId)
+    chat.append(pageTicket, conversation, { id: readReply.reply.messageId, mine: false, text: readReply.reply.text })
+  }
+  const readReport = readReply.reply?.text ?? readReply.note
+  return { pageOpened, readRan: readReply.ran, ...(readReport === undefined ? {} : { readReport }) }
+}
+
 effect function postVoiceTurn(post: VoicePost): (VoiceCompletion | undefined)!!(Agent | VoiceWords | Voice.Machine | Shell.Machine) {
   const { session, turn, queue, lease, spoken } = post
   const { runtime } = try Agent
@@ -884,12 +920,11 @@ effect function postVoiceTurn(post: VoicePost): (VoiceCompletion | undefined)!!(
     }
   }
   // spec/app/browser/index.md, "A page the owner's whole message asked for opens at once, typed or spoken, and any other page waits for the owner's Open"
-  const opener = output.usedDirect ? direct : enrolled
-  let pageOpened = false
-  if (review !== undefined && opener !== undefined && streamed && result?.kind === "Replied"
-    && result.reply.userMessageId !== undefined && result.reply.failureKind === undefined && ranDirect(result.reply.actionResults)) {
-    pageOpened = try review.openAsked(opener, result.reply.userMessageId, result.reply.actionResults, atSource)
-  }
+  const { pageOpened, readRan, readReport } = try runSpokenDirects({
+    review, opener: output.usedDirect ? direct : enrolled, canRead: !output.usedDirect || files === undefined,
+    streamed, result, recordId: record.id, conversation: lease.conversation, chat, chats,
+    pageTicket: chatPage?.page.ticket, atSource, stillTalking,
+  })
   if (!Voice.canSentence(try voice.get(), session, turn)) return undefined
   let smsShown = false
   if (smsText !== undefined && smsReview !== undefined && chat !== undefined && streamed && result?.kind === "Replied"
@@ -909,7 +944,7 @@ effect function postVoiceTurn(post: VoicePost): (VoiceCompletion | undefined)!!(
       smsShown = true
     }
   }
-  const finalText = filesReport ?? (result?.kind === "Replied" ? result.reply.text : "")
+  const finalText = filesReport ?? readReport ?? (result?.kind === "Replied" ? result.reply.text : "")
   if (!filesRan && !smsShown && result?.kind === "Replied" && result.reply.failureKind === undefined) {
     const actions = result.reply.actionResults
     const page = admittedScreen && views !== undefined ? pageIn(actions, views.clientId) : undefined
@@ -965,7 +1000,7 @@ effect function postVoiceTurn(post: VoicePost): (VoiceCompletion | undefined)!!(
   const textSession = smsText?.opened ?? enrolled
   const claimed = ranDirect(replied)
     || (texter !== undefined && textSession !== undefined && proposedReview(replied) && (try texter.proposedText(textSession, replied)))
-  const says = Voice.replySaid(claimed, asks, filesRan || pageOpened, filesReport !== undefined)
+  const says = Voice.replySaid(claimed, asks, filesRan || pageOpened || readRan, filesReport !== undefined || readReport !== undefined)
   if (says) output.finishSpeech(finalText)
   return { type: "replyEnds", session, turn, asks, says }
 }

@@ -72,7 +72,7 @@ type HeldReply = Held | PageHeld | { readonly asked: number; readonly directions
 
 type TypedHeld = HeldReply
   | { readonly asked: number; readonly continueFiles: Effect.Effect<void> }
-  | { readonly asked: number; readonly openAsked: Effect.Effect<void> }
+  | { readonly asked: number; readonly openAsked: boolean!!; readonly handoff?: Handoff; readonly handoffAfter?: boolean }
 
 /** Where an agent's view goes: Home, or one of Alpha's apps. */
 type Place = View | "Home"
@@ -390,25 +390,35 @@ effect function openDirections<R>(directions: MapsStart, front: boolean!!R) {
   if (navigate !== undefined && (try front)) try navigate(directions, true)
 }
 
+effect function openHandoff(ticket: number, held: Held) {
+  const place = placeFor(held.handoff)
+  if (place === undefined) return
+  const inside = savedNote(held.handoff)
+  const conversation = try Conversation.Machine
+  const current = Effect.map(conversation.get(), (now) => place !== "Home" && Conversation.canNavigate(now, ticket, place, inside))
+  try carriedOut(held, inTab(held, navigated(ticket, place, inside)), current)
+}
+
 /** Carry out the view the complete reply of `ticket` prepared for this screen, if Alpha has that view or it is Home. */
 effect function openPrepared(ticket: number) {
   const views = try Views
   const held = try views.take(ticket)
   if (Option.isNone(held) || held.value.asked !== (try views.current())) return
   if ("continueFiles" in held.value) return try held.value.continueFiles
-  if ("openAsked" in held.value) return try held.value.openAsked
+  if ("openAsked" in held.value) {
+    const ran = try held.value.openAsked
+    if (held.value.handoff !== undefined && (held.value.handoffAfter === true || !ran)) {
+      try openHandoff(ticket, { asked: held.value.asked, handoff: held.value.handoff })
+    }
+    return
+  }
   if ("directions" in held.value) return try openDirections(held.value.directions, navigated(ticket, "Maps"))
   if ("page" in held.value) {
     const allowed = try asAllowed(held.value.page)
     if (try navigated(ticket, "Browser", !allowed.atOnce)) try (try AgentPages).open(allowed, Effect.map(views.current(), (now) => now === held.value.asked))
     return
   }
-  const place = placeFor(held.value.handoff)
-  if (place === undefined) return
-  const inside = savedNote(held.value.handoff)
-  const conversation = try Conversation.Machine
-  const current = Effect.map(conversation.get(), (now) => place !== "Home" && Conversation.canNavigate(now, ticket, place, inside))
-  try carriedOut(held.value, inTab(held.value, navigated(ticket, place, inside)), current)
+  try openHandoff(ticket, held.value)
 }
 
 schema BrowserSelection {
