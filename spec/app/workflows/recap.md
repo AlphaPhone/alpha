@@ -117,6 +117,11 @@ pure def ownerChanged(r: Recap, owner: int): Recap =
 
 ### What is shown names only what the phone answered
 
+Allowed or stopped shows only when the phone confirmed what was asked;
+changed, unavailable or dismissed only when it refused; unclear only when
+its answer cannot be known. The review is offered only for a recap row,
+and only while an owner is signed in.
+
 ```quint
 pure def alwaysTheOutcomeIsThePhonesAnswer(r: Recap): bool = and {
   r.review.id >= 0,

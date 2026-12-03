@@ -231,7 +231,7 @@ pure def telegramIdentityGiven(id: str, hash: str): bool = id != "" and hash != 
 pure def lawTelegramNeedsBoth(id: str, hash: str): bool = telegramIdentityGiven(id, hash) implies (id != "" and hash != "")
 ```
 
-### The agent may run the actions the old phone's agent ran plus Alpha's Clock, Reminders and Device Control actions and the owner's Slack and Telegram actions, and every other action the bundle registers is listed as refused with its reason
+### The agent may run the actions the old phone's agent ran plus Alpha's Clock, Reminders and Device Control actions, the wallet's action and the owner's Slack and Telegram actions, and every other action the bundle registers is listed as refused
 
 The old agent had no allowlist: every action its plugins registered could
 run. The pack's plugins register those same actions under the pinned
@@ -270,8 +270,8 @@ and Photo Graph memory and `SAFARI_COPILOT` inspects an active Safari tab;
 the phone has no Safari and nothing on it fills that memory, so the phone's
 agent refuses both, and the page the owner has open is the Browser page
 its turn carries ([context](../app/assistant/context.md)). Eliza's
-wallet module registers `WALLET`, which reads the wallet and asks for a
-transfer and can approve none.
+wallet module registers `WALLET`, which the agent may run: it reads the
+wallet and asks for a transfer, and can approve none.
 Slack's module registers `SLACK_LIST_CONVERSATIONS`, `SLACK_READ_MESSAGES`,
 `SLACK_SEARCH_MESSAGES` and `SLACK_SEND_MESSAGE`, which it offers only
 while the owner is signed in to a workspace; a send waits for the owner's
@@ -298,8 +298,8 @@ plugins and the agent's modules in the order the plugin rule above lists
 them, and allows each action by name, so an action a later pin adds is
 refused until it is reviewed here. Core's `REPLY`, `IGNORE` and `NONE` are
 always allowed. Every other registered action is named in the policy's
-refused list, which is checked by name; beside each name the policy writes
-the reason the phone does not run it: `CALCULATE` because the old agent had no
+refused list, which is checked by name. The policy also writes beside each
+name why the phone does not run it, which the check does not read: `CALCULATE` because the old agent had no
 calculator, and `MEMORY_GRAPH` and `SAFARI_COPILOT` because the phone has no
 Safari.
 
@@ -689,8 +689,6 @@ activity, makes and switches the wallet, asks for a transfer, and opens and
 decides its review. Device control's overlay reads the control state, and
 takes and stops a control lease. Settings reads and updates Alpha's on-device local LLM
 status, pinned model catalog, AI routing mode, active model, and model removal.
-Memory searches the owner's memory, stores records and reports a Safari
-action.
 Slack (`apps/app/src/slack/desk.vibe`) reads the owner's workspaces and
 whether sign-in is offered, starts a sign-in and hands back what the
 phone's consent hop returned, signs a workspace out, lists a section's
@@ -711,8 +709,6 @@ before each of these writes reaches the agent:
 - control lease: 4096
 - control stop: 1024
 - each local-LLM mode, activate and delete request: 1024
-- memory records: 65536
-- Safari action: 4096
 - each Telegram account write: the Telegram module's own limit
 
 A route an area
@@ -1034,11 +1030,16 @@ pure def lawNativeRecordingCannotConfirmOnBrowserCleanup(bytesRemoved: bool, pen
 ### Only the phone's native channel can verify that a reviewed recording was erased
 
 Android names the pending receipt and its serving owner, agent and epoch.
-Only the native route can ask to prepare that exact receipt or confirm it
-from the phone's durable removal evidence. In either phase the resident
+Only the native route, `POST /api/alpha-runtime/notes-recording-cleanup`,
+which carries at most 2048 bytes, can ask to prepare that exact receipt or
+confirm it from the phone's durable removal evidence. In either phase the resident
 requires its current reserved receipt with no saved references. The Notes
 service clears the receipt only after receiving its proof in that request.
-The page can read pending receipts. It cannot complete them.
+The page can read pending receipts. It cannot complete them. The phone's
+native route table is admitted only when it is exactly the native routes
+these rules name: the speech scope and live capture, the digest scope,
+status, results and acknowledgement, this cleanup, the four control routes
+and the two recap review routes.
 
 ```quint
 pure val nativeNotesCleanup = "/api/alpha-runtime/notes-recording-cleanup"
@@ -1140,8 +1141,12 @@ sends the last event's sequence, and the workspace and conversation in
 front. Telegram's chat list takes a filter, folder, search words, cursor
 and limit. History takes the chat, cursor and limit. A photo read names a
 user, chat or channel key and the signed decimal revision Telegram supplied.
+A media read names the chat by its user, chat or channel key, the message
+by its positive decimal number, and the signed decimal media id Telegram
+supplied.
 Message search takes the words, a cursor and a limit, and can name a chat. Resolving a peer takes
-its name.
+its name. The phone's native digest inbox reads a result page for its
+client by the same `clientId` pattern.
 
 ```quint
 type QueryKind = AnyQuery | PatternQuery | FixedQuery
