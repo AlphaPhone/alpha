@@ -50,7 +50,7 @@ type Automations = {
   editing: bool, kind: Kind, when: S::When, timingEditable: bool, text: int, target: int,
   review: V::Review, proposed: Change, minutes: int,
   change: Q::Request, changing: Change, asked: Asked, fired: Fired, recovering: bool,
-  messagesReview: R::Read, messagesReply: MessagesReply,
+  messagesReview: R::Read, messagesDecision: MessagesDecision, messagesReply: MessagesReply,
 }
 type Moved = { state: Automations, out: List[Effect] }
 
@@ -65,7 +65,7 @@ pure val initial: Automations = {
   editing: false, kind: PromptTask, when: S::daily(0), timingEditable: true, text: 0, target: 0,
   review: V::unreviewed, proposed: Create, minutes: 10,
   change: Q::unasked, changing: Create, asked: nothingAsked, fired: NotFired, recovering: false,
-  messagesReview: R::unread, messagesReply: NoMessagesReply,
+  messagesReview: R::unread, messagesDecision: AllowMessages, messagesReply: NoMessagesReply,
 }
 
 pure val ticketValues = Set(1, 2, 3)
@@ -250,8 +250,8 @@ pure def confirmChange(a: Automations): Automations =
 
 ### A saved communications recap offers Phone Messages review only for the current owner and automation
 
-The machine admits a review request for the current owner's enabled
-prompt on the selected row of a complete list. The shell offers and opens
+The machine admits a review request for the current owner's enabled,
+scheduled prompt on the selected row of a complete list. The shell offers and opens
 the review only while that exact list answer identifies an enabled
 recurring communications recap and its original conversation. It passes
 the saved ID, revision and original conversation to the foreground Android
@@ -260,20 +260,28 @@ expiry. The schedule stays enabled after Messages access expires.
 The native dialog alone authorizes or revokes access. On a surface without
 this dialog, Alpha tells the owner where to review the same automation.
 A result can be shown only while the selected owner and row still hold
-the review. Reading the row again, changing selection or signing out drops
-the outstanding result. Alpha never repeats it on the owner's behalf.
+the review. Its ticket keeps the requested decision. A successful reply
+reports only that decision. A stale, unavailable or dismissed reply can
+finish either request. Reading the row again, changing selection or
+signing out drops the outstanding result. Alpha never repeats it on the
+owner's behalf.
 
 ```quint
 pure def canPresentMessagesReview(a: Automations): bool =
-  a.owner > 0 and a.row > 0 and a.rowKind == PromptTask and a.present and a.on and free(a)
+  a.owner > 0 and a.row > 0 and a.rowKind == PromptTask and a.present and a.on and a.status == Scheduled and free(a)
 
 pure def presentMessagesReview(a: Automations, decision: MessagesDecision): Moved =
   val pending = R::ask(a.messagesReview)
-  { state: { ...a, messagesReview: pending, messagesReply: NoMessagesReply },
+  { state: { ...a, messagesReview: pending, messagesDecision: decision, messagesReply: NoMessagesReply },
     out: List(PresentMessagesReview({ owner: a.owner, row: a.row, readTicket: a.list.ticket, ticket: pending.ticket, decision: decision })) }
 
+pure def messagesReplyMatches(decision: MessagesDecision, reply: MessagesReply): bool =
+  reply != NoMessagesReply
+    and (reply == MessagesAllowed implies decision == AllowMessages)
+    and (reply == MessagesRevoked implies decision == RevokeMessages)
+
 pure def canMessagesReviewFinished(a: Automations, ticket: int, reply: MessagesReply): bool =
-  R::canAnswer(a.messagesReview, ticket) and reply != NoMessagesReply
+  R::canAnswer(a.messagesReview, ticket) and messagesReplyMatches(a.messagesDecision, reply)
 
 pure def messagesReviewFinished(a: Automations, ticket: int, reply: MessagesReply): Automations =
   { ...a, messagesReview: R::answer(a.messagesReview, true), messagesReply: reply }
@@ -281,7 +289,7 @@ pure def messagesReviewFinished(a: Automations, ticket: int, reply: MessagesRepl
 pure def stepOnlyTheCurrentMessagesReviewCanFinish(before: Automations, via: str, after: Automations): bool =
   via == "messagesReviewFinished" implies
     (canMessagesReviewFinished(before, after.messagesReview.ticket, after.messagesReply) and
-      before.owner == after.owner and before.row == after.row)
+      before.owner == after.owner and before.row == after.row and before.messagesDecision == after.messagesDecision)
 
 pure val eval_witness_canMessagesReviewFinished = (
   ("ownerChanged", 1), ("focusRow", 1), "readAutomations",
@@ -383,7 +391,9 @@ pure def alwaysOneChangeIsKeptHonestly(a: Automations): bool = and {
   a.list.status != R::Idle implies a.owner >= 1,
   a.editing implies a.owner >= 1,
   a.review.showing implies a.owner >= 1,
-  a.messagesReview.status != R::Idle implies (a.owner >= 1 and a.row >= 1 and a.present and a.on and a.list.status == R::Loaded),
+  a.messagesReview.status != R::Idle implies
+    (a.owner >= 1 and a.row >= 1 and a.present and a.on and a.status == Scheduled and a.list.status == R::Loaded),
+  a.messagesReply != NoMessagesReply implies messagesReplyMatches(a.messagesDecision, a.messagesReply),
 }
 ```
 
@@ -413,7 +423,7 @@ pure def stepTheAgentIsAskedForTheRecordedChange(before: Automations, via: str, 
     | ReadChangeRecord(r) => r.ticket == after.change.record.ticket and r.id == after.change.attempt.id
     | PresentMessagesReview(r) => via == "presentMessagesReview" and canPresentMessagesReview(before)
         and r.owner == after.owner and r.row == after.row and r.readTicket == after.list.ticket
-        and R::canAnswer(after.messagesReview, r.ticket)
+        and R::canAnswer(after.messagesReview, r.ticket) and r.decision == after.messagesDecision
   })
 ```
 

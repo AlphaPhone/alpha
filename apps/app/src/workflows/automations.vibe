@@ -480,9 +480,9 @@ effect function nativeMessagesReview(selected: Extract<Out, { tag: "PresentMessa
   if (!(try current)) return unavailable
   const status = try presentScheduledMessagesReview({ triggerId: prompt.id, revision: prompt.revision, conversationId,
     decision: decision === "AllowMessages" ? "authorize" : "revoke", grantExpiresAt })
-  if (!(try current) || (status === "authorized" && decision !== "AllowMessages") ||
-    (status === "revoked" && decision !== "RevokeMessages")) return unavailable
-  return { type: "messagesReviewFinished", ticket, reply: messagesReplyOf[status] }
+  const reply = messagesReplyOf[status]
+  if (!(try current) || !Model.canMessagesReviewFinished(try machine.get(), ticket, reply)) return unavailable
+  return { type: "messagesReviewFinished", ticket, reply }
 }
 
 function carry(fx: Out): Job<Event, Needs, []> {
