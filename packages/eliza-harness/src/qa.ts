@@ -99,7 +99,6 @@ export async function serveQa(): Promise<void> {
   };
   const stopAll = async () => {
     await Promise.allSettled([...agents].map(([id, agent]) => retire(id, agent)));
-    await Promise.allSettled([phones.owner.broker.stop(), phones.mail.broker.stop()]);
     await cloud.stop();
     fs.rmSync(path.join(state, "services.json"), { force: true });
   };
@@ -109,7 +108,7 @@ export async function serveQa(): Promise<void> {
     lastAsked = Date.now();
     const url = new URL(incoming.url ?? "/", "http://qa");
     if (incoming.method === "GET" && url.pathname === "/health") return json(outgoing, 200, { agents: agents.size });
-    if (incoming.method === "GET" && url.pathname === "/mail-lease") return json(outgoing, 200, { access: await phoneOf(url.searchParams.get("gmail") === "true").lease.access() });
+    if (incoming.method === "GET" && url.pathname === "/mail-lease") return json(outgoing, 200, { access: await cloud.mailAccess(url.searchParams.get("gmail") === "true" ? gmailOwner.email : owner.email) });
     if (incoming.method === "POST" && url.pathname === "/agents") {
       const asked = await body(incoming);
       return json(outgoing, 200, await started(typeof asked.cloudApi === "string" ? asked.cloudApi : undefined, asked.gmail === true));
@@ -135,7 +134,7 @@ export async function serveQa(): Promise<void> {
     token,
     cloud: { api: cloud.api, caFile: cloud.caFile, keyFile: path.join(path.dirname(cloud.caFile), "leaf.key"), local: cloud.local, model: cloud.model },
     key,
-    mailKey,
+    mailKey: gmailKey,
     model: real === undefined ? "scripted" : process.env.ALPHA_DEV_MODEL ?? "",
     modelLog,
     built: process.env.ALPHA_QA_BUILT ?? "",
