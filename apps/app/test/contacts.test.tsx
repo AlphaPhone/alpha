@@ -13,7 +13,7 @@ import { Machine as Phone } from "../gen/app__phone.effect.vibe";
 import * as Voice from "../gen/app__voice.effect.vibe";
 import { type Asking, contactAction, propose, withdrawn } from "../src/contacts/requests.vibe";
 import { draftContact, sheetOf } from "../src/contacts/contacts.vibe";
-import { type Reading, answerReading } from "../src/contacts/reads.vibe";
+import { type Reading, answerReading, showReviewedContact } from "../src/contacts/reads.vibe";
 import { Machine as Messages } from "../gen/app__messages.effect.vibe";
 import { Machine as MessageComposer } from "../gen/app__messages__composer.effect.vibe";
 import { at } from "../src/areas.ts";
@@ -519,7 +519,10 @@ describe("Contacts on an Alpha image", () => {
     expect([world.telephony.placed, world.telephony.dialed]).toEqual([[], []]);
 
     // spec/app/contacts/index.md, "Filtering or changing the filter chip starts a new list"
-    expect(await read({ type: "contact_show", query: "Ben" })).toEqual({ kind: "contact-show", status: "shown" });
+    await drawn(async () => {
+      expect(await alpha.runtime.runPromise(showReviewedContact({ type: "contact_show", query: "Ben" }, () => Promise.resolve(true))))
+        .toEqual({ kind: "applied", result: { kind: "contact-show", status: "shown" } });
+    });
     await until(alpha, alpha.runtime, Contacts, (s) => s.front && s.sought && s.list.status === "Loaded" && s.rows === 1);
     await drawn(() => vi.waitFor(() => expect(button("Ben Ortiz")).toBeDefined()));
     await press("Ben Ortiz");

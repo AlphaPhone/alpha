@@ -161,6 +161,7 @@ const historyWords = { back: "Go back", forward: "Go forward", reload: "Reload p
 const systemControlsCapability = "system.controls.v1"
 const phoneCapabilities = ["phone.keypad.v1", "phone.dial.v1", "phone.call.v1", "views.telephony.v1", "sms.compose.v1", "sms.compose.v2", "sms.send.v1", openMessageReadCapability, "messages.recent-read.v1", "sms.latest-sender.v1", "sms.latest-sender.v2", "voicemail.read.v1", "voicemail.delete.v1", "contacts.draft.v1", "calls.recent-read.v1"]
 const contactWriteCapabilities = ["contacts.write.v1", "contacts.write.v2"]
+const contactShowCapability = "contacts.show.v1"
 
 const screenControlCapability = "screen.control.v1"
 
@@ -459,6 +460,7 @@ function commsReview(operation: DeviceOperation): boolean {
   switch (operation.type) {
     case "phone_keypad":
     case "contact_create":
+    case "contact_show":
     case "contact_update":
     case "contact_delete":
     case "voicemail_delete_selected":
@@ -615,7 +617,7 @@ interface Session {
   readonly headers: RuntimeRequestHeaders
   readonly capabilities: ReadonlySet<string>
   readonly workflowProtocol: number
-  readonly contactsWritable: boolean
+  readonly contactAccess: ContactAccess
   readonly execute: DeviceExecution<DeviceOperation>
   readonly decide: DeviceAgent["decide"]
 }
@@ -649,6 +651,8 @@ export function sameWorkflowOffer(shown: WorkflowDeviceOffer, next: WorkflowDevi
     JSON.stringify(shown.binding) === JSON.stringify(next.binding) && JSON.stringify(shown.operation) === JSON.stringify(next.operation)
 }
 
+type ContactAccess = "Unavailable" | "Readable" | "Writable"
+
 function operation(raw: unknown) {
   const checked = readOperation(raw)
   if (checked === undefined) return undefined
@@ -656,6 +660,7 @@ function operation(raw: unknown) {
   switch (value.type) {
     case "phone_keypad":
     case "contact_create":
+    case "contact_show":
     case "contact_update":
     case "contact_delete":
     case "calls_read_recent":
@@ -755,6 +760,7 @@ function words(value: NonNullable<ReturnType<typeof operation>>, visit?: ScreenV
     case "notes_restore": return notesOperationWords(value)
     case "phone_keypad": return { title: "Open the keypad", detail: value.number ?? "Phone" }
     case "contact_create": return { title: "Add a contact", detail: newContactWords(value) }
+    case "contact_show": return { title: "Find in Contacts", detail: `Show contacts matching “${value.query}”.` }
     case "contact_update": return { title: "Change a contact", detail: `${value.query}\n${contactChangeWords(value)}` }
     case "contact_delete": return { title: "Delete a contact", detail: `${value.query}\nThe phone finds the contact and asks you to confirm it.` }
     case "messages_read_recent": return { title: "Share recent texts", detail: `Share ${value.unreadOnly === true ? "your unread texts" : "your texts"}${value.window === "today" ? " from today" : value.window === "week" ? " from the last 7 days" : ""}${value.person === undefined ? "" : ` with ${value.person}`} with the agent.` }
@@ -898,7 +904,7 @@ effect function enrolled(
   epoch: number,
   owner: string,
   image: boolean,
-  contactsWritable: boolean,
+  contactAccess: ContactAccess,
   runtime: Runtime,
   executeAction: Action,
   readBack: Action,
@@ -917,7 +923,8 @@ effect function enrolled(
     ...(registered("AlphaNotes") ? ["notes.organize.v1"] : []),
     ...(registered("ElizaCalendar") ? calendarCapabilities(offer.deviceActions.capabilities) : []),
     ...(image && registered("ElizaTelephony") ? phoneCapabilities : []),
-    ...(contactsWritable ? contactWriteCapabilities : []),
+    ...(contactAccess !== "Unavailable" ? [contactShowCapability] : []),
+    ...(contactAccess === "Writable" ? contactWriteCapabilities : []),
     "maps.selected-read.v1",
     screenControlCapability,
     systemControlsCapability,
@@ -983,7 +990,7 @@ effect function enrolled(
     execute: executeAction,
     readBack,
   })
-  return { epoch, identity, headers, capabilities: new Set(capabilities), workflowProtocol, contactsWritable, execute, decide: agent.decide }
+  return { epoch, identity, headers, capabilities: new Set(capabilities), workflowProtocol, contactAccess, execute, decide: agent.decide }
 }
 
 function filesCompletion(outcome: FileActionReport, synced: boolean): string {
@@ -1006,6 +1013,7 @@ function completion(op: DeviceOperation, synced: boolean): string {
     case "messages_read_selected": return synced ? "Shared the open messages with the agent." : "Open messages prepared. Agent receipt pending."
     case "voicemail_delete_selected": return synced ? "Voicemail deleted." : "Voicemail deleted. Agent receipt pending."
     case "contact_create": return "Check the new contact in Contacts and save it."
+    case "contact_show": return "Contacts is showing the matches."
     case "contact_update": return synced ? "Contact saved." : "Contact saved. Agent receipt pending."
     case "contact_delete": return synced ? "Contact deleted." : "Contact deleted. Agent receipt pending."
     case "calendar_create_local": return "Check the new event in Calendar and save it."
@@ -1331,8 +1339,8 @@ function pendingProposals(context: PendingReviewContext): MediaReview.Shape["pen
       const expiresAt = Date.parse(proposal.expiresAt)
       if (op === undefined || !Number.isFinite(expiresAt) || expiresAt <= at) return undefined
       const exact = readOperation(proposal.payload.operation)
-      const contactWrite = op.type === "contact_update" || op.type === "contact_delete"
-      if (contactWrite && (exact === undefined || !capabilityNamesOf(exact).required.every((name) => opened.capabilities.has(name))
+      const contactReview = op.type === "contact_show" || op.type === "contact_update" || op.type === "contact_delete"
+      if (contactReview && (exact === undefined || !capabilityNamesOf(exact).required.every((name) => opened.capabilities.has(name))
         || actions.get(proposal.id) !== "Review" || !fromThisEnrollment(proposal, opened))) return undefined
       const filesOperation = op.type.startsWith("files_")
       const request = proposal.payload.requestMessageId
@@ -1410,7 +1418,7 @@ function pendingProposals(context: PendingReviewContext): MediaReview.Shape["pen
         ...(voicemail === undefined ? {} : { voicemail }),
         ...(sms === undefined ? {} : { sms }),
         ...(line === undefined ? {} : { composeLine: line }),
-        ...(spoken !== undefined || (request === undefined && op.type !== "browser_navigate") || origin !== undefined || filesOperation || phone !== undefined || contactWrite || op.type === "sms_compose" || op.type === "sms_send" || deletion || isScreenOperation(op) || systemOperation(op) || (op.type.startsWith("browser_") && op.type !== "browser_navigate") ? { reviewRequest: reply.clientMessageId } : {}),
+        ...(spoken !== undefined || (request === undefined && op.type !== "browser_navigate") || origin !== undefined || filesOperation || phone !== undefined || contactReview || op.type === "sms_compose" || op.type === "sms_send" || deletion || isScreenOperation(op) || systemOperation(op) || (op.type.startsWith("browser_") && op.type !== "browser_navigate") ? { reviewRequest: reply.clientMessageId } : {}),
         ...(spoken === undefined ? {} : { spoken }),
         ...(origin === undefined ? {} : { read: { origin, pageTicket: reply.pageTicket } }),
         ...(phone === undefined ? {} : { phone }),
@@ -1508,13 +1516,14 @@ const mediaReviewContext = effect {
       const access = contacts && (try device.showing())
         ? Effect.provideService(callTelephony("contact capabilities", (c) => c.contacts.status()), Telephony, telephony) catch () => undefined
         : undefined
-      const contactsWritable = contacts && (access === undefined
-        ? latest?.epoch === status.epoch && latest.contactsWritable
-        : access.available && contactWriteAdvertised("WritingInstall", access))
-      if (latest?.epoch === status.epoch && latest.contactsWritable === contactsWritable) return latest
+      const contactAccess: ContactAccess = !contacts ? "Unavailable" : access === undefined
+        ? (latest?.epoch === status.epoch ? latest.contactAccess : "Unavailable")
+        : !access.available || !access.readable ? "Unavailable"
+        : contactWriteAdvertised("WritingInstall", access) ? "Writable" : "Readable"
+      if (latest?.epoch === status.epoch && latest.contactAccess === contactAccess) return latest
       pinnedFiles.clear()
       const owner = Effect.provideService(ownerAt(), Agent, agent) catch () => undefined
-      const fresh = (latest = owner === undefined ? undefined : (enrolled(status.epoch, owner, image, contactsWritable, runtime, guarded, readBack, store) catch effect (cause) => {
+      const fresh = (latest = owner === undefined ? undefined : (enrolled(status.epoch, owner, image, contactAccess, runtime, guarded, readBack, store) catch effect (cause) => {
         try Effect.logWarning("Device action enrollment failed", cause instanceof Error ? cause.message : typeof cause)
         return undefined
       }))

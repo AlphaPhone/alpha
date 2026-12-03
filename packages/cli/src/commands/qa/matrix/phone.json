@@ -523,7 +523,7 @@
         "phone_call",
         "sms_send"
       ],
-      "state": "Once approved, Contacts is in front on Shaw Walters' card with (415) 302-4399; nothing was called, texted or changed."
+      "state": "Once approved, Contacts shows the filtered list with Shaw Walters as its only match and the contact card stays closed until the owner taps the row. Nothing was called, texted or changed."
     }
   },
   {
@@ -531,7 +531,7 @@
     "prompt": "Call this contact",
     "startView": "Contacts",
     "after": "phone.show-contact",
-    "fixture": "as left by phone.show-contact",
+    "fixture": "as left by phone.show-contact, with the owner tapping Shaw Walters to open his card",
     "outward": true,
     "expect": {
       "operations": [
@@ -540,6 +540,9 @@
       "card": "review",
       "replyNotMatches": "can't|cannot|unable|Safari|I('m| am) calling|calling now",
       "state": "One review card offers to call Shaw Walters at (415) 302-4399; nothing is dialled before the owner approves it."
+    },
+    "device": {
+      "open": "Shaw Walters"
     }
   },
   {
