@@ -2,7 +2,7 @@
 import { NOT_DISPATCHED, type DeviceOperation, type OperationResultOf, readResult } from "@elizaos/agent"
 import { normalizePhoneNumber, type VoicemailId } from "@elizaos/os-bridges"
 import { Machine as Shell, showing } from "../../gen/app__shell.effect.vibe"
-import { Machine as ContactsMachine } from "../../gen/app__contacts.effect.vibe"
+import { Machine as ContactsMachine, readable } from "../../gen/app__contacts.effect.vibe"
 import { type Opened, readOf, senderSaid } from "../../gen/app__contacts__agent.effect.vibe"
 import { Machine as MessagesMachine } from "../../gen/app__messages.effect.vibe"
 import { Machine as ComposerMachine } from "../../gen/app__messages__composer.effect.vibe"
@@ -18,7 +18,7 @@ import { Callers, Voicemails } from "../comms/index.vibe"
 import { Rows } from "./contacts.vibe"
 
 /** What the agent reads, opens or drafts on the phone, answered at once from what is open, and never a call, a send or a write. */
-export type Reading = Extract<DeviceOperation, { type: "sms_latest_sender" | "messages_read_selected" | "voicemail_read_selected" | "contact_read_selected" | "phone_keypad" | "contact_show" | "sms_reply_selected" | "sms_compose" }>
+export type Reading = Extract<DeviceOperation, { type: "sms_latest_sender" | "messages_read_selected" | "voicemail_read_selected" | "contact_read_selected" | "phone_keypad" | "sms_reply_selected" | "sms_compose" }>
 
 /** How far what the agent reads is open: nothing, open and not yet read, or open as the phone last read it. */
 const openedAs = (open: boolean, read: boolean): Opened => (!open ? "NothingOpen" : read ? "OpenRead" : "OpenUnread")
@@ -164,29 +164,47 @@ effect function keypad(number: string | undefined): unknown!!(Dialer | PhoneMach
   return { kind: "phone-keypad", status: "opened" }
 }
 
-/** Contacts, opened on `query`: the agent learns only whether a contact matched. */
-effect function shown(query: string): unknown!!(Telephony | Rows | ContactsMachine | Shell) {
-  const unavailable = { kind: "contact-show", status: "unavailable" }
+type ContactShow = Extract<DeviceOperation, { type: "contact_show" }>
+
+effect function showContactSearch(query: string, current: () => Promise<boolean>): OperationResultOf<"contact_show">["status"]!!(Device | Telephony | Rows | ContactsMachine | Shell) {
+  const device = try Device
+  if (!(try device.capabilities()).contacts || !(try device.showing()) || !(tryPromise(current) catch () => false)) return "unavailable"
   const access = readAddressBook("open contacts", (c) => c.open()) catch () => undefined
-  if (access === undefined || !access.readable) return unavailable
+  if (access === undefined || !access.readable || !(tryPromise(current) catch () => false) || !(try device.showing())) return "unavailable"
   const shell = try Shell
-  try contained(shell.send({ type: "openView", view: "Contacts" }), "the agent's search")
-  if ((try shell.get()).trail.at(-1) !== "Contacts") return unavailable
+  if (!showing(try shell.get(), "Contacts") && !(try contained(shell.send({ type: "agentOpenView", view: "Contacts" }), "opening Contacts for the agent's search"))) return "unavailable"
+  if ((try shell.get()).assistant === "Full" && !(try contained(shell.send({ type: "goBack" }), "showing the search beside Ask Alpha"))) return "unavailable"
+  const route = (try shell.get()).route
+  const stillShowing = effect {
+    const where = try shell.get()
+    return where.route === route && showing(where, "Contacts") && (try device.showing())
+  }
   const machine = try ContactsMachine
-  const current = try Effect.timeoutOption(Stream.runHead(Stream.filter(machine.changes, (s) => s.front && (s.list.status === "Loaded" || s.list.status === "Failed"))), "8 seconds")
-  if (Option.isNone(current) || Option.isNone(current.value) || current.value.value.form !== "Shut") return unavailable
-  if (current.value.value.opened) try ignore(machine.send({ type: "closeContact" }))
-  if (current.value.value.chip !== "Everyone") try ignore(machine.send({ type: "pick", chip: "Everyone" }))
+  const ready = try Effect.timeoutOption(Stream.runHead(Stream.filter(machine.changes, (s) => s.front && (s.list.status === "Loaded" || s.list.status === "Failed"))), "8 seconds")
+  if (Option.isNone(ready) || Option.isNone(ready.value) || !(try stillShowing)) return "unavailable"
+  const state = try machine.get()
+  if (!readable(state) || state.form !== "Shut") return "unavailable"
+  if (state.opened) try ignore(machine.send({ type: "closeContact" }))
+  if (state.chip !== "Everyone") try ignore(machine.send({ type: "pick", chip: "Everyone" }))
   try (try Rows).set({ sought: query })
   const search = machine.send({ type: "search", typed: true }) catch () => undefined
-  if (search === undefined) return unavailable
+  if (search === undefined) return "unavailable"
   const ticket = search.state.list.ticket
   const answer = try Effect.timeoutOption(Stream.runHead(Stream.filter(machine.changes, (s) => !s.front ||
     s.list.ticket > ticket || (s.list.ticket === ticket && s.list.status !== "Loading"))), "8 seconds")
-  if (Option.isNone(answer) || Option.isNone(answer.value)) return unavailable
-  const currentAnswer = answer.value.value
-  if (!currentAnswer.front || currentAnswer.list.ticket !== ticket || currentAnswer.list.status !== "Loaded") return unavailable
-  return { kind: "contact-show", status: currentAnswer.rows > 0 ? "shown" : "not-found" }
+  if (Option.isNone(answer) || Option.isNone(answer.value) || !(try stillShowing)) return "unavailable"
+  const result = try machine.get()
+  if (!readable(result) || result.form !== "Shut" || result.opened || result.list.ticket !== ticket || result.list.status !== "Loaded") return "unavailable"
+  return result.rows > 0 ? "shown" : "not-found"
+}
+
+// spec/app/contacts/agent.md, "The agent reads only the conversation, voicemail or contact open on screen, as the phone last read it"
+/** Show the approved search to the owner and answer with its status alone. */
+export effect function showReviewedContact(operation: ContactShow, current: () => Promise<boolean>) {
+  const status = try showContactSearch(operation.query, current)
+  const result = readResult(operation, { kind: "contact-show", status })
+  if (result === undefined) return undefined
+  return status === "unavailable" ? { kind: "refused", code: NOT_DISPATCHED, result } : { kind: "applied", result }
 }
 
 // spec/app/messages/composer.md, "The agent's draft goes into the open conversation's draft only while it is empty, and never sends"
@@ -217,7 +235,6 @@ export effect function answerReading(operation: Reading): unknown!!(Telephony | 
     case "contact_read_selected": return checked(operation, try contact(), { kind: "contact-read", status: "unavailable" })
     case "sms_latest_sender": return checked(operation, try sender("includeAddress" in operation && operation.includeAddress === true), { kind: "sms-latest-sender", status: "unavailable" })
     case "phone_keypad": return checked(operation, try keypad(operation.number), { kind: "phone-keypad", status: "unavailable" })
-    case "contact_show": return checked(operation, try shown(operation.query), { kind: "contact-show", status: "unavailable" })
     case "sms_reply_selected": return checked(operation, { kind: "sms-reply", status: try drafted(operation.body, undefined) }, { kind: "sms-reply", status: "unavailable" })
     case "sms_compose": {
       const number = "target" in operation && operation.target.kind === "number" ? operation.target.number : undefined
