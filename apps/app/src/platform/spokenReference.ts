@@ -1,6 +1,6 @@
 // spec/app/voice/index.md, "Only the owner's words interrupt Alpha, thinking or speaking; a sound without words, a voice far from the phone, or Alpha's own voice never does"
 import type { Hearing } from "../../gen/app__voice.ts"
-import { isFillerWord, spokenWordsOf } from "./elizaWords.ts"
+import { isFillerWord, spokenWordsOf } from "@elizaos/agent"
 
 /** Speech that starts this long after Alpha's last audio ended is the owner's, whatever it says: a room's echo of the speaker has died away by then. */
 export const ECHO_TAIL_MS = 600

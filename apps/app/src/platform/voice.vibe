@@ -478,7 +478,7 @@ function makeNativeEvents(
             const kind = heardOf(reference.hearing(text, { overAlpha, partial: soFar, levelDb: heard.levelDbfs }))
             const interrupting: VoiceEvent = { kind: "bargeIn", session, heard: kind }
             if (soFar) {
-              if (kind === "Words" || kind === "Filler") live.claimed = heard.turnId
+              if (kind === "Words") live.claimed = heard.turnId
               return [interrupting]
             }
             live.nearAlpha = false
@@ -1128,10 +1128,8 @@ function cloudMicController(config: CloudMicConfig) {
     const overAlpha = owner.nearAlpha && !owner.claimed
     const heard = heardOf(config.reference.hearing(text, { overAlpha, partial, levelDb: undefined }))
     if (config.currentSession() !== owner.session) return heard
-    if (heard === "Words" || heard === "Filler") {
-      owner.claimed = owner.claimed || overAlpha
-      config.publish({ kind: "bargeIn", session: owner.session, heard })
-    }
+    if (heard === "Words") owner.claimed = owner.claimed || overAlpha
+    if (heard === "Words" || heard === "Filler") config.publish({ kind: "bargeIn", session: owner.session, heard })
     if (makesATurn(heard)) tellSpeech(owner)
     return heard
   }

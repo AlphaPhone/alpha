@@ -139,14 +139,14 @@ describe("Only the owner's words interrupt Alpha (spec/app/voice/index.md, \"Onl
     expect([world.voice.hushCalls > hushed, world.ask.said]).toEqual([true, ["Tell me a story", "Stop"]]);
   });
 
-  it("stops Alpha speaking for a filler, but never sends it, and the owner's next words are the turn", async () => {
+  it("stops Alpha speaking for a filler, but never sends it nor a stray word heard after it, and the owner's next words are the turn", async () => {
     const { world, alpha, area, hear, settle, playing, hushed } = await speaking();
     hear.soFar("um", { turnId: "filler" });
     await until(alpha, area, Voice.Machine, (s) => s.phase === "Listening" && s.mic === "On" && !s.heard);
     expect(world.voice.hushCalls).toBeGreaterThan(hushed);
     playing.resolve();
 
-    hear.final("Um.", { turnId: "filler" });
+    hear.final("Um, yeah.", { turnId: "filler" });
     await settle();
     expect(world.ask.said).toEqual(["Tell me a story"]);
 
