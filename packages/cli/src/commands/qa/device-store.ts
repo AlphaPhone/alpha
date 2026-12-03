@@ -14,7 +14,14 @@ const AGENT_LOGS = ["agent.log", "local-agent.log"].map((name) => `/data/data/${
 export interface TurnStep {
   readonly action: string;
   readonly outcome: string;
-  readonly args: unknown;
+  readonly args: Readonly<Record<string, unknown>>;
+}
+
+/** A step's arguments as eliza's tool record stores them, a list of `[name, value]` pairs, or an older record of them. */
+function stepArgs(value: unknown): Readonly<Record<string, unknown>> {
+  return Array.isArray(value)
+    ? Object.fromEntries(value.filter((pair): pair is [string, unknown] => Array.isArray(pair) && pair.length === 2 && typeof pair[0] === "string"))
+    : record(value);
 }
 
 /** One device operation the agent proposed in a turn, and how far it got. */
@@ -128,7 +135,7 @@ export async function readTurn(input: { readonly adb: Adb; readonly rootDir: str
       viewAtAsk: text(record(record(record(asked.content).metadata).observation).view),
       reply: replies.map((content) => text(content.text)).filter((said) => said !== "").join("\n"),
       actions: [...new Set(replies.flatMap((content) => texts(content.actions)))],
-      steps: replies.flatMap((content) => list(record(content.toolRecord).steps)).map(record).map((step) => ({ action: text(step.action), outcome: text(step.outcome), args: step.args })),
+      steps: replies.flatMap((content) => list(record(content.toolRecord).steps)).map(record).map((step) => ({ action: text(step.action), outcome: text(step.outcome), args: stepArgs(step.args) })),
       operations: requests.map((request) => ({
         type: text(record(request.operation).type),
         proposalId: text(request.proposal_id),

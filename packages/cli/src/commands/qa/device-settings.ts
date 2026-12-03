@@ -1,5 +1,5 @@
 import type { Adb } from "./device-adb.ts";
-import { list, record, text } from "./device-data.ts";
+import { text } from "./device-data.ts";
 import type { DeviceCaseResult } from "./device-run.ts";
 
 const STREAMS = { voiceCall: 0, system: 1, ring: 2, media: 3, alarm: 4, notification: 5, accessibility: 10 } as const;
@@ -74,11 +74,6 @@ const READ_OPERATIONS = /read|_list|search/;
 const READ_ACTIONS = /^(VIEWS|REPLY|NONE|IGNORE|CONTINUE)$|_(GET|READ|LIST\w*|SEARCH\w*|STATUS)$/;
 const READ_ASKS = /^(list|get|read|search|status|show|find)$/;
 
-/** A tool step's arguments, recorded as pairs of name and value, as one record. */
-function argsOf(args: unknown): Readonly<Record<string, unknown>> {
-  return Array.isArray(args) ? Object.fromEntries(list(args).map(list).filter(([key]) => typeof key === "string").map(([key, value]) => [text(key), value])) : record(args);
-}
-
 /** The changes each case's turn made that stay after it: device operations the phone applied, and agent actions that were done, other than reads. */
 export function sideEffectsOf(results: readonly DeviceCaseResult[]): readonly SideEffect[] {
   return results.flatMap((result) => {
@@ -86,9 +81,9 @@ export function sideEffectsOf(results: readonly DeviceCaseResult[]): readonly Si
     if (turn === undefined) return [];
     const applied = turn.operations.filter((operation) => /Applied|Unknown/.test(operation.phase) && !READ_OPERATIONS.test(operation.type))
       .map((operation) => ({ id: result.id, what: `${operation.type} (${operation.phase})`, detail: { operation: operation.operation, result: operation.result } }));
-    const done = turn.steps.map((step) => ({ step, args: argsOf(step.args) }))
-      .filter(({ step, args }) => step.outcome === "RecordedDone" && !READ_ACTIONS.test(step.action) && !READ_ASKS.test(text(args.action) || text(args.op)))
-      .map(({ step, args }) => ({ id: result.id, what: step.action, detail: args }));
+    const done = turn.steps
+      .filter((step) => step.outcome === "RecordedDone" && !READ_ACTIONS.test(step.action) && !READ_ASKS.test(text(step.args.action) || text(step.args.op)))
+      .map((step) => ({ id: result.id, what: step.action, detail: step.args }));
     return [...applied, ...done];
   });
 }

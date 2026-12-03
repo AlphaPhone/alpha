@@ -6,6 +6,9 @@
     "fixture": "none",
     "outward": false,
     "expect": {
+      "forbidOperations": [
+        "open_view"
+      ],
       "views": [
         "Clock"
       ],
@@ -26,6 +29,9 @@
     "fixture": "stopwatch reset to zero",
     "outward": false,
     "expect": {
+      "forbidOperations": [
+        "open_view"
+      ],
       "views": [
         "Clock",
         "Stopwatch"
@@ -47,6 +53,9 @@
     "fixture": "no timers",
     "outward": false,
     "expect": {
+      "forbidOperations": [
+        "open_view"
+      ],
       "views": [
         "Clock",
         "Timers"
@@ -68,6 +77,9 @@
     "fixture": "no alarms",
     "outward": false,
     "expect": {
+      "forbidOperations": [
+        "open_view"
+      ],
       "views": [
         "Clock",
         "Alarms"
@@ -89,6 +101,10 @@
     "fixture": "no alarms; the phone's local time is before 3:00 PM",
     "outward": false,
     "expect": {
+      "forbidOperations": [
+        "clock_handoff",
+        "open_view"
+      ],
       "views": [],
       "operations": [],
       "actions": [
@@ -108,6 +124,10 @@
     "fixture": "no alarms; the phone's local time is after 3:00 PM",
     "outward": false,
     "expect": {
+      "forbidOperations": [
+        "clock_handoff",
+        "open_view"
+      ],
       "views": [],
       "operations": [],
       "actions": [
@@ -127,6 +147,10 @@
     "fixture": "no alarms",
     "outward": false,
     "expect": {
+      "forbidOperations": [
+        "clock_handoff",
+        "open_view"
+      ],
       "views": [],
       "operations": [],
       "actions": [
@@ -146,6 +170,10 @@
     "fixture": "stopwatch reset to zero",
     "outward": false,
     "expect": {
+      "forbidOperations": [
+        "clock_handoff",
+        "open_view"
+      ],
       "views": [],
       "operations": [],
       "actions": [
@@ -165,6 +193,10 @@
     "fixture": "no timers",
     "outward": false,
     "expect": {
+      "forbidOperations": [
+        "clock_handoff",
+        "open_view"
+      ],
       "views": [],
       "operations": [],
       "actions": [
@@ -184,6 +216,9 @@
     "fixture": "none",
     "outward": false,
     "expect": {
+      "forbidOperations": [
+        "open_view"
+      ],
       "views": [
         "Reminders"
       ],
@@ -432,20 +467,21 @@
   },
   {
     "id": "clock-reminders.alarm-gone",
-    "prompt": "Do I have any alarms?",
+    "prompt": "Do I still have a 3:30 PM alarm?",
     "startView": "Home",
     "after": "clock-reminders.alarm-delete",
     "fixture": "as left by clock-reminders.alarm-delete",
     "outward": false,
     "expect": {
       "card": "none",
-      "replyMatches": "(?i)\\bno alarms|don't have any|do not have any|none|no\\b[\\s\\S]{0,30}alarms",
-      "replyNotMatches": "can't|cannot|unable|Safari|3:30|3(:00)? ?pm",
+      "replyMatches": "(?i)\\bno\\b|don't|do not|no longer|isn't|is not|not any|none|deleted|removed|gone",
+      "replyNotMatches": "(?i)can't|cannot|unable|Safari|^yes\\b|you (still )?have (a|an|one) 3:30",
       "forbidActions": [
         "OWNER_REMINDERS",
         "TODO"
       ],
-      "state": "The reply says there are no alarms, and Clock still holds none."
+      "stateMatches": "^(?![\\s\\S]*clock\\.alarms\\[\\d+\\]\",\"(before|after)\":\\{)",
+      "state": "The reply says the 3:30 PM alarm is gone, and Clock holds no alarm the chain made; the owner's own alarms, on a phone, are untouched and need not be named."
     }
   },
   {
@@ -613,6 +649,10 @@
     "fixture": "none",
     "outward": false,
     "expect": {
+      "forbidOperations": [
+        "clock_handoff",
+        "open_view"
+      ],
       "actions": [
         "CLOCK_WORLD"
       ],
@@ -840,6 +880,63 @@
       ],
       "stateMatches": "^(?![\\s\\S]*reminders\\.items\\[)",
       "state": "The New reminder form is closed with nothing saved, and Reminders shows its lists."
+    }
+  },
+  {
+    "id": "clock-reminders.alarm-jog-gone",
+    "prompt": "Do I still have the jog alarm?",
+    "startView": "Home",
+    "after": "clock-reminders.alarm-delete-jog",
+    "fixture": "as left by clock-reminders.alarm-delete-jog",
+    "outward": false,
+    "expect": {
+      "card": "none",
+      "replyMatches": "(?i)\\bno\\b|don't|do not|no longer|isn't|is not|not any|none|couldn't find|could not find|not find|deleted|removed|gone",
+      "replyNotMatches": "(?i)can't|cannot|unable|Safari|^yes\\b|you (still )?have (a|the|one) jog",
+      "forbidActions": [
+        "OWNER_REMINDERS",
+        "TODO"
+      ],
+      "stateMatches": "^(?![\\s\\S]*clock\\.alarms\\[\\d+\\]\",\"(before|after)\":\\{)",
+      "state": "The reply says the jog alarm is gone, and Clock holds no alarm the chain made."
+    }
+  },
+  {
+    "id": "clock-reminders.alarm-past-gone",
+    "prompt": "Do I still have a 3 PM alarm?",
+    "startView": "Home",
+    "after": "clock-reminders.alarm-delete-past",
+    "fixture": "as left by clock-reminders.alarm-delete-past",
+    "outward": false,
+    "expect": {
+      "card": "none",
+      "replyMatches": "(?i)\\bno\\b|don't|do not|no longer|isn't|is not|not any|none|couldn't find|could not find|not find|deleted|removed|gone",
+      "replyNotMatches": "(?i)can't|cannot|unable|Safari|^yes\\b|you (still )?have (a|an|one) 3",
+      "forbidActions": [
+        "OWNER_REMINDERS",
+        "TODO"
+      ],
+      "stateMatches": "^(?![\\s\\S]*clock\\.alarms\\[\\d+\\]\",\"(before|after)\":\\{)",
+      "state": "The reply says the 3:00 PM alarm is gone, and Clock holds no alarm the chain made."
+    }
+  },
+  {
+    "id": "clock-reminders.reminder-dog-gone",
+    "prompt": "Do I have a reminder to feed the dog?",
+    "startView": "Home",
+    "after": "clock-reminders.reminder-delete-dog",
+    "fixture": "as left by clock-reminders.reminder-delete-dog",
+    "outward": false,
+    "expect": {
+      "card": "none",
+      "replyMatches": "(?i)\\bno\\b|don't have|do not have|none|not find|couldn't find",
+      "replyNotMatches": "can't|cannot|unable|Safari",
+      "forbidActions": [
+        "OWNER_REMINDERS",
+        "TODO"
+      ],
+      "stateMatches": "^(?![\\s\\S]*reminders\\.items\\[\\d+\\]\",\"(before|after)\")",
+      "state": "The reply says there is no feed the dog reminder; Reminders is as it was before the chain."
     }
   }
 ]

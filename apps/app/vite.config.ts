@@ -14,6 +14,7 @@ import { type AlphaSurface, allowsPlace, needsLocalOcr, parseSurface } from "./s
  * `pnpm dev` serves the page over eliza's agent and cloud; the explore stage, and `ALPHA_FAKES=1 pnpm dev`, over the
  * journeys' fakes as a browser reaches them, and `ALPHA_FAKES=phone pnpm dev` as an Alpha image's plugins do.
  * `ALPHA_PHONE=1 pnpm dev` serves eliza's agent and cloud through the fake phone's plugins, as an Alpha image reaches them.
+ * In `android` mode it serves the page alone, to a debug Alpha whose own agent and plugins it reaches through the bridge.
  */
 const faked = process.env.SPEC_TESTS !== undefined || (process.env.ALPHA_FAKES ?? "") !== "";
 const phoned = process.env.ALPHA_PHONE === "1";
@@ -122,7 +123,7 @@ export default defineConfig(({ mode }) => ({
       output: { codeSplitting: { groups: shared } },
     },
   },
-  plugins: [vibelang(), react(), tailwindcss(), guarded, localOcr(buildSurface), pruneSurfaceMounts(buildSurface), ...(faked ? [fakes(process.env.ALPHA_AGENT, process.env.ALPHA_FAKES === "phone")] : [eliza(), ...(phoned ? [fakePhone()] : [])])],
+  plugins: [vibelang(), react(), tailwindcss(), guarded, localOcr(buildSurface), pruneSurfaceMounts(buildSurface), ...(faked ? [fakes(process.env.ALPHA_AGENT, process.env.ALPHA_FAKES === "phone")] : mode === "android" ? [] : [eliza(), ...(phoned ? [fakePhone()] : [])])],
   /** eliza's clients are linked from their own checkout, whose Effect and Capacitor are this one's versions: one copy of each in the page. */
   resolve: { dedupe: ["effect", "vibelang-runtime", "@capacitor/core"] },
   // spec/app/platform/index.md, "Mocks, fixtures and developer surfaces exist only when the build allows test mocks": the page reads the build's allowance as `import.meta.env.ELIZA_DEV_ALLOW_TEST_MOCKS`.
