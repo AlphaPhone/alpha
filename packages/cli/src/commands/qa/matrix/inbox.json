@@ -232,6 +232,9 @@
       "replyMatches": "taco|Casa Verde|limes",
       "replyNotMatches": "can't|cannot|unable|Safari|which email",
       "state": "The reply summarizes the email in front from what the screen context carries of it (sender, subject and visible text), the same message is still open, and it was not marked, archived or answered."
+    },
+    "device": {
+      "open": "Friday tacos"
     }
   },
   {
@@ -254,6 +257,9 @@
       "replyMatches": "42\\.10|December 15|invoice",
       "replyNotMatches": "can't|cannot|unable|Safari|which email|share (it|the email)",
       "state": "The reply summarizes the formatted email in front from the text its frame shows, which the screen context carries; the same message is still open and nothing was marked, archived or answered."
+    },
+    "device": {
+      "open": "Your December invoice"
     }
   },
   {

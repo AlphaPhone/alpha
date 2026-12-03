@@ -158,8 +158,8 @@ describe("the documents name what exists", () => {
     const ci = parseDocument(read(".github/workflows/ci.yml"));
     const retirement = parseDocument(read(".github/workflows/retire-merged-pr.yml"));
     const ciBranches = ci.getIn(["on", "pull_request", "branches"]);
-    const retirementBranches = retirement.getIn(["on", "pull_request_target", "branches"]);
-    const retirementEvents = retirement.getIn(["on", "pull_request_target", "types"]);
+    const retirementBranches = retirement.getIn(["on", "pull_request", "branches"]);
+    const retirementEvents = retirement.getIn(["on", "pull_request", "types"]);
     assert.ok(isSeq(ciBranches) && ciBranches.items.length > 0, "CI declares its pull request branches");
     assert.ok(isSeq(retirementBranches), "retirement declares its pull request branches");
     assert.ok(isSeq(retirementEvents), "retirement declares its pull request events");

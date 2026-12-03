@@ -168,7 +168,7 @@ export const ChatTimeline = memo(function ChatTimeline({
   ...props
 }: ChatTimelineProps) {
   return (
-    <div className={cn("flex flex-col", className)} {...props}>
+    <div data-screen-withheld="" className={cn("flex flex-col", className)} {...props}>
       {messages.map((message) => (
         <ChatTimelineItem
           key={message.id}

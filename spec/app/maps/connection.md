@@ -140,7 +140,12 @@ pure def alwaysGoogleIsDrawnOnItsOwnMap(c: Connection): bool =
 ### A wait Cloud names holds every Maps request back until it ends: a rate limit for at most a day, a spent allowance for at most 400 days, and any other wait one minute
 
 A rate limit or a spent allowance that names no end, or names one outside
-its bound, and any other wait Cloud asks for, hold one minute. A wait only
+its bound, and any other wait Cloud asks for, hold one minute. A tile has
+its own limit, so a rate limit or any other wait named in a tile's answer
+fails only that tile and holds nothing; the map asks for it again when it
+is next in view. A spent allowance named in a tile's answer holds as any
+other. The first tile, read with the coverage, fails the read only when its
+answer says the account cannot pay for tiles. A wait only
 lengthens the one in force, and a refusal of a request asked for an earlier
 account changes nothing. While a wait holds, the owner reads "Maps request
 limit reached. Try again in N minutes." for a rate limit, "You have used

@@ -51,6 +51,7 @@ export function ControlBanner({ runtime }: ControlBannerProps) {
   return (
     <Banner
       data-alpha-control-lease-request=""
+      data-screen-withheld=""
       variant={refused ? "warn" : "info"}
       aria-label="Approve external app control"
       action={

@@ -1,7 +1,7 @@
 // spec/app/home/cards.md, "Story: See my day at a glance"
 import type { AndroidCalendarList } from "@elizaos/os-bridges"
 import * as Cards from "../../gen/app__home__cards.effect.vibe"
-import type { CardVisit, Effect as Out, Event, Flows, Item, Kind, Mail, Origin, Row } from "../../gen/app__home__cards.effect.vibe"
+import type { CardVisit, ClockNote, Effect as Out, Event, Flows, Item, Kind, Mail, Origin, Row } from "../../gen/app__home__cards.effect.vibe"
 import * as Home from "../../gen/app__home.effect.vibe"
 import * as Shell from "../../gen/app__shell.effect.vibe"
 import type { Machine as Canvas } from "../../gen/app__shell__keyboard.effect.vibe"
@@ -69,8 +69,9 @@ export type MailStatus =
 
 /**
  * What the cards take from the areas that keep it, as they hold it: the reminders saved on the phone, the calendars
- * Calendar hides, Inbox's summary of unread mail, the rows waiting in Messages and Phone, Workflows' enabled rows and
- * the brief kept for Home. Whether this phone is an Alpha image is the shell's.
+ * Calendar hides, Inbox's summary of unread mail, the rows waiting in Messages and Phone, Workflows' enabled rows,
+ * the brief kept for Home, and whether Clock has a timer going or an alarm set. Whether this phone is an Alpha image is
+ * the shell's.
  */
 export interface Told {
   readonly reminders: ReadonlyArray<Item>
@@ -85,12 +86,13 @@ export interface Told {
   readonly waiting: { readonly messages: number; readonly messagesAt: number; readonly phone: number; readonly phoneAt: number; readonly phoneSaid: string }
   readonly flows: Flows
   readonly brief: ToldBrief | undefined
+  readonly clock: ClockNote
 }
 
 const emptyTold = (): Told => ({
   reminders: [], hidden: [], mail: Cards.quiet, mailMore: false, mailStatus: { kind: "Quiet" }, messages: [], phone: [],
   waiting: { messages: 0, messagesAt: 0, phone: 0, phoneAt: 0, phoneSaid: "" },
-  flows: { rows: [], freshness: "UpToDate" }, brief: undefined,
+  flows: { rows: [], freshness: "UpToDate" }, brief: undefined, clock: "NoClockNote",
 })
 
 const titleShelf = createShelf<{ readonly version: number; readonly map: ReadonlyMap<string, string> }>(
@@ -135,10 +137,11 @@ export function others(
     image, reminders: [...given.reminders], hidden: [...given.hidden], mail: given.mail,
     telegram, slack,
     messages: [...given.messages], phone: [...given.phone], flows: given.flows, brief: given.brief?.outcome ?? "NoBrief",
+    clock: given.clock,
   }
 }
 
-// spec/app/home/cards.md, "The agenda draws on both calendars and the reminders saved on the phone, leaving out a calendar Calendar hides and a reminder already done"; spec/app/home/cards.md, "Story: The other cards"
+// spec/app/home/cards.md, "The agenda draws on both calendars and the reminders saved on the phone, leaving out a calendar Calendar hides and a reminder already done"; spec/app/home/cards.md, "Story: The other cards"; spec/app/home/cards.md, "Story: See my running timer first"
 /** What other areas tell Home's cards, each as its area holds it now, as an external store the cards read without an effect. */
 export const fromAreas = {
   snapshot: toldShelf.snapshot,
@@ -164,6 +167,8 @@ export const fromAreas = {
   flows(flows: Flows): void { tell({ flows }) },
   /** The brief kept for Home, or none. */
   brief(brief: ToldBrief | undefined): void { tell({ brief }) },
+  /** Whether Clock has a timer running or ringing, or else an alarm set ahead. */
+  clock(clock: ClockNote): void { tell({ clock }) },
 }
 
 /** The span a card reads for the owner's civil `day`: from the midnight before the day before to the one after the day after. */

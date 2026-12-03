@@ -136,10 +136,10 @@ export function Phone({ runtime, alpha }: PhoneProps) {
           )}
           {noCalls(state) && <EmptyState icon={<History />} title={noMatchingCalls(state) ? "No matching calls" : state.chip === "MissedCalls" ? "No missed calls" : "No recent calls"} />}
           {state.chip === "MissedCalls" && can({ type: "pickChip", chip: "AllCalls" }) && <div className="px-4 pb-2"><Chip clearLabel="Show all calls" onClear={() => void send({ type: "pickChip", chip: "AllCalls" })}>Missed</Chip></div>}
-          {rows.length > 0 && <div role="group" aria-label="Recent calls">{rows.map((row, index) => <RecentRow key={row.id} row={row}
+          {rows.length > 0 && <div role="group" aria-label="Recent calls" data-screen-withheld="">{rows.map((row, index) => <RecentRow key={row.id} row={row}
             date={shortWhen(row.date, now)} enabled={can({ type: "dialRecent", number: row.number })} call={dialRecent} first={index === 0} />)}</div>}
         </TabsContent>
-        <TabsContent value="Keypad" data-alpha-phone-keypad="" className={cn("min-h-0 flex-1 overflow-y-auto rounded-none", sheet && "touch-pan-y overscroll-contain")}>
+        <TabsContent value="Keypad" data-alpha-phone-keypad="" data-screen-withheld="" className={cn("min-h-0 flex-1 overflow-y-auto rounded-none", sheet && "touch-pan-y overscroll-contain")}>
           <div className={cn("mx-auto flex min-h-full max-w-103 flex-col [--dial-key:clamp(3rem,18.93vw,4.875rem)]", sheet ? "h-full pb-5" : "justify-center pb-3.5")}>
             <div className={cn("flex flex-none flex-col items-center justify-center gap-1.5 px-6 py-1", sheet ? "min-h-18" : "min-h-20")}>
               <Input type="tel" inputMode="none" autoComplete="off" maxLength={40} aria-label="Phone number" data-alpha-phone-number=""
@@ -189,7 +189,7 @@ export function Phone({ runtime, alpha }: PhoneProps) {
             </div>
           </div>
         </TabsContent>
-        <TabsContent value="Voicemail" data-alpha-phone-voicemail="" className="min-h-0 flex-1 overflow-y-auto rounded-none">
+        <TabsContent value="Voicemail" data-alpha-phone-voicemail="" data-screen-withheld="" className="min-h-0 flex-1 overflow-y-auto rounded-none">
           <VoicemailTab runtime={runtime} now={now} />
         </TabsContent>
       </Tabs>

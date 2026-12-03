@@ -12,6 +12,7 @@ import * as Voice from "../../gen/app__voice.effect.vibe"
 import type { Field } from "../../gen/app__voice__dictation.ts"
 import { Agent, isCloudFundsRefusal } from "../platform/index.vibe"
 import { Device } from "../platform/index.vibe"
+import { mapsDirectionsIn } from "../assistant/maps-context.vibe"
 import { Views, delivery, pageIn, placeOf, preparedIn, resendWithoutMode, viewOfPlace } from "../assistant/views.vibe"
 export { placeOf, viewOfPlace }
 import { MediaReview, proposedReview, ranDirect, sameFiles } from "../assistant/media-review.vibe"
@@ -906,7 +907,9 @@ effect function postVoiceTurn(post: VoicePost): (VoiceCompletion | undefined)!!(
     const actions = result.reply.actionResults
     const page = admittedScreen && views !== undefined ? pageIn(actions, views.clientId) : undefined
     const prepared = admittedScreen && views !== undefined ? preparedIn(actions, views.clientId) : undefined
-    const held = page !== undefined ? { asked, page } : prepared !== undefined ? { asked, handoff: prepared } : undefined
+    const directions = admittedScreen ? mapsDirectionsIn(actions) : undefined
+    const held = page !== undefined ? { asked, page } : prepared !== undefined ? { asked, handoff: prepared }
+      : directions !== undefined ? { asked, directions } : undefined
     if (views !== undefined && held !== undefined) {
       const sameSource = effect { return (try atSource) && (try shell.get()).route === sourceRoute }
       try views.spoken(held, sameSource, (place, inside) =>

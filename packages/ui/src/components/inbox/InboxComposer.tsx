@@ -115,7 +115,7 @@ export function InboxComposer({
           </Menu>
         ) : null}
         {onAttach ? <button type="button" aria-label="Attach file" onClick={onAttach} className={cn(inboxHeaderButton, "[&_svg]:size-5.5")}><Paperclip aria-hidden /></button> : null}
-        <button type="button" aria-label="Send email" disabled={!onSend} onClick={onSend} className={cn(focusRing, "flex size-11 shrink-0 items-center justify-center rounded-full bg-alpha text-alpha-foreground disabled:opacity-50 [&_svg]:size-5.5")}><Send aria-hidden /></button>
+        <button type="button" aria-label="Send email" data-screen-withheld="" disabled={!onSend} onClick={onSend} className={cn(focusRing, "flex size-11 shrink-0 items-center justify-center rounded-full bg-alpha text-alpha-foreground disabled:opacity-50 [&_svg]:size-5.5")}><Send aria-hidden /></button>
       </InboxHeader>
       <main aria-label={titles[kind]} tabIndex={0} className={cn(
         focusRing,

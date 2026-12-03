@@ -27,7 +27,9 @@ afterEach(closeAll);
 
 it('Open Calendar, save two drafts, read what landed on each date and move one event twice (spec/app/assistant/index.md, "Story: Let Alpha open what it is talking about"; spec/app/calendar/editor.md, "Story: Write an event"; spec/app/calendar/sharing.md, "Story: Hear what is on my days, and change the event I pointed at, without a card")', async ({ onTestFinished }) => {
   vi.stubEnv("TZ", timeZone);
-  onTestFinished(() => vi.unstubAllEnvs());
+  onTestFinished(() => {
+    vi.unstubAllEnvs();
+  });
   const now = Date.now();
   const today = new Date(now);
   const todayAt = (hours: number) => new Date(today.getFullYear(), today.getMonth(), today.getDate(), hours);

@@ -1,10 +1,13 @@
 // spec/app/clock/timers.md, "Story: Run multiple countdown timers"
 import type * as KeyValueStore from "effect/persistence/KeyValueStore"
+import * as Alarms from "../../gen/app__clock__alarms.effect.vibe"
 import * as Timers from "../../gen/app__clock__timers.effect.vibe"
 import type { Event, Timer } from "../../gen/app__clock__timers.effect.vibe"
+import type { ClockNote } from "../../gen/app__home__cards.effect.vibe"
+import { fromAreas } from "../home/cards.vibe"
 import { clockRecordId } from "../platform/index.vibe"
-import { contained, due, reacting, untimed, Time } from "../runtime/index.vibe"
-import { persistClockMeta } from "./alarms.vibe"
+import { contained, due, reacting, started, untimed, Time } from "../runtime/index.vibe"
+import { nextUpcomingAlarm, persistClockMeta } from "./alarms.vibe"
 import { activeClockRecords } from "./shelf.vibe"
 
 function timerDeadlines(state: Timers.Timers) {
@@ -110,6 +113,21 @@ export function liveRemainingMs(item: Timer, nowMs: number): number {
 }
 
 /** Resident concurrent timers machine with persistent state and per-timer completion deadlines. */
+/** The timer Home's card shows: the first that rings or runs. */
+export function activeTimer(items: readonly Timer[]): Timer | undefined {
+  return items.find((item) => item.status === "Ringing" || item.status === "Running")
+}
+
+// spec/app/home/cards.md, "Clock tells Home whether a timer is running or ringing, or else whether an alarm is set ahead; a timer that runs or rings is shown as the timer card, otherwise the next alarm as the alarm card, and neither is drawn when Clock has neither"
+/** Tell Home's cards, each time it changes, whether a timer runs or rings, or else whether an alarm is set ahead. */
+export const toldHome = started(effect {
+  const timers = try Timers.Machine
+  const alarms = try Alarms.Machine
+  const notes = Stream.map(Stream.zipLatest(timers.changes, alarms.changes), ([t, a]): ClockNote =>
+    activeTimer(t.items) !== undefined ? "ActiveTimer" : nextUpcomingAlarm(a.items) !== undefined ? "NextAlarm" : "NoClockNote")
+  try Stream.runForEach(Stream.changes(notes), (note) => sync(() => fromAreas.clock(note)))
+}, "telling Home's cards of a timer or an alarm")
+
 export const timers = reacting(Timers, {
   keep: 1,
   open: [{ type: "reopen", now: untimed }],
