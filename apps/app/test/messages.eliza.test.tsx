@@ -42,9 +42,8 @@ it('Open Messages and address a conversation by name or number from Ask Alpha (s
     await raiseConversation(alpha, runtime);
     await until(alpha, runtime, Composer, (state) => state.binding.owner > 0 && state.slot === "Open" && state.away === "Free" && !state.unsettled);
     const before = await turnId(runtime);
-    const modelPrompt = /[0-9]/u.test(prompt) ? undefined : prompt;
-    await mine.script({ kind: "tool", name: tool, input }, modelPrompt);
-    await mine.script({ kind: "text", parts: ["[answer] Opening Messages."] }, modelPrompt);
+    await mine.script({ kind: "tool", name: tool, input }, prompt);
+    await mine.script({ kind: "text", parts: ["[answer] Opening Messages."] }, prompt);
     await fill("Message Alpha", prompt);
     await onScreen(() => expect(button("Send")?.disabled).toBe(false));
     await press("Send");
