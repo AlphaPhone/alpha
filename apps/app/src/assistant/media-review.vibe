@@ -580,7 +580,7 @@ function readSaid(result: NonNullable<ReturnType<typeof latestSenderResult>> | {
   switch (result.kind) {
     case "calendar_read_day": return result.status === "read" ? "Read your phone’s calendar." : "Calendar needs access to your phone’s calendar."
     case "calendar_edit_local": return result.status === "opened" ? "Check the change in Calendar and save it." : "No event was changed."
-    case "calendar-draft": return result.status === "opened" ? "Check the new event in Calendar and save it." : "No new event opened."
+    case "calendar-draft": return result.status === "opened" ? "Check the new event in Calendar and save it." : result.status === "draft-open" ? "Save or discard the event open in Calendar first." : "No new event opened."
     case "calls-recent": return "Shared your recent calls."
     case "messages-recent": return "Shared your recent texts."
     case "messages-read": return "Shared the open thread."
