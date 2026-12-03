@@ -468,8 +468,9 @@ export const MapView = memo(function MapView(props: MapViewProps) {
       const before = moving ? lastView : now;
       lastView = moving ? now : undefined;
       if (before === undefined) return;
+      const flat = instance.getBearing() === 0 && instance.getPitch() === 0;
       let room = moving ? current.ahead.limit : Infinity;
-      for (const { z, x, y } of tilesAhead(before, now, moving ? current.ahead.frames : 0, moving ? 0 : current.ahead.ring, current)) {
+      for (const { z, x, y } of tilesAhead(before, now, moving ? current.ahead.frames : 0, moving || !flat ? 0 : current.ahead.ring, current)) {
         const key = `${z}/${x}/${y}`;
         if (room === 0) return;
         if (askedAhead.has(key)) continue;
