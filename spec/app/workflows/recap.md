@@ -124,6 +124,11 @@ pure def ownerChanged(r: Recap, owner: int): Recap =
 
 ### What is shown names only what the phone answered
 
+Allowed or stopped shows only when the phone confirmed what was asked;
+changed, unavailable or dismissed only when it refused; unclear only when
+its answer cannot be known. The review is offered only for a recap row,
+and only while an owner is signed in.
+
 ```quint
 pure def alwaysTheOutcomeIsThePhonesAnswer(r: Recap): bool = and {
   r.review.id >= 0,
@@ -139,6 +144,13 @@ pure def alwaysOnlyARecapIsOffered(r: Recap): bool = r.offered implies (r.owner 
 ```
 
 ### Each review comes from one tap, names the recap shown, and an approval lasts 30 days
+
+Each tap on a recap row that is offered, while no review is open, sends
+exactly one review to the phone, with the next review number. It names the
+owner, the row and the revision shown, and the choice asked. Allowing
+carries an expiry 30 days from the tap, the same date the panel says.
+Stopping carries none. A choice the phone has already confirmed for the
+recap shown is not offered again.
 
 ```quint
 pure def stepOneReviewPerTap(before: Recap, via: str, after: Recap, out: List[Effect]): bool = and {

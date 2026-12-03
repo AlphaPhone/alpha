@@ -27,7 +27,7 @@ export function renderMessagingCard(
       key={kind}
       icon={platform === "Slack" ? <Hash /> : <Send />}
       count={card.unread}
-      aria-label={label}
+      data-screen-label={label}
       iconLabel={label}
       disabled={open.disabled}
       onClick={open.onClick}

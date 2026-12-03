@@ -24,7 +24,7 @@ export function HomeCallsCard({ app, lines, count, status = "", said, ...props }
   const label = `${app}, ${count} ${nouns[app]}`;
   return (
     <HomeCard
-      aria-label={label}
+      data-screen-label={label}
       aria-description={said || undefined}
       iconLabel={said ? `${app}, ${said}` : label}
       icon={icons[app]}

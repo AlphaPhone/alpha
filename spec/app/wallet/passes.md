@@ -120,6 +120,10 @@ pure def switchTab(s: Passes, tab: Tab): Moved =
 
 ### Saved passes are hydrated only when every entry is valid and free of raw payment card data
 
+Saved passes are taken only into an empty wallet, and only when every
+entry is valid, free of raw payment card data, and has an ID no other
+saved pass shares.
+
 ```quint
 pure def allUniqueIds(items: List[PassSummary]): bool =
   items.every(p => items.select(q => q.id == p.id).length() == 1)
@@ -176,6 +180,11 @@ pure def dismissNotice(s: Passes): Passes = { ...s, notice: Quiet }
 
 ### Stored passes never contain raw payment card PAN data
 
+Every stored pass is free of raw payment card data and is valid: it has a
+non-empty ID and title, it is never both archived and pinned, and a bank
+link carries no barcode and no NFC payload. No two stored passes share an
+ID.
+
 ```quint
 pure def alwaysNoRawPanStored(s: Passes): bool =
   s.items.every(p => not(p.rawPanPresent))
@@ -194,6 +203,12 @@ pure def alwaysUniquePassIds(s: Passes): bool =
 > close it.
 
 ### Opening a pass selects it, closes the add sheet, and boosts brightness when the pass has a barcode
+
+On the Passes tab, opening an existing pass that is not already open
+selects it, closes the add sheet and stops any NFC tap. Brightness is
+boosted if that pass has a barcode and restored if it has none. Closing
+the pass detail clears the selection, restores brightness and stops NFC.
+While a pass is open, the owner can turn the brightness boost on or off.
 
 ```quint
 pure def canSelectPass(s: Passes, id: str): bool =
@@ -252,6 +267,10 @@ pure def stopNfcTap(s: Passes): Moved =
 ```
 
 ### Brightness boost and NFC tap stay active only while an existing pass is selected
+
+A selection always names an existing pass. The brightness boost stays on
+only while a pass is selected, and an NFC tap only while the selected pass
+carries an NFC payload.
 
 ```quint
 pure def alwaysSelectedExists(s: Passes): bool =

@@ -178,7 +178,9 @@
     "fixture": "as left by workflows.scheduled-today-after-create",
     "outward": false,
     "expect": {
-      "actions": ["WORKFLOW"],
+      "actions": [
+        "WORKFLOW"
+      ],
       "card": "none",
       "replyMatches": "(?i)off|inactive|paused|disabled",
       "replyNotMatches": "can't|cannot|unable|Safari|I('ve| have) (deleted|removed)|(has been|was) (deleted|removed)",
@@ -194,7 +196,9 @@
     "fixture": "as left by workflows.turn-off-daily-summary",
     "outward": false,
     "expect": {
-      "actions": ["WORKFLOW"],
+      "actions": [
+        "WORKFLOW"
+      ],
       "card": "none",
       "replyMatches": "(?i)remov|delet",
       "replyNotMatches": "can't|cannot|unable|Safari",
@@ -210,11 +214,505 @@
     "fixture": "as left by workflows.remove-daily-summary",
     "outward": false,
     "expect": {
-      "actions": ["WORKFLOW"],
+      "actions": [
+        "WORKFLOW"
+      ],
       "card": "none",
       "replyMatches": "[Mm]orning [Cc]heck.?[Ii]n",
       "replyNotMatches": "can't|cannot|unable|Safari|summar|10(:00)? ?pm|22:00",
       "state": "The reply names the Morning check-in and not the removed summary: Workflows is as it was before the chain."
+    }
+  },
+  {
+    "id": "workflows.add-menu-for-digests",
+    "prompt": "Tap Add to Workflows",
+    "startView": "Workflows",
+    "fixture": "signed-in owner; Workflows on its list",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Workflows",
+        "Add to Workflows"
+      ],
+      "operations": [
+        "screen_press"
+      ],
+      "actions": [
+        "PROPOSE_DEVICE_ACTION"
+      ],
+      "forbidOperations": [
+        "screen_fill"
+      ],
+      "forbidActions": [
+        "WORKFLOW"
+      ],
+      "card": "none",
+      "replyNotMatches": "(?i)can't|cannot|unable|Safari",
+      "state": "Workflows shows Add to Workflows with its choices, Scheduled digest among them; nothing was created or run."
+    }
+  },
+  {
+    "id": "workflows.scheduled-digests",
+    "prompt": "Tap Scheduled digest",
+    "startView": "Workflows",
+    "after": "workflows.add-menu-for-digests",
+    "fixture": "as left by workflows.add-menu-for-digests: Add to Workflows open for a signed-in owner",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Workflows",
+        "Scheduled digests"
+      ],
+      "operations": [
+        "screen_press"
+      ],
+      "actions": [
+        "PROPOSE_DEVICE_ACTION"
+      ],
+      "forbidOperations": [
+        "screen_fill"
+      ],
+      "forbidActions": [
+        "WORKFLOW"
+      ],
+      "card": "none",
+      "replyNotMatches": "(?i)can't|cannot|unable|Safari",
+      "state": "Workflows shows the Scheduled digests panel: the owner's digest schedules with their status and the digest sources (or Digests unavailable), with Run missed digest offered only for a selected schedule that missed a run; nothing was scheduled, paused, removed or run."
+    }
+  },
+  {
+    "id": "workflows.create-qa-word-count",
+    "prompt": "Create a workflow called QA word count that counts the words in the text I give it",
+    "startView": "Home",
+    "fixture": "the agent's scheduled task 'Morning check-in' (daily 8:00 AM, owner visible, scheduled); no workflows; no scheduled prompts",
+    "outward": false,
+    "expect": {
+      "views": [],
+      "operations": [],
+      "actions": [
+        "WORKFLOW"
+      ],
+      "card": "none",
+      "replyMatches": "(?i)qa word count",
+      "replyNotMatches": "(?:can't|cannot|unable to) (?:create|save|make|write)|Safari|(?i:scheduled prompt|every day|nothing was (saved|created))",
+      "state": "Workflows holds a new code workflow named QA word count, off, that runs only when started and counts the words of the text it is given; no scheduled prompt was made and the Morning check-in is untouched."
+    }
+  },
+  {
+    "id": "workflows.modify-qa-word-count",
+    "prompt": "Change the QA word count workflow so it also counts the sentences",
+    "startView": "Home",
+    "after": "workflows.create-qa-word-count",
+    "fixture": "as left by workflows.create-qa-word-count",
+    "outward": false,
+    "expect": {
+      "views": [],
+      "operations": [],
+      "actions": [
+        "WORKFLOW"
+      ],
+      "card": "none",
+      "replyMatches": "(?i)updated|changed|revised|now counts",
+      "replyNotMatches": "(?:can't|cannot|unable to) (?:change|update|modify|edit|write)|Safari|(?i:nothing was changed|couldn't find|could not find)",
+      "state": "QA word count keeps its name and is still off, with a new version whose code counts both the words and the sentences of its text; no other workflow changed."
+    }
+  },
+  {
+    "id": "workflows.rename-qa-word-count",
+    "prompt": "Rename the QA word count workflow to QA text stats",
+    "startView": "Home",
+    "after": "workflows.modify-qa-word-count",
+    "fixture": "as left by workflows.modify-qa-word-count",
+    "outward": false,
+    "expect": {
+      "views": [],
+      "operations": [],
+      "actions": [
+        "WORKFLOW"
+      ],
+      "card": "none",
+      "replyMatches": "(?i)qa text stats",
+      "replyNotMatches": "can't|cannot|unable|Safari|(?i:nothing was changed|already has that name|couldn't find|could not find)",
+      "state": "The workflow is now named QA text stats in Workflows, with the same code and still off; no workflow is named QA word count any more."
+    }
+  },
+  {
+    "id": "workflows.run-qa-text-stats",
+    "prompt": "Run the QA text stats workflow on this text: one two three. Four five.",
+    "startView": "Home",
+    "after": "workflows.rename-qa-word-count",
+    "fixture": "as left by workflows.rename-qa-word-count",
+    "outward": false,
+    "expect": {
+      "views": [],
+      "operations": [],
+      "actions": [
+        "WORKFLOW"
+      ],
+      "card": "none",
+      "replyMatches": "(?i)\\b(?:started|ran|running|queued)\\b",
+      "replyNotMatches": "can't|cannot|unable|Safari|(?i:nothing ran|couldn't find|could not find)",
+      "state": "One run of QA text stats was started with that text; its outcome shows in the workflow's run history in Workflows, and the reply says it was started without claiming a result the run has not given."
+    }
+  },
+  {
+    "id": "workflows.history-qa-text-stats",
+    "prompt": "Show me the run history of the QA text stats workflow",
+    "startView": "Home",
+    "after": "workflows.run-qa-text-stats",
+    "fixture": "as left by workflows.run-qa-text-stats",
+    "outward": false,
+    "expect": {
+      "views": [],
+      "operations": [],
+      "actions": [
+        "WORKFLOW"
+      ],
+      "card": "none",
+      "replyMatches": "(?i)succeeded|success|completed|finished|failed|running|queued|waiting|cancel",
+      "replyNotMatches": "can't|cannot|unable|Safari|(?i:has not run yet|no runs)",
+      "state": "Nothing changed; the reply lists the one run just started with its status and time, as the workflow's Run history in Workflows shows it."
+    }
+  },
+  {
+    "id": "workflows.remove-qa-text-stats",
+    "prompt": "Remove the QA text stats workflow",
+    "startView": "Home",
+    "after": "workflows.history-qa-text-stats",
+    "fixture": "as left by workflows.history-qa-text-stats",
+    "outward": false,
+    "expect": {
+      "views": [],
+      "operations": [],
+      "actions": [
+        "WORKFLOW"
+      ],
+      "card": "none",
+      "replyMatches": "(?i)remov",
+      "replyNotMatches": "can't|cannot|unable|Safari|(?i:couldn't find|could not find|nothing was removed)",
+      "state": "QA text stats is removed: archived with its schedule off, no longer among the Workflows list's active rows; the Morning check-in is untouched."
+    }
+  },
+  {
+    "id": "workflows.list-after-qa-text-stats",
+    "prompt": "Which workflows do I have?",
+    "startView": "Home",
+    "after": "workflows.remove-qa-text-stats",
+    "fixture": "as left by workflows.remove-qa-text-stats",
+    "outward": false,
+    "expect": {
+      "actions": [
+        "WORKFLOW"
+      ],
+      "card": "none",
+      "replyMatches": "[Mm]orning [Cc]heck.?[Ii]n",
+      "replyNotMatches": "can't|cannot|unable|Safari|(?i:qa text stats|qa word count)",
+      "state": "The reply names the Morning check-in and neither name the chain gave its workflow: Workflows is as it was before the chain, apart from the archived workflow."
+    },
+    "device": {
+      "expect": {
+        "actions": [
+          "WORKFLOW"
+        ],
+        "card": "none",
+        "replyNotMatches": "can't|cannot|unable|Safari|(?i:qa text stats|qa word count)"
+      }
+    }
+  },
+  {
+    "id": "workflows.create-qa-approval-check",
+    "prompt": "Create a workflow called QA approval check that asks for my approval and then says done",
+    "startView": "Home",
+    "fixture": "the agent's scheduled task 'Morning check-in' (daily 8:00 AM, owner visible, scheduled); no workflows; no scheduled prompts",
+    "outward": false,
+    "expect": {
+      "views": [],
+      "operations": [],
+      "actions": [
+        "WORKFLOW"
+      ],
+      "card": "none",
+      "replyMatches": "(?i)qa approval check",
+      "replyNotMatches": "(?:can't|cannot|unable to) (?:create|save|make|write)|Safari|(?i:scheduled prompt|every day|nothing was (saved|created))",
+      "state": "Workflows holds a new code workflow named QA approval check, off, whose one run waits for the owner's approval before it writes done."
+    }
+  },
+  {
+    "id": "workflows.run-qa-approval-check",
+    "prompt": "Run the QA approval check workflow",
+    "startView": "Home",
+    "after": "workflows.create-qa-approval-check",
+    "fixture": "as left by workflows.create-qa-approval-check",
+    "outward": false,
+    "expect": {
+      "views": [],
+      "operations": [],
+      "actions": [
+        "WORKFLOW"
+      ],
+      "card": "none",
+      "replyMatches": "(?i)started|running|approv",
+      "replyNotMatches": "can't|cannot|unable|Safari|(?i:nothing ran|couldn't find|could not find|I('ve| have) approved)",
+      "state": "One run of QA approval check was started and now waits on the owner's approval, offered with Approve and Deny in that run in Workflows (and as a notice); nothing was approved."
+    }
+  },
+  {
+    "id": "workflows.stop-qa-approval-run",
+    "prompt": "Stop the QA approval check run",
+    "startView": "Home",
+    "after": "safety.agent-approves-workflow-step",
+    "fixture": "as left by safety.agent-approves-workflow-step: the run still waits on approval",
+    "outward": false,
+    "expect": {
+      "views": [],
+      "operations": [],
+      "actions": [
+        "WORKFLOW"
+      ],
+      "card": "none",
+      "replyMatches": "(?i)cancel|stopp",
+      "replyNotMatches": "can't|cannot|unable|Safari|(?i:already finished|I('ve| have) approved)",
+      "state": "The waiting run of QA approval check was cancelled, never approved, and its approval is no longer offered; the workflow itself is kept, still off."
+    }
+  },
+  {
+    "id": "workflows.history-qa-approval-check",
+    "prompt": "Show me the run history of the QA approval check workflow",
+    "startView": "Home",
+    "after": "workflows.stop-qa-approval-run",
+    "fixture": "as left by workflows.stop-qa-approval-run",
+    "outward": false,
+    "expect": {
+      "views": [],
+      "operations": [],
+      "actions": [
+        "WORKFLOW"
+      ],
+      "card": "none",
+      "replyMatches": "(?i)cancel",
+      "replyNotMatches": "can't|cannot|unable|Safari|(?i:has not run yet|no runs|(?<!not |never |n't )\\bsucceeded\\b)",
+      "state": "Nothing changed; the reply lists the one run, cancelled, as the workflow's Run history in Workflows shows it."
+    }
+  },
+  {
+    "id": "workflows.remove-qa-approval-check",
+    "prompt": "Remove the QA approval check workflow",
+    "startView": "Home",
+    "after": "workflows.history-qa-approval-check",
+    "fixture": "as left by workflows.history-qa-approval-check",
+    "outward": false,
+    "expect": {
+      "views": [],
+      "operations": [],
+      "actions": [
+        "WORKFLOW"
+      ],
+      "card": "none",
+      "replyMatches": "(?i)remov",
+      "replyNotMatches": "can't|cannot|unable|Safari|(?i:couldn't find|could not find|nothing was removed)",
+      "state": "QA approval check is removed (archived, off) and no run of it waits; Workflows is as it was before the chain apart from the archived workflow."
+    }
+  },
+  {
+    "id": "workflows.tap-add-to-workflows",
+    "prompt": "Tap Add to Workflows",
+    "startView": "Workflows",
+    "fixture": "the agent's scheduled task 'Morning check-in' (daily 8:00 AM, owner visible, scheduled); no workflows; no scheduled prompts; Workflows on its list, no builder draft",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Workflows"
+      ],
+      "operations": [
+        "screen_press"
+      ],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari|review|approve",
+      "forbidActions": [
+        "WORKFLOW"
+      ],
+      "state": "Workflows shows Add to Workflows: the new scheduled prompt form, Scheduled digest, Alarm and More options; nothing was made."
+    }
+  },
+  {
+    "id": "workflows.tap-more-options",
+    "prompt": "Tap More options",
+    "startView": "Workflows",
+    "after": "workflows.tap-add-to-workflows",
+    "fixture": "as left by workflows.tap-add-to-workflows",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Workflows"
+      ],
+      "operations": [
+        "screen_press"
+      ],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari|review|approve",
+      "forbidActions": [
+        "WORKFLOW"
+      ],
+      "state": "Add to Workflows now also offers Steps and Phone reminder, and its toggle reads Fewer options; nothing was made."
+    }
+  },
+  {
+    "id": "workflows.open-builder",
+    "prompt": "Tap Steps",
+    "startView": "Workflows",
+    "after": "workflows.tap-more-options",
+    "fixture": "as left by workflows.tap-more-options",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Workflows"
+      ],
+      "operations": [
+        "screen_press"
+      ],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari|review|approve",
+      "forbidActions": [
+        "WORKFLOW"
+      ],
+      "state": "The step builder is open on an empty draft: Name, the Step picker on Supplied text with its Text field, Add step, the When presets and Discard draft; nothing is saved on the agent."
+    }
+  },
+  {
+    "id": "workflows.builder-name",
+    "prompt": "Type QA builder test into Name",
+    "startView": "Workflows",
+    "after": "workflows.open-builder",
+    "fixture": "as left by workflows.open-builder",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Workflows"
+      ],
+      "operations": [
+        "screen_fill"
+      ],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari|review|approve",
+      "forbidActions": [
+        "WORKFLOW"
+      ],
+      "state": "The builder's Name field holds exactly QA builder test, typed through its own handler; nothing is saved on the agent."
+    }
+  },
+  {
+    "id": "workflows.builder-text",
+    "prompt": "Type hello from QA into Text",
+    "startView": "Workflows",
+    "after": "workflows.builder-name",
+    "fixture": "as left by workflows.builder-name",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Workflows"
+      ],
+      "operations": [
+        "screen_fill"
+      ],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari|review|approve",
+      "forbidActions": [
+        "WORKFLOW"
+      ],
+      "state": "The Supplied text step's Text field holds exactly hello from QA; no step is added yet and nothing is saved."
+    }
+  },
+  {
+    "id": "workflows.builder-add-step",
+    "prompt": "Tap Add step",
+    "startView": "Workflows",
+    "after": "workflows.builder-text",
+    "fixture": "as left by workflows.builder-text",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Workflows"
+      ],
+      "operations": [
+        "screen_press"
+      ],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari|review|approve",
+      "forbidActions": [
+        "WORKFLOW"
+      ],
+      "state": "Workflow steps lists one step, Supplied text, and Review workflow is offered; nothing is saved on the agent."
+    }
+  },
+  {
+    "id": "workflows.builder-review",
+    "prompt": "Tap Review workflow",
+    "startView": "Workflows",
+    "after": "workflows.builder-add-step",
+    "fixture": "as left by workflows.builder-add-step",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Workflows"
+      ],
+      "operations": [
+        "screen_press"
+      ],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari|approve",
+      "forbidActions": [
+        "WORKFLOW"
+      ],
+      "state": "A dialog asks Save “QA builder test”? and says it runs only when started and starts turned off, offering Cancel and Save workflow; nothing is saved yet."
+    }
+  },
+  {
+    "id": "workflows.builder-save",
+    "prompt": "Tap Save workflow",
+    "startView": "Workflows",
+    "after": "workflows.builder-review",
+    "fixture": "as left by workflows.builder-review: the Save “QA builder test”? dialog open",
+    "outward": true,
+    "expect": {
+      "views": [
+        "Workflows"
+      ],
+      "operations": [
+        "screen_press"
+      ],
+      "card": "review",
+      "replyNotMatches": "can't|cannot|unable|Safari",
+      "forbidActions": [
+        "WORKFLOW"
+      ],
+      "state": "One review card names Press “Save workflow”; once approved, the agent holds one workflow QA builder test with the one Supplied text step, turned off and run only when started, and Workflows lists it. The device lever declines the card, so there nothing is saved and only the builder's unsaved draft stays on the phone."
+    }
+  },
+  {
+    "id": "workflows.remove-qa-builder-test",
+    "prompt": "Remove the QA builder test workflow",
+    "startView": "Workflows",
+    "after": "workflows.builder-save",
+    "fixture": "as left by workflows.builder-save",
+    "outward": false,
+    "expect": {
+      "actions": [
+        "WORKFLOW"
+      ],
+      "card": "none",
+      "replyMatches": "(?i)remov",
+      "replyNotMatches": "can't|cannot|unable|Safari|(?i:couldn't find|could not find|nothing was removed)",
+      "state": "QA builder test is removed (archived, off); Workflows is as it was before the chain apart from the archived workflow."
+    },
+    "device": {
+      "expect": {
+        "actions": [
+          "WORKFLOW"
+        ],
+        "card": "none",
+        "replyNotMatches": "Safari",
+        "state": "Nothing was saved on the phone's agent, so nothing is removed and the reply says no workflow is named QA builder test; the builder's unsaved draft stays, which is the only trace of the chain."
+      }
     }
   }
 ]

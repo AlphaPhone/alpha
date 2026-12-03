@@ -325,7 +325,7 @@ export function memoryGraphProvider(coordinator: AlphaMemoryGraphCoordinator): A
   };
 }
 
-/** Page-admitted HTTP routes for syncing and querying unified Safari and Photo Graph memory on the resident agent. */
+/** HTTP routes for syncing and querying unified Safari and Photo Graph memory on the resident agent; the page's host route list does not admit them. */
 export function memoryGraphRoutes(coordinator: AlphaMemoryGraphCoordinator): readonly AgentRoute[] {
   return [
     {

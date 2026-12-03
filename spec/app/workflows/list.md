@@ -48,6 +48,11 @@ pure val noDigestNotice: DigestNotice = { runId: "", workflowId: "", workflowVer
 
 ### The list is read from the agent for the owner signed in, one reading at a time
 
+The list is read only with an owner signed in, and never while a reading
+is under way. Only the newest reading's answer is taken; one that fails
+keeps the count shown before, and a list is complete only when a reading
+succeeds with nothing missing.
+
 When Ask Alpha reports a confirmed creation, change or run of a workflow,
 scheduled prompt or scheduled task, Alpha reads the list again from its rows
 or a row's detail. What the agent saved from chat then shows in Workflows and

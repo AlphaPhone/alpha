@@ -282,53 +282,6 @@ lemma agentShowInsideSpoken_ensures(s: Shell, view: View, route: int)
   agentShowInside_ensures(s, view);
 }
 
-lemma WalkToPreserves(f: (TrailWalk, View) -> TrailWalk, walk: TrailWalk, rest: seq<View>, view: View)
-  requires forall w, at :: f(w, at) == walkTo(w, at, view)
-  requires |walk.kept| <= |walk.seen|
-  requires forall v :: v in walk.kept ==> v in walk.seen
-  requires |walk.kept| > 0 ==> walk.kept[|walk.kept| - 1] == view
-  ensures var res := Std.Collections.Seq.FoldLeft(f, walk, rest);
-    |res.kept| <= |walk.seen| + |rest| &&
-    (forall v :: v in res.kept ==> v in walk.seen || v in rest) &&
-    (|res.kept| > 0 ==> res.kept[|res.kept| - 1] == view)
-  decreases |rest|
-{
-  if |rest| > 0 {
-    var next := walkTo(walk, rest[0], view);
-    assert f(walk, rest[0]) == next;
-    WalkToPreserves(f, next, rest[1..], view);
-    var res := Std.Collections.Seq.FoldLeft(f, next, rest[1..]);
-    assert Std.Collections.Seq.FoldLeft(f, walk, rest) == res;
-    forall v | v in res.kept ensures v in walk.seen || v in rest {
-      assert v in next.seen || v in rest[1..];
-      if v in rest[1..] {
-        assert v in rest;
-      } else {
-        assert v in walk.seen + [rest[0]];
-        assert v in walk.seen || v == rest[0];
-      }
-    }
-  }
-}
-
-lemma KeptToProperties(trail: seq<View>, view: View)
-  ensures var kept := keptTo(trail, view);
-    (|kept| == 1 || |kept| <= |trail|) &&
-    |kept| > 0 &&
-    kept[|kept| - 1] == view &&
-    (forall v :: v in kept ==> v == view || v in trail)
-{
-  var f := (walk: TrailWalk, at: View) => walkTo(walk, at, view);
-  WalkToPreserves(f, trailUnwalked, trail, view);
-  ProofLib.FoldLeftPointwise(
-    (walk: TrailWalk, at: View) => walkTo(walk, at, view),
-    f,
-    trailUnwalked,
-    trail,
-    trail
-  );
-}
-
 lemma appInFront_ensures(s: Shell, view: View)
   ensures (inv(s) ==> canAppInFront(s, view) ==> alwaysHomeDrawsAskAlpha(appInFront(s, view)))
   ensures (inv(s) ==> canAppInFront(s, view) ==> alwaysTrailIsBounded(appInFront(s, view)))
@@ -348,11 +301,10 @@ lemma appInFront_ensures(s: Shell, view: View)
   ensures (inv(s) ==> canAppInFront(s, view) ==> stepClosedTextAskKeepsTheAdmittedTicket(s, "appInFront", appInFront(s, view)))
 {
   if inv(s) && canAppInFront(s, view) {
-    KeptToProperties(s.trail, view);
     var after := appInFront(s, view);
-    assert after.trail == keptTo(s.trail, view);
+    KeptToFacts(s.trail, view);
     forall v | v in after.trail ensures available(after, v) {
-      assert v == view || v in s.trail;
+      assert v in s.trail || v == view;
       assert available(after, v) == available(s, v);
     }
   }
@@ -361,5 +313,40 @@ lemma appInFront_ensures(s: Shell, view: View)
 lemma lawTheAppInFrontIsOnTop_ensures(s: Shell, view: View)
   ensures (lawTheAppInFrontIsOnTop(s, view) == true)
 {
-  KeptToProperties(s.trail, view);
+  KeptToFacts(s.trail, view);
+}
+
+lemma WalkKeepsAPrefixEndingAtTheView(w0: TrailWalk, xs: seq<View>, view: View)
+  requires |w0.kept| <= |w0.seen| && w0.kept == w0.seen[..|w0.kept|]
+  requires |w0.kept| == 0 || w0.kept[|w0.kept| - 1] == view
+  ensures Std.Collections.Seq.FoldLeft((walk: TrailWalk, at: View) => walkTo(walk, at, view), w0, xs).seen == w0.seen + xs
+  ensures |Std.Collections.Seq.FoldLeft((walk: TrailWalk, at: View) => walkTo(walk, at, view), w0, xs).kept| <= |w0.seen + xs|
+  ensures Std.Collections.Seq.FoldLeft((walk: TrailWalk, at: View) => walkTo(walk, at, view), w0, xs).kept == (w0.seen + xs)[..|Std.Collections.Seq.FoldLeft((walk: TrailWalk, at: View) => walkTo(walk, at, view), w0, xs).kept|]
+  ensures |Std.Collections.Seq.FoldLeft((walk: TrailWalk, at: View) => walkTo(walk, at, view), w0, xs).kept| == 0 || Std.Collections.Seq.FoldLeft((walk: TrailWalk, at: View) => walkTo(walk, at, view), w0, xs).kept[|Std.Collections.Seq.FoldLeft((walk: TrailWalk, at: View) => walkTo(walk, at, view), w0, xs).kept| - 1] == view
+  decreases |xs|
+{
+  if |xs| > 0 {
+    var w1 := walkTo(w0, xs[0], view);
+    assert w1.seen == w0.seen + [xs[0]];
+    assert w1.seen[..|w0.seen|] == w0.seen;
+    assert w1.kept == w1.seen[..|w1.kept|];
+    WalkKeepsAPrefixEndingAtTheView(w1, xs[1..], view);
+    assert w1.seen + xs[1..] == w0.seen + xs;
+  }
+}
+
+lemma KeptToFacts(trail: seq<View>, view: View)
+  ensures |keptTo(trail, view)| <= |trail| || keptTo(trail, view) == [view]
+  ensures forall v :: v in keptTo(trail, view) ==> v in trail || v == view
+  ensures |keptTo(trail, view)| > 0 && keptTo(trail, view)[|keptTo(trail, view)| - 1] == view
+{
+  WalkKeepsAPrefixEndingAtTheView(trailUnwalked, trail, view);
+  var kept := keptTo(trail, view);
+  if kept != [view] {
+    assert kept == trail[..|kept|];
+    forall v | v in kept ensures v in trail {
+      var i :| 0 <= i < |kept| && kept[i] == v;
+      assert trail[i] == v;
+    }
+  }
 }

@@ -498,13 +498,18 @@ pure def sometimesANumberHandedOver(s: Contacts): bool = s.brought and s.form ==
 
 ### A new contact the agent proposed opens the form holding what the owner gave
 
-When the owner asked the agent for a new contact, Contacts comes to the front
-at once, with no card to approve in Ask Alpha, and the form opens on a new contact holding the name, numbers and addresses
-the owner gave the agent, any of them or none, for the owner to check,
-complete and save as any new contact. Nothing is saved until the owner saves
-it. Where the phone does not let Alpha write contacts, the phone's own contact
-editor opens on a new contact instead. The agent learns only that the form
-opened.
+A new contact, not handed from Messages, can be open in the form already
+holding a name and at least one number before the owner saves it. That
+reach is all this model checks; it has no event for the agent opening the
+form.
+
+The rest is the shell's and is not checked here. When the owner asked the
+agent for a new contact, the shell brings Contacts to the front at once, with
+no card to approve in Ask Alpha, and opens the form on a new contact holding
+the name, numbers and addresses the owner gave the agent, any of them or
+none. Where the phone does not let Alpha write contacts, it opens the phone's
+own contact editor on a new contact instead. The agent is told only that the
+form opened. As with any form, nothing is saved until the owner saves it.
 
 ```quint
 pure def sometimesANewContactOpensFilledIn(s: Contacts): bool =

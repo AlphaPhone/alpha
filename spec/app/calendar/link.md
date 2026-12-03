@@ -17,8 +17,9 @@ says Synced only after it read the links back clean.
 
 ### Setup holds the owner it runs for, what the account read last said of Google, the grant it started from, the control revision it wrote and the one it reviewed, the writes it planned and made, and how it ended
 
-Each request out names a new ticket, so an answer for an earlier request,
-another owner or a cancelled setup is refused. A dispatch the agent still
+Each request out names a new ticket, so an answer for an earlier request
+or another owner is refused; an answer still out when the owner cancels is
+taken but links nothing. A dispatch the agent still
 has pending is named by a number (0 is none). A revision of -1 is none
 read or written yet.
 

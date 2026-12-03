@@ -155,13 +155,18 @@ second, and a pause stores what was typed: the editor holds when that is
 (`keepAt`, by Alpha's time, 0 while no keep waits), set by the first change
 after the last keep and never put off by a later one; when that time comes
 the phone is asked to keep the draft, if it holds one it has not saved, and
-the next change sets the time again. It stores it at once when the
-note closes, when Notes is left, when Alpha goes to the background, and
-before another owner takes the phone, so only a phone that goes down
-without warning loses what was typed in its last second. The phone says
-whether it could store the draft. While it cannot, because its storage is
-full, the owner is told, and the draft is stored again the next time the
-phone keeps it or when the next save lands. Nothing is typed into a note
+the next change sets the time again. This timed keep is the only one the
+editor asks for: closing the note, leaving Notes, a restart and another
+owner taking the phone cancel the keep that waits and ask for nothing.
+Alpha's shell stores the draft at once when the note closes, when Notes is
+left, when Alpha goes to the background, and before another owner takes
+the phone, so only a phone that goes down without warning loses what was
+typed in its last second. The phone says whether it could store the draft,
+after a timed keep or one of these, and the editor takes that while it
+holds a readable draft with unsaved changes. While it cannot, because its
+storage is full, the owner is told, and the draft is stored again the next
+time the phone keeps it. A save that lands stores nothing on the phone: it
+clears the warning when it leaves nothing unsaved. Nothing is typed into a note
 on its way to Recently deleted. Switching between text and a checklist
 counts as an edit and is kept and saved the same way.
 
@@ -292,8 +297,12 @@ pure def alwaysANewNoteHasACreationNumber(e: Editor): bool =
 
 ### The store says the open note changed or was removed: a note with no unsaved edits follows it, and a draft keeps its revision so its next save meets the change
 
-Only the phone says so, about a revision newer than the one the draft
-builds on: an older reading changes nothing. The note's source, which only
+Only the phone says so, about the open saved note, and only while no save
+of it is on its way, which meets any change through its own answer, and
+while its draft could be read back. A reading that the note is still there
+must be about a revision newer than the one the draft builds on, with a
+sound source that is not a recording: an older reading changes nothing. A
+reading that the note was removed is taken whatever its revision. The note's source, which only
 its own dialogs change, is taken as the store holds it. A deletion, or a pin,
 the owner asked for once a save lands is forgotten when a saved note
 follows a revision made elsewhere, which the owner never saw.
@@ -511,10 +520,12 @@ the list has read the store at the revision saved, so that Recently
 deleted checks the very note the owner saw, and once Recently deleted has
 no action of its own in flight. Delete needs Recently deleted able to take
 it when asked and again then; if it cannot, the note stays open and says it
-could not be deleted. A save
-that does not land, closing or leaving the note, a restart, another owner,
-or the saved note following a revision made elsewhere forgets what was
-asked.
+could not be deleted. Share is not offered again while a Share or a
+Delete waits, and a Delete asked while a Share waits takes its place. A
+save that does not land, closing or leaving the note, a restart or another
+owner forgets what was asked. The saved note following a revision made
+elsewhere forgets a Delete asked, but not a Share: the share then opens
+over that newer revision.
 
 ```quint
 pure def settling(e: Editor): bool = e.draft.sync == D::Edited or e.draft.sync == D::Saving
@@ -623,9 +634,9 @@ pure def deleteNote(e: Editor, ready: bool, by: Actor): Moved =
 
 ### A deletion ends as Recently deleted answers: the note closes once it is there, and otherwise stays open and says it was refused, could not be told, or found no room
 
-Only the answer to this deletion counts. Leaving Notes, a restart or
-another owner lets go of the note, and then the answer finds nothing to
-report to.
+Only the answer to this deletion counts. Leaving Notes, a restart,
+another owner, or the phone saying the note was removed from the store
+lets go of the note, and then the answer finds nothing to report to.
 
 ```quint
 pure def canDeleted(e: Editor, ticket: int, binned: bool, told: Told, by: Actor): bool =

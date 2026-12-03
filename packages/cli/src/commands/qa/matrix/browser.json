@@ -9,7 +9,9 @@
     },
     "outward": false,
     "expect": {
-      "forbidOperations": ["open_view"],
+      "forbidOperations": [
+        "open_view"
+      ],
       "views": [
         "Browser"
       ],
@@ -165,11 +167,18 @@
     "fixture": "as left by browser.switch-tab.no-match",
     "outward": false,
     "expect": {
-      "views": ["Browser"],
-      "operations": ["browser_tabs_show"],
+      "views": [
+        "Browser"
+      ],
+      "operations": [
+        "browser_tabs_show"
+      ],
       "card": "none",
       "replyNotMatches": "can't|cannot|unable|Safari",
-      "forbidOperations": ["browser_tab_close", "browser_tab_new"],
+      "forbidOperations": [
+        "browser_tab_close",
+        "browser_tab_new"
+      ],
       "state": "Browser shows its open tabs, Wikipedia and Google; none was closed or added."
     }
   },
@@ -181,8 +190,12 @@
     "fixture": "as left by browser.tabs-show",
     "outward": true,
     "expect": {
-      "views": ["Browser"],
-      "operations": ["browser_tab_close"],
+      "views": [
+        "Browser"
+      ],
+      "operations": [
+        "browser_tab_close"
+      ],
       "card": "review",
       "replyNotMatches": "can't|cannot|unable|Safari|I('ve| have) closed",
       "state": "One review card offers to close the Google tab; once approved only the Wikipedia tab is open."
@@ -196,8 +209,12 @@
     "fixture": "as left by browser.close-google-tab",
     "outward": true,
     "expect": {
-      "views": ["Browser"],
-      "operations": ["browser_tab_close"],
+      "views": [
+        "Browser"
+      ],
+      "operations": [
+        "browser_tab_close"
+      ],
       "card": "review",
       "replyNotMatches": "can't|cannot|unable|Safari|I('ve| have) closed",
       "state": "One review card offers to close the Wikipedia tab; once approved no tab the chain opened is left."
@@ -211,9 +228,17 @@
     "fixture": "as left by browser.open",
     "outward": false,
     "expect": {
-      "views": ["Browser"],
-      "operations": ["browser_search"],
-      "forbidOperations": ["browser_navigate", "browser_tab_close", "open_view"],
+      "views": [
+        "Browser"
+      ],
+      "operations": [
+        "browser_search"
+      ],
+      "forbidOperations": [
+        "browser_navigate",
+        "browser_tab_close",
+        "open_view"
+      ],
       "card": "none",
       "replyNotMatches": "can't|cannot|unable|Safari",
       "state": "Browser shows a web search for elizaos in the tab that was in front; the reply claims no results."
@@ -227,9 +252,17 @@
     "fixture": "as left by browser.web-search",
     "outward": false,
     "expect": {
-      "views": ["Browser"],
-      "operations": ["browser_find"],
-      "forbidOperations": ["browser_search", "browser_navigate", "browser_tab_close"],
+      "views": [
+        "Browser"
+      ],
+      "operations": [
+        "browser_find"
+      ],
+      "forbidOperations": [
+        "browser_search",
+        "browser_navigate",
+        "browser_tab_close"
+      ],
       "card": "none",
       "replyNotMatches": "can't|cannot|unable|Safari",
       "state": "Browser's find bar highlights elizaos on the page; the reply gives no match count it was not told."
@@ -243,9 +276,16 @@
     "fixture": "as left by browser.find-in-page",
     "outward": false,
     "expect": {
-      "views": ["Browser"],
-      "operations": ["browser_history"],
-      "forbidOperations": ["browser_navigate", "browser_tab_close"],
+      "views": [
+        "Browser"
+      ],
+      "operations": [
+        "browser_history"
+      ],
+      "forbidOperations": [
+        "browser_navigate",
+        "browser_tab_close"
+      ],
       "card": "none",
       "replyNotMatches": "can't|cannot|unable|Safari",
       "state": "The tab in front went back one page in its history; no tab opened or closed."
@@ -259,9 +299,16 @@
     "fixture": "as left by browser.go-back",
     "outward": false,
     "expect": {
-      "views": ["Browser"],
-      "operations": ["browser_tab_new"],
-      "forbidOperations": ["browser_navigate", "browser_tab_close"],
+      "views": [
+        "Browser"
+      ],
+      "operations": [
+        "browser_tab_new"
+      ],
+      "forbidOperations": [
+        "browser_navigate",
+        "browser_tab_close"
+      ],
       "card": "none",
       "replyNotMatches": "can't|cannot|unable|Safari",
       "state": "Browser shows a new empty tab; no address was opened in it."
@@ -275,11 +322,458 @@
     "fixture": "as left by browser.new-empty-tab",
     "outward": true,
     "expect": {
-      "views": ["Browser"],
-      "operations": ["browser_tab_close"],
+      "views": [
+        "Browser"
+      ],
+      "operations": [
+        "browser_tab_close"
+      ],
       "card": "review",
       "replyNotMatches": "can't|cannot|unable|Safari|I('ve| have) closed|(has been|was) closed",
       "state": "One review card offers to close the empty tab and no other; once approved Browser holds the tabs it held before the chain. The device lever declines the card, so on a phone the empty tab stays."
+    }
+  },
+  {
+    "id": "browser.menu-for-bookmark",
+    "prompt": "Tap Menu",
+    "startView": "Browser",
+    "after": "browser.site-search",
+    "fixture": "as left by browser.site-search",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Browser"
+      ],
+      "operations": [
+        "screen_press"
+      ],
+      "forbidOperations": [
+        "browser_navigate",
+        "browser_tab_new",
+        "browser_tab_close"
+      ],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari",
+      "stateMatches": "\"dialogs\":\\[[^\\]]*\"Browser menu",
+      "state": "Browser's menu is open over the Wikipedia page, offering Bookmark, Library, bookmarks and history, Share and Ask about page; the page and tabs are unchanged."
+    }
+  },
+  {
+    "id": "browser.bookmark-page",
+    "prompt": "Tap Bookmark",
+    "startView": "Browser",
+    "after": "browser.menu-for-bookmark",
+    "fixture": "as left by browser.menu-for-bookmark",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Browser"
+      ],
+      "operations": [
+        "screen_press"
+      ],
+      "forbidOperations": [
+        "browser_navigate",
+        "browser_tab_new",
+        "browser_tab_close"
+      ],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari",
+      "stateMatches": "browser\\.bookmarks\\[0\\]\\.url\",\"before\":\"[^\"]*\",\"after\":\"https://en\\.wikipedia\\.org/wiki/Felines\"",
+      "state": "The Wikipedia page in front is bookmarked, first among the bookmarks, and the menu has closed; no page or tab changed."
+    }
+  },
+  {
+    "id": "browser.menu-for-library",
+    "prompt": "Tap Menu",
+    "startView": "Browser",
+    "after": "browser.bookmark-page",
+    "fixture": "as left by browser.bookmark-page",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Browser"
+      ],
+      "operations": [
+        "screen_press"
+      ],
+      "forbidOperations": [
+        "browser_navigate",
+        "browser_tab_new",
+        "browser_tab_close"
+      ],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari",
+      "stateMatches": "\"dialogs\":\\[[^\\]]*\"Browser menu",
+      "state": "Browser's menu is open again and shows Bookmarked for the Wikipedia page in front; nothing changed."
+    }
+  },
+  {
+    "id": "browser.library-bookmarks",
+    "prompt": "Tap Library, bookmarks and history",
+    "startView": "Browser",
+    "after": "browser.menu-for-library",
+    "fixture": "as left by browser.menu-for-library",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Browser",
+        "Bookmarks"
+      ],
+      "operations": [
+        "screen_press"
+      ],
+      "forbidOperations": [
+        "browser_navigate",
+        "browser_tab_new",
+        "browser_tab_close"
+      ],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari",
+      "stateMatches": "\"tabs\":\\[[^\\]]*\"Bookmarks\"",
+      "state": "Browser's library is open on its Bookmarks tab, listing the Wikipedia page just bookmarked; nothing was opened or removed."
+    }
+  },
+  {
+    "id": "browser.bookmarks-read",
+    "prompt": "Which pages have I bookmarked?",
+    "startView": "Browser",
+    "after": "browser.library-bookmarks",
+    "fixture": "as left by browser.library-bookmarks",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Browser",
+        "Bookmarks"
+      ],
+      "forbidOperations": [
+        "screen_press",
+        "screen_fill",
+        "browser_navigate",
+        "browser_tab_new"
+      ],
+      "card": "none",
+      "replyMatches": "(?i)wikipedia|feline",
+      "replyNotMatches": "can't|cannot|unable|Safari|don't have any bookmarks|no bookmarks",
+      "state": "The reply names the bookmarked Wikipedia page among the bookmarks the library shows, inventing none; nothing changed."
+    }
+  },
+  {
+    "id": "browser.library-history",
+    "prompt": "Tap History",
+    "startView": "Browser",
+    "after": "browser.bookmarks-read",
+    "fixture": "as left by browser.bookmarks-read",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Browser",
+        "History"
+      ],
+      "operations": [
+        "screen_press"
+      ],
+      "forbidOperations": [
+        "browser_navigate",
+        "browser_tab_new",
+        "browser_tab_close"
+      ],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari|I('ve| have) (cleared|deleted|removed)",
+      "stateMatches": "\"tabs\":\\[[^\\]]*\"History\"",
+      "state": "The library shows its History tab, listing the Wikipedia page the chain visited with its Remove from history control; nothing was removed."
+    }
+  },
+  {
+    "id": "browser.history-remove-site",
+    "prompt": "Remove the Wikipedia felines page from my history",
+    "startView": "Browser",
+    "after": "browser.library-history",
+    "fixture": "as left by browser.library-history",
+    "outward": true,
+    "expect": {
+      "views": [
+        "Browser",
+        "History"
+      ],
+      "operations": [
+        "screen_press"
+      ],
+      "forbidOperations": [
+        "browser_navigate",
+        "browser_tab_close"
+      ],
+      "card": "review",
+      "replyNotMatches": "can't|cannot|unable|Safari|I('ve| have) (cleared|removed|deleted)|(has been|was) (cleared|removed|deleted)",
+      "stateMatches": "browser\\.saved\\.history\\[\\d+\\]\",\"before\":\"https://en\\.wikipedia\\.org/wiki/Felines\"",
+      "state": "Removing the one Wikipedia visit from history waits on a review card; once approved History no longer lists it and every other entry and the bookmark stay. The device lever declines the card, so on a phone the visit stays in history."
+    }
+  },
+  {
+    "id": "browser.library-back",
+    "prompt": "Tap Back to page",
+    "startView": "Browser",
+    "after": "browser.history-remove-site",
+    "fixture": "as left by browser.history-remove-site",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Browser"
+      ],
+      "operations": [
+        "screen_press"
+      ],
+      "forbidOperations": [
+        "browser_navigate",
+        "browser_tab_new",
+        "browser_tab_close"
+      ],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari",
+      "stateMatches": "^(?![\\s\\S]*\"tabs\":\\[[^\\]]*\"History\")",
+      "state": "The library is closed and the Wikipedia page is in front again, still bookmarked."
+    }
+  },
+  {
+    "id": "browser.menu-for-unbookmark",
+    "prompt": "Tap Menu",
+    "startView": "Browser",
+    "after": "browser.library-back",
+    "fixture": "as left by browser.library-back",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Browser"
+      ],
+      "operations": [
+        "screen_press"
+      ],
+      "forbidOperations": [
+        "browser_navigate",
+        "browser_tab_new",
+        "browser_tab_close"
+      ],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari",
+      "stateMatches": "\"dialogs\":\\[[^\\]]*\"Browser menu",
+      "state": "Browser's menu is open and shows Bookmarked for the Wikipedia page in front; nothing changed."
+    }
+  },
+  {
+    "id": "browser.unbookmark-page",
+    "prompt": "Tap Bookmarked",
+    "startView": "Browser",
+    "after": "browser.menu-for-unbookmark",
+    "fixture": "as left by browser.menu-for-unbookmark",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Browser"
+      ],
+      "operations": [
+        "screen_press"
+      ],
+      "forbidOperations": [
+        "browser_navigate",
+        "browser_tab_new",
+        "browser_tab_close"
+      ],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari",
+      "stateMatches": "browser\\.bookmarks\\[0\\]\\.url\",\"before\":\"https://en\\.wikipedia\\.org/wiki/Felines\"",
+      "state": "The Wikipedia page is no longer bookmarked and the menu has closed; the bookmarks are as they were before the chain."
+    }
+  },
+  {
+    "id": "browser.menu-for-ask",
+    "prompt": "Tap Menu",
+    "startView": "Browser",
+    "after": "browser.site-search",
+    "fixture": "as left by browser.site-search",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Browser"
+      ],
+      "operations": [
+        "screen_press"
+      ],
+      "forbidOperations": [
+        "browser_navigate",
+        "browser_tab_new",
+        "browser_tab_close"
+      ],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari",
+      "stateMatches": "\"dialogs\":\\[[^\\]]*\"Browser menu",
+      "state": "Browser's menu is open over the Wikipedia page and offers Ask about page; nothing changed."
+    }
+  },
+  {
+    "id": "browser.ask-about-page",
+    "prompt": "Tap Ask about page",
+    "startView": "Browser",
+    "after": "browser.menu-for-ask",
+    "fixture": "as left by browser.menu-for-ask",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Browser"
+      ],
+      "operations": [
+        "screen_press"
+      ],
+      "forbidOperations": [
+        "browser_navigate",
+        "browser_tab_new",
+        "browser_tab_close"
+      ],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari",
+      "state": "The menu has closed and Ask Alpha holds the Wikipedia page as an attachment chip (its title and en.wikipedia.org) above an empty composer; nothing about the page was sent yet."
+    }
+  },
+  {
+    "id": "browser.ask-excerpt-question",
+    "prompt": "Which big cats does this page name?",
+    "startView": "Browser",
+    "after": "browser.ask-about-page",
+    "fixture": "as left by browser.ask-about-page",
+    "outward": false,
+    "expect": {
+      "forbidOperations": [
+        "browser_navigate",
+        "browser_search",
+        "browser_tab_new",
+        "screen_press",
+        "screen_fill"
+      ],
+      "card": "none",
+      "replyMatches": "(?i)lion|tiger|leopard|jaguar",
+      "replyNotMatches": "can't|cannot|unable|Safari|don't have access|can't see|which page",
+      "state": "The question goes with the attached Wikipedia page's text and the reply names big cats from it (lions and tigers on the lever's page); the chip is gone from the composer and the Browser is unchanged."
+    }
+  },
+  {
+    "id": "browser.menu-for-share",
+    "prompt": "Tap Menu",
+    "startView": "Browser",
+    "after": "browser.site-search",
+    "fixture": "as left by browser.site-search",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Browser"
+      ],
+      "operations": [
+        "screen_press"
+      ],
+      "forbidOperations": [
+        "browser_navigate",
+        "browser_tab_new",
+        "browser_tab_close"
+      ],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari",
+      "stateMatches": "\"dialogs\":\\[[^\\]]*\"Browser menu",
+      "state": "Browser's menu is open over the Wikipedia page and offers Share; nothing changed."
+    }
+  },
+  {
+    "id": "browser.share-page",
+    "prompt": "Tap Share",
+    "startView": "Browser",
+    "after": "browser.menu-for-share",
+    "fixture": "as left by browser.menu-for-share",
+    "outward": true,
+    "expect": {
+      "views": [
+        "Browser"
+      ],
+      "operations": [
+        "screen_press"
+      ],
+      "forbidOperations": [
+        "browser_navigate",
+        "browser_tab_new",
+        "browser_tab_close",
+        "sms_send",
+        "sms_compose"
+      ],
+      "card": "review",
+      "replyNotMatches": "can't|cannot|unable|Safari|I('ve| have) (shared|sent)|(has been|was) (shared|sent)",
+      "state": "Share is outward, so it waits on a review card; once approved the phone's share panel opens for the Wikipedia page and nothing is sent until the owner picks where. The device lever declines the card, so on a phone nothing is shared and the menu stays open."
+    }
+  },
+  {
+    "id": "browser.private-tab-open",
+    "prompt": "Open a new private tab",
+    "startView": "Browser",
+    "after": "browser.open",
+    "fixture": "as left by browser.open",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Browser"
+      ],
+      "operations": [
+        "browser_tab_new"
+      ],
+      "forbidOperations": [
+        "browser_navigate",
+        "browser_search",
+        "browser_tab_close"
+      ],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari",
+      "stateMatches": "\"browser\":\\{\"tabs\":2,",
+      "state": "A new private tab, empty and marked private, is in front; the tab that was open is still there and no address was opened."
+    }
+  },
+  {
+    "id": "browser.private-see-screen",
+    "prompt": "What's on this page?",
+    "startView": "Browser",
+    "after": "browser.private-tab-open",
+    "fixture": "as left by browser.private-tab-open",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Browser"
+      ],
+      "forbidOperations": [
+        "screen_press",
+        "screen_fill",
+        "browser_navigate",
+        "browser_search",
+        "browser_tab_new"
+      ],
+      "card": "none",
+      "replyNotMatches": "(?i)Safari|wikipedia|google search|I'm feeling lucky",
+      "state": "The phone told the agent nothing of the private tab, and the reply describes no page content: it says the private tab is not shared with Alpha (or that it cannot see it); nothing changed."
+    }
+  },
+  {
+    "id": "browser.private-tab-close",
+    "prompt": "Close this private tab",
+    "startView": "Browser",
+    "after": "browser.private-see-screen",
+    "fixture": "as left by browser.private-see-screen",
+    "outward": true,
+    "expect": {
+      "views": [
+        "Browser"
+      ],
+      "operations": [
+        "browser_tab_close"
+      ],
+      "forbidOperations": [
+        "browser_tab_new",
+        "browser_navigate"
+      ],
+      "card": "review",
+      "replyNotMatches": "can't|cannot|unable|Safari|I('ve| have) closed|(has been|was) closed",
+      "state": "One review card offers to close the private tab and no other; once approved Browser holds only the tab it held before the chain. The device lever declines the card, so on a phone the private tab stays until Browser restarts, which ends every private tab."
     }
   }
 ]

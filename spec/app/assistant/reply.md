@@ -334,7 +334,8 @@ out of funds. A limit reached answered live says "Try again in about …"
 from history carries no wait and says to wait a moment. A failure shows
 once: when the page showing holds the same reply read again with the same
 failure, the live notice is left out unless it offers more than that reply
-does, a fix other than Manage plan or a live wait. The live notice, with
+does: a live wait, or a fix that reply lacks, which is any fix but Manage
+plan for spent credits or out of funds. The live notice, with
 its Try again, goes when another message is sent, typed or spoken, and
 when another chat is shown; the reply read again keeps its plain notice.
 Nothing is sent again, bought or upgraded by itself.
