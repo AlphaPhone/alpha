@@ -118,13 +118,13 @@ export function InboxListScreen({
   };
   const asksSignIn = state === "signedOut" || state === "leaseNeeded";
   const emptyState = state === "empty" ? emptyIn[folder] : asksSignIn && searching ? "searchPrompt" : state;
-  const compose = onCompose ?? (asksSignIn ? onStateAction : undefined);
+  const compose = asksSignIn ? undefined : onCompose;
   const hasAccount = account !== undefined;
   const hasOptions = hasAccount || Boolean(onStartSelection || onFinishSelection || onRefresh || loading);
   const actions = (
     <>
       <Button variant="ghost" size="icon" aria-label="Search email" disabled={!onOpenSearch} onClick={onOpenSearch} ref={attachSearchButton}><Search aria-hidden className="size-5" /></Button>
-      <Button variant="ghost" size="icon" aria-label="Compose" disabled={!compose} onClick={compose}><Plus aria-hidden className="size-5" /></Button>
+      {!asksSignIn ? <Button variant="ghost" size="icon" aria-label="Compose" disabled={!compose} onClick={compose}><Plus aria-hidden className="size-5" /></Button> : null}
       {hasOptions ? (
         <Menu>
           <MenuTrigger asChild><Button variant="ghost" size="icon" aria-label="Mail options"><Ellipsis aria-hidden /></Button></MenuTrigger>
