@@ -295,6 +295,9 @@ importers:
       '@elizaos/core':
         specifier: link:../../.eliza/packages/core
         version: link:../../.eliza/packages/core
+      '@elizaos/plugin-calendar-client':
+        specifier: link:../../.eliza/packages/plugin-calendar-client
+        version: link:../../.eliza/packages/plugin-calendar-client
       '@elizaos/plugin-notes':
         specifier: link:../../.eliza/packages/plugin-notes
         version: link:../../.eliza/packages/plugin-notes

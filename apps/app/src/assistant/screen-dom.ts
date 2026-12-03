@@ -159,7 +159,7 @@ function roleOf(element: Element): Role | undefined {
 }
 
 function labelled(element: HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement | HTMLButtonElement): string {
-  return plain(Array.from(element.labels ?? [], (label) => wordsIn(label)).join(" "));
+  return plain(Array.from(new Set(element.labels ?? []), (label) => wordsIn(label)).join(" "));
 }
 
 function labelOf(element: Element, role: Role): string {

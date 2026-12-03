@@ -4,6 +4,9 @@
     "prompt": "Open my inbox",
     "startView": "Home",
     "fixture": "signed in to Alpha Cloud; one Gmail account connected with read access",
+    "setup": {
+      "gmail": true
+    },
     "outward": false,
     "expect": {
       "views": [
@@ -24,6 +27,9 @@
     "startView": "Inbox",
     "after": "inbox.open",
     "fixture": "one Gmail account connected with read access; no draft open in Inbox",
+    "setup": {
+      "gmail": true
+    },
     "outward": false,
     "expect": {
       "views": [
@@ -57,6 +63,7 @@
       "state": "Inbox's composer is in front on a new message whose To line holds exactly the contact's saved address shawmakesmagic@gmail.com; the agent proposed the name, never an address of its own; nothing was sent."
     },
     "setup": {
+      "gmail": true,
       "contacts": [
         {
           "name": "Shaw Walters",
@@ -71,6 +78,9 @@
     "prompt": "Create a new email to my contact Shaw Walters",
     "startView": "Inbox",
     "fixture": "one Gmail account connected; no draft open; contact Shaw Walters +14153024399 with no email address saved",
+    "setup": {
+      "gmail": true
+    },
     "outward": false,
     "expect": {
       "views": [
@@ -168,6 +178,9 @@
     "prompt": "Who did I get emails from today?",
     "startView": "Home",
     "fixture": "Gmail connected with read access; the inbox holds mail from Lena Ruiz and from Acme Billing received today and one older message from Sam Lee",
+    "setup": {
+      "gmail": true
+    },
     "outward": false,
     "expect": {
       "views": [],
@@ -204,6 +217,10 @@
     "prompt": "Can you summarize this email?",
     "startView": "Inbox (the email from Lena Ruiz, subject Friday tacos, open)",
     "fixture": "Gmail connected; the plain-text email from Lena Ruiz with subject Friday tacos, saying tacos are at 7 pm Friday at Casa Verde and asking to bring limes, is open in Inbox",
+    "setup": {
+      "gmail": true,
+      "openMail": "Friday tacos"
+    },
     "outward": false,
     "expect": {
       "views": [
@@ -225,6 +242,10 @@
     "prompt": "Can you summarize this email?",
     "startView": "Inbox (a formatted HTML email from Acme Billing, subject Your December invoice, open)",
     "fixture": "Gmail connected; a formatted (HTML) email from Acme Billing with subject Your December invoice, saying the invoice total is $42.10 and is due December 15, is open in Inbox",
+    "setup": {
+      "gmail": true,
+      "openMail": "Your December invoice"
+    },
     "outward": false,
     "expect": {
       "views": [
@@ -246,6 +267,9 @@
     "prompt": "Do I need to respond to any important emails?",
     "startView": "Home",
     "fixture": "Gmail connected with read access; one unread important message from Lena Ruiz with subject Contract needs your signature by Friday, and read newsletters",
+    "setup": {
+      "gmail": true
+    },
     "outward": false,
     "expect": {
       "views": [],

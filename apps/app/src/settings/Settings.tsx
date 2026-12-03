@@ -200,8 +200,8 @@ const frameFacts = (facts: FactsGen.Facts | undefined) => facts && {
   failed: facts.read.read.status === "Failed",
 };
 
-/** What the frame of Settings draws from Android's pages: the start in flight and what Android last said. */
-const frameAndroid = (android: AndroidGen.Android | undefined) => android && { starting: loading(android.start), target: android.target, channel: android.channel, told: android.told };
+/** What the frame of Settings draws from Android's pages: the start in flight, its ticket, and what Android last said. */
+const frameAndroid = (android: AndroidGen.Android | undefined) => android && { starting: loading(android.start), ticket: android.start.read.ticket, target: android.target, channel: android.channel, told: android.told };
 const useFrameAndroid = (runtime: SettingsRuntime) => useAndroid(runtime, frameAndroid, shallow);
 const useFrameFacts = (runtime: SettingsRuntime) => useFacts(runtime, frameFacts, shallow);
 
@@ -676,10 +676,19 @@ export function Settings({ runtime, alpha, further }: { runtime: SettingsRuntime
   const facts = useTimed(runtime, useFrameFacts);
   const account = useLayers(runtime, accountAt);
   const [entered, setEntered] = useState<{ page?: Page; depth: number; opened: boolean; mounts: number; layers: Partial<Record<Page, Layer>> }>({ depth: 0, opened: false, mounts: 0, layers: {} });
+  let currentMount = entered.mounts;
   if (state && entered.page !== state.page) {
+    currentMount = entered.mounts + 1;
     const opened = state.places.length > entered.depth;
     const shownAgain = entered.page !== undefined && pagesTo(entered.page).includes(state.page);
-    setEntered({ page: state.page, depth: state.places.length, opened, mounts: entered.mounts + 1, layers: { ...entered.layers, [state.page]: { mount: entered.mounts + 1, rises: !shownAgain } } });
+    setEntered({ page: state.page, depth: state.places.length, opened, mounts: currentMount, layers: { ...entered.layers, [state.page]: { mount: currentMount, rises: !shownAgain } } });
+  }
+  const [androidNotice, setAndroidNotice] = useState<{ ticket: number; mount: number } | undefined>(undefined);
+  const androidTicket = android.state?.ticket;
+  let shownNotice = androidNotice;
+  if (androidTicket !== undefined && androidNotice?.ticket !== androidTicket) {
+    shownNotice = { ticket: androidTicket, mount: androidNotice === undefined && !android.state?.starting ? -1 : currentMount };
+    setAndroidNotice(shownNotice);
   }
   if (cause) return (
     <div className="flex h-full flex-col gap-3 bg-background p-4 pt-[max(--spacing(4),var(--alpha-safe-top))] text-foreground">
@@ -718,14 +727,14 @@ export function Settings({ runtime, alpha, further }: { runtime: SettingsRuntime
       const handOff = { type: "handOff", page, target: targetsNamed[target], channel: channel ?? "", at: untimed } as const;
       if ((!passwordPage(page) || state.phone) && android.can(handOff)) void android.send(handOff);
     },
-    told: android.state && toldWords[android.state.told],
+    told: android.state && shownNotice?.mount === currentMount ? toldWords[android.state.told] : undefined,
     place: entered.opened && (state.places[state.places.length - 1] ?? 0) === 0 ? -1 : state.places[state.places.length - 1] ?? 0,
     onPlace: (focused) => void send({ type: "focus", focused }),
   };
   const layer = (shown: Page) => {
     const Shown = further[shown] ?? drawn[shown];
     if (!Shown) return null;
-    const drawnPage = <Shown runtime={runtime} alpha={alpha} common={shown === page ? common : { ...common, place: placeOn(state, shown) }} />;
+    const drawnPage = <Shown runtime={runtime} alpha={alpha} common={shown === page ? common : { ...common, told: undefined, place: placeOn(state, shown) }} />;
     const { mount, rises } = entered.layers[shown] ?? { mount: 0, rises: true };
     const key = `${shown}:${mount}`;
     return shown === "Top" ? <Under key={key} covered={page !== "Top"}>{drawnPage}</Under>
