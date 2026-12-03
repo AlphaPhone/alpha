@@ -33,11 +33,12 @@ import agent as G from "./agent"
 
 ### What the viewfinder holds
 
-Photo or Video mode, the back or front lens, the flash, and zoom in tenths:
-from half to ten times on the back lens, one time on the front, which has no
-flash. A preview is off, starting, ready or failed. Ask Alpha covering Camera
-keeps the preview for ten seconds. A banner tells the owner of a photo not
-taken or a video not saved. When Camera fails the agent's request it names
+Photo or Video mode, the back or front lens, the flash off, auto or on, a
+browser camera's light, and zoom in tenths: from half to ten times on the back
+lens, one time on the front, which has no flash. A preview is off, starting,
+ready or failed. Ask Alpha covering Camera keeps the preview for ten seconds.
+A banner tells the owner of a photo not taken, a video not saved or a light
+the camera would not change. When Camera fails the agent's request it names
 the cause.
 
 ```quint
@@ -1004,7 +1005,7 @@ pure def alwaysTheRequestWaitsOnTheCamera(s: Camera): bool =
 
 ### A request fails only for a cause Camera names: left, no access, a failed preview, a busy camera or a protected screen
 
-The phone reports Busy when it cannot fire the shutter on the reviewed viewfinder.
+Camera answers Busy when it cannot fire the shutter on the reviewed viewfinder.
 
 ```quint
 pure def stepTheAgentFailsOnlyForCause(before: Camera, via: str, after: Camera): bool =

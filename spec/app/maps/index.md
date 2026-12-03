@@ -1806,7 +1806,7 @@ while its turn runs, over eliza's Maps relay: the shell brings Maps forward,
 waits up to fifteen seconds for a provider to work, and answers each request
 with where the screen stands or why it could not. A route the phone cannot
 propose, with location not allowed, shows the place on its card instead and
-is answered as waiting for a start.
+is answered as waiting for the phone's location.
 
 ```quint
 pure def canProposeRoute(m: Maps, place: int, origin: N::Origin, lat: int, lng: int): bool =

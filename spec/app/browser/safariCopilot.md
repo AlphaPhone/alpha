@@ -69,6 +69,9 @@ pure val weight_completeAction = 15
 
 ### The host binds availability, and losing the extension clears active tab, analysis, and pending actions
 
+Only the phone reports whether the extension is present. Losing it also
+drops an action already approved, so its late outcome is refused.
+
 ```quint
 pure def canBind(s: SafariCopilot, present: bool, by: Actor): bool =
   by == Phone and s.available != present
@@ -88,6 +91,9 @@ pure def bind(s: SafariCopilot, present: bool, by: Actor): SafariCopilot =
 
 ### Only the owner changes passive capture and overlay pill policy
 
+The owner changes it only while the extension is available, and the new
+policy is saved.
+
 ```quint
 pure def canSetPolicy(s: SafariCopilot, passiveCapture: bool, overlayPill: bool, by: Actor): bool =
   by == Owner and s.available and (s.passiveCapture != passiveCapture or s.overlayPill != overlayPill)
@@ -100,6 +106,8 @@ pure def setPolicy(s: SafariCopilot, passiveCapture: bool, overlayPill: bool, by
 ```
 
 ### Updating the active tab clears pending or approved actions when the tab turns sensitive or disappears
+
+It stops an analysis under way too, so its late reply is ignored.
 
 ```quint
 pure def canSyncTab(s: SafariCopilot, hasTab: bool, sensitive: bool, by: Actor): bool =

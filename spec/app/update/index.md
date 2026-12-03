@@ -215,6 +215,8 @@ pure def stepTheInstalledVersionOnlyAdvances(before: Updates, via: str, after: U
 
 ### The saved offer is always the launcher signed by this phone's root, or waits for the phone's first report after a restart
 
+It is always a well-formed release.
+
 ```quint
 pure def alwaysTheOfferIsThisPhones(s: Updates): bool =
   saved(s.offer) implies
@@ -239,8 +241,8 @@ pure def sometimesAnOfferApplies(s: Updates): bool = applies(s)
 The installed version, the signing root, the permission and the activity
 are read again, after a reboot too, when Android may be starting once more
 and the installed Alpha may be another. Until the phone has reported, no
-offer applies. A check under way is taken as failed, so
-its late answer is refused; an offer kept from before waits for a check
+offer applies. A check under way is closed as failed, so
+its late answer is refused, though it adds no failed check; an offer kept from before waits for a check
 that succeeds before an automatic update. A state kept before Alpha counted
 the failed checks is read with one failed check if its last check failed,
 and with none otherwise.
@@ -641,7 +643,8 @@ pure def stepARefusalForThePermissionOffersAllow(before: Updates, via: str, afte
 ### An automatic update Android put off is tried again after a minute, then two, four and eight, and then every fifteen
 
 Android puts one off while it is still starting, while its permission is
-missing, or while the phone is busy; trying again at once would only be put
+missing, where it cannot install Alpha's updates itself, or while the phone
+is busy; trying again at once would only be put
 off again.
 
 ```quint
@@ -821,6 +824,9 @@ pure def installLabel(s: Updates): str = if (downloading(s)) "Downloading update
 ```
 
 ### Check for updates says when it is checking
+
+Only a check asked for in Settings changes its label; one Alpha started on
+its own does not.
 
 ```quint
 pure def checking(s: Updates): bool = s.check.status == R::Loading and s.asked

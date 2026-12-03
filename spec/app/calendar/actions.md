@@ -1,13 +1,15 @@
 # The agent's Calendar actions on the phone
 
-The agent can ask to read the next event, and read, change or delete the
-event the owner has open in [Calendar](./index.md); a new event it proposes
-only opens Calendar's own new-event form, which the owner saves
-([editor](./editor.md)). None of these runs directly: each needs the owner's
+The agent can ask to create an event in the phone's own calendar, read the
+next event, and read, change or delete the event the owner has open in
+[Calendar](./index.md). None of these runs directly: each needs the owner's
 card in the conversation, which the approvals area shows, then the phone's
-own review in Android, which the owner may cancel. What the phone offers
-the agent and what it tells it back are the [sharing](./sharing.md) rules;
-this is Calendar's part of each action.
+own review in Android, which the owner may cancel. A new event the agent
+only proposes, or a change to an event the owner pointed at, is not one of
+these actions: it opens Calendar's own form, which the owner saves
+([editor](./editor.md)). What the phone offers the agent and what it tells
+it back are the [sharing](./sharing.md) rules; this is Calendar's part of
+each action.
 
 ## Story: Let the agent change my phone's calendar only through my reviews
 

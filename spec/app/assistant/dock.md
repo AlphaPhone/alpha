@@ -66,12 +66,14 @@ being typed in, it only leaves the field, which rests the bar once.
 
 ### A released drag lands on the bar, a sheet at a height, or the full screen
 
-Near the top it fills the screen and near the floor it goes to the bar;
-the zones are 120 points deep, or a third of the travel when that is less.
-An open sheet flicked up fills the screen and flicked down goes to the bar.
-Pulled down from the bar or typing, it stays on the bar detent and tucks to
-the compact pill. Between the zones a sheet keeps the height it was left at;
-height 0 is its fitted height.
+Near the top it fills the screen, and an open sheet let go near the floor
+goes to the bar; the zones are 120 points deep, or a third of the travel
+when that is less. An open sheet flicked up fills the screen and flicked
+down goes to the bar. Raised from the bar or typing, it opens at the
+sheet's fitted height when flicked or let go near the floor. Pulled down
+from the bar or typing, it stays on the bar detent and tucks to the compact
+pill. Between the zones a sheet keeps the height it was left at; height 0
+is its fitted height.
 
 ```quint
 import shell as S from "../shell"

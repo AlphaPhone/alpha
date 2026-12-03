@@ -194,6 +194,11 @@ pure def sometimesNotSaved(s: Preferences): bool = s.notice == NotSaved and s.ke
 
 ### Text is 75, 100, 115, 130 or 150 percent, applied by the phone, one change or read at a time
 
+Asked for larger or smaller text, the agent asks for the next of the five
+in that direction, and for none past the largest or the smallest; asked
+for a percentage, it asks for the nearest of the five, the smaller of two
+as near.
+
 ```quint
 pure val sizes: List[int] = List(75, 100, 115, 130, 150)
 pure val percentValues = Set(0, 90, 100, 150)
@@ -657,6 +662,9 @@ pure def start(s: Preferences, at: int, kept: Theme, keptLegible: bool, readable
 ```
 
 ### The appearance kept changes only when the phone kept the owner's choice, or when Alpha starts with what it kept
+
+A choice the agent made because the owner asked it to is the owner's
+choice here.
 
 ```quint
 pure def stepTheKeptAppearanceIsTheOwners(before: Preferences, via: str, after: Preferences): bool =

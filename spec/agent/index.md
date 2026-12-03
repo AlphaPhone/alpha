@@ -424,7 +424,12 @@ page with that section of the account showing, so asking for the billing
 settings shows the plan and not the sign-in. Photos' two tabs follow Photos
 as views of their own, by a path inside Photos: Photo library and Photo
 albums, which the phone opens as Photos on that tab, so asking for the albums
-shows the album list and not the tab Photos was last left on. The model chooses which view a request means, by one of
+shows the album list and not the tab Photos was last left on. Some of these
+views carry a few other names too, at most four, as a launch allows: Alarms
+and Timers their singulars, the New Reminder form the reminder form and add
+reminder, the photo library the photo grid and all photos, the album list
+albums, Files' Trash trash, and each section of the account the words an
+owner calls it by, such as the plan for Billing. The model chooses which view a request means, by one of
 these names; nothing matches the owner's words. Whether a prepared view
 opens is the phone's: an app the phone does not admit, or any app over a
 sensitive screen, stays closed (`spec/app/assistant/index.md`, "Story: Let
@@ -673,9 +678,6 @@ pure val pageRoutesTasksWallet: List[Route] = List(
   { method: Post, path: "/api/alpha/local-llm/mode", stream: false },
   { method: Post, path: "/api/alpha/local-llm/activate", stream: false },
   { method: Post, path: "/api/alpha/local-llm/delete", stream: false },
-  { method: Get, path: "/api/alpha/memory/search", stream: false },
-  { method: Post, path: "/api/alpha/memory/records", stream: false },
-  { method: Post, path: "/api/alpha/memory/safari-action", stream: false },
 )
 pure val controlLeasePath = "/api/alpha/control/lease"
 pure val controlStopPath = "/api/alpha/control/stop"
@@ -685,10 +687,6 @@ pure val localLlmModePath = "/api/alpha/local-llm/mode"
 pure val localLlmActivatePath = "/api/alpha/local-llm/activate"
 pure val localLlmDeletePath = "/api/alpha/local-llm/delete"
 pure val localLlmControlLimit = 1024
-pure val memoryRecordsPath = "/api/alpha/memory/records"
-pure val memoryRecordsLimit = 65536
-pure val memorySafariActionPath = "/api/alpha/memory/safari-action"
-pure val memorySafariActionLimit = 4096
 pure val pageRoutesMessaging: List[Route] = List(
   { method: Get, path: "/api/slack/accounts", stream: false },
   { method: Post, path: "/api/slack/oauth/start", stream: false },

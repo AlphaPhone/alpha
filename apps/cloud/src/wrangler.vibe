@@ -3,7 +3,7 @@
 // spec/cloud/rollout.md, "The rendered Alpha Cloud profile includes Maps with every valid plan"
 import type { CloudEnvironment, CloudProfile, EnvironmentProfile } from "@elizaos/cloud"
 import type { Registration } from "../gen/cloud.effect.vibe"
-import { includesMapsFunding, renderAccepted, renderProblems, type ResourceId } from "../gen/cloud__rollout.effect.vibe"
+import { renderAccepted, renderedMapsFunding, renderProblems, type ResourceId } from "../gen/cloud__rollout.effect.vibe"
 import { entryOf } from "./alpha.vibe"
 import { sha256Hex } from "./digest.ts"
 
@@ -108,9 +108,12 @@ export interface RenderedEnvironment {
   readonly profile: string
 }
 
+/** One environment's profile as it is bundled: its Maps provider, when configured, with the funding the spec renders for it. */
 function includeMaps(settings: EnvironmentProfile): EnvironmentProfile {
   const maps = settings.maps
-  if (maps === undefined || maps.provider === "none" || includesMapsFunding(maps.funding ?? "")) return settings
+  if (maps === undefined || maps.provider === "none") return settings
+  const funding = renderedMapsFunding(true, maps.funding === "included" ? "Included" : "Unfunded")
+  if (funding === "Unfunded") return settings
   return { ...settings, maps: { ...maps, funding: "included" } }
 }
 

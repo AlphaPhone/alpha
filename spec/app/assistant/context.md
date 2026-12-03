@@ -423,9 +423,9 @@ pure def lawAPageBrowserWithheldIsNeverSent(peer: Peer): bool = not(sendsPage(tr
 
 ### A turn describes the view in front by its labeled controls and visible text, never a sensitive or withheld view, a secret field, the assistant's own chat or a review card
 
-Every told turn, typed or spoken, from Home and from every view, carries a
-description of what the view in front draws as the turn is sent, beside the
-observation and bound to its view and revision
+Every told turn, typed or spoken, from Home and from every view, carries to
+a peer that takes the screen a description of what the view in front draws
+as the turn is sent, beside the observation and bound to its view and revision
 (eliza's turn context, `spec/agent/conversation/turnContext.md` there, has
 its form and bounds). Alpha reads it from the view's own accessibility tree, with no code
 of the view's own: each control a person could press or fill, by its role

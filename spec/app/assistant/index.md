@@ -64,7 +64,8 @@ pure def ended(t: Turn): bool = A::ended(t.send) and t.reply != Streaming
 
 ### The conversation knows whether the agent can be reached and takes the screen, what the screen is, how a stopped reply was checked, and the view opened for a reply
 
-The check of a stopped reply is under way while its one read is loading.
+The check of a stopped reply is under way while the agent is asked to abort
+and while its one read is loading.
 
 ```quint
 type Showing = Home | App({ view: S::View })
@@ -138,7 +139,7 @@ pure def lost(t: Turn): Turn =
 ### What the simulator tries
 
 Tickets as far as twenty events can count them, the first holds and card
-prompts, two days, and Home, Calendar and Notes. Files continuations try
+prompts, two days, and Home, Calendar, Notes and Contacts. Files continuations try
 empty and occupied trails, low and open panels, and recent route numbers.
 
 ```quint
@@ -909,7 +910,8 @@ only on an Alpha image, and Contacts only where that image admits it
 image, and Contacts only where that image admits it"). So each turn that
 carries the view claim also names, by the id the agent declares each view
 by, Home and every app this shell has now, with Clock's four tabs beside
-Clock and the New Reminder form beside Reminders (`uiViews`, `spec/agent/views.md` in eliza). The agent refuses any other view before it replies, so on a
+Clock, the New Reminder form beside Reminders, and Files' places, Photos'
+tabs and the account's sections beside Files, Photos and Settings (`uiViews`, `spec/agent/views.md` in eliza). The agent refuses any other view before it replies, so on a
 browser preview "open my messages" is answered that Messages can't open
 here, instead of a promise that it is opening. Which view a request means
 stays the model's choice; nothing matches the owner's words.

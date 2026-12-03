@@ -361,6 +361,9 @@ pure def lawOnlyTheTextRowApproves(row: ReviewRow): bool = rowApproves(row) iff 
 
 ### Only a text to a number the owner wrote names the number at once
 
+A call to a number the owner wrote names it at once too; a call or a text
+to a contact names a number only once the owner picks it.
+
 ```quint
 pure def alwaysAnAddressedRequestReachesANumber(r: Request): bool = r.addressed implies reachesANumber(r.ask)
 pure def sometimesAnAddressedText(r: Request): bool = r.stage == Shown and r.ask == Text and r.addressed
@@ -432,8 +435,8 @@ request ended: saved or deleted when done; not found; unchanged, where the
 contact already held those details; cancelled, where the owner declined or
 left the review unanswered for two minutes, after which it is withdrawn;
 failed where the phone refused the write; and unavailable where the search
-failed. An unsure ending answers nothing, so the action stays unsettled in
-the agent's history and is never repeated.
+failed. The answer to an unsure ending carries no outcome, so the action
+stays unsettled in the agent's history and is never repeated.
 
 ```quint
 pure def canActed(r: Request, id: int, by: Actor): bool = by == Device and r.stage == Acting and A::canConclude(r.attempt, id)

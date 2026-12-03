@@ -116,6 +116,9 @@ pure def alwaysNothingIsToldBeforeTheStart(h: Home): bool = h.tiles.load.status 
 
 ### Once the saved tiles are read, the phone's apps are read if Home holds an installed app, and a record that could not be read is told
 
+The apps are read this way only on the phone, and only if they have not
+been asked for yet.
+
 ```quint
 pure def thenReadApps(out: List[Effect], h: Home, quiet: bool): Moved =
   val installed = P::askApps(h.installed, quiet)
@@ -280,8 +283,11 @@ pure def stepReadingsAreTicketed(before: Home, via: str, after: Home, out: List[
 
 ## Story: Find an installed app in Apps
 
-> As the owner, I want to open Apps on my phone, see the current launcher
-> catalog, and try again if it could not be read.
+> As the owner, I want Home to offer no Apps tile or Apps drawer for now,
+> and wherever the shell does hold the drawer open, I want it to list
+> Alpha's apps that are not on Home and open one as its tile would, to
+> let me add an app to Home or see its App info, and to try again if the
+> phone's apps could not be read.
 
 ### The Apps tile and Apps drawer are suppressed on Home
 
@@ -440,7 +446,8 @@ pure def stepNothingOpensWhileEditing(before: Home, via: str, after: Home, out: 
 
 The reason is Android's: the app has gone, is turned off, its profile is
 locked, Alpha is not in front, or Android was unable. An opening that
-succeeded is not announced.
+succeeded is not announced. A refused shade is told the same way, and
+reads no apps.
 
 ```quint
 pure def canAnswered(h: Home, ticket: int): bool = N::canAnswered(h.handoff, ticket)
@@ -671,7 +678,7 @@ pure def showHidden(h: Home, shell: S::Shell, beside: bool, by: Actor): Home = {
 
 Back closes the Add sheet first. With Ask Alpha open and no Add sheet,
 Back lowers Ask Alpha and leaves Home in edit mode. On bare Home, Back
-then ends editing. Home ends editing.
+then ends editing. Done ends editing and closes Add to Home with it.
 
 ```quint
 pure def canBackOut(h: Home): bool = h.adding or h.editing

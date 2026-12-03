@@ -413,7 +413,10 @@ pure def lawOverlongNotesAreRefused(name: int, notes: int): bool = notes > maxNo
 
 ### The channel is healthy only while its manifest names a launcher of Alpha's one key, above the retired channel and the last recorded release, at an address it keeps, served with exactly its size and digest
 
-`pnpm release status` reads the channel anonymously, as a phone does.
+`pnpm release status` reads the channel anonymously, as a phone does. A
+manifest that still names the last recorded release itself is healthy; one
+naming the retired channel's version 75 or below, or a release older than the
+last recorded one, is not.
 
 ```quint
 type Served = { launcher: bool, signer: bool, version: int, recorded: int, kept: bool, exact: bool }

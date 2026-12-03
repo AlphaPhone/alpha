@@ -210,8 +210,8 @@ change (a new start, day, length, title, place or notes). It runs with no
 card. Calendar reads the day given, or today, again from every source it
 may read, and looks among the events it shows: on the day given, else on
 the first day from today that has a match; starting at the time given;
-titled exactly as given where any is, else holding those words. Exactly one match that Calendar's own form
-may change opens in that form, in front beside Ask Alpha, holding the
+titled exactly as given where any is, else holding those words. Exactly one match, where Calendar's own
+form may change it, opens in that form, in front beside Ask Alpha, holding the
 change as its first edit: the event keeps its day, its length and every
 other field unless the owner changed it, and an all-day event moves only
 to another day. Nothing is saved until the owner saves the form. The agent
@@ -229,7 +229,7 @@ type EditForm = FormOpened | NoEventMatches | SeveralEventsMatch | EventReadOnly
 pure def editForm(access: bool, draftKept: bool, matches: int, editable: bool): EditForm =
   if (not(access)) CalendarNeedsAccess
   else if (draftKept) DraftInTheWay
-  else if (matches == 0) NoEventMatches
+  else if (matches < 1) NoEventMatches
   else if (matches > 1) SeveralEventsMatch
   else if (not(editable)) EventReadOnly
   else FormOpened

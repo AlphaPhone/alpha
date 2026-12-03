@@ -198,13 +198,13 @@ lemma TelegramNotNativeA(i: int)
 }
 
 lemma TelegramNotNativeB(i: int)
-  requires 12 <= i < 22
+  requires 12 <= i < 23
   ensures pageRoutesTelegram[i] !in nativeSpeechRoutes
   ensures pageRoutesTelegram[i] !in nativeControlRoutes
 {
   if i == 12 { NotNativeSpeechOrControl(pageRoutesTelegram[12]); } else if i == 13 { NotNativeSpeechOrControl(pageRoutesTelegram[13]); } else if i == 14 { NotNativeSpeechOrControl(pageRoutesTelegram[14]); } else if i == 15 { NotNativeSpeechOrControl(pageRoutesTelegram[15]); } else if i == 16 { NotNativeSpeechOrControl(pageRoutesTelegram[16]); }
-  else if i == 17 { NotNativeSpeechOrControl(pageRoutesTelegram[17]); } else if i == 18 { NotNativeSpeechOrControl(pageRoutesTelegram[18]); } else if i == 19 { NotNativeSpeechOrControl(pageRoutesTelegram[19]); } else if i == 20 { NotNativeSpeechOrControl(pageRoutesTelegram[20]); }
-  else { NotNativeSpeechOrControl(pageRoutesTelegram[21]); }
+  else if i == 17 { NotNativeSpeechOrControl(pageRoutesTelegram[17]); } else if i == 18 { NotNativeSpeechOrControl(pageRoutesTelegram[18]); } else if i == 19 { NotNativeSpeechOrControl(pageRoutesTelegram[19]); } else if i == 20 { NotNativeSpeechOrControl(pageRoutesTelegram[20]); } else if i == 21 { NotNativeSpeechOrControl(pageRoutesTelegram[21]); }
+  else { NotNativeSpeechOrControl(pageRoutesTelegram[22]); }
 }
 
 lemma TelegramNotNative(route: Route)
@@ -212,8 +212,8 @@ lemma TelegramNotNative(route: Route)
   ensures route !in nativeSpeechRoutes
   ensures route !in nativeControlRoutes
 {
-  assert |pageRoutesTelegram| == 22;
-  var i :| 0 <= i < 22 && pageRoutesTelegram[i] == route;
+  assert |pageRoutesTelegram| == 23;
+  var i :| 0 <= i < 23 && pageRoutesTelegram[i] == route;
   if i < 12 { TelegramNotNativeA(i); } else { TelegramNotNativeB(i); }
 }
 

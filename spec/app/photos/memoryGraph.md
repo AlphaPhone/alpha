@@ -70,6 +70,8 @@ pure val weight_answerMemory = 15
 
 ### Availability is bound by the host, and losing the plugin cancels pending scan and question state
 
+Losing the plugin also leaves no geofence counted as armed.
+
 ```quint
 pure def canBind(s: PhotoGraph, present: bool): bool = s.available != present
 

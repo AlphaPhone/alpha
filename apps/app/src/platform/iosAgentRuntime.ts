@@ -2956,7 +2956,6 @@ export class IosElizaAgentHost {
     }
     if (pathname === "/api/notifications") return { status: 200, data: { notifications: [] } };
     if (pathname === "/api/workflow/workflows") return { status: 200, data: { workflows: [] } };
-    if (pathname === "/api/alpha/memory/records") return { status: 200, data: { ok: true } };
     return { status: 200, data: { ok: true } };
   }
 

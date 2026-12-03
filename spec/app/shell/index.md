@@ -23,7 +23,8 @@ rises over Home, which stays where the owner left it and takes no input
 underneath; an app opened from another takes that app's place at once,
 with nothing of Home between them; going back takes the app away at once.
 Home shows under a rising app only until the rise is over, whether it ran
-to its end or stopped early.
+to its end or stopped early. The shell also holds which window Android last
+put in front: Home's own, or an app's task.
 
 ```quint
 type View = Phone | Messages | Inbox | Telegram | Slack | Calendar | Clock | Reminders | Browser | Camera | Photos | Maps | Notes | Contacts | Files | Workflows | Wallet | Settings
@@ -500,9 +501,9 @@ earlier build left in Recents opens Home instead.
 
 ### Android bringing an app's window forward shows that app, with Ask Alpha where it was
 
-The trail goes back to that app where it is on the trail, or holds that
-app alone, and the Apps drawer closes. Home's window in front empties the
-trail.
+The trail goes back to that app where it is last on the trail, or holds
+that app alone, and the Apps drawer closes. Home's window in front empties
+the trail and closes the drawer too.
 
 ```quint
 type TrailWalk = { seen: List[View], kept: List[View] }
@@ -529,6 +530,9 @@ pure def stepAWindowInFrontKeepsAskAlpha(before: Shell, via: str, after: Shell):
 ```
 
 ### The app drawn is the one whose window is in front
+
+Once Android brings an app's window forward, that app is on top of the
+trail and its window is the one in front.
 
 ```quint
 pure def lawTheAppInFrontIsOnTop(s: Shell, view: View): bool =

@@ -208,8 +208,8 @@ pure def retryThreads(s: Messages): Moved = askThreads(false, s)
 
 The bar searches the list as it is typed, but what is sent from it goes to
 Alpha as a question, not a search: sending it drops the search at once, so
-the list reads every conversation again and no chip is left naming the
-question.
+the list is read again at once without it, under the filter chip it had,
+and no chip is left naming the question.
 
 ```quint
 pure def canSearchAsked(s: Messages): bool = canSearch(s, false) and s.sought
