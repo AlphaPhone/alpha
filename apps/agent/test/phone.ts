@@ -73,7 +73,7 @@ export async function launchFor(cloud: Cloud, key: DeviceKey, state: string, ext
   const policy = read("policy.json") as { actions: { allowed: string[] }; plugins: { load: string[] } };
   const { data } = await said<{ data: { id: string }[] }>(`${cloud.local}/api/v1/models`, { headers: { authorization: `Bearer ${key.token}` } });
   const offered = data[0]?.id ?? "";
-  const model = { ...(host.model as object), cloudBaseUrl: cloud.api, smallModel: offered, largeModel: offered };
+  const model = { ...(host.model as object), cloudBaseUrl: cloud.api, smallModel: offered, largeModel: offered, imageModel: offered };
   fs.writeFileSync(file, JSON.stringify({
     schema: 1, character: read("character.json"), policy: { actions: { allowed: policy.actions.allowed }, plugins: policy.plugins }, model,
     account: { userId: key.accountId, organizationId: key.organizationId }, embeddings: host.embeddings, persistMemory: host.persistMemory,
