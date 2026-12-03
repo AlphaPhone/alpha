@@ -149,7 +149,7 @@ describe("Build the pack only from the pinned eliza", () => {
     ])
     expect(listed().some(({ path }) => ["/api/alpha-speech/scope", "/api/asr/local-inference/live", "/api/alpha-runtime/scope", "/api/alpha-runtime/notes-recording-cleanup", "/api/notes/trash/recordings/complete", "/api/alpha-control/observe", "/api/alpha-control/next", "/api/alpha-control/receipt", "/api/alpha-control/interrupt"].includes(path))).toBe(false)
     expect(plugins.product).toBe(productPluginName)
-    expect(registered).toContain("TELEGRAM_MESSAGES_TODAY")
+    expect(registered).toEqual(expect.arrayContaining(["TELEGRAM_MESSAGES_TODAY", "TELEGRAM_READ_DAY"]))
     expect(entryCarried(built.packages.map(({ name }) => name))).toBe(true)
     expect(built.packages.filter(({ name }) => name.startsWith("@repo/") || name.startsWith("@alphacompute/") || name === productPluginName).map(({ name }) => name).sort())
       .toEqual(["@repo/agent-pack-entry", productPluginName].sort())
@@ -717,6 +717,16 @@ it.live(`Read queried Gmail and hand blank unsent drafts to the phone (spec/agen
     expect(evidence).not.toContain("An outgoing email")
     expect(today.kind === "Replied" ? today.reply.text : today.kind).toContain("Camilla emailed you today.")
     expect(important.kind === "Replied" ? important.reply.text : important.kind).toContain("confirm the agenda by tomorrow")
+  })
+  const recap = try ask("Summarize today's sent and received email", inboxTool("INBOX_READ", {
+    purpose: "today", limit: 25, startAt: broker.recap.startAt, endAt: broker.recap.endAt,
+  }, "give the UTC startAt and endAt"), "Camilla requested an agenda confirmation, and you sent one email.")
+  try Effect.try(() => {
+    expect(broker.queries).toEqual([broker.incomingQuery, broker.importantQuery, broker.recap.query])
+    const data = recap.kind === "Replied" ? recap.reply.actionResults.find(({ action }) => action === "INBOX_READ")?.data : undefined
+    expect(data).toMatchObject({ scope: "headers-and-snippets", complete: true, messages: [
+      { id: "today", direction: "received" }, { id: "sent", direction: "sent" },
+    ] })
   })
   const drafts: { prompt: string; input: Record<string, string[]>; values: object }[] = [
     { prompt: "Create a new email to shawmakesmagic@gmail.com", input: { to: ["shawmakesmagic@gmail.com"] }, values: { mode: "local-compose", emailDraft: { version: 1, to: ["shawmakesmagic@gmail.com"], subject: "", body: "" } } },
