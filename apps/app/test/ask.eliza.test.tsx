@@ -703,7 +703,11 @@ it('Open Notes, write two notes, and organize a named note with the resident age
   await press("Approve");
   await onScreen(() => {
     expect(button(folder)?.disabled).toBe(false);
-    expect([...enrollment.journal.values()]).toMatchObject([{ acknowledged: true, evidence: { outcome: "applied" } }]);
+    const receipts = [...enrollment.journal.values()].map((entry) => {
+      const recorded: unknown = JSON.parse(entry.operation);
+      return { operation: recorded, acknowledged: entry.acknowledged };
+    });
+    expect(receipts).toEqual([{ operation, acknowledged: true }]);
   });
 
   await send("Put the test note note into the main notes folder", "NOTES_MOVE", { content: title, folder }, "I moved test note into the folder.");
