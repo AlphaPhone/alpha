@@ -61,6 +61,7 @@ const results = () => [...document.querySelectorAll("section[aria-label=Maps] bu
 async function openMaps(world: ReturnType<typeof scene>, ready: boolean | ((s: ScreenState) => boolean) = true) {
   const running = await open(world, withMaps);
   await showMaps(running.alpha);
+  await drawn(() => import("../src/maps/Maps.tsx"));
   const runtime = maps.runtime(running.alpha);
   if (typeof ready === "function") await until(running.alpha, runtime, Screen, ready);
   else if (ready) await until(running.alpha, runtime, Screen, (s) => s.link.provider !== 0);
@@ -1337,6 +1338,15 @@ describe("Maps in a browser", () => {
     const gone = new AbortController();
     gone.abort();
     await expect(runtime.runPromise(tile(5, 9, 14, gone.signal))).rejects.toThrow();
+
+    // spec/app/maps/connection.md, "A tile Cloud cannot answer yet is asked again once, when the short wait it names ends": a tile Cloud is preparing is drawn on the second ask, a second later
+    world.maps.tilesUnavailable = 1;
+    const warmFrom = world.maps.tiles.length;
+    let warmed = new Uint8Array();
+    const warming = draw(30).then((bytes) => { warmed = bytes; });
+    await vi.waitFor(async () => { await later(alpha, 500); expect(warmed.byteLength).toBeGreaterThan(0); }, { timeout: 10_000 });
+    await warming;
+    expect([warmed.byteLength > 0, world.maps.tiles.slice(warmFrom)]).toEqual([true, ["5/9/30", "5/9/30"]]);
 
     // spec/app/maps/credits.md, "By the owner's choice, a moving map asks ahead for the tiles it is about to show": a tile asked ahead is drawn from memory, once, without asking Cloud again
     const aheadFrom = world.maps.tiles.length;
