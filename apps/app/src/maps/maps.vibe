@@ -648,7 +648,7 @@ export effect function tile(z: number, x: number, y: number, signal: AbortSignal
   const found = try Effect.tapError(joined, (failure) => tileHeld(failure.cause, link.account))
   const current = (try (try Screen.Machine).get()).link
   if (tileReadKey(current, key) !== readKey) {
-    throw new Unanswered({ cause: new DOMException("The map tile is no longer needed.", "AbortError") })
+    throw new Unanswered({ cause: "The map tile is no longer needed." })
   }
   if (found.maxAgeSeconds > 0) store.putTile(key, found.bytes, found.maxAgeSeconds, try (try Time).now())
   return found.bytes
