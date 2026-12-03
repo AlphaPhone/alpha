@@ -36,7 +36,10 @@ if [ "$remote" = 1 ]; then
   fi
 fi
 if [ "$tool" = vsr ]; then
-  [ "$#" -gt 0 ] || { echo "usage: vsr <command...>  (runs on this repository's box)" >&2; exit 2; }
+  case "${1-}" in
+    ""|-h|--help|help) echo "usage: vsr <command...>  (runs on this repository's box once \`vibestack-remote enable\` has run in it)" >&2; [ "$#" -gt 0 ] && exit 0; exit 2 ;;
+    status|runs|attach|cancel|pull) [ "$remote" = 1 ] && { echo "vsr $1: this repository does not run its commands on a box (vibestack-remote enable)" >&2; exit 2; } ;;
+  esac
   exec "$@"
 fi
 IFS=:

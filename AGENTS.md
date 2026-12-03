@@ -201,7 +201,7 @@ In an enabled repository, use `pnpm`, `npx` and `pnpx` exactly as usual:
     back. `vsr attach` follows the run whatever the files are now and prints all
     its output (`vsr attach --tail 200`: its last 200 lines).
     `vsr runs` lists the worktree's runs and `vsr cancel` stops one; neither starts or
-    resumes a sandbox.
+    resumes a sandbox, nor does `vsr status`.
   - **The command did not run, or its run is gone** (`no box available: ...`,
     `could not send this worktree's files`, `the box no longer has this run`): wait a
     minute and run it once more; if it exits 75 again, report it with its `[remote]`

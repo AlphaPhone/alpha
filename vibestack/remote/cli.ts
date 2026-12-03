@@ -55,7 +55,8 @@ its box; files the command writes come back; ports are forwarded to localhost.
   pull [glob...]            bring back the files a run left on the box (remote.lazyOutputs, by default
                             gen/traces): all of them, or the ones the globs match, relative to the current
                             directory; resumes a stopped sandbox
-                            (in an enabled repository also \`vsr runs\`, \`vsr attach\`, \`vsr cancel\` and \`vsr pull\`)
+                            (also \`vsr status\`, \`vsr runs\`, \`vsr attach\`, \`vsr cancel\` and \`vsr pull\`;
+                            \`vsr <command...>\` runs any other command on this worktree's box)
   template --refresh        boat: save this worktree's sandbox as the repository's image now. New sandboxes
                             start from the image; it is saved by itself after a green run when it is behind
   stop | destroy            boat: stop or delete this worktree's sandbox
@@ -110,12 +111,12 @@ async function exec(tool: Tool, args: string[], cwd: string): Promise<number> {
   } catch (error) {
     if (error !== NEEDS_PROJECT) throw error;
   }
-  if (builtin?.where === "local" || (off && builtin?.where !== "runner")) return local();
+  if (builtin?.where === "runner") return main([builtin.command, ...builtin.args], cwd);
+  if (builtin?.where === "local" || off) return local();
   const common = process.env.VIBESTACK_REMOTE_COMMON;
   if (common && !readMarker({ commonDir: common })) return local();
   const worktree = findWorktree(cwd);
   if (!worktree || !readMarker(worktree)) return local();
-  if (builtin?.where === "runner") return main([builtin.command, ...builtin.args], cwd);
   const layers = readProjectLayers(worktree);
   const decision = builtin ?? route(tool, args, (script) => requirementsFor(layers, script));
   if (decision.where === "runner") return main([decision.command, ...decision.args], cwd);
