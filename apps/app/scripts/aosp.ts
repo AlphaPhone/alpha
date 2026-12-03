@@ -8,7 +8,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { crc32 } from "node:zlib";
 import {
-  aaptManifestTree, composeProduct, createDevelopmentLauncherDescriptor, decrypt, enrollUpdater, generate, otaMain, parseArgs, provisioningComponents,
+  aaptManifestTree, composeProduct, createDevelopmentLauncherDescriptor, decrypt, enrollUpdater, generate, otaMain, parseArgs, prepareProductContribution, provisioningComponents,
   requireClockProduct, signRelease, signReleaseRequest, stageLauncher, stageListener, validateDescriptor, verifyDeviceSource, verifyImage, verifySecureCameraSource,
   verifySource, writeImageCapability, writeImageProvisioningOverlay, writeReleaseRecord, writeRoleOverrides, writeSecureCameraOverlay,
 } from "@elizaos/os";
@@ -18,7 +18,7 @@ import {
   readsSourceLock, signerRecordAdmitted, stageProblems, type OtaCommand, type Patch, type Stage, type Target,
 } from "../gen/app__image.ts";
 import * as Os from "../gen/release__os.ts";
-import { pixelImagePatches, pixelSourceRequest, soongNativePatch } from "./pixel-source.ts";
+import { pixelCameraOverrides, pixelImagePatches, pixelSourceRequest, soongNativePatch } from "./pixel-source.ts";
 import { ReleaseRefused, dispatch, ledger, osKept, runCli } from "./release.ts";
 
 const app = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -260,6 +260,21 @@ const pixelSource = (argv: readonly string[]) => attempt(() => {
   return pixelSourceRequest({ sourceRoot, factory });
 });
 
+/** Verifies the complete source before admitting the secure camera overlay against that same inventory. */
+export const stageCameraSource = (
+  options: Parameters<typeof verifySource>[0],
+  files: { readonly inventory?: string; readonly contract?: string } = {},
+) => Effect.gen(function* () {
+  const checked = yield* (options.factory === undefined ? verifySource(options) : verifyDeviceSource(options));
+  if (checked.state.verdict !== "Match" || checked.problems.length > 0) {
+    return yield* new StageRefused({ problems: checked.problems, message: `The image source differs from its pinned inventory: ${checked.problems.join(", ")}` });
+  }
+  const reviewedOverrides = checked.state.lock.device.tag === "PhysicalDevice"
+    ? yield* attempt(() => pixelCameraOverrides({ state: checked.state, sourceRoot: options.sourceRoot }, files.inventory))
+    : [];
+  return yield* verifySecureCameraSource(options.sourceRoot, { ...(files.contract === undefined ? {} : { contract: files.contract }), reviewedOverrides });
+});
+
 const stage = (argv: readonly string[]) => Effect.gen(function* () {
   const { found, stage, apk, source, output, speech } = yield* attempt(() => stageRequest(argv));
   const aapt = found.values.aapt ?? "aapt";
@@ -274,7 +289,7 @@ const stage = (argv: readonly string[]) => Effect.gen(function* () {
     const file = place(SHARED_SOURCE_LOCK);
     return { profile: { name: "cuttlefish", file, sha256: sha256File(file) }, sourceRoot: source, patches };
   });
-  yield* (stage.target === "Pixel10a" ? verifyDeviceSource(sourceOptions) : verifySource(sourceOptions));
+  const camera = yield* stageCameraSource(sourceOptions);
   const provisioning = {
     assistant: listenerImage(stage) ? { tag: "ListenerAssistant" as const, power: true } : { tag: "NoAssistant" as const },
     requires: { autofill: true, allFilesAccess: true },
@@ -296,28 +311,34 @@ const stage = (argv: readonly string[]) => Effect.gen(function* () {
       nativeAbi: NATIVE_ABI[stage.target], nativeInstall: "soong", deferSoong: true,
       ...(provisionsHome(stage) ? { provisioning } : {}),
     });
-    const tree = yield* aaptManifestTree(join(output, "Launcher.apk"), { aapt });
-    yield* writeImageCapability(output, launcher.packageName);
-    yield* requireClockProduct(output);
-    yield* writeSecureCameraOverlay(output, (yield* verifySecureCameraSource(source)).source);
-    if (imageTelephony(stage)) {
-      if (!provisionsHome(stage)) yield* writeRoleOverrides(output, launcher.packageName, (yield* provisioningComponents(tree, launcher.packageName, provisioning)).overrides);
-      yield* attempt(() => writeTelephonyDefaults(output, launcher.packageName));
-      const hostValues = yield* attempt(() => readFileSync(place(CAPABILITY_VALUES), "utf8"));
-      yield* writeImageProvisioningOverlay(output, launcher.packageName, { mode: production ? "StageProduction" : "StageDevelopment", hostValues, ...IMAGE_PROVISIONING });
-    }
-    const listenerApk = found.values["listener-apk"];
-    const listenerDescriptor = found.values["listener-descriptor"];
-    const qualification = found.values["listener-qualification"];
-    if (stage.listener && listenerApk !== undefined && listenerDescriptor !== undefined) yield* stageListener({
-      output, launcher: { apk: join(output, "Launcher.apk"), descriptor: descriptorFile }, apk: listenerApk,
-      descriptor: listenerDescriptor,
-      ...(speech === undefined ? {} : { speech }),
-      ...SENSE, policyCertificate: place(LISTENER_CERTIFICATE), sdkCommit: ((yield* attempt(() => json("../../eliza.lock.json"))) as { readonly commit: string }).commit,
-      source: sourceOptions, production, aapt, apksigner,
-      ...(qualification === undefined ? {} : { activation: provisioning, qualification: { file: qualification, sha256: yield* attempt(() => sha256File(qualification)) } }),
+    const launcherApk = join(output, "Launcher.apk");
+    const tree = yield* aaptManifestTree(launcherApk, { aapt });
+    const contribution = yield* prepareProductContribution((features) => Effect.gen(function* () {
+      yield* writeImageCapability(features, launcher.packageName);
+      yield* requireClockProduct(features);
+      yield* writeSecureCameraOverlay(features, camera.source);
+      if (imageTelephony(stage)) {
+        if (!provisionsHome(stage)) yield* writeRoleOverrides(features, launcher.packageName, (yield* provisioningComponents(tree, launcher.packageName, provisioning)).overrides);
+        yield* attempt(() => writeTelephonyDefaults(features, launcher.packageName));
+        const hostValues = yield* attempt(() => readFileSync(place(CAPABILITY_VALUES), "utf8"));
+        yield* writeImageProvisioningOverlay(features, launcher.packageName, { mode: production ? "StageProduction" : "StageDevelopment", hostValues, ...IMAGE_PROVISIONING });
+      }
+      const listenerApk = found.values["listener-apk"];
+      const listenerDescriptor = found.values["listener-descriptor"];
+      const qualification = found.values["listener-qualification"];
+      if (stage.listener && listenerApk !== undefined && listenerDescriptor !== undefined) yield* stageListener({
+        output: features, launcher: { apk: launcherApk, descriptor: descriptorFile }, apk: listenerApk,
+        descriptor: listenerDescriptor,
+        ...(speech === undefined ? {} : { speech }),
+        ...SENSE, policyCertificate: place(LISTENER_CERTIFICATE), sdkCommit: ((yield* attempt(() => json("../../eliza.lock.json"))) as { readonly commit: string }).commit,
+        source: sourceOptions, production, aapt, apksigner,
+        ...(qualification === undefined ? {} : { activation: provisioning, qualification: { file: qualification, sha256: yield* attempt(() => sha256File(qualification)) } }),
+      });
+    }));
+    const product = yield* composeProduct({
+      output, descriptor: place(PRODUCTS[stage.target]), source: sourceOptions,
+      purpose: production ? "Production" : "Development", provisioning, contribution, aapt,
     });
-    const product = yield* composeProduct({ output, descriptor: place(PRODUCTS[stage.target]), source: sourceOptions, purpose: production ? "Production" : "Development", provisioning });
     return { staged: staged.evidence, product, imageTelephony: imageTelephony(stage), claims: "staging only: not an image build, a boot, an update or acceptance" };
   }), Effect.sync(() => rmSync(scratch, { recursive: true, force: true })));
 });
