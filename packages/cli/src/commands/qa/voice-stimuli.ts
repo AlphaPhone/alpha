@@ -43,7 +43,7 @@ export interface StimulusSpec {
 const RATE = 48000;
 const LEAD_MS = 200;
 const TAIL_MS = 1500;
-const VERSION = 2;
+const VERSION = 3;
 
 /** Where the lever finds its voices, clips and cache. */
 export interface StimulusPlaces {
@@ -94,6 +94,7 @@ async function ffmpeg(args: readonly string[]): Promise<void> {
 }
 
 const NORMAL = `aresample=${String(RATE)},aformat=sample_fmts=s16:channel_layouts=mono`;
+export const REFERENCE_LOUDNESS = "loudnorm=I=-16:TP=-1.5:LRA=11";
 const TRIM = "silenceremove=start_periods=1:start_threshold=-55dB,areverse,silenceremove=start_periods=1:start_threshold=-55dB,areverse";
 
 /** Makes the sound of `recipe` alone into `out`, a 48 kHz mono WAV with no lead or tail; returns where its words start, when it has any. */
@@ -104,12 +105,12 @@ async function sound(recipe: StimulusRecipe, out: string, places: StimulusPlaces
       const said = run(places.piper, ["-m", path.join(places.voices, `en_US-${recipe.voice}-medium.onnx`), "-f", raw]);
       said.child.stdin?.end(recipe.text);
       await said;
-      await ffmpeg(["-i", raw, "-af", [TRIM, ...(recipe.filter === undefined ? [] : [recipe.filter]), NORMAL].join(","), out]);
+      await ffmpeg(["-i", raw, "-af", [TRIM, REFERENCE_LOUDNESS, ...(recipe.filter === undefined ? [] : [recipe.filter]), NORMAL].join(","), out]);
       fs.rmSync(raw, { force: true });
       return 0;
     }
     case "esc50":
-      await ffmpeg(["-i", path.join(places.esc50, recipe.clip), "-af", `${TRIM},${NORMAL}`, out]);
+      await ffmpeg(["-i", path.join(places.esc50, recipe.clip), "-af", `${TRIM},${REFERENCE_LOUDNESS},${NORMAL}`, out]);
       return undefined;
     case "lavfi":
       await ffmpeg(["-f", "lavfi", "-i", recipe.graph, "-t", String(recipe.ms / 1000), "-af", NORMAL, out]);

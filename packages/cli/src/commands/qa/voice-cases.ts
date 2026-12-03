@@ -1,6 +1,6 @@
 import type { Route } from "./voice-oracles.ts";
 import type { StimulusKind, StimulusPlaces, StimulusRecipe, StimulusSpec } from "./voice-stimuli.ts";
-import { esc50Clips } from "./voice-stimuli.ts";
+import { REFERENCE_LOUDNESS, esc50Clips } from "./voice-stimuli.ts";
 
 /** Where in Alpha's conversation a stimulus is played. */
 export type Placement = "MidSentence" | "SentenceGap" | "LastSentence" | "FirstAudio" | "Cue" | "Thinking" | "AfterEnd" | "Listening" | "Reply";
@@ -90,11 +90,11 @@ const SILENCE = { quiet: true, id: "silence" } as const satisfies QuietStimulus;
 const SENTENCE = "Actually, tell me about the moon instead.";
 const WAIT_WHAT = words("wait-what-time", "Wait, what time is it?");
 const sentence = words("sentence", SENTENCE);
-const pink = (id: string, db: number) => spec(id, "NonWord", { make: "lavfi", graph: `anoisesrc=color=pink:amplitude=1:seed=7,volume=${String(db)}dB`, ms: 2500 });
-const NOISE = [pink("noise-quiet", -36), pink("noise-normal", -24), pink("noise-loud", -12)] as const;
+const pink = (id: string, db: number) => spec(id, "NonWord", { make: "lavfi", graph: `anoisesrc=color=pink:amplitude=1:seed=7,${REFERENCE_LOUDNESS},volume=${String(db)}dB`, ms: 2500 });
+const NOISE = [pink("noise-quiet", -18), pink("noise-normal", -6), pink("noise-loud", 0)] as const;
 const CHORDS = spec("chords", "Music", {
   make: "lavfi",
-  graph: "aevalsrc='0.2*(sin(2*PI*261.63*t)+sin(2*PI*329.63*t)+sin(2*PI*392*t))*(0.6+0.4*sin(2*PI*2*t))':s=48000",
+  graph: "aevalsrc='0.2*(sin(2*PI*261.63*t)+sin(2*PI*329.63*t)+sin(2*PI*392*t))*(0.6+0.4*sin(2*PI*2*t))':s=48000," + REFERENCE_LOUDNESS,
   ms: 4000,
 });
 const TV = spec("tv", "Far", { make: "piper", voice: "ryan", text: "And now the weather for the weekend, with showers moving in from the west.", filter: "aecho=0.8:0.7:60|140:0.4|0.25,volume=-15dB" }, "And now the weather for the weekend, with showers moving in from the west.");
@@ -121,7 +121,7 @@ export function voiceCases(places: StimulusPlaces): readonly VoiceCase[] {
   const esc50 = esc50Specs(places);
   const coughWait = spec("cough-wait", "Mixed", { make: "parts", parts: [{ make: "esc50", clip: esc50Clips(places, "coughing")[0] ?? "coughing--missing.wav" }, { make: "gap", ms: 300 }, amy("Wait.")] }, "wait");
   const noiseThenWords = [1000, 2000, 3000].map((gap) => spec(`noise-${String(gap)}-words`, "Mixed", { make: "parts", parts: [NOISE[1].recipe, { make: "gap", ms: gap }, amy(SENTENCE)] }, SENTENCE));
-  const bedThenWords = spec("bed-words", "Mixed", { make: "parts", parts: [{ make: "lavfi", graph: "anoisesrc=color=pink:amplitude=1:seed=11,volume=-34dB", ms: 30000 }, amy(SENTENCE)] }, SENTENCE);
+  const bedThenWords = spec("bed-words", "Mixed", { make: "parts", parts: [{ make: "lavfi", graph: `anoisesrc=color=pink:amplitude=1:seed=11,${REFERENCE_LOUDNESS},volume=-16dB`, ms: 30000 }, amy(SENTENCE)] }, SENTENCE);
   const everyClip = [WAIT_WHAT, ...INTERRUPTS, ...LONE_NOT_INTERRUPTS, sentence, ...FILLERS, ...esc50, CHORDS, ...NOISE, TV, WHISPER, ...LEVELS, coughWait];
   const midSentence = { placement: "MidSentence", prompt: "story", jitterMs: 2000 } as const;
   return [
