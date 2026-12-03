@@ -8,6 +8,7 @@ export const meta: ComponentMeta<BrowserLibraryProps> = {
     loading: false,
     failed: false,
     onBack: () => {},
+    onDownloads: () => {},
     onOpen: () => {},
     onRemoveBookmark: () => {},
   },

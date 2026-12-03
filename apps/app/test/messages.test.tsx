@@ -748,7 +748,8 @@ describe("Messages on an Alpha image", () => {
 
   it('From Home, shares the texts the owner asked about and marks none read (spec/app/messages/index.md, "Story: Ask Alpha about my texts"; spec/app/messages/index.md, "The agent reads only the recent texts the owner asked about, and changes nothing")', async () => {
     const world = image();
-    const now = Date.now();
+    const now = new Date(2026, 10, 24, 12).getTime();
+    world.now = now;
     world.telephony.texts.push(
       { id: 2, thread: 2, address: "+14155550122", box: "inbox", date: now - 1, body: "Lunch at noon?", read: false },
       { id: 3, thread: 2, address: "+14155550122", box: "sent", date: now, body: "Sure\u202e", read: true },
@@ -784,7 +785,7 @@ describe("Messages on an Alpha image", () => {
     world.telephony.sms = "denied";
     expect(await read({ window: "all" })).toEqual(refusal);
     world.telephony.sms = "granted";
-    world.telephony.readContacts = async () => { visit.abort(); };
+    world.telephony.readContacts = () => Promise.resolve(visit.abort());
     expect(await read({ window: "all", person: "Nobody" })).toEqual(refusal);
   });
 

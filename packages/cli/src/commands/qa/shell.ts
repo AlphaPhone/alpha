@@ -37,6 +37,27 @@ export function ran(cwd: string, command: string, args: readonly string[], said:
 
 const heavyScript = path.join(os.homedir(), ".cache/alpha/heavy");
 
+async function whileHeld<A>(
+  command: string,
+  args: readonly string[],
+  onClose: () => Error,
+  work: () => Promise<A>,
+  onHeld?: () => void,
+): Promise<A> {
+  const holder = spawn(command, [...args, "sh", "-c", "echo held; cat >/dev/null"], { stdio: ["pipe", "pipe", "ignore"] });
+  try {
+    await new Promise<void>((held, refused) => {
+      holder.stdout.once("data", () => held());
+      holder.once("error", refused);
+      holder.once("close", () => refused(onClose()));
+    });
+    onHeld?.();
+    return await work();
+  } finally {
+    holder.stdin.end();
+  }
+}
+
 /**
  * Do `work` while holding one of the machine's heavy slots, where the machine has them (`~/.cache/alpha/heavy`): the
  * memory-heavy commands of one lever step run in it one after another, so a step waits for a slot once. It is taken
@@ -45,18 +66,15 @@ const heavyScript = path.join(os.homedir(), ".cache/alpha/heavy");
 export async function inHeavySlot<A>(said: (line: string) => void, work: () => Promise<A>): Promise<A> {
   if (!fs.existsSync(heavyScript)) return work();
   const waited = Date.now();
-  const holder = spawn(heavyScript, ["sh", "-c", "echo held; cat >/dev/null"], { stdio: ["pipe", "pipe", "ignore"] });
-  try {
-    await new Promise<void>((held, refused) => {
-      holder.stdout.once("data", () => held());
-      holder.once("error", refused);
-      holder.once("close", () => refused(new Error("the heavy slot holder ended before it held a slot")));
-    });
-    if (Date.now() - waited > 5_000) said(`[qa] waited ${Math.round((Date.now() - waited) / 1000)} s for a heavy slot`);
-    return await work();
-  } finally {
-    holder.stdin.end();
-  }
+  return whileHeld(
+    heavyScript,
+    [],
+    () => new Error("the heavy slot holder ended before it held a slot"),
+    work,
+    () => {
+      if (Date.now() - waited > 5_000) said(`[qa] waited ${Math.round((Date.now() - waited) / 1000)} s for a heavy slot`);
+    },
+  );
 }
 
 /** Whether this process already runs inside a heavy slot: a lever command takes its own slot per step, and inside one it would wait for locks while holding it. */
@@ -91,15 +109,10 @@ export class LockBusy extends Error {}
 export async function locked<A>(name: string, shared: boolean, work: () => Promise<A>, waitSeconds?: number): Promise<A> {
   fs.mkdirSync(locks, { recursive: true });
   const wait = waitSeconds === undefined ? [] : ["-w", String(waitSeconds)];
-  const holder = spawn("flock", [shared ? "-s" : "-x", ...wait, path.join(locks, name), "sh", "-c", "echo held; cat >/dev/null"], { stdio: ["pipe", "pipe", "ignore"] });
-  try {
-    await new Promise<void>((held, refused) => {
-      holder.stdout.once("data", () => held());
-      holder.once("error", refused);
-      holder.once("close", () => refused(new LockBusy(`${name} is held by another`)));
-    });
-    return await work();
-  } finally {
-    holder.stdin.end();
-  }
+  return whileHeld(
+    "flock",
+    [shared ? "-s" : "-x", ...wait, path.join(locks, name)],
+    () => new LockBusy(`${name} is held by another`),
+    work,
+  );
 }

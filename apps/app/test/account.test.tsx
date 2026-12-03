@@ -2137,4 +2137,18 @@ describe("Account", () => {
     await waitFor(runtime, Session.Machine, (s) => s.account > 0 && s.known && s.work === "Resting");
     expect(scene.signOutCalls).toBe(0);
   });
+
+  it("resets Account section to Overview after closing a sheet that viewed Billing (spec/app/settings/index.md, \"Each page links to what another area owns there\")", async () => {
+    const { alpha, runtime } = await bootAccount({ signedIn: true });
+    await waitFor(runtime, Session.Machine, (s) => s.account > 0 && s.known && s.work === "Resting");
+
+    await openAccountTab(alpha, "Billing");
+    await vi.waitFor(() => expect(document.querySelector('[role="tab"][aria-selected="true"]')?.textContent).toBe("Billing"));
+
+    await press("Close Account");
+    await waitFor(alpha.runtime, Layers.Machine, (l) => !Layers.listed(l, accountLayer));
+
+    await openAccountSheet(alpha);
+    await vi.waitFor(() => expect(document.querySelector('[role="tab"][aria-selected="true"]')?.textContent).toBe("Overview"));
+  });
 });

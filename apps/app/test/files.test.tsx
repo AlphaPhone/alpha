@@ -261,6 +261,7 @@ describe("Files on a phone", () => {
     await until(alpha, browser.runtime(alpha), Tabs, (s) => s.hydrated);
     const showInFiles = async () => {
       await press("Menu");
+      await press("Library, bookmarks and history");
       await press("Downloads");
       await drawn(() => {
         const choose = world.browser.showInFiles;

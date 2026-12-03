@@ -2,13 +2,15 @@
 import * as Resident from "../../gen/app__account.effect.vibe"
 import * as Session from "../../gen/app__account__session.effect.vibe"
 import * as SignIn from "../../gen/app__account__signIn.effect.vibe"
+import * as Layers from "../../gen/app__shell__layers.effect.vibe"
 import { started, together } from "../runtime/index.vibe"
 import { Engagements } from "../update/activity.vibe"
 import { billingMachine, changeMachine, codesMachine, planMachine } from "./machines.vibe"
 import { checkout } from "./billing.vibe"
 import { managePlan } from "./change.vibe"
 import { accountAccess, codes } from "./codes.vibe"
-import { accountProfile, accountWrites, closeCatalog, profileLive, profileShelf } from "./profile.vibe"
+import { accountLayer, accountProfile, accountWrites, closeCatalog, profileLive, profileShelf } from "./profile.vibe"
+import { shownSection } from "./sections.vibe"
 import { accountShelfLive } from "./bridge.vibe"
 import { accountClock } from "./clock.vibe"
 import { accessMachine, googleMachine } from "./google.vibe"
@@ -62,8 +64,23 @@ export const sheetCommerce = Layer.provide(Layer.unwrap(effect {
   )
 }), accountProfile)
 
+const accountSectionReset = started(effect {
+  const ctx = try Effect.context<never>()
+  const layers = Context.getOption(ctx, Layers.Machine)
+  if (Option.isNone(layers)) return
+  let open = Layers.listed(try layers.value.get(), accountLayer)
+  const listed = Stream.changes(Stream.map(layers.value.changes, (state) => Layers.listed(state, accountLayer)))
+  try ensuring(
+    Stream.runForEach(listed, (showing) => sync(() => {
+      if (open && !showing) shownSection.set(undefined)
+      open = showing
+    })),
+    sync(() => { shownSection.set(undefined) }),
+  )
+}, "resetting shown account section when Account closes")
+
 /** The area binds the launch services again above Startup sign-in, and opens its own kept-records review. */
-const accountCore = together(accountResident, recordsMachine)
+const accountCore = together(accountResident, recordsMachine, accountSectionReset)
 export const accountMachines = together(accountCore, panelCommerce)
 export const sheetMachines = together(accountCore, sheetCommerce)
 

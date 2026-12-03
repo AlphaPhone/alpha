@@ -36,7 +36,7 @@ export function isScreenOperation(operation: DeviceOperation): operation is Scre
 }
 
 /** The name a turn gives the view in front. */
-export function viewNamed(showing: Showing): string {
+function viewNamed(showing: Showing): string {
   return showing.tag === "App" ? showing.view.toLowerCase() : "home"
 }
 

@@ -26,11 +26,6 @@ const themeNames = { Light: "light", Dark: "dark", System: "system" } as const s
 /** Where the level a stream had before Ask Alpha muted it is kept, so an unmute brings it back. */
 const keptLevelKey = (stream: Volume["stream"]) => `alpha/settings/volume-before-mute/${stream}@1`
 
-/** Whether `operation` changes the phone's own volume, appearance or text size. */
-export function systemOperation(operation: DeviceOperation): operation is SystemOperation {
-  return operation.type === "system_volume" || operation.type === "system_appearance" || operation.type === "system_text_size"
-}
-
 effect function keptLevel(stream: Volume["stream"]): number!!KeyValueStore.KeyValueStore {
   const store = try KeyValueStore.KeyValueStore
   const kept = store.get(keptLevelKey(stream)) catch () => undefined

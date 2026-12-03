@@ -144,7 +144,7 @@ const [smallest, largest] = [75, 150]
 /** The phone itself: what it admits, the page's text size and marks, the Back and Home it hands to Alpha, and whether the page shows. */
 export service Device {
   capabilities(): Capabilities!!
-  /** The saved text size, absent before the first choice. An unreadable or invalid value fails the read. */
+  /** Reads the saved text size and applies it to the page. The value is absent before the first choice, and an unreadable or invalid value fails the read. */
   textScale(): Option.Option<number>!KeyValueStore.KeyValueStoreError
   /**
    * Text at `percent` of its size, 75 to 150: the page's root size, which every `rem` follows, on a phone as in a
@@ -216,10 +216,9 @@ effect function paged() {
     if (!Number.isFinite(kept) || kept < smallest || kept > largest) {
       throw new KeyValueStore.KeyValueStoreError({ method: "get", key, message: "Invalid saved text size" })
     }
-    return Option.some(kept)
+    return Option.some(zoom(kept))
   }
-  const kept = textScale() catch () => Option.none()
-  if (Option.isSome(kept)) zoom(kept.value)
+  try ignore(textScale())
   return {
     textScale,
     effect setTextScale(percent: number): boolean!! {
