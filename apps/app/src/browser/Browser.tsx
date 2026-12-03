@@ -1,5 +1,6 @@
 // spec/app/browser/index.md, "Story: Open, pick and close tabs"; spec/app/browser/index.md, "Story: Let the agent open a page"; spec/app/browser/share.md, "Story: Share the page"; spec/app/browser/share.md, "Story: Open the page in another browser"; spec/app/browser/address.md, "Story: Go where I typed"; spec/app/browser/address.md, "Story: Watch a page load"; spec/app/browser/address.md, "Story: Browse privately"
 import { Button, BrowserAddressBar, type BrowserAddressChoice, BrowserAddressChoices, BrowserFindBar, BrowserBar, BrowserLibrary, type BrowserMenuItem, BrowserMenu, BrowserNewTab, BrowserReview, BrowserTabs, ConfirmDialog, Mark, PrivateMark } from "@repo/ui";
+import { sensitiveReadingUrl } from "@elizaos/os-bridges";
 import { ChevronLeft, Clock, ExternalLink, Link, Lock, Plus, RotateCw, Share2, Star } from "lucide-react";
 import { Effect, Option } from "effect";
 import { useCallback, useState, useSyncExternalStore } from "react";
@@ -243,8 +244,9 @@ function Tab({ runtime, alpha, tabs, page }: BrowserProps & { tabs: State; page:
   const safariCopilotAvailable = runtime.runSync(SafariExtension).present;
   const privateNotice = tabHost.web === undefined ? undefined : "Not saved in history";
   const fullOverlay = tabs.layer === "Library" || tabs.layer === "Switcher";
+  const screenWithheld = privateTab || (shownAddress !== undefined && sensitiveReadingUrl(shownAddress));
   return (
-    <div className="flex min-h-0 flex-1 flex-col pt-[var(--alpha-safe-top)] in-data-[alpha-launcher]:pt-[max(0px,calc(var(--alpha-safe-top)-2.75rem))]">
+    <div data-screen-withheld-view={screenWithheld ? "" : undefined} className="flex min-h-0 flex-1 flex-col pt-[var(--alpha-safe-top)] in-data-[alpha-launcher]:pt-[max(0px,calc(var(--alpha-safe-top)-2.75rem))]">
     <div className="relative flex min-h-0 flex-1 flex-col">
       <div inert={fullOverlay} aria-hidden={fullOverlay || undefined} className="shrink-0">
         {editing
@@ -267,7 +269,7 @@ function Tab({ runtime, alpha, tabs, page }: BrowserProps & { tabs: State; page:
         {state.phase === "Loading" && <div role="progressbar" aria-label="Loading website" className="h-0.75 shrink-0 overflow-hidden bg-secondary"><div className="h-full w-[35%] bg-alpha motion-safe:animate-page-loading motion-reduce:w-full" /></div>}
         {offerElsewhere && (
           <div className="flex shrink-0 justify-center px-4 py-2">
-            <Button variant="outline" onClick={() => void share.send(elsewhere)}>Open in browser<ExternalLink aria-hidden className="size-4" /></Button>
+            <Button variant="outline" consequence="outward" onClick={() => void share.send(elsewhere)}>Open in browser<ExternalLink aria-hidden className="size-4" /></Button>
           </div>
         )}
       </div>

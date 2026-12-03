@@ -6,6 +6,7 @@ import { screenViews } from "../../gen/app__assistant.effect.vibe"
 import { resent } from "../../gen/app__assistant__context.effect.vibe"
 import type { Machine as ConversationMachine } from "../../gen/app__assistant.effect.vibe"
 import { type Detent, Machine as Shell, type View, parseEvent, showing } from "../../gen/app__shell.effect.vibe"
+import { showClockTab } from "../clock/clock.vibe"
 import { opensWithoutCard } from "../../gen/app__browser.effect.vibe"
 import * as Prefs from "../../gen/app__settings__preferences.effect.vibe"
 import { readOperation } from "@elizaos/agent"
@@ -47,7 +48,11 @@ schema PageAsked { readonly actionName: "BROWSER_OPEN"; readonly mode: "open"; r
 const pageAskedOf = Schema.decodeUnknownOption(PageAsked)
 const Claimed = Schema.Struct({ claimId: Schema.String, target: Schema.optionalKey(Schema.Struct({ kind: Schema.Literal("saved-note"), noteId: Schema.String })) })
 schema Answered { readonly ok: boolean }
+schema PhotoTabReceipt { readonly photoTab: string }
+const photoTabReceiptOf = Schema.decodeUnknownOption(Schema.fromJsonString(PhotoTabReceipt))
 const preparedOf = Schema.decodeUnknownOption(Prepared)
+const clockTabReceipt = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Struct({ clockTab: Schema.String })))
+const reminderFormReceipt = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Struct({ reminderForm: Schema.Literal("new") })))
 
 /** A view prepared in answer to the owner's request numbered `asked`. */
 export interface Held {
@@ -271,18 +276,39 @@ function confirmedNoteOpen(resultJson: string | undefined): boolean {
   }
 }
 
+schema AccountViewReceipt {
+  readonly opened: true
+  readonly accountView: string
+}
+
+const accountViewReceipt = Schema.decodeUnknownOption(AccountViewReceipt)
+
+function confirmedAccountOpen(resultJson: string | undefined, accountView: string): boolean {
+  if (resultJson === undefined) return false
+  try {
+    return Option.getOrUndefined(accountViewReceipt(JSON.parse(resultJson)))?.accountView === accountView
+  } catch {
+    return false
+  }
+}
+
 /**
  * Carry out `held`: claim it once, bring its place to the front as `front` does, open a saved note in Notes'
  * editor, and tell the agent whether the view switched and, for a note, that it is shown. Nothing is said on screen.
  */
 effect function carriedOut<R>(held: Held, front: boolean!!R) {
   const binding = held.handoff.navigationBinding
+  const viewId = binding.viewId.toLowerCase()
+  const photoTab = photosTabs.get(viewId)
   const saved = held.handoff.subview === "saved-note-v1"
   const claim = ask(Agent, HttpClientRequest.post("/api/views/interact-claim") |> HttpClientRequest.bodyJsonUnsafe(%, { ...binding, ...(saved ? { targetProtocol: "saved-note-v1" } : {}) }), Claimed) catch () => undefined
   if (claim === undefined) return
+  const current = Effect.map((try Views).current(), (asked) => asked === held.asked)
   const target = claim.target
   let done: { readonly switched: boolean; readonly opened: boolean }
-  if (currentSurface().mode === "overlay") {
+  if (photoTab !== undefined && !(try current)) {
+    done = { switched: false, opened: false }
+  } else if (currentSurface().mode === "overlay") {
     const place = placeFor(held.handoff)
     if (place === "Home") {
       try dismissOverlayHost()
@@ -290,14 +316,29 @@ effect function carriedOut<R>(held: Held, front: boolean!!R) {
     } else if (place === undefined || (saved && target === undefined)) {
       done = { switched: false, opened: false }
     } else {
+      const accountView = place === "Settings" && accountSections.has(viewId) ? viewId : undefined
+      const clockTab = clockTabs.get(viewId)
+      const opensReminder = viewId === newReminderViewId
       const payload = JSON.stringify({
         view: place,
+        ...(photoTab === undefined ? {} : { photoTab: viewId }),
+        ...(clockTab === undefined ? {} : { clockTab }),
+        ...(opensReminder ? { reminderForm: "new" } : {}),
         ...(held.handoff.subview === undefined ? {} : { subview: held.handoff.subview }),
         ...(target === undefined ? {} : { target }),
+        ...(accountView === undefined ? {} : { accountView }),
       })
-      const receipt = try openAppViaOverlayAndWait(`alpha://${place.toLowerCase()}/`, claim.claimId, payload)
-      done = { switched: receipt.switched, opened: saved && receipt.switched && confirmedNoteOpen(receipt.resultJson) }
+      const targetTimeout = photoTab !== undefined || clockTab !== undefined || opensReminder ? 20000 : undefined
+      const receipt = try openAppViaOverlayAndWait(`alpha://${place.toLowerCase()}/`, claim.claimId, payload, targetTimeout)
+      const switched = receipt.switched
+        && (photoTab === undefined || Option.getOrUndefined(photoTabReceiptOf(receipt.resultJson))?.photoTab === viewId)
+        && (accountView === undefined || confirmedAccountOpen(receipt.resultJson, accountView))
+        && (clockTab === undefined || Option.getOrUndefined(clockTabReceipt(receipt.resultJson))?.clockTab === clockTab)
+        && (!opensReminder || Option.isSome(reminderFormReceipt(receipt.resultJson)))
+      done = { switched, opened: saved && switched && confirmedNoteOpen(receipt.resultJson) }
     }
+  } else if (photoTab !== undefined) {
+    done = { switched: (try front) && (try (try PhotosTabs).show(photoTab, current)), opened: false }
   } else {
     done = !saved ? { switched: try front, opened: false }
       : target === undefined ? { switched: false, opened: false }
@@ -308,24 +349,19 @@ effect function carriedOut<R>(held: Held, front: boolean!!R) {
 }
 
 // spec/app/assistant/index.md, "A complete reply may open one view, once, while the screen it was asked from still shows"; spec/app/assistant/index.md, "A complete reply may take the owner Home, once, as it may open a view"; spec/app/browser/index.md, "A page the owner's whole message asked for opens at once, typed or spoken, and any other page waits for the owner's Open"; spec/app/notes/index.md, "The agent opens the one note the owner named, as the list last read it, once for the owner's current request, and is told whether it opened"
-/** Bring `handoff`'s place to the front as `front` does and, for one of Clock's tabs, show that tab, or for Reminders' New Reminder form, its blank form, or for a section of the account, that section over Settings, or for one of Photos' tabs, that tab; whether the view the handoff names shows. A sheet open over Clock keeps its tab. */
+/** Bring `handoff`'s place to the front and apply a Clock, Reminders, Files or Settings destination when named. */
 effect function inTab<R>(handoff: Handoff, front: boolean!!R) {
   if (!(try front)) return false
   if (handoff.navigationBinding.viewId.toLowerCase() === newReminderViewId) return try agentNewReminder()
   const filesPlace = filesPlaces.get(handoff.navigationBinding.viewId.toLowerCase())
   if (filesPlace !== undefined) return try (try FilesPlaces).show(filesPlace)
-  const photosTab = photosTabs.get(handoff.navigationBinding.viewId.toLowerCase())
-  if (photosTab !== undefined) return try (try PhotosTabs).show(photosTab)
   const accountSection = accountSections.get(handoff.navigationBinding.viewId.toLowerCase())
   if (accountSection !== undefined) return try (try AccountSections).show(accountSection)
   const tab = clockTabs.get(handoff.navigationBinding.viewId.toLowerCase())
   if (tab === undefined) return true
   const view = Context.getOption(try Effect.context<never>(), ClockView.Machine)
   if (Option.isNone(view)) return false
-  const shown = try view.value.get()
-  if (shown.tab === tab) return true
-  if (!ClockView.canSelectTab(shown, tab)) return false
-  return try contained(view.value.send({ type: "selectTab", tab }), "showing the Clock tab a reply named")
+  return try showClockTab(view.value, tab)
 }
 
 /** Carry out the view the complete reply of `ticket` prepared for this screen, if Alpha has that view or it is Home. */

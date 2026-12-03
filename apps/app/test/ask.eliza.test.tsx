@@ -1,13 +1,13 @@
 // @vitest-environment happy-dom
-import { request as nodeRequest } from "node:http";
-import { Readable } from "node:stream";
 import { ConversationRecord, type DeviceOperation } from "@elizaos/agent";
 import { Effect, Schema } from "effect";
 import * as HttpClientRequest from "effect/http/HttpClientRequest";
 import { afterEach, beforeAll, expect, it, onTestFinished, vi } from "vitest";
+import { Machine as Session } from "../gen/app__account__session.effect.vibe";
 import { Machine as Conversation } from "../gen/app__assistant.effect.vibe";
 import { Machine as Chats } from "../gen/app__assistant__chats.effect.vibe";
 import { Machine as Composer } from "../gen/app__assistant__composer.effect.vibe";
+import { Machine as Contacts } from "../gen/app__contacts.effect.vibe";
 import { Machine as Ask } from "../gen/app__ask.effect.vibe";
 import { Machine as Home } from "../gen/app__home.effect.vibe";
 import { Machine as Mailbox } from "../gen/app__inbox.effect.vibe";
@@ -17,22 +17,24 @@ import { Machine as Phone } from "../gen/app__phone.effect.vibe";
 import { Machine as Preferences } from "../gen/app__settings__preferences.effect.vibe";
 import { Machine as Library } from "../gen/app__photos.effect.vibe";
 import { Machine as Viewer } from "../gen/app__photos__viewer.effect.vibe";
-import { Machine as Shell } from "../gen/app__shell.effect.vibe";
+import { Machine as Shell, showing } from "../gen/app__shell.effect.vibe";
+import { Machine as Voice } from "../gen/app__voice.effect.vibe";
 import * as Pages from "../gen/app__settings.effect.vibe";
-import type { Shell as ShellState } from "../gen/app__shell.ts";
+import { at } from "../src/areas.ts";
 import ask from "../src/ask/index.tsx";
 import assistant from "../src/assistant/index.tsx";
 import home from "../src/home/index.tsx";
 import inbox from "../src/inbox/index.tsx";
 import photos from "../src/photos/index.tsx";
 import { Agent } from "../src/platform/agent.vibe";
-import type { Alpha } from "../src/runtime/area.tsx";
+import { untimed } from "../src/runtime/reactor.vibe";
 import { Cloud } from "../src/platform/cloud.vibe";
-import { askExample, askExampleLines, button, chatAction, closeAll, drawn, fill, hardware, only, openOver, press, pressOnTop, underAct, until } from "./alpha.tsx";
+import { askExample, askExampleLines, button, chatAction, closeAll, drawn, fill, hardware, later, only, openOver, press, pressOnTop, underAct, until } from "./alpha.tsx";
 import { owned } from "@repo/eliza-harness";
+import { onScreen, raiseConversation, sendAndHear } from "./eliza/conversation.ts";
+import { forward } from "./eliza/forward.ts";
 import { elizaWorld } from "./eliza/world.vibe";
 import { memoryIndexedDB } from "./fakes/indexeddb.ts";
-import type { Answering } from "./fakes/routes.ts";
 import { scene, services } from "./fakes/scene.ts";
 import { fakeWorld } from "./fakes/world.vibe";
 
@@ -45,29 +47,6 @@ beforeAll(async () => {
   // spec/app/ask/index.md, "Story: Talk to my agent": the owner signs in by the code the cloud mails, and the device is given its key.
   mine = await owned("ask");
 }, 600_000);
-
-/** Hold `check` against the drawn screen until it passes, for at most `timeout` ms. */
-const onScreen = (check: () => void | Promise<void>, timeout = 30_000) => vi.waitFor(async () => {
-  await drawn(() => undefined);
-  await check();
-}, { timeout });
-
-type Chat = ReturnType<typeof assistant.runtime>;
-
-/** Raise the conversation from Home once it is ready, until the shell shows it as `sheet` says. */
-async function raiseConversation(alpha: Alpha, chat: Chat, sheet: (state: ShellState) => boolean = (state) => state.assistant === "Sheet") {
-  await until(alpha, chat, Conversation, (state) => state.ready);
-  await press("Open conversation");
-  await until(alpha, alpha.runtime, Shell, sheet);
-}
-
-/** Send the draft as written, and wait for the finished turn's `reply` in the transcript, looking with `screen`. */
-async function sendAndHear(alpha: Alpha, chat: Chat, reply: string, screen: typeof onScreen = onScreen) {
-  await screen(() => expect(button("Send")?.disabled).toBe(false));
-  await press("Send");
-  await until(alpha, chat, Conversation, (state) => state.turn.reply === "Complete");
-  await screen(() => expect(document.querySelector("[role=log]")?.textContent).toContain(reply));
-}
 
 // spec/app/ask/index.md, "Story: Talk to my agent"
 it("Talk to my agent, through eliza's agent and cloud (spec/app/ask/index.md, \"Story: Talk to my agent\")", async () => {
@@ -197,37 +176,22 @@ it('Ask and stop a reply from Home through the real resident and cloud (spec/app
   expect(matching.map((text) => text.split("\n", 1)[0])).toEqual([prompt, next]);
 }, 300_000);
 
-function forward(origin: string, token: string): Answering {
-  const service = new URL(origin);
-  if (service.protocol !== "http:" || service.hostname !== "127.0.0.1" || !service.port || service.username || service.password) {
-    throw new Error("The journey forwards only to its loopback service");
-  }
-  return async (request) => {
-    const { pathname, search } = new URL(request.url);
-    const target = new URL(service.origin);
-    target.pathname = pathname;
-    target.search = search;
-    const headers = new Headers(request.headers);
-    headers.set("authorization", `Bearer ${token}`);
-    headers.set("accept-encoding", "identity");
-    headers.delete("host");
-    headers.delete("transfer-encoding");
-    headers.delete("content-length");
-    const body = request.body === null ? undefined : Buffer.from(await request.arrayBuffer());
-    if (body !== undefined) headers.set("content-length", String(body.byteLength));
-    return new Promise<Response>((resolve, reject) => {
-      const outgoing = nodeRequest(target, { method: request.method, headers: Object.fromEntries(headers), signal: request.signal }, (incoming) => {
-        const status = incoming.statusCode ?? 502;
-        const received = new Headers(Object.entries(incoming.headersDistinct).flatMap(([name, values]) => values?.map((value) => [name, value]) ?? []));
-        const bodyless = request.method === "HEAD" || status === 204 || status === 205 || status === 304;
-        if (bodyless) incoming.resume();
-        const stream = bodyless ? null : Readable.toWeb(incoming) as ReadableStream<Uint8Array>;
-        resolve(new Response(stream, { status, headers: received }));
-      });
-      outgoing.once("error", reject).end(body);
-    });
-  };
-}
+it.each([
+  { prompt: "Open my inbox", name: "Inbox", view: "inbox" },
+  { prompt: "Open Telegram", name: "Telegram", view: "telegram" },
+  { prompt: "Open Slack", name: "Slack", view: "slack" },
+] as const)('Open $name through Ask Alpha (spec/app/assistant/index.md, "Story: Let Alpha open what it is talking about"; spec/app/shell/index.md, "Agent navigation shows an admitted app or Home, lowering Ask Alpha only where it would hide it")', async ({ prompt, name, view }) => {
+  const { alpha } = await openOver(elizaWorld(mine), only("home", "assistant", "notice", `view:${name}`));
+  const chat = assistant.runtime(alpha);
+  await raiseConversation(alpha, chat);
+  await until(alpha, chat, Composer, (state) => state.binding.owner > 0 && state.slot === "Open" && state.away === "Free");
+  await mine.script({ kind: "tool", name: "VIEWS", input: { view } }, prompt);
+  await mine.script({ kind: "text", parts: [`[answer] Opening ${name}.`] }, prompt);
+  await fill("Message Alpha", prompt);
+  await onScreen(() => expect(button("Send")?.disabled).toBe(false));
+  await press("Send");
+  await until(alpha, alpha.runtime, Shell, (state) => showing(state, name));
+}, 300_000);
 
 it('Send one reviewed email as context to my resident agent (spec/app/inbox/message.md, "Story: Ask Alpha about a message")', async () => {
   const world = scene();
@@ -265,8 +229,8 @@ it('Send one reviewed email as context to my resident agent (spec/app/inbox/mess
   });
   const review = () => document.querySelector("[role=alertdialog]")?.textContent ?? "";
   await waitForScreen(() => expect(review()).toContain(source.body));
-  const prompt = "Who owns the onboarding copy?";
-  const reply = "Maya owns the onboarding copy.";
+  const prompt = "Can you summarize this email?";
+  const reply = "The standup notes say Maya owns the onboarding copy.";
   // spec/app/assistant/context.md, "A reviewed email or voice-note transcript flag travels in structured turn context, never inside the owner's request text"
   const hostLead = `${prompt}\n\nNote from the agent host, not the person:\n`;
   const carrying = async () => (await mine.asked()).map((request) => request.findLast((message) => message.role === "user")?.content)
@@ -429,6 +393,52 @@ it('Ask my resident agent about one reviewed photo (spec/app/photos/viewer.md, "
   })]);
 }, 300_000);
 
+it('Open Photos and switch between Albums and Library with the resident agent (spec/app/assistant/index.md, "Story: Let Alpha open what it is talking about"; spec/app/photos/index.md, "Switching between Library and Albums lists the new tab afresh and ends the selection")', async () => {
+  const world = { ...scene(), phone: true, image: true, now: Date.now() };
+  world.photos.access = { scope: "full", images: "full", videos: "full" };
+  world.photos.albums.push({ id: "summer", name: "Summer trip", revision: "1", count: 0, memberIds: [] });
+  const results: unknown[] = [];
+  const forwardAgent = forward(mine.agent.origin, mine.agent.token);
+  const { alpha } = await openOver(fakeWorld(world, {
+    agent: async (request) => {
+      if (new URL(request.url).pathname === "/api/views/interact-result") results.push(await request.clone().json());
+      return forwardAgent(request);
+    },
+    cloud: forward(mine.cloud.local, mine.key.token),
+  }), only("home", "assistant", "view:Photos", "notice"));
+  const chat = assistant.runtime(alpha);
+  const library = photos.runtime(alpha);
+  const composer = () => document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message Alpha"]');
+  const askFor = async (prompt: string, view: string, reply: string) => {
+    await mine.script({ kind: "tool", name: "VIEWS", input: { action: "show", view } }, prompt);
+    await mine.script({ kind: "text", parts: [`[answer] ${reply}`] }, prompt);
+    await onScreen(() => expect(composer()).not.toBeNull());
+    if (composer()?.hidden) await press("Type");
+    await onScreen(() => expect(composer()?.hidden).toBe(false));
+    const sent = await chat.runPromise(Conversation.use((machine) => machine.get()));
+    await fill("Message Alpha", prompt);
+    await onScreen(() => expect(button("Send")?.disabled).toBe(false));
+    await press("Send");
+    await until(alpha, chat, Conversation, (state) => state.turn.send.id > sent.turn.send.id && state.turn.reply === "Complete");
+  };
+
+  await raiseConversation(alpha, chat);
+  await askFor("Open photos", "photos", "Opening Photos.");
+  await until(alpha, library, Library, (state) => state.visible && state.library.status === "Loaded" && state.tab === "Library");
+  await onScreen(() => expect(button("Park.jpg")).toBeDefined());
+
+  await askFor("Show photo albums", "albums", "Opening Photo Albums.");
+  await until(alpha, library, Library, (state) => state.library.status === "Loaded" && state.tab === "Albums");
+  await onScreen(() => expect(button("Summer trip")).toBeDefined());
+
+  await askFor("Show photo library", "photo-library", "Opening Photo Library.");
+  await until(alpha, library, Library, (state) => state.library.status === "Loaded" && state.tab === "Library");
+  await onScreen(() => expect(button("Park.jpg")).toBeDefined());
+  await onScreen(() => expect(results).toEqual(["photos", "albums", "photo-library"].map((viewId) =>
+    expect.objectContaining({ viewId, success: true, result: { switched: true } }))));
+  expect(world.photos.promptCount).toBe(0);
+}, 300_000);
+
 it('Approve a photo requested by the resident agent (spec/app/camera/index.md, "Story: Let Alpha take a photo"); (spec/app/camera/agent.md, "A confirmed capture can be offered in the same draft for the owner to send")', async () => {
   const world = { ...scene(), phone: true, image: true, now: Date.now() };
   world.camera.galleryVolume = "external_primary";
@@ -495,6 +505,49 @@ it('Approve a photo requested by the resident agent (spec/app/camera/index.md, "
   await until(alpha, alpha.runtime, Shell, (state) => state.assistant === "Bar");
   await press("Open last photo");
   await waitForScreen(() => expect(document.querySelector('[data-alpha-subview="photos-viewer"] img[alt="Agent capture.jpg"]')).not.toBeNull());
+}, 300_000);
+
+it('Open Messages and address a conversation by name or number from Ask Alpha (spec/app/assistant/index.md, "Story: Let Alpha open what it is talking about"; spec/app/messages/index.md, "Story: Start a new message"; spec/app/contacts/agent.md, "The owner picks the exact number or the one contact, and that one is shown")', async () => {
+  const world = { ...scene(), phone: true, image: true, now: Date.now() };
+  world.telephony.enrollment = { journal: new Map() };
+  world.telephony.people.push({ id: "20", displayName: "Shaw Walters", givenName: "Shaw", familyName: "Walters",
+    phoneNumbers: [{ number: "+14155550177", type: "mobile" }], emailAddresses: [], revision: 1 });
+  world.telephony.texts.push({ id: 20, thread: 20, address: "+14155550177", date: world.now - 60_000, box: "inbox", body: "See you at the library", read: true });
+  const { alpha } = await openOver(fakeWorld(world, {
+    agent: forward(mine.agent.origin, mine.agent.token),
+    cloud: forward(mine.cloud.local, mine.key.token),
+  }), only("home", "assistant", "view:Messages", "notice"));
+  const runtime = assistant.runtime(alpha);
+  const requests = [
+    { prompt: "Open messages", tool: "VIEWS", input: { view: "Messages" }, title: undefined },
+    ...["Shaw", "Shaw Walters"].map((name) => ({
+      prompt: `Open my messages with ${name}`, tool: "PROPOSE_DEVICE_ACTION",
+      input: { operation: { type: "sms_compose", draft: true, target: { kind: "contact", query: name } } satisfies DeviceOperation },
+      title: "Shaw Walters",
+    })),
+    { prompt: "Send a new message to 4155550190", tool: "PROPOSE_DEVICE_ACTION",
+      input: { operation: { type: "sms_compose", draft: true, target: { kind: "number", number: "4155550190" } } satisfies DeviceOperation },
+      title: "(415) 555-0190" },
+  ];
+  await until(alpha, alpha.runtime, Shell, (state) => state.image);
+  for (const { prompt, tool, input, title } of requests) {
+    await raiseConversation(alpha, runtime);
+    await until(alpha, runtime, Composer, (state) => state.binding.owner > 0 && state.slot === "Open" && state.away === "Free");
+    const modelPrompt = /[0-9]/u.test(prompt) ? undefined : prompt;
+    await mine.script({ kind: "tool", name: tool, input }, modelPrompt);
+    await mine.script({ kind: "text", parts: ["[answer] Opening Messages."] }, modelPrompt);
+    await fill("Message Alpha", prompt);
+    await onScreen(() => expect(button("Send")?.disabled).toBe(false));
+    await press("Send");
+    await until(alpha, alpha.runtime, Shell, (state) => state.trail.at(-1) === "Messages");
+    await until(alpha, alpha.runtime, Messages, (state) => title === undefined
+      ? state.pane === "Threads" && state.list.status === "Loaded"
+      : state.pane === "Conversation" && state.page.status === "Loaded");
+    if (title !== undefined) await onScreen(() => expect(document.querySelector("[data-alpha-messages-title]")?.textContent).toContain(title));
+    expect(world.telephony.sent).toEqual([]);
+    await hardware("home");
+    await until(alpha, alpha.runtime, Shell, (state) => state.trail.length === 0 && state.assistant === "Bar");
+  }
 }, 300_000);
 
 it('Approve the resident agent’s exact text once and read its recorded outcome (spec/app/contacts/agent.md, "Nothing is done but what the owner approved, as it was shown, once"; spec/app/contacts/agent.md, "Only the phone answers the action, and the request ends as that answer says")', async () => {
@@ -626,4 +679,287 @@ it('Filter Files from Home and open the named file with the resident agent (spec
       .join("\n"),
   ).toBe(contents));
   expect(receipts().map(({ evidence }) => evidence.result)).toEqual([undefined, undefined]);
+}, 300_000);
+
+async function askOnPhone() {
+  const world = { ...scene(), phone: true, image: true, now: Date.now() };
+  const journal: NonNullable<typeof world.telephony.enrollment>["journal"] = new Map();
+  world.telephony.enrollment = { journal };
+  const { alpha } = await openOver(fakeWorld(world, {
+    agent: forward(mine.agent.origin, mine.agent.token),
+    cloud: forward(mine.cloud.local, mine.key.token),
+  }), [...only("home", "assistant", "view:Phone", "view:Contacts", "view:Messages", "notice"),
+    at("overlay", () => import("../src/contacts/requestCard.tsx"))], world);
+  const runtime = assistant.runtime(alpha);
+  const send = async (prompt: string) => {
+    await until(alpha, runtime, Composer, (state) => state.binding.owner > 0 && state.slot === "Open" && state.away === "Free");
+    await fill("Message Alpha", prompt);
+    await onScreen(() => expect(button("Send")?.disabled).toBe(false));
+    await press("Send");
+  };
+  await until(alpha, alpha.runtime, Shell, (state) => state.image && state.contacts);
+  await until(alpha, alpha.runtime, Phone, (state) => state.telecom === "NoCall");
+  return { alpha, runtime, world, journal, send };
+}
+
+it('Create, change and delete the contacts named in Ask Alpha (spec/app/contacts/index.md, "A new contact the agent proposed opens the form holding what the owner gave"; spec/app/contacts/agent.md, "Nothing is done but what the owner approved, as it was shown, once"; spec/app/contacts/agent.md, "Only the phone answers the action, and the request ends as that answer says")', async () => {
+  const { alpha, runtime, world, journal, send } = await askOnPhone();
+  const nameOnly = "Test User";
+  const nameAndNumber = "Another Test User";
+  const oldNumber = "4155550189";
+  const savedNumber = "4155550190";
+  const replacementNumber = "4155550191";
+  const originalEmail = "shaw@example.test";
+  const appendedEmail = "shaw.work@example.test";
+  const people = () => world.telephony.people;
+  people().push({
+    id: "42", displayName: "Shaw Walters", givenName: "Shaw", familyName: "Walters", phoneNumbers: [],
+    emailAddresses: [{ address: originalEmail, type: "work" }], revision: 1,
+  });
+  const shaw = () => people().find(({ id }) => id === "42");
+  const testUser = () => people().find(({ displayName }) => displayName === nameOnly);
+  const receiptFor = (operation: DeviceOperation) => [...journal.values()].find((entry) => entry.operation === JSON.stringify(operation));
+  const hasReceipt = (operation: DeviceOperation, result: unknown) => onScreen(() => {
+    expect(receiptFor(operation)).toMatchObject({ acknowledged: true, evidence: { result } });
+  });
+  const say = async (prompt: string, operation: DeviceOperation) => {
+    await mine.script({ kind: "tool", name: "PROPOSE_DEVICE_ACTION", input: { operation } }, prompt);
+    await mine.script({ kind: "text", parts: ["[answer] Check the contact on your phone."] }, prompt);
+    await send(prompt);
+  };
+  const startReview = async (operation: DeviceOperation) => {
+    await onScreen(() => expect(button("Approve")?.disabled).toBe(false));
+    expect(receiptFor(operation)).toBeUndefined();
+    await press("Approve");
+    await onScreen(() => {
+      expect(document.querySelector('[role="dialog"][data-alpha-review]')).not.toBeNull();
+      expect(receiptFor(operation)?.acknowledged).toBe(false);
+    });
+  };
+  const goHome = async () => {
+    await hardware("home");
+    await until(alpha, alpha.runtime, Shell, (state) => state.trail.length === 0 && state.assistant === "Bar");
+  };
+
+  const drafts = [
+    { prompt: "Create a new contact named Test User", contact: { displayName: nameOnly }, names: 1, phones: 0 },
+    { prompt: `Create a new contact for ${nameAndNumber} with phone number ${savedNumber}`, contact: { displayName: nameAndNumber, phoneNumbers: [savedNumber] }, names: 1, phones: 1 },
+    { prompt: `Create a new contact for ${replacementNumber}`, contact: { phoneNumbers: [replacementNumber] }, names: 0, phones: 1 },
+  ] satisfies { prompt: string; contact: Extract<DeviceOperation, { type: "contact_create" }>["contact"]; names: number; phones: number }[];
+  for (const { prompt, contact, names, phones } of drafts) {
+    await raiseConversation(alpha, runtime);
+    const before = new Set(people().map(({ id }) => id));
+    const operation = { type: "contact_create", contact } satisfies DeviceOperation;
+    await say(prompt, operation);
+    await until(alpha, alpha.runtime, Contacts, (state) => state.front && state.form === "Adding" && state.sheet.names === names && state.sheet.phones === phones);
+    await hasReceipt(operation, { kind: "contact-draft", status: "opened" });
+    expect(people().map(({ id }) => id)).toEqual([...before]);
+    await onScreen(() => expect(button("Save")?.disabled).toBe(false));
+    await press("Save");
+    await until(alpha, alpha.runtime, Contacts, (state) => state.front && state.form === "Shut");
+    expect(people().filter(({ id }) => !before.has(id))).toEqual([
+      expect.objectContaining({
+        ...(contact.displayName === undefined ? { givenName: "", familyName: "" } : { displayName: contact.displayName }),
+        phoneNumbers: (contact.phoneNumbers ?? []).map((number) => ({ number, type: "mobile" })),
+        emailAddresses: [],
+      }),
+    ]);
+    await goHome();
+  }
+
+  await raiseConversation(alpha, runtime);
+  const existing = testUser();
+  if (existing === undefined) throw new Error("The name-only contact was not saved");
+  existing.phoneNumbers = [{ number: oldNumber, type: "work" }];
+  existing.revision += 1;
+  const change = { type: "contact_update", query: nameOnly, set: { phoneNumbers: [replacementNumber] } } satisfies DeviceOperation;
+  await say(`Change the contact Test User to have the phone number ${replacementNumber}`, change);
+  await startReview(change);
+  await onScreen(() => expect(button("Change Test User")?.disabled).toBe(false));
+  expect(button("Save changes to Test User")).toBeUndefined();
+  await press("Change Test User");
+  await onScreen(() => expect(button("Save changes to Test User")?.disabled).toBe(false));
+  expect(testUser()?.phoneNumbers).toEqual([{ number: oldNumber, type: "work" }]);
+  existing.emailAddresses = [{ address: "address-added-outside@example.test", type: "work" }];
+  existing.revision += 1;
+  await press("Save changes to Test User");
+  await onScreen(() => expect(button("Show again")?.disabled).toBe(false));
+  expect(receiptFor(change)?.acknowledged).toBe(false);
+  expect(testUser()?.phoneNumbers).toEqual([{ number: oldNumber, type: "work" }]);
+  await press("Show again");
+  await onScreen(() => expect(button("Save changes to Test User")?.disabled).toBe(false));
+  expect(document.querySelector("[data-alpha-review]")?.textContent).toContain("address-added-outside@example.test");
+  await press("Save changes to Test User");
+  await hasReceipt(change, { kind: "contact-write", status: "saved" });
+  expect(testUser()).toMatchObject({
+    phoneNumbers: [{ number: replacementNumber, type: "mobile" }],
+    emailAddresses: [{ address: "address-added-outside@example.test", type: "work" }],
+  });
+
+  const edit = { type: "contact_update", query: "Shaw Walters", add: { emailAddresses: [appendedEmail] } } satisfies DeviceOperation;
+  await say(`Edit the Shaw Walters contact, add the email ${appendedEmail}`, edit);
+  await startReview(edit);
+  await onScreen(() => expect(button("Save changes to Shaw Walters")?.disabled).toBe(false));
+  expect(shaw()?.emailAddresses).toEqual([{ address: originalEmail, type: "work" }]);
+  await press("Save changes to Shaw Walters");
+  await hasReceipt(edit, { kind: "contact-write", status: "saved" });
+  expect(shaw()?.emailAddresses).toEqual([{ address: originalEmail, type: "work" }, { address: appendedEmail, type: "home" }]);
+
+  const remove = { type: "contact_delete", query: nameOnly } satisfies DeviceOperation;
+  await say("Delete the contact Test User", remove);
+  await startReview(remove);
+  await onScreen(() => expect(button("Delete Test User")?.disabled).toBe(false));
+  await press("Delete Test User");
+  await onScreen(() => expect(button("Delete Test User")?.hasAttribute("data-alpha-review-send")).toBe(true));
+  expect(testUser()).toBeDefined();
+  const deletion = Promise.withResolvers<void>();
+  world.telephony.holdContactDeletion = deletion.promise;
+  await later(alpha, 119_900);
+  await press("Delete Test User");
+  await onScreen(() => expect(world.telephony.staged.map(({ phase }) => phase)).toEqual(["queued"]));
+  await later(alpha, 150);
+  expect(receiptFor(remove)?.acknowledged).toBe(false);
+  expect(testUser()).toBeDefined();
+  deletion.resolve();
+  await later(alpha, 500);
+  await hasReceipt(remove, { kind: "contact-write", status: "deleted" });
+  expect(testUser()).toBeUndefined();
+  expect(people().some(({ displayName }) => displayName === nameAndNumber)).toBe(true);
+
+  const abandon = { type: "contact_delete", query: "Shaw Walters" } satisfies DeviceOperation;
+  await say("Delete the contact named Shaw Walters", abandon);
+  await startReview(abandon);
+  await onScreen(() => expect(button("Delete Shaw Walters")?.disabled).toBe(false));
+  await goHome();
+  await press("Delete Shaw Walters");
+  await hasReceipt(abandon, { kind: "contact-write", status: "cancelled" });
+  expect(shaw()).toBeDefined();
+}, 300_000);
+
+it('Open Phone, Contacts and the empty dial pad through Ask Alpha (spec/app/assistant/index.md, "Story: Let Alpha open what it is talking about"; spec/app/shell/index.md, "Agent navigation shows an admitted app or Home, lowering Ask Alpha only where it would hide it"; spec/app/phone/index.md, "Story: Type a number")', async () => {
+  const { alpha, runtime, world, journal, send } = await askOnPhone();
+  for (const { prompt, view } of [{ prompt: "Open phone", view: "Phone" }, { prompt: "Open Contacts", view: "Contacts" }] as const) {
+    await raiseConversation(alpha, runtime);
+    await mine.script({ kind: "tool", name: "VIEWS", input: { view } }, prompt);
+    await mine.script({ kind: "text", parts: ["[answer] Opening it."] }, prompt);
+    await send(prompt);
+    await onScreen(async () => {
+      const where = await alpha.runtime.runPromise(Effect.flatMap(Shell, (machine) => machine.get()));
+      expect(where.trail.at(-1)).toBe(view);
+      expect(document.querySelector(`section[aria-label="${view}"]`)).not.toBeNull();
+    });
+    await hardware("home");
+    await until(alpha, alpha.runtime, Shell, (state) => state.trail.length === 0 && state.assistant === "Bar");
+  }
+
+  await raiseConversation(alpha, runtime);
+  const prompt = "Open dial pad";
+  await mine.script({ kind: "tool", name: "PROPOSE_DEVICE_ACTION", input: { operation: { type: "phone_keypad" } } }, prompt);
+  await mine.script({ kind: "text", parts: ["[answer] Opening the keypad."] }, prompt);
+  await send(prompt);
+  await onScreen(() => expect(document.querySelector<HTMLInputElement>("[data-alpha-phone-number]")?.value).toBe(""));
+  await onScreen(() => expect([...journal.values()].some((entry) => entry.acknowledged)).toBe(true));
+  expect([world.telephony.placed, world.telephony.dialed]).toEqual([[], []]);
+}, 300_000);
+
+it('Call by short name, full name and a written number from Ask Alpha (spec/app/contacts/agent.md, "The owner picks the exact number or the one contact, and that one is shown"; spec/app/contacts/agent.md, "Nothing is done but what the owner approved, as it was shown, once")', async () => {
+  const { alpha, runtime, world, journal, send } = await askOnPhone();
+  const contactNumber = "+14155550142";
+  world.telephony.people.push({ id: "42", displayName: "Shaw Walters", givenName: "Shaw", familyName: "Walters", phoneNumbers: [{ number: contactNumber, type: "mobile" }], emailAddresses: [], revision: 1 });
+  const calls = [
+    { prompt: "Call Shaw", target: { kind: "contact", query: "Shaw" }, number: contactNumber },
+    { prompt: "Call Shaw Walters", target: { kind: "contact", query: "Shaw Walters" }, number: contactNumber },
+    { prompt: "Call 4155550143", target: { kind: "number", number: "4155550143" }, number: "4155550143" },
+  ] as const;
+  await raiseConversation(alpha, runtime);
+  const placed: string[] = [];
+  for (const { prompt, target, number } of calls) {
+    const operation = { type: "phone_call", target } satisfies DeviceOperation;
+    await mine.script({ kind: "tool", name: "PROPOSE_DEVICE_ACTION", input: { operation } }, prompt);
+    await mine.script({ kind: "text", parts: ["[answer] Review this call on your phone."] }, prompt);
+    await send(prompt);
+    if (target.kind === "contact") {
+      const choice = /Shaw Walters.*415.*555-0142/;
+      await onScreen(() => expect(button(choice)?.disabled).toBe(false));
+      await press(choice);
+    }
+    await onScreen(() => expect(button("Approve")?.disabled).toBe(false));
+    expect(world.telephony.placed).toEqual(placed);
+    await press("Approve");
+    placed.push(number);
+    await onScreen(() => expect(world.telephony.placed).toEqual(placed));
+    await onScreen(() => expect([...journal.values()].filter((entry) => entry.acknowledged)).toHaveLength(placed.length));
+  }
+  expect(world.telephony.dialed).toEqual([]);
+}, 300_000);
+
+it('Ask Alpha which account is signed in and how much battery is left (spec/app/assistant/context.md, "A turn carries what the phone reads of itself as it is sent: the battery, the volumes, the appearance, the text size and the account signed in")', async () => {
+  const world = { ...scene(), phone: true, image: true, now: Date.now() };
+  world.settings.facts = { ...world.settings.facts, batteryPercent: 43 };
+  const { alpha } = await openOver(fakeWorld(world, {
+    agent: forward(mine.agent.origin, mine.agent.token),
+    cloud: forward(mine.cloud.local, mine.key.token),
+  }), only("home", "assistant", "notice"));
+  const chat = assistant.runtime(alpha);
+  await until(alpha, alpha.runtime, Session, (state) => state.known && state.account > 0 && state.work === "Resting");
+  await raiseConversation(alpha, chat);
+  for (const [prompt, reply, fact] of [
+    ["What account am I signed in with to alpha?", "You’re signed in as ask@alpha.test.", /Alpha account signed in as "ask@alpha\.test"/u],
+    ["How much battery do I have left?", "Your battery is at 43%.", /battery 43%, charging/u],
+  ] as const) {
+    await until(alpha, chat, Composer, (state) => state.binding.owner > 0 && state.slot === "Open" && state.away === "Free");
+    await mine.script({ kind: "text", parts: [`[answer] ${reply}`] }, prompt);
+    await fill("Message Alpha", prompt);
+    await sendAndHear(alpha, chat, reply);
+    const carried = (await mine.asked()).flatMap((request) => {
+      const last = request.findLast((message) => message.role === "user")?.content;
+      return typeof last === "string" && last.startsWith(`${prompt}\n`) ? [last] : [];
+    });
+    expect(carried.at(-1)).toMatch(fact);
+  }
+}, 300_000);
+
+it('Switch my AI voice from typed and spoken Ask Alpha (spec/app/assistant/index.md, "An explicit voice mode command can answer on this phone"; spec/app/voice/index.md, "Story: Hold a spoken conversation"; spec/app/account/provider.md, "Story: See where my requests go")', async () => {
+  const world = { ...scene(), phone: true, image: true, now: Date.now() };
+  const forwardAgent = forward(mine.agent.origin, mine.agent.token);
+  let posted = 0;
+  const { alpha } = await openOver(fakeWorld(world, {
+    agent: (request) => {
+      if (request.method === "POST" && /^\/api\/conversations\/[^/]+\/messages(?:\/stream)?$/u.test(new URL(request.url).pathname)) posted++;
+      return forwardAgent(request);
+    },
+    cloud: forward(mine.cloud.local, mine.key.token),
+  }), only("home", "assistant", "notice"));
+  const chat = assistant.runtime(alpha);
+  await raiseConversation(alpha, chat);
+  await until(alpha, chat, Composer, (state) => state.binding.owner > 0 && state.slot === "Open" && state.away === "Free");
+  const before = localStorage.getItem("alpha.voiceMode");
+  const quoted = 'Tell me what "Change the AI voice to use local voice" means.';
+  const explained = "That command selects on-device voice.";
+  await mine.script({ kind: "text", parts: [`[answer] ${explained}`] }, quoted);
+  await fill("Message Alpha", quoted);
+  await sendAndHear(alpha, chat, explained);
+  expect([localStorage.getItem("alpha.voiceMode"), posted]).toEqual([before, 1]);
+  await until(alpha, chat, Composer, (state) => state.binding.owner > 0 && state.slot === "Open" && state.away === "Free");
+
+  await fill("Message Alpha", "Change the AI voice to use local voice");
+  await onScreen(() => expect(button("Send")?.disabled).toBe(false));
+  await press("Send");
+  await onScreen(() => expect(localStorage.getItem("alpha.voiceMode")).toBe("local"));
+  await onScreen(() => expect([...document.querySelectorAll('[role="log"] article[aria-label="Alpha"]')].at(-1)?.textContent).toMatch(/local/i));
+  expect(posted).toBe(1);
+
+  await until(alpha, chat, Voice, (state) => state.warmed);
+  await drawn(async () => {
+    await chat.runPromise(Effect.flatMap(Voice, (voice) => voice.send({ type: "permissionChanged", grant: "Granted" })));
+    await chat.runPromise(Effect.flatMap(Voice, (voice) => voice.send({ type: "startTalking", now: untimed })));
+  });
+  await until(alpha, chat, Voice, (state) => state.phase === "Listening" && state.mic === "On");
+  await drawn(() => world.voice.emitLocal?.("liveCaptureTranscript", {
+    captureId: world.voice.activeMicSession,
+    final: { turnId: "settings-voice", text: "Change the AI voice to use cloud voice", mode: "device" },
+  }));
+  await onScreen(() => expect(localStorage.getItem("alpha.voiceMode")).toBe("cloud"));
+  await onScreen(() => expect([...document.querySelectorAll('[role="log"] article[aria-label="Alpha"]')].at(-1)?.textContent).toMatch(/cloud voice is selected/i));
+  expect(posted).toBe(1);
 }, 300_000);

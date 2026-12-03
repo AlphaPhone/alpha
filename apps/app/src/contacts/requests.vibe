@@ -27,6 +27,7 @@ export interface Lines {
 export interface Asked {
   readonly request: number
   readonly operation: Asking | undefined
+  readonly currentApproval: (() => Promise<boolean>) | undefined
   readonly matches: ReadonlyArray<AddressBookContact>
   readonly reviewed: ReadonlyMap<string, ContactDetail>
   readonly saved: ReadonlyMap<string, string>
@@ -34,7 +35,7 @@ export interface Asked {
   readonly ending: Ending | undefined
 }
 
-const quiet: Asked = { request: 0, operation: undefined, matches: [], reviewed: new Map(), saved: new Map(), sent: undefined, ending: undefined }
+const quiet: Asked = { request: 0, operation: undefined, currentApproval: undefined, matches: [], reviewed: new Map(), saved: new Map(), sent: undefined, ending: undefined }
 
 /** What the phone found for the request the agent's machine holds; only this shell writes it. */
 export service Requested {
@@ -70,7 +71,7 @@ function askOf(operation: Asking): { readonly ask: Ask; readonly number: string;
 
 // spec/app/contacts/agent.md, "Only the agent asks, and only when no other request is open"; spec/app/contacts/agent.md, "A call or a text to a number reaches only a number the owner wrote"
 /** Hand the agent's operation to the phone as a request; `written` says the owner wrote the number it names. Answers whether the request was taken. */
-export effect function propose(operation: Asking, written: boolean): boolean!!(Requested | Agent.Machine | Telephony) {
+export effect function propose(operation: Asking, written: boolean, currentApproval?: () => Promise<boolean>): boolean!!(Requested | Agent.Machine | Telephony) {
   const machine = try Agent.Machine
   if (Agent.open(try machine.get())) return false
   const store = try Requested
@@ -80,7 +81,7 @@ export effect function propose(operation: Asking, written: boolean): boolean!!(R
   const kind = dial ? try classifyDialNumber(number) : "NumberUnknown"
   const state = try machine.get()
   if ((dial && kind === "NumberUnknown") || Agent.open(state) || (try store.get()) !== before) return false
-  try store.set({ ...quiet, request: state.request + 1, operation })
+  try store.set({ ...quiet, request: state.request + 1, operation, currentApproval })
   const event: Event = { type: "asked", ask, byName: number === "" && search !== "", emergency: kind === "EmergencyNumber", written, pictures, number, text }
   const taken = try contained(machine.send(event, From.agent), "the agent's request")
   if (!taken) try store.set(before)
@@ -106,9 +107,9 @@ export effect function chooseNumber(state: Request, review: Asked, contact: stri
 
 // spec/app/contacts/agent.md, "The owner can decline, and a review Alpha stops showing is withdrawn"
 /** Withdraw the open request when Alpha stops showing it: the desk retired its proposal. Answers whether one was open. */
-export effect function withdrawn(): boolean!!Agent.Machine {
+export effect function withdrawn(expected?: number): boolean!!Agent.Machine {
   const machine = try Agent.Machine
-  const { request } = try machine.get()
+  const request = expected ?? (try machine.get()).request
   return try contained(machine.send({ type: "withdraw", request }, From.device), "withdrawing the agent's request")
 }
 
@@ -152,15 +153,69 @@ function contactOutcome(operation: ContactChange, ending: Ending): unknown {
 export effect function contactAction(operation: ContactChange, current: () => Promise<boolean>): unknown!!(Requested | Agent.Machine | Telephony | Time) {
   const machine = try Agent.Machine
   const time = try Time
-  const stillCurrent = tryPromise(current) catch () => false
-  if (!stillCurrent || !(try propose(operation, true))) return notDispatched
-  const { request } = try machine.get()
-  const over = (state: Request) => state.request !== request || state.stage === "Ended"
-  try.race [Effect.asVoid(Stream.runHead(Stream.filter(machine.changes, over))), time.until((try time.now()) + reviewWindow)]
-  if (!over(try machine.get())) try withdrawn()
-  const last = try machine.get()
-  if (last.request !== request || last.stage !== "Ended") return undefined
-  return contactOutcome(operation, last.ending)
+  let active = true
+  const currentApproval = async (): Promise<boolean> => active && (await current()) && active
+  return try ensuring(effect {
+    const stillCurrent = tryPromise(currentApproval) catch () => false
+    if (!stillCurrent || !(try propose(operation, true, currentApproval))) return notDispatched
+    const { request } = try machine.get()
+    const over = (state: Request) => state.request !== request || state.stage === "Ended"
+    const tapped = (state: Request) => over(state) || state.stage === "Acting"
+    try.race [Effect.asVoid(Stream.runHead(Stream.filter(machine.changes, tapped))), time.until((try time.now()) + reviewWindow)]
+    if (!tapped(try machine.get())) try withdrawn(request)
+    if (!over(try machine.get())) try Effect.asVoid(Stream.runHead(Stream.filter(machine.changes, over)))
+    const last = try machine.get()
+    if (last.request !== request || last.stage !== "Ended") return undefined
+    return contactOutcome(operation, last.ending)
+  }, sync(() => { active = false }))
+}
+
+effect function approvalCurrent(held: Asked): boolean!! {
+  const current = held.currentApproval
+  return current === undefined || (tryPromise(current) catch () => false)
+}
+
+function sameShown(captured: Request, now: Request): boolean {
+  return now.stage === "Shown" && now.request === captured.request && now.contact === captured.contact &&
+    now.review.revision === captured.review.revision && now.review.shown === captured.review.shown
+}
+
+const withDetails = (row: AddressBookContact, document: ContactDetail): AddressBookContact => ({
+  ...row, name: document.displayName, phones: document.phoneNumbers.map(({ number }) => number), emails: document.emailAddresses.map(({ address }) => address),
+})
+
+// spec/app/contacts/agent.md, "The contact can change on the phone while it is shown, and then the owner sees it again before approving"
+effect function recheckContactReview(state: Request, held: Asked): boolean!!(Requested | Agent.Machine | Telephony) {
+  const base = held.reviewed.get(state.contact)
+  if (base === undefined) return false
+  const latest = readAddressBook("recheck reviewed contact", (c) => c.get(base.id, "ExplicitRead")) catch () => undefined
+  const store = try Requested
+  const machine = try Agent.Machine
+  if ((try store.get()) !== held || !sameShown(state, try machine.get())) return false
+  if (latest !== undefined && latest.lookup === base.lookup && latest.version === base.version) return true
+  if (latest === undefined || latest.lookup !== base.lookup) {
+    try withdrawn(state.request)
+    return false
+  }
+  try store.set({ reviewed: new Map(held.reviewed).set(state.contact, latest),
+    matches: held.matches.map((one) => one.id === state.contact ? withDetails(one, latest) : one) })
+  try contained(machine.send({ type: "changed" }, From.device), "marking the shown contact changed")
+  return false
+}
+
+// spec/app/contacts/agent.md, "Only the owner approves, only what is shown as it is now, and only when the phone has ruled out an emergency call"
+/** An exact tap on the phone's contact review can advance only while its Ask Alpha approval still holds. */
+export effect function approveContact(state: Request, held: Asked): boolean!!(Requested | Agent.Machine | PhoneMachine | Telephony) {
+  const machine = try Agent.Machine
+  if (!sameShown(state, try machine.get()) || (try (try Requested).get()) !== held) return false
+  if (!(try approvalCurrent(held))) {
+    try withdrawn(state.request)
+    return false
+  }
+  if (!(try recheckContactReview(state, held))) return false
+  return try contained(machine.send({
+    type: "approve", request: state.request, shown: state.review.shown, clear: clear(try (try PhoneMachine).get()),
+  }, From.owner), "approving the exact contact change")
 }
 
 /** The contact as the request would leave it: `before` with the change applied. */
@@ -234,7 +289,7 @@ effect function searched(ticket: number): Event!!(Telephony | Requested | Agent.
   if ((state.ask === "ChangeContact" || state.ask === "DeleteContact") && candidates.length > 0 && reviewed.size === 0) return failed
   const found = (state.ask === "ChangeContact" || state.ask === "DeleteContact" ? candidates.filter((one) => reviewed.has(one.id)) : candidates).map((one) => {
     const document = reviewed.get(one.id)
-    return document === undefined ? one : { ...one, name: document.displayName, phones: document.phoneNumbers.map(({ number }) => number), emails: document.emailAddresses.map(({ address }) => address) }
+    return document === undefined ? one : withDetails(one, document)
   })
   const more = all.length > Agent.maxMatches || pages.some((page) => page.next !== null && page.next !== undefined)
   const added = operation.type === "contact_update" ? [...(operation.set?.phoneNumbers ?? []), ...(operation.add?.phoneNumbers ?? [])] : []
@@ -308,7 +363,10 @@ effect function acted(id: number, ask: Ask, number: string, text: string, contac
     }
     const shown = held.matches.find((one) => one.id === contact)
     const card = held.reviewed.get(contact)
-    if (shown === undefined || card === undefined) return refused
+    if (shown === undefined || card === undefined || !(try approvalCurrent(held))) return refused
+    const current = try (try Agent.Machine).get()
+    if (current.request !== held.request || !Agent.canActed(current, id, "Device") || current.contact !== contact ||
+      (try store.get()) !== held || !clear(try (try PhoneMachine).get())) return refused
     if (ask === "DeleteContact") {
       const outcome = try removeContact(card)
       if (outcome !== "refused") try contactsChanged()
@@ -359,15 +417,7 @@ const watchedBook = started(effect {
   try Stream.runForEach(signals, effect () => {
     const current = try agent.get()
     if (current.stage !== "Shown" || current.contact === "" || !Agent.canChanged(current, "Device")) return
-    const held = try store.get()
-    const base = held.reviewed.get(current.contact)
-    if (base === undefined) return
-    const latest = readAddressBook("recheck reviewed contact", (c) => c.get(base.id, "ExplicitRead")) catch () => undefined
-    if (latest !== undefined && latest.version === base.version) return
-    const now = try agent.get()
-    if (now.stage === "Shown" && now.contact === current.contact && Agent.canChanged(now, "Device")) {
-      try contained(agent.send({ type: "changed" }, From.device), "marking the shown contact changed")
-    }
+    try recheckContactReview(current, try store.get())
   })
 }, "watching reviewed contacts for changes")
 

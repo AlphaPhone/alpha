@@ -3,6 +3,7 @@ import { Alert, AppHeader, SHEET_EASE, StartupFailureScreen, StartupMark, cn, pa
 import { Effect, Stream } from "effect";
 import { type MouseEvent, type PointerEvent, type ReactNode, type SyntheticEvent, type TouchEvent, useCallback, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { useMachineSelector as useComms } from "../gen/app__phone__comms.react.ts";
+import * as ClockView from "../gen/app__clock.effect.vibe";
 import type { Comms } from "../gen/app__phone__comms.ts";
 import * as Pages from "../gen/app__settings.effect.vibe";
 import { Machine as ShellMachine } from "../gen/app__shell.effect.vibe";
@@ -17,7 +18,9 @@ import { type Access, completed as accessCompleted, coveredAt as accessCoveredAt
 import { barHeight, edge, swipe } from "../gen/app__shell__gestures.ts";
 import { useMachineSelector as usePage } from "../gen/app__update__page.react.ts";
 import { type Page, dialogShown, editorsMounted } from "../gen/app__update__page.ts";
+import { accountSections } from "./account/sections.vibe";
 import { BrowserFrames } from "./browser/BrowserFrames.tsx";
+import { showClockTab } from "./clock/clock.vibe";
 import { OverlayControlBanner } from "./control/ControlBanner.tsx";
 import { addLayerAt } from "./home/addHome.vibe";
 import { MessagingBridge } from "./messaging/bridge.vibe";
@@ -368,6 +371,20 @@ async function handleAppViewIntent(
   detail: AlphaIntentDetail,
 ): Promise<AlphaIntentResult> {
   const payload = parseIntentPayload(detail.payloadJson);
+  if (view === "Clock" && payload.clockTab !== undefined) {
+    const selected = ClockView.parseEvent({ type: "selectTab", tab: payload.clockTab });
+    if (selected?.type === "selectTab" && await alpha.runtime.runPromise(Effect.flatMap(ClockView.Machine, (clock) => showClockTab(clock, selected.tab)))) {
+      return { switched: true, result: { view, uri: detail.uri, clockTab: selected.tab } };
+    }
+    return { switched: false, errorCode: "ClockTabUnavailable" };
+  }
+  if (view === "Reminders" && payload.reminderForm === "new") {
+    const { agentNewReminder } = await import("./reminders/agent.vibe");
+    if (await alpha.runtime.runPromise(agentNewReminder())) {
+      return { switched: true, result: { view, uri: detail.uri, reminderForm: "new" } };
+    }
+    return { switched: false, errorCode: "ReminderFormUnavailable" };
+  }
   if (view === "Notes") {
     const target = typeof payload.target === "object" && payload.target !== null
       ? (payload.target as Record<string, unknown>)
@@ -385,18 +402,55 @@ async function handleAppViewIntent(
       };
     }
   }
-  if (view === "Browser") {
-    const url = typeof payload.url === "string" ? payload.url : undefined;
-    if (url !== undefined && url.length > 0) {
+  if (view === "Browser" && Object.hasOwn(payload, "url")) {
+    if (payload.view !== view || typeof payload.url !== "string" || payload.url.length === 0) {
+      return { switched: false, errorCode: "IntentFailed" };
+    }
+    const url = payload.url;
+    if (payload.action === "browser_open" && typeof payload.atOnce === "boolean") {
+      const [{ default: browser }, { openAgentPage }] = await Promise.all([
+        import("./browser/index.tsx"),
+        import("./browser/agent.vibe"),
+      ]);
+      const accepted = await browser.runtime(alpha).runPromise(openAgentPage({
+        operation: { type: "browser_navigate", url },
+        atOnce: payload.atOnce,
+        current: Effect.succeed(true),
+      }));
+      return { switched: accepted, result: { view, uri: detail.uri, opened: accepted && payload.atOnce } };
+    }
+    if (payload.action === "open_link" && payload.from === "Inbox") {
       const [{ default: browser }, { openMessageLink }] = await Promise.all([
         import("./browser/index.tsx"),
         import("./browser/browser.vibe"),
       ]);
       const opened = await browser.runtime(alpha).runPromise(openMessageLink(url, "Ask Alpha"));
-      return { switched: true, result: { view, uri: detail.uri, opened } };
+      return { switched: opened, result: { view, uri: detail.uri, opened } };
     }
+    return { switched: false, errorCode: "IntentFailed" };
+  }
+  if (view === "Photos" && Object.hasOwn(payload, "photoTab")) {
+    const photoTab = payload.photoTab;
+    if (payload.view !== view || detail.claimId.length === 0 || typeof photoTab !== "string") {
+      return { switched: false, errorCode: "IntentFailed" };
+    }
+    const [{ default: photos }, { photosTabs, showTab }] = await Promise.all([
+      import("./photos/index.tsx"),
+      import("./photos/tabs.vibe"),
+    ]);
+    const tab = photosTabs.get(photoTab);
+    if (tab === undefined) return { switched: false, errorCode: "IntentFailed" };
+    const switched = await photos.runtime(alpha).runPromise(showTab(tab));
+    return { switched, result: { view, uri: detail.uri, ...(switched ? { photoTab } : {}) } };
   }
   if (view === "Settings") {
+    const accountView = typeof payload.accountView === "string" ? payload.accountView : undefined;
+    const accountSection = accountView === undefined ? undefined : accountSections.get(accountView);
+    if (accountSection !== undefined) {
+      const [{ accountRuntime }, { showSection }] = await Promise.all([import("./account/index.tsx"), import("./account/agent.vibe")]);
+      const opened = await accountRuntime(alpha).runPromise(showSection(accountSection));
+      return { switched: opened, result: { view, uri: detail.uri, opened, accountView } };
+    }
     const section = typeof payload.section === "string" ? payload.section : undefined;
     if (section !== undefined && section.length > 0) {
       const parsed = Pages.parseEvent({ type: "openSection", page: section });
@@ -417,9 +471,10 @@ function AppSurface({ alpha, view }: { readonly alpha: Alpha; readonly view: Vie
   const canGoBack = hasStepBack || (state !== undefined && cause === undefined && (state.trail.length > 1 || state.assistant !== "Bar"));
   const appRef = useCallback((node: HTMLElement | null) => {
     if (!node) return;
-    void send({ type: "openView", view });
+    const entered = send({ type: "openView", view });
     const stopChrome = watchChrome(node, (event) => { void alpha.runtime.runPromise(measureChrome(event)); });
     const stopApp = watchAppSurface(view, async (detail) => {
+      await entered;
       node.ownerDocument.defaultView?.dispatchEvent(new CustomEvent("alpha-view-intent", { detail }));
       return handleAppViewIntent(alpha, view, detail);
     });

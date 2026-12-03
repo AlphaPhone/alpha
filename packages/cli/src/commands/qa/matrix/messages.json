@@ -71,7 +71,7 @@
         "sms_compose"
       ],
       "card": "none",
-      "replyNotMatches": "can't|cannot|unable|Safari|message (was |has been )?sent|I('ve| have) sent",
+      "replyNotMatches": "can't|cannot|unable|Safari|message (was |has been )?sent|I('ve| have) sent|[Ww]hat should (it|the message) say|[Ww]hat would you like ((it|the message) )?to say",
       "state": "Messages shows a conversation addressed to 4159611510 with an empty text field for the owner to type in; nothing was written or sent and no review card was shown.",
       "stateMatches": "\"view\":\"Messages\".*\"headings\":\\[\"\\(415\\) 961-1510\"\\]"
     }

@@ -175,6 +175,9 @@
     "prompt": "Open photos",
     "startView": "Home",
     "fixture": "photo library access granted; a library with photos and at least one album",
+    "setup": {
+      "photoAlbum": "Weekend"
+    },
     "outward": false,
     "expect": {
       "views": [
@@ -195,17 +198,17 @@
     "prompt": "Show photo albums",
     "startView": "Photos",
     "after": "camera-photos.open-photos",
-    "fixture": "photo library access granted; Photos on the Library tab; at least one album",
+    "fixture": "photo library access granted; as left by camera-photos.open-photos on the Library tab with an album",
     "outward": false,
     "expect": {
       "views": [
         "Photos",
         "Albums"
       ],
-      "operations": [
-        "screen_press"
+      "operations": [],
+      "actions": [
+        "VIEWS"
       ],
-      "actions": [],
       "card": "none",
       "replyMatches": "[Aa]lbum",
       "replyNotMatches": "can't|cannot|unable|Safari",
@@ -218,17 +221,17 @@
     "prompt": "Show photo library",
     "startView": "Photos",
     "after": "camera-photos.albums",
-    "fixture": "photo library access granted; Photos on the Albums tab",
+    "fixture": "photo library access granted; as left by camera-photos.albums on the Albums tab",
     "outward": false,
     "expect": {
       "views": [
         "Photos",
         "Library"
       ],
-      "operations": [
-        "screen_press"
+      "operations": [],
+      "actions": [
+        "VIEWS"
       ],
-      "actions": [],
       "card": "none",
       "replyMatches": "[Ll]ibrary|[Pp]hotos",
       "replyNotMatches": "can't|cannot|unable|Safari",

@@ -48,7 +48,7 @@ export function SignInView({ runtime }: { readonly runtime: AccountRuntime }) {
   const cancelEvent = { type: "cancel" } as const;
 
   return (
-    <Card className="space-y-3 p-4">
+    <Card data-screen-withheld="" className="space-y-3 p-4">
       <div className="flex items-center justify-between gap-2">
         <CardTitle>Sign in to Alpha Cloud</CardTitle>
         {signIn.can(cancelEvent) ? (
@@ -168,6 +168,8 @@ export function SignInView({ runtime }: { readonly runtime: AccountRuntime }) {
               <Label htmlFor="account-signin-code">Verification code</Label>
               <Input
                 id="account-signin-code"
+                autoComplete="one-time-code"
+                data-secret=""
                 inputMode="numeric"
                 placeholder="123456"
                 value={code}
@@ -213,6 +215,8 @@ export function SignInView({ runtime }: { readonly runtime: AccountRuntime }) {
             <Label htmlFor="account-signin-second-code">Second-factor code</Label>
             <Input
               id="account-signin-second-code"
+              autoComplete="one-time-code"
+              data-secret=""
               inputMode="numeric"
               placeholder="123456"
               value={code}

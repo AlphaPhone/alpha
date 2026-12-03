@@ -17,7 +17,8 @@ function todayAt(now: number, hour: number, minutes = 0): number {
  * The fake phone a QA case starts on: an Alpha image whose clock is the real one, holding the reference people, calls,
  * voicemail and conversations (`developTelephony`) with the owner's own contact "Shaw Walters" among them, a
  * conversation with Shaw from today, a call with Shaw earlier today and one missed, the phone's own calendar granted
- * with a "test event" at 5 PM today, and its photos, files and location granted. Nothing here calls, texts or writes
+ * with a "test event" at 5 PM today, its photos, files and location granted, and a precise fix in Washington, DC, where
+ * the lever's cloud seeds its Maps places (`qaMaps` of `@repo/eliza-harness`). Nothing here calls, texts or writes
  * anything outside the run.
  */
 export function seededWorld(): Scene {
@@ -48,6 +49,7 @@ export function seededWorld(): Scene {
   ];
   world.photos.access = { scope: "full", images: "full", videos: "full" };
   world.files.drawsPages = true;
+  world.maps.here = { latitude: 38.9072, longitude: -77.0369, accuracy: 8 };
   world.files.now = now;
   world.files.stored.forEach((one, at) => { one.modified = now - at * 26 * 3_600_000; });
   return world;
@@ -60,12 +62,19 @@ const record = (value: unknown): Record<string, unknown> => (typeof value === "o
 const list = (value: unknown): Record<string, unknown>[] => (Array.isArray(value) ? value.map(record) : []);
 const words = (value: unknown) => (typeof value === "string" ? value : "");
 
-/** A time a case's setup names: `"17:30"` on the day `day` days from today, or a number of minutes ago. */
+/** A time a case's setup names: a clock time on a relative day or upcoming `MM-DD`, or a number of minutes ago. */
 function timeOf(now: number, at: unknown, day: unknown): number {
   if (typeof at === "number") return now - at * minute;
   const found = /^(\d{1,2}):(\d{2})$/.exec(words(at));
-  const base = todayAt(now, found === null ? 12 : Number(found[1]), found === null ? 0 : Number(found[2]));
-  return base + (typeof day === "number" ? day : 0) * 24 * 60 * minute;
+  const base = new Date(todayAt(now, found === null ? 12 : Number(found[1]), found === null ? 0 : Number(found[2])));
+  const named = /^(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/.exec(words(day));
+  if (named !== null) {
+    const month = Number(named[1]) - 1;
+    const date = Number(named[2]);
+    const elapsed = month < base.getMonth() || (month === base.getMonth() && date < base.getDate());
+    return base.setFullYear(base.getFullYear() + Number(elapsed), month, date);
+  }
+  return base.setDate(base.getDate() + (typeof day === "number" ? day : 0));
 }
 
 const isoDay = (at: number) => {
@@ -76,17 +85,36 @@ const isoDay = (at: number) => {
 /** The one owner the lever's cloud signs in (`packages/eliza-harness/src/qa.ts`). */
 const owner = "owner@alpha.test";
 
+/** The Browser conversation's empty session and the public documents its native tab host will load. */
+function seedBrowser(world: Scene) {
+  const wikipedia = "https://wikipedia.com/";
+  const felines = "https://en.wikipedia.org/wiki/Felines";
+  const google = {
+    title: "Google",
+    markup: '<main><h1>Google</h1><form role="search"><input type="search" aria-label="Search"><button>Google Search</button><button>I’m Feeling Lucky</button></form><a href="https://images.google.com/">Images</a></main>',
+  };
+  world.browser.saved = { history: [], tabs: [], cur: "" };
+  world.browser.pages = new Map([
+    [wikipedia, { title: "Wikipedia", markup: '<main><h1>Wikipedia</h1><form role="search"><input type="search" name="search" aria-label="Search Wikipedia"><button>Search</button></form></main>' }],
+    [felines, { title: "Feline - Wikipedia", markup: "<main><h1>Feline</h1><h2>Zoology</h2><p>Felidae is the cat family. Its subfamily Felinae includes domestic cats and many smaller wild cats. Pantherinae includes large cats such as lions and tigers.</p></main>" }],
+    ["https://google.com/", google],
+    ["https://www.google.com/", google],
+  ]);
+  world.browser.siteSearch = (url, query) => url === wikipedia && query.toLowerCase() === "felines" ? felines : undefined;
+}
+
 /** The keys of a case's `setup` the lever seeds; any other key is reported as not set up. */
-export const setupKeys = ["contacts", "calls", "onlyCalls", "texts", "events", "onlyEvents", "alarms", "reminders", "camera", "phoneStatus"] as const;
+export const setupKeys = ["contacts", "calls", "onlyCalls", "texts", "events", "onlyEvents", "alarms", "reminders", "camera", "browser", "photoAlbum", "phoneStatus"] as const;
 
 /**
  * Seed what a case's `setup` asks for, on the fake phone and in the agent's own stores, before the page opens:
  * `contacts` (`name`, `number`, `email`), `calls` (`name` or `number`, `type`, `at`, `seconds`; `onlyCalls` empties the
  * log first), `texts` (`name` or `number`, `mine`, `body`, `at`), `events` (`title`, `at`, `minutes`, `day`;
  * `onlyEvents` empties the phone's calendar first), `alarms` (`hour`, `minute`, `label`, `daysMask`), `reminders`
- * (`title`, `at`, `day`), `camera` (the fields of the fake camera to set) and `phoneStatus` (`battery` with `percent`
- * and `charging`, `volumes` with `stream` and `current`). A time is `"HH:MM"` today, `day` days
- * on, or a number of minutes ago. It answers what it could not seed.
+ * (`title`, `at`, `day`), `camera` (the fields of the fake camera to set), `browser` (`"wikipedia-google"` for the
+ * Browser conversation), `photoAlbum` (an album containing the first fixture photo) and `phoneStatus` (`battery` with `percent`
+ * and `charging`, `volumes` with `stream` and `current`). A time is `"HH:MM"` today, on the
+ * relative day or upcoming `MM-DD` named by `day`, or a number of minutes ago. It answers what it could not seed.
  */
 export async function seed(world: Scene, agentSays: AgentSays, setup: Readonly<Record<string, unknown>>): Promise<string[]> {
   const now = Date.now();
@@ -94,11 +122,20 @@ export async function seed(world: Scene, agentSays: AgentSays, setup: Readonly<R
   const numberOf = (entry: Record<string, unknown>) => words(entry.number) || world.telephony.people.find((one) => one.displayName === words(entry.name))?.phoneNumbers[0]?.number || "";
   for (const entry of list(setup.contacts)) {
     const name = words(entry.name);
+    const number = words(entry.number);
+    const email = words(entry.email);
+    const emailAddresses = email === "" ? [] : [{ address: email, type: "home" }];
+    const known = number === "" ? undefined : world.telephony.people.find((one) =>
+      one.displayName === name && one.phoneNumbers.some((phone) => phone.number === number));
+    if (known !== undefined) {
+      if (typeof entry.email === "string") known.emailAddresses = emailAddresses;
+      continue;
+    }
     const [givenName = "", ...rest] = name.split(" ");
     world.telephony.people.push({
       id: String(100 + world.telephony.people.length), displayName: name, givenName, familyName: rest.join(" "),
-      phoneNumbers: words(entry.number) === "" ? [] : [{ number: words(entry.number), type: "mobile" }],
-      emailAddresses: words(entry.email) === "" ? [] : [{ address: words(entry.email), type: "home" }], notes: "", starred: false, revision: 1,
+      phoneNumbers: number === "" ? [] : [{ number, type: "mobile" }],
+      emailAddresses, notes: "", starred: false, revision: 1,
     });
   }
   if (setup.onlyCalls === true) world.telephony.calls = [];
@@ -118,6 +155,14 @@ export async function seed(world: Scene, agentSays: AgentSays, setup: Readonly<R
     world.calendar.phoneEvents.push({ id: String(700 + index), calendarId: "local", title: words(entry.title), begin, end: begin + (typeof entry.minutes === "number" ? entry.minutes : 60) * minute, allDay: false, recurring: false });
   }
   Object.assign(world.camera, record(setup.camera));
+  if (setup.browser === "wikipedia-google") seedBrowser(world);
+  else if (setup.browser !== undefined) unmet.push("setup.browser must name the wikipedia-google fixture");
+  if (setup.photoAlbum !== undefined) {
+    const name = words(setup.photoAlbum).trim();
+    const memberIds = world.photos.rows.slice(0, 1).map(({ id }) => id);
+    if (name === "") unmet.push("setup.photoAlbum must name the album to create");
+    else world.photos.albums.push({ id: "qa-album", name, memberIds, count: memberIds.length, revision: "1" });
+  }
   const status = record(setup.phoneStatus);
   const battery = record(status.battery);
   if (typeof battery.percent === "number") world.settings.facts = { ...world.settings.facts, batteryPercent: battery.percent, ...(typeof battery.charging === "boolean" ? { charging: battery.charging } : {}) };
@@ -147,6 +192,8 @@ const met = [
   /^no (alarms|timers|reminders|workflows|scheduled prompts)$/i, /^stopwatch reset to zero$/i, /^signed[- ]in( owner| to Alpha Cloud)$/i, /^no contact (named Test User|holds 4159611510)$/i,
   /^Notes holds no (note and no folder|folder)$/i, /^an open conversation$/i, /^no draft open/i, /^(Telegram|Slack) signed out$/i, /signed out: either way the view opens$/i,
   /^no Gmail account connected$/i, /^the agent's scheduled task 'Morning check-in'/i, /^Location for Alpha on/i,
+  /^Cloud Maps funded for the account/i, /^a places search for (coffee shops|starbucks) near it answers/i, /^the reverse lookup there answers an address in Washington, DC$/i,
+  /^the nearest Starbucks is found and a route to it answers$/i,
 ];
 
 /** A clause a case carries over from the case it follows, in the same conversation. */
@@ -155,13 +202,16 @@ const carried = [/^as left by /i, /^the same /i, /of the case before/i];
 /**
  * What of a case's `fixture`, clause by clause, the lever did not set up: every clause but those the seeded phone
  * already meets, those a case it follows left behind, and the time of day it asks for, which is checked against the
- * real clock. `skip` says the clock does not allow the case now.
+ * real clock. `skip` says the local run cannot meet a required clock or billing condition.
  */
 export function unmetOf(fixture: string, follows: boolean, setup: Readonly<Record<string, unknown>>): { readonly unmet: string[]; readonly skip?: string } {
   const unmet: string[] = [];
   let skip: string | undefined;
   const seeded = Object.keys(setup).length > 0;
   for (const clause of fixture.split(";").map((one) => one.trim()).filter((one) => one !== "")) {
+    if (/^the owner's account on the free plan with zero credit balance$/i.test(clause)) {
+      return { unmet, skip: "the local QA account holds credits for inference, while this case requires a free plan with zero credits" };
+    }
     const timed = /local time is (before|after) (\d{1,2}):(\d{2}) ?([AP]M)/i.exec(clause);
     if (timed !== null) {
       const hour = (Number(timed[2]) % 12) + (timed[4]?.toUpperCase() === "PM" ? 12 : 0);

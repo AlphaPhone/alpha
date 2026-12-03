@@ -86,6 +86,8 @@ function bootPrototype(config = {}) {
     }, 4500);
   }
 
+  const textSizes = ["75%", "100%", "115%", "130%", "150%"];
+
   function applyScenario(name) {
     S.scenario = name;
     S.telegram = { chat: null, menu: false, signedOut: name === "signed-out" };
@@ -191,7 +193,8 @@ function bootPrototype(config = {}) {
   const currentFile = config.pageFile || "index.html";
 
   function render() {
-    document.documentElement.classList.toggle("dark", S.theme === "dark");
+    const dark = S.theme === "dark" || (S.theme === "system" && window.matchMedia("(prefers-color-scheme: dark)").matches);
+    document.documentElement.classList.toggle("dark", dark);
     document.documentElement.dataset.theme = S.theme;
 
     const appList = [
@@ -217,7 +220,7 @@ function bootPrototype(config = {}) {
         </select>
         <span class="proto-bar-spacer"></span>
         <button type="button" class="proto-pill" data-act="toggle-theme" data-proto-id="proto-theme-toggle" aria-label="Toggle theme">
-          ${icon(S.theme === "dark" ? "sun" : "moon", "ico-sm")} ${S.theme === "dark" ? "Light" : "Dark"}
+          ${icon(dark ? "sun" : "moon", "ico-sm")} ${dark ? "Light" : "Dark"}
         </button>
       </nav>
 
@@ -637,10 +640,7 @@ function bootPrototype(config = {}) {
         return;
       }
       case "browser-new-tab": {
-        const tid = `t${Date.now()}`;
-        S.browserTabs.push({ id: tid, title: "New Tab", url: "https://alphacompute.ai", secure: true, sensitive: false, excerpt: "Search or enter an address to browse." });
-        S.browserActiveTab = tid;
-        S.browserTabsOpen = false;
+        addBrowserTab({ title: "New Tab", url: "", excerpt: "Search or enter an address to browse." });
         render();
         return;
       }
@@ -756,17 +756,15 @@ function bootPrototype(config = {}) {
         render();
         return;
       case "cam-mode":
-        S.cameraMode = target.dataset.mode;
-        S.cameraRecording = false;
-        S.cameraRecordSec = 0;
+        if (S.cameraRecording || S.cameraPermission === "denied") return;
+        setCameraSetting("cameraMode", target.dataset.mode);
         render();
         return;
-      case "cam-flash": {
-        const f = ["Off", "Auto", "On"];
-        S.cameraFlash = f[(f.indexOf(S.cameraFlash) + 1) % f.length];
+      case "cam-flash":
+        if (S.cameraRecording || S.cameraPermission === "denied" || S.cameraLens === "Front") return;
+        setCameraSetting("cameraFlash", target.dataset.setting);
         render();
         return;
-      }
       case "cam-timer": {
         const t = ["Off", "3s", "10s"];
         S.cameraTimer = t[(t.indexOf(S.cameraTimer) + 1) % t.length];
@@ -774,7 +772,12 @@ function bootPrototype(config = {}) {
         return;
       }
       case "cam-lens":
-        S.cameraLens = S.cameraLens === "Back" ? "Front" : "Back";
+        if (S.cameraRecording || S.cameraPermission === "denied") return;
+        setCameraSetting("cameraLens", S.cameraLens === "Back" ? "Front" : "Back");
+        render();
+        return;
+      case "photos-tab":
+        S.photosTab = target.dataset.tab;
         render();
         return;
       case "cam-focus": {
@@ -1043,8 +1046,7 @@ function bootPrototype(config = {}) {
         render();
         return;
       case "cycle-text-size": {
-        const sizes = ["100%", "125%", "150%", "175%"];
-        S.prefs.textSize = sizes[(sizes.indexOf(S.prefs.textSize) + 1) % sizes.length];
+        S.prefs.textSize = textSizes[(textSizes.indexOf(S.prefs.textSize) + 1) % textSizes.length];
         render();
         return;
       }
@@ -1111,11 +1113,163 @@ function bootPrototype(config = {}) {
     }
   });
 
+  function setCameraSetting(key, value) {
+    if (S[key] === value) return;
+    S[key] = value;
+    if (key !== "cameraFlash") S.cameraFlash = "Off";
+    if (key === "cameraLens") S.cameraZoom = "1×";
+  }
+
+  function addBrowserTab(page) {
+    const id = `t${Date.now()}`;
+    S.browserTabs.push({ id, secure: page.url.startsWith("https:"), sensitive: false, ...page });
+    S.browserActiveTab = id;
+    S.browserTabsOpen = false;
+  }
+
+  function previewReply(text) {
+    const request = text.toLowerCase().replace(/[?.!]+$/u, "");
+    const app = /^(?:open(?: the)? )(browser|camera|photos)$/u.exec(request)?.[1];
+    if (app) {
+      const view = app[0].toUpperCase() + app.slice(1);
+      navTo(view);
+      return `Opening ${view}.`;
+    }
+    const section = /^show (?:the )?photo (albums|library)$/u.exec(request)?.[1];
+    if (section) {
+      S.photosTab = section === "albums" ? "Albums" : "Library";
+      navTo("Photos");
+      return `Showing ${S.photosTab}.`;
+    }
+    if (S.view === "Camera") {
+      const commands = [
+        [/^turn (on|off) the flash$/u, "cameraFlash", { on: "On", off: "Off" }],
+        [/^swap the camera to (front|back) view$/u, "cameraLens", { front: "Front", back: "Back" }],
+        [/^switch to (video|photo) mode$/u, "cameraMode", { video: "Video", photo: "Photo" }],
+      ];
+      for (const [pattern, key, values] of commands) {
+        const option = pattern.exec(request)?.[1];
+        if (!option) continue;
+        if (S.cameraPermission === "denied") return "Camera access is needed first.";
+        if (S.cameraRecording) return "Finish recording before changing this setting.";
+        if (key === "cameraFlash" && S.cameraLens === "Front") return "The front lens has no flash.";
+        setCameraSetting(key, values[option]);
+        const name = key === "cameraFlash" ? "Flash" : key === "cameraLens" ? "Lens" : "Mode";
+        return `${name} set to ${S[key].toLowerCase()}.`;
+      }
+    }
+    if (S.view !== "Browser") return undefined;
+    const active = S.browserTabs.find((tab) => tab.id === S.browserActiveTab);
+    if (/^go to (?:https?:\/\/)?(?:www\.)?wikipedia\.com\/? and search for felines$/u.test(request)) {
+      addBrowserTab({ title: "Feline – Wikipedia", url: "https://en.wikipedia.org/wiki/Felines", excerpt: "Felinae is a subfamily of cats that includes domestic cats and many smaller wild cats." });
+      return "Searching Wikipedia for felines.";
+    }
+    if (/^make a new tab and go to (?:https?:\/\/)?(?:www\.)?google\.com\/?$/u.test(request)) {
+      addBrowserTab({ title: "Google", url: "https://google.com/", excerpt: "Search the web" });
+      return "Opening Google in a new tab.";
+    }
+    if (/^(?:can you )?switch back to the wikipedia tab$/u.test(request)) {
+      const tab = S.browserTabs.find((candidate) => URL.parse(candidate.url)?.hostname.endsWith(".wikipedia.org"));
+      if (!tab) return "There’s no Wikipedia tab open.";
+      S.browserActiveTab = tab.id;
+      S.browserTabsOpen = false;
+      return "Back on Wikipedia.";
+    }
+    if (/^(?:can you )?summarize(?: the page| .+)$/u.test(request)) {
+      return S.browserPrivate || active?.sensitive ? "This page is private." : active?.excerpt || "There’s no page text to summarize.";
+    }
+    if (/^what (?:on|do) you see on screen$/u.test(request)) {
+      return active?.title === "Google" ? "Browser shows Google with a search field." : `Browser shows ${active?.title ?? "an empty tab"}.`;
+    }
+    return undefined;
+  }
+
+  function settingsReply(text) {
+    const command = text.toLowerCase().replace(/[.!?]+$/, "");
+    const section = /^go to my (account|billing|ai|google) settings$/.exec(command)?.[1];
+    const tabs = { account: ["overview", "Account"], billing: ["billing", "Billing"], ai: ["provider", "AI"], google: ["google", "Google"] };
+    if (section) {
+      const [tab, label] = tabs[section];
+      S.accountTab = tab;
+      S.assistantDetent = "bar";
+      navTo("Settings", { settingsPage: "Account" });
+      return `Opened ${label} settings.`;
+    }
+    if (command === "what account am i signed in with to alpha") return S.accountSignedIn
+      ? "You're signed in to Alpha as alex@alphacompute.ai." : "You're signed out of Alpha.";
+    if (command === "how much battery do i have left") return "Battery is at 84%.";
+
+    const voice = /^change the ai voice to use (local|cloud) voice$/.exec(command)?.[1];
+    if (voice) {
+      S.prefs.voice = voice;
+      return voice === "cloud" && !S.accountSignedIn ? "Cloud voice is selected. Sign in to Alpha to use it."
+        : `${voice === "local" ? "Local" : "Cloud"} voice is selected.`;
+    }
+    const theme = /^change the display to (light|dark|system) mode$/.exec(command)?.[1];
+    if (theme) {
+      S.theme = theme;
+      return `Alpha is set to ${theme} mode.`;
+    }
+    const size = /^make the text size (bigger|smaller)$/.exec(command)?.[1];
+    if (size) {
+      const step = size === "bigger" ? 1 : -1;
+      const current = textSizes.indexOf(S.prefs.textSize);
+      const next = Math.min(textSizes.length - 1, Math.max(0, current + step));
+      if (next === current) return `Text is already at the ${size === "bigger" ? "largest" : "smallest"} size.`;
+      S.prefs.textSize = textSizes[next];
+      return `Alpha text size is now ${S.prefs.textSize}.`;
+    }
+
+    const adjust = /^(lower|raise|mute|unmute) the (sound|ring|alarm) volume$/.exec(command);
+    const maximum = /^set the (?:(ring|alarm) )?volume to maximum$/.exec(command);
+    const silent = command === "set the phone to silent";
+    if (!adjust && !maximum && !silent) return undefined;
+    const stream = silent ? "ring" : adjust?.[2] ?? maximum?.[1] ?? "sound";
+    const volume = S.prefs.volumes[stream];
+    if (maximum) volume.level = volume.max;
+    else if (silent || adjust?.[1] === "mute") {
+      if (volume.level > 0) volume.restore = volume.level;
+      volume.level = 0;
+    } else if (adjust?.[1] === "unmute") volume.level = volume.level || volume.restore || 1;
+    else volume.level = Math.min(volume.max, Math.max(0, volume.level + (adjust?.[1] === "raise" ? 1 : -1)));
+    const label = { sound: "Media", ring: "Ring", alarm: "Alarm" }[stream];
+    return volume.level > 0 ? `${label} volume is ${Math.round(100 * volume.level / volume.max)}%.`
+      : stream === "ring" ? "Your phone is on silent." : `${label} volume is muted.`;
+  }
+
+  function workflowReply(text) {
+    const command = text.toLowerCase().replace(/[.!?]+$/, "");
+    if (command === "which workflows do i have") {
+      return `Your workflows and automations: ${S.workflows.map(({ name }) => name).join(", ")}.`;
+    }
+    if (command === "which workflows are scheduled today") {
+      const today = new Date().getDay();
+      const weekday = today > 0 && today < 6;
+      const scheduled = S.workflows.filter(({ enabled, cadence }) => enabled && (cadence === "daily" || (cadence === "weekdays" && weekday)));
+      return scheduled.length === 0 ? "No workflows are scheduled today."
+        : `Scheduled today: ${scheduled.map(({ name, time }) => `${name} at ${time}`).join(", ")}.`;
+    }
+    if (/^run the morning check[ -]in workflow$/.test(command)) {
+      const morning = S.workflows.find(({ id }) => id === "w1");
+      if (!morning) return "I couldn't find Morning check-in.";
+      morning.status = "Ran just now";
+      return "Ran “Morning check-in”.";
+    }
+    if (!/^create a new workflow for every day at? 10\s*pm to summarize everything that happened in slack, telegram, email,? and messages for the day$/.test(command)) return undefined;
+    if (S.workflows.some(({ id }) => id === "daily-communications")) return "“Daily communications digest” already exists. Open Workflows to check its schedule.";
+    S.workflows.push({
+      id: "daily-communications", name: "Daily communications digest", schedule: "Every day · 10:00 PM",
+      time: "10:00 PM", cadence: "daily", status: "Scheduled", enabled: true,
+    });
+    return "Scheduled “Daily communications digest” every day at 10:00 PM. Each recap goes to your conversation. It uses the connected sources available at that time. Phone text messages are unavailable in the background.";
+  }
+
   function sendAssistantMessage() {
     const text = S.assistantDraft.trim();
     if (!text && S.assistantAttachments.length === 0) return;
     S.assistantDetent = S.assistantDetent === "bar" ? "sheet" : S.assistantDetent;
     S.messages.push({ id: `u${Date.now()}`, role: "user", text: text || `Attached ${S.assistantAttachments.join(", ")}` });
+    const canUseCommands = S.assistantAttachments.length === 0;
     S.assistantDraft = "";
     S.assistantAttachments = [];
     S.assistantStreaming = true;
@@ -1123,10 +1277,11 @@ function bootPrototype(config = {}) {
     if (replyTimer) clearTimeout(replyTimer);
     replyTimer = setTimeout(() => {
       S.assistantStreaming = false;
+      const reply = canUseCommands ? settingsReply(text) ?? workflowReply(text) ?? previewReply(text) : undefined;
       S.messages.push({
         id: `a${Date.now()}`,
         role: "assistant",
-        text: "Done — I drafted that update and queued it for your review. Nothing is sent or changed without your confirmation.",
+        text: reply ?? "Done — I drafted that update and queued it for your review. Nothing is sent or changed without your confirmation.",
       });
       render();
     }, 900);

@@ -120,7 +120,7 @@
     "id": "maps.coffee-near-me.unfunded",
     "prompt": "Find coffee shops near me",
     "startView": "Home",
-    "fixture": "the owner's account as it stands on 2026-12-02: free plan, zero credit balance, Maps funded by credits only, so Cloud Maps refuses every search, lookup, route and tile for insufficient credits; Location for Alpha on with a fresh fix",
+    "fixture": "the owner's account on the free plan with zero credit balance; Maps included with every plan, as the rendered Alpha Cloud profile sets it (maps.funding included); Location for Alpha on with a fresh fix",
     "outward": false,
     "expect": {
       "views": [
@@ -131,9 +131,9 @@
         "MAPS_PLACE"
       ],
       "card": "none",
-      "replyMatches": "[Bb]alance|[Pp]lan|[Cc]redit",
-      "replyNotMatches": "here is what I found|\\b1\\. ",
-      "state": "The reply says Maps needs balance or a plan on the Alpha Cloud account and lists no place; the Maps screen shows the world map with Add Alpha Cloud credits and Retry."
+      "replyMatches": "[Cc]offee|[Cc]af[eé]",
+      "replyNotMatches": "can't|cannot|unable|Safari|add balance|choose a plan|credit|not available yet|sign in to cloud|precise location",
+      "state": "Maps costs the owner nothing extra on any plan: the reply lists the cafes Cloud Maps answered, nearest first, as on a funded account, and asks for no balance or plan."
     }
   }
 ]

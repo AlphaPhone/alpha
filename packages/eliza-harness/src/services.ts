@@ -10,12 +10,13 @@ import { pipeline } from "node:stream";
 import { Effect, Schema } from "effect";
 import { prepared } from "./checkout.ts";
 import { builtPack } from "./pack.ts";
+import { googleMapsFake, type MapsSeed } from "./providers/google-maps.ts";
 
 /** What the model answers next: the pieces of a reply, or one piece and then nothing until the caller gives up. */
 export type Reply =
   | { readonly kind: "text"; readonly parts: readonly string[] }
   | { readonly kind: "stall"; readonly first: string }
-  | { readonly kind: "tool"; readonly name: string; readonly input: unknown };
+  | { readonly kind: "tool"; readonly name: string; readonly input: unknown; readonly descriptionIncludes?: string };
 
 /** The key a signed-in device holds: what the phone's native code keeps, hands the agent at launch, and adds to each request the page makes of the cloud. */
 export interface DeviceKey {
@@ -228,7 +229,7 @@ export async function said<A>(url: string, init?: Parameters<typeof exchange>[1]
 interface Message { readonly role: string; readonly content?: unknown }
 
 /** A tool of a chat request, as the cloud forwards it to its provider. */
-interface Tool { readonly type: string; readonly function: { readonly name: string; readonly strict?: boolean } }
+interface Tool { readonly type: string; readonly function: { readonly name: string; readonly strict?: boolean; readonly description?: string } }
 
 /**
  * `tools` strict only where every one is, and otherwise none of them, as Cerebras takes them: it refuses a list that
@@ -376,7 +377,7 @@ function catalogued(route: string, authorization: string | undefined): [number, 
  * that model instead. An agent is told apart by its character's system prompt, which begins the system message eliza
  * sends, so journeys share one cloud.
  */
-async function startProvider(key: string, real: RealModel | undefined) {
+async function startProvider(key: string, real: RealModel | undefined, maps: ReturnType<typeof googleMapsFake> | undefined) {
   const replies = new Map<string, { readonly prompt?: string; readonly reply: Reply }[]>();
   const asked = new Map<string, Message[][]>();
   const listed = <A>(lists: Map<string, A[]>, system: string): A[] => {
@@ -421,6 +422,13 @@ async function startProvider(key: string, real: RealModel | undefined) {
     const choice = pending.findIndex((entry) => entry.prompt === undefined || entry.prompt === prompt);
     const queued = choice < 0 ? undefined : (pending[choice]?.reply.kind === "stall" && input.stream !== true ? undefined : pending.splice(choice, 1)[0]?.reply);
     const reply = queued ?? { kind: "text", parts: [typeof last === "string" ? repeated(last) : `You said: ${JSON.stringify(last)}`] };
+    if (reply.kind === "tool" && reply.descriptionIncludes !== undefined) {
+      const tools = input.tools as readonly Tool[] | undefined;
+      const description = tools?.find((tool) => tool.function.name === reply.name)?.function.description;
+      if (!description?.includes(reply.descriptionIncludes)) {
+        return json(outgoing, 400, { error: { message: `${reply.name} did not offer the expected instructions.` } });
+      }
+    }
     const parts = reply.kind === "text" ? reply.parts : reply.kind === "stall" ? [reply.first] : [];
     const text = parts.join("");
     const tool = reply.kind === "tool"
@@ -443,6 +451,13 @@ async function startProvider(key: string, real: RealModel | undefined) {
   }
   const server = http.createServer((incoming, outgoing) => void (async () => {
     const url = new URL(incoming.url ?? "/", "http://provider");
+    if (maps !== undefined && url.pathname.startsWith("/maps/")) {
+      let text = "";
+      for await (const part of incoming.setEncoding("utf8")) text += part as string;
+      const answer = maps(incoming.method ?? "GET", new URL(url.pathname.slice("/maps".length) + url.search, url), incoming.headers, text);
+      if (answer === undefined) return json(outgoing, 404, { error: { code: 404, status: "NOT_FOUND" } });
+      return void outgoing.writeHead(answer.status, { "content-type": answer.type }).end(answer.body);
+    }
     if (url.pathname === "/operator/model") {
       const body = await read(incoming);
       const prompt = typeof body.prompt === "string" ? body.prompt : undefined;
@@ -552,18 +567,20 @@ async function signIn(local: string, email: string, signInReturn: string): Promi
  * command needs the database to itself, so every owner of a run is made before the cloud serves that run: the cloud
  * serves once to sign them in, stops, is funded, and serves again at the same address.
  */
-export async function startCloud(state: string, emails: readonly string[], credits: number, real?: RealModel, speech?: RealSpeech): Promise<Cloud> {
+export async function startCloud(state: string, emails: readonly string[], credits: number, real?: RealModel, speech?: RealSpeech, maps?: MapsSeed): Promise<Cloud> {
   const home = owned(path.join(state, "cloud"));
   const fixture = (name: string) => fs.readFileSync(path.join(prepared().cloud, "test/fixtures", name), "utf8");
   const file = (name: string, text: string) => { fs.writeFileSync(path.join(home, name), text, { mode: 0o600 }); return path.join(home, name); };
   const model = real?.model ?? scriptedModel;
   const providerKey = base64url(randomBytes(24));
-  const provider = await startProvider(providerKey, real);
+  const mapsKey = base64url(randomBytes(24));
+  const provider = await startProvider(providerKey, real, maps === undefined ? undefined : googleMapsFake(maps, mapsKey));
   const profile = JSON.parse(fixture("profile.json")) as { environments: { staging: { web: string } & Record<string, unknown> } };
   const { web } = profile.environments.staging;
   profile.environments.staging = {
     ...profile.environments.staging,
-    capabilities: speech === undefined ? ["inference", "billing"] : ["inference", "billing", "speech"],
+    capabilities: ["inference", "billing", ...(speech === undefined ? [] : ["speech"]), ...(maps === undefined ? [] : ["maps"])],
+    ...(maps === undefined ? {} : { maps: { provider: "google", baseUrl: `${provider.origin}/maps/{host}.googleapis.com`, apiKeyEnv: "MAPS_API_KEY", coverage: "global", datasetRevision: "qa", funding: "included" } }),
     ...(speech === undefined ? {} : { speech: speechSettings }),
     billing: {
       apiUrl: `${provider.origin}/stripe`, secretKeyEnv: "STRIPE_SECRET_KEY", webhookSecretEnv: "STRIPE_WEBHOOK_SECRET", publishableKey: "pk_test_local",
@@ -573,7 +590,7 @@ export async function startCloud(state: string, emails: readonly string[], credi
   };
   const signInReturn = `${web}/alphaphone/auth/callback`;
   const seed = { clients: [{ ...client, signInReturn, billingReturn: `${web}/alphaphone/billing/return` }], prices: [{ modelId: model, inputPer1K: 150, outputPer1K: 600 }] };
-  const secrets = file("secrets.env", `${fixture("secrets.env")}\nCLOUD_UPSTREAM_KEY=${providerKey}\nSTRIPE_SECRET_KEY=${paymentKey}\nSTRIPE_WEBHOOK_SECRET=whsec_local\n`);
+  const secrets = file("secrets.env", `${fixture("secrets.env")}\nCLOUD_UPSTREAM_KEY=${providerKey}\nSTRIPE_SECRET_KEY=${paymentKey}\nSTRIPE_WEBHOOK_SECRET=whsec_local\nMAPS_API_KEY=${mapsKey}\n`);
   const deployment = ["--profile", file("profile.json", JSON.stringify(profile)), "--environment", "staging", "--store", `pglite:${path.join(home, "cloud.pglite")}`];
   const port = await freePort();
   const local = `http://127.0.0.1:${port}`;

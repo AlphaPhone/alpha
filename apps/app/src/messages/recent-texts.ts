@@ -24,8 +24,8 @@ interface SharedTexts {
 type WholeThread = Exclude<ThreadRow, { readonly incomplete: unknown }>;
 
 /** The most conversations one read shares. */
-const maxSharedConversations = 12;
-const maxSharedTexts = 20;
+export const maxSharedConversations = 12;
+export const maxSharedTexts = 20;
 const maxSharedBody = 500;
 const maxParticipant = 128;
 const week = 7 * 24 * 60 * 60 * 1000;
@@ -53,7 +53,7 @@ export function sharedParticipant(title: string): string {
   return shared(title, maxParticipant, false).trim() || "Unknown sender";
 }
 
-/** The conversations of the first page that fall in the asked span, newest first, and whether more exist than one read shares. @throws {never} */
+/** The conversations that fall in the asked span, newest first, and whether more exist than one read shares. @throws {never} */
 export function askedThreads(rows: ReadonlyArray<ThreadRow>, further: boolean, since: number | undefined, unreadOnly: boolean, sole: ((addresses: ReadonlyArray<string>) => boolean) | undefined): { readonly threads: ReadonlyArray<WholeThread>; readonly more: boolean } {
   const whole = rows.flatMap((row) => ("incomplete" in row ? [] : [row]));
   const asked = whole
@@ -64,7 +64,7 @@ export function askedThreads(rows: ReadonlyArray<ThreadRow>, further: boolean, s
   return { threads: asked.slice(0, maxSharedConversations), more: asked.length > maxSharedConversations || whole.length !== rows.length || beyond };
 }
 
-/** The newest texts of one conversation's first page that fall in the asked span, oldest first, within `budget` bytes. @throws {never} */
+/** The newest texts of a conversation that fall in the asked span, oldest first, within `budget` bytes. @throws {never} */
 export function askedTexts(rows: ReadonlyArray<MessageRow>, further: boolean, since: number | undefined, unreadOnly: boolean, budget: number): SharedTexts {
   const whole = rows.flatMap((row) => ("incomplete" in row ? [] : [row])).sort((one, other) => other.date - one.date);
   const asked = whole.filter((row) => textShared(since === undefined || row.date >= since, row.direction === "incoming", row.read, unreadOnly));

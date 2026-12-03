@@ -2,6 +2,7 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { stripVTControlCharacters } from "node:util";
 import { stateOf } from "./services.ts";
 import { LockBusy, type Ran, inHeavySlot, locked, ran } from "./shell.ts";
 
@@ -226,7 +227,7 @@ export async function rebuild(root: string, dry: boolean, waitForGen: boolean, p
     said(`[qa rebuild] ${step}: ${why}`);
     const log = path.join(logs, `${String(steps.length).padStart(2, "0")}-${step.replace(/[^a-z0-9]+/giu, "-")}.log`);
     const lines: string[] = [];
-    const result = await work((line) => lines.push(line.replace(/\u001B\[[0-9;]*m/gu, "")));
+    const result = await work((line) => lines.push(stripVTControlCharacters(line)));
     fs.writeFileSync(log, `${lines.join("\n")}\n`);
     steps.push({ step, why, ran: { ok: result.ok, code: result.code, ms: result.ms }, ...(result.ok ? {} : { tail: `${telling(lines, result.tail)}\n  full output: ${log}` }) });
     said(`[qa rebuild] ${step} ${result.ok ? "done" : "FAILED"} in ${Math.round(result.ms / 1000)} s`);
