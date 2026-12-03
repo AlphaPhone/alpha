@@ -7,6 +7,7 @@ import { Device } from "../platform/index.vibe"
 import { type Nearby, WiFi } from "../platform/index.vibe"
 import { type Due, type Job, answer, applying, contained, due, following, hearing, reacting, started, together, untimed } from "../runtime/index.vibe"
 import { type Shelf, createShelf } from "../runtime/index.vibe"
+import { joined } from "./join.egress.vibe"
 
 /** The networks the last scan found, kept beside the machine that counts them: the rows of the Network page. */
 export service Found {
@@ -36,11 +37,6 @@ effect function scanned(scan: number): Network.Event!!(WiFi | Found | Network.Ma
   return event
 }
 
-// spec/app/settings/network.md, "Only Android's answer to the newest join settles it, and the phone is then read again; a wrong password is said only of a join that had one"
-effect function joined(attempt: number, name: string, security: Network.Security, passphrase: string): Network.Event!!WiFi {
-  return { type: "joinAnswered", join: attempt, joined: try (try WiFi).join(name, security, Redacted.make(passphrase)), at: untimed }
-}
-
 // spec/app/settings/network.md, "Only the newest read is taken: Android's own flags for the active network, or unknown when it could not say"
 effect function connectivity(reading: number): Network.Event!!WiFi {
   const read = try (try WiFi).connectivity()
@@ -52,7 +48,7 @@ effect function connectivity(reading: number): Network.Event!!WiFi {
 function carryNetwork(fx: Network.Effect): Job<Network.Event, WiFi | Found | Network.Machine, []> {
   return match (fx) {
     when { tag: "ScanNearby", let scan }: answer("scan", scanned(scan), { type: "scanned", scan, result: "ScanUnavailable", found: 0 });
-    when { tag: "JoinNetwork", let join, let name, let security, let passphrase }: answer("join", joined(join, name, security, Network.declassifyPassphraseToJoin(passphrase)), { type: "joinAnswered", join, joined: "NotConnected", at: untimed });
+    when { tag: "JoinNetwork", let join, let name, let security, let passphrase }: answer("join", joined(join, name, security, passphrase), { type: "joinAnswered", join, joined: "NotConnected", at: untimed });
     when { tag: "ReadConnectivity", let reading }: answer("connectivity", connectivity(reading), { type: "connectivityRead", reading, answered: false, online: false, validated: false, portal: false });
   }
 }

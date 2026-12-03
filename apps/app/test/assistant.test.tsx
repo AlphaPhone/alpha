@@ -18,17 +18,21 @@ import { Machine as Layers, listed as layerListed } from "../gen/app__shell__lay
 import { Machine as Speaker } from "../gen/app__voice__output.effect.vibe";
 import type { Mount } from "../src/areas.ts";
 import assistant from "../src/assistant/index.tsx";
+import { localModelReadinessCopy, localModelReadinessOf } from "../src/assistant/localModelReadiness.ts";
 import { Talk } from "../src/assistant/talk.vibe";
 import { sameBrowserPage } from "../src/assistant/words.ts";
 import { MailQuestions } from "../src/inbox/mail-context.vibe";
 import { MessagingBridge } from "../src/messaging/bridge.vibe";
+import { type LocalLlmCatalogSnapshot, PINNED_LOCAL_MODELS } from "../src/platform/index.vibe";
 import { untimed } from "../src/runtime/reactor.vibe";
 import type { Alpha } from "../src/runtime/area.tsx";
-import { button, chatAction, closeAll, drawn, fill, hardware, later, only, open, press, seen, typeInto, underAct, until } from "./alpha.tsx";
+import { button, chatAction, closeAll, drawn, fill, hardware, later, only, open, openOver, press, seen, typeInto, underAct, until } from "./alpha.tsx";
 import { draftKey, untoldStep } from "./fakes/ask.ts";
 import { prepared } from "./fakes/notes.ts";
+import { type Faked, listenerCount } from "./fakes/phone.ts";
 import { scene } from "./fakes/scene.ts";
 import { alsoPending, textReview } from "./fakes/text-review.ts";
+import { fakeWorld } from "./fakes/world.vibe";
 import * as From from "../src/runtime/senders.auth.vibe";
 
 underAct();
@@ -2248,5 +2252,205 @@ describe('Keep what I am writing, settled without a word by the field (spec/app/
       },
       { timeout: 5000 },
     ).toEqual({ sensitive: false, selected: true, section: "Display" });
+  });
+
+  // spec/app/assistant/reply.md, "A failed reply offers the fix the agent named, and a limit reached shows its live wait, never sending the message again"; spec/app/account/provider.md, "Story: See where my requests go"
+  it("classifies local model readiness only when local mode is blocked by an active model download or install", () => {
+    const baseCatalog = (overrides: {
+      mode?: "local" | "cloud" | "own-key";
+      activeModelId?: string;
+      loaded?: boolean;
+      nativeAvailable?: boolean;
+      metered?: boolean;
+      downloadingModelId?: string;
+      downloadProgress?: number;
+      modelPhase?: LocalLlmCatalogSnapshot["models"][number]["installPhase"];
+      modelDownloaded?: boolean;
+      modelProgress?: number;
+      embeddingDownloading?: boolean;
+    }): LocalLlmCatalogSnapshot => {
+      const activeId = overrides.activeModelId ?? "gemma-4-e2b-it-q4";
+      return {
+        status: {
+          mode: overrides.mode ?? "local",
+          activeModelId: activeId,
+          loaded: overrides.loaded ?? false,
+          nativeAvailable: overrides.nativeAvailable ?? true,
+          totalRamMb: 8192,
+          freeDiskMb: 12000,
+          metered: overrides.metered ?? false,
+          ...(overrides.downloadingModelId !== undefined ? { downloadingModelId: overrides.downloadingModelId } : {}),
+          ...(overrides.downloadProgress !== undefined ? { downloadProgress: overrides.downloadProgress } : {}),
+        },
+        models: PINNED_LOCAL_MODELS.map((model) => {
+          if (model.id === activeId) {
+            return {
+              ...model,
+              downloaded: overrides.modelDownloaded ?? false,
+              installPhase: overrides.modelPhase ?? "absent",
+              ...(overrides.modelProgress !== undefined ? { downloadProgress: overrides.modelProgress } : {}),
+            };
+          }
+          if (overrides.embeddingDownloading && model.role === "embedding") {
+            return { ...model, downloaded: false, installPhase: "downloading", downloadProgress: 40 };
+          }
+          return model;
+        }),
+      };
+    };
+
+    expect(localModelReadinessOf(baseCatalog({ mode: "cloud", modelPhase: "downloading", modelProgress: 25 }))).toEqual({ kind: "ready" });
+    expect(localModelReadinessOf(baseCatalog({ nativeAvailable: false, modelPhase: "absent" }))).toEqual({ kind: "ready" });
+
+    const downloading = localModelReadinessOf(baseCatalog({ modelPhase: "downloading", modelProgress: 37.6 }));
+    expect(localModelReadinessCopy(downloading)).toEqual({
+      title: "Downloading Gemma 4 E2B (38%)",
+      detail: "Local replies work once the download finishes",
+    });
+
+    const verifying = localModelReadinessOf(baseCatalog({ modelPhase: "verifying" }));
+    expect(localModelReadinessCopy(verifying)).toEqual({
+      title: "Verifying Gemma 4 E2B",
+      detail: "Almost ready for on-device replies",
+    });
+
+    const watchedInstalled = localModelReadinessOf(
+      baseCatalog({ modelPhase: "installed", modelDownloaded: true, loaded: true }),
+      "gemma-4-e2b-it-q4",
+    );
+    expect(localModelReadinessCopy(watchedInstalled)).toEqual({
+      title: "Gemma 4 E2B is ready",
+      detail: "Tap Try again to resend your message",
+    });
+
+    expect(localModelReadinessOf(baseCatalog({ modelPhase: "installed", modelDownloaded: true, embeddingDownloading: true }))).toEqual({
+      kind: "ready",
+    });
+
+    const meteredMissing = localModelReadinessOf(baseCatalog({ metered: true, modelPhase: "absent" }));
+    expect(localModelReadinessCopy(meteredMissing)).toEqual({
+      title: "Gemma 4 E2B not downloaded yet",
+      detail: "Connect to Wi-Fi or download it in Settings",
+    });
+
+    const unmeteredMissing = localModelReadinessOf(baseCatalog({ metered: false, modelPhase: "cancelled" }));
+    expect(localModelReadinessCopy(unmeteredMissing)).toEqual({
+      title: "Gemma 4 E2B not downloaded yet",
+      detail: "Download it in Settings to reply on this phone",
+    });
+
+    const failed = localModelReadinessOf(baseCatalog({ modelPhase: "failed" }));
+    expect(localModelReadinessCopy(failed)).toEqual({
+      title: "Gemma 4 E2B download failed",
+      detail: "Retry the download in Settings to reply on this phone",
+    });
+  });
+
+  // spec/app/assistant/reply.md, "A failed reply offers the fix the agent named, and a limit reached shows its live wait, never sending the message again"; spec/app/account/provider.md, "Story: See where my requests go"
+  it("shows live local model download progress instead of Provider error, updates to ready on completion, and cleans up listeners", async () => {
+    let emitProgress: ((event: string, data: unknown) => void) | undefined;
+    let phase: "downloading" | "verifying" | "installed" | "absent" = "downloading";
+    let percent = 24;
+    let metered = false;
+
+    const fakeLocalLlm: Faked = (emit) => {
+      emitProgress = emit;
+      const snapshot = () => ({
+        mode: "local",
+        activeModelId: "gemma-4-e2b-it-q4",
+        loaded: phase === "installed",
+        engineAvailable: true,
+        deviceRamMb: 8192,
+        freeDiskMb: 12000,
+        metered,
+        models: [
+          {
+            id: "gemma-4-e2b-it-q4",
+            displayName: "Gemma 4 E2B IT (Q4_0)",
+            installed: phase === "installed",
+            active: phase === "installed",
+            installPhase: phase,
+            percent,
+          },
+        ],
+      });
+      return {
+        status: () => Promise.resolve(snapshot()),
+        catalog: () => Promise.resolve({ models: snapshot().models }),
+      };
+    };
+
+    const world = { ...scene(), phone: true };
+    const { alpha } = await openOver(fakeWorld(world, { nativePlugins: { AlphaLocalLlm: fakeLocalLlm } }), mounts, world);
+    const runtime = assistant.runtime(alpha);
+    await until(alpha, runtime, Composer, (s) => s.slot === "Open");
+    await until(alpha, runtime, Conversation, (s) => s.ready);
+    await drawn(() => vi.waitFor(() => expect(document.querySelector("textarea[aria-label='Message Alpha']")).not.toBeNull()));
+
+    const logText = () => document.querySelector("section[aria-label='Ask Alpha'] [role=log]")?.textContent ?? "";
+    const pushProgress = async (nextPhase: "downloading" | "verifying" | "installed", nextPercent: number) => {
+      phase = nextPhase;
+      percent = nextPercent;
+      const totalBytes = 2_841_481_184;
+      await drawn(() => {
+        emitProgress?.("downloadProgress", {
+          modelId: "gemma-4-e2b-it-q4",
+          downloadedBytes: Math.round((totalBytes * nextPercent) / 100),
+          totalBytes,
+          percent: nextPercent,
+          phase: nextPhase,
+        });
+      });
+    };
+
+    world.ask.refusal = { failureKind: "provider_issue", planAction: "retry" };
+    write("Summarize my notes");
+    await press("Send");
+    await until(alpha, runtime, Reply, (s) => s.turn === 1 && s.status === "Interrupted");
+
+    await drawn(() => vi.waitFor(() => {
+      const text = logText();
+      expect(text).toContain("Downloading Gemma 4 E2B (24%)");
+      expect(text).toContain("Local replies work once the download finishes");
+      expect(text).not.toContain("Provider error");
+    }));
+    expect([Boolean(button("Try again")), listenerCount("AlphaLocalLlm", "downloadProgress")]).toEqual([true, 1]);
+
+    await pushProgress("downloading", 68);
+    await drawn(() => vi.waitFor(() => expect(logText()).toContain("Downloading Gemma 4 E2B (68%)")));
+
+    await pushProgress("verifying", 100);
+    await drawn(() => vi.waitFor(() => expect(logText()).toContain("Verifying Gemma 4 E2B")));
+
+    await pushProgress("installed", 100);
+    await drawn(() => vi.waitFor(() => {
+      const text = logText();
+      expect(text).toContain("Gemma 4 E2B is ready");
+      expect(text).toContain("Tap Try again to resend your message");
+    }));
+
+    const sentBeforeRetry = world.ask.said.length;
+    world.ask.refusal = undefined;
+    await press("Try again");
+    await drawn(() => vi.waitFor(() => expect(composerText()).toBe("Summarize my notes")));
+    expect(world.ask.said.length).toBe(sentBeforeRetry);
+
+    await press("Send");
+    await drawn(() => vi.waitFor(() => expect(lines().at(-1)).toBe("You said: Summarize my notes")));
+    expect([composerText(), listenerCount("AlphaLocalLlm", "downloadProgress")]).toEqual(["", 0]);
+
+    phase = "absent";
+    percent = 0;
+    metered = true;
+    world.ask.refusal = { failureKind: "provider_issue", planAction: "retry" };
+    write("Check offline summary");
+    await press("Send");
+    await until(alpha, runtime, Reply, (s) => s.turn === 3 && s.status === "Interrupted");
+    await drawn(() => vi.waitFor(() => {
+      const text = logText();
+      expect(text).toContain("Gemma 4 E2B not downloaded yet");
+      expect(text).toContain("Connect to Wi-Fi or download it in Settings");
+      expect(text).not.toContain("Provider error");
+    }));
   });
 });

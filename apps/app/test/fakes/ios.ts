@@ -2,16 +2,16 @@
 import {
   IosClockStore,
   IosConversationStore,
-  type IosElizaAgentHost,
   IosNotesStore,
   IosRemindersStore,
-  localStreamFrames,
   type AppleFoundationModelPlugin,
   type ElizaDirectLlmConfig,
   type ElizaDirectLlmPlugin,
   type ElizaLocalLlmStatusResponse,
   type ElizaNativeStorePlugin,
 } from "../../src/platform/index.vibe";
+import { localStreamFrames } from "../../src/platform/iosAgent.vibe";
+import { type IosElizaAgentHost } from "../../src/platform/iosAgentRuntime.ts";
 
 /** One payload a native iOS bridge posts to the page through a Capacitor listener. */
 export type NativePayload = Record<string, unknown>;

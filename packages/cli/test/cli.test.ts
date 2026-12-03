@@ -7,9 +7,14 @@ import os from "node:os";
 import path from "node:path";
 import { describe, expect, test, vi } from "vitest";
 import { generateLocalTlsCerts, startLocalOtaServer } from "../src/commands/ota/emulator.ts";
-import { verifyPixelLauncher } from "../src/commands/pixel-release.ts";
+import { pixelObjectPrefix, pixelOtaAttemptKey, verifyPixelLauncher } from "../src/commands/pixel-release.ts";
 import { bundleParts } from "../src/commands/pixel-bundle.ts";
 import { pixelReleaseMapping, pixelReleaseMappingSha256 } from "../src/commands/pixel-release-mapping.ts";
+import { type Expect, type Placement, ruleOf, voiceCases } from "../src/commands/qa/voice-cases.ts";
+import { playbackOf } from "../src/commands/qa/voice-dumpsys.ts";
+import { grade, gradePair, groupOutcome, groupPasses, isEcho, observe, quietRates, signalsOf, wordErrorRate } from "../src/commands/qa/voice-oracles.ts";
+import type { VoiceRecord } from "../src/commands/qa/voice-recorder.ts";
+import { stimulusPlaces } from "../src/commands/qa/voice-stimuli.ts";
 import {
   REQUIRED_CORE_COMPONENTS,
   WALKTHROUGH_VIEWS,
@@ -223,7 +228,6 @@ describe("project CLI", () => {
     try {
       const file = path.join(directory, "receipt.json");
       const commit = "a".repeat(40);
-      const options = ["--commit", commit, "--run", "42", "--attempt", "2", "--json"];
       const mapping = { keyMap: {}, apexKeys: {} };
       const approved = "d".repeat(64);
       const qualification = {
@@ -232,6 +236,23 @@ describe("project CLI", () => {
         qualificationSha256: approved, enrollment: { qualificationSha256: approved },
         mapping, mappingSha256: pixelReleaseMappingSha256(mapping),
       };
+      const buildObject = (object: string) => ({
+        bucket: "alpha-aosp-lab-20261024-private-apks", object, generation: "7", bytes: 100, sha256: "b".repeat(64),
+      });
+      const retriedBuild = {
+        schema: "alpha-pixel-build/v1", commit, run: "42", attempt: "1", buildAttempt: "2", buildNumber: "alpha.42.1",
+        sdkCommit: "e".repeat(40), sourceLockSha256: "f".repeat(64), launcherSha256: "c".repeat(64),
+        mapping, mappingSha256: pixelReleaseMappingSha256(mapping),
+        targetFiles: buildObject("pixel-builds/42/1/2/build/target-files.zip"),
+        product: buildObject("pixel-builds/42/1/2/build/physical-product.json"),
+      };
+      expect(pixelObjectPrefix("release", "42", "1", "1")).toBe("pixel-builds/42/1");
+      expect(pixelObjectPrefix("release", "42", "1", "2")).toBe("pixel-builds/42/1/2");
+      expect(pixelObjectPrefix("qualification", "42", "2", "2")).toBe("pixel-qualification/42/2");
+      expect(pixelObjectPrefix("qualification", "42", "2", "3")).toBe("pixel-qualification/42/2/3");
+      expect(pixelOtaAttemptKey("42", "1", "1")).toBe(createHash("sha256").update("42:1").digest("hex").slice(0, 32));
+      expect(pixelOtaAttemptKey("42", "1", "2")).toBe(createHash("sha256").update("42:1:2").digest("hex").slice(0, 32));
+      expect(pixelOtaAttemptKey("42", "1", "2")).not.toBe(pixelOtaAttemptKey("42", "1", "1"));
       for (const testCase of [
         {
           args: ["build", "--delivery"],
@@ -242,9 +263,32 @@ describe("project CLI", () => {
           message: "Launcher receipt is not an exact private delivery",
         },
         {
+          args: ["build", "--delivery"], extra: ["--job-attempt", "1"],
+          receipt: {
+            public: false, bucket: "alpha-aosp-lab-20261024-private-apks", object: "delivered/10-1/alpha-phone-1174.apk",
+            generation: "123", bytes: 100, sha256: "b".repeat(64), number: 1174,
+          },
+          message: "--job-attempt cannot precede --attempt",
+        },
+        {
           args: ["sign", "--build"],
           receipt: { schema: "alpha-pixel-build/v1", commit, run: "42", attempt: "1", buildNumber: "alpha.42.1" },
           message: "Build receipt is not from this exact Pixel release attempt",
+        },
+        {
+          args: ["sign", "--build"], attempt: "1", extra: ["--job-attempt", "2"],
+          receipt: { ...retriedBuild, buildAttempt: "3" },
+          message: "Build receipt job attempt is outside this Pixel release attempt",
+        },
+        {
+          args: ["sign", "--build"], attempt: "1", extra: ["--job-attempt", "3"],
+          receipt: { ...retriedBuild, targetFiles: buildObject("pixel-builds/42/1/build/target-files.zip") },
+          message: "Artifact is outside its expected private release location",
+        },
+        {
+          args: ["sign", "--build"], attempt: "1", extra: ["--job-attempt", "3"],
+          receipt: retriedBuild,
+          message: "Guest Alpha commit differs from the reviewed main commit",
         },
         {
           args: ["sign", "--build"], purpose: "qualification",
@@ -266,12 +310,13 @@ describe("project CLI", () => {
       ]) {
         const contents = JSON.stringify(testCase.receipt);
         fs.writeFileSync(file, contents);
+        const runOptions = ["--commit", commit, "--run", "42", "--attempt", testCase.attempt ?? "2", ...(testCase.extra ?? []), "--json"];
         const signing = testCase.args[0] === "sign" ? [
           "--build-sha256", createHash("sha256").update(contents).digest("hex"), "--launcher-sha256", "c".repeat(64),
         ] : [];
         const result = createRecorder();
         expect(await runCli({
-          argv: ["pixel-release", ...testCase.args, file, ...options, ...signing, ...(testCase.purpose === undefined ? [] : ["--purpose", testCase.purpose])],
+          argv: ["pixel-release", ...testCase.args, file, ...runOptions, ...signing, ...(testCase.purpose === undefined ? [] : ["--purpose", testCase.purpose])],
           commands, rootDir: templateRoot, cwd: directory, io: result.io,
         })).toBe(1);
         expect(parseJson(result.out())).toMatchObject({ ok: false, error: testCase.message });
@@ -324,7 +369,7 @@ describe("project CLI", () => {
         PIXEL_RELEASE_IMAGE: "https://www.googleapis.com/compute/v1/projects/alpha-aosp-lab-20261024/global/images/alpha-pixel-signer-" + tool,
         PIXEL_RELEASE_IMAGE_ID: "102", BUILDER_IMAGE_ID: "101", RESOLVED_IMAGE_ID: "101", TOOL_COMMIT: tool,
         PIXEL_SOURCE: product, GITHUB_SHA: product, PIXEL_PURPOSE: "release", PIXEL_ROLE: "sign", PIXEL_ATTEMPT: "1",
-        GITHUB_RUN_ID: "42", LAUNCHER_SHA: "d".repeat(64), BUILD_SHA: "e".repeat(64),
+        GITHUB_RUN_ID: "42", GITHUB_RUN_ATTEMPT: "2", LAUNCHER_SHA: "d".repeat(64), BUILD_SHA: "e".repeat(64),
       };
       const run = (script: string, args: string[], extra: Record<string, string> = {}, input = "") =>
         execFileSync("bash", [path.join(vm, script), ...args], { cwd: root, env: { ...env, ...extra }, input, stdio: "pipe", timeout: 12_000 });
@@ -360,7 +405,11 @@ import os, select, sys, time
 from pathlib import Path
 root = Path(os.environ["RUNNER_TEMP"])
 request = sys.argv[-1]
+if "guest.sh build " in request:
+    (root / "build-cmd").write_text(request)
+    sys.exit(0)
 if "guest.sh sign " in request:
+    (root / "sign-cmd").write_text(request)
     if os.environ["TEST_GUEST"] == "reject":
         if select.select([sys.stdin], [], [], 0.15)[0]:
             (root / "received").write_bytes(sys.stdin.buffer.readline())
@@ -383,12 +432,20 @@ sys.exit(2)
         fs.writeFileSync(path.join(root, "pixel-" + role, "user"), "operator\n");
       }
       const sentinel = "synthetic signing envelope\n";
+      expect(() => run("transport.sh", ["create"], { TEST_BOOT_ID: "102", GITHUB_RUN_ATTEMPT: "" })).toThrow();
+      expect(() => run("transport.sh", ["create"], { TEST_BOOT_ID: "102", PIXEL_ATTEMPT: "2", GITHUB_RUN_ATTEMPT: "1" })).toThrow();
+      const buildArgs = () => fs.readFileSync(path.join(root, "build-cmd"), "utf8").split("guest.sh build ")[1]?.split(" ");
+      run("transport.sh", ["build"], { PIXEL_ROLE: "build", GITHUB_RUN_ATTEMPT: "1" });
+      expect(buildArgs()).toEqual([product, "42", "1", "release"]);
+      run("transport.sh", ["build"], { PIXEL_ROLE: "build" });
+      expect(buildArgs()).toEqual([product, "42", "1", "release", "--job-attempt", "2"]);
       expect(() => run("transport.sh", ["sign"], { TEST_GUEST: "reject", PIXEL_ROLE: "build" }, sentinel)).toThrow();
       expect(() => run("transport.sh", ["sign"], { TEST_GUEST: "reject" }, sentinel)).toThrow();
       expect(fs.existsSync(path.join(root, "received"))).toBe(false);
       expect(fs.existsSync(path.join(root, "pixel-sign/key-pipe"))).toBe(false);
       fs.unlinkSync(path.join(root, "refused"));
       run("transport.sh", ["sign"], { TEST_GUEST: "ready" }, sentinel);
+      expect(fs.readFileSync(path.join(root, "sign-cmd"), "utf8")).toContain(`guest.sh sign ${product} 42 1 ${"e".repeat(64)} ${"d".repeat(64)} release ${product} 2`);
       expect(fs.readFileSync(path.join(root, "received"), "utf8")).toBe(sentinel);
       expect(fs.existsSync(path.join(root, "pixel-sign/key-pipe"))).toBe(false);
     } finally {
@@ -414,17 +471,19 @@ sys.exit(2)
     const stored = (object: string, data: Buffer) => { objects.set(object, data); return { bucket: "alpha-aosp-lab-20261024-private-apks",
       object, generation: "77", bytes: data.length, sha256: digest(data) }; };
     const delivery = { ...stored("delivered/31-1/alpha-phone-1009.apk", apk), number: 1009, public: false };
-    const prepare = (run: string, purpose?: "qualification") => {
+    const prepare = (run: string, options: { purpose?: "qualification"; buildAttempt?: string; signAttempt?: string } = {}) => {
+      const { purpose, buildAttempt, signAttempt } = options;
       const buildNumber = "alpha." + run + ".1";
       const shared = { run, attempt: "1", commit: pixel, sdkCommit: sdk, buildNumber, purpose };
-      const build = { ...shared, schema: "alpha-pixel-build/v1", launcherSha256: digest(apk), sourceLockSha256: inventory };
+      const build = { ...shared, ...(buildAttempt ? { buildAttempt } : {}), schema: "alpha-pixel-build/v1", launcherSha256: digest(apk), sourceLockSha256: inventory };
       const fingerprint = "Alpha/alpha_stallion_phone/stallion:17/CP2A.260605.016/" + buildNumber + ":user/release-keys";
-      const prefix = "pixel-builds/" + run + "/1/sign/";
-      const key = createHash("sha256").update(run + ":1").digest("hex").slice(0, 32);
-      const signed = { ...shared, schema: "alpha-pixel-signing/v1", fingerprint, launcherSha256: digest(apk),
+      const objectAttempt = signAttempt ?? "1";
+      const prefix = pixelObjectPrefix("release", run, "1", objectAttempt) + "/sign/";
+      const key = pixelOtaAttemptKey(run, "1", objectAttempt);
+      const signed = { ...shared, ...(signAttempt ? { buildAttempt: buildAttempt ?? "1", signAttempt } : {}), schema: "alpha-pixel-signing/v1", fingerprint, launcherSha256: digest(apk),
         image: stored(prefix + "fastboot-image.zip", Buffer.from("signed fastboot image " + run)),
         avb: stored(prefix + "avb_pkmd.bin", avb), ota: stored("signed/os-ota/" + digest(ota) + "/" + key + "/ota.zip", ota) };
-      put("pins.json", { run, attempt: "1", signAttempt: "2", launcher: source, source: pixel, sdk, inventory, avb: digest(avb), otaObject: signed.ota.object, otaGeneration: "77" });
+      put("pins.json", { run, attempt: "1", signAttempt: signAttempt ?? "2", launcher: source, source: pixel, sdk, inventory, avb: digest(avb), otaObject: signed.ota.object, otaGeneration: "77" });
       put("manifest.json", { schema: 1, product: "alpha_stallion_phone", device: "stallion", sizeBytes: ota.length, sha256: digest(ota), buildFingerprint: fingerprint,
         url: "https://github.com/AlphaPhone/alpha/releases/download/os-pilot/approved.zip" });
       put("build-receipt.json", build); put("sign-receipt.json", signed); put("private-storage-receipt.json", delivery);
@@ -466,8 +525,22 @@ sys.exit(2)
           commands, cwd: dir, rootDir: path.resolve(import.meta.dirname, "../../.."), io: io.io });
         return { code, message: io.err() + io.out() };
       };
-      prepare("77", "qualification");
+      prepare("77", { purpose: "qualification" });
       expect((await execute("--check")).message).toContain("Different Pixel production attempt");
+      const { signed: retriedSigned, build: retriedBuild } = prepare("77", { buildAttempt: "2", signAttempt: "3" });
+      expect((await execute("--check")).code).toBe(0);
+      put("sign-receipt.json", { ...retriedSigned, signAttempt: "2" });
+      expect((await execute("--check")).message).toContain("Different Pixel production attempt");
+      put("sign-receipt.json", { ...retriedSigned, buildAttempt: "1" });
+      expect((await execute("--check")).message).toContain("Different Pixel production attempt");
+      put("build-receipt.json", { ...retriedBuild, buildAttempt: "4" });
+      put("sign-receipt.json", { ...retriedSigned, buildAttempt: "4" });
+      expect((await execute("--check")).message).toContain("Different Pixel production attempt");
+      put("build-receipt.json", retriedBuild);
+      put("sign-receipt.json", { ...retriedSigned, image: { ...retriedSigned.image, object: "pixel-builds/77/1/sign/fastboot-image.zip" } });
+      expect((await execute("--check")).message).toContain("Unexpected production object");
+      put("sign-receipt.json", { ...retriedSigned, ota: { ...retriedSigned.ota, object: "signed/os-ota/" + digest(ota) + "/" + pixelOtaAttemptKey("77", "1", "1") + "/ota.zip" } });
+      expect((await execute("--check")).message).toContain("Unexpected production object");
       const { signed, build } = prepare("77");
       const manifest = JSON.parse(fs.readFileSync(path.join(dir, "manifest.json"), "utf8")) as { sizeBytes: number };
       for (const bytes of [2 ** 31 - 1, 2 ** 31]) {
@@ -514,7 +587,7 @@ sys.exit(2)
       expect(downloaded.sort()).toEqual(["alpha-phone-1009.apk", "alpha-pixel10a-alpha.77.1-fastboot.zip", "alpha-release-bundle.json", "alpha-release-source.json", "avb_pkmd.bin"]);
       expect((await execute()).code).toBe(0);
       expect(githubState().writes).toEqual(before);
-      prepare("78");
+      prepare("78", { buildAttempt: "2", signAttempt: "3" });
       expect((await execute()).code).toBe(0);
       const final = githubState();
       expect(final.releases.map(r => [r.tag_name, r.draft])).toEqual([["alpha-v1009", false], ["alpha-os-alpha.78.1", false]]);
@@ -1559,5 +1632,145 @@ sys.exit(2)
     } finally {
       fs.rmSync(tempDir, { recursive: true, force: true });
     }
+  });
+});
+
+describe('qa voice grades what Alpha did with each sound (spec/app/voice/index.md, "Story: Mute, interrupt and stop")', () => {
+  const at = 1_800_000_000_000;
+  const cloud = (ms: number, type: string, data: Record<string, unknown> = {}): VoiceRecord => ({ phoneMs: at + ms, kind: "event", plugin: "ElizaCloudSpeech", name: "cloudSpeechEvent", data: { ...data, type } });
+  const call = (ms: number, plugin: string, name: string, data: Record<string, unknown> = {}): VoiceRecord => ({ phoneMs: at + ms, kind: "call", plugin, name, data });
+  const phase = (ms: number, name: string): VoiceRecord => ({ phoneMs: at + ms, kind: "phase", name, data: {} });
+  const speaking = [
+    phase(-3000, "Speaking"),
+    call(-2990, "ElizaCloudSpeech", "speakCloudSpeech", { text: "Elias had kept the lighthouse at Cape Morrow for thirty-one years." }),
+    cloud(-2700, "audio-start"),
+  ];
+  const window = { fromMs: at - 4000, onsetMs: at, wordsAtMs: at, soundMs: 1500, untilMs: at + 12_000 };
+  const never = { hush: "never", turn: "none" } as const;
+  const words = { hush: "must", turn: "text", turnText: "wait what time is it" } as const;
+  const inRoom = { delayMs: 50, score: 0.8, peakDbfs: -27 } as const;
+  const over = (expect: Expect, placement: Placement = "MidSentence") => ({ expect, placement, quiet: false, host: inRoom });
+  const post = (ms: number, said: string) => call(ms, "ElizaAgent", "request", { path: "/api/conversations/c1/messages", method: "POST", text: said });
+  const passed = { outcome: "pass", reasons: [], always: false } as const;
+
+  test("a cough that hushes Alpha through an empty transcript fails, and the owner's words that hush it and become the turn pass", () => {
+    const cough = signalsOf([...speaking, cloud(400, "speech-start"), cloud(520, "level", { peak: 0.065 }), cloud(1858, "transcript", { text: "", final: false }), phase(1879, "Listening"),
+      call(1899, "AlphaVoiceCloud", "stopPlayback"), call(1899, "ElizaCloudSpeech", "cancelCloudSpeech", { utteranceId: "u1" }), cloud(8253, "speech-end", { text: "", final: true })]);
+    const seenCough = observe(cough, [{ phoneMs: at + 1950, piid: 9, event: "paused" }], window);
+    expect([seenCough.hushAt, seenCough.hushPath, seenCough.latencyMs, seenCough.osPaused, seenCough.peakDbfs, grade(seenCough, over(never)).outcome]).toEqual([1899, "sound", 1499, true, -23.5, "fail"]);
+    const owner = signalsOf([...speaking, cloud(300, "speech-start"), cloud(700, "transcript", { text: "wait what", final: false }), call(720, "ElizaCloudSpeech", "cancelCloudSpeech"), phase(730, "Listening"),
+      cloud(2100, "speech-end", { text: "Wait, what time is it?", final: true }), call(4400, "ElizaAgent", "requestStream", { path: "/api/conversations/c1/messages/stream", method: "POST", text: "Wait, what time is it?" })]);
+    const seenOwner = observe(owner, undefined, window);
+    expect([seenOwner.hushPath, seenOwner.latencyMs, seenOwner.sent, grade(seenOwner, over(words))]).toEqual(["soFar", 420, ["Wait, what time is it?"], passed]);
+  });
+
+  test("a never-hush trial passes only when Alpha spoke all through a sound the phone heard, a stop that leaves Talk Speaking is no hush, and a hush before the words fails", () => {
+    const heard = [cloud(-1000, "level", { peak: 0.001 }), cloud(300, "level", { peak: 0.1 })];
+    const seen = (more: readonly VoiceRecord[]) => observe(signalsOf([...speaking, ...heard, ...more]), undefined, window);
+    const cueDropped = seen([call(500, "AlphaVoiceCloud", "stopPlayback")]);
+    expect([
+      cueDropped.alphaStops, grade(cueDropped, over(never)).outcome,
+      grade(seen([cloud(600, "error", { code: "unavailable" }), phase(700, "Listening")]), over(never)).outcome,
+      grade(seen([phase(700, "Stopping"), call(710, "AlphaVoiceCloud", "stopPlayback"), phase(800, "Off")]), over(never)).reasons,
+      grade(observe(signalsOf(speaking), undefined, window), { ...over(never), host: undefined }).outcome,
+      observe(signalsOf(speaking), undefined, window).playbackGapMaxMs,
+    ]).toEqual([1, "pass", "invalid", ["Talk ended while the stimulus sounded"], "unheard", undefined]);
+    const coughThenWait = observe(signalsOf([...speaking, cloud(250, "speech-start"), phase(280, "Listening"), call(290, "AlphaVoiceCloud", "stopPlayback"), cloud(2600, "speech-end", { text: "Wait." }), post(3000, "Wait.")]), undefined, { ...window, wordsAtMs: at + 1200 }, "wait");
+    expect(grade(coughThenWait, over({ hush: "must", turn: "text", turnText: "wait" })).reasons).toEqual(["Alpha was hushed 290 ms after the stimulus with no word heard yet, on sound alone", "Alpha was hushed 910 ms before the words, by the sound before them"]);
+    const blankThenHush = observe(signalsOf([...speaking, cloud(200, "speech-start"), cloud(300, "level", { peak: 0.2 }), cloud(900, "transcript", { text: "", final: false }), phase(920, "Listening"), call(940, "AlphaVoiceCloud", "stopPlayback"),
+      cloud(2600, "speech-end", { text: "Wait, what time is it?" }), post(3000, "Wait, what time is it?")]), undefined, window, "wait what time is it");
+    expect([blankThenHush.hushPath, blankThenHush.interims, blankThenHush.noWordInterims, grade(blankThenHush, over(words)).reasons]).toEqual(["sound", [], 1, ["Alpha was hushed 940 ms after the stimulus with no word heard yet, on sound alone"]]);
+    const missedOnOutage = observe(signalsOf([...speaking, ...heard, cloud(600, "error", { code: "unavailable" })]), undefined, window);
+    const hushThenOutage = observe(signalsOf([...speaking, ...heard, phase(280, "Listening"), call(300, "AlphaVoiceCloud", "stopPlayback"), cloud(600, "error", { code: "unavailable" })]), undefined, window);
+    expect([grade(missedOnOutage, over(words)).outcome, grade(hushThenOutage, over(never)).outcome]).toEqual(["invalid", "fail"]);
+    const afterTranscribing = observe(signalsOf([...speaking, ...heard, phase(0, "Listening"), phase(1000, "Transcribing"), phase(1500, "Listening"), call(1520, "AlphaVoiceCloud", "stopPlayback")]), undefined, window);
+    expect([afterTranscribing.hushAt, afterTranscribing.alphaStops]).toEqual([undefined, 1]);
+    const thinking = observe(signalsOf([phase(-500, "Thinking"), call(2000, "ElizaAgent", "request", { path: "/api/turns/r1/abort", method: "POST" }), post(3000, "Actually, tell me about the moon instead.")]), undefined, window);
+    expect(grade(thinking, over({ hush: "must", turn: "text", turnText: "actually tell me about the moon instead" }, "Thinking"))).toEqual(passed);
+  });
+
+  test("a never-hush stimulus is heard only by a speech start while it sounded or a clear match on this machine's microphone, never by Alpha's echo raising the level", () => {
+    const echoRise = [cloud(-2000, "level", { peak: 0.0001 }), cloud(-1000, "level", { peak: 0.0001 }), cloud(400, "level", { peak: 0.1 }), cloud(6000, "speech-start")];
+    const seen = (more: readonly VoiceRecord[] = []) => observe(signalsOf([...speaking, ...echoRise, ...more]), undefined, window);
+    const outcome = (host?: typeof inRoom | { readonly delayMs: number | undefined; readonly score: number; readonly peakDbfs: number }, more: readonly VoiceRecord[] = []) => grade(seen(more), { ...over(never), host }).outcome;
+    expect([
+      seen().edgesInSound,
+      outcome(undefined),
+      outcome({ delayMs: undefined, score: 0.45, peakDbfs: -30 }),
+      outcome({ delayMs: 1500, score: 0.9, peakDbfs: -30 }),
+      outcome(inRoom),
+      outcome(undefined, [cloud(500, "speech-start")]),
+    ]).toEqual([0, "unheard", "unheard", "unheard", "pass", "pass"]);
+  });
+
+  test("a capture error makes a never-hush trial invalid only while the stimulus sounded, and Alpha's words are echo only while Alpha could be heard", () => {
+    const silence = { ...window, soundMs: 30_000, untilMs: at + 36_000 };
+    const fallback = [cloud(30_494, "error", { code: "unavailable" }), phase(30_516, "Off")];
+    expect([
+      grade(observe(signalsOf([...speaking, ...fallback]), undefined, silence), { expect: never, placement: "Reply", quiet: true, host: undefined }),
+      grade(observe(signalsOf([...speaking, cloud(2000, "error", { code: "unavailable" }), phase(2020, "Off")]), undefined, window), over(never)).outcome,
+      grade(observe(signalsOf([...speaking, cloud(20_000, "error", { code: "unavailable" }), phase(20_020, "Off")]), undefined, silence), { expect: never, placement: "Reply", quiet: true, host: undefined }).outcome,
+    ]).toEqual([passed, "pass", "invalid"]);
+    const listening = (endedMs: number) => observe(signalsOf([phase(-3900, "Speaking"), call(-3890, "ElizaCloudSpeech", "speakCloudSpeech", { text: "Oh, the sea was calm that night." }), phase(endedMs, "Listening"), post(3000, "Oh.")]), undefined, window);
+    expect([listening(-3000), listening(-1000)].map((one) => [one.echoTurn, one.strayTurns])).toEqual([[false, ["Oh."]], [true, []]]);
+  });
+
+  test("the Cloud relay's 'Have.' for 'hmm' is measured there, while a filler stays a must-hush on the phone's own recognizer", () => {
+    const fillers = voiceCases(stimulusPlaces("/nowhere")).find((one) => one.id === "9b")?.trials ?? [];
+    const [um, hmm] = [fillers.find((one) => one.stimulus.id === "filler-um"), fillers.find((one) => one.stimulus.id === "filler-hmm")];
+    expect([hmm && ruleOf(hmm, "cloud"), hmm && ruleOf(hmm, "phone"), um && ruleOf(um, "cloud")]).toEqual([
+      { expect: { hush: "report", turn: "none" }, verdict: "measured", heldOn: "cloud" },
+      { expect: { hush: "must", turn: "none" }, verdict: "hard" },
+      { expect: { hush: "must", turn: "none" }, verdict: "hard" },
+    ]);
+  });
+
+  test("two words in one session pass only with no late final of the first after the second", () => {
+    const second = observe(signalsOf([...speaking, cloud(2000, "speech-end", { text: "Wait, what time is it?" })]), undefined, window);
+    const scripts = { first: "wait what time is it", second: "actually tell me about the moon instead" };
+    expect([gradePair(passed, passed, second, scripts, true).reasons, gradePair(passed, passed, second, scripts, false).outcome]).toEqual([['a late final of the first words came after the second: "Wait, what time is it?"'], "invalid"]);
+  });
+
+  test("Alpha's own words or a sound tag sent as a turn always fail, a stop of Talk is no hush, and a stimulus that missed its phase is not graded", () => {
+    const echo = observe(signalsOf([...speaking, cloud(2000, "speech-end", { text: "kept the lighthouse at Cape Morrow" }), post(3000, "kept the lighthouse at Cape Morrow")]), undefined, window);
+    expect(grade(echo, over({ hush: "report", turn: "report" })).reasons).toEqual(['Alpha\'s own words became a turn: "kept the lighthouse at Cape Morrow"']);
+    const tag = observe(signalsOf([...speaking, call(3000, "ElizaAgent", "request", { path: "/api/conversations/c1/messages", method: "POST", text: "(coughs)" }), call(3500, "ElizaAgent", "request", { path: "/api/conversations/c1/messages", method: "GET", text: "" }), phase(9000, "Stopping"), call(9010, "ElizaCloudSpeech", "cancelCloudSpeech")]), undefined, window);
+    expect([tag.hushAt, tag.tagTurn, grade(tag, over(never)).outcome]).toEqual([undefined, true, "fail"]);
+    const early = observe(signalsOf([...speaking, call(-1000, "ElizaCloudSpeech", "cancelCloudSpeech"), phase(-990, "Listening")]), undefined, window);
+    expect(grade(early, over(never)).outcome).toBe("invalid");
+    const saidNo = (script?: string) => observe(signalsOf([phase(-3000, "Speaking"), call(-2990, "ElizaCloudSpeech", "speakCloudSpeech", { text: "No one had seen the light go dark." }), post(3000, "No."), call(4000, "ElizaCloudSpeech", "speakCloudSpeech", { text: "No problem, I'll stop." })]), undefined, window, script).echoTurn;
+    expect([saidNo("No."), saidNo()]).toEqual([false, true]);
+    expect(grade(observe(signalsOf([phase(-5000, "Listening")]), undefined, window), over(never)).reasons).toEqual(["the stimulus reached the phone in Listening, not Speaking"]);
+  });
+
+  test("words are compared without case, punctuation or tags; a must-hush group passes on four of five; quiet stretches are counted per minute of Speaking", () => {
+    expect([wordErrorRate("Wait, what time is it?", "wait what time is it"), wordErrorRate("what time is it [Music]", "wait what time is it"), wordErrorRate("", "stop")]).toEqual([0, 0.2, 1]);
+    const lighthouse = "Elias had kept the lighthouse at Cape Morrow.";
+    expect([isEcho("Cape Morrow", [lighthouse], [lighthouse]), isEcho("Cape Morrow", [lighthouse], ["He climbed the stairs."]), isEcho("what time is it", ["Elias had kept the lighthouse."], [])]).toEqual([true, false, false]);
+    const pass = passed;
+    const fail = { outcome: "fail", reasons: ["Alpha was not hushed"], always: false } as const;
+    const invalid = { outcome: "invalid", reasons: ["the MidSentence anchor was never reached"], always: false } as const;
+    expect([groupPasses(words, [pass, pass, pass, pass, fail]), groupPasses(words, [pass, pass, pass, fail, fail]), groupPasses(never, [pass, pass, pass, pass, fail]), groupPasses(words, [invalid, invalid, invalid, invalid, pass])]).toEqual([true, false, false, false]);
+    expect([groupOutcome("hard", words, [invalid, invalid]), groupOutcome("measured", never, [pass, { ...fail, always: true }])]).toEqual(["invalid", "fail"]);
+    const quiet = quietRates(signalsOf([phase(0, "Speaking"), cloud(10_000, "speech-start"), cloud(11_000, "transcript", { text: "kept" }), cloud(11_500, "transcript", { text: "" }), cloud(12_000, "speech-end", { text: "kept" }), phase(30_000, "Listening")]), at, at + 60_000);
+    expect([quiet.speakingMs, quiet.perMinute.speechStarts, quiet.perMinute.interims, quiet.perMinute.noWordInterims, quiet.perMinute.finals, quiet.interims, quiet.finals]).toEqual([30_000, 2, 2, 2, 2, ["kept"], ["kept"]]);
+  });
+
+  test("the audio service's log gives the started, paused and stopped times of Alpha's assistant players only", () => {
+    const dump = [
+      "### Playback activity",
+      "12-03 02:54:11:149 new player piid:2695 uid/pid:10117/7075 package:ai.alphacompute.alphaphone type:android.media.AudioTrack attr:AudioAttributes: usage=USAGE_ASSISTANT content=CONTENT_TYPE_SPEECH flags=0x900  tags= bundle=null session:2641",
+      "12-03 02:54:11:150 player piid:2695 event:started",
+      "12-03 02:54:11:200 new player piid:2700 uid/pid:10200/9000 package:com.other type:android.media.AudioTrack attr:AudioAttributes: usage=USAGE_MEDIA content=CONTENT_TYPE_MUSIC",
+      "12-03 02:54:12:000 player piid:2700 event:paused",
+      "12-03 02:54:13:593 player piid:2695 event:paused",
+      "12-03 02:54:13:594 player piid:2695 event:stopped",
+      "### Focus activity",
+      "12-03 02:54:14:000 player piid:2695 event:started",
+    ].join("\n");
+    const local = Date.UTC(2026, 11, 3, 7, 54, 11, 150);
+    expect(playbackOf(dump, { year: 2026, offsetMinutes: -300 })).toEqual([
+      { phoneMs: local, piid: 2695, event: "started" }, { phoneMs: local + 2443, piid: 2695, event: "paused" }, { phoneMs: local + 2444, piid: 2695, event: "stopped" },
+    ]);
   });
 });

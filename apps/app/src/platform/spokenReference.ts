@@ -1,4 +1,6 @@
-// spec/app/voice/index.md, "The owner speaking over Alpha interrupts it and starts the next turn, but Alpha's own voice never does"
+// spec/app/voice/index.md, "Only the owner's words interrupt Alpha, thinking or speaking; a sound without words, a voice far from the phone, or Alpha's own voice never does"
+import { type Hearing, interruptWords } from "../../gen/app__voice.ts"
+import { isFillerWord, spokenWordsOf } from "@elizaos/agent"
 
 /** Speech that starts this long after Alpha's last audio ended is the owner's, whatever it says: a room's echo of the speaker has died away by then. */
 export const ECHO_TAIL_MS = 600
@@ -11,6 +13,9 @@ export const ECHO_RUN = 3
 
 /** One heard word is Alpha's echo when it is among this many words that open what Alpha is saying: the phone's echo canceller is still adapting as Alpha starts, so its first words leak into the microphone. */
 export const ECHO_OPENING = 3
+
+/** How many of the words Alpha said last a segment the owner took over is compared with: about the two sentences that were sounding as it began. */
+export const SAYING_WORDS = 40
 
 /** A recognizer's final arrives up to this long after the words it holds ended: its end-of-speech silence and its decoding. */
 export const FINAL_LAG_MS = 2000
@@ -142,12 +147,6 @@ export class SpokenReference {
     this.#quietAt = Math.max(this.#quietAt, at)
   }
 
-  /** Alpha says `text` on a player that does not report its end, from `at` for about `lastsMs`. @throws {never} */
-  spoken(text: string, at: number, lastsMs: number): void {
-    this.#current = [...this.#current, ...spokenWords(text)].slice(-REFERENCE_WORDS)
-    this.#quietAt = Math.max(this.#quietAt, at) + lastsMs
-  }
-
   /** Clear remembered words and quiet window once a Talk session's audio is confirmed quiet. @throws {never} */
   clear(): void {
     this.#turn = 0
@@ -180,5 +179,47 @@ export class SpokenReference {
     if (words.length === 2) return containsPhrase(words, this.#current, true) || containsPhrase(words, this.#previous, true)
     const said = [...this.#previous, ...this.#current]
     return longestRun(words, said) >= ECHO_RUN && inOrder(words, said) >= Math.ceil(words.length * ECHO_SHARE)
+  }
+
+  /**
+   * What `heard` holds for the spec's `heardOf` to class: its words and fillers, without sound tags, its first two words
+   * besides fillers, whether they are Alpha's echo, and how loud they were. In a segment the owner's words have claimed,
+   * nothing is weighed as echo, but it is still heard near Alpha's voice. @throws {never}
+   */
+  hearing(heard: string, at: { readonly overAlpha: boolean; readonly duringAlpha: boolean; readonly claimed: boolean; readonly partial: boolean; readonly levelDb: number | undefined }): Hearing {
+    const words = spokenWordsOf(heard)
+    const said = words.filter((word) => !isFillerWord(word))
+    return {
+      words: said.length,
+      fillers: words.length - said.length,
+      first: said[0] ?? "",
+      second: said[1] ?? "",
+      echo: at.overAlpha && !at.claimed && this.echoes(words.join(" "), at.partial),
+      overAlpha: at.overAlpha,
+      duringAlpha: at.duringAlpha,
+      levelDb: Math.round(at.levelDb ?? 0),
+    }
+  }
+
+  /**
+   * `heard` without the words that open it as Alpha had just said them: the echo that opened a segment the owner then
+   * took over, a run of at least `ECHO_RUN` words, or one or two words right before the owner's first interrupt word.
+   * Its last word is always kept, and a word such as "can't" is never cut. @throws {never}
+   */
+  ownerPart(heard: string): string {
+    const found = [...heard.matchAll(/[\p{L}\p{N}]+(?:['’-][\p{L}\p{N}]+)*/gu)]
+    const saying = this.#current.slice(-SAYING_WORDS)
+    let echoed = 0
+    let run: string[] = []
+    while (echoed < found.length - 1) {
+      const next = [...run, ...spokenWords(found[echoed]?.[0] ?? "")]
+      if (!containsPhrase(next, saying, true)) break
+      run = next
+      echoed += 1
+    }
+    const last = found[echoed - 1]
+    const beforeInterrupt = run.length > 0 && run.length < ECHO_RUN && interruptWords.includes(spokenWords(found[echoed]?.[0] ?? "")[0] ?? "")
+    if ((run.length < ECHO_RUN && !beforeInterrupt) || last === undefined) return heard
+    return heard.slice(last.index + last[0].length).replace(/^[^\p{L}\p{N}]+/u, "")
   }
 }

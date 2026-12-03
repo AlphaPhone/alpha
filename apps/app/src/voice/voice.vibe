@@ -720,7 +720,7 @@ function voiceTurnOutput({ session, turn, queue, memory }: VoiceOutput) {
   }
 }
 
-// spec/app/assistant/index.md, "An explicit voice mode command can answer on this phone"
+// spec/app/assistant/index.md, "An explicit voice mode command can answer on this phone"; spec/app/voice/index.md, "Talk keeps what it sends in the selected Ask Alpha conversation"
 effect function spokenCommand({ session, turn, queue, lease, spoken }: VoicePost, mode: VoiceMode, sourceRoute: number) {
   const { memory } = try VoiceWords
   const voice = try Voice.Machine
@@ -736,6 +736,7 @@ effect function spokenCommand({ session, turn, queue, lease, spoken }: VoicePost
   const { text, reading } = try Effect.uninterruptible(effect {
     const { text, changed } = try executeVoiceModeCommand(mode, current)
     const reading = try lease.settleCommand(spoken, text, sourceCurrent, changed && canReadAfterSwitch)
+    if (reading) try contained(voice.send({ type: "stop", keyboard: false }, (state) => Voice.canSentence(state, session, turn)), "ending Talk for the voice change")
     return { text, reading }
   })
   if (reading || !(try current)) return undefined
@@ -1237,8 +1238,8 @@ function carryVoice(fx: Voice.Effect): Job<Voice.Event, Agent | Device | Layers.
       const confirmed = try (try VoiceBridge).setSpeakerMuted(session, muted)
       return { type: "speakerSet", session, speakerTicket, muted, confirmed }
     }, { type: "speakerSet", session, speakerTicket, muted, confirmed: false });
-    when { tag: "CloseMicrophone", let session }: answer("mic", effect {
-      const closed = effect { try (try VoiceBridge).closeMic(session); return true } catch () => false
+    when { tag: "CloseMicrophone", let session, let keep }: answer("mic", effect {
+      const closed = effect { try (try VoiceBridge).closeMic(session, keep); return true } catch () => false
       return closed ? { type: "micClosed", session } : { type: "micCloseFailed", session }
     }, { type: "micCloseFailed", session });
     when { tag: "Send", let session, let turn }: stream("send", sendVoiceTurn(session, turn), { type: "replyEnds", session, turn, asks: false, says: true });
@@ -1490,7 +1491,7 @@ const bridgeEvents = hearing(
       return match (event) {
         when { kind: "speechStart", let session }: { type: "speechHeard", session };
         when { kind: "speechEnd", let session }: { type: "turnEnded", session };
-        when { kind: "bargeIn", let session, let echo }: { type: "bargeIn", session, echo };
+        when { kind: "bargeIn", let session, let heard }: { type: "bargeIn", session, heard };
         when { kind: "recordingStopped", let ticket, let recorded }: recorded
           ? { type: "recordingStopped", ticket, showing: try dictationVisible(), now: untimed }
           : { type: "recordingFailed", ticket, failure: "NoMicrophone" };

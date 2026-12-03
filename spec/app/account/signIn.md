@@ -89,7 +89,7 @@ What the person typed is given to the phone's sign-in service to check, and
 to nothing else.
 
 ```quint
-pure def declassifyCodeToVerify(code: SecretCode): str = code
+pure def declassifyToVerifier(code: SecretCode): str = code
 ```
 
 ### Opening sign-in shows the choice and asks the phone which ways work, from Account or from the assistant's card, never by the agent

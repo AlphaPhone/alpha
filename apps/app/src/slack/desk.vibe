@@ -113,6 +113,8 @@ export service SlackDesk {
   look(): void!!
   /** Read the workspaces, the drafts and the unread counts again. */
   reload(): void!!
+  /** Show what the Slack notice the owner tapped is about, as the owner would open it. */
+  openNotice(link: NoticeLinkFor<"Slack">): void!!
   /** Slack left the front: the open conversation no longer holds back its notices. */
   leave(): void!!
 }
@@ -353,6 +355,77 @@ effect function carryOne(ctx: CarryContext, fx: SlackScreenEffect, text: string,
   }
 }
 
+interface SyncContext {
+  readonly client: SlackAgent
+  readonly shown: Shelf<SlackShown>
+  readonly workspaces: ReturnType<typeof numbering>
+  readonly asked: Set<string>
+  readonly show: (patch: Partial<SlackShown>) => void!!
+  readonly sent: (event: SlackScreenEvent) => (readonly SlackScreenEffect[])!!
+}
+
+type SyncedAccounts = { readonly accounts: readonly SlackAccountView[]; readonly effects: readonly SlackScreenEffect[] }
+
+effect function syncSlackAccounts(ctx: SyncContext): (SyncedAccounts | undefined)!! {
+  const listed = ctx.client.accounts() catch () => undefined
+  if (listed === undefined) return undefined
+  const before = ctx.shown.get().accounts
+  const listedId = (id: string) => listed.accounts.some((account) => account.accountId === id)
+  const directory = Object.fromEntries(Object.entries(ctx.shown.get().directory).filter(([id]) => listedId(id)))
+  const effects: SlackScreenEffect[] = []
+  for (const gone of before.filter((old) => !listedId(old.accountId))) {
+    for (const key of [...ctx.asked]) if (key.startsWith(`${gone.accountId}:`)) ctx.asked.delete(key)
+    effects.push(...(try ctx.sent({ type: "workspaceGone", workspace: ctx.workspaces.of(gone.accountId) })))
+  }
+  for (const account of listed.accounts) {
+    effects.push(...(try ctx.sent({ type: "workspaceShown", workspace: ctx.workspaces.of(account.accountId) })))
+  }
+  const fallback = listed.accounts[0]
+  if (fallback !== undefined && ctx.shown.get().screen.workspace === 0) {
+    const choose: SlackScreenEvent = { type: "chooseWorkspace", workspace: ctx.workspaces.of(fallback.accountId) }
+    if (slackScreenEnabled(ctx.shown.get().screen, choose)) effects.push(...(try ctx.sent(choose)))
+  }
+  try ctx.show({ accounts: listed.accounts, signIn: listed.signIn, directory })
+  return { accounts: listed.accounts, effects }
+}
+
+// spec/app/slack/index.md, "A Slack notice opens its conversation in its workspace, and its thread for a reply in one, while the agent holds that workspace; any other opens the list where the drafts wait"
+/** Show what the Slack notice the owner tapped is about, as the owner would open it. */
+effect function openSlackNotice(
+  desk: SlackDesk.Shape,
+  syncAccounts: () => (SyncedAccounts | undefined)!!,
+  carry: (out: readonly SlackScreenEffect[]) => void!!,
+  link: NoticeLinkFor<"Slack">,
+): void!! {
+  const holds = () => {
+    if (link.kind !== "conversation") return false
+    const now = desk.shown.get()
+    const workspace = desk.numberShown("workspace", link.workspace)
+    return now.accounts.some((account) => account.accountId === link.workspace)
+      && workspace !== undefined
+      && now.screen.workspaces.includes(workspace)
+  }
+  let pending: readonly SlackScreenEffect[] = []
+  if (link.kind === "draft") try desk.reload()
+  else if (desk.shown.get().signIn === "unknown" || !holds()) pending = (try syncAccounts())?.effects ?? []
+  const opens = slackNoticeOpens(holds(), link.kind === "conversation", link.kind === "conversation" && link.thread !== undefined)
+  if (opens === "SlackOpensList" || link.kind === "draft") {
+    if (pending.length > 0) try carry(pending)
+    const closing = { type: "closeConversation" } as const
+    if (desk.can(closing)) try desk.act(closing)
+    return
+  }
+  const target = desk.numberOf("workspace", link.workspace)
+  if (pending.length > 0 && desk.shown.get().screen.workspace === target) try carry(pending)
+  const steps: readonly SlackScreenEvent[] = [
+    { type: "closeConversation" },
+    { type: "chooseWorkspace", workspace: target },
+    { type: "openConversation", channel: desk.numberOf("channel", link.channel) },
+    ...(link.thread === undefined ? [] : [{ type: "openThread", thread: desk.numberOf("thread", link.thread) } as const]),
+  ]
+  for (const step of steps) if (desk.can(step)) try desk.act(step)
+}
+
 const made = effect {
   const time = try Time
   const screen = try SlackScreenMachine
@@ -397,26 +470,15 @@ const made = effect {
     try show({ unreadIn, card: cardOf(accounts.length > 0, pages) })
   }
 
+  const syncAccounts = () => syncSlackAccounts({ client, shown, workspaces, asked, show, sent })
+
   effect function reload(): void!! {
-    const listed = client.accounts() catch () => undefined
-    if (listed === undefined) return
-    const before = shown.get().accounts
-    const listedId = (id: string) => listed.accounts.some((account) => account.accountId === id)
-    const directory = Object.fromEntries(Object.entries(shown.get().directory).filter(([id]) => listedId(id)))
-    try show({ accounts: listed.accounts, signIn: listed.signIn, directory })
-    for (const gone of before.filter((old) => !listedId(old.accountId))) {
-      for (const key of [...asked]) if (key.startsWith(`${gone.accountId}:`)) asked.delete(key)
-      try carry(try sent({ type: "workspaceGone", workspace: workspaces.of(gone.accountId) }))
-    }
-    for (const account of listed.accounts) try carry(try sent({ type: "workspaceShown", workspace: workspaces.of(account.accountId) }))
-    const fallback = listed.accounts[0]
-    if (fallback !== undefined && shown.get().screen.workspace === 0) {
-      const choose: SlackScreenEvent = { type: "chooseWorkspace", workspace: workspaces.of(fallback.accountId) }
-      if (slackScreenEnabled(shown.get().screen, choose)) try carry(try sent(choose))
-    }
+    const synced = try syncAccounts()
+    if (synced === undefined) return
+    try carry(synced.effects)
     const drafts = client.drafts() catch () => undefined
     if (drafts !== undefined) try show({ drafts })
-    try counted(listed.accounts)
+    try counted(synced.accounts)
   }
 
   effect function reread(): void!! {
@@ -611,6 +673,7 @@ const made = effect {
     },
     look,
     reload,
+    openNotice: (link) => openSlackNotice(desk, syncAccounts, carry, link),
     leave: () => Effect.ignore(client.front()),
   }
   return desk
@@ -675,30 +738,10 @@ const telling = started(effect {
   }))
 }, "telling what Slack shows")
 
-// spec/app/slack/index.md, "A Slack notice opens its conversation in its workspace, and its thread for a reply in one, while the agent holds that workspace; any other opens the list where the drafts wait"
-/** Show what the Slack notice the owner tapped is about, as the owner would open it. */
-effect function openNotice(desk: SlackDesk.Shape, link: NoticeLinkFor<"Slack">): void!! {
-  const holds = () => link.kind === "conversation" && desk.shown.get().accounts.some((account) => account.accountId === link.workspace)
-  if (desk.shown.get().signIn === "unknown" || link.kind === "draft" || !holds()) try desk.reload()
-  const opens = slackNoticeOpens(holds(), link.kind === "conversation", link.kind === "conversation" && link.thread !== undefined)
-  if (opens === "SlackOpensList" || link.kind === "draft") {
-    const closing = { type: "closeConversation" } as const
-    if (desk.can(closing)) try desk.act(closing)
-    return
-  }
-  const steps: readonly SlackScreenEvent[] = [
-    { type: "closeConversation" },
-    { type: "chooseWorkspace", workspace: desk.numberOf("workspace", link.workspace) },
-    { type: "openConversation", channel: desk.numberOf("channel", link.channel) },
-    ...(link.thread === undefined ? [] : [{ type: "openThread", thread: desk.numberOf("thread", link.thread) } as const]),
-  ]
-  for (const step of steps) if (desk.can(step)) try desk.act(step)
-}
-
 /** A tap on the agent's Slack notice opens Slack on what it is about, once. */
 const opening = started(effect {
   const desk = try SlackDesk
-  try followAgentNotices("Slack", (link) => openNotice(desk, link))
+  try followAgentNotices("Slack", (link) => desk.openNotice(link))
 }, "opening Slack notices")
 
 /** Slack's own step back: a pending sign-in cancels first, then a thread closes, then a conversation, then a search. */

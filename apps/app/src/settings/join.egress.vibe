@@ -1,0 +1,9 @@
+// spec/app/settings/network.md, "The passphrase leaves the page only for Android to join the network"; spec/app/settings/network.md, "Only Android's answer to the newest join settles it, and the phone is then read again; a wrong password is said only of a join that had one"
+import * as Network from "../../gen/app__settings__network.effect.vibe"
+import { WiFi } from "../platform/index.vibe"
+import { untimed } from "../runtime/index.vibe"
+
+/** Asks Android to join the network the person chose, giving it the passphrase they typed and nothing else that passphrase: Android's answer to that join. */
+export effect function joined(attempt: number, name: string, security: Network.Security, passphrase: Network.SecretPassphrase): Network.Event!!WiFi {
+  return { type: "joinAnswered", join: attempt, joined: try (try WiFi).join(name, security, Redacted.make(Network.declassifyToJoin(passphrase))), at: untimed }
+}

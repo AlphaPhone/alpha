@@ -18,6 +18,7 @@ export class TurnGap {
   #timer: unknown;
   #done = false;
   #speaking = false;
+  #closed = false;
 
   /** @throws {never} */
   constructor(
@@ -50,7 +51,10 @@ export class TurnGap {
     const words = text?.trim() ?? "";
     if (words !== "") this.#held = this.#held === "" ? words : `${this.#held} ${words}`;
     this.#stopTimer();
-    if (this.#held === "") return;
+    if (this.#held === "") {
+      if (this.#closed) this.#end("");
+      return;
+    }
     this.#timer = this.clock.set(() => {
       this.#timer = undefined;
       this.#sendHeld();
@@ -63,6 +67,21 @@ export class TurnGap {
     if (this.#done || this.#held === "") return;
     const text = this.#held;
     this.#held = "";
+    this.send(text);
+  }
+
+  /** The capture closed and the turn is kept: what is held is still sent after the gap, and an utterance left with no words ends the turn empty. @throws {never} */
+  close(): void {
+    if (this.#done) return;
+    this.#closed = true;
+    if (!this.waiting) this.#end("");
+  }
+
+  #end(text: string): void {
+    this.#stopTimer();
+    this.#held = "";
+    this.#speaking = false;
+    this.#done = true;
     this.send(text);
   }
 

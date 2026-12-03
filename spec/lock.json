@@ -2288,7 +2288,7 @@
       ],
       "Story: Choose how to sign in / The code leaves the page only for the phone to verify it": [
         "cbc3d472e256",
-        "2a09e1db2cd3",
+        "80604aa2488b",
         "552ee2f29217"
       ],
       "Story: Choose how to sign in / Opening sign-in shows the choice and asks the phone which ways work, from Account or from the assistant's card, never by the agent": [
@@ -13776,7 +13776,7 @@
         "84dbb6d01da7"
       ],
       "Story: See the map for what I am looking at / By the owner's choice, the map asks ahead for the tiles it is about to show": [
-        "dbe471d6e7cf",
+        "8a9270c8822d",
         "cdfab4b80716"
       ],
       "Story: See the map for what I am looking at / A failed tile never breaks a surface whose style has loaded, and a cancelled tile breaks nothing": [
@@ -17959,7 +17959,7 @@
       ],
       "Story: Add, change and delete a password / A typed password leaves the vault only into its own masked field, and to the vault by Save": [
         "96bd466667b1",
-        "f20e333bc249",
+        "bdd7a5413214",
         "f2605dab3d45"
       ],
       "Story: Add, change and delete a password / The pages wait only on an unanswered change, during the visit that sent it, and no change is left recorded but unsent": [
@@ -20816,7 +20816,7 @@
       ],
       "Story: Join a nearby network / The passphrase leaves the page only for Android to join the network": [
         "082d3d4c117c",
-        "cbec2f59e3b7",
+        "259a8ad87f0c",
         "6ee91d1eaaa4"
       ],
       "Story: Join a nearby network / Opening the page scans and reads whether the phone is online, each unless already asked, with ten seconds to answer": [
@@ -23307,29 +23307,29 @@
         "d7a94c77daeb"
       ],
       "Story: Hold a spoken conversation / Voice holds the conversation's phase, its session and turn, the microphone, what was heard, the reply being spoken, and the recorder, permission and route it shares": [
-        "1eb46d02cd00",
-        "4e3e0d42a561",
+        "ff8b903826b4",
+        "a58050967631",
         "11a049b36de5"
       ],
       "Story: Hold a spoken conversation / What voice asks the phone and the voice service to do": [
-        "689b00daf79c",
-        "f9c22454d692",
-        "f8d6bb6b5aa5"
+        "5ff192da0232",
+        "f0bdf2e37074",
+        "61db4215322c"
       ],
       "Story: Hold a spoken conversation / On-device Talk audio stays in the current owner's native capture and resident recognizer": [
         "b7b0618403d2",
         "bfe5cc521209",
-        "e2b990aa5d14"
+        "59b493580655"
       ],
       "Story: Hold a spoken conversation / The speech pipeline warms on startup, foreground return and account readiness without opening the microphone": [
         "a1a7cd92f3e3",
         "d326ec7ff6f6",
-        "bf7ba9c34123"
+        "8fef4dbc2f75"
       ],
       "Story: Hold a spoken conversation / Starting asks for the microphone the first time, opens it once it is allowed, and holds the speech engine while talking": [
-        "d33b652a9959",
-        "c55f068f5c67",
-        "b615f7ebb3e5"
+        "02dd4a3d685c",
+        "622df56eb63e",
+        "34d27cee1bf4"
       ],
       "Story: Hold a spoken conversation / Talk started from the bar or the pill stays there with speech on the phone; with Cloud speech or while typing it brings up the sheet": [
         "c060b3fca4bb",
@@ -23338,47 +23338,47 @@
       "Story: Hold a spoken conversation / Before audio first leaves the phone, the owner is shown what is sent and where, and decides": [
         "78e4bf136b02",
         "8925805f9c93",
-        "ff409021c94c"
+        "cd5e22dda29b"
       ],
       "Story: Hold a spoken conversation / Android's answer to the prompt opens the microphone, or ends the start quietly when it was denied": [
         "31372e00fcae",
         "e1a38ae4865c",
-        "8255fe3b7beb"
+        "a26040f991e0"
       ],
       "Story: Hold a spoken conversation / The prompt hiding Alpha does not end a start that waits on it": [
         "9487f575ea2c",
         "9197ce35f8ba",
-        "3bf2efa4706c"
+        "3c99eed4fbbc"
       ],
       "Story: Hold a spoken conversation / The microphone opens for the current session only, and a microphone that cannot open fails the conversation": [
         "d8e72a75fa53",
-        "77431dfd0c5a",
-        "3bf2efa4706c"
+        "143f644ba0ac",
+        "3c99eed4fbbc"
       ],
       "Story: Hold a spoken conversation / What the owner says is shown as it is heard": [
         "a74ca0b9ff8c",
         "d1f52ee6dbfc",
-        "e2b990aa5d14"
+        "59b493580655"
       ],
       "Story: Hold a spoken conversation / When the owner finishes speaking, the microphone closes, and only then is the turn sent, once and automatically": [
-        "d158135fea64",
-        "ca803e897271",
-        "c13e0166f5b8"
+        "8b9806e91354",
+        "e5abae753a8e",
+        "cdd7b4d2fa3b"
       ],
       "Story: Hold a spoken conversation / What the owner said shows at once as their message, with Alpha's working dots and then its reply under it, until the conversation records it": [
         "c39ba16882bd",
         "0b7b76e0ffbc",
-        "bf7ba9c34123"
+        "8fef4dbc2f75"
       ],
       "Story: Hold a spoken conversation / A microphone that cannot be closed sends nothing, and shuts the conversation down": [
         "e3b0c44298fc",
         "fb4788a594a7",
-        "3bf2efa4706c"
+        "3c99eed4fbbc"
       ],
       "Story: Hold a spoken conversation / Alpha's reply is spoken a sentence at a time, sentences streamed before the reply is complete included, and only for the current turn": [
         "7d4b8775c5e0",
-        "4a4b1b05d4c9",
-        "bf7ba9c34123"
+        "5219205e2f75",
+        "8fef4dbc2f75"
       ],
       "Story: Hold a spoken conversation / A spoken reply says a written date, clock time, range and percentage in words": [
         "7e23cc79d7fc",
@@ -23386,96 +23386,101 @@
       ],
       "Story: Hold a spoken conversation / When the whole reply has been heard, Alpha listens for the next turn": [
         "b0c3e0246156",
-        "5bd724b61709",
-        "bf7ba9c34123"
+        "64d53ec3c139",
+        "3c99eed4fbbc"
       ],
       "Story: Hold a spoken conversation / A reply that needs the owner's review in chat keeps voice listening with the microphone open": [
         "e2fee94bdc64",
         "035c2c11f951",
-        "8dab4980d071"
+        "3eeee4bd943e"
       ],
       "Story: Hold a spoken conversation / A turn Cloud refuses because the account is out of funds ends voice quietly, as Stop does": [
         "ab97bff61497",
         "ed4d62baa3cd",
-        "3bf2efa4706c"
+        "3c99eed4fbbc"
       ],
       "Story: Hold a spoken conversation / The conversation can be answered aloud, keep listening while review is pending, and listen again": [
         "e3b0c44298fc",
         "2123558e21ff",
-        "e2b990aa5d14"
+        "59b493580655"
       ],
       "Story: Hold a spoken conversation / The microphone is off while Alpha transcribes, thinks or is stopping": [
         "e3b0c44298fc",
         "18ef20313361",
-        "bf7ba9c34123"
+        "8fef4dbc2f75"
       ],
       "Story: Hold a spoken conversation / Only the conversation's own start waits on Android's prompt": [
         "e3b0c44298fc",
         "322ceb252a81",
-        "bf7ba9c34123"
+        "8fef4dbc2f75"
       ],
       "Story: Hold a spoken conversation / A quiet or stopping conversation holds nothing: no disclosure, no speech, no engine hold, no review notice and no claim, and a quiet one no microphone": [
         "4cf3edf5de56",
         "8fadfeb27a4f",
-        "bf7ba9c34123"
+        "8fef4dbc2f75"
       ],
       "Story: Hold a spoken conversation / Talk keeps what it sends in the selected Ask Alpha conversation": [
-        "6bf1e5b6de00",
+        "cca62a80e823",
         "36129c722b9b",
-        "bf7ba9c34123"
+        "8fef4dbc2f75"
       ],
       "Story: Hold a spoken conversation / A heard turn waits for the send in hand, is sent once after it, and is given up quietly only after 30 s": [
         "968bbc4fec57",
         "14cdf6676a4c",
-        "0549a200a150"
+        "63d0bed9d37a"
       ],
       "Story: Hold a spoken conversation / What was heard but not sent is never counted as sent": [
         "8fc2838260f9",
         "62f60153e8ee",
-        "e2b990aa5d14"
+        "59b493580655"
       ],
       "Story: Hold a spoken conversation / Alpha is speaking exactly while sentences of the current turn are queued": [
         "84d87dc76581",
         "d0e460fd50b6",
-        "e2b990aa5d14"
+        "59b493580655"
       ],
       "## Story: Mute, interrupt and stop": [
         "6beae32c8a97"
       ],
-      "Story: Mute, interrupt and stop / Mute turns the microphone off, and unmuting opens it again only where Alpha listens": [
-        "06b287c454db",
-        "59264bafe24e",
-        "bf7ba9c34123"
+      "Story: Mute, interrupt and stop / Mute turns the microphone off and discards what was said and not yet sent, and unmuting opens it again only where Alpha listens": [
+        "a5e2e6b5e094",
+        "0b20236d071b",
+        "8fef4dbc2f75"
       ],
       "Story: Mute, interrupt and stop / Speaker mute is offered after the current speech bridge confirms gain control": [
         "e63c06b854f7",
         "44b8a09ad847",
-        "bf7ba9c34123"
+        "8fef4dbc2f75"
       ],
       "Story: Mute, interrupt and stop / The owner speaking over Alpha interrupts it and starts the next turn, but Alpha's own voice never does": [
         "6812cafe556a",
         "70af7b90bdc6",
-        "8dab4980d071"
+        "3eeee4bd943e"
       ],
       "Story: Mute, interrupt and stop / Interrupt stops Alpha speaking and listens for the next turn": [
         "e3b0c44298fc",
         "86a9cf09c36c",
-        "8dab4980d071"
+        "3eeee4bd943e"
+      ],
+      "Story: Mute, interrupt and stop / Stop while the owner is speaking still sends what they said, Alpha answers it, and then Talk ends": [
+        "45b35b301c17",
+        "1f06145fd0d7",
+        "8fef4dbc2f75"
       ],
       "Story: Mute, interrupt and stop / Stop shuts the conversation down, and a stop asked for the keyboard then hands it over": [
-        "ef253332dcbf",
-        "445acf00a2fb",
-        "b13a8c4ab776"
+        "260216f854d1",
+        "a0169370ae72",
+        "e04f4595eeac"
       ],
       "Story: Mute, interrupt and stop / A stop that could not be confirmed keeps voice closed until the microphone and speech are confirmed off": [
         "b107fa9f8b1c",
         "b09cd24cfe45",
-        "bf7ba9c34123"
+        "8fef4dbc2f75"
       ],
       "Story: Mute, interrupt and stop / A failed conversation ends quietly: why it failed is kept only until voice returns to idle, and nothing is shown": [
         "7d138a398517",
         "94d4cc4467c4",
-        "6deb82877f1e"
+        "6fad0a34e571"
       ],
       "## Story: Pause for a phone call": [
         "86e8318a5aff"
@@ -23483,20 +23488,20 @@
       "Story: Pause for a phone call / A phone call ends Talk quietly, and only the owner starts it again": [
         "ef3672025664",
         "773623ddaf8e",
-        "3bf2efa4706c"
+        "3c99eed4fbbc"
       ],
       "## Story: Keep talking when speech fails": [
         "22fe46193b87"
       ],
       "Story: Keep talking when speech fails / A network failure before Alpha has spoken moves the conversation to the phone at once, and the failed turn is not sent again": [
-        "390056147cc7",
-        "f55c4c8b3a21",
-        "f5512c4c27e7"
+        "6a182984feab",
+        "715b90109b1c",
+        "d20af82ee32d"
       ],
       "Story: Keep talking when speech fails / A brief refusal is retried quietly after the server's wait, at most twice; a long wait or a third refusal ends voice calmly": [
         "97407b1c371b",
         "152b9c3b8f7b",
-        "ff409021c94c"
+        "cd5e22dda29b"
       ],
       "## Story: Go where the conversation takes me": [
         "963776c9f60b"
@@ -23504,22 +23509,22 @@
       "Story: Go where the conversation takes me / An active voice conversation may ask the shell to open Home or any admitted screen": [
         "ccefe1733c12",
         "1144ee2b0655",
-        "2e916080418e"
+        "37c5db4feaf1"
       ],
       "Story: Go where the conversation takes me / An exact spoken Files request may follow its own leased navigation once": [
         "cc1cbe285f73",
         "a5adb4eca0b1",
-        "bf7ba9c34123"
+        "8fef4dbc2f75"
       ],
       "Story: Go where the conversation takes me / A navigation claim is released when the shell does not open its destination": [
         "e3b0c44298fc",
         "9feb7cfcea3c",
-        "bf7ba9c34123"
+        "8fef4dbc2f75"
       ],
       "Story: Go where the conversation takes me / Voice keeps talking after a navigation only when it is the one the conversation asked for; any other ends it": [
         "39fa96f77f8a",
         "0e25690d6f08",
-        "3bf2efa4706c"
+        "3c99eed4fbbc"
       ],
       "## Story: Choose where my speech goes": [
         "fa3c3f901a75"
@@ -23527,22 +23532,22 @@
       "Story: Choose where my speech goes / Signing in, out or to another account changes the route, invalidates warmup, and ends a running conversation": [
         "be164c79a769",
         "b21a8bfd2550",
-        "3bf2efa4706c"
+        "3c99eed4fbbc"
       ],
       "Story: Choose where my speech goes / Cloud's plan and rate limits are recorded on the route": [
         "e3b0c44298fc",
         "9382b8eeba04",
-        "f8d6bb6b5aa5"
+        "61db4215322c"
       ],
       "Story: Choose where my speech goes / The owner can agree to network speech, or withdraw, in Settings while no conversation runs": [
         "e3b0c44298fc",
         "447bd809cb87",
-        "bf7ba9c34123"
+        "8fef4dbc2f75"
       ],
       "Story: Choose where my speech goes / Audio leaves the phone only on a route the owner agreed to": [
         "e3b0c44298fc",
         "b0a42df09ea5",
-        "bf7ba9c34123"
+        "8fef4dbc2f75"
       ],
       "Story: Choose where my speech goes / A page served by Alpha's development server talks through that server's own Cloud speech relay, and a page that names none offers no Talk": [
         "9aa940f624a6",
@@ -23551,7 +23556,7 @@
       "Story: Choose where my speech goes / After a restart only the account and the owner's answer to the disclosure remain": [
         "36ced2622bc8",
         "a39c93cc7da1",
-        "e7665f3ce75f"
+        "eead41d481e4"
       ],
       "## Story: Dictate into a field": [
         "49145a3cae1d"
@@ -23559,42 +23564,42 @@
       "Story: Dictate into a field / The recorder opens only while no conversation is running, and a conversation starts only while the recorder is closed": [
         "05d8b2524a97",
         "da9e5705bebe",
-        "82ca5f360b63"
+        "dc4ab03fd689"
       ],
       "Story: Dictate into a field / Only the current Ask Alpha recorder takes the answer to its recognition check": [
         "e3b0c44298fc",
         "b0389bab6e31",
-        "7c5e368d05fa"
+        "28d2d556c6d5"
       ],
       "Story: Dictate into a field / Recording asks for the microphone the first time, like a conversation": [
         "e3b0c44298fc",
         "0771c6fbb65e",
-        "c9b18d0428eb"
+        "2243abc73a27"
       ],
       "Story: Dictate into a field / A clip is transcribed on the route speech takes now": [
         "3e83939ef9c8",
         "07cdea47f088",
-        "209c86dd348e"
+        "559212b889b7"
       ],
       "Story: Dictate into a field / Ask Alpha can review typed words for the clip that recognition could not transcribe": [
         "e3b0c44298fc",
         "031facd35cee",
-        "21cca1dbd5f0"
+        "4210d294ac7e"
       ],
       "Story: Dictate into a field / Using the transcript fills the field dictation started in, and dictation never sends": [
         "1d02f9b69304",
         "1ca5af4b9020",
-        "72fce22a97a3"
+        "1fc4b4a1d381"
       ],
       "Story: Dictate into a field / Closing the recorder abandons any recording or transcription it was waiting for": [
         "4a762b81d9bd",
         "399f4a4d9250",
-        "d3f358292eff"
+        "6acc6edd8855"
       ],
       "Story: Dictate into a field / The recorder Voice holds keeps the recorder's own rules": [
         "e3b0c44298fc",
         "919c4bed861f",
-        "da076a8797b0"
+        "c66010cfeb0f"
       ]
     },
     "spec/app/voice/listener.md": {
@@ -24153,92 +24158,92 @@
         "8ee0db89c8fd"
       ],
       "Story: See my automations / The panel holds the owner, the list as last read, the row in focus, the editor, what was reviewed, one change and its recovery": [
-        "cdc846554579",
-        "9239cc28e3c5",
+        "34c15f440bcd",
+        "adb2f0d6202c",
         "c9707683352d"
       ],
       "Story: See my automations / Changing the focused row closes its editor and actions when no change is kept": [
-        "e3b0c44298fc",
-        "42462e202cdc",
-        "f65f885799b3"
+        "99303880e16e",
+        "d25f9f1ca327",
+        "331b73518251"
       ],
       "Story: See my automations / The list is read for the owner signed in, once at a time, and only its newest answer is taken": [
-        "e3b0c44298fc",
-        "5fde9252c752",
-        "d37ea7734e25"
+        "bbaca6dc0496",
+        "c9f43056c9de",
+        "b0edfe29cf4f"
       ],
       "Story: See my automations / A row that changed under an open review voids it, and a complete list settles a change whose answer is lost when it shows what was asked": [
-        "d6bc8541af9a",
-        "304dd34d8b68",
-        "f65f885799b3"
+        "5b3a0b7e6f82",
+        "9ceb6b571b6d",
+        "5ad1eaf3addd"
       ],
-      "Story: See my automations / A change is settled by the list only when the list is complete, the answer lost, and the list shows it": [
-        "e3b0c44298fc",
-        "395efde5f1da",
-        "e997c7cadbdc"
+      "Story: See my automations / A change is settled by the list only when the list is complete, the answer lost, no fresh read owed, and it is not a run, a creation or an edit": [
+        "842ba1363262",
+        "ecffcf645f87",
+        "2108c4028f9f"
       ],
       "Story: See my automations / The list can be empty, failed, read only in part, and rows can have issues": [
         "e3b0c44298fc",
-        "a0219136b20f",
-        "e997c7cadbdc"
+        "289fe79f0ace",
+        "2108c4028f9f"
       ],
       "## Story: Act on an automation": [
         "082defc36234"
       ],
       "Story: Act on an automation / Nothing is changed until the whole list was read, nor while another change is kept": [
-        "e3b0c44298fc",
-        "aa7707a75e15",
-        "e997c7cadbdc"
+        "ce7d9f70f989",
+        "44a8d1e198f5",
+        "2108c4028f9f"
       ],
       "Story: Act on an automation / A row that ended (done, dismissed, skipped, expired or failed) offers only Reopen; a scheduled row offers every other control": [
-        "e3b0c44298fc",
+        "f2c26ba42737",
         "a641e0643873",
-        "e997c7cadbdc"
+        "2108c4028f9f"
       ],
       "Story: Act on an automation / Snoozing for 1 to 1440 minutes, marking done, dismissing, skipping and reopening take one tap": [
         "e3b0c44298fc",
         "efb50baabb57",
-        "17fb89c8b5c9"
+        "4483ef7fba42"
       ],
       "Story: Act on an automation / Turning a prompt on or off, removing an automation, and running it now require confirmation of the row and action shown": [
         "3a0a175a0e7f",
-        "b6e9a55692b9",
-        "37f9d64ee205"
+        "77831b017f2f",
+        "2e87b77035f3"
       ],
       "Story: Act on an automation / A recorded change is sent once, naming its number, what it does and exactly what was reviewed": [
         "e3b0c44298fc",
         "4553a11e9f4f",
-        "e997c7cadbdc"
+        "2108c4028f9f"
       ],
       "Story: Act on an automation / The agent's answer settles the change and the list is read again; a run now answers whether it was dispatched, deferred, raced by another run, skipped or failed to dispatch": [
-        "061abdccff0c",
-        "66f766f4d5d9",
-        "e997c7cadbdc"
+        "61adb08d2ab1",
+        "6ce6546bab70",
+        "5ad1eaf3addd"
       ],
       "Story: Act on an automation / A change with no answer stays kept, locks the panel's changes, and is settled by the agent's record or let go by the owner once it was checked": [
-        "2d42c793ddc8",
-        "d1e21cb0f73d",
-        "88fa1b4d7cd2"
+        "f459c3b61779",
+        "892d4a2415c4",
+        "efb13798d943"
       ],
       "Story: Act on an automation / One change is kept at a time, kept honestly, and a row holds only what the list said": [
-        "886f49188095",
-        "65eedda094ec",
-        "7ae518a95584"
+        "c816adeeae89",
+        "e2987cfa1c42",
+        "297d110d85d3"
       ],
       "Story: Act on an automation / Only the owner's tap records the change shown, with confirmation for prompt power, removing, running, creating and editing": [
         "e3b0c44298fc",
-        "7199b0e29e6a",
-        "6aebb7cbe629"
+        "62e5aa3f38de",
+        "976f2d4559e7"
       ],
       "Story: Act on an automation / The agent is asked only for the change recorded, with what was reviewed, once when sent and once per resend the owner asked for": [
-        "e3b0c44298fc",
-        "039943dfbf6b",
-        "32fa47f35962"
+        "43a28891b882",
+        "85792f59e9be",
+        "76494ffd1f14"
       ],
       "Story: Act on an automation / A removal can be settled by the list, an ended row reopened, a snooze asked, a run raced by another, and a lost run let go": [
         "e3b0c44298fc",
-        "8870949c3c52",
-        "e997c7cadbdc"
+        "513eed981f88",
+        "2108c4028f9f"
       ],
       "## Story: Create or edit an automation on a schedule": [
         "7e94ace7a632"
@@ -24246,50 +24251,50 @@
       "Story: Create or edit an automation on a schedule / The editor opens on a free panel, empty for a new automation or with the row's own text and time for an edit": [
         "7e9335fa4a1b",
         "04b51127abe1",
-        "62c34165105f"
+        "dd01bef7c7ed"
       ],
       "Story: Create or edit an automation on a schedule / The text has 1 to 2000 characters, a workflow automation names the workflow it runs, and the schedule is set as any schedule is": [
-        "420e6bc2cc46",
+        "1325afc0a3b6",
         "cfca8bfdc7c7",
-        "13891cffd12a"
+        "fbc15a7148eb"
       ],
       "Story: Create or edit an automation on a schedule / What is asked is always one the agent can be asked for": [
-        "584c3463398e",
+        "ecb3f28c2adb",
         "a4198c05d0fb",
-        "32fa47f35962"
+        "76494ffd1f14"
       ],
       "Story: Create or edit an automation on a schedule / Creating or editing is reviewed with its text, and a workflow automation with its workflow, then confirmed": [
-        "c919b15c5ea9",
-        "3f14d6993b7f",
-        "caa8deb750f1"
+        "8c442f4007b0",
+        "3138a96c54cc",
+        "a5ed1b09e06e"
       ],
       "Story: Create or edit an automation on a schedule / A custom schedule can be created, a workflow automation edited, and a schedule's zone differ from the phone's": [
         "e3b0c44298fc",
         "c6f33764e636",
-        "6c794c0c37cf"
+        "733c756514b2"
       ],
       "## Story: Keep automations through a restart and to their owner": [
         "225288cc6aa6"
       ],
       "Story: Keep automations through a restart and to their owner / A restart forgets the screen, keeps the change, and offers to recover one whose answer was lost": [
-        "e3b0c44298fc",
-        "bb4cdd30865f",
-        "caa8deb750f1"
+        "0a053f45b27d",
+        "712df7c81878",
+        "2ad661cbaefa"
       ],
       "Story: Keep automations through a restart and to their owner / When another owner signs in, the previous owner's list is gone and their change let go": [
-        "e3b0c44298fc",
-        "1c9098e29a8d",
-        "7b8a42a0d69b"
+        "b24cf80526b0",
+        "643b83b7c56a",
+        "2ad661cbaefa"
       ],
       "Story: Keep automations through a restart and to their owner / A kept change is let go only by the agent's answer, its record, a complete list, the owner, or its owner signing out": [
         "e3b0c44298fc",
         "10dee38383df",
-        "e997c7cadbdc"
+        "2108c4028f9f"
       ],
       "Story: Keep automations through a restart and to their owner / A change can be recovered after a restart": [
-        "e3b0c44298fc",
+        "4aacf2752590",
         "b519250f7259",
-        "e997c7cadbdc"
+        "2108c4028f9f"
       ]
     },
     "spec/app/workflows/steps.md": {

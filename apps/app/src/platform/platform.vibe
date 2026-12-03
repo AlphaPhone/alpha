@@ -4,7 +4,6 @@ import { type Install, install, type Time, timeOver } from "../runtime/index.vib
 import { type Agent, agentAt, relayedAgent } from "./agent.vibe"
 import { type Cloud, cloudAt, relayedCloud } from "./cloud.vibe"
 import { Device, browserDevice, isIOS, phoneDevice } from "./device.vibe"
-import { iosAgent } from "./iosAgent.vibe"
 import { type Plugins, browserPlugins, phonePlugins } from "./plugins.vibe"
 import { sharedStore } from "./sharedStore.vibe"
 import { type Vault, browserVault, relayedVault } from "./vault.vibe"
@@ -35,9 +34,15 @@ const store = Layer.unwrap(sync(() => {
   return available === undefined ? KeyValueStore.layerMemory : KeyValueStore.layerStorage(() => available)
 }))
 
+/** The resident agent on iOS: the in-process `@elizaos/core` runtime and its remote host proxy, loaded only on iOS so other phones and pages never fetch it. */
+const iosAgentLoaded = Layer.unwrap(effect {
+  const loaded = try Effect.promise(() => import("./iosAgent.vibe"))
+  return loaded.iosAgent
+})
+
 /** The phone: each service through eliza's client of its Capacitor plugin, with iOS routing through the unified `@elizaos/core` runtime + remote host proxy. */
 export function phonePlatform(): Layer.Layer<Platform> {
-  const activeAgent = isIOS() ? iosAgent : relayedAgent
+  const activeAgent = isIOS() ? iosAgentLoaded : relayedAgent
   return Layer.provideMerge(phonePlugins, Layer.provideMerge(grounded, Layer.provideMerge(Layer.mergeAll(phoneDevice, relayedVault, activeAgent, relayedCloud), sharedStore(store))))
 }
 

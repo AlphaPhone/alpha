@@ -436,6 +436,48 @@ def automatic_runs(ci):
     return github_rows("actions/workflows/release.yml/runs?" + query, "workflow_runs")
 
 
+def queue_pixel(publication):
+    require(positive_id(publication), "Invalid launcher publication run")
+    release = gh_json(f"repos/{REPOSITORY}/actions/runs/{publication}")
+    require(release["id"] == int(publication) and release["event"] == "workflow_dispatch"
+            and release["path"] == ".github/workflows/release.yml" and release["head_branch"] == "main"
+            and all(release[key]["id"] == REPOSITORY_ID for key in ("repository", "head_repository")),
+            "Expected a protected main launcher publication")
+    jobs = github_rows(f"actions/runs/{publication}/jobs?filter=all", "jobs")
+    attempts = [j["run_attempt"] for j in jobs if j["name"] in ("publish", "reconcile") and j["conclusion"] == "success"]
+    require(attempts and all(type(a) is int and a > 0 for a in attempts), "Launcher publication is not recorded")
+    attempt = str(max(attempts))
+    title = f"Pixel 10a release for launcher publication {publication}.{attempt}"
+    workflow = "actions/workflows/release-pixel.yml"
+    query = urlencode({"event": "workflow_dispatch", "branch": "main", "created": ">=" + release["created_at"]})
+    existing = [r for r in github_rows(f"{workflow}/runs?{query}", "workflow_runs") if r["display_title"] == title]
+    if existing:
+        run_id = max(r["id"] for r in existing)
+    else:
+        payload = {"ref": "main", "inputs": {"purpose": "release", "publish_run": publication, "publish_attempt": attempt}}
+        result = subprocess.check_output(["gh", "api", "--method", "POST", "-H", "X-GitHub-Api-Version: 2026-03-10",
+                                          f"repos/{REPOSITORY}/{workflow}/dispatches", "--input", "-"],
+                                         input=json.dumps(payload).encode(), timeout=90)
+        run_id = decode(result)["workflow_run_id"]
+    require(type(run_id) is int and run_id > 0, "GitHub returned no Pixel workflow identity")
+    endpoint = f"actions/runs/{run_id}"
+    print(f"Waiting for Pixel admission: https://github.com/{REPOSITORY}/{endpoint}", flush=True)
+    while True:
+        run = gh_json(f"repos/{REPOSITORY}/{endpoint}")
+        require(run["id"] == run_id and run["display_title"] == title and run["event"] == "workflow_dispatch"
+                and run["path"] == ".github/workflows/release-pixel.yml" and run["head_branch"] == "main"
+                and all(run[key]["id"] == REPOSITORY_ID for key in ("repository", "head_repository")),
+                "Pixel workflow does not match the queued launcher")
+        jobs = github_rows(f"{endpoint}/jobs?filter=latest", "jobs")
+        admitted = [j for j in jobs if j["name"] == "admit" and j["conclusion"] == "success"]
+        require(len(admitted) <= 1, "Ambiguous Pixel admission")
+        if admitted:
+            print(f"Pixel workflow {run_id} admitted this launcher")
+            return
+        require(run["status"] != "completed", "Pixel workflow ended before admitting the launcher")
+        time.sleep(15)
+
+
 def dispatch_stage(stage, source, inputs):
     payload = {"ref": "main", "inputs": {"operation": stage, "ci-run": source["ciRun"],
                "ci-attempt": str(source["ciAttempt"]), **inputs}}
@@ -821,6 +863,9 @@ def publication_inputs(run_id, attempt, directory):
 
 
 def launcher_command(argv):
+    if argv == ["launcher-queue-pixel"]:
+        queue_pixel(os.environ["GITHUB_RUN_ID"])
+        return
     if argv[0] == "launcher-versioned-release" and len(argv) == 2:
         print(json.dumps(versioned_release(argv[1])))
         return

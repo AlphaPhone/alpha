@@ -2692,7 +2692,7 @@ Version: androidx.activity:activity:1.10.1
          androidx.window:window-core-android:1.4.0
          androidx.window:window-core:1.4.0
          androidx.window:window:1.4.0
-         androidx.work:work-runtime:2.11.0
+         androidx.work:work-runtime:2.11.2
 License: Apache-2.0
 Source: https://android.googlesource.com/platform/frameworks/support/
 
@@ -4703,7 +4703,7 @@ SOFTWARE.
 
 ==============================================================================
 elizaOS (@elizaos/agent, @elizaos/os, @elizaos/cloud)
-Version: 524639213f03a222bf97d1c80e59f0be722da7d1
+Version: f5c4faa71b1c520c2c41df8766a3333e48277825
 License: MIT
 Source: https://github.com/elizaOS/eliza.git (develop)
 
