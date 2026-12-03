@@ -1,6 +1,7 @@
 // spec/app/update/page.md, "An update read under another bridge is never taken up or answered by this page"; spec/app/update/index.md, "A page lets a hands-off update go ahead while the owner is idle with no call and normal audio, on screen or asleep"
 package ai.alphacompute.alphaphone;
 
+import android.webkit.RenderProcessGoneDetail;
 import android.webkit.WebView;
 import com.getcapacitor.Bridge;
 import com.getcapacitor.JSObject;
@@ -24,9 +25,16 @@ final class LauncherPageReplies extends WebViewListener {
   this.navigating = navigating;
  }
 
- @Override public void onPageStarted(WebView view) {
+ private void documentChanged() {
   generation++;
   navigating.run();
+ }
+
+ @Override public void onPageStarted(WebView view) { documentChanged(); }
+
+ @Override public boolean onRenderProcessGone(WebView view, RenderProcessGoneDetail detail) {
+  documentChanged();
+  return false;
  }
 
  void closed() {

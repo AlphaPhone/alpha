@@ -333,6 +333,11 @@ public final class Driver {
    + retireBarrier.acknowledge(bt, previousDocument.id, bt.bridgeId(), true, true) + " "
    + retireBarrier.acknowledge(bt, currentDocument.id, bt.bridgeId(), true, true) + " "
    + currentDocument.ready.get(200, TimeUnit.MILLISECONDS));
+  retireBarrier.documentChanged(bt);
+  boolean sealAfterNavigation = false;
+  try { retireBarrier.seal(currentDocument); sealAfterNavigation = true; }
+  catch (IOException expected) {}
+  System.out.println("sealAfterNavigation " + sealAfterNavigation);
  }
 }
 `;
@@ -563,6 +568,7 @@ describe("Native launcher OTA policy, staging, quarantine, barrier and durable p
       "refuse false",
       "retire false",
       "navigation false false true true",
+      "sealAfterNavigation false",
     ]);
   });
 
