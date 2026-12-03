@@ -5,6 +5,7 @@ import { Effect } from "effect";
 import { expect, it } from "vitest";
 import { Machine as Conversation } from "../gen/app__assistant.effect.vibe";
 import { Machine as Composer } from "../gen/app__assistant__composer.effect.vibe";
+import { Machine as Notes } from "../gen/app__notes.effect.vibe";
 import { Machine as Preferences } from "../gen/app__settings__preferences.effect.vibe";
 import { Machine as Shell } from "../gen/app__shell.effect.vibe";
 import assistant from "../src/assistant/index.tsx";
@@ -19,8 +20,20 @@ const owner = elizaOwner("notes");
 it('Open Notes, write two notes, and organize a named note with the resident agent (spec/app/assistant/index.md, "Story: Let Alpha open what it is talking about"; spec/app/notes/editor.md, "Story: Write a note"; spec/app/notes/index.md, "Story: Organise my notes"; spec/app/notes/index.md, "Story: Let the agent suggest changes to my notes")', async () => {
   const mine = owner();
   const { world, enrollment } = enrolledPhone();
+  const resident = forward(mine.agent.origin, mine.agent.token);
+  const releaseOpeningReads = Promise.withResolvers<void>();
+  let holdOpeningReads = true;
+  let heldOpeningRead = false;
   const { alpha } = await openOver(fakeWorld(world, {
-    agent: forward(mine.agent.origin, mine.agent.token),
+    agent: async (request) => {
+      if (!holdOpeningReads || request.method !== "GET" || new URL(request.url).pathname !== "/api/notes/state") {
+        return resident(request);
+      }
+      const snapshot = await resident(request);
+      heldOpeningRead = true;
+      await releaseOpeningReads.promise;
+      return snapshot;
+    },
     cloud: forward(mine.cloud.local, mine.key.token),
   }), only("home", "assistant", "view:Notes", "notice"));
   const runtime = assistant.runtime(alpha);
@@ -60,10 +73,21 @@ it('Open Notes, write two notes, and organize a named note with the resident age
 
   const title = "test note";
   const findNote = async () => (await records()).notes.find((note) => note.title === title);
-  await send('Create a new note titled "test note"', "NOTES_CREATE", { content: title }, "I created test note.");
-  const saved = await findNote();
-  expect(saved).toMatchObject({ title, body: "" });
-  await onScreen(() => expect(button(`Open ${title}`)).toBeDefined());
+  let saved: Awaited<ReturnType<typeof findNote>>;
+  try {
+    await onScreen(async () => {
+      const { read } = await alpha.runtime.runPromise(Effect.flatMap(Notes, (machine) => machine.get()));
+      expect([heldOpeningRead, read.status], "The opening Notes snapshot is held at the phone boundary").toEqual([true, "Loading"]);
+    });
+    holdOpeningReads = false;
+    await send('Create a new note titled "test note"', "NOTES_CREATE", { content: title }, "I created test note.");
+    saved = await findNote();
+    expect(saved).toMatchObject({ title, body: "" });
+    // spec/app/notes/index.md, "The store says when it changed, and the list reads it again, once, when it is free": the new row appears even with the previous snapshot held back.
+    await onScreen(() => expect(button(`Open ${title}`)).toBeDefined());
+  } finally {
+    releaseOpeningReads.resolve();
+  }
 
   const tacoTitle = "Ingredients for tacos";
   const ingredients = ["Tortillas", "Ground beef or beans", "Taco seasoning", "Lettuce", "Tomatoes", "Cheese", "Salsa"];
