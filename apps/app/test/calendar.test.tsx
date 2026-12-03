@@ -2450,7 +2450,7 @@ describe("the agent on a phone", () => {
   });
 
   it("Let the agent change my phone's calendar only through my reviews (spec/app/calendar/actions.md, \"Story: Let the agent change my phone's calendar only through my reviews\"; spec/app/calendar/sharing.md, \"Story: Let a reviewed step read my phone's calendars for the range I approved\"; spec/app/calendar/sharing.md, \"Story: Be told plainly what the agent was shown of an event I named\")", async () => {
-    const { world, alpha, runtime, close } = await onGrantedPhone();
+    const { world, alpha, runtime } = await onGrantedPhone();
     const call = (id: string) => ({ proposalId: id, operationId: id, attemptId: 1 });
     const approved = { current: () => Promise.resolve(true) };
     const fields = { title: "Haircut", start: new Date(world.at(1, 9)).toISOString(), end: new Date(world.at(1, 10)).toISOString(), timeZone: "UTC" };
@@ -2492,13 +2492,11 @@ describe("the agent on a phone", () => {
 
     // spec/app/calendar/editor.md, "A note or a scan opens a new event already filled in, as edits to review, only when no other draft is kept": an unreadable slot cannot open a form and is not an event the owner can save or discard.
     const { owner } = await runtime.runPromise(Effect.flatMap(Editor, (editor) => editor.get()));
-    await close();
+    await closeAll();
     const slot = `alpha.calendar.form.${owner}`;
     const unreadable = "{";
     localStorage.setItem(slot, unreadable);
-    const { alpha: restarted } = await open(world, only("view:Calendar"));
-    const after = calendar.runtime(restarted);
-    await until(restarted, after, View, (state) => state.front);
+    const { alpha: restarted, runtime: after } = await onCalendar(world);
     await until(restarted, after, Editor, (state) => state.owner === owner && state.unreadable && state.form === "NoForm");
     expect(await executeMedia(restarted, { type: "calendar_create_local", fields }, call("create-unavailable"), approved)).toEqual({
       kind: "refused", code: NOT_DISPATCHED, result: { kind: "calendar-draft", status: "unavailable" },
