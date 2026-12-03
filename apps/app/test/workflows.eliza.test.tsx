@@ -172,9 +172,9 @@ it("Lists, runs, and schedules workflows from an owner conversation with the res
   }, "I saved your daily recap.");
   expect(recap).toMatchObject({ mutationApplied: true, automation: { name: scopedName, cron } });
   const setup = Schema.decodeUnknownSync(ResidentMessages)(await elizaHandle.agentSays<unknown>(messages));
-  expect(setup.messages.at(-1)).toMatchObject({
-    role: "assistant", text: expect.stringContaining("approve Phone Messages in Workflows"),
-  });
+  const setupReply = setup.messages.at(-1);
+  expect(setupReply?.role).toBe("assistant");
+  expect(setupReply?.text).toContain("approve Phone Messages in Workflows");
   const stored = Schema.decodeUnknownSync(ResidentPrompts)(await elizaHandle.agentSays<unknown>("/api/triggers"));
   const scoped = stored.triggers.find(({ displayName }) => displayName === scopedName);
   if (scoped === undefined) throw new Error("The resident agent did not save the communications recap program");
