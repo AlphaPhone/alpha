@@ -1089,6 +1089,7 @@ describe("The Browser on a phone", () => {
   });
 
   it('A page handed to standalone Browser waits for Open unless the owner already asked for that address (spec/app/browser/index.md, "A page the owner\'s whole message asked for opens at once, typed or spoken, and any other page waits for the owner\'s Open")', async () => {
+    // spec/app/browser/index.md, "A page the owner's whole message asked for opens at once, typed or spoken, and any other page waits for the owner's Open"
     const world = { ...scene(), phone: true };
     const { alpha } = await openOver(fakeWorld(world), only("view:Browser"), { world, surface: { mode: "app", view: "Browser" } });
     const runtime = browser.runtime(alpha);

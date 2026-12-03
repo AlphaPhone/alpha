@@ -225,3 +225,22 @@ lemma lawTheWorkflowsCardShowsTwoAndCountsTheRest_ensures(flows: Flows)
 {
   FlowRowsLength(flows);
 }
+
+lemma RowView(c: Cards, now: int, o: Others)
+  ensures row(c, now, o) == ProofLib.Filter((k: Kind) => drawn(c, now, o, k), cardOrder)
+{
+}
+
+lemma lawATimerIsTheFirstCard_ensures(cards: Cards, now: int, others: Others)
+  ensures (lawATimerIsTheFirstCard(cards, now, others) == true)
+{
+  if !timerCard(others.clock).Hidden? {
+    RowView(cards, now, others);
+    assert drawn(cards, now, others, Kind.TimerCard);
+    assert !drawn(cards, now, others, Kind.AlarmCard);
+    ProofLib.FilterCons((k: Kind) => drawn(cards, now, others, k), cardOrder);
+    if Kind.AlarmCard in row(cards, now, others) {
+      ProofLib.FilterMember((k: Kind) => drawn(cards, now, others, k), cardOrder, Kind.AlarmCard);
+    }
+  }
+}

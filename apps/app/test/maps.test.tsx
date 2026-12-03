@@ -102,7 +102,7 @@ async function startHarbourGuidance(world: ReturnType<typeof scene>, ready: (s: 
 }
 
 describe("Maps on a phone", () => {
-  it.each(["completed reply", "card tap"])("Passes the directions to the nearest Starbucks to standalone Maps via %s (spec/app/maps/index.md, \"Story: Let the agent help with Maps\"; spec/app/assistant/index.md, \"A complete reply may open one view, once, while the screen it was asked from still shows\")", async (opensFrom) => {
+  it.each(["completed reply", "card tap"])('Passes the directions to the nearest Starbucks to standalone Maps via %s (spec/app/maps/index.md, "Story: Let the agent help with Maps"; spec/app/assistant/index.md, "A complete reply may open one view, once, while the screen it was asked from still shows")', async (opensFrom) => {
     const world = { ...scene(), phone: true };
     const originalUrl = window.location.href;
     window.history.replaceState(null, "", "?surface=overlay");
@@ -165,7 +165,7 @@ describe("Maps on a phone", () => {
     expect(openAppIntent).toHaveBeenCalledTimes(1);
   });
 
-  it.each(["completed reply", "card tap"])("Open directions to the nearest Starbucks via %s and start guidance in Maps (spec/app/maps/index.md, \"Story: Let the agent help with Maps\"; spec/app/maps/index.md, \"Story: Navigate\")", async (opensFrom) => {
+  it.each(["completed reply", "card tap"])('Open directions to the nearest Starbucks via %s and start guidance in Maps (spec/app/maps/index.md, "Story: Let the agent help with Maps"; spec/app/maps/index.md, "Story: Navigate")', async (opensFrom) => {
     const world = { ...scene(), phone: true };
     const start = { latitude: 43.73, longitude: 7.42 };
     const farther = cloudPlace("test:far-star", "Starbucks", 43.738, 7.425);

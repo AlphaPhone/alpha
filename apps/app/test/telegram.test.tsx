@@ -1,10 +1,12 @@
 // @vitest-environment happy-dom
 import type { TelegramChat, TelegramMessage } from "@elizaos/plugin-telegram-client";
 import { Effect } from "effect";
+import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { Machine as Shell } from "../gen/app__shell.effect.vibe";
 import { waiting } from "../src/home/waiting.vibe";
 import { MessagingBridge } from "../src/messaging/bridge.vibe";
+import { type TimelineRuntime, useChatScroll } from "../src/messaging/timeline.tsx";
 import { TelegramDesk } from "../src/telegram/desk.vibe";
 import { button, choose, closeAll, drawn, fill, goHome, hardware, later, only, open, pick, press, pressOnTop, shownText, underAct, until } from "./alpha.tsx";
 import { tapNotice } from "./fakes/messaging.ts";
@@ -252,5 +254,80 @@ describe('Telegram (spec/app/telegram/index.md, "Story: Use my Telegram account 
     await vi.waitFor(() => expect(world.telegram.proposal).toBeUndefined());
     await vi.waitFor(() => expect(document.querySelector('[data-alpha-review="telegram-proposal-11"]')).toBeNull());
     expect(shownText()).toContain("Hi!");
+  });
+
+  // spec/app/telegram/index.md, "Story: Use my Telegram account on my phone"
+  it("snaps chat scroll to the bottom when the log mounts asynchronously and resets when switching chats", async () => {
+    const observed: Element[] = [];
+    const OriginalResizeObserver = globalThis.ResizeObserver;
+    let triggerResize: (() => void) | undefined;
+    class FakeResizeObserver {
+      readonly #callback: ResizeObserverCallback;
+      constructor(callback: ResizeObserverCallback) {
+        this.#callback = callback;
+        triggerResize = () => this.#callback([], this);
+      }
+      observe(target: Element) { observed.push(target); }
+      unobserve(target: Element) {
+        const index = observed.indexOf(target);
+        if (index >= 0) observed.splice(index, 1);
+      }
+      disconnect() { observed.length = 0; }
+    }
+    vi.stubGlobal("ResizeObserver", FakeResizeObserver);
+    const runtime: TimelineRuntime = {
+      runFork: (effect) => Effect.runFork(effect),
+    };
+    const host = document.createElement("div");
+    document.body.appendChild(host);
+    const root = createRoot(host);
+    let scrollHeight = 0;
+    function Harness({ chatKey, loaded }: { readonly chatKey: string; readonly loaded: boolean }) {
+      const { bindScroll } = useChatScroll(runtime, chatKey);
+      return (
+        <div ref={bindScroll} data-test-scroller="">
+          {loaded ? (
+            <>
+              <div role="log">Loaded messages</div>
+              <div data-alpha-scroll-sentinel="" />
+            </>
+          ) : (
+            <div>Loading...</div>
+          )}
+        </div>
+      );
+    }
+    try {
+      await drawn(() => root.render(<Harness chatKey="chat-1" loaded={false} />));
+      const scroller = host.querySelector<HTMLElement>("[data-test-scroller]");
+      expect(scroller).not.toBeNull();
+      if (!scroller) return;
+      Object.defineProperty(scroller, "scrollHeight", { configurable: true, get: () => scrollHeight });
+      Object.defineProperty(scroller, "clientHeight", { configurable: true, value: 400 });
+      expect(scroller.scrollTop).toBe(0);
+
+      scrollHeight = 1200;
+      await drawn(() => root.render(<Harness chatKey="chat-1" loaded={true} />));
+      const log = host.querySelector('[role="log"]');
+      await vi.waitFor(() => {
+        expect(log).not.toBeNull();
+        expect(observed).toContain(log);
+        expect(scroller.scrollTop).toBe(1200);
+      });
+
+      scrollHeight = 1600;
+      triggerResize?.();
+      expect(scroller.scrollTop).toBe(1600);
+
+      scroller.scrollTop = 100;
+      await drawn(() => scroller.dispatchEvent(new Event("scroll")));
+      scrollHeight = 900;
+      await drawn(() => root.render(<Harness chatKey="chat-2" loaded={true} />));
+      await vi.waitFor(() => expect(scroller.scrollTop).toBe(900));
+    } finally {
+      await drawn(() => root.unmount());
+      host.remove();
+      vi.stubGlobal("ResizeObserver", OriginalResizeObserver);
+    }
   });
 });

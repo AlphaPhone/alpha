@@ -605,7 +605,12 @@ function deployDisabled(aapt: string, file: string): boolean {
   const entry = /:xml\/config: t=0x03[^\n]*\n\s*\(string8\) "([^"]+)"/.exec(table)?.[1];
   if (entry === undefined) return false;
   assertSafeZipEntry(entry);
-  return /A: name="DisableDeploy"[^\n]*\n\s*A: value="true"/.test(execFileSync(aapt, ["dump", "xmltree", file, entry], { encoding: "utf8" }));
+  const xml = execFileSync(aapt, ["dump", "xmltree", file, entry], { encoding: "utf8" });
+  const [preference, duplicate] = xml.split(/^[ \t]*E: /m).filter((element) =>
+    /^:?preference(?:[ \t]|$)/.test(element) && /^[ \t]*A: name="DisableDeploy"(?: \(Raw: "DisableDeploy"\))?$/im.test(element),
+  );
+  return preference !== undefined && duplicate === undefined
+    && /^[ \t]*A: value=(?:"true"|\(type 0x12\)0xffffffff)(?: \(Raw: "true"\))?$/m.test(preference);
 }
 
 interface Row {

@@ -19,7 +19,7 @@ import { button, closeAll, drawn, heard as named, layOutNativePage, openOver, pr
 import type { Scene } from "../fakes/scene.ts";
 import { type Exchange, forward } from "./forward.ts";
 import { seed, seededWorld, unmetOf } from "./qa/fixture.ts";
-import { answeredJson, changes, operationTypes, plainOf, turnOf } from "./qa/observe.ts";
+import { answeredJson, changes, operationTypes, plainOf, proposalOperationTypes, turnOf } from "./qa/observe.ts";
 import { said, servicesAt, type StartedAgent } from "./qa/services.ts";
 import { phoneWorld } from "./world.vibe";
 
@@ -312,7 +312,7 @@ async function say(page: Page, one: Planned, unmet: string[]) {
   const board = await chat.runPromise(Effect.map(Talk, (talk) => talk.board.snapshot()));
   const drawnNow = screen();
   const exchanges = heard.slice(mark);
-  const proposed = exchanges.filter((exchange) => exchange.path.startsWith("/api/client-devices/proposals")).flatMap((exchange) => operationTypes(answeredJson(exchange)));
+  const proposed = proposalOperationTypes(exchanges, repliedDeviceActions(turn?.actions ?? []));
   const after = { phone: phoneOf(world), agent: await agentOf(agent) };
   const front = shell.trail.at(-1) ?? "Home";
   const browserState = front === "Browser" && one.id.startsWith("browser.") ? await browserOf(page) : undefined;

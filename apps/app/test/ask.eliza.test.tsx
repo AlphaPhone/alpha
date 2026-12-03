@@ -33,7 +33,7 @@ import { untimed } from "../src/runtime/reactor.vibe";
 import { Cloud } from "../src/platform/cloud.vibe";
 import { askExample, askExampleLines, button, chatAction, closeAll, drawn, fill, hardware, later, only, openOver, press, pressOnTop, underAct, until } from "./alpha.tsx";
 import { owned } from "@repo/eliza-harness";
-import { onScreen, raiseConversation, sendAndHear } from "./eliza/conversation.ts";
+import { askProductivity, onScreen, raiseConversation, sendAndHear } from "./eliza/conversation.ts";
 import { forward } from "./eliza/forward.ts";
 import { elizaWorld } from "./eliza/world.vibe";
 import { memoryIndexedDB } from "./fakes/indexeddb.ts";
@@ -411,23 +411,11 @@ it('Open Photos and switch between Albums and Library with the resident agent (s
     },
     cloud: forward(mine.cloud.local, mine.key.token),
   }), only("home", "assistant", "view:Photos", "notice"));
-  const chat = assistant.runtime(alpha);
   const library = photos.runtime(alpha);
-  const composer = () => document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message Alpha"]');
-  const askFor = async (prompt: string, view: string, reply: string) => {
-    await mine.script({ kind: "tool", name: "VIEWS", input: { action: "show", view } }, prompt);
-    await mine.script({ kind: "text", parts: [`[answer] ${reply}`] }, prompt);
-    await onScreen(() => expect(composer()).not.toBeNull());
-    if (composer()?.hidden) await press("Type");
-    await onScreen(() => expect(composer()?.hidden).toBe(false));
-    const sent = await chat.runPromise(Effect.flatMap(Conversation, (machine) => machine.get()));
-    await fill("Message Alpha", prompt);
-    await onScreen(() => expect(button("Send")?.disabled).toBe(false));
-    await press("Send");
-    await until(alpha, chat, Conversation, (state) => state.turn.send.id > sent.turn.send.id && state.turn.reply === "Complete");
-  };
+  const ask = askProductivity(alpha, mine);
+  const askFor = (prompt: string, view: string, reply: string) =>
+    ask(prompt, reply, { name: "VIEWS", input: { action: "show", view } });
 
-  await raiseConversation(alpha, chat);
   await askFor("Open photos", "photos", "Opening Photos.");
   await until(alpha, library, Library, (state) => state.visible && state.library.status === "Loaded" && state.tab === "Library");
   await onScreen(() => expect(button("Park.jpg")).toBeDefined());

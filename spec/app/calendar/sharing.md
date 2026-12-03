@@ -229,7 +229,7 @@ type EditForm = FormOpened | NoEventMatches | SeveralEventsMatch | EventReadOnly
 pure def editForm(access: bool, draftKept: bool, matches: int, editable: bool): EditForm =
   if (not(access)) CalendarNeedsAccess
   else if (draftKept) DraftInTheWay
-  else if (matches == 0) NoEventMatches
+  else if (matches <= 0) NoEventMatches
   else if (matches > 1) SeveralEventsMatch
   else if (not(editable)) EventReadOnly
   else FormOpened
