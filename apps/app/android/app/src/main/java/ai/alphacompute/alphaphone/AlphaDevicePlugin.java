@@ -405,9 +405,13 @@ public final class AlphaDevicePlugin extends Plugin {
 
  private final String updateBridgeId = java.util.UUID.randomUUID().toString();
  private volatile boolean updateDestroyed;
+ private LauncherPageReplies updatePage;
  private final LauncherUpdateCoordinator.BridgeClient updateClient = new LauncherUpdateCoordinator.BridgeClient() {
   @Override public String bridgeId() { return updateBridgeId; }
-  @Override public void notifyListeners(String event, JSObject data) { AlphaDevicePlugin.this.notifyListeners(event, data); }
+  @Override public void notifyListeners(String event, JSObject data) {
+   updatePage.changed();
+   getBridge().executeOnMainThread(() -> AlphaDevicePlugin.this.notifyListeners(event, data));
+  }
   @Override public android.app.Activity activity() { return getActivity(); }
   @Override public boolean isDestroyed() { return updateDestroyed; }
   @Override public boolean inFront() { return AlphaDevicePlugin.this.inFront(); }
@@ -465,11 +469,11 @@ public final class AlphaDevicePlugin extends Plugin {
  }
 
  @PluginMethod public void activateUpdate(PluginCall call) {
-  LauncherUpdateCoordinator.get(getContext()).activateUpdate(updateClient, call);
+  updatePage.call(call, true, reply -> LauncherUpdateCoordinator.get(getContext()).activateUpdate(updateClient, reply));
  }
 
  @PluginMethod public void updateState(PluginCall call) {
-  LauncherUpdateCoordinator.get(getContext()).updateState(updateClient, diagnosticsWorker, call);
+  updatePage.call(call, false, reply -> LauncherUpdateCoordinator.get(getContext()).updateState(updateClient, diagnosticsWorker, reply));
  }
 
  @PluginMethod public void continueUpdate(PluginCall call) {
@@ -487,7 +491,10 @@ public final class AlphaDevicePlugin extends Plugin {
  @Override public void load() {
   super.load();
   updateDestroyed = false;
-  LauncherUpdateCoordinator.get(getContext()).registerBridge(updateClient);
+  LauncherUpdateCoordinator coordinator = LauncherUpdateCoordinator.get(getContext());
+  updatePage = new LauncherPageReplies(getBridge(), () -> coordinator.documentChanged(updateClient));
+  getBridge().addWebViewListener(updatePage);
+  coordinator.registerBridge(updateClient);
  }
 
  @Override protected void handleOnResume() {
@@ -497,6 +504,8 @@ public final class AlphaDevicePlugin extends Plugin {
 
  @Override protected void handleOnDestroy() {
   updateDestroyed = true;
+  getBridge().removeWebViewListener(updatePage);
+  updatePage.closed();
   LauncherUpdateCoordinator.get(getContext()).retireBridge(updateClient);
   diagnosticsWorker.shutdown();
   super.handleOnDestroy();
