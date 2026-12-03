@@ -102,10 +102,13 @@ The access Android granted, and whether it covers videos; whether Photos is
 showing, from the lock screen with the captures it may show; the read of
 what it shows, whether the phone said its library is locked, whether a
 further page was asked for and whether there is one, and the revision
-answered; the tab, whether Memory is selected, the filter, search and album;
-the items listed, those Alpha's camera took, those that are favourites, the albums
-listed and those of them the owner made; the selection; the albums' dialog
-and change; and the run of changes. None of it is kept through a restart:
+answered; the tab, whether Memory is selected, the filter, search and album, and
+the grid's size; the items listed, those of them Alpha's camera took, those
+that are favourites, the albums listed and those of them the owner made, and
+the Camera capture admitted for the Viewer; the selection; the capture or
+selection whose album choices are being read, with that read's ticket;
+whether the image chooser is open, with its ticket; the albums' dialog and
+change; and the run of changes. None of it is kept through a restart:
 the phone holds the library.
 
 ```quint
@@ -200,8 +203,11 @@ pure val weight_changed = 3
 
 ### Only the owner can open the browser chooser and act on its current image
 
-The owner has to be looking at the library on an unlocked device. A new
-chooser supersedes the earlier choice. Saving prepares a JPEG copy up to
+It opens only in the browser, while the owner is looking at the Library tab
+on an unlocked device with no selection, no dialog and no other chooser
+open. Each opening takes a new ticket, and only the owner closes the
+chooser, with the current ticket, so an earlier chooser's answer is refused.
+Saving prepares a JPEG copy up to
 2048 pixels on its longest side. Scanning hands the original to the scan
 review and saves no photo. Neither changes anything until an owner chooses.
 
@@ -328,6 +334,11 @@ pure def alwaysVideosNeedTheirAccess(s: Photos): bool =
 ```
 
 ### Nothing in the library changes, and nothing is asked of Android, without access, while hidden or from the lock screen
+
+Albums are written and items changed only with access, while Photos shows
+on an unlocked phone. Android's access prompt, picker and Settings open
+only while Photos shows and not from the lock screen, whatever the access.
+Reading the library, such as Alpha's own captures, is not limited here.
 
 ```quint
 pure def stepNothingChangesWithoutAccess(before: Photos, after: Photos, out: List[Effect]): bool =
@@ -478,9 +489,11 @@ pure def retry(s: Photos, by: Actor): Done = listing(List(), s)
 
 ### While Photos is open, the owner can pinch the grid between three, four and five columns
 
-Four columns is the starting size. Spreading two fingers increases the
-thumbnail size by one step from the size at the start of the gesture;
-bringing them together decreases it by one step. The Library, album and
+Four columns is the starting size. While no album dialog is open, the owner
+can change to either other size. The screen asks for one step from the size
+at the start of the gesture: larger when two fingers spread, smaller when
+they come together; the rule itself does not limit how far one change moves.
+The Library, album and
 Recently deleted grids use the same size throughout the session. Pinching
 changes the layout without rereading the rows or changing the selection.
 
@@ -502,8 +515,11 @@ or active filter gives way to the requested section. With a viewer, trash,
 dialog or review open it changes nothing. The agent only gets whether the
 requested section finished loading.
 
-On a phone with Photo Graph, each visit starts on Memory. Selecting Library
-or Albums leaves Memory and the owner can return to it from the tab controls.
+Each visit outside the lock screen starts on Memory, whatever the phone
+has; from the lock screen it starts on Library. Selecting Library or Albums
+leaves Memory, and a tab counts as shown only once Memory is left. Only the
+owner can return to Memory from the tab controls. While Memory shows, the
+owner, but not the agent, may choose Library without library access.
 Memory shows while Photos is visible, the phone and library are unlocked,
 and the host offers Photo Graph.
 
@@ -533,9 +549,12 @@ pure def showMemory(s: Photos, by: Actor): Photos = { ...s, memory: true }
 
 ### The owner, or the agent, narrows the Library to favourites, videos, or a search, without changing it
 
-A filter or a search only reads. A search has its words; the agent may narrow
-the grid the owner is looking at, and gets nothing of it. While Memory
-shows, the agent cannot narrow the hidden Library.
+A filter or a search only reads. A search has its words. The owner or the
+agent may narrow the Library tab's grid while it shows unlocked and no
+albums dialog is open, also while Memory covers it, and Memory stays as it
+is. The agent gets nothing of what it lists.
+The phone's shell also refuses the agent while Memory shows, so it never
+narrows a Library the owner cannot see; the model does not check that.
 
 ```quint
 pure def canNarrow(s: Photos, narrowing: Filter, query: str, by: Actor): bool =
@@ -705,7 +724,10 @@ pure def endSelect(s: Photos, by: Actor): Photos = { ...s, selecting: false, sel
 
 ### The agent can select items the owner is looking at, while no change runs
 
-While Memory shows, the agent cannot select items in the hidden Library.
+The items are listed in the Library or in an open album, also while Memory
+covers them.
+The phone's shell refuses the agent while Memory shows, so it never
+selects in a Library the owner cannot see; the model does not check that.
 
 ```quint
 pure def canAgentSelect(s: Photos, items: Set[int], by: Actor): bool =
@@ -942,7 +964,8 @@ pure def alwaysDialogNamesItsSubject(s: Photos): bool =
 
 Each names its album, the revision of the albums listed and who decided it;
 the phone refuses it if the album changed since. A new album made from "Add
-to album" takes the selection with it. The albums kept, against the limit
+to album" takes that dialog's subject with it: the selection, or the Camera
+capture the chooser was opened over. The albums kept, against the limit
 on new ones, are those the owner made.
 
 ```quint
@@ -986,6 +1009,15 @@ pure val eval_witness_canRemoveSelected = (
 
 ### An album change is the owner's, carries exactly the selection or the items confirmed, to an album listed or the album showing
 
+It is sent while Photos is unlocked and its listing fresh, at the revision
+listed. An add, a removal or a new album from a dialog carries exactly the
+dialog's subject: the selection, or the one Camera capture when the chooser
+was opened over it in the Viewer, and then an add needs no selection. A new
+album the owner confirms for the agent carries the items confirmed, at least
+one and all listed. An add goes to an album listed, a removal comes from
+the album showing, and a deletion is of the album showing once its Delete
+dialog is open.
+
 ```quint
 pure def stepAlbumChangesCarryTheSelection(before: Photos, via: str, after: Photos, out: List[Effect]): bool =
   out.every(e => match e {
@@ -1002,6 +1034,12 @@ pure def stepAlbumChangesCarryTheSelection(before: Photos, via: str, after: Phot
 ```
 
 ### An album change ends as the phone answers it; the albums are read again, a change that carried the selection ends it, and a deleted album showing closes
+
+Photos then reads again what it shows, if it is showing: the album list on
+the Albums tab with no album open, or else the grid, keeping the album list
+as it was. A change that carried the selection ends it unless the phone
+refused it. A confirmed deletion of the album open closes it and ends any
+selection.
 
 ```quint
 pure def canAlbumWritten(s: Photos, attempt: int, by: Actor): bool = by == Phone and AL::canWritten(s.shelf, attempt)

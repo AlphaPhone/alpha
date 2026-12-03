@@ -317,10 +317,13 @@ pure def sometimesAKeyReplacedBesideCloud(s: Provider): bool = s.text and s.mode
 > seeing what each sends, and to remove a key without Alpha quietly
 > sending my requests elsewhere.
 
-A direct, whole request from the owner in Ask Alpha may choose local or
-Alpha Cloud voice. It uses the same independent voice preference as Account
-AI. Selecting Cloud reports the selection, and a signed-out owner still
-needs to sign in before Cloud voice can be used.
+From Account or from the assistant's card, the owner sees what a
+provider sends before choosing it, and only a choice the owner confirmed
+is carried out. This page models no choice between local and Cloud
+voice: it knows only whether the owner's voice key is saved. A request in
+Ask Alpha to use local or Cloud voice is the assistant's voice mode
+command ([assistant](../assistant/index.md), "An explicit voice mode
+command can answer on this phone"), and does not pass through this page.
 
 ### Choosing shows what that provider sends, from Account or from the assistant's card, and only a choice the owner confirmed for the provider as it is now is carried out
 

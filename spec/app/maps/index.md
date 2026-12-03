@@ -1809,10 +1809,10 @@ reply's view request and prepares its route. A directions card opens the
 same route when tapped. The Android WebView overlay sends the selected
 place and travel mode to standalone Maps in a signed app intent. Maps
 reports whether it accepted the request for a route preview or is waiting
-for a starting point. The phone waits up to fifteen seconds for a provider
-to work. With location not allowed, it shows the destination and lets the
-owner choose Directions to set a starting point. Only the owner's Start
-begins guidance.
+for the phone's location. The phone waits up to fifteen seconds for a
+provider to work. With location not allowed, it shows the destination and
+lets the owner choose Directions to set a starting point. Only the owner's
+Start begins guidance.
 
 ```quint
 pure def canProposeRoute(m: Maps, place: int, origin: N::Origin, lat: int, lng: int): bool =

@@ -464,6 +464,7 @@ pure def mailCard(m: Mail): Card =
 ### The Telegram and Slack cards show unread and mention counts with up to two preview rows, marked not up to date when stale, and are not drawn when disconnected or with nothing unread
 
 Home reads no chats of its own: each card reflects what its area holds.
+A card without a preview row is not drawn either, even with unread chats.
 
 ```quint
 pure def messagingCard(m: Messaging): Card =
@@ -579,9 +580,10 @@ pure def lawATimerIsTheFirstCard(cards: Cards, now: int, others: Others): bool =
 ### A card opens its app: the agenda Calendar, Messages and Phone their own, mail Inbox, Telegram and Slack their own, the brief and Workflows Workflows; the agenda asks its calendar again if the last read did not succeed
 
 The shell opens the app. The timer and alarm cards are Clock's to open,
-so Home opens neither. Tapping the agenda retries the phone calendar
-after an error, an unreachable calendar or a timeout. Access turned off
-and a missing account wait for the next ordinary Home refresh.
+so Home opens neither. A tap on the agenda card asks the phone's calendar
+again only when its last read failed, could not reach it or ran out, and
+no read is under way; not when access is off or it has not answered. A
+tap never asks the agent's calendar again.
 
 ```quint
 pure def opens(kind: Kind): S::View =
@@ -608,7 +610,9 @@ pure def openCard(c: Cards, kind: Kind, now: int): Asked =
 ### A Workflows or Brief card beside the landscape Ask sheet opens Workflows from the same Home visit
 
 Only a card still drawn can open Workflows from the uncovered Home
-pane, with no Apps drawer, Home editing or real layer above it. The
+pane, with no Apps drawer, open app or text Ask above it and Ask Alpha
+resting at its sheet. This rule does not see Home editing; keeping cards
+closed while Home is edited is Home's rule. The
 phone's landscape geometry and the same Shell route must still admit
 the request when the app opens. Workflows opens with Ask at rest. The
 card opens the view without running a workflow or acknowledging a brief.
@@ -627,10 +631,14 @@ pure val eval_witness_canOpenCardBeside = ("openCardBeside", WorkflowsCard, S::r
 
 ### The unread mail card opens Inbox without a search or message open
 
-From bare Home, or beside Ask on a landscape phone, the same uncovered
-Home visit and visible card must still admit the tap when Inbox opens.
-Inbox keeps its selected account and folder. Inbox closes the previous
-message and clears the previous search for that exact new visit.
+The card must be shown and Shell must admit opening Inbox. From bare
+Home, no layer may be raised. Beside Ask, the Apps drawer must be closed,
+no app or text Ask open, and Ask Alpha resting at its sheet. This rule
+does not check the phone's orientation: the shell offers the beside tap
+only on a landscape phone. The tap asks for one Go to Inbox, naming the
+Shell route and whether it came from beside Ask. On that visit Inbox, not
+this rule, keeps its selected account and folder and starts with no
+message open and no search.
 
 ```quint
 pure def canOpenMailCard(c: Cards, shell: S::Shell, beside: bool, shown: bool): bool =

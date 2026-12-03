@@ -343,7 +343,7 @@ function makeClockHarness(startMs = Date.UTC(2026, 10, 24, 14, 0, 0)) {
 }
 
 describe("Alpha product plugin: Clock actions, provider, and routes", () => {
-  // spec/agent/index.md, "The agent may run the actions the old phone's agent ran plus Alpha's Clock, Reminders and Device Control actions and the owner's Slack and Telegram actions, and every other action the bundle registers is listed as refused with its reason"
+  // spec/agent/index.md, "The agent may run the actions the old phone's agent ran plus Alpha's Clock, Reminders and Device Control actions, the wallet's action and the owner's Slack and Telegram actions, and every other action the bundle registers is listed as refused"
   it("runs CLOCK_ALARM, CLOCK_TIMER, CLOCK_WORLD actions and injects CLOCK_CONTEXT", async () => {
     const { store, runtime, plugin, advance } = makeClockHarness();
     expect(plugin.name).toBe(alphaAppsPluginName);
@@ -484,7 +484,7 @@ describe("Alpha product plugin: Clock actions, provider, and routes", () => {
 });
 
 describe("Alpha product plugin: Reminders actions, provider, recurrence, and routes", () => {
-  // spec/agent/index.md, "The agent may run the actions the old phone's agent ran plus Alpha's Clock, Reminders and Device Control actions and the owner's Slack and Telegram actions, and every other action the bundle registers is listed as refused with its reason"
+  // spec/agent/index.md, "The agent may run the actions the old phone's agent ran plus Alpha's Clock, Reminders and Device Control actions, the wallet's action and the owner's Slack and Telegram actions, and every other action the bundle registers is listed as refused"
   it("handles recurrence edge cases accurately", () => {
     expect(advanceDueDate("2026-01-31", "monthly")).toBe("2026-02-28");
     expect(advanceDueDate("2024-01-31", "monthly")).toBe("2024-02-29");
@@ -1361,7 +1361,7 @@ describe("Bounded external app control in the Alpha product plugin", () => {
 });
 
 describe("Unified Safari Co-Pilot and Photo Graph memory in the Alpha product plugin", () => {
-  // spec/agent/index.md, "The agent may run the actions the old phone's agent ran plus Alpha's Clock, Reminders and Device Control actions and the owner's Slack and Telegram actions, and every other action the bundle registers is listed as refused with its reason"
+  // spec/agent/index.md, "The agent may run the actions the old phone's agent ran plus Alpha's Clock, Reminders and Device Control actions, the wallet's action and the owner's Slack and Telegram actions, and every other action the bundle registers is listed as refused"
   // spec/app/browser/safariCopilot.md, "Sensitive domains are never passively captured or acted upon, and every executed Safari action requires owner approval"
   it("serves unified memory routes, blocks sensitive Safari domains, injects MEMORY_GRAPH_CONTEXT, and requires owner approval for Safari actions", async () => {
     const memory = new AlphaMemoryGraphCoordinator();

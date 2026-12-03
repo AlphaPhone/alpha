@@ -26,9 +26,9 @@ owner's acceptance are each shown by their own step, never by these.
 A listener image is one that activates the Sense listener: a stage given
 the listener's qualification record, or a production stage given the
 listener. The branding packet is the source and asset packet of Alpha's
-system screens. The Pixel build and signing guests use the same reviewed
-platform patches. The alarm patch sets the minimum alarm level to zero and
-adds only the alarm stream to Android's mute mask on Alpha's Pixel image.
+system screens. A stage names its source patches from the chip, ops,
+generic assist, protected power, Soong memory and Sense policy patches. The
+Pixel build and signing guests use the same reviewed platform patches.
 
 ```quint
 type Target = Cuttlefish | Pixel10a
