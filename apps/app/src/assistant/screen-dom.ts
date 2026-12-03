@@ -200,7 +200,8 @@ function labelled(element: HTMLInputElement | HTMLTextAreaElement | HTMLSelectEl
 }
 
 function labelOf(element: Element, role: Role, surface: VisibleSurface): string {
-  const stated = surface.referenced(element) || plain(element.getAttribute("aria-label") ?? "");
+  const publicLabel = element instanceof HTMLButtonElement ? plain(element.dataset.screenLabel ?? "") : "";
+  const stated = publicLabel || surface.referenced(element) || plain(element.getAttribute("aria-label") ?? "");
   if (stated !== "") return cut(stated, labelUnits);
   if (element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement || element instanceof HTMLSelectElement) {
     const hint = "placeholder" in element ? plain(element.placeholder) : "";
