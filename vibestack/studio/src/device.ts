@@ -16,7 +16,7 @@ export interface DeviceView {
   readonly local?: string;
   /** The app on this computer's networks, when it answers there: a phone on the same Wi-Fi opens the first. */
   readonly network?: { readonly urls: NonEmpty<string>; readonly warning: string; readonly qr: QrCode };
-  /** What serves the app to each device, when the project has `pnpm cli` and an app it can name: a phone's only while it is not on the network, and a simulator's on the server already there while that one is served over http. */
+  /** What serves the app to each device, when the project's `pnpm cli` has the `device` command and there is an app it can name: a phone's only while it is not on the network, and a simulator's on the server already there while that one is served over http. */
   readonly commands: readonly DeviceCommand[];
 }
 
@@ -34,6 +34,8 @@ interface Served { readonly dir: string; readonly local?: string; readonly netwo
 const VITE_PORT = 5173;
 const PORTS_TRIED = 20;
 const DEFAULT_APP = "apps/app";
+/** Where a project made from the template keeps its `pnpm cli device`; a project whose CLI has none is offered no command it would refuse. */
+const DEVICE_COMMAND = "packages/cli/src/commands/device.ts";
 
 const shellWord = (word: string) => (/^[\w./-]+$/.test(word) ? word : `'${word.replaceAll("'", "'\\''")}'`);
 const realDir = (dir: string) => { try { return fs.realpathSync(dir); } catch { return undefined; } };
@@ -75,7 +77,7 @@ export async function deviceView(project: string, started?: string): Promise<Dev
   const named = served === undefined ? (fs.existsSync(path.join(root, DEFAULT_APP, "package.json")) ? DEFAULT_APP : undefined) : path.relative(root, served.dir) || ".";
   const chosen = named === undefined || named === DEFAULT_APP ? "" : ` --app ${shellWord(named)}`;
   const simulated = shared?.reusePort === undefined ? ` --host 127.0.0.1${chosen}` : `${chosen} --port ${String(shared.reusePort)}`;
-  const commands: DeviceCommand[] = named === undefined || packageScripts(root).cli === undefined ? [] : [
+  const commands: DeviceCommand[] = named === undefined || packageScripts(root).cli === undefined || !fs.existsSync(path.join(root, DEVICE_COMMAND)) ? [] : [
     ...(shared === undefined ? [{ device: "phone" as const, command: `pnpm cli device${chosen}` }] : []),
     ...(process.platform === "darwin" ? [{ device: "ios" as const, command: `pnpm cli device --ios${simulated}` }] : []),
     { device: "android", command: `pnpm cli device --android${simulated}` },

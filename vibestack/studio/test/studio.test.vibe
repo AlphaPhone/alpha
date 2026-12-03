@@ -88,8 +88,8 @@ effect function browse(url: string) {
  */
 const APP = `const answer = (req, res) => res.end(req.url === "/__vibestack/app-dir" ? process.cwd() : "door app"); const tls = process.argv[4] === "https"; (tls ? require("node:https").createServer({ key: require("node:fs").readFileSync("key.pem"), cert: require("node:fs").readFileSync("cert.pem") }, answer) : require("node:http").createServer(answer)).listen(Number(process.argv[3] ?? 0), process.argv[2] ?? "127.0.0.1", function () { console.log("  Local: " + (tls ? "https" : "http") + "://localhost:" + this.address().port + "/") })`
 
-/** A project whose app is `APP`, started by its `start` script, with a `pnpm cli` and a build. */
-const DOOR = { "spec/index.md": "# Door\n", "app.js": APP, "package.json": JSON.stringify({
+/** A project whose app is `APP`, started by its `start` script, with a `pnpm cli` that has the `device` command, and a build. */
+const DOOR = { "spec/index.md": "# Door\n", "app.js": APP, "packages/cli/src/commands/device.ts": "export {}\n", "package.json": JSON.stringify({
   name: "door", scripts: { start: "node app.js", cli: "node -e 0", build: "node -e \"require('node:fs').writeFileSync('built.txt', 'door')\"" },
 }) }
 
@@ -281,13 +281,16 @@ describe.concurrent("Studio through its server, its files and a browser", () => 
     // spec/index.md, "Story: Preview the app": the studio finds the app on this computer alone, and offers the project's
     // commands that serve it to a phone or open it in a simulator or an emulator.
     const device = (try get("/api/device")).body
+    // A project whose `pnpm cli` has no `device` command is offered none, since it would refuse each one.
+    try fs.remove(`${root}/packages/cli/src/commands/device.ts`)
+    const noCommand = (try get("/api/device")).body
     const opens = (flags: string) => `pnpm cli device${flags} --app .`
     const onMac = (try (try Experimental.Process.Process).platform) === "darwin"
-    try check(() => assert.deepStrictEqual({ unnamed, device }, { unnamed: { commands: [] }, device: { local: serving.app.url, commands: [
+    try check(() => assert.deepStrictEqual({ unnamed, device, noCommand }, { unnamed: { commands: [] }, device: { local: serving.app.url, commands: [
       { device: "phone", command: opens("") },
       ...(onMac ? [{ device: "ios", command: opens(" --ios --host 127.0.0.1") }] : []),
       { device: "android", command: opens(" --android --host 127.0.0.1") },
-    ] } }))
+    ] }, noCommand: { local: serving.app.url, commands: [] } }))
     const checkBeside = (try post("check", {})).status
     // spec/index.md, "Running the app changes nothing else"
     const beside = try project()
