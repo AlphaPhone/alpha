@@ -28,6 +28,7 @@ export function sharedReads<A>() {
         let waits = true;
         const done = () => {
           signal.removeEventListener("abort", leave);
+          stop.signal.removeEventListener("abort", leave);
           if (waits) reading.waiting -= 1;
           waits = false;
         };
@@ -40,6 +41,7 @@ export function sharedReads<A>() {
           reject(new DOMException("The map tile is no longer needed.", "AbortError"));
         }
         signal.addEventListener("abort", leave, { once: true });
+        stop.signal.addEventListener("abort", leave, { once: true });
         reading.answer.then(
           (answer) => { if (waits) { done(); resolve(answer); } },
           (failure: Error) => { if (waits) { done(); reject(failure); } },
@@ -50,8 +52,9 @@ export function sharedReads<A>() {
     ahead(key: string, read: (signal: AbortSignal) => Promise<A>): Promise<A> {
       return this.join(key, new AbortController().signal, read);
     },
-    /** Forgets every read under way, for a runtime that is closing. @throws {never} */
+    /** Stops every read under way when its account is retired or the runtime closes. @throws {never} */
     clear(): void {
+      for (const reading of readings.values()) reading.stop.abort();
       readings.clear();
     },
   };

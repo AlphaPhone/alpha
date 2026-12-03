@@ -18,6 +18,7 @@ read for the owner signed in, and asks.
 - [Generate](./generate.md): a draft the agent writes from a description
 - [Automations](./automations.md): what the agent does on its own schedule, and creating one
 - [Clock](./clock.md): a reviewed handoff to Android's Clock
+- [Phone Messages for a recap](./recap.md): letting a scheduled communications recap read the day's texts, approved on the phone
 
 Whether a run of the open workflow is unfinished, and whether its last run
 ended with an outcome no one can know, are facts of [Runs](./runs.md); who

@@ -105,11 +105,11 @@ pure def lawAStillMapAsksNothingAhead(waiting: bool): bool = not(asksAhead(false
 
 Tiles draw as they arrive. Once the style has loaded, a tile the provider
 refused or could not send leaves the rest of the map in place and is asked
-again when it is next in view; a tile no longer in view is cancelled, and
-its request with it. Only an error before the style loaded, or one that is
-not a tile's, breaks the plane and offers Retry. The plane never zooms
-outside the provider's least and greatest zoom, so it never asks for a tile
-the provider does not serve.
+again when it is next in view. A drawing stops waiting when its tile leaves
+view, and the request stops when no drawing waits. Only an error before the
+style loaded, or one that is not a tile's, breaks the plane and offers Retry.
+The plane never zooms outside the provider's least and greatest zoom, so it
+never asks for a tile the provider does not serve.
 
 ```quint
 pure def breaksThePlane(styleLoaded: bool, tileError: bool, cancelled: bool): bool =

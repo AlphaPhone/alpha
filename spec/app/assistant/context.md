@@ -585,17 +585,16 @@ so the view's own handlers, and every guard of its machine, decide what
 happens.
 
 A press or fill of a control that is not consequential, proposed for the
-owner's own message whose words name it (for a fill, or hold what it
-types), runs right after the reply with no card while the owner's settled
-preferences have Ask before Alpha acts off; several of one reply run
-one after another in the reply's order, stopping at the first that does not
-run and once the view, layer, tab or heading in front has changed. Any
-other one, and a consequential control always, never runs that way: the
-reply shows a review card that names the control ("Press “Delete”") and
-where it stands (the layer, tab and heading in front, the group it sits in,
-and the fields of that group with what they hold), and the press happens
-only when the owner approves it, and only while the control stands where
-the card showed it.
+owner's own message whose words name it or supply the text to fill, runs
+right after the reply with no card. Ask before Alpha acts covers the
+actions named in Settings (`spec/app/settings/preferences.md`). Several
+controls of one reply run in order, stopping at the first that does not run
+or once the view, layer, tab or heading in front has changed. Every
+consequential control and every other press or fill requires a review card
+that names the control ("Press “Delete”") and where it stands (the layer,
+tab and heading in front, the group it sits in, and its fields and their
+contents). The control runs only after the owner approves and only while
+it stands where the card showed it.
 An Inbox draft field stays bound to the composer session, account and
 draft in front at the time of the request. An offered rewrite also stops
 if that draft's revision changes before approval.

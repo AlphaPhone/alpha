@@ -46,7 +46,7 @@ const NAMES_CACHE_LIMIT = 2_048;
 const CITATIONS_CACHE_LIMIT = 4_096;
 const FORMAL_TOOL_REF = /(?:vibestack\/(?:src|dist|bin|formal)|@informalsystems\/quint|\blemmascript\b|\bspec\.(?:ts|js)\b|node:child_process|["']child_process["']|\bChildProcess\b)/;
 /** What a file is known to be while its stamp holds: its digest and lightweight boolean flags. */
-interface Stamped { stamp: string; sha: string; genImport?: boolean; hasContract?: boolean; mayRunTools?: boolean; shelled?: string[] }
+interface Stamped { stamp: string; sha: string; hasContract?: boolean; mayRunTools?: boolean; shelled?: string[] }
 const fileDigestCache = new Map<string, Stamped>();
 const namesCache = new Map<string, { stamp: string; names: Names }>();
 const citationsCache = new Map<string, { stamp: string; items: Citation[] }>();
@@ -75,7 +75,7 @@ function putDigestCache(file: string, entry: Stamped): void {
   putBounded(fileDigestCache, FILE_DIGEST_CACHE_LIMIT, file, entry);
 }
 
-function statEntry(file: string, checkGen?: (text: string) => boolean, wantNames = false): Stamped | undefined {
+function statEntry(file: string): Stamped | undefined {
   const stat = fs.statSync(file, { bigint: true, throwIfNoEntry: false });
   if (!stat) return undefined;
   const at = formatStamp(stat);
@@ -85,16 +85,11 @@ function statEntry(file: string, checkGen?: (text: string) => boolean, wantNames
     return cached;
   }
   const bytes = fs.readFileSync(file);
-  const text = checkGen || wantNames ? bytes.toString("utf8") : undefined;
-  const hasContract = bytes.includes("//@");
   const entry: Stamped = {
     stamp: at,
     sha: createHash("sha256").update(bytes).digest("hex"),
-    hasContract,
-    ...(checkGen ? { genImport: checkGen(text!) } : {}),
-    ...(text !== undefined ? { mayRunTools: FORMAL_TOOL_REF.test(text) } : {}),
+    hasContract: bytes.includes("//@"),
   };
-  if (wantNames && text !== undefined) putBounded(namesCache, NAMES_CACHE_LIMIT, file, { stamp: at, names: extractNamesFromText(text) });
   putDigestCache(file, entry);
   return entry;
 }
@@ -835,16 +830,14 @@ export function testInputs(root: string, mode: TestProfile = "normal", read: Inp
   const hash = createHash("sha256").update(JSON.stringify(["tests-v7", read, process.versions.node, process.platform, process.arch, profile(mode), ...evaluator ? [evaluator] : []]));
   const served = (file: string) => !isTestFile(file) && ![DRIVERS, TRACES, COUNTEREXAMPLES].some((dir) => file.startsWith(`${dir}/`));
   const update = (from: string, file: string, checkGenImport: boolean): boolean => {
-    const full = path.join(from, file);
-    const hasGenImport = (text: string) => /(?:import|export|from|require)[\s\S]{0,80}gen\//.test(text)
+    const bytes = fs.readFileSync(path.join(from, file));
+    const fileHash = createHash("sha256").update(bytes).digest("hex");
+    hash.update(`${file}\0${fileHash}\0`);
+    if (!checkGenImport) return false;
+    const text = bytes.toString("utf8");
+    return /(?:import|export|from|require)[\s\S]{0,80}gen\//.test(text)
       && tsApi().preProcessFile(text, true, true).importedFiles
         .some(({ fileName }) => /^\.\.?\//.test(fileName) && path.posix.join(path.posix.dirname(file), fileName).startsWith("gen/"));
-    const entry = statEntry(full, checkGenImport ? hasGenImport : undefined);
-    if (!entry) throw new Error(`ENOENT: no such file or directory, open '${full}'`);
-    hash.update(`${file}\0${entry.sha}\0`);
-    if (!checkGenImport) return false;
-    if (entry.genImport === undefined) entry.genImport = hasGenImport(fs.readFileSync(full, "utf8"));
-    return entry.genImport;
   };
   const workspaces = workspacePackages(root);
   for (const { directory: from, name } of workspaces) {

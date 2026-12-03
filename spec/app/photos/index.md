@@ -102,7 +102,7 @@ The access Android granted, and whether it covers videos; whether Photos is
 showing, from the lock screen with the captures it may show; the read of
 what it shows, whether the phone said its library is locked, whether a
 further page was asked for and whether there is one, and the revision
-answered; the tab, whether Memory shows, the filter, search and album, and
+answered; the tab, whether Memory is selected, the filter, search and album, and
 the grid's size; the items listed, those of them Alpha's camera took, those
 that are favourites, the albums listed and those of them the owner made, and
 the Camera capture admitted for the Viewer; the selection; the capture or
@@ -520,8 +520,13 @@ has; from the lock screen it starts on Library. Selecting Library or Albums
 leaves Memory, and a tab counts as shown only once Memory is left. Only the
 owner can return to Memory from the tab controls. While Memory shows, the
 owner, but not the agent, may choose Library without library access.
+Memory shows while Photos is visible, the phone and library are unlocked,
+and the host offers Photo Graph.
 
 ```quint
+pure def memoryShown(s: Photos, available: bool): bool =
+  available and s.memory and s.visible and not(s.secure) and not(s.locked)
+
 pure def tabIsShown(s: Photos, tab: Tab): bool =
   s.tab == tab and not(s.memory) and s.album == 0 and s.filter == Everything and not(s.selecting)
 
@@ -548,6 +553,8 @@ A filter or a search only reads. A search has its words. The owner or the
 agent may narrow the Library tab's grid while it shows unlocked and no
 albums dialog is open, also while Memory covers it, and Memory stays as it
 is. The agent gets nothing of what it lists.
+The phone's shell also refuses the agent while Memory shows, so it never
+narrows a Library the owner cannot see; the model does not check that.
 
 ```quint
 pure def canNarrow(s: Photos, narrowing: Filter, query: str, by: Actor): bool =
@@ -719,6 +726,8 @@ pure def endSelect(s: Photos, by: Actor): Photos = { ...s, selecting: false, sel
 
 The items are listed in the Library or in an open album, also while Memory
 covers them.
+The phone's shell refuses the agent while Memory shows, so it never
+selects in a Library the owner cannot see; the model does not check that.
 
 ```quint
 pure def canAgentSelect(s: Photos, items: Set[int], by: Actor): bool =

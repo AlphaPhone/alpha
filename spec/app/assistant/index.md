@@ -887,13 +887,13 @@ place from coordinates, another place or the phone, which is put to the
 owner when it arrives"). Any view may be brought this way. The phone tells
 the conversation which view the turn is bringing before it moves the
 screen, and only for the turn it is awaiting, never over a sensitive
-screen. A turn holds one brought view at a time: a later request of the
-same turn replaces the one before, and only the newest keeps the turn
-going through a change of screen.
+screen. A turn brings one view: repeating a claim for that view keeps it,
+and a claim for another view is refused.
 
 ```quint
 pure def canBring(c: Conversation, ticket: int, view: S::View): bool =
   ticket == c.turn.send.id and awaited(c.turn) and not(c.context.sensitive)
+    and (c.turn.brings == BringsNothing or c.turn.brings == Brings({ view: view }))
 
 pure def bring(c: Conversation, ticket: int, view: S::View): Moved =
   { state: { ...c, turn: { ...c.turn, brings: Brings({ view: view }) } }, out: List() }

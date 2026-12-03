@@ -176,7 +176,7 @@ export class SpokenReference {
   echoes(heard: string, partial = false): boolean {
     const words = spokenWords(heard).slice(0, HEARD_WORDS)
     if (words.length === 0) return false
-    if (words.length === 1) return partial ? containsPhrase(words, this.#current) : containsPhrase(words, this.#current.slice(0, ECHO_OPENING), true)
+    if (words.length === 1) return partial ? containsPhrase(words, this.#current) : containsPhrase(words, this.#current.slice(0, ECHO_OPENING))
     if (words.length === 2) return containsPhrase(words, this.#current, true) || containsPhrase(words, this.#previous, true)
     const said = [...this.#previous, ...this.#current]
     return longestRun(words, said) >= ECHO_RUN && inOrder(words, said) >= Math.ceil(words.length * ECHO_SHARE)
