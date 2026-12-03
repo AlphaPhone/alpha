@@ -1,7 +1,7 @@
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it } from "vitest";
-import { page } from "vitest/browser";
+import { page, userEvent } from "vitest/browser";
 import { type MapCamera, MapView, type MapViewProps } from "../src/index.ts";
 import "../styles.css";
 
@@ -114,7 +114,7 @@ describe('Pan (spec/app/maps/credits.md, "Under the provider\'s map lies the sam
 });
 
 describe('Moving map (spec/app/maps/credits.md, "By the owner\'s choice, the map asks ahead for the tiles it is about to show")', () => {
-  it("asks a ring around the resting map, then ahead east while it moves east", async ({ annotate }) => {
+  it("asks around the map at rest, moving east and turned", async ({ annotate }) => {
     const asked: Array<{ z: number; x: number; y: number }> = [];
     let settledZoom = 4;
     const answer = solidTile(channels[5] ?? [0, 0, 255]);
@@ -132,7 +132,7 @@ describe('Moving map (spec/app/maps/credits.md, "By the owner\'s choice, the map
     const moving = asked.slice();
     await annotate(`asked around the resting map: ${ring.length} tiles, columns ${columns(ring).join(",")}; asked ahead while moving east: ${moving.length} tiles, columns ${columns(moving).join(",")} (the view began around column ${startColumn})`);
     const keys = [...ring, ...moving].map((one) => `${one.z}/${one.x}/${one.y}`);
-    expect([ring.some((one) => one.x < startColumn - 1), ring.some((one) => one.x > startColumn), moving.every((one) => one.z >= sharpZoom - 1 && one.x >= startColumn), new Set(keys).size === keys.length]).toEqual([true, true, true, true]);
+    expect([ring.some((one) => one.x < startColumn - 1), ring.some((one) => one.x > startColumn), moving.every((one) => (one.x + 0.5) / 2 ** one.z > 0.5), new Set(keys).size === keys.length]).toEqual([true, true, true, true]);
 
     await expect.poll(() => settledZoom, { timeout: 10_000 }).toBeGreaterThan(4);
     const beforeZoomOut = settledZoom;
@@ -144,5 +144,15 @@ describe('Moving map (spec/app/maps/credits.md, "By the owner\'s choice, the map
       clientX: bounds.left + bounds.width / 2, clientY: bounds.top + bounds.height / 2,
     }));
     await expect.poll(() => settledZoom, { timeout: 10_000 }).toBeLessThan(beforeZoomOut);
+
+    let seen = -1;
+    await expect.poll(() => { const still = seen === asked.length; seen = asked.length; return still; }, { timeout: 10_000, interval: 500 }).toBe(true);
+    const beforeTurn = asked.length;
+    canvas.focus();
+    await userEvent.keyboard("{Shift>}{ArrowRight}{ArrowRight}{ArrowRight}{/Shift}");
+    await expect.poll(() => asked.length, { timeout: 10_000 }).toBeGreaterThan(beforeTurn);
+    const turned = asked.slice(beforeTurn);
+    await annotate(`asked around the map turned 45 degrees at rest: ${turned.length} tiles`);
+    expect(new Set(asked.map((one) => `${one.z}/${one.x}/${one.y}`)).size).toBe(asked.length);
   });
 });

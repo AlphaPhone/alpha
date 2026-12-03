@@ -83,10 +83,9 @@ pure def lawTheCoarsestLayerStaysWithinTheProvidersZooms(minZoom: int, maxZoom: 
 Dragged, flung or zoomed out, the map asks for the sharp tiles of the view
 it will reach in about `framesAhead` frames at its present speed, beyond
 those it already shows: at most `aheadLimit` new tiles a frame. Come to
-rest north up and flat, it asks for the sharp tiles of a ring `ringAhead`
-tiles deep around the view, so the next drag, whichever way it goes, starts
-over ground already asked for; a turned or tilted view, whose edges do not
-follow the tiles, asks no ring. Each tile is asked once while the surface lives, and
+rest, it asks for the sharp tiles of a ring `ringAhead` tiles deep around
+the tiles the view shows, north up, turned or tilted, so the next drag,
+whichever way it goes, starts over ground already asked for. Each tile is asked once while the surface lives, and
 none while Cloud asks Alpha to wait. These tiles are not drawn yet.
 Google's Maps terms forbid pre-fetching, and a tile asked ahead and never
 drawn is still paid for; the owner chose to ask ahead anyway, so that a
