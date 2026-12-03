@@ -20,16 +20,19 @@ export function renderMessagingCard(
   const status = Cards.messagingCard(messagingStateOf(card));
   if (status === "Hidden") return null;
   const meta: HomeCardMeta | undefined = card.mentions > 0 ? { text: `${card.mentions} @`, tone: "mention" } : undefined;
+  const unread = `${platform}, ${card.unread} unread`;
+  const label = card.mentions > 0 ? `${unread}, ${card.mentions} ${card.mentions === 1 ? "mention" : "mentions"}` : unread;
   return (
     <HomeCard
       key={kind}
       icon={platform === "Slack" ? <Hash /> : <Send />}
       count={card.unread}
-      iconLabel={`${platform}, ${card.unread} unread`}
+      data-screen-label={label}
+      iconLabel={label}
       disabled={open.disabled}
       onClick={open.onClick}
     >
-      <HomeCardLines lines={card.rows.slice(0, 2)} meta={meta} />
+      <HomeCardLines withheld lines={card.rows.slice(0, 2)} meta={meta} />
       {status === "NotUpdated" ? <HomeCardFoot>Not up to date</HomeCardFoot> : null}
     </HomeCard>
   );

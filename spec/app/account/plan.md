@@ -177,7 +177,7 @@ pure val answerValues = Set(
   { kind: SignInRefused, tier: Plus, until: 0, paidTo: 0, ending: false, revision: 1, usage: -1 },
 )
 
-pure def admits(answer: Verified): bool = answer.kind == Signed or answer.kind == Credits or answer.kind == Sponsored
+pure def admitsAccount(answer: Verified): bool = answer.kind == Signed or answer.kind == Credits or answer.kind == Sponsored
 
 pure def canChecked(p: Plan, ticket: int, signIn: int): bool = R::canAnswer(p.check, ticket) and signIn > 0
 
@@ -185,7 +185,7 @@ pure def checked(p: Plan, ticket: int, answer: Verified, signIn: int, now: int):
   val q = timed(now, p)
   val t = q.seen
   val ok = { ...q, check: R::answer(q.check, true), usage: answer.usage, funding: false, offline: false }
-  if (admits(answer) and answer.until > t)
+  if (admitsAccount(answer) and answer.until > t)
     { state: noted(if (answer.kind == Signed) Member else Funded, { ...ok, tier: answer.tier, until: answer.until,
         ending: answer.ending, revision: answer.revision,
         kept: if (answer.kind != Signed) { signIn: signIn, until: t + graceWindow }
@@ -467,6 +467,12 @@ pure val fair_renew = "weak"
 ```quint
 pure def sometimesRenewedBeforeRunningOut(p: Plan): bool =
   p.standing == Member and p.check.status == R::Loading and p.seen >= p.until - renewMargin and p.seen < p.until
+
+pure val eval_witness_sometimesRenewedBeforeRunningOut = (
+  ("reset", 1, 10000),
+  ("checked", 1, { kind: Signed, tier: Plus, until: 50000, paidTo: 100000, ending: false, revision: 1, usage: -1 }, 1, 10000),
+  ("renew", 10000, 1)
+)
 ```
 
 ### The owner, or a return from a payment, can check the plan at once, and the newest check is the one that counts
@@ -514,6 +520,15 @@ pure val fair_recheck = "weak"
 
 ```quint
 pure def sometimesTheNetworkReturnChecks(p: Plan): bool = p.standing == Grace and p.check.status == R::Loading and not(p.permit)
+
+pure val eval_witness_sometimesTheNetworkReturnChecks = (
+  ("reset", 1, 10000),
+  ("checked", 1, { kind: Signed, tier: Plus, until: 50000, paidTo: 100000, ending: false, revision: 1, usage: -1 }, 1, 10000),
+  ("recheck", 70000, 1, true, false),
+  ("unanswered", 2, false, 1, 70000),
+  "networkBack",
+  ("reconnected", 1, true)
+)
 ```
 
 ## Story: Keep my plan across a restart and an erase

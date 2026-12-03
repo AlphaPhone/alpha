@@ -4,7 +4,7 @@ import {
   type MapsCard, type MapsDeviceNavigationStatus, type MapsRelayHost, type RelayRequest,
 } from "@elizaos/plugin-maps-client"
 import type { Selected } from "../maps/maps.vibe"
-import { openAppViaOverlayAndWait } from "../platform/contextBridge.vibe"
+import { openAppViaOverlayAndWait } from "../platform/index.vibe"
 
 /** How the Maps screen answered one request of the agent's: where it stands now, or why it could not. */
 export type Navigated =

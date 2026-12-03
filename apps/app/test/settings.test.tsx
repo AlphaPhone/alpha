@@ -20,6 +20,7 @@ import { NOT_DISPATCHED, type DeviceOperation } from "@elizaos/agent";
 import { showSection } from "../src/account/agent.vibe";
 import { accountRuntime } from "../src/account/index.tsx";
 import { executeMedia } from "../src/assistant/media-executors.ts";
+import { seeScreen } from "../src/assistant/screen-dom.ts";
 import home from "../src/home/index.tsx";
 import { reportOf } from "../src/settings/about.vibe";
 import { systemOperation } from "../src/settings/agent.vibe";
@@ -748,6 +749,9 @@ describe("Settings", () => {
     await press("Light");
     await until(first.alpha, first.alpha.runtime, Prefs.Machine, (s) => s.kept === "Light" && s.keeping.read.status === "Loaded");
     // spec/app/settings/preferences.md, "Legible text is turned on or off by the owner and kept with the appearance, the same way"
+    const offered = seeScreen(document)?.controls.map(({ control }) => control.label);
+    expect(offered).toEqual(expect.arrayContaining(["Light", "150 percent"]));
+    expect(offered).not.toContain("Legible text");
     await tap("Legible text");
     await until(first.alpha, first.alpha.runtime, Prefs.Machine, (s) => s.keptLegible);
     // spec/app/settings/preferences.md, "The size shown is the one the phone says it applied; when it cannot say, Alpha says so and reads the size again"
@@ -825,6 +829,31 @@ describe("Settings", () => {
     expect(await asked({ type: "system_text_size", change: "smaller" })).toEqual({ kind: "applied", result: { kind: "system_text_size", percent: 100 } });
     expect(await asked({ type: "system_text_size", percent: 140 })).toEqual({ kind: "applied", result: { kind: "system_text_size", percent: 130 } });
     expect(document.documentElement.style.fontSize).toBe("130%");
+    // spec/app/settings/preferences.md, "The size shown is the one the phone says it applied; when it cannot say, Alpha says so and reads the size again"
+    const persist = localStorage.setItem.bind(localStorage);
+    const read = localStorage.getItem.bind(localStorage);
+    for (const result of ["unchanged", "saved", "unreadable"] as const) {
+      const wanted = result === "unreadable" ? 100 : 150;
+      const write = vi.spyOn(localStorage, "setItem");
+      const inspect = vi.spyOn(localStorage, "getItem");
+      try {
+        write.mockImplementation((key, value) => {
+          if (key !== "alpha.textScale" || result === "saved") persist(key, value);
+          if (key === "alpha.textScale") throw new Error("Storage did not confirm the write");
+        });
+        inspect.mockImplementation((key) => {
+          if (key === "alpha.textScale" && result === "unreadable") throw new Error("Storage unavailable");
+          return read(key);
+        });
+        const reply = await asked({ type: "system_text_size", percent: wanted });
+        expect(reply).toEqual(result === "saved" ? { kind: "applied", result: { kind: "system_text_size", percent: wanted } } : undefined);
+        expect((await alpha.runtime.runPromise(Prefs.Machine.use((prefs) => prefs.get()))).size).toBe({ unchanged: 130, saved: 150, unreadable: 0 }[result]);
+        expect(document.documentElement.style.fontSize).toBe(result === "unchanged" ? "130%" : "150%");
+      } finally {
+        inspect.mockRestore();
+        write.mockRestore();
+      }
+    }
   });
 
   it('Ask Alpha for a section of the account (spec/agent/index.md, "The launch names Home and every Alpha app but Notes and Browser as a view the agent may show, by the id the phone opens it by")', async () => {
@@ -958,7 +987,7 @@ describe("Settings", () => {
     await vi.waitFor(() => expect(world.settings.consents.at(-1)).toEqual({ gmailChanges: true, calendarEdits: true }));
   });
 
-  it('A phone updated from the previous Alpha keeps its choices (spec/app/settings/preferences.md, "The device preferences are read when Alpha starts, when Settings opens, when Alpha comes back while Settings shows, and after a change the phone did not answer in time, with ten seconds to answer, never while a change or a recovery is in flight")', async () => {
+  it('A phone updated from the previous Alpha keeps its choices (spec/app/settings/preferences.md, "The device preferences are read when Alpha starts, when Settings opens, when Alpha comes back while Settings shows, after a change the phone did not answer in time and when that recovery ends, with ten seconds to answer, never while a change or a recovery is in flight")', async () => {
     localStorage.setItem("alpha.browser.device.v1", JSON.stringify({ askBeforeAgentActions: false, agentLocationEnabled: false, autoLoadMailImages: true }));
     const { alpha } = await open({ ...scene(), phone: true });
     await until(alpha, alpha.runtime, Prefs.Machine, (s) => s.document.read.status === "Loaded");
@@ -1141,5 +1170,33 @@ describe("Settings", () => {
     await until(alpha, machines, Carrier.Machine, (s) => s.showing && s.read.read.status !== "Loading" && s.read.read.ticket === 1 && s.fields.length === 0 && s.eid.status === "NotRead" && s.copied === "NotCopied");
     await press("Show identifiers");
     await until(alpha, machines, Carrier.Machine, (s) => s.read.read.status === "Loaded" && s.fields.length > 0);
+  });
+
+  it('Opens Android voicemail settings from Settings -> Phone and falls back to Mobile network when unavailable (spec/app/phone/details.md, "Story: See my SIM, carrier and number on the image")', async () => {
+    const unconfigured = { ...scene(), phone: true, image: true };
+    unconfigured.telephony.carrier = "unconfigured";
+    await settingsOpen(unconfigured);
+    await press("General");
+    await press("Phone");
+    await vi.waitFor(() => expect(titled("Set up voicemail")).toBeDefined());
+    expect(titled("Voicemail settings")).toBeUndefined();
+    expect(document.querySelector('section[aria-label="Phone details"]')?.textContent).toContain("Not set up");
+    await tap("Set up voicemail");
+    await vi.waitFor(() => expect(unconfigured.settings.opened).toEqual(["voicemail"]));
+    await tap("Mobile network");
+    await vi.waitFor(() => expect(unconfigured.settings.opened).toEqual(["voicemail", "mobile"]));
+    await closeAll();
+
+    const ready = { ...scene(), phone: true, image: true };
+    ready.telephony.carrier = "ready";
+    ready.settings.carrier.refusesSettings = true;
+    await settingsOpen(ready);
+    await press("General");
+    await press("Phone");
+    await vi.waitFor(() => expect(titled("Voicemail settings")).toBeDefined());
+    expect(titled("Set up voicemail")).toBeUndefined();
+    expect(document.querySelector('section[aria-label="Phone details"]')?.textContent).toContain("Set up");
+    await tap("Voicemail settings");
+    await vi.waitFor(() => expect(ready.settings.opened).toEqual(["mobile"]));
   });
 });

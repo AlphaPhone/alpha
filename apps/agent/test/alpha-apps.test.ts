@@ -343,7 +343,7 @@ function makeClockHarness(startMs = Date.UTC(2026, 10, 24, 14, 0, 0)) {
 }
 
 describe("Alpha product plugin: Clock actions, provider, and routes", () => {
-  // spec/agent/index.md, "The agent may run the actions the old phone's agent ran plus Alpha's Clock, Reminders and Device Control actions and the owner's Slack and Telegram actions, and every other action the bundle registers is listed as refused with its reason"
+  // spec/agent/index.md, "The agent may run the actions the old phone's agent ran plus Alpha's Clock, Reminders and Device Control actions, the wallet's action and the owner's Slack and Telegram actions, and every other action the bundle registers is listed as refused"
   it("runs CLOCK_ALARM, CLOCK_TIMER, CLOCK_WORLD actions and injects CLOCK_CONTEXT", async () => {
     const { store, runtime, plugin, advance } = makeClockHarness();
     expect(plugin.name).toBe(alphaAppsPluginName);
@@ -484,7 +484,7 @@ describe("Alpha product plugin: Clock actions, provider, and routes", () => {
 });
 
 describe("Alpha product plugin: Reminders actions, provider, recurrence, and routes", () => {
-  // spec/agent/index.md, "The agent may run the actions the old phone's agent ran plus Alpha's Clock, Reminders and Device Control actions and the owner's Slack and Telegram actions, and every other action the bundle registers is listed as refused with its reason"
+  // spec/agent/index.md, "The agent may run the actions the old phone's agent ran plus Alpha's Clock, Reminders and Device Control actions, the wallet's action and the owner's Slack and Telegram actions, and every other action the bundle registers is listed as refused"
   it("handles recurrence edge cases accurately", () => {
     expect(advanceDueDate("2026-01-31", "monthly")).toBe("2026-02-28");
     expect(advanceDueDate("2024-01-31", "monthly")).toBe("2024-02-29");
@@ -819,12 +819,15 @@ function createRemindersTestHarness(nowMs: number, initialTasks: Parameters<type
       { method: "GET" as const, target: "/api/lifeops/calendar/sync-control/destinations" },
       { method: "GET" as const, target: "/api/lifeops/calendar/links" },
       { method: "GET" as const, target: "/api/telegram/account/photo?chat=channel%3A9&revision=-911" },
+      { method: "GET" as const, target: "/api/telegram/account/media?chat=channel%3A9&message=101&id=-911" },
     ];
     for (const check of required) {
       const admission = gate.admit({ method: check.method, target: check.target, streamed: false, body: undefined });
       expect({ ...check, tag: admission.tag }).toEqual({ ...check, tag: "Admitted" });
     }
     expect(gate.admit({ method: "GET", target: "/api/telegram/account/photo?chat=channel%3A9&revision=invalid", streamed: false, body: undefined }).tag).not.toBe("Admitted");
+    expect(gate.admit({ method: "GET", target: "/api/telegram/account/media?chat=channel%3A9&message=0&id=-911", streamed: false, body: undefined }).tag).not.toBe("Admitted");
+    expect(gate.admit({ method: "GET", target: "/api/telegram/account/media?chat=channel%3A9&message=101&id=invalid", streamed: false, body: undefined }).tag).not.toBe("Admitted");
   });
 
   // spec/agent/index.md, "Story: Run Alpha's agent on the phone"
@@ -1358,7 +1361,7 @@ describe("Bounded external app control in the Alpha product plugin", () => {
 });
 
 describe("Unified Safari Co-Pilot and Photo Graph memory in the Alpha product plugin", () => {
-  // spec/agent/index.md, "The agent may run the actions the old phone's agent ran plus Alpha's Clock, Reminders and Device Control actions and the owner's Slack and Telegram actions, and every other action the bundle registers is listed as refused with its reason"
+  // spec/agent/index.md, "The agent may run the actions the old phone's agent ran plus Alpha's Clock, Reminders and Device Control actions, the wallet's action and the owner's Slack and Telegram actions, and every other action the bundle registers is listed as refused"
   // spec/app/browser/safariCopilot.md, "Sensitive domains are never passively captured or acted upon, and every executed Safari action requires owner approval"
   it("serves unified memory routes, blocks sensitive Safari domains, injects MEMORY_GRAPH_CONTEXT, and requires owner approval for Safari actions", async () => {
     const memory = new AlphaMemoryGraphCoordinator();
@@ -1748,5 +1751,82 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
       await new Promise<void>((resolve) => uds.close(() => resolve()));
       fs.rmSync(dir, { recursive: true, force: true });
     }
+  });
+
+  // spec/agent/index.md, "Story: Run Alpha's agent on the phone"
+  it("forwards image parts to the on-device mmproj describe_image UDS op and handles unavailable vision or abort cleanly", async () => {
+    const requests: Record<string, unknown>[] = [];
+    let failVision = false;
+    const sampleBase64 = Buffer.from("fake-jpeg-bytes").toString("base64");
+    await withLocalUdsServer(
+      "alpha-local-uds-vision-",
+      (parsed) => {
+        requests.push(parsed);
+        const id = typeof parsed.id === "string" ? parsed.id : "";
+        if (parsed.op === "describe_image") {
+          return failVision
+            ? { id, ok: false, code: "VISION_FAILED", error: "Vision mmproj projector is not installed for gemma-4-e2b-it-q4" }
+            : { id, ok: true, modelId: parsed.modelId, text: "Title: Espresso Cup\nA white ceramic espresso cup on a wood table." };
+        }
+        return { id, ok: true, text: "That looks like an espresso cup.", finishReason: "stop" };
+      },
+      async ({ dir, sock }) => {
+        const controller = new AlphaLocalLlmController({
+          stateDirectory: dir,
+          launchBackend: "none",
+          environment: { ALPHA_AI_MODE: "local", ALPHA_LOCAL_LLM_SOCKET: sock },
+        });
+        const reply = await controller.generate({
+          messages: [
+            {
+              role: "user",
+              content: [
+                { type: "text", text: "What is this\n\n[host note, not the person:\nScreen context]" },
+                { type: "image", image: `data:image/jpeg;base64,${sampleBase64}`, mediaType: "image/jpeg" },
+              ],
+            },
+          ],
+        });
+        expect(reply).toBe("That looks like an espresso cup.");
+        expect(requests).toHaveLength(2);
+        expect(requests[0]).toMatchObject({
+          op: "describe_image",
+          modelId: "gemma-4-e2b-it-q4",
+          imageBase64: sampleBase64,
+          prompt: "What is this",
+        });
+        const genMessages = requests[1]?.messages as { content?: string }[];
+        expect(genMessages[0]?.content).toContain("[Attached image: Title: Espresso Cup");
+
+        const described = await controller.describeImage({ imageUrl: `data:image/jpeg;base64,${sampleBase64}`, prompt: "Identify object" });
+        expect(described).toEqual({
+          title: "Espresso Cup",
+          description: "Title: Espresso Cup\nA white ceramic espresso cup on a wood table.",
+        });
+
+        failVision = true;
+        await controller.generate({
+          messages: [
+            {
+              role: "user",
+              content: [
+                { type: "text", text: "What is this" },
+                { type: "image_url", image_url: { url: `data:image/jpeg;base64,${sampleBase64}` } },
+              ],
+            },
+          ],
+        });
+        const fallbackGenMessages = requests.at(-1)?.messages as { content?: string }[];
+        expect(fallbackGenMessages[0]?.content).toContain("[Attached image could not be inspected on-device: Vision mmproj projector is not installed for gemma-4-e2b-it-q4]");
+
+        await expect(controller.generate({
+          signal: AbortSignal.abort(),
+          messages: [{ role: "user", content: [{ type: "image", image: `data:image/jpeg;base64,${sampleBase64}`, mediaType: "image/jpeg" }] }],
+        })).rejects.toThrow("aborted");
+
+        controller.setMode("cloud");
+        await expect(controller.describeImage(`data:image/jpeg;base64,${sampleBase64}`)).rejects.toThrow("Local LLM mode is inactive");
+      },
+    );
   });
 });

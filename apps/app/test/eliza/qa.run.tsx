@@ -32,6 +32,8 @@ interface Planned {
   readonly fixture: string;
   readonly setup: Readonly<Record<string, unknown>>;
   readonly after?: string;
+  /** Words of the row in the start view to open, as the owner's tap does, before the prompt. */
+  readonly open?: string;
   readonly judged: boolean;
 }
 
@@ -171,28 +173,46 @@ async function openSeededMail(subject: string) {
 }
 
 /** Put the owner on the view `startView` names, as the shell's own event opens it, and answer what of it could not be done. */
-async function startOn(alpha: Alpha, startView: string, openMail?: string): Promise<string[]> {
+async function startOn(alpha: Alpha, startView: string, openMail?: string, openWords?: string): Promise<string[]> {
   const [, view = "", detail] = /^([^(]+?)\s*(?:\((.*)\))?$/su.exec(startView.trim()) ?? [];
   const shell = () => alpha.runtime.runPromise(Effect.flatMap(Shell, (machine) => machine.get()));
-  const openingMail = typeof openMail === "string" && openMail.trim() !== "" ? openMail.trim() : undefined;
-  const unmet = detail === undefined || openingMail !== undefined ? [] : [`the start view's "${detail}"`];
-  if (view.toLowerCase() === "home" || view === "") {
+  const openingMail = openMail?.trim() || undefined;
+  const openingRow = openWords?.trim() || undefined;
+  const home = view.toLowerCase() === "home" || view === "";
+  const unmet = detail === undefined || openingMail !== undefined || openingRow !== undefined ? [] : [`the start view's "${detail}"`];
+  if (home) {
     if ((await shell()).trail.length > 0) await drawn(() => alpha.runtime.runPromise(Effect.flatMap(Shell, (machine) => machine.send({ type: "goHome" }))));
-    return unmet;
+  } else {
+    const event = parseEvent({ type: "openView", view: `${view.charAt(0).toUpperCase()}${view.slice(1)}` });
+    if (event?.type !== "openView") return [...unmet, `the start view ${view} is no app of Alpha's`];
+    if ((await shell()).trail.at(-1) !== event.view) {
+      await drawn(() => alpha.runtime.runPromise(Effect.flatMap(Shell, (machine) => machine.send(event))));
+      await within(20_000, `opening ${event.view}`, until(alpha, alpha.runtime, Shell, (state) => state.trail.at(-1) === event.view));
+      await pause(1_500);
+    }
   }
-  const event = parseEvent({ type: "openView", view: `${view.charAt(0).toUpperCase()}${view.slice(1)}` });
-  if (event?.type !== "openView") return [...unmet, `the start view ${view} is no app of Alpha's`];
-  if ((await shell()).trail.at(-1) !== event.view) {
-    await drawn(() => alpha.runtime.runPromise(Effect.flatMap(Shell, (machine) => machine.send(event))));
-    await within(20_000, `opening ${event.view}`, until(alpha, alpha.runtime, Shell, (state) => state.trail.at(-1) === event.view));
-    await pause(1_500);
-  }
-  if (openingMail !== undefined) await openSeededMail(openingMail);
+  if (!home && openingMail !== undefined) await openSeededMail(openingMail);
+  else if (openingRow !== undefined) unmet.push(...await openRow(openingRow));
   return unmet;
 }
 
 /** Whether the owner can reach `element`: not hidden and not inert, as the copy under the pill is, though a dialog may keep it from assistive technology. */
 const reachable = (element: Element) => element.closest("[inert], [hidden]") === null;
+
+/** Open the row of the view in front whose name holds `words`, as the owner's tap does, once the view draws it; answer what could not be done. */
+async function openRow(words: string): Promise<string[]> {
+  const row = () => [...document.querySelectorAll<HTMLButtonElement>("button")].find((found) => reachable(found) && !found.disabled && named(found).includes(words));
+  const found = await vi.waitFor(async () => {
+    await drawn(() => undefined);
+    const one = row();
+    if (one === undefined) throw new Error(`no row reads "${words}"`);
+    return one;
+  }, { timeout: 30_000, interval: 250 }).catch(() => undefined);
+  if (found === undefined) return [`no row of the start view read "${words}" within 30 s`];
+  await drawn(() => found.click());
+  await pause(1_500);
+  return [];
+}
 
 /** The composer's field the owner can type in. */
 const composerField = () => [...document.querySelectorAll<HTMLTextAreaElement>("textarea[data-alpha-composer]")].find(reachable);
@@ -249,10 +269,11 @@ async function say(page: Page, one: Planned, unmet: string[]) {
   let error: string | undefined;
   let unapproved: string[] = [];
   const before = { phone: phoneOf(world), agent: await agentOf(agent), outward: outward(world).length };
+  const draftsBefore = new Set((await chat.runPromise(Effect.map(Talk, (talk) => talk.board.snapshot().emailDrafts))).map((draft) => draft.id));
   const mark = heard.length;
   const cloudMark = cloudHeard.length;
   try {
-    unmet.push(...await startOn(alpha, one.startView, typeof one.setup.openMail === "string" ? one.setup.openMail : undefined));
+    unmet.push(...await startOn(alpha, one.startView, typeof one.setup.openMail === "string" ? one.setup.openMail : undefined, one.open));
     await within(30_000, "the composer opening", until(alpha, chat, Composer, (state) => state.slot === "Open" && state.away === "Free"));
     const previousPhoneReply = one.replySource === "phone" ? await latestPhoneReply(chat, one.prompt) : undefined;
     await write(one.prompt);
@@ -320,7 +341,7 @@ async function say(page: Page, one: Planned, unmet: string[]) {
     views: [...new Set([front, ...drawnNow.tabs, ...drawnNow.headings])],
     operations: [...new Set([...operationTypes(turn?.actions ?? []), ...proposed, ...operations])],
     actions: [...new Set((turn?.actions ?? []).map((result) => result.action))],
-    card: cards.length > 0 || board.emailDrafts.length > 0 ? "review" : "none",
+    card: cards.length > 0 || board.emailDrafts.some((draft) => !draftsBefore.has(draft.id) && draft.status !== "opened" && draft.status !== "dismissed") ? "review" : "none",
     cards,
     reply: [turn?.reply ?? phoneReply, ...readReplies(exchanges)].filter((said) => said !== "").join("\n"),
     ...(turn?.failureKind ?? board.failure?.kind) === undefined ? {} : { failureKind: String(turn?.failureKind ?? board.failure?.kind) },

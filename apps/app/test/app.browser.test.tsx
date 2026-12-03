@@ -136,8 +136,10 @@ it("Keeps a browser frame while leaving and reopening Browser", async () => {
     expect(Array.from(document.querySelectorAll("iframe[title=Website]"))).toContain(iframe);
     await expect.element(page.getByRole("img", { name: "Secure connection" })).not.toBeInTheDocument();
 
-    await alpha.runtime.runPromise(Effect.flatMap(Shell, (shell) => shell.send({ type: "openView", view: "Files" })));
-    await expect.element(page.getByRole("heading", { name: "Files", exact: true })).toBeVisible();
+    await page.getByRole("button", { name: "Menu", exact: true }).click();
+    await page.getByRole("button", { name: "Library, bookmarks and history", exact: true }).click();
+    await page.getByRole("button", { name: "Downloads", exact: true }).click();
+    await expect.element(page.getByRole("region", { name: "Files", exact: true }).getByRole("heading", { name: "Downloads", exact: true })).toBeVisible();
     await page.getByRole("button", { name: "Back", exact: true }).click();
     await expect.element(link).toBeVisible();
     expect(Array.from(document.querySelectorAll("iframe[title=Website]"))).toContain(iframe);
@@ -184,6 +186,8 @@ it("Full Ask Alpha keeps focus off the Home it covers (spec/app/shell/index.md, 
     shrink?.focus();
     note?.focus();
     expect(document.activeElement).toBe(shrink);
+    // spec/app/assistant/context.md, "A turn describes the view in front by its labeled controls and visible text, never a sensitive or withheld view, a secret field, the assistant's own chat or a review card": the Home that Ask Alpha covers is still the view in front, described by its tiles.
+    expect(seeScreen(document)?.controls.map(({ control }) => control.label)).toContain("Notes");
 
     // The emulated touch pointer puts the same full dock beside Home.
     await page.viewport(1024, 390);

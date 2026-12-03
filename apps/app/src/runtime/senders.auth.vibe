@@ -1,5 +1,5 @@
 // spec/kit/actor.md, "Story: Check who sent an event"; spec/app/account/index.md, "A sign-in or key change, or an update, holds the agent: a running agent is stopped first, and the holder is told once it is down"
-import { type Sender, authenticated } from "vibestack/machine"
+import { type Sender, authenticated } from "../../gen/_machine.ts"
 
 /** The person at the unlocked phone: only they reach a control on its screen. */
 export const owner: Sender<"Owner"> = authenticated("Owner")

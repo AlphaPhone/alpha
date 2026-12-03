@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 // spec/app/assistant/context.md, "A turn describes the view in front by its labeled controls and visible text, never a sensitive or withheld view, a secret field, the assistant's own chat or a review card"; spec/app/assistant/context.md, "A screen press or fill reaches one control of the view in front through the handlers the owner's own tap and typing reach, and a consequential one only after its review"
-import { NOT_DISPATCHED, screenControlRun } from "@elizaos/agent";
+import { NOT_DISPATCHED, chooseScreenControl, screenControlRun } from "@elizaos/agent";
 import { BrowserReview } from "@repo/ui";
 import { ManagedRuntime } from "effect";
 import { act } from "react";
@@ -8,7 +8,7 @@ import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it } from "vitest";
 import * as Conversation from "../gen/app__assistant.effect.vibe";
 import { isScreenTargetProtected, seeScreen } from "../src/assistant/screen-dom.ts";
-import { screenAction } from "../src/assistant/screen-control.vibe";
+import { screenAction, screenRunNow, screenShown, screenVisit } from "../src/assistant/screen-control.vibe";
 import { underAct } from "./alpha.tsx";
 
 underAct();
@@ -77,6 +77,36 @@ describe("screen-dom and screen-control security hardening", () => {
     expect(seen?.text).not.toContain("123456");
     expect(seen?.text).not.toContain("ABC-999");
     expect(seen?.text).not.toContain("GIFT-SECRET");
+    const dialog = document.createElement("section");
+    dialog.setAttribute("role", "dialog");
+    dialog.setAttribute("aria-labelledby", "background-title decorative-title");
+    dialog.innerHTML = [
+      '<div data-screen-withheld><h2 id="decorative-title">Decorative title</h2><span id="decoration">Decorative caption</span></div>',
+      '<h2>Style choices</h2><p>Choose a swatch.</p>',
+      '<label for="pattern">Pattern caption</label><input id="pattern" autocomplete="section-example billing cc-name" value="sample">',
+      '<span id="legend">Fixture legend</span><input aria-labelledby="legend" autocomplete="current-password">',
+      '<label>Wrapped caption<input autocomplete="one-time-code"></label>',
+      '<button aria-labelledby="decoration" aria-label="Next"></button><button role="tab" aria-selected="true">Next</button><button>Next (2)</button>',
+      '<button aria-labelledby="swatch"></button><span id="swatch">Warm color</span>',
+      '<select aria-label="Size"><option selected>Medium</option></select>',
+    ].join("");
+    const background = document.createElement("p");
+    background.id = "background-title";
+    background.textContent = "Background title";
+    document.body.append(background, dialog);
+    const described = seeScreen(document);
+    if (!described) throw new Error("expected foreground dialog");
+    expect(described.layer).toBe("Style choices");
+    expect(described.tab).toBe("Next (3)");
+    expect(described.text).toBe("Style choices\nChoose a swatch.\nWarm color");
+    const names = described.controls.map(({ control }) => control.label);
+    expect(names).toEqual(["Next", "Next (3)", "Next (2)", "Warm color", "Size"]);
+    expect(described.controls.at(-1)?.control.value).toBe("Medium");
+    const choices = described.controls.map(({ control, element }) => ({ ...control, element }));
+    for (const [index, label] of names.slice(0, 4).entries()) {
+      const choice = chooseScreenControl(choices, label, false);
+      expect(choice.kind === "one" && choice.control.element).toBe(dialog.querySelectorAll("button")[index]);
+    }
   });
 
   it('classifies destructive and outward controls including BrowserReview confirm actions so unreviewed runs are blocked (spec/app/assistant/context.md, "A screen press or fill reaches one control of the view in front through the handlers the owner\'s own tap and typing reach, and a consequential one only after its review")', () => {
@@ -138,12 +168,15 @@ describe("screen-dom and screen-control security hardening", () => {
     }));
 
     try {
-      const pressed = await runtime.runPromise(screenAction({ type: "screen_press", label: "Next" }, () => Promise.resolve(true), undefined));
+      const owner = () => Promise.resolve(true);
+      const press = { type: "screen_press", label: "Next" } as const;
+      const clock = screenVisit(screenShown("clock", 1, false, true), "Press Next");
+      const pressed = await runtime.runPromise(screenAction(press, owner, false, clock));
       expect(pressed).toEqual({ kind: "applied" });
       expect(clicks).toBe(1);
 
       page.setAttribute("inert", "");
-      const whileCovered = await runtime.runPromise(screenAction({ type: "screen_press", label: "Next" }, () => Promise.resolve(true), undefined));
+      const whileCovered = await runtime.runPromise(screenAction(press, owner, false, clock));
       expect(whileCovered).toEqual({ kind: "refused", code: NOT_DISPATCHED });
       expect(clicks).toBe(1);
       page.removeAttribute("inert");
@@ -156,9 +189,50 @@ describe("screen-dom and screen-control security hardening", () => {
       expect(isScreenTargetProtected(hiddenBtn)).toBe(true);
 
       page.querySelector("main")?.setAttribute("data-screen-withheld-view", "");
-      const afterWithheld = await runtime.runPromise(screenAction({ type: "screen_press", label: "Next" }, () => Promise.resolve(true), undefined));
+      const afterWithheld = await runtime.runPromise(screenAction(press, owner, false, clock));
       expect(afterWithheld).toEqual({ kind: "refused", code: NOT_DISPATCHED });
       expect(clicks).toBe(1);
+
+      const home = page.querySelector("main");
+      if (home === null) throw new Error("expected foreground page");
+      home.removeAttribute("data-screen-withheld-view");
+      home.setAttribute("data-alpha-home-layer", "");
+      const field = document.createElement("input");
+      field.setAttribute("aria-label", "Search");
+      home.appendChild(field);
+      const fill = { type: "screen_fill", label: "Search", value: "draft" } as const;
+      const seen = screenShown("home", 2, false, true);
+      expect(seen?.controls.map((control) => control.label)).toEqual(["Next", "Search"]);
+      const refusal = { kind: "refused", code: NOT_DISPATCHED };
+      const named = screenVisit(seen, "Please tap Next.");
+      expect(screenRunNow(press, false, named)).toBe("ControlRunsNow");
+      expect(await runtime.runPromise(screenAction(press, owner, true, named))).toEqual(refusal);
+      const conversation = runtime.runSync(Conversation.Machine);
+      await runtime.runPromise(conversation.send({ type: "look", showing: { tag: "Home" }, zone: "", day: 0, selected: false, sensitive: false, section: "Top" }));
+      for (const words of ["Open Next", "Press Nex", "Do not press Next", "Press Search", "Fill Search"]) {
+        const visit = screenVisit(seen, words);
+        expect(screenRunNow(press, true, visit)).toBe("ControlNotRun");
+        expect(await runtime.runPromise(screenAction(press, owner, true, visit))).toEqual(refusal);
+      }
+      expect(await runtime.runPromise(screenAction(press, owner, true, clock))).toEqual(refusal);
+      expect(await runtime.runPromise(screenAction(press, () => Promise.resolve(false), true, named))).toEqual(refusal);
+      expect(await runtime.runPromise(screenAction(fill, owner, true, named))).toEqual(refusal);
+      const dialog = document.createElement("section");
+      dialog.setAttribute("role", "dialog");
+      dialog.innerHTML = '<button type="button">Next</button>';
+      let dialogClicks = 0;
+      dialog.querySelector("button")?.addEventListener("click", () => { dialogClicks += 1; });
+      document.body.appendChild(dialog);
+      const overlay = screenVisit(screenShown("home", 2, false, true), "Press Next");
+      expect(screenRunNow(press, true, overlay)).toBe("ControlNotRun");
+      expect(await runtime.runPromise(screenAction(press, owner, true, named))).toEqual(refusal);
+      expect(dialogClicks).toBe(0);
+      dialog.remove();
+      expect(field.value).toBe("");
+      expect(clicks).toBe(1);
+      expect(await runtime.runPromise(screenAction(press, owner, false, named))).toEqual({ kind: "applied" });
+      home.querySelector("button")?.click();
+      expect(clicks).toBe(3);
     } finally {
       await runtime.dispose();
     }

@@ -1,14 +1,13 @@
 // spec/app/notices/collection.md, "Story: Manage collection in Settings"
 import type { MirrorStatus, NoticesClient } from "@elizaos/os-bridges"
 import * as Collection from "../../gen/app__notices__collection.effect.vibe"
-import type { Actor } from "../../gen/app__approvals__operation.ts"
 import * as Settings from "../../gen/app__settings.effect.vibe"
 import * as Shell from "../../gen/app__shell.effect.vibe"
 import * as Layers from "../../gen/app__shell__layers.effect.vibe"
 import { Device, registered } from "../platform/index.vibe"
 import { CLOUD_ENVIRONMENT, signInAccounts, VoiceBridge } from "../platform/index.vibe"
 import { noticesOf } from "../platform/index.vibe"
-import { type Job, answer, contained, reacting, started, stop, together, type SentBy } from "../runtime/index.vibe"
+import { type Admitted, type Job, answer, contained, reacting, started, stop, together, type SentBy } from "../runtime/index.vibe"
 import { From } from "../runtime/index.vibe"
 
 type Surroundings = Device | Settings.Machine | Shell.Machine | Layers.Machine
@@ -131,7 +130,7 @@ effect function history(ticket: number): Collection.Event!!ReadWork {
     ({ id, appLabel, at: Math.trunc(at), word: state })) }
 }
 
-function carry(fx: Collection.Effect): Job<Collection.Event, ReadWork, SentBy<Actor>> {
+function carry(fx: Collection.Effect): Job<Collection.Event, ReadWork, SentBy<Admitted<typeof Collection.admits>>> {
   const { act, ticket } = fx
   switch (act) {
     case "ReadPolicy": return answer("read notification policy", policy(ticket, false), answerPolicy(ticket, undefined, true), From.phone)

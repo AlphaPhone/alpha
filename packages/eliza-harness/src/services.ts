@@ -88,6 +88,8 @@ export interface Cloud {
   readonly provider: string;
   /** Each owner the cloud was started with, by email: signed in by the mailed code, with a device key, and funded. */
   readonly owners: ReadonlyMap<string, DeviceKey>;
+  /** The current mail-lease access of the owner `email`, from the mail broker's own rotation, so a refresh is never spent twice. */
+  mailAccess(email: string): Promise<string>;
   stop(): Promise<void>;
 }
 
@@ -622,7 +624,7 @@ async function startMailBroker(local: string, owners: Map<string, DeviceKey>) {
     byToken.set(brokerToken, { refresh: key.leaseRefresh, expiresAt: 0 });
     tokensByEmail.set(email, brokerToken);
   }
-  if (byToken.size === 0) return { stop: () => Promise.resolve() };
+  if (byToken.size === 0) return { access: (email: string) => Promise.reject(new Error(`no mail lease for ${email}`)), stop: () => Promise.resolve() };
   const upstream = new URL(local);
   const freshLease = (state: LeaseState): Promise<string> => {
     if (state.access !== undefined && Date.now() < state.expiresAt - 120_000) return Promise.resolve(state.access);
@@ -687,7 +689,11 @@ async function startMailBroker(local: string, owners: Map<string, DeviceKey>) {
     const held = owners.get(email);
     if (held !== undefined) owners.set(email, { ...held, mailBroker: { url: `${origin}/__owner-gmail`, token: brokerToken } });
   }
-  return { stop: () => new Promise<void>((done) => { server.close(() => done()); server.closeAllConnections(); }) };
+  const access = (email: string) => {
+    const state = byToken.get(tokensByEmail.get(email) ?? "");
+    return state === undefined ? Promise.reject(new Error(`no mail lease for ${email}`)) : freshLease(state);
+  };
+  return { access, stop: () => new Promise<void>((done) => { server.close(() => done()); server.closeAllConnections(); }) };
 }
 
 /**
@@ -759,7 +765,7 @@ export async function startCloud(
   const at = [...deployment, "--port", String(port), "--host", "127.0.0.1"];
   const owners = new Map<string, DeviceKey>();
   let running: ChildProcess | undefined;
-  let broker: { stop(): Promise<void> } | undefined;
+  let broker: Awaited<ReturnType<typeof startMailBroker>> | undefined;
   const keys: Readonly<Record<string, string>> = speech === undefined ? {} : { [speechSettings.apiKeyEnv]: speech.key };
   try {
     const first = await served(secrets, [...at, "--seed", file("seed.json", JSON.stringify(seed))], local, keys);
@@ -783,7 +789,7 @@ export async function startCloud(
     broker = await startMailBroker(local, owners);
     const activeBroker = broker;
     const front = await startFront(home, new URL(local));
-    return { api: front.api, caFile: front.caFile, local, model, provider: provider.origin, owners, stop: async () => { await front.stop(); await activeBroker.stop(); await ended(active); await provider.stop(); } };
+    return { api: front.api, caFile: front.caFile, local, model, provider: provider.origin, owners, mailAccess: activeBroker.access, stop: async () => { await front.stop(); await activeBroker.stop(); await ended(active); await provider.stop(); } };
   } catch (cause) {
     if (broker !== undefined) await broker.stop();
     if (running !== undefined) await ended(running);

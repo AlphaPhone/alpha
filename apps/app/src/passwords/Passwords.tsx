@@ -1,7 +1,7 @@
 // spec/app/passwords/index.md, "Story: Unlock my passwords"; spec/app/passwords/index.md, "Story: Add, change and delete a password"; spec/app/passwords/index.md, "Story: Recover a damaged vault"; spec/app/passwords/index.md, "Story: Fill passwords in"
 import { Banner, Button, Card, ConfirmDialog, EmptyState, ListGroup, ListRow, SearchField, Sheet, SheetContent, Spinner, StatusDot } from "@repo/ui";
 import { Effect } from "effect";
-import { KeyRound, Lock, Plus, ShieldAlert, Unlock } from "lucide-react";
+import { ChevronRight, KeyRound, Lock, Plus, ShieldAlert, Unlock } from "lucide-react";
 import { useMemo } from "react";
 import { type Vault, enabled } from "../../gen/app__passwords.ts";
 import { useMachine as usePasswords } from "../../gen/app__passwords.react.ts";
@@ -146,6 +146,7 @@ function PasswordsBody({ runtime, machine }: { runtime: Shown<Resident>["runtime
                       aria-label={entry.name}
                       title={entry.name}
                       detail={[entry.username, entry.websites.join(", ")].filter(Boolean).join(" · ")}
+                      trailing={<ChevronRight aria-hidden className="size-4" />}
                       onClick={() => {
                         if (!can({ type: "openEdit" })) return;
                         vault.resetDraft(entry);

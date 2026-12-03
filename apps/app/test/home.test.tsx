@@ -11,9 +11,10 @@ import { Machine as Shell } from "../gen/app__shell.effect.vibe";
 import { Machine as Canvas } from "../gen/app__shell__keyboard.effect.vibe";
 import { Machine as Layers } from "../gen/app__shell__layers.effect.vibe";
 import { Machine as Toasts } from "../gen/app__notices__toasts.effect.vibe";
+import { pressElement, seeScreen } from "../src/assistant/screen-dom.ts";
 import home from "../src/home/index.tsx";
 import type { Alpha } from "../src/runtime/area.tsx";
-import { button, closeAll, drawn, fill, hardware, heard, later, only, open, press, seen, underAct, until } from "./alpha.tsx";
+import { button, closeAll, coverLifted, drawn, fill, hardware, heard, later, only, open, press, seen, underAct, until } from "./alpha.tsx";
 import { memoryIndexedDB } from "./fakes/indexeddb.ts";
 import { saveEarlierDefaultHome } from "./fakes/launcher.ts";
 import { scene, type Scene } from "./fakes/scene.ts";
@@ -512,7 +513,13 @@ describe("Home on a phone", () => {
       bridge.publishHomeCard("Telegram", { connected: true, unread: 2, mentions: 1, rows: [{ title: "Alex", detail: "See you at 5" }], current: true });
       bridge.publishHomeCard("Slack", { connected: true, unread: 0, mentions: 0, rows: [{ title: "#design", detail: "Quiet" }], current: true });
     });
-    expect(Boolean(button(/^Telegram, 2 unreadAlex1 @/))).toBe(true);
+    const telegram = button(/^Telegram, 2 unread, 1 mention/);
+    expect(telegram?.textContent).toContain("Alex1 @");
+    expect(telegram && heard(telegram)).toMatch(/Alex.*See you at 5/u);
+    await coverLifted(alpha);
+    const screen = seeScreen(document);
+    expect(screen?.controls.find(({ element }) => element === telegram)?.control.label).toBe("Telegram, 2 unread, 1 mention");
+    expect(JSON.stringify({ controls: screen?.controls.map(({ control }) => control), text: screen?.text })).not.toMatch(/Alex|See you at 5/u);
     expect(Boolean(button(/^Slack, /))).toBe(false);
 
     // spec/app/home/cards.md, "A card opens its app: the agenda Calendar, Messages and Phone their own, mail Inbox, Telegram and Slack their own, the brief and Workflows Workflows; the agenda asks its calendar again if the last read did not succeed"
@@ -664,6 +671,7 @@ describe("Home on a phone", () => {
     const { alpha } = await open(world);
     await until(alpha, home.runtime(alpha), Home.Machine, (h) => h.tiles.load.status === "Loaded");
     await until(alpha, alpha.runtime, Shell, (s) => s.image);
+    await coverLifted(alpha);
     const card = (title: string) => [...document.querySelectorAll<HTMLButtonElement>("section[aria-label='Your day'] > button")]
       .find((found) => found.textContent?.startsWith(title) || heard(found).startsWith(title));
     const pressCard = (title: string) => drawn(() => {
@@ -684,6 +692,38 @@ describe("Home on a phone", () => {
       fromAreas.mail(mail);
     });
     expect([card("Messages") !== undefined, card("Phone") !== undefined, card("Inbox")?.textContent]).toEqual([true, false, expect.stringMatching(/Not up to date/)]);
+
+    // spec/app/assistant/context.md, "A turn describes the view in front by its labeled controls and visible text, never a sensitive or withheld view, a secret field, the assistant's own chat or a review card"
+    await drawn(() => fromAreas.phone([{ title: "A private caller", detail: "A private call preview" }], 1, 0, "1 missed call"));
+    expect(["Phone", "Messages", "Inbox"].map((app) => {
+      const ownerCard = card(app);
+      return ownerCard && heard(ownerCard);
+    })).toEqual([
+      expect.stringMatching(/1 missed call.*A private caller.*A private call preview/u),
+      expect.stringMatching(/Messages.*Ana.*Lunch at one\?/u),
+      expect.stringMatching(/Inbox.*Bank.*Statement ready/u),
+    ]);
+    const screen = seeScreen(document);
+    const controls = ["Phone", "Messages", "Inbox"].map((app) => screen?.controls.find(({ element }) => element === card(app)));
+    const [unreadLabel, mailLabel] = [controls[1]?.control.label ?? "", controls[2]?.control.label ?? ""];
+    expect(`${unreadLabel}\n${mailLabel}`).toMatch(/^Messages, \d+ unread\nInbox, 4\+? unread$/u);
+    expect(controls.map((target) => target?.control)).toEqual([
+      { role: "button", label: "Phone, 1 waiting" },
+      { role: "button", label: unreadLabel },
+      { role: "button", label: mailLabel },
+    ]);
+    expect(JSON.stringify({ controls: screen?.controls.map(({ control }) => control), text: screen?.text })).not.toMatch(/A private caller|A private call preview|Lunch at one\?|Statement ready/u);
+    const messages = controls[1];
+    if (messages === undefined) throw new Error("Ask Alpha could not see the Messages card");
+    await drawn(() => pressElement(messages.element));
+    await until(alpha, alpha.runtime, Shell, (state) => state.trail.at(-1) === "Messages");
+    await hardware("home");
+    await showing();
+    await drawn(() => {
+      fromAreas.messages([{ title: "Ana", detail: "Lunch at one?" }]);
+      fromAreas.phone([]);
+      fromAreas.mail(mail);
+    });
 
     // spec/app/home/cards.md, "The Workflows card shows the first two enabled rows and how many more, marked when they are not current, stale or partly unavailable, and is not drawn without a row"; spec/app/home/cards.md, "The brief card shows the brief kept for Home, or that its run failed, and is not drawn without one"
     await drawn(() => {

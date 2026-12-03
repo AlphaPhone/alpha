@@ -4,14 +4,16 @@ import type { MediaItem } from "@elizaos/os-bridges"
 import * as Library from "../../gen/app__photos.effect.vibe"
 import type { Actor } from "../../gen/app__photos__actor.effect.vibe"
 import * as Assistant from "../../gen/app__photos__agent.effect.vibe"
+import * as Graph from "../../gen/app__photos__memoryGraph.effect.vibe"
 import * as Viewer from "../../gen/app__photos__viewer.effect.vibe"
 import * as Changes from "../../gen/app__photos__changes.effect.vibe"
-import { PhotosPort } from "../platform/index.vibe"
+import { isIOS, PhotosPort } from "../platform/index.vibe"
 import { say } from "../notices/index.vibe"
 import { reacting, run, started, together, type Job, type SentBy } from "../runtime/index.vibe"
 import { Catalog, type Row } from "./catalog.vibe"
+import { sectionAvailable } from "./tabs.vibe"
 import { From } from "../runtime/index.vibe"
-import type { Sender } from "vibestack/machine"
+import type { Sender } from "../../gen/_machine.ts"
 
 module mediaIds {
   import { Schema } from "effect"
@@ -104,8 +106,17 @@ function indexedHandle(id: string, indexed: ReadonlyMap<number, Row>): number | 
   return undefined
 }
 
+// spec/app/photos/index.md, "The owner, or the agent, narrows the Library to favourites, videos, or a search, without changing it"; spec/app/photos/index.md, "The agent can select items the owner is looking at, while no change runs"
+effect function gridInFront() {
+  if (!(try sectionAvailable())) return undefined
+  const state = try (try Library.Machine).get()
+  const available = isIOS() && (try (try Graph.Machine).get()).available
+  return Library.unlocked(state) && Library.showsItems(state)
+    && state.library.status === "Loaded" && !Library.memoryShown(state, available) ? state : undefined
+}
+
 /** Execute a phone proposal the shared coordinator has authorized; destructive/share proposals only show a Photos review. */
-export effect function photoAction(input: DeviceOperation): (Receipt | undefined)!!(PhotosPort | Catalog | Library.Machine | Viewer.Machine | Assistant.Machine) {
+export effect function photoAction(input: DeviceOperation): (Receipt | undefined)!!(PhotosPort | Catalog | Library.Machine | Viewer.Machine | Assistant.Machine | Effect.Services<ReturnType<typeof gridInFront>>) {
   const library = try Library.Machine
   const viewer = try Viewer.Machine
   const now = try library.get()
@@ -131,14 +142,20 @@ export effect function photoAction(input: DeviceOperation): (Receipt | undefined
         ? { kind: "photos_open", opened: true } : undefined
     }
     case "photo_library_select": {
+      const grid = try gridInFront()
+      if (grid === undefined || grid.library.ticket !== now.library.ticket) return undefined
       const uniqueIds = [...new Set(input.ids)]
       const selected = [...new Set(uniqueIds.flatMap((id) => {
-        const number = handle(id, now.rows, rows)
+        const number = handle(id, grid.rows, rows)
         return number === undefined ? [] : [number]
       }))]
       if (selected.length === 0) return { kind: "photo_library_select", selected: 0, missing: uniqueIds.length }
       const result = try exit(library.send({ type: "agentSelect", items: selected }, From.agent))
-      return Exit.isSuccess(result) ? { kind: "photo_library_select", selected: selected.length, missing: uniqueIds.length - selected.length } : undefined
+      if (!Exit.isSuccess(result)) return undefined
+      const shown = try gridInFront()
+      return shown?.library.ticket === grid.library.ticket && shown.selecting
+        && shown.selected.length === selected.length && selected.every((item) => shown.selected.includes(item))
+        ? { kind: "photo_library_select", selected: selected.length, missing: uniqueIds.length - selected.length } : undefined
     }
     case "photos_filter": {
       if (input.favorite === false || input.kind === "image" || input.from !== undefined || input.to !== undefined) return undefined
@@ -147,8 +164,10 @@ export effect function photoAction(input: DeviceOperation): (Receipt | undefined
       if (input.album !== undefined) return undefined
       const narrowing = input.favorite === true ? "Favorites" : input.kind === "video" ? "Videos" : input.text ? "Matching" : "Everything"
       const query = input.text ?? ""
-      if (now.tab === "Library" && now.filter === narrowing && now.query === query) {
-        return { kind: "photos_filter", shown: now.rows.length, more: now.more }
+      const grid = try gridInFront()
+      if (grid?.tab !== "Library") return undefined
+      if (grid.filter === narrowing && grid.query === query) {
+        return { kind: "photos_filter", shown: grid.rows.length, more: grid.more }
       }
       const selected = try exit(library.send({ type: "narrow", narrowing, query }, From.agent))
       if (!Exit.isSuccess(selected)) return undefined
@@ -157,9 +176,10 @@ export effect function photoAction(input: DeviceOperation): (Receipt | undefined
         Stream.runHead(Stream.filter(library.changes, (state) => state.library.ticket !== ticket || state.library.status !== "Loading" || !state.visible)),
         "10 seconds",
       )
-      const response = Option.flatten(waited)
-      return Option.isSome(response) && response.value.visible && response.value.library.ticket === ticket && response.value.library.status === "Loaded"
-        ? { kind: "photos_filter", shown: response.value.rows.length, more: response.value.more } : undefined
+      if (Option.isNone(Option.flatten(waited))) return undefined
+      const shown = try gridInFront()
+      return shown?.library.ticket === ticket && shown.tab === "Library" && shown.filter === narrowing && shown.query === query
+        ? { kind: "photos_filter", shown: shown.rows.length, more: shown.more } : undefined
     }
     case "photo_library_review":
     case "photos_album_create":

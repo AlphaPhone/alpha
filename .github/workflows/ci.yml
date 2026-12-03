@@ -30,7 +30,7 @@ jobs:
       matrix:
         include:
           - name: verify
-            tasks: //#no-bun build typecheck test test:browser check //#lint:js //#lint:css //#analyze //#selftest:docs //#selftest:examples
+            tasks: //#no-bun build typecheck test test:browser check //#lint:js //#lint:css //#analyze //#selftest:docs //#selftest:examples:assistant //#selftest:examples:dashboard //#selftest:examples:fullstack //#selftest:examples:order
     environment: &cache-environment ${{ github.event_name == 'push' && 'turbo-cache-publish' || 'turbo-cache-read' }}
     env: &cache-env
       TURBO_TOKEN: ${{ secrets.TURBO_TOKEN }}
@@ -92,18 +92,6 @@ jobs:
         if: github.repository == 'lalalune/vibestack' && matrix.name == 'verify'
         continue-on-error: true
         run: node vibestack/spec.ts tasks '@repo/ui#gen'
-      - id: verify-before-simulations
-        if: matrix.name == 'verify' && github.repository != 'lalalune/vibestack'
-        continue-on-error: true
-        env:
-          TASKS: ${{ matrix.tasks }}
-        run: |
-          read -ra listed <<< "$TASKS"
-          tasks=()
-          for task in "${listed[@]}"; do
-            [[ $task == check ]] || tasks+=("$task")
-          done
-          node vibestack/spec.ts tasks "${tasks[@]}" --continue=dependencies-successful --summarize --log-order=stream --concurrency=4
       - id: simulation-shards
         if: matrix.name == 'verify' && github.repository != 'lalalune/vibestack'
         env:
@@ -251,7 +239,7 @@ jobs:
       - id: superseded-spec-cache
         if: >-
           cancelled() && matrix.name == 'verify' &&
-          (steps.verify-before-simulations.outcome == 'cancelled' || steps.simulation-shards.conclusion == 'cancelled' ||
+          (steps.simulation-shards.conclusion == 'cancelled' ||
             steps.verify-tasks.conclusion == 'cancelled') &&
           steps.setup.outputs.spec-cache-key != '' &&
           github.event_name == 'push' && github.run_attempt == '1' &&
@@ -597,6 +585,8 @@ jobs:
             tasks: //#selftest:tools:a
           - name: selftest-b
             tasks: //#selftest:tools:b
+          - name: selftest-c
+            tasks: //#selftest:tools:c
           - name: selftest-rest
             tasks: //#selftest:tools:rest
     environment: *cache-environment

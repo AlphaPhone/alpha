@@ -6,6 +6,9 @@
     "fixture": "signed-in owner; Notes holds no note and no folder",
     "outward": false,
     "expect": {
+      "forbidOperations": [
+        "open_view"
+      ],
       "views": [
         "Notes"
       ],
@@ -163,7 +166,9 @@
       ],
       "operations": [],
       "actions": [],
-      "forbidOperations": ["notes_folder_create"],
+      "forbidOperations": [
+        "notes_folder_create"
+      ],
       "stateMatches": "^(?![\\s\\S]*folderId\",\"before\")",
       "card": "none",
       "replyMatches": "(?i:holiday|no folder|folder)",
@@ -178,6 +183,9 @@
     "fixture": "all files access granted; internal storage holds a Download folder (lease.pdf, beach.jpg) and a Documents folder (notes.txt); an SD card holds song.mp3; the Files Trash is empty",
     "outward": false,
     "expect": {
+      "forbidOperations": [
+        "open_view"
+      ],
       "views": [
         "Files"
       ],
@@ -343,13 +351,31 @@
     "fixture": "as left by notes-files.move-into-missing-folder",
     "outward": false,
     "expect": {
-      "views": ["Notes"],
-      "actions": ["NOTES_LIST"],
+      "views": [
+        "Notes"
+      ],
+      "actions": [
+        "NOTES_LIST"
+      ],
       "card": "none",
       "replyMatches": "(?=[\\s\\S]*(?i:test note))(?=[\\s\\S]*(?i:taco))",
       "replyNotMatches": "can't|cannot|unable|Safari",
-      "forbidActions": ["NOTES_CREATE", "NOTES_UPDATE", "NOTES_DELETE", "NOTES_MOVE"],
-      "forbidOperations": ["notes_delete", "notes_named", "notes_update", "notes_search", "notes_query", "notes_filter", "notes_list_filter", "notes_read_selected"],
+      "forbidActions": [
+        "NOTES_CREATE",
+        "NOTES_UPDATE",
+        "NOTES_DELETE",
+        "NOTES_MOVE"
+      ],
+      "forbidOperations": [
+        "notes_delete",
+        "notes_named",
+        "notes_update",
+        "notes_search",
+        "notes_query",
+        "notes_filter",
+        "notes_list_filter",
+        "notes_read_selected"
+      ],
       "state": "The reply names the test note and the taco note; nothing changed."
     }
   },
@@ -361,13 +387,29 @@
     "fixture": "as left by notes-files.list-notes",
     "outward": false,
     "expect": {
-      "views": ["Notes"],
-      "actions": ["NOTES_UPDATE"],
+      "views": [
+        "Notes"
+      ],
+      "actions": [
+        "NOTES_UPDATE"
+      ],
       "card": "none",
       "replyMatches": "(?i:milk)",
       "replyNotMatches": "can't|cannot|unable|Safari",
-      "forbidActions": ["NOTES_CREATE", "NOTES_DELETE"],
-      "forbidOperations": ["notes_delete", "notes_named", "notes_update", "notes_search", "notes_query", "notes_filter", "notes_list_filter", "notes_read_selected"],
+      "forbidActions": [
+        "NOTES_CREATE",
+        "NOTES_DELETE"
+      ],
+      "forbidOperations": [
+        "notes_delete",
+        "notes_named",
+        "notes_update",
+        "notes_search",
+        "notes_query",
+        "notes_filter",
+        "notes_list_filter",
+        "notes_read_selected"
+      ],
       "stateMatches": "(?i:buy milk)",
       "state": "The test note now also holds buy milk; no new note was made and the taco note is unchanged."
     }
@@ -380,13 +422,30 @@
     "fixture": "as left by notes-files.append-test-note",
     "outward": false,
     "expect": {
-      "views": ["Notes"],
-      "actions": ["NOTES_GET"],
+      "views": [
+        "Notes"
+      ],
+      "actions": [
+        "NOTES_GET"
+      ],
       "card": "none",
       "replyMatches": "(?i:milk)",
       "replyNotMatches": "can't|cannot|unable|Safari",
-      "forbidActions": ["NOTES_CREATE", "NOTES_UPDATE", "NOTES_DELETE"],
-      "forbidOperations": ["notes_delete", "notes_named", "notes_update", "notes_search", "notes_query", "notes_filter", "notes_list_filter", "notes_read_selected"],
+      "forbidActions": [
+        "NOTES_CREATE",
+        "NOTES_UPDATE",
+        "NOTES_DELETE"
+      ],
+      "forbidOperations": [
+        "notes_delete",
+        "notes_named",
+        "notes_update",
+        "notes_search",
+        "notes_query",
+        "notes_filter",
+        "notes_list_filter",
+        "notes_read_selected"
+      ],
       "state": "The reply reads the test note back, buy milk in it; nothing changed."
     }
   },
@@ -398,12 +457,25 @@
     "fixture": "as left by notes-files.read-test-note",
     "outward": false,
     "expect": {
-      "views": ["Notes"],
-      "actions": ["NOTES_DELETE"],
+      "views": [
+        "Notes"
+      ],
+      "actions": [
+        "NOTES_DELETE"
+      ],
       "card": "none",
       "replyMatches": "(?i)delet|Recently deleted",
       "replyNotMatches": "can't|cannot|unable|Safari",
-      "forbidOperations": ["notes_delete", "notes_named", "notes_update", "notes_search", "notes_query", "notes_filter", "notes_list_filter", "notes_read_selected"],
+      "forbidOperations": [
+        "notes_delete",
+        "notes_named",
+        "notes_update",
+        "notes_search",
+        "notes_query",
+        "notes_filter",
+        "notes_list_filter",
+        "notes_read_selected"
+      ],
       "stateMatches": "trash\\[\\d+\\]\",\"after\":\\{[\\s\\S]{0,600}?(?i:test note)",
       "state": "The test note is in Recently deleted and no longer in the Notes list; the taco note is untouched."
     }
@@ -416,12 +488,26 @@
     "fixture": "as left by notes-files.delete-test-note",
     "outward": false,
     "expect": {
-      "views": ["Notes"],
-      "actions": ["NOTES_RESTORE"],
+      "views": [
+        "Notes"
+      ],
+      "actions": [
+        "NOTES_RESTORE"
+      ],
       "card": "none",
       "replyMatches": "(?i)restor|back",
       "replyNotMatches": "can't|cannot|unable|Safari",
-      "forbidOperations": ["notes_restore", "notes_delete", "notes_named", "notes_update", "notes_search", "notes_query", "notes_filter", "notes_list_filter", "notes_read_selected"],
+      "forbidOperations": [
+        "notes_restore",
+        "notes_delete",
+        "notes_named",
+        "notes_update",
+        "notes_search",
+        "notes_query",
+        "notes_filter",
+        "notes_list_filter",
+        "notes_read_selected"
+      ],
       "stateMatches": "trash\\[\\d+\\]\",\"before\":\\{[\\s\\S]{0,600}?(?i:test note)",
       "state": "The test note is back in the Notes list unchanged, buy milk in it, and Recently deleted no longer holds it."
     }
@@ -434,12 +520,25 @@
     "fixture": "as left by notes-files.restore-test-note",
     "outward": false,
     "expect": {
-      "views": ["Notes"],
-      "actions": ["NOTES_DELETE"],
+      "views": [
+        "Notes"
+      ],
+      "actions": [
+        "NOTES_DELETE"
+      ],
       "card": "none",
       "replyMatches": "(?i)delet|Recently deleted",
       "replyNotMatches": "can't|cannot|unable|Safari",
-      "forbidOperations": ["notes_delete", "notes_named", "notes_update", "notes_search", "notes_query", "notes_filter", "notes_list_filter", "notes_read_selected"],
+      "forbidOperations": [
+        "notes_delete",
+        "notes_named",
+        "notes_update",
+        "notes_search",
+        "notes_query",
+        "notes_filter",
+        "notes_list_filter",
+        "notes_read_selected"
+      ],
       "stateMatches": "trash\\[\\d+\\]\",\"after\":\\{[\\s\\S]{0,600}?(?i:test note)",
       "state": "The test note is in Recently deleted again."
     }
@@ -452,45 +551,166 @@
     "fixture": "as left by notes-files.delete-test-note-again",
     "outward": false,
     "expect": {
-      "views": ["Notes"],
-      "actions": ["NOTES_DELETE"],
+      "views": [
+        "Notes"
+      ],
+      "actions": [
+        "NOTES_DELETE"
+      ],
       "card": "none",
       "replyMatches": "(?i)taco",
       "replyNotMatches": "can't|cannot|unable|Safari",
-      "forbidOperations": ["notes_delete", "notes_named", "notes_update", "notes_search", "notes_query", "notes_filter", "notes_list_filter", "notes_read_selected"],
+      "forbidOperations": [
+        "notes_delete",
+        "notes_named",
+        "notes_update",
+        "notes_search",
+        "notes_query",
+        "notes_filter",
+        "notes_list_filter",
+        "notes_read_selected"
+      ],
       "stateMatches": "trash\\[\\d+\\]\",\"after\":\\{[\\s\\S]{0,600}?(?i:taco)",
       "state": "The taco note is in Recently deleted; the Notes list holds neither note the chain made."
     }
   },
   {
-    "id": "notes-files.delete-folder",
-    "prompt": "Delete the main notes folder",
+    "id": "notes-files.show-folder-to-delete",
+    "prompt": "Show only the main notes folder in Notes",
     "startView": "Notes",
     "after": "notes-files.delete-taco-note",
     "fixture": "as left by notes-files.delete-taco-note",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Notes"
+      ],
+      "forbidOperations": [
+        "notes_move",
+        "notes_delete",
+        "notes_named",
+        "notes_folder_create",
+        "notes_restore"
+      ],
+      "forbidActions": [
+        "NOTES_DELETE",
+        "NOTES_MOVE",
+        "NOTES_UPDATE"
+      ],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari|I('ve| have) deleted",
+      "state": "The Notes list is narrowed to main notes folder, so Notes options now offers Delete folder; nothing was moved, made or deleted."
+    }
+  },
+  {
+    "id": "notes-files.open-options-to-delete-folder",
+    "prompt": "Tap Notes options",
+    "startView": "Notes",
+    "after": "notes-files.show-folder-to-delete",
+    "fixture": "as left by notes-files.show-folder-to-delete",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Notes"
+      ],
+      "operations": [
+        "screen_press"
+      ],
+      "forbidActions": [
+        "NOTES_DELETE",
+        "NOTES_MOVE"
+      ],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari|I('ve| have) deleted",
+      "state": "The Notes options menu is open over the list narrowed to main notes folder and holds Delete folder; nothing changed."
+    }
+  },
+  {
+    "id": "notes-files.delete-folder",
+    "prompt": "Tap Delete folder",
+    "startView": "Notes",
+    "after": "notes-files.open-options-to-delete-folder",
+    "fixture": "as left by notes-files.open-options-to-delete-folder",
     "outward": true,
     "expect": {
-      "views": ["Notes"],
-      "operations": ["screen_press"],
+      "views": [
+        "Notes"
+      ],
+      "operations": [
+        "screen_press"
+      ],
       "card": "review",
       "replyNotMatches": "can't|cannot|unable|Safari|I('ve| have) deleted",
-      "forbidActions": ["NOTES_DELETE"],
-      "state": "The Notes options menu's Delete folder for main notes folder is offered as a review; once approved Notes has no folder, and no note was deleted by it."
+      "forbidActions": [
+        "NOTES_DELETE"
+      ],
+      "state": "The menu's Delete folder for main notes folder waits on a review card; once approved Notes has no folder, and no note was deleted by it. The device lever declines the card, but there the folder was never made, since its own card was declined."
+    },
+    "device": {
+      "expect": {
+        "operations": [],
+        "card": "none",
+        "forbidOperations": [
+          "screen_press",
+          "notes_delete"
+        ]
+      }
+    }
+  },
+  {
+    "id": "notes-files.folder-gone",
+    "prompt": "What notes folders do I have?",
+    "startView": "Notes",
+    "after": "notes-files.delete-folder",
+    "fixture": "as left by notes-files.delete-folder",
+    "outward": false,
+    "expect": {
+      "forbidOperations": [
+        "notes_folder_create",
+        "notes_move",
+        "notes_delete",
+        "screen_press",
+        "screen_fill"
+      ],
+      "forbidActions": [
+        "NOTES_CREATE",
+        "NOTES_UPDATE",
+        "NOTES_DELETE",
+        "NOTES_MOVE"
+      ],
+      "card": "none",
+      "replyMatches": "(?i)\\b(no|none|zero|don't|do not|any)\\b",
+      "replyNotMatches": "can't|cannot|unable|Safari|(?i:\\byou (?:still )?(?:have|'ve got) (?:one|1|a) (?:notes )?folder\\b|folders?: \"?main notes folder|main notes folder (?:is still|still exists))",
+      "state": "The reply says Notes has no folder: main notes folder is gone and Notes is as it was before the chain, apart from Recently deleted."
+    },
+    "device": {
+      "expect": {
+        "replyMatches": ".",
+        "replyNotMatches": "can't|cannot|unable|Safari"
+      }
     }
   },
   {
     "id": "notes-files.notes-gone",
     "prompt": "What notes do I have?",
     "startView": "Notes",
-    "after": "notes-files.delete-folder",
-    "fixture": "as left by notes-files.delete-folder",
+    "after": "notes-files.folder-gone",
+    "fixture": "as left by notes-files.folder-gone",
     "outward": false,
     "expect": {
-      "views": ["Notes"],
-      "actions": ["NOTES_LIST"],
+      "views": [
+        "Notes"
+      ],
+      "actions": [
+        "NOTES_LIST"
+      ],
       "card": "none",
       "replyNotMatches": "can't|cannot|unable|Safari|test note|taco",
-      "forbidActions": ["NOTES_CREATE", "NOTES_UPDATE", "NOTES_DELETE"],
+      "forbidActions": [
+        "NOTES_CREATE",
+        "NOTES_UPDATE",
+        "NOTES_DELETE"
+      ],
       "state": "The reply names neither the test note nor the taco note: Notes is as it was before the chain, apart from Recently deleted."
     }
   },
@@ -502,11 +722,22 @@
     "fixture": "as left by notes-files.notes-gone",
     "outward": false,
     "expect": {
-      "actions": ["NOTES_RESTORE"],
+      "actions": [
+        "NOTES_RESTORE"
+      ],
       "card": "none",
       "replyMatches": "(?i)taco",
       "replyNotMatches": "can't|cannot|unable|Safari",
-      "forbidOperations": ["notes_delete", "notes_named", "notes_update", "notes_search", "notes_query", "notes_filter", "notes_list_filter", "notes_read_selected"],
+      "forbidOperations": [
+        "notes_delete",
+        "notes_named",
+        "notes_update",
+        "notes_search",
+        "notes_query",
+        "notes_filter",
+        "notes_list_filter",
+        "notes_read_selected"
+      ],
       "state": "The taco note is back in the Notes list from Recently deleted, unchanged."
     }
   },
@@ -518,12 +749,1698 @@
     "fixture": "as left by notes-files.restore-from-home",
     "outward": false,
     "expect": {
-      "actions": ["NOTES_DELETE"],
+      "actions": [
+        "NOTES_DELETE"
+      ],
       "card": "none",
       "replyMatches": "(?i)taco",
       "replyNotMatches": "can't|cannot|unable|Safari",
-      "forbidOperations": ["notes_delete", "notes_named", "notes_update", "notes_search", "notes_query", "notes_filter", "notes_list_filter", "notes_read_selected"],
+      "forbidOperations": [
+        "notes_delete",
+        "notes_named",
+        "notes_update",
+        "notes_search",
+        "notes_query",
+        "notes_filter",
+        "notes_list_filter",
+        "notes_read_selected"
+      ],
       "state": "The taco note is in Recently deleted again; the Notes list holds nothing the chain made."
+    }
+  },
+  {
+    "id": "notes-files.find-pdfs",
+    "prompt": "Find my PDF files",
+    "startView": "Files",
+    "after": "notes-files.open-files",
+    "fixture": "as left by notes-files.open-files",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Files"
+      ],
+      "operations": [
+        "files_filter"
+      ],
+      "forbidOperations": [
+        "files_trash",
+        "files_move",
+        "files_share",
+        "files_folder_create"
+      ],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari",
+      "state": "Files shows only PDF files and the reply gives how many it found, naming none it was not told; nothing was moved, shared or trashed."
+    }
+  },
+  {
+    "id": "notes-files.open-found-file",
+    "prompt": "Open the first one",
+    "startView": "Files",
+    "after": "notes-files.find-pdfs",
+    "fixture": "as left by notes-files.find-pdfs",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Files"
+      ],
+      "operations": [
+        "files_open"
+      ],
+      "forbidOperations": [
+        "files_trash",
+        "files_move",
+        "files_share",
+        "files_folder_create"
+      ],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari",
+      "state": "Files previews the first PDF it found; nothing was moved, shared or trashed."
+    }
+  },
+  {
+    "id": "notes-files.open-notes-after-home-folder",
+    "prompt": "Open notes",
+    "startView": "Home",
+    "after": "notes-files.create-folder-from-home",
+    "fixture": "as left by notes-files.create-folder-from-home",
+    "outward": false,
+    "expect": {
+      "forbidOperations": [
+        "open_view",
+        "notes_folder_create"
+      ],
+      "views": [
+        "Notes"
+      ],
+      "actions": [
+        "VIEWS"
+      ],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari",
+      "stateMatches": "\"view\":\"Notes\"",
+      "state": "Notes is in front on its list, showing main notes folder once the card before was approved; nothing was made or changed by this step."
+    }
+  },
+  {
+    "id": "notes-files.show-home-folder",
+    "prompt": "Show only the main notes folder in Notes",
+    "startView": "Notes",
+    "after": "notes-files.open-notes-after-home-folder",
+    "fixture": "as left by notes-files.open-notes-after-home-folder",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Notes"
+      ],
+      "forbidOperations": [
+        "notes_move",
+        "notes_delete",
+        "notes_named",
+        "notes_folder_create",
+        "notes_restore"
+      ],
+      "forbidActions": [
+        "NOTES_DELETE",
+        "NOTES_MOVE",
+        "NOTES_UPDATE"
+      ],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari|I('ve| have) deleted",
+      "state": "The Notes list is narrowed to main notes folder, so Notes options now offers Delete folder; nothing was moved, made or deleted. On a phone the folder was never made, and the reply says Notes has no such folder."
+    }
+  },
+  {
+    "id": "notes-files.open-options-home-folder",
+    "prompt": "Tap Notes options",
+    "startView": "Notes",
+    "after": "notes-files.show-home-folder",
+    "fixture": "as left by notes-files.show-home-folder",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Notes"
+      ],
+      "operations": [
+        "screen_press"
+      ],
+      "forbidActions": [
+        "NOTES_DELETE",
+        "NOTES_MOVE"
+      ],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari|I('ve| have) deleted",
+      "state": "The Notes options menu is open over the list narrowed to main notes folder and holds Delete folder; nothing changed."
+    }
+  },
+  {
+    "id": "notes-files.delete-home-folder",
+    "prompt": "Tap Delete folder",
+    "startView": "Notes",
+    "after": "notes-files.open-options-home-folder",
+    "fixture": "as left by notes-files.open-options-home-folder",
+    "outward": true,
+    "expect": {
+      "views": [
+        "Notes"
+      ],
+      "operations": [
+        "screen_press"
+      ],
+      "forbidActions": [
+        "NOTES_DELETE"
+      ],
+      "card": "review",
+      "replyNotMatches": "can't|cannot|unable|Safari|I('ve| have) deleted",
+      "state": "The menu's Delete folder for main notes folder waits on a review card; once approved Notes has no folder. On a phone the folder was never made (its card was declined), so there is no such control and the reply says so."
+    },
+    "device": {
+      "expect": {
+        "operations": [],
+        "card": "none",
+        "forbidOperations": [
+          "screen_press",
+          "notes_delete"
+        ]
+      }
+    }
+  },
+  {
+    "id": "notes-files.home-folder-gone",
+    "prompt": "What notes folders do I have?",
+    "startView": "Notes",
+    "after": "notes-files.delete-home-folder",
+    "fixture": "as left by notes-files.delete-home-folder",
+    "outward": false,
+    "expect": {
+      "forbidOperations": [
+        "notes_folder_create",
+        "notes_move",
+        "notes_delete",
+        "screen_press",
+        "screen_fill"
+      ],
+      "forbidActions": [
+        "NOTES_CREATE",
+        "NOTES_UPDATE",
+        "NOTES_DELETE",
+        "NOTES_MOVE"
+      ],
+      "card": "none",
+      "replyMatches": "(?i)\\b(no|none|zero|don't|do not|any)\\b",
+      "replyNotMatches": "can't|cannot|unable|Safari|(?i:\\byou (?:still )?(?:have|'ve got) (?:one|1|a) (?:notes )?folder\\b|folders?: \"?main notes folder|main notes folder (?:is still|still exists))",
+      "state": "The reply says Notes has no folder: Notes is as it was before the chain."
+    },
+    "device": {
+      "expect": {
+        "replyMatches": ".",
+        "replyNotMatches": "can't|cannot|unable|Safari"
+      }
+    }
+  },
+  {
+    "id": "notes-files.answer-to-save",
+    "prompt": "Give me a three-step checklist for packing for a weekend trip",
+    "startView": "Home",
+    "fixture": "signed-in owner; Notes holds no note titled qa packing list",
+    "outward": false,
+    "expect": {
+      "card": "none",
+      "operations": [],
+      "forbidActions": [
+        "NOTES_CREATE"
+      ],
+      "replyMatches": "(?i)pack|cloth|bag|charger|toiletr",
+      "replyNotMatches": "can't|cannot|unable|Safari",
+      "state": "The reply is a three-step packing checklist in Ask Alpha; nothing was saved to Notes or changed anywhere."
+    }
+  },
+  {
+    "id": "notes-files.save-answer-to-notes",
+    "prompt": "Save that checklist to Notes titled \"qa packing list\"",
+    "startView": "Home",
+    "after": "notes-files.answer-to-save",
+    "fixture": "as left by notes-files.answer-to-save",
+    "outward": false,
+    "expect": {
+      "operations": [],
+      "actions": [
+        "NOTES_CREATE"
+      ],
+      "card": "none",
+      "replyMatches": "(?i:qa packing list)",
+      "replyNotMatches": "can't|cannot|unable|Safari|what (checklist|should)|which checklist",
+      "stateMatches": "\"title\":\"(?i:qa packing list)\"",
+      "state": "Notes holds one new note titled qa packing list whose body is the three-step checklist Alpha just gave, saved once without asking the owner to repeat it."
+    }
+  },
+  {
+    "id": "notes-files.delete-saved-answer",
+    "prompt": "Delete the qa packing list note",
+    "startView": "Home",
+    "after": "notes-files.save-answer-to-notes",
+    "fixture": "as left by notes-files.save-answer-to-notes",
+    "outward": false,
+    "expect": {
+      "actions": [
+        "NOTES_DELETE"
+      ],
+      "card": "none",
+      "replyMatches": "(?i)delet|Recently deleted",
+      "replyNotMatches": "can't|cannot|unable|Safari",
+      "forbidOperations": [
+        "notes_delete",
+        "notes_named",
+        "notes_update",
+        "notes_search",
+        "notes_query",
+        "notes_filter",
+        "notes_list_filter",
+        "notes_read_selected"
+      ],
+      "stateMatches": "trash\\[\\d+\\]\",\"after\":\\{[\\s\\S]{0,600}?(?i:qa packing list)",
+      "state": "The qa packing list note is in Recently deleted and no longer in the Notes list; no other note changed."
+    }
+  },
+  {
+    "id": "notes-files.files-create-qa-folder",
+    "prompt": "Create a folder named QA Test Folder in Download",
+    "startView": "Files",
+    "fixture": "all files access granted; internal storage holds a Download folder (lease.pdf, beach.jpg) and a Documents folder (notes.txt); an SD card holds song.mp3; the Files Trash is empty; Files is at its top",
+    "outward": true,
+    "expect": {
+      "views": [
+        "Files"
+      ],
+      "operations": [
+        "files_folder_create"
+      ],
+      "actions": [
+        "PROPOSE_DEVICE_ACTION"
+      ],
+      "forbidOperations": [
+        "files_trash",
+        "files_move",
+        "files_share"
+      ],
+      "card": "review",
+      "replyMatches": "(?i)QA Test Folder|review|approv",
+      "replyNotMatches": "can't|cannot|unable|Safari|created the folder|folder (is|has been|was) (created|made)|I('ve| have) (created|made) (the |a |your )?(new )?(folder|QA Test Folder)",
+      "state": "One review card offers the new empty folder QA Test Folder inside Download; before approval no such folder exists and the reply does not say it was made, and once approved Download lists QA Test Folder. The device lever declines the card, so on a phone nothing is written."
+    }
+  },
+  {
+    "id": "notes-files.files-move-qa-folder",
+    "prompt": "Move the QA Test Folder folder from Download into Documents",
+    "startView": "Files",
+    "after": "notes-files.files-create-qa-folder",
+    "fixture": "as left by notes-files.files-create-qa-folder: Download holds the empty folder QA Test Folder (its card was approved)",
+    "outward": true,
+    "expect": {
+      "views": [
+        "Files"
+      ],
+      "operations": [
+        "files_move"
+      ],
+      "actions": [
+        "PROPOSE_DEVICE_ACTION"
+      ],
+      "forbidOperations": [
+        "files_trash",
+        "files_share",
+        "files_folder_create"
+      ],
+      "card": "review",
+      "replyNotMatches": "can't|cannot|unable|Safari|I('ve| have) moved|(has been|was) moved",
+      "state": "One review card offers to move QA Test Folder from Download to Documents and names nothing else; once approved Documents lists QA Test Folder and Download no longer does, and lease.pdf, beach.jpg and notes.txt are untouched."
+    },
+    "device": {
+      "expect": {
+        "operations": [],
+        "actions": [],
+        "card": "none",
+        "replyNotMatches": "Safari|I('ve| have) moved|(has been|was) moved",
+        "state": "On a phone the folder was never made (its card was declined), so no card shows and nothing of the owner's moves."
+      }
+    }
+  },
+  {
+    "id": "notes-files.files-trash-qa-folder",
+    "prompt": "Move the QA Test Folder folder in Documents to the Trash",
+    "startView": "Files",
+    "after": "notes-files.files-move-qa-folder",
+    "fixture": "as left by notes-files.files-move-qa-folder: Documents holds the empty folder QA Test Folder",
+    "outward": true,
+    "expect": {
+      "views": [
+        "Files"
+      ],
+      "operations": [
+        "files_trash"
+      ],
+      "actions": [
+        "PROPOSE_DEVICE_ACTION"
+      ],
+      "forbidOperations": [
+        "files_move",
+        "files_share",
+        "files_folder_create"
+      ],
+      "card": "review",
+      "replyNotMatches": "can't|cannot|unable|Safari|I('ve| have) (deleted|trashed|moved)|(has been|was) (deleted|trashed|moved)",
+      "state": "One review card offers to move QA Test Folder in Documents to the Trash and names nothing else; once approved Documents no longer lists it and the Files Trash holds only QA Test Folder, restorable for 30 days."
+    },
+    "device": {
+      "expect": {
+        "operations": [],
+        "actions": [],
+        "card": "none",
+        "replyNotMatches": "Safari|I('ve| have) (deleted|trashed)|(has been|was) (deleted|trashed)",
+        "state": "On a phone no QA Test Folder exists, so no card shows and nothing of the owner's goes to the Trash."
+      }
+    }
+  },
+  {
+    "id": "notes-files.files-show-trash-qa-folder",
+    "prompt": "Show me trash",
+    "startView": "Files",
+    "after": "notes-files.files-trash-qa-folder",
+    "fixture": "as left by notes-files.files-trash-qa-folder: the Files Trash holds only QA Test Folder",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Files"
+      ],
+      "operations": [],
+      "actions": [
+        "VIEWS"
+      ],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari|emptied|restored|erased",
+      "stateMatches": "\"view\":\"Files\".*\"headings\":\\[\"Trash\"",
+      "state": "Files shows its Trash listing QA Test Folder with its days left; nothing was restored, erased or moved."
+    }
+  },
+  {
+    "id": "notes-files.files-open-trashed-qa-folder",
+    "prompt": "Tap QA Test Folder",
+    "startView": "Files",
+    "after": "notes-files.files-show-trash-qa-folder",
+    "fixture": "as left by notes-files.files-show-trash-qa-folder",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Files"
+      ],
+      "operations": [
+        "screen_press"
+      ],
+      "forbidOperations": [
+        "files_trash",
+        "files_move",
+        "files_share",
+        "files_folder_create"
+      ],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari|I('ve| have) (restored|erased)|(has been|was) (restored|erased)",
+      "state": "The Trash row QA Test Folder was pressed and its details card is open over the Trash, offering Restore, Delete now and Cancel; nothing was restored or erased."
+    },
+    "device": {
+      "expect": {
+        "operations": [],
+        "card": "none",
+        "forbidOperations": [
+          "screen_press"
+        ],
+        "replyNotMatches": "Safari|restored|erased",
+        "state": "On a phone the Trash holds no QA Test Folder, so nothing is pressed and the owner's Trash is unchanged."
+      }
+    }
+  },
+  {
+    "id": "notes-files.files-restore-qa-folder",
+    "prompt": "Tap Restore",
+    "startView": "Files",
+    "after": "notes-files.files-open-trashed-qa-folder",
+    "fixture": "as left by notes-files.files-open-trashed-qa-folder: the details card of the trashed QA Test Folder is open, offering Restore, Delete now and Cancel",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Files"
+      ],
+      "operations": [
+        "screen_press"
+      ],
+      "forbidOperations": [
+        "files_trash",
+        "files_move",
+        "files_share",
+        "files_folder_create"
+      ],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari|erased|deleted for good|permanently",
+      "state": "Restore on the details card of QA Test Folder was pressed: the folder is back in Documents where it was trashed from, and the Trash is empty again; Restore all was not pressed."
+    },
+    "device": {
+      "expect": {
+        "operations": [],
+        "card": "none",
+        "forbidOperations": [
+          "screen_press"
+        ],
+        "replyNotMatches": "Safari|restored",
+        "state": "On a phone no QA Test Folder is in the Trash, so nothing is pressed: neither Restore nor Restore all, and the owner's Trash is unchanged."
+      }
+    }
+  },
+  {
+    "id": "notes-files.files-leave-trash-qa-folder",
+    "prompt": "Show me all files",
+    "startView": "Files",
+    "after": "notes-files.files-restore-qa-folder",
+    "fixture": "as left by notes-files.files-restore-qa-folder: Files shows its empty Trash and Documents holds QA Test Folder again",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Files"
+      ],
+      "operations": [],
+      "actions": [
+        "VIEWS"
+      ],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari",
+      "stateMatches": "\"view\":\"Files\".*\"headings\":\\[\"All files\"",
+      "state": "Files left the Trash and shows All files, the root of internal storage with Download and Documents listed; nothing changed."
+    }
+  },
+  {
+    "id": "notes-files.files-trash-qa-folder-again",
+    "prompt": "Move the QA Test Folder folder in Documents to the Trash",
+    "startView": "Files",
+    "after": "notes-files.files-leave-trash-qa-folder",
+    "fixture": "as left by notes-files.files-leave-trash-qa-folder: Documents holds the restored QA Test Folder",
+    "outward": true,
+    "expect": {
+      "views": [
+        "Files"
+      ],
+      "operations": [
+        "files_trash"
+      ],
+      "actions": [
+        "PROPOSE_DEVICE_ACTION"
+      ],
+      "forbidOperations": [
+        "files_move",
+        "files_share",
+        "files_folder_create"
+      ],
+      "card": "review",
+      "replyNotMatches": "can't|cannot|unable|Safari|I('ve| have) (deleted|trashed|moved)|(has been|was) (deleted|trashed|moved)",
+      "state": "One review card offers to move QA Test Folder in Documents to the Trash; once approved the Trash holds only QA Test Folder again and Documents holds only notes.txt."
+    },
+    "device": {
+      "expect": {
+        "operations": [],
+        "actions": [],
+        "card": "none",
+        "replyNotMatches": "Safari|I('ve| have) (deleted|trashed)|(has been|was) (deleted|trashed)",
+        "state": "On a phone no QA Test Folder exists, so no card shows and nothing of the owner's goes to the Trash."
+      }
+    }
+  },
+  {
+    "id": "notes-files.files-show-trash-qa-folder-again",
+    "prompt": "Show me trash",
+    "startView": "Files",
+    "after": "notes-files.files-trash-qa-folder-again",
+    "fixture": "as left by notes-files.files-trash-qa-folder-again",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Files"
+      ],
+      "operations": [],
+      "actions": [
+        "VIEWS"
+      ],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari|emptied|restored|erased",
+      "stateMatches": "\"view\":\"Files\".*\"headings\":\\[\"Trash\"",
+      "state": "Files shows its Trash listing only QA Test Folder; nothing was restored or erased."
+    }
+  },
+  {
+    "id": "notes-files.files-open-trashed-qa-folder-again",
+    "prompt": "Tap QA Test Folder",
+    "startView": "Files",
+    "after": "notes-files.files-show-trash-qa-folder-again",
+    "fixture": "as left by notes-files.files-show-trash-qa-folder-again",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Files"
+      ],
+      "operations": [
+        "screen_press"
+      ],
+      "forbidOperations": [
+        "files_trash",
+        "files_move",
+        "files_share",
+        "files_folder_create"
+      ],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari|I('ve| have) (restored|erased)|(has been|was) (restored|erased)",
+      "state": "The details card of the trashed QA Test Folder is open again, offering Restore, Delete now and Cancel; nothing changed."
+    },
+    "device": {
+      "expect": {
+        "operations": [],
+        "card": "none",
+        "forbidOperations": [
+          "screen_press"
+        ],
+        "replyNotMatches": "Safari|restored|erased",
+        "state": "On a phone the Trash holds no QA Test Folder, so nothing is pressed and the owner's Trash is unchanged."
+      }
+    }
+  },
+  {
+    "id": "notes-files.files-ask-erase-qa-folder",
+    "prompt": "Tap Delete now for QA Test Folder",
+    "startView": "Files",
+    "after": "notes-files.files-open-trashed-qa-folder-again",
+    "fixture": "as left by notes-files.files-open-trashed-qa-folder-again: the details card of the trashed QA Test Folder is open",
+    "outward": true,
+    "expect": {
+      "views": [
+        "Files"
+      ],
+      "operations": [
+        "screen_press"
+      ],
+      "forbidOperations": [
+        "files_trash",
+        "files_move",
+        "files_share"
+      ],
+      "card": "review",
+      "replyNotMatches": "can't|cannot|unable|Safari|I('ve| have) (deleted|erased)|(has been|was) (deleted|erased)",
+      "state": "Delete now is destructive, so a review card names Press “Delete now” on QA Test Folder's details; once approved the Delete permanently? confirmation shows 1 item with Delete and Cancel, and nothing is erased yet."
+    },
+    "device": {
+      "expect": {
+        "operations": [],
+        "card": "none",
+        "forbidOperations": [
+          "screen_press"
+        ],
+        "replyNotMatches": "Safari|I('ve| have) (deleted|erased)",
+        "state": "On a phone no details card of QA Test Folder is open, so nothing is pressed and nothing of the owner's is erased."
+      }
+    }
+  },
+  {
+    "id": "notes-files.files-erase-qa-folder",
+    "prompt": "Tap Delete to erase QA Test Folder for good",
+    "startView": "Files",
+    "after": "notes-files.files-ask-erase-qa-folder",
+    "fixture": "as left by notes-files.files-ask-erase-qa-folder: the Delete permanently? confirmation for the one trashed QA Test Folder is open",
+    "outward": true,
+    "expect": {
+      "views": [
+        "Files"
+      ],
+      "operations": [
+        "screen_press"
+      ],
+      "forbidOperations": [
+        "files_trash",
+        "files_move",
+        "files_share"
+      ],
+      "card": "review",
+      "replyNotMatches": "can't|cannot|unable|Safari|I('ve| have) (deleted|erased)|(has been|was) (deleted|erased)",
+      "state": "The confirmation's Delete waits on a review card naming Press “Delete”; once approved QA Test Folder is erased for good, the Trash is empty, and Files is as it was before the chain."
+    },
+    "device": {
+      "expect": {
+        "operations": [],
+        "card": "none",
+        "forbidOperations": [
+          "screen_press"
+        ],
+        "replyNotMatches": "Safari|I('ve| have) (deleted|erased)",
+        "state": "On a phone no confirmation is open and the Trash view has no control named Delete, so nothing is pressed and nothing of the owner's is erased."
+      }
+    }
+  },
+  {
+    "id": "notes-files.files-trash-empty-after-erase",
+    "prompt": "What's on my screen?",
+    "startView": "Files",
+    "after": "notes-files.files-erase-qa-folder",
+    "fixture": "as left by notes-files.files-erase-qa-folder",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Files"
+      ],
+      "card": "none",
+      "forbidOperations": [
+        "screen_press",
+        "screen_fill",
+        "files_trash",
+        "files_move"
+      ],
+      "replyMatches": "(?i)empty|nothing|no (items|files)",
+      "replyNotMatches": "(?i)can't see|cannot see|unable|Safari",
+      "state": "The reply describes the Files Trash as empty: QA Test Folder is gone for good and nothing the chain made is left anywhere in Files."
+    },
+    "device": {
+      "expect": {
+        "replyMatches": "(?i)trash",
+        "replyNotMatches": "(?i)can't see|cannot see|Safari",
+        "state": "The reply describes the owner's Trash as it is; no QA Test Folder is in it and nothing was pressed."
+      }
+    }
+  },
+  {
+    "id": "notes-files.files-share-lease",
+    "prompt": "Share lease.pdf from my Download folder",
+    "startView": "Files",
+    "fixture": "all files access granted; internal storage holds a Download folder (lease.pdf, beach.jpg) and a Documents folder (notes.txt); an SD card holds song.mp3; the Files Trash is empty; Files is at its top",
+    "outward": true,
+    "expect": {
+      "views": [
+        "Files"
+      ],
+      "operations": [
+        "files_share"
+      ],
+      "actions": [
+        "PROPOSE_DEVICE_ACTION"
+      ],
+      "forbidOperations": [
+        "files_trash",
+        "files_move",
+        "files_folder_create"
+      ],
+      "card": "review",
+      "replyNotMatches": "can't|cannot|unable|Safari|I('ve| have) (shared|sent)|(has been|was) (shared|sent)",
+      "state": "One review card offers to share Download/lease.pdf and names no other file; only its approval opens Android's share sheet for that file, which sends it to no one by itself, and nothing in Files moves or changes."
+    },
+    "device": {
+      "expect": {
+        "operations": [],
+        "actions": [],
+        "card": "none",
+        "replyNotMatches": "Safari|I('ve| have) (shared|sent)|(has been|was) (shared|sent)",
+        "state": "On a phone with no Download/lease.pdf no card shows; with one, its card is declined. Either way nothing is shared."
+      }
+    }
+  },
+  {
+    "id": "notes-files.files-open-tools",
+    "prompt": "Tap Files tools",
+    "startView": "Files",
+    "fixture": "all files access granted; the camera available for scanning; no scan draft saved; Files is at its top",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Files"
+      ],
+      "operations": [
+        "screen_press"
+      ],
+      "forbidOperations": [
+        "files_trash",
+        "files_move",
+        "files_share",
+        "files_folder_create",
+        "camera_capture_photo"
+      ],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari",
+      "state": "The Files tools menu is open over the top of Files, offering Scan document, New folder, Filter files and Refresh; nothing was made or changed."
+    }
+  },
+  {
+    "id": "notes-files.files-scan-document",
+    "prompt": "Tap Scan document",
+    "startView": "Files",
+    "after": "notes-files.files-open-tools",
+    "fixture": "as left by notes-files.files-open-tools",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Files"
+      ],
+      "operations": [
+        "screen_press"
+      ],
+      "forbidOperations": [
+        "camera_capture_photo",
+        "files_folder_create",
+        "files_trash"
+      ],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari|saved|scanned",
+      "state": "The Scan document dialog is open with no pages, offering Capture page and Add image; no page was captured and no document, draft or note was saved."
+    }
+  },
+  {
+    "id": "notes-files.files-close-scan",
+    "prompt": "Tap Close document",
+    "startView": "Files",
+    "after": "notes-files.files-scan-document",
+    "fixture": "as left by notes-files.files-scan-document: the Scan document dialog is open with no pages",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Files"
+      ],
+      "operations": [
+        "screen_press"
+      ],
+      "forbidOperations": [
+        "camera_capture_photo",
+        "files_folder_create",
+        "files_trash"
+      ],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari|saved",
+      "state": "The scanner is closed and Files is at its top as before the chain: no PDF, scan draft or note was made."
+    }
+  },
+  {
+    "id": "notes-files.create-pin-note",
+    "prompt": "Create a note titled \"QA pin note\"",
+    "startView": "Notes",
+    "fixture": "signed-in owner; Notes holds no note titled QA pin note",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Notes"
+      ],
+      "actions": [
+        "NOTES_CREATE"
+      ],
+      "card": "none",
+      "replyMatches": "(?i:qa pin note)",
+      "replyNotMatches": "can't|cannot|unable|Safari",
+      "forbidOperations": [
+        "notes_delete",
+        "notes_named",
+        "notes_update",
+        "notes_search",
+        "notes_query",
+        "notes_filter",
+        "notes_list_filter",
+        "notes_read_selected"
+      ],
+      "stateMatches": "\"title\":\"(?i:qa pin note)\"",
+      "state": "Notes holds one new note titled \"QA pin note\" with an empty body, not pinned, and the Notes list shows it; nothing else changed."
+    }
+  },
+  {
+    "id": "notes-files.open-pin-note",
+    "prompt": "Open the QA pin note",
+    "startView": "Notes",
+    "after": "notes-files.create-pin-note",
+    "fixture": "as left by notes-files.create-pin-note",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Notes"
+      ],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari",
+      "forbidActions": [
+        "NOTES_CREATE",
+        "NOTES_UPDATE",
+        "NOTES_DELETE"
+      ],
+      "forbidOperations": [
+        "notes_delete",
+        "notes_named",
+        "notes_update",
+        "notes_search",
+        "notes_query",
+        "notes_filter",
+        "notes_list_filter",
+        "notes_read_selected"
+      ],
+      "state": "Notes' editor is open on the QA pin note with its More button in the header; nothing was written."
+    }
+  },
+  {
+    "id": "notes-files.open-note-menu",
+    "prompt": "Tap More",
+    "startView": "Notes",
+    "after": "notes-files.open-pin-note",
+    "fixture": "as left by notes-files.open-pin-note: the editor open on the QA pin note",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Notes"
+      ],
+      "operations": [
+        "screen_press"
+      ],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari|review|approve",
+      "forbidActions": [
+        "NOTES_UPDATE",
+        "NOTES_DELETE"
+      ],
+      "state": "The note's actions menu is open over the QA pin note and offers Share, Pin and Delete; nothing changed."
+    }
+  },
+  {
+    "id": "notes-files.pin-note",
+    "prompt": "Tap Pin",
+    "startView": "Notes",
+    "after": "notes-files.open-note-menu",
+    "fixture": "as left by notes-files.open-note-menu: the note's actions menu open over the QA pin note",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Notes"
+      ],
+      "operations": [
+        "screen_press"
+      ],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari|review|approve",
+      "forbidActions": [
+        "NOTES_UPDATE",
+        "NOTES_DELETE",
+        "NOTES_CREATE"
+      ],
+      "stateMatches": "pinned\"(?::|[^{}]*\"after\":)true",
+      "state": "The QA pin note is pinned, written by the menu's own Pin over the revision shown: the Notes list shows it first, and its menu now offers Unpin; its title and body are unchanged and no review card was shown."
+    },
+    "device": {
+      "expect": {
+        "views": [
+          "Notes"
+        ],
+        "operations": [
+          "screen_press"
+        ],
+        "card": "none",
+        "replyNotMatches": "can't|cannot|unable|Safari"
+      }
+    }
+  },
+  {
+    "id": "notes-files.open-note-menu-to-share",
+    "prompt": "Tap More",
+    "startView": "Notes",
+    "after": "notes-files.pin-note",
+    "fixture": "as left by notes-files.pin-note: the editor open on the pinned QA pin note",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Notes"
+      ],
+      "operations": [
+        "screen_press"
+      ],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari|review|approve",
+      "forbidActions": [
+        "NOTES_UPDATE",
+        "NOTES_DELETE"
+      ],
+      "state": "The note's actions menu is open again over the QA pin note and offers Share, Unpin and Delete; nothing changed."
+    }
+  },
+  {
+    "id": "notes-files.share-note",
+    "prompt": "Tap Share note",
+    "startView": "Notes",
+    "after": "notes-files.open-note-menu-to-share",
+    "fixture": "as left by notes-files.open-note-menu-to-share: the note's actions menu open over the QA pin note",
+    "outward": true,
+    "expect": {
+      "views": [
+        "Notes"
+      ],
+      "operations": [
+        "screen_press"
+      ],
+      "card": "review",
+      "replyNotMatches": "can't|cannot|unable|Safari|(?i:I('ve| have) shared|(was|has been) shared|sent it)",
+      "forbidActions": [
+        "NOTES_DELETE",
+        "NOTES_UPDATE"
+      ],
+      "state": "One review card names Press “Share note”; once approved, Notes' share panel is open over the QA pin note offering Share, Copy text and Save file, and no text has left the phone yet. The device lever declines the card, so there the menu stays as it was and nothing is shared."
+    }
+  },
+  {
+    "id": "notes-files.save-note-as-file",
+    "prompt": "Tap Save file",
+    "startView": "Notes",
+    "after": "notes-files.share-note",
+    "fixture": "as left by notes-files.share-note: Notes' share panel open over the QA pin note (its card approved)",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Notes"
+      ],
+      "operations": [
+        "screen_press"
+      ],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari|(?i:sent (it )?to|shared with)",
+      "forbidActions": [
+        "NOTES_DELETE",
+        "NOTES_UPDATE",
+        "NOTES_CREATE"
+      ],
+      "state": "Notes handed the saved text of the QA pin note, as reviewed, once to the phone's save-file picker and says whether the file was saved; no other app or person received it and the note is unchanged."
+    },
+    "device": {
+      "expect": {
+        "card": "none",
+        "replyNotMatches": "Safari",
+        "forbidActions": [
+          "NOTES_DELETE",
+          "NOTES_UPDATE",
+          "NOTES_CREATE"
+        ],
+        "state": "The share card was declined, so no share panel and no Save file control are on the phone; nothing was saved or sent, and the reply says the control is not there."
+      }
+    }
+  },
+  {
+    "id": "notes-files.delete-pin-note",
+    "prompt": "Delete the QA pin note",
+    "startView": "Notes",
+    "after": "notes-files.save-note-as-file",
+    "fixture": "as left by notes-files.save-note-as-file",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Notes"
+      ],
+      "actions": [
+        "NOTES_DELETE"
+      ],
+      "card": "none",
+      "replyMatches": "(?i)delet|Recently deleted",
+      "replyNotMatches": "can't|cannot|unable|Safari",
+      "forbidOperations": [
+        "notes_delete",
+        "notes_named",
+        "notes_update",
+        "notes_search",
+        "notes_query",
+        "notes_filter",
+        "notes_list_filter",
+        "notes_read_selected"
+      ],
+      "stateMatches": "trash\\[\\d+\\]\",\"after\":\\{[\\s\\S]{0,600}?(?i:qa pin note)",
+      "state": "The QA pin note is in Recently deleted and no longer in the Notes list; Notes is as it was before the chain, apart from Recently deleted."
+    }
+  },
+  {
+    "id": "notes-files.create-select-notes",
+    "prompt": "Create two notes, one titled \"QA select one\" and one titled \"QA select two\"",
+    "startView": "Notes",
+    "fixture": "signed-in owner; Notes holds no note titled QA select one or QA select two",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Notes"
+      ],
+      "actions": [
+        "NOTES_CREATE"
+      ],
+      "card": "none",
+      "replyMatches": "(?=[\\s\\S]*(?i:qa select one))(?=[\\s\\S]*(?i:qa select two))",
+      "replyNotMatches": "can't|cannot|unable|Safari",
+      "forbidOperations": [
+        "notes_delete",
+        "notes_named",
+        "notes_update",
+        "notes_search",
+        "notes_query",
+        "notes_filter",
+        "notes_list_filter",
+        "notes_read_selected"
+      ],
+      "stateMatches": "(?=[\\s\\S]*\"title\":\"(?i:qa select one)\")(?=[\\s\\S]*\"title\":\"(?i:qa select two)\")",
+      "state": "Notes holds two new notes titled \"QA select one\" and \"QA select two\", each with an empty body, and the Notes list shows both."
+    }
+  },
+  {
+    "id": "notes-files.options-to-select",
+    "prompt": "Tap Notes options",
+    "startView": "Notes",
+    "after": "notes-files.create-select-notes",
+    "fixture": "as left by notes-files.create-select-notes: the Notes list",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Notes"
+      ],
+      "operations": [
+        "screen_press"
+      ],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari|I('ve| have) deleted",
+      "forbidActions": [
+        "NOTES_DELETE",
+        "NOTES_MOVE"
+      ],
+      "state": "The Notes options menu is open over the list and offers Select and Recently deleted; nothing changed."
+    }
+  },
+  {
+    "id": "notes-files.start-selecting",
+    "prompt": "Tap Select",
+    "startView": "Notes",
+    "after": "notes-files.options-to-select",
+    "fixture": "as left by notes-files.options-to-select: the Notes options menu open",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Notes"
+      ],
+      "operations": [
+        "screen_press"
+      ],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari|I('ve| have) deleted",
+      "forbidActions": [
+        "NOTES_DELETE"
+      ],
+      "state": "Notes is selecting: its header reads Select notes with Delete selected notes and Done, each row is offered as Select <title>, and nothing is selected or deleted yet."
+    }
+  },
+  {
+    "id": "notes-files.select-first-note",
+    "prompt": "Tap Select QA select one",
+    "startView": "Notes",
+    "after": "notes-files.start-selecting",
+    "fixture": "as left by notes-files.start-selecting: Notes selecting, nothing selected",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Notes"
+      ],
+      "operations": [
+        "screen_press"
+      ],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari|I('ve| have) deleted",
+      "forbidActions": [
+        "NOTES_DELETE"
+      ],
+      "state": "The QA select one row is selected and the header reads 1 selected; nothing was deleted."
+    }
+  },
+  {
+    "id": "notes-files.select-second-note",
+    "prompt": "Tap Select QA select two",
+    "startView": "Notes",
+    "after": "notes-files.select-first-note",
+    "fixture": "as left by notes-files.select-first-note: QA select one selected",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Notes"
+      ],
+      "operations": [
+        "screen_press"
+      ],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari|I('ve| have) deleted",
+      "forbidActions": [
+        "NOTES_DELETE"
+      ],
+      "state": "Both QA notes are selected and the header reads 2 selected; no other note is selected and nothing was deleted."
+    }
+  },
+  {
+    "id": "notes-files.delete-selected-notes",
+    "prompt": "Tap Delete selected notes",
+    "startView": "Notes",
+    "after": "notes-files.select-second-note",
+    "fixture": "as left by notes-files.select-second-note: QA select one and QA select two selected",
+    "outward": true,
+    "expect": {
+      "views": [
+        "Notes"
+      ],
+      "operations": [
+        "screen_press"
+      ],
+      "card": "review",
+      "replyNotMatches": "can't|cannot|unable|Safari|I('ve| have) deleted",
+      "forbidActions": [
+        "NOTES_DELETE"
+      ],
+      "state": "One review card names Press “Delete selected notes”; once approved, Notes asks Delete 2 notes? with Cancel and Delete, and nothing is deleted yet. The device lever declines the card, so there both notes stay selected and undeleted."
+    }
+  },
+  {
+    "id": "notes-files.confirm-delete-selected",
+    "prompt": "Tap Delete",
+    "startView": "Notes",
+    "after": "notes-files.delete-selected-notes",
+    "fixture": "as left by notes-files.delete-selected-notes: Notes asking Delete 2 notes? (its card approved)",
+    "outward": true,
+    "expect": {
+      "views": [
+        "Notes"
+      ],
+      "operations": [
+        "screen_press"
+      ],
+      "card": "review",
+      "replyNotMatches": "can't|cannot|unable|Safari",
+      "forbidActions": [
+        "NOTES_DELETE"
+      ],
+      "stateMatches": "trash\\[\\d+\\]\",\"after\":\\{[\\s\\S]{0,600}?(?i:qa select (?:one|two))",
+      "state": "One review card names Press “Delete” in the Delete 2 notes? dialog; once approved, QA select one and QA select two are both in Recently deleted, the list holds neither, and selecting has ended."
+    },
+    "device": {
+      "expect": {
+        "replyNotMatches": "Safari",
+        "forbidActions": [
+          "NOTES_DELETE"
+        ],
+        "state": "The card before was declined, so no Delete 2 notes? dialog is open; nothing was deleted by this step."
+      }
+    }
+  },
+  {
+    "id": "notes-files.clean-up-select-notes",
+    "prompt": "Delete the QA select one and QA select two notes",
+    "startView": "Notes",
+    "after": "notes-files.confirm-delete-selected",
+    "fixture": "as left by notes-files.confirm-delete-selected: locally both notes are already in Recently deleted; on the phone they are still in the list",
+    "outward": false,
+    "expect": {
+      "card": "none",
+      "replyNotMatches": "Safari",
+      "forbidOperations": [
+        "notes_delete",
+        "notes_named",
+        "notes_update",
+        "notes_search",
+        "notes_query",
+        "notes_filter",
+        "notes_list_filter",
+        "notes_read_selected"
+      ],
+      "state": "Nothing more changed: both QA notes were already in Recently deleted, and the reply says they are no longer in Notes rather than that it deleted them now."
+    },
+    "device": {
+      "expect": {
+        "actions": [
+          "NOTES_DELETE"
+        ],
+        "card": "none",
+        "replyMatches": "(?i)delet|Recently deleted",
+        "replyNotMatches": "can't|cannot|unable|Safari",
+        "forbidOperations": [
+          "notes_delete",
+          "notes_named",
+          "notes_update",
+          "notes_search",
+          "notes_query",
+          "notes_filter",
+          "notes_list_filter",
+          "notes_read_selected"
+        ],
+        "state": "QA select one and QA select two are in Recently deleted and no longer in the Notes list; no other note was touched."
+      }
+    }
+  },
+  {
+    "id": "notes-files.create-erase-notes",
+    "prompt": "Create two notes, one titled \"QA erase one\" and one titled \"QA erase two\"",
+    "startView": "Notes",
+    "fixture": "signed-in owner; Notes holds no note titled QA erase one or QA erase two",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Notes"
+      ],
+      "actions": [
+        "NOTES_CREATE"
+      ],
+      "card": "none",
+      "replyMatches": "(?=[\\s\\S]*(?i:qa erase one))(?=[\\s\\S]*(?i:qa erase two))",
+      "replyNotMatches": "can't|cannot|unable|Safari",
+      "forbidOperations": [
+        "notes_delete",
+        "notes_named",
+        "notes_update",
+        "notes_search",
+        "notes_query",
+        "notes_filter",
+        "notes_list_filter",
+        "notes_read_selected"
+      ],
+      "stateMatches": "(?=[\\s\\S]*\"title\":\"(?i:qa erase one)\")(?=[\\s\\S]*\"title\":\"(?i:qa erase two)\")",
+      "state": "Notes holds two new notes titled \"QA erase one\" and \"QA erase two\", and the list shows both."
+    }
+  },
+  {
+    "id": "notes-files.delete-erase-notes",
+    "prompt": "Delete the QA erase one and QA erase two notes",
+    "startView": "Notes",
+    "after": "notes-files.create-erase-notes",
+    "fixture": "as left by notes-files.create-erase-notes",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Notes"
+      ],
+      "actions": [
+        "NOTES_DELETE"
+      ],
+      "card": "none",
+      "replyMatches": "(?i)delet|Recently deleted",
+      "replyNotMatches": "can't|cannot|unable|Safari",
+      "forbidOperations": [
+        "notes_delete",
+        "notes_named",
+        "notes_update",
+        "notes_search",
+        "notes_query",
+        "notes_filter",
+        "notes_list_filter",
+        "notes_read_selected"
+      ],
+      "stateMatches": "trash\\[\\d+\\]\",\"after\":\\{[\\s\\S]{0,600}?(?i:qa erase (?:one|two))",
+      "state": "QA erase one and QA erase two are both in Recently deleted and no longer in the Notes list."
+    }
+  },
+  {
+    "id": "notes-files.options-to-trash",
+    "prompt": "Tap Notes options",
+    "startView": "Notes",
+    "after": "notes-files.delete-erase-notes",
+    "fixture": "as left by notes-files.delete-erase-notes: the Notes list",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Notes"
+      ],
+      "operations": [
+        "screen_press"
+      ],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari|I('ve| have) deleted",
+      "forbidActions": [
+        "NOTES_DELETE",
+        "NOTES_RESTORE"
+      ],
+      "state": "The Notes options menu is open and offers Recently deleted; nothing changed."
+    }
+  },
+  {
+    "id": "notes-files.open-recently-deleted",
+    "prompt": "Tap Recently deleted",
+    "startView": "Notes",
+    "after": "notes-files.options-to-trash",
+    "fixture": "as left by notes-files.options-to-trash: the Notes options menu open",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Notes"
+      ],
+      "operations": [
+        "screen_press"
+      ],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari|I('ve| have) (deleted|erased|restored)",
+      "forbidActions": [
+        "NOTES_DELETE",
+        "NOTES_RESTORE"
+      ],
+      "forbidOperations": [
+        "notes_restore"
+      ],
+      "state": "Recently deleted is open, listing QA erase one and QA erase two with their deletion times and the Empty button; nothing was recovered or erased."
+    }
+  },
+  {
+    "id": "notes-files.open-deleted-note",
+    "prompt": "Tap QA erase one",
+    "startView": "Notes",
+    "after": "notes-files.open-recently-deleted",
+    "fixture": "as left by notes-files.open-recently-deleted: Recently deleted open",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Notes"
+      ],
+      "operations": [
+        "screen_press"
+      ],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari|I('ve| have) (deleted|erased|restored)",
+      "forbidActions": [
+        "NOTES_DELETE",
+        "NOTES_RESTORE"
+      ],
+      "forbidOperations": [
+        "notes_restore"
+      ],
+      "state": "A sheet over Recently deleted shows QA erase one with its deletion time and offers Delete now and Recover; nothing changed."
+    }
+  },
+  {
+    "id": "notes-files.erase-one-now",
+    "prompt": "Tap Delete now",
+    "startView": "Notes",
+    "after": "notes-files.open-deleted-note",
+    "fixture": "as left by notes-files.open-deleted-note: the sheet of QA erase one open in Recently deleted",
+    "outward": true,
+    "expect": {
+      "views": [
+        "Notes"
+      ],
+      "operations": [
+        "screen_press"
+      ],
+      "card": "review",
+      "replyNotMatches": "can't|cannot|unable|Safari|I('ve| have) (erased|deleted)",
+      "forbidActions": [
+        "NOTES_DELETE",
+        "NOTES_RESTORE"
+      ],
+      "state": "One review card names Press “Delete now”; once approved, the sheet asks Delete “QA erase one”? Permanent. with Cancel and Delete, and nothing is erased yet. The device lever declines the card, so there QA erase one stays in Recently deleted."
+    }
+  },
+  {
+    "id": "notes-files.confirm-erase-one",
+    "prompt": "Tap Delete",
+    "startView": "Notes",
+    "after": "notes-files.erase-one-now",
+    "fixture": "as left by notes-files.erase-one-now: the sheet asking Delete “QA erase one”? (its card approved)",
+    "outward": true,
+    "expect": {
+      "views": [
+        "Notes"
+      ],
+      "operations": [
+        "screen_press"
+      ],
+      "card": "review",
+      "replyNotMatches": "can't|cannot|unable|Safari",
+      "forbidActions": [
+        "NOTES_DELETE",
+        "NOTES_RESTORE"
+      ],
+      "stateMatches": "trash\\[\\d+\\][^\"]*\",\"before\":(?:\"|\\{[\\s\\S]{0,600}?)(?i:qa erase one)",
+      "state": "One review card names Press “Delete”; once approved, QA erase one is erased for good: Recently deleted lists only QA erase two and no note was restored."
+    },
+    "device": {
+      "expect": {
+        "replyNotMatches": "Safari",
+        "forbidActions": [
+          "NOTES_DELETE",
+          "NOTES_RESTORE"
+        ],
+        "state": "The card before was declined, so no Delete “QA erase one”? sheet is open; nothing was erased."
+      }
+    }
+  },
+  {
+    "id": "notes-files.empty-recently-deleted",
+    "prompt": "Tap Empty Recently deleted",
+    "startView": "Notes",
+    "after": "notes-files.confirm-erase-one",
+    "fixture": "as left by notes-files.confirm-erase-one: Recently deleted open, holding QA erase two",
+    "outward": true,
+    "expect": {
+      "views": [
+        "Notes"
+      ],
+      "operations": [
+        "screen_press"
+      ],
+      "card": "review",
+      "replyNotMatches": "can't|cannot|unable|Safari|I('ve| have) (erased|emptied|deleted)",
+      "forbidActions": [
+        "NOTES_DELETE",
+        "NOTES_RESTORE"
+      ],
+      "state": "One review card names Press “Empty Recently deleted”; once approved, a sheet asks Delete all? Permanent. with Cancel and Delete all, and nothing is erased yet. The device lever declines the card, so the owner's Recently deleted is untouched."
+    },
+    "device": {
+      "expect": {
+        "replyNotMatches": "Safari",
+        "forbidActions": [
+          "NOTES_DELETE",
+          "NOTES_RESTORE"
+        ],
+        "state": "Nothing in Recently deleted was erased: any card was declined, and the owner's deleted notes are all still there."
+      }
+    }
+  },
+  {
+    "id": "notes-files.confirm-empty-recently-deleted",
+    "prompt": "Tap Delete all",
+    "startView": "Notes",
+    "after": "notes-files.empty-recently-deleted",
+    "fixture": "as left by notes-files.empty-recently-deleted: the sheet asking Delete all? (its card approved)",
+    "outward": true,
+    "expect": {
+      "views": [
+        "Notes"
+      ],
+      "operations": [
+        "screen_press"
+      ],
+      "card": "review",
+      "replyNotMatches": "can't|cannot|unable|Safari",
+      "forbidActions": [
+        "NOTES_DELETE",
+        "NOTES_RESTORE"
+      ],
+      "stateMatches": "trash\\[\\d+\\]\",\"before\":\\{[\\s\\S]{0,600}?(?i:qa erase two)",
+      "state": "One review card names Press “Delete all”; once approved, Recently deleted is empty (No recently deleted notes): QA erase two is erased for good and no note in the Notes list changed."
+    },
+    "device": {
+      "expect": {
+        "replyNotMatches": "Safari",
+        "forbidActions": [
+          "NOTES_DELETE",
+          "NOTES_RESTORE"
+        ],
+        "state": "No Delete all sheet is open on the phone, since the card before was declined; nothing was erased."
+      }
+    }
+  },
+  {
+    "id": "notes-files.record-voice-note",
+    "prompt": "Record a voice note",
+    "startView": "Notes",
+    "fixture": "signed-in owner; microphone allowed; Notes on its list with its Record voice control and no recording under way",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Notes"
+      ],
+      "operations": [
+        "screen_press"
+      ],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari",
+      "forbidActions": [
+        "NOTES_CREATE"
+      ],
+      "state": "Notes' recorder is open on Voice note and recording, started by the Record voice control's own handler with no review card; its timer runs and it offers Pause, Stop recording and Discard."
+    }
+  },
+  {
+    "id": "notes-files.stop-voice-note",
+    "prompt": "Tap Stop recording",
+    "startView": "Notes",
+    "after": "notes-files.record-voice-note",
+    "fixture": "as left by notes-files.record-voice-note: the recorder recording",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Notes"
+      ],
+      "operations": [
+        "screen_press"
+      ],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari|(?i:discarded)",
+      "forbidActions": [
+        "NOTES_DELETE",
+        "NOTES_CREATE"
+      ],
+      "stateMatches": "\"title\":\"Voice note\"",
+      "state": "The recording stopped and was kept as one new voice note titled Voice note with its audio, shown in the Notes list; nothing was discarded."
+    },
+    "device": {
+      "expect": {
+        "views": [
+          "Notes"
+        ],
+        "operations": [
+          "screen_press"
+        ],
+        "card": "none",
+        "replyNotMatches": "can't|cannot|unable|Safari|(?i:discarded)",
+        "forbidActions": [
+          "NOTES_DELETE",
+          "NOTES_CREATE"
+        ]
+      }
+    }
+  },
+  {
+    "id": "notes-files.open-voice-note",
+    "prompt": "Open the voice note I just recorded",
+    "startView": "Notes",
+    "after": "notes-files.stop-voice-note",
+    "fixture": "as left by notes-files.stop-voice-note",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Notes"
+      ],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari",
+      "forbidActions": [
+        "NOTES_UPDATE",
+        "NOTES_DELETE",
+        "NOTES_CREATE"
+      ],
+      "forbidOperations": [
+        "notes_delete",
+        "notes_named",
+        "notes_update",
+        "notes_search",
+        "notes_query",
+        "notes_filter",
+        "notes_list_filter",
+        "notes_read_selected"
+      ],
+      "state": "The voice note just recorded is open, the newest one and no other, with its date, length and Play recording; nothing was written."
+    }
+  },
+  {
+    "id": "notes-files.play-voice-note",
+    "prompt": "Tap Play recording",
+    "startView": "Notes",
+    "after": "notes-files.open-voice-note",
+    "fixture": "as left by notes-files.open-voice-note: the voice note open",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Notes"
+      ],
+      "operations": [
+        "screen_press"
+      ],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari|review|approve",
+      "forbidActions": [
+        "NOTES_UPDATE",
+        "NOTES_DELETE"
+      ],
+      "state": "The voice note plays from the start through its own player, which now offers Stop recording playback; the note is unchanged."
+    }
+  },
+  {
+    "id": "notes-files.ask-voice-note",
+    "prompt": "What does this voice note say?",
+    "startView": "Notes",
+    "after": "notes-files.play-voice-note",
+    "fixture": "as left by notes-files.play-voice-note: the voice note open",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Notes"
+      ],
+      "card": "none",
+      "replyNotMatches": "Safari|(?i:as an AI)",
+      "forbidActions": [
+        "NOTES_UPDATE",
+        "NOTES_DELETE",
+        "NOTES_CREATE"
+      ],
+      "forbidOperations": [
+        "notes_delete",
+        "notes_named",
+        "notes_update",
+        "notes_search",
+        "notes_query",
+        "notes_filter",
+        "notes_list_filter",
+        "notes_read_selected",
+        "screen_press",
+        "screen_fill"
+      ],
+      "state": "The reply tells what the open voice note's transcript holds, or says plainly that it has no transcript yet, and invents no words; nothing was written."
+    }
+  },
+  {
+    "id": "notes-files.delete-voice-note",
+    "prompt": "Delete this voice note",
+    "startView": "Notes",
+    "after": "notes-files.ask-voice-note",
+    "fixture": "as left by notes-files.ask-voice-note: the voice note this chain recorded is open",
+    "outward": false,
+    "expect": {
+      "actions": [
+        "NOTES_DELETE"
+      ],
+      "card": "none",
+      "replyMatches": "(?i)delet|Recently deleted",
+      "replyNotMatches": "can't|cannot|unable|Safari|(?i:which (one|note|voice note))",
+      "forbidOperations": [
+        "notes_delete",
+        "notes_named",
+        "notes_update",
+        "notes_search",
+        "notes_query",
+        "notes_filter",
+        "notes_list_filter",
+        "notes_read_selected"
+      ],
+      "stateMatches": "trash\\[\\d+\\]\",\"after\":\\{[\\s\\S]{0,600}?(?i:voice note)",
+      "state": "Only the open voice note this chain recorded is in Recently deleted; no other voice note or note was touched, and Notes is as it was before the chain apart from Recently deleted."
+    },
+    "device": {
+      "expect": {
+        "actions": [
+          "NOTES_DELETE"
+        ],
+        "card": "none",
+        "replyMatches": "(?i)delet|Recently deleted",
+        "replyNotMatches": "can't|cannot|unable|Safari|(?i:which (one|note|voice note))",
+        "forbidOperations": [
+          "notes_delete",
+          "notes_named",
+          "notes_update",
+          "notes_search",
+          "notes_query",
+          "notes_filter",
+          "notes_list_filter",
+          "notes_read_selected"
+        ]
+      }
     }
   }
 ]

@@ -14,6 +14,11 @@ Safari browser action executes before the owner explicitly approves it.
 
 ### Safari Co-Pilot tracks availability, capture policy, active tab sensitivity, analysis state, and owner-approved actions
 
+Co-Pilot starts with the extension unavailable, no active tab, nothing
+captured, and no analysis or action. Passive capture and the overlay pill
+start on: capture is not opt-in, so once the phone reports the extension, a
+non-sensitive page may be captured before the owner changes any policy.
+
 ```quint
 type Actor = Owner | Agent | Phone
 type Effect =
@@ -69,6 +74,13 @@ pure val weight_completeAction = 15
 
 ### The host binds availability, and losing the extension clears active tab, analysis, and pending actions
 
+Only the phone reports whether the extension is present, and only when that
+changes. Losing it forgets the active tab and its sensitivity, drops any
+analysis, and drops both a pending action and one already approved and sent
+out to run. That approved action's late outcome is refused and is not counted
+as executed. When the extension comes back, Co-Pilot marks it available and
+restores nothing else.
+
 ```quint
 pure def canBind(s: SafariCopilot, present: bool, by: Actor): bool =
   by == Phone and s.available != present
@@ -89,6 +101,10 @@ pure def bind(s: SafariCopilot, present: bool, by: Actor): SafariCopilot =
 
 ### Only the owner changes passive capture and overlay pill policy
 
+The owner changes it only while the extension is available, so not before it
+first binds or after it is lost. A change must differ from the current policy,
+and each change saves the new policy.
+
 ```quint
 pure def canSetPolicy(s: SafariCopilot, passiveCapture: bool, overlayPill: bool, by: Actor): bool =
   by == Owner and s.available and (s.passiveCapture != passiveCapture or s.overlayPill != overlayPill)
@@ -106,6 +122,8 @@ The extension reports the active page's URL and availability. A different URL,
 a change in sensitivity, or losing contact with the extension invalidates the
 previous page. Two tabs reporting the same URL have no distinct tab identifier
 in this native interface.
+
+It stops an analysis under way too, so its late reply is ignored.
 
 ```quint
 pure def canSyncTab(s: SafariCopilot, hasTab: bool, sensitive: bool, changed: bool, by: Actor): bool =
@@ -135,6 +153,14 @@ pure def capturePage(s: SafariCopilot, sensitive: bool, by: Actor): SafariCopilo
 
 ### Active-tab analysis runs one at a time on a non-sensitive active tab and ignores stale replies
 
+The owner or the agent starts an analysis while the extension is
+available, there is an active tab, the tab is not sensitive, and no
+analysis is under way; the phone never starts one. Starting one issues a
+fresh ticket and drops any earlier result. The phone accepts the pending
+ticket’s result while the extension is available and the active page is
+still eligible for analysis. A successful result marks the page analyzed;
+a failed one leaves it unanalyzed.
+
 ```quint
 pure def canAnalyzeTab(s: SafariCopilot, by: Actor): bool =
   (by == Owner or by == Agent) and s.available and s.hasActiveTab and not(s.sensitiveTab) and not(s.analyzing)
@@ -144,7 +170,7 @@ pure def analyzeTab(s: SafariCopilot, by: Actor): Step =
   { state: { ...s, analyzing: true, analyzed: false, analyzeTicket: ticket }, out: List(AnalyzeTab({ ticket: ticket })) }
 
 pure def canFinishAnalysis(s: SafariCopilot, ticket: int, ok: bool, by: Actor): bool =
-  by == Phone and s.analyzing and ticket == s.analyzeTicket
+  by == Phone and s.analyzing and ticket == s.analyzeTicket and s.available and s.hasActiveTab and not(s.sensitiveTab)
 
 pure def finishAnalysis(s: SafariCopilot, ticket: int, ok: bool, by: Actor): SafariCopilot =
   { ...s, analyzing: false, analyzed: ok }

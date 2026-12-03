@@ -234,9 +234,10 @@ pure def takeSaved(e: Editor): Editor = { ...e, draft: D::takeSaved(e.draft) }
 ### Closing discards the open editor from any of its pages, and reopening after a restart keeps an open unsaved draft editable
 
 The agent's plain Reminders view shows the lists: it closes an editor open
-on a draft with nothing typed since it opened, such as a blank form the
-agent opened earlier, and leaves one holding unsaved edits open for the
-owner, telling the agent that the lists do not show.
+on a draft holding no unsaved edits, such as a blank form the agent opened
+earlier or one where the owner settled a conflict by taking the saved
+version, and leaves one whose edits are unsaved, saving or in conflict open
+for the owner, telling the agent that the lists do not show.
 
 ```quint
 pure def canClose(e: Editor): bool = e.open and e.draft.sync != D::Saving

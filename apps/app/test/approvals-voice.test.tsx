@@ -123,7 +123,7 @@ const declineButtons = () => [...document.querySelectorAll("button")].filter((on
 
 describe("Approvals mode, Legible text consequence, compound reviews, and Voice reads", () => {
   // spec/app/settings/preferences.md, "Asked to change the appearance, the agent chooses it as the owner would, and never the legible text"
-  it("marks Legible text as outward so screen_press requires review even with Ask before Alpha acts off", async () => {
+  it("withholds Legible text from Ask Alpha screen controls so screen_press never runs even with Ask before Alpha acts off", async () => {
     const world = { ...scene(), phone: true, image: true, signedIn: false };
     const review = textReview(world.notes.owner, "press-legible", { type: "screen_press", label: "Legible text" });
     world.telephony.textReview = review;
@@ -136,7 +136,7 @@ describe("Approvals mode, Legible text consequence, compound reviews, and Voice 
       const label = [...document.querySelectorAll("label")].find((one) => one.textContent?.includes("Legible text"));
       const toggle = label?.htmlFor ? document.getElementById(label.htmlFor) : null;
       expect(toggle?.getAttribute("role")).toBe("switch");
-      expect(toggle?.getAttribute("data-consequence")).toBe("outward");
+      expect(toggle?.closest("[data-screen-withheld]")).not.toBeNull();
     }));
 
     await drawn(() => alpha.runtime.runPromise(Effect.flatMap(Shell.Machine, (m) => m.send({ type: "raise", detent: "Sheet" }))));
@@ -146,13 +146,8 @@ describe("Approvals mode, Legible text consequence, compound reviews, and Voice 
     world.ask.nextActions = () => bindDirect(world, review);
     await sendTyped(alpha, area, "Turn on Legible text");
 
-    await drawn(() => vi.waitFor(() => expect(approveButtons()).toHaveLength(1)));
-    expect(document.body.textContent).toContain("Press “Legible text”");
-    expect([review.claims, review.receipts]).toEqual([[], []]);
-    expect((await alpha.runtime.runPromise(Effect.flatMap(Prefs.Machine, (m) => m.get()))).keptLegible).toBe(false);
-
-    await drawn(() => declineButtons()[0]?.click());
-    await drawn(() => vi.waitFor(() => expect(review.proposal.state).toBe("rejected")));
+    await later(alpha, 300);
+    expect([approveButtons(), review.claims, review.receipts]).toEqual([[], [], []]);
     expect((await alpha.runtime.runPromise(Effect.flatMap(Prefs.Machine, (m) => m.get()))).keptLegible).toBe(false);
   });
 

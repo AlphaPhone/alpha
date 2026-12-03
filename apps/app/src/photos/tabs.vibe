@@ -5,7 +5,7 @@ import * as Trash from "../../gen/app__photos__trash.effect.vibe"
 import * as Review from "../../gen/app__photos__agent.effect.vibe"
 import * as Scan from "../../gen/app__files__scan.effect.vibe"
 import { Machine as Shell, showing } from "../../gen/app__shell.effect.vibe"
-import { Device } from "../platform/device.vibe"
+import { Device } from "../platform/index.vibe"
 import { From } from "../runtime/index.vibe"
 
 /** The Photos tab each of Photos' tab views opens on, by the id the launch declares it by. */
@@ -17,7 +17,8 @@ export service PhotosTabs {
   static readonly defaultValue = () => ({ show: () => succeed(false) })
 }
 
-effect function sectionAvailable(current: boolean!!) {
+/** Whether the foreground Photos section is free of any screen or review over its grid. */
+export effect function sectionAvailable(current: boolean!! = succeed(true)) {
   if (!(try current) || !(try (try Device).showing()) || !showing(try (try Shell).get(), "Photos")) return false
   const library = try (try Library.Machine).get()
   const viewer = try (try Viewer.Machine).get()

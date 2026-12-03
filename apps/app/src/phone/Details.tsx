@@ -1,11 +1,11 @@
 // spec/app/phone/details.md, "Story: See my SIM, carrier and number on the image"; spec/app/phone/details.md, "Story: Keep Alpha as my phone and SMS app"
 import { Alert, Banner, Button, ListGroup, ListRow, SettingsFactRow, Spinner } from "@repo/ui";
 import { Effect, type ManagedRuntime } from "effect";
-import { ExternalLink } from "lucide-react";
+import { ChevronRight, ExternalLink } from "lucide-react";
 import type { Line, Machine as DetailsMachine } from "../../gen/app__phone__details.effect.vibe";
 import { imeiElsewhere, simSummary } from "../../gen/app__phone__details.ts";
 import { useMachine } from "../../gen/app__phone__details.react.ts";
-import { SystemSettings } from "../platform/index.vibe";
+import { SystemSettings, openCarrierSettings } from "../platform/index.vibe";
 
 export interface DetailsProps {
   /** Provides the page's machine, the area's own, and Android settings handoffs. */
@@ -41,6 +41,11 @@ export function Details({ runtime }: DetailsProps) {
   const openSettings = (target: "AppPermissions" | "MobileNetworks" | "AboutPhone") => {
     void runtime.runPromiseExit(Effect.flatMap(SystemSettings, (settings) => settings.open(target, "")));
   };
+  const openVoicemailSettings = () => {
+    void runtime.runPromiseExit(Effect.flatMap(openCarrierSettings("voicemail"), (opened) =>
+      opened === "refused" ? Effect.flatMap(SystemSettings, (settings) => settings.open("MobileNetworks", "")) : Effect.void,
+    ));
+  };
   return (
     <section aria-label="Phone details" className="flex flex-col gap-3 pb-2">
       {state.info.status === "Loading" && <div className="flex justify-center py-4"><Spinner label="Reading phone details" /></div>}
@@ -58,13 +63,18 @@ export function Details({ runtime }: DetailsProps) {
         <>
           <ListGroup heading="Apps">
             <SettingsFactRow title="Calls" reading={{ word: "reported", value: state.holders.phoneAlpha ? "Alpha" : state.holders.phoneApp || "None" }} />
-            {can({ type: "roleAsked", sms: false }) && <ListRow title="Set as default phone app" onClick={() => void send({ type: "roleAsked", sms: false })} />}
+            {can({ type: "roleAsked", sms: false }) && <ListRow title="Set as default phone app" trailing={<ChevronRight aria-hidden className="size-4" />} onClick={() => void send({ type: "roleAsked", sms: false })} />}
             <SettingsFactRow title="Texts" reading={{ word: "reported", value: state.holders.smsAlpha ? "Alpha" : state.holders.smsApp || "None" }} />
-            {can({ type: "roleAsked", sms: true }) && <ListRow title="Set as default SMS app" onClick={() => void send({ type: "roleAsked", sms: true })} />}
+            {can({ type: "roleAsked", sms: true }) && <ListRow title="Set as default SMS app" trailing={<ChevronRight aria-hidden className="size-4" />} onClick={() => void send({ type: "roleAsked", sms: true })} />}
             {state.voicemail !== "VoicemailUnknown" && <SettingsFactRow title="Voicemail" reading={{ word: "reported", value: voicemails[state.voicemail] }} />}
             {imeiElsewhere(state) && <SettingsFactRow title="IMEI" reading={{ word: "reported", value: "In Android settings" }} />}
           </ListGroup>
           <ListGroup>
+            <ListRow
+              title={state.voicemail === "VoicemailNotSetUp" ? "Set up voicemail" : "Voicemail settings"}
+              trailing={<ExternalLink role="img" aria-label="Opens in Android settings" className="size-4" />}
+              onClick={openVoicemailSettings}
+            />
             <ListRow
               title="Mobile network"
               trailing={<ExternalLink role="img" aria-label="Opens in Android settings" className="size-4" />}

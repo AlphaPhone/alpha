@@ -30,7 +30,7 @@ export type MapCamera =
   | { kind: "fit"; key: string; points: readonly MapPoint[]; maxZoom: number; bottom?: number }
   | { kind: "northUp"; key: string };
 
-/** What the map draws: a vector style by its address, or the provider's raster tiles, fetched by `tile`. */
+/** What the map draws: a vector style by its address, or the provider's raster tiles, fetched by `tile`, over the same tiles one zoom coarser up to `coarseMaxZoom` and two zooms coarser up to `coarsestMaxZoom`. */
 export type MapStyle =
   | { kind: "vector"; url: string }
   | {
@@ -38,6 +38,10 @@ export type MapStyle =
       tileSize: 256 | 512;
       minZoom: number;
       maxZoom: number;
+      coarseMaxZoom: number;
+      coarsestMaxZoom: number;
+      /** How many frames ahead a moving map asks for the tiles it is about to show, at most how many new ones a frame, and how many tiles deep a ring around a resting map; none when absent. */
+      ahead?: { readonly frames: number; readonly limit: number; readonly ring: number; readonly tile: (z: number, x: number, y: number) => void };
       tile: (z: number, x: number, y: number, signal: AbortSignal) => Promise<Uint8Array>;
     };
 
@@ -106,14 +110,65 @@ export interface MapViewProps {
 
 let protocols = 0;
 
+/** A view in Web Mercator units (0 to 1 across the world), at a fractional zoom. */
+interface MercatorView {
+  readonly west: number;
+  readonly east: number;
+  readonly north: number;
+  readonly south: number;
+  readonly zoom: number;
+}
+
+/**
+ * The sharp tiles of the view `now` will reach after moving `frames` more times as it moved from `before`, grown by a
+ * ring `ring` tiles deep, which `now` does not already show: a drag or fling shifts it, a zoom out widens it, and a
+ * resting view, `before` being `now`, asks only its ring. Nearest the view first.
+ */
+function tilesAhead(before: MercatorView, now: MercatorView, frames: number, ring: number, raster: { readonly tileSize: number; readonly minZoom: number; readonly maxZoom: number }): Array<{ z: number; x: number; y: number }> {
+  const dx = ((now.west + now.east) / 2 - (before.west + before.east) / 2) * frames;
+  const dy = ((now.north + now.south) / 2 - (before.north + before.south) / 2) * frames;
+  const dz = Math.min(0, (now.zoom - before.zoom) * frames);
+  if (dx === 0 && dy === 0 && dz === 0 && ring === 0) return [];
+  const zoom = Math.max(raster.minZoom, Math.min(raster.maxZoom, now.zoom + dz));
+  const grow = 2 ** Math.max(0, now.zoom - zoom);
+  const z = Math.max(0, raster.minZoom, Math.min(raster.maxZoom, Math.round(zoom + Math.log2(512 / raster.tileSize))));
+  const n = 2 ** z;
+  const halfWide = Math.min(0.5, ((now.east - now.west) / 2) * grow + ring / n);
+  const halfTall = ((now.south - now.north) / 2) * grow + ring / n;
+  const centreX = (now.west + now.east) / 2 + dx;
+  const centreY = (now.north + now.south) / 2 + dy;
+  const shown = (x: number, y: number) => z === Math.max(0, raster.minZoom, Math.min(raster.maxZoom, Math.round(now.zoom + Math.log2(512 / raster.tileSize))))
+    && (x + 1) / n > now.west && x / n < now.east && (y + 1) / n > now.north && y / n < now.south;
+  const found: Array<{ z: number; x: number; y: number; far: number }> = [];
+  const firstColumn = Math.floor((centreX - halfWide) * n);
+  const lastColumn = Math.min(firstColumn + n - 1, Math.floor((centreX + halfWide) * n));
+  for (let y = Math.max(0, Math.floor((centreY - halfTall) * n)); y <= Math.min(n - 1, Math.floor((centreY + halfTall) * n)); y++) {
+    for (let column = firstColumn; column <= lastColumn; column++) {
+      if (shown(column, y)) continue;
+      found.push({ z, x: ((column % n) + n) % n, y, far: Math.hypot((column + 0.5) / n - (now.west + now.east) / 2, (y + 0.5) / n - (now.north + now.south) / 2) });
+    }
+  }
+  return found.sort((a, b) => a.far - b.far).map(({ z: tz, x, y }) => ({ z: tz, x, y }));
+}
+
+/** How long a sharp tile takes to show over the coarser one beneath it, in milliseconds. */
+const sharpFade = 100;
+
 function styleOf(style: MapStyle, protocol: string, land: string): string | StyleSpecification {
   if (style.kind === "vector") return style.url;
+  const tiles = [`${protocol}://tiles/{z}/{x}/{y}`];
   return {
     version: 8,
-    sources: { cloud: { type: "raster", tiles: [`${protocol}://tiles/{z}/{x}/{y}`], tileSize: style.tileSize, minzoom: style.minZoom, maxzoom: style.maxZoom } },
+    sources: {
+      coarsest: { type: "raster", tiles, tileSize: style.tileSize * 4, minzoom: style.minZoom, maxzoom: style.coarsestMaxZoom },
+      coarse: { type: "raster", tiles, tileSize: style.tileSize * 2, minzoom: style.minZoom, maxzoom: style.coarseMaxZoom },
+      cloud: { type: "raster", tiles, tileSize: style.tileSize, minzoom: style.minZoom, maxzoom: style.maxZoom },
+    },
     layers: [
       { id: "land", type: "background", paint: { "background-color": land } },
-      { id: "cloud-raster", type: "raster", source: "cloud" },
+      { id: "coarsest-raster", type: "raster", source: "coarsest", paint: { "raster-fade-duration": 0 } },
+      { id: "coarse-raster", type: "raster", source: "coarse", paint: { "raster-fade-duration": 0 } },
+      { id: "cloud-raster", type: "raster", source: "cloud", paint: { "raster-fade-duration": sharpFade } },
     ],
   };
 }
@@ -310,7 +365,7 @@ export const MapView = memo(function MapView(props: MapViewProps) {
   const [map, setMap] = useState<MapLibre>();
   const [turn, setTurn] = useState({ bearing: 0, pitch: 0 });
   const paintedRef = useRef<Painted>(unpainted());
-  const styleKey = style.kind === "raster" ? `${style.tileSize}/${style.minZoom}/${style.maxZoom}` : style.url;
+  const styleKey = style.kind === "raster" ? `${style.tileSize}/${style.minZoom}/${style.maxZoom}/${style.coarseMaxZoom}/${style.coarsestMaxZoom}` : style.url;
 
   const mount = useCallback((node: HTMLDivElement | null) => {
     if (!node || !drawn) return;
@@ -323,7 +378,8 @@ export const MapView = memo(function MapView(props: MapViewProps) {
         if (!address) throw new Error("This is not a map tile.");
         const current = latestRef.current.style;
         if (current.kind !== "raster") throw new Error("Map style changed.");
-        const bytes = await current.tile(Number(address[1]), Number(address[2]), Number(address[3]), abort.signal);
+        const asked = current.tile(Number(address[1]), Number(address[2]), Number(address[3]), abort.signal);
+        const bytes = await asked.catch((failure: unknown) => { throw abort.signal.aborted ? new DOMException("The map tile is no longer needed.", "AbortError") : failure; });
         if (abort.signal.aborted) throw new DOMException("The map tile is no longer needed.", "AbortError");
         return { data: bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer };
       });
@@ -333,8 +389,9 @@ export const MapView = memo(function MapView(props: MapViewProps) {
     try {
       maplibregl.setWorkerUrl(mapWorkerUrl);
       maplibregl.setWorkerCount(1);
+      maplibregl.config.MAX_PARALLEL_IMAGE_REQUESTS_PER_FRAME = maplibregl.config.MAX_PARALLEL_IMAGE_REQUESTS;
       instance = new maplibregl.Map({
-        container: node, style: styleOf(chosen, protocol, mapLand(node)), attributionControl: false,
+        container: node, style: styleOf(chosen, protocol, mapLand(node)), attributionControl: false, cancelPendingTileRequestsWhileZooming: false,
         center: opening === undefined ? [0, 20] : [opening.at.lng, opening.at.lat], zoom: opening?.zoom ?? 1.5,
         ...(chosen.kind === "raster" ? { minZoom: chosen.minZoom, maxZoom: chosen.maxZoom } : {}),
       });
@@ -345,8 +402,8 @@ export const MapView = memo(function MapView(props: MapViewProps) {
     }
     const pin = (key: string) => latestRef.current.onPin(key);
     let themeObserver: MutationObserver | undefined;
-    instance.once("style.load", () => { styleLoaded = true; });
-    instance.on("load", () => {
+    instance.once("style.load", () => {
+      styleLoaded = true;
       instance.addSource("route", { type: "geojson", data: lineOf([]) });
       instance.addLayer({ id: "route-line", type: "line", source: "route", paint: { "line-width": 6, "line-color": mapAccent(node) } });
       if (typeof MutationObserver !== "undefined") {
@@ -359,8 +416,8 @@ export const MapView = memo(function MapView(props: MapViewProps) {
       paintedRef.current = unpainted();
       paint(instance, paintedRef.current, latestRef.current, pin);
       setMap(instance);
-      latestRef.current.onReady(surface);
     });
+    instance.once("load", () => latestRef.current.onReady(surface));
     instance.on("error", (event) => {
       const cause: unknown = event.error;
       latestRef.current.onTrouble(surface, {
@@ -396,7 +453,36 @@ export const MapView = memo(function MapView(props: MapViewProps) {
     });
     window.addEventListener("mouseup", end);
     instance.on("dragstart", () => latestRef.current.onDragged?.());
+    let lastView: MercatorView | undefined;
+    const askedAhead = new Set<string>();
+    const viewNow = (): MercatorView => {
+      const bounds = instance.getBounds();
+      const northWest = maplibregl.MercatorCoordinate.fromLngLat(bounds.getNorthWest());
+      const southEast = maplibregl.MercatorCoordinate.fromLngLat(bounds.getSouthEast());
+      return { west: northWest.x, east: southEast.x, north: northWest.y, south: southEast.y, zoom: instance.getZoom() };
+    };
+    const askAhead = (moving: boolean) => {
+      const current = latestRef.current.style;
+      if (current.kind !== "raster" || current.ahead === undefined) return;
+      const now = viewNow();
+      const before = moving ? lastView : now;
+      lastView = moving ? now : undefined;
+      if (before === undefined) return;
+      const flat = instance.getBearing() === 0 && instance.getPitch() === 0;
+      let room = moving ? current.ahead.limit : Infinity;
+      for (const { z, x, y } of tilesAhead(before, now, moving ? current.ahead.frames : 0, moving || !flat ? 0 : current.ahead.ring, current)) {
+        const key = `${z}/${x}/${y}`;
+        if (room === 0) return;
+        if (askedAhead.has(key)) continue;
+        askedAhead.add(key);
+        room -= 1;
+        current.ahead.tile(z, x, y);
+      }
+    };
+    instance.on("move", () => askAhead(true));
+    instance.on("idle", () => askAhead(false));
     instance.on("moveend", () => {
+      lastView = undefined;
       const bounds = instance.getBounds();
       const centre = instance.getCenter().wrap();
       latestRef.current.onSettled({ north: bounds.getNorth(), south: bounds.getSouth(), east: bounds.getEast(), west: bounds.getWest(), centre: { lat: centre.lat, lng: centre.lng }, zoom: Math.round(instance.getZoom()) });

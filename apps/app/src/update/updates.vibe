@@ -63,6 +63,8 @@ const whole = (value: number) => (Number.isSafeInteger(value) && value > 0 ? val
 effect function releaseOf(row: Row): Release!!UpdateNames {
   const named = try UpdateNames
   const { https, credentials } = address(row.apkUrl)
+  const versionName = row.versionName !== undefined && isPlainName(row.versionName) ? row.versionName : ""
+  const releaseNotes = row.notes ?? ""
   return {
     variant: row.variant === "launcher" ? "Launcher" : "OtherVariant",
     signer: hex64.test(row.signerSha256) ? try named.number(row.signerSha256) : 0,
@@ -70,10 +72,9 @@ effect function releaseOf(row: Row): Release!!UpdateNames {
     digest: hex64.test(row.sha256) ? try named.number(row.sha256) : 0,
     bytes: whole(row.sizeBytes),
     https, credentials, url: row.apkUrl.length,
-    name: row.versionName !== undefined && isPlainName(row.versionName) ? row.versionName.length : 0,
-    notes: row.notes?.length ?? 0,
-    versionName: row.versionName !== undefined && isPlainName(row.versionName) ? row.versionName : "",
-    releaseNotes: row.notes ?? "",
+    name: [...versionName].length,
+    notes: [...releaseNotes].length,
+    versionName, releaseNotes,
   }
 }
 
@@ -141,7 +142,7 @@ const names = Layer.provide(updateNames, Layer.effect(KeyValueStore.KeyValueStor
   return KeyValueStore.prefix(try KeyValueStore.KeyValueStore, "alpha/update/")
 }))
 
-// spec/app/update/index.md, "Between restarts the installed version never goes down, the signing root never changes, and a phone past its first 30 seconds is never starting again"
+// spec/app/update/index.md, "Between restarts the installed version never goes down, the signing root never changes, and a reported required or supported install permission remains settled"
 const phone = started(effect {
   const updates = try Updates.Machine
   const time = try Time

@@ -138,13 +138,12 @@ lemma TasksWalletNotNativeC(i: int)
 }
 
 lemma TasksWalletNotNativeD(i: int)
-  requires 30 <= i < 41
+  requires 30 <= i < 38
   ensures pageRoutesTasksWallet[i] !in nativeSpeechRoutes
   ensures pageRoutesTasksWallet[i] !in nativeControlRoutes
 {
   if i == 30 { NotNativeSpeechOrControl(pageRoutesTasksWallet[30]); } else if i == 31 { NotNativeSpeechOrControl(pageRoutesTasksWallet[31]); } else if i == 32 { NotNativeSpeechOrControl(pageRoutesTasksWallet[32]); } else if i == 33 { NotNativeSpeechOrControl(pageRoutesTasksWallet[33]); }
-  else if i == 34 { NotNativeSpeechOrControl(pageRoutesTasksWallet[34]); } else if i == 35 { NotNativeSpeechOrControl(pageRoutesTasksWallet[35]); } else if i == 36 { NotNativeSpeechOrControl(pageRoutesTasksWallet[36]); } else if i == 37 { NotNativeSpeechOrControl(pageRoutesTasksWallet[37]); }
-  else if i == 38 { NotNativeSpeechOrControl(pageRoutesTasksWallet[38]); } else if i == 39 { NotNativeSpeechOrControl(pageRoutesTasksWallet[39]); } else { NotNativeSpeechOrControl(pageRoutesTasksWallet[40]); }
+  else if i == 34 { NotNativeSpeechOrControl(pageRoutesTasksWallet[34]); } else if i == 35 { NotNativeSpeechOrControl(pageRoutesTasksWallet[35]); } else if i == 36 { NotNativeSpeechOrControl(pageRoutesTasksWallet[36]); } else { NotNativeSpeechOrControl(pageRoutesTasksWallet[37]); }
 }
 
 lemma TasksWalletNotNative(route: Route)
@@ -152,8 +151,8 @@ lemma TasksWalletNotNative(route: Route)
   ensures route !in nativeSpeechRoutes
   ensures route !in nativeControlRoutes
 {
-  assert |pageRoutesTasksWallet| == 41;
-  var i :| 0 <= i < 41 && pageRoutesTasksWallet[i] == route;
+  assert |pageRoutesTasksWallet| == 38;
+  var i :| 0 <= i < 38 && pageRoutesTasksWallet[i] == route;
   if i < 10 { TasksWalletNotNativeA(i); } else if i < 20 { TasksWalletNotNativeB(i); } else if i < 30 { TasksWalletNotNativeC(i); } else { TasksWalletNotNativeD(i); }
 }
 
@@ -208,13 +207,13 @@ lemma TelegramNotNativeA(i: int)
 }
 
 lemma TelegramNotNativeB(i: int)
-  requires 12 <= i < 23
+  requires 12 <= i < 24
   ensures pageRoutesTelegram[i] !in nativeSpeechRoutes
   ensures pageRoutesTelegram[i] !in nativeControlRoutes
 {
   if i == 12 { NotNativeSpeechOrControl(pageRoutesTelegram[12]); } else if i == 13 { NotNativeSpeechOrControl(pageRoutesTelegram[13]); } else if i == 14 { NotNativeSpeechOrControl(pageRoutesTelegram[14]); } else if i == 15 { NotNativeSpeechOrControl(pageRoutesTelegram[15]); } else if i == 16 { NotNativeSpeechOrControl(pageRoutesTelegram[16]); }
   else if i == 17 { NotNativeSpeechOrControl(pageRoutesTelegram[17]); } else if i == 18 { NotNativeSpeechOrControl(pageRoutesTelegram[18]); } else if i == 19 { NotNativeSpeechOrControl(pageRoutesTelegram[19]); } else if i == 20 { NotNativeSpeechOrControl(pageRoutesTelegram[20]); }
-  else if i == 21 { NotNativeSpeechOrControl(pageRoutesTelegram[21]); } else { NotNativeSpeechOrControl(pageRoutesTelegram[22]); }
+  else if i == 21 { NotNativeSpeechOrControl(pageRoutesTelegram[21]); } else if i == 22 { NotNativeSpeechOrControl(pageRoutesTelegram[22]); } else { NotNativeSpeechOrControl(pageRoutesTelegram[23]); }
 }
 
 lemma TelegramNotNative(route: Route)
@@ -222,8 +221,8 @@ lemma TelegramNotNative(route: Route)
   ensures route !in nativeSpeechRoutes
   ensures route !in nativeControlRoutes
 {
-  assert |pageRoutesTelegram| == 23;
-  var i :| 0 <= i < 23 && pageRoutesTelegram[i] == route;
+  assert |pageRoutesTelegram| == 24;
+  var i :| 0 <= i < 24 && pageRoutesTelegram[i] == route;
   if i < 12 { TelegramNotNativeA(i); } else { TelegramNotNativeB(i); }
 }
 

@@ -86,9 +86,15 @@ lemma AccountsAnsweredAlways2B(s: Mailbox, ticket: int, ok: bool, connected: seq
   reveal inv, alwaysAccountsAreKnownOnlyFromAnAnswer, accountsAnswered, dropOutlivedKept, emptied, turned, asking, canAccountsAnswered, kit__read_canAnswer, kit__read_answer;
 }
 
-lemma AccountsAnsweredAlways3(s: Mailbox, ticket: int, ok: bool, connected: seq<Linked>)
+lemma AccountsAnsweredAlways3A(s: Mailbox, ticket: int, ok: bool, connected: seq<Linked>)
   requires inv(s) && canAccountsAnswered(s, ticket)
   ensures alwaysTheAccountSelectedIsConnected(accountsAnswered(s, ticket, ok, connected).state)
+{
+  SoleReadableIsConnected(connected);
+}
+
+lemma AccountsAnsweredAlways3B(s: Mailbox, ticket: int, ok: bool, connected: seq<Linked>)
+  requires inv(s) && canAccountsAnswered(s, ticket)
   ensures alwaysNothingIsShownWithoutReadAccess(accountsAnswered(s, ticket, ok, connected).state)
 {
   SoleReadableIsConnected(connected);
@@ -156,7 +162,8 @@ lemma accountsAnswered_ensures(s: Mailbox, ticket: int, ok: bool, connected: seq
     AccountsAnsweredAlways1C(s, ticket, ok, connected);
     AccountsAnsweredAlways2A(s, ticket, ok, connected);
     AccountsAnsweredAlways2B(s, ticket, ok, connected);
-    AccountsAnsweredAlways3(s, ticket, ok, connected);
+    AccountsAnsweredAlways3A(s, ticket, ok, connected);
+    AccountsAnsweredAlways3B(s, ticket, ok, connected);
     AccountsAnsweredAlways4A(s, ticket, ok, connected);
     AccountsAnsweredAlways4B(s, ticket, ok, connected);
     AccountsAnsweredAlways4C(s, ticket, ok, connected);

@@ -8,7 +8,7 @@ import { Machine as Shell } from "../gen/app__shell.effect.vibe";
 import { at, mounts } from "../src/areas.ts";
 import { area } from "../src/runtime/area.tsx";
 import { type Job, type SentBy, answer, due, reacting, stop, tell, untimed } from "../src/runtime/reactor.vibe";
-import { asleep, button, closeAll, hardware, later, open, press, seen, underAct, until } from "./alpha.tsx";
+import { asleep, button, closeAll, hardware, later, only, open, press, seen, underAct, until } from "./alpha.tsx";
 import { push } from "./fakes/sample.ts";
 import { scene } from "./fakes/scene.ts";
 import sample from "./sample/index.tsx";
@@ -155,12 +155,17 @@ describe.each([["a browser", false], ["a phone", true]])("in %s", (_where, phone
   // spec/app/sample/size.md, "Story: Read Alpha at my size"
   it("Read Alpha at my size (spec/app/sample/size.md, \"Story: Read Alpha at my size\")", async () => {
     const world = { ...scene(), phone };
-    const withSize = [...mounts, at("overlay", () => import("./sample/size.tsx"))];
+    const withSize = [...only("home"), at("overlay", () => import("./sample/size.tsx"))];
     const page = document.documentElement;
     const shown = () => [page.style.fontSize, page.hasAttribute("data-alpha-large-text"), localStorage.getItem("alpha.textScale")];
     const told = () => document.querySelector("section[aria-label='Text size'] [role=alert]")?.textContent;
 
     // spec/app/sample/size.md, "When Alpha opens, the phone says the size it kept, once, and a size it does not offer counts as none": the opening asks the phone first, and the page has the kept size before its first paint.
+    localStorage.setItem("alpha.textScale", "unreadable");
+    const first = await open(world, withSize);
+    await until(first.alpha, size.runtime(first.alpha), Size.Machine, (s) => s.started && s.percent === 100);
+    await vi.waitFor(() => expect(button("Text at 130%")).toBeDefined());
+    await first.close();
     localStorage.setItem("alpha.textScale", "130");
     const { alpha } = await open(world, withSize);
     const sizing = size.runtime(alpha);
@@ -168,7 +173,10 @@ describe.each([["a browser", false], ["a phone", true]])("in %s", (_where, phone
     expect(shown()).toEqual(["130%", true, "130"]);
 
     // spec/app/sample/size.md, "The owner chooses another offered size once Alpha has started, one change at a time": the owner is the sender of the choice and the phone of its answer: the size the owner has is not offered.
-    expect(Boolean(button("Text at 130%"))).toBe(false);
+    await vi.waitFor(() => {
+      expect(button("Text at 100%")).toBeDefined();
+      expect(button("Text at 130%")).toBeUndefined();
+    });
     await press("Text at 100%");
     await until(alpha, sizing, Size.Machine, (s) => s.percent === 100 && s.setting.status === "Loaded");
     expect(shown()).toEqual(["100%", false, "100"]);

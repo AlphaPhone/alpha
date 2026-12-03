@@ -100,12 +100,15 @@ pure def lawADrawnTurnAlwaysAnchorsItsReviewCard(offerReplyDrawn: bool, requestD
 
 ### At most one pending open-page review waits in a conversation, and asking for the same page again keeps its card
 
-When a pending open-page review is already waiting in the conversation and
-a later turn proposes the same canonical page (ignoring case, a leading
-`www.`, or a trailing slash on the root path), the existing card stays in
-place with a tap-Open prompt instead of adding a second card. When a later
-turn proposes a different page, the newer review replaces the earlier
-unanswered open-page card; a decision already in flight is never replaced.
+When a pending open-page review is already waiting in the conversation, no
+decision on it is in flight, and a later turn proposes the same canonical
+page (ignoring case, a leading `www.`, or a trailing slash on the root
+path), the existing card stays in place with a tap-Open prompt instead of
+adding a second card. The shell decides whether two pages are the same.
+When a later turn proposes a different page, the newer review replaces the
+earlier unanswered open-page card. A card whose decision is already in
+flight is never reused or replaced: a later proposal, even for the same
+page, adds a card of its own.
 
 ```quint
 type PageReviewChoice = AddPageCard | ReusePageCard | ReplacePageCard

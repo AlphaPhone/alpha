@@ -233,10 +233,11 @@ it is complete and only while that request is still the one in front; where
 the owner asked to approve it first it waits on its card. It asks the phone
 for the call log afresh, whatever view is showing, and changes nothing: no
 call is marked seen. It shares at most the newest twenty calls of the
-window the agent named (today since local midnight, yesterday, the last
-seven days, or with no window the newest of any day), newest first, and
-where it asked for missed calls only those the owner missed, rejected or
-had blocked. Each call is named as Recents names it, by the contact's name
+window the agent named (today, yesterday, today and the six preceding local
+dates, or the newest from any day), newest first. The phone supplies each
+call’s local date and timestamp, so the whole date counts when the clocks
+change. Future calls, and calls without a valid timestamp, are excluded. A missed-only read shares the calls the owner
+missed, rejected or had blocked. Each call is named as Recents names it, by the contact's name
 or else by its number, with its direction, local time and length; a call
 that hides its number names neither. The phone follows up to ten call-log
 pages to find those rows, stopping when it passes the start of the window
@@ -251,26 +252,31 @@ from what the phone shared.
 type CallKind = IncomingCall | OutgoingCall | MissedCall | RejectedCall | BlockedCall | VoicemailCall | OtherCall
 type CallWindow = AnyDay | Today | Yesterday | LastWeek
 
+type CallMoment = { at: int, day: int }
+
 pure val sharedCallsMost = 20
 pure val sharedCallPages = 10
 pure val dayLength = 86400000
+pure val callValues = Set({ at: -1, day: -1 }, { at: 0, day: 0 }, { at: 1, day: 0 }, { at: 2, day: 1 }, { at: 7, day: 6 }, { at: 8, day: 7 })
+pure val nowValues = callValues
 
 pure def unanswered(kind: CallKind): bool = kind == MissedCall or kind == RejectedCall or kind == BlockedCall
 
-pure def windowStart(window: CallWindow, midnight: int): int =
-  if (window == Today) midnight else if (window == Yesterday) midnight - dayLength
-  else if (window == LastWeek) midnight - 6 * dayLength else 0
+pure def dayShared(window: CallWindow, day: int, today: int): bool = match window {
+  | Today => day == today
+  | Yesterday => day == today - 1
+  | LastWeek => day >= today - 6 and day <= today
+  | AnyDay => true
+}
 
-pure def windowEnd(window: CallWindow, midnight: int, now: int): int = if (window == Yesterday) midnight else now + 1
+pure def callShared(kind: CallKind, missedOnly: bool, call: CallMoment, window: CallWindow, now: CallMoment): bool =
+  (not(missedOnly) or unanswered(kind)) and call.at >= 0 and call.at <= now.at and dayShared(window, call.day, now.day)
 
-pure def callShared(kind: CallKind, missedOnly: bool, at: int, window: CallWindow, midnight: int, now: int): bool =
-  (not(missedOnly) or unanswered(kind)) and at >= windowStart(window, midnight) and at < windowEnd(window, midnight, now)
+pure def lawAMissedOnlyReadSharesNoAnsweredCall(kind: CallKind, call: CallMoment, window: CallWindow, now: CallMoment): bool =
+  callShared(kind, true, call, window, now) implies unanswered(kind)
 
-pure def lawAMissedOnlyReadSharesNoAnsweredCall(kind: CallKind, at: int, window: CallWindow, midnight: int, now: int): bool =
-  callShared(kind, true, at, window, midnight, now) implies unanswered(kind)
-
-pure def lawYesterdaysReadSharesNoCallOfToday(kind: CallKind, missedOnly: bool, at: int, midnight: int, now: int): bool =
-  callShared(kind, missedOnly, at, Yesterday, midnight, now) implies at < midnight
+pure def lawYesterdaysReadSharesNoCallOfToday(kind: CallKind, missedOnly: bool, call: CallMoment, now: CallMoment): bool =
+  callShared(kind, missedOnly, call, Yesterday, now) implies call.day == now.day - 1
 ```
 
 ## Story: Give Alpha the call log

@@ -283,6 +283,7 @@ public class MainActivity extends BridgeActivity {
   }
   AlphaLauncher.register(this, image);
   pageState = state;
+  config = AlphaDevBuild.config(this);
   bridgeBuilder.setServerPath(AlphaDevBuild.page(this));
   super.onCreate(state);
   if (getBridge() == null) return;

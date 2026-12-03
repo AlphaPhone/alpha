@@ -55,6 +55,7 @@ const ResidentPrompts = Schema.Struct({
   triggers: Schema.Array(Schema.Struct({
     id: Schema.String, displayName: Schema.String, instructions: Schema.String,
     cronExpression: Schema.optionalKey(Schema.String), timezone: Schema.String, enabled: Schema.Boolean,
+    program: Schema.optionalKey(Schema.Literal("communications-recap-v1")),
   })),
 });
 const ResidentMessages = Schema.Struct({
@@ -94,8 +95,9 @@ it("Lists, runs, and schedules workflows from an owner conversation with the res
   const messages = `/api/conversations/${encodeURIComponent(conversation.id)}/messages`;
   const timeZone = "America/New_York";
   const metadata = { observation: { view: "home", revision: 1, sensitive: false, timeZone } } satisfies TurnContext;
-  const workflow = async (text: string, input: Record<string, string>) => {
+  const workflow = async (text: string, input: Record<string, string>, modelAnswer?: string) => {
     await elizaHandle.script({ kind: "tool", name: "WORKFLOW", input }, text);
+    if (modelAnswer !== undefined) await elizaHandle.script({ kind: "text", parts: [`[answer] ${modelAnswer}`] }, text);
     const reply = Schema.decodeUnknownSync(ResidentAnswer)(await elizaHandle.agentSays<unknown>(messages, { text, metadata }));
     const ran = reply.actionResults.find(({ action }) => action === "WORKFLOW");
     if (ran === undefined) throw new Error(`The resident agent did not run WORKFLOW for ${text}`);
@@ -114,7 +116,9 @@ it("Lists, runs, and schedules workflows from an owner conversation with the res
     await elizaHandle.agentSays<unknown>(`${task}/complete`, {});
     await elizaHandle.agentSays<unknown>(`${task}/reopen`, {});
   }
-  const listed = readWorkflowList(await workflow("Which workflows do I have?", { action: "list" }));
+  const listResult = await workflow("Which workflows do I have?", { action: "list" });
+  expect(listResult).toMatchObject({ mutationApplied: false });
+  const listed = readWorkflowList(listResult);
   expect(listed.automations).toContainEqual({ id: before.taskId, name: "Morning check-in", on: true });
   const today = new Intl.DateTimeFormat("en-CA", { timeZone, year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date());
   const morningSchedule = { name: "Morning check-in", kind: "scheduled task", times: [new Intl.DateTimeFormat("en-US", { timeZone, hour: "numeric", minute: "2-digit" }).format(new Date(`${today}T08:00:00Z`)).replace(/\s+/gu, " ")] };
@@ -125,15 +129,15 @@ it("Lists, runs, and schedules workflows from an owner conversation with the res
 
   const requestedAt = Date.now();
   const run = await workflow("Run the morning check in workflow", { action: "run", workflowName: "the morning check in workflow" });
-  expect(run).toMatchObject({ automation: { id: before.taskId, name: "Morning check-in" } });
+  expect(run).toMatchObject({ mutationApplied: true, automation: { id: before.taskId, name: "Morning check-in" } });
   const after = await morning();
   expect(after).toMatchObject({ taskId: before.taskId, trigger: before.trigger, state: { status: "fired" } });
   expect(Date.parse(after.state.firedAt ?? "")).toBeGreaterThanOrEqual(requestedAt);
 
-  const name = "Daily communications digest";
-  const instruction = "Summarize the day's Slack, Telegram, email and messages from connected sources. Say which sources could not be read. Use read-only tools and post only in this conversation.";
+  const name = "Daily phone messages digest";
+  const instruction = "Summarize the day's phone text messages. Say if they could not be read. Use read-only tools and post only in this conversation.";
   const cron = "0 22 * * *";
-  const prompt = "Create a new workflow for every day a 10pm to summarize everything that happened in Slack, Telegram, email and messages for the day";
+  const prompt = "Create a workflow every day at 10pm to summarize my phone text messages for the day";
   const created = await workflow(prompt, { action: "create", name, instruction, cron });
   const { triggers } = Schema.decodeUnknownSync(ResidentPrompts)(await elizaHandle.agentSays<unknown>("/api/triggers"));
   const matching = triggers.filter(({ displayName }) => displayName === name);
@@ -159,4 +163,28 @@ it("Lists, runs, and schedules workflows from an owner conversation with the res
   expect(history.messages).toContainEqual({ role: "assistant", text: summary });
   const otherHistory = Schema.decodeUnknownSync(ResidentMessages)(await elizaHandle.agentSays<unknown>(`/api/conversations/${encodeURIComponent(later.id)}/messages`));
   expect(otherHistory.messages).toEqual([]);
+
+  const program = "communications-recap-v1";
+  const scopedName = "Scheduled communications recap";
+  const recap = await workflow("Create a new workflow for every day a 10pm to summarize everything that happened in Slack, Telegram, email and messages for the day", {
+    action: "create", name: scopedName,
+    instruction: "Summarize the day's Slack, Telegram, email and phone messages. Report unavailable sources and post in this conversation.", cron,
+  }, "I saved your daily recap.");
+  expect(recap).toMatchObject({ mutationApplied: true, automation: { name: scopedName, cron } });
+  const setup = Schema.decodeUnknownSync(ResidentMessages)(await elizaHandle.agentSays<unknown>(messages));
+  const setupReply = setup.messages.at(-1);
+  expect(setupReply?.role).toBe("assistant");
+  expect(setupReply?.text).toContain("approve Phone Messages in Workflows");
+  const stored = Schema.decodeUnknownSync(ResidentPrompts)(await elizaHandle.agentSays<unknown>("/api/triggers"));
+  const scoped = stored.triggers.find(({ displayName }) => displayName === scopedName);
+  if (scoped === undefined) throw new Error("The resident agent did not save the communications recap program");
+  expect(scoped).toMatchObject({ cronExpression: cron, timezone: timeZone, enabled: true, program });
+  expect(await elizaHandle.agentSays<unknown>(`/api/triggers/${encodeURIComponent(scoped.id)}/execute`, {}))
+    .toEqual({ ok: true, result: { status: "success" } });
+  const afterRecap = Schema.decodeUnknownSync(ResidentMessages)(await elizaHandle.agentSays<unknown>(messages));
+  const report = afterRecap.messages.at(-1);
+  expect(report?.role).toBe("assistant");
+  for (const source of ["Slack", "Telegram", "Gmail", "Phone Messages"]) expect(report?.text).toContain(`${source}: unavailable`);
+  const stillOther = Schema.decodeUnknownSync(ResidentMessages)(await elizaHandle.agentSays<unknown>(`/api/conversations/${encodeURIComponent(later.id)}/messages`));
+  expect(stillOther.messages).toEqual([]);
 }, 300_000);

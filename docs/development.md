@@ -107,23 +107,54 @@ pnpm cli device eval 'document.title'    # evaluate in the page; top-level await
 pnpm cli device shot [--out FILE]        # a screenshot of the phone
 pnpm cli device reload                   # reload the page
 pnpm cli device web [--watch] [--clear]  # build the page, push it to a debug Alpha, reload it
+pnpm cli device serve [--clear]          # serve the page to a debug Alpha from Vite, with hot replacement
 pnpm cli device agent [--clear]          # build the agent pack, push it to a debug Alpha, restart Alpha
 ```
 
 Each takes `--serial SERIAL` (default: the one ready device) and `--json`. `console`, `eval` and
 `reload` go through the WebView's DevTools socket, which a debug Alpha or a userdebug phone offers.
-`web` and `agent` refuse unless the installed Alpha is a debug build: build one with
+`logs`, `web`, `serve` and `agent` read and write Alpha's files as root (`su 0`), so they need a
+phone that grants it, such as a userdebug image or a rooted Pixel.
+`web`, `serve` and `agent` refuse unless the installed Alpha is a debug build: build one with
 `ELIZAOS_VERSION_CODE=<above the installed> pnpm --filter @repo/app android build`, sign
 `apps/app/artifacts/launcher-debug.apk` with the key the phone's Alpha is signed with, and
-`adb install -r` it. The debug build serves the page from `files/alpha-dev-web` at its usual
+`adb install -r` it. The debug build serves Home's page from `files/alpha-dev-web` at its usual
 `https://localhost` origin, and starts the agent from `files/alpha-dev-agent` with the APK's checked
 Node and workflow worker, each only while it is newer than the install, so an install always wins
-over an earlier push; `--clear` goes back to the APK's own. Only the zero-cloud local runner (local
-AI, signed out of Alpha Cloud) takes a pushed agent: signed in, eliza's `AgentService` starts the
-APK's, and `device agent` says which one runs. A pack that pins another workflow worker needs an APK.
-The release build has no such loader, and every build sets Capacitor's `DisableDeploy`
-(`capacitor.config.ts`), so a page cannot persist another page for Alpha to serve; `android verify`
-fails an APK without the setting and a release APK with the loader.
+over an earlier push; `--clear` goes back to the APK's own. `serve` starts Vite in `android` mode on
+port 5180 and, once it answers, pushes the APK's own Capacitor configuration with `server.url` set to
+`http://localhost:5180` to `files/alpha-dev-server`, forwards the port with `adb reverse` and restarts
+Alpha. Until Ctrl-C each saved change reaches the phone's page by hot replacement, with the phone's
+own agent and plugins; the page keeps loading from that address until `serve --clear`. Its
+origin is the server's, so the page starts with empty local storage. The Ask Alpha voice overlay keeps
+the APK's page. Only the zero-cloud local runner (local AI, signed out of Alpha Cloud) takes a pushed
+agent: signed in, eliza's `AgentService` starts the APK's, and `device agent` says which one runs.
+The runner reads the agent's host, character and policy and its workflow worker from the APK, so
+`device agent` refuses a pack that changes any of them: that needs an APK. The release build has no
+such loader. The launcher sets Capacitor's `DisableDeploy` (`capacitor.config.ts`), and the thin
+apps set it in `suite/thin-app/src/main/res/xml/config.xml`, so a page cannot persist another page
+to be served; `android verify` fails a launcher APK without the setting and a release APK with the
+loader.
+
+### QA the agent and the phone
+
+```sh
+pnpm cli qa run [--area A | --only ID]   # the QA matrix over the real agent and model, with a fake phone on this machine
+pnpm cli qa device [--area A | --only ID] # the same cases on the real phone, typed into Ask Alpha; every card is declined
+pnpm cli qa tasks                        # walk the launcher that opens each app in its own task on the phone
+pnpm cli qa lint                         # check the matrix against the operations, actions and keys a run can see
+pnpm cli qa coverage                     # each line of the owner's QA list, its cases and their latest local and device results
+pnpm cli qa surface                      # hold the matrix against surface.json, the accounting of what a walk must show
+```
+
+The matrix is `packages/cli/src/commands/qa/matrix/*.json`, one file per area. A case names a prompt,
+the view it starts on, the case it follows (`after`) and what must hold: views, operations, actions,
+the card, the reply and the state. A chain that creates something ends in the case that deletes it,
+so a run leaves the phone as it found it. `qa device` never approves a card, so on the phone a chain
+stops at its first reviewed step. `packages/cli/src/commands/qa/surface.json` lists every button,
+field, flow, state, question and CRUD operation of each area, with the cases and journeys that walk
+it. `qa surface` prints what has no case, the CRUD operations no case covers and the creates no
+delete follows, and fails on a name that points at nothing or a case that no capability claims.
 
 ### Native JVM unit tests (Robolectric Android 35)
 
@@ -193,14 +224,32 @@ builds, not a release-signed update on a phone.
 
 ### Cut a Pixel release from GitHub
 
-The launcher and OS have separate public channels, and every push to `main` advances both
-with no person in between. Publishing the launcher from `main` queues
+Successful CI on a push to `main` starts the launcher release. The launcher
+and OS have separate public channels. Publishing the launcher queues
 [the Pixel workflow](../.github/workflows/release-pixel.yml). It builds and signs a Pixel 10a
 production image privately, then queues [the OS publication](../.github/workflows/release-os-ota-publish.yml),
 which publishes the signed OTA to the OS pilot channel and opens the versioned downloads. The
 image's own OS updater starts disabled. The compile and signing machines are created
 for the run and deleted afterwards. Compute Engine also enforces a shutdown deadline with
 automatic deletion if the runner disappears.
+
+If Pixel admission reports `No successful main push CI after the launcher has the
+controller's Pixel inputs`, the launcher can already be public. Read its recorded
+publication or reconciled ledger, then find a successful main push with the same
+protected Pixel inputs as the current controller. Check for an existing Pixel
+run for this publication. If one still needs to start, dispatch from current
+`main` using the run and attempt that produced the published launcher receipt.
+A rerun of an old job keeps its original controller commit.
+
+```sh
+gh workflow run release-pixel.yml --repo AlphaPhone/alpha --ref main \
+  -f publish_run="$PUBLISH_RUN" -f publish_attempt="$PUBLISH_ATTEMPT"
+```
+
+To check what a phone can download, run
+`pnpm cli ota verify-channel --kind all --download --json`. Compare the
+reported OS build and signing identity with the production release ledger.
+The versioned release stays a draft while the Pixel assets are outstanding.
 
 **Set up the GCP project once.** The administrator needs Compute Engine, service enablement,
 service-account and workload identity administration, project and artifact-bucket IAM, and
@@ -468,10 +517,10 @@ that reuses the same launcher has its own
 `alpha-os-<buildNumber>` release if that launcher version already has a
 completed bundle. Use that tag in the same download command.
 
-Verify the files from the empty download directory. When GitHub holds the
-image in parts, the index lists them in assembly order. This command reads
-each part in that order, verifies every byte count and SHA-256, and verifies
-the complete image before saving it under its release filename.
+Verify the files from the download directory. This also downloads the whole OTA
+for this release, even after a newer OTA reaches the channel. When GitHub holds
+the factory image in parts, the command assembles them in index order and checks
+the complete image. Each file is checked against its indexed size and SHA-256.
 
 ```sh
 (
@@ -485,7 +534,8 @@ the complete image before saving it under its release filename.
   }
   rows=$(mktemp .release-files.XXXXXX)
   joined=$(mktemp .fastboot-image.XXXXXX)
-  trap 'rm -f "$rows" "$joined"' EXIT
+  partial=$(mktemp .os-ota.XXXXXX)
+  trap 'rm -f "$rows" "$joined" "$partial"' EXIT
   jq -er '([.apk, .avb] + .fastboot.parts)[] | [.name, .bytes, .sha256] | @tsv' "$index" > "$rows"
   while IFS="$(printf '\t')" read -r name bytes sha; do
     case "$name" in ''|.*|*/*) exit 1 ;; esac
@@ -502,13 +552,22 @@ the complete image before saving it under its release filename.
     check_file "$joined" "$bytes" "$digest"
     mv "$joined" "./$image"
   fi
-  printf 'Verified %s and the APK and AVB key.\n' "$image"
+  ota_url=$(jq -er '.ota.url | select(test("^https://github[.]com/AlphaPhone/alpha/releases/download/os-pilot/[A-Za-z0-9][A-Za-z0-9._-]{0,127}[.]zip$"))' "$index")
+  ota=${ota_url##*/}
+  bytes=$(jq -er .ota.bytes "$index")
+  digest=$(jq -er .ota.sha256 "$index")
+  if [ -f "./$ota" ]; then
+    check_file "./$ota" "$bytes" "$digest"
+  else
+    curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --retry 3 --output "$partial" "$ota_url"
+    check_file "$partial" "$bytes" "$digest"
+    mv "$partial" "./$ota"
+  fi
+  printf 'Verified %s, %s, the APK and the AVB key.\n' "$image" "$ota"
 )
 ```
 
-To download the OTA separately, use `.ota.url` in the index, then check its
-byte length and SHA-256 against `.ota.bytes` and `.ota.sha256`. Android's OS
-updater continues to fetch one whole archive from its reviewed pilot manifest.
+Android's OS updater fetches the same whole archive from its reviewed pilot manifest.
 [GitHub Releases](https://github.com/AlphaPhone/alpha/releases)
 
 A Pixel build for an existing launcher publication can be dispatched with
@@ -686,7 +745,8 @@ spare that actually runs the updater.
 3. From the reviewed main commit, manually dispatch the private lane. Use the
    qualified launcher's successful public release run and attempt, as for an OS-only
    release. A publication that used the original release ledger also needs its
-   `delivery_run`. Approve build and sign separately. Repeat for a newer build.
+   `delivery_run`. Once the workflow admits those inputs, it builds and signs
+   automatically. Dispatch a second run for the newer qualification image.
    The private signer writes a signed fastboot image, OTA, lab manifest and receipts
    into the separate bucket under `pixel-qualification/RUN/ATTEMPT/sign/`.
 
@@ -794,9 +854,9 @@ gh workflow run release-pixel-resolution.yml --repo AlphaPhone/alpha --ref main 
   -f challenge_generation="$generation"
 ```
 
-Approve the exact challenge and action in the protected release job. After success,
-download the signature and import it on the same phone before the one-hour challenge
-expires. Generate a fresh challenge if the device boot, engine status, offer or expiry
+The protected job checks the action and applied OTA digest against the exact challenge
+the authorized operator submitted. After it succeeds, download the signature and
+import it on the same phone before the one-hour challenge expires. Generate a fresh challenge if the device boot, engine status, offer or expiry
 has changed.
 
 ```bash
@@ -878,6 +938,7 @@ See [pixel-cutover-baseline.md](pixel-cutover-baseline.md) for Pixel hardware ba
 ```sh
 pnpm --filter @repo/app licences                   # Regenerate apps/app/public/licenses/{THIRD_PARTY_NOTICES.txt,third-party-notices.json}
 pnpm cli eliza-pin [--commit SHA] [--json]         # Advance eliza.lock.json, build it and regenerate the notices
+pnpm cli eliza-pin --prune [--keep N] [--apply]    # List (or remove) the built checkouts of pins no worktree needs
 pnpm --filter @repo/app licences --sbom apps/app/artifacts/sbom/alpha.cdx.json
 ```
 

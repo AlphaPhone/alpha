@@ -17,7 +17,7 @@ lemma checked_ensures(p: Plan, ticket: int, answer: Verified, signIn: int, now: 
   if inv(p) && canChecked(p, ticket, signIn) {
     var after := checked(p, ticket, answer, signIn, now);
     var q := timed(now, p);
-    if admits(answer) && answer.until > q.seen {
+    if admitsAccount(answer) && answer.until > q.seen {
     } else if answer.kind.NoPlan? {
     } else if answer.kind.SignInRefused? {
       assert after.out == [Effect.Answered, Effect.EndSignIn];

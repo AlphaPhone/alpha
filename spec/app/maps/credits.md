@@ -47,15 +47,73 @@ pure def drawnOn(s: Credits, plane: int, raster: bool): Credits =
     copyrightShown: false, copyrightFailed: false, infoOpen: false, copyright: "" }
 ```
 
+### Under the provider's map lies the same map one zoom coarser, so a part still loading shows coarser instead of blank
+
+Each tile of the coarser layer covers the ground of four sharp ones, so a
+phone's view needs about two coarse tiles for every five sharp ones, and
+the coarse tiles reach past the edges of the view: a part not yet sharp shows the coarser image, and a short drag shows
+the map coarser before it sharpens, instead of the bare land. Both layers
+ask only for tiles they draw. The coarser layer stops one zoom short of the
+provider's greatest, never below its least.
+
+```quint
+pure def coarserMaxZoom(minZoom: int, maxZoom: int): int = if (maxZoom - 1 < minZoom) minZoom else maxZoom - 1
+
+pure def lawTheCoarserLayerStaysWithinTheProvidersZooms(minZoom: int, maxZoom: int): bool =
+  minZoom <= maxZoom implies (coarserMaxZoom(minZoom, maxZoom) >= minZoom and coarserMaxZoom(minZoom, maxZoom) <= maxZoom)
+```
+
+### Under both lies the map two zooms coarser, reaching further past the view for a long drag or a zoom out
+
+A handful of its tiles cover the whole view with a margin as wide as the
+view on every side, so a long drag in any direction, or a step out, shows the
+map at once, coarsest first, then sharper as the layers above arrive. Like
+the others it asks only for tiles it draws. It stops two zooms short of the
+provider's greatest, never below its least.
+
+```quint
+pure def coarsestMaxZoom(minZoom: int, maxZoom: int): int = if (maxZoom - 2 < minZoom) minZoom else maxZoom - 2
+
+pure def lawTheCoarsestLayerStaysWithinTheProvidersZooms(minZoom: int, maxZoom: int): bool =
+  minZoom <= maxZoom implies (coarsestMaxZoom(minZoom, maxZoom) >= minZoom and coarsestMaxZoom(minZoom, maxZoom) <= coarserMaxZoom(minZoom, maxZoom))
+```
+
+### By the owner's choice, the map asks ahead for the tiles it is about to show
+
+Dragged, flung or zoomed out, the map asks for the sharp tiles of the view
+it will reach in about `framesAhead` frames at its present speed, beyond
+those it already shows: at most `aheadLimit` new tiles a frame. Come to
+rest north up and flat, it asks for the sharp tiles of a ring `ringAhead`
+tiles deep around the view, so the next drag, whichever way it goes, starts
+over ground already asked for; a turned or tilted view, whose edges do not
+follow the tiles, asks no ring. Each tile is asked once while the surface lives, and
+none while Cloud asks Alpha to wait. These tiles are not drawn yet.
+Google's Maps terms forbid pre-fetching, and a tile asked ahead and never
+drawn is still paid for; the owner chose to ask ahead anyway, so that a
+drag or a fling rarely reaches ground still loading. A tile asked ahead is
+kept as the tile rule says, or handed to the map once.
+
+```quint
+pure val framesAhead: int = 20
+
+pure val aheadLimit: int = 8
+
+pure val ringAhead: int = 1
+
+pure def asksAhead(waiting: bool): bool = not(waiting)
+
+pure def lawNothingIsAskedAheadWhileCloudAsksAlphaToWait(waiting: bool): bool = waiting implies not(asksAhead(waiting))
+```
+
 ### A failed tile never breaks a surface whose style has loaded, and a cancelled tile breaks nothing
 
 Tiles draw as they arrive. Once the style has loaded, a tile the provider
 refused or could not send leaves the rest of the map in place and is asked
-again when it is next in view; a tile no longer in view is cancelled, and
-its request with it. Only an error before the style loaded, or one that is
-not a tile's, breaks the plane and offers Retry. The plane never zooms
-outside the provider's least and greatest zoom, so it never asks for a tile
-the provider does not serve.
+again when it is next in view. A drawing stops waiting when its tile leaves
+view, and the request stops when no drawing waits. Only an error before the
+style loaded, or one that is not a tile's, breaks the plane and offers Retry.
+The plane never zooms outside the provider's least and greatest zoom, so it
+never asks for a tile the provider does not serve.
 
 ```quint
 pure def breaksThePlane(styleLoaded: bool, tileError: bool, cancelled: bool): bool =

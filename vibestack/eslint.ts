@@ -146,10 +146,18 @@ function toPosix(filePath: string): string {
   return filePath.split(sep).join("/")
 }
 
+const canonicalPathCache = new Map<string, string>()
 const canonicalDirCache = new Map<string, string>()
 function canonicalPath(targetPath: string): string {
   const abs = resolve(targetPath)
-  if (existsSync(abs)) return realpathSync(abs)
+  const cached = canonicalPathCache.get(abs)
+  if (cached !== undefined) return cached
+  if (existsSync(abs)) {
+    const real = realpathSync(abs)
+    if (canonicalPathCache.size > 10_000) canonicalPathCache.clear()
+    canonicalPathCache.set(abs, real)
+    return real
+  }
   let current = dirname(abs)
   const tail: string[] = [abs.slice(current.length === 1 ? 1 : current.length + 1)]
   while (!existsSync(current)) {
@@ -1313,22 +1321,43 @@ function createCodePlugin(root: string) {
   return { rules: { comments: commentsRule, effects: effectsRule } }
 }
 
-const MACHINE_RUNTIME = "vibestack/machine"
+/** Whether an import names a copy of the machine runtime, under any extension it resolves by: the rules hold every spelling to them. */
+const isRuntime = (source: unknown): source is string => typeof source === "string" && /(?:^|\/)_machine(?:\.[cm]?[jt]s)?$/.test(source)
 const MACHINE_REF = 'SPEC.md, "Proofs, receipts and senders"'
-const BRANDS = new Set(["Accepted", "Proven", "Receipt", "Sender"])
+const SECRETS_REF = 'SPEC.md, "Secrets"'
+const BRANDS = new Set(["Accepted", "Proven", "Receipt", "Sender", "Secret"])
+/** A type the spec names secret, as its generated module exports it (SPEC.md, "Secrets"). */
+const SECRET_TYPE = /^Secret[A-Z0-9_]/
+const CHECKS_REF = 'SPEC.md, "Checked values"'
+/** The type of the values a spec predicate `valid<Name>` held of, as its generated module exports it. */
+const CHECKED_TYPE = /^Valid[A-Z0-9_]/
+/** Whether an import is of a generated module, whose `Valid…` types are checks. */
+const isGenerated = (source: unknown): boolean => typeof source === "string" && /(?:^|\/)gen\/[^/]+$/.test(source)
+/** Where a value goes out as text: a log, or a string made of it. */
+const SPOKEN = /^(?:console|Console)\.\w+$|^Effect\.log\w*$|^String$/
+/** What makes text of a list or a record by its elements: a secret among them goes out with it. */
+const TEXT_OF = new Set(["join", "toString", "toLocaleString"])
 const SENDER_PARSERS = new Set(["parseSender", "decodeSender"])
 const REQUEST_NAMES = /^(?:req|request|body|payload|params|query|headers|form|input)$/i
 const REQUEST_READS = new Set(["json", "formData", "text"])
 
+/** The directory of the package a file is in: the nearest above it with a package.json. */
+const packageOf = (file: string): string => {
+  for (let dir = dirname(file); ; dir = dirname(dir)) if (existsSync(join(dir, "package.json")) || dir === dirname(dir)) return dir
+}
+
 /**
- * What only the types cannot hold `vibestack/machine` to. A proof is made by generated code alone, and a sender by a
- * module named `*.auth.*` alone; neither a proof, a receipt nor a sender is asserted with `as`; and `parseSender`,
- * which reads the sender a stored log recorded, is never given what a request carried.
+ * What only the types cannot hold the machine runtime to, which each package imports from its own gen/_machine.ts
+ * (units.ts). A proof is made by generated code alone, and a sender by a module named `*.auth.*` alone; neither a
+ * proof, a receipt nor a sender is asserted with `as`; `parseSender`, which reads the sender a stored log recorded,
+ * is never given what a request carried; and a package imports no other package's copy, whose proofs and senders
+ * its own would not accept.
  */
-function createMachinePlugin() {
-  const imported = (node: any, name: string) => node.source?.value === MACHINE_RUNTIME
-    && (node.specifiers ?? []).find((specifier: any) => specifier.type === "ImportSpecifier" && specifier.imported?.name === name)
-  const namespaces = (node: any): string[] => node.source?.value === MACHINE_RUNTIME
+function createMachinePlugin(root?: string) {
+  const canonicalRoot = root ? canonicalPath(root) : undefined
+  const imported = (node: any, name: string) => isRuntime(node.source?.value)
+    && (node.specifiers ?? []).find((specifier: any) => specifier.type === "ImportSpecifier" && (specifier.imported?.name ?? specifier.imported?.value) === name)
+  const namespaces = (node: any): string[] => isRuntime(node.source?.value)
     ? (node.specifiers ?? []).filter((specifier: any) => specifier.type === "ImportNamespaceSpecifier").map((specifier: any) => specifier.local.name as string)
     : []
   const within = (node: any, visit: (inner: any) => boolean): boolean => {
@@ -1339,7 +1368,9 @@ function createMachinePlugin() {
   const only = (what: string, where: (file: string) => boolean, message: string) => ({
     meta: { type: "problem" as const, schema: [] },
     create(context: any) {
-      if (where(toPosix(context.filename))) return {}
+      // Where the file is in the project, never where the project is: a checkout under a directory named gen/ exempts nothing.
+      const base = canonicalRoot ?? canonicalPath(context.cwd)
+      if (where(relativePosixPath(base, context.cwd, context.filename) ?? toPosix(context.filename).split("/").pop()!)) return {}
       const spaces = new Set<string>()
       return {
         ImportDeclaration(node: any) {
@@ -1348,11 +1379,14 @@ function createMachinePlugin() {
           for (const name of namespaces(node)) spaces.add(name)
         },
         ExportNamedDeclaration(node: any) {
-          if (node.source?.value !== MACHINE_RUNTIME) return
-          for (const specifier of node.specifiers ?? []) if (specifier.type === "ExportSpecifier" && specifier.local?.name === what) context.report({ node: specifier, message })
+          if (!isRuntime(node.source?.value)) return
+          for (const specifier of node.specifiers ?? []) if (specifier.type === "ExportSpecifier" && (specifier.local?.name ?? specifier.local?.value) === what) context.report({ node: specifier, message })
         },
         ExportAllDeclaration(node: any) {
-          if (node.source?.value === MACHINE_RUNTIME) context.report({ node, message })
+          if (isRuntime(node.source?.value)) context.report({ node, message })
+        },
+        ImportExpression(node: any) {
+          if (isRuntime(extractStaticString(node.source))) context.report({ node, message })
         },
         VariableDeclarator(node: any) {
           if (node.init?.type !== "Identifier" || !spaces.has(node.init.name) || node.id?.type !== "ObjectPattern") return
@@ -1377,17 +1411,72 @@ function createMachinePlugin() {
       const branded = (type: any) => within(type, (inner) =>
         (inner.type === "TSTypeReference" && inner.typeName?.type === "Identifier" && brands.has(inner.typeName.name))
         || (inner.type === "TSQualifiedName" && inner.left?.type === "Identifier" && spaces.has(inner.left.name) && BRANDS.has(inner.right?.name)))
+      const secretNames = new Set<string>()
+      const secretType = (type: any) => within(type, (inner) =>
+        (inner.type === "TSTypeReference" && inner.typeName?.type === "Identifier" && (SECRET_TYPE.test(inner.typeName.name) || secretNames.has(inner.typeName.name)))
+        || (inner.type === "TSQualifiedName" && SECRET_TYPE.test(inner.right?.name ?? "")))
+      // Where the file has the program's types, what a value holds is known: a secret in a field or an element of it, to a depth of three.
+      const services = context.sourceCode.parserServices
+      const checker = services?.program?.getTypeChecker()
+      const secretIn = (type: any, depth: number): boolean => type.isUnion?.() ? type.types.some((member: any) => secretIn(member, depth))
+        : type.getSymbol()?.getName() === "Secret" && (type.getSymbol()?.declarations ?? []).some((d: any) => isRuntime(d.getSourceFile().fileName))
+          || (depth > 0 && [...checker.getPropertiesOfType(type).map((property: any) => checker.getTypeOfSymbol(property)), type.getNumberIndexType?.(), type.getStringIndexType?.()]
+            .some((inner: any) => inner && secretIn(inner, depth - 1)))
+      const typed = (node: any) => Boolean(checker && services.esTreeNodeToTSNodeMap?.has(node))
+      const holds = (node: any) => typed(node) && secretIn(checker.getTypeAtLocation(services.esTreeNodeToTSNodeMap.get(node)), 3)
+      const holdsType = (type: any) => typed(type) && secretIn(checker.getTypeFromTypeNode(services.esTreeNodeToTSNodeMap.get(type)), 3)
+      // A check, by the names a generated module or the runtime gives it, by another the file gives it, or, where the file
+      // has the program's types, by its brand wherever it is in the type.
+      const checkNames = new Set<string>()
+      const checkSpaces = new Set<string>()
+      const checkType = (type: any) => within(type, (inner) =>
+        (inner.type === "TSTypeReference" && inner.typeName?.type === "Identifier" && checkNames.has(inner.typeName.name))
+        || (inner.type === "TSQualifiedName" && inner.left?.type === "Identifier" && ((checkSpaces.has(inner.left.name) && CHECKED_TYPE.test(inner.right?.name ?? "")) || (spaces.has(inner.left.name) && inner.right?.name === "Checked"))))
+      const checkedIn = (type: any, depth: number): boolean => type.isUnion?.() || type.isIntersection?.() ? type.types.some((member: any) => checkedIn(member, depth))
+        : type.getSymbol()?.getName() === "Holds" && (type.getSymbol()?.declarations ?? []).some((d: any) => isRuntime(d.getSourceFile().fileName))
+          || (depth > 0 && checker.getPropertiesOfType(type).some((property: any) => checkedIn(checker.getTypeOfSymbol(property), depth - 1)))
+      const checkedTo = (type: any) => checkType(type) || (typed(type) && checkedIn(checker.getTypeFromTypeNode(services.esTreeNodeToTSNodeMap.get(type)), 3))
+      const checkMessage = `A checked value is never asserted with \`as\` or a type guard of the program's own: the spec's \`valid…\` predicate, which narrows to it, or its Schema gives it (${CHECKS_REF}).`
+      const secretMessage = `A secret is never asserted with \`as\`, nor spoken in a log or a string: it comes from a decode or a parse, and goes out only through the spec's declassify functions (${SECRETS_REF}).`
       const refuse = (node: any) => {
         if (branded(node.typeAnnotation)) context.report({ node, message: `A proof, a receipt or a sender is never asserted with \`as\`: each comes from the one function that makes it (${MACHINE_REF}).` })
+        else if (node.typeAnnotation?.type === "TSTypeReference" && node.typeAnnotation.typeName?.name === "const") return
+        else if (checkedTo(node.typeAnnotation)) context.report({ node, message: checkMessage })
+        else if (secretType(node.typeAnnotation) || holds(node.expression) || holdsType(node.typeAnnotation)) context.report({ node, message: secretMessage })
       }
+      const spoken = (node: any) => context.report({ node, message: secretMessage })
       return {
         ImportDeclaration(node: any) {
-          if (node.source?.value !== MACHINE_RUNTIME) return
-          for (const specifier of node.specifiers ?? []) if (specifier.type === "ImportSpecifier" && BRANDS.has(specifier.imported?.name)) brands.add(specifier.local.name)
+          for (const specifier of node.specifiers ?? []) if (specifier.type === "ImportSpecifier" && SECRET_TYPE.test(specifier.imported?.name ?? specifier.imported?.value ?? "")) secretNames.add(specifier.local.name)
+          if (isGenerated(node.source?.value)) for (const specifier of node.specifiers ?? []) {
+            if (specifier.type === "ImportSpecifier" && CHECKED_TYPE.test(specifier.imported?.name ?? specifier.imported?.value ?? "")) checkNames.add(specifier.local.name)
+            if (specifier.type === "ImportNamespaceSpecifier") checkSpaces.add(specifier.local.name)
+          }
+          if (!isRuntime(node.source?.value)) return
+          for (const specifier of node.specifiers ?? []) if (specifier.type === "ImportSpecifier" && (specifier.imported?.name ?? specifier.imported?.value) === "Checked") checkNames.add(specifier.local.name)
+          for (const specifier of node.specifiers ?? []) if (specifier.type === "ImportSpecifier" && BRANDS.has(specifier.imported?.name ?? specifier.imported?.value)) brands.add(specifier.local.name)
           for (const name of namespaces(node)) spaces.add(name)
+        },
+        TSTypeAliasDeclaration(node: any) {
+          if (secretType(node.typeAnnotation)) secretNames.add(node.id.name)
+          if (checkType(node.typeAnnotation)) checkNames.add(node.id.name)
         },
         TSAsExpression: refuse,
         TSTypeAssertion: refuse,
+        TSTypePredicate(node: any) {
+          if (secretType(node.typeAnnotation)) spoken(node)
+          else if (node.typeAnnotation && checkedTo(node.typeAnnotation.typeAnnotation ?? node.typeAnnotation)) context.report({ node, message: checkMessage })
+        },
+        CallExpression(node: any) {
+          if (checker && SPOKEN.test(context.sourceCode.getText(node.callee))) for (const argument of node.arguments) if (holds(argument)) spoken(argument)
+          if (node.callee?.type === "MemberExpression" && TEXT_OF.has(memberPropName(node.callee) ?? "") && holds(node.callee.object)) spoken(node.callee)
+        },
+        TemplateLiteral(node: any) {
+          for (const expression of node.expressions) if (holds(expression)) spoken(expression)
+        },
+        BinaryExpression(node: any) {
+          if (node.operator === "+") for (const side of [node.left, node.right]) if (holds(side)) spoken(side)
+        },
       }
     },
   }
@@ -1395,7 +1484,8 @@ function createMachinePlugin() {
     meta: { type: "problem" as const, schema: [] },
     create(context: any) {
       const fromRequest = (node: any, depth: number): boolean => within(node, (inner) => {
-        if (inner.type === "CallExpression" && inner.callee?.type === "MemberExpression" && REQUEST_READS.has(memberPropName(inner.callee) ?? "")) return true
+        if (inner.type === "CallExpression" && inner.callee?.type === "MemberExpression" && REQUEST_READS.has(memberPropName(inner.callee) ?? "")
+          && within(inner.callee.object, (part) => part.type === "Identifier" && REQUEST_NAMES.test(part.name))) return true
         if (inner.type !== "Identifier") return false
         const parent = inner.parent
         if (parent?.type === "MemberExpression" && parent.property === inner && !parent.computed) return false
@@ -1416,7 +1506,27 @@ function createMachinePlugin() {
       }
     },
   }
-  return { rules: { proofs: proofsRule, senders: sendersRule, casts: castsRule, requests: requestsRule } }
+  const ownRule = {
+    meta: { type: "problem" as const, schema: [] },
+    create(context: any) {
+      const refuse = (node: any) => {
+        const source = node.type === "ImportExpression" ? extractStaticString(node.source) : node.source?.value
+        if (!isRuntime(source) || (source.startsWith(".") && resolve(dirname(context.filename), source) === join(packageOf(context.filename), "gen", "_machine.ts"))) return
+        context.report({ node: node.source, message: `Import the machine runtime from this package's own gen/_machine.ts: a proof or a sender belongs to the package whose copy made it, and another's does not fit (${MACHINE_REF}).` })
+      }
+      return { ImportDeclaration: refuse, ExportNamedDeclaration: refuse, ExportAllDeclaration: refuse, ImportExpression: refuse }
+    },
+  }
+  return { rules: { proofs: proofsRule, senders: sendersRule, casts: castsRule, requests: requestsRule, own: ownRule } }
+}
+
+/** The machine rules on `files`: what `vibestackConfig` applies to every script, for a project that writes its own config. */
+export function machineRules(files: string[], root?: string): FlatConfig {
+  return {
+    files,
+    plugins: { machine: createMachinePlugin(root) },
+    rules: { "machine/proofs": "error", "machine/senders": "error", "machine/casts": "error", "machine/requests": "error", "machine/own": "error" },
+  }
 }
 
 function asConfigArray(value: unknown): FlatConfig[] {
@@ -1458,16 +1568,29 @@ function scopeEntries(entries: readonly FlatConfig[], files: string[], extra: Pa
   })
 }
 
+const CLASSIC_HOOK_RULES = {
+  "react-hooks/rules-of-hooks": "error",
+  "react-hooks/exhaustive-deps": "warn",
+} as const
+
 function createReactEntries(react: any, reactHooks: any, ignores: string[] = []): FlatConfig[] {
   const reactConfigs = asConfigArray(react?.configs?.["recommended-type-checked"])
-  const hooksConfigs = asConfigArray(reactHooks?.configs?.flat?.recommended)
+  const hooksConfigs: FlatConfig[] = reactHooks
+    ? [{ plugins: { "react-hooks": reactHooks }, rules: CLASSIC_HOOK_RULES }]
+    : []
   const combined = [...reactConfigs, ...hooksConfigs]
-  const hookRuleNames = Object.keys(reactHooks?.rules ?? {})
   const reactRulesObj = reactConfigs.reduce<Record<string, unknown>>((acc, c) => ({ ...acc, ...(c.rules ?? {}) }), {})
-  const deduped = Object.fromEntries(hookRuleNames.filter((rule) => `@eslint-react/${rule}` in reactRulesObj).map((rule) => [`@eslint-react/${rule}`, "off"]))
+  const deduped = reactHooks
+    ? Object.fromEntries(
+        (["rules-of-hooks", "exhaustive-deps"] as const)
+          .filter((rule) => `@eslint-react/${rule}` in reactRulesObj)
+          .map((rule) => [`@eslint-react/${rule}`, "off"]),
+      )
+    : {}
   return scopeEntries(combined, ["**/*.tsx"], { ...(ignores.length ? { ignores } : {}), rules: deduped })
 }
 
+const CODE_FILES = ["**/*.{js,mjs,cjs,jsx,ts,mts,cts,tsx,vibe,vibex}"]
 const TS_FILES = ["**/*.{ts,tsx,mts,cts}"]
 const TAILWIND_IGNORES = ["**/test/**", "**/deploy/**", "**/*.config.ts", "**/alchemy.run.ts"]
 const REFRESH_IGNORES = ["**/test/**", "**/*.meta.tsx", "**/*.stories.tsx"]
@@ -1524,7 +1647,7 @@ export function vibestackConfig(options: VibestackConfigOptions): FlatConfig[] {
     "no-regex-spaces": "off",
     "no-warning-comments": ["error", { terms: ["todo", "fixme", "legacy", "deprecated"], location: "anywhere" }],
   }
-  const generalEntry: FlatConfig = { rules: generalRules }
+  const generalEntry: FlatConfig = { files: CODE_FILES, rules: generalRules }
   if (plugins.boundaries) {
     generalEntry.plugins = { boundaries: plugins.boundaries }
     generalEntry.settings = { "boundaries/elements": [{ type: "package", pattern: ["packages/*", "apps/*"], capture: ["name"] }] }
@@ -1569,7 +1692,7 @@ export function vibestackConfig(options: VibestackConfigOptions): FlatConfig[] {
     rules: { "no-restricted-imports": ["error", { patterns: [...STACK_IMPORT_PATTERNS, { regex: "^react(?:-dom)?(?:/|$)", message: "Domain, contract, driver and shell code does not import React." }] }] },
   })
 
-  if (plugins.react && plugins.reactHooks) {
+  if (plugins.react || plugins.reactHooks) {
     entries.push(...createReactEntries(plugins.react, plugins.reactHooks, untyped))
   }
 
@@ -1612,11 +1735,7 @@ export function vibestackConfig(options: VibestackConfigOptions): FlatConfig[] {
     })
   }
 
-  entries.push({
-    files: [...TS_FILES, ...(vibeParser ? ["**/*.{vibe,vibex}"] : [])],
-    plugins: { machine: createMachinePlugin() },
-    rules: { "machine/proofs": "error", "machine/senders": "error", "machine/casts": "error", "machine/requests": "error" },
-  })
+  entries.push(machineRules([...TS_FILES, ...(vibeParser ? ["**/*.{vibe,vibex}"] : [])], root))
 
   if (own.length) {
     const codePlugin = createCodePlugin(root)

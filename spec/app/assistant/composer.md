@@ -534,9 +534,13 @@ it. A mark holds the message's text once. As the message leaves, Alpha
 keeps its send key beside the slot.
 
 Edits are saved as they are made, so a save is often on its way when the
-owner presses Send. Send stays offered while one is, and is held as soon as
-that save is answered, on the terms above as they then stand: a save in
-flight never turns Send away, and the mark is never written over it.
+owner presses Send. Send stays offered while one is, on the terms above as
+if that save had landed: a save in flight never turns Send away by itself.
+The message is never held while the save is on its way, so the mark is never
+written over it. A Send pressed meanwhile is kept by the screen, not the
+composer, which asks to hold the message once that save is answered; it is
+held only if the terms above then allow it, so a save that comes back as a
+second copy, or with storage failing, leaves the message in the composer.
 
 ```quint
 pure def content(m: Message): bool = m.text or attachments(m) > 0

@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import type { TelegramChat, TelegramMessage } from "@elizaos/plugin-telegram-client";
+import { telegramMediaMaxBytes, type TelegramChat, type TelegramMediaData, type TelegramMessage } from "@elizaos/plugin-telegram-client";
 import { Effect } from "effect";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -329,5 +329,75 @@ describe('Telegram (spec/app/telegram/index.md, "Story: Use my Telegram account 
       host.remove();
       vi.stubGlobal("ResizeObserver", OriginalResizeObserver);
     }
+  });
+
+  // spec/app/telegram/index.md, "Story: Use my Telegram account on my phone"; spec/app/telegram/index.md, "A Telegram photo belongs to the current sign-in and photo version"
+  it("renders inline message photos and document sheets, skips unsupported or oversized media, and drops stale media across sign-out", async () => {
+    const sampleJpeg = "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAYEBAUEBAYFBQUGBgYHCQ4JCQgICRINDQoOFRIWFhUSFBQXGiEcFxgfGRQUHScdHyIjJSUlFhwpLCgkKyEkJST/2wBDAQYGBgkICREJCREkGBQYJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCT/wAARCAAQABADASIAAhEBAxEB/8QAFQABAQAAAAAAAAAAAAAAAAAAAAb/xAAWEAADAAAAAAAAAAAAAAAAAAAAFWL/xAAVAQEBAAAAAAAAAAAAAAAAAAAFBv/EABURAQEAAAAAAAAAAAAAAAAAAAAT/9oADAMBAAIRAxEAPwClTSE0lymkJpKK4Sb/2Q==";
+    const notesBase64 = btoa("Agenda: ship Telegram media");
+    const pdfBase64 = btoa("%PDF-1.7\n%%EOF\n");
+    const heldPhoto = Promise.withResolvers<TelegramMediaData | undefined>();
+    const world = signedInWorld(1_700_000_500_000);
+    world.telegram.chats = [
+      chat("user:2", "Alex", {
+        unread: 1,
+        lastMessage: message(10, "user:2", "", { media: { kind: "photo", id: "501", mime: "image/jpeg", size: 298, width: 800, height: 600 } }),
+      }),
+    ];
+    world.telegram.messages.set("user:2", [
+      message(14, "user:2", "", { media: { kind: "photo", id: "505", mime: "image/jpeg", size: 298, width: 400, height: 300 } }),
+      message(13, "user:2", "", { media: { kind: "document", id: "504", mime: "application/pdf", size: telegramMediaMaxBytes + 1, name: "huge.pdf" } }),
+      message(12, "user:2", "", { media: { kind: "document", id: "503", mime: "application/x-msdownload", size: 2048, name: "setup.exe" } }),
+      message(11, "user:2", "", { media: { kind: "document", id: "502", mime: "text/plain", size: 27, name: "notes.txt" } }),
+      message(10, "user:2", "Sunset", { media: { kind: "photo", id: "501", mime: "image/jpeg", size: 298, width: 800, height: 600 } }),
+      message(9, "user:2", "", { media: { kind: "document", id: "500", mime: "application/pdf", size: 15, name: "report.pdf" } }),
+    ]);
+    world.telegram.media.set("user:2:10@501", { mime: "image/jpeg", base64: sampleJpeg });
+    world.telegram.media.set("user:2:11@502", { mime: "text/plain", base64: notesBase64, name: "notes.txt" });
+    world.telegram.media.set("user:2:9@500", { mime: "application/pdf", base64: pdfBase64, name: "report.pdf" });
+    world.telegram.media.set("user:2:14@505", heldPhoto.promise);
+
+    const { alpha } = await open(world, only("home", "view:Telegram"));
+    await drawn(() => alpha.runtime.runPromise(Effect.flatMap(Shell, (shell) => shell.send({ type: "openView", view: "Telegram" }))));
+    await vi.waitFor(() => expect(shownText()).toContain("Photo"));
+    const card = alpha.runtime.runSync(Effect.map(MessagingBridge, (bridge) => bridge.snapshot().cards.Telegram));
+    expect(card?.rows).toEqual([{ title: "Alex", detail: "Photo" }]);
+
+    await press(/^Alex/);
+    await vi.waitFor(() => {
+      const img = document.querySelector<HTMLImageElement>('img[alt="Photo"]');
+      expect(img?.src).toBe(`data:image/jpeg;base64,${sampleJpeg}`);
+    });
+    expect(shownText()).toContain("Sunset");
+    expect(shownText()).toContain("setup.exe");
+    expect(shownText()).toContain("Unsupported type");
+    expect(shownText()).toContain("huge.pdf");
+    expect(shownText()).toContain("Over 4 MB");
+    expect(world.telegram.mediaReads).not.toContain("user:2:12@503");
+    expect(world.telegram.mediaReads).not.toContain("user:2:13@504");
+
+    await press("Open Photo");
+    await vi.waitFor(() => expect(document.querySelector('[role="dialog"] img[alt="Photo"]')).not.toBeNull());
+    await pressOnTop("Close");
+    await vi.waitFor(() => expect(document.querySelector('[role="dialog"]')).toBeNull());
+
+    await press(/notes\.txt/);
+    await vi.waitFor(() => expect(shownText()).toContain("Agenda: ship Telegram media"));
+    expect(world.telegram.mediaReads).toContain("user:2:11@502");
+    await pressOnTop("Close file");
+    await vi.waitFor(() => expect(document.querySelector('[role="dialog"]')).toBeNull());
+
+    await press(/report\.pdf/);
+    await vi.waitFor(() => expect(shownText()).toContain("Ready to save or open with your device viewer."));
+    expect(button("Save copy")).toBeDefined();
+    await pressOnTop("Close file");
+
+    const desk = alpha.runtime.runSync(TelegramDesk);
+    expect(desk.media.get().get("user:2:14")?.status).toBe("loading");
+    await drawn(() => alpha.runtime.runPromise(desk.signOut()));
+    expect(desk.media.get().size).toBe(0);
+    await drawn(() => heldPhoto.resolve({ mime: "image/jpeg", base64: sampleJpeg }));
+    await later(alpha, 50);
+    expect(desk.media.get().size).toBe(0);
   });
 });

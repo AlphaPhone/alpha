@@ -71,6 +71,7 @@ smaller text, the agent changes it as the owner's own tap in Display would:
 the same choice, kept or applied by the phone the same way, and taken back
 the same way when the phone does not keep it. Legible text, what Alpha asks
 before it acts, what it loads and what it shares stay the owner's alone.
+Display leaves the Legible text switch out of Ask Alpha's screen controls.
 
 ```quint
 pure def chooses(by: Sender): bool = by == Owner
@@ -85,8 +86,9 @@ pure def answers(by: Sender): bool = by == Phone
 
 ### Alpha is light or dark as chosen, and follows the phone when the choice is System
 
-The page starts light, whatever the phone's look, and turns dark only once
-the appearance kept, or the phone under System, says so.
+Before reading its saved appearance, the page starts light. It then draws
+the saved choice, using the phone's look for System. A new choice appears
+right away while Alpha asks the phone to keep it.
 
 ```quint
 pure def shown(s: Preferences): Look =
@@ -194,6 +196,11 @@ pure def sometimesNotSaved(s: Preferences): bool = s.notice == NotSaved and s.ke
 
 ### Text is 75, 100, 115, 130 or 150 percent, applied by the phone, one change or read at a time
 
+Asked for larger or smaller text, the agent asks for the next of the five
+in that direction, and for none past the largest or the smallest; asked
+for a percentage, it asks for the nearest of the five, the smaller of two
+as near.
+
 ```quint
 pure val sizes: List[int] = List(75, 100, 115, 130, 150)
 pure val percentValues = Set(0, 90, 100, 150)
@@ -238,7 +245,11 @@ pure def sizeReported(s: Preferences, sizeAsk: int, percent: int, by: Sender): P
 ### The size shown is the one the phone says it applied; when it cannot say, Alpha says so and reads the size again
 
 After a change the phone did not confirm, Alpha no longer knows the size on
-screen, so it reads it.
+screen, so it says so and reads it. When the phone says it has no text
+size, Alpha shows the size as unavailable and says so, and does not read
+it again.
+Ask Alpha reports the requested size as applied only when the phone
+confirms that size or the subsequent read finds it.
 
 ```quint
 pure def canSizeApplied(s: Preferences, sizeAsk: int, result: SizeOutcome, percent: int, at: int, by: Sender): bool =
@@ -268,7 +279,11 @@ pure def leadsToASizeAskingEnds(s: Preferences, later: Preferences): bool = T::b
 pure val fair_giveUpOnSize = "weak"
 ```
 
-### The size is one of the five, or unavailable, and is unavailable while the phone is being asked
+### The size is one of the five, or unavailable, and is unavailable while a read is pending
+
+While the phone is asked to read the size, the size is unavailable. While
+it is asked to change it, the size it last applied or reported still
+shows until it answers.
 
 ```quint
 pure def alwaysTheSizeIsOneOfTheFiveOrUnavailable(s: Preferences): bool =
@@ -328,7 +343,7 @@ pure def governed(act: Act): bool =
   act == WebAction or act == CameraAction or act == PhotosAction or act == FilesAction or act == TexterNumberRead or act == TextDraft
 ```
 
-### The device preferences are read when Alpha starts, when Settings opens, when Alpha comes back while Settings shows, and after a change the phone did not answer in time, with ten seconds to answer, never while a change or a recovery is in flight
+### The device preferences are read when Alpha starts, when Settings opens, when Alpha comes back while Settings shows, after a change the phone did not answer in time and when that recovery ends, with ten seconds to answer, never while a change or a recovery is in flight
 
 They hold Ask before Alpha acts, Load images in Inbox, and what Alpha may
 share or change without asking. On a phone updated from the previous
@@ -337,7 +352,8 @@ document, once, while it has none of Alpha's: the choices made there stay,
 and a choice it lacks starts as on a new phone. Alpha never writes the
 previous document. A change the phone did not answer in time may still
 have been kept, so the phone reads them again once it has finished with
-that change, and Settings shows what it kept.
+that change, and Settings shows what it kept. When a recovery ends,
+answered or given up, the phone reads them again as well.
 
 ```quint
 pure def readAgain(at: int, s: Preferences): Changed =
@@ -656,7 +672,10 @@ pure def start(s: Preferences, at: int, kept: Theme, keptLegible: bool, readable
   { state: read.state, out: sized.out.concat(read.out) }
 ```
 
-### The appearance kept changes only when the phone kept the owner's choice, or when Alpha starts with what it kept
+### The appearance kept changes only when the phone saves the requested choice, or when Alpha starts with what it kept
+
+A choice the agent made because the owner asked it to is the owner's
+choice here.
 
 ```quint
 pure def stepTheKeptAppearanceIsTheOwners(before: Preferences, via: str, after: Preferences): bool =

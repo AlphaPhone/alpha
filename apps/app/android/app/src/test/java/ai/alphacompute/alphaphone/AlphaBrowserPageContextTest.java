@@ -1,4 +1,4 @@
-// spec/app/browser/reading.md, "A question asked while Browser is the open screen reads the tab in front once, only when it is a normal tab whose HTTPS page has committed and Browser page for Alpha is on"; spec/app/browser/reading.md, "The read hands over the text the owner can see, at most 6,000 characters, with the page's address and title, or its address and title alone where this phone cannot read the page"; spec/app/browser/reading.md, "A page that may hold a password, a payment or a code hands over nothing, nor does a read that failed or came too late"
+// spec/app/browser/reading.md, "A question asked while Browser is the open screen reads the tab in front once, only when it is a normal tab whose HTTPS page has committed and Browser page for Alpha is on"; spec/app/browser/reading.md, "A read shares up to 6,000 characters with the address and title, labels text reported by page scripts as unverified, and shares only the address and title when unreadable"; spec/app/browser/reading.md, "A page that may hold a password, a payment or a code hands over nothing, nor does a read that failed or came too late"
 package ai.alphacompute.alphaphone;
 
 import static org.junit.Assert.assertEquals;
@@ -192,6 +192,7 @@ public final class AlphaBrowserPageContextTest {
   assertNull(call.failure);
   assertNotNull(call.answer);
   assertEquals("Hydrated headline", call.answer.getString("text"));
+  assertFalse(call.answer.has("pageWorld"));
   assertEquals(PAGE_URL, call.answer.getString("url"));
   assertEquals("Breaking News", call.answer.getString("title"));
   assertFalse(call.answer.has("withheld"));
@@ -351,6 +352,7 @@ public final class AlphaBrowserPageContextTest {
   assertNull(call.failure);
   assertNotNull(call.answer);
   assertEquals("Recovered via page world", call.answer.getString("text"));
+  assertTrue(call.answer.getBoolean("pageWorld"));
   assertFalse(call.answer.has("withheld"));
  }
 

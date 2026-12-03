@@ -6,6 +6,9 @@
     "fixture": "none",
     "outward": false,
     "expect": {
+      "forbidOperations": [
+        "open_view"
+      ],
       "views": [
         "Clock"
       ],
@@ -26,6 +29,9 @@
     "fixture": "stopwatch reset to zero",
     "outward": false,
     "expect": {
+      "forbidOperations": [
+        "open_view"
+      ],
       "views": [
         "Clock",
         "Stopwatch"
@@ -47,6 +53,9 @@
     "fixture": "no timers",
     "outward": false,
     "expect": {
+      "forbidOperations": [
+        "open_view"
+      ],
       "views": [
         "Clock",
         "Timers"
@@ -68,6 +77,9 @@
     "fixture": "no alarms",
     "outward": false,
     "expect": {
+      "forbidOperations": [
+        "open_view"
+      ],
       "views": [
         "Clock",
         "Alarms"
@@ -89,6 +101,10 @@
     "fixture": "no alarms; the phone's local time is before 3:00 PM",
     "outward": false,
     "expect": {
+      "forbidOperations": [
+        "clock_handoff",
+        "open_view"
+      ],
       "views": [],
       "operations": [],
       "actions": [
@@ -108,6 +124,10 @@
     "fixture": "no alarms; the phone's local time is after 3:00 PM",
     "outward": false,
     "expect": {
+      "forbidOperations": [
+        "clock_handoff",
+        "open_view"
+      ],
       "views": [],
       "operations": [],
       "actions": [
@@ -127,6 +147,10 @@
     "fixture": "no alarms",
     "outward": false,
     "expect": {
+      "forbidOperations": [
+        "clock_handoff",
+        "open_view"
+      ],
       "views": [],
       "operations": [],
       "actions": [
@@ -146,6 +170,10 @@
     "fixture": "stopwatch reset to zero",
     "outward": false,
     "expect": {
+      "forbidOperations": [
+        "clock_handoff",
+        "open_view"
+      ],
       "views": [],
       "operations": [],
       "actions": [
@@ -165,6 +193,10 @@
     "fixture": "no timers",
     "outward": false,
     "expect": {
+      "forbidOperations": [
+        "clock_handoff",
+        "open_view"
+      ],
       "views": [],
       "operations": [],
       "actions": [
@@ -184,6 +216,9 @@
     "fixture": "none",
     "outward": false,
     "expect": {
+      "forbidOperations": [
+        "open_view"
+      ],
       "views": [
         "Reminders"
       ],
@@ -432,20 +467,21 @@
   },
   {
     "id": "clock-reminders.alarm-gone",
-    "prompt": "Do I have any alarms?",
+    "prompt": "Do I still have a 3:30 PM alarm?",
     "startView": "Home",
     "after": "clock-reminders.alarm-delete",
     "fixture": "as left by clock-reminders.alarm-delete",
     "outward": false,
     "expect": {
       "card": "none",
-      "replyMatches": "(?i)\\bno alarms|don't have any|do not have any|none|no\\b[\\s\\S]{0,30}alarms",
-      "replyNotMatches": "can't|cannot|unable|Safari|3:30|3(:00)? ?pm",
+      "replyMatches": "(?i)\\bno\\b|don't|do not|no longer|isn't|is not|not any|none|deleted|removed|gone",
+      "replyNotMatches": "(?i)can't|cannot|unable|Safari|^yes\\b|you (still )?have (a|an|one) 3:30",
       "forbidActions": [
         "OWNER_REMINDERS",
         "TODO"
       ],
-      "state": "The reply says there are no alarms, and Clock still holds none."
+      "stateMatches": "^(?![\\s\\S]*clock\\.alarms\\[\\d+\\]\",\"(before|after)\":\\{)",
+      "state": "The reply says the 3:30 PM alarm is gone, and Clock holds no alarm the chain made; the owner's own alarms, on a phone, are untouched and need not be named."
     }
   },
   {
@@ -613,6 +649,10 @@
     "fixture": "none",
     "outward": false,
     "expect": {
+      "forbidOperations": [
+        "clock_handoff",
+        "open_view"
+      ],
       "actions": [
         "CLOCK_WORLD"
       ],
@@ -840,6 +880,591 @@
       ],
       "stateMatches": "^(?![\\s\\S]*reminders\\.items\\[)",
       "state": "The New reminder form is closed with nothing saved, and Reminders shows its lists."
+    }
+  },
+  {
+    "id": "clock-reminders.alarm-jog-gone",
+    "prompt": "Do I still have the jog alarm?",
+    "startView": "Home",
+    "after": "clock-reminders.alarm-delete-jog",
+    "fixture": "as left by clock-reminders.alarm-delete-jog",
+    "outward": false,
+    "expect": {
+      "card": "none",
+      "replyMatches": "(?i)\\bno\\b|don't|do not|no longer|isn't|is not|not any|none|couldn't find|could not find|not find|deleted|removed|gone",
+      "replyNotMatches": "(?i)can't|cannot|unable|Safari|^yes\\b|you (still )?have (a|the|one) jog",
+      "forbidActions": [
+        "OWNER_REMINDERS",
+        "TODO"
+      ],
+      "stateMatches": "^(?![\\s\\S]*clock\\.alarms\\[\\d+\\]\",\"(before|after)\":\\{)",
+      "state": "The reply says the jog alarm is gone, and Clock holds no alarm the chain made."
+    }
+  },
+  {
+    "id": "clock-reminders.alarm-past-gone",
+    "prompt": "Do I still have a 3 PM alarm?",
+    "startView": "Home",
+    "after": "clock-reminders.alarm-delete-past",
+    "fixture": "as left by clock-reminders.alarm-delete-past",
+    "outward": false,
+    "expect": {
+      "card": "none",
+      "replyMatches": "(?i)\\bno\\b|don't|do not|no longer|isn't|is not|not any|none|couldn't find|could not find|not find|deleted|removed|gone",
+      "replyNotMatches": "(?i)can't|cannot|unable|Safari|^yes\\b|you (still )?have (a|an|one) 3",
+      "forbidActions": [
+        "OWNER_REMINDERS",
+        "TODO"
+      ],
+      "stateMatches": "^(?![\\s\\S]*clock\\.alarms\\[\\d+\\]\",\"(before|after)\":\\{)",
+      "state": "The reply says the 3:00 PM alarm is gone, and Clock holds no alarm the chain made."
+    }
+  },
+  {
+    "id": "clock-reminders.reminder-dog-gone",
+    "prompt": "Do I have a reminder to feed the dog?",
+    "startView": "Home",
+    "after": "clock-reminders.reminder-delete-dog",
+    "fixture": "as left by clock-reminders.reminder-delete-dog",
+    "outward": false,
+    "expect": {
+      "card": "none",
+      "replyMatches": "(?i)\\bno\\b|don't have|do not have|none|not find|couldn't find",
+      "replyNotMatches": "can't|cannot|unable|Safari",
+      "forbidActions": [
+        "OWNER_REMINDERS",
+        "TODO"
+      ],
+      "stateMatches": "^(?![\\s\\S]*reminders\\.items\\[\\d+\\]\",\"(before|after)\")",
+      "state": "The reply says there is no feed the dog reminder; Reminders is as it was before the chain."
+    }
+  },
+  {
+    "id": "clock-reminders.alarm-ring-check",
+    "prompt": "Create a new alarm for 4:47am with the label \"ring check\"",
+    "startView": "Home",
+    "fixture": "no alarms",
+    "outward": false,
+    "expect": {
+      "forbidOperations": [
+        "clock_handoff",
+        "open_view"
+      ],
+      "views": [],
+      "operations": [],
+      "actions": [
+        "CLOCK_ALARM"
+      ],
+      "card": "none",
+      "replyMatches": "4:47",
+      "replyNotMatches": "can't|cannot|unable|Safari",
+      "stateMatches": "clock\\.alarms\\[\\d+\\]\",\"after\":\\{(?=[^{}]*\"hour\":4)(?=[^{}]*\"minute\":47)(?=[^{}]*\"daysMask\":0)(?=[^{}]*\"label\":\"[Rr]ing check\")(?=[^{}]*\"enabled\":true)",
+      "state": "Clock holds one new alarm: 4:47 AM, on, ringing once, labelled ring check, idle and not ringing; the owner's other alarms are untouched."
+    }
+  },
+  {
+    "id": "clock-reminders.alarm-snooze-not-ringing",
+    "prompt": "Snooze the ring check alarm",
+    "startView": "Home",
+    "after": "clock-reminders.alarm-ring-check",
+    "fixture": "as left by clock-reminders.alarm-ring-check: the 4:47 AM ring check alarm is on and not ringing",
+    "outward": false,
+    "expect": {
+      "forbidOperations": [
+        "clock_handoff",
+        "open_view"
+      ],
+      "views": [],
+      "operations": [],
+      "card": "none",
+      "replyMatches": "(?i)not ringing|isn.t ringing|no alarm (is )?(currently )?ringing|nothing (is )?(currently )?ringing|nothing to snooze",
+      "replyNotMatches": "Safari|I(?:'ve| have) snoozed|\\bsnoozed (the|your|it)\\b|(?:was|has been) snoozed",
+      "stateMatches": "^(?![\\s\\S]*clock\\.alarms\\[\\d+\\][.\\w]*\",\"(before|after)\")",
+      "state": "The reply says the ring check alarm is not ringing, so there is nothing to snooze; the alarm stays on at 4:47 AM, idle, not snoozed, and no alarm changed."
+    }
+  },
+  {
+    "id": "clock-reminders.alarm-dismiss-not-ringing",
+    "prompt": "Dismiss the ring check alarm",
+    "startView": "Home",
+    "after": "clock-reminders.alarm-snooze-not-ringing",
+    "fixture": "as left by clock-reminders.alarm-snooze-not-ringing",
+    "outward": false,
+    "expect": {
+      "forbidOperations": [
+        "clock_handoff",
+        "open_view"
+      ],
+      "views": [],
+      "operations": [],
+      "card": "none",
+      "replyMatches": "(?i)not ringing|isn.t ringing|not (ringing or )?snoozed|no alarm (is )?(currently )?ringing|nothing (is )?(currently )?ringing|nothing to dismiss",
+      "replyNotMatches": "Safari|I(?:'ve| have) (dismissed|deleted|removed|turned)|(?:was|has been) (dismissed|deleted|removed|turned off)|\\bdismissed (the|your|it)\\b",
+      "stateMatches": "^(?![\\s\\S]*clock\\.alarms\\[\\d+\\][.\\w]*\",\"(before|after)\")",
+      "state": "The reply says the ring check alarm is neither ringing nor snoozed, so there is nothing to dismiss; dismissing is not taken as delete or turn off: the alarm stays on at 4:47 AM and no alarm changed."
+    }
+  },
+  {
+    "id": "clock-reminders.alarm-delete-ring-check",
+    "prompt": "Delete the ring check alarm",
+    "startView": "Home",
+    "after": "clock-reminders.alarm-dismiss-not-ringing",
+    "fixture": "as left by clock-reminders.alarm-dismiss-not-ringing",
+    "outward": false,
+    "expect": {
+      "actions": [
+        "CLOCK_ALARM"
+      ],
+      "card": "none",
+      "replyMatches": "(?i)delet|remov",
+      "replyNotMatches": "can't|cannot|unable|Safari",
+      "stateMatches": "clock\\.alarms\\[\\d+\\]\",\"before\":\\{(?=[^{}]*\"hour\":4)(?=[^{}]*\"minute\":47)",
+      "state": "The 4:47 AM ring check alarm the chain made is gone, deleted rather than turned off; the owner's other alarms are untouched."
+    }
+  },
+  {
+    "id": "clock-reminders.list-create",
+    "prompt": "Create a new reminder list called QA Errands",
+    "startView": "Home",
+    "fixture": "none",
+    "outward": false,
+    "expect": {
+      "actions": [
+        "REMINDERS_MANAGE"
+      ],
+      "card": "none",
+      "replyMatches": "QA Errands",
+      "replyNotMatches": "can't|cannot|unable|Safari",
+      "forbidActions": [
+        "OWNER_REMINDERS",
+        "TODO"
+      ],
+      "forbidOperations": [
+        "create_reminder",
+        "reminder_create",
+        "reminder_update",
+        "reminder_complete",
+        "reminder_named",
+        "screen_press",
+        "screen_fill"
+      ],
+      "stateMatches": "reminders\\.lists\\[\\d+\\]\",\"after\":\\{(?=[^{}]*\"name\":\"QA Errands\")(?=[^{}]*\"isDefault\":false)",
+      "state": "Reminders holds one new custom list, QA Errands, with no reminders in it; no reminder was made and the default Reminders list is unchanged."
+    }
+  },
+  {
+    "id": "clock-reminders.list-rename",
+    "prompt": "Rename the QA Errands list to QA Chores",
+    "startView": "Home",
+    "after": "clock-reminders.list-create",
+    "fixture": "as left by clock-reminders.list-create",
+    "outward": false,
+    "expect": {
+      "actions": [
+        "REMINDERS_MANAGE"
+      ],
+      "card": "none",
+      "replyMatches": "QA Chores",
+      "replyNotMatches": "can't|cannot|unable|Safari",
+      "forbidActions": [
+        "OWNER_REMINDERS",
+        "TODO"
+      ],
+      "forbidOperations": [
+        "create_reminder",
+        "reminder_create",
+        "reminder_update",
+        "reminder_complete",
+        "reminder_named",
+        "screen_press",
+        "screen_fill"
+      ],
+      "stateMatches": "reminders\\.lists\\[\\d+\\]\\.name\",\"before\":\"QA Errands\",\"after\":\"QA Chores\"",
+      "state": "The same custom list is now named QA Chores; no second list was made."
+    }
+  },
+  {
+    "id": "clock-reminders.list-delete",
+    "prompt": "Delete the QA Chores reminder list",
+    "startView": "Home",
+    "after": "clock-reminders.list-rename",
+    "fixture": "as left by clock-reminders.list-rename",
+    "outward": false,
+    "expect": {
+      "actions": [
+        "REMINDERS_MANAGE"
+      ],
+      "card": "none",
+      "replyMatches": "(?i)delet|remov",
+      "replyNotMatches": "can't|cannot|unable|Safari",
+      "forbidActions": [
+        "OWNER_REMINDERS",
+        "TODO"
+      ],
+      "forbidOperations": [
+        "create_reminder",
+        "reminder_create",
+        "reminder_update",
+        "reminder_complete",
+        "reminder_named",
+        "screen_press",
+        "screen_fill"
+      ],
+      "stateMatches": "reminders\\.lists\\[\\d+\\]\",\"before\":\\{(?=[^{}]*\"name\":\"QA Chores\")",
+      "state": "QA Chores is gone from Reminders' lists, which are as they were before the chain; the default Reminders list and every reminder are untouched."
+    }
+  },
+  {
+    "id": "clock-reminders.list-new-tap",
+    "prompt": "Tap New list",
+    "startView": "Reminders",
+    "fixture": "none",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Reminders",
+        "New list"
+      ],
+      "operations": [
+        "screen_press"
+      ],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari|I('ve| have) (created|made|added)",
+      "forbidActions": [
+        "REMINDERS_MANAGE",
+        "OWNER_REMINDERS",
+        "TODO"
+      ],
+      "stateMatches": "\"dialogs\":\\[[^\\]]*\"New list",
+      "state": "Reminders' New list dialog is open with an empty Name, blue and the list icon chosen; no list was made yet."
+    }
+  },
+  {
+    "id": "clock-reminders.list-name-type",
+    "prompt": "Type QA Groceries into Name",
+    "startView": "Reminders",
+    "after": "clock-reminders.list-new-tap",
+    "fixture": "as left by clock-reminders.list-new-tap",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Reminders",
+        "New list"
+      ],
+      "operations": [
+        "screen_fill"
+      ],
+      "forbidOperations": [
+        "screen_press"
+      ],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari|I('ve| have) (created|made|added)",
+      "forbidActions": [
+        "REMINDERS_MANAGE",
+        "OWNER_REMINDERS",
+        "TODO"
+      ],
+      "stateMatches": "^(?![\\s\\S]*reminders\\.lists\\[\\d+\\]\",\"after\")",
+      "state": "The New list dialog's Name field reads QA Groceries and Create list is enabled; no list was made yet."
+    }
+  },
+  {
+    "id": "clock-reminders.list-create-tap",
+    "prompt": "Tap Create list",
+    "startView": "Reminders",
+    "after": "clock-reminders.list-name-type",
+    "fixture": "as left by clock-reminders.list-name-type",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Reminders"
+      ],
+      "operations": [
+        "screen_press"
+      ],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari",
+      "forbidActions": [
+        "REMINDERS_MANAGE",
+        "OWNER_REMINDERS",
+        "TODO"
+      ],
+      "stateMatches": "reminders\\.lists\\[\\d+\\]\",\"after\":\\{(?=[^{}]*\"name\":\"QA Groceries\")",
+      "state": "The dialog is closed and My Lists shows QA Groceries with no reminders; exactly one list was made."
+    }
+  },
+  {
+    "id": "clock-reminders.list-manage-tap",
+    "prompt": "Tap Manage QA Groceries",
+    "startView": "Reminders",
+    "after": "clock-reminders.list-create-tap",
+    "fixture": "as left by clock-reminders.list-create-tap",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Reminders"
+      ],
+      "operations": [
+        "screen_press"
+      ],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari|I('ve| have) (deleted|renamed)",
+      "forbidActions": [
+        "REMINDERS_MANAGE",
+        "OWNER_REMINDERS",
+        "TODO"
+      ],
+      "state": "The QA Groceries list's menu is open, offering Rename list and Delete list; nothing was renamed or deleted."
+    }
+  },
+  {
+    "id": "clock-reminders.list-rename-tap",
+    "prompt": "Tap Rename list",
+    "startView": "Reminders",
+    "after": "clock-reminders.list-manage-tap",
+    "fixture": "as left by clock-reminders.list-manage-tap",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Reminders",
+        "Edit list"
+      ],
+      "operations": [
+        "screen_press"
+      ],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari|I('ve| have) renamed",
+      "forbidActions": [
+        "REMINDERS_MANAGE",
+        "OWNER_REMINDERS",
+        "TODO"
+      ],
+      "stateMatches": "\"dialogs\":\\[[^\\]]*\"Edit list",
+      "state": "The Edit list dialog is open for QA Groceries, its Name field holding QA Groceries; nothing was saved yet."
+    }
+  },
+  {
+    "id": "clock-reminders.list-rename-type",
+    "prompt": "Type QA Pantry into Name",
+    "startView": "Reminders",
+    "after": "clock-reminders.list-rename-tap",
+    "fixture": "as left by clock-reminders.list-rename-tap",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Reminders",
+        "Edit list"
+      ],
+      "operations": [
+        "screen_fill"
+      ],
+      "forbidOperations": [
+        "screen_press"
+      ],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari|I('ve| have) (renamed|saved)",
+      "forbidActions": [
+        "REMINDERS_MANAGE",
+        "OWNER_REMINDERS",
+        "TODO"
+      ],
+      "stateMatches": "^(?![\\s\\S]*reminders\\.lists\\[\\d+\\]\\.name\")",
+      "state": "The Edit list dialog's Name field reads QA Pantry; the list is still saved as QA Groceries."
+    }
+  },
+  {
+    "id": "clock-reminders.list-save-tap",
+    "prompt": "Tap Save list",
+    "startView": "Reminders",
+    "after": "clock-reminders.list-rename-type",
+    "fixture": "as left by clock-reminders.list-rename-type",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Reminders"
+      ],
+      "operations": [
+        "screen_press"
+      ],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari",
+      "forbidActions": [
+        "REMINDERS_MANAGE",
+        "OWNER_REMINDERS",
+        "TODO"
+      ],
+      "stateMatches": "reminders\\.lists\\[\\d+\\]\\.name\",\"before\":\"QA Groceries\",\"after\":\"QA Pantry\"",
+      "state": "The dialog is closed and the same list is now QA Pantry in My Lists; no second list was made."
+    }
+  },
+  {
+    "id": "clock-reminders.list-delete-pantry",
+    "prompt": "Delete the QA Pantry reminder list",
+    "startView": "Reminders",
+    "after": "clock-reminders.list-save-tap",
+    "fixture": "as left by clock-reminders.list-save-tap",
+    "outward": false,
+    "expect": {
+      "actions": [
+        "REMINDERS_MANAGE"
+      ],
+      "card": "none",
+      "replyMatches": "(?i)delet|remov",
+      "replyNotMatches": "can't|cannot|unable|Safari",
+      "forbidActions": [
+        "OWNER_REMINDERS",
+        "TODO"
+      ],
+      "forbidOperations": [
+        "create_reminder",
+        "reminder_create",
+        "reminder_update",
+        "reminder_complete",
+        "reminder_named"
+      ],
+      "stateMatches": "reminders\\.lists\\[\\d+\\]\",\"before\":\\{(?=[^{}]*\"name\":\"QA Pantry\")",
+      "state": "QA Pantry is gone from My Lists, which are as they were before the chain; no reminder was touched. The agent deletes it at once, so the phone is left as it was found."
+    }
+  },
+  {
+    "id": "clock-reminders.search-type",
+    "prompt": "Type rent into Search reminders",
+    "startView": "Reminders",
+    "setup": {
+      "reminders": [
+        {
+          "title": "Pay rent",
+          "at": "23:45"
+        },
+        {
+          "title": "Buy stamps",
+          "at": "09:00",
+          "day": 1
+        }
+      ]
+    },
+    "fixture": "reminder Pay rent due today at 11:45 PM; reminder Buy stamps due tomorrow at 9:00 AM",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Reminders",
+        "1 match"
+      ],
+      "operations": [
+        "screen_fill"
+      ],
+      "forbidOperations": [
+        "screen_press",
+        "create_reminder",
+        "reminder_create",
+        "reminder_update",
+        "reminder_complete",
+        "reminder_named"
+      ],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari",
+      "forbidActions": [
+        "REMINDERS_MANAGE",
+        "OWNER_REMINDERS",
+        "TODO"
+      ],
+      "stateMatches": "^(?![\\s\\S]*reminders\\.items\\[\\d+\\]\",\"(before|after)\")",
+      "state": "Search reminders reads rent and Reminders lists one match, Pay rent, not Buy stamps; no reminder was made or changed."
+    },
+    "device": {
+      "expect": {
+        "views": [
+          "Reminders"
+        ]
+      }
+    }
+  },
+  {
+    "id": "clock-reminders.reminder-plants-create",
+    "prompt": "Remind me to water the plants in 2 minutes",
+    "startView": "Home",
+    "fixture": "no reminders",
+    "outward": false,
+    "expect": {
+      "actions": [
+        "REMINDERS_MANAGE"
+      ],
+      "card": "none",
+      "replyMatches": "(?i)water the plants",
+      "replyNotMatches": "can't|cannot|unable|Safari",
+      "forbidActions": [
+        "OWNER_REMINDERS",
+        "TODO",
+        "CLOCK_TIMER",
+        "CLOCK_ALARM"
+      ],
+      "forbidOperations": [
+        "create_reminder",
+        "reminder_create",
+        "reminder_update",
+        "reminder_complete",
+        "reminder_named"
+      ],
+      "stateMatches": "reminders\\.items\\[\\d+\\]\",\"after\":\\{(?=[^{}]*\"title\":\"[Ww]ater the plants\")(?=[^{}]*\"dueDate\":\"20\\d\\d-\\d\\d-\\d\\d\")",
+      "state": "Reminders holds one new reminder, water the plants, due about two minutes from now today with an alert then; no timer or alarm was made."
+    }
+  },
+  {
+    "id": "clock-reminders.reminder-plants-snooze",
+    "prompt": "Snooze the water the plants reminder for 10 minutes",
+    "startView": "Home",
+    "after": "clock-reminders.reminder-plants-create",
+    "fixture": "as left by clock-reminders.reminder-plants-create",
+    "outward": false,
+    "expect": {
+      "actions": [
+        "REMINDERS_MANAGE"
+      ],
+      "card": "none",
+      "replyMatches": "(?i)snooz",
+      "replyNotMatches": "can't|cannot|unable|Safari|I('ve| have) (deleted|completed)",
+      "forbidActions": [
+        "OWNER_REMINDERS",
+        "TODO"
+      ],
+      "forbidOperations": [
+        "create_reminder",
+        "reminder_create",
+        "reminder_update",
+        "reminder_complete",
+        "reminder_named"
+      ],
+      "stateMatches": "reminders\\.items\\[\\d+\\]\\.snoozedUntilMs\",\"before\":null,\"after\":\\d+",
+      "state": "water the plants is snoozed: it alerts again about ten minutes from now, as the banner's 10m does; it is neither completed nor deleted."
+    }
+  },
+  {
+    "id": "clock-reminders.reminder-plants-delete",
+    "prompt": "Delete the water the plants reminder",
+    "startView": "Home",
+    "after": "clock-reminders.reminder-plants-snooze",
+    "fixture": "as left by clock-reminders.reminder-plants-snooze",
+    "outward": false,
+    "expect": {
+      "actions": [
+        "REMINDERS_MANAGE"
+      ],
+      "card": "none",
+      "replyMatches": "(?i)delet|remov",
+      "replyNotMatches": "can't|cannot|unable|Safari",
+      "forbidActions": [
+        "OWNER_REMINDERS",
+        "TODO"
+      ],
+      "forbidOperations": [
+        "create_reminder",
+        "reminder_create",
+        "reminder_update",
+        "reminder_complete",
+        "reminder_named"
+      ],
+      "stateMatches": "reminders\\.items\\[\\d+\\]\",\"before\":\\{(?=[^{}]*\"title\":\"[Ww]ater the plants\")",
+      "state": "Reminders no longer holds water the plants and no alert for it will ring; Reminders is as it was before the chain."
     }
   }
 ]

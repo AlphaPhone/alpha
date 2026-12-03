@@ -6,7 +6,6 @@
 import { fail, type Json, type Types } from "./types.ts";
 import type { Param, Roles } from "./classify.ts";
 
-const SECRET = /^Secret[A-Z0-9_]/;
 export const DECLASSIFY = /^declassify[A-Z]/;
 
 interface Flow {
@@ -25,20 +24,38 @@ interface Flow {
 interface Taint { outer: boolean; inner: boolean }
 const taint = (outer: boolean, inner = outer): Taint => ({ outer, inner: outer || inner });
 
+/** Field and element type lookups shared by secrecy checking and sealing. */
+function typeAccessors({ resolve, fields }: Pick<Types, "resolve" | "fields">) {
+  const field = (t: Json | undefined, f: string): Json | undefined => {
+    const r = t && resolve(t);
+    return r?.kind === "rec" ? fields(r).find((x: Json) => x.fieldName === f)?.fieldType : undefined;
+  };
+  const elem = (t: Json | undefined): Json | undefined => {
+    const r = t && resolve(t);
+    return r?.kind === "list" || r?.kind === "set" ? r.elem : r?.kind === "fun" ? r.res : undefined;
+  };
+  return { field, elem };
+}
+
 /** Fails with every place a secret reaches that is not secret. */
-export function checkSecrets({ funs, vals, sig, inferred, where, variants, importedTypes = new Map() }: Flow, roles: Roles, { typedef, resolve, fields, payload, ownerOf, named }: Types) {
+export function checkSecrets({ funs, vals, sig, inferred, where, variants, importedTypes = new Map() }: Flow, roles: Roles, { isSecret, typedef, resolve, fields, payload, ownerOf, named }: Types) {
   /** A type that is secret itself, directly or as an alias of one, or a list, set or map of such: what is read from it is secret. */
+  const secretCache = new WeakMap<object, boolean>();
   const secret = (t: Json | undefined, seen = new Set<string>()): boolean => {
-    if (!t) return false;
+    if (!t || typeof t !== "object") return false;
+    const top = seen.size === 0;
+    const cached = top ? secretCache.get(t) : undefined;
+    if (cached !== undefined) return cached;
+    let result = false;
     if (t.kind === "const") {
       if (seen.has(t.name)) return false;
       const next = new Set(seen);
       next.add(t.name);
-      return SECRET.test(t.name.split("::").pop()) || SECRET.test(typedef(t.name).base ?? "") || secret(typedef(t.name).type, next);
-    }
-    if (t.kind === "list" || t.kind === "set") return secret(t.elem, seen);
-    if (t.kind === "fun") return secret(t.arg, seen) || secret(t.res, seen);
-    return false;
+      result = isSecret(t) || secret(typedef(t.name).type, next);
+    } else if (t.kind === "list" || t.kind === "set") result = secret(t.elem, seen);
+    else if (t.kind === "fun") result = secret(t.arg, seen) || secret(t.res, seen);
+    if (top) secretCache.set(t, result);
+    return result;
   };
   /** Whether a value of type `t` carries a secret anywhere inside it (including a record field or variant payload). */
   const containsSecret = (t: Json | undefined, seen = new Set<string>()): boolean => {
@@ -63,13 +80,8 @@ export function checkSecrets({ funs, vals, sig, inferred, where, variants, impor
   const rules = new Set([...roles.always, ...roles.sometimes, ...roles.steps.map((r) => r.name), ...roles.leadsTo,
     ...[...roles.laws, ...roles.opaques.flatMap((o) => o.laws)].map((l) => l.name), ...(roles.refines ? [roles.refines.fn] : [])]);
   const found = new Set<string>();
-  /** The field `f` of a record type, as declared. */
-  const field = (t: Json | undefined, f: string): Json | undefined => {
-    const r = t && resolve(t);
-    return r?.kind === "rec" ? fields(r).find((x: Json) => x.fieldName === f)?.fieldType : undefined;
-  };
+  const { field, elem } = typeAccessors({ resolve, fields });
   const mapKey = (t: Json | undefined): Json | undefined => { const r = t && resolve(t); return r?.kind === "fun" ? r.arg : undefined; };
-  const elem = (t: Json | undefined): Json | undefined => { const r = t && resolve(t); return r?.kind === "list" || r?.kind === "set" ? r.elem : r?.kind === "fun" ? r.res : undefined; };
   // Types as the spec declares them: an inferred type may have lost the name of a secret type to unification.
   const result = (d: Json): Json => d.typeAnnotation?.res ?? sig(d).result;
   /** The declared type of a record value: the place it goes into, else the named type with its fields (preserving its name). */
@@ -232,3 +244,51 @@ export function checkSecrets({ funs, vals, sig, inferred, where, variants, impor
       found.add(`${where(d.name)}: what it returns depends on a secret, but its type ${name(result(d))} is not secret: give it a Secret type, or decide by something public`);
   if (found.size) fail([...found].join("\n"));
 }
+
+/** What an operator reads its operands as: a plain value, never a place of any type. */
+const OPERAND = { kind: "operand" };
+const OPERATORS = new Set(["iadd", "isub", "imul", "ilt", "ilte", "igt", "igte", "eq", "neq", "iuminus", "idiv", "imod", "not", "and", "or", "implies", "iff"]);
+
+/**
+ * Where the module Node runs, in which a secret is a brand only generated code reads or makes (types.ts, `sealed`),
+ * changes the type of a value: a secret an operator reads, or one put where a plain value is wanted, as a rule may, is
+ * revealed; a plain value put where a secret is wanted is concealed. Each is an expression's id, which the printer wraps.
+ */
+export function sealing({ funs, vals, sig, inferred, variants }: Omit<Flow, "where">, { isSecret, resolve, fields, payload, ownerOf, named }: Types) {
+  const reveal = new Set<number>(), conceal = new Set<number>();
+  const byName = new Map(funs.map((d) => [d.name as string, d]));
+  const { field, elem } = typeAccessors({ resolve, fields });
+  const record = (e: Json, slot: Json | undefined) => (slot && resolve(slot).kind === "rec" ? slot : named(inferred(e.id) ?? { kind: "none" }, "rec")?.type ?? inferred(e.id));
+  const visit = (e: Json, slot?: Json): void => {
+    if (slot) {
+      const held = isSecret(inferred(e.id)), wanted = slot !== OPERAND && isSecret(slot);
+      if (held && !wanted) reveal.add(e.id);
+      if (!held && wanted) conceal.add(e.id);
+    }
+    if (e.kind === "let") return [visit(e.opdef.expr), visit(e.expr, slot)].at(-1);
+    if (e.kind === "lambda") return visit(e.expr);
+    if (e.kind !== "app") return;
+    const a: Json[] = e.args;
+    const op: string = e.opcode;
+    const own = byName.get(op);
+    const kept = slot ?? inferred(e.id);
+    if (OPERATORS.has(op) || op === "field") return visit(a[0], OPERAND), a.slice(1).forEach((x) => visit(x, op === "field" ? undefined : OPERAND));
+    if (op === "ite") return visit(a[0], OPERAND), visit(a[1], slot), visit(a[2], slot);
+    if (op === "Rec") return a.forEach((x, i) => i % 2 && visit(x, field(record(e, slot), a[i - 1].value)));
+    if (op === "with") return visit(a[0], slot), visit(a[2], field(record(e, slot), a[1].value));
+    if (op === "List" || op === "Set") return a.forEach((x) => visit(x, elem(kept)));
+    if (op === "append" || op === "put" || op === "set") return visit(a[0], slot), a.slice(1).forEach((x, i) => visit(x, i === a.length - 2 ? elem(kept) : undefined));
+    if (op === "concat") return a.forEach((x) => visit(x, slot));
+    if (op === "Map") return a.forEach((pair) => (visit(pair.args[0]), visit(pair.args[1], elem(kept))));
+    if (op === "contains" || op === "in") { const [set, x] = op === "in" ? [a[1], a[0]] : a; return visit(set), visit(x, elem(inferred(set.id))); }
+    if (/^std_(getOr|nthOr)_/.test(op)) return visit(a[0]), visit(a[1]), visit(a[2], elem(inferred(a[0].id)));
+    if (op === "matchVariant") return visit(a[0]), a.forEach((x, i) => i % 2 === 0 && i && visit(x.expr, slot));
+    if (variants.has(op)) return a.forEach((x) => visit(x, payload(fields(ownerOf(op).type).find((f: Json) => f.fieldName === op.split("::").pop()))));
+    if (own) return a.forEach((x, i) => visit(x, own.expr.params[i]?.typeAnnotation ?? sig(own).params[i]?.type));
+    a.forEach((x) => visit(x));
+  };
+  for (const d of funs) visit(d.expr.expr, d.typeAnnotation?.res ?? sig(d).result);
+  for (const v of vals) visit(v.expr, v.typeAnnotation ?? inferred(v.id));
+  return { reveal, conceal };
+}
+export type Sealing = ReturnType<typeof sealing>;

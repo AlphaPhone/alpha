@@ -17,9 +17,10 @@ export type HomeMailCardProps = Omit<ComponentProps<"button">, "children" | "tit
 
 /** The mail card: the unread count on its icon, who wrote and about what, and when it was read; a press opens Inbox. */
 export function HomeMailCard({ unread, more = false, lines, meta, foot, ...props }: HomeMailCardProps) {
+  const label = `Inbox, ${unread}${more ? "+" : ""} unread`;
   return (
-    <HomeCard iconLabel={`Inbox, ${unread}${more ? "+" : ""} unread`} icon={<Inbox />} count={unread} countMore={more} {...props}>
-      <HomeCardLines lines={lines} meta={meta} />
+    <HomeCard data-screen-label={label} iconLabel={label} icon={<Inbox />} count={unread} countMore={more} {...props}>
+      <HomeCardLines withheld lines={lines} meta={meta} />
       {foot ? <HomeCardFoot>{foot}</HomeCardFoot> : null}
     </HomeCard>
   );

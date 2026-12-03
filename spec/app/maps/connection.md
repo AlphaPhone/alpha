@@ -96,6 +96,28 @@ pure def canConnect(c: Connection): bool =
 pure def connect(c: Connection): Connection = { ...c, unoffered: false, coverage: R::ask(c.coverage) }
 ```
 
+### Soon after Alpha starts, the account and the coverage are read ahead, and an opening within ten minutes takes them
+
+While Home is idle after Alpha starts, Maps asks Cloud who is signed in and
+what its Maps covers, at once and nothing else, when the phone can bind both
+requests to its current credential. An opening uses an idle read in progress
+instead of starting another. The first read of the account and the first read
+of the coverage take the replies once while the same credential is current
+and less than ten minutes have passed since both replies arrived. The ordinary reads serve an
+opening without a usable read-ahead answer. The first tile is read with the
+coverage, once Maps opens.
+
+```quint
+pure val readAheadMs: int = 600000
+
+pure def readAheadFresh(readAt: int, now: int): bool = now >= readAt and now < readAt + readAheadMs
+
+pure val readAtValues = Set(0, 1000, 600000)
+
+pure def lawAReadAheadIsTakenOnlyWithinTenMinutes(readAt: int, now: int): bool =
+  readAheadFresh(readAt, now) implies (now >= readAt and now - readAt < readAheadMs)
+```
+
 ### Only the newest read's answer is taken, while signed in, and a healthy answer installs the provider for that account
 
 Google's map covers the world, so a Google provider is always drawn on its
@@ -142,19 +164,19 @@ pure def alwaysGoogleIsDrawnOnItsOwnMap(c: Connection): bool =
 A rate limit or a spent allowance that names no end, or names one outside
 its bound, and any other wait Cloud asks for, hold one minute. A tile has
 its own limit, so a rate limit or any other wait named in a tile's answer
-fails only that tile and holds nothing; the map asks for it again when it
-is next in view. A spent allowance named in a tile's answer holds as any
-other. The first tile, read with the coverage, fails the read only when its
+affects only that tile and holds nothing. A short wait while Cloud prepares
+a tile allows the retry below. A spent allowance named in a tile's answer
+holds as any other. The first tile, read with the coverage, fails the read only when its
 answer says the account cannot pay for tiles. A wait only
 lengthens the one in force, and a refusal of a request asked for an earlier
 account changes nothing. While a wait holds, the owner reads "Maps request
 limit reached. Try again in N minutes." for a rate limit, "You have used
 your Maps allowance for this period. It resets in N days." for a spent
 allowance, and "Maps request limit reached. Try again later." for any other
-wait; the number is Cloud's, the sentence Alpha's. Nothing is searched,
-routed or read again, and the shell answers any tile, copyright, reroute or
-route from a fix asked in that time as failed without asking Cloud. The wait
-ends at its time, or with the account.
+wait; the number is Cloud's, the sentence Alpha's. Alpha sends no new search,
+route, tile or copyright request to Cloud during the wait. The shell can
+still draw a cached tile, and answers an uncached tile, copyright, reroute or
+route from a fix as failed. The wait ends at its time, or with the account.
 
 ```quint
 type Wait = RateLimited | AllowanceSpent | Unnamed
@@ -312,9 +334,10 @@ pure def alwaysASurfaceIsNumbered(c: Connection): bool = c.plane > 0
 A tile is kept in the phone's memory for the max-age Cloud's answer to it
 names, and never past a day. Coming back to Maps then draws the tiles
 already seen without asking Cloud again. A tile whose answer names no
-max-age is not kept, except the first tile read with the coverage, which is
-handed to the map once. Nothing is kept on storage, nothing is asked for
-before the map needs it, the kept tiles take at most 32 MiB with the least
+max-age is not kept, except the first tile read with the coverage and a tile
+the map asks ahead, each handed to the map once. Nothing is kept on
+storage, nothing is asked for before the map needs it except what the map
+asks ahead (credits.md), the kept tiles take at most 32 MiB with the least
 recently drawn going first, and every kept tile is forgotten when the
 account changes.
 
@@ -332,6 +355,44 @@ pure def lawATileWithNoMaxAgeIsNeverKept(takenAt: int, now: int): bool = not(til
 
 pure def lawNoTileIsKeptPastADay(maxAge: int, takenAt: int, now: int): bool =
   tileKept(maxAge, takenAt, now) implies now < takenAt + tileKeepLimitSeconds * 1000
+```
+
+### A tile is asked of Cloud once at a time: another drawing of it waits on the same answer, and the read stops only when nothing waits on it
+
+The map's layers, a new drawing, and a moving map asking ahead can all need
+the same tile. Each waits on the first answer. A drawing that no longer
+needs the tile stops waiting at once. An advance request waits until Cloud
+answers or the account changes. Cloud's read stops once no drawing or
+advance request waits on it.
+
+```quint
+pure def tileReadStops(waiting: int): bool = waiting <= 0
+
+pure val waitingValues = Set(0, 1, 2)
+
+pure def lawATileStillWaitedOnIsReadOn(waiting: int): bool = waiting >= 1 implies not(tileReadStops(waiting))
+```
+
+### A tile Cloud cannot answer yet is asked again once, when the short wait it names ends
+
+Cloud answers a tile "unavailable" while it prepares the account's tiles
+after a quiet spell, naming when to ask again, about a second on. The tile is
+asked again once when the named wait of at most three seconds ends, while
+the current account still needs that shared read and Maps is not held.
+An unavailable answer without a retry time, a longer wait, or a second
+refusal fails the tile, which the map asks for again when it is next in view.
+
+```quint
+pure val tileRetryLimitMs: int = 3000
+
+pure def tileRetryInMs(until: int, now: int): int =
+  if (until <= 0 or until - now > tileRetryLimitMs) -1
+  else if (until <= now) 0 else until - now
+
+pure val untilValues = Set(0, 1000, 5000)
+
+pure def lawATileIsAskedAgainWithinThreeSeconds(until: int, now: int): bool =
+  tileRetryInMs(until, now) >= -1 and tileRetryInMs(until, now) <= tileRetryLimitMs
 ```
 
 ### The map can be broken

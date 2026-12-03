@@ -65,7 +65,8 @@ pure def ended(t: Turn): bool = A::ended(t.send) and t.reply != Streaming
 
 ### The conversation knows whether the agent can be reached and takes the screen, what the screen is, how a stopped reply was checked, and the view opened for a reply
 
-The check of a stopped reply is under way while its one read is loading.
+The check of a stopped reply is under way while the agent is asked to abort
+and while its one read is loading.
 
 ```quint
 type Showing = Home | App({ view: S::View })
@@ -139,7 +140,7 @@ pure def lost(t: Turn): Turn =
 ### What the simulator tries
 
 Tickets as far as twenty events can count them, the first holds and card
-prompts, two days, and Home, Calendar and Notes. Files continuations try
+prompts, two days, and Home, Calendar, Notes and Contacts. Files continuations try
 empty and occupied trails, low and open panels, and recent route numbers.
 
 ```quint
@@ -360,8 +361,16 @@ owner or heard in their active Talk turn, is handled by Account. Both
 turns require the current owner and a nonsensitive screen. A typed command
 comes from the composer without an attachment, a quote or a card prompt.
 Replies report what the area found or did. The command and its answer
-appear on this phone in the open conversation. The agent receives neither
-the command nor its answer as conversation messages.
+appear on this phone in the open conversation.
+
+The model covers only how a typed turn ends as a command: one held in the
+composer, with no attachments and not being stopped, is finished under its
+own ticket. Its send is confirmed, its reply is complete at once, and the
+composer is told its message left; the chats are not told the agent keeps
+another message. Whether the text is a voice mode command, who asked, a
+Talk turn and a quote are the shell's to decide. The command leaves through
+the same post as every message, and the shell keeps that post and the
+answer from reaching the agent as conversation messages.
 
 ```quint
 pure def canFinishCommand(c: Conversation, ticket: int): bool =
@@ -875,13 +884,16 @@ pure def stepOnlyTheViewATurnBroughtKeepsItThroughAChange(before: Conversation, 
 The agent's Maps request over eliza's relay brings Maps in front while its
 turn runs ([Maps](../maps/index.md), "The agent may propose a route to a
 place from coordinates, another place or the phone, which is put to the
-owner when it arrives"). The phone tells the conversation which view the
-turn is bringing before it moves the screen, and only for the turn it is
-awaiting, never over a sensitive screen.
+owner when it arrives"). Any view may be brought this way. The phone tells
+the conversation which view the turn is bringing before it moves the
+screen, and only for the turn it is awaiting, never over a sensitive
+screen. A turn brings one view: repeating a claim for that view keeps it,
+and a claim for another view is refused.
 
 ```quint
 pure def canBring(c: Conversation, ticket: int, view: S::View): bool =
   ticket == c.turn.send.id and awaited(c.turn) and not(c.context.sensitive)
+    and (c.turn.brings == BringsNothing or c.turn.brings == Brings({ view: view }))
 
 pure def bring(c: Conversation, ticket: int, view: S::View): Moved =
   { state: { ...c, turn: { ...c.turn, brings: Brings({ view: view }) } }, out: List() }
@@ -891,6 +903,12 @@ pure def sometimesATurnGoesOnOverTheViewItBrought(c: Conversation): bool =
 ```
 
 ### A reply is awaited only for the screen it was asked from
+
+A reply is awaited only while the screen revision its turn follows still
+shows. That is the screen it was asked from, until a view the turn's own
+request brought forward shows and the turn follows that view instead. Any
+other change of screen ends the wait, a return to the screen it was asked
+from included.
 
 ```quint
 pure def alwaysAReplyIsAwaitedForTheScreenItWasAskedFrom(c: Conversation): bool =
@@ -924,17 +942,21 @@ pure def sometimesTheDayIsTold(c: Conversation): bool = c.context.day > 0 and c.
 ### A complete reply may open one view, once, while the screen it was asked from still shows
 
 The phone claims the agent's request once for the turn and asks the shell
-to open the view. A request for an older turn is refused. A saved note the
+to open the view, only while the screen the turn follows still shows
+unchanged and is not sensitive. That is the screen it was asked from, or a
+view the turn's own request brought forward and went on over ("A screen
+that changed takes a new revision and stops the turn in flight, unless the
+turn's own request brought it forward"). A request for an older turn is refused. A saved note the
 agent opens is asked for as a page inside Notes (`inside`): a sheet over
 Notes stays, and the full screen lowers so the note shows ([Shell](../shell/index.md),
 "Agent navigation shows an admitted app or Home, lowering Ask Alpha only
 where it would hide it"). One of Clock's tabs, World Clock, Alarms, Timers
 or Stopwatch, opens Clock and then shows that tab, as a tap on it would; a
 sheet open over Clock keeps its tab, and the agent is told the view did not
-show. Reminders' New Reminder form opens Reminders and then its blank
-new-reminder form ([Reminder editor](../reminders/editor.md), "Opening the
-editor for a new or existing reminder shows its form and resets its draft
-onto that item's base revision").
+show. After a reply opens Reminders, its request for New Reminder keeps an
+open new-reminder draft or starts a blank form where the owner can add one.
+A saved reminder already being edited stays open, and the agent is told
+its request did not open. [Reminder editor](../reminders/editor.md)
 
 ```quint
 pure def canNavigate(c: Conversation, ticket: int, view: S::View, inside: bool): bool =
@@ -967,9 +989,14 @@ A view the shell does not have here never opens: Phone and Messages exist
 only on an Alpha image, and Contacts only where that image admits it
 ([Shell](../shell/index.md), "Phone and Messages exist only on an Alpha
 image, and Contacts only where that image admits it"). So each turn that
-carries the view claim also names, by the id the agent declares each view
-by, Home and every app this shell has now, with Clock's four tabs beside
-Clock and the New Reminder form beside Reminders (`uiViews`, `spec/agent/views.md` in eliza). The agent refuses any other view before it replies, so on a
+carries the view claim also names every app this shell has now, by the id
+the agent declares each view by: an app is named exactly when the shell has
+it here, so a browser preview names neither Messages nor Phone and an Alpha
+image names Messages. Beside those apps the turn also sends the ids eliza's
+`uiViews` declares for Home, Clock's four tabs, the New Reminder form, Files'
+places, Photos' tabs and the account's sections (`spec/agent/views.md` in
+eliza); this model covers neither those ids nor which apps they come with.
+The agent refuses any other view before it replies, so on a
 browser preview "open my messages" is answered that Messages can't open
 here, instead of a promise that it is opening. Which view a request means
 stays the model's choice; nothing matches the owner's words.

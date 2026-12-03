@@ -33,7 +33,7 @@ export function BrowserReview({ open, title, children, confirmLabel, cancelLabel
           className="fixed top-1/2 left-1/2 z-dialog flex max-h-[calc(var(--alpha-viewport-height,100dvh)_-_var(--alpha-safe-top,0px)_-_1.5rem)] w-110 max-w-[calc(100vw-1.5rem)] -translate-1/2 flex-col overflow-hidden rounded-action border border-border bg-background text-md leading-normal text-foreground outline-none">
           <section aria-label="Operation details" className="min-h-0 overflow-auto p-4 wrap-anywhere">
             <AlertDialogPrimitive.Title className="mb-3 text-xl leading-normal font-bold">{title}</AlertDialogPrimitive.Title>
-            {children ? <AlertDialogPrimitive.Description className="whitespace-pre-wrap">{children}</AlertDialogPrimitive.Description> : null}
+            {children ? <AlertDialogPrimitive.Description asChild><div className="whitespace-pre-wrap">{children}</div></AlertDialogPrimitive.Description> : null}
           </section>
           <footer className="flex shrink-0 flex-wrap gap-2 border-t border-border px-4 py-3">
             <AlertDialogPrimitive.Cancel className={action}>{cancelLabel}</AlertDialogPrimitive.Cancel>
