@@ -2,9 +2,9 @@ name: Android foundation
 
 on:
   push:
-    branches: [develop]
+    branches: [develop, main]
   pull_request:
-    branches: [develop]
+    branches: [develop, main]
     paths:
       - 'apps/app/**'
       - 'apps/agent/**'

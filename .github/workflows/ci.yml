@@ -610,6 +610,23 @@ jobs:
     permissions:
       actions: write
     steps:
+      - name: Wait for the Android JVM tests of this commit to pass
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          deadline=$((SECONDS + 7200))
+          while :; do
+            found=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow android.yml --commit "$GITHUB_SHA" --event push --json status,conclusion --jq '.[0] | "\(.status) \(.conclusion)"')
+            case "$found" in
+              "completed success") exit 0 ;;
+              completed*) echo "::error::The Android workflow of $GITHUB_SHA ended $found; no release is queued."; exit 1 ;;
+            esac
+            if (( SECONDS > deadline )); then
+              echo "::error::The Android workflow of $GITHUB_SHA did not finish within two hours; no release is queued."
+              exit 1
+            fi
+            sleep 60
+          done
       - name: Queue the versioned release for this successful main CI attempt
         env:
           GH_TOKEN: ${{ github.token }}
