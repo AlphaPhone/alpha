@@ -29,7 +29,7 @@ export function renderMessagingCard(
       disabled={open.disabled}
       onClick={open.onClick}
     >
-      <HomeCardLines lines={card.rows.slice(0, 2)} meta={meta} />
+      <HomeCardLines withheld lines={card.rows.slice(0, 2)} meta={meta} />
       {status === "NotUpdated" ? <HomeCardFoot>Not up to date</HomeCardFoot> : null}
     </HomeCard>
   );

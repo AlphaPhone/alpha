@@ -19,7 +19,7 @@ export type HomeMailCardProps = Omit<ComponentProps<"button">, "children" | "tit
 export function HomeMailCard({ unread, more = false, lines, meta, foot, ...props }: HomeMailCardProps) {
   return (
     <HomeCard iconLabel={`Inbox, ${unread}${more ? "+" : ""} unread`} icon={<Inbox />} count={unread} countMore={more} {...props}>
-      <HomeCardLines lines={lines} meta={meta} />
+      <HomeCardLines withheld lines={lines} meta={meta} />
       {foot ? <HomeCardFoot>{foot}</HomeCardFoot> : null}
     </HomeCard>
   );

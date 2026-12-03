@@ -9,6 +9,9 @@ export const ECHO_SHARE = 0.6
 /** Heard words are Alpha's echo only when at least this many of them, or all of fewer, run on exactly as Alpha said them: common words scattered through a reply are no echo. */
 export const ECHO_RUN = 3
 
+/** One heard word is Alpha's echo when it is among this many words that open what Alpha is saying: the phone's echo canceller is still adapting as Alpha starts, so its first words leak into the microphone. */
+export const ECHO_OPENING = 3
+
 /** A recognizer's final arrives up to this long after the words it holds ended: its end-of-speech silence and its decoding. */
 export const FINAL_LAG_MS = 2000
 
@@ -169,14 +172,11 @@ export class SpokenReference {
     return this.near(at - FINAL_LAG_MS)
   }
 
-  /** Whether `heard` is mostly Alpha's own words, in the order Alpha said them, with a run of them word for word; one word is Alpha's only as a word of what it says now while still being heard, or as all it said once heard, and two only as words Alpha said together. @throws {never} */
+  /** Whether `heard` is mostly Alpha's own words, in the order Alpha said them, with a run of them word for word; one word is Alpha's only as a word of what it says now while still being heard, or as one of the words that open it once heard, and two only as words Alpha said together. @throws {never} */
   echoes(heard: string, partial = false): boolean {
     const words = spokenWords(heard).slice(0, HEARD_WORDS)
     if (words.length === 0) return false
-    if (words.length === 1) {
-      if (partial) return containsPhrase(words, this.#current)
-      return this.#current.length === 1 && this.#current[0] === words[0]
-    }
+    if (words.length === 1) return partial ? containsPhrase(words, this.#current) : containsPhrase(words, this.#current.slice(0, ECHO_OPENING), true)
     if (words.length === 2) return containsPhrase(words, this.#current, true) || containsPhrase(words, this.#previous, true)
     const said = [...this.#previous, ...this.#current]
     return longestRun(words, said) >= ECHO_RUN && inOrder(words, said) >= Math.ceil(words.length * ECHO_SHARE)
