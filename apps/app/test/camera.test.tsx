@@ -72,6 +72,20 @@ function cameraWithFullPhotosAccess() {
   return world;
 }
 
+function directDeviceAction(proposalId: string) {
+  return {
+    action: "PROPOSE_DEVICE_ACTION",
+    data: {
+      proposalId,
+      state: "pending",
+      executed: false,
+      approvalRequired: false,
+      awaitingDeviceExecution: true,
+      directRequest: true,
+    },
+  };
+}
+
 describe("Camera on a phone", () => {
   it('Waits for Camera to carry out each named setting (spec/app/camera/index.md, "Alpha confirms a Camera setting on the viewfinder that accepted its press"; spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls")', async () => {
     const world = { ...scene(), phone: true, image: true };
@@ -102,20 +116,21 @@ describe("Camera on a phone", () => {
     let command = 0;
     const begin = async (text: string, label: string) => {
       const review = textReview(world.notes.owner, `camera-press-${++command}`, { type: "screen_press", label });
+      const proposal = directDeviceAction(review.proposal.id);
       world.telephony.textReview = review;
       world.ask.nextReplyChunks = ["I'll try that."];
       world.ask.nextActions = () => {
         review.proposal.payload.requestMessageId = `m${world.ask.said.length}u`;
-        return [{ action: "PROPOSE_DEVICE_ACTION", data: { proposalId: review.proposal.id, state: "pending", executed: false, approvalRequired: false, awaitingDeviceExecution: true, directRequest: true } }];
+        return [proposal];
       };
       await send(text);
       return review;
     };
     const outcome = async (review: Awaited<ReturnType<typeof begin>>, applied = true) => {
       await vi.waitFor(() => expect(review.receipts).toHaveLength(1), { timeout: 10_000 });
-      const receipt = expect.objectContaining({ outcome: "applied", operationId: review.proposal.id });
-      if (applied) expect(review.receipts[0]).toEqual(receipt);
-      else expect(review.receipts[0]).not.toEqual(receipt);
+      const expected = { outcome: "applied", operationId: review.proposal.id };
+      if (applied) expect(review.receipts[0]).toMatchObject(expected);
+      else expect(review.receipts[0]).not.toMatchObject(expected);
       await until(alpha, asking, Conversation, (s) => s.turn.reply === "Complete");
     };
 
