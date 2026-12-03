@@ -1241,6 +1241,8 @@ describe("Notes", () => {
       expect(document.body.textContent).toContain("No notes");
       expect(button("Import text note")).toBeUndefined();
       expect(button(/Import/)).toBeUndefined();
+      expect(button("Record voice note")).toBeUndefined();
+      expect(document.querySelector("header button[aria-label='New note']")).toBeNull();
       expect(button("Record voice")).toBeDefined();
       expect([...document.querySelectorAll("button")].filter((found) => found.textContent === "New note")).toHaveLength(1);
     });
