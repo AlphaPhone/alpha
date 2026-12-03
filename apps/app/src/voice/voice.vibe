@@ -720,7 +720,7 @@ function voiceTurnOutput({ session, turn, queue, memory }: VoiceOutput) {
   }
 }
 
-// spec/app/assistant/index.md, "An explicit voice mode command can answer on this phone"
+// spec/app/assistant/index.md, "An explicit voice mode command can answer on this phone"; spec/app/voice/index.md, "Talk keeps what it sends in the selected Ask Alpha conversation"
 effect function spokenCommand({ session, turn, queue, lease, spoken }: VoicePost, mode: VoiceMode, sourceRoute: number) {
   const { memory } = try VoiceWords
   const voice = try Voice.Machine
