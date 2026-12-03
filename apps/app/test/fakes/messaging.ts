@@ -17,6 +17,7 @@ export interface SlackScene {
   resumeConsent: (() => void) | undefined;
   accountReads: number;
   holdActivity?: Promise<void>;
+  holdConversations?: Map<string, Promise<void>>;
   holdHistory?: Promise<void>;
   holdUsers?: Map<string, Promise<void>>;
   holdApprove?: Promise<void>;
@@ -203,6 +204,11 @@ export function slackRoutes(scene: SlackScene): Route[] {
           return Response.json({ ok: true, revoked: true });
         }
         if (get && rest === "conversations") {
+          const held = scene.holdConversations?.get(owner.accountId);
+          if (held !== undefined) {
+            scene.holdConversations?.delete(owner.accountId);
+            await held;
+          }
           const section = url.searchParams.get("section") ?? "all";
           const query = (url.searchParams.get("query") ?? "").toLowerCase();
           const listed = conversations.filter((one) => (section === "unread" ? one.unread > 0 : section === "mentions" ? one.mentions > 0 || one.threadReplies > 0
