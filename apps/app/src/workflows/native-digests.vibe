@@ -1,6 +1,7 @@
 // spec/app/digests/index.md, "Android supplies one verified view of retained results and background checks"
 import type { DigestResult } from "@elizaos/plugin-workflow-client"
 import * as Digests from "../../gen/app__digests.effect.vibe"
+import { fileReceipt } from "../../gen/_machine.ts"
 import * as Shell from "../../gen/app__shell.effect.vibe"
 import * as Layers from "../../gen/app__shell__layers.effect.vibe"
 import { Machine as Listing, canOpenDigestNotice, digestNoticeReady } from "../../gen/app__workflows__list.effect.vibe"
@@ -214,11 +215,13 @@ export effect function setNativeDigestChecks(owner: number, on: boolean, lease: 
   if (identity === undefined || active.owner !== owner || active.place.tag !== "ListingDigests" ||
     !(try rows.sameDigestOwner(identity, owner)) || !(try device.showing())) return
   const moved = model.send({ type: "setBackground", on }, (state) => state.owner === owner && state.checks === "BackgroundChecks") catch () => undefined
-  const command = moved?.out.find((entry) => entry.tag === "SetBackground")
+  if (moved === undefined) return
+  const command = moved.out.find((entry) => entry.tag === "SetBackground")
   if (command?.tag !== "SetBackground") return
   const saved = try (try DigestHistory).nativeBackground(identity, command.on, lease)
   const confirmed = launchOwnerAt() catch () => undefined
   const applied = saved && sameResidentOwner(identity, confirmed) && (try rows.sameDigestOwner(identity, owner))
+  if (applied) fileReceipt("app__digests", "SetBackground", moved)
   try ignore(model.send({ type: "backgroundAnswered", id: command.id, applied }, (state) => state.owner === owner))
 }
 
@@ -304,12 +307,15 @@ export effect function askAboutNativeDigest(owner: number, lease: string, row: D
   }
   if (!(try current)) return false
   const moved = model.send({ type: "askAbout", owner, result: row.cursor, retained: true }) catch () => undefined
-  const ask = moved?.out.find((entry) => entry.tag === "AskAlpha")
+  if (moved === undefined) return false
+  const ask = moved.out.find((entry) => entry.tag === "AskAlpha")
   if (ask?.tag !== "AskAlpha" || ask.owner !== owner || ask.result !== row.cursor) return false
-  return try attachToAlpha({
+  const attached = try attachToAlpha({
     id: `digest-result:${owner}:${row.runId}:${row.cursor}`,
     name: "Saved result.txt", mimeType: "text/plain", data: savedResultData(excerpt),
   }, current, "Help me understand this saved result.")
+  if (attached) fileReceipt("app__digests", "AskAlpha", moved)
+  return attached
 }
 
 export const nativeDigestDelivery = together(panel, visible, notices)

@@ -8,7 +8,7 @@ import { Whole, contained, Time } from "../runtime/index.vibe"
 import { createDeskStore } from "./desk.ts"
 import { type Said, say } from "./toasts.vibe"
 import { From } from "../runtime/index.vibe"
-import type { Sender } from "../../gen/_machine.ts"
+import { type Proven, type Sender, fileReceipt } from "../../gen/_machine.ts"
 
 /** Metadata for a notice-side scheduled reminder. */
 export interface NoticeReminderDetail {
@@ -159,40 +159,41 @@ const noticeRemindersDesk = Layer.sync(NoticeRemindersDesk, () => {
   }
 })
 
+/** Carry out `fx`: whether it is known to have happened, which a withdrawal or an arming whose answer is not read never is. */
 effect function runEffect(
   fx: NoticeReminders.Effect,
   dispatch: (event: NoticeReminders.Event, by: Sender<Actor>) => void!!,
-): void!!(NoticeRemindersDesk | PhoneReminders | Toasts.Machine | Said) {
+): boolean!!(NoticeRemindersDesk | PhoneReminders | Toasts.Machine | Said) {
   const desk = try NoticeRemindersDesk
   if (fx.tag === "Listing") {
     if (fx.failed) {
       desk.noteReadFailure()
       try ignore(say("Couldn't read your reminders", true))
-    } else {
-      const ok = try desk.performList(fx.ticket)
-      try dispatch({ type: "listed", ticket: fx.ticket, ok }, From.phone)
+      return true
     }
-    return
+    const ok = try desk.performList(fx.ticket)
+    try dispatch({ type: "listed", ticket: fx.ticket, ok }, From.phone)
+    return ok
   }
   const { reminder, does } = fx
   switch (does.act) {
     case "Operate": {
       const outcome = try desk.performOperate(reminder, does.number, does.change, does.at)
       try dispatch({ type: "answer", number: reminder, attempt: does.number, result: outcome.result, reason: outcome.reason }, From.phone)
-      return
+      return outcome.result === "Done"
     }
     case "ReadBack": {
       const outcome = try desk.performReadBack(reminder, does.number, does.change, does.at)
       try dispatch({ type: "answer", number: reminder, attempt: does.number, result: outcome.result, reason: outcome.reason }, From.phone)
-      return
+      return outcome.result === "Done"
     }
     case "Withdraw": {
       try desk.performWithdraw(reminder)
-      return
+      return false
     }
     case "Arm": {
       try desk.performArm(reminder, does.number, does.at)
-      return
+      return false
     }
   }
 }
@@ -292,18 +293,21 @@ const noticeRemindersMachine = Layer.provide(
     const whole = try Whole
     const desk = try NoticeRemindersDesk
     const phone = try PhoneReminders
-    const runOut = (out: ReadonlyArray<NoticeReminders.Effect>): void!! => effect {
-      if (out.length === 0) return
+    const runOut = (moved: Proven<NoticeReminders.Acted, "app__notices__reminders", NoticeReminders.Event>): void!! => effect {
+      if (moved.out.length === 0) return
       const ctx = try whole.context
-      for (const fx of out) {
+      for (const fx of moved.out) {
         try contained(
           Effect.provideContext(
             Effect.provideService(
               Effect.provideService(
-                runEffect(fx, (nextEvent, nextBy) => effect {
-                  const nextMoved = inner.send(nextEvent, nextBy) catch () => undefined
-                  if (nextMoved !== undefined) try runOut(nextMoved.out)
-                }),
+                effect {
+                  const happened = try runEffect(fx, (nextEvent, nextBy) => effect {
+                    const nextMoved = inner.send(nextEvent, nextBy) catch () => undefined
+                    if (nextMoved !== undefined) try runOut(nextMoved)
+                  })
+                  if (happened) fileReceipt("app__notices__reminders", fx.tag, moved)
+                },
                 NoticeRemindersDesk,
                 desk,
               ),
@@ -321,12 +325,12 @@ const noticeRemindersMachine = Layer.provide(
       get: inner.get,
       effect send(event, by, isCurrent) {
         const moved = try inner.send(event, by, isCurrent)
-        try runOut(moved.out)
+        try runOut(moved)
         return moved
       },
       effect receive(input, by) {
         const moved = try inner.receive(input, by)
-        try runOut(moved.out)
+        try runOut(moved)
         return moved
       },
     }
