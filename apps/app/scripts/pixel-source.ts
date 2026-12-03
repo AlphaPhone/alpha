@@ -1,8 +1,9 @@
 import { createHash } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { lstatSync, readFileSync, realpathSync } from "node:fs";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { boardConfigurationPath, vendorManifestPath, type verifyDeviceSource } from "@elizaos/os";
-import { Schema } from "effect";
+import { type Effect, Schema } from "effect";
 import release from "../aosp/pixel10a-release.json" with { type: "json" };
 import product from "../aosp/pixel10a.json" with { type: "json" };
 
@@ -40,11 +41,27 @@ export function pixelImagePatches() {
 
 type SourceInputs = Pick<Parameters<typeof verifyDeviceSource>[0], "sourceRoot" | "patches"> & { readonly factory: string };
 
-/** Regular-file overrides from the exact physical inventory admitted by the source verifier. */
-export function pixelCameraOverrides(verifiedDigest: string, file = fileURLToPath(import.meta.resolve(release.sourceLock.file))) {
-  const bytes = readFileSync(file);
-  if (digest(bytes) !== verifiedDigest) throw new Error("The camera override inventory differs from the verified Pixel source lock");
-  return cameraInventory(JSON.parse(bytes.toString("utf8"))).overrides.filter((entry) => "sha256" in entry);
+type VerifiedSource = Effect.Success<ReturnType<typeof verifyDeviceSource>>["state"];
+
+/** The regular files admitted by the Pixel inventory and the verified patch manifests. */
+export function pixelCameraOverrides(
+  { state, sourceRoot }: { readonly state: VerifiedSource; readonly sourceRoot: string },
+  inventory = fileURLToPath(import.meta.resolve(release.sourceLock.file)),
+) {
+  const bytes = readFileSync(inventory);
+  if (digest(bytes) !== state.lock.digest) throw new Error("The camera override inventory differs from the verified Pixel source lock");
+  const overrides = cameraInventory(JSON.parse(bytes.toString("utf8"))).overrides.filter((entry) => "sha256" in entry);
+  const root = realpathSync(sourceRoot);
+  for (const patch of state.patches) {
+    for (const file of patch.files) {
+      const path = `${patch.project}/${file.path}`;
+      const target = join(root, path);
+      const stat = lstatSync(target);
+      if (!stat.isFile() || realpathSync(target) !== target) throw new Error(`The reviewed Pixel patch input must be a regular file at ${path}`);
+      overrides.push({ path, sizeBytes: stat.size, sha256: file.post });
+    }
+  }
+  return overrides;
 }
 
 /** Binds the SDK profile catalog and its selected physical inventory to Alpha's reviewed product. */

@@ -270,7 +270,7 @@ export const stageCameraSource = (
     return yield* new StageRefused({ problems: checked.problems, message: `The image source differs from its pinned inventory: ${checked.problems.join(", ")}` });
   }
   const reviewedOverrides = checked.state.lock.device.tag === "PhysicalDevice"
-    ? yield* attempt(() => pixelCameraOverrides(checked.state.lock.digest, files.inventory))
+    ? yield* attempt(() => pixelCameraOverrides({ state: checked.state, sourceRoot: options.sourceRoot }, files.inventory))
     : [];
   return yield* verifySecureCameraSource(options.sourceRoot, { ...(files.contract === undefined ? {} : { contract: files.contract }), reviewedOverrides });
 });

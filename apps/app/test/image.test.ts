@@ -62,6 +62,8 @@ describe("Stage Alpha into an image (spec/app/image/index.md, \"Story: Stage Alp
     const vendor = "vendor/google_devices/stallion/vintf/vendor/manifest.xml";
     const module = "frameworks/base";
     const cameraFile = put(sourceRoot, `${module}/core/Camera.java`, "reviewed camera");
+    const audioPath = "services/core/java/com/android/server/audio/AudioService.java";
+    const stockAudio = put(sourceRoot, `${module}/${audioPath}`, "stock alarm volume\n");
     const rulesFile = `${module}/tools/aapt2/Android.bp`;
     const addition = `${module}/tools/aapt2/Package.proto`;
     put(sourceRoot, rulesFile, "original");
@@ -84,12 +86,28 @@ describe("Stage Alpha into an image (spec/app/image/index.md, \"Story: Stage Alp
     const catalog = write(directory, "aosp.lock.json", { schemaVersion: 1, profiles: { pixel10a: { kind: "physical", manifest, targets: ["pixel10a"],
       sourceInventory: { path: "inventory.json", sha256: inventorySha256 }, device: { ...device, sourceTarget: "pixel10a", vendorApiLevel: "202604" } } } });
     const review = { catalog, catalogSha256: digestOf(readFileSync(catalog)), inventorySha256, releaseConfig: "cp2a", codename: "stallion" };
-    const inputs = { sourceRoot, factory: join(directory, factory.path), patches: [] };
+    const patchedAudio = put(sourceRoot, stockAudio.path, "reviewed alarm volume\n");
+    const patch = execFileSync("git", ["-C", join(sourceRoot, module), "diff", "--", audioPath]);
+    const patchFile = join(directory, "alarm.patch");
+    writeFileSync(patchFile, patch);
+    const manifestFile = write(directory, "alarm.json", { schema: 1, project: module, revision,
+      baselineLockSha256: inventorySha256, patch: "alarm.patch", patchSha256: digestOf(patch),
+      files: [{ path: audioPath, beforeSha256: stockAudio.sha256, afterSha256: patchedAudio.sha256 }] });
+    const inputs = { sourceRoot, factory: join(directory, factory.path),
+      patches: [{ name: "alarm", manifestFile, manifestSha256: digestOf(readFileSync(manifestFile)), patchFile }] };
     const request = pixelSourceRequest(inputs, review);
     const checked = await Effect.runPromise(verifyDeviceSource(request));
     expect([checked.reference.sha256, checked.state.lock.digest, checked.state.verdict, checked.problems]).toEqual([review.catalogSha256, inventorySha256, "Match", []]);
     const camera = (file = inventory) => Effect.runPromise(stageCameraSource(request, { inventory: file, contract }).pipe(Effect.provide(NodeServices.layer)));
-    expect((await camera()).source.tag).toBe("CameraSourceVerified");
+    expect(await camera()).toMatchObject({ source: { tag: "CameraSourceVerified" }, reviewedOverrides: expect.arrayContaining([patchedAudio]) });
+    const protectedContract = write(directory, "camera-with-pinned-audio.json", { schemaVersion: 1, modules: [
+      { path: module, commit: revision, files: { "core/Camera.java": cameraFile.sha256, [audioPath]: stockAudio.sha256 } },
+    ] });
+    await expect(Effect.runPromise(stageCameraSource(request, { inventory, contract: protectedContract }).pipe(Effect.provide(NodeServices.layer))))
+      .rejects.toThrow(/source bytes .* differ/);
+    put(sourceRoot, stockAudio.path, "unreviewed alarm volume\n");
+    await expect(camera()).rejects.toThrow(/image source differs/);
+    put(sourceRoot, stockAudio.path, "reviewed alarm volume\n");
     await expect(camera(write(directory, "unreviewed.json", { overrides }))).rejects.toThrow(/override inventory differs/);
     put(sourceRoot, rulesFile, "tampered");
     await expect(camera()).rejects.toThrow(/image source differs/);
