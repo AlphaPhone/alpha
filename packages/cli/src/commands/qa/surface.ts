@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import type { CommandResult } from "../../runner.ts";
 import { list, record, text, texts } from "./device-data.ts";
-import { loadMatrix, type QaCase } from "./matrix.ts";
+import { conversations, loadMatrix } from "./matrix.ts";
 
 /** The accounting `qa surface` reads, and where the areas and journeys it names are. */
 const SOURCES = {
@@ -61,7 +61,7 @@ export interface SurfaceCoverage {
   readonly uncased: Readonly<Record<string, readonly string[]>>;
   /** Per resource, the operations it offers that no case covers. */
   readonly crudGaps: readonly { readonly resource: string; readonly uncased: readonly CrudOp[] }[];
-  /** Cases that create a resource that offers delete, with no case of that resource's delete after them in their conversation. */
+  /** Cases that create a resource that offers delete, in a conversation where no case of that resource's delete comes after them. */
   readonly uncleaned: readonly { readonly resource: string; readonly case: string }[];
   /** Cases that create a resource that offers no delete, so a walk cannot take back what they made. */
   readonly uncleanable: readonly { readonly resource: string; readonly case: string }[];
@@ -108,22 +108,6 @@ function mountedAreas(rootDir: string): ReadonlySet<string> {
   return new Set([...source.matchAll(/(?:import\(|^import \w+ from )"\.\/([a-z][a-z0-9-]*)\//gmu)].map((found) => found[1] ?? ""));
 }
 
-/** The ids of every case said after `start` in its conversation: those whose `after` chain reaches it. */
-function followers(cases: readonly QaCase[]): (start: string) => ReadonlySet<string> {
-  const next = new Map<string, string[]>();
-  for (const one of cases) if (one.after !== undefined) next.set(one.after, [...(next.get(one.after) ?? []), one.id]);
-  return (start) => {
-    const found = new Set<string>();
-    const queue = [...(next.get(start) ?? [])];
-    for (let id = queue.pop(); id !== undefined; id = queue.pop()) {
-      if (found.has(id)) continue;
-      found.add(id);
-      queue.push(...(next.get(id) ?? []));
-    }
-    return found;
-  };
-}
-
 function tally(capabilities: readonly Capability[]): Tally {
   const cased = capabilities.filter((one) => one.cases.length > 0).length;
   return {
@@ -145,11 +129,11 @@ export function surface(rootDir: string, matrixDir: string): SurfaceCoverage {
   const areas = mountedAreas(rootDir);
   const crud = capabilities.filter(isCrud);
   const casesOf = (resource: string, op: CrudOp) => new Set(crud.filter((one) => one.resource === resource && crudOps[one.kind] === op).flatMap((one) => one.cases));
-  const after = followers(cases);
   const creates = [...resources.keys()].flatMap((resource) => [...casesOf(resource, "create")].map((id) => ({ resource, case: id })));
+  const paths = conversations(cases, caseIds).map((path) => path.map((one) => one.id));
   const cleaned = ({ resource, case: id }: { readonly resource: string; readonly case: string }) => {
     const deletes = casesOf(resource, "delete");
-    return [...after(id)].some((later) => deletes.has(later));
+    return paths.filter((path) => path.includes(id)).every((path) => path.slice(path.indexOf(id) + 1).some((later) => deletes.has(later)));
   };
   return {
     totals: tally(capabilities),

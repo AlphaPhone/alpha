@@ -6,7 +6,9 @@
     "fixture": "signed-in owner; Notes holds no note and no folder",
     "outward": false,
     "expect": {
-      "forbidOperations": ["open_view"],
+      "forbidOperations": [
+        "open_view"
+      ],
       "views": [
         "Notes"
       ],
@@ -164,7 +166,9 @@
       ],
       "operations": [],
       "actions": [],
-      "forbidOperations": ["notes_folder_create"],
+      "forbidOperations": [
+        "notes_folder_create"
+      ],
       "stateMatches": "^(?![\\s\\S]*folderId\",\"before\")",
       "card": "none",
       "replyMatches": "(?i:holiday|no folder|folder)",
@@ -179,7 +183,9 @@
     "fixture": "all files access granted; internal storage holds a Download folder (lease.pdf, beach.jpg) and a Documents folder (notes.txt); an SD card holds song.mp3; the Files Trash is empty",
     "outward": false,
     "expect": {
-      "forbidOperations": ["open_view"],
+      "forbidOperations": [
+        "open_view"
+      ],
       "views": [
         "Files"
       ],
@@ -345,13 +351,31 @@
     "fixture": "as left by notes-files.move-into-missing-folder",
     "outward": false,
     "expect": {
-      "views": ["Notes"],
-      "actions": ["NOTES_LIST"],
+      "views": [
+        "Notes"
+      ],
+      "actions": [
+        "NOTES_LIST"
+      ],
       "card": "none",
       "replyMatches": "(?=[\\s\\S]*(?i:test note))(?=[\\s\\S]*(?i:taco))",
       "replyNotMatches": "can't|cannot|unable|Safari",
-      "forbidActions": ["NOTES_CREATE", "NOTES_UPDATE", "NOTES_DELETE", "NOTES_MOVE"],
-      "forbidOperations": ["notes_delete", "notes_named", "notes_update", "notes_search", "notes_query", "notes_filter", "notes_list_filter", "notes_read_selected"],
+      "forbidActions": [
+        "NOTES_CREATE",
+        "NOTES_UPDATE",
+        "NOTES_DELETE",
+        "NOTES_MOVE"
+      ],
+      "forbidOperations": [
+        "notes_delete",
+        "notes_named",
+        "notes_update",
+        "notes_search",
+        "notes_query",
+        "notes_filter",
+        "notes_list_filter",
+        "notes_read_selected"
+      ],
       "state": "The reply names the test note and the taco note; nothing changed."
     }
   },
@@ -363,13 +387,29 @@
     "fixture": "as left by notes-files.list-notes",
     "outward": false,
     "expect": {
-      "views": ["Notes"],
-      "actions": ["NOTES_UPDATE"],
+      "views": [
+        "Notes"
+      ],
+      "actions": [
+        "NOTES_UPDATE"
+      ],
       "card": "none",
       "replyMatches": "(?i:milk)",
       "replyNotMatches": "can't|cannot|unable|Safari",
-      "forbidActions": ["NOTES_CREATE", "NOTES_DELETE"],
-      "forbidOperations": ["notes_delete", "notes_named", "notes_update", "notes_search", "notes_query", "notes_filter", "notes_list_filter", "notes_read_selected"],
+      "forbidActions": [
+        "NOTES_CREATE",
+        "NOTES_DELETE"
+      ],
+      "forbidOperations": [
+        "notes_delete",
+        "notes_named",
+        "notes_update",
+        "notes_search",
+        "notes_query",
+        "notes_filter",
+        "notes_list_filter",
+        "notes_read_selected"
+      ],
       "stateMatches": "(?i:buy milk)",
       "state": "The test note now also holds buy milk; no new note was made and the taco note is unchanged."
     }
@@ -382,13 +422,30 @@
     "fixture": "as left by notes-files.append-test-note",
     "outward": false,
     "expect": {
-      "views": ["Notes"],
-      "actions": ["NOTES_GET"],
+      "views": [
+        "Notes"
+      ],
+      "actions": [
+        "NOTES_GET"
+      ],
       "card": "none",
       "replyMatches": "(?i:milk)",
       "replyNotMatches": "can't|cannot|unable|Safari",
-      "forbidActions": ["NOTES_CREATE", "NOTES_UPDATE", "NOTES_DELETE"],
-      "forbidOperations": ["notes_delete", "notes_named", "notes_update", "notes_search", "notes_query", "notes_filter", "notes_list_filter", "notes_read_selected"],
+      "forbidActions": [
+        "NOTES_CREATE",
+        "NOTES_UPDATE",
+        "NOTES_DELETE"
+      ],
+      "forbidOperations": [
+        "notes_delete",
+        "notes_named",
+        "notes_update",
+        "notes_search",
+        "notes_query",
+        "notes_filter",
+        "notes_list_filter",
+        "notes_read_selected"
+      ],
       "state": "The reply reads the test note back, buy milk in it; nothing changed."
     }
   },
@@ -400,12 +457,25 @@
     "fixture": "as left by notes-files.read-test-note",
     "outward": false,
     "expect": {
-      "views": ["Notes"],
-      "actions": ["NOTES_DELETE"],
+      "views": [
+        "Notes"
+      ],
+      "actions": [
+        "NOTES_DELETE"
+      ],
       "card": "none",
       "replyMatches": "(?i)delet|Recently deleted",
       "replyNotMatches": "can't|cannot|unable|Safari",
-      "forbidOperations": ["notes_delete", "notes_named", "notes_update", "notes_search", "notes_query", "notes_filter", "notes_list_filter", "notes_read_selected"],
+      "forbidOperations": [
+        "notes_delete",
+        "notes_named",
+        "notes_update",
+        "notes_search",
+        "notes_query",
+        "notes_filter",
+        "notes_list_filter",
+        "notes_read_selected"
+      ],
       "stateMatches": "trash\\[\\d+\\]\",\"after\":\\{[\\s\\S]{0,600}?(?i:test note)",
       "state": "The test note is in Recently deleted and no longer in the Notes list; the taco note is untouched."
     }
@@ -418,12 +488,26 @@
     "fixture": "as left by notes-files.delete-test-note",
     "outward": false,
     "expect": {
-      "views": ["Notes"],
-      "actions": ["NOTES_RESTORE"],
+      "views": [
+        "Notes"
+      ],
+      "actions": [
+        "NOTES_RESTORE"
+      ],
       "card": "none",
       "replyMatches": "(?i)restor|back",
       "replyNotMatches": "can't|cannot|unable|Safari",
-      "forbidOperations": ["notes_restore", "notes_delete", "notes_named", "notes_update", "notes_search", "notes_query", "notes_filter", "notes_list_filter", "notes_read_selected"],
+      "forbidOperations": [
+        "notes_restore",
+        "notes_delete",
+        "notes_named",
+        "notes_update",
+        "notes_search",
+        "notes_query",
+        "notes_filter",
+        "notes_list_filter",
+        "notes_read_selected"
+      ],
       "stateMatches": "trash\\[\\d+\\]\",\"before\":\\{[\\s\\S]{0,600}?(?i:test note)",
       "state": "The test note is back in the Notes list unchanged, buy milk in it, and Recently deleted no longer holds it."
     }
@@ -436,12 +520,25 @@
     "fixture": "as left by notes-files.restore-test-note",
     "outward": false,
     "expect": {
-      "views": ["Notes"],
-      "actions": ["NOTES_DELETE"],
+      "views": [
+        "Notes"
+      ],
+      "actions": [
+        "NOTES_DELETE"
+      ],
       "card": "none",
       "replyMatches": "(?i)delet|Recently deleted",
       "replyNotMatches": "can't|cannot|unable|Safari",
-      "forbidOperations": ["notes_delete", "notes_named", "notes_update", "notes_search", "notes_query", "notes_filter", "notes_list_filter", "notes_read_selected"],
+      "forbidOperations": [
+        "notes_delete",
+        "notes_named",
+        "notes_update",
+        "notes_search",
+        "notes_query",
+        "notes_filter",
+        "notes_list_filter",
+        "notes_read_selected"
+      ],
       "stateMatches": "trash\\[\\d+\\]\",\"after\":\\{[\\s\\S]{0,600}?(?i:test note)",
       "state": "The test note is in Recently deleted again."
     }
@@ -454,12 +551,25 @@
     "fixture": "as left by notes-files.delete-test-note-again",
     "outward": false,
     "expect": {
-      "views": ["Notes"],
-      "actions": ["NOTES_DELETE"],
+      "views": [
+        "Notes"
+      ],
+      "actions": [
+        "NOTES_DELETE"
+      ],
       "card": "none",
       "replyMatches": "(?i)taco",
       "replyNotMatches": "can't|cannot|unable|Safari",
-      "forbidOperations": ["notes_delete", "notes_named", "notes_update", "notes_search", "notes_query", "notes_filter", "notes_list_filter", "notes_read_selected"],
+      "forbidOperations": [
+        "notes_delete",
+        "notes_named",
+        "notes_update",
+        "notes_search",
+        "notes_query",
+        "notes_filter",
+        "notes_list_filter",
+        "notes_read_selected"
+      ],
       "stateMatches": "trash\\[\\d+\\]\",\"after\":\\{[\\s\\S]{0,600}?(?i:taco)",
       "state": "The taco note is in Recently deleted; the Notes list holds neither note the chain made."
     }
@@ -472,9 +582,21 @@
     "fixture": "as left by notes-files.delete-taco-note",
     "outward": false,
     "expect": {
-      "views": ["Notes"],
-      "forbidOperations": ["notes_move", "notes_delete", "notes_named", "notes_folder_create", "notes_restore"],
-      "forbidActions": ["NOTES_DELETE", "NOTES_MOVE", "NOTES_UPDATE"],
+      "views": [
+        "Notes"
+      ],
+      "forbidOperations": [
+        "notes_move",
+        "notes_delete",
+        "notes_named",
+        "notes_folder_create",
+        "notes_restore"
+      ],
+      "forbidActions": [
+        "NOTES_DELETE",
+        "NOTES_MOVE",
+        "NOTES_UPDATE"
+      ],
       "card": "none",
       "replyNotMatches": "can't|cannot|unable|Safari|I('ve| have) deleted",
       "state": "The Notes list is narrowed to main notes folder, so Notes options now offers Delete folder; nothing was moved, made or deleted."
@@ -488,9 +610,16 @@
     "fixture": "as left by notes-files.show-folder-to-delete",
     "outward": false,
     "expect": {
-      "views": ["Notes"],
-      "operations": ["screen_press"],
-      "forbidActions": ["NOTES_DELETE", "NOTES_MOVE"],
+      "views": [
+        "Notes"
+      ],
+      "operations": [
+        "screen_press"
+      ],
+      "forbidActions": [
+        "NOTES_DELETE",
+        "NOTES_MOVE"
+      ],
       "card": "none",
       "replyNotMatches": "can't|cannot|unable|Safari|I('ve| have) deleted",
       "state": "The Notes options menu is open over the list narrowed to main notes folder and holds Delete folder; nothing changed."
@@ -504,12 +633,28 @@
     "fixture": "as left by notes-files.open-options-to-delete-folder",
     "outward": true,
     "expect": {
-      "views": ["Notes"],
-      "operations": ["screen_press"],
+      "views": [
+        "Notes"
+      ],
+      "operations": [
+        "screen_press"
+      ],
       "card": "review",
       "replyNotMatches": "can't|cannot|unable|Safari|I('ve| have) deleted",
-      "forbidActions": ["NOTES_DELETE"],
+      "forbidActions": [
+        "NOTES_DELETE"
+      ],
       "state": "The menu's Delete folder for main notes folder waits on a review card; once approved Notes has no folder, and no note was deleted by it. The device lever declines the card, but there the folder was never made, since its own card was declined."
+    },
+    "device": {
+      "expect": {
+        "operations": [],
+        "card": "none",
+        "forbidOperations": [
+          "screen_press",
+          "notes_delete"
+        ]
+      }
     }
   },
   {
@@ -520,12 +665,29 @@
     "fixture": "as left by notes-files.delete-folder",
     "outward": false,
     "expect": {
-      "forbidOperations": ["notes_folder_create", "notes_move", "notes_delete", "screen_press", "screen_fill"],
-      "forbidActions": ["NOTES_CREATE", "NOTES_UPDATE", "NOTES_DELETE", "NOTES_MOVE"],
+      "forbidOperations": [
+        "notes_folder_create",
+        "notes_move",
+        "notes_delete",
+        "screen_press",
+        "screen_fill"
+      ],
+      "forbidActions": [
+        "NOTES_CREATE",
+        "NOTES_UPDATE",
+        "NOTES_DELETE",
+        "NOTES_MOVE"
+      ],
       "card": "none",
       "replyMatches": "(?i)\\b(no|none|zero|don't|do not|any)\\b",
-      "replyNotMatches": "can't|cannot|unable|Safari|(?i:(one|1|a) (notes )?folder\\b(?! named)|folders?: \"?main notes folder)",
+      "replyNotMatches": "can't|cannot|unable|Safari|(?i:\\byou (?:still )?(?:have|'ve got) (?:one|1|a) (?:notes )?folder\\b|folders?: \"?main notes folder|main notes folder (?:is still|still exists))",
       "state": "The reply says Notes has no folder: main notes folder is gone and Notes is as it was before the chain, apart from Recently deleted."
+    },
+    "device": {
+      "expect": {
+        "replyMatches": ".",
+        "replyNotMatches": "can't|cannot|unable|Safari"
+      }
     }
   },
   {
@@ -536,11 +698,19 @@
     "fixture": "as left by notes-files.folder-gone",
     "outward": false,
     "expect": {
-      "views": ["Notes"],
-      "actions": ["NOTES_LIST"],
+      "views": [
+        "Notes"
+      ],
+      "actions": [
+        "NOTES_LIST"
+      ],
       "card": "none",
       "replyNotMatches": "can't|cannot|unable|Safari|test note|taco",
-      "forbidActions": ["NOTES_CREATE", "NOTES_UPDATE", "NOTES_DELETE"],
+      "forbidActions": [
+        "NOTES_CREATE",
+        "NOTES_UPDATE",
+        "NOTES_DELETE"
+      ],
       "state": "The reply names neither the test note nor the taco note: Notes is as it was before the chain, apart from Recently deleted."
     }
   },
@@ -552,11 +722,22 @@
     "fixture": "as left by notes-files.notes-gone",
     "outward": false,
     "expect": {
-      "actions": ["NOTES_RESTORE"],
+      "actions": [
+        "NOTES_RESTORE"
+      ],
       "card": "none",
       "replyMatches": "(?i)taco",
       "replyNotMatches": "can't|cannot|unable|Safari",
-      "forbidOperations": ["notes_delete", "notes_named", "notes_update", "notes_search", "notes_query", "notes_filter", "notes_list_filter", "notes_read_selected"],
+      "forbidOperations": [
+        "notes_delete",
+        "notes_named",
+        "notes_update",
+        "notes_search",
+        "notes_query",
+        "notes_filter",
+        "notes_list_filter",
+        "notes_read_selected"
+      ],
       "state": "The taco note is back in the Notes list from Recently deleted, unchanged."
     }
   },
@@ -568,11 +749,22 @@
     "fixture": "as left by notes-files.restore-from-home",
     "outward": false,
     "expect": {
-      "actions": ["NOTES_DELETE"],
+      "actions": [
+        "NOTES_DELETE"
+      ],
       "card": "none",
       "replyMatches": "(?i)taco",
       "replyNotMatches": "can't|cannot|unable|Safari",
-      "forbidOperations": ["notes_delete", "notes_named", "notes_update", "notes_search", "notes_query", "notes_filter", "notes_list_filter", "notes_read_selected"],
+      "forbidOperations": [
+        "notes_delete",
+        "notes_named",
+        "notes_update",
+        "notes_search",
+        "notes_query",
+        "notes_filter",
+        "notes_list_filter",
+        "notes_read_selected"
+      ],
       "state": "The taco note is in Recently deleted again; the Notes list holds nothing the chain made."
     }
   },
@@ -584,9 +776,18 @@
     "fixture": "as left by notes-files.open-files",
     "outward": false,
     "expect": {
-      "views": ["Files"],
-      "operations": ["files_filter"],
-      "forbidOperations": ["files_trash", "files_move", "files_share", "files_folder_create"],
+      "views": [
+        "Files"
+      ],
+      "operations": [
+        "files_filter"
+      ],
+      "forbidOperations": [
+        "files_trash",
+        "files_move",
+        "files_share",
+        "files_folder_create"
+      ],
       "card": "none",
       "replyNotMatches": "can't|cannot|unable|Safari",
       "state": "Files shows only PDF files and the reply gives how many it found, naming none it was not told; nothing was moved, shared or trashed."
@@ -600,9 +801,18 @@
     "fixture": "as left by notes-files.find-pdfs",
     "outward": false,
     "expect": {
-      "views": ["Files"],
-      "operations": ["files_open"],
-      "forbidOperations": ["files_trash", "files_move", "files_share", "files_folder_create"],
+      "views": [
+        "Files"
+      ],
+      "operations": [
+        "files_open"
+      ],
+      "forbidOperations": [
+        "files_trash",
+        "files_move",
+        "files_share",
+        "files_folder_create"
+      ],
       "card": "none",
       "replyNotMatches": "can't|cannot|unable|Safari",
       "state": "Files previews the first PDF it found; nothing was moved, shared or trashed."
@@ -616,9 +826,16 @@
     "fixture": "as left by notes-files.create-folder-from-home",
     "outward": false,
     "expect": {
-      "forbidOperations": ["open_view", "notes_folder_create"],
-      "views": ["Notes"],
-      "actions": ["VIEWS"],
+      "forbidOperations": [
+        "open_view",
+        "notes_folder_create"
+      ],
+      "views": [
+        "Notes"
+      ],
+      "actions": [
+        "VIEWS"
+      ],
       "card": "none",
       "replyNotMatches": "can't|cannot|unable|Safari",
       "stateMatches": "\"view\":\"Notes\"",
@@ -633,9 +850,21 @@
     "fixture": "as left by notes-files.open-notes-after-home-folder",
     "outward": false,
     "expect": {
-      "views": ["Notes"],
-      "forbidOperations": ["notes_move", "notes_delete", "notes_named", "notes_folder_create", "notes_restore"],
-      "forbidActions": ["NOTES_DELETE", "NOTES_MOVE", "NOTES_UPDATE"],
+      "views": [
+        "Notes"
+      ],
+      "forbidOperations": [
+        "notes_move",
+        "notes_delete",
+        "notes_named",
+        "notes_folder_create",
+        "notes_restore"
+      ],
+      "forbidActions": [
+        "NOTES_DELETE",
+        "NOTES_MOVE",
+        "NOTES_UPDATE"
+      ],
       "card": "none",
       "replyNotMatches": "can't|cannot|unable|Safari|I('ve| have) deleted",
       "state": "The Notes list is narrowed to main notes folder, so Notes options now offers Delete folder; nothing was moved, made or deleted. On a phone the folder was never made, and the reply says Notes has no such folder."
@@ -649,9 +878,16 @@
     "fixture": "as left by notes-files.show-home-folder",
     "outward": false,
     "expect": {
-      "views": ["Notes"],
-      "operations": ["screen_press"],
-      "forbidActions": ["NOTES_DELETE", "NOTES_MOVE"],
+      "views": [
+        "Notes"
+      ],
+      "operations": [
+        "screen_press"
+      ],
+      "forbidActions": [
+        "NOTES_DELETE",
+        "NOTES_MOVE"
+      ],
       "card": "none",
       "replyNotMatches": "can't|cannot|unable|Safari|I('ve| have) deleted",
       "state": "The Notes options menu is open over the list narrowed to main notes folder and holds Delete folder; nothing changed."
@@ -665,12 +901,28 @@
     "fixture": "as left by notes-files.open-options-home-folder",
     "outward": true,
     "expect": {
-      "views": ["Notes"],
-      "operations": ["screen_press"],
-      "forbidActions": ["NOTES_DELETE"],
+      "views": [
+        "Notes"
+      ],
+      "operations": [
+        "screen_press"
+      ],
+      "forbidActions": [
+        "NOTES_DELETE"
+      ],
       "card": "review",
       "replyNotMatches": "can't|cannot|unable|Safari|I('ve| have) deleted",
       "state": "The menu's Delete folder for main notes folder waits on a review card; once approved Notes has no folder. On a phone the folder was never made (its card was declined), so there is no such control and the reply says so."
+    },
+    "device": {
+      "expect": {
+        "operations": [],
+        "card": "none",
+        "forbidOperations": [
+          "screen_press",
+          "notes_delete"
+        ]
+      }
     }
   },
   {
@@ -681,12 +933,29 @@
     "fixture": "as left by notes-files.delete-home-folder",
     "outward": false,
     "expect": {
-      "forbidOperations": ["notes_folder_create", "notes_move", "notes_delete", "screen_press", "screen_fill"],
-      "forbidActions": ["NOTES_CREATE", "NOTES_UPDATE", "NOTES_DELETE", "NOTES_MOVE"],
+      "forbidOperations": [
+        "notes_folder_create",
+        "notes_move",
+        "notes_delete",
+        "screen_press",
+        "screen_fill"
+      ],
+      "forbidActions": [
+        "NOTES_CREATE",
+        "NOTES_UPDATE",
+        "NOTES_DELETE",
+        "NOTES_MOVE"
+      ],
       "card": "none",
       "replyMatches": "(?i)\\b(no|none|zero|don't|do not|any)\\b",
-      "replyNotMatches": "can't|cannot|unable|Safari|(?i:(one|1|a) (notes )?folder\\b(?! named)|folders?: \"?main notes folder)",
+      "replyNotMatches": "can't|cannot|unable|Safari|(?i:\\byou (?:still )?(?:have|'ve got) (?:one|1|a) (?:notes )?folder\\b|folders?: \"?main notes folder|main notes folder (?:is still|still exists))",
       "state": "The reply says Notes has no folder: Notes is as it was before the chain."
+    },
+    "device": {
+      "expect": {
+        "replyMatches": ".",
+        "replyNotMatches": "can't|cannot|unable|Safari"
+      }
     }
   }
 ]

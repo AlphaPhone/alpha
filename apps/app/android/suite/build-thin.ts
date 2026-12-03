@@ -5,7 +5,7 @@ import { copyFileSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync,
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { deployDisabled } from "../../scripts/android.ts";
+import { deployDisabled } from "../../scripts/apk-tools.ts";
 import { buildSuiteOutputs, loadSuiteRegistry, type SuiteAppEntry } from "./generate-suite.ts";
 
 const SUITE_DIR = dirname(fileURLToPath(import.meta.url));

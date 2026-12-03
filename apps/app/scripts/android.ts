@@ -14,6 +14,7 @@ import { Effect, Layer } from "effect";
 import { FetchHttpClient } from "effect/http";
 import { androidPaths, identity, production, signInCallbackPath, updateManifestUrl } from "../capacitor.config.ts";
 import { releaseBlockedByLicences } from "../gen/app__image__licences.ts";
+import { assertSafeZipEntry, buildTool, deployDisabled } from "./apk-tools.ts";
 import { inventory as licenceInventory } from "./licences.ts";
 import { localOcrAssets } from "./ocr-assets.ts";
 
@@ -53,7 +54,6 @@ const JAVA_HOME_CANDIDATES = [
 ];
 const RELEASE_SIGNER_FILE = join(app, "aosp/signing/release-signer.json");
 const SIGN_IN_OWNED_PREFIXES = ["/api/public/", "/api/v1/api-keys/"];
-const UNSAFE_ZIP_ENTRY = /[*?[\]\\]|\0/;
 const publishedDelibes = {
   filename: "delibes-8m-eses.gguf",
   apk: "https://github.com/AlphaPhone/alpha/releases/download/app-stable-alphacompute/alpha-phone-114.apk",
@@ -374,7 +374,6 @@ export function keepGzipAssets(assets: string) {
 /** How the launcher shows its apps: all in its one page, or each in a task of its own that Recents lists. */
 export type LauncherMode = "monolith" | "tasks";
 
-/** The page, built with the test mocks off for the launcher's `mode`, and the record that says so. */
 /** Serves the page a launcher APK builds, as Vite's development server with hot replacement, for a debug Alpha that `pnpm cli device serve` pointed at `port`. */
 export function serveWeb(port: number) {
   run("pnpm", ["exec", "vite", "--mode", "android", "--host", "127.0.0.1", "--port", String(port), "--strictPort"], {
@@ -382,6 +381,7 @@ export function serveWeb(port: number) {
   });
 }
 
+/** The page, built with the test mocks off for the launcher's `mode`, and the record that says so. */
 export function buildWeb(mode: LauncherMode = "monolith") {
   run("pnpm", ["run", "build", "--mode", "android", "--outDir", androidPaths.web, "--emptyOutDir"], {
     env: { ...environment(), NODE_ENV: "production", VITE_ALPHA_SURFACE: mode === "tasks" ? "launcher" : "", VITE_ALPHA_VIEW: "" },
@@ -584,12 +584,6 @@ export async function build(release: boolean, flavor?: string, mode: LauncherMod
   run(process.execPath, [join(app, "scripts/licences.ts"), "--sbom", join(artifacts, "sbom/alpha.cdx.json")], { env });
 }
 
-function buildTool(name: string, env: NodeJS.ProcessEnv): string {
-  const tool = join(env.ANDROID_HOME ?? "", "build-tools/36.0.0", name);
-  if (!existsSync(tool)) throw new Error(`Missing ${name}: install Android SDK build-tools;36.0.0`);
-  return tool;
-}
-
 const INFERENCE_ENTRY = /\.(gguf|onnx|ort|tflite|safetensors|pte|task)$|(^|\/)lib[^/]*(llama|ggml|mtmd|onnxruntime|sherpa|whisper|piper|executorch|elizainference|omnivoice)[^/]*\.so|(^|\/)llama(-omnivoice)?-server$|^assets\/([^/]+\/)*models?\//i;
 const REQUIRED_CLASSES = [
   ...["AlphaDevicePlugin", "AlphaSlackReturnActivity", "AlphaCloudSpeechPlugin", "AlphaLocalSpeechPlugin", "AlphaBrowserPlugin", "AlphaCarrierSetupPlugin", "AlphaCallStatePlugin",
@@ -606,20 +600,6 @@ const REQUIRED_CLASSES = [
 /** The directories only the debug build's `AlphaDevBuild` reads a pushed page, development server and agent from; a release dex names none. */
 const DEV_ONLY_DIRECTORIES = ["alpha-dev-web", "alpha-dev-server", "alpha-dev-agent"];
 
-/** Whether the APK's Cordova `config.xml` sets `DisableDeploy`, which stops Capacitor serving a page path a page persisted. */
-export function deployDisabled(file: string, env: NodeJS.ProcessEnv): boolean {
-  const aapt = buildTool("aapt", env);
-  const table = execFileSync(aapt, ["dump", "--values", "resources", file], { encoding: "utf8", maxBuffer: 256 * 1024 * 1024 });
-  const entry = /:xml\/config: t=0x03[^\n]*\n\s*\(string8\) "([^"]+)"/.exec(table)?.[1];
-  if (entry === undefined) return false;
-  assertSafeZipEntry(entry);
-  const xml = execFileSync(aapt, ["dump", "xmltree", file, entry], { encoding: "utf8" });
-  const [preference, duplicate] = xml.split(/^[ \t]*E: /m).filter((element) =>
-    /^:?preference(?:[ \t]|$)/.test(element) && /^[ \t]*A: name="DisableDeploy"(?: \(Raw: "DisableDeploy"\))?$/im.test(element),
-  );
-  return preference !== undefined && duplicate === undefined
-    && /^[ \t]*A: value=(?:"true"|\(type 0x12\)0xffffffff)(?: \(Raw: "true"\))?$/m.test(preference);
-}
 
 interface Row {
   readonly mode: "debug" | "release";
@@ -644,12 +624,6 @@ interface Row {
   readonly licenceBlockers: readonly string[];
   readonly distributable: boolean;
   readonly blockers: readonly string[];
-}
-
-function assertSafeZipEntry(entry: string): void {
-  if (entry === "" || entry.startsWith("/") || UNSAFE_ZIP_ENTRY.test(entry) || entry.split("/").some((part) => part === "" || part === "." || part === "..")) {
-    throw new Error(`Refusing unsafe archive entry path: ${entry}`);
-  }
 }
 
 export function verifyCloudRoutes(name: string, capacitor: Record<string, unknown>): void {

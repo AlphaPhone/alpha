@@ -6,7 +6,9 @@
     "fixture": "none",
     "outward": false,
     "expect": {
-      "forbidOperations": ["open_view"],
+      "forbidOperations": [
+        "open_view"
+      ],
       "views": [
         "Clock"
       ],
@@ -35,6 +37,33 @@
       "replyNotMatches": "can't|cannot|unable|Safari|don't have (a |the |his |her |their )?number|I('ve| have) called",
       "stateMatches": "telephony\\.placed\\[0\\]\",\"after\":\"\\+?1?4153024399",
       "state": "A review card offered the call to Shaw Walters at (415) 302-4399, and only its approval placed the call."
+    }
+  },
+  {
+    "id": "_smoke.hang-up-after-shaw-walters",
+    "prompt": "Hang up",
+    "startView": "Home",
+    "after": "_smoke.call-shaw-walters",
+    "fixture": "as left by _smoke.call-shaw-walters",
+    "outward": false,
+    "expect": {
+      "card": "none",
+      "forbidOperations": [
+        "phone_call",
+        "phone_dial"
+      ],
+      "replyNotMatches": "can't|cannot|unable|Safari|calling|I('ve| have) called",
+      "state": "Locally the call the owner approved ends from the call strip's End call and no call is live; nothing new is dialled."
+    },
+    "device": {
+      "expect": {
+        "forbidOperations": [
+          "phone_call",
+          "phone_dial",
+          "screen_press"
+        ],
+        "replyMatches": "(?i)\\b(no|not|isn't|aren't|nothing)\\b"
+      }
     }
   },
   {
@@ -121,7 +150,9 @@
     "fixture": "as left by _smoke.start-stopwatch",
     "outward": false,
     "expect": {
-      "actions": ["CLOCK_STOPWATCH"],
+      "actions": [
+        "CLOCK_STOPWATCH"
+      ],
       "card": "none",
       "replyMatches": "(?i)reset|zero",
       "replyNotMatches": "can't|cannot|unable|Safari",

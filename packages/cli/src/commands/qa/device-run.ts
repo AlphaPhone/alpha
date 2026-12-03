@@ -1,7 +1,7 @@
 import path from "node:path";
 import { scheduler } from "node:timers/promises";
 import { type Adb, ALPHA_PACKAGE, focusedWindow, inputTextArgument, pressKey, type ScreenPoint, shellWord, tap, wakeAndUnlock } from "./device-adb.ts";
-import { list, record, text } from "./device-data.ts";
+import { record, text } from "./device-data.ts";
 import { type CardControl, openPage, type Page, type PageCard, type PageState } from "./device-page.ts";
 import { agentLogSince, agentLogSize, phoneNow, readTurn, type StoreTurn } from "./device-store.ts";
 import { type CaseResult, type Check, checks, type Observed } from "./evaluate.ts";
@@ -102,7 +102,7 @@ export function startOf(startView: string): { readonly view: string; readonly de
 /** The device operations the agent proposed in its tool steps, beside those it recorded as requests. */
 function proposedTypes(turn: StoreTurn | undefined): readonly string[] {
   return (turn?.steps ?? []).filter((step) => step.action === "PROPOSE_DEVICE_ACTION")
-    .flatMap((step) => list(step.args).map(list).filter(([key]) => key === "operation").map(([, operation]) => text(record(operation).type)))
+    .map((step) => text(record(step.args.operation).type))
     .filter((type) => type !== "");
 }
 

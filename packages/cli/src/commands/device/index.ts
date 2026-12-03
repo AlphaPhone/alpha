@@ -157,27 +157,42 @@ async function web(adb: Adb, ctx: CliContext, watch: boolean): Promise<CommandRe
 const DEV_SERVER_PORT = 5180;
 
 /**
- * Points a debug Alpha's bridge at a Vite development server on this machine and runs it until Ctrl-C, so each saved
- * change reaches the phone's page by hot replacement. The bridge takes the APK's own configuration with `server.url` on
- * the server, reached through `adb reverse`; the page keeps the phone's agent and plugins, at the server's origin.
+ * Runs a Vite development server on this machine until Ctrl-C and, once it answers, points a debug Alpha's bridge at it,
+ * so each saved change reaches the phone's page by hot replacement. The bridge takes the APK's own configuration with
+ * `server.url` on the server, reached through `adb reverse`; the page keeps the phone's agent and plugins, at the
+ * server's origin. The server's output goes to stderr, so stdout holds only the command's result.
  */
 async function serve(adb: Adb, ctx: CliContext): Promise<CommandResult> {
-  const origin = `http://localhost:${String(DEV_SERVER_PORT)}`;
-  const apkConfig = record(JSON.parse(await adb.shell(`unzip -p "$(pm path ${ALPHA_PACKAGE} | grep -m1 '/base\\.apk$' | cut -d: -f2)" assets/capacitor.config.json`)));
-  const staged = path.join(ctx.rootDir, pushedTrees.server.source);
-  fs.mkdirSync(staged, { recursive: true });
-  fs.writeFileSync(path.join(staged, "capacitor.config.json"), JSON.stringify({ ...apkConfig, server: { ...record(apkConfig.server), url: origin, cleartext: true } }));
-  await pushTree(adb, ctx.rootDir, "server");
-  await adb.host(["reverse", `tcp:${String(DEV_SERVER_PORT)}`, `tcp:${String(DEV_SERVER_PORT)}`]);
-  await restartAlpha(adb);
-  ctx.io.writeErr(`Alpha's page loads from ${origin}; Ctrl-C stops the server, and pnpm cli device serve --clear goes back to the APK's page.\n${overlayKeepsApkPage}\n`);
-  const server = spawn("pnpm", ["--filter", "@repo/app", "android", "serve", String(DEV_SERVER_PORT)], { cwd: ctx.rootDir, stdio: ["ignore", "inherit", "inherit"] });
+  const port = String(DEV_SERVER_PORT);
+  const origin = `http://localhost:${port}`;
+  const server = spawn("pnpm", ["--filter", "@repo/app", "android", "serve", port], { cwd: ctx.rootDir, stdio: ["ignore", 2, 2] });
+  const ended: { exit?: number | null } = {};
+  const stopped = once(server, "close").then(([code]) => { ended.exit = typeof code === "number" ? code : null; });
   const keep = () => {};
   process.on("SIGINT", keep);
   try {
-    const [code] = (await once(server, "close")) as [number | null];
-    if (code !== null && code !== 0 && code !== 130) return { ok: false, data: { serial: adb.serial, origin, exit: code }, message: `The development server exited ${String(code)}; Alpha's page still loads from ${origin} until pnpm cli device serve --clear.` };
-    return { ok: true, data: { serial: adb.serial, origin, exit: code }, lines: [`the development server stopped; Alpha's page still loads from ${origin} until pnpm cli device serve --clear`] };
+    const answers = () => fetch(`http://127.0.0.1:${port}/`).then(() => true, () => false);
+    for (let waited = 0; ended.exit === undefined && !(await answers()); waited++) {
+      if (waited >= 300) {
+        server.kill("SIGINT");
+        await stopped;
+        return { ok: false, message: `The development server did not answer on port ${port} within 300 s; Alpha's page is unchanged.` };
+      }
+      await scheduler.wait(1000);
+    }
+    if (ended.exit !== undefined) return { ok: false, data: { serial: adb.serial, origin, exit: ended.exit }, message: `The development server exited ${String(ended.exit)} before it answered (is port ${port} taken?); Alpha's page is unchanged.` };
+    const apkConfig = record(JSON.parse(await adb.shell(`unzip -p "$(pm path ${ALPHA_PACKAGE} | grep -m1 '/base\\.apk$' | cut -d: -f2)" assets/capacitor.config.json`)));
+    const staged = path.join(ctx.rootDir, pushedTrees.server.source);
+    fs.mkdirSync(staged, { recursive: true });
+    fs.writeFileSync(path.join(staged, "capacitor.config.json"), JSON.stringify({ ...apkConfig, server: { ...record(apkConfig.server), url: origin, cleartext: true } }));
+    await pushTree(adb, ctx.rootDir, "server");
+    await adb.host(["reverse", `tcp:${port}`, `tcp:${port}`]);
+    await restartAlpha(adb);
+    ctx.io.writeErr(`Alpha's page loads from ${origin}; Ctrl-C stops the server, and pnpm cli device serve --clear goes back to the APK's page.\n${overlayKeepsApkPage}\n`);
+    await stopped;
+    const exit = ended.exit ?? null;
+    if (exit !== null && exit !== 0 && exit !== 130) return { ok: false, data: { serial: adb.serial, origin, exit }, message: `The development server exited ${String(exit)}; Alpha's page still loads from ${origin} until pnpm cli device serve --clear.` };
+    return { ok: true, data: { serial: adb.serial, origin, exit }, lines: [`the development server stopped; Alpha's page still loads from ${origin} until pnpm cli device serve --clear`] };
   } finally {
     process.off("SIGINT", keep);
   }

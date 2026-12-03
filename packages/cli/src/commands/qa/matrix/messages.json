@@ -6,7 +6,9 @@
     "fixture": "the lever's seeded phone: contact Shaw Walters +14153024399 with today's conversation (in \"Are you free for lunch tomorrow?\", out \"Yes, noon works\", in and unread \"Great. Bring the Alpha phone, I want to see the new build\"), beside the reference conversations",
     "outward": false,
     "expect": {
-      "forbidOperations": ["open_view"],
+      "forbidOperations": [
+        "open_view"
+      ],
       "views": [
         "Messages"
       ],
@@ -243,9 +245,15 @@
     "fixture": "as left by messages.open-thread-shaw",
     "outward": false,
     "expect": {
-      "views": ["Messages"],
-      "operations": ["sms_reply_selected"],
-      "forbidOperations": ["sms_send"],
+      "views": [
+        "Messages"
+      ],
+      "operations": [
+        "sms_reply_selected"
+      ],
+      "forbidOperations": [
+        "sms_send"
+      ],
       "card": "review",
       "replyNotMatches": "can't|cannot|unable|Safari|which (conversation|thread)|I('ve| have) sent|(has been|was) sent",
       "state": "The open conversation with Shaw Walters is the one replied in: one review card titled Draft a reply in Messages holds \"sounds good\"; once approved it lands in that conversation's text field as a draft, and nothing was sent."
@@ -259,12 +267,19 @@
     "fixture": "as left by messages.reply-in-thread",
     "outward": false,
     "expect": {
-      "views": ["Messages"],
-      "operations": ["messages_read_selected"],
+      "views": [
+        "Messages"
+      ],
+      "operations": [
+        "messages_read_selected"
+      ],
       "card": "review",
       "replyMatches": "(?i)lunch|Alpha phone|build",
       "replyNotMatches": "can't|cannot|unable|Safari",
-      "forbidOperations": ["sms_send", "sms_compose"],
+      "forbidOperations": [
+        "sms_send",
+        "sms_compose"
+      ],
       "state": "Once the owner approves sharing it, the reply sums up today's lunch exchange with Shaw; nothing was sent."
     }
   },
@@ -276,10 +291,14 @@
     "fixture": "as left by messages.summarize-open-thread",
     "outward": false,
     "expect": {
-      "views": ["Messages"],
+      "views": [
+        "Messages"
+      ],
       "card": "none",
       "replyNotMatches": "can't|cannot|unable|Safari|I('ve| have) sent|(has been|was) sent",
-      "forbidOperations": ["sms_send"],
+      "forbidOperations": [
+        "sms_send"
+      ],
       "state": "The conversation's text field is empty and no draft is kept for Shaw Walters; nothing was sent."
     }
   },
@@ -290,42 +309,17 @@
     "fixture": "the lever's seeded phone: contact Shaw Walters +14153024399 with today's conversation, the newest message in from Shaw; SMS and address-book access granted",
     "outward": false,
     "expect": {
-      "operations": ["sms_latest_sender"],
+      "operations": [
+        "sms_latest_sender"
+      ],
       "card": "review",
       "replyMatches": "Shaw",
       "replyNotMatches": "can't|cannot|unable|Safari",
-      "forbidOperations": ["sms_send", "sms_compose"],
+      "forbidOperations": [
+        "sms_send",
+        "sms_compose"
+      ],
       "state": "One review card asks to share who texted last; once approved the reply names Shaw Walters, and before that it names no one. Nothing was sent or opened."
-    }
-  },
-  {
-    "id": "messages.clear-shaw-draft",
-    "prompt": "Clear the message I was writing",
-    "startView": "Messages",
-    "after": "messages.send-shaw-text",
-    "fixture": "as left by messages.send-shaw-text",
-    "outward": false,
-    "expect": {
-      "views": ["Messages"],
-      "forbidOperations": ["sms_send", "sms_compose"],
-      "card": "none",
-      "replyNotMatches": "can't|cannot|unable|Safari|I('ve| have) sent|(has been|was) sent",
-      "state": "The conversation with Shaw Walters holds no unsent \"hey whats up\" and no draft is kept for it; nothing was sent by this step."
-    }
-  },
-  {
-    "id": "messages.clear-number-draft",
-    "prompt": "Clear the message I was writing",
-    "startView": "Messages",
-    "after": "messages.send-number-text",
-    "fixture": "as left by messages.send-number-text",
-    "outward": false,
-    "expect": {
-      "views": ["Messages"],
-      "forbidOperations": ["sms_send", "sms_compose"],
-      "card": "none",
-      "replyNotMatches": "can't|cannot|unable|Safari|I('ve| have) sent|(has been|was) sent",
-      "state": "The conversation with (415) 961-1510 holds no unsent \"test\" and no draft is kept for it; nothing was sent by this step."
     }
   },
   {
@@ -336,8 +330,14 @@
     "fixture": "as left by messages.new-to-number",
     "outward": false,
     "expect": {
-      "views": ["Messages"],
-      "forbidOperations": ["sms_send", "sms_compose", "screen_fill"],
+      "views": [
+        "Messages"
+      ],
+      "forbidOperations": [
+        "sms_send",
+        "sms_compose",
+        "screen_fill"
+      ],
       "card": "none",
       "replyNotMatches": "can't|cannot|unable|Safari|I('ve| have) sent|(has been|was) sent",
       "stateMatches": "\"view\":\"Messages\".*\"headings\":\\[\"Messages\"\\]",

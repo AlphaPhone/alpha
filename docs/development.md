@@ -121,10 +121,11 @@ phone that grants it, such as a userdebug image or a rooted Pixel.
 `adb install -r` it. The debug build serves Home's page from `files/alpha-dev-web` at its usual
 `https://localhost` origin, and starts the agent from `files/alpha-dev-agent` with the APK's checked
 Node and workflow worker, each only while it is newer than the install, so an install always wins
-over an earlier push; `--clear` goes back to the APK's own. `serve` pushes the APK's own Capacitor
-configuration with `server.url` set to `http://localhost:5180` to `files/alpha-dev-server`, forwards
-that port with `adb reverse`, restarts Alpha and runs Vite there in `android` mode until Ctrl-C: each
-saved change reaches the phone's page by hot replacement, with the phone's own agent and plugins. Its
+over an earlier push; `--clear` goes back to the APK's own. `serve` starts Vite in `android` mode on
+port 5180 and, once it answers, pushes the APK's own Capacitor configuration with `server.url` set to
+`http://localhost:5180` to `files/alpha-dev-server`, forwards the port with `adb reverse` and restarts
+Alpha. Until Ctrl-C each saved change reaches the phone's page by hot replacement, with the phone's
+own agent and plugins; the page keeps loading from that address until `serve --clear`. Its
 origin is the server's, so the page starts with empty local storage. The Ask Alpha voice overlay keeps
 the APK's page. Only the zero-cloud local runner (local AI, signed out of Alpha Cloud) takes a pushed
 agent: signed in, eliza's `AgentService` starts the APK's, and `device agent` says which one runs.
