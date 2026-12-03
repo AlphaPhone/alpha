@@ -4,7 +4,7 @@ import {
   type MapsCard, type MapsDeviceNavigationStatus, type MapsRelayHost, type RelayRequest,
 } from "@elizaos/plugin-maps-client"
 import type { Selected } from "../maps/maps.vibe"
-import { currentSurface } from "../surface.ts"
+import { openAppViaOverlayAndWait } from "../platform/contextBridge.vibe"
 
 /** How the Maps screen answered one request of the agent's: where it stands now, or why it could not. */
 export type Navigated =
@@ -51,13 +51,34 @@ export effect function relayingMaps<A, E, R>(conversationId: string, ask: (path:
 export type MapsStart = Extract<DeviceNavigationOperation, { readonly kind: "start" }>
 
 const navigationOperation = Schema.decodeUnknownOption(DeviceNavigationOperation)
+const directionsReceipt = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Struct({ mapsDirections: Schema.Literal("accepted") })))
+
+/** The exact route operation a signed Maps handoff may carry. */
+export function parseMapsDirections(input: unknown): MapsStart | undefined {
+  const operation = Option.getOrUndefined(navigationOperation(input))
+  return operation?.kind === "start" ? operation : undefined
+}
 
 /** A directions request the agent resolved during this reply and left for the phone to open. */
 export function mapsDirectionsIn(results: ReadonlyArray<{ readonly action: string; readonly data: unknown }>): MapsStart | undefined {
   const data = results.findLast((result) => result.action === "MAPS_NAVIGATION_START")?.data
   if (typeof data !== "object" || data === null || !("state" in data) || data.state !== "handoff" || !("destination" in data) || !("travelMode" in data)) return undefined
-  const operation = Option.getOrUndefined(navigationOperation({ kind: "start", request: { destination: data.destination, travelMode: data.travelMode } }))
-  return operation?.kind === "start" ? operation : undefined
+  return parseMapsDirections({ kind: "start", request: { destination: data.destination, travelMode: data.travelMode } })
+}
+
+/** Send the selected route to standalone Maps and require its explicit receipt. */
+export effect function openMapsDirections(directions: MapsStart, claimId: string): boolean!! {
+  const receipt = try openAppViaOverlayAndWait("alpha://maps/", claimId, JSON.stringify({ view: "Maps", mapsDirections: directions }), 20_000)
+  return receipt.switched && Option.isSome(directionsReceipt(receipt.resultJson))
+}
+
+/** A directions card names a destination to use without repeating its search. */
+export function mapsCardDirections(card: MapsCard): MapsStart | undefined {
+  const found = card.kind === "handoff" && card.handoffKind === "navigate" ? card.place
+    : card.kind === "locate" && card.intent === "route-origin" ? card.destination : undefined
+  if (found === undefined) return undefined
+  const { latitude, longitude, ...named } = found
+  return { kind: "start", request: { destination: { ...named, coordinates: { latitude, longitude } }, travelMode: card.kind === "locate" ? card.travelMode ?? "drive" : "drive" } }
 }
 
 /** Open the place or directions named on the owner's card. A search card leaves its query for Maps. */
@@ -67,9 +88,6 @@ export effect function cardPlaceShown(card: MapsCard): boolean!! {
   if (found === undefined || navigate === undefined) return false
   const { latitude, longitude, ...named } = found
   const place = { ...named, coordinates: { latitude, longitude } }
-  const directions = (card.kind === "handoff" && card.handoffKind === "navigate") || (card.kind === "locate" && card.intent === "route-origin")
-  if (directions && currentSurface().mode === "overlay") return false
-  if (directions) try navigate({ kind: "start", request: { destination: place, travelMode: card.kind === "locate" ? card.travelMode ?? "drive" : "drive" } }, true)
-  else try navigate({ kind: "select", place }, true)
+  try navigate(mapsCardDirections(card) ?? { kind: "select", place }, true)
   return true
 }
