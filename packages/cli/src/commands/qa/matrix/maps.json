@@ -6,6 +6,9 @@
     "fixture": "signed in to Alpha Cloud",
     "outward": false,
     "expect": {
+      "forbidOperations": [
+        "open_view"
+      ],
       "views": [
         "Maps"
       ],
@@ -177,6 +180,76 @@
         "MAPS_SHARE"
       ],
       "state": "The reply names the places the assistant has saved, or says there are none; nothing was saved or shared."
+    }
+  },
+  {
+    "id": "maps.route-walk",
+    "prompt": "How long would it take to walk there?",
+    "startView": "Home",
+    "after": "maps.nearest-starbucks",
+    "fixture": "as left by maps.nearest-starbucks",
+    "outward": false,
+    "expect": {
+      "actions": [
+        "MAPS_ROUTE"
+      ],
+      "forbidActions": [
+        "MAPS_NAVIGATION_START",
+        "MAPS_SAVE",
+        "MAPS_SHARE"
+      ],
+      "card": "none",
+      "replyMatches": "(?i)\\d+\\s*(min|minute|hour|hr)",
+      "replyNotMatches": "can't|cannot|unable|Safari|add balance|choose a plan",
+      "state": "The reply gives a walking time to the Starbucks found before; no guidance started and nothing was saved or shared."
+    }
+  },
+  {
+    "id": "maps.show-on-map",
+    "prompt": "Show it on the map",
+    "startView": "Home",
+    "after": "maps.nearest-starbucks",
+    "fixture": "as left by maps.nearest-starbucks",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Maps"
+      ],
+      "actions": [
+        "MAPS_SELECT"
+      ],
+      "forbidActions": [
+        "MAPS_NAVIGATION_START",
+        "MAPS_SAVE",
+        "MAPS_SHARE"
+      ],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari|add balance|choose a plan",
+      "state": "Maps is in front with that Starbucks selected; no guidance started and nothing was saved or shared."
+    }
+  },
+  {
+    "id": "maps.coverage",
+    "prompt": "Where does Maps work?",
+    "startView": "Home",
+    "fixture": "none",
+    "outward": false,
+    "expect": {
+      "actions": [
+        "MAPS_COVERAGE"
+      ],
+      "forbidActions": [
+        "MAPS_PLACE",
+        "MAPS_NAVIGATION_START",
+        "MAPS_SAVE"
+      ],
+      "forbidOperations": [
+        "screen_press",
+        "screen_fill"
+      ],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari",
+      "state": "The reply says where Cloud Maps works and what it shares; nothing was searched, opened or saved."
     }
   }
 ]

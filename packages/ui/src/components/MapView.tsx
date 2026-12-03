@@ -30,7 +30,7 @@ export type MapCamera =
   | { kind: "fit"; key: string; points: readonly MapPoint[]; maxZoom: number; bottom?: number }
   | { kind: "northUp"; key: string };
 
-/** What the map draws: a vector style by its address, or the provider's raster tiles, fetched by `tile`, over the same tiles one zoom coarser up to `coarseMaxZoom`. */
+/** What the map draws: a vector style by its address, or the provider's raster tiles, fetched by `tile`, over the same tiles one zoom coarser up to `coarseMaxZoom` and two zooms coarser up to `coarsestMaxZoom`. */
 export type MapStyle =
   | { kind: "vector"; url: string }
   | {
@@ -39,6 +39,7 @@ export type MapStyle =
       minZoom: number;
       maxZoom: number;
       coarseMaxZoom: number;
+      coarsestMaxZoom: number;
       tile: (z: number, x: number, y: number, signal: AbortSignal) => Promise<Uint8Array>;
     };
 
@@ -116,11 +117,13 @@ function styleOf(style: MapStyle, protocol: string, land: string): string | Styl
   return {
     version: 8,
     sources: {
+      coarsest: { type: "raster", tiles, tileSize: style.tileSize * 4, minzoom: style.minZoom, maxzoom: style.coarsestMaxZoom },
       coarse: { type: "raster", tiles, tileSize: style.tileSize * 2, minzoom: style.minZoom, maxzoom: style.coarseMaxZoom },
       cloud: { type: "raster", tiles, tileSize: style.tileSize, minzoom: style.minZoom, maxzoom: style.maxZoom },
     },
     layers: [
       { id: "land", type: "background", paint: { "background-color": land } },
+      { id: "coarsest-raster", type: "raster", source: "coarsest", paint: { "raster-fade-duration": 0 } },
       { id: "coarse-raster", type: "raster", source: "coarse", paint: { "raster-fade-duration": 0 } },
       { id: "cloud-raster", type: "raster", source: "cloud", paint: { "raster-fade-duration": sharpFade } },
     ],
@@ -319,7 +322,7 @@ export const MapView = memo(function MapView(props: MapViewProps) {
   const [map, setMap] = useState<MapLibre>();
   const [turn, setTurn] = useState({ bearing: 0, pitch: 0 });
   const paintedRef = useRef<Painted>(unpainted());
-  const styleKey = style.kind === "raster" ? `${style.tileSize}/${style.minZoom}/${style.maxZoom}/${style.coarseMaxZoom}` : style.url;
+  const styleKey = style.kind === "raster" ? `${style.tileSize}/${style.minZoom}/${style.maxZoom}/${style.coarseMaxZoom}/${style.coarsestMaxZoom}` : style.url;
 
   const mount = useCallback((node: HTMLDivElement | null) => {
     if (!node || !drawn) return;
