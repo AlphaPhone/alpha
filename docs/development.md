@@ -224,10 +224,11 @@ builds, not a release-signed update on a phone.
 
 ### Cut a Pixel release from GitHub
 
-Successful CI on a push to `main` starts the launcher release. The launcher
-and OS have separate public channels. Publishing the launcher queues
-[the Pixel workflow](../.github/workflows/release-pixel.yml). It builds and signs a Pixel 10a
-production image privately, then queues [the OS publication](../.github/workflows/release-os-ota-publish.yml),
+Successful CI on a push to `main` starts the launcher release. Publishing the APK starts
+[the Pixel workflow](../.github/workflows/release-pixel.yml). It checks that the public
+launcher channel still names that APK and records the build input. The next launcher can
+then publish while GCP builds and signs each admitted Pixel 10a image in turn. Each signed
+production image queues [the OS publication](../.github/workflows/release-os-ota-publish.yml),
 which publishes the signed OTA to the OS pilot channel and opens the versioned downloads. The
 image's own OS updater starts disabled. The compile and signing machines are created
 for the run and deleted afterwards. Compute Engine also enforces a shutdown deadline with
@@ -380,7 +381,7 @@ terraform -chdir=infra/pixel-release apply pixel.tfplan
 
 **Enroll the signer once, and again when its trusted signing software or hardware policy changes.**
 Read the full `AlphaPhone/alpha/.github/workflows/pixel-sign.yml@` revision from the
-[production caller](../.github/workflows/release-pixel.yml). Set `SIGNER_COMMIT` to that
+[production compute workflow](../.github/workflows/pixel-compute.yml). Set `SIGNER_COMMIT` to that
 40-character revision. From a separate clean checkout at that revision, using the
 operator's Google account and the reviewed bake subnet, run:
 

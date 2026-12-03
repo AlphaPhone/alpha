@@ -695,9 +695,14 @@ elif a[:4]==["api","--method","POST","https://uploads.github.com/repos/AlphaPhon
     state["marker"]=data.decode()
     state["assets"].append(dict(id=99,name="alpha-release-source.json",state="uploaded",size=len(data),digest="sha256:"+hashlib.sha256(data).hexdigest()))
 elif a[:3]==["api","--method","POST"]:
-    endpoint=a[3].split("AlphaPhone/alpha/")[1]
+    endpoint=next(arg.split("AlphaPhone/alpha/")[1] for arg in a[3:] if "AlphaPhone/alpha/" in arg)
     body=json.load(sys.stdin)
-    if endpoint=="releases":
+    if endpoint=="actions/workflows/release-pixel.yml/dispatches":
+        assert body["ref"]=="main" and "X-GitHub-Api-Version: 2026-03-10" in a
+        state["dispatched"].append(body["inputs"])
+        state["pixelRuns"].append(state["pixel"])
+        emit(dict(workflow_run_id=state["pixel"]["id"]))
+    elif endpoint=="releases":
         assert body["draft"] and body["target_commitish"]==state["reservation"]["head_sha"]
         item=dict(id=77,**body);state["releases"].append(item);emit(item)
     else:
@@ -729,6 +734,11 @@ else:
     elif endpoint=="releases": emit([r for r in state["releases"] if not r["draft"] or state.get("canReadDrafts",True)])
     elif endpoint=="releases/77": emit(next(r for r in state["releases"] if r["id"]==77))
     elif endpoint=="releases/77/assets": emit(state["assets"])
+    elif endpoint=="actions/runs/40": emit(state["publication"])
+    elif endpoint=="actions/runs/40/jobs": emit(dict(total_count=len(state["publicationJobs"]), jobs=state["publicationJobs"]))
+    elif endpoint=="actions/workflows/release-pixel.yml/runs": emit(dict(total_count=len(state["pixelRuns"]), workflow_runs=state["pixelRuns"]))
+    elif endpoint=="actions/runs/60": emit(state["pixel"])
+    elif endpoint=="actions/runs/60/jobs": emit(dict(total_count=1, jobs=[state["admission"]]))
     elif endpoint=="actions/runs/40/attempts/1": emit(state["runs"][0])
     elif endpoint=="actions/runs/40/attempts/1/jobs": emit(dict(total_count=1,jobs=[dict(name="candidate",conclusion="success")]))
     elif endpoint=="actions/runs/40/artifacts": emit(dict(total_count=1,artifacts=[state["artifact"]]))
@@ -858,6 +868,17 @@ file.write_text(json.dumps(state))
     expect(register("20", "2")).toBe(registered);
     resume();
     expect([read().dispatched.length, JSON.parse(read().marker)]).toEqual([2, proof]);
+    const pixel = { ...run(60, "release-pixel", "workflow_dispatch"), display_title: "Pixel 10a release for launcher publication 40.1", status: "in_progress", conclusion: null };
+    const queue = () => invoke("launcher-queue-pixel");
+    save({ ...signed, publication: { ...run(40, "release", "workflow_dispatch"), run_attempt: 2 },
+      publicationJobs: [{ name: "publish", run_attempt: 1, conclusion: "success" }], pixelRuns: [], pixel,
+      admission: { name: "admit", conclusion: "success" } });
+    queue();
+    queue();
+    expect(read().dispatched).toEqual([...signed.dispatched, { purpose: "release", publish_run: "40", publish_attempt: "1" }]);
+    save({ ...read(), pixel: { ...pixel, status: "completed", conclusion: "failure" }, admission: { name: "admit", conclusion: "failure" } });
+    expect(queue).toThrow(/ended before admitting/);
+    expect(read().dispatched).toHaveLength(signed.dispatched.length + 1);
     save({ ...signed, tags: [{ ref: "refs/tags/alpha-v1410" }], tagSha: "b".repeat(40) });
     expect(register).toThrow(/another commit/);
     save({ ...signed, tags: [], ci: { ...signed.ci, conclusion: "failure" } });
