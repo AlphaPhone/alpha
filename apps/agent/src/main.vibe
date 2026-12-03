@@ -103,12 +103,14 @@ const hostedExports: Readonly<Record<string, string>> = {
  */
 interface HeldSetting { readonly setting: string; readonly held: string; readonly secret: boolean }
 
+const telegramDeviceModel = "Alpha Phone"
+
 /**
- * Slack's sign-in against the cloud at `cloud`, and Telegram's application from the build's environment, where it names
- * both its id and its hash (spec/agent/index.md, "Slack signs the owner in through the phone's browser and Alpha Cloud,
- * and Telegram speaks as the app the build names").
+ * Slack's sign-in against the cloud at `cloud`, and Telegram's device model and build-time application identity
+ * (spec/agent/index.md, "Slack signs the owner in through the phone's browser and Alpha Cloud, and Telegram speaks as
+ * the app the build names").
  */
-function accountSettings(cloud: string): Readonly<Record<string, readonly HeldSetting[]>> {
+export function accountSettings(cloud: string): Readonly<Record<string, readonly HeldSetting[]>> {
   const [id, hash] = [built("TELEGRAM_API_ID"), built("TELEGRAM_API_HASH")]
   return {
     [slackModuleName]: [
@@ -116,9 +118,12 @@ function accountSettings(cloud: string): Readonly<Record<string, readonly HeldSe
       { setting: "SLACK_REGISTRATION_URL", held: `${cloud}${slackRegistrationPath}`, secret: false },
       { setting: "SLACK_OAUTH_BROKER_URL", held: `${cloud}${slackBrokerPath}`, secret: false },
     ],
-    [telegramModuleName]: telegramIdentityGiven(id, hash)
-      ? [{ setting: "TELEGRAM_API_ID", held: id, secret: false }, { setting: "TELEGRAM_API_HASH", held: hash, secret: true }]
-      : [],
+    [telegramModuleName]: [
+      { setting: "TELEGRAM_DEVICE_MODEL", held: telegramDeviceModel, secret: false },
+      ...(telegramIdentityGiven(id, hash)
+        ? [{ setting: "TELEGRAM_API_ID", held: id, secret: false }, { setting: "TELEGRAM_API_HASH", held: hash, secret: true }]
+        : []),
+    ],
   }
 }
 
