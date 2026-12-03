@@ -144,7 +144,7 @@ const [smallest, largest] = [75, 150]
 /** The phone itself: what it admits, the page's text size and marks, the Back and Home it hands to Alpha, and whether the page shows. */
 export service Device {
   capabilities(): Capabilities!!
-  /** The text size that is kept, in percent, or none where the owner never chose one. */
+  /** Reads the text size that is kept, in percent, and applies it to the page; none where the owner never chose one. */
   textScale(): Option.Option<number>!!
   /**
    * Text at `percent` of its size, 75 to 150: the page's root size, which every `rem` follows, on a phone as in a
@@ -211,10 +211,9 @@ effect function paged() {
   const store = try KeyValueStore.KeyValueStore
   effect function textScale(): Option.Option<number>!! {
     const kept = Number((store.get(key) catch () => undefined) ?? Number.NaN)
-    return Number.isFinite(kept) && kept >= smallest && kept <= largest ? Option.some(kept) : Option.none()
+    return Number.isFinite(kept) && kept >= smallest && kept <= largest ? Option.some(zoom(kept)) : Option.none()
   }
-  const kept = try textScale()
-  if (Option.isSome(kept)) zoom(kept.value)
+  try ignore(textScale())
   return {
     textScale,
     effect setTextScale(percent: number): boolean!! {
