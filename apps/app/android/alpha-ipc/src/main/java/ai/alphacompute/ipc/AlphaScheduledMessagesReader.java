@@ -137,6 +137,11 @@ public final class AlphaScheduledMessagesReader {
         }
 
         @Override public void onServiceConnected(ComponentName name, IBinder service) {
+            CompletableFuture.runAsync(() -> connect(name, service));
+        }
+
+        private void connect(ComponentName name, IBinder service) {
+            if (result.isDone()) return;
             if (!READER.equals(name) || !hasRole()) {
                 result.complete(UNAVAILABLE);
                 return;
