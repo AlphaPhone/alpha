@@ -1,13 +1,13 @@
 // spec/app/settings/network.md, "Story: Join a nearby network"; spec/app/settings/network.md, "Story: See whether I am online"; spec/app/settings/carrier.md, "Story: Read what my carrier needs to activate a SIM"
 import { SettingsCarrierPage, type SettingsCarrierField, type SettingsNearbyNetwork, type SettingsNetworkPageProps, SettingsNetworkPage, type SettingsNetworkSecurity } from "@repo/ui";
-import type { ManagedRuntime } from "effect";
+import { type ManagedRuntime, Schema } from "effect";
 import { useMemo, useSyncExternalStore } from "react";
 import * as CarrierGen from "../../gen/app__settings__carrier.ts";
 import { useMachine as useCarrier } from "../../gen/app__settings__carrier.react.ts";
 import type { Machine as CarrierMachine } from "../../gen/app__settings__carrier.effect.vibe";
 import type * as NetworkGen from "../../gen/app__settings__network.ts";
 import { useMachine as useNetwork } from "../../gen/app__settings__network.react.ts";
-import type { Machine as NetworkMachine } from "../../gen/app__settings__network.effect.vibe";
+import { type Machine as NetworkMachine, Schemas as NetworkSchemas } from "../../gen/app__settings__network.effect.vibe";
 import { useTimed } from "../runtime/ui.tsx";
 import { untimed } from "../runtime/index.vibe";
 import type { Time } from "../runtime/index.vibe";
@@ -38,7 +38,7 @@ const printable = (text: string) => [...text].every((one) => one >= " " && one <
 
 /** The join the rules are asked about, for the network chosen and the passphrase typed. */
 const joining = (network: SettingsNearbyNetwork, passphrase: string) =>
-  ({ type: "requestJoin", name: network.name, security: securitiesNamed[network.security], characters: passphrase.length, printable: printable(passphrase), passphrase, at: untimed }) as const;
+  ({ type: "requestJoin", name: network.name, security: securitiesNamed[network.security], characters: passphrase.length, printable: printable(passphrase), passphrase: Schema.decodeUnknownSync(NetworkSchemas.SecretPassphrase)(passphrase), at: untimed }) as const;
 
 /** Nearby networks, a join through Android's approval with a passphrase typed here and kept nowhere, and whether the phone is online. */
 export function Network({ runtime, common }: PhoneProps) {

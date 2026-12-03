@@ -21,14 +21,8 @@ const refusalData = Schema.decodeUnknownOption(Schema.Struct({
   refusal: Schema.String,
 }))
 
-const relativeDateToken = /(^|\s)(on|after|before):(today|yesterday)(?=\s|$)/gi
+const relativeDateToken = /"(?:[^"\\]|\\.)*(?:"|$)|(^|\s)(on|after|before):(today|yesterday)(?=\s|$)/gi
 const slackConversationId = /^[CGD][A-Z0-9]{6,}$/
-
-/** Rewrite Slack relative date qualifiers into the phone's exact local civil dates. */
-function resolveRelativeDates(query: string, today: string, yesterday: string): string {
-  return query.replace(relativeDateToken, (_match, prefix: string, kind: string, word: string) =>
-    `${prefix}${kind.toLowerCase()}:${word.toLowerCase() === "today" ? today : yesterday}`)
-}
 
 function refusalOf(result: ActionResult | void): string | undefined {
   if (result === undefined || result.success) return undefined
@@ -43,16 +37,18 @@ function withLocalSearchDates(action: Action, timeZone?: string): void {
       return original(runtime, message, state, options, callback, responses)
     }
     const query = Option.getOrUndefined(searchParameters(parameters))?.query
-    if (query === undefined || !relativeDateToken.test(query)) {
-      relativeDateToken.lastIndex = 0
-      return original(runtime, message, state, options, callback, responses)
-    }
-    relativeDateToken.lastIndex = 0
-    const now = Date.now()
-    const today = turnDay(message, now, timeZone)
-    const yesterday = turnDay(message, today.startMs - 1, timeZone)
-    const normalized = resolveRelativeDates(query, today.date, yesterday.date)
-    return original(runtime, message, state, { ...options, parameters: { ...parameters, query: normalized } }, callback, responses)
+    if (query === undefined) return original(runtime, message, state, options, callback, responses)
+    const hasWindow = "startAt" in parameters || "endAt" in parameters
+    let today: ReturnType<typeof turnDay> | undefined
+    const normalized = query.replace(relativeDateToken, (match, prefix: string | undefined, operator: string | undefined, word: string | undefined) => {
+      if (operator === undefined || word === undefined) return match
+      if (hasWindow) return ""
+      today ??= turnDay(message, Date.now(), timeZone)
+      const day = word.toLowerCase() === "today" ? today : turnDay(message, today.startMs - 1, timeZone)
+      return `${prefix ?? ""}${operator.toLowerCase()}:${day.date}`
+    })
+    const adjusted = normalized === query ? options : { ...options, parameters: { ...parameters, query: hasWindow ? normalized.trim() : normalized } }
+    return original(runtime, message, state, adjusted, callback, responses)
   }
 }
 

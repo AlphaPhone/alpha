@@ -1,9 +1,11 @@
 // spec/app/account/provider.md, "Story: See where my requests go"; spec/app/account/provider.md, "Story: Use my own key"; spec/app/account/provider.md, "Story: Choose Cloud or my key"
 import { Banner, Button, Card, CardTitle, cn, ConfirmDialog, Input, Label, ListGroup, ListRow, Progress, StatusDot } from "@repo/ui";
 import { Check, ChevronDown, ChevronRight, Cpu, HardDrive, Play, QrCode, Trash2, Volume2 } from "lucide-react";
+import { Schema } from "effect";
 import { useState, useSyncExternalStore } from "react";
 import { sends, shows, type Offer, type Trouble } from "../../gen/app__account__provider.ts";
 import { useMachine as useProvider } from "../../gen/app__account__provider.react.ts";
+import { Schemas as ProviderSchemas } from "../../gen/app__account__provider.effect.vibe";
 import { useMachine as useSession } from "../../gen/app__account__session.react.ts";
 import { useMachine as useSignIn } from "../../gen/app__account__signIn.react.ts";
 import {
@@ -3092,7 +3094,7 @@ export function ProviderView({ runtime }: { readonly runtime: AccountRuntime }) 
   const removeTextEvent = { type: "removeKey", kind: "TextKey", busy: false, origin: "ByOwner", now: untimed } as const;
   const removeVoiceEvent = { type: "removeKey", kind: "VoiceKey", busy: false, origin: "ByOwner", now: untimed } as const;
   const beginSignInEvent = { type: "begin", origin: "ByOwner" } as const;
-  const enterKeyEvent = { type: "enterKey", key: keyInput } as const;
+  const enterKeyEvent = { type: "enterKey", key: Schema.decodeUnknownSync(ProviderSchemas.SecretKey)(keyInput) } as const;
   const canEnterKey = keyInput.trim() !== "" && provider.can(enterKeyEvent);
 
   if (isIOS()) {

@@ -24,9 +24,11 @@ export function withInboxReads(plugin: AgentPlugin): AgentPlugin {
   const read = action.handler
   action.description = inboxReadGuide
   action.parameters = [...(action.parameters ?? []),
-    { name: "purpose", description: "today for incoming mail since local midnight, or reply-needed for important reply candidates. Omit to run a Gmail query.", required: false, schema: { type: "string", enum: ["today", "reply-needed"] } }]
+    { name: "purpose", description: "today for incoming mail since local midnight, or reply-needed for important reply candidates. Omit for an explicit Gmail query or recap window.", required: false, schema: { type: "string", enum: ["today", "reply-needed"] } }]
   action.handler = async (runtime, message, state, options, callback, responses) => {
-    const input = Option.getOrUndefined(decodeRead(options?.parameters))
+    const parameters = options?.parameters
+    const explicitWindow = typeof parameters === "object" && parameters !== null && ("startAt" in parameters || "endAt" in parameters)
+    const input = explicitWindow ? undefined : Option.getOrUndefined(decodeRead(parameters))
     if (input === undefined) return read(runtime, message, state, options, callback, responses)
     const day = input.purpose === "today" ? turnDay(message, Date.now()) : undefined
     const query = day === undefined ? inboxReplyCandidatesQuery : `${inboxIncomingQuery} after:${day.startMs / 1000} before:${day.endMs / 1000}`

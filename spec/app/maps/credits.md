@@ -78,27 +78,31 @@ pure def lawTheCoarsestLayerStaysWithinTheProvidersZooms(minZoom: int, maxZoom: 
   minZoom <= maxZoom implies (coarsestMaxZoom(minZoom, maxZoom) >= minZoom and coarsestMaxZoom(minZoom, maxZoom) <= coarserMaxZoom(minZoom, maxZoom))
 ```
 
-### By the owner's choice, a moving map asks ahead for the tiles it is about to show
+### By the owner's choice, the map asks ahead for the tiles it is about to show
 
 Dragged, flung or zoomed out, the map asks for the sharp tiles of the view
 it will reach in about `framesAhead` frames at its present speed, beyond
-those it already shows: at most `aheadLimit` new tiles a frame, each tile
-once while the surface lives, and none while Cloud asks Alpha to wait. These
-tiles are not drawn yet. Google's Maps terms forbid pre-fetching, and a tile
-asked ahead and never drawn is still paid for; the owner chose to ask ahead
-anyway, so that a drag or a fling rarely reaches ground still loading. A tile
-asked ahead is kept as the tile rule says, or handed to the map once.
+those it already shows: at most `aheadLimit` new tiles a frame. Come to
+rest north up and flat, it asks for the sharp tiles of a ring `ringAhead`
+tiles deep around the view, so the next drag, whichever way it goes, starts
+over ground already asked for; a turned or tilted view, whose edges do not
+follow the tiles, asks no ring. Each tile is asked once while the surface lives, and
+none while Cloud asks Alpha to wait. These tiles are not drawn yet.
+Google's Maps terms forbid pre-fetching, and a tile asked ahead and never
+drawn is still paid for; the owner chose to ask ahead anyway, so that a
+drag or a fling rarely reaches ground still loading. A tile asked ahead is
+kept as the tile rule says, or handed to the map once.
 
 ```quint
 pure val framesAhead: int = 20
 
 pure val aheadLimit: int = 8
 
-pure def asksAhead(moving: bool, zoomingOut: bool, waiting: bool): bool = (moving or zoomingOut) and not(waiting)
+pure val ringAhead: int = 1
 
-pure def lawNothingIsAskedAheadWhileCloudAsksAlphaToWait(moving: bool, zoomingOut: bool): bool = not(asksAhead(moving, zoomingOut, true))
+pure def asksAhead(waiting: bool): bool = not(waiting)
 
-pure def lawAStillMapAsksNothingAhead(waiting: bool): bool = not(asksAhead(false, false, waiting))
+pure def lawNothingIsAskedAheadWhileCloudAsksAlphaToWait(waiting: bool): bool = waiting implies not(asksAhead(waiting))
 ```
 
 ### A failed tile never breaks a surface whose style has loaded, and a cancelled tile breaks nothing

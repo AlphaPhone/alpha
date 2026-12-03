@@ -3,15 +3,16 @@ import { createHash, createPublicKey } from "node:crypto";
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync as readdir, realpathSync, rmSync, statSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
+import * as NodeServices from "@effect/platform-node/NodeServices";
 import { verifyDeviceSource } from "@elizaos/os";
 import { Cause, Clock, Effect, Exit, Fiber, Schema } from "effect";
 import { TestClock } from "effect/testing";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { alphaPrivileged, firstBootGrants } from "../gen/app__image.ts";
 import * as Channel from "../gen/release.ts";
-import { aosp, otaArguments, place, reviewedPixelEnrollment, reviewedPixelQualification, writeTelephonyDefaults } from "../scripts/aosp.ts";
+import { aosp, otaArguments, place, reviewedPixelEnrollment, reviewedPixelQualification, stageCameraSource, writeTelephonyDefaults } from "../scripts/aosp.ts";
 import { inventory, licences } from "../scripts/licences.ts";
-import { pixelReviewedOverrides, pixelSourceRequest } from "../scripts/pixel-source.ts";
+import { pixelSourceRequest } from "../scripts/pixel-source.ts";
 import {
   type Adb, type ChannelPort, type Offer, type OsManifestWire, type ToolsPin, ReleaseRefused, admitPixelTargetFiles, apkUrl, avbMetadata, checkOsChannelStatus, compareUrl, compared, createGithubChannel, custodyProof, kept, launcherLedger, ledger, manifestUrl, osArchiveUrl, osBuildOf,
   osKept, osManifestFacts, osManifestUrl, osPlanOf, osSignedOf, pilotUpdate, publishOsRelease, publishRelease, reconcilePublication, readBack, release, withPixelSigningKeys,
@@ -59,31 +60,65 @@ describe("Stage Alpha into an image (spec/app/image/index.md, \"Story: Stage Alp
     };
     const board = "build/release/flag_values/cp2a/RELEASE_BOARD_API_LEVEL.textproto";
     const vendor = "vendor/google_devices/stallion/vintf/vendor/manifest.xml";
+    const module = "frameworks/base";
+    const cameraFile = put(sourceRoot, `${module}/core/Camera.java`, "reviewed camera");
+    const audioPath = "services/core/java/com/android/server/audio/AudioService.java";
+    const stockAudio = put(sourceRoot, `${module}/${audioPath}`, "stock alarm volume\n");
+    const rulesFile = `${module}/tools/aapt2/Android.bp`;
+    const addition = `${module}/tools/aapt2/Package.proto`;
+    put(sourceRoot, rulesFile, "original");
+    const revision = commit(join(sourceRoot, module));
+    const overrides = [put(sourceRoot, rulesFile, "approved"), put(sourceRoot, addition, "new file")];
+    const contract = write(directory, "camera.json", { schemaVersion: 1, modules: [
+      { path: module, commit: revision, files: { "core/Camera.java": cameraFile.sha256 } },
+    ] });
     put(sourceRoot, ".repo/manifests/default.xml", "<manifest/>");
     put(sourceRoot, board, 'name: "RELEASE_BOARD_API_LEVEL"\nvalue: { string_value: "202604" }\n');
     const manifest = { commit: commit(join(sourceRoot, ".repo/manifests")), tag: "android-17", tagObject: "1".repeat(40),
-      configuration: [put(sourceRoot, ".repo/manifest.xml", "<manifest/>"), put(sourceRoot, ".repo/project.list", "build/release\n")] };
+      configuration: [put(sourceRoot, ".repo/manifest.xml", "<manifest/>"), put(sourceRoot, ".repo/project.list", `build/release\n${module}\n`)] };
     const device = { codename: "stallion", androidRelease: "17" };
     const vendorFile = put(sourceRoot, vendor, "<manifest><sepolicy><version>202604</version></sepolicy></manifest>");
     const factory = put(directory, "factory.zip", "fixture factory");
     const inventory = write(directory, "inventory.json", { schema: 1, target: "pixel10a", device, manifest,
-      factory: { filename: factory.path, ...factory }, projects: [{ path: "build/release", commit: commit(join(sourceRoot, "build/release")) }],
-      developmentOnly: false, releaseQualified: false, overrides: [], ignoredInputs: [], generated: { root: "vendor/google_devices/stallion", files: [vendorFile] } });
+      factory: { filename: factory.path, ...factory }, projects: [{ path: "build/release", commit: commit(join(sourceRoot, "build/release")) }, { path: module, commit: revision }],
+      developmentOnly: false, releaseQualified: false, overrides, ignoredInputs: [], generated: { root: "vendor/google_devices/stallion", files: [vendorFile] } });
     const inventorySha256 = digestOf(readFileSync(inventory));
     const catalog = write(directory, "aosp.lock.json", { schemaVersion: 1, profiles: { pixel10a: { kind: "physical", manifest, targets: ["pixel10a"],
       sourceInventory: { path: "inventory.json", sha256: inventorySha256 }, device: { ...device, sourceTarget: "pixel10a", vendorApiLevel: "202604" } } } });
     const review = { catalog, catalogSha256: digestOf(readFileSync(catalog)), inventorySha256, releaseConfig: "cp2a", codename: "stallion" };
-    const inputs = { sourceRoot, factory: join(directory, factory.path), patches: [] };
+    const patchedAudio = put(sourceRoot, stockAudio.path, "reviewed alarm volume\n");
+    const patch = execFileSync("git", ["-C", join(sourceRoot, module), "diff", "--", audioPath]);
+    const patchFile = join(directory, "alarm.patch");
+    writeFileSync(patchFile, patch);
+    const manifestFile = write(directory, "alarm.json", { schema: 1, project: module, revision,
+      baselineLockSha256: inventorySha256, patch: "alarm.patch", patchSha256: digestOf(patch),
+      files: [{ path: audioPath, beforeSha256: stockAudio.sha256, afterSha256: patchedAudio.sha256 }] });
+    const inputs = { sourceRoot, factory: join(directory, factory.path),
+      patches: [{ name: "alarm", manifestFile, manifestSha256: digestOf(readFileSync(manifestFile)), patchFile }] };
     const request = pixelSourceRequest(inputs, review);
     const checked = await Effect.runPromise(verifyDeviceSource(request));
     expect([checked.reference.sha256, checked.state.lock.digest, checked.state.verdict, checked.problems]).toEqual([review.catalogSha256, inventorySha256, "Match", []]);
+    const camera = (file = inventory) => Effect.runPromise(stageCameraSource(request, { inventory: file, contract }).pipe(Effect.provide(NodeServices.layer)));
+    const admittedCamera = await camera();
+    expect(admittedCamera.source.tag).toBe("CameraSourceVerified");
+    expect(admittedCamera.reviewedOverrides).toContainEqual(patchedAudio);
+    const protectedContract = write(directory, "camera-with-pinned-audio.json", { schemaVersion: 1, modules: [
+      { path: module, commit: revision, files: { "core/Camera.java": cameraFile.sha256, [audioPath]: stockAudio.sha256 } },
+    ] });
+    await expect(Effect.runPromise(stageCameraSource(request, { inventory, contract: protectedContract }).pipe(Effect.provide(NodeServices.layer))))
+      .rejects.toThrow(/source bytes .* differ/);
+    put(sourceRoot, stockAudio.path, "unreviewed alarm volume\n");
+    await expect(camera()).rejects.toThrow(/image source differs/);
+    put(sourceRoot, stockAudio.path, "reviewed alarm volume\n");
+    await expect(camera(write(directory, "unreviewed.json", { overrides }))).rejects.toThrow(/override inventory differs/);
+    put(sourceRoot, rulesFile, "tampered");
+    await expect(camera()).rejects.toThrow(/image source differs/);
+    put(sourceRoot, rulesFile, "approved");
+    const stray = put(sourceRoot, `${module}/tools/aapt2/stray.cpp`, "extra");
+    await expect(camera()).rejects.toThrow(/image source differs/);
+    rmSync(join(sourceRoot, stray.path));
     expect(() => pixelSourceRequest(inputs, { ...review, inventorySha256: review.catalogSha256 })).toThrow("inventory");
     expect(() => pixelSourceRequest(inputs, { ...review, catalog: inventory })).toThrow("catalog");
-    const patched = put(sourceRoot, "patched/file.txt", "reviewed postimage");
-    const patch = { name: "fixture", manifestFile: write(directory, "patch.json", { project: "patched", files: [{ path: "file.txt", afterSha256: patched.sha256 }] }), manifestSha256: "", patchFile: "" };
-    expect([pixelReviewedOverrides({ sourceRoot, patches: [patch] }, review), pixelReviewedOverrides({ sourceRoot }).map((entry) => entry.path)])
-      .toEqual([[patched], expect.arrayContaining(["frameworks/base/tools/aapt2/Android.bp"])]);
-    expect(() => pixelReviewedOverrides({ sourceRoot }, { ...review, inventorySha256: review.catalogSha256 })).toThrow("inventory");
     put(sourceRoot, board, 'name: "RELEASE_BOARD_API_LEVEL"\nvalue: { string_value: "202504" }\n');
     put(sourceRoot, vendor, "<manifest><sepolicy><version>202504</version></sepolicy></manifest>");
     expect((await Effect.runPromise(verifyDeviceSource(request))).problems).toEqual(expect.arrayContaining(["BoardApiDiffers", "VintfApiDiffers"]));

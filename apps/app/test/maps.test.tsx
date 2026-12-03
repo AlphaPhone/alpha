@@ -1392,7 +1392,7 @@ describe("Maps in a browser", () => {
     await later(alpha, 1500);
     expect(world.maps.tiles.filter((key) => key === "5/9/31")).toEqual(["5/9/31"]);
 
-    // spec/app/maps/credits.md, "By the owner's choice, a moving map asks ahead for the tiles it is about to show": a tile asked ahead is drawn from memory, once, without asking Cloud again
+    // spec/app/maps/credits.md, "By the owner's choice, the map asks ahead for the tiles it is about to show": a tile asked ahead is drawn from memory, once, without asking Cloud again
     const aheadFrom = world.maps.tiles.length;
     await runtime.runPromise(tileAhead(5, 9, 20));
     const drawnAhead = await draw(20);

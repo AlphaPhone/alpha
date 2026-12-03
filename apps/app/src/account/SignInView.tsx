@@ -1,8 +1,10 @@
 // spec/app/account/signIn.md, "Story: Choose how to sign in"; spec/app/account/signIn.md, "Story: Sign in with a code"; spec/app/account/signIn.md, "Story: Sign in with Google"; spec/app/account/signIn.md, "Story: Pass a second check"; spec/app/account/signIn.md, "Story: Change my mind"
 import { Banner, Button, Card, CardTitle, Input, Label, Spinner } from "@repo/ui";
+import { Schema } from "effect";
 import { useState } from "react";
 import { cooldown, offered, type Trouble } from "../../gen/app__account__signIn.ts";
 import { useMachine as useSignIn } from "../../gen/app__account__signIn.react.ts";
+import { Schemas } from "../../gen/app__account__signIn.effect.vibe";
 import type { Method } from "../../gen/app__account__session.ts";
 import { untimed } from "../runtime/index.vibe";
 import { useTimed } from "../runtime/ui.tsx";
@@ -43,7 +45,7 @@ export function SignInView({ runtime }: { readonly runtime: AccountRuntime }) {
   const sendEvent = { type: "sendCode", method, address: displayedAddress, now: untimed, online } as const;
   const googleEvent = { type: "chooseGoogle", now: untimed, online } as const;
   const resendEvent = { type: "resend", now: untimed, online } as const;
-  const checkEvent = { type: "checkCode", code, now: untimed, online } as const;
+  const checkEvent = { type: "checkCode", code: Schema.decodeUnknownSync(Schemas.SecretCode)(code), now: untimed, online } as const;
   const canCheck = code.trim() !== "" && signIn.can(checkEvent);
   const cancelEvent = { type: "cancel" } as const;
 

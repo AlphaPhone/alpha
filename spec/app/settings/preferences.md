@@ -86,9 +86,9 @@ pure def answers(by: Sender): bool = by == Phone
 
 ### Alpha is light or dark as chosen, and follows the phone when the choice is System
 
-The page starts light, whatever the phone's look. After that it shows the
-appearance chosen, before the phone keeps it: dark for Dark, light for
-Light, and the phone's own look for System.
+Before reading its saved appearance, the page starts light. It then draws
+the saved choice, using the phone's look for System. A new choice appears
+right away while Alpha asks the phone to keep it.
 
 ```quint
 pure def shown(s: Preferences): Look =
@@ -279,7 +279,7 @@ pure def leadsToASizeAskingEnds(s: Preferences, later: Preferences): bool = T::b
 pure val fair_giveUpOnSize = "weak"
 ```
 
-### The size is one of the five, or unavailable, and is unavailable while the phone is being asked
+### The size is one of the five, or unavailable, and is unavailable while a read is pending
 
 While the phone is asked to read the size, the size is unavailable. While
 it is asked to change it, the size it last applied or reported still
@@ -672,7 +672,7 @@ pure def start(s: Preferences, at: int, kept: Theme, keptLegible: bool, readable
   { state: read.state, out: sized.out.concat(read.out) }
 ```
 
-### The appearance kept changes only when the phone kept the owner's choice, or when Alpha starts with what it kept
+### The appearance kept changes only when the phone saves the requested choice, or when Alpha starts with what it kept
 
 A choice the agent made because the owner asked it to is the owner's
 choice here.

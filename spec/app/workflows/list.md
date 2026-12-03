@@ -53,11 +53,11 @@ is under way. Only the newest reading's answer is taken; one that fails
 keeps the count shown before, and a list is complete only when a reading
 succeeds with nothing missing.
 
-A reply of Ask Alpha whose workflow action created, changed or ran a
-workflow, a scheduled prompt or a scheduled task reads the list again
-while it is idle on its rows or a row's detail, so what the agent saved
-from chat shows here and on Home's card without leaving and returning; a
-reply that only read or was refused reads nothing.
+When Ask Alpha reports a confirmed creation, change or run of a workflow,
+scheduled prompt or scheduled task, Alpha reads the list again from its rows
+or a row's detail. What the agent saved from chat then shows in Workflows and
+on Home's card without leaving and returning. A reply that only read, was
+refused or left everything as it was starts no new reading.
 
 ```quint
 pure def canReadList(l: Listing): bool = l.list.status != R::Loading and l.owner >= 1

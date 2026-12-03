@@ -1,7 +1,8 @@
-// spec/system.md, "Only a tab's oldest queued edit can be on its way unanswered"; spec/client.md, "Story: Hear back from the server"
+// spec/system.md, "Only a tab's oldest queued edit can be on its way unanswered"; spec/client.md, "Story: Hear back from the server"; spec/server.md, "Story: Reach the server over HTTP"
 // Shared by main.tsx, test/app.test.vibe and test/drivers/client.ts.
 import type * as Duration from "effect/Duration"
 import { type Client, type Event, type Pending, Machine, NotAnEvent, Rejected, machine } from "../../gen/client.effect.vibe"
+import { eventsRoute, snapshotRoute, streamRoute } from "../../gen/server.ts"
 import type { Op } from "../../gen/todo.ts"
 import type { Request } from "../protocol.vibe"
 
@@ -71,14 +72,14 @@ export effect function open(base: string, name: string, options?: SyncOptions) {
 
   effect function send(p: Pending) {
     const request: Request = { type: "request", client: name, seq: p.seq, op: p.op }
-    const said = try (try client.execute(try HttpClientRequest.bodyJson(HttpClientRequest.post("/api/events"), request))).json
+    const said = try (try client.execute(try HttpClientRequest.bodyJson(HttpClientRequest.post(eventsRoute.path), request))).json
     const { ok, seq } = try Schema.decodeUnknownEffect(Verdict)(said)
     if (seq !== request.seq) throw new NotAnEvent({ input: said })
     try hear(ok ? "receiveAck" : "receiveRefusal", said)
   }
 
   effect function refresh() {
-    try hear("receiveSnapshot", try (try client.get("/api/snapshot")).json)
+    try hear("receiveSnapshot", try (try client.get(snapshotRoute.path)).json)
   }
 
   // Oldest first, one request at a time, for as long as the tab is online:
@@ -92,7 +93,7 @@ export effect function open(base: string, name: string, options?: SyncOptions) {
   })
 
   effect function pushes() {
-    const response = try client.get("/api/stream")
+    const response = try client.get(streamRoute.path)
     let buffered = ""
     for try (const read of Stream.decodeText(response.stream)) {
       const combined = buffered + read

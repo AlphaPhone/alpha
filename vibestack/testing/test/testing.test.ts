@@ -319,6 +319,9 @@ export const identity = contract({ input: Schema.Int, run: (value: number) => va
     const filtered = await vitest(dir, {}, undefined, "normal", ["--testNamePattern", "clamped"]);
     expect(filtered.status, filtered.said).toBe(0);
     expect(fs.existsSync(receipt)).toBe(false);
+    const checked = await vitest(dir, { SPEC_TESTS: root });
+    expect(checked.status, checked.said).toBe(0);
+    expect(fs.existsSync(receipt)).toBe(false);
     const seeded = JSON.stringify({ fingerprint: testInputs(dir) });
     fs.writeFileSync(receipt, seeded);
     const exclusive = await vitest(dir, {}, undefined, "normal", ["--allowOnly"]);

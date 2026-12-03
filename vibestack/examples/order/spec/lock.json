@@ -1,34 +1,6 @@
 {
   "version": 1,
   "specs": {
-    "spec/kinds/endpoint.md": {
-      "@document": [
-        "ecd95fbf01ee"
-      ],
-      "## An endpoint": [
-        "e3b0c44298fc"
-      ],
-      "An endpoint / An endpoint is a method and a path that drives one step as one sender": [
-        "925a4b1dc9de",
-        "36cd7a9c69ed",
-        "d7b24eda66f2"
-      ],
-      "An endpoint / A POST drives a step of its machine, and a GET drives none": [
-        "e3b0c44298fc",
-        "e107cffd5f1b",
-        "08c879ca0d1c"
-      ],
-      "An endpoint / An endpoint's sender is one its step's guard admits": [
-        "e3b0c44298fc",
-        "b850fcd7560c",
-        "08c879ca0d1c"
-      ],
-      "An endpoint / No two endpoints of the project share a method and a path": [
-        "e3b0c44298fc",
-        "c4d11dc5513c",
-        "08c879ca0d1c"
-      ]
-    },
     "spec/index.md": {
       "@document": [
         "6effd562a253"
@@ -209,17 +181,17 @@
       "Story: Reach the shop over HTTP / An order can be read by anyone who has its address": [
         "e3b0c44298fc",
         "74647e4837ec",
-        "5528e71bef2c"
+        "ee7087386ad9"
       ],
       "Story: Reach the shop over HTTP / Each thing a shopper does to an order has a route of its own, sent as the shopper": [
         "e3b0c44298fc",
         "516454bde916",
-        "745f0d985d5b"
+        "f8e75d33e5d8"
       ],
       "Story: Reach the shop over HTTP / Holding an order and releasing it each have a route of their own, sent as staff": [
         "e3b0c44298fc",
         "83804323f02e",
-        "745f0d985d5b"
+        "f8e75d33e5d8"
       ]
     }
   },

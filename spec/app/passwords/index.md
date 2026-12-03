@@ -352,6 +352,17 @@ pure def stepThePasswordGoesOnlyToTheVault(before: Vault, via: str, after: Vault
   })
 ```
 
+### A typed password leaves the vault only into its own masked field, and to the vault by Save
+
+The form's password field shows what was typed there, masked, and Save
+hands it to the phone's vault; nothing else reads it.
+
+```quint
+pure def declassifyIntoField(p: E::SecretPassword): str = p
+
+pure def declassifyToVault(p: E::SecretPassword): str = p
+```
+
 ### The pages wait only on an unanswered change, during the visit that sent it, and no change is left recorded but unsent
 
 ```quint

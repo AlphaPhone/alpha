@@ -25,12 +25,12 @@ import ai.eliza.voice.LocalInferenceHost;
 import ai.eliza.voice.VoiceAssets;
 import android.app.Notification;
 import android.app.NotificationChannel;
+import android.app.role.RoleManager;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.os.CancellationSignal;
 import android.os.OperationCanceledException;
-import android.provider.Telephony;
 import java.io.File;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -517,12 +517,18 @@ public final class AlphaAgentService extends AgentService {
     return (window, current, canceled) -> {
       CancellationSignal cancel = new CancellationSignal();
       canceled.thenRun(cancel::cancel);
-      if (!context.getPackageName().equals(Telephony.Sms.getDefaultSmsPackage(context))) {
+      if (!holdsSmsRole(context)) {
         return AlphaScheduledMessagesReader.read(context, new ScheduledMessagesWire.Window(window.startAt(), window.endAt()), current, cancel)
           .thenApply(AlphaAgentService::fromSuite);
       }
       return CompletableFuture.supplyAsync(() -> readMessages(context, window, current, cancel), MESSAGES_READS);
     };
+  }
+
+  /** Whether this app holds the SMS role, asked of the role itself: the default SMS package reads null while Android cannot repair an SMS app-op. */
+  private static boolean holdsSmsRole(Context context) {
+    RoleManager roles = context.getSystemService(RoleManager.class);
+    return roles != null && roles.isRoleHeld(RoleManager.ROLE_SMS);
   }
 
   private static ScheduledMessagesTransport.Result fromSuite(ScheduledMessagesWire.Result result) {

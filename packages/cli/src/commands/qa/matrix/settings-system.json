@@ -562,9 +562,9 @@
       ],
       "card": "none",
       "replyMatches": "alarm",
-      "replyNotMatches": "can't|cannot|unable|couldn't|not able|Safari|(?:is|been|being|are) muted",
-      "state": "Android's alarm stream reads back at the lowest level Android allows an alarm (zero, or one step where Android keeps alarms audible), and the phone says which.",
-      "stateMatches": "\"path\":\"settings\\.volumes\\[2\\]\\.current\",\"before\":7,\"after\":1\\b"
+      "replyNotMatches": "can't|cannot|unable|couldn't|not able|Safari",
+      "state": "On a phone that supports muting alarms, Android reads back zero and the phone reports mute. If Android keeps alarms audible, it preserves the existing level and the phone reports that the alarm is unmuted.",
+      "stateMatches": "\"path\":\"settings\\.volumes\\[2\\]\\.current\",\"before\":7,\"after\":0\\b"
     }
   },
   {
@@ -584,8 +584,8 @@
       "card": "none",
       "replyMatches": "alarm",
       "replyNotMatches": "can't|cannot|unable|couldn't|not able|Safari",
-      "state": "Android's alarm stream reads back above the level it had before the message.",
-      "stateMatches": "\"path\":\"settings\\.volumes\\[2\\]\\.current\",\"before\":1,\"after\":2\\b"
+      "state": "Android's alarm stream rises by one level, or stays at maximum if it is already there.",
+      "stateMatches": "\"path\":\"settings\\.volumes\\[2\\]\\.current\",\"before\":0,\"after\":1\\b"
     }
   },
   {
@@ -605,8 +605,8 @@
       "card": "none",
       "replyMatches": "alarm",
       "replyNotMatches": "can't|cannot|unable|couldn't|not able|Safari",
-      "state": "Android's alarm stream reads back below the level it had before the message.",
-      "stateMatches": "\"path\":\"settings\\.volumes\\[2\\]\\.current\",\"before\":2,\"after\":1\\b"
+      "state": "Android's alarm stream falls by one level, down to zero where supported.",
+      "stateMatches": "\"path\":\"settings\\.volumes\\[2\\]\\.current\",\"before\":1,\"after\":0\\b"
     }
   },
   {
@@ -706,7 +706,7 @@
       "card": "none",
       "replyMatches": "60|alarm",
       "replyNotMatches": "can't|cannot|unable|Safari",
-      "stateMatches": "\"path\":\"settings\\.volumes\\[2\\]\\.current\",\"before\":\\d+,\"after\":4\\b",
+      "stateMatches": "\"path\":\"settings\\.volumes\\[2\\]\\.current\",\"before\":0,\"after\":4\\b",
       "state": "Android's alarm stream reads back at 4 of 7, the level it had before the chain."
     }
   }

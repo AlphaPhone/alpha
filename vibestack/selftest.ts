@@ -242,7 +242,7 @@ function getPristine(): string {
 function ensurePristine(): Promise<void> {
   return (pristineReady ??= (async () => {
     const dir = getPristine();
-    for (const file of ["spec/index.md", "spec/kinds", "src", "test"]) fs.cpSync(path.join(EXAMPLE, file), path.join(dir, file), { recursive: true, mode: fs.constants.COPYFILE_FICLONE });
+    for (const file of ["spec/index.md", "src", "test"]) fs.cpSync(path.join(EXAMPLE, file), path.join(dir, file), { recursive: true, mode: fs.constants.COPYFILE_FICLONE });
     for (const [file, text] of Object.entries(PACKAGE)) fs.writeFileSync(path.join(dir, file), text);
     fs.symlinkSync(scratchModules, path.join(dir, "node_modules"), "dir");
     for (const spec of readSpecs(dir)) if (!isStd(spec.file)) acceptReviews(dir, spec);
@@ -3762,6 +3762,9 @@ function eachCheckC() {
     const sampled = "type S = { n: int }\npure val initial: S = { n: 0 }\npure def canAdd(s: S, amount: int): bool = amount > 0\npure def add(s: S, amount: int): S = { n: s.n + amount }";
     const refused: [string, string, RegExp][] = [
       ["a type named like a generated one", "type Event = { n: int }\npure val initial: Event = { n: 0 }", /cannot be used as a name/],
+      ["a type named like the brand of a secret", "type Secret = str\npure def keep(s: Secret): Secret = s", /`Secret` cannot be used as a name/],
+      ["a type named like the brand of a check", "type Checked = str\npure def keep(s: Checked): Checked = s", /`Checked` cannot be used as a name/],
+      ["a check whose type the spec already names", "type G = { n: int }\ntype ValidG = int\npure def validG(g: G): bool = g.n > 0", /validG names ValidG, the type of the values it holds of/],
       ["a definition named like a JavaScript global", "pure val initial: int = 0\npure def Number(n: int): int = n", /cannot be used as a name/],
       ["a parameter named like Dafny's standard library", "pure val initial: int = 0\npure def f(Std: int): int = Std", /`Std` cannot be used as a name/],
       ["a parameter named like a word Dafny reserves and LemmaScript does not rename", "pure val initial: int = 0\npure def f(assigned: int): int = assigned", /`assigned` cannot be used as a name/],
@@ -3875,6 +3878,89 @@ function eachCheckC() {
     leaks.forEach(([what, , message], i) => assert.equal(broken[i].said("model", message)?.ok, false, `${what}\n${broken[i].text}`));
   });
 
+  test("a secret the shell holds is a brand it cannot read, compare, return, pass or encode as what it holds, nor make from that: it enters through a decode and leaves through a declassify function", async () => {
+    const refused = [
+      `const plain: string = card`,
+      `const same = card === "4111"`,
+      `const back = ((): string => card)()`,
+      `const made: SecretCard = "4111"`,
+      `const told = card as string`,
+      `const digits = card.length`,
+      `const spelled = (): string => card.toString()`,
+      `const encoded: string = Schema.encodeSync(Schemas.SecretCard)(card)`,
+      `const shown: Effect = { tag: "Shown", text: card }`,
+    ];
+    const shell = (marked: boolean) => [
+      `import { type Effect, type SecretCard, type Wallet, Schemas, declassifyNone, initial, parseState } from "../gen/card.effect.vibe"`,
+      `export effect function hold(typed: string, stored: unknown) {`,
+      `  const card: SecretCard = try Schema.decodeUnknownEffect(Schemas.SecretCard)(typed)`,
+      `  const wallet: Wallet = { ...(parseState(stored) ?? initial), card }`,
+      `  const typedInto: Effect = { tag: "Typed", card: wallet.card }`,
+      ...refused.flatMap((line) => [...marked ? ["  // @ts-expect-error"] : [], `  ${line}`]),
+      `  return [declassifyNone(wallet.card), typedInto] as const`,
+      `}`,
+      ``,
+    ].join("\n");
+    const project = (marked: boolean) => scratch({ "package.json": PACKAGE["package.json"], "spec/card.md": read("vibestack/fixtures/card.md"), "src/hold.vibe": shell(marked) });
+    const [fits, unfit] = [project(true), project(false)];
+    await Promise.all([fits, unfit].map(genAll));
+    assert.match(read("gen/card.ts", fits), /^export type SecretCard = Secret<"card\.SecretCard", string>;$/m);
+    assert.match(read("gen/card.ts", fits), /^export function declassifyNone\(c: SecretCard\): boolean \{$/m);
+    const [compiled, miscompiled] = await Promise.all([fits, unfit].map((root) => tool("vibelang", ["--noEmit", "-p", "."], root)));
+    assert.ok(compiled.ok, compiled.out);
+    const first = shell(false).split("\n").indexOf(`  ${refused[0]}`) + 1;
+    const lines = [...stripVTControlCharacters(miscompiled.out).matchAll(/src\/hold\.vibe(?:\((\d+),\d+\):|:(\d+):\d+ -) error TS/g)].map((found) => Number(found[1] ?? found[2]));
+    assert.deepEqual([...new Set(lines)].sort((a, b) => a - b), refused.map((_, at) => first + at), miscompiled.out);
+  });
+
+  test("a value a spec predicate valid<Name> held of is a brand the shell gets only from that predicate or its Schema, read-only, and no other value passes for it", async () => {
+    const spec = [
+      "# Terminal", "", "## Story: Resize a terminal", "", "> As an operator, I want a terminal resized only to a size it can show.", "",
+      "### A terminal is resized only to a geometry it can show", "", "```quint",
+      "type Geometry = { cols: int, rows: int }",
+      "type Terminal = { shown: Geometry, resizes: int }",
+      "pure def validGeometry(g: Geometry): bool = g.cols >= 1 and g.cols <= 500 and g.rows >= 1 and g.rows <= 200",
+      "pure def validPort(p: int): bool = p > 1024 and p < 65536",
+      "pure def validTags(t: Set[str]): bool = t.size() <= 3",
+      "pure val initial: Terminal = { shown: { cols: 80, rows: 24 }, resizes: 0 }",
+      "pure def canResize(t: Terminal, wanted: Geometry): bool = validGeometry(wanted)",
+      "pure def resize(t: Terminal, wanted: Geometry): Terminal = { shown: wanted, resizes: t.resizes + 1 }",
+      "pure def alwaysShowable(t: Terminal): bool = validGeometry(t.shown)",
+      "pure val wantedValues = Set({ cols: 0, rows: 24 }, { cols: 80, rows: 24 })", "```", "",
+    ].join("\n");
+    const refused = [
+      `const unchecked = show(wanted)`,
+      `const made: ValidGeometry = { cols: 80, rows: 24 }`,
+      `const bumped: ValidPort | undefined = validPort(port) ? port + 1 : undefined`,
+      `const changed = validGeometry(wanted) ? (wanted.cols = 0) : 0`,
+      `const copied: ValidGeometry | undefined = validGeometry(wanted) ? { ...wanted } : undefined`,
+    ];
+    const shell = (marked: boolean) => [
+      `import { type Geometry, type ValidGeometry, type ValidPort, Schemas, validGeometry, validPort } from "../gen/terminal.effect.vibe"`,
+      `export function show(g: ValidGeometry): number { return g.cols * g.rows }`,
+      `export effect function resize(raw: unknown, wanted: Geometry, port: number) {`,
+      `  const decoded: ValidGeometry = try Schema.decodeUnknownEffect(Schemas.ValidGeometry)(raw)`,
+      `  const listened: ValidPort | undefined = validPort(port) ? port : undefined`,
+      ...refused.flatMap((line) => [...marked ? ["  // @ts-expect-error"] : [], `  ${line}`]),
+      `  return [show(decoded), validGeometry(wanted) ? show(wanted) : 0, listened] as const`,
+      `}`,
+      ``,
+    ].join("\n");
+    const project = (marked: boolean) => scratch({ "package.json": PACKAGE["package.json"], "spec/terminal.md": spec, "src/resize.vibe": shell(marked) });
+    const [fits, unfit] = [project(true), project(false)];
+    await Promise.all([fits, unfit].map(genAll));
+    assert.match(read("gen/terminal.ts", fits), /^export type ValidGeometry = Checked<"terminal\.validGeometry", Geometry>;$/m);
+    assert.match(read("gen/terminal.ts", fits), /^export function validGeometry\(g: Geometry\): g is ValidGeometry \{$/m);
+    assert.match(read("gen/terminal.effect.vibe", fits), /^const adapter_schema_ValidTags: .* = \(adapter_codec\.mutable\(adapter_codec\.UniqueArray\(adapter_codec\.String\)\)\.check\(/m);
+    await generateTests(fits);
+    assert.deepEqual([...read(".cache/generated/tests/gen/terminal.effect.test.ts", fits).matchAll(/schemaTests\("(\w+)"/g)].map((found) => found[1]), ["Geometry", "Terminal", "Event"]);
+    const [compiled, miscompiled] = await Promise.all([fits, unfit].map((root) => tool("vibelang", ["--noEmit", "-p", "."], root)));
+    assert.ok(compiled.ok, compiled.out);
+    const first = shell(false).split("\n").indexOf(`  ${refused[0]}`) + 1;
+    const lines = [...stripVTControlCharacters(miscompiled.out).matchAll(/src\/resize\.vibe(?:\((\d+),\d+\):|:(\d+):\d+ -) error TS/g)].map((found) => Number(found[1] ?? found[2]));
+    assert.deepEqual([...new Set(lines)].sort((a, b) => a - b), refused.map((_, at) => first + at), miscompiled.out);
+  });
+
   test("an opaque function is simulated as a table its laws allow, chosen per trace, and proved only through its laws", async () => {
     const proof = "lemma issue_ensures(d: Desk, name: string)\n  ensures (inv(d) ==> alwaysTheLastCodeIsADigit(issue(d, name)))\n{\n  lawCodeIsADigit_ensures(name);\n}\n";
     const badge = (edit: (s: string) => string = (s) => s, files: Record<string, string> = { "spec/badge.proof.dfy": proof }) =>
@@ -3967,7 +4053,7 @@ export function signedIn<const By extends Who>(by: By): Sender<By> { return auth
   });
 
   test("an instance that breaks a rule of its kind fails where it is declared, with the rule: a step its machine has not, a sender the step's guard refuses, a path another spec's instance has, a read that drives a step; so does one that names a step whose guard says of the sender what no table holds, and a rule no instance can be asked", async () => {
-    const kind = read("spec/kinds/endpoint.md", EXAMPLE);
+    const kind = read("vibestack/std/kinds/endpoint.md");
     const route = (name: string, method: string, at: string, does: string, as: string) => `pure val ${name}: Endpoint = { method: ${method}, path: "${at}", does: "${does}", as: ${as}, machine: reflected }`;
     const till = (routes: string[]) => ruleSpec(`type Who = Clerk | Guest
 type Till = { taken: int }
@@ -3988,13 +4074,13 @@ ${route("flipRoute", "Post", at, "flip", "senderName(Owner)")}`, "A desk");
     const taking = route("takeRoute", "Post", "/take", "take", "senderName(Clerk)");
     const reading = route("readRoute", "Get", "/till", "", '""');
     const generating = async (files: Record<string, string>) => {
-      const root = scratch({ "package.json": PACKAGE["package.json"], "spec/kinds/endpoint.md": kind, ...files });
+      const root = scratch({ "package.json": PACKAGE["package.json"], ...files });
       const ran = await runCli(path.join(project, "vibestack/spec.ts"), root, "gen");
       return { root, status: ran.status, said: (ran.stdout + ran.stderr).trim() };
     };
     const line = (text: string, has: string) => text.split("\n").findIndex((entry) => entry.includes(has)) + 1;
-    const rule = (name: string) => `(spec/kinds/endpoint.md:${line(kind, `### ${name}`)})`;
-    const [drives, admitted, distinct] = ["A POST drives a step of its machine, and a GET drives none", "An endpoint's sender is one its step's guard admits", "No two endpoints of the project share a method and a path"];
+    const rule = (name: string) => `(std/kinds/endpoint.md:${line(kind, `### ${name}`)})`;
+    const [drives, admitted, distinct] = ["A POST drives a step of its machine, and a GET drives none", "An endpoint's sender is one its step's guard admits, or none where its machine names no sender", "No two endpoints of the project share a method and a path"];
     const valid = await generating({ "spec/till.md": till([taking, reading]), "spec/desk.md": desk("/flip") });
     assert.equal(valid.status, 0, valid.said);
     const generated = read("gen/till.ts", valid.root);
@@ -4015,8 +4101,8 @@ ${route("flipRoute", "Post", at, "flip", "senderName(Owner)")}`, "A desk");
       const specs = { "spec/till.md": till(routes), "spec/desk.md": desk("/flip") };
       const [file, text] = Object.entries(specs).find(([, spec]) => spec.includes(`pure val ${named}`))!;
       const refused = await generating(specs);
-      assert.deepEqual([refused.status, refused.said.split("\n"), fs.existsSync(path.join(refused.root, "gen/till.ts"))],
-        [1, said.map((entry) => `${file}:${line(text, `pure val ${named}`)}${entry}`), false], refused.said);
+      assert.deepEqual([refused.status, refused.said.split("\n").sort(), fs.existsSync(path.join(refused.root, "gen/till.ts"))],
+        [1, said.map((entry) => `${file}:${line(text, `pure val ${named}`)}${entry}`).sort(), false], refused.said);
     }
     const same = till([reading, reading.replace("readRoute", "otherReadRoute")]);
     const refused = await generating({ "spec/till.md": same });
@@ -4053,9 +4139,10 @@ ${route("flipRoute", "Post", at, "flip", "senderName(Owner)")}`, "A desk");
   });
 
   test("a change to any rule of a kind reopens the review of every instance of it", () => {
-    const root = copyOfProject("spec/kinds/endpoint.md", (s) => s.replace('if (e.does == "") Set() else Set(e.does)', "Set()"));
+    // A project's own kind of a name wins over the one the tools ship, as a project's own spec does.
+    const root = copyOfProject("spec/kinds/endpoint.md", () => read("vibestack/std/kinds/endpoint.md").replace('if (e.does == "") Set() else Set(e.does)', "Set()"));
     const reopened = pendingItems(root);
-    assert.ok(reopened.includes("An endpoint / A POST drives a step of its machine, and a GET drives none: model changed"), reopened.join("\n"));
+    assert.ok(reopened.includes("An endpoint / A POST drives a step of its machine, and a GET drives none: new"), reopened.join("\n"));
     for (const instance of ["An order can be read by anyone who has its address", "Holding an order and releasing it each have a route of their own, sent as staff"])
       assert.ok(reopened.some((item) => item.startsWith(`Story: Reach the shop over HTTP / ${instance}: model changed through `) && item.includes("(spec/kinds/endpoint.md: An endpoint / A POST drives a step of its machine, and a GET drives none)")), reopened.join("\n"));
   });
@@ -7246,7 +7333,6 @@ await settle();
 assert.equal(firstCan({ type: "inc" }), false);
 assert.equal(fullRenders.at(-1).canInc, false);
 await act(async () => { rootEl.unmount(); });
-// Out-of-band update while unmounted does not flash stale snapshot on remount.
 await runtime.runPromise(Machine.use((m) => m.send({ type: "rename", text: "after-unmount" })));
 const remountNotes = [];
 function Remounted() {
@@ -7257,8 +7343,7 @@ function Remounted() {
 const rootEl2 = createRoot(container);
 await act(async () => { rootEl2.render(React.createElement(Remounted)); });
 await settle();
-assert.equal(remountNotes[0], undefined, "unmounting last subscriber clears stale seen snapshot");
-assert.equal(remountNotes.at(-1), "after-unmount");
+assert.deepEqual([...new Set(remountNotes)], ["after-unmount"], "a component mounted again over a built runtime shows its machine's current state from its first render: never the state from before it unmounted, and never none");
 await act(async () => { rootEl2.unmount(); });
 const readied = ManagedRuntime.make(machine({ count: 0, note: "readied", tags: [] }));
 const unreadied = ManagedRuntime.make(machine({ count: 3, note: "unreadied", tags: [] }));
@@ -7489,6 +7574,73 @@ await win.close();
       'export const kept = async (logs: { get(key: string): Promise<Response> }) => parseSender(((await (await logs.get("last")).json()) as { by?: unknown }).by);',
     ]), ["3 machine/requests", "7 machine/requests"]);
     assert.deepEqual(await hits("apps/app/src/late.ts", ['import { "prove" as made } from "../gen/_machine.ts";', 'export const later = [made, import("../gen/_machine.ts")];']), ["1 machine/proofs", "2 machine/proofs", "2 machine/senders"]);
+    assert.deepEqual(await hits("apps/app/src/secret.ts", [
+      'import type { SecretCard } from "../gen/card.ts";',
+      'import type * as T from "../gen/card.ts";',
+      'export const made = ["4111" as SecretCard, <T.SecretCard>"4111", "4111" as unknown as Array<SecretCard>];',
+      'export const isCard = (x: unknown): x is SecretCard => typeof x === "string";',
+      'export const plain = "4111" as string;',
+      'import type { SecretCard as Card } from "../gen/card.ts";',
+      'export const aliased = "4111" as unknown as Card;',
+      "type Kept = SecretCard;",
+      'export const kept = "4111" as unknown as Kept;',
+    ]), ["3 machine/casts", "3 machine/casts", "3 machine/casts", "4 machine/casts", "7 machine/casts", "9 machine/casts"]);
+    assert.deepEqual(await hits("apps/app/src/secret.vibe", ['import type { SecretCard } from "../gen/card.ts"', 'export const made = "4111" as SecretCard']), ["2 machine/casts"]);
+    assert.deepEqual(await hits("apps/app/src/checked.ts", [
+      'import type { Geometry, ValidGeometry } from "../gen/terminal.ts";',
+      'import type * as T from "../gen/terminal.ts";',
+      "export const made = [{ cols: 80, rows: 24 } as ValidGeometry, <T.ValidGeometry>{}];",
+      "export const fits = (g: Geometry): g is ValidGeometry => g.cols > 0;",
+      'import type { ValidGeometry as Fit } from "../gen/terminal.ts";',
+      "type Kept = Fit;",
+      "export const kept = {} as unknown as Kept;",
+      'import type { Checked } from "../gen/_machine.ts";',
+      'export const branded = {} as Checked<"terminal.validGeometry", Geometry>;',
+      "export const plain = { cols: 80, rows: 24 } as Geometry;",
+      'import type { ValidRange } from "./range.ts";',
+      "export const own = {} as ValidRange;",
+    ]), ["3 machine/casts", "3 machine/casts", "4 machine/casts", "7 machine/casts", "9 machine/casts"]);
+    assert.deepEqual(await hits("apps/app/src/checked.vibe", ['import type { ValidGeometry } from "../gen/terminal.effect.vibe"', "export const made = { cols: 80, rows: 24 } as ValidGeometry"]), ["2 machine/casts"]);
+    // Where the file has the program's types, a value that holds a secret is neither asserted nor spoken.
+    const typed = scratch({
+      "package.json": JSON.stringify({ name: "secret-probe", type: "module" }),
+      "tsconfig.json": JSON.stringify({ compilerOptions: { strict: true, target: "es2023", module: "nodenext", allowImportingTsExtensions: true, noEmit: true, skipLibCheck: true, types: [] }, include: ["gen/*.ts", "src/*.ts"] }),
+      "gen/_machine.ts": read("vibestack/machine.ts"),
+      "gen/card.ts": 'import type { Secret } from "./_machine.ts";\nexport type SecretCard = Secret<"card.SecretCard", string>;\nexport interface Wallet { card: SecretCard; held: number }\n',
+      "gen/terminal.ts": 'import type { Checked } from "./_machine.ts";\nexport interface Geometry { cols: number; rows: number }\nexport type ValidGeometry = Checked<"terminal.validGeometry", Geometry>;\nexport interface Screen { shown: ValidGeometry }\n',
+      "src/fit.ts": [
+        'import type { Geometry, Screen } from "../gen/terminal.ts";',
+        "export function fit(stored: unknown, g: Geometry) {",
+        "  const opened = stored as Screen;",
+        "  const sized = g as Geometry;",
+        "  const isScreen = (x: unknown): x is Screen => x !== null;",
+        "  return [opened, sized, isScreen] as const;",
+        "}",
+        "",
+      ].join("\n"),
+      "src/speak.ts": [
+        'import type { SecretCard, Wallet } from "../gen/card.ts";',
+        "export function speak(card: SecretCard, wallet: Wallet, n: number, stored: unknown) {",
+        "  console.log(card);",
+        "  console.info({ wallet });",
+        "  const line = `card ${card}`;",
+        '  const joined = "card " + card;',
+        "  const text = String(wallet);",
+        "  const laundered = card as unknown as string;",
+        "  const counted = `n ${n}` + String(wallet.held);",
+        '  const listed = [card].join(", ");',
+        "  const shown = `${[wallet]}`;",
+        "  const opened = stored as Wallet;",
+        "  return [line, joined, text, laundered, counted, listed, shown, opened] as const;",
+        "}",
+        "",
+      ].join("\n"),
+    });
+    const typedLint = new ESLint({ cwd: typed, overrideConfigFile: true, overrideConfig: vibestackConfig({ root: typed, plugins: { js, tseslint, vibelang }, untyped: [], own: [] }) as never });
+    const [spoken] = await typedLint.lintFiles([path.join(typed, "src/speak.ts")]);
+    assert.deepEqual(spoken!.messages.filter((m) => !m.ruleId || m.ruleId.startsWith("machine/")).map((m) => `${m.line} ${m.ruleId ?? m.message}`), ["3 machine/casts", "4 machine/casts", "5 machine/casts", "6 machine/casts", "7 machine/casts", "8 machine/casts", "10 machine/casts", "11 machine/casts", "12 machine/casts"]);
+    const [fitted] = await typedLint.lintFiles([path.join(typed, "src/fit.ts")]);
+    assert.deepEqual(fitted!.messages.filter((m) => !m.ruleId || m.ruleId.startsWith("machine/")).map((m) => `${m.line} ${m.ruleId ?? m.message}`), ["3 machine/casts", "5 machine/casts"]);
     // Where the project is checked out exempts nothing: only where the file is in it.
     const under = path.join(scratch({ "gen/app/package.json": JSON.stringify({ name: "under-gen", type: "module" }) }), "gen/app");
     const within = new ESLint({ cwd: under, overrideConfigFile: true, overrideConfig: vibestackConfig({ root: under, plugins: { js, tseslint, vibelang }, untyped: ["**"], own: [] }) as never });

@@ -155,14 +155,14 @@ Times are Alpha's, in milliseconds.
 
 ```quint
 type Permission = Unsupported | Required | Starting | Supported
-type Checked = Never | Fine | Missed
+type UpdateCheck = Never | Fine | Missed
 type Note = Silent | Ready | NothingNew | CouldNotCheck | Installing | NoLongerOffered | NeedsPermission | CouldNotStart
 type Activity = {
   home: bool, open: bool, typing: bool, voice: bool, dialog: bool, busy: bool, recording: bool, front: bool, call: bool, audio: bool,
 }
 type Updates = {
   installed: int, signer: int, permission: Permission, visible: bool, activity: Activity,
-  check: R::Read, asked: bool, checked: Checked, checkedAt: int, misses: int,
+  check: R::Read, asked: bool, checked: UpdateCheck, checkedAt: int, misses: int,
   offer: Offer, installing: bool, automatic: bool, note: Note, deferrals: int, retryAt: int, others: int,
 }
 
@@ -297,7 +297,7 @@ not asked every minute for as long as Alpha is on screen.
 pure val interval = 900000
 pure val retry = 60000
 
-pure def dueAfter(checked: Checked, misses: int, checkedAt: int, now: int): bool =
+pure def dueAfter(checked: UpdateCheck, misses: int, checkedAt: int, now: int): bool =
   checked == Never or now < checkedAt or now - checkedAt >= (if (checked == Missed) backoff(misses) else interval)
 ```
 

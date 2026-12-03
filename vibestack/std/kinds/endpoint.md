@@ -1,15 +1,18 @@
 # Endpoint
 
-A route of the shop's HTTP interface, as a kind. Every route of the project is
-an instance of it, declared in the spec whose machine it drives, and each must
-meet the rules below before anything is generated.
+A route of an application's HTTP interface, as a kind that ships with the
+tools. A spec declares each route that drives its machine as an instance,
+imported with `import endpoint.* from "./kinds/endpoint"`, and gen checks every
+instance against the rules below before it generates anything (SPEC.md,
+"Kinds and instances").
 
 ## An endpoint
 
 ### An endpoint is a method and a path that drives one step as one sender
 
 `does` names the step the route sends and `as` who sends it. A route that only
-reads drives no step and has no sender: both are empty.
+reads drives no step and has no sender: both are empty. So is the sender of a
+route whose machine names none.
 
 ```quint
 import machine.* from "../machine"
@@ -25,11 +28,14 @@ pure def wfDrives(e: Endpoint): Set[str] =
   else (if (e.machine.steps.contains(e.does)) Set() else Set(e.does))
 ```
 
-### An endpoint's sender is one its step's guard admits
+### An endpoint's sender is one its step's guard admits, or none where its machine names no sender
 
 ```quint
 pure def wfSenderAdmitted(e: Endpoint): Set[(str, str)] =
-  if (e.method == Get or e.machine.admits.contains((e.does, e.as))) Set() else Set((e.does, e.as))
+  if (e.method == Get) Set()
+  else if (e.machine.senders.size() == 0) (if (e.as == "") Set() else Set((e.does, e.as)))
+  else if (e.machine.admits.contains((e.does, e.as))) Set()
+  else Set((e.does, e.as))
 ```
 
 ### No two endpoints of the project share a method and a path

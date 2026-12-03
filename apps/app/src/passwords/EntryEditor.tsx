@@ -1,7 +1,9 @@
 // spec/app/passwords/entry.md, "Story: Write a password entry"; spec/app/passwords/index.md, "Story: Add, change and delete a password"
 import { Banner, Button, Input, Label } from "@repo/ui";
+import { Schema } from "effect";
 import { Sparkles } from "lucide-react";
-import type { Event, Vault } from "../../gen/app__passwords.ts";
+import { declassifyIntoField, type Event, type Vault } from "../../gen/app__passwords.ts";
+import { Schemas as EntrySchemas } from "../../gen/app__passwords__entry.effect.vibe";
 import { useTyped } from "../runtime/ui.tsx";
 import type { EntryDraft } from "./passwords.vibe";
 
@@ -32,8 +34,8 @@ export function EntryEditor({ state, draft, can, send, onDraftChange }: EntryEdi
     const ev: Event = { type: "details", named: next.name.trim().length > 0, website: next.website.trim().length > 0 };
     if (can(ev)) void send(ev);
   };
-  const [password, typePassword] = useTyped(state.password, (p) => {
-    const ev: Event = { type: "typePassword", p };
+  const [password, typePassword] = useTyped(declassifyIntoField(state.password), (p) => {
+    const ev: Event = { type: "typePassword", p: Schema.decodeUnknownSync(EntrySchemas.SecretPassword)(p) };
     return can(ev) ? send(ev) : undefined;
   });
 
