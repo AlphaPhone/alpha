@@ -8,7 +8,7 @@ import { useMachine } from "../../gen/app__workflows__automations.react.ts";
 import type { Machine } from "../../gen/app__workflows__automations.effect.vibe";
 import type { Preset, When } from "../../gen/app__workflows__schedule.ts";
 import type { Resident, Shown } from "../runtime/ui.tsx";
-import { canPresentScheduledMessagesReview } from "../platform/device.vibe";
+import { canPresentScheduledMessagesReview } from "../platform/index.vibe";
 import { AutomationWords, type TaskFailureReason, editAutomation, messagesReviewOrigin, promptEditEvent, reviewAutomation, reviewPromptPower, rowOffers } from "./automations.vibe";
 import type { Prompt } from "./api.vibe";
 import type { WorkflowRow } from "./list.vibe";
