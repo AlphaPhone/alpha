@@ -1,0 +1,32 @@
+pluginManagement {
+    repositories {
+        google()
+        mavenCentral()
+        gradlePluginPortal()
+    }
+}
+
+dependencyResolutionManagement {
+    repositoriesMode.set(RepositoriesMode.PREFER_SETTINGS)
+    repositories {
+        google()
+        mavenCentral()
+    }
+}
+
+rootProject.name = "alpha-native"
+
+// Core native design system, IPC client, and Seeker/AOSP OS Settings APK
+include(":native-ui")
+include(":native-ipc")
+include(":alpha-os-settings")
+
+// Phase 1 pure Android OS libraries (zero Capacitor/WebView dependencies)
+include(":alpha-ipc")
+project(":alpha-ipc").projectDir = file("../alpha-ipc")
+
+include(":alpha-control")
+project(":alpha-control").projectDir = file("../alpha-control")
+
+include(":alpha-notifications")
+project(":alpha-notifications").projectDir = file("../alpha-notifications")
