@@ -221,8 +221,10 @@ effect function read(ticket: number, owner: number): Event!!Needs {
     }
   } catch (error) => ({ event: error instanceof Refused && error.status === 404 ? base : failed })
   const confirmed = ownerAt() catch () => ""
+  const currentSource = try listing.get()
   const live = try machine.get()
   if (confirmed !== scope || live.row !== state.row || live.owner !== owner ||
+    currentSource.owner !== owner || currentSource.list.ticket !== source.list.ticket || currentSource.list.status !== source.list.status ||
     !Model.canAutomationsRead(live, ticket, count, 0)) return failed
   if (live.refreshOwed) return found.event
   const box = try AutomationWords
