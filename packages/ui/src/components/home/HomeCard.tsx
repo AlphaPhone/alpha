@@ -29,6 +29,8 @@ export type HomeCardLinesProps = {
   lines: readonly HomeCardLine[];
   /** Beside the first line's title. */
   meta?: HomeCardMeta;
+  /** The lines are the owner's private words, such as a conversation's or an email's preview or the call log, so the agent's description of the screen never holds them. */
+  withheld?: boolean;
 };
 
 export type HomeCardTextProps = ComponentProps<"span">;
@@ -91,8 +93,8 @@ export function HomeCardText({ className, ...props }: HomeCardTextProps) {
 }
 
 /** The lines of a card, a name over a few quieter words each; the first beside the icon, with its meta. */
-export function HomeCardLines({ lines, meta }: HomeCardLinesProps) {
-  return lines.map((line, index) => (
+export function HomeCardLines({ lines, meta, withheld = false }: HomeCardLinesProps) {
+  const rows = lines.map((line, index) => (
     <HomeCardText key={`${line.title}\n${line.detail}`} className="max-w-62 gap-px">
       <span className="flex min-w-0 items-baseline gap-2">
         <span className="min-w-0 flex-auto truncate text-base font-semibold">{line.title}</span>
@@ -101,6 +103,7 @@ export function HomeCardLines({ lines, meta }: HomeCardLinesProps) {
       {line.detail ? <span className="truncate text-caption text-muted-foreground in-data-[home-card=agenda]:text-alpha-foreground/85">{line.detail}</span> : null}
     </HomeCardText>
   ));
+  return withheld ? <span data-screen-withheld="" className="contents">{rows}</span> : rows;
 }
 
 /** A line under a card's rows that says what went wrong, shown only then. */

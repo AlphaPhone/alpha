@@ -22,7 +22,7 @@ const withheldViews: ReadonlySet<string> = new Set(["passwords", "wallet", "appr
 const withheldView = "[data-screen-withheld-view]";
 const withheld = "[data-screen-withheld],[data-screen-withheld-view],[data-alpha-review],[data-alpha-review-send]";
 const beside = "[data-alpha-assistant-host],[data-alpha-top-alerts]";
-const away = "[inert],[aria-hidden='true'],[hidden]";
+const away = "[inert]:not([data-screen-shown]),[aria-hidden='true'],[hidden]";
 const unseen = `${beside},${withheld},${away},script,style,template,noscript,iframe,svg,canvas,video,audio,object,embed`;
 const layers = "[role='dialog'],[role='alertdialog'],[role='menu'],[role='listbox']";
 const blocks = new Set(["ADDRESS", "ARTICLE", "ASIDE", "BLOCKQUOTE", "BR", "DD", "DIV", "DL", "DT", "FIELDSET", "FIGCAPTION", "FIGURE", "FOOTER", "FORM", "H1", "H2", "H3", "H4", "H5", "H6", "HEADER", "HR", "LI", "MAIN", "NAV", "OL", "P", "PRE", "SECTION", "TABLE", "TD", "TH", "TR", "UL", "LABEL"]);
@@ -195,7 +195,7 @@ function valueOf(element: Element, role: Role): string | undefined {
 }
 
 function disabledOf(element: Element): boolean {
-  return element.matches(":disabled") || element.getAttribute("aria-disabled") === "true" || element.closest("[aria-disabled='true']") !== null;
+  return element.matches(":disabled") || element.getAttribute("aria-disabled") === "true" || element.closest("[aria-disabled='true'],[inert]") !== null;
 }
 
 function consequenceOf(element: Element, role: Role, label: string): ScreenControl["consequence"] {

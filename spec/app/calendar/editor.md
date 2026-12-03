@@ -141,9 +141,11 @@ stays as it was and says Calendar did not take it. A new event the agent
 proposes opens the same way, with no card: Calendar comes to the front,
 beside Ask Alpha, with the form holding only what the owner gave (any of
 title, time, place and notes, or none). The agent is told only that the form
-opened, or that it could not, never that an event was saved. Where another
-form or draft is in the way, Calendar says to save or discard it first, so
-the owner is never left with a reply that promised a form and none.
+opened, that another form or draft was in the way, or that it could not
+open, never that an event was saved, and answers the owner's message with
+which one, after its reply: where a form or draft is in the way, that answer
+says to save or discard it first, so the owner is never left with a reply
+that promised a form and none.
 
 ```quint
 pure def canFromNote(s: Editor): bool = s.form == NoForm and not(s.unreadable)

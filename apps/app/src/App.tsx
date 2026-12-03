@@ -738,6 +738,7 @@ function MonolithApp({ alpha, surface: given }: { readonly alpha: Alpha; readonl
             nativeHomeSide && !launcher && "[&_[data-alpha-apps-drawer]]:top-0",
           )}
           inert={signingIn ? updating : inert || fullScreen || voiceOverHome}
+          data-screen-shown={!signingIn && !inert && (fullScreen || voiceOverHome) ? "" : undefined}
         >
           {signingIn && !updating ? <SignIn alpha={alpha} read={signedIn} state={signInFlow} /> : null}
           {!signingIn && !accessHolding && comms && alpha.slot("phone/stage")}

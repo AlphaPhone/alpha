@@ -127,7 +127,7 @@ export function useDayCards(runtime: ManagedRuntime.ManagedRuntime<Machine | Hom
         onClick: () => void send({ type: "openCard", kind, now: untimed }),
       };
     };
-    const clockCard = () => <div key="clock" className="contents" inert={shell.assistant !== "Bar" || undefined}>{clock}</div>;
+    const clockCard = () => <div key="clock" className="contents" inert={shell.assistant !== "Bar" || undefined} data-screen-shown={shell.assistant !== "Bar" ? "" : undefined}>{clock}</div>;
     const drawn: Record<Cards.Kind, () => ReactNode> = {
       TimerCard: clockCard,
       AlarmCard: clockCard,

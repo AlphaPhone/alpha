@@ -570,6 +570,19 @@ const challenged = () => {
  * Sign `email` in by the code the cloud mails, and pair a device, as the phone's native code does: the code from the
  * staging mailbox, then a device grant redeemed and acknowledged. The whole of sign-in, with no one to type the code.
  */
+/** The Gmail access a QA owner gives Alpha at Google's sheet: reading, drafts, sending and managing mail. */
+const gmailCapabilities = ["google.gmail.triage", "google.gmail.drafts", "google.gmail.send", "google.gmail.manage"];
+
+/** The owner of `key` connecting Gmail as the phone's browser flow does: the cloud's Google sheet, the owner's consent there, and Google's return to the cloud's callback. */
+async function connectGmail(local: string, key: DeviceKey, gmail: GmailFake) {
+  const { authUrl } = await said<{ authUrl: string }>(`${local}/api/v1/eliza/google/connect/initiate`, { body: { capabilities: gmailCapabilities }, headers: { authorization: `Bearer ${key.token}` } });
+  const callback = new URL("/api/v1/oauth/google/callback", local);
+  callback.searchParams.set("state", new URL(authUrl).searchParams.get("state") ?? "");
+  callback.searchParams.set("code", gmail.consent(authUrl));
+  const landed = await exchange(callback.href);
+  if (landed.status !== 200) throw new Error(`Gmail did not connect: the callback answered ${landed.status} ${landed.text.slice(0, 200)}`);
+}
+
 async function signIn(local: string, email: string, signInReturn: string): Promise<DeviceKey> {
   const call = <A>(route: string, body?: unknown, credential?: string) => said<A>(`${local}${route}`, { body, headers: credential === undefined ? {} : { authorization: `Bearer ${credential}` } });
   const first = challenged();
@@ -800,9 +813,10 @@ export const characterOf = (email: string) => ({ name: "Alpha", system: `You are
  * its cloud credential: its bundle, the plugins and modules its policy loads, the actions it allows, the workflow
  * worker it pins, the phone's host context revision, so an enrolled device is offered and shown its proposals as on
  * the phone, and the views the phone declares, so the agent can show its apps; `persist` keeps its conversations in `state`.
+ * `handed` is what the phone's agent service puts in the process's environment beside the launch, such as its mail broker.
  */
 export async function startAgent(state: string, cloud: Cloud, key: DeviceKey, character: { name: string; system: string },
-  persist: boolean, browserNotesSpeech?: string, timeZone?: string,
+  persist: boolean, browserNotesSpeech?: string, timeZone?: string, handed: Readonly<Record<string, string>> = {},
 ): Promise<Agent> {
   const pack = await builtPack();
   const { home, launch, storageKey } = persist ? keptAgentState(state, key) : {
