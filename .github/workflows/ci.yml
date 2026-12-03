@@ -29,7 +29,7 @@ jobs:
       matrix:
         include:
           - name: verify
-            tasks: //#no-bun build typecheck test test:browser check //#lint:js //#lint:css //#analyze //#selftest:docs //#selftest:examples
+            tasks: //#no-bun build typecheck test test:browser check //#lint:js //#lint:css //#analyze //#selftest:docs //#selftest:examples:assistant //#selftest:examples:dashboard //#selftest:examples:fullstack //#selftest:examples:order
     environment: &cache-environment ${{ github.event_name == 'push' && 'turbo-cache-publish' || 'turbo-cache-read' }}
     env: &cache-env
       TURBO_TOKEN: ${{ secrets.TURBO_TOKEN }}
@@ -540,6 +540,8 @@ jobs:
             tasks: //#selftest:tools:a
           - name: selftest-b
             tasks: //#selftest:tools:b
+          - name: selftest-c
+            tasks: //#selftest:tools:c
           - name: selftest-rest
             tasks: //#selftest:tools:rest
     environment: *cache-environment

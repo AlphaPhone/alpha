@@ -1,5 +1,4 @@
 // spec/app/notices/index.md, "Story: Open what I tapped"; spec/app/notices/index.md, "Story: Ask Alpha about a notice"; spec/app/notices/index.md, "Story: Change owner or restart with a tap in hand"
-import type { Actor } from "../../gen/app__approvals__operation.ts"
 import * as Notices from "../../gen/app__notices.effect.vibe"
 import type * as Posting from "../../gen/app__notices__posting.effect.vibe"
 import type * as Toasts from "../../gen/app__notices__toasts.effect.vibe"
@@ -8,7 +7,7 @@ import { createDeskStore } from "./desk.ts"
 import { markNoticeSpent } from "./posting.vibe"
 import { type Said, say } from "./toasts.vibe"
 import { From } from "../runtime/index.vibe"
-import type { Sender } from "vibestack/machine"
+import type { Sender } from "../../gen/_machine.ts"
 
 /** Metadata carried alongside a notice tap token. */
 export interface TapDetail {
@@ -222,7 +221,9 @@ function spendNoticeAnswer(
   )
 }
 
-function carry(fx: Notices.Effect): Job<Notices.Event, NoticeDesk | Posting.Machine | Toasts.Machine | Said, SentBy<Actor>> {
+type Sent = (typeof Notices.admits)[keyof typeof Notices.admits][number]
+
+function carry(fx: Notices.Effect): Job<Notices.Event, NoticeDesk | Posting.Machine | Toasts.Machine | Said, SentBy<Sent>> {
   return match (fx.does) {
     when "Open": answer(
       `notice-open-${fx.token}`,
@@ -295,7 +296,7 @@ export effect function askAboutWaitingTap(): boolean!!(Notices.Machine | NoticeD
 
 // spec/app/notices/index.md, "The owner confirming the question as shown, while the message composer can take it, asks Android to spend its tap"
 /** Confirm the reviewed "Ask Alpha about this notice" prompt as the Owner. */
-export effect function confirmNoticeQuestion(by: Sender<Actor> = From.owner): boolean!!(Notices.Machine | NoticeDesk) {
+export effect function confirmNoticeQuestion(by: Sender<"Owner"> = From.owner): boolean!!(Notices.Machine | NoticeDesk) {
   const machine = try Notices.Machine
   const { signedIn, blocked, composerAvailable } = (try NoticeDesk).snapshot()
   if (!Notices.canConfirmQuestion(try machine.get(), signedIn, blocked, composerAvailable, by)) return false
@@ -304,7 +305,7 @@ export effect function confirmNoticeQuestion(by: Sender<Actor> = From.owner): bo
 
 // spec/app/notices/index.md, "The owner closing the review gives the tap back: nothing is drafted, the notice can be tapped again, and the publisher is told once"
 /** Close the question review dialog without drafting or spending the tap. */
-export effect function closeNoticeQuestion(by: Sender<Actor> = From.owner): boolean!!Notices.Machine {
+export effect function closeNoticeQuestion(by: Sender<"Owner"> = From.owner): boolean!!Notices.Machine {
   const machine = try Notices.Machine
   if (!Notices.canCloseQuestion(try machine.get(), by)) return false
   return try contained(machine.send({ type: "closeQuestion" }, by), "closing notice question")

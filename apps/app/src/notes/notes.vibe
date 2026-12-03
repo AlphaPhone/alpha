@@ -29,7 +29,7 @@ import { VoiceReview, sides } from "./sides.vibe"
 import { trashing } from "./trash.vibe"
 import { Recovery, voiceDeletion } from "./voiceDeletion.vibe"
 import { From } from "../runtime/index.vibe"
-import type { Sender } from "vibestack/machine"
+import type { Sender } from "../../gen/_machine.ts"
 
 const phone = From.phone
 type DeleteSelection = Extract<Notes.Effect, { readonly tag: "DeletesSelection" }>

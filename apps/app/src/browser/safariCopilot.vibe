@@ -2,7 +2,7 @@
 import type { Result as ApprovalResult } from "../../gen/app__approvals__proposal.ts"
 import * as Copilot from "../../gen/app__browser__safariCopilot.effect.vibe"
 import type { Actor, Effect as Out, Event } from "../../gen/app__browser__safariCopilot.effect.vibe"
-import type { Sender } from "vibestack/machine"
+import type { Sender } from "../../gen/_machine.ts"
 import { submitProposal } from "../approvals/approvals.vibe"
 import {
   SafariExtension,
@@ -167,7 +167,7 @@ export const analyzeSafariActiveTab = effect {
  */
 export const proposeSafariAction = (
   payload: Omit<SafariActionPayload, "approvedByOwner">,
-  actor: Sender<Actor> = From.agent,
+  actor: Sender<"Agent" | "Owner"> = From.agent,
 ) => effect {
   const machine = try Copilot.Machine
   const shelf = try SafariCopilotShelf

@@ -533,10 +533,14 @@ How `pnpm check` runs them, in its `tests` stage:
   both from `check`. It runs `test/**/*.test.{ts,tsx,vibe}` in Node (a test
   that needs a DOM says `// @vitest-environment happy-dom`), and
   `*.browser.test.*` in Chromium, by `vitest run --project browser` (the
-  `test:browser` script). What the tests load from the built `dist/` of a
-  workspace package they depend on, Node loads as it does an installed
-  package: untransformed, so without `import.meta.env`. Before each run it
-  writes the
+  `test:browser` script). Code the tests load from the built `dist/` of a
+  workspace package they depend on runs as Node loads an installed package,
+  not transformed by Vite: it has no `import.meta.env` and no Vite-only
+  imports such as CSS or extensionless paths, and `vi.mock`, `vi.spyOn` and
+  `vi.resetModules` do not reach inside it. A package that reaches a
+  workspace package exported from source is still transformed, so that source
+  loads once. In watch mode a rebuilt `dist/` reruns no test; the next run
+  loads it. Before each run it writes the
   [generated property tests](CONTRIBUTING.md#which-test-for-what) of
   every `src/**/*.schema.*` and `src/**/*.contract.*`, and of the Schemas
   each `gen/<name>.effect.vibe` exports; a `src/` module that yields

@@ -222,20 +222,39 @@ function fromBox(frame: Record<string, unknown>): FromBox {
   throw new Error(`unexpected frame from box: ${String(frame.t)}`);
 }
 
+export const MAX_LINE_BYTES = 16 * 1024 * 1024;
+
 /** Splits a byte stream into lines and hands each complete one to `onLine`. */
-export function lineReader(onLine: (line: string) => void): (chunk: Buffer | string) => void {
+export function lineReader(onLine: (line: string) => void, options: { maxLength?: number; onOverflow?: (error: Error) => void } = {}): (chunk: Buffer | string) => void {
+  const maxLength = options.maxLength ?? MAX_LINE_BYTES;
   const decoder = new StringDecoder("utf8");
   let pending = "";
+  let overflowed = false;
   return (chunk) => {
+    if (overflowed) return;
     pending += typeof chunk === "string" ? chunk : decoder.write(chunk);
     let offset = 0;
     let newline = pending.indexOf("\n", offset);
     while (newline >= 0) {
+      if (newline - offset > maxLength) {
+        overflowed = true;
+        pending = "";
+        const error = new Error(`wire line exceeds ${maxLength} character limit`);
+        if (options.onOverflow) { options.onOverflow(error); return; }
+        throw error;
+      }
       const line = pending.slice(offset, newline);
       offset = newline + 1;
       if (line.trim()) onLine(line);
       newline = pending.indexOf("\n", offset);
     }
     if (offset > 0) pending = pending.slice(offset);
+    if (pending.length > maxLength) {
+      overflowed = true;
+      pending = "";
+      const error = new Error(`wire line exceeds ${maxLength} character limit`);
+      if (options.onOverflow) { options.onOverflow(error); return; }
+      throw error;
+    }
   };
 }

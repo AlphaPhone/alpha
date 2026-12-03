@@ -11,7 +11,7 @@ import { type Job, answer, contained, reacting, run, started, together, untimed,
 import { Engagements } from "../update/activity.vibe"
 import { recordFailure } from "./journal.vibe"
 import { From } from "../runtime/index.vibe"
-import type { Sender } from "vibestack/machine"
+import type { Sender } from "../../gen/_machine.ts"
 
 module page {
   /** Builds the page again: the only way Alpha has to rebuild a page, before the shell opened as after. @throws {never} */

@@ -131,7 +131,7 @@ can be asked again"). Android lets a recording begun in front
 go on behind, under its notification, but never begin there.
 
 ```quint
-pure def admits(room: Admission): bool = room.allowed and room.free and room.front and room.silent
+pure def roomAdmits(room: Admission): bool = room.allowed and room.free and room.front and room.silent
 ```
 
 ### A new recording starts only when no recording is unfinished, and is made in the folder the list is narrowed to
@@ -144,7 +144,7 @@ unavailable or storage has failed"), and nothing else of Notes open.
 
 ```quint
 pure def canStart(r: Recorder, room: Admission, available: bool, folder: int, covered: bool, by: Actor): bool =
-  mayOpen(covered, by) and isOwner(r.owner) and available and admits(room) and not(r.calling) and not(unfinished(r))
+  mayOpen(covered, by) and isOwner(r.owner) and available and roomAdmits(room) and not(r.calling) and not(unfinished(r))
     and folder >= 0 and not(A::inFlight(r.erasing) and r.doomedFor == r.owner)
 
 pure def start(r: Recorder, room: Admission, available: bool, folder: int, covered: bool, by: Actor): Moved =
@@ -235,7 +235,7 @@ pure def canCallEnded(r: Recorder, by: Actor): bool = by == Phone and r.calling
 pure def callEnded(r: Recorder, by: Actor): Recorder = { ...r, calling: false }
 
 pure def canResume(r: Recorder, take: int, room: Admission, by: Actor): bool =
-  by == Owner and r.phase == Paused and take == r.take and admits(room) and not(r.calling)
+  by == Owner and r.phase == Paused and take == r.take and roomAdmits(room) and not(r.calling)
 
 pure def resume(r: Recorder, take: int, room: Admission, by: Actor): Moved =
   val n = r.issued + 1
