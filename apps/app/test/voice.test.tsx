@@ -597,6 +597,29 @@ describe("Voice Bug 1 & Bug 3 journeys", () => {
     expect(world.ask.said).toEqual([prompt, answer]);
   });
 
+  // spec/app/voice/index.md, "A microphone that fails while Alpha thinks loses only itself, and Alpha's reply still comes"
+  it("over the Cloud relay, still says the reply to a sent turn when the microphone opened while Alpha thinks fails", async () => {
+    const world = { ...scene(), phone: true };
+    world.ask.holdAfterTools = true;
+    world.ask.nextReplyChunks = ["It is noon."];
+    const runtime = await startListening(world);
+    const relay = world.voice.activeMicSession;
+    world.voice.emitCloud?.({ type: "speech-start", sessionId: relay });
+    world.voice.emitCloud?.({ type: "speech-end", sessionId: relay, text: "What time is it" });
+    await advance(runtime, CLOUD_TURN_GAP_MS);
+    await until(runtime, Voice.Machine, (s) => s.phase === "Thinking" && s.mic === "On" && s.duplex);
+    const sent = await getVoice(runtime);
+
+    world.voice.emitCloud?.({ type: "error", sessionId: world.voice.activeMicSession ?? "", code: "unavailable" });
+    await until(runtime, Voice.Machine, (s) => s.mic === "Off" || s.phase !== "Thinking");
+    const failed = await getVoice(runtime);
+    expect([failed.phase, failed.session, failed.turn, failed.sent, world.ask.turns.size]).toEqual(["Thinking", sent.session, sent.turn, sent.sent, 1]);
+
+    for (const release of [...world.ask.turns.values()]) release();
+    await until(runtime, Voice.Machine, (s) => s.phase === "Listening" && s.mic === "On" && s.sent === 1 && s.turn === 2);
+    expect([world.ask.said, world.voice.spoken.map((one) => one.text)]).toEqual([["What time is it"], ["It is noon."]]);
+  });
+
   // spec/app/voice/index.md, "Only the owner's words interrupt Alpha, thinking or speaking; a sound without words, a voice far from the phone, or Alpha's own voice never does"; spec/app/voice/index.md, "When the whole reply has been heard, Alpha listens for the next turn"
   it("on the phone's own recognizer, stays in Speaking until local playback ends, refuses leaked transcripts while speaking, and drops near-matching phonetic echoes like 'Top account.' for 'tap Accounts'", async () => {
     const world = { ...scene(), phone: true, signedIn: false };

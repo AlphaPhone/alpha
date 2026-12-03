@@ -360,6 +360,8 @@ The microphone says, as it opens, whether its capture cancels Alpha's own
 voice: the phone's echo canceller is on for it, on the phone's own
 recognizer and on the Cloud speech relay alike. A microphone that opens
 without it while Alpha thinks or speaks is closed again until Alpha has finished.
+A microphone that cannot open while Alpha thinks fails only itself: Alpha's
+reply to the turn already sent still comes.
 
 ```quint
 pure def canMicOpened(v: Voice, session: int, duplex: bool): bool = v.mic == Opening and session == v.session and talking(v)
@@ -380,6 +382,7 @@ pure def micFailed(v: Voice, session: int): Change =
   if (v.phase == Starting)
     { state: { ...v, phase: Failed, failure: D::NoMicrophone, network: false, mic: Off, speaker: SpeakerUnknown, engineHeld: false, reviewPending: false },
       out: releaseOut(v) }
+  else if (v.phase == Thinking) { state: { ...v, mic: Off }, out: List() }
   else shutDown(D::NoMicrophone, false, v)
 ```
 
@@ -1319,7 +1322,10 @@ pure def sometimesCallNoticeOnReturn(v: Voice): bool = v.callNotice == CallNotic
 ### A network failure before Alpha has spoken moves the conversation to the phone at once, and the failed turn is not sent again
 
 The phone's speech must be ready; the route then holds the network off. A
-failure with the phone's speech unavailable holds nothing.
+failure with the phone's speech unavailable holds nothing. A failure of the
+microphone opened while Alpha thinks is not a failure of the turn, which
+was already sent: see "A microphone that fails while Alpha thinks loses only
+itself, and Alpha's reply still comes".
 
 ```quint
 pure def canSpeechFailed(v: Voice, session: int, fault: R::Fault, wait: int, deviceReady: bool, now: int): bool =
@@ -1333,6 +1339,7 @@ pure def speechFailed(v: Voice, session: int, fault: R::Fault, wait: int, device
   val shut = List(Shut({ session: v.session, keyboard: false }))
   val onPhone = begin(false, { ...base, phase: Starting, session: v.session + 1, turn: v.turn + 1, heard: false, mic: Off })
   if (v.ending) shutDown(if (transient) D::NoFailure else D::Recognition, false, { ...v, route: route })
+  else if (v.phase == Thinking and opened(v.mic)) { state: { ...v, mic: Off }, out: List() }
   else if (v.network and R::fallsBack(fault) and v.played == 0 and v.queued == 0 and deviceReady)
     { state: onPhone.state, out: shut.concat(onPhone.out) }
   else if (transient and v.retries < 2 and wait <= 30000)
@@ -1341,6 +1348,36 @@ pure def speechFailed(v: Voice, session: int, fault: R::Fault, wait: int, device
   else shutDown(if (transient) D::NoFailure else D::Recognition, false, { ...v, route: route })
 
 pure def sometimesFellBackToThePhone(v: Voice): bool = v.phase == Listening and not(v.network) and v.route.holdUntil > 0 and v.session >= 2
+```
+
+### A microphone that fails while Alpha thinks loses only itself, and Alpha's reply still comes
+
+The microphone opened once a turn is sent, to hear the owner over Alpha's
+thinking, can fail to open or end on its own, on the Cloud speech relay
+as on the phone. That failure closes only that microphone: the turn sent
+stays in hand, its reply is still said, and the microphone opens again with
+the reply or once it has been heard. The Cloud speech relay carries Alpha's
+voice too, so a relay that failed is not used again: the reply is said in
+the phone's own voice, and the next microphone opens a new relay.
+Discovered in review: with the
+microphone open while Alpha thinks, the Cloud relay refusing to start or
+falling silent, as it did every few minutes on the owner's Pixel, moved
+the conversation to the phone or ended it, and the turn already sent was
+given up without a word.
+
+```quint
+pure def stepAFailedMicrophoneWhileAlphaThinksKeepsItsReply(before: Voice, via: str, after: Voice, out: List[Effect]): bool =
+  ((via == "speechFailed" or via == "micFailed") and before.phase == Thinking and opened(before.mic))
+    implies (after.phase == Thinking and after.session == before.session and after.turn == before.turn
+      and after.sent == before.sent and after.mic == Off and out.length() == 0)
+
+pure def sometimesAlphaThinksOnAfterItsMicrophoneFailed(v: Voice): bool =
+  v.phase == Thinking and v.duplex and not(v.muted) and v.mic == Off
+
+pure val eval_witness_sometimesAlphaThinksOnAfterItsMicrophoneFailed = (
+  ("startTalking", 0), ("answerPrompt", true), ("micOpened", 1, true), ("speechHeard", 1),
+  ("turnEnded", 1), ("micClosed", 1), ("micFailed", 1)
+)
 ```
 
 ### A brief refusal is retried quietly after the server's wait, at most twice; a long wait or a third refusal ends voice calmly

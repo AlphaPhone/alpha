@@ -894,6 +894,8 @@ interface CloudVoiceSession {
   told: boolean
   /** Whether the owner's words have interrupted Alpha in the utterance being heard, which makes what it holds theirs. */
   claimed: boolean
+  /** Whether the relay ended with a failure: it can neither hear nor speak again, so Alpha's reply is said on the phone and the session's next microphone opens a new relay. */
+  failed: boolean
 }
 
 interface CloudMicPreview {
@@ -1003,7 +1005,7 @@ function cloudMicController(config: CloudMicConfig) {
     preview?: VoicePreview,
   ): boolean!VoiceBridgeFailed {
     const existing = config.getSpeech()
-    const owner: CloudVoiceSession = existing?.session === session ? existing : {
+    const owner: CloudVoiceSession = existing?.session === session && !existing.failed ? existing : {
       session,
       abort: makeAbort(),
       capture: undefined,
@@ -1013,6 +1015,7 @@ function cloudMicController(config: CloudMicConfig) {
       nearAlpha: false,
       told: true,
       claimed: false,
+      failed: false,
       stream: createCloudStreamingSpeech({
         environment: CLOUD_ENVIRONMENT,
         credentialId,
@@ -1028,7 +1031,7 @@ function cloudMicController(config: CloudMicConfig) {
       }, countedRelay(relay, () => owner)),
     }
     if (config.currentSession() !== session) throw new VoiceBridgeFailed({ method: "startCloudSpeech", cause: "session-changed" })
-    if (existing !== undefined && existing.session !== session && existing.relayStarts > 0) {
+    if (existing !== undefined && existing !== owner && existing.relayStarts > 0) {
       abortCloudSession(existing)
       try ignore(tryPromise(() => existing.stream.stop()))
     }
@@ -1078,6 +1081,8 @@ function cloudMicController(config: CloudMicConfig) {
             // spec/app/voice/index.md, "When the owner finishes speaking, the microphone closes, and only then is the turn sent, once and automatically": a capture that ends within the gap sends nothing, as v119's captureEnded did (voice-assistant-session.ts:786-797).
             gap.cancel()
             if (config.getPreview() === previewOwner) clearPreview(session)
+            // spec/app/voice/index.md, "A microphone that fails while Alpha thinks loses only itself, and Alpha's reply still comes": a relay that failed can neither hear nor speak again.
+            owner.failed = cause !== undefined
             if (cause === undefined) {
               config.publish({ kind: "ended", session, reason: "ended" })
             } else if (config.checkCallInterrupt && interruptedByCall(cause)) {
@@ -1568,7 +1573,7 @@ export const phoneVoiceBridge = Layer.effect(VoiceBridge, effect {
   const reference = new SpokenReference()
   const nativeCap = phoneNativeCapture(lifetime, () => activeSession, restoreLocalOutput, reference)
   const { readAloud, silenceReading, reading } = phoneReading(() => restoreLocalOutput(() => true))
-  const playback = try phonePlayback(() => activeSession, (session) => (cloudSpeech?.session === session ? cloudSpeech.stream : undefined), reading, reference)
+  const playback = try phonePlayback(() => activeSession, (session) => (cloudSpeech?.session === session && !cloudSpeech.failed ? cloudSpeech.stream : undefined), reading, reference)
   const unconfirmed = try unconfirmedStops()
   const eventSubscribers = new Set<(event: VoiceEvent) => void>()
 
@@ -1617,7 +1622,7 @@ export const phoneVoiceBridge = Layer.effect(VoiceBridge, effect {
     const reopen = activeSession === session
     activeSession = session
     if (network && registered(CLOUD_STREAM_PLUGIN) && !(try localVoiceModeActive())) {
-      const credentialId = cloudSpeech?.session === session ? PAGE_CREDENTIAL : (cloudKey ?? (try signedInKey(signInAccounts())))
+      const credentialId = cloudSpeech?.session === session && !cloudSpeech.failed ? PAGE_CREDENTIAL : (cloudKey ?? (try signedInKey(signInAccounts())))
       return try cloudMic.listen(session, credentialId, relayPlugin(), preview)
     }
     return try nativeCap.openLocal(session, reopen, preview)
