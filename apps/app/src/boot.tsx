@@ -315,7 +315,8 @@ function crossAreaLayers(getAlpha: () => Alpha) {
  * of its own; once Home's first frame is drawn the chunks are fetched one per idle moment (and a tile's on a press), so
  * an app's first open waits only for its machines to start, not for its code, closer to v119, whose one bundle held
  * every view (45f6bed30 apps/app/src/main.tsx). A heavy chunk is left to the press on its tile or its first draw, so
- * reading it never stalls what the owner is doing.
+ * reading it never stalls what the owner is doing. An area that asks to be warmed has its machines started as soon as
+ * the idle sweep has read its chunk, so its first opening finds what they read ahead.
  */
 export function boot(platform: Layer.Layer<Platform>, mounts: readonly Mount[] = every, requireNativeSignIn = false): Alpha {
   /** Late-bound StartupSignIn forwarded to the resident layer while the root is being built. */
@@ -421,7 +422,7 @@ export function boot(platform: Layer.Layer<Platform>, mounts: readonly Mount[] =
         swept.add(mount);
         yield* Effect.sleep(idleWait);
         if (!prefetching || disposed) return;
-        yield* Effect.ignore(Effect.promise(() => fetch(mount)));
+        yield* Effect.ignore(Effect.promise(() => fetch(mount).then((loaded) => loaded.warm?.(alpha))));
       }
     }));
     idle = () => { fiber.interruptUnsafe(); };

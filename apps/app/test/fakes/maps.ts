@@ -64,6 +64,8 @@ export interface MapsScene {
   tilesInsufficientCredits?: boolean;
   /** The max-age, in seconds, Cloud's tile answers name, as Google's do; none while 0. */
   tileMaxAge: number;
+  /** How many times the page read the coverage. */
+  coverageReads: number;
   /** The tiles the page fetched, as `z/x/y`. */
   readonly tiles: string[];
 }
@@ -96,6 +98,7 @@ export function mapsScene(): MapsScene {
     guidance: { session: undefined, title: "", text: "", arrivals: [], opened: false },
     tilesLimited: undefined,
     tileMaxAge: 60,
+    coverageReads: 0,
     tiles: [],
   };
 }
@@ -130,7 +133,11 @@ export function mapsRoutes(scene: MapsScene, now: () => number): Route[] {
     { status: 429, ...(wait > 0 ? { headers: { "retry-after": new Date(now() + wait * 1000).toUTCString() } } : {}) },
   );
   return [
-    (request, url) => (request.method === "GET" && url.pathname === "/api/v1/maps/capabilities" ? Response.json(scene.coverage) : undefined),
+    (request, url) => {
+      if (request.method !== "GET" || url.pathname !== "/api/v1/maps/capabilities") return;
+      scene.coverageReads += 1;
+      return Response.json(scene.coverage);
+    },
     (request, url) => {
       if (request.method !== "POST" || url.pathname !== "/api/v1/maps/places/search") return;
       return asked(scene, request, url).then((body) => {

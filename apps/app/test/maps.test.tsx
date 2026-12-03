@@ -219,6 +219,7 @@ describe("Maps on a phone", () => {
     expect(world.maps.asked.filter(({ path }) => path === "/api/v1/maps/places/search" || path === "/api/v1/maps/routes").map(({ body }) => body))
       .toEqual([{ from: start, to: nearest.coordinate, mode: "drive" }]);
     expect(world.maps.guidance.session).toBeUndefined();
+    await drawn(() => import("../src/maps/Maps.tsx"));
     await press("Start");
     await until(alpha, runtime, Screen, (s) => s.trip.guidance === "Going" && s.trip.service === "Running");
     expect(world.maps.guidance.session).toBe("alpha-maps-1");
@@ -1259,6 +1260,16 @@ describe("Maps in a browser", () => {
     await press("Back to event");
     await until(alpha, runtime, Screen, (s) => s.fromEvent === 0);
     await until(alpha, alpha.runtime, Shell, (s) => s.trail.at(-1) === "Calendar");
+  });
+
+  it(`Reads the account and the coverage ahead while Home is idle, so the first opening reads neither again (spec/app/maps/connection.md, "Soon after Alpha starts, the account and the coverage are read ahead, and an opening within ten minutes takes them")`, async () => {
+    const world = { ...scene(), phone: true };
+    const { alpha } = await open(world, withMaps);
+    await later(alpha, 2_500);
+    await vi.waitFor(() => expect(world.maps.coverageReads).toBe(1));
+    await showMaps(alpha);
+    await until(alpha, maps.runtime(alpha), Screen, (s) => s.link.provider !== 0);
+    expect(world.maps.coverageReads).toBe(1);
   });
 
   it(`Keeps the world map usable when old Cloud tiles return 402, retries Google tiles, and keeps search available (spec/app/maps/connection.md, "Story: Serve Maps through my cloud account"; spec/app/maps/connection.md, "Google's content is drawn only on Google's own map, whose only credit is the Google Maps badge")`, async () => {
