@@ -420,7 +420,7 @@ it('Open Photos and switch between Albums and Library with the resident agent (s
     await onScreen(() => expect(composer()).not.toBeNull());
     if (composer()?.hidden) await press("Type");
     await onScreen(() => expect(composer()?.hidden).toBe(false));
-    const sent = await chat.runPromise(Conversation.use((machine) => machine.get()));
+    const sent = await chat.runPromise(Effect.flatMap(Conversation, (machine) => machine.get()));
     await fill("Message Alpha", prompt);
     await onScreen(() => expect(button("Send")?.disabled).toBe(false));
     await press("Send");
@@ -439,8 +439,11 @@ it('Open Photos and switch between Albums and Library with the resident agent (s
   await askFor("Show photo library", "photo-library", "Opening Photo Library.");
   await until(alpha, library, Library, (state) => state.library.status === "Loaded" && state.tab === "Library");
   await onScreen(() => expect(button("Park.jpg")).toBeDefined());
-  await onScreen(() => expect(results).toEqual(["photos", "albums", "photo-library"].map((viewId) =>
-    expect.objectContaining({ viewId, success: true, result: { switched: true } }))));
+  const readResults = Schema.decodeUnknownSync(Schema.Array(Schema.Struct({
+    viewId: Schema.String, success: Schema.Boolean, result: Schema.Unknown,
+  })));
+  await onScreen(() => expect(readResults(results)).toEqual(["photos", "albums", "photo-library"].map((viewId) =>
+    ({ viewId, success: true, result: { switched: true } }))));
   expect(world.photos.promptCount).toBe(0);
 }, 300_000);
 
