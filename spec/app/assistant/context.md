@@ -275,19 +275,20 @@ appearance and text size Alpha holds, and whether an Alpha account is signed
 in, with that account's email address or, where it has none, its phone
 number. Each part goes only where the phone could read it: Android is given
 a moment to answer, and a part it did not answer in time is left out, never
-filled in. On an admissible turn it goes beside the observation as
-`phoneStatus` when the peer takes the screen. The phone withholds it
-when the screen is sensitive. The account's contact goes to the
+filled in. It goes beside the observation as `phoneStatus` when the peer
+takes the screen, and never from a sensitive screen. The account's contact goes to the
 provider the owner chose for the agent, as the message itself does
 (`spec/app/account/provider.md`).
 
 ```quint
-pure def sendsPhoneStatus(known: bool, peer: Peer): bool = known and peer.takes
+pure def sendsPhoneStatus(sensitive: bool, known: bool, peer: Peer): bool = not(sensitive) and known and peer.takes
 
-pure def lawNoPhoneStatusGoesToAPeerThatDoesNotTakeTheScreen(known: bool): bool =
-  not(sendsPhoneStatus(known, { takes: false, declaresLocation: true, declaresPage: true }))
+pure def lawNoPhoneStatusGoesToAPeerThatDoesNotTakeTheScreen(sensitive: bool, known: bool): bool =
+  not(sendsPhoneStatus(sensitive, known, { takes: false, declaresLocation: true, declaresPage: true }))
 
-pure def lawAPhoneStatusNotReadIsNeverSent(peer: Peer): bool = not(sendsPhoneStatus(false, peer))
+pure def lawAPhoneStatusNotReadIsNeverSent(sensitive: bool, peer: Peer): bool = not(sendsPhoneStatus(sensitive, false, peer))
+
+pure def lawASensitiveScreenSendsNoPhoneStatus(known: bool, peer: Peer): bool = not(sendsPhoneStatus(true, known, peer))
 ```
 
 ### A spoken turn carries what a typed turn sent at that moment would, the view claim included
@@ -604,7 +605,9 @@ never described and never matched, so no press of the agent's can approve
 one.
 
 The model below holds only that no step runs on a sensitive screen, on a
-withheld view, or once the owner's request is no longer the current one.
+withheld view, or once the owner's request is no longer the current one,
+and that on Home a step runs only when the owner's request explicitly
+asked to press that control.
 The rest of this rule, the exact label, the disabled and read-only
 controls, the review card and its approval, is kept by the phone's shell
 when it runs the step, and the model does not check it.

@@ -526,7 +526,7 @@ effect function screenTold(told: boolean, context: Conversation.Context, transcr
     ...(folders === undefined ? {} : { notesFolders: folders }),
   }
   const status = told ? try phoneStatus() : undefined
-  const metadata = foldered === undefined || status === undefined || !Locator.sendsPhoneStatus(true, { takes: told, declaresLocation: location !== undefined, declaresPage: front !== undefined }) ? foldered : { ...foldered, phoneStatus: status }
+  const metadata = foldered === undefined || status === undefined || !Locator.sendsPhoneStatus(context.sensitive, true, { takes: told, declaresLocation: location !== undefined, declaresPage: front !== undefined }) ? foldered : { ...foldered, phoneStatus: status }
   const sms = view === "messages" ? { selection: metadata?.observation?.selectedObject?.kind === "sms-subscription" ? selection : undefined } : undefined
   return { metadata, sms, attachment }
 }

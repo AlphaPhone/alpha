@@ -134,7 +134,12 @@ pure def armGeofences(s: PhotoGraph, requested: int): Step =
 
 ### On-device memory questions run one at a time and ignore stale answers
 
-A reply must carry the positive ticket issued for the pending question.
+A question can be asked only while Photo Graph is available, no other
+question is pending, and the question is not empty. Asking issues the next
+ticket, clears the last answer, and sends the question with that ticket to
+the phone. A reply must carry the positive ticket issued for the pending
+question; it ends the question and records whether it succeeded as the
+answer. Any other reply is ignored.
 
 ```quint
 pure def canAskMemory(s: PhotoGraph, question: str): bool = s.available and not(s.asking) and question != ""

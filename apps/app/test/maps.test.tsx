@@ -1342,7 +1342,7 @@ describe("Maps in a browser", () => {
     // spec/app/maps/connection.md, "A tile Cloud cannot answer yet is asked again once, when the short wait it names ends": a tile Cloud is preparing is drawn on the second ask, a second later
     world.maps.tilesUnavailable = 1;
     const warmFrom = world.maps.tiles.length;
-    let warmed = new Uint8Array();
+    let warmed: Uint8Array = new Uint8Array();
     const warming = draw(30).then((bytes) => { warmed = bytes; });
     await vi.waitFor(async () => { await later(alpha, 500); expect(warmed.byteLength).toBeGreaterThan(0); }, { timeout: 10_000 });
     await warming;

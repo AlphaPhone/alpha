@@ -153,7 +153,13 @@ pure def capturePage(s: SafariCopilot, sensitive: bool, by: Actor): SafariCopilo
 
 ### Active-tab analysis runs one at a time on a non-sensitive active tab and ignores stale replies
 
-The phone accepts the pending ticket’s result while the extension is available and the active page is still eligible for analysis.
+The owner or the agent starts an analysis while the extension is
+available, there is an active tab, the tab is not sensitive, and no
+analysis is under way; the phone never starts one. Starting one issues a
+fresh ticket and drops any earlier result. The phone accepts the pending
+ticket’s result while the extension is available and the active page is
+still eligible for analysis. A successful result marks the page analyzed;
+a failed one leaves it unanalyzed.
 
 ```quint
 pure def canAnalyzeTab(s: SafariCopilot, by: Actor): bool =

@@ -291,9 +291,12 @@ pure def stepReadingsAreTicketed(before: Home, via: str, after: Home, out: List[
 
 ### The Apps tile and Apps drawer are suppressed on Home
 
-Home keeps the installed-app catalog for saved tiles. The catalog rules
-below describe what the drawer can do when open. This launcher hides the
-Apps tile and drawer, so it offers no drawer controls on Home.
+Home keeps the installed-app catalog for saved tiles. This launcher hides
+the Apps tile and drawer, so Home never offers the drawer itself. The
+catalog rules below say what the drawer can do while the shell holds it
+open. One of them is here: on the phone, while the drawer is open and the
+last reading of the phone's apps failed, Try again asks for the apps to be
+read again.
 
 ```quint
 pure def offersDrawer(h: Home): bool = false

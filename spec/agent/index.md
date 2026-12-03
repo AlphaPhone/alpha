@@ -294,11 +294,13 @@ the messages in both directions from the named chat's recent history.
 `BROWSER_OPEN` hands a web page the owner asks for to the screen they asked
 from, where no enrolled phone takes the open as a proposed step; the screen
 shows it for the owner to open, as the old phone did. The
-policy names `alpha-apps` as its product plugin and allows each action by
-name, so an action a later pin adds is refused until it is reviewed here.
-Core's `REPLY`, `IGNORE` and `NONE` are always allowed. Every other
-registered action is named in the policy's refused list with the reason the
-phone does not run it: `CALCULATE` because the old agent had no
+policy names `alpha-apps` as its product plugin, loads exactly the pack's
+plugins and the agent's modules in the order the plugin rule above lists
+them, and allows each action by name, so an action a later pin adds is
+refused until it is reviewed here. Core's `REPLY`, `IGNORE` and `NONE` are
+always allowed. Every other registered action is named in the policy's
+refused list, which is checked by name; beside each name the policy writes
+the reason the phone does not run it: `CALCULATE` because the old agent had no
 calculator, and `MEMORY_GRAPH` and `SAFARI_COPILOT` because the phone has no
 Safari.
 
