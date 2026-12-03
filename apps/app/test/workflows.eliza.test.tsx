@@ -115,7 +115,9 @@ it("Lists, runs, and schedules workflows from an owner conversation with the res
     await elizaHandle.agentSays<unknown>(`${task}/complete`, {});
     await elizaHandle.agentSays<unknown>(`${task}/reopen`, {});
   }
-  const listed = readWorkflowList(await workflow("Which workflows do I have?", { action: "list" }));
+  const listResult = await workflow("Which workflows do I have?", { action: "list" });
+  expect(listResult).toMatchObject({ mutationApplied: false });
+  const listed = readWorkflowList(listResult);
   expect(listed.automations).toContainEqual({ id: before.taskId, name: "Morning check-in", on: true });
   const today = new Intl.DateTimeFormat("en-CA", { timeZone, year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date());
   const morningSchedule = { name: "Morning check-in", kind: "scheduled task", times: [new Intl.DateTimeFormat("en-US", { timeZone, hour: "numeric", minute: "2-digit" }).format(new Date(`${today}T08:00:00Z`)).replace(/\s+/gu, " ")] };
@@ -126,7 +128,7 @@ it("Lists, runs, and schedules workflows from an owner conversation with the res
 
   const requestedAt = Date.now();
   const run = await workflow("Run the morning check in workflow", { action: "run", workflowName: "the morning check in workflow" });
-  expect(run).toMatchObject({ automation: { id: before.taskId, name: "Morning check-in" } });
+  expect(run).toMatchObject({ mutationApplied: true, automation: { id: before.taskId, name: "Morning check-in" } });
   const after = await morning();
   expect(after).toMatchObject({ taskId: before.taskId, trigger: before.trigger, state: { status: "fired" } });
   expect(Date.parse(after.state.firedAt ?? "")).toBeGreaterThanOrEqual(requestedAt);
@@ -163,10 +165,11 @@ it("Lists, runs, and schedules workflows from an owner conversation with the res
 
   const program = "communications-recap-v1";
   const scopedName = "Scheduled communications recap";
-  await workflow(`Create a new ${scopedName} every day at 10pm to summarize Slack, Telegram, email and phone messages from the day.`, {
+  const recap = await workflow("Create a new workflow for every day a 10pm to summarize everything that happened in Slack, Telegram, email and messages for the day", {
     action: "create", name: scopedName,
     instruction: "Summarize the day's Slack, Telegram, email and phone messages. Report unavailable sources and post in this conversation.", cron,
   });
+  expect(recap).toMatchObject({ mutationApplied: true, automation: { name: scopedName, cron } });
   const stored = Schema.decodeUnknownSync(ResidentPrompts)(await elizaHandle.agentSays<unknown>("/api/triggers"));
   const scoped = stored.triggers.find(({ displayName }) => displayName === scopedName);
   if (scoped === undefined) throw new Error("The resident agent did not save the communications recap program");
