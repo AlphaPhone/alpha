@@ -1749,4 +1749,81 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
       fs.rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  // spec/agent/index.md, "Story: Run Alpha's agent on the phone"
+  it("forwards image parts to the on-device mmproj describe_image UDS op and handles unavailable vision or abort cleanly", async () => {
+    const requests: Record<string, unknown>[] = [];
+    let failVision = false;
+    const sampleBase64 = Buffer.from("fake-jpeg-bytes").toString("base64");
+    await withLocalUdsServer(
+      "alpha-local-uds-vision-",
+      (parsed) => {
+        requests.push(parsed);
+        const id = typeof parsed.id === "string" ? parsed.id : "";
+        if (parsed.op === "describe_image") {
+          return failVision
+            ? { id, ok: false, code: "VISION_FAILED", error: "Vision mmproj projector is not installed for gemma-4-e2b-it-q4" }
+            : { id, ok: true, modelId: parsed.modelId, text: "Title: Espresso Cup\nA white ceramic espresso cup on a wood table." };
+        }
+        return { id, ok: true, text: "That looks like an espresso cup.", finishReason: "stop" };
+      },
+      async ({ dir, sock }) => {
+        const controller = new AlphaLocalLlmController({
+          stateDirectory: dir,
+          launchBackend: "none",
+          environment: { ALPHA_AI_MODE: "local", ALPHA_LOCAL_LLM_SOCKET: sock },
+        });
+        const reply = await controller.generate({
+          messages: [
+            {
+              role: "user",
+              content: [
+                { type: "text", text: "What is this\n\n[host note, not the person:\nScreen context]" },
+                { type: "image", image: `data:image/jpeg;base64,${sampleBase64}`, mediaType: "image/jpeg" },
+              ],
+            },
+          ],
+        });
+        expect(reply).toBe("That looks like an espresso cup.");
+        expect(requests).toHaveLength(2);
+        expect(requests[0]).toMatchObject({
+          op: "describe_image",
+          modelId: "gemma-4-e2b-it-q4",
+          imageBase64: sampleBase64,
+          prompt: "What is this",
+        });
+        const genMessages = requests[1]?.messages as { content?: string }[];
+        expect(genMessages[0]?.content).toContain("[Attached image: Title: Espresso Cup");
+
+        const described = await controller.describeImage({ imageUrl: `data:image/jpeg;base64,${sampleBase64}`, prompt: "Identify object" });
+        expect(described).toEqual({
+          title: "Espresso Cup",
+          description: "Title: Espresso Cup\nA white ceramic espresso cup on a wood table.",
+        });
+
+        failVision = true;
+        await controller.generate({
+          messages: [
+            {
+              role: "user",
+              content: [
+                { type: "text", text: "What is this" },
+                { type: "image_url", image_url: { url: `data:image/jpeg;base64,${sampleBase64}` } },
+              ],
+            },
+          ],
+        });
+        const fallbackGenMessages = requests.at(-1)?.messages as { content?: string }[];
+        expect(fallbackGenMessages[0]?.content).toContain("[Attached image could not be inspected on-device: Vision mmproj projector is not installed for gemma-4-e2b-it-q4]");
+
+        await expect(controller.generate({
+          signal: AbortSignal.abort(),
+          messages: [{ role: "user", content: [{ type: "image", image: `data:image/jpeg;base64,${sampleBase64}`, mediaType: "image/jpeg" }] }],
+        })).rejects.toThrow("aborted");
+
+        controller.setMode("cloud");
+        await expect(controller.describeImage(`data:image/jpeg;base64,${sampleBase64}`)).rejects.toThrow("Local LLM mode is inactive");
+      },
+    );
+  });
 });
