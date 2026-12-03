@@ -10,29 +10,69 @@ import org.junit.Test
 
 class PhoneLogicTest {
 
-    private fun createStore(): PhoneStore {
+    private class FakePhoneSystemProvider(
+        private val perms: PhonePermissionsSnapshot = PhonePermissionsSnapshot(),
+        private val contactsList: MutableList<ContactEntry> = mutableListOf(),
+        private val callLogsList: MutableList<CallLogEntry> = mutableListOf(),
+        private val placeOutcome: CallPlaceOutcome = CallPlaceOutcome.IN_APP_FALLBACK,
+    ) : PhoneSystemProvider {
+        val placedNumbers = mutableListOf<String>()
+
+        override fun permissionsSnapshot(): PhonePermissionsSnapshot = perms
+
+        override fun readSystemContacts(): List<ContactEntry>? {
+            return if (perms.readContacts) contactsList.toList() else null
+        }
+
+        override fun readSystemCallLogs(contacts: List<ContactEntry>): List<CallLogEntry>? {
+            return if (perms.readCallLog) callLogsList.toList() else null
+        }
+
+        override fun insertSystemContact(
+            name: String,
+            phoneNumber: String,
+            role: String?,
+            isFavorite: Boolean,
+        ): Boolean {
+            if (!perms.writeContacts) return false
+            contactsList += ContactEntry(
+                id = "sys-${contactsList.size + 1}",
+                name = name,
+                phoneNumber = phoneNumber,
+                role = role,
+                isFavorite = isFavorite,
+            )
+            return true
+        }
+
+        override fun placeSystemCall(phoneNumber: String): CallPlaceOutcome {
+            placedNumbers += phoneNumber
+            return placeOutcome
+        }
+    }
+
+    private fun createStore(
+        systemProvider: PhoneSystemProvider = NoOpPhoneSystemProvider(),
+    ): PhoneStore {
         val transport = ResilientAlphaAgentTransport(
             probe = object : BinderBrokerProbe {
                 override fun tryBind(onConnected: (String?) -> Unit, onDisconnected: () -> Unit): Boolean = false
                 override fun unbind() = Unit
             },
         )
-        return PhoneStore(transport)
+        return PhoneStore(transport, systemProvider)
     }
 
     @Test
     fun t9DialMatcherMatchesByNameLettersAndPhoneDigits() {
         val contacts = defaultContacts()
 
-        // 6-2-9-2 spells "MAYA"
         val byFirstName = T9DialMatcher.matchContacts("6292", contacts)
         assertEquals("Maya Lin", byFirstName.first().name)
 
-        // 7-2-8-3-5 spells "PATEL" (last name token)
         val byLastName = T9DialMatcher.matchContacts("72835", contacts)
         assertTrue(byLastName.any { it.name == "Sam Patel" })
 
-        // Phone digit substring match
         val byDigits = T9DialMatcher.matchContacts("0194", contacts)
         assertEquals("Dr. Priya Nair", byDigits.single().name)
     }
@@ -47,23 +87,74 @@ class PhoneLogicTest {
     }
 
     @Test
+    fun contactsAndCallLogCursorMappersDeduplicateAndGroupCleanly() {
+        val rawContacts = listOf(
+            RawContactPhoneRow("42", "Ada Lovelace", "4155550101", PhoneProviderMappers.PHONE_TYPE_MOBILE, starred = true, email = "ada@analytical.org"),
+            RawContactPhoneRow("42", "Ada Lovelace", "4155550101", PhoneProviderMappers.PHONE_TYPE_WORK, starred = false),
+            RawContactPhoneRow("99", "Grace Hopper", "6505550202", PhoneProviderMappers.PHONE_TYPE_WORK, customLabel = "Lab"),
+        )
+        val contacts = PhoneProviderMappers.mapContacts(rawContacts)
+        assertEquals(2, contacts.size)
+        assertEquals("Ada Lovelace", contacts[0].name)
+        assertEquals("(415) 555-0101", contacts[0].phoneNumber)
+        assertTrue(contacts[0].isFavorite)
+        assertEquals("ada@analytical.org", contacts[0].email)
+        assertEquals("Lab", contacts[1].phoneLabel)
+
+        val nowMs = 1_764_750_000_000L
+        val rawLogs = listOf(
+            RawCallLogRow("1", null, "4155550101", PhoneProviderMappers.CALL_TYPE_MISSED, nowMs - 10 * 60_000L, 0L),
+            RawCallLogRow("2", "Grace Hopper", "6505550202", PhoneProviderMappers.CALL_TYPE_OUTGOING, nowMs - 26 * 3_600_000L, 125L),
+        )
+        val mappedLogs = PhoneProviderMappers.mapCallLogs(rawLogs, contacts, nowMs)
+        assertEquals(2, mappedLogs.size)
+        assertEquals("Ada Lovelace", mappedLogs[0].displayName)
+        assertEquals(CallDirection.MISSED, mappedLogs[0].direction)
+        assertEquals("Today", mappedLogs[0].groupLabel)
+        assertEquals("10 min ago", mappedLogs[0].timeLabel)
+        assertEquals("2m 5s", mappedLogs[1].durationLabel)
+    }
+
+    @Test
+    fun loadsRealSystemContactsWhenPermissionGrantedAndInsertsBackToProvider() {
+        val fakeProvider = FakePhoneSystemProvider(
+            perms = PhonePermissionsSnapshot(readContacts = true, writeContacts = true, readCallLog = true, callPhone = true),
+            contactsList = mutableListOf(
+                ContactEntry(id = "sys-1", name = "Emulator Contact", phoneNumber = "(415) 555-9001", isFavorite = true),
+            ),
+            placeOutcome = CallPlaceOutcome.TELECOM_PLACED,
+        )
+        val store = createStore(fakeProvider)
+        store.refreshFromSystemProviders()
+
+        assertEquals(PhoneDataSource.SYSTEM_PROVIDER, store.uiState.value.contactsSource)
+        assertEquals(1, store.uiState.value.contacts.size)
+        assertEquals("Emulator Contact", store.uiState.value.contacts.single().name)
+
+        store.addContact("Linus Torvalds", "4155559002", role = "Kernel", isFavorite = false)
+        assertEquals(2, store.uiState.value.contacts.size)
+        assertTrue(store.uiState.value.contacts.any { it.name == "Linus Torvalds" })
+
+        store.startCall("4155559001")
+        assertEquals(listOf("4155559001"), fakeProvider.placedNumbers)
+        // Telecom took ownership so in-app fallback sheet stays null
+        assertEquals(null, store.uiState.value.activeCall)
+    }
+
+    @Test
     fun contactsConsolidationUpdatesRecentsAndT9SearchImmediately() {
         val store = createStore()
-        // Add Blue Bottle Roasters matching existing unknown missed call (415) 890-2410
         store.addContact(name = "Blue Bottle", phoneNumber = "4158902410", role = "Coffee", isFavorite = true)
 
         val state = store.uiState.value
         assertTrue(ContactsOrganizer.favorites(state.contacts).any { it.name == "Blue Bottle" })
 
-        // Missed call log entry should now resolve to the newly saved contact name!
         val updatedMissed = state.recents.first { it.id == "log-3" }
         assertEquals("Blue Bottle", updatedMissed.displayName)
 
-        // T9 search for 2583 ("BLUE") finds the new contact
         val t9 = T9DialMatcher.matchContacts("2583", state.contacts)
         assertTrue(t9.any { it.name == "Blue Bottle" })
 
-        // Alphabetical grouping includes 'B'
         val grouped = ContactsOrganizer.groupAlphabetically(state.contacts)
         assertTrue(grouped.containsKey('B'))
     }
@@ -82,7 +173,6 @@ class PhoneLogicTest {
         store.endCall()
         assertEquals(null, store.uiState.value.activeCall)
 
-        // Verify agent voicemail enrichment resolves cleanly via local-first transport
         store.enrichRecentInsight("log-2")
         val voicemailLog = store.uiState.value.recents.first { it.id == "log-2" }
         assertNotNull(voicemailLog.agentInsight)

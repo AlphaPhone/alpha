@@ -4,10 +4,12 @@ import ai.alphacompute.nativeapp.common.ipc.AlphaAgentTransport
 import ai.alphacompute.nativeapp.common.ipc.AlphaAgentTransportFactory
 import ai.alphacompute.nativeapp.common.theme.AlphaAppTheme
 import ai.alphacompute.nativeapp.common.theme.enableAlphaEdgeToEdge
+import android.Manifest
 import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.lifecycle.lifecycleScope
@@ -17,23 +19,36 @@ class PhoneActivity : ComponentActivity() {
     private lateinit var transport: AlphaAgentTransport
     private lateinit var store: PhoneStore
 
+    private val permissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions(),
+    ) {
+        store.refreshFromSystemProviders()
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableAlphaEdgeToEdge()
 
         transport = AlphaAgentTransportFactory.create(applicationContext)
-        store = PhoneStore(transport)
-
-        if (intent?.action == Intent.ACTION_DIAL) {
-            intent.data?.schemeSpecificPart?.let { store.prefillDialFromIntent(it) }
-        }
+        store = PhoneStore(
+            transport = transport,
+            systemProvider = AndroidPhoneSystemProvider(applicationContext),
+        )
+        store.refreshFromSystemProviders()
+        handleIntent(intent)
 
         setContent {
             AlphaAppTheme {
                 val uiState by store.uiState.collectAsState()
+                val liveTelecomCall by TelecomCallBridge.liveCall.collectAsState()
+                val mergedState = if (liveTelecomCall != null) {
+                    uiState.copy(activeCall = liveTelecomCall)
+                } else {
+                    uiState
+                }
 
                 PhoneScreen(
-                    uiState = uiState,
+                    uiState = mergedState,
                     onSelectTab = store::selectTab,
                     onSearchChange = store::updateSearch,
                     onToggleExpandRecent = store::toggleExpandedRecent,
@@ -53,9 +68,25 @@ class PhoneActivity : ComponentActivity() {
                     onToggleMute = store::toggleMute,
                     onToggleSpeaker = store::toggleSpeaker,
                     onEndCall = store::endCall,
+                    onRequestPermissions = {
+                        permissionLauncher.launch(
+                            arrayOf(
+                                Manifest.permission.READ_CONTACTS,
+                                Manifest.permission.WRITE_CONTACTS,
+                                Manifest.permission.READ_CALL_LOG,
+                                Manifest.permission.CALL_PHONE,
+                            ),
+                        )
+                    },
                 )
             }
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleIntent(intent)
     }
 
     override fun onStart() {
@@ -63,8 +94,25 @@ class PhoneActivity : ComponentActivity() {
         transport.connect()
     }
 
+    override fun onResume() {
+        super.onResume()
+        store.refreshFromSystemProviders()
+    }
+
     override fun onStop() {
         transport.disconnect()
         super.onStop()
+    }
+
+    private fun handleIntent(intent: Intent?) {
+        if (intent == null) return
+        intent.getStringExtra(EXTRA_TAB)?.let { store.selectTabByName(it) }
+        if (intent.action == Intent.ACTION_DIAL || intent.action == Intent.ACTION_VIEW) {
+            intent.data?.schemeSpecificPart?.let { store.prefillDialFromIntent(it) }
+        }
+    }
+
+    companion object {
+        const val EXTRA_TAB = "tab"
     }
 }

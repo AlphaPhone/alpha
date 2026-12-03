@@ -13,6 +13,11 @@ enum class PhoneTab(val label: String) {
     KEYPAD("Keypad"),
 }
 
+enum class PhoneDataSource {
+    SYSTEM_PROVIDER,
+    LOCAL_PREVIEW,
+}
+
 enum class CallDirection {
     INCOMING,
     OUTGOING,
@@ -55,6 +60,9 @@ data class PhoneUiState(
     val dialInput: String = "",
     val contacts: List<ContactEntry> = defaultContacts(),
     val recents: List<CallLogEntry> = defaultCallLogs(),
+    val contactsSource: PhoneDataSource = PhoneDataSource.LOCAL_PREVIEW,
+    val recentsSource: PhoneDataSource = PhoneDataSource.LOCAL_PREVIEW,
+    val permissions: PhonePermissionsSnapshot = PhonePermissionsSnapshot(),
     val expandedRecentId: String? = null,
     val selectedContact: ContactEntry? = null,
     val showAddContactDialog: Boolean = false,
@@ -306,6 +314,7 @@ fun defaultCallLogs(): List<CallLogEntry> = listOf(
 
 class PhoneStore(
     private val transport: AlphaAgentTransport,
+    private val systemProvider: PhoneSystemProvider = NoOpPhoneSystemProvider(),
     initialContacts: List<ContactEntry> = defaultContacts(),
     initialRecents: List<CallLogEntry> = defaultCallLogs(),
 ) {
@@ -319,8 +328,43 @@ class PhoneStore(
 
     private var nextId = 100
 
+    /**
+     * Queries real Android `ContactsContract` and `CallLog.Calls` providers.
+     * Uses real system contacts/call logs whenever permissions are granted and rows exist,
+     * keeping clean fallback state only when ungranted or empty.
+     */
+    fun refreshFromSystemProviders() {
+        val perms = systemProvider.permissionsSnapshot()
+        val sysContacts = if (perms.readContacts) systemProvider.readSystemContacts() else null
+        val useSystemContacts = !sysContacts.isNullOrEmpty()
+        val activeContacts = if (useSystemContacts) sysContacts!! else _uiState.value.contacts
+
+        val sysCallLogs = if (perms.readCallLog) systemProvider.readSystemCallLogs(activeContacts) else null
+        val useSystemLogs = !sysCallLogs.isNullOrEmpty()
+
+        _uiState.update { state ->
+            state.copy(
+                permissions = perms,
+                contacts = if (useSystemContacts) sysContacts!! else state.contacts,
+                contactsSource = if (useSystemContacts) PhoneDataSource.SYSTEM_PROVIDER else PhoneDataSource.LOCAL_PREVIEW,
+                recents = if (useSystemLogs) sysCallLogs!! else state.recents,
+                recentsSource = if (useSystemLogs) PhoneDataSource.SYSTEM_PROVIDER else PhoneDataSource.LOCAL_PREVIEW,
+            )
+        }
+    }
+
     fun selectTab(tab: PhoneTab) {
         _uiState.update { it.copy(selectedTab = tab) }
+    }
+
+    fun selectTabByName(tabName: String?) {
+        val target = when (tabName?.trim()?.lowercase()) {
+            "contacts" -> PhoneTab.CONTACTS
+            "keypad", "dialer" -> PhoneTab.KEYPAD
+            "recents" -> PhoneTab.RECENTS
+            else -> null
+        }
+        if (target != null) selectTab(target)
     }
 
     fun updateSearch(query: String) {
@@ -381,6 +425,18 @@ class PhoneStore(
         val cleanNumber = T9DialMatcher.formatDialNumber(phoneNumber.trim())
         if (cleanName.isEmpty() || cleanNumber.isEmpty()) return
 
+        val insertedInSystem = systemProvider.insertSystemContact(
+            name = cleanName,
+            phoneNumber = cleanNumber,
+            role = role.trim().takeIf { it.isNotEmpty() },
+            isFavorite = isFavorite,
+        )
+        if (insertedInSystem) {
+            _uiState.update { it.copy(showAddContactDialog = false) }
+            refreshFromSystemProviders()
+            return
+        }
+
         val entry = ContactEntry(
             id = "c-${++nextId}",
             name = cleanName,
@@ -414,6 +470,7 @@ class PhoneStore(
         val formattedNumber = T9DialMatcher.formatDialNumber(trimmed)
         val label = displayName ?: resolvedContact?.name ?: formattedNumber
 
+        val outcome = systemProvider.placeSystemCall(trimmed)
         val newLog = CallLogEntry(
             id = "log-${++nextId}",
             contactId = resolvedContact?.id,
@@ -422,13 +479,17 @@ class PhoneStore(
             direction = CallDirection.OUTGOING,
             groupLabel = "Today",
             timeLabel = "Just now",
-            durationLabel = "Dialing",
+            durationLabel = if (outcome == CallPlaceOutcome.TELECOM_PLACED) "Telecom" else "Dialing",
         )
 
         _uiState.update { state ->
             state.copy(
                 recents = listOf(newLog) + state.recents,
-                activeCall = ActiveCallState(displayName = label, phoneNumber = formattedNumber),
+                activeCall = if (outcome == CallPlaceOutcome.TELECOM_PLACED) {
+                    null
+                } else {
+                    ActiveCallState(displayName = label, phoneNumber = formattedNumber)
+                },
                 selectedContact = null,
             )
         }
@@ -436,17 +497,22 @@ class PhoneStore(
 
     fun toggleMute() {
         _uiState.update { state ->
-            state.copy(activeCall = state.activeCall?.copy(isMuted = !state.activeCall.isMuted))
+            val next = state.activeCall?.copy(isMuted = !state.activeCall.isMuted)
+            if (next != null) TelecomCallBridge.setMuted(next.isMuted)
+            state.copy(activeCall = next)
         }
     }
 
     fun toggleSpeaker() {
         _uiState.update { state ->
-            state.copy(activeCall = state.activeCall?.copy(isSpeakerOn = !state.activeCall.isSpeakerOn))
+            val next = state.activeCall?.copy(isSpeakerOn = !state.activeCall.isSpeakerOn)
+            if (next != null) TelecomCallBridge.setSpeaker(next.isSpeakerOn)
+            state.copy(activeCall = next)
         }
     }
 
     fun endCall() {
+        TelecomCallBridge.disconnectActiveCall()
         _uiState.update { it.copy(activeCall = null) }
     }
 

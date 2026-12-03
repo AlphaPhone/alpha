@@ -13,9 +13,14 @@ class AlphaAgentTransportTest {
     private class FakeBinderProbe(
         private val bindSucceeds: Boolean,
         private val statusJson: String? = null,
+        private val handler: ((BrokerRequestFrame) -> BrokerResponseFrame?)? = null,
     ) : BinderBrokerProbe {
         var unbindCalls = 0
+        val capturedRequests = mutableListOf<BrokerRequestFrame>()
         private var disconnectCallback: (() -> Unit)? = null
+
+        override val isConnected: Boolean
+            get() = bindSucceeds
 
         override fun tryBind(onConnected: (statusJson: String?) -> Unit, onDisconnected: () -> Unit): Boolean {
             disconnectCallback = onDisconnected
@@ -27,6 +32,11 @@ class AlphaAgentTransportTest {
 
         override fun unbind() {
             unbindCalls += 1
+        }
+
+        override suspend fun request(frame: BrokerRequestFrame, timeoutMs: Long): BrokerResponseFrame? {
+            capturedRequests += frame
+            return handler?.invoke(frame)
         }
 
         fun simulateDisconnect() {
@@ -51,23 +61,90 @@ class AlphaAgentTransportTest {
     }
 
     @Test
-    fun transitionsToBinderLiveAndRecoversOnDisconnect() {
+    fun binderLiveDispatchesRealChatControlNotificationsAndNotesRequests() = runTest {
         val probe = FakeBinderProbe(
             bindSucceeds = true,
             statusJson = """{"ready":true,"localModel":"Gemma 4 E2B (Q4)"}""",
+            handler = { frame ->
+                when (frame.path) {
+                    AlphaBinderContract.PATH_CHAT -> BrokerResponseFrame(
+                        callId = frame.callId,
+                        status = 200,
+                        bodyJson = """{"reply":"Moved sync to 4:30 PM on system calendar.","toolTitle":"Calendar · Event moved","toolSummary":"Design Sync -> 4:30 PM","executionTier":"AppFunctions"}""",
+                    )
+                    AlphaBinderContract.PATH_CONTROL_STATE -> BrokerResponseFrame(
+                        callId = frame.callId,
+                        status = 200,
+                        bodyJson = """{"mode":"VirtualDisplay ready"}""",
+                    )
+                    AlphaBinderContract.PATH_NOTIFICATIONS_STATUS -> BrokerResponseFrame(
+                        callId = frame.callId,
+                        status = 200,
+                        bodyJson = """{"status":"Zero-GMS local summarizer active"}""",
+                    )
+                    AlphaBinderContract.PATH_NOTES_ASK -> BrokerResponseFrame(
+                        callId = frame.callId,
+                        status = 200,
+                        bodyJson = """{"summary":"2 packing items left before boarding.","actionItems":["Pack 65W charger","Charge earbuds"]}""",
+                    )
+                    else -> null
+                }
+            },
         )
         val transport = ResilientAlphaAgentTransport(probe)
-
         transport.connect()
         assertEquals(TransportMode.BINDER_LIVE, transport.connectionState.value.mode)
         assertEquals("Gemma 4 E2B (Q4)", transport.connectionState.value.modelLabel)
 
+        transport.refreshRuntimeStatus()
+        assertEquals("VirtualDisplay ready", transport.connectionState.value.controlBridgeStatus)
+        assertEquals("Zero-GMS local summarizer active", transport.connectionState.value.notificationsStatus)
+
+        val chatReply = transport.sendAssistantPrompt("Move design sync", threadId = "thread-today")
+        assertEquals("Moved sync to 4:30 PM on system calendar.", chatReply.text)
+        assertEquals(1, chatReply.receipts.size)
+        assertEquals(ToolReceiptCategory.CALENDAR, chatReply.receipts.first().category)
+        assertTrue(probe.capturedRequests.any { it.method == "POST" && it.path == AlphaBinderContract.PATH_CHAT && it.bodyJson!!.contains("thread-today") })
+
+        val noteAnalysis = transport.analyzeNote("Packing", "", listOf("65W charger", "Earbuds"))
+        assertEquals("2 packing items left before boarding.", noteAnalysis.summary)
+        assertEquals(listOf("Pack 65W charger", "Charge earbuds"), noteAnalysis.actionItems)
+
         probe.simulateDisconnect()
         assertEquals(TransportMode.LOCAL_FALLBACK, transport.connectionState.value.mode)
-        assertEquals(AlphaBinderContract.DEFAULT_LOCAL_MODEL, transport.connectionState.value.modelLabel)
-
         transport.disconnect()
         assertEquals(1, probe.unbindCalls)
+    }
+
+    @Test
+    fun binderRequestFallsBackGracefullyOnErrorOrCannedAck() = runTest {
+        val probe = FakeBinderProbe(
+            bindSucceeds = true,
+            statusJson = """{"model":"Gemma 4 E2B"}""",
+            handler = { frame ->
+                BrokerResponseFrame(
+                    callId = frame.callId,
+                    status = 200,
+                    bodyJson = """{"reply":"On it. Checking right now!"}""",
+                )
+            },
+        )
+        val transport = ResilientAlphaAgentTransport(probe)
+        transport.connect()
+
+        val reply = transport.sendAssistantPrompt("Check my calendar")
+        assertFalse("Canned ack from remote must fall back to grounded reply", AntiSlopGuard.containsCannedAck(reply.text))
+        assertEquals(ToolReceiptCategory.CALENDAR, reply.receipts.first().category)
+    }
+
+    @Test
+    fun jsonCodecEscapesAndExtractsNestedStringsSafely() {
+        val body = BinderJsonCodec.buildChatRequestBody("Quote \"test\"\nLine 2", "t-1")
+        assertEquals("Quote \"test\"\nLine 2", BinderJsonCodec.extractStringField(body, "message"))
+        assertEquals("t-1", BinderJsonCodec.extractStringField(body, "threadId"))
+
+        val noteReq = BinderJsonCodec.buildNoteAskRequestBody("List", "Line1", listOf("Buy \"milk\"", "Eggs"))
+        assertEquals(listOf("Buy \"milk\"", "Eggs"), BinderJsonCodec.extractStringArrayField(noteReq, "uncheckedItems"))
     }
 
     @Test

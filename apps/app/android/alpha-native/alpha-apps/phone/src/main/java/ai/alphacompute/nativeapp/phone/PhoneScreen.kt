@@ -104,6 +104,7 @@ fun PhoneScreen(
     onToggleMute: () -> Unit,
     onToggleSpeaker: () -> Unit,
     onEndCall: () -> Unit,
+    onRequestPermissions: () -> Unit = {},
 ) {
     Scaffold(
         containerColor = MaterialTheme.colorScheme.surface,
@@ -199,6 +200,8 @@ fun PhoneScreen(
             PhoneTab.CONTACTS -> ContactsTab(
                 contacts = uiState.contacts,
                 searchQuery = uiState.searchQuery,
+                hasContactsPermission = uiState.permissions.readContacts,
+                onRequestPermissions = onRequestPermissions,
                 onContactClick = onSelectContact,
                 onQuickCall = { contact -> onStartCall(contact.phoneNumber, contact.name) },
                 modifier = Modifier
@@ -425,6 +428,8 @@ private fun RecentsTab(
 private fun ContactsTab(
     contacts: List<ContactEntry>,
     searchQuery: String,
+    hasContactsPermission: Boolean,
+    onRequestPermissions: () -> Unit,
     onContactClick: (ContactEntry) -> Unit,
     onQuickCall: (ContactEntry) -> Unit,
     modifier: Modifier = Modifier,
@@ -437,6 +442,34 @@ private fun ContactsTab(
         modifier = modifier,
         contentPadding = PaddingValues(bottom = 88.dp),
     ) {
+        if (!hasContactsPermission && searchQuery.isBlank()) {
+            item(key = "contacts-perm-row") {
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 6.dp),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 14.dp, end = 8.dp, top = 6.dp, bottom = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "Allow Contacts access to show device contacts",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.weight(1f),
+                        )
+                        TextButton(onClick = onRequestPermissions) {
+                            Text("Allow")
+                        }
+                    }
+                }
+            }
+        }
         if (searchQuery.isBlank() && favorites.isNotEmpty()) {
             item(key = "favorites-header") {
                 AlphaSectionLabel(text = "Favorites")
