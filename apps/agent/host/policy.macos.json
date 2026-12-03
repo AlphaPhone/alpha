@@ -21,6 +21,7 @@
       "PTY_SESSION"
     ],
     "refused": {
+      "TELEGRAM_READ_DAY": "Alpha uses TELEGRAM_MESSAGES_TODAY for same-day Telegram recaps; TELEGRAM_READ_DAY stays refused until reviewed in spec/agent/index.md.",
       "CALCULATE": "The old phone's agent had no calculator: develop's plugins registered no calculate action."
     }
   },
