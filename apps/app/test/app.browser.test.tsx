@@ -28,7 +28,21 @@ it("Move between Home and the apps, and find the same place after the page is op
   // spec/app/shell/index.md, "Phone and Messages exist only on an Alpha image, and Contacts only where that image admits it"
   await expect.element(page.getByRole("button", { name: "Phone" })).not.toBeInTheDocument();
   // spec/app/assistant/context.md, "A turn describes the view in front by its labeled controls and visible text, never a sensitive or withheld view, a secret field, the assistant's own chat or a review card": Home, drawn through a layer with no box of its own, is described by its tiles.
-  expect(seeScreen(document)?.controls.map(({ control }) => control.label)).toContain("Notes");
+  const shellPage = document.querySelector("[data-alpha-shell-page]");
+  if (shellPage === null) throw new Error("Home has no shell page");
+  const widgets = document.createElement("section");
+  widgets.innerHTML = [
+    '<div style="display: contents">Visible screen status <button type="button">Visible shortcut</button></div>',
+    '<div style="display: contents; visibility: hidden">Hidden screen status <span style="display: contents" role="button" aria-label="Hidden shortcut"></span></div>',
+  ].join("");
+  shellPage.append(widgets);
+  const summary = seeScreen(document);
+  widgets.remove();
+  const labels = summary?.controls.map(({ control }) => control.label);
+  expect(labels).toEqual(expect.arrayContaining(["Notes", "Visible shortcut"]));
+  expect(labels).not.toContain("Hidden shortcut");
+  expect(summary?.text).toContain("Visible screen status");
+  expect(summary?.text).not.toContain("Hidden screen status");
   await page.getByRole("button", { name: "Notes" }).click();
   await expect.element(page.getByRole("heading", { level: 1, name: "Notes" })).toBeVisible();
   await close();
