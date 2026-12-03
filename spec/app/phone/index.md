@@ -250,6 +250,8 @@ type CallWindow = AnyDay | Today | Yesterday | LastWeek
 type CallMoment = { at: int, day: int }
 
 pure val sharedCallsMost = 20
+pure val callValues = Set({ at: -1, day: -1 }, { at: 0, day: 0 }, { at: 1, day: 0 }, { at: 2, day: 1 }, { at: 7, day: 6 }, { at: 8, day: 7 })
+pure val nowValues = callValues
 
 pure def unanswered(kind: CallKind): bool = kind == MissedCall or kind == RejectedCall or kind == BlockedCall
 

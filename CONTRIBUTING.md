@@ -141,11 +141,11 @@ errors in subscribers, since Node reports a thrown subscriber error as an uncaug
 
 ## Releasing
 
-Every push to `main` is released with no person in between. The push reserves
-a launcher version: its run number plus 1000. Successful main-push CI opens
+Merge the release source into `main`. Each push reserves a launcher version
+using its run number plus 1000. Successful CI for that push opens
 the GitHub draft `alpha-v<version>` at that exact source commit, with
 `alpha-release-source.json`, and the [launcher release workflow](.github/workflows/release.yml)
-then runs on its own:
+then builds, signs and publishes automatically.
 
 1. `prepare` builds the unsigned APK, stores it privately and writes a signing
    plan; `deliver` signs exactly that plan's APK with Alpha's one key in the

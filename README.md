@@ -447,8 +447,8 @@ or conversation text.
 
 ### Releases
 
-Every push to `main` is released automatically. Its successful CI run opens a
-GitHub release draft for the exact launcher source, named `alpha-v<version>`.
+A successful CI run for a push to `main` starts the release automatically.
+GitHub opens a draft named `alpha-v<version>` for that exact launcher source.
 Protected jobs build, sign and publish `ai.alphacompute.alphaphone` to the
 [stable manifest](https://github.com/AlphaPhone/alpha/releases/download/app-stable-alphacompute/alpha-update-stable.json),
 which phones install from, once its anonymous download matches the signed

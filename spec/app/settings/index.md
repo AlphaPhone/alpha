@@ -195,10 +195,9 @@ open General, Display, Sound, Notifications, Battery, Privacy, Permissions,
 the Inbox and Calendar pages, or About; the account
 section is the account area's. The developer pages, the Phone page,
 Network, Carrier & SIM setup, Passwords, Agent activity and the licences
-are never opened this way. Beside opening a page, the agent changes here
-only the appearance and the text size, as a step the owner asked it for;
-every other setting is the owner's to change
-([Preferences](./preferences.md)).
+are never opened this way. At the owner's request, Ask Alpha can change
+[the appearance or text size](./preferences.md) and [Android's media,
+ring or alarm volume](./facts.md). The owner chooses the other preferences.
 
 ```quint
 pure def addressable(page: Page): bool =

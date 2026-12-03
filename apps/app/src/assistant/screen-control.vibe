@@ -9,6 +9,25 @@ export type ScreenOperation = Extract<DeviceOperation, { type: "screen_press" | 
 /** How a press or fill of the control a label names may run now: at once, after the owner's review, or not at all. */
 export type ScreenRun = ReturnType<typeof screenControlRun>
 
+export interface ScreenVisit {
+  readonly view: string
+  readonly revision: number
+  readonly homeLabel?: string
+}
+
+/** The described view on this turn and the Home control the owner's whole request explicitly named. */
+export function screenVisit(screen: ScreenDescription | undefined, words: string): ScreenVisit | undefined {
+  if (screen === undefined) return undefined
+  const visit = { view: screen.view, revision: screen.revision }
+  if (screen.view !== "home" || screen.layer !== undefined) return visit
+  const label = /^(?:(?:can|could|would) you )?(?:please[ ,]+)?(?:press|tap|click) (.+?)[.!?]*$/iu.exec(words.trim())?.[1]
+  if (label === undefined) return visit
+  const normal = (value: string) => value.trim().replace(/\s+/gu, " ").toLowerCase()
+  const choice = chooseScreenControl(screen.controls, label, false)
+  return choice.kind === "one" && !choice.control.disabled && normal(choice.control.label) === normal(label)
+    ? { ...visit, homeLabel: choice.control.label } : visit
+}
+
 const refused = { kind: "refused", code: NOT_DISPATCHED } as const
 const settleMillis = 150
 
@@ -22,6 +41,7 @@ export function viewNamed(showing: Showing): string {
 }
 
 function shownAs(view: string): ScreenView {
+  if (view === "home") return "HomeView"
   return screenWithheld(view) ? "WithheldView" : "OrdinaryView"
 }
 
@@ -33,17 +53,20 @@ export function screenShown(view: string, revision: number, sensitive: boolean, 
   return seen === undefined ? undefined : describeScreen(seen, view, revision)
 }
 
-function named(operation: ScreenOperation): SeenControl | undefined {
+function named(operation: ScreenOperation, visit: ScreenVisit | undefined): SeenControl | undefined {
   const page = frontDocument()
-  const seen = page === undefined ? undefined : seeScreen(page)
-  if (seen === undefined) return undefined
+  if (page === undefined || visit === undefined) return undefined
+  const home = page.querySelector("[data-alpha-shell-page] [data-alpha-home-layer]:not([inert])")
+  if ((home !== null) !== (visit.view === "home") || (home !== null && (operation.type !== "screen_press" || visit.homeLabel === undefined))) return undefined
+  const seen = seeScreen(page)
+  if (seen === undefined || (home !== null && seen.layer !== undefined)) return undefined
   const choice = chooseScreenControl(seen.controls.map((one) => ({ label: one.control.label, role: one.control.role, one })), operation.label, operation.type === "screen_fill")
-  return choice.kind === "one" ? choice.control.one : undefined
+  return choice.kind === "one" && (home === null || (choice.control.label === visit.homeLabel && home.contains(choice.control.one.element))) ? choice.control.one : undefined
 }
 
 /** How `operation` may run on the screen as it is now: only the one control its label names runs, a consequential one only once `reviewed`. */
-export function screenRunNow(operation: ScreenOperation, reviewed: boolean): ScreenRun {
-  const target = named(operation)
+export function screenRunNow(operation: ScreenOperation, reviewed: boolean, visit: ScreenVisit | undefined): ScreenRun {
+  const target = named(operation, visit)
   return target === undefined ? "ControlNotRun" : screenControlRun(target.control, reviewed)
 }
 
@@ -55,11 +78,12 @@ export function screenWords(operation: ScreenOperation): { readonly title: strin
 }
 
 /** Presses or fills the one control `operation` names in the view in front, while the owner's request is still `current`: never on a sensitive or withheld view, and a consequential control only when `reviewed`. */
-export effect function screenAction(operation: ScreenOperation, current: () => Promise<boolean>, reviewed: boolean) {
+export effect function screenAction(operation: ScreenOperation, current: () => Promise<boolean>, reviewed: boolean, visit: ScreenVisit | undefined) {
   const still = tryPromise(current) catch () => false
   const { context } = try (try Conversation).get()
-  if (!screenStepAllowed(context.sensitive, shownAs(viewNamed(context.showing)), still)) return refused
-  const target = named(operation)
+  if (visit === undefined || visit.view !== viewNamed(context.showing) || visit.revision !== context.revision
+    || !screenStepAllowed(context.sensitive, shownAs(visit.view), still, operation.type === "screen_press" && visit.homeLabel !== undefined)) return refused
+  const target = named(operation, visit)
   if (target === undefined || isScreenTargetProtected(target.element) || screenControlRun(target.control, reviewed) !== "ControlRunsNow") return refused
   if (operation.type === "screen_fill") {
     if (!fillElement(target.element, operation.value)) return refused

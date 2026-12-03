@@ -244,9 +244,9 @@ appearance and text size Alpha holds, and whether an Alpha account is signed
 in, with that account's email address or, where it has none, its phone
 number. Each part goes only where the phone could read it: Android is given
 a moment to answer, and a part it did not answer in time is left out, never
-filled in. It goes beside the observation as `phoneStatus`, to a peer that
-takes the screen, and says nothing of the screen itself, so it goes from a
-sensitive screen as from any other. The account's contact goes to the
+filled in. On an admissible turn it goes beside the observation as
+`phoneStatus` when the peer takes the screen. The phone withholds it
+when the screen is sensitive. The account's contact goes to the
 provider the owner chose for the agent, as the message itself does
 (`spec/app/account/provider.md`).
 
@@ -440,8 +440,9 @@ control in it. A control with
 no name is not described, so a view names each control it wants reachable.
 Controls that would share a name (two “New note” buttons, or two fields
 both labeled “Name”) are told apart by their order on the screen: the
-first keeps its name and the second is described as “New note (2)”, so
-every control described can be named alone.
+first keeps its name and the next gets an unused number, such as “New
+note (2)”. A control already named “New note (2)” keeps that name. Each
+press or fill can therefore name one control.
 
 Nothing hidden is described: not what is not drawn, what a page or sheet
 covers, the Home screen behind an open view, the content of a frame from
@@ -465,10 +466,10 @@ begins with such a word (Send, Call, Pay, Share, Delete, Remove, Sign out
 and their like) or a link that leaves Alpha.
 
 ```quint
-type ScreenView = OrdinaryView | WithheldView
+type ScreenView = OrdinaryView | HomeView | WithheldView
 
 pure def describesScreen(observed: bool, sensitive: bool, shown: ScreenView, peer: Peer): bool =
-  observed and not(sensitive) and shown == OrdinaryView and peer.takes
+  observed and not(sensitive) and shown != WithheldView and peer.takes
 
 pure def lawASensitiveScreenIsNeverDescribed(observed: bool, shown: ScreenView, peer: Peer): bool =
   not(describesScreen(observed, true, shown, peer))
@@ -489,8 +490,12 @@ turn's description gave it
 there, has the rule the agent and the phone share). The phone finds the control again on
 the screen as it is now, by the same reading and the same matching, and
 does nothing when the label names none or several, when the control is
-disabled, on a sensitive or withheld view, or once the owner's request is
-no longer the current one. A press sends the control the pointer and click
+disabled, on a sensitive or withheld view, or once the owner's request or
+the described screen visit is no longer current. On Home the owner's
+typed or spoken request must explicitly ask to press, tap or click the
+control by its entire visible name. Home does not allow a screen fill.
+“Press Notes” uses the visible Notes control. “Open Notes” uses Alpha's
+ordinary app navigation. A press sends the control the pointer and click
 events a tap sends, and a fill types into the field in place of what it
 held as typing does and submits nothing, so the view's own handlers, and
 every guard of its machine, decide what happens.
@@ -507,14 +512,18 @@ never described and never matched, so no press of the agent's can approve
 one.
 
 ```quint
-pure def screenStepAllowed(sensitive: bool, shown: ScreenView, stillAsked: bool): bool =
-  not(sensitive) and shown == OrdinaryView and stillAsked
+pure def screenStepAllowed(sensitive: bool, shown: ScreenView, stillAsked: bool, explicitHomePress: bool): bool =
+  not(sensitive) and stillAsked and (shown == OrdinaryView or (shown == HomeView and explicitHomePress))
+
+pure def lawOnlyTheOwnersNamedPressWorksOnHome(peer: Peer, explicitHomePress: bool): bool =
+  (describesScreen(true, false, HomeView, peer) iff peer.takes)
+    and (screenStepAllowed(false, HomeView, true, explicitHomePress) iff explicitHomePress)
 
 pure def lawNothingIsPressedOnASensitiveOrWithheldView(shown: ScreenView, stillAsked: bool): bool =
-  not(screenStepAllowed(true, shown, stillAsked)) and not(screenStepAllowed(false, WithheldView, stillAsked))
+  not(screenStepAllowed(true, shown, stillAsked, true)) and not(screenStepAllowed(false, WithheldView, stillAsked, true))
 
 pure def lawAStaleRequestPressesNothing(sensitive: bool, shown: ScreenView): bool =
-  not(screenStepAllowed(sensitive, shown, false))
+  not(screenStepAllowed(sensitive, shown, false, true))
 ```
 
 ## Story: Keep reviewed email and voice-note context out of my request words

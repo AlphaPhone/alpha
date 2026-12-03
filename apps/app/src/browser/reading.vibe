@@ -5,10 +5,11 @@ import { Machine as Address } from "../../gen/app__browser__address.effect.vibe"
 import { Machine as Tabs } from "../../gen/app__browser.effect.vibe"
 import type { Machine as Toasts } from "../../gen/app__notices__toasts.effect.vibe"
 import { Machine as Shell, showing } from "../../gen/app__shell.effect.vibe"
+import type { BrowserPageOffer } from "../assistant/talk.vibe"
 import { MediaHandoff, type ReviewedDraft } from "../assistant/attachments.vibe"
 import { type Said, say } from "../notices/index.vibe"
 import type { Agent } from "../platform/index.vibe"
-import { TabHost } from "../platform/index.vibe"
+import { nativeBrowserPage, TabHost } from "../platform/index.vibe"
 import type { FrameRequest } from "../platform/index.vibe"
 import { Device } from "../platform/index.vibe"
 import { launchOwnerAt, sameResidentOwner, type ResidentOwner } from "../platform/index.vibe"
@@ -380,7 +381,7 @@ export effect function askAboutPage(tab: number): boolean!!(Inputs | Toasts | Sa
   const info = try sync(() => "load" in page ? host.web?.info(page.id) : host.session.info(page.id))
   const parsedHost = try sync(() => URL.parse(page.url)?.hostname ?? page.url)
   let title = cleanTitle(info?.title)
-  let text: string | undefined
+  let content: BrowserPageOffer["content"]
   let tabId: string | undefined
   let revision: string | undefined
   if ("load" in page) {
@@ -390,29 +391,25 @@ export effect function askAboutPage(tab: number): boolean!!(Inputs | Toasts | Sa
       try say(SENSITIVE_READING_MESSAGE, true)
       return false
     }
-    if (result?.text !== undefined && result.text.trim() !== "") text = result.text.slice(0, 6000)
+    if (result?.text !== undefined && result.text.trim() !== "") content = { text: result.text.slice(0, 6000), truncated: result.truncated || result.text.length > 6000 }
   } else if (Option.isSome(host.plugin)) {
     const plugin = host.plugin.value
     const selection = try sync(() => host.session.selection(page.id))
-    tabId = selection?.id
-    revision = selection?.revision
+    if (selection === undefined) return false
+    tabId = selection.id
+    revision = selection.revision
     const asked = Effect.orElseSucceed(tryPromise(() => plugin.pageContext(host.session.guard(page))), (): unknown => undefined)
     const read = try Effect.timeoutOption(asked, "1500 millis")
-    const answer = Option.isNone(read) ? undefined : read.value
-    if (typeof answer === "object" && answer !== null) {
-      const withheld = "withheld" in answer && typeof answer.withheld === "string" ? answer.withheld : undefined
-      if (withheld !== undefined && withheld !== "unreadable") {
-        try say(SENSITIVE_READING_MESSAGE, true)
-        return false
-      }
-      const extractedText = "text" in answer && typeof answer.text === "string" ? answer.text.trim() : ""
-      if (extractedText !== "" && sensitiveReadingText(extractedText)) {
-        try say(SENSITIVE_READING_MESSAGE, true)
-        return false
-      }
-      if (extractedText !== "") text = extractedText.slice(0, 6000)
-      if (title === undefined && "title" in answer && typeof answer.title === "string") title = cleanTitle(answer.title)
+    const answer = nativeBrowserPage(Option.getOrUndefined(read), selection, try (try Time).now())
+    if (answer === undefined) return false
+    if (("withheld" in answer && answer.withheld === "sensitive-page") || ("text" in answer && sensitiveReadingText(answer.text))) {
+      try say(SENSITIVE_READING_MESSAGE, true)
+      return false
     }
+    if ("text" in answer && answer.text.trim() !== "") content = {
+      text: answer.text.trim(), truncated: answer.truncated, ...(answer.pageWorld === true ? { pageWorld: true as const } : {}),
+    }
+    title ??= cleanTitle(answer.title)
   }
   const label = title !== undefined && title.toLowerCase() !== parsedHost.toLowerCase() ? `${title} - ${parsedHost}` : parsedHost
   return try (try MediaHandoff).offerBrowserPage({
@@ -420,7 +417,7 @@ export effect function askAboutPage(tab: number): boolean!!(Inputs | Toasts | Sa
     ...(title === undefined ? {} : { title }),
     host: parsedHost,
     label,
-    ...(text === undefined ? {} : { text }),
+    ...(content === undefined ? {} : { content }),
     ...(tabId === undefined ? {} : { tabId }),
     ...(revision === undefined ? {} : { revision }),
   })

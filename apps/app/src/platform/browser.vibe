@@ -1,7 +1,7 @@
 // spec/app/browser/index.md, "The Browser holds its open tabs, which are private, the one shown, their native tabs, the saved session and its writer, and what covers the page"
 import { BrowserPage, type DeviceOperation } from "@elizaos/agent"
 import type { BrowserTabHostListener, BrowserTabSelection, BrowserTabSession } from "@elizaos/os-bridges"
-import { type Found, type Front, handed } from "../../gen/app__browser__reading.effect.vibe"
+import { type Found, type Front, handed, readsForQuestion } from "../../gen/app__browser__reading.effect.vibe"
 import { registered } from "./device.vibe"
 import { WebFrames, type FrameEvent } from "./browserWeb.vibe"
 
@@ -210,24 +210,29 @@ function hasReadablePage(page: Exclude<BrowserPage, { readonly withheld: string 
 }
 
 function normalizePage(page: BrowserPage | undefined): BrowserPage | undefined {
-  if (page === undefined || "withheld" in page || hasReadablePage(page)) return page
-  return {
-    tabId: page.tabId,
-    revision: page.revision,
-    url: page.url,
-    title: page.title,
-    capturedAt: page.capturedAt,
-    withheld: "unreadable",
+  if (page === undefined || "withheld" in page) return page
+  const { tabId, revision, url, title, capturedAt } = page
+  const identity = { tabId, revision, url, title, capturedAt }
+  if (page.pageWorld === true) {
+    return page.text.trim() === "" ? { ...identity, withheld: "unreadable" }
+      : { ...identity, text: page.text, truncated: page.truncated, pageWorld: true }
   }
+  return hasReadablePage(page) ? page : { ...identity, withheld: "unreadable" }
+}
+
+/** Decode the native answer and bind its source to the tab and revision used for the read. */
+export function nativeBrowserPage(raw: unknown, selection: BrowserTabSelection, now: number): BrowserPage | undefined {
+  if (typeof raw !== "object" || raw === null) return undefined
+  return normalizePage(Option.getOrUndefined(readPage({ ...raw, tabId: selection.id, revision: selection.revision, capturedAt: Math.trunc(now) })))
 }
 
 function foundOf(page: BrowserPage | undefined): Found {
   if (page === undefined) return "Failed"
-  if (!("withheld" in page)) return "Visible"
+  if (!("withheld" in page)) return page.pageWorld === true ? "PageReported" : "Visible"
   return page.withheld === "unreadable" ? "Unreadable" : "Sensitive"
 }
 
-// spec/app/browser/reading.md, "A question asked while Browser is the open screen reads the tab in front once, only when it is a normal tab whose HTTPS page has committed and Browser page for Alpha is on"; spec/app/browser/reading.md, "The read hands over the text the owner can see, at most 6,000 characters, with the page's address and title, or its address and title alone where this phone cannot read the page"; spec/app/browser/reading.md, "A page that may hold a password, a payment or a code hands over nothing, nor does a read that failed or came too late"
+// spec/app/browser/reading.md, "A question asked while Browser is the open screen reads the tab in front once, only when it is a normal tab whose HTTPS page has committed and Browser page for Alpha is on"; spec/app/browser/reading.md, "A read shares up to 6,000 characters with the address and title, labels text reported by page scripts as unverified, and shares only the address and title when unreadable"; spec/app/browser/reading.md, "A page that may hold a password, a payment or a code hands over nothing, nor does a read that failed or came too late"
 /** The page in front for one question asked at `now`, read by the tab host without a review, or none where the reading rules hand nothing over. */
 export effect function pageInFront(onBrowser: boolean, allowed: boolean, now: number): (PageInFront | undefined)!!TabHost {
   const host = try TabHost
@@ -236,13 +241,12 @@ export effect function pageInFront(onBrowser: boolean, allowed: boolean, now: nu
   const front = frontOf(host, id)
   const binding = id === undefined ? undefined : host.session.pageBinding(id, { https: true })
   const selection = id === undefined ? undefined : host.session.selection(id)
-  if (binding === undefined || selection === undefined || handed(onBrowser, allowed, front, "Visible") === "NoPage") return undefined
+  if (binding === undefined || selection === undefined || !readsForQuestion(onBrowser, allowed, front)) return undefined
   const plugin = host.plugin.value
   const asked = Effect.orElseSucceed(tryPromise(() => plugin.pageContext(host.session.guard(binding))), (): unknown => undefined)
   const read = try Effect.timeoutOption(asked, pageWait)
   const answer = Option.isNone(read) ? undefined : read.value
-  const decoded = typeof answer === "object" && answer !== null ? Option.getOrUndefined(readPage({ ...answer, tabId: selection.id, revision: selection.revision, capturedAt: Math.trunc(now) })) : undefined
-  const page = normalizePage(decoded)
+  const page = nativeBrowserPage(answer, selection, now)
   const found: Found = Option.isNone(read) ? "Late" : foundOf(page)
   if (page === undefined || handed(onBrowser, allowed, front, found) === "NoPage") return undefined
   return { selection, page }

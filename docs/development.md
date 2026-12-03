@@ -166,14 +166,32 @@ builds, not a release-signed update on a phone.
 
 ### Cut a Pixel release from GitHub
 
-The launcher and OS have separate public channels, and every push to `main` advances both
-with no person in between. Publishing the launcher from `main` queues
+Successful CI on a push to `main` starts the launcher release. The launcher
+and OS have separate public channels. Publishing the launcher queues
 [the Pixel workflow](../.github/workflows/release-pixel.yml). It builds and signs a Pixel 10a
 production image privately, then queues [the OS publication](../.github/workflows/release-os-ota-publish.yml),
 which publishes the signed OTA to the OS pilot channel and opens the versioned downloads. The
 image's own OS updater starts disabled. The compile and signing machines are created
 for the run and deleted afterwards. Compute Engine also enforces a shutdown deadline with
 automatic deletion if the runner disappears.
+
+If Pixel admission reports `No successful main push CI after the launcher has the
+controller's Pixel inputs`, the launcher can already be public. Read its recorded
+publication or reconciled ledger, then find a successful main push with the same
+protected Pixel inputs as the current controller. Check for an existing Pixel
+run for this publication. If one still needs to start, dispatch from current
+`main` using the run and attempt that produced the published launcher receipt.
+A rerun of an old job keeps its original controller commit.
+
+```sh
+gh workflow run release-pixel.yml --repo AlphaPhone/alpha --ref main \
+  -f publish_run="$PUBLISH_RUN" -f publish_attempt="$PUBLISH_ATTEMPT"
+```
+
+To check what a phone can download, run
+`pnpm cli ota verify-channel --kind all --download --json`. Compare the
+reported OS build and signing identity with the production release ledger.
+The versioned release stays a draft while the Pixel assets are outstanding.
 
 **Set up the GCP project once.** The administrator needs Compute Engine, service enablement,
 service-account and workload identity administration, project and artifact-bucket IAM, and
