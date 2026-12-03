@@ -10,6 +10,8 @@ import { Machine as Screen, type Maps as ScreenState } from "../gen/app__maps.ef
 import { Machine as Credits } from "../gen/app__maps__credits.effect.vibe";
 import { Machine as Shell } from "../gen/app__shell.effect.vibe";
 import { Machine as Canvas } from "../gen/app__shell__keyboard.effect.vibe";
+import { Machine as Layers } from "../gen/app__shell__layers.effect.vibe";
+import { listed as layerListed } from "../gen/app__shell__layers.ts";
 import assistant from "../src/assistant/index.tsx";
 import { Atlas } from "../src/maps/atlas.vibe";
 import { mapsSelected, readSelected } from "../src/maps/agent.vibe";
@@ -1306,5 +1308,27 @@ describe("Maps in a browser", () => {
     await press("Pharmacy");
     await until(alpha, runtime, Screen, (s) => s.search.status === "Loaded");
     expect((world.maps.asked.at(-1)?.body as { query?: string } | undefined)?.query).toBe("pharmacy");
+  });
+
+  it(`Offers a Sign in action in the signed-out status pill and spaces attribution cleanly beside Recenter (spec/app/maps/connection.md, "Story: Serve Maps through my cloud account"; spec/app/maps/credits.md, "Story: See the map for what I am looking at")`, async () => {
+    const world = { ...scene(), phone: true };
+    world.signedIn = false;
+    const { alpha } = await openMaps(world, (s) => s.link.known && s.link.account === 0);
+
+    const statusCard = document.querySelector<HTMLElement>("[role=status][aria-label='Maps status']");
+    expect(statusCard?.textContent).toContain("Sign in required");
+    expect(statusCard?.className).toContain("shadow-float");
+    expect(button("Sign in")).toBeDefined();
+
+    const creditLink = [...document.querySelectorAll<HTMLAnchorElement>("section[aria-label=Maps] a")].find((link) => link.textContent === "OpenFreeMap");
+    const creditPill = creditLink?.closest("span");
+    const creditRow = creditPill?.parentElement;
+    expect(creditPill?.textContent).toContain("OpenMapTiles");
+    expect(creditPill?.textContent).toContain("OpenStreetMap");
+    expect(creditPill?.className).toContain("[&_a]:no-underline");
+    expect(creditRow?.className).toContain("right-21");
+
+    await press("Sign in");
+    await until(alpha, alpha.runtime, Layers, (state) => layerListed(state, "account"));
   });
 });
