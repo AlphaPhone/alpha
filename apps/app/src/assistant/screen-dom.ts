@@ -24,7 +24,7 @@ const layers = "[role='dialog'],[role='alertdialog'],[role='menu'],[role='listbo
 const blocks = new Set(["ADDRESS", "ARTICLE", "ASIDE", "BLOCKQUOTE", "BR", "DD", "DIV", "DL", "DT", "FIELDSET", "FIGCAPTION", "FIGURE", "FOOTER", "FORM", "H1", "H2", "H3", "H4", "H5", "H6", "HEADER", "HR", "LI", "MAIN", "NAV", "OL", "P", "PRE", "SECTION", "TABLE", "TD", "TH", "TR", "UL", "LABEL"]);
 const typed = new Set(["", "text", "search", "email", "url", "tel", "number", "date", "time", "datetime-local", "month", "week"]);
 const pressed = new Set(["button", "submit", "reset", "image"]);
-const secretFill = /password|one-time-code|cc-number|cc-csc|cc-exp/i;
+const secretFill = /(?:^|\s)(?:(?:current-|new-)?password|one-time-code|cc-[^\s]+)(?:\s|$)/i;
 const outwardWords = /^(?:send|call|dial|pay|buy|purchase|order|post|publish|share|forward|transfer|approve|allow|grant|authorize|submit|place call|reply all|invite|subscribe|upgrade|check ?out|open in (?:browser|another browser|external)|choose browser|leave private|unlock|reveal|copy password|export|redeem|add funds|finish payment|continue to stripe|verify code|confirm (?:send|call|pay|purchase|order|transfer|submit|sign in|second factor))\b/i;
 const destructiveWords = /^(?:delete|remove|erase|wipe|clear (?:all|data|browsing data|site data|history|cache|cookies)|empty|trash|move to trash|discard|uninstall|sign out|log out|disconnect|revoke|reset|factory reset|block|unsend|end call|hang up|cancel (?:subscription|plan)|forget|permanently delete|(?:confirm|yes,?) (?:delete|remove|sign out|clear|reset|erase|revoke|disconnect))\b/i;
 const labelUnits = 120;
@@ -52,7 +52,7 @@ function plain(text: string): string {
 }
 
 function cut(text: string, units: number): string {
-  return text.length <= units ? text : `${text.slice(0, units - 1).trimEnd()}…`;
+  return text.length <= units ? text : `${text.slice(0, units - 1).toWellFormed().trimEnd()}…`;
 }
 
 function rendered(element: Element): boolean {
@@ -77,19 +77,56 @@ function inViewport(element: Element): boolean {
   return box.bottom > 0 && box.right > 0 && box.top < view.innerHeight && box.left < view.innerWidth;
 }
 
-function wordsIn(node: Node): string {
-  if (node.nodeType === 3) return node.nodeValue ?? "";
-  if (node.nodeType !== 1) return "";
-  const element = node as Element;
-  if (element.matches(unseen) || element.hasAttribute("inert") || secret(element) || !rendered(element)) return "";
-  if (element.tagName === "IMG") return element.getAttribute("alt") ?? "";
-  return Array.from(element.childNodes, wordsIn).join(" ");
+function visibleSurface(root: Element) {
+  const withheldLabels = new Set<Element>();
+  const privateField = (element: Element) => secret(element) || element.closest(outside) !== null;
+  for (const label of root.querySelectorAll("label")) {
+    if (label.control && privateField(label.control)) withheldLabels.add(label);
+  }
+  for (const field of root.querySelectorAll("[aria-labelledby]")) {
+    if (privateField(field)) {
+      for (const id of field.getAttribute("aria-labelledby")?.split(/\s+/) ?? []) {
+        const label = root.ownerDocument.getElementById(id);
+        if (label && root.contains(label)) withheldLabels.add(label);
+      }
+    }
+  }
+
+  function omitted(element: Element): boolean {
+    return withheldLabels.has(element) || secret(element) || element.matches(unseen) || (element !== root && element.hasAttribute("inert"));
+  }
+
+  function collect(node: Node, selected?: Element): string {
+    if (node.nodeType === 3) return node.nodeValue ?? "";
+    if (node.nodeType !== 1) return "";
+    const element = node as Element;
+    if (omitted(element) || (element !== selected && !rendered(element))) return "";
+    if (element === selected) {
+      const style = selected.ownerDocument.defaultView?.getComputedStyle(selected);
+      if (style?.display === "none" || style?.visibility === "hidden" || style?.visibility === "collapse") return "";
+      if (selected.hasAttribute("label")) return selected.getAttribute("label") ?? "";
+    }
+    if (element.tagName === "IMG") return element.getAttribute("alt") ?? "";
+    return Array.from(element.childNodes, (child) => collect(child)).join(" ");
+  }
+
+  function words(element: Element | null | undefined, selectedOption = false): string {
+    if (!element || !root.contains(element)) return "";
+    for (let at = element; at !== root && at.parentElement; at = at.parentElement) {
+      if (omitted(at.parentElement)) return "";
+    }
+    return collect(element, selectedOption ? element : undefined);
+  }
+
+  function referenced(element: Element): string {
+    return plain((element.getAttribute("aria-labelledby") ?? "").split(/\s+/).filter(Boolean)
+      .map((id) => words(root.ownerDocument.getElementById(id))).join(" "));
+  }
+
+  return { root, omitted, words, referenced };
 }
 
-function referenced(element: Element, attribute: string): string {
-  const ids = element.getAttribute(attribute)?.split(/\s+/).filter(Boolean) ?? [];
-  return plain(ids.map((id) => element.ownerDocument.getElementById(id)?.textContent ?? "").join(" "));
-}
+type VisibleSurface = ReturnType<typeof visibleSurface>;
 
 function secret(element: Element): boolean {
   const inputType = element.tagName === "INPUT" ? (element.getAttribute("type") ?? "").toLowerCase() : "";
@@ -135,21 +172,21 @@ function roleOf(element: Element): Role | undefined {
   return undefined;
 }
 
-function labelled(element: HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement | HTMLButtonElement): string {
-  return plain(Array.from(element.labels ?? [], (label) => wordsIn(label)).join(" "));
+function labelled(element: HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement | HTMLButtonElement, surface: VisibleSurface): string {
+  return plain(Array.from(element.labels ?? [], (label) => surface.words(label)).join(" "));
 }
 
-function labelOf(element: Element, role: Role): string {
-  const stated = referenced(element, "aria-labelledby") || plain(element.getAttribute("aria-label") ?? "");
+function labelOf(element: Element, role: Role, surface: VisibleSurface): string {
+  const stated = surface.referenced(element) || plain(element.getAttribute("aria-label") ?? "");
   if (stated !== "") return cut(stated, labelUnits);
   if (element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement || element instanceof HTMLSelectElement) {
     const hint = "placeholder" in element ? plain(element.placeholder) : "";
     const shown = role === "button" ? plain(element.value) : "";
-    return cut(labelled(element) || shown || hint || plain(element.title) || plain(element.name), labelUnits);
+    return cut(labelled(element, surface) || shown || hint || plain(element.title) || plain(element.name), labelUnits);
   }
-  if (element instanceof HTMLButtonElement && labelled(element) !== "") return cut(labelled(element), labelUnits);
+  if (element instanceof HTMLButtonElement && labelled(element, surface) !== "") return cut(labelled(element, surface), labelUnits);
   const hinted = element.getAttribute("aria-placeholder") ?? element.getAttribute("data-placeholder") ?? element.getAttribute("placeholder") ?? "";
-  return cut(plain(role === "field" ? hinted : wordsIn(element)) || plain(element.getAttribute("title") ?? ""), labelUnits);
+  return cut(plain(role === "field" ? hinted : surface.words(element)) || plain(element.getAttribute("title") ?? ""), labelUnits);
 }
 
 function chosen(element: Element): boolean {
@@ -158,7 +195,7 @@ function chosen(element: Element): boolean {
     || (element instanceof HTMLInputElement && element.checked);
 }
 
-function valueOf(element: Element, role: Role): string | undefined {
+function valueOf(element: Element, role: Role, surface: VisibleSurface): string | undefined {
   if (role === "toggle") {
     const stated = element.getAttribute("aria-checked") ?? element.getAttribute("aria-pressed");
     if (stated === "mixed") return "mixed";
@@ -166,9 +203,12 @@ function valueOf(element: Element, role: Role): string | undefined {
   }
   if (role === "tab" || role === "option") return chosen(element) ? "selected" : undefined;
   if (role !== "field") return undefined;
-  if (element instanceof HTMLSelectElement) return cut(plain(element.selectedOptions[0]?.textContent ?? ""), valueUnits);
+  if (element instanceof HTMLSelectElement) {
+    const selected = element.selectedOptions[0];
+    return cut(plain(surface.words(selected, true)), valueUnits);
+  }
   if (element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement) return cut(plain(element.value), valueUnits);
-  return cut(plain(element.getAttribute("aria-valuetext") ?? element.getAttribute("aria-valuenow") ?? wordsIn(element)), valueUnits);
+  return cut(plain(element.getAttribute("aria-valuetext") ?? element.getAttribute("aria-valuenow") ?? surface.words(element)), valueUnits);
 }
 
 function disabledOf(element: Element): boolean {
@@ -185,12 +225,12 @@ function consequenceOf(element: Element, role: Role, label: string): ScreenContr
   return address !== null && address.origin !== element.ownerDocument.location?.origin && /^(?:https?|mailto|tel|sms):$/.test(address.protocol) ? "outward" : undefined;
 }
 
-function controlOf(element: Element): SeenControl | undefined {
+function controlOf(element: Element, surface: VisibleSurface): SeenControl | undefined {
   const role = roleOf(element);
   if (role === undefined || !(element instanceof HTMLElement) || !rendered(element)) return undefined;
-  const label = labelOf(element, role);
+  const label = labelOf(element, role, surface);
   if (label === "") return undefined;
-  const value = valueOf(element, role);
+  const value = valueOf(element, role, surface);
   const consequence = consequenceOf(element, role, label);
   return {
     element, near: inViewport(element),
@@ -225,34 +265,34 @@ function readFrame(frame: HTMLIFrameElement, reading: Reading, quiet: boolean): 
   }
   if (body === null || body === undefined) return;
   breakLine(reading);
-  reading.line += wordsIn(body);
+  reading.line += visibleSurface(body).words(body);
   breakLine(reading);
 }
 
-function read(node: Node, root: Element, reading: Reading, quiet: boolean): void {
+function read(node: Node, surface: VisibleSurface, reading: Reading, quiet: boolean): void {
   if (node.nodeType === 3) {
     if (!quiet) reading.line += ` ${node.nodeValue ?? ""}`;
     return;
   }
   if (node.nodeType !== 1) return;
   const element = node as Element;
-  if (element instanceof HTMLIFrameElement && element !== root) return readFrame(element, reading, quiet);
-  if (element !== root && (element.matches(unseen) || element.hasAttribute("inert"))) return;
-  if (secret(element) || !boxed(element)) return;
+  if (element instanceof HTMLIFrameElement && element !== surface.root) return readFrame(element, reading, quiet);
+  if (surface.omitted(element) || !boxed(element)) return;
   const block = blocks.has(element.tagName);
   if (block && !quiet) breakLine(reading);
-  const control = controlOf(element);
+  const control = controlOf(element, surface);
   if (control !== undefined) reading.controls.push(control);
   const silent = quiet || control !== undefined || !rendered(element);
   if (element.tagName === "IMG" && !silent) reading.line += ` ${element.getAttribute("alt") ?? ""} `;
   const leaf = element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement || element instanceof HTMLSelectElement || control?.control.role === "field";
-  if (!leaf) for (const child of element.childNodes) read(child, root, reading, silent);
+  if (!leaf) for (const child of element.childNodes) read(child, surface, reading, silent);
   if (block && !quiet) breakLine(reading);
 }
 
-function layerName(layer: Element): string {
-  const stated = referenced(layer, "aria-labelledby") || plain(layer.getAttribute("aria-label") ?? "");
-  return cut(stated || plain(layer.querySelector("h1,h2,h3,[role='heading']")?.textContent ?? "") || (layer.getAttribute("role") === "menu" ? "Menu" : "Dialog"), labelUnits);
+function layerName(surface: VisibleSurface): string {
+  const layer = surface.root;
+  const stated = surface.referenced(layer) || plain(layer.getAttribute("aria-label") ?? "");
+  return cut(stated || Array.from(layer.querySelectorAll("h1,h2,h3,[role='heading']"), (heading) => plain(surface.words(heading))).find(Boolean) || (layer.getAttribute("role") === "menu" ? "Menu" : "Dialog"), labelUnits);
 }
 
 /** What the view in front of `doc` draws now, or nothing while no page is mounted or the view is withheld. @throws {never} */
@@ -263,24 +303,39 @@ export function seeScreen(doc: Document): SeenScreen | undefined {
     .filter((layer) => !page.contains(layer) && layer.closest(outside) === null && layer.closest("[inert],[aria-hidden='true'],[hidden]") === null && rendered(layer)).at(-1);
   const root = front ?? page;
   const reading: Reading = { controls: [], lines: [], line: "" };
-  read(root, root, reading, false);
+  const surface = visibleSurface(root);
+  read(root, surface, reading, false);
   breakLine(reading);
-  const tab = reading.controls.find(({ control }) => control.role === "tab" && control.value === "selected")?.control.label;
+  const controls = toldApart(reading.controls);
+  const tab = controls.find(({ control }) => control.role === "tab" && control.value === "selected")?.control.label;
   return {
     ...(tab === undefined ? {} : { tab }),
-    ...(front === undefined ? {} : { layer: layerName(front) }),
-    controls: toldApart(reading.controls),
+    ...(front === undefined ? {} : { layer: layerName(surface) }),
+    controls,
     text: reading.lines.join("\n"),
   };
 }
 
 function toldApart(controls: readonly SeenControl[]): SeenControl[] {
-  const seen = new Map<string, number>();
+  const key = (control: ScreenControl, label: string) => `${control.role === "field"} ${plain(label).toLowerCase()}`;
+  const reserved = new Set(controls.map(({ control }) => key(control, control.label)));
+  const next = new Map<string, number>();
   return controls.map((one) => {
-    const key = `${one.control.role === "field"} ${one.control.label.toLowerCase()}`;
-    const count = (seen.get(key) ?? 0) + 1;
-    seen.set(key, count);
-    return count === 1 ? one : { ...one, control: { ...one.control, label: `${one.control.label} (${count})` } };
+    const { control } = one;
+    const name = key(control, control.label);
+    let number = next.get(name);
+    if (number === undefined) {
+      next.set(name, 2);
+      return one;
+    }
+    let label: string;
+    do {
+      const suffix = ` (${number++})`;
+      label = cut(control.label, labelUnits - suffix.length) + suffix;
+    } while (reserved.has(key(control, label)));
+    reserved.add(key(control, label));
+    next.set(name, number);
+    return { ...one, control: { ...control, label } };
   });
 }
 

@@ -109,7 +109,7 @@ effect function changeTextSize(operation: TextSize) {
     if (!(try contained(prefs.send({ type: "chooseSize", percent: wanted, at: untimed }, From.agent), "choosing the text size Ask Alpha was asked for"))) return refused
   }
   const settled = try Stream.runHead(Stream.filter(prefs.changes, (state) => state.sizing.read.status !== "Loading"))
-  if (Option.isNone(settled) || settled.value.size === 0) return undefined
+  if (Option.isNone(settled) || settled.value.size !== wanted) return undefined
   const result = readResult(operation, { kind: "system_text_size", percent: settled.value.size })
   return result === undefined ? undefined : { kind: "applied", result }
 }

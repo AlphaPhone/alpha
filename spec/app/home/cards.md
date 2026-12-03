@@ -541,7 +541,9 @@ pure def row(c: Cards, now: int, o: Others): List[Kind] = cardOrder.select(k => 
 
 ### A card opens its app: the agenda Calendar, Messages and Phone their own, mail Inbox, Telegram and Slack their own, the brief and Workflows Workflows; the agenda asks its calendar again if the last read did not succeed
 
-The shell opens the app.
+The shell opens the app. Tapping the agenda retries the phone calendar
+after an error, an unreachable calendar or a timeout. Access turned off
+and a missing account wait for the next ordinary Home refresh.
 
 ```quint
 pure def opens(kind: Kind): S::View =

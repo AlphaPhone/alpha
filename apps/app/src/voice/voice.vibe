@@ -14,6 +14,7 @@ import { Agent, isCloudFundsRefusal } from "../platform/index.vibe"
 import { Device } from "../platform/index.vibe"
 import { Views, delivery, pageIn, placeOf, preparedIn, resendWithoutMode, viewOfPlace } from "../assistant/views.vibe"
 export { placeOf, viewOfPlace }
+import { screenVisit } from "../assistant/screen-control.vibe"
 import { MediaReview, proposedReview, ranDirect, sameFiles } from "../assistant/media-review.vibe"
 import { Talk, type Attached, type DraftSeat } from "../assistant/talk.vibe"
 import type { MessageSmsRequest } from "../messages/agent-sim.vibe"
@@ -805,6 +806,7 @@ effect function postVoiceTurn({ session, turn, queue, lease, spoken }: VoicePost
   if (chat?.snapshot().failure !== undefined) chat.change({ failure: undefined })
   if (conversation !== undefined && canLeave(try conversation.get())) try contained(conversation.send({ type: "leave" }), "moving past the last typed turn")
   const admittedScreen = direct === undefined ? sameScreen : try atSource
+  const visit = screenVisit(admittedScreen ? observation?.metadata?.screen : undefined, spoken)
   const sent = effect (directTurn: typeof direct) => {
     output.beginAttempt(directTurn !== undefined)
     const metadata = admittedScreen ? { ...observation?.metadata, ...(views === undefined ? {} : delivery(views.clientId, try views.shown(), directTurn === undefined ? undefined : "direct-files-only-v1")) } : {}
@@ -857,7 +859,7 @@ effect function postVoiceTurn({ session, turn, queue, lease, spoken }: VoicePost
   let pageOpened = false
   if (review !== undefined && opener !== undefined && streamed && result?.kind === "Replied"
     && result.reply.userMessageId !== undefined && result.reply.failureKind === undefined && ranDirect(result.reply.actionResults)) {
-    pageOpened = try review.openAsked(opener, result.reply.userMessageId, result.reply.actionResults, atSource)
+    pageOpened = try review.openAsked(opener, result.reply.userMessageId, result.reply.actionResults, atSource, visit)
   }
   if (!Voice.canSentence(try voice.get(), session, turn)) return undefined
   let smsShown = false
@@ -902,6 +904,7 @@ effect function postVoiceTurn({ session, turn, queue, lease, spoken }: VoicePost
     const pageTicket = chatPage.page.ticket
     const reply = {
       clientMessageId: result.clientMessageId, conversationId: record.id, pageTicket, actionResults: result.reply.actionResults,
+      ...(visit === undefined ? {} : { screenVisit: visit }),
       spoken: { session, turn, current: lease.verified, ...(output.usedDirect ? (files !== undefined ? { pagesOnly: true } : { noFiles: true }) : {}) },
       ...(observation?.sms === undefined ? {} : { sms: observation.sms }),
       ...(voicemail === undefined ? {} : { voicemail }),

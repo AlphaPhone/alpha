@@ -14,7 +14,7 @@ export async function executeMedia(alpha: Alpha, operation: DeviceOperation, cal
   }
   if (operation.type === "screen_press" || operation.type === "screen_fill") {
     const [{ default: assistant }, { screenAction }] = await Promise.all([import("./index.tsx"), import("./screen-control.vibe")]);
-    return assistant.runtime(alpha).runPromise(screenAction(operation, authority.current, authority.reviewed === true));
+    return assistant.runtime(alpha).runPromise(screenAction(operation, authority.current, authority.reviewed === true, authority.screenVisit));
   }
   if (operation.type === "contact_create") {
     const { draftContact } = await import("../contacts/contacts.vibe");
