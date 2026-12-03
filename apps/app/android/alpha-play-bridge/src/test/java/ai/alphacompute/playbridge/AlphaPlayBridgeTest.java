@@ -1,6 +1,9 @@
 // spec/app/playStore/index.md, "Story: Enforce zero privileged Google grants and strict dependency order"
 package ai.alphacompute.playbridge;
 
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -246,6 +249,40 @@ public final class AlphaPlayBridgeTest {
         check(List.of(SandboxedPlayPolicy.PACKAGE_GSF).equals(device.installCalls), "GSF installed via staged manifest");
     }
 
+    /** Verifies staged APK path containment refuses missing files, path escapes, and symlinks, and IPC metadata matches service. */
+    @Test
+    public void testStagedApkPathContainmentAndIpcContract() throws Exception {
+        check(
+            "ai.alphacompute.playinstaller.IAlphaPlayInstaller".equals(AlphaPlayBridge.INSTALLER_BINDER_DESCRIPTOR),
+            "IPC descriptor must match AlphaPlayInstallerService.BINDER_DESCRIPTOR"
+        );
+        check(
+            AlphaPlayBridge.TRANSACTION_INSTALL_PACKAGE == android.os.IBinder.FIRST_CALL_TRANSACTION,
+            "IPC transaction code must match AlphaPlayInstallerService.TRANSACTION_INSTALL_PACKAGE"
+        );
+
+        Path staging = Files.createTempDirectory("alpha-play-bridge-stage-");
+        Path outside = Files.createTempFile("alpha-play-outside-", ".apk");
+        try {
+            Path validApk = staging.resolve("gsf-37.apk");
+            Files.write(validApk, "staged-gsf".getBytes(StandardCharsets.UTF_8));
+            Path resolved = AlphaPlayBridge.resolveStagedApkPath(staging, "gsf-37.apk");
+            check(validApk.toAbsolutePath().normalize().equals(resolved), "regular staged APK resolves cleanly");
+            check(AlphaPlayBridge.resolveStagedApkPath(staging, "missing.apk") == null, "missing APK fails closed");
+            check(AlphaPlayBridge.resolveStagedApkPath(staging, "../evil.apk") == null, "path traversal fails closed");
+            check(AlphaPlayBridge.resolveStagedApkPath(staging, "/etc/passwd") == null, "absolute path fails closed");
+
+            Path symlinkApk = staging.resolve("link.apk");
+            Files.createSymbolicLink(symlinkApk, outside);
+            check(AlphaPlayBridge.resolveStagedApkPath(staging, "link.apk") == null, "symlink APK fails closed");
+        } finally {
+            Files.deleteIfExists(staging.resolve("link.apk"));
+            Files.deleteIfExists(staging.resolve("gsf-37.apk"));
+            Files.deleteIfExists(staging);
+            Files.deleteIfExists(outside);
+        }
+    }
+
     /** Standalone JVM entry point for fast verification without Gradle overhead. */
     public static void main(String[] args) throws Exception {
         AlphaPlayBridgeTest suite = new AlphaPlayBridgeTest();
@@ -253,5 +290,6 @@ public final class AlphaPlayBridgeTest {
         suite.testFailClosedManifestAndEnvironmentChecks();
         suite.testMidInstallFailureAndPrivilegedGrantRefusal();
         suite.testStagedManifestFallbackFailsClosedWhenAbsent();
+        suite.testStagedApkPathContainmentAndIpcContract();
     }
 }

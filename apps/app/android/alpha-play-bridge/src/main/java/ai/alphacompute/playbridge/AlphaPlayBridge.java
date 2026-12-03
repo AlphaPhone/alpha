@@ -1,7 +1,9 @@
 package ai.alphacompute.playbridge;
 
+import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
+import android.content.ServiceConnection;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
@@ -9,6 +11,10 @@ import android.content.pm.ResolveInfo;
 import android.content.pm.Signature;
 import android.content.pm.SigningInfo;
 import android.net.Uri;
+import android.os.IBinder;
+import android.os.Parcel;
+import android.os.ParcelFileDescriptor;
+import android.os.RemoteException;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -18,6 +24,9 @@ import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
@@ -27,6 +36,15 @@ import org.json.JSONObject;
  * GSF -> GMS -> Play Store verified installation, and user-app removal.
  */
 public final class AlphaPlayBridge {
+    /** Cross-process Binder interface descriptor matching {@code AlphaPlayInstallerService.BINDER_DESCRIPTOR}. */
+    public static final String INSTALLER_BINDER_DESCRIPTOR =
+        "ai.alphacompute.playinstaller.IAlphaPlayInstaller";
+
+    /** Binder transaction code matching {@code AlphaPlayInstallerService.TRANSACTION_INSTALL_PACKAGE}. */
+    public static final int TRANSACTION_INSTALL_PACKAGE = IBinder.FIRST_CALL_TRANSACTION;
+
+    private static final long BIND_TIMEOUT_MS = 10_000L;
+
     /** Port querying installed package metadata and AOSP GmsCompat readiness. */
     public interface PackageInspector {
         /** Returns true when {@code app.grapheneos.gmscompat} is installed as a system package. */
@@ -277,6 +295,77 @@ public final class AlphaPlayBridge {
         return serializeOutcome(SandboxedPlayPolicy.ValidationOutcome.pass(), audit());
     }
 
+    /**
+     * Resolves a staged APK filename inside {@code stagingDir}, failing closed on path traversal,
+     * symlinks, or missing regular files.
+     */
+    public static Path resolveStagedApkPath(Path stagingDir, String apkFileName) {
+        if (stagingDir == null || apkFileName == null || apkFileName.isBlank()) {
+            return null;
+        }
+        if (apkFileName.contains("/") || apkFileName.contains("\\") || apkFileName.contains("..")) {
+            return null;
+        }
+        Path normalizedRoot = stagingDir.toAbsolutePath().normalize();
+        if (!Files.isDirectory(normalizedRoot) || Files.isSymbolicLink(normalizedRoot)) {
+            return null;
+        }
+        Path candidate = normalizedRoot.resolve(apkFileName).normalize();
+        if (!candidate.startsWith(normalizedRoot) || candidate.equals(normalizedRoot)) {
+            return null;
+        }
+        if (!Files.isRegularFile(candidate) || Files.isSymbolicLink(candidate)) {
+            return null;
+        }
+        return candidate;
+    }
+
+    /** Executes one cross-process Binder transaction carrying entry metadata and a read-only APK descriptor. */
+    static SandboxedPlayPolicy.ValidationOutcome transactInstall(
+        IBinder binder,
+        SandboxedPlayPolicy.ManifestPackageSpec entry,
+        ParcelFileDescriptor apkFd
+    ) {
+        Parcel data = Parcel.obtain();
+        Parcel reply = Parcel.obtain();
+        try {
+            data.writeInterfaceToken(INSTALLER_BINDER_DESCRIPTOR);
+            data.writeString(entry.packageName());
+            data.writeLong(entry.versionCode());
+            data.writeString(entry.apkFileName());
+            data.writeString(entry.apkSha256());
+            data.writeString(entry.signerSha256());
+            data.writeLong(entry.sizeBytes());
+            data.writeInt(1);
+            apkFd.writeToParcel(data, 0);
+            if (!binder.transact(TRANSACTION_INSTALL_PACKAGE, data, reply, 0)) {
+                return SandboxedPlayPolicy.ValidationOutcome.fail(
+                    "INSTALLER_TRANSACT_FAILED",
+                    "AlphaPlayInstaller rejected install transaction for " + entry.packageName()
+                );
+            }
+            reply.readException();
+            boolean ok = reply.readInt() != 0;
+            String failureCode = reply.readString();
+            String message = reply.readString();
+            if (ok) {
+                return SandboxedPlayPolicy.ValidationOutcome.pass();
+            }
+            return SandboxedPlayPolicy.ValidationOutcome.fail(
+                failureCode == null || failureCode.isBlank() ? "INSTALLER_FAILED" : failureCode,
+                message == null || message.isBlank() ? "AlphaPlayInstaller refused package" : message
+            );
+        } catch (RemoteException | RuntimeException error) {
+            return SandboxedPlayPolicy.ValidationOutcome.fail(
+                "INSTALLER_IPC_ERROR",
+                error.getMessage() == null ? "Binder IPC failed" : error.getMessage()
+            );
+        } finally {
+            reply.recycle();
+            data.recycle();
+        }
+    }
+
     private SandboxedPlayPolicy.InstallManifestSpec resolveManifest(JSONObject raw) {
         if (raw != null && raw.length() > 0) {
             return parseManifest(raw);
@@ -500,27 +589,74 @@ public final class AlphaPlayBridge {
         @Override public SandboxedPlayPolicy.ValidationOutcome installPackage(
             SandboxedPlayPolicy.ManifestPackageSpec entry
         ) {
-            Intent intent = new Intent(SandboxedPlayPolicy.INSTALLER_ACTION)
-                .setPackage(SandboxedPlayPolicy.INSTALLER_PACKAGE)
-                .putExtra("packageName", entry.packageName())
-                .putExtra("versionCode", entry.versionCode())
-                .putExtra("apkFileName", entry.apkFileName())
-                .putExtra("apkSha256", entry.apkSha256())
-                .putExtra("signerSha256", entry.signerSha256())
-                .putExtra("sizeBytes", entry.sizeBytes());
+            Path stagingDir = context.getNoBackupFilesDir().toPath().resolve(STAGED_DIR);
+            Path stagedApk = resolveStagedApkPath(stagingDir, entry.apkFileName());
+            if (stagedApk == null) {
+                return SandboxedPlayPolicy.ValidationOutcome.fail(
+                    "STAGED_APK_MISSING",
+                    "Verified staged APK missing or unsafe: " + entry.apkFileName()
+                );
+            }
+            Intent bindIntent = new Intent(SandboxedPlayPolicy.INSTALLER_ACTION)
+                .setPackage(SandboxedPlayPolicy.INSTALLER_PACKAGE);
+            CountDownLatch connected = new CountDownLatch(1);
+            AtomicReference<IBinder> binderRef = new AtomicReference<>();
+            ServiceConnection connection = new ServiceConnection() {
+                @Override public void onServiceConnected(ComponentName name, IBinder service) {
+                    binderRef.set(service);
+                    connected.countDown();
+                }
+
+                @Override public void onServiceDisconnected(ComponentName name) {
+                    binderRef.set(null);
+                }
+            };
+            boolean bound = false;
             try {
-                if (context.startService(intent) == null) {
+                bound = context.bindService(bindIntent, connection, Context.BIND_AUTO_CREATE);
+                if (!bound) {
                     return SandboxedPlayPolicy.ValidationOutcome.fail(
-                        "INSTALLER_UNREACHABLE",
-                        "Unable to start AlphaPlayInstaller for " + entry.packageName()
+                        "INSTALLER_BIND_REFUSED",
+                        "Unable to bind AlphaPlayInstaller service"
                     );
                 }
-                return SandboxedPlayPolicy.ValidationOutcome.pass();
-            } catch (RuntimeException error) {
+                if (!connected.await(BIND_TIMEOUT_MS, TimeUnit.MILLISECONDS)) {
+                    return SandboxedPlayPolicy.ValidationOutcome.fail(
+                        "INSTALLER_BIND_TIMEOUT",
+                        "Timed out binding AlphaPlayInstaller service"
+                    );
+                }
+                IBinder binder = binderRef.get();
+                if (binder == null) {
+                    return SandboxedPlayPolicy.ValidationOutcome.fail(
+                        "INSTALLER_DISCONNECTED",
+                        "AlphaPlayInstaller disconnected before transaction"
+                    );
+                }
+                try (ParcelFileDescriptor apkFd = ParcelFileDescriptor.open(
+                    stagedApk.toFile(),
+                    ParcelFileDescriptor.MODE_READ_ONLY
+                )) {
+                    return transactInstall(binder, entry, apkFd);
+                }
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+                return SandboxedPlayPolicy.ValidationOutcome.fail(
+                    "INSTALLER_BIND_INTERRUPTED",
+                    "Interrupted while binding AlphaPlayInstaller service"
+                );
+            } catch (IOException | RuntimeException error) {
                 return SandboxedPlayPolicy.ValidationOutcome.fail(
                     "INSTALL_DISPATCH_FAILED",
-                    error.getMessage() == null ? "Install dispatch failed" : error.getMessage()
+                    error.getMessage() == null ? "Install IPC failed" : error.getMessage()
                 );
+            } finally {
+                if (bound) {
+                    try {
+                        context.unbindService(connection);
+                    } catch (RuntimeException ignored) {
+                    }
+                }
             }
         }
 
