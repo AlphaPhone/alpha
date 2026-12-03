@@ -1,4 +1,4 @@
-import { ChevronLeft, Star, Trash2, X } from "lucide-react";
+import { ChevronLeft, Download, Star, Trash2, X } from "lucide-react";
 import { useState } from "react";
 import { cn, focusRing } from "../../lib/cn.ts";
 import { dockClearance } from "../../lib/styles.ts";
@@ -26,6 +26,7 @@ export interface BrowserLibraryProps {
   loading: boolean;
   failed: boolean;
   onBack: () => void;
+  onDownloads: () => void;
   onOpen: (url: string) => void;
   onRemoveBookmark?: (entry: BrowserLibraryEntry) => void;
   onRemoveHistory?: (entry: BrowserLibraryEntry) => void;
@@ -47,7 +48,7 @@ const sections = ["Bookmarks", "History"] as const;
  * time range is the repo's `Select` and the actions its `Button`, drawn as v119's: a 44px white field with a 14px corner
  * beside a dark Clear history, and Reset browser data as quiet text under them.
  */
-export function BrowserLibrary({ bookmarks, history, loading, failed, onBack, onOpen, onRemoveBookmark, onRemoveHistory, historyRanges = [], onClearHistory, onResetData, onRetry }: BrowserLibraryProps) {
+export function BrowserLibrary({ bookmarks, history, loading, failed, onBack, onDownloads, onOpen, onRemoveBookmark, onRemoveHistory, historyRanges = [], onClearHistory, onResetData, onRetry }: BrowserLibraryProps) {
   const [section, setSection] = useState<typeof sections[number]>("Bookmarks");
   const [clearOpen, setClearOpen] = useState(false);
   const [range, setRange] = useState(historyRanges[0]?.id ?? "");
@@ -66,6 +67,7 @@ export function BrowserLibrary({ bookmarks, history, loading, failed, onBack, on
           </Button>
         )}
       </header>
+      <Button variant="ghost" className="mx-5 min-h-11 shrink-0 justify-start gap-3 rounded-xl" onClick={onDownloads}><Download aria-hidden />Downloads</Button>
       {sections.map((one) => (
         <TabsContent key={one} value={one} className="flex min-h-0 flex-1 flex-col rounded-none data-[state=inactive]:hidden">
           <div className={cn(dockClearance, "min-h-0 flex-1 overflow-y-auto pt-2")}>
