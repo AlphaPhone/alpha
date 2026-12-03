@@ -1,0 +1,138 @@
+// spec/agent/index.md, "Slack questions use the owner's dated message history, and an exact Slack send waits for review"
+import { AgentRuntime, canActionRun } from "@elizaos/core"
+import { describe, expect, it } from "@effect/vitest"
+import { vi } from "vitest"
+import { entrySource } from "../src/main.vibe"
+import { withSlackActions } from "../src/plugins/slack.vibe"
+
+describe(`Configure Slack actions for the phone (spec/agent/index.md, "Slack questions use the owner's dated message history, and an exact Slack send waits for review")`, () => {
+  it("normalizes relative Slack search dates to the phone's local civil day and keeps explicit dates intact", async () => {
+    vi.setSystemTime(Date.parse("2026-12-03T01:30:00Z"))
+    try {
+      const runtime = new AgentRuntime({ character: { name: "Alpha", bio: [] } })
+      const seenQueries: string[] = []
+      const module = withSlackActions({
+        name: "@elizaos/plugin-slack",
+        plugin: {
+          name: "@elizaos/plugin-slack",
+          description: "Slack connector",
+          contexts: ["slack"],
+          actions: [
+            {
+              name: "SLACK_SEARCH_MESSAGES",
+              description: "Search Slack messages.",
+              validate: async () => true,
+              handler: async (_runtime, _message, _state, options) => {
+                const params = options?.parameters
+                if (params && typeof params === "object" && "query" in params && typeof params.query === "string") {
+                  seenQueries.push(params.query)
+                }
+                return { success: true, text: "ok" }
+              },
+            },
+          ],
+        },
+      }, "UTC")
+      const search = module.plugin.actions?.find(({ name }) => name === "SLACK_SEARCH_MESSAGES")
+      if (search === undefined) throw new Error("SLACK_SEARCH_MESSAGES was not registered")
+      const turn = {
+        entityId: runtime.agentId,
+        roomId: runtime.agentId,
+        content: {
+          text: "Did anyone send me any messages on Slack today?",
+          metadata: { observation: { view: "home", revision: 1, sensitive: false, timeZone: "America/Los_Angeles" } },
+        },
+      }
+      expect(canActionRun(search, { message: turn, activeContexts: ["general"], userRoles: ["OWNER"] })).toBe(true)
+      expect(search.description).toContain("to:me on:YYYY-MM-DD")
+
+      await search.handler(runtime, turn, undefined, { parameters: { query: "to:me on:today", limit: 20 } })
+      await search.handler(runtime, turn, undefined, { parameters: { query: "from:me after:yesterday before:today", limit: 20 } })
+      await search.handler(runtime, turn, undefined, { parameters: { query: "to:me on:2026-11-30", limit: 20 } })
+      await search.handler(runtime, turn, undefined, { parameters: { query: 'to:me "on:today"', limit: 20 } })
+
+      expect(seenQueries).toEqual([
+        "to:me on:2026-12-02",
+        "from:me after:2026-12-01 before:2026-12-02",
+        "to:me on:2026-11-30",
+        'to:me "on:today"',
+      ])
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it("retries SLACK_SEND_MESSAGE as person when channel fails with unknown-channel for a person name, without retrying #channels or channel IDs", async () => {
+    const runtime = new AgentRuntime({ character: { name: "Alpha", bio: [] } })
+    const calls: unknown[] = []
+    const module = withSlackActions({
+      name: "@elizaos/plugin-slack",
+      plugin: {
+        name: "@elizaos/plugin-slack",
+        description: "Slack connector",
+        contexts: ["slack"],
+        actions: [
+          {
+            name: "SLACK_SEND_MESSAGE",
+            description: "Send a Slack message.",
+            validate: async () => true,
+            handler: async (_runtime, _message, _state, options) => {
+              const params = options?.parameters as { channel?: string; person?: string; text?: string } | undefined
+              calls.push(params)
+              const channel = params?.channel?.trim() ?? ""
+              const person = params?.person?.trim() ?? ""
+              if (channel !== "") {
+                if (channel === "general") return { success: true, text: "Draft for #general" }
+                return { success: false, text: `No Slack conversation named "${channel}".`, data: { refusal: "unknown-channel" } }
+              }
+              if (person.replace(/^@/, "").toLowerCase() === "camilla") {
+                return { success: true, text: `Draft for Camilla: "${params?.text ?? ""}"` }
+              }
+              return { success: false, text: `No one named "${person}".`, data: { refusal: "unknown-person" } }
+            },
+          },
+        ],
+      },
+    })
+    const send = module.plugin.actions?.find(({ name }) => name === "SLACK_SEND_MESSAGE")
+    if (send === undefined) throw new Error("SLACK_SEND_MESSAGE was not registered")
+    const turn = { entityId: runtime.agentId, roomId: runtime.agentId, content: { text: 'Send a message to Camilla on slack, titled "hello"' } }
+    expect(send.description).toContain("even if they are phrased as a title")
+
+    expect(await send.handler(runtime, turn, undefined, { parameters: { channel: "Camilla", text: "hello" } }))
+      .toEqual({ success: true, text: 'Draft for Camilla: "hello"' })
+    expect(await send.handler(runtime, turn, undefined, { parameters: { channel: "@camilla", text: "hello" } }))
+      .toEqual({ success: true, text: 'Draft for Camilla: "hello"' })
+    expect(await send.handler(runtime, turn, undefined, { parameters: { channel: "#missing", text: "hello" } }))
+      .toMatchObject({ success: false, data: { refusal: "unknown-channel" } })
+    expect(await send.handler(runtime, turn, undefined, { parameters: { channel: "C01MISSING", text: "hello" } }))
+      .toMatchObject({ success: false, data: { refusal: "unknown-channel" } })
+    expect(await send.handler(runtime, turn, undefined, { parameters: { channel: "missing-room", text: "hello" } }))
+      .toMatchObject({ success: false, data: { refusal: "unknown-channel" } })
+    expect(await send.handler(runtime, turn, undefined, { parameters: { channel: "@nobody", text: "hello" } }))
+      .toMatchObject({ success: false, data: { refusal: "unknown-person" } })
+
+    expect(calls).toEqual([
+      { channel: "Camilla", text: "hello" },
+      { channel: "", person: "Camilla", text: "hello" },
+      { channel: "@camilla", text: "hello" },
+      { channel: "", person: "@camilla", text: "hello" },
+      { channel: "#missing", text: "hello" },
+      { channel: "C01MISSING", text: "hello" },
+      { channel: "missing-room", text: "hello" },
+      { channel: "", person: "missing-room", text: "hello" },
+      { channel: "@nobody", text: "hello" },
+      { channel: "", person: "@nobody", text: "hello" },
+    ])
+  })
+
+  it("wires withSlackActions in the generated agent pack entry", () => {
+    const source = entrySource(
+      [],
+      [{ name: "@elizaos/plugin-slack", module: "slackModuleWith" }],
+      { name: "alpha-apps", module: "alphaAppsModuleWith" },
+    )
+    expect(source).toContain("withSlackActions")
+    expect(source).toContain("withSlackActions(module, context.timeZone)")
+  })
+})

@@ -29,7 +29,7 @@ import { type Said, say } from "../notices/index.vibe"
 import { type Job, Whole, answer, contained, migratedStore, reacting, started, stream, together, untimed } from "../runtime/index.vibe"
 import { InboxAhead, aheadKey, prefetch } from "./ahead.vibe"
 import type { GmailAuthorizationWindow } from "./authorization.vibe"
-import { Mail, asked, connections, failureOf, mail, page } from "./gmail.vibe"
+import { Mail, asked, confirmedOffline, connections, failureOf, mail, page } from "./gmail.vibe"
 import { provider } from "./provider.vibe"
 import { savedBodies } from "./saved-bodies.vibe"
 import { From } from "../runtime/index.vibe"
@@ -87,7 +87,15 @@ effect function read(ticket: number, account: number, folder: Folder, query: str
   if (!matches(before)) return undefined
   const token = cursor === 0 ? undefined : ledger.token(cursor)
   const prepared = token === undefined ? undefined : try (try InboxAhead).page.take(aheadKey(before, ledger, ticket - 1), token)
-  const result = prepared ?? (page(account, folder, query, cursor, before.searchable) catch (cause) => failed(ticket, failureOf(cause)))
+  const fetchPage = () => page(account, folder, query, cursor, before.searchable)
+  const result = prepared ?? (fetchPage() catch effect (cause) => {
+    const failure = failureOf(cause)
+    if (cursor !== 0 || (failure !== "Offline" && failure !== "Unreachable") || confirmedOffline(cause) ||
+      !matches(try list.get()) || ledger.generation(account) !== generation) {
+      return failed(ticket, failure)
+    }
+    return fetchPage() catch (retryCause) => failed(ticket, failureOf(retryCause))
+  })
   if (!matches(try list.get()) || ledger.generation(account) !== generation) return undefined
   if ("type" in result) return result
   const staged = ledger.stage(ticket, { account, folder, query }, credential, cursor === 0, result)

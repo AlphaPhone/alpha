@@ -346,6 +346,38 @@ describe("Phone on an Alpha image", () => {
     expect([world.telephony.placed, world.telephony.dialed]).toEqual([[], []]);
   });
 
+  it('Reads what the agent asked for past the first page and keeps an expired or denied read private (spec/app/phone/index.md, "The agent reads the newest calls of the window the owner asked about, and only missed ones when asked")', async () => {
+    const now = new Date(2026, 11, 2, 12).getTime();
+    const world = { ...image(), now };
+    const missed = { id: 10, type: "missed" as const, date: now - 60_000, number: "+14155550163", name: "Jamie Reed", seconds: 0 };
+    world.telephony.calls = [
+      ...Array.from({ length: 50 }, (_, at) => ({ ...missed, id: 20 + at, type: "outgoing" as const, date: now - 1_000 - at, seconds: 30 })),
+      { ...missed, id: 11, date: now - 57_000, number: "", name: "Withheld caller name" },
+      missed,
+      { ...missed, id: 9, date: now - 86_400_000, name: "Yesterday’s caller" },
+    ];
+    const alpha = await mountedImage(world);
+    const operation = { type: "calls_read_recent", missedOnly: true, window: "today" } as const;
+    const read = (current = () => Promise.resolve(true)) => alpha.runtime.runPromise(shareRecentCalls(operation, current));
+    expect(await read()).toMatchObject({ kind: "applied", result: { status: "read", truncated: false, calls: [
+      { direction: "missed", name: null, number: null },
+      { direction: "missed", name: "Jamie Reed", number: null },
+    ] } });
+
+    let current = true;
+    const expired = await read(() => {
+      const allowed = current;
+      current = false;
+      return Promise.resolve(allowed);
+    });
+    expect(expired).toMatchObject({ kind: "refused" });
+    expect(expired).not.toHaveProperty("result");
+
+    world.telephony.callLog = "denied";
+    expect(await read()).toMatchObject({ kind: "refused", result: { status: "denied" } });
+    expect(world.telephony.callLog).toBe("denied");
+  });
+
   it(`Does not dispatch an expired call approval (spec/app/contacts/agent.md, "Only the owner approves, only what is shown as it is now, and only when the phone has ruled out an emergency call")`, async () => {
     const world = image();
     const alpha = await mountedImage(world);

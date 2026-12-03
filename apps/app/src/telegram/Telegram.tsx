@@ -2,6 +2,7 @@
 import {
   AppHeader,
   AssistantMessageDraftCard,
+  AssistantPhotoPreview,
   Avatar,
   AuthStepFrame,
   Banner,
@@ -37,17 +38,32 @@ import {
   TabsTrigger,
   WalletQr,
   dateFormat,
+  focusRing,
 } from "@repo/ui";
-import { ConversationMachine, type ChatKind, type Person, type Status, type TelegramChat, type TelegramMessage } from "@elizaos/plugin-telegram-client";
+import { blobOf, decodeBase64 } from "@elizaos/plugin-files-client";
+import { ConversationMachine, telegramMediaMaxBytes, type ChatKind, type Person, type Status, type TelegramChat, type TelegramMessage, type TelegramMessageMedia } from "@elizaos/plugin-telegram-client";
 import type { ManagedRuntime } from "effect";
-import { Archive, Bell, BellOff, Check, ChevronDown, Ellipsis, Folder, LogOut, MessageSquare, SquarePen } from "lucide-react";
+import { Archive, Bell, BellOff, Check, ChevronDown, Ellipsis, FileText, Folder, Image, LogOut, MessageSquare, SquarePen } from "lucide-react";
 import { type ReactNode, memo, useCallback, useMemo, useState } from "react";
 import { telegramShowsChats } from "../../gen/app__telegram.ts";
+import { sized } from "../files/entries.vibe";
 import { backButton, messagingComposerClearance } from "../messaging/back.tsx";
 import { JumpToLatestButton, useChatScroll, useReplyJump } from "../messaging/timeline.tsx";
+import { saveBrowserCopy } from "../platform/index.vibe";
 import { useStore } from "../runtime/ui.tsx";
 import { launcherTop } from "../shell/ui.tsx";
-import { TelegramDesk, type TelegramPhotos, type TelegramShown, photoVersionOf } from "./desk.vibe";
+import {
+  TelegramDesk,
+  type TelegramMedia,
+  type TelegramMediaEntry,
+  type TelegramPhotos,
+  type TelegramShown,
+  isDownloadableMedia,
+  isInlineImageMedia,
+  mediaKey,
+  photoVersionOf,
+  telegramMediaLabel,
+} from "./desk.vibe";
 import {
   DEFAULT_TELEGRAM_COUNTRY,
   TELEGRAM_COUNTRIES,
@@ -118,9 +134,22 @@ function sameSender(previous: TelegramMessage | undefined, current: TelegramMess
   return previous.fromName === current.fromName;
 }
 
-function useDesk(runtime: TelegramRuntime): { desk: Desk; shown: TelegramShown; photos: TelegramPhotos } {
+function useDesk(runtime: TelegramRuntime): { desk: Desk; shown: TelegramShown; photos: TelegramPhotos; media: TelegramMedia } {
   const desk = useMemo(() => runtime.runSync(TelegramDesk), [runtime]);
-  return { desk, shown: useStore(desk.shown), photos: useStore(desk.photos) };
+  return { desk, shown: useStore(desk.shown), photos: useStore(desk.photos), media: useStore(desk.media) };
+}
+
+function messagePreview(message: TelegramMessage | undefined, fallback?: string): string | undefined {
+  return message?.text || (message?.media === undefined ? fallback : telegramMediaLabel(message.media));
+}
+
+function isTextDocument(mime: string): boolean {
+  return mime === "text/plain" || mime === "text/csv" || mime === "application/json";
+}
+
+function decodedTextOf(base64: string): string | undefined {
+  const bytes = decodeBase64(base64);
+  return bytes === undefined ? undefined : new TextDecoder().decode(bytes);
 }
 
 function photoSrc(photos: TelegramPhotos, chat: string, revision: string | undefined): string | undefined {
@@ -292,7 +321,7 @@ function AccountMenu({ owner, avatarSrc, onNewChat, onSignOut }: { owner: Person
   );
 }
 
-function Proposal({ runtime, shown }: { runtime: TelegramRuntime; shown: TelegramShown }) {
+function proposalContent(runtime: TelegramRuntime, shown: TelegramShown): ReactNode {
   const { proposal, decided } = shown;
   if (proposal !== undefined) {
     return (
@@ -310,6 +339,12 @@ function Proposal({ runtime, shown }: { runtime: TelegramRuntime; shown: Telegra
   if (decided === "NotDelivered") return <Banner variant="destructive">Not sent</Banner>;
   if (decided === "Unsure" || decided === "Stale") return <Banner variant="warn">Telegram didn’t confirm Alpha’s message. Check the chat before sending again.</Banner>;
   return null;
+}
+
+function Proposal({ runtime, shown, className }: { runtime: TelegramRuntime; shown: TelegramShown; className?: string }) {
+  const content = proposalContent(runtime, shown);
+  if (content === null) return null;
+  return className === undefined ? content : <div className={className}>{content}</div>;
 }
 
 function opening(chat: TelegramChat) {
@@ -427,7 +462,7 @@ function Chats({ runtime, desk, shown, photos, onBack, onSignOut }: { runtime: T
     kind: kinds[chat.kind],
     avatarSrc: photoSrc(photos, chat.chat, chat.photoVersion),
     time: chat.lastMessage ? timeOf(chat.lastMessage.date) : undefined,
-    preview: chat.lastMessage?.text || chatHandle(chat, selfUserId),
+    preview: messagePreview(chat.lastMessage, chatHandle(chat, selfUserId)),
     muted: chat.muteUntil * 1000 > now,
     pinned: chat.pinned,
     unreadCount: chat.unread,
@@ -490,7 +525,7 @@ function Chats({ runtime, desk, shown, photos, onBack, onSignOut }: { runtime: T
                   title={chatTitle(chat, message.chat, selfUserId, message.fromName)}
                   kind={kinds[opens.kind]}
                   avatarSrc={photoSrc(photos, message.chat, photoVersionOf(shown, message.chat))}
-                  preview={message.text}
+                  preview={messagePreview(message)}
                   time={timeOf(message.date)}
                   onSelect={desk.chatCan(opens) ? () => run(runtime, (d) => d.chat(opens)) : undefined}
                 />
@@ -532,16 +567,136 @@ function Chats({ runtime, desk, shown, photos, onBack, onSignOut }: { runtime: T
   );
 }
 
+function MessageMediaView({ media, entry, onRetry, onOpenPhoto, onOpenDocument }: {
+  media: TelegramMessageMedia;
+  entry: TelegramMediaEntry | undefined;
+  onRetry: () => void;
+  onOpenPhoto: (src: string, name: string) => void;
+  onOpenDocument: () => void;
+}) {
+  const label = telegramMediaLabel(media);
+  const sizeText = media.size === undefined ? undefined : sized(media.size);
+  const current = entry !== undefined && entry.id === media.id ? entry : undefined;
+  if (isInlineImageMedia(media)) {
+    if (current?.status === "ready") {
+      return (
+        <button
+          type="button"
+          aria-label={`Open ${label}`}
+          onClick={() => onOpenPhoto(current.src, label)}
+          className={cn(focusRing, "block overflow-hidden rounded-md bg-muted/40 text-left")}
+        >
+          <img src={current.src} alt={label} className="block max-h-72 max-w-full rounded-md object-contain" />
+        </button>
+      );
+    }
+    if (current?.status === "unavailable") {
+      return (
+        <button
+          type="button"
+          onClick={onRetry}
+          className={cn(focusRing, "flex items-center gap-2.5 rounded-md bg-muted/60 px-3 py-2 text-left text-xs text-muted-foreground")}
+        >
+          <Image aria-hidden className="size-4 shrink-0" />
+          <span>{label} unavailable - Tap to retry</span>
+        </button>
+      );
+    }
+    return (
+      <div className="flex items-center gap-2.5 rounded-md bg-muted/60 px-3 py-2.5 text-xs text-muted-foreground">
+        <Spinner size="sm" label={`Loading ${label}`} />
+        <span className="truncate">{[label, sizeText].filter(Boolean).join(" / ")}</span>
+      </div>
+    );
+  }
+  const downloadable = isDownloadableMedia(media);
+  const detail = !downloadable
+    ? (media.size !== undefined && media.size > telegramMediaMaxBytes ? "Over 4 MB" : "Unsupported type")
+    : current?.status === "loading" ? "Loading..." : current?.status === "unavailable" ? "Unavailable - Tap to retry" : "Tap to open";
+  const subtitle = [sizeText, detail].filter(Boolean).join(" / ");
+  const icon = media.kind === "photo" ? <Image aria-hidden className="size-4 shrink-0 text-primary" /> : <FileText aria-hidden className="size-4 shrink-0 text-primary" />;
+  const tile = (
+    <>
+      <span className="flex size-8 shrink-0 items-center justify-center rounded-sm bg-background">{icon}</span>
+      <span className="flex min-w-0 flex-col">
+        <span className="truncate text-sm font-medium text-foreground">{label}</span>
+        <span className="truncate text-xs text-muted-foreground">{subtitle}</span>
+      </span>
+    </>
+  );
+  if (!downloadable) {
+    return <div data-telegram-media-unsupported="" className="flex max-w-full min-w-0 items-center gap-2.5 rounded-md bg-muted/60 px-2.5 py-2">{tile}</div>;
+  }
+  return (
+    <button
+      type="button"
+      onClick={onOpenDocument}
+      className={cn(focusRing, "flex max-w-full min-w-0 items-center gap-2.5 rounded-md bg-muted/60 px-2.5 py-2 text-left transition-colors duration-fast ease-standard hover:bg-accent")}
+    >
+      {tile}
+    </button>
+  );
+}
+
+function DocumentSheet({ runtime, target, entry, onRetry, onClose }: {
+  runtime: TelegramRuntime;
+  target: { readonly chat: string; readonly messageId: number; readonly media: TelegramMessageMedia } | undefined;
+  entry: TelegramMediaEntry | undefined;
+  onRetry: () => void;
+  onClose: () => void;
+}) {
+  const [saved, setSaved] = useState<"idle" | "saved" | "failed">("idle");
+  const media = target?.media;
+  const label = media === undefined ? "File" : telegramMediaLabel(media);
+  const current = media !== undefined && entry !== undefined && entry.id === media.id ? entry : undefined;
+  const ready = current?.status === "ready" ? current : undefined;
+  const previewText = useMemo(() => (ready !== undefined && isTextDocument(ready.mime) ? decodedTextOf(ready.base64) : undefined), [ready]);
+  const saveFile = () => {
+    const bytes = ready === undefined ? undefined : decodeBase64(ready.base64);
+    if (ready === undefined || bytes === undefined) { setSaved("failed"); return; }
+    void runtime.runPromise(saveBrowserCopy(ready.name ?? label, blobOf([bytes], ready.mime))).then((ok) => setSaved(ok ? "saved" : "failed"));
+  };
+  return (
+    <Sheet open={target !== undefined} onOpenChange={(open) => { if (!open) { setSaved("idle"); onClose(); } }}>
+      <SheetContent
+        title={label}
+        closeLabel="Close file"
+        actions={ready === undefined ? undefined : <Button variant="primary" onClick={saveFile}>Save copy</Button>}
+      >
+        {media === undefined ? null : (
+          <div className="flex flex-col gap-3">
+            <p className="text-xs text-muted-foreground">{[media.mime, media.size === undefined ? undefined : sized(media.size)].filter(Boolean).join(" / ")}</p>
+            {saved === "saved" ? <Banner variant="info">Saved copy to downloads.</Banner> : null}
+            {saved === "failed" ? <Banner variant="warn">Could not start file download on this device.</Banner> : null}
+            {current === undefined || current.status === "loading" ? (
+              <div className="flex justify-center py-6"><Spinner label={`Loading ${label}`} /></div>
+            ) : current.status === "unavailable" ? (
+              <Banner variant="warn" action={<Button size="sm" variant="outline" onClick={onRetry}>Retry</Button>}>Could not load this file.</Banner>
+            ) : previewText !== undefined ? (
+              <pre className="max-h-[60dvh] overflow-auto rounded-md bg-secondary p-3 font-mono text-xs whitespace-pre-wrap [overflow-wrap:anywhere]">{previewText}</pre>
+            ) : (
+              <p className="text-sm text-muted-foreground">Ready to save or open with your device viewer.</p>
+            )}
+          </div>
+        )}
+      </SheetContent>
+    </Sheet>
+  );
+}
+
 /** A chat's messages, as the conversation's `state` allows acting on them; typing in the composer draws none of it again. */
-const Timeline = memo(function Timeline({ runtime, desk, state, messages, title, highlightedId, onEdit, onJump }: {
-  runtime: TelegramRuntime; desk: Desk; state: ChatState; messages: readonly TelegramMessage[]; title: string; highlightedId: number | undefined;
+const Timeline = memo(function Timeline({ runtime, desk, state, messages, media, title, highlightedId, onEdit, onJump, onOpenPhoto, onOpenDocument }: {
+  runtime: TelegramRuntime; desk: Desk; state: ChatState; messages: readonly TelegramMessage[]; media: TelegramMedia; title: string; highlightedId: number | undefined;
   onEdit: (id: number) => void;
   onJump: (id: number, sender: string) => void;
+  onOpenPhoto: (src: string, name: string) => void;
+  onOpenDocument: (message: TelegramMessage) => void;
 }) {
   const byId = new Map(messages.map((message) => [message.id, message]));
   const sender = (one: TelegramMessage) => one.out ? "You" : one.fromName ?? title;
   const rows = messages.map((message, index): ChatTimelineMessage => {
     const quoted = message.replyTo === undefined ? undefined : byId.get(message.replyTo);
+    const attachment = message.media;
     return {
       id: message.id,
       sender: sender(message),
@@ -549,15 +704,24 @@ const Timeline = memo(function Timeline({ runtime, desk, state, messages, title,
       own: message.out,
       time: timeOf(message.date),
       body: message.text,
+      media: attachment === undefined ? undefined : (
+        <MessageMediaView
+          media={attachment}
+          entry={media.get(mediaKey(state.chat, message.id))}
+          onRetry={() => run(runtime, (d) => d.readMedia(state.chat, message.id, attachment.id))}
+          onOpenPhoto={onOpenPhoto}
+          onOpenDocument={() => onOpenDocument(message)}
+        />
+      ),
       edited: message.editDate !== undefined,
       quoteSender: quoted === undefined ? undefined : sender(quoted),
-      quoteExcerpt: quoted?.text,
+      quoteExcerpt: messagePreview(quoted),
       quoteId: quoted?.id,
       highlighted: highlightedId === message.id,
       reactions: message.reactions.map((reaction) => ({ emoji: reaction.emoji, count: reaction.count, reacted: reaction.chosen })),
       canReply: ConversationMachine.enabled(state, { type: "setReply", msg: message.id }),
       canReact: ConversationMachine.enabled(state, { type: "react", msg: message.id, emoji: QUICK_REACTION }),
-      canEdit: message.out && ConversationMachine.enabled(state, { type: "edit", msg: message.id, text: message.text }),
+      canEdit: message.out && message.text !== "" && ConversationMachine.enabled(state, { type: "edit", msg: message.id, text: message.text }),
       canRemove: ConversationMachine.enabled(state, { type: "askDelete", msg: message.id }),
     };
   });
@@ -583,9 +747,11 @@ const Timeline = memo(function Timeline({ runtime, desk, state, messages, title,
   );
 });
 
-function Chat({ runtime, desk, shown, photos }: { runtime: TelegramRuntime; desk: Desk; shown: TelegramShown; photos: TelegramPhotos }) {
+function Chat({ runtime, desk, shown, photos, media }: { runtime: TelegramRuntime; desk: Desk; shown: TelegramShown; photos: TelegramPhotos; media: TelegramMedia }) {
   const [draft, setDraft] = useState("");
   const [editing, setEditing] = useState<{ readonly id: number; readonly text: string } | undefined>(undefined);
+  const [photoPreview, setPhotoPreview] = useState<{ readonly src: string; readonly name: string } | undefined>(undefined);
+  const [openedDocument, setOpenedDocument] = useState<{ readonly chat: string; readonly messageId: number; readonly media: TelegramMessageMedia } | undefined>(undefined);
   const { conversation, list } = shown;
   const { state } = conversation;
   const row = list.chats.find((one) => one.chat === state.chat) ?? shown.found?.chats.find((one) => one.chat === state.chat);
@@ -602,6 +768,12 @@ function Chat({ runtime, desk, shown, photos }: { runtime: TelegramRuntime; desk
     setEditing({ id, text });
     setDraft(text);
   }, [messages]);
+  const openPhoto = useCallback((src: string, name: string) => setPhotoPreview({ src, name }), []);
+  const openDocument = useCallback((message: TelegramMessage) => {
+    if (message.media === undefined) return;
+    setOpenedDocument({ chat: state.chat, messageId: message.id, media: message.media });
+    run(runtime, (d) => d.readMedia(state.chat, message.id, message.media!.id));
+  }, [runtime, state.chat]);
   const { highlightedId, announcement, jumpTo, bindJumpScroller } = useReplyJump(runtime, state.chat);
   const { awayFromBottom, bindScroll, jumpToBottom, handleJumpBlur } = useChatScroll(runtime, state.chat);
   const bindScroller = useCallback((element: HTMLDivElement | null) => {
@@ -644,6 +816,11 @@ function Chat({ runtime, desk, shown, photos }: { runtime: TelegramRuntime; desk
           </Menu>
         ) : null}
       </AppHeader>
+      <Proposal
+        runtime={runtime}
+        shown={shown}
+        className="mx-auto max-h-[45%] w-full max-w-(--breakpoint-md) shrink-0 overflow-y-auto px-3 pt-2"
+      />
       <div
         key={state.chat}
         ref={bindScroller}
@@ -665,7 +842,19 @@ function Chat({ runtime, desk, shown, photos }: { runtime: TelegramRuntime; desk
           {!ConversationMachine.composable(state) ? <Banner variant="warn">Read-only channel</Banner> : null}
           {told?.outcome === "not-delivered" ? <Banner variant="destructive">Not sent</Banner> : null}
           {told?.outcome === "unknown" ? <Banner variant="warn">Telegram didn’t confirm. Check the chat before trying again.</Banner> : null}
-          <Timeline runtime={runtime} desk={desk} state={state} messages={messages} title={title} highlightedId={highlightedId} onEdit={startEdit} onJump={jumpTo} />
+          <Timeline
+            runtime={runtime}
+            desk={desk}
+            state={state}
+            messages={messages}
+            media={media}
+            title={title}
+            highlightedId={highlightedId}
+            onEdit={startEdit}
+            onJump={jumpTo}
+            onOpenPhoto={openPhoto}
+            onOpenDocument={openDocument}
+          />
           <div data-alpha-scroll-sentinel="" aria-hidden className="h-0 w-0 shrink-0" />
         </div>
         {messages.length > 0 ? <JumpToLatestButton onClick={jumpToBottom} onBlur={handleJumpBlur} /> : null}
@@ -680,7 +869,7 @@ function Chat({ runtime, desk, shown, photos }: { runtime: TelegramRuntime; desk
           label={editing ? "Edit message" : "Message"}
           context={editing
             ? { kind: "edit", excerpt: editing.text }
-            : replying ? { kind: "reply", sender: replying.out ? "You" : replying.fromName ?? title, excerpt: replying.text } : undefined}
+            : replying ? { kind: "reply", sender: replying.out ? "You" : replying.fromName ?? title, excerpt: messagePreview(replying, "") ?? "" } : undefined}
           onCancelContext={editing
             ? () => { setEditing(undefined); setDraft(""); }
             : desk.chatCan({ type: "clearReply" }) ? () => run(runtime, (d) => d.chat({ type: "clearReply" })) : undefined}
@@ -693,6 +882,21 @@ function Chat({ runtime, desk, shown, photos }: { runtime: TelegramRuntime; desk
           } : undefined}
         />
       ) : null}
+      <AssistantPhotoPreview
+        open={photoPreview !== undefined}
+        onOpenChange={(open) => { if (!open) setPhotoPreview(undefined); }}
+        src={photoPreview?.src ?? ""}
+        name={photoPreview?.name ?? "Photo"}
+      />
+      <DocumentSheet
+        runtime={runtime}
+        target={openedDocument}
+        entry={openedDocument === undefined ? undefined : media.get(mediaKey(openedDocument.chat, openedDocument.messageId))}
+        onRetry={() => {
+          if (openedDocument !== undefined) run(runtime, (d) => d.readMedia(openedDocument.chat, openedDocument.messageId, openedDocument.media.id));
+        }}
+        onClose={() => setOpenedDocument(undefined)}
+      />
       <ConfirmDialog
         open={state.deleteReview.showing}
         title="Delete message?"
@@ -710,13 +914,13 @@ function Chat({ runtime, desk, shown, photos }: { runtime: TelegramRuntime; desk
  * and conversation machines. Each control is offered only when those machines allow its event.
  */
 export function TelegramScreen({ runtime, onBack }: TelegramScreenProps) {
-  const { desk, shown, photos } = useDesk(runtime);
+  const { desk, shown, photos, media } = useDesk(runtime);
   const [leaving, setLeaving] = useState(false);
   if (shown.status === undefined || !telegramShowsChats(shown.status.auth.stage)) return <SignIn runtime={runtime} shown={shown} onBack={onBack} />;
   return (
     <>
       {shown.conversation.state.chat !== ""
-        ? <Chat key={shown.conversation.state.chat} runtime={runtime} desk={desk} shown={shown} photos={photos} />
+        ? <Chat key={shown.conversation.state.chat} runtime={runtime} desk={desk} shown={shown} photos={photos} media={media} />
         : <Chats runtime={runtime} desk={desk} shown={shown} photos={photos} onBack={onBack} onSignOut={() => setLeaving(true)} />}
       <ConfirmDialog
         open={leaving}

@@ -13,7 +13,7 @@ import { Machine as Shell, showing } from "../../gen/app__shell.effect.vibe"
 import { childrenOf, filterTimeOf, kindOf, parentPath } from "./entries.vibe"
 import { Handles, type Spot } from "./handles.vibe"
 import { From } from "../runtime/index.vibe"
-import type { Sender } from "vibestack/machine"
+import type { Sender } from "../../gen/_machine.ts"
 
 /** What Files told the agent of one of its requests: whether it was done, and the files it found or opened. */
 export interface Told {

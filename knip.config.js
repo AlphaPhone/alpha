@@ -3,14 +3,18 @@
 //   ignore vibestack/examples/**            standalone projects with their own install, outside the workspace
 //   ignore **/test/fixtures/**              inputs the tools' tests read as text, never imported
 //   ignoreIssues server.vibe exports        AGENTS is used in its own file, in a body ignoreExportsUsedInFile cannot see
+//   ignoreIssues screen-control.vibe exports  viewNamed is used in its own file, in a body ignoreExportsUsedInFile cannot see
 //   ignoreIssues senders.auth.vibe exports  From.* namespace members are read inside .vibe bodies that vibelang/knip strips
 //   ignoreIssues filesClient.ts exports     loadFilesClient() namespace members are read inside .vibe bodies that vibelang/knip strips
-//   studio vibestack                        imported as vibestack/machine by vibestack/studio/gen/*.effect.vibe, outside studio's project globs
-//   root lemmascript                        run as an executable by vibestack/prove.ts
+//   cli adb                                 the system's own, run by packages/cli/src/commands/qa/device-adb.ts
 //   eliza-harness openssl                   the system's own, run by packages/eliza-harness/src/services.ts for the local cloud's certificate
+//   eliza-harness entry src/qa.ts           spawned as a standalone service by packages/cli/src/commands/qa/services.ts
 //   root @vitest/browser                    loaded by Vitest's browser mode, beside @vitest/browser-playwright
 //   root @repo/design-system                read as files by vibestack/design/test/design.test.ts
 //   apps adb, openssl                       the system's own, run by apps/app/scripts/release.ts and its tests for pilot updates, readback and key custody
+//   apps/app findmnt                        the system's own, run by apps/app/scripts/release.ts for a directory's mount options
+//   apps/app project scripts/release.ts, scripts/pixel-archive.ts  the release script and the archive check it imports, the one user of yauzl
+//   apps/app entry test/eliza/qa.run.tsx    run by packages/cli/src/commands/qa/run.ts via vitest --config test/eliza/qa.config.ts
 //   apps @capacitor/android                 native Android Gradle/Capacitor sync dependency
 //   apps tesseract.js, tesseract.js-core, @tesseract.js-data/eng  native/OCR runtime dependencies
 //   tailwindcss (ui, design-system, studio, apps)  resolved by @tailwindcss/vite and the lint plugin from CSS
@@ -18,6 +22,8 @@
 //   design-system eslint, eslint-plugin-better-tailwindcss, typescript-eslint  loaded by name in vibestack/design/test/design.test.ts
 //   cloud wrangler                          run as an executable by apps/cloud/src/operator.vibe
 //   entry vibestack/remote/box.ts           copied to a remote box and run there by vibestack/remote/client.ts
+//   entry vibestack/machine.ts              copied into each gen/ as _machine.ts by vibestack/units.ts
+//   entry vibestack/{lsc,conform}-worker.ts  started as worker scripts by vibestack/action.ts and vibestack/conform.ts
 //   root alchemy, boat, systemd-run         run as executables by vibestack/doctor.ts and vibestack/remote/
 import vibelang from "vibelang/knip"
 
@@ -39,6 +45,7 @@ export default {
   "ignoreExportsUsedInFile": true,
   "ignoreIssues": {
     "vibestack/studio/src/server.vibe": ["exports"],
+    "apps/app/src/assistant/screen-control.vibe": ["exports"],
     "apps/app/src/runtime/senders.auth.vibe": ["exports"],
     "apps/app/src/files/filesClient.ts": ["exports"]
   },
@@ -51,6 +58,8 @@ export default {
         "vibestack/alchemy.ts",
         "vibestack/vite.ts",
         "vibestack/machine.ts",
+        "vibestack/lsc-worker.ts",
+        "vibestack/conform-worker.ts",
         "vibestack/remote/box.ts",
         "vibestack/*/test/*.test.ts",
         "vibestack/testing/test/fixture/*/src/*.{schema,contract}.{ts,vibe}"
@@ -66,7 +75,6 @@ export default {
         "xz"
       ],
       "ignoreDependencies": [
-        "lemmascript",
         "@vitest/browser",
         "@repo/design-system"
       ]
@@ -170,8 +178,7 @@ export default {
         "scripts/*.mjs"
       ],
       "ignoreDependencies": [
-        "tailwindcss",
-        "vibestack"
+        "tailwindcss"
       ]
     },
     "apps/*": app,

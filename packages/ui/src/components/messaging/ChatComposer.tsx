@@ -130,7 +130,7 @@ export function ChatComposer({
   return (
     <div className={cn("flex flex-col gap-2 border-t border-border bg-background px-3 py-2", className)} {...props}>
       {stagedDraft ? (
-        <div role="region" aria-label="Alpha draft review" className="flex flex-col gap-2 rounded-tile border border-dashed border-primary bg-card p-3 text-card-foreground">
+        <div role="region" aria-label="Alpha draft review" data-screen-withheld="" className="flex flex-col gap-2 rounded-tile border border-dashed border-primary bg-card p-3 text-card-foreground">
           <div className="flex items-center gap-1.5 text-xs font-semibold text-primary">
             <Mark aria-hidden className="size-4 shrink-0" />
             <span>Alpha&apos;s draft · not sent</span>
@@ -232,7 +232,7 @@ export function ChatComposer({
           className="max-h-40 min-w-0 flex-1 rounded-tile border-0 bg-secondary px-3.5 py-2.5"
         />
         {written || sending ? (
-          <Button size="icon" aria-label={sendLabel} loading={sending} disabled={disabled || !onSend} onClick={onSend}>
+          <Button size="icon" aria-label={sendLabel} data-screen-withheld="" loading={sending} disabled={disabled || !onSend} onClick={onSend}>
             <ArrowUp aria-hidden />
           </Button>
         ) : onTalk ? (
@@ -240,7 +240,7 @@ export function ChatComposer({
             <Mic aria-hidden />
           </Button>
         ) : (
-          <Button size="icon" aria-label={sendLabel} disabled>
+          <Button size="icon" aria-label={sendLabel} data-screen-withheld="" disabled>
             <ArrowUp aria-hidden />
           </Button>
         )}

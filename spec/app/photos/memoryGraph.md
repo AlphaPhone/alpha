@@ -154,7 +154,9 @@ pure def alwaysCountsNonNegative(s: PhotoGraph): bool =
   s.indexed >= 0 and s.places >= 0 and s.deadlines >= 0
 
 pure def alwaysAnswerBelongsToCurrentQuestion(s: PhotoGraph): bool =
-  s.answered implies (s.available and not(s.asking) and s.askTicket > 0)
+  s.askTicket >= 0
+    and ((s.asking or s.answered) implies (s.available and s.askTicket > 0))
+    and not(s.asking and s.answered)
 
 pure def alwaysBusyOnlyWhenAvailable(s: PhotoGraph): bool =
   (s.scanning or s.asking) implies s.available

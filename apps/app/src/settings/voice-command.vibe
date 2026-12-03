@@ -1,0 +1,35 @@
+// spec/app/account/provider.md, "Story: Choose Cloud or my key"; spec/app/voice/index.md, "Story: Hold a spoken conversation"
+import * as Session from "../../gen/app__account__session.effect.vibe"
+import { AccountShelf } from "../account/bridge.vibe"
+import type { VoiceMode } from "../platform/index.vibe"
+
+export interface VoiceModeReceipt {
+  readonly text: string
+  readonly changed: boolean
+}
+
+/** Recognize the owner's whole request to select local or Alpha Cloud voice. */
+export function voiceModeCommand(text: string): VoiceMode | undefined {
+  if (text.length > 500 || /[\r\n\u2028\u2029]/u.test(text)) return undefined
+  const words = text.trim().toLowerCase().replace(/\s+/gu, " ")
+    .replace(/^(?:please |(?:can|could|would) you (?:please )?)/u, "").replace(/[.!?]+$/u, "")
+  const mode = /^(?:change|set|switch) (?:my |the )?(?:ai )?voice to (?:use )?(local|cloud)(?: voice)?$/u.exec(words)?.[1]
+    ?? /^(?:switch to|use) (local|cloud) voice$/u.exec(words)?.[1]
+  return mode === "local" || mode === "cloud" ? mode : undefined
+}
+
+/** Change the same independent voice preference as the Account AI controls. */
+export effect function executeVoiceModeCommand<R>(mode: VoiceMode, current: boolean!!R): VoiceModeReceipt!!R {
+  const services = try Effect.context<never>()
+  const account = Context.getOption(services, AccountShelf)
+  if (Option.isNone(account)) return { text: "Alpha couldn't access your voice settings.", changed: false }
+  if (!(try current)) return { text: "The request changed before Alpha could finish.", changed: false }
+  const changed = account.value.snapshot().voiceMode !== mode
+  if (!(try account.value.setVoiceMode(mode))) return { text: "Alpha couldn't save your voice setting.", changed: false }
+  if (mode === "local") return { text: "Local voice is selected.", changed }
+  const session = Context.getOption(services, Session.Machine)
+  const state = Option.isSome(session) ? try session.value.get() : undefined
+  const text = state?.known === true && state.account === 0 && state.work === "Resting" && state.store.status !== "Loading"
+    ? "Cloud voice is selected. Sign in to Alpha to use it." : "Cloud voice is selected."
+  return { text, changed }
+}

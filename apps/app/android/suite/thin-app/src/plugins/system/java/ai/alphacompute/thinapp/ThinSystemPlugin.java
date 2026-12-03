@@ -1,5 +1,6 @@
 package ai.alphacompute.thinapp;
 
+import ai.alphacompute.ipc.SystemAudioControls;
 import ai.eliza.plugins.system.SystemPlugin;
 import ai.eliza.plugins.system.clock.ClockHandoff;
 import android.Manifest;
@@ -10,10 +11,27 @@ import com.getcapacitor.PluginMethod;
 import com.getcapacitor.annotation.CapacitorPlugin;
 import com.getcapacitor.annotation.Permission;
 import java.util.ArrayList;
+import org.json.JSONException;
 
-/** Thin standalone {@code ElizaSystem} plugin adding Alpha's {@code openClock} alarm handoff. */
+/** Thin standalone {@code ElizaSystem} with Alpha's audio controls and clock handoff. */
 @CapacitorPlugin(name = "ElizaSystem", permissions = @Permission(alias = "camera", strings = { Manifest.permission.CAMERA }))
 public final class ThinSystemPlugin extends SystemPlugin {
+    @PluginMethod public void setStreamLevel(PluginCall call) {
+        try {
+            call.resolve(JSObject.fromJSONObject(SystemAudioControls.setVolume(getContext(), call.getData())));
+        } catch (JSONException | RuntimeException failure) {
+            call.reject("Android could not confirm the volume setting", "UNAVAILABLE");
+        }
+    }
+
+    @PluginMethod public void setStreamMuted(PluginCall call) {
+        try {
+            call.resolve(JSObject.fromJSONObject(SystemAudioControls.setStreamMuted(getContext(), call.getData())));
+        } catch (JSONException | RuntimeException failure) {
+            call.reject("Android could not confirm the mute setting", "UNAVAILABLE");
+        }
+    }
+
     @PluginMethod public void openClock(PluginCall call) {
         String action = call.getString("action", "");
         JSArray days = call.getArray("days");

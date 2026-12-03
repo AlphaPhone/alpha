@@ -72,6 +72,12 @@ export function plugins(world: Scene, services: { readonly agent: Answering; rea
     AlphaBrowser: alphaBrowser(world.browser),
     AlphaInboxAttachments: alphaInboxAttachments(world.inbox),
     ...(world.inbox.notices ? { AlphaInboxNotices: alphaInboxNotices(world.inbox.notices) } : {}),
+    ...(world.launcher.standalone ? { AlphaClockAlerts: () => ({
+      reconcile: () => ({ notificationsEnabled: false, exact: true }),
+      checkPermissions: () => ({ notifications: "prompt" }),
+      pendingTap: () => ({}),
+      consumeTap: () => {},
+    }) } : {}),
     AlphaNotes: alphaNotes(world.notes, () => world.telephony.live.length > 0),
     ...(world.workflows.nativeDigests === undefined ? {} : { AlphaHostedDigestDelivery: alphaHostedDigests(world.workflows.nativeDigests) }),
   };
@@ -91,5 +97,9 @@ function windows(scene: Scene["launcher"], emit: (event: string, data: unknown) 
     showFront: ({ view }: { view?: string }) => { scene.fronts.push(view); take(view); return Promise.resolve(); },
     frontDrawn: ({ ticket: drawn }: { ticket: number }) => { scene.drawn.push(drawn); return Promise.resolve(); },
     currentFront: () => Promise.resolve(front === undefined ? { ticket } : { view: front, ticket }),
+    launchSiblingApp: ({ targetPackage }: { targetPackage: string }) => {
+      if (scene.standalone) scene.siblings.push(targetPackage);
+      return Promise.resolve({ launched: scene.standalone });
+    },
   };
 }

@@ -626,8 +626,10 @@ pure def sometimesASaveIsCancelledAndOfferedAgain(s: MessageView): bool =
 
 ### Ask Alpha is handed the message on screen, once it has loaded, named by its account, number and history revision
 
-The shell raises Ask Alpha with it. The assistant area reviews with the
-owner exactly what of it goes to Alpha, sends the revalidated email in
+The shell raises Ask Alpha with it. Asking “Can you summarize this email?”
+in Ask Alpha over Inbox offers the same review of the selected message.
+The assistant area reviews with the owner exactly what of it goes to Alpha,
+sends the revalidated email in
 structured turn context (`metadata.reviewedEmail`) rather than concatenating
 it into the owner's typed request text, and refuses one too long to send in
 full or one that changed since.

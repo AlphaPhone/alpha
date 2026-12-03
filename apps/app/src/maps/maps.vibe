@@ -6,7 +6,7 @@ import { pressMs, readable, shown, typingMs } from "../../gen/app__maps.effect.v
 import type { Change, Effect as Out, Event as Ev, HandOff, Maps as State } from "../../gen/app__maps.effect.vibe"
 import * as Credits from "../../gen/app__maps__credits.effect.vibe"
 import type { Effect as CreditsOut, Event as CreditsEv } from "../../gen/app__maps__credits.effect.vibe"
-import { findTimeoutMs, holding, networkGraceMs, retryMs } from "../../gen/app__maps__connection.effect.vibe"
+import { findTimeoutMs, holding, networkGraceMs, retryMs, tileRetryInMs } from "../../gen/app__maps__connection.effect.vibe"
 import type { Wait } from "../../gen/app__maps__connection.effect.vibe"
 import { bandOf, judged, maxFixAgeMs, maxFixAheadMs } from "../../gen/app__maps__navigation.effect.vibe"
 import type { Offer, Origin, Travel } from "../../gen/app__maps__navigation.effect.vibe"
@@ -15,8 +15,8 @@ import type { Grant as Allowed } from "../../gen/kit__permission.effect.vibe"
 import { Machine as Shell, showing } from "../../gen/app__shell.effect.vibe"
 import { type CloudClient, Cloud, Device, type LocationGrant as Grant, Location, Navigation, NetworkLocation, type Sighting } from "../platform/index.vibe"
 import { type Job, Time, answer, due, following, reacting, run, started, stream, together, untimed } from "../runtime/index.vibe"
-import { Atlas, type AtlasStore, type Coverage, type Spot, type View, type Way, atlasLayer, withoutDetails } from "./atlas.vibe"
-import { type Point, coordinateOf, measured, meters, normalizeLng, pointOf } from "./geometry.ts"
+import { Atlas, type AtlasStore, type Coverage, type Spot, type TileAnswer, type View, type Way, atlasLayer, withoutDetails } from "./atlas.vibe"
+import { type Point, coordinateOf, measured, meters, normalizeLng, openingOf, pointOf, tileUnder } from "./geometry.ts"
 import { dropHandedQuery, handedQuery, offerHandedQuery, watchHandoff } from "./handoff.ts"
 
 type CloudPlace = Awaited<ReturnType<CloudClient["mapsPlacesSearch"]>>["places"][number]
@@ -88,16 +88,25 @@ effect function held(failure: unknown, account: number): void!!(Time | Screen.Ma
   try ignore((try Screen.Machine).send({ type: "cloudWaits", wait: named.wait, seconds: named.seconds, now: untimed, account }))
 }
 
-/** A call of eliza's cloud client for Maps under `signal`, refused while a wait Cloud named still holds. */
-effect function askedUnder<A>(call: (client: CloudClient, signal: AbortSignal) => Promise<A>, signal?: AbortSignal): A!Unanswered!(Cloud | Time | Screen.Machine) {
+// spec/app/maps/connection.md, "A wait Cloud names holds every Maps request back until it ends: a rate limit for at most a day, a spent allowance for at most 400 days, and any other wait one minute"
+/** A tile's refusal holds Maps only when it says the allowance is spent: any other wait fails that tile alone. */
+effect function tileHeld(failure: unknown, account: number): void!!(Time | Screen.Machine) {
+  if (failure instanceof CloudError && failure.failure.tag === "CloudAllowanceExhausted") try held(failure, account)
+}
+
+/** Whether a tile's refusal says the account cannot pay for tiles, so the cloud map is not drawn. */
+function unpaid(failure: unknown): boolean {
+  return failure instanceof CloudError && (failure.failure.tag === "CloudInsufficientCredits" || failure.failure.tag === "CloudAllowanceExhausted")
+}
+
+/** A call of eliza's cloud client for Maps, refused while a wait Cloud named still holds, and holding Maps on any wait its refusal names. */
+effect function asked<A>(call: (client: CloudClient, signal: AbortSignal) => Promise<A>): A!Unanswered!(Cloud | Time | Screen.Machine) {
   const { link } = try (try Screen.Machine).get()
   if (holding(link)) throw new Unanswered({ cause: "Cloud asked Alpha to wait" })
   const { client } = try Cloud
-  const sent: A!Unanswered = tryPromise({ try: (own) => call(client, signal ?? own), catch: (cause) => new Unanswered({ cause }) })
+  const sent: A!Unanswered = tryPromise({ try: (own) => call(client, own), catch: (cause) => new Unanswered({ cause }) })
   return try Effect.tapError(sent, (failure) => held(failure.cause, link.account))
 }
-
-const asked = <A>(call: (client: CloudClient, signal: AbortSignal) => Promise<A>) => askedUnder(call)
 
 function offerOf(coverage: Coverage): Offer {
   if (!coverage.available) return noOffer
@@ -120,14 +129,20 @@ effect function covered(ticket: number): Ev!!(Cloud | Time | Screen.Machine | At
   const store = try Atlas
   const { link } = try (try Screen.Machine).get()
   return effect {
-    const found = try tryPromise({ try: (signal) => client.mapsCapabilities({ signal }), catch: (cause) => new Unanswered({ cause }) })
+    const found = store.takeCoverageAhead(try (try Time).now(), link.account) ?? try tryPromise({ try: (signal) => client.mapsCapabilities({ signal }), catch: (cause) => new Unanswered({ cause }) })
     store.covered(ticket, found)
     if (!found.available) return { type: "answerCoverage", ticket, ok: true, covered: false, google: false, offer: noOffer }
     if (found.capabilities.map && found.tiles !== undefined) {
-      const z = Math.max(0, found.tiles.minZoom)
-      const probe: Awaited<ReturnType<CloudClient["mapsTile"]>>!Unanswered = tryPromise({ try: (signal) => client.mapsTile({ z, x: 0, y: 0 }, { signal }), catch: (cause) => new Unanswered({ cause }) })
-      const tile = try Effect.tapError(probe, (failure) => held(failure.cause, link.account))
-      store.putTile(`${z}/0/0`, tile.bytes)
+      const first = tileUnder(openingOf(store.snapshot().view, "raster"), found.tiles)
+      const probe = effect {
+        const answer = try tryPromise({ try: (signal) => client.mapsTile(first, { signal }), catch: (cause) => new Unanswered({ cause }) })
+        return { ok: true as const, bytes: answer.bytes, maxAge: answer.maxAgeSeconds }
+      } catch (failed) => ({ ok: false as const, cause: failed.cause })
+      if (probe.ok) store.putTile(`${first.z}/${first.x}/${first.y}`, probe.bytes, probe.maxAge, try (try Time).now())
+      else {
+        try tileHeld(probe.cause, link.account)
+        if (unpaid(probe.cause)) throw new Unanswered({ cause: probe.cause })
+      }
     }
     return { type: "answerCoverage", ticket, ok: true, covered: found.capabilities.map, google: isGoogle(found), offer: offerOf(found) }
   } catch () => ({ type: "answerCoverage", ticket, ok: false, covered: false, google: false, offer: noOffer })
@@ -228,7 +243,7 @@ effect function planned(ticket: number, origin: Origin, travel: Travel, place: n
   } catch () => ({ type: "answerRoute", ticket, ok: false, turns: 0, routes: 0 })
 }
 
-function allowedOf(grant: Grant): Allowed {
+export function allowedOf(grant: Grant): Allowed {
   return grant === "precise" ? "Granted" : grant === "approximate" ? "Limited" : grant === "denied" ? "Denied" : "Unasked"
 }
 
@@ -521,6 +536,7 @@ function normalizedView(view: View): View {
     south: Math.max(-90, Math.min(90, view.south)),
     east: normalizeLng(view.east),
     west: normalizeLng(view.west),
+    centre: { lat: Math.max(-90, Math.min(90, view.centre.lat)), lng: normalizeLng(view.centre.lng) },
     zoom: view.zoom,
   }
 }
@@ -533,7 +549,7 @@ function grown(raw: View): View {
   const wraps = view.east < view.west || wide * 3 >= 360
   return {
     north: Math.min(90, view.north + tall), south: Math.max(-90, view.south - tall),
-    east: wraps ? 180 : Math.min(180, view.east + wide), west: wraps ? -180 : Math.max(-180, view.west - wide), zoom: view.zoom,
+    east: wraps ? 180 : Math.min(180, view.east + wide), west: wraps ? -180 : Math.max(-180, view.west - wide), centre: view.centre, zoom: view.zoom,
   }
 }
 
@@ -574,31 +590,89 @@ function carryCredits(fx: CreditsOut): Job<CreditsEv, Cloud | Time | Screen.Mach
 
 const credits = reacting(Credits, { carry: carryCredits })
 
-// spec/app/maps/credits.md, "A failed tile never breaks a surface whose style has loaded, and a cancelled tile breaks nothing"
+// spec/app/maps/connection.md, "A tile Cloud cannot answer yet is asked again once, when the short wait it names ends"
+/** The tile `read` answers, read once more when Cloud is not ready yet and names a wait of at most three seconds. */
+effect function askedAgainOnce(read: TileAnswer!Unanswered): TileAnswer!Unanswered!Time {
+  const time = try Time
+  const once = try Effect.match(read, {
+    onFailure: (failure) => ({ ok: false as const, failure }),
+    onSuccess: (answer) => ({ ok: true as const, answer }),
+  })
+  if (once.ok) return once.answer
+  const cause = once.failure.cause
+  const wait = cause instanceof CloudError && cause.failure.tag === "CloudUnavailable" ? tileRetryInMs(cause.failure.retryAfter, try time.now()) : -1
+  if (wait < 0) throw once.failure
+  try time.until((try time.now()) + wait)
+  return try read
+}
+
+// spec/app/maps/credits.md, "A failed tile never breaks a surface whose style has loaded, and a cancelled tile breaks nothing"; spec/app/maps/connection.md, "A tile is kept only in memory, only as long as Cloud's answer to it allows, and is forgotten with the account"; spec/app/maps/connection.md, "A tile is asked of Cloud once at a time: another drawing of it waits on the same answer, and the read stops only when nothing waits on it"
 /** The provider's tile at `z/x/y` for the map drawing it, cancelled with `signal`, and refused while Cloud's wait holds. */
 export effect function tile(z: number, x: number, y: number, signal: AbortSignal): Uint8Array!Unanswered!(Cloud | Time | Screen.Machine | Atlas) {
-  const cached = (try Atlas).takeTile(`${z}/${x}/${y}`)
-  if (cached !== undefined) return cached
-  const found = try askedUnder((client, own) => client.mapsTile({ z, x, y }, { signal: own }), signal)
+  const store = try Atlas
+  const key = `${z}/${x}/${y}`
+  const kept = store.takeTile(key, try (try Time).now())
+  if (kept !== undefined) return kept
+  const { link } = try (try Screen.Machine).get()
+  if (holding(link)) throw new Unanswered({ cause: "Cloud asked Alpha to wait" })
+  const { client } = try Cloud
+  const joined: TileAnswer!Unanswered = tryPromise({ try: () => store.joinTile(key, signal, (own) => client.mapsTile({ z, x, y }, { signal: own })), catch: (cause) => new Unanswered({ cause }) })
+  const found = try Effect.tapError(askedAgainOnce(joined), (failure) => tileHeld(failure.cause, link.account))
+  if (found.maxAgeSeconds > 0) store.putTile(key, found.bytes, found.maxAgeSeconds, try (try Time).now())
   return found.bytes
 }
 
+// spec/app/maps/credits.md, "By the owner's choice, a moving map asks ahead for the tiles it is about to show"
+/** Asks Cloud ahead of the map for the tile at `z/x/y`, unless one is held or Cloud asks Alpha to wait, and keeps the answer for the map. */
+export effect function tileAhead(z: number, x: number, y: number): void!!(Cloud | Time | Screen.Machine | Atlas) {
+  const store = try Atlas
+  const key = `${z}/${x}/${y}`
+  if (store.holdsTile(key, try (try Time).now())) return
+  const { link } = try (try Screen.Machine).get()
+  if (!Credits.asksAhead(true, false, holding(link))) return
+  const { client } = try Cloud
+  const asked: TileAnswer!Unanswered = tryPromise({ try: () => store.askTileAhead(key, (own) => client.mapsTile({ z, x, y }, { signal: own })), catch: (cause) => new Unanswered({ cause }) })
+  const found = try Effect.option(asked)
+  if (Option.isSome(found)) store.putTile(key, found.value.bytes, found.value.maxAgeSeconds, try (try Time).now())
+}
+
 // spec/app/maps/connection.md, "Signing in, out or to another account retires the provider and reads the new account's coverage"; spec/app/maps/index.md, "Another account hides every route, place and search of the last one, and ends its guidance"
-effect function accountRead(): void!!(Cloud | Screen.Machine | Atlas) {
+/** Reads who is signed in, from the answer read ahead while it is fresh, else from Cloud; says whether it was read ahead. */
+effect function accountRead(): boolean!!(Cloud | Time | Screen.Machine | Atlas) {
   const { client } = try Cloud
   const store = try Atlas
-  const number = try (tryPromise({ try: () => client.account(), catch: (cause) => new Unanswered({ cause }) })
+  const ahead = store.takeAccountAhead(try (try Time).now())
+  const number = ahead ?? try (tryPromise({ try: () => client.account(), catch: (cause) => new Unanswered({ cause }) })
     |> Effect.match(%, {
       onSuccess: (owner): number | undefined => store.accountOf(owner.id),
       onFailure: (failure): number | undefined => (failure.cause instanceof CloudError && failure.cause.failure.tag === "CloudCredentialInvalid" ? 0 : undefined),
     }))
-  if (number === undefined) return
+  if (number === undefined) return false
   const screen = try Screen.Machine
   const { link } = try screen.get()
-  if (link.known && link.account === number) return
+  if (link.known && link.account === number) return ahead !== undefined
   store.forget()
   try ignore(screen.send({ type: "changeAccount", account: number }))
+  return ahead !== undefined
 }
+
+// spec/app/maps/connection.md, "Soon after Alpha starts, the account and the coverage are read ahead, and an opening within ten minutes takes them"
+/** Asks Cloud who is signed in and what its Maps covers, both at once, and holds the answers for the first opening. */
+effect function readAhead(): void!!(Cloud | Time | Atlas) {
+  const { client } = try Cloud
+  const store = try Atlas
+  const readAt = try (try Time).now()
+  return effect {
+    const [owner, coverage] = try Effect.all([
+      tryPromise({ try: () => client.account(), catch: (cause) => new Unanswered({ cause }) }),
+      tryPromise({ try: (signal) => client.mapsCapabilities({ signal }), catch: (cause) => new Unanswered({ cause }) })
+        |> Effect.match(%, { onFailure: (): Coverage | undefined => undefined, onSuccess: (found): Coverage | undefined => found }),
+    ], { concurrency: "unbounded" })
+    store.readAhead(readAt, store.accountOf(owner.id), coverage)
+  } catch () => undefined
+}
+
+const readingAhead = started(readAhead(), "reading Maps ahead")
 
 // spec/app/maps/connection.md, "A failed read is tried again"; spec/app/maps/connection.md, "Opening Maps, regaining the network or Retry reads the coverage again only when no provider is working"
 const retried = started(effect {
@@ -624,7 +698,7 @@ const retried = started(effect {
   try Stream.runDrain(Stream.merge(backoff, regained))
 }, "retrying Maps")
 
-// spec/app/maps/index.md, "What Android reports about location is taken at once; guidance without it ends"; spec/app/maps/index.md, "Opening Maps with location already allowed and nothing chosen takes one fix quietly, once a visit"; spec/app/maps/connection.md, "Signing in, out or to another account retires the provider and reads the new account's coverage"
+// spec/app/maps/index.md, "What Android reports about location is taken at once; guidance without it ends"; spec/app/maps/index.md, "Opening Maps with location already allowed and nothing chosen takes one fix quietly, once a visit"; spec/app/maps/connection.md, "Signing in, out or to another account retires the provider and reads the new account's coverage"; spec/app/maps/connection.md, "Soon after Alpha starts, the account and the coverage are read ahead, and an opening within ten minutes takes them"
 const opening = started(effect {
   const shell = try Shell
   const screen = try Screen.Machine
@@ -636,9 +710,10 @@ const opening = started(effect {
     try ignore(screen.send({ type: "observeLocation", grant }))
     const caps = try device.capabilities()
     try ignore(screen.send({ type: "admitDialer", on: caps.image }))
-    try accountRead()
+    const readEarlier = try accountRead()
     try ignore(screen.send({ type: "connect" }))
     try ignore(screen.send({ type: "quietFix" }))
+    if (readEarlier) try accountRead()
   })
 }, "opening Maps")
 
@@ -787,6 +862,7 @@ export const maps = Layer.provideMerge(
   together(
     screen,
     credits,
+    readingAhead,
     retried,
     opening,
     presence,

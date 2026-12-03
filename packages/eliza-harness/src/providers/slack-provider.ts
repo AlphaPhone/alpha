@@ -325,6 +325,7 @@ function createAlphaWorkspace(): SlackWorkspace {
       U02MAYA: makeUser("U02MAYA", teamId, "maya", "Maya Chen"),
       U03DEVON: makeUser("U03DEVON", teamId, "devon", "Devon Brooks"),
       U04PRIYA: makeUser("U04PRIYA", teamId, "priya", "Priya Nair"),
+      U05CAMILLA: makeUser("U05CAMILLA", teamId, "camilla", "Camilla"),
     },
     channels: {
       C01GENERAL: general,
@@ -1119,24 +1120,44 @@ function handleReaction(
   sendJson(res, 200, { ok: true });
 }
 
+function utcDay(ms: number): string {
+  return new Date(ms).toISOString().slice(0, 10);
+}
+
 function handleSearchMessages(req: ParsedRequest, res: ServerResponse, auth: ResolvedAuth): void {
   const rawQuery = (asString(req.params.query) ?? "").trim();
   const tokens = rawQuery.split(/\s+/).filter(Boolean);
   let channelFilter: string | undefined;
   let userFilter: string | undefined;
+  let received = false;
+  const dateFilter: { readonly kind: "on" | "after" | "before"; readonly day: string }[] = [];
   const textTerms: string[] = [];
+  const now = Date.now();
   for (const tok of tokens) {
-    if (tok.toLowerCase().startsWith("in:")) {
-      channelFilter = tok.slice(3).replace(/^#/, "").toLowerCase();
-    } else if (tok.toLowerCase().startsWith("from:")) {
-      userFilter = tok.slice(5).replace(/^@/, "").toLowerCase();
+    const token = tok.toLowerCase();
+    if (token.startsWith("in:")) {
+      channelFilter = token.slice(3).replace(/^#/, "");
+    } else if (token.startsWith("from:")) {
+      const author = token.slice(5).replace(/^@/, "");
+      userFilter = author === "me" ? auth.userId.toLowerCase() : author;
+    } else if (token === "to:me") {
+      received = true;
     } else {
-      textTerms.push(tok.toLowerCase());
+      const [kind, rawDay] = token.split(":");
+      const day = rawDay === "today"
+        ? utcDay(now)
+        : rawDay === "yesterday"
+          ? utcDay(now - 86_400_000)
+          : rawDay;
+      if ((kind === "on" || kind === "after" || kind === "before") && day && /^\d{4}-\d{2}-\d{2}$/.test(day)) {
+        dateFilter.push({ kind, day });
+      } else textTerms.push(token);
     }
   }
   const matches: Record<string, unknown>[] = [];
   for (const channel of Object.values(auth.workspace.channels)) {
     if (!canAccessChannel(channel, auth.userId)) continue;
+    if (received && !channel.is_im && !channel.is_mpim) continue;
     if (
       channelFilter &&
       channel.name.toLowerCase() !== channelFilter &&
@@ -1146,6 +1167,11 @@ function handleSearchMessages(req: ParsedRequest, res: ServerResponse, auth: Res
     }
     for (const msg of channel.messages) {
       const author = ownGet(auth.workspace.users, msg.user);
+      if (received && msg.user === auth.userId) continue;
+      if (dateFilter.length !== 0) {
+        const day = utcDay(Number(msg.ts) * 1000);
+        if (!dateFilter.every((filter) => filter.kind === "on" ? day === filter.day : filter.kind === "after" ? day > filter.day : day < filter.day)) continue;
+      }
       if (
         userFilter &&
         msg.user.toLowerCase() !== userFilter &&

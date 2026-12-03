@@ -2461,6 +2461,9 @@ describe("the agent on a phone", () => {
     });
     await until(alpha, runtime, Editor, (state) => state.shown && state.form === "NewEvent" && state.kept);
     expect(world.calendar.reviewed).toEqual([]);
+    expect(await executeMedia(alpha, { type: "calendar_create_local", fields: { ...fields, title: "Dentist" } }, call("create-2"), approved)).toEqual({
+      kind: "applied", result: { kind: "calendar-draft", status: "draft-open" },
+    });
 
     // spec/app/calendar/actions.md, "Creating on the phone and reading next ask Android for access first; a refusal fails before the phone's review"; spec/app/calendar/actions.md, "The phone reads the open event again; a changed one is refused there, and a cancelled review changes nothing"
     world.calendar.review = "cancelled";
@@ -2781,7 +2784,7 @@ describe("the agent on a phone", () => {
     }
   });
 
-  it('Keeps a cold-start calendar_create_local draft open after owner settles and defaults a missing end time to one hour (spec/app/calendar/editor.md, "A note or a scan opens a new event already filled in, as edits to review, only when no other draft is kept")', async () => {
+  it(`Keeps a cold-start calendar_create_local draft open after owner settles and saves its default one-hour span to the phone (spec/app/calendar/editor.md, "A note or a scan opens a new event already filled in, as edits to review, only when no other draft is kept"; spec/app/calendar/writing.md, "A new event goes to the calendar chosen in the form: the agent's own calendar, or a writable calendar on this phone")`, async () => {
     const world = morning(true);
     world.calendar.granted = true;
     const { alpha } = await open(world, only("home", "view:Calendar"));
@@ -2800,6 +2803,12 @@ describe("the agent on a phone", () => {
     expect([settled.owner, settled.shown, settled.form]).toEqual([1, true, "NewEvent"]);
     const savedRaw = localStorage.getItem("alpha.calendar.form.1");
     expect(savedRaw).not.toBeNull();
-    expect(JSON.parse(savedRaw!)).toMatchObject({ title: "Flight", begin: startMs, end: startMs + 3_600_000 });
+    expect(JSON.parse(savedRaw!)).toMatchObject({ title: "Flight", begin: startMs, end: startMs + hour });
+    await until(alpha, runtime, View, (state) => state.connected && state.phone.status === "Loaded");
+    expect(world.calendar.phoneEvents.some((event) => event.title === "Flight")).toBe(false);
+    await press("Save event");
+    await until(alpha, runtime, Editor, (state) => state.form === "NoForm" && state.write.outcome === "Confirmed");
+    expect(world.calendar.phoneEvents.filter((event) => event.title === "Flight")).toMatchObject([{ begin: startMs, end: startMs + hour }]);
+    expect(world.calendar.writes).toEqual([]);
   });
 });

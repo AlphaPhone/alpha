@@ -1,9 +1,10 @@
 import { type ChildProcess, spawn } from "node:child_process";
 import { randomBytes, randomUUID } from "node:crypto";
 import fs from "node:fs";
+import { createServer } from "node:http";
 import net from "node:net";
 import path from "node:path";
-import { Effect } from "effect";
+import { DateTime, Effect } from "effect";
 import type { RuntimeJsonBridge, RuntimeStatus, RuntimeStreamFrame } from "@elizaos/agent";
 import { type Cloud, type DeviceKey, packCheckout, said, scratch, startCloud } from "@repo/eliza-harness";
 
@@ -72,7 +73,7 @@ export async function launchFor(cloud: Cloud, key: DeviceKey, state: string, ext
   const policy = read("policy.json") as { actions: { allowed: string[] }; plugins: { load: string[] } };
   const { data } = await said<{ data: { id: string }[] }>(`${cloud.local}/api/v1/models`, { headers: { authorization: `Bearer ${key.token}` } });
   const offered = data[0]?.id ?? "";
-  const model = { ...(host.model as object), cloudBaseUrl: cloud.api, smallModel: offered, largeModel: offered };
+  const model = { ...(host.model as object), cloudBaseUrl: cloud.api, smallModel: offered, largeModel: offered, imageModel: offered };
   fs.writeFileSync(file, JSON.stringify({
     schema: 1, character: read("character.json"), policy: { actions: { allowed: policy.actions.allowed }, plugins: policy.plugins }, model,
     account: { userId: key.accountId, organizationId: key.organizationId }, embeddings: host.embeddings, persistMemory: host.persistMemory,
@@ -84,6 +85,88 @@ export async function launchFor(cloud: Cloud, key: DeviceKey, state: string, ext
 /** A fresh 32-byte task storage key, as eliza's TaskKeyCustody releases one for a signed-in launch. */
 export const taskStorageKey = () => randomBytes(32).toString("base64");
 
+/** The signed-in phone's local Gmail read broker, with synthetic mailbox data. */
+export async function startInboxBroker(zone: string) {
+  const day = DateTime.startOf(DateTime.makeZonedUnsafe(Date.now(), { timeZone: zone }), "day");
+  const date = DateTime.formatIsoDate(day);
+  const start = DateTime.toEpochMillis(day) / 1000;
+  const end = DateTime.toEpochMillis(DateTime.startOf(DateTime.add(day, { days: 1 }), "day")) / 1000;
+  const token = randomBytes(48).toString("base64url");
+  const email = "owner@example.test";
+  const grantId = "local-gmail-grant";
+  const queries: string[] = [];
+  const message = (id: string, from: string, subject: string, snippet: string, timestamp: number, labels: string[]) => ({
+    id, threadId: `thread-${id}`, from, to: [email], cc: [], subject, snippet, labels, isUnread: labels.includes("UNREAD"),
+    receivedAt: new Date(timestamp * 1000).toISOString(), metadata: { historyId: "1" },
+  });
+  const mail = [
+    message("today", "Camilla <camilla@example.test>", "Review tomorrow", "Could you confirm the agenda by tomorrow?", start, ["INBOX", "IMPORTANT"]),
+    message("previous", "Morgan <morgan@example.test>", "Yesterday's note", "Older mail", start - 1, ["INBOX"]),
+    message("sent", email, "An outgoing email", "Sent by the owner", start, ["SENT"]),
+  ];
+  const incomingQuery = `-in:sent -in:drafts after:${start} before:${end}`;
+  const importantQuery = "in:inbox is:important";
+  const server = createServer((request, response) => {
+    const url = new URL(request.url ?? "/", "http://127.0.0.1");
+    const google = "/__owner-gmail/api/v1/eliza/google";
+    const json = (status: number, body: unknown) => response.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(body));
+    if (request.headers.authorization !== `Bearer ${token}` || request.method !== "GET" || url.searchParams.get("side") !== "owner") {
+      json(403, { reason: "not-authorized" });
+      return;
+    }
+    if (url.pathname === `${google}/accounts`) {
+      json(200, [{ configured: true, connected: true, reason: "connected", identity: { email }, grantedCapabilities: ["google.basic_identity", "google.gmail.triage"], connectionId: grantId }]);
+      return;
+    }
+    if (url.pathname !== `${google}/gmail/search` || url.searchParams.get("grantId") !== grantId) {
+      json(404, { reason: "not-brokered" });
+      return;
+    }
+    const query = url.searchParams.get("query") ?? "";
+    queries.push(query);
+    const messages = query === incomingQuery
+      ? mail.filter((item) => Date.parse(item.receivedAt) >= start * 1000 && Date.parse(item.receivedAt) < end * 1000 && !item.labels.includes("SENT"))
+      : mail.filter((item) => query === importantQuery && item.labels.includes("IMPORTANT"));
+    json(200, { messages, syncedAt: new Date().toISOString(), nextPageToken: null, mailboxHistoryId: "1", supportsSpamTrash: true });
+  });
+  await new Promise<void>((resolve, reject) => server.once("error", reject).listen(0, "127.0.0.1", resolve));
+  const address = server.address();
+  if (address === null || typeof address === "string") throw new Error("Gmail test broker did not listen on a loopback port");
+  return {
+    date, queries, incomingQuery, importantQuery,
+    environment: { ELIZA_MANAGED_GMAIL_READ_BROKER: `http://127.0.0.1:${address.port}/__owner-gmail`, ELIZA_MANAGED_GMAIL_READ_BROKER_TOKEN: token },
+    stop: () => new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve())),
+  };
+}
+
+/** Route the production Slack client's requests to the run's local emulated provider. */
+export function slackNetwork(origin: string): string {
+  const preload = `
+    const upstream = globalThis.fetch;
+    globalThis.fetch = (input, init) => {
+      const url = new URL(input instanceof Request ? input.url : input);
+      const slack = url.origin === "https://slack.com" && url.pathname.startsWith("/api/");
+      const broker = url.origin === "https://api.alphaphone.dev" && ["/.well-known/alpha-slack", "/api/slack/oauth", "/api/slack/events/read"].includes(url.pathname);
+      return upstream(slack || broker ? new URL(url.pathname + url.search, ${JSON.stringify(origin)}) : input, init);
+    };
+  `;
+  return `data:text/javascript;base64,${Buffer.from(preload).toString("base64")}`;
+}
+
+/** The synthetic workspace owner's browser approves the agent's own OAuth request. */
+export async function consentToSlack(origin: string, authorizeUrl: string) {
+  const url = new URL(authorizeUrl);
+  const consent = new URL(url.pathname + url.search, origin);
+  const answer = await fetch(consent, { method: "POST", redirect: "manual" });
+  const location = answer.headers.get("location");
+  if (location === null) throw new Error(`Slack consent did not return: ${answer.status}`);
+  const returned = new URL(location);
+  const code = returned.searchParams.get("code");
+  const state = returned.searchParams.get("state");
+  if (!code || !state) throw new Error("Slack consent did not return a code and state");
+  return { code, state };
+}
+
 /** One agent process of the pack, as the phone runs it: the launch token it was given, and how it ended. */
 export interface Running {
   readonly token: string;
@@ -92,18 +175,23 @@ export interface Running {
   stop(): Promise<number | null>;
 }
 
+interface TestNetwork {
+  readonly preload?: string;
+  readonly environment?: Readonly<Record<string, string>>;
+}
+
 /**
  * Start `agent.mjs serve` exactly as eliza's agent service does: a cleared environment, one launch frame on stdin
- * with a fresh token and the device key as the credential, and the account's task storage key when one is given. The only addition is the run certificate of the local
- * cloud, the one origin the agent must trust here.
+ * with a fresh token, the device key as the credential, and the account's task storage key when one is given.
+ * The run supplies its local cloud certificate and can route provider requests to a local test service.
  */
-export function startPhoneAgent(launch: string, state: string, cloud: Cloud, key: DeviceKey, storageKey?: string): Running {
+export function startPhoneAgent(launch: string, state: string, cloud: Cloud, key: DeviceKey, storageKey?: string, network?: TestNetwork): Running {
   const home = path.join(state, "agent");
   fs.mkdirSync(home, { recursive: true, mode: 0o700 });
   const socket = path.join(state, "agent.sock");
   const token = randomBytes(32).toString("base64url");
-  const child: ChildProcess = spawn(process.execPath, [path.join(pack, "bundle/agent.mjs"), "serve", "--launch", launch, "--state", home, "--socket", socket], {
-    env: { PATH: process.env.PATH, HOME: home, TMPDIR: home, NODE_EXTRA_CA_CERTS: cloud.caFile },
+  const child: ChildProcess = spawn(process.execPath, [...(network?.preload === undefined ? [] : ["--import", network.preload]), path.join(pack, "bundle/agent.mjs"), "serve", "--launch", launch, "--state", home, "--socket", socket], {
+    env: { PATH: process.env.PATH, HOME: home, TMPDIR: home, NODE_EXTRA_CA_CERTS: cloud.caFile, ...network?.environment },
     stdio: ["pipe", "ignore", "ignore"],
   });
   const exited = new Promise<number | null>((done) => child.once("close", (code) => done(code)));

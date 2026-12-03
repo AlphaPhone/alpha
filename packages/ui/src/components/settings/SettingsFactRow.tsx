@@ -27,7 +27,7 @@ export function SettingsFactRow({ title, icon, reading, description }: SettingsF
           {title}
           {description ? <span className="mt-0.5 block text-sm leading-normal text-muted-foreground">{description}</span> : null}
         </span>
-        <span className="max-w-full text-caption leading-normal break-words text-muted-foreground">{reading ? <SettingsReading reading={reading} /> : null}</span>
+        {reading ? <span className="max-w-full text-caption leading-normal break-words text-muted-foreground"><SettingsReading reading={reading} /></span> : null}
       </span>
     </div>
   );

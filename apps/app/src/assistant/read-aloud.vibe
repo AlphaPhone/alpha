@@ -167,23 +167,30 @@ function carry(fx: Speaker.Effect): Job<Speaker.Event, Inputs, []> {
 const left = started(effect {
   const chat = try Chats.Machine
   const shell = try Shell
-  const voice = try Voice.Machine
+  const speech = try Voice.Machine
   const speaker = try Speaker.Machine
   const phone = Option.getOrUndefined(try Effect.serviceOption(Phone))
   const calls = phone === undefined
     ? Stream.succeed(false)
     : Stream.map(phone.changes, (state) => state.telecom === "OrdinaryCall" || state.telecom === "MaybeEmergencyCall")
-  let previous: string | undefined
-  const reading = Stream.zipLatest(Stream.zipLatest(chat.changes, shell.changes), Stream.zipLatest(voice.changes, calls))
+  let previous: { key: string; quiet: boolean; recorderClosed: boolean } | undefined
+  const reading = Stream.zipLatest(Stream.zipLatest(chat.changes, shell.changes), Stream.zipLatest(speech.changes, calls))
   try Stream.runForEach(reading, effect ([[chat, shell], [voice, onCall]]) => {
-    const key = `${chat.chosen}/${shell.trail.at(-1) ?? "home"}/${shell.assistant === "Bar"}/${Voice.quiet(voice)}/${voice.recorder.stage === "Closed"}`
+    const key = `${chat.chosen}/${shell.trail.at(-1) ?? "home"}/${shell.assistant === "Bar"}`
+    const quiet = Voice.quiet(voice)
+    const recorderClosed = voice.recorder.stage === "Closed"
+    const moved = previous !== undefined && key !== previous.key
     const current = try speaker.get()
     if (current.text === "Transcript") {
-      if (onCall || voice.recorder.stage !== "Review" || voice.recorder.ticket !== current.item || (previous !== undefined && key !== previous)) try stopTranscript(current.item)
-    } else if ((onCall || (previous !== undefined && key !== previous)) && Speaker.canStop(current)) {
-      try contained(speaker.send({ type: "stop" }), "stopping Read aloud")
+      const voiceChanged = previous !== undefined && (quiet !== previous.quiet || recorderClosed !== previous.recorderClosed)
+      if (onCall || voice.recorder.stage !== "Review" || voice.recorder.ticket !== current.item || moved || voiceChanged) try stopTranscript(current.item)
+    } else if (Speaker.canStop(current)) {
+      const liveVoice = try speech.get()
+      if (onCall || moved || !Voice.quiet(liveVoice) || liveVoice.recorder.stage !== "Closed") {
+        try contained(speaker.send({ type: "stop" }), "stopping Read aloud")
+      }
     }
-    previous = key
+    previous = { key, quiet, recorderClosed }
   })
 }, "following the reading's screen")
 

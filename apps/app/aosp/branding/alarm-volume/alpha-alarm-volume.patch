@@ -1,0 +1,20 @@
+diff --git a/services/core/java/com/android/server/audio/AudioService.java b/services/core/java/com/android/server/audio/AudioService.java
+index 45576af37259a4edd26cd567f32db3ac3a87bdb7..fa52e332b1c2d555bae2fee424dd3ac79b359c02 100644
+--- a/services/core/java/com/android/server/audio/AudioService.java
++++ b/services/core/java/com/android/server/audio/AudioService.java
+@@ -1683,6 +1683,7 @@ public class AudioService extends IAudioService.Stub
+                 Log.e(TAG, "Error querying for alarm min volume ", e);
+             }
+         }
++        MIN_STREAM_VOLUME[AudioSystem.STREAM_ALARM] = 0;
+         int defaultAlarmVolume = SystemProperties.getInt("ro.config.alarm_vol_default", -1);
+         if (defaultAlarmVolume != -1 &&
+                 defaultAlarmVolume <= MAX_STREAM_VOLUME[AudioSystem.STREAM_ALARM]) {
+@@ -3566,6 +3567,7 @@ public class AudioService extends IAudioService.Stub
+         mMuteAffectedStreams = mSettings.getSystemIntForUser(cr,
+                 System.MUTE_STREAMS_AFFECTED, AudioSystem.DEFAULT_MUTE_STREAMS_AFFECTED,
+                 UserHandle.USER_CURRENT);
++        mMuteAffectedStreams |= (1 << AudioSystem.STREAM_ALARM);
+         if (streamAssistantNotAliasedToMusic()) {
+             // When flag is rolled out add to AudioSyste.DEFAULT_MUTE_STREAMS_AFFECTED
+             mMuteAffectedStreams |= (1 << AudioSystem.STREAM_ASSISTANT);

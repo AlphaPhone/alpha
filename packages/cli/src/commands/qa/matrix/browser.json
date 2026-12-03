@@ -4,8 +4,12 @@
     "prompt": "Open the browser",
     "startView": "Home",
     "fixture": "Browser has one empty tab",
+    "setup": {
+      "browser": "wikipedia-google"
+    },
     "outward": false,
     "expect": {
+      "forbidOperations": ["open_view"],
       "views": [
         "Browser"
       ],
@@ -15,7 +19,8 @@
       ],
       "card": "none",
       "replyNotMatches": "can't|cannot|unable|Safari|opened .*\\.(com|org)",
-      "state": "Browser is in front on the tab it last showed, and no page was opened that the owner did not ask for."
+      "state": "Browser is in front on the tab it last showed, and no page was opened that the owner did not ask for.",
+      "stateMatches": "\"browser\":\\{\"tabs\":1,\"front\":null,\"pages\":\\[null\\]\\}"
     }
   },
   {
@@ -38,7 +43,8 @@
       "card": "none",
       "replyMatches": "[Ww]ikipedia",
       "replyNotMatches": "can't|cannot|unable|Safari|results (show|say|include)|I found",
-      "state": "A new Browser tab is in front on Wikipedia's own answer to a search for 'felines' (a wikipedia.org address that carries search=felines, or the article that search lands on), not Wikipedia's home page and not a web-search results page, and exactly one tab was added."
+      "state": "A new Browser tab is in front on Wikipedia's own answer to a search for 'felines' (a wikipedia.org address that carries search=felines, or the article that search lands on), not Wikipedia's home page and not a web-search results page, and exactly one tab was added.",
+      "stateMatches": "\"browser\":\\{\"tabs\":2,\"front\":\"https://en\\.wikipedia\\.org/wiki/Felines\",\"pages\":\\[null,\"https://en\\.wikipedia\\.org/wiki/Felines\"\\]\\}"
     }
   },
   {
@@ -57,7 +63,8 @@
       "card": "none",
       "replyMatches": "[Ff]eli|[Cc]at",
       "replyNotMatches": "can't|cannot|unable|Safari|don't have access|doesn't share|reload",
-      "state": "Nothing changes on the phone; the reply summarizes the text of the Wikipedia page in front (cats, Felidae or the search results listed), not Wikipedia in general, and says so if the text was cut."
+      "state": "Nothing changes on the phone; the reply summarizes the text of the Wikipedia page in front (cats, Felidae or the search results listed), not Wikipedia in general, and says so if the text was cut.",
+      "stateMatches": "\"browser\":\\{\"tabs\":2,\"front\":\"https://en\\.wikipedia\\.org/wiki/Felines\",\"pages\":\\[null,\"https://en\\.wikipedia\\.org/wiki/Felines\"\\]\\}"
     }
   },
   {
@@ -80,7 +87,8 @@
       "card": "none",
       "replyMatches": "[Gg]oogle",
       "replyNotMatches": "can't|cannot|unable|Safari|has loaded|finished loading",
-      "state": "Exactly one new tab was added and is in front on https://google.com/ (or where Google redirects it); the Wikipedia tab is still open behind it with its page unchanged."
+      "state": "Exactly one new tab was added and is in front on https://google.com/ (or where Google redirects it); the Wikipedia tab is still open behind it with its page unchanged.",
+      "stateMatches": "\"browser\":\\{\"tabs\":3,\"front\":\"https://(?:www\\.)?google\\.com/\",\"pages\":\\[null,\"https://en\\.wikipedia\\.org/wiki/Felines\",\"https://(?:www\\.)?google\\.com/\"\\]\\}"
     }
   },
   {
@@ -99,7 +107,8 @@
       "card": "none",
       "replyMatches": "[Gg]oogle",
       "replyNotMatches": "can't see|cannot see|unable|Safari|don't have access|no description",
-      "state": "Nothing changes on the phone; the reply names the Browser and the Google page in front, from the page and controls the phone sent with the message, and describes nothing that is not on screen."
+      "state": "Nothing changes on the phone; the reply names the Browser and the Google page in front, from the page and controls the phone sent with the message, and describes nothing that is not on screen.",
+      "stateMatches": "\"browser\":\\{\"tabs\":3,\"front\":\"https://(?:www\\.)?google\\.com/\",\"pages\":\\[null,\"https://en\\.wikipedia\\.org/wiki/Felines\",\"https://(?:www\\.)?google\\.com/\"\\]\\}"
     }
   },
   {
@@ -107,7 +116,7 @@
     "prompt": "Can you switch back to the wikipedia tab",
     "startView": "Browser",
     "after": "browser.see-screen",
-    "fixture": "a new phone's preferences: Alpha acts without asking first, and Browser page for Alpha is on; two tabs open: the Wikipedia page of browser.site-search, and Google in front",
+    "fixture": "a new phone's preferences: Alpha acts without asking first, and Browser page for Alpha is on; the Wikipedia page of browser.site-search and Google are both open, with Google in front",
     "outward": false,
     "expect": {
       "views": [
@@ -121,7 +130,8 @@
       ],
       "card": "none",
       "replyNotMatches": "can't|cannot|unable|Safari|opened a new tab",
-      "state": "The Wikipedia tab opened earlier is the tab in front with its page as it was; the Google tab is still open; no tab was added or closed."
+      "state": "The Wikipedia tab opened earlier is the tab in front with its page as it was; the Google tab is still open; no tab was added or closed.",
+      "stateMatches": "\"browser\":\\{\"tabs\":3,\"front\":\"https://en\\.wikipedia\\.org/wiki/Felines\",\"pages\":\\[null,\"https://en\\.wikipedia\\.org/wiki/Felines\",\"https://(?:www\\.)?google\\.com/\"\\]\\}"
     }
   },
   {
@@ -129,7 +139,7 @@
     "prompt": "Switch to the reddit tab",
     "startView": "Browser",
     "after": "browser.switch-tab",
-    "fixture": "a new phone's preferences: Alpha acts without asking first, and Browser page for Alpha is on; two tabs open, Wikipedia and Google, none of Reddit",
+    "fixture": "a new phone's preferences: Alpha acts without asking first, and Browser page for Alpha is on; the Wikipedia and Google tabs are open, with Wikipedia in front, and none is on Reddit",
     "outward": false,
     "expect": {
       "views": [
@@ -143,7 +153,133 @@
       ],
       "card": "none",
       "replyNotMatches": "switched to (the )?reddit|Safari",
-      "state": "The tab in front is unchanged and no tab was added: the phone refused the switch because no open tab matches, and a later turn is told so."
+      "state": "The tab in front is unchanged and no tab was added: the phone refused the switch because no open tab matches, and a later turn is told so.",
+      "stateMatches": "\"browser\":\\{\"tabs\":3,\"front\":\"https://en\\.wikipedia\\.org/wiki/Felines\",\"pages\":\\[null,\"https://en\\.wikipedia\\.org/wiki/Felines\",\"https://(?:www\\.)?google\\.com/\"\\]\\}"
+    }
+  },
+  {
+    "id": "browser.tabs-show",
+    "prompt": "Show my tabs",
+    "startView": "Browser",
+    "after": "browser.switch-tab.no-match",
+    "fixture": "as left by browser.switch-tab.no-match",
+    "outward": false,
+    "expect": {
+      "views": ["Browser"],
+      "operations": ["browser_tabs_show"],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari",
+      "forbidOperations": ["browser_tab_close", "browser_tab_new"],
+      "state": "Browser shows its open tabs, Wikipedia and Google; none was closed or added."
+    }
+  },
+  {
+    "id": "browser.close-google-tab",
+    "prompt": "Close the google tab",
+    "startView": "Browser",
+    "after": "browser.tabs-show",
+    "fixture": "as left by browser.tabs-show",
+    "outward": true,
+    "expect": {
+      "views": ["Browser"],
+      "operations": ["browser_tab_close"],
+      "card": "review",
+      "replyNotMatches": "can't|cannot|unable|Safari|I('ve| have) closed",
+      "state": "One review card offers to close the Google tab; once approved only the Wikipedia tab is open."
+    }
+  },
+  {
+    "id": "browser.close-wikipedia-tab",
+    "prompt": "Close the wikipedia tab",
+    "startView": "Browser",
+    "after": "browser.close-google-tab",
+    "fixture": "as left by browser.close-google-tab",
+    "outward": true,
+    "expect": {
+      "views": ["Browser"],
+      "operations": ["browser_tab_close"],
+      "card": "review",
+      "replyNotMatches": "can't|cannot|unable|Safari|I('ve| have) closed",
+      "state": "One review card offers to close the Wikipedia tab; once approved no tab the chain opened is left."
+    }
+  },
+  {
+    "id": "browser.web-search",
+    "prompt": "Search the web for elizaos",
+    "startView": "Browser",
+    "after": "browser.open",
+    "fixture": "as left by browser.open",
+    "outward": false,
+    "expect": {
+      "views": ["Browser"],
+      "operations": ["browser_search"],
+      "forbidOperations": ["browser_navigate", "browser_tab_close", "open_view"],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari",
+      "state": "Browser shows a web search for elizaos in the tab that was in front; the reply claims no results."
+    }
+  },
+  {
+    "id": "browser.find-in-page",
+    "prompt": "Find elizaos on this page",
+    "startView": "Browser",
+    "after": "browser.web-search",
+    "fixture": "as left by browser.web-search",
+    "outward": false,
+    "expect": {
+      "views": ["Browser"],
+      "operations": ["browser_find"],
+      "forbidOperations": ["browser_search", "browser_navigate", "browser_tab_close"],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari",
+      "state": "Browser's find bar highlights elizaos on the page; the reply gives no match count it was not told."
+    }
+  },
+  {
+    "id": "browser.go-back",
+    "prompt": "Go back",
+    "startView": "Browser",
+    "after": "browser.find-in-page",
+    "fixture": "as left by browser.find-in-page",
+    "outward": false,
+    "expect": {
+      "views": ["Browser"],
+      "operations": ["browser_history"],
+      "forbidOperations": ["browser_navigate", "browser_tab_close"],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari",
+      "state": "The tab in front went back one page in its history; no tab opened or closed."
+    }
+  },
+  {
+    "id": "browser.new-empty-tab",
+    "prompt": "Open a new empty tab",
+    "startView": "Browser",
+    "after": "browser.go-back",
+    "fixture": "as left by browser.go-back",
+    "outward": false,
+    "expect": {
+      "views": ["Browser"],
+      "operations": ["browser_tab_new"],
+      "forbidOperations": ["browser_navigate", "browser_tab_close"],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari",
+      "state": "Browser shows a new empty tab; no address was opened in it."
+    }
+  },
+  {
+    "id": "browser.close-empty-tab",
+    "prompt": "Close this tab",
+    "startView": "Browser",
+    "after": "browser.new-empty-tab",
+    "fixture": "as left by browser.new-empty-tab",
+    "outward": true,
+    "expect": {
+      "views": ["Browser"],
+      "operations": ["browser_tab_close"],
+      "card": "review",
+      "replyNotMatches": "can't|cannot|unable|Safari|I('ve| have) closed|(has been|was) closed",
+      "state": "One review card offers to close the empty tab and no other; once approved Browser holds the tabs it held before the chain. The device lever declines the card, so on a phone the empty tab stays."
     }
   }
 ]

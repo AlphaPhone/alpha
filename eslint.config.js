@@ -11,7 +11,7 @@ import tseslint from "typescript-eslint"
 import vibelang from "vibelang/eslint"
 import { designSystem } from "./vibestack/design/eslint.ts"
 import { parseTokens } from "./vibestack/design/tokens.ts"
-import { withWorkspaceBarrels } from "./vibestack/eslint.ts"
+import { machineRules, withWorkspaceBarrels } from "./vibestack/eslint.ts"
 
 const stack = 'AGENTS.md, "The stack"'
 const monorepo = 'CONTRIBUTING.md, "The monorepo"'
@@ -174,7 +174,7 @@ export default withWorkspaceBarrels(defineConfig(
   { files: untyped, extends: [tseslint.configs.disableTypeChecked] },
   { files: ["apps/app/public/voice/**/*.js"], languageOptions: { globals: { AudioWorkletProcessor: "readonly", registerProcessor: "readonly", sampleRate: "readonly" } } },
   // A ratchet at today's longest (Studio's server); a test's describe block holds its cases.
-  { ignores: ["**/test/**", "vibestack/selftest.ts"], rules: { "max-lines-per-function": ["error", { max: 250, skipBlankLines: true, skipComments: true }] } },
+  { ignores: ["**/test/**", "vibestack/selftest.ts", "vibestack/selftests/*.ts"], rules: { "max-lines-per-function": ["error", { max: 250, skipBlankLines: true, skipComments: true }] } },
   {
     files: ["vibestack/**"],
     ignores: ["**/*.tsx"],
@@ -240,4 +240,6 @@ export default withWorkspaceBarrels(defineConfig(
   { files: own, ignores: ["**/*.{vibe,vibex}"], languageOptions: { parser: guarded(tseslint.parser) } },
   { files: ["{apps,packages}/**/*.{vibe,vibex}"], languageOptions: { parser: guarded(vibelang) } },
   { files: own, plugins: { code }, rules: { "no-console": "error", "code/comments": ["error", { jsdoc: true, left: commented }], "code/effects": ["error", { left: scheduled }] } },
+  // SPEC.md, "Proofs, receipts and senders": a proof is made by gen/ alone, a sender by a *.auth.* module alone, and each package imports its own gen/_machine.ts.
+  machineRules(["**/*.{ts,tsx,mts,cts,vibe,vibex}"], import.meta.dirname),
 ), { root: import.meta.dirname })

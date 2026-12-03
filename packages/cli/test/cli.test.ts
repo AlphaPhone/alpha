@@ -160,7 +160,7 @@ describe("project CLI", () => {
     };
     expect(helpPayload.ok).toBe(true);
     expect(helpPayload.command).toBe("help");
-    expect(helpPayload.data.commands.map((entry) => entry.name)).toEqual(["status", "alpha-next", "ota", "pixel-release", "pixel-bundle", "eliza-pin", "qa"]);
+    expect(helpPayload.data.commands.map((entry) => entry.name)).toEqual(["status", "alpha-next", "ota", "pixel-release", "pixel-bundle", "eliza-pin", "qa", "device"]);
     expect(helpPayload.data.commands[0]).toEqual({
       name: "status",
       summary: "Inspect workspace packages, specs, and generated outputs",
@@ -208,6 +208,14 @@ describe("project CLI", () => {
         },
       },
     });
+
+    const lint = createRecorder();
+    expect(await runCli({ argv: ["qa", "lint", "--json"], commands, rootDir: templateRoot, cwd: templateRoot, io: lint.io })).toBe(0);
+    expect((parseJson(lint.out()) as { data: { problems: readonly string[] } }).data.problems).toEqual([]);
+
+    const accounting = createRecorder();
+    expect(await runCli({ argv: ["qa", "surface", "--json"], commands, rootDir: templateRoot, cwd: templateRoot, io: accounting.io })).toBe(0);
+    expect((parseJson(accounting.out()) as { data: { stale: readonly string[]; unclaimed: readonly string[] } }).data).toMatchObject({ stale: [], unclaimed: [] });
   });
 
   test('Pixel signing rejects public delivery and build receipts for a different attempt, purpose, plan or bucket (spec/app/image/index.md, "Story: Sign Alpha\'s releases with one key"; spec/release/os.md, "Story: Enrol the image\'s updater")', async () => {

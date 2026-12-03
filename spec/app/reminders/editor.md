@@ -83,7 +83,8 @@ and Browser as a view the agent may show, by the id the phone opens it by")
 brings Reminders to the front and opens a new reminder in the default list,
 where the owner's own New reminder would open one. It never takes the place
 of an editor the owner has open on a saved reminder, and the agent is told
-whether the blank form shows.
+whether the blank form shows. When Reminders opens in its own app from the
+Ask Alpha overlay, that app confirms the handoff only when the form opens.
 
 ```quint
 pure def canOpenNew(e: Editor, listId: int): bool = not(e.open) and listId >= 1
@@ -232,10 +233,17 @@ pure def takeSaved(e: Editor): Editor = { ...e, draft: D::takeSaved(e.draft) }
 
 ### Closing discards the open editor from any of its pages, and reopening after a restart keeps an open unsaved draft editable
 
+The agent's plain Reminders view shows the lists: it closes an editor open
+on a draft with nothing typed since it opened, such as a blank form the
+agent opened earlier, and leaves one holding unsaved edits open for the
+owner, telling the agent that the lists do not show.
+
 ```quint
 pure def canClose(e: Editor): bool = e.open and e.draft.sync != D::Saving
 
 pure def close(e: Editor): Editor = { ...initial, savedCount: e.savedCount }
+
+pure def givesWayToLists(e: Editor): bool = not(e.open) or (canClose(e) and not(dirty(e)))
 
 pure def reopen(e: Editor): Editor =
   if (e.open) { ...e, draft: D::interrupt(e.draft) }

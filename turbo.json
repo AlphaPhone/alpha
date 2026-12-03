@@ -3,7 +3,6 @@
   "globalPassThroughEnv": ["ALPHA_ELIZA_DIR", "QUINT_HOME"],
   "globalDependencies": [
     ".nvmrc",
-    "eliza.lock.json",
     "pnpm-workspace.yaml",
     "tsconfig.base.json",
     "vibestack/*.ts",
@@ -172,6 +171,7 @@
         "*",
         "!.git",
         "!*.md",
+        "!eliza.lock.json",
         "vibestack/**",
         "!vibestack/{examples,studio}/**",
         "!vibestack/selftests/{docs,examples}.ts",
@@ -247,6 +247,35 @@
         "VIBESTACK_QUINT_EVALUATOR"
       ]
     },
+    "//#selftest:tools:c": {
+      "dependsOn": [
+        "//#build",
+        "//#test",
+        "vibestack-studio#typecheck",
+        "vibestack-studio#test",
+        "vibestack-studio#test:browser"
+      ],
+      "inputs": [
+        "vibestack/**",
+        "!vibestack/examples/{assistant,dashboard,fullstack}/**",
+        "!vibestack/selftests/{docs,examples}.ts",
+        "!**/{node_modules,dist,.vibe,.cache,.spec-cache,.turbo,generated,storybook-static,__traces__}/**",
+        "!**/.DS_Store",
+        "!vibestack/{studio,examples}/**/gen/**",
+        ".agents/**",
+        "AGENTS.md",
+        "SPEC.md",
+        "package.json",
+        "pnpm-lock.yaml",
+        "turbo.json",
+        "tsconfig.json",
+        "tsconfig.build.json"
+      ],
+      "outputs": [],
+      "env": [
+        "VIBESTACK_QUINT_EVALUATOR"
+      ]
+    },
     "//#selftest:tools:rest": {
       "dependsOn": [
         "//#build",
@@ -294,9 +323,10 @@
       ],
       "outputs": []
     },
-    "//#selftest:examples": {
+    "//#selftest:examples:assistant": {
       "inputs": [
         "vibestack/**",
+        "!vibestack/examples/{dashboard,fullstack,order}/**",
         "!vibestack/selftest.ts",
         "!vibestack/selftests/{docs,tools}.ts",
         "!vibestack/{studio,fixtures}/**",
@@ -308,7 +338,70 @@
         "pnpm-lock.yaml"
       ],
       "outputs": [
-        "vibestack/examples/*/.spec-cache/tests-*.json.{gz,zst}"
+        "vibestack/examples/assistant/.spec-cache/tests-*.json.{gz,zst}"
+      ],
+      "env": [
+        "VIBESTACK_QUINT_EVALUATOR"
+      ]
+    },
+    "//#selftest:examples:dashboard": {
+      "inputs": [
+        "vibestack/**",
+        "!vibestack/examples/{assistant,fullstack,order}/**",
+        "!vibestack/selftest.ts",
+        "!vibestack/selftests/{docs,tools}.ts",
+        "!vibestack/{studio,fixtures}/**",
+        "!vibestack/{testing,stories,design}/test/**",
+        "!**/{node_modules,dist,.vibe,.cache,.spec-cache,.turbo,generated,storybook-static,__traces__}/**",
+        "!**/.DS_Store",
+        "!{apps,packages,vibestack/studio,vibestack/examples}/**/gen/**",
+        "package.json",
+        "pnpm-lock.yaml"
+      ],
+      "outputs": [
+        "vibestack/examples/dashboard/.spec-cache/tests-*.json.{gz,zst}"
+      ],
+      "env": [
+        "VIBESTACK_QUINT_EVALUATOR"
+      ]
+    },
+    "//#selftest:examples:fullstack": {
+      "inputs": [
+        "vibestack/**",
+        "!vibestack/examples/{assistant,dashboard,order}/**",
+        "!vibestack/selftest.ts",
+        "!vibestack/selftests/{docs,tools}.ts",
+        "!vibestack/{studio,fixtures}/**",
+        "!vibestack/{testing,stories,design}/test/**",
+        "!**/{node_modules,dist,.vibe,.cache,.spec-cache,.turbo,generated,storybook-static,__traces__}/**",
+        "!**/.DS_Store",
+        "!{apps,packages,vibestack/studio,vibestack/examples}/**/gen/**",
+        "package.json",
+        "pnpm-lock.yaml"
+      ],
+      "outputs": [
+        "vibestack/examples/fullstack/.spec-cache/tests-*.json.{gz,zst}"
+      ],
+      "env": [
+        "VIBESTACK_QUINT_EVALUATOR"
+      ]
+    },
+    "//#selftest:examples:order": {
+      "inputs": [
+        "vibestack/**",
+        "!vibestack/examples/{assistant,dashboard,fullstack}/**",
+        "!vibestack/selftest.ts",
+        "!vibestack/selftests/{docs,tools}.ts",
+        "!vibestack/{studio,fixtures}/**",
+        "!vibestack/{testing,stories,design}/test/**",
+        "!**/{node_modules,dist,.vibe,.cache,.spec-cache,.turbo,generated,storybook-static,__traces__}/**",
+        "!**/.DS_Store",
+        "!{apps,packages,vibestack/studio,vibestack/examples}/**/gen/**",
+        "package.json",
+        "pnpm-lock.yaml"
+      ],
+      "outputs": [
+        "vibestack/examples/order/.spec-cache/tests-*.json.{gz,zst}"
       ],
       "env": [
         "VIBESTACK_QUINT_EVALUATOR"
@@ -338,6 +431,11 @@
         "TELEGRAM_API_ID",
         "TELEGRAM_API_HASH"
       ]
+    },
+    "@repo/agent#typecheck": {
+      "dependsOn": ["gen", "//#gen", "^build"],
+      "inputs": ["$TURBO_DEFAULT$", "$TURBO_ROOT$/eliza.lock.json"],
+      "outputs": [".vibe/declarations/**"]
     },
     "@repo/agent#test": {
       "dependsOn": [
@@ -376,8 +474,19 @@
       "dependsOn": ["gen", "//#gen", "^build", "build:pages"],
       "outputs": ["dist/**"]
     },
+    "@repo/cloud#typecheck": {
+      "dependsOn": ["gen", "//#gen", "^build"],
+      "inputs": ["$TURBO_DEFAULT$", "$TURBO_ROOT$/eliza.lock.json"],
+      "outputs": [".vibe/declarations/**"]
+    },
     "@repo/cloud#test": {
       "dependsOn": ["@repo/cloud#build"],
+      "outputs": [".cache/test-result-*.json"],
+      "env": ["VIBESTACK_QUINT_EVALUATOR"]
+    },
+    "@repo/eliza-harness#test": {
+      "dependsOn": ["gen", "//#gen", "^build"],
+      "inputs": ["$TURBO_DEFAULT$", "$TURBO_ROOT$/eliza.lock.json"],
       "outputs": [".cache/test-result-*.json"],
       "env": ["VIBESTACK_QUINT_EVALUATOR"]
     },
@@ -637,6 +746,7 @@
       "dependsOn": [
         "^build"
       ],
+      "inputs": ["$TURBO_DEFAULT$", "$TURBO_ROOT$/eliza.lock.json", "$TURBO_ROOT$/apps/app/src/areas.ts", "$TURBO_ROOT$/apps/app/test/**"],
       "env": [
         "ANDROID_HOME",
         "ANDROID_SDK_ROOT"

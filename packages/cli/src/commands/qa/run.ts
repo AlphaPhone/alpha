@@ -29,7 +29,7 @@ export interface RunReport {
 }
 
 /** The planned cases one page runs, as the run file of `apps/app/test/eliza` reads them. */
-interface Planned extends Pick<QaCase, "id" | "prompt" | "startView" | "fixture" | "setup" | "after"> { readonly judged: boolean }
+interface Planned extends Pick<QaCase, "id" | "prompt" | "startView" | "fixture" | "setup" | "after" | "replySource"> { readonly open?: string; readonly judged: boolean }
 
 const seconds = (ms: number) => `${Math.round(ms / 1000)}s`;
 
@@ -99,7 +99,11 @@ export async function run(options: RunOptions, said: (line: string) => void): Pr
   const planned: Planned[][] = talks.map((cases) => cases.map((one) => {
     const first = chosen.has(one.id) && !judgedOnce.has(one.id);
     if (first) judgedOnce.add(one.id);
-    return { id: one.id, prompt: one.prompt, startView: one.startView, fixture: one.fixture, setup: one.setup, ...(one.after === undefined ? {} : { after: one.after }), judged: first };
+    return {
+      id: one.id, prompt: one.prompt, startView: one.startView, fixture: one.fixture, setup: one.setup,
+      ...(one.after === undefined ? {} : { after: one.after }), ...(one.device.open === undefined ? {} : { open: one.device.open }),
+      ...(one.replySource === undefined ? {} : { replySource: one.replySource }), judged: first,
+    };
   }));
   for (const problem of matrix.problems) said(`[qa] matrix: ${problem}`);
   return locked("qa-trees.lock", true, async () => {

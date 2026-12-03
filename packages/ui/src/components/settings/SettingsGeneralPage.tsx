@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { Battery, Bell, Bluetooth, Lock, Phone, Plane, Signal, SlidersHorizontal, Sun, Volume2, Wifi, WifiCog } from "lucide-react";
+import { Battery, Bell, Bluetooth, CardSim, Lock, Phone, Plane, Signal, SlidersHorizontal, Sun, Volume2, Wifi, WifiCog } from "lucide-react";
 import { ListGroup } from "../ListGroup.tsx";
 import { SettingsAndroidRow } from "./SettingsAndroidRow.tsx";
 import { SettingsNavRow } from "./SettingsNavRow.tsx";
@@ -71,16 +71,20 @@ export function SettingsGeneralPage({ wifi, bluetooth, mobileData, theme, alerts
       {said ? <SettingsResetNotice said={said} /> : null}
       {showCarrier ? (
         <ListGroup>
-          <SettingsNavRow title="Carrier & SIM setup" detail="IMEI, SIM status and activation" className="pl-13.5" onOpen={onOpen && (() => onOpen("carrier"))} {...at(13)} />
+          <SettingsNavRow title="Carrier & SIM setup" detail="IMEI, SIM status and activation" icon={<CardSim />} onOpen={onOpen && (() => onOpen("carrier"))} {...at(13)} />
         </ListGroup>
       ) : null}
       <ListGroup>
         <SettingsNavRow title="Display" icon={<Sun />} value={theme ? <span className="mr-1.5">{themes[theme]}</span> : undefined} onOpen={onOpen && (() => onOpen("display"))} {...at(0)} />
         <SettingsNavRow title="Notifications" icon={<Bell />} detail={alerts ? <SettingsReading reading={alerts} /> : undefined} onOpen={onOpen && (() => onOpen("notifications"))} {...at(2)} />
+        {onPhone ? (
+          <>
+            <SettingsNavRow title="Sound" icon={<Volume2 />} onOpen={onOpen && (() => onOpen("sound"))} {...at(1)} />
+            <SettingsNavRow title="Battery" icon={<Battery />} onOpen={onOpen && (() => onOpen("battery"))} {...at(3)} />
+          </>
+        ) : null}
       </ListGroup>
       {onPhone ? <ListGroup>
-        <SettingsNavRow title="Sound" icon={<Volume2 />} onOpen={onOpen && (() => onOpen("sound"))} {...at(1)} />
-        <SettingsNavRow title="Battery" icon={<Battery />} onOpen={onOpen && (() => onOpen("battery"))} {...at(3)} />
         <SettingsNavRow title="Network" icon={<WifiCog />} onOpen={onOpen && (() => onOpen("network"))} {...at(12)} />
         <SettingsAndroidRow target="wifi-networks" title="Wi-Fi" icon={<Wifi />} reading={wifi} {...android} {...at(5)} />
         <SettingsAndroidRow target="bluetooth-devices" title="Bluetooth" icon={<Bluetooth />} reading={bluetooth} {...android} {...at(6)} />

@@ -164,13 +164,14 @@ import { focusAt, type Framing, framedVideo, hasTorch, image, media, permission,
 
 export type Aspect = "4:3" | "16:9"
 export type Flash = "off" | "auto" | "on" | "torch"
-export type CameraLight = { readonly kind: "flash"; readonly mode: Flash }
+export type CameraLight = { readonly kind: "flash"; readonly ticket: number; readonly mode: Flash }
   | { readonly kind: "torch"; readonly ticket: number; readonly lit: boolean }
 export interface Point { readonly x: number; readonly y: number; readonly viewportX?: number; readonly viewportY?: number }
 export interface LensFacts {
   readonly minimum: number
   readonly maximum: number
   readonly flash: boolean
+  readonly flashSetting?: Flash
   readonly aspects: ReadonlyArray<Aspect>
 }
 export interface CameraMedia {
@@ -201,7 +202,7 @@ export service CameraPort {
   ask(kind: "camera" | "microphone"): Grant!!
   start(ticket: number, lens: Lens, aspect: Aspect): (LensFacts | undefined)!!
   stop(ticket: number): void!!
-  mode(mode: Mode): boolean!!
+  mode(ticket: number, mode: Mode): boolean!!
   light(change: CameraLight): boolean!!
   volume(enabled: boolean): void!!
   zoom(level: number): boolean!!
@@ -245,6 +246,7 @@ function lensFacts(bound: CameraPreviewResult, devices: ReadonlyArray<CameraDevi
     minimum: Math.round(bound.minZoom * 10),
     maximum: Math.round(bound.maxZoom * 10),
     flash: bound.hasFlash,
+    flashSetting: bound.flash,
     aspects: devices.find((item) => item.deviceId === bound.deviceId)?.supportedCaptureAspectRatios ?? [],
   }
 }
@@ -324,8 +326,12 @@ export const phoneCamera = Layer.effect(CameraPort, effect {
       captureSize = undefined
       try ignore(tryPromise(() => camera().stopPreview()))
     }),
-    mode: (mode: Mode) => tried(() => camera().setCaptureMode({ mode: mode === "Photo" ? "photo" : "video", quality: recordingOptions.quality })),
-    light: (change: CameraLight) => change.kind === "flash" ? tried(() => camera().setSettings({ settings: { flash: change.mode } })) : succeed(false),
+    mode: (ticket: number, mode: Mode) => Semaphore.withPermit(turn, effect {
+      return ticket === owner && (try tried(() => camera().setCaptureMode({ mode: mode === "Photo" ? "photo" : "video", quality: recordingOptions.quality })))
+    }),
+    light: (change: CameraLight) => Semaphore.withPermit(turn, effect {
+      return change.kind === "flash" && change.ticket === owner && (try tried(() => camera().setSettings({ settings: { flash: change.mode } })))
+    }),
     volume: (enabled: boolean) => registered("AlphaDevice") ? ignore(tryPromise(() => volume(enabled))) : Effect.void,
     zoom: (level: number) => tried(() => camera().setZoom({ zoom: level / 10 })),
     focus: ({ x, y, viewportX, viewportY }: Point) => tried(() => camera().setFocusPoint({ x: viewportX ?? x, y: viewportY ?? y })),
@@ -457,7 +463,7 @@ export const browserCamera = Layer.effect(CameraPort, effect {
       opened = undefined
       bound()
     })),
-    mode: () => succeed(true),
+    mode: (ticket: number) => sync(() => ticket === owner),
     effect light(change: CameraLight): boolean!! {
       const preview = opened
       if (change.kind !== "torch" || change.ticket !== owner || preview === undefined || framing.mirror) return false

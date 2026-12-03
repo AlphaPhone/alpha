@@ -34,6 +34,8 @@ export interface AccountScene {
   expectedCode: string;
   expectedSecondCode: string;
   signInCancelledAttempts: number[];
+  signInResendRefusal?: "unavailable" | "expired";
+  signInCancelReturnsFalse?: boolean;
   signOutCalls: number;
   sentPhones: string[];
   sentEmails: string[];
@@ -441,7 +443,10 @@ function accountPlugins(scene: AccountScene): Record<string, Faked> {
         }
         return startCode(true);
       },
-      resend: ({ attempt }) => Promise.resolve({ request: ++requestCounter, attempt, verdict: "code-on-its-way", expiresAt: scene.now + 600_000, resendAt: scene.now + 60_000 }),
+      resend: ({ attempt }) => {
+        if (scene.signInResendRefusal !== undefined) return Promise.reject(rejection(scene.signInResendRefusal));
+        return Promise.resolve({ request: ++requestCounter, attempt, verdict: "code-on-its-way", expiresAt: scene.now + 600_000, resendAt: scene.now + 60_000 });
+      },
       verify: ({ attempt, code, method }) => {
         requestCounter += 1;
         const entry = activeAttempts.get(Number(attempt));
@@ -476,7 +481,7 @@ function accountPlugins(scene: AccountScene): Record<string, Faked> {
       cancel: ({ attempt }) => {
         scene.signInCancelledAttempts.push(Number(attempt));
         activeAttempts.delete(Number(attempt));
-        return Promise.resolve({ cancelled: true });
+        return Promise.resolve({ cancelled: scene.signInCancelReturnsFalse !== true });
       },
       signOut: () => {
         scene.signOutCalls += 1;
@@ -516,12 +521,14 @@ function accountPlugins(scene: AccountScene): Record<string, Faked> {
       const etag = response.headers.get("etag");
       const contentType = response.headers.get("content-type");
       const retryAfter = response.headers.get("retry-after");
+      const cacheControl = response.headers.get("cache-control");
       return {
         status: response.status,
         body: toBase64(new Uint8Array(await response.arrayBuffer())),
         ...(etag === null ? {} : { etag }),
         ...(contentType === null ? {} : { contentType }),
         ...(retryAfter === null ? {} : { retryAfter }),
+        ...(cacheControl === null ? {} : { cacheControl }),
       };
     },
     readGrant: () => Promise.reject(rejection("grant-unknown")),
@@ -591,6 +598,7 @@ function accountPlugins(scene: AccountScene): Record<string, Faked> {
       subscribeEvents: ({ id }) => Promise.resolve({ id }),
       unsubscribeEvents: () => Promise.resolve({ aborted: false }),
       ...unavailableWalletKeys,
+      reviewScheduledMessages: () => Promise.resolve({ kind: "unavailable" }),
       reviewRecovery: () => Promise.resolve(scene.agentState === "failed" && scene.agentFailure === "storage" && scene.retainedRecords > 0
         ? { kind: "reviewable", reviewToken: "rec-tok-1", retainedCount: scene.retainedRecords }
         : { kind: "unavailable" }),

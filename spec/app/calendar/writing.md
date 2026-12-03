@@ -173,9 +173,12 @@ pure def lawManagedWritesReachOneOccurrence(scope: Occurrences): bool =
 
 ### A new event goes to the calendar chosen in the form: the agent's own calendar, or a writable calendar on this phone
 
-The form opens on the agent's own calendar where the owner has one, and
-otherwise on the phone's; a calendar on this phone takes the event through
-the phone's own guarded create, which never makes it twice.
+A new event proposed by Ask Alpha opens with the phone's calendar selected
+when Android names a writable destination. The owner can choose another
+available destination in the form. With no selection the form uses the
+agent's own calendar where the owner has one, and otherwise the phone's.
+A calendar on this phone takes the event through the phone's own guarded
+create, which never makes it twice.
 
 ```quint
 type NewEventTarget = AgentOwnCalendar | PhoneOwnCalendar

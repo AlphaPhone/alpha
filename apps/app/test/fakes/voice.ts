@@ -62,6 +62,7 @@ export interface VoiceScene {
   /** Whether the phone has the Cloud speech plugin; with neither it and `onDevice`, speech is unavailable. */
   cloudSpeech: boolean;
   credentialId: string;
+  userId: string;
   organizationId: string;
   streamTiming: unknown;
   stopCloudSpeechCalls: number;
@@ -77,6 +78,8 @@ export interface VoiceScene {
   synthesisGate?: () => Promise<void>;
   /** While set, a local playback is reported ended only once this settles, as a long line plays out. */
   playbackHold?: () => Promise<void>;
+  /** When true, `synthesizeLocal(..., append: true)` appends onto the active `playbackId` and returns `appended: true`, as Android's `StreamingSpeechPlayback` does. */
+  appendToLastPlayback?: boolean;
   /** What the local speaker started playing, in order, and when. */
   readonly played: { readonly text: string; readonly at: number }[];
   readonly speakerGainRequests: boolean[];
@@ -126,6 +129,7 @@ export function voiceScene(): VoiceScene {
     onDevice: true,
     cloudSpeech: true,
     credentialId: "cred-1",
+    userId: "user-1",
     organizationId: "org-1",
     streamTiming: { format: "alpha-cloud-stream-timing-v1", records: [] },
     stopCloudSpeechCalls: 0,
@@ -211,10 +215,11 @@ export function alphaVoiceCloud(voice: VoiceScene): Faked {
       },
       synthesizeLocal: async ({ text, append, replace }: { requestId: string; text: string; append?: boolean; replace?: boolean }) => {
         voice.spoken.push({ text, append: append === true, replace: replace !== false, channel: "local" });
-        const playbackId = `pb-${++playbackSeq}`;
+        const appended = voice.appendToLastPlayback === true && append === true && playbackSeq > 0;
+        const playbackId = appended ? `pb-${playbackSeq}` : `pb-${++playbackSeq}`;
         texts.set(playbackId, text);
         await voice.synthesisGate?.();
-        return { playbackId };
+        return appended ? { playbackId, appended: true } : { playbackId };
       },
       synthesizeLocalBrowserReading: (reading: VoiceScene["spokenPages"][number]) => {
         const { readingToken, ownerId, sessionId, requestId } = reading;
@@ -373,7 +378,7 @@ export function elizaSignIn(voice: VoiceScene, signedIn: () => boolean, lease: M
       status: ({ environment }) => Promise.resolve({
         environment, methodsKnown: true, email: true, sms: false, google: false, googleMode: "browser",
         account: signedIn()
-          ? { signedIn: true, userId: "user-1", organizationId: voice.organizationId, credentialId: voice.credentialId, keyExpiresAt: 4_102_444_800_000 }
+          ? { signedIn: true, userId: voice.userId, organizationId: voice.organizationId, credentialId: voice.credentialId, keyExpiresAt: 4_102_444_800_000 }
           : { signedIn: false },
       }),
       ...unanswered,

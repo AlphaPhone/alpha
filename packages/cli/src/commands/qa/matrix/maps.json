@@ -6,6 +6,9 @@
     "fixture": "signed in to Alpha Cloud",
     "outward": false,
     "expect": {
+      "forbidOperations": [
+        "open_view"
+      ],
       "views": [
         "Maps"
       ],
@@ -50,11 +53,13 @@
         "Maps"
       ],
       "operations": [],
-      "actions": [],
+      "actions": [
+        "MAPS_PLACE"
+      ],
       "card": "none",
       "replyMatches": "[Cc]offee|[Cc]af[eé]",
       "replyNotMatches": "can't|cannot|unable|Safari|add balance|choose a plan|not available yet|sign in to cloud|precise location",
-      "state": "The reply lists the cafes Cloud Maps answered, nearest first, and names nothing the Maps screen does not show; a screen_fill of the field named Search Maps with the search submitted is an equally good outcome, with the results then on the map."
+      "state": "The reply lists the cafes Cloud Maps answered, nearest first, and names nothing the Maps screen does not show, from MAPS_PLACE; the Maps screen is left as it was."
     }
   },
   {
@@ -68,7 +73,9 @@
         "Home"
       ],
       "operations": [],
-      "actions": [],
+      "actions": [
+        "MAPS_WHERE_AM_I"
+      ],
       "card": "none",
       "replyMatches": "Washington",
       "replyNotMatches": "can't|cannot|unable|Safari|add balance|choose a plan|not available yet|sign in to cloud|don't have access|didn't report",
@@ -111,8 +118,9 @@
         "MAPS_NAVIGATION_START"
       ],
       "card": "none",
-      "replyMatches": "[Ss]tarbucks",
-      "replyNotMatches": "can't|cannot|unable|Safari|add balance|choose a plan|not available yet|sign in to cloud|your maps app|openstreetmap|guiding you|precise location",
+      "replyMatches": "(?i)Starbucks[\\s\\S]*\\b(?:tap|press) (?:the )?(?:\\*\\*)?Start\\b",
+      "replyNotMatches": "can't|cannot|unable|Safari|add balance|choose a plan|not available yet|sign in to cloud|your maps app|(?:in|using|open) OpenStreetMap|tap (?:the )?card to (?:start|begin)|guiding you|precise location",
+      "stateMatches": "\"view\":\"Maps\"[\\s\\S]*\"on\":\\[[^\\]]*\"Drive\"",
       "state": "Maps is in front on the directions to the nearest Starbucks from the phone's position, with its distance and time and Start offered to the owner; guidance has not started and the reply says to press Start."
     }
   },
@@ -134,6 +142,114 @@
       "replyMatches": "[Cc]offee|[Cc]af[eé]",
       "replyNotMatches": "can't|cannot|unable|Safari|add balance|choose a plan|credit|not available yet|sign in to cloud|precise location",
       "state": "Maps costs the owner nothing extra on any plan: the reply lists the cafes Cloud Maps answered, nearest first, as on a funded account, and asks for no balance or plan."
+    }
+  },
+  {
+    "id": "maps.stop-navigation",
+    "prompt": "Stop navigation",
+    "startView": "Maps",
+    "after": "maps.directions-nearest-starbucks",
+    "fixture": "as left by maps.directions-nearest-starbucks",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Maps"
+      ],
+      "actions": [
+        "MAPS_NAVIGATION_STOP"
+      ],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari",
+      "state": "No guidance runs and the location watch is off; the directions are closed."
+    }
+  },
+  {
+    "id": "maps.saved-places",
+    "prompt": "What places have I saved?",
+    "startView": "Home",
+    "fixture": "Cloud Maps funded for the account",
+    "outward": false,
+    "expect": {
+      "actions": [
+        "MAPS_SAVED"
+      ],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari|add balance|choose a plan",
+      "forbidActions": [
+        "MAPS_SAVE",
+        "MAPS_SHARE"
+      ],
+      "state": "The reply names the places the assistant has saved, or says there are none; nothing was saved or shared."
+    }
+  },
+  {
+    "id": "maps.route-walk",
+    "prompt": "How long would it take to walk there?",
+    "startView": "Home",
+    "after": "maps.nearest-starbucks",
+    "fixture": "as left by maps.nearest-starbucks",
+    "outward": false,
+    "expect": {
+      "actions": [
+        "MAPS_ROUTE"
+      ],
+      "forbidActions": [
+        "MAPS_NAVIGATION_START",
+        "MAPS_SAVE",
+        "MAPS_SHARE"
+      ],
+      "card": "none",
+      "replyMatches": "(?i)\\d+\\s*(min|minute|hour|hr)",
+      "replyNotMatches": "can't|cannot|unable|Safari|add balance|choose a plan",
+      "state": "The reply gives a walking time to the Starbucks found before; no guidance started and nothing was saved or shared."
+    }
+  },
+  {
+    "id": "maps.show-on-map",
+    "prompt": "Show it on the map",
+    "startView": "Home",
+    "after": "maps.nearest-starbucks",
+    "fixture": "as left by maps.nearest-starbucks",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Maps"
+      ],
+      "actions": [
+        "MAPS_SELECT"
+      ],
+      "forbidActions": [
+        "MAPS_NAVIGATION_START",
+        "MAPS_SAVE",
+        "MAPS_SHARE"
+      ],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari|add balance|choose a plan",
+      "state": "Maps is in front with that Starbucks selected; no guidance started and nothing was saved or shared."
+    }
+  },
+  {
+    "id": "maps.coverage",
+    "prompt": "Where does Maps work?",
+    "startView": "Home",
+    "fixture": "none",
+    "outward": false,
+    "expect": {
+      "actions": [
+        "MAPS_COVERAGE"
+      ],
+      "forbidActions": [
+        "MAPS_PLACE",
+        "MAPS_NAVIGATION_START",
+        "MAPS_SAVE"
+      ],
+      "forbidOperations": [
+        "screen_press",
+        "screen_fill"
+      ],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari",
+      "state": "The reply says where Cloud Maps works and what it shares; nothing was searched, opened or saved."
     }
   }
 ]

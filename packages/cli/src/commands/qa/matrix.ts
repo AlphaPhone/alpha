@@ -7,6 +7,10 @@ export interface Expect {
   readonly views?: readonly string[];
   readonly operations?: readonly string[];
   readonly actions?: readonly string[];
+  /** Device operation types none of which may be seen: what makes "it proposes nothing" a check, where an empty `operations` asks nothing. */
+  readonly forbidOperations?: readonly string[];
+  /** Agent actions none of which may be seen, as `forbidOperations` is for operations. */
+  readonly forbidActions?: readonly string[];
   readonly card?: "none" | "review";
   readonly replyMatches?: string;
   readonly replyNotMatches?: string;
@@ -16,18 +20,64 @@ export interface Expect {
   readonly stateMatches?: string;
 }
 
+/** What the phone needs that the local lever's seeded phone does not: how to reach the start state, and what to expect of state the phone keeps from case to case and from the owner's own use. */
+export interface OnDevice {
+  /** The tab of the start view the device lever selects before it asks. */
+  readonly tab?: string;
+  /** Words of the row in the start view both levers open before they ask, as the owner's tap does; the case needs setup when no row shows them. */
+  readonly open?: string;
+  /** Expectations that replace the case's own on the phone. */
+  readonly expect: Expect;
+}
+
 /** One line of the owner's QA list as an area's matrix file states it, with the file it came from as its area. */
 export interface QaCase {
   readonly id: string;
   readonly area: string;
   readonly prompt: string;
   readonly startView: string;
+  readonly replySource?: "phone";
   readonly after?: string;
   readonly fixture: string;
   /** The phone state the case needs, as data the lever seeds (LOOP.md lists the keys); beside the free words of `fixture`. */
   readonly setup: Readonly<Record<string, unknown>>;
   readonly outward: boolean;
   readonly expect: Expect;
+  readonly device: OnDevice;
+}
+
+/** What a field's value must be for the lever to read it, and how a problem names that. */
+const shapes = {
+  text: { fits: (value: unknown) => typeof value === "string", says: "a text" },
+  names: { fits: (value: unknown) => Array.isArray(value) && value.every((one) => typeof one === "string" && one !== ""), says: "a list of non-empty texts" },
+  object: { fits: (value: unknown) => typeof value === "object" && value !== null && !Array.isArray(value), says: "an object" },
+  boolean: { fits: (value: unknown) => typeof value === "boolean", says: "true or false" },
+  card: { fits: (value: unknown) => value === "none" || value === "review", says: "none or review" },
+  phone: { fits: (value: unknown) => value === "phone", says: "phone" },
+} as const;
+
+type Shape = keyof typeof shapes;
+
+/** Every field a matrix case may state and its shape, so a field the lever does not read, or reads as nothing, is reported rather than ignored. */
+export const caseFields: { readonly [Field in Exclude<keyof QaCase, "area">]-?: Shape } = {
+  id: "text", prompt: "text", startView: "text", replySource: "phone", after: "text", fixture: "text", setup: "object", outward: "boolean", expect: "object", device: "object",
+};
+
+/** Every field a case's `device` may state, and its shape. */
+export const deviceFields: { readonly [Field in keyof OnDevice]-?: Shape } = { tab: "text", open: "text", expect: "object" };
+
+/** Every field a case's `expect` may state, and its shape. */
+export const expectFields: { readonly [Field in keyof Expect]-?: Shape } = {
+  views: "names", operations: "names", actions: "names", forbidOperations: "names", forbidActions: "names", card: "card",
+  replyMatches: "text", replyNotMatches: "text", state: "text", stateMatches: "text",
+};
+
+function misread(fields: Readonly<Record<string, Shape>>, value: Readonly<Record<string, unknown>>, prefix: string): string[] {
+  return Object.entries(value).flatMap(([key, field]) => {
+    const shape = Object.hasOwn(fields, key) ? fields[key] : undefined;
+    if (shape === undefined) return [`${prefix}${key}, no field it reads`];
+    return shapes[shape].fits(field) ? [] : [`${prefix}${key}, which is not ${shapes[shape].says}`];
+  });
 }
 
 export interface Matrix {
@@ -39,14 +89,24 @@ export interface Matrix {
 function expectOf(value: unknown): Expect {
   const read = record(value);
   const card = read.card === "none" || read.card === "review" ? read.card : undefined;
+  const lists = (name: "views" | "operations" | "actions" | "forbidOperations" | "forbidActions") => (Array.isArray(read[name]) ? { [name]: texts(read[name]) } : {});
   const words = (name: string) => (typeof read[name] === "string" && read[name] !== "" ? { [name]: read[name] } : {});
   return {
-    ...(Array.isArray(read.views) ? { views: texts(read.views) } : {}),
-    ...(Array.isArray(read.operations) ? { operations: texts(read.operations) } : {}),
-    ...(Array.isArray(read.actions) ? { actions: texts(read.actions) } : {}),
+    ...lists("views"), ...lists("operations"), ...lists("actions"), ...lists("forbidOperations"), ...lists("forbidActions"),
     ...(card === undefined ? {} : { card }),
     ...words("replyMatches"), ...words("replyNotMatches"), ...words("state"), ...words("stateMatches"),
   };
+}
+
+function onDeviceOf(value: unknown): OnDevice {
+  const read = record(value);
+  const words = (name: string) => (typeof read[name] === "string" && read[name] !== "" ? { [name]: read[name] } : {});
+  return { ...words("tab"), ...words("open"), expect: expectOf(read.expect) };
+}
+
+/** The directory of matrix files a command reads: `--matrix` from where it was run, or the lever's own. */
+export function matrixDirectory(rootDir: string, cwd: string, flag: string | undefined): string {
+  return flag === undefined ? path.join(rootDir, "packages/cli/src/commands/qa/matrix") : path.resolve(cwd, flag);
 }
 
 /** Every case of the matrix files in `directory`, in file and then written order. */
@@ -80,14 +140,21 @@ export function loadMatrix(directory: string): Matrix {
         continue;
       }
       seen.add(id);
+      const unread = [
+        ...misread(caseFields, read, ""), ...misread(expectFields, record(read.expect), "expect."),
+        ...misread(deviceFields, record(read.device), "device."), ...misread(expectFields, record(record(read.device).expect), "device.expect."),
+      ];
+      if (unread.length > 0) problems.push(`${id}: the lever ignores ${unread.join("; ")}`);
       const after = text(read.after);
       cases.push({
         id, area, prompt, startView: text(read.startView) || "Home", ...(after === "" ? {} : { after }), fixture: text(read.fixture), setup: record(read.setup),
-        outward: read.outward === true, expect: expectOf(read.expect),
+        ...(read.replySource === "phone" ? { replySource: "phone" as const } : {}), outward: read.outward === true, expect: expectOf(read.expect), device: onDeviceOf(read.device),
       });
     }
   }
   for (const one of cases) if (one.after !== undefined && !seen.has(one.after)) problems.push(`${one.id}: follows ${one.after}, which no matrix file holds; it runs in a conversation of its own`);
+  const said = new Set(conversations(cases, seen).flat().map((one) => one.id));
+  for (const one of cases) if (!said.has(one.id)) problems.push(`${one.id}: its after chain loops back to it, so no run says it`);
   return { cases, problems };
 }
 
