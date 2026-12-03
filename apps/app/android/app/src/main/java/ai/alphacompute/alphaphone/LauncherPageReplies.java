@@ -50,7 +50,7 @@ final class LauncherPageReplies extends WebViewListener {
 
  void call(PluginCall original, boolean answering, Consumer<PluginCall> run) {
   String document = original.getString("launcherDocument");
-  if (!original.getData().has("launcherDocument") || bridge.getServerUrl() != null) {
+  if (bridge.getServerUrl() != null || (!answering && !original.getData().has("launcherDocument"))) {
    run.accept(original);
    return;
   }
