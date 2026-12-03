@@ -628,7 +628,7 @@ effect function spokenChat(session: number, turn: number, current: boolean!!): (
       if (!readAfterSwitch) return false
       const sameChat = effect {
         const now = try chats.get()
-        return now.around === 0 && now.page.ticket === live.page.ticket && (try sourceCurrent) && (try verified)
+        return now.around === 0 && now.page.ticket === live.page.ticket && (try sourceCurrent) && (try selected)
       }
       fork.detached Effect.interruptible(Effect.provideContext(sayVoiceSwitch(session, turn, answer, sameChat, retired), audio))
       return true
@@ -651,10 +651,7 @@ effect function sayVoiceSwitch(session: number, turn: number, text: string, same
     return (try sameChat) && (try device.showing()) && quiet(try voice.get())
   }
   if (!(try sameChat) || !(try device.showing())) return
-  if (Voice.canSentence(try voice.get(), session, turn)) {
-    try contained(voice.send({ type: "stop", keyboard: false }, (state) => Voice.canSentence(state, session, turn)), "ending Talk for the voice change")
-  }
-  const ended = Stream.runHead(Stream.filter(voice.changes, (state) => !sameTurn(state) || Voice.quiet(state)))
+  const ended = Stream.runHead(Stream.filter(voice.changes, (state) => !sameTurn(state) || state.phase === "Failed" || quiet(state)))
   const stopped = Effect.raceFirst(ended, Effect.as(Stream.runHead(retired), Option.none<Voice.Voice>()))
   const result = try Effect.timeoutOption(stopped, "5 seconds")
   if (Option.isNone(result) || Option.isNone(result.value) || !quiet(result.value.value)) return
