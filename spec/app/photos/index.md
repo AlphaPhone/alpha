@@ -102,8 +102,8 @@ The access Android granted, and whether it covers videos; whether Photos is
 showing, from the lock screen with the captures it may show; the read of
 what it shows, whether the phone said its library is locked, whether a
 further page was asked for and whether there is one, and the revision
-answered; the tab, filter, search and album; the items listed,
-those of them Alpha's camera took, those that are favourites, the albums
+answered; the tab, whether Memory is selected, the filter, search and album;
+the items listed, those Alpha's camera took, those that are favourites, the albums
 listed and those of them the owner made; the selection; the albums' dialog
 and change; and the run of changes. None of it is kept through a restart:
 the phone holds the library.
@@ -504,8 +504,13 @@ requested section finished loading.
 
 On a phone with Photo Graph, each visit starts on Memory. Selecting Library
 or Albums leaves Memory and the owner can return to it from the tab controls.
+Memory shows while Photos is visible, the phone and library are unlocked,
+and the host offers Photo Graph.
 
 ```quint
+pure def memoryShown(s: Photos, available: bool): bool =
+  available and s.memory and s.visible and not(s.secure) and not(s.locked)
+
 pure def tabIsShown(s: Photos, tab: Tab): bool =
   s.tab == tab and not(s.memory) and s.album == 0 and s.filter == Everything and not(s.selecting)
 
@@ -529,7 +534,8 @@ pure def showMemory(s: Photos, by: Actor): Photos = { ...s, memory: true }
 ### The owner, or the agent, narrows the Library to favourites, videos, or a search, without changing it
 
 A filter or a search only reads. A search has its words; the agent may narrow
-the grid the owner is looking at, and gets nothing of it.
+the grid the owner is looking at, and gets nothing of it. While Memory
+shows, the agent cannot narrow the hidden Library.
 
 ```quint
 pure def canNarrow(s: Photos, narrowing: Filter, query: str, by: Actor): bool =
@@ -698,6 +704,8 @@ pure def endSelect(s: Photos, by: Actor): Photos = { ...s, selecting: false, sel
 ```
 
 ### The agent can select items the owner is looking at, while no change runs
+
+While Memory shows, the agent cannot select items in the hidden Library.
 
 ```quint
 pure def canAgentSelect(s: Photos, items: Set[int], by: Actor): bool =
