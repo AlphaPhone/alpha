@@ -3,7 +3,7 @@ import type { ClockAlarmRecord, ClockStopwatchRecord, ClockTimerRecord } from "@
 import { readTurnContext, showsApp } from "@elizaos/agent-host";
 import { type StopwatchCommand, stopwatchElapsed } from "../../gen/agent.ts";
 import {
-  type AlphaAppsStore, AlphaStoreCapacityError, DEFAULT_SNOOZE_MINUTES, isValidTimeZone, normalizeSound, parseClockSyncPayload, parseSound, stopwatchOf,
+  type AlphaAppsStore, addCivilDays, AlphaStoreCapacityError, DEFAULT_SNOOZE_MINUTES, isValidTimeZone, normalizeSound, parseClockSyncPayload, parseSound, stopwatchOf, todayCivilDate,
 } from "./store.ts";
 import {
   type AgentAction, type AgentProvider, type AgentRoute, asRecord, readBoolean, readNumber, readRawString, readString,
@@ -354,7 +354,14 @@ function handleClockAlarm(store: AlphaAppsStore, timeZone: string, params: Recor
         snoozeMinutes: readNumber(params, "snoozeMinutes") ?? DEFAULT_SNOOZE_MINUTES,
         timeZone,
       });
-      return { success: true, text: `Alarm set for ${formatHourMinute(created.hour, created.minute)}${created.label ? ` (${created.label})` : ""}${repeating(created)}${created.enabled ? "" : ", turned off"}${nextRing(created, timeZone)}.`, data: { op: "set", alarm: created } };
+      const text = `Alarm set for ${formatHourMinute(created.hour, created.minute)}${created.label ? ` (${created.label})` : ""}${repeating(created)}${created.enabled ? "" : ", turned off"}${nextRing(created, timeZone)}.`;
+      const data = { op: "set", alarm: created };
+      if (created.daysMask !== 0 || created.fireAtMs === null) return { success: true, text, data };
+      const today = todayCivilDate(created.updatedAtMs, timeZone);
+      const fireDay = todayCivilDate(created.fireAtMs, timeZone);
+      const when = fireDay === today ? "today, " : fireDay === addCivilDays(today, 1) ? "tomorrow, " : "";
+      const userFacingText = `Alarm set for ${when}${formatClockTime(created.fireAtMs, timeZone)}.`;
+      return { success: true, text, userFacingText, verifiedUserFacing: true, data: { ...data, safetyCopy: true } };
     } catch (error) {
       if (error instanceof AlphaStoreCapacityError) return { success: false, text: error.message };
       throw error;

@@ -128,7 +128,8 @@ async function callRoute(
 describe("Alpha product plugin: what the model may pass and what the owner sees", () => {
   it("declares each action's parameters, so a call with the model's arguments runs, and echoes no result text to the owner", async () => {
     const store = new AlphaAppsStore({ now: () => Date.UTC(2026, 10, 24, 18, 0) });
-    const { plugin } = createAlphaAppsPlugin({ store, timeZone: "UTC", runtime: makeFakeRuntime().runtime });
+    const { runtime, tasks } = makeFakeRuntime();
+    const { plugin } = createAlphaAppsPlugin({ store, timeZone: "UTC", runtime });
     const declared = Object.fromEntries((plugin.actions ?? []).map((action) => [action.name, (action.parameters ?? []).map((parameter) => parameter.name)]));
     expect(declared.CLOCK_TIMER).toEqual(expect.arrayContaining(["action", "durationSeconds", "label", "id"]));
     expect(declared.CLOCK_ALARM).toEqual(expect.arrayContaining(["action", "hour", "minute", "days", "label", "enabled", "id"]));
@@ -137,17 +138,22 @@ describe("Alpha product plugin: what the model may pass and what the owner sees"
     const said: string[] = [];
     const callback = (content: { text?: string }) => { said.push(content.text ?? ""); return Promise.resolve([]); };
     const timer = plugin.actions!.find((action) => action.name === "CLOCK_TIMER")!;
-    const started = await timer.handler(makeFakeRuntime().runtime, emptyMessage("Set a timer for 5 minutes"), emptyState, { parameters: { action: "start", durationSeconds: 300 } }, callback);
+    const started = await timer.handler(runtime, emptyMessage("Set a timer for 5 minutes"), emptyState, { parameters: { action: "start", durationSeconds: 300 } }, callback);
     expect(started?.success).toBe(true);
     expect(store.getClock().timers[0]?.durationMs).toBe(300_000);
     const reminders = plugin.actions!.find((action) => action.name === "REMINDERS_MANAGE")!;
-    const added = await reminders.handler(makeFakeRuntime().runtime, emptyMessage("remind me to call the plumber at 6pm"), emptyState, { parameters: { op: "create", title: "Call the plumber", dueDate: "2026-11-24", dueMinute: 1080 } }, callback);
+    const added = await reminders.handler(runtime, emptyMessage("remind me to call the plumber at 6pm"), emptyState, { parameters: { op: "create", title: "Call the plumber", dueDate: "2026-11-24", dueMinute: 1080 } }, callback);
     expect(added?.success).toBe(true);
     expect(store.getReminders().items.map(({ title, dueDate, dueMinute }) => ({ title, dueDate, dueMinute }))).toEqual([{ title: "Call the plumber", dueDate: "2026-11-24", dueMinute: 1080 }]);
-    const remind = (parameters: Record<string, string | number>) => reminders.handler(makeFakeRuntime().runtime, emptyMessage(""), emptyState, { parameters }, callback);
-    const weekday = await remind({ op: "create", title: "Feed the cat", dueDate: "Thursday", dueMinute: 1020 });
+    const remind = (parameters: Record<string, string | number>, text = "") => reminders.handler(runtime, emptyMessage(text), emptyState, { parameters }, callback);
+    // spec/agent/index.md, "A timed reminder uses the single clock time the owner said": the owner says 5 PM and the model sends 6 PM.
+    const weekday = await remind({ op: "create", title: "Feed the cat", dueDate: "Thursday", dueMinute: 1080 }, "Create a new reminder to feed the cat at 5pm on Thursday");
+    expect(tasks.find(({ promptInstructions }) => promptInstructions === "Feed the cat")?.trigger).toEqual({ kind: "once", atIso: "2026-11-26T17:00:00.000Z" });
     await remind({ op: "create", title: "Feed the dog", dueDate: "December 10", dueMinute: 1080 });
     await remind({ op: "create", title: "Stretch", dueMinute: 600 });
+    await remind({ op: "create", title: "Collect the parcel", dueDate: "Thursday", dueMinute: 1050 }, "Remind me to collect the parcel between 5 and 6 PM on Thursday");
+    await remind({ op: "create", title: "Call the office", dueDate: "Thursday", dueMinute: 480 }, "Remind me to call the office at 5 PM Tokyo time on Thursday");
+    await remind({ op: "create", title: "Call at 5 PM", dueDate: "Thursday", dueMinute: 1080 }, "Create a reminder called 'Call at 5 PM' for Thursday around dinner");
     const unread = await remind({ op: "create", title: "Guess", dueDate: "someday soon", dueMinute: 600 });
     const untitled = await remind({ op: "create" });
     expect({ told: weekday?.text, unread: unread?.success, untitled: untitled?.text?.includes("New Reminder view") }).toEqual({
@@ -157,6 +163,9 @@ describe("Alpha product plugin: what the model may pass and what the owner sees"
       { title: "Feed the cat", dueDate: "2026-11-26", dueMinute: 1020, alertMinutes: 0 },
       { title: "Feed the dog", dueDate: "2026-12-10", dueMinute: 1080, alertMinutes: 0 },
       { title: "Stretch", dueDate: "2026-11-25", dueMinute: 600, alertMinutes: 0 },
+      { title: "Collect the parcel", dueDate: "2026-11-26", dueMinute: 1050, alertMinutes: 0 },
+      { title: "Call the office", dueDate: "2026-11-26", dueMinute: 480, alertMinutes: 0 },
+      { title: "Call at 5 PM", dueDate: "2026-11-26", dueMinute: 1080, alertMinutes: 0 },
     ]);
     expect(said).toEqual([]);
   });
@@ -214,17 +223,21 @@ describe("Alpha product plugin: Clock acts only on what the model named", () => 
     });
   });
 
-  it("uses the phone's time zone for a one-time or weekday alarm", async () => {
+  it("confirms one-time alarms and schedules weekday alarms in the phone's time zone", async () => {
     const { store, run, at } = clockOf(Date.UTC(2026, 11, 4, 19, 59));
     const timeZone = "America/New_York";
-    const observed = { ...emptyMessage(""), content: { metadata: { observation: { view: "home", revision: 0, sensitive: false, timeZone } } } };
-    const spoken = { ...emptyMessage(""), content: { metadata: { voiceUi: { uiTimeZone: timeZone } } } };
+    const message = emptyMessage("Create a new alarm for 3pm today");
+    const observed = { ...message, content: { ...message.content, metadata: { observation: { view: "home", revision: 0, sensitive: false, timeZone } } } };
+    const spoken = { ...message, content: { ...message.content, metadata: { voiceUi: { uiTimeZone: timeZone } } } };
     const today = await run("CLOCK_ALARM", { action: "set", hour: 15 }, observed);
-    at(Date.UTC(2026, 11, 4, 22));
+    at(Date.UTC(2026, 11, 5, 0, 11));
     const tomorrow = await run("CLOCK_ALARM", { action: "set", hour: 15 }, spoken);
     const weekdays = await run("CLOCK_ALARM", { action: "set", hour: 16, days: ["weekdays"], label: "jog" }, observed);
     expect([today?.success, tomorrow?.success, weekdays?.success]).toEqual([true, true, true]);
-    expect([today?.text, tomorrow?.text]).toEqual([expect.stringContaining("Fri, Dec 4, 3:00 PM"), expect.stringContaining("Sat, Dec 5, 3:00 PM")]);
+    expect([today, tomorrow]).toMatchObject([
+      { userFacingText: "Alarm set for today, Fri, Dec 4, 3:00 PM EST.", verifiedUserFacing: true, data: { safetyCopy: true } },
+      { userFacingText: "Alarm set for tomorrow, Sat, Dec 5, 3:00 PM EST.", verifiedUserFacing: true, data: { safetyCopy: true } },
+    ]);
     expect(store.getClock().alarms.map(({ daysMask, fireAtMs, label }) => ({ daysMask, fireAtMs, label }))).toEqual([
       { daysMask: 0, fireAtMs: Date.UTC(2026, 11, 4, 20), label: "" },
       { daysMask: 0, fireAtMs: Date.UTC(2026, 11, 5, 20), label: "" },
