@@ -146,6 +146,7 @@ it("Lists, runs, and schedules workflows from an owner conversation with the res
   expect(refreshed.date).toBe(today);
   expect(refreshed.items).toEqual(expect.arrayContaining([morningSchedule, { name, times: ["10:00 PM"], kind: "scheduled prompt" }]));
 
+  const { conversation: later } = Schema.decodeUnknownSync(ResidentConversation)(await elizaHandle.agentSays<unknown>("/api/conversations", { title: "A different conversation" }));
   const fired = `Scheduled trigger "${name}" fired. Do this now: ${instruction}`;
   const summary = "Phone text messages require the phone to be in the foreground.";
   await elizaHandle.script({ kind: "tool", name: "PROPOSE_DEVICE_ACTION", input: { operation: { type: "messages_read_recent", window: "today" } } }, fired);
@@ -156,4 +157,6 @@ it("Lists, runs, and schedules workflows from an owner conversation with the res
   expect(deviceReply?.content).toContain('"executionStatus":"not_started"');
   const history = Schema.decodeUnknownSync(ResidentMessages)(await elizaHandle.agentSays<unknown>(messages));
   expect(history.messages).toContainEqual({ role: "assistant", text: summary });
+  const otherHistory = Schema.decodeUnknownSync(ResidentMessages)(await elizaHandle.agentSays<unknown>(`/api/conversations/${encodeURIComponent(later.id)}/messages`));
+  expect(otherHistory.messages).toEqual([]);
 }, 300_000);
