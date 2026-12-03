@@ -315,6 +315,10 @@ describe(`Alpha Cloud at its hosted origins (spec/cloud/index.md, "Story: Operat
     const hosts = try hostedClouds()
     const profile = try profileNamed("candidate")
     try holds(() => assert.deepStrictEqual(hostedProfileProblems(profile, hosts), []))
+    try holds(() => assert.deepStrictEqual(
+      [profile.environments.production.inference?.models[0]?.vision, profile.environments.staging.inference?.models[0]?.vision],
+      [true, true],
+    ))
     const production = profile.environments.production
     const [model] = production.inference!.models
     const strayed: typeof profile = { ...profile, environments: { ...profile.environments, production: {

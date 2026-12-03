@@ -104,10 +104,6 @@ jobs:
           const clientId = process.env.GOOGLE_CLIENT_ID?.trim();
           const connectClientId = process.env.GOOGLE_CONNECT_CLIENT_ID?.trim();
           const outPath = join(process.env.RUNNER_TEMP, 'alpha-cloud-profile.json');
-          if (!clientId && !connectClientId) {
-            writeFileSync(outPath, `${raw}\n`, { mode: 0o600 });
-            process.exit(0);
-          }
           if (/[\r\n]/.test(clientId ?? '') || /[\r\n]/.test(connectClientId ?? '')) {
             reject('GOOGLE_CLIENT_ID and GOOGLE_CONNECT_CLIENT_ID must be single-line values');
           }
@@ -118,12 +114,27 @@ jobs:
             reject('ALPHA_CLOUD_PROFILE must contain valid JSON');
           }
           const envName = process.env.E;
-          const google = profile?.environments?.[envName]?.google;
-          if (!google || typeof google !== 'object' || Array.isArray(google)) {
-            reject(`ALPHA_CLOUD_PROFILE is missing environments.${envName}.google`);
+          const environments = profile?.environments;
+          if (!environments || typeof environments !== 'object' || Array.isArray(environments)) {
+            reject('ALPHA_CLOUD_PROFILE is missing environments');
           }
-          if (clientId) google.clientId = clientId;
-          if (connectClientId) google.serverClientId = connectClientId;
+          for (const environment of Object.values(environments)) {
+            const models = environment?.inference?.models;
+            if (!Array.isArray(models)) continue;
+            for (const model of models) {
+              if (model && typeof model === 'object' && model.id === 'qwen-3.8-27b' && model.provider === 'cerebras') {
+                model.vision = true;
+              }
+            }
+          }
+          if (clientId || connectClientId) {
+            const google = environments?.[envName]?.google;
+            if (!google || typeof google !== 'object' || Array.isArray(google)) {
+              reject(`ALPHA_CLOUD_PROFILE is missing environments.${envName}.google`);
+            }
+            if (clientId) google.clientId = clientId;
+            if (connectClientId) google.serverClientId = connectClientId;
+          }
           writeFileSync(outPath, `${JSON.stringify(profile, null, 2)}\n`, { mode: 0o600 });
           JS
       - name: Render and bundle (dry run)
