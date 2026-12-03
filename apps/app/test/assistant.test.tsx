@@ -369,8 +369,9 @@ it('Let my agent see the screen in front and work its controls: a press my messa
   // spec/app/assistant/context.md, "A turn describes the view in front by its labeled controls and visible text, never a sensitive or withheld view, a secret field, the assistant's own chat or a review card": the turn named the tile the reply then pressed.
   await vi.waitFor(() => expect((world.ask.metadata?.[0] as { screen?: { controls: ReadonlyArray<{ label: string }> } } | undefined)?.screen?.controls.map(({ label }) => label)).toContain("Notes"));
   // spec/app/assistant/context.md, "A screen press or fill reaches one control of the view in front through the handlers the owner's own tap and typing reach, and a consequential one only after its review"
-  await vi.waitFor(() => expect(review.receipts).toEqual([expect.objectContaining({ outcome: "applied", operationId: "press-notes" })]), { timeout: 10_000 });
   await until(alpha, alpha.runtime, Shell, (s) => showing(s, "Notes"));
+  await later(alpha, 150);
+  await vi.waitFor(() => expect(review.receipts).toEqual([expect.objectContaining({ outcome: "applied", operationId: "press-notes" })]), { timeout: 10_000 });
   expect(document.querySelector("section[aria-label='Ask Alpha'] [data-screen-withheld]")).toBeNull();
 
   Object.assign(review.proposal, { id: "press-new-note", state: "pending" });
