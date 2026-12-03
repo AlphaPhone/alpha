@@ -68,6 +68,7 @@ import { BrowserTabs } from "../src/components/browser/BrowserTabs.tsx";
 import { CalendarEventMenu, CalendarEventPage } from "../src/components/calendar/CalendarEventPage.tsx";
 import { CalendarChip } from "../src/components/calendar/CalendarForm.tsx";
 import { HomeTileGrid } from "../src/components/home/HomeTileGrid.tsx";
+import { InboxListScreen } from "../src/components/inbox/InboxListScreen.tsx";
 import { InboxMessageRow } from "../src/components/inbox/InboxMessageRow.tsx";
 import { MapView } from "../src/components/MapView.tsx";
 import { ChatComposer } from "../src/components/messaging/ChatComposer.tsx";
@@ -604,5 +605,51 @@ describe("UI component contracts", () => {
       box.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", metaKey: true, bubbles: true, cancelable: true }));
     });
     expect(onSend).toHaveBeenCalledTimes(0);
+  });
+
+  // spec/app/inbox/index.md, "Story: Connect Gmail and keep to its grant"; spec/app/inbox/index.md, "Choosing a folder or a search reads its first page"
+  it("hides Compose while signed out or reconnecting while keeping Search and Sign in available", () => {
+    const onOpenSearch = vi.fn();
+    const onStateAction = vi.fn();
+    const onCompose = vi.fn();
+
+    for (const state of ["signedOut", "leaseNeeded"] as const) {
+      const container = render(
+        <InboxListScreen
+          folder="incoming"
+          rows={[]}
+          search=""
+          onSearchChange={noop}
+          onOpenSearch={onOpenSearch}
+          state={state}
+          onStateAction={onStateAction}
+        />,
+      );
+      expect(container.querySelector('button[aria-label="Compose"]')).toBeNull();
+      const searchButton = container.querySelector<HTMLButtonElement>('button[aria-label="Search email"]');
+      expect(searchButton).not.toBeNull();
+      expect(searchButton?.disabled).toBe(false);
+      const actionButton = container.querySelector<HTMLButtonElement>(`button[data-focus-key="inbox-${state}"]`);
+      expect(actionButton).not.toBeNull();
+      act(() => { actionButton?.click(); });
+    }
+    expect(onStateAction).toHaveBeenCalledTimes(2);
+
+    const signedIn = render(
+      <InboxListScreen
+        account="owner@gmail.test"
+        folder="incoming"
+        rows={[]}
+        search=""
+        onSearchChange={noop}
+        onOpenSearch={onOpenSearch}
+        onCompose={onCompose}
+      />,
+    );
+    const composeButton = signedIn.querySelector<HTMLButtonElement>('button[aria-label="Compose"]');
+    expect(composeButton).not.toBeNull();
+    expect(composeButton?.disabled).toBe(false);
+    act(() => { composeButton?.click(); });
+    expect(onCompose).toHaveBeenCalledTimes(1);
   });
 });
