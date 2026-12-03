@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 // spec/app/account/index.md, "Story: Have the agent running"; spec/app/account/session.md, "Story: Hold the account signed in"; spec/app/account/signIn.md, "Story: Sign in with a code"; spec/app/account/provider.md, "Story: Use my own key"; spec/app/account/binding.md, "Story: Use Cloud AI only under the current sign-in and plan"; spec/app/account/plan.md, "Story: Know my plan"; spec/app/account/billing.md, "Story: Pay in the browser"; spec/app/account/change.md, "Story: Change or cancel my plan"; spec/app/account/codes.md, "Story: Redeem a code"; spec/app/account/google.md, "Story: See my Google accounts"; spec/app/account/access.md, "Story: Decide what the agent may change in Google"; spec/app/account/outside.md, "Story: Keep the agent out of my account"; spec/app/account/records.md, "Story: Restart after a failure that kept records"
-import { type Context, Effect, Exit, Layer, type ManagedRuntime, Stream } from "effect";
+import { type Context, Effect, Exit, Layer, type ManagedRuntime, Schema, Stream } from "effect";
 import * as KeyValueStore from "effect/persistence/KeyValueStore";
 import { TestClock } from "effect/testing";
 import { createRoot } from "react-dom/client";
@@ -35,6 +35,8 @@ import { StartupSignIn, checkSignIn, signInClock, signInShelf, startupSignIn } f
 import { engagements } from "../src/update/activity.vibe";
 import { button, closeAll, drawn, fill, press, pressOnTop, seen, typeInto, underAct } from "./alpha.tsx";
 import { type AccountScene, accountPlatform, accountScene, makeSnapshot } from "./fakes/account.ts";
+
+const typedCode = Schema.decodeUnknownSync(SignIn.Schemas.SecretCode);
 
 underAct();
 
@@ -353,7 +355,7 @@ describe("Account", () => {
     scene.signInResendRefusal = undefined;
 
     // spec/app/account/signIn.md, "The phone's answer hands the sign-in over, asks for a second check, counts a wrong code, or ends the attempt"
-    await runtime.runPromise(SignIn.Machine.use((m) => m.send({ type: "checkCode", code: "000000", now: untimed, online: true })));
+    await runtime.runPromise(SignIn.Machine.use((m) => m.send({ type: "checkCode", code: typedCode("000000"), now: untimed, online: true })));
     await waitFor(runtime, SignIn.Machine, (s) => s.trouble === "WrongCode" && s.wrong === 1);
 
     await submitInput("#account-signin-code", "123456");
@@ -390,7 +392,7 @@ describe("Account", () => {
     await waitFor(runtime, SignIn.Machine, (s) => s.step === "Choose" && s.readiness.status === "Loaded");
     await runtime.runPromise(SignIn.Machine.use((m) => m.send({ type: "sendCode", method: "Email", address: "renew@alpha.test", now: untimed, online: true })));
     await waitFor(runtime, SignIn.Machine, (s) => s.step === "Code");
-    await runtime.runPromise(SignIn.Machine.use((m) => m.send({ type: "checkCode", code: "123456", now: untimed, online: true })));
+    await runtime.runPromise(SignIn.Machine.use((m) => m.send({ type: "checkCode", code: typedCode("123456"), now: untimed, online: true })));
     await waitFor(runtime, SignIn.Machine, (s) => s.step === "Second" && s.factor === "Totp");
 
     await runtime.runPromise(SignIn.Machine.use((m) => m.send({ type: "cancel" })));
@@ -405,9 +407,9 @@ describe("Account", () => {
     // spec/app/account/session.md, "Story: Renew my sign-in"; spec/app/account/session.md, "Only the phone's answer stores the sign-in; one it could not store leaves the earlier sign-in, and the owner is told": signing in again as the same account renews it, with nothing to check on other devices
     await runtime.runPromise(SignIn.Machine.use((m) => m.send({ type: "sendCode", method: "Email", address: "owner@alpha.test", now: untimed, online: true })));
     await waitFor(runtime, SignIn.Machine, (s) => s.step === "Code" && s.work === "Resting");
-    await runtime.runPromise(SignIn.Machine.use((m) => m.send({ type: "checkCode", code: "123456", now: untimed, online: true })));
+    await runtime.runPromise(SignIn.Machine.use((m) => m.send({ type: "checkCode", code: typedCode("123456"), now: untimed, online: true })));
     await waitFor(runtime, SignIn.Machine, (s) => s.step === "Second" && s.work === "Resting");
-    await runtime.runPromise(SignIn.Machine.use((m) => m.send({ type: "checkCode", code: "654321", now: untimed, online: true })));
+    await runtime.runPromise(SignIn.Machine.use((m) => m.send({ type: "checkCode", code: typedCode("654321"), now: untimed, online: true })));
     await waitFor(runtime, SignIn.Machine, (s) => s.step === "Closed" && s.ended === "HandedOver");
     await waitFor(runtime, Session.Machine, (s) => s.signIn === storedBefore.signIn + 1 && s.work === "Resting");
     const renewed = await runtime.runPromise(Session.Machine.use((m) => m.get()));

@@ -3,6 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import { scopeMemory } from "../box.ts";
 import { requirementsFor } from "../project.ts";
 import { decodeFromBox, encode, isJobKey, lineReader, type FromBox, type Link, type Numbered, type RunRequest, type ToBox } from "../wire.ts";
 
@@ -37,7 +38,7 @@ async function runOnBox(script: string, memoryBytes: number) {
   const job = "b".repeat(32);
   if (!isJobKey(job)) throw new Error("not a job key");
   const run: RunRequest = {
-    agent: "test", repoKey: "r", key: "k", worktree: path.join(home, "wt"), home, cwd: "", origin: null, originToken: null, packs: null,
+    agent: "test", repoKey: "r", key: "k", worktree: path.join(home, "wt"), home, cwd: "", origin: null, upstream: null, packs: null,
     state: git("rev-parse", "HEAD"), tree: git("rev-parse", "HEAD^{tree}"), head: null, delivered: null, argv: ["sh", "-c", script], script: null, env: {},
     needs: { ...requirementsFor([{ setup: [], include: [] }], null), memoryBytes, node: process.versions.node }, job, stayOn: null,
   };
@@ -62,6 +63,12 @@ async function runOnBox(script: string, memoryBytes: number) {
 }
 
 describe("box memory", () => {
+  it("reads a scope's peak and the processes the kernel killed in it from its cgroup files, and nothing from files that are gone", () => {
+    const events = "low 0\nhigh 3\nmax 7\noom 2\noom_kill 2\noom_group_kill 0\n";
+    expect([scopeMemory("12884901888\n", events), scopeMemory("max\n", "oom_kill 0\n"), scopeMemory("", "")])
+      .toEqual([{ peak: 12884901888, oomKills: 2 }, { peak: 0, oomKills: 0 }, { peak: 0, oomKills: 0 }]);
+  });
+
   it("runs a command that asks for more than the box has under a limit below it, records both, and brings gen/ back", async () => {
     const asked = os.totalmem() * 4;
     const { record, out, err, files } = await runOnBox("echo ran; mkdir -p gen; echo x > gen/x.txt", asked);

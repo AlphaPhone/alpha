@@ -52,7 +52,7 @@ effect function connectivity(reading: number): Network.Event!!WiFi {
 function carryNetwork(fx: Network.Effect): Job<Network.Event, WiFi | Found | Network.Machine, []> {
   return match (fx) {
     when { tag: "ScanNearby", let scan }: answer("scan", scanned(scan), { type: "scanned", scan, result: "ScanUnavailable", found: 0 });
-    when { tag: "JoinNetwork", let join, let name, let security, let passphrase }: answer("join", joined(join, name, security, passphrase), { type: "joinAnswered", join, joined: "NotConnected", at: untimed });
+    when { tag: "JoinNetwork", let join, let name, let security, let passphrase }: answer("join", joined(join, name, security, Network.declassifyPassphraseToJoin(passphrase)), { type: "joinAnswered", join, joined: "NotConnected", at: untimed });
     when { tag: "ReadConnectivity", let reading }: answer("connectivity", connectivity(reading), { type: "connectivityRead", reading, answered: false, online: false, validated: false, portal: false });
   }
 }

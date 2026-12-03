@@ -390,7 +390,7 @@ function carrySignIn(fx: SignIn.Effect): Job<SignIn.Event, SignInPorts, []> {
     when { tag: "CheckMethods", let check }: answer("check sign-in methods", checkMethods(check), { type: "methods", ticket: check, ok: false, google: false, sms: false });
     when { tag: "OpenBrowser", let tab }: run("open google sign-in", openGoogleSignIn(tab));
     when { tag: "SendCode", let ticket, let method, let address, let keeps }: answer("send code", sendOtpCode(ticket, method, address, keeps), { type: "sent", ticket, accepted: false, now: untimed });
-    when { tag: "Verify", let ticket, let attempt, let code }: answer("verify code", verifyOtpCode(ticket, attempt, code), { type: "verified", ticket, verdict: "Unreachable", account: 0, factor: "Totp", free: true, now: untimed });
+    when { tag: "Verify", let ticket, let attempt, let code }: answer("verify code", verifyOtpCode(ticket, attempt, SignIn.declassifyCodeToVerify(code)), { type: "verified", ticket, verdict: "Unreachable", account: 0, factor: "Totp", free: true, now: untimed });
     when { tag: "Withdraw", let ticket }: answer("withdraw sign-in", withdrawAttempt(ticket), { type: "cancelled", ticket });
     when { tag: "Abandon", let attempt }: run("abandon attempt", abandonAttempt(attempt));
     when { tag: "DropSignIn" }: run("drop unverified sign-in", effect { try (try AccountShelf).setPendingSignIn(undefined) });
