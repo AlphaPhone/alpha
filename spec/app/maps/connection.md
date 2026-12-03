@@ -151,10 +151,10 @@ account changes nothing. While a wait holds, the owner reads "Maps request
 limit reached. Try again in N minutes." for a rate limit, "You have used
 your Maps allowance for this period. It resets in N days." for a spent
 allowance, and "Maps request limit reached. Try again later." for any other
-wait; the number is Cloud's, the sentence Alpha's. Nothing is searched,
-routed or read again, and the shell answers any tile, copyright, reroute or
-route from a fix asked in that time as failed without asking Cloud. The wait
-ends at its time, or with the account.
+wait; the number is Cloud's, the sentence Alpha's. Alpha sends no new search,
+route, tile or copyright request to Cloud during the wait. The shell can
+still draw a cached tile, and answers an uncached tile, copyright, reroute or
+route from a fix as failed. The wait ends at its time, or with the account.
 
 ```quint
 type Wait = RateLimited | AllowanceSpent | Unnamed
