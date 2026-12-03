@@ -72,7 +72,7 @@ import { type ContactAttachmentScope, contactFileSendCurrent, contactFileTargetC
 import { type Attached, type Board, type BrowserPageOffer, type CommsRequest, type DraftSeat, type HistoryBounds, type Line, type Mending, type PostedMessage, type StoredNotice, Talk, keepUpTo, talk } from "./talk.vibe"
 import { Views, carried, carriedAloud, delivery, handoffs, pageIn, preparedIn, resendWithoutMode } from "./views.vibe"
 import { attachmentAuthority, dropFiles, readFiles, rememberFiles, retireTranscript, sameBinding, stageFiles } from "./attachments.vibe"
-import { readMessage } from "./read-aloud.vibe"
+import { readMessage, readPage } from "./read-aloud.vibe"
 import { executeVoiceModeCommand, voiceModeCommand } from "../settings/voice-command.vibe"
 import { phoneStatus } from "../settings/status.vibe"
 import { withoutTurnTags } from "./words.ts"
@@ -553,10 +553,11 @@ function boardChanges(board: Board): Stream.Stream<void> {
 }
 
 // spec/app/voice/index.md, "Talk keeps what it sends in the selected Ask Alpha conversation"
-effect function spokenChat(session: number, turn: number, current: boolean!!): (SpokenChatLease | undefined)!!(Agent | Chats.Machine | Composer.Machine | Conversation.Machine | Talk | KeyValueStore.KeyValueStore | Time) {
+effect function spokenChat(session: number, turn: number, current: boolean!!): (SpokenChatLease | undefined)!!(Agent | Chats.Machine | Composer.Machine | Conversation.Machine | Talk | KeyValueStore.KeyValueStore | Time | Device | VoiceBridge | VoiceWords | Voice.Machine | Speaker) {
   const { board } = try Talk
   const agent = try Agent
   const apps = try Effect.context<Agent | KeyValueStore.KeyValueStore | Time>()
+  const audio = try Effect.context<Device | VoiceBridge | VoiceWords | Voice.Machine | Speaker>()
   const chats = try Chats.Machine
   const composer = try Composer.Machine
   const refused = (guard: TalkTurnGuard) => effect {
@@ -611,13 +612,20 @@ effect function spokenChat(session: number, turn: number, current: boolean!!): (
   }, Agent, agent)
   return {
     session, turn, record, authority: seat.authority, conversation: chosen, current: selected, verified, retired,
-    settleCommand: effect (spoken, answer) => {
-      if (!(try verified) || !(try current)) return
+    settleCommand: effect (spoken, answer, sourceCurrent, readAfterSwitch) => {
+      if (!(try verified) || !(try sourceCurrent)) return false
       const live = try chats.get()
-      if (live.around !== 0) return
+      if (live.around !== 0) return false
       const id = `talk-command-${session}-${turn}`
       board.append(live.page.ticket, chosen, { id, mine: true, text: spoken, phoneCommand: true })
       board.append(live.page.ticket, chosen, { id: `${id}-answer`, mine: false, text: answer, phoneCommand: true })
+      if (!readAfterSwitch) return false
+      const sameChat = effect {
+        const now = try chats.get()
+        return now.around === 0 && now.page.ticket === live.page.ticket && (try sourceCurrent) && (try verified)
+      }
+      fork.detached Effect.interruptible(Effect.provideContext(sayVoiceSwitch(session, turn, answer, sameChat, retired), audio))
+      return true
     },
     settle: effect (result, spoken, resent) => {
       try Effect.provideService(Effect.provideService(
@@ -625,6 +633,26 @@ effect function spokenChat(session: number, turn: number, current: boolean!!): (
       fork.detached Effect.provideContext(syncAlphaApps(result.reply.actionResults, { conversation: chosen, message: result.reply.messageId }), apps)
     },
   }
+}
+
+// spec/app/voice/index.md, "Talk keeps what it sends in the selected Ask Alpha conversation"
+effect function sayVoiceSwitch(session: number, turn: number, text: string, sameChat: boolean!!, retired: Stream.Stream<void>): void!!(Device | VoiceBridge | VoiceWords | Voice.Machine | Speaker) {
+  const voice = try Voice.Machine
+  const device = try Device
+  const sameTurn = (state: Voice.Voice) => state.session === session && state.turn === turn
+  const quiet = (state: Voice.Voice) => sameTurn(state) && state.phase === "Idle" && !state.latched && state.mic === "Off" && state.recorder.stage === "Closed"
+  const canRead = effect {
+    return (try sameChat) && (try device.showing()) && quiet(try voice.get())
+  }
+  if (!(try sameChat) || !(try device.showing())) return
+  if (Voice.canSentence(try voice.get(), session, turn)) {
+    try contained(voice.send({ type: "stop", keyboard: false }, (state) => Voice.canSentence(state, session, turn)), "ending Talk for the voice change")
+  }
+  const ended = Stream.runHead(Stream.filter(voice.changes, (state) => !sameTurn(state) || Voice.quiet(state)))
+  const stopped = Effect.raceFirst(ended, Effect.as(Stream.runHead(retired), Option.none<Voice.Voice>()))
+  const result = try Effect.timeoutOption(stopped, "5 seconds")
+  if (Option.isNone(result) || Option.isNone(result.value) || !quiet(result.value.value)) return
+  try ignore(readPage({ item: turn, source: "voice-confirmation", words: text, current: () => canRead, retire: () => succeed(undefined) }))
 }
 
 const maxEmailDraftOffers = 20
@@ -1014,7 +1042,7 @@ function posted(ticket: number, told: boolean, context: Conversation.Context): S
         return Conversation.canFinishCommand(state, ticket) && state.context.revision === context.revision
           && (try ownsSeat(board, seat)) && (try history.get()).chosen === chats.chosen
       }
-      const answer = try executeVoiceModeCommand(mode, live)
+      const { text: answer } = try executeVoiceModeCommand(mode, live)
       if (!(try live)) {
         board.drop(pageTicket, mine)
         Queue.offerUnsafe(queue, { type: "lose", ticket })
