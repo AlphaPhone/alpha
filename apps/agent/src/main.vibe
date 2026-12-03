@@ -453,7 +453,7 @@ effect function admittedHost(host: string, registered: readonly string[]) {
     const row = deployment(name) catch effect () => { throw new Refused({ message: `${name} is not a row of packages/deployment/deployments.json` }) }
     if (row.kind === "hosted") hostedOrigins.push(row.cloud)
   }
-  if (written.model.backend !== "cloud" || written.model.smallModel !== cloudModel || written.model.largeModel !== cloudModel || !hostedOrigins.includes(written.model.cloudBaseUrl)) {
+  if (written.model.backend !== "cloud" || written.model.smallModel !== cloudModel || written.model.largeModel !== cloudModel || written.model.imageModel !== cloudModel || !hostedOrigins.includes(written.model.cloudBaseUrl)) {
     throw new Refused({ message: `the launch model must target a hosted deployment with ${cloudModel}` })
   }
   const expectedEmbeddings = localEmbeddings ? "local" : "none"
@@ -525,7 +525,7 @@ effect function build(name: string) {
   })
   const host: Host = {
     schema: 1, service: service.service, hostContextRevision: service.hostContextRevision, notification: service.notification, routes, nativeRoutes: native,
-    model: { backend: "cloud", cloudBaseUrl: where.cloud, smallModel: cloudModel, largeModel: cloudModel, imageModel: "" },
+    model: { backend: "cloud", cloudBaseUrl: where.cloud, smallModel: cloudModel, largeModel: cloudModel, imageModel: cloudModel },
     embeddings: localEmbeddings ? "local" : "none", persistMemory, callerRole: "owner",
     views: launchViews.map(({ id, label, path, aliases }) => aliases.length === 0 ? { id, label, path } : { id, label, path, aliases: [...aliases] }),
     privacy: { secretSwap, piiSwap: personalDetailSwap },
