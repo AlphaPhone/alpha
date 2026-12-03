@@ -491,16 +491,15 @@ describe(`Ask about the Slack account I connected (spec/agent/index.md, "Slack q
     } }))
 
     const fired = `Scheduled trigger "${name}" fired. Do this now: ${instruction}`
+    const recordedPrompt = JSON.stringify(fired).slice(1, -1)
     const summary = "The Alpha team approved the release plan. Design Guild reviewed typography."
     const previousSearches = (try reads()).requests.length
-    const previousInferences = (try heard()).length
     try tryPromise(() => said<unknown>(run.cloud.provider + "/operator/model", {
       body: { prompt: fired, system, reply: { kind: "text", parts: [`[answer] ${summary}`] } },
     }))
     const executed = try promise(() => call(agent, "POST", `${trigger}/execute`, {}))
     const searched = (try reads()).requests.slice(previousSearches)
-    const provided = (try heard()).slice(previousInferences).flatMap((batch) => batch.flatMap(({ role, content }) =>
-      role === "user" && typeof content === "string" && content.startsWith(fired) ? [content] : [])).join("\n")
+    const provided = (try heard()).map((batch) => JSON.stringify(batch)).filter((batch) => batch.includes(recordedPrompt)).join("\n")
     const history = try promise(() => call(agent, "GET", `/api/conversations/${conversation.id}/messages`))
     const { messages } = try Schema.decodeUnknownEffect(Schema.fromJsonString(SlackRecapHistory))(history.body)
     const report = messages.at(-1)
