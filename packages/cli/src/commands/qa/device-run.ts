@@ -26,7 +26,15 @@ export interface DeviceEvidence {
 }
 
 /** A case's result as the local lever reports it, with what the phone showed; `needs-setup` when the lever could not bring the phone to the case's start state. */
-export type DeviceCaseResult = Omit<CaseResult, "status"> & { readonly status: CaseResult["status"] | "needs-setup"; readonly device?: DeviceEvidence };
+export type DeviceCaseResult = Omit<CaseResult, "status"> & {
+  readonly status: CaseResult["status"] | "needs-setup";
+  readonly device?: DeviceEvidence;
+  /**
+   * What the case left on the phone: each operation the phone applied and each step of an action that writes the
+   * agent's stores, none of which the lever undoes; absent when the lever never read the case's turn.
+   */
+  readonly leftovers?: readonly string[];
+};
 
 /** What every case of one run shares. */
 export interface DeviceSession {
@@ -45,6 +53,26 @@ const REACHES_OUT = /\b(send|call|dial|text|approve|allow|accept|confirm|delete|
 /** The only control of a card the lever ever touches: the owner's "no". A control that sends, calls, deletes or approves is never returned. */
 export function declineControl(card: PageCard): CardControl | undefined {
   return card.controls.find((control) => !control.sends && DECLINES.test(control.label) && !REACHES_OUT.test(control.label.replace(DECLINES, "")));
+}
+
+const STORE_WRITERS = new Set([
+  "CLOCK_ALARM", "CLOCK_TIMER", "CLOCK_STOPWATCH", "CLOCK_WORLD", "REMINDERS_MANAGE", "OWNER_REMINDERS", "OWNER_GOALS", "OWNER_ROUTINES", "TODO",
+  "CALENDAR", "WORKFLOW", "NOTES_CREATE", "NOTES_UPDATE", "NOTES_DELETE", "NOTES_RESTORE", "NOTES_MOVE", "MAPS_SAVE",
+]);
+const READS_ONLY = /^(list|status|get|read|search|find|show|query|time_in|view)/i;
+const OPERATION_READS = /(^|_)(read|search|filter|query|inspect|availability|named|show|find|history|select|review|open|view|speak|keypad)(_|$)/;
+
+/** What `turn` wrote that stays on the phone after the case: the operations the phone applied that are no read, and each step of an action that writes the agent's stores and was no read. */
+export function leftoversOf(turn: StoreTurn): readonly string[] {
+  const applied = turn.operations.filter((operation) => operation.settled && /Applied/.test(operation.phase) && !OPERATION_READS.test(operation.type));
+  const writes = turn.steps.filter((step) => STORE_WRITERS.has(step.action)).map((step) => ({ step, op: text(record(step.args).action) || text(record(step.args).subaction) || text(record(step.args).op) }))
+    .filter(({ op }) => !READS_ONLY.test(op));
+  const stepless = turn.actions.filter((action) => STORE_WRITERS.has(action) && !turn.steps.some((step) => step.action === action));
+  return [
+    ...applied.map((operation) => `${operation.type} applied on the phone`),
+    ...writes.map(({ step }) => `${step.action} ${JSON.stringify(step.args ?? {}).slice(0, 160)}${step.outcome === "" ? "" : ` (${step.outcome})`}`),
+    ...stepless.map((action) => `${action} ran with no step recorded; what it wrote is unknown`),
+  ];
 }
 
 const plain = (said: string) => said.toLowerCase().replace(/[^a-z0-9]+/g, "");
@@ -311,7 +339,10 @@ async function askOnPage(session: DeviceSession, page: Page, qa: QaCase, fresh: 
     outward: qa.outward, typedWith, settled, waitedMs, startedOn, startedIn, viewAtAsk: turn?.viewAtAsk ?? "", focus, shownReplies: state.turn?.replies ?? [], screenshot, viewScreenshot, turn, agentLog,
   };
   const found = judgeOnDevice(qa, observed, device);
-  return { id: qa.id, area: qa.area, prompt: qa.prompt, status: found.some((check) => check.verdict === "fail") ? "fail" : "pass", checks: found, observed, detail: screenshot, device };
+  return {
+    id: qa.id, area: qa.area, prompt: qa.prompt, status: found.some((check) => check.verdict === "fail") ? "fail" : "pass", checks: found, observed, detail: screenshot, device,
+    ...(turn === undefined ? {} : { leftovers: leftoversOf(turn) }),
+  };
 }
 
 async function openPageSoon(adb: Adb): Promise<Page> {

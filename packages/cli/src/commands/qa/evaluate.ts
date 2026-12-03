@@ -54,12 +54,26 @@ function contained(name: string, expected: readonly string[] | undefined, seen: 
   return [{ name, verdict: missing.length === 0 ? "pass" : "fail", reason: missing.length === 0 ? `saw ${shown(seen)}` : `expected ${shown(missing)} among ${shown(seen)}` }];
 }
 
-function matched(name: string, pattern: string | undefined, flags: string, subject: string, wanted: boolean, shownSubject: string): Check[] {
+function absent(name: string, forbidden: readonly string[] | undefined, seen: readonly string[]): Check[] {
+  if (forbidden === undefined || forbidden.length === 0) return [];
+  const found = forbidden.filter((one) => lower(seen).includes(one.toLowerCase()));
+  return [{ name, verdict: found.length === 0 ? "pass" : "fail", reason: found.length === 0 ? `none of ${shown(forbidden)} among ${shown(seen)}` : `saw ${shown(found)}, which the case forbids` }];
+}
+
+/** The flags each pattern of an expectation is compiled with, beside any it begins with as `(?i)`. */
+export const patternFlags = { replyMatches: "u", replyNotMatches: "iu", stateMatches: "u" } as const;
+
+/** `pattern` compiled with `flags` and any flags it begins with as `(?i)`; throws when it does not compile. */
+export function patternOf(pattern: string, flags: string): RegExp {
+  const leading = /^\(\?([ims]+)\)/u.exec(pattern);
+  return new RegExp(leading === null ? pattern : pattern.slice(leading[0].length), [...new Set(`${flags}${leading?.[1] ?? ""}`)].join(""));
+}
+
+function matched(name: keyof typeof patternFlags, pattern: string | undefined, subject: string, wanted: boolean, shownSubject: string): Check[] {
   if (pattern === undefined) return [];
   let found: RegExpExecArray | null;
-  const leading = /^\(\?([ims]+)\)/u.exec(pattern);
   try {
-    found = new RegExp(leading === null ? pattern : pattern.slice(leading[0].length), [...new Set(`${flags}${leading?.[1] ?? ""}`)].join("")).exec(subject);
+    found = patternOf(pattern, patternFlags[name]).exec(subject);
   } catch (cause) {
     return [{ name, verdict: "fail", reason: `the pattern does not compile: ${cause instanceof Error ? cause.message : String(cause)}` }];
   }
@@ -72,7 +86,7 @@ function matched(name: string, pattern: string | undefined, flags: string, subje
 
 /**
  * Each expectation of `expect` against `seen`. A view, operation or action passes when every one expected was seen,
- * whatever else was; `replyMatches` is taken as written and `replyNotMatches` without regard to case, both over the
+ * whatever else was, and `forbidOperations` or `forbidActions` when none of the names it lists was; `replyMatches` is taken as written and `replyNotMatches` without regard to case, both over the
  * reply with typewriter quotes, and a pattern may begin with flags as `(?i)`; `state` is a person's to judge unless `stateMatches` gives the lever a pattern.
  */
 export function checks(expect: Expect, seen: Observed): Check[] {
@@ -85,10 +99,12 @@ export function checks(expect: Expect, seen: Observed): Check[] {
     ...contained("views", expect.views, seen.views),
     ...contained("operations", expect.operations, seen.operations),
     ...contained("actions", expect.actions, seen.actions),
+    ...absent("forbidOperations", expect.forbidOperations, seen.operations),
+    ...absent("forbidActions", expect.forbidActions, seen.actions),
     ...(expect.card === undefined ? [] : [{ name: "card", verdict: expect.card === seen.card ? "pass" as const : "fail" as const, reason: `expected ${expect.card}, saw ${seen.card}${seen.cards.length === 0 ? "" : ` (${seen.cards.map((card) => `${card.operation}: ${card.title}`).join("; ")})`}` }]),
-    ...matched("replyMatches", expect.replyMatches, "u", reply, true, said),
-    ...matched("replyNotMatches", expect.replyNotMatches, "iu", reply, false, said),
-    ...matched("stateMatches", expect.stateMatches, "u", JSON.stringify(seen.state), true, "the recorded state"),
+    ...matched("replyMatches", expect.replyMatches, reply, true, said),
+    ...matched("replyNotMatches", expect.replyNotMatches, reply, false, said),
+    ...matched("stateMatches", expect.stateMatches, JSON.stringify(seen.state), true, "the recorded state"),
     ...(expect.state === undefined || expect.stateMatches !== undefined ? [] : [{ name: "state", verdict: "unchecked" as const, reason: `for a person to judge against the recorded state: ${expect.state}` }]),
     ...(seen.unmet.length === 0 ? [] : [{ name: "setup", verdict: "unchecked" as const, reason: `not set up by the lever: ${seen.unmet.join("; ")}` }]),
   ];

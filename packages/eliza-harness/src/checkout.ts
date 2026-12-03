@@ -221,11 +221,28 @@ async function build(at: Checkout) {
   fs.writeFileSync(stamp(at), JSON.stringify({ commit: at.commit, clients: preparedPackages.map(({ name }) => name) }));
 }
 
+/** The checkout of another pin built last beside `at`: a new pin's clone takes its objects from there, and fetches only what is new. */
+function lastBuilt(at: Pick<Checkout, "root">): string | undefined {
+  const parent = path.dirname(at.root);
+  const built = (root: string) => fs.statSync(path.join(root, ".alpha/ready.json"), { throwIfNoEntry: false })?.mtimeMs ?? 0;
+  return fs.readdirSync(parent, { withFileTypes: true })
+    .filter((entry) => entry.isDirectory() && /^[0-9a-f]{12}$/.test(entry.name))
+    .map((entry) => path.join(parent, entry.name))
+    .filter((root) => root !== at.root && fs.existsSync(path.join(root, ".git")) && built(root) > 0)
+    .sort((a, b) => built(b) - built(a))[0];
+}
+
 async function buildBase(at: Checkout) {
   const source = process.env.ALPHA_ELIZA_SOURCE ?? lock.remote;
   if (!fs.existsSync(path.join(at.root, ".git"))) {
     fs.mkdirSync(path.dirname(at.root), { recursive: true });
-    await run(path.dirname(at.root), "git", "clone", "-q", ...(fs.existsSync(source) ? ["--local"] : ["--branch", lock.branch]), source, at.root);
+    const seed = lastBuilt(at);
+    if (seed === undefined) {
+      await run(path.dirname(at.root), "git", "clone", "-q", ...(fs.existsSync(source) ? ["--local"] : ["--branch", lock.branch]), source, at.root);
+    } else {
+      await run(path.dirname(at.root), "git", "clone", "-q", "--local", "--no-checkout", seed, at.root);
+      await run(at.root, "git", "remote", "set-url", "origin", source);
+    }
   }
   if (!hasCommit(at.root, at.commit)) {
     try {

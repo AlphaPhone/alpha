@@ -4,11 +4,14 @@ on:
   push:
     branches: [develop]
   pull_request:
+    branches: [develop]
     paths:
       - 'apps/app/**'
       - 'apps/agent/**'
       - 'packages/**'
       - 'scripts/ci/**'
+      - '.github/actions/setup/**'
+      - '.nvmrc'
       - 'eliza.lock.json'
       - 'package.json'
       - 'pnpm-lock.yaml'
@@ -22,7 +25,7 @@ permissions:
 
 concurrency:
   group: android-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   TURBO_TELEMETRY_DISABLED: "1"
@@ -89,7 +92,7 @@ jobs:
           ./gradlew --no-daemon \
             "-PelizaInferenceEngineDir=$PWD/.cache/voice-engine/$engine_pin" \
             "-PelizaParadeeNativeDir=$PWD/.cache/voice/$eliza_pin" \
-            -PelizaSpeechBridgeCapacitor=true :app:testLauncherDebugUnitTest
+            -PelizaSpeechBridgeCapacitor=true testLauncherDebugUnitTest
       - name: Verify AOSP Fresh Presets host JVM checks
         run: python3 apps/app/aosp/branding/provision/test_fresh_presets.py
       - name: Require flag-off APKs with packaged runtime
