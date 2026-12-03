@@ -125,6 +125,30 @@ it.effect("Check out", effect () => {
 - **`//@` files stay `.ts`** ([prove skill](../prove/SKILL.md)). Effect code
   calls one through a `module` body that says what its functions throw.
 
+## A kind's lowering
+
+A spec that imports a kind declares instances of it, and gen checks each
+against the kind's rules ([SPEC.md, "Kinds and instances"](../../../SPEC.md#kinds-and-instances)).
+What an instance does in the program is written once, in
+`src/kinds/<kind>.vibe`: a function that takes an instance as the adapter
+exports it, a `Bound`, and returns what the program runs, a route or an
+action. Type it from the instance, so that what its handler may do is what
+the instance says: the event of its step alone, a sender of its own, the
+proof of that step to answer with. `route()` in
+`vibestack/examples/order/src/kinds/endpoint.vibe` is one:
+
+```vibe
+export function route<I extends Endpoint, In, Ev extends { readonly type: string }, Proof extends Accepted<I["machine"]["spec"], Sends<I, Ev>>, Undecoded, Refused, Needs>(
+  bound: Bound<I, In, Ev>,
+  decode: (input: unknown) => Ev!Undecoded,
+  send: (id: string, event: Sends<I, Ev>, by: Sender<I["as"]>) => Proof!Refused!Needs,
+): Route<I, Proof, Undecoded | Refused, Needs>
+```
+
+Code that serves every instance at once reads `instances` of
+`gen/<name>.ts`, `instances.Endpoint` for the routes, never a list of its own:
+a route the spec gains is then served, and one it loses is not.
+
 ## The React interface
 
 Components are `.tsx` under `src/`, built with Vite. A component reads the

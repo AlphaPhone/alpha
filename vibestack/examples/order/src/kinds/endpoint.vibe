@@ -1,4 +1,4 @@
-// spec/kinds/endpoint.md, "An endpoint is a method and a path that drives one step as one sender"
+// spec/index.md, "Story: Reach the shop over HTTP"
 import type { Accepted, Bound, Sender } from "../../gen/_machine.ts"
 
 /** An instance of the Endpoint kind, as gen writes one into gen/<name>.ts. */

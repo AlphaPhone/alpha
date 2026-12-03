@@ -113,6 +113,7 @@ from its name and signature:
 | `const hash: (str) => int` | an opaque function: a type and no body. The laws in its rule are assumed of it | see [Opaque functions](#opaque-functions) |
 | `type NoteId = str` | a name for a string or an integer | `type NoteId`, which a bare string is and gives, and which no other named string is: in what an event carries, a `SessionId` is not sent for a `NoteId` |
 | `pure def isOpen(p: Phase): bool = p == Draft or p == Open` | a predicate on one plain sum | `isOpen`; and, where it holds of some variants and not of others, the type of those, `OpenPhase` (the predicate's name without `is`, then the sum's). In the Effect adapter `isOpen(p)` narrows `p` to it |
+| `pure val holdRoute: Endpoint = { …, machine: reflected }` | an instance of a kind the spec imports | a constant of `gen/<name>.ts`, once it meets every rule of its kind ([Kinds and instances](#kinds-and-instances)) |
 | `type SecretCard = str` | a secret: a type named `Secret…` | nothing new; `check` keeps its values out of every other place ([Secrets](#secrets)) |
 | `pure def declassifyLast4(c: SecretCard): str` | the one way out for a secret | a function whose result is public; review names it |
 | `pure val idValues = Set(1, 2, 3)` | what the simulator tries for a parameter named `id`. It must be a set whose elements match the parameter type; any supported Quint is allowed in it | nothing: it never reaches TypeScript |
@@ -322,6 +323,82 @@ be public. `vibestack/fixtures/card.md` in the vibestack repository is the
 example, and `vibestack/examples/assistant` keeps a saved card out of speech
 this way. The check reads the spec only: the shell must keep secrets out of
 its own logs.
+
+### Kinds and instances
+
+A *kind* is an abstraction an application defines once, such as a route of its
+HTTP interface or an action of its agent, together with what every use of it
+must get right about the machine it drives. An *instance* is one use of it.
+Both live in specs, so they are type-checked, reviewed and cited like any rule,
+and gen checks every instance against its kind before it generates anything.
+
+| Where | What | Example |
+|---|---|---|
+| `spec/kinds/<kind>.md`, or the tools' `std/kinds/<kind>.md` | the kind: a library spec with a record type and its rules | `vibestack/std/kinds/endpoint.md` |
+| the spec of the machine it binds, under a rule of its own | the instance: `pure val <name>: <Type> = { …, machine: reflected }`, after `import <kind>.* from "./kinds/<kind>"` | `holdRoute` in `vibestack/examples/order/spec/index.md` |
+| `src/kinds/<kind>.vibe` | the kind's lowering: the one function that turns an instance into what the program runs | `route()` in `vibestack/examples/order/src/kinds/endpoint.vibe` |
+
+A kind's rules are named as the other rules are, by what they do:
+
+| Rule | Is |
+|---|---|
+| `pure def wf<Rule>(x: K): Set[…]` | what is wrong with one instance, as a set of problems; empty where there is none. A `bool` is allowed, `true` where it holds |
+| `pure def wfAll<Rule>(xs: List[K]): Set[…]` | what is wrong with every instance declaration of `K` in the project taken together, including declarations with equal values |
+| `pure def derived<Name>(x: K): T` | a field gen adds to each instance, `name`, computed from it |
+
+`std/machine.md` says what a machine is to a kind. An instance names its own
+machine as `reflected`, which gen writes for the spec that holds it:
+
+```quint
+type MachineRef = { spec: str, steps: Set[str], senders: Set[str], admits: Set[(str, str)] }
+type Binding = Step(str) | Unmodeled(str)
+```
+
+`steps` holds a name for each transition, `senders` one for each variant of
+the sender type, and `admits` each pair of a step and a sender its guard can
+admit, as `admits` in `gen/<name>.ts` lists them
+([Proofs, receipts and senders](#proofs-receipts-and-senders)).
+`senderName(Staff)` is `"Staff"`. `Binding` is for a kind whose instances
+name what they do: a step of the machine, or something the spec does not
+model, with why, which is a debt the program files as one (`fileDebt`).
+
+- **A kind is not translated.** Quint evaluates its rules on the instances, so
+  a kind may use Quint a spec may not, such as tuples and sets of records. A
+  kind is never simulated or proved, and nothing of it is generated but its
+  module beside the specs that import it.
+- **An instance is checked, then generated.** Gen writes
+  `gen/<name>.reflect.qnt`: each instance on its own line of the spec, beside
+  `reflected` and `senderName`. It type-checks that module and evaluates every
+  rule of every instance, then every `wfAll` rule on the project's instances.
+  A problem fails the `model` stage at the instance's line, with the rule, its
+  heading and its line in the kind:
+  `spec/index.md:339: holdRoute breaks wfSenderAdmitted, "An endpoint's sender is one its step's guard admits, or none where its machine names no sender" (std/kinds/endpoint.md:31): ("hold", "Shopper")`.
+  Nothing of that spec is then written, and its last modules stay.
+- **A guard the table cannot read is refused.** An instance that names a step
+  whose guard says something of `by` together with the state or another
+  parameter (`by == Owner or o.open`) fails, since `admits` cannot then say
+  who the step admits and no rule on it can be trusted. Write what depends on
+  `by` alone as a conjunct of its own.
+- **What the program reads.** `gen/<name>.ts` exports each valid instance as
+  a constant, of an interface named after it (`holdRoute: HoldRoute`) whose
+  fields are its values exactly, with the fields its kind derives and, of its
+  machine, its name alone; and `instances`, every instance of the spec by its
+  type's name (`instances.Endpoint`). The Effect adapter exports each bound
+  for the kind's lowering, as `Bound<HoldRoute, Input, Event>` of
+  `gen/_machine.ts`: the instance, the Schema of a type the spec names
+  `<Name>Input` (`HoldRouteInput`) where it declares one, and its machine's
+  events.
+- **Review.** An instance relies on every rule of its kind, so a change to any
+  of them re-opens the review of every instance of it, as `model changed
+  through` it. A kind from `std/` is never reviewed itself.
+- **Names.** Quint reserves `List`, `action` and `module`; each machine's
+  adapter reserves `Machine` and `machine`, so a kind names its own reference
+  to one otherwise (`MachineRef`). No spec may bind `reflected`,
+  `senderName` or `instances`, which gen writes beside instances.
+- **A kind of the tools, or the project's own.** `import endpoint.* from
+  "./kinds/endpoint"` takes `spec/kinds/endpoint.md` where the project has
+  one, else the tools' `std/kinds/endpoint.md`. A kind a second application
+  needs moves there; each application still writes its own lowering.
 
 ### Refinement
 

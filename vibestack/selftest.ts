@@ -242,7 +242,7 @@ function getPristine(): string {
 function ensurePristine(): Promise<void> {
   return (pristineReady ??= (async () => {
     const dir = getPristine();
-    for (const file of ["spec/index.md", "spec/kinds", "src", "test"]) fs.cpSync(path.join(EXAMPLE, file), path.join(dir, file), { recursive: true, mode: fs.constants.COPYFILE_FICLONE });
+    for (const file of ["spec/index.md", "src", "test"]) fs.cpSync(path.join(EXAMPLE, file), path.join(dir, file), { recursive: true, mode: fs.constants.COPYFILE_FICLONE });
     for (const [file, text] of Object.entries(PACKAGE)) fs.writeFileSync(path.join(dir, file), text);
     fs.symlinkSync(scratchModules, path.join(dir, "node_modules"), "dir");
     for (const spec of readSpecs(dir)) if (!isStd(spec.file)) acceptReviews(dir, spec);
@@ -3967,7 +3967,7 @@ export function signedIn<const By extends Who>(by: By): Sender<By> { return auth
   });
 
   test("an instance that breaks a rule of its kind fails where it is declared, with the rule: a step its machine has not, a sender the step's guard refuses, a path another spec's instance has, a read that drives a step; so does one that names a step whose guard says of the sender what no table holds, and a rule no instance can be asked", async () => {
-    const kind = read("spec/kinds/endpoint.md", EXAMPLE);
+    const kind = read("vibestack/std/kinds/endpoint.md");
     const route = (name: string, method: string, at: string, does: string, as: string) => `pure val ${name}: Endpoint = { method: ${method}, path: "${at}", does: "${does}", as: ${as}, machine: reflected }`;
     const till = (routes: string[]) => ruleSpec(`type Who = Clerk | Guest
 type Till = { taken: int }
@@ -3988,13 +3988,13 @@ ${route("flipRoute", "Post", at, "flip", "senderName(Owner)")}`, "A desk");
     const taking = route("takeRoute", "Post", "/take", "take", "senderName(Clerk)");
     const reading = route("readRoute", "Get", "/till", "", '""');
     const generating = async (files: Record<string, string>) => {
-      const root = scratch({ "package.json": PACKAGE["package.json"], "spec/kinds/endpoint.md": kind, ...files });
+      const root = scratch({ "package.json": PACKAGE["package.json"], ...files });
       const ran = await runCli(path.join(project, "vibestack/spec.ts"), root, "gen");
       return { root, status: ran.status, said: (ran.stdout + ran.stderr).trim() };
     };
     const line = (text: string, has: string) => text.split("\n").findIndex((entry) => entry.includes(has)) + 1;
-    const rule = (name: string) => `(spec/kinds/endpoint.md:${line(kind, `### ${name}`)})`;
-    const [drives, admitted, distinct] = ["A POST drives a step of its machine, and a GET drives none", "An endpoint's sender is one its step's guard admits", "No two endpoints of the project share a method and a path"];
+    const rule = (name: string) => `(std/kinds/endpoint.md:${line(kind, `### ${name}`)})`;
+    const [drives, admitted, distinct] = ["A POST drives a step of its machine, and a GET drives none", "An endpoint's sender is one its step's guard admits, or none where its machine names no sender", "No two endpoints of the project share a method and a path"];
     const valid = await generating({ "spec/till.md": till([taking, reading]), "spec/desk.md": desk("/flip") });
     assert.equal(valid.status, 0, valid.said);
     const generated = read("gen/till.ts", valid.root);
@@ -4015,8 +4015,8 @@ ${route("flipRoute", "Post", at, "flip", "senderName(Owner)")}`, "A desk");
       const specs = { "spec/till.md": till(routes), "spec/desk.md": desk("/flip") };
       const [file, text] = Object.entries(specs).find(([, spec]) => spec.includes(`pure val ${named}`))!;
       const refused = await generating(specs);
-      assert.deepEqual([refused.status, refused.said.split("\n"), fs.existsSync(path.join(refused.root, "gen/till.ts"))],
-        [1, said.map((entry) => `${file}:${line(text, `pure val ${named}`)}${entry}`), false], refused.said);
+      assert.deepEqual([refused.status, refused.said.split("\n").sort(), fs.existsSync(path.join(refused.root, "gen/till.ts"))],
+        [1, said.map((entry) => `${file}:${line(text, `pure val ${named}`)}${entry}`).sort(), false], refused.said);
     }
     const same = till([reading, reading.replace("readRoute", "otherReadRoute")]);
     const refused = await generating({ "spec/till.md": same });
@@ -4053,9 +4053,10 @@ ${route("flipRoute", "Post", at, "flip", "senderName(Owner)")}`, "A desk");
   });
 
   test("a change to any rule of a kind reopens the review of every instance of it", () => {
-    const root = copyOfProject("spec/kinds/endpoint.md", (s) => s.replace('if (e.does == "") Set() else Set(e.does)', "Set()"));
+    // A project's own kind of a name wins over the one the tools ship, as a project's own spec does.
+    const root = copyOfProject("spec/kinds/endpoint.md", () => read("vibestack/std/kinds/endpoint.md").replace('if (e.does == "") Set() else Set(e.does)', "Set()"));
     const reopened = pendingItems(root);
-    assert.ok(reopened.includes("An endpoint / A POST drives a step of its machine, and a GET drives none: model changed"), reopened.join("\n"));
+    assert.ok(reopened.includes("An endpoint / A POST drives a step of its machine, and a GET drives none: new"), reopened.join("\n"));
     for (const instance of ["An order can be read by anyone who has its address", "Holding an order and releasing it each have a route of their own, sent as staff"])
       assert.ok(reopened.some((item) => item.startsWith(`Story: Reach the shop over HTTP / ${instance}: model changed through `) && item.includes("(spec/kinds/endpoint.md: An endpoint / A POST drives a step of its machine, and a GET drives none)")), reopened.join("\n"));
   });
