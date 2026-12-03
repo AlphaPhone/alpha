@@ -11,6 +11,12 @@ const digest = (bytes: Buffer) => createHash("sha256").update(bytes).digest("hex
 const selectedInventory = Schema.decodeUnknownSync(Schema.Struct({
   profiles: Schema.Struct({ pixel10a: Schema.Struct({ sourceInventory: Schema.Struct({ sha256: Schema.String }) }) }),
 }));
+const cameraInventory = Schema.decodeUnknownSync(Schema.Struct({
+  overrides: Schema.Array(Schema.Union([
+    Schema.Struct({ path: Schema.String, sizeBytes: Schema.Number, sha256: Schema.String }),
+    Schema.Struct({ path: Schema.String, link: Schema.String }),
+  ])),
+}));
 const reviewed = {
   catalog: asset("aosp.lock.json"), catalogSha256: release.sourceLock.catalogSha256, inventorySha256: release.sourceLock.sha256,
   releaseConfig: product.releaseConfig, codename: release.device.codename,
@@ -23,6 +29,13 @@ export function soongNativePatch() {
 }
 
 type SourceInputs = Pick<Parameters<typeof verifyDeviceSource>[0], "sourceRoot" | "patches"> & { readonly factory: string };
+
+/** Regular-file overrides from the exact physical inventory admitted by the source verifier. */
+export function pixelCameraOverrides(verifiedDigest: string, file = fileURLToPath(import.meta.resolve(release.sourceLock.file))) {
+  const bytes = readFileSync(file);
+  if (digest(bytes) !== verifiedDigest) throw new Error("The camera override inventory differs from the verified Pixel source lock");
+  return cameraInventory(JSON.parse(bytes.toString("utf8"))).overrides.filter((entry) => "sha256" in entry);
+}
 
 /** Binds the SDK profile catalog and its selected physical inventory to Alpha's reviewed product. */
 export function pixelSourceRequest({ sourceRoot, factory, patches = [soongNativePatch()] }: SourceInputs, review = reviewed) {

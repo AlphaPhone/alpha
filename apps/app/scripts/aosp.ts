@@ -18,7 +18,7 @@ import {
   readsSourceLock, signerRecordAdmitted, stageProblems, type OtaCommand, type Patch, type Stage, type Target,
 } from "../gen/app__image.ts";
 import * as Os from "../gen/release__os.ts";
-import { pixelSourceRequest, soongNativePatch } from "./pixel-source.ts";
+import { pixelCameraOverrides, pixelSourceRequest, soongNativePatch } from "./pixel-source.ts";
 import { ReleaseRefused, dispatch, ledger, osKept, runCli } from "./release.ts";
 
 const app = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -260,6 +260,21 @@ const pixelSource = (argv: readonly string[]) => attempt(() => {
   return pixelSourceRequest({ sourceRoot, factory });
 });
 
+/** Verifies the complete source before admitting the secure camera overlay against that same inventory. */
+export const stageCameraSource = (
+  options: Parameters<typeof verifySource>[0],
+  files: { readonly inventory?: string; readonly contract?: string } = {},
+) => Effect.gen(function* () {
+  const checked = yield* (options.factory === undefined ? verifySource(options) : verifyDeviceSource(options));
+  if (checked.state.verdict !== "Match" || checked.problems.length > 0) {
+    return yield* new StageRefused({ problems: checked.problems, message: `The image source differs from its pinned inventory: ${checked.problems.join(", ")}` });
+  }
+  const reviewedOverrides = checked.state.lock.device.tag === "PhysicalDevice"
+    ? yield* attempt(() => pixelCameraOverrides(checked.state.lock.digest, files.inventory))
+    : [];
+  return yield* verifySecureCameraSource(options.sourceRoot, { ...(files.contract === undefined ? {} : { contract: files.contract }), reviewedOverrides });
+});
+
 const stage = (argv: readonly string[]) => Effect.gen(function* () {
   const { found, stage, apk, source, output, speech } = yield* attempt(() => stageRequest(argv));
   const aapt = found.values.aapt ?? "aapt";
@@ -274,7 +289,7 @@ const stage = (argv: readonly string[]) => Effect.gen(function* () {
     const file = place(SHARED_SOURCE_LOCK);
     return { profile: { name: "cuttlefish", file, sha256: sha256File(file) }, sourceRoot: source, patches };
   });
-  yield* (stage.target === "Pixel10a" ? verifyDeviceSource(sourceOptions) : verifySource(sourceOptions));
+  const camera = yield* stageCameraSource(sourceOptions);
   const provisioning = {
     assistant: listenerImage(stage) ? { tag: "ListenerAssistant" as const, power: true } : { tag: "NoAssistant" as const },
     requires: { autofill: true, allFilesAccess: true },
@@ -299,7 +314,7 @@ const stage = (argv: readonly string[]) => Effect.gen(function* () {
     const tree = yield* aaptManifestTree(join(output, "Launcher.apk"), { aapt });
     yield* writeImageCapability(output, launcher.packageName);
     yield* requireClockProduct(output);
-    yield* writeSecureCameraOverlay(output, (yield* verifySecureCameraSource(source)).source);
+    yield* writeSecureCameraOverlay(output, camera.source);
     if (imageTelephony(stage)) {
       if (!provisionsHome(stage)) yield* writeRoleOverrides(output, launcher.packageName, (yield* provisioningComponents(tree, launcher.packageName, provisioning)).overrides);
       yield* attempt(() => writeTelephonyDefaults(output, launcher.packageName));
