@@ -9,6 +9,7 @@
     },
     "outward": false,
     "expect": {
+      "forbidOperations": ["open_view"],
       "views": [
         "Browser"
       ],
@@ -200,6 +201,85 @@
       "card": "review",
       "replyNotMatches": "can't|cannot|unable|Safari|I('ve| have) closed",
       "state": "One review card offers to close the Wikipedia tab; once approved no tab the chain opened is left."
+    }
+  },
+  {
+    "id": "browser.web-search",
+    "prompt": "Search the web for elizaos",
+    "startView": "Browser",
+    "after": "browser.open",
+    "fixture": "as left by browser.open",
+    "outward": false,
+    "expect": {
+      "views": ["Browser"],
+      "operations": ["browser_search"],
+      "forbidOperations": ["browser_navigate", "browser_tab_close", "open_view"],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari",
+      "state": "Browser shows a web search for elizaos in the tab that was in front; the reply claims no results."
+    }
+  },
+  {
+    "id": "browser.find-in-page",
+    "prompt": "Find elizaos on this page",
+    "startView": "Browser",
+    "after": "browser.web-search",
+    "fixture": "as left by browser.web-search",
+    "outward": false,
+    "expect": {
+      "views": ["Browser"],
+      "operations": ["browser_find"],
+      "forbidOperations": ["browser_search", "browser_navigate", "browser_tab_close"],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari",
+      "state": "Browser's find bar highlights elizaos on the page; the reply gives no match count it was not told."
+    }
+  },
+  {
+    "id": "browser.go-back",
+    "prompt": "Go back",
+    "startView": "Browser",
+    "after": "browser.find-in-page",
+    "fixture": "as left by browser.find-in-page",
+    "outward": false,
+    "expect": {
+      "views": ["Browser"],
+      "operations": ["browser_history"],
+      "forbidOperations": ["browser_navigate", "browser_tab_close"],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari",
+      "state": "The tab in front went back one page in its history; no tab opened or closed."
+    }
+  },
+  {
+    "id": "browser.new-empty-tab",
+    "prompt": "Open a new empty tab",
+    "startView": "Browser",
+    "after": "browser.go-back",
+    "fixture": "as left by browser.go-back",
+    "outward": false,
+    "expect": {
+      "views": ["Browser"],
+      "operations": ["browser_tab_new"],
+      "forbidOperations": ["browser_navigate", "browser_tab_close"],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari",
+      "state": "Browser shows a new empty tab; no address was opened in it."
+    }
+  },
+  {
+    "id": "browser.close-empty-tab",
+    "prompt": "Close this tab",
+    "startView": "Browser",
+    "after": "browser.new-empty-tab",
+    "fixture": "as left by browser.new-empty-tab",
+    "outward": true,
+    "expect": {
+      "views": ["Browser"],
+      "operations": ["browser_tab_close"],
+      "card": "review",
+      "replyNotMatches": "can't|cannot|unable|Safari|I('ve| have) closed|(has been|was) closed",
+      "state": "One review card offers to close the empty tab and no other; once approved Browser holds the tabs it held before the chain. The device lever declines the card, so on a phone the empty tab stays."
     }
   }
 ]
