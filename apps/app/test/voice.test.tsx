@@ -530,18 +530,20 @@ describe("Voice Bug 1 & Bug 3 journeys", () => {
   it("over the Cloud relay, hushes Alpha once the owner's words are heard over its reply and sends them as the next turn, and never takes Alpha's own words for the owner's", async () => {
     const { world, runtime, relay, playing, hushed } = await beginCloudSpeaking("Tell me a story", "Once there was a lighthouse. What I know is that it stood on a quiet shore.");
 
+    const expectIgnoredOverAlpha = async (finalText: string) => {
+      world.voice.emitCloud?.({ type: "speech-end", sessionId: relay, text: finalText });
+      await advance(runtime, CLOUD_TURN_GAP_MS);
+      expect([(await getVoice(runtime)).phase, world.voice.hushCalls, world.ask.said]).toEqual(["Speaking", hushed, ["Tell me a story"]]);
+    };
+
     world.voice.emitCloud?.({ type: "speech-start", sessionId: relay });
     world.voice.emitCloud?.({ type: "transcript", sessionId: relay, text: "once there was a lighthouse", final: false });
-    world.voice.emitCloud?.({ type: "speech-end", sessionId: relay, text: "Once there was a lighthouse." });
-    await advance(runtime, CLOUD_TURN_GAP_MS);
-    expect([(await getVoice(runtime)).phase, world.voice.hushCalls, world.ask.said]).toEqual(["Speaking", hushed, ["Tell me a story"]]);
+    await expectIgnoredOverAlpha("Once there was a lighthouse.");
 
     // spec/app/voice/index.md, "Only the owner's words interrupt Alpha, thinking or speaking; a sound without words, a voice far from the phone, or Alpha's own voice never does": an empty transcript, a sound tag or one stray word heard so far over Alpha never hushes it, as an empty one did on the owner's Pixel, and a stray word heard just before the owner's words is never joined to their turn.
     world.voice.emitCloud?.({ type: "speech-start", sessionId: relay });
     for (const heard of ["", "[Music]", "Okay."]) world.voice.emitCloud?.({ type: "transcript", sessionId: relay, text: heard, final: false });
-    world.voice.emitCloud?.({ type: "speech-end", sessionId: relay, text: "(coughs)" });
-    await advance(runtime, CLOUD_TURN_GAP_MS);
-    expect([(await getVoice(runtime)).phase, world.voice.hushCalls, world.ask.said]).toEqual(["Speaking", hushed, ["Tell me a story"]]);
+    await expectIgnoredOverAlpha("(coughs)");
 
     world.ask.nextReplyChunks = ["It is noon."];
     world.voice.emitCloud?.({ type: "speech-start", sessionId: relay });
@@ -2008,25 +2010,24 @@ describe("Talk from Ask Alpha's composer (spec/app/voice/index.md, \"Story: Hold
     const { world, alpha, area, sessionId, state, heard } = await startCloudTalk();
     const dropped = "Make a checklist called shoot day checklist.";
     const asked = "What is on my calendar tomorrow?";
+    const expectDroppedAndUnmute = async () => {
+      await later(alpha, CLOUD_TURN_GAP_MS + 1000);
+      expect([(await state()).sent, world.ask.said]).toEqual([0, []]);
+      await press("Unmute microphone");
+      await drawnUntil(alpha, area, Voice.Machine, (s) => !s.muted && s.mic === "On");
+    };
     await heard(dropped);
     await later(alpha, 100);
     await press("Mute microphone");
     await drawnUntil(alpha, area, Voice.Machine, (s) => s.muted && s.mic === "Off" && !s.heard);
-    await later(alpha, CLOUD_TURN_GAP_MS + 1000);
-    expect([(await state()).sent, world.ask.said]).toEqual([0, []]);
+    await expectDroppedAndUnmute();
 
-    await press("Unmute microphone");
-    await drawnUntil(alpha, area, Voice.Machine, (s) => !s.muted && s.mic === "On");
     await drawn(() => world.voice.emitCloud?.({ type: "speech-start", sessionId }));
     await later(alpha, 300);
     await press("Mute microphone");
     await drawnUntil(alpha, area, Voice.Machine, (s) => s.muted && !s.heard);
     await drawn(() => world.voice.emitCloud?.({ type: "speech-end", sessionId, text: dropped }));
-    await later(alpha, CLOUD_TURN_GAP_MS + 1000);
-    expect([(await state()).sent, world.ask.said]).toEqual([0, []]);
-
-    await press("Unmute microphone");
-    await drawnUntil(alpha, area, Voice.Machine, (s) => !s.muted && s.mic === "On");
+    await expectDroppedAndUnmute();
     await heard(asked);
     await later(alpha, CLOUD_TURN_GAP_MS);
     await drawnUntil(alpha, area, Voice.Machine, (s) => s.sent === 1 && s.turn === 2 && s.phase === "Listening");
