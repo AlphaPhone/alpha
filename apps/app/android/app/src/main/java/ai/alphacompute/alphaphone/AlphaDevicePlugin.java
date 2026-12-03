@@ -32,14 +32,14 @@ public final class AlphaDevicePlugin extends Plugin {
  @PluginMethod public void presentScheduledMessagesReview(PluginCall call) {
   String trigger = call.getString("triggerId");
   String conversation = call.getString("conversationId");
-  Long revision = call.getLong("revision");
-  Long expires = call.getLong("grantExpiresAt");
+  Integer revision = call.getInt("revision");
   ScheduledMessagesReviewDecision decision = switch (call.getString("decision", "")) {
    case "authorize" -> ScheduledMessagesReviewDecision.AUTHORIZE;
    case "revoke" -> ScheduledMessagesReviewDecision.REVOKE;
    default -> null;
   };
-  if (trigger == null || conversation == null || revision == null || expires == null || decision == null) {
+  Long expires = decision == ScheduledMessagesReviewDecision.REVOKE ? Long.valueOf(0) : call.getLong("grantExpiresAt");
+  if (trigger == null || conversation == null || revision == null || revision <= 0 || expires == null || decision == null) {
    call.reject("Choose a saved communications recap to review.");
    return;
   }
