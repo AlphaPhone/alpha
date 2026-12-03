@@ -256,6 +256,27 @@ lemma lawControlNativeRoutesAreAbsentFromThePage_ensures(controlRoute: Route)
   }
 }
 
+lemma NotInRouteSlice(xs: seq<Route>, r: Route)
+  requires forall i :: 0 <= i < |xs| ==> xs[i] != r
+  ensures r !in xs
+{
+}
+
+lemma lawMessagesReviewRoutesAreAbsentFromThePage_ensures(messagesReviewRoute: Route)
+  ensures (lawMessagesReviewRoutesAreAbsentFromThePage(messagesReviewRoute) == true)
+{
+  if messagesReviewRoute in nativeMessagesReviewRoutes {
+    assert messagesReviewRoute == nativeMessagesReviewRoutes[0] || messagesReviewRoute == nativeMessagesReviewRoutes[1];
+    NotInRouteSlice(pageRoutesCore, messagesReviewRoute);
+    NotInRouteSlice(pageRoutesApps, messagesReviewRoute);
+    NotInRouteSlice(pageRoutesWorkflows, messagesReviewRoute);
+    NotInRouteSlice(pageRoutesTasksWallet, messagesReviewRoute);
+    NotInRouteSlice(pageRoutesMessaging, messagesReviewRoute);
+    NotInRouteSlice(pageRoutesTelegram, messagesReviewRoute);
+    NotInRouteSlice(pageRoutesNotifications, messagesReviewRoute);
+  }
+}
+
 lemma NotOtherCleanup(xs: seq<Route>, m: Method)
   requires m != Method.Post
   requires forall i :: 0 <= i < |xs| ==> xs[i] != Route(m, browserNotesCleanup, false)
