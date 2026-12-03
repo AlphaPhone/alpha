@@ -18,7 +18,7 @@ import {
   readsSourceLock, signerRecordAdmitted, stageProblems, type OtaCommand, type Patch, type Stage, type Target,
 } from "../gen/app__image.ts";
 import * as Os from "../gen/release__os.ts";
-import { pixelImagePatches, pixelSourceRequest, soongNativePatch } from "./pixel-source.ts";
+import { pixelImagePatches, pixelReviewedOverrides, pixelSourceRequest, soongNativePatch } from "./pixel-source.ts";
 import { ReleaseRefused, dispatch, ledger, osKept, runCli } from "./release.ts";
 
 const app = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -299,7 +299,7 @@ const stage = (argv: readonly string[]) => Effect.gen(function* () {
     const tree = yield* aaptManifestTree(join(output, "Launcher.apk"), { aapt });
     yield* writeImageCapability(output, launcher.packageName);
     yield* requireClockProduct(output);
-    yield* writeSecureCameraOverlay(output, (yield* verifySecureCameraSource(source)).source);
+    yield* writeSecureCameraOverlay(output, (yield* verifySecureCameraSource(source, { reviewedOverrides: factory === undefined ? [] : yield* attempt(() => pixelReviewedOverrides({ sourceRoot: source, patches })) })).source);
     if (imageTelephony(stage)) {
       if (!provisionsHome(stage)) yield* writeRoleOverrides(output, launcher.packageName, (yield* provisioningComponents(tree, launcher.packageName, provisioning)).overrides);
       yield* attempt(() => writeTelephonyDefaults(output, launcher.packageName));
