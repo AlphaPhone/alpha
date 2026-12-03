@@ -1,5 +1,8 @@
 package ai.alphacompute.alphaphone;
 
+import ai.eliza.os.agent.AgentService;
+import ai.eliza.os.agent.AgentService.ScheduledMessagesReviewDecision;
+import ai.eliza.os.agent.AgentService.ScheduledMessagesReviewSelection;
 import ai.eliza.plugins.system.SystemFacts;
 import ai.eliza.plugins.system.SystemSettingsPages;
 import ai.eliza.plugins.system.SystemShade;
@@ -18,6 +21,7 @@ import com.getcapacitor.PluginMethod;
 import com.getcapacitor.annotation.CapacitorPlugin;
 import com.getcapacitor.annotation.Permission;
 import com.getcapacitor.annotation.PermissionCallback;
+import java.util.Locale;
 
 /** Device facts, allowlisted settings, explicit bounded text handoffs and verified app self-updates. */
 @CapacitorPlugin(name = "AlphaDevice", permissions = {
@@ -25,6 +29,29 @@ import com.getcapacitor.annotation.PermissionCallback;
  @Permission(alias = "notifications", strings = {Manifest.permission.POST_NOTIFICATIONS})
 })
 public final class AlphaDevicePlugin extends Plugin {
+ @PluginMethod public void presentScheduledMessagesReview(PluginCall call) {
+  String trigger = call.getString("triggerId");
+  String conversation = call.getString("conversationId");
+  Long revision = call.getLong("revision");
+  Long expires = call.getLong("grantExpiresAt");
+  ScheduledMessagesReviewDecision decision = switch (call.getString("decision", "")) {
+   case "authorize" -> ScheduledMessagesReviewDecision.AUTHORIZE;
+   case "revoke" -> ScheduledMessagesReviewDecision.REVOKE;
+   default -> null;
+  };
+  if (trigger == null || conversation == null || revision == null || expires == null || decision == null) {
+   call.reject("Choose a saved communications recap to review.");
+   return;
+  }
+  if (!(getActivity() instanceof MainActivity activity)) {
+   call.resolve(new JSObject().put("status", "unavailable"));
+   return;
+  }
+  AgentService.presentScheduledMessagesReview(activity,
+   new ScheduledMessagesReviewSelection(trigger, revision, conversation, decision, expires),
+   result -> call.resolve(new JSObject().put("status", result.name().toLowerCase(Locale.ROOT))));
+ }
+
  @PluginMethod public void takeBillingReturn(PluginCall call) {
   String session = BillingReturn.take();
   call.resolve(new JSObject().put("session", session == null ? org.json.JSONObject.NULL : session));
