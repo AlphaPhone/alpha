@@ -9,7 +9,8 @@ schedule, its conversation and what is read, and only the owner's tap there
 grants or stops the read. Alpha's Automations panel offers to open that
 review on the recap in focus and says what it answered. The texts never
 reach Alpha's page: the phone reads them for the agent, which checks the
-grant again at each scheduled run.
+grant again at each scheduled run. Where Alpha's apps run apart, the
+Messages app, which holds the phone's SMS role, reads them for Alpha.
 
 What the review answered is remembered only while Alpha runs. Whether a
 grant is held is the agent's, which never tells the page.

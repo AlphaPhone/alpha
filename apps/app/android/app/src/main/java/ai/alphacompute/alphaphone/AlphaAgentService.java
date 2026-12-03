@@ -5,6 +5,8 @@ import ai.alphacompute.alphaphone.ipc.AlphaPreferencesProvider;
 import ai.alphacompute.alphaphone.overlay.AlphaControlRuntimeBridge;
 import ai.alphacompute.alphaphone.runtime.RuntimeUpdatePause;
 import ai.alphacompute.ipc.AlphaIpcContract;
+import ai.alphacompute.ipc.AlphaScheduledMessagesReader;
+import ai.alphacompute.ipc.ScheduledMessagesWire;
 import ai.alphacompute.localllm.AlphaLocalInferenceHost;
 import ai.alphacompute.localllm.AlphaLocalLlmCatalog;
 import ai.alphacompute.localllm.AlphaLocalModelManager;
@@ -28,6 +30,7 @@ import android.content.Intent;
 import android.content.SharedPreferences;
 import android.os.CancellationSignal;
 import android.os.OperationCanceledException;
+import android.provider.Telephony;
 import java.io.File;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -505,14 +508,31 @@ public final class AlphaAgentService extends AgentService {
   /** The consent the owner's Settings last gave, in place of the host file's; none until Settings first read the owner's choice. */
   @Override protected AgentConfig.GoogleConsent googleConsent() { return kept(this); }
 
-  /** The phone's Messages, read for a reviewed recap's window while the resident keeps confirming its grant; an ended read answers nothing. */
+  /**
+   * The phone's Messages, read for a reviewed recap's window while the resident keeps confirming its grant: here where Alpha holds
+   * the SMS role, as the one app does, and otherwise from the suite's Messages app that holds it. An ended read answers nothing.
+   */
   @Override protected ScheduledMessagesTransport.Reader scheduledMessagesReader() {
     Context context = getApplicationContext();
     return (window, current, canceled) -> {
       CancellationSignal cancel = new CancellationSignal();
       canceled.thenRun(cancel::cancel);
+      if (!context.getPackageName().equals(Telephony.Sms.getDefaultSmsPackage(context))) {
+        return AlphaScheduledMessagesReader.read(context, new ScheduledMessagesWire.Window(window.startAt(), window.endAt()), current, cancel)
+          .thenApply(AlphaAgentService::fromSuite);
+      }
       return CompletableFuture.supplyAsync(() -> readMessages(context, window, current, cancel), MESSAGES_READS);
     };
+  }
+
+  private static ScheduledMessagesTransport.Result fromSuite(ScheduledMessagesWire.Result result) {
+    if (!(result instanceof ScheduledMessagesWire.Read read)) return ScheduledMessagesTransport.Unavailable.INSTANCE;
+    List<ScheduledMessagesTransport.Text> texts = new ArrayList<>(read.texts().size());
+    for (ScheduledMessagesWire.Text text : read.texts()) {
+      texts.add(new ScheduledMessagesTransport.Text(ScheduledMessagesTransport.Kind.valueOf(text.kind()),
+        ScheduledMessagesTransport.Direction.valueOf(text.direction()), text.date(), text.body()));
+    }
+    return new ScheduledMessagesTransport.Read(texts, read.partial());
   }
 
   private static ScheduledMessagesTransport.Result readMessages(Context context, ScheduledMessagesTransport.Window window,
