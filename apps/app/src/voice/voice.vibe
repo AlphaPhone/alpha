@@ -736,6 +736,7 @@ effect function spokenCommand({ session, turn, queue, lease, spoken }: VoicePost
   const { text, reading } = try Effect.uninterruptible(effect {
     const { text, changed } = try executeVoiceModeCommand(mode, current)
     const reading = try lease.settleCommand(spoken, text, sourceCurrent, changed && canReadAfterSwitch)
+    if (reading) try contained(voice.send({ type: "stop", keyboard: false }, (state) => Voice.canSentence(state, session, turn)), "ending Talk for the voice change")
     return { text, reading }
   })
   if (reading || !(try current)) return undefined
