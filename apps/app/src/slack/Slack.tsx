@@ -31,17 +31,21 @@ import {
   Tabs,
   TabsList,
   TabsTrigger,
-  dateFormat,
+  cn,
+  focusRing,
+  formatDateDivider,
+  formatListTime,
+  formatMessageClock,
 } from "@repo/ui";
 import {
   slackScreenEnabled,
   type SlackConversationView, type SlackDraftView, type SlackMessageView, type SlackScreen, type SlackScreenEvent, type SlackSection, type SlackUserView,
 } from "@elizaos/plugin-slack-client";
 import type { ManagedRuntime } from "effect";
-import { Bell, BellOff, Ellipsis, Hash, LogOut, MessageSquare, Plus, SquarePen } from "lucide-react";
+import { Bell, BellOff, ChevronDown, Ellipsis, Hash, Lock, LogOut, MessageSquare, Plus, SquarePen } from "lucide-react";
 import { memo, useCallback, useMemo, useState } from "react";
 import { slackMentionOpensProfile, slackMentionReads } from "../../gen/app__slack.ts";
-import { backButton, messagingComposerClearance } from "../messaging/back.tsx";
+import { backButton, messagingClockNow, openMessagingAlpha } from "../messaging/back.tsx";
 import { JumpToLatestButton, useChatScroll } from "../messaging/timeline.tsx";
 import { useStore } from "../runtime/ui.tsx";
 import { launcherTop } from "../shell/ui.tsx";
@@ -51,6 +55,7 @@ import {
   formatSlackText,
   formatSlackTitle,
   type SlackMentionText,
+  slackMrkdwnParts,
   slackReactionCode,
   slackReactionGlyph,
   slackReactionLabel,
@@ -79,11 +84,20 @@ const kinds: Readonly<Record<SlackConversationView["kind"], ConversationKind>> =
   channel: "channel-public", private: "channel-private", direct: "direct", group: "group",
 };
 
-const clock = dateFormat({ hour: "2-digit", minute: "2-digit" });
+const GROUP_WINDOW_SECONDS = 300;
+
+function tsToMs(ts: string): number {
+  const seconds = Number(ts);
+  return Number.isFinite(seconds) && seconds > 0 ? seconds * 1000 : 0;
+}
 
 function timeOf(ts: string): string {
-  const seconds = Number(ts);
-  return Number.isFinite(seconds) && seconds > 0 ? clock.format(seconds * 1000) : "";
+  return formatMessageClock(tsToMs(ts));
+}
+
+function listTimeOf(ts: string, nowMs: number): string | undefined {
+  const formatted = formatListTime(tsToMs(ts), nowMs);
+  return formatted === "" ? undefined : formatted;
 }
 
 function oldestFirst(messages: readonly SlackMessageView[]): readonly SlackMessageView[] {
@@ -113,6 +127,11 @@ function pictureOf(user: SlackUserView): string | undefined {
   return "image" in user && typeof user.image === "string" && user.image !== "" ? user.image : undefined;
 }
 
+function directoryUserOf(directory: Directory, member: string): SlackUserView | undefined {
+  const person = directory[member];
+  return person?.kind === "found" ? person.user : undefined;
+}
+
 // spec/app/slack/index.md, "A mention reads as the person the workspace's directory names, as the label Slack gave it until then, and never as their member id; only a person the directory found opens a profile"
 function mentionOf(person: SlackPerson | undefined, label: string | undefined, open: (user: SlackUserView) => void): MessageMention {
   const labelled = label?.replace(/^@+/u, "") || undefined;
@@ -134,11 +153,9 @@ function mentionText(directory: Directory): SlackMentionText {
   return (member, label) => mentionOf(directory[member], label, () => undefined).name;
 }
 
-/** A message's body: its text alone when it mentions nobody, so an unchanged row compares equal and is not drawn again. */
+/** A message's body: Slack mrkdwn and directory-resolved mentions as pure React nodes, or plain text when unformatted. */
 function bodyOf(text: string, directory: Directory, open: (user: SlackUserView) => void): string | readonly MessageBodyPart[] {
-  const parts = slackTextParts(text);
-  if (parts.every((part) => part.kind === "text")) return formatSlackText(text);
-  return parts.map((part) => part.kind === "text" ? formatSlackText(part.text) : mentionOf(directory[part.member], part.label, open));
+  return slackMrkdwnParts(text, (member, label) => mentionOf(directory[member], label, open));
 }
 
 /** A message being edited: the draft it starts from, with each mention written as it reads, and the Slack token each of those stands for, in order. */
@@ -173,10 +190,10 @@ function Profile({ runtime, desk, shown, person, onClose }: { runtime: SlackRunt
   const messages = theirs === undefined || (channel !== undefined && desk.can({ type: "openConversation", channel }));
   return (
     <Sheet open={person !== undefined} onOpenChange={(next) => { if (!next) onClose(); }}>
-      <SheetContent title={person === undefined ? "Profile" : personName(person)} closeLabel="Close profile">
+      <SheetContent title={person === undefined ? "Profile" : personName(person)} closeLabel="Close profile" className="bottom-0">
         {person === undefined ? null : (
           <div className="flex flex-col items-center gap-3 pb-2">
-            <Avatar size="lg" name={personName(person)} src={pictureOf(person)} />
+            <Avatar size="lg" shape="rounded" name={personName(person)} src={pictureOf(person)} />
             {person.realName !== "" && person.name !== person.realName ? <p className="text-sm text-muted-foreground">@{person.name}</p> : null}
             {messages ? (
               <Button
@@ -346,6 +363,12 @@ function NewMessage({ runtime, shown, open, onClose }: { runtime: SlackRuntime; 
   );
 }
 
+function canGroupSlack(a: SlackMessageView | undefined, b: SlackMessageView | undefined, dateA: string, dateB: string): boolean {
+  if (a === undefined || b === undefined) return false;
+  if (a.user !== b.user || dateA !== dateB) return false;
+  return Math.abs(Number(b.ts) - Number(a.ts)) <= GROUP_WINDOW_SECONDS;
+}
+
 /** A conversation's or thread's messages, as the screen machine's `screen` allows acting on them; typing in the composer draws none of it again. */
 const Timeline = memo(function Timeline({ runtime, desk, screen, messages, directory, isThread, onEdit, onProfile }: {
   runtime: SlackRuntime; desk: Desk; screen: SlackScreen; messages: readonly SlackMessageView[]; directory: Directory; isThread: boolean;
@@ -353,15 +376,25 @@ const Timeline = memo(function Timeline({ runtime, desk, screen, messages, direc
 }) {
   const [removing, setRemoving] = useState<string | undefined>(undefined);
   const ordered = oldestFirst(messages);
+  const nowMs = messagingClockNow(runtime, ordered.reduce((max, one) => Math.max(max, tsToMs(one.ts)), 0));
+  const dateLabels = ordered.map((one) => formatDateDivider(tsToMs(one.ts), nowMs));
   const rows = ordered.flatMap((message, index): ChatTimelineMessage[] => {
     const thread = desk.numberShown("thread", message.ts);
     if (thread === undefined) return [];
+    const dateLabel = dateLabels[index] ?? "";
     const previous = index > 0 ? ordered[index - 1] : undefined;
+    const next = index + 1 < ordered.length ? ordered[index + 1] : undefined;
+    const prevDate = index > 0 ? (dateLabels[index - 1] ?? "") : "";
+    const nextDate = index + 1 < ordered.length ? (dateLabels[index + 1] ?? "") : "";
+    const author = directoryUserOf(directory, message.user);
     const opens = !isThread && slackScreenEnabled(screen, { type: "openThread", thread });
     return [{
       id: thread,
       sender: message.userName,
-      grouped: !isThread && previous !== undefined && previous.user === message.user,
+      avatarSrc: author === undefined ? undefined : pictureOf(author),
+      grouped: !isThread && canGroupSlack(previous, message, prevDate, dateLabel),
+      groupedAfter: !isThread && canGroupSlack(message, next, dateLabel, nextDate),
+      dateLabel: dateLabel || undefined,
       own: message.own,
       time: timeOf(message.ts),
       body: bodyOf(message.text, directory, onProfile),
@@ -375,6 +408,7 @@ const Timeline = memo(function Timeline({ runtime, desk, screen, messages, direc
       })),
       replyCount: opens && message.replyCount > 0 ? message.replyCount : undefined,
       lastReplyTime: message.latestReply ? timeOf(message.latestReply) : undefined,
+      canOpenSender: author !== undefined,
       canReply: opens,
       canReact: true,
       canEdit: message.own,
@@ -401,12 +435,17 @@ const Timeline = memo(function Timeline({ runtime, desk, screen, messages, direc
     if (message !== undefined) onEdit(message);
   }, [messageOf, onEdit]);
   const remove = useCallback((thread: number) => { setRemoving(desk.idOf("thread", thread)); }, [desk]);
+  const openSender = useCallback((thread: number) => {
+    const message = messageOf(thread);
+    if (message === undefined) return;
+    const author = directoryUserOf(directory, message.user);
+    if (author !== undefined) onProfile(author);
+  }, [directory, messageOf, onProfile]);
   return (
     <>
       <ChatTimeline
         role="log"
         aria-label={isThread ? "Thread replies" : "Slack messages"}
-        className="divide-y divide-border/40"
         layout="compact"
         messages={rows}
         onReply={openThread}
@@ -414,6 +453,7 @@ const Timeline = memo(function Timeline({ runtime, desk, screen, messages, direc
         onEdit={edit}
         onDelete={remove}
         onOpenThread={openThread}
+        onOpenSender={openSender}
       />
       <ConfirmDialog
         open={removing !== undefined}
@@ -446,6 +486,8 @@ function Conversation({ runtime, desk, shown, dismissed, onDismiss }: {
   const { screen, open } = shown;
   const isThread = screen.thread > 0;
   const title = formatSlackTitle(open);
+  const isChannel = open?.kind === "channel" || open?.kind === "private";
+  const displayTitle = isChannel && title.startsWith("#") ? title.slice(1) : title;
   const messages = isThread ? shown.replies : shown.messages;
   const loading = isThread ? screen.repliesLoading : screen.historyLoading;
   const closing: SlackScreenEvent = isThread ? { type: "closeThread" } : { type: "closeConversation" };
@@ -459,6 +501,8 @@ function Conversation({ runtime, desk, shown, dismissed, onDismiss }: {
     setEditing(started);
     setDraft(started.draft);
   }, [directory]);
+  const openAlpha = useCallback(() => { openMessagingAlpha(runtime); }, [runtime]);
+  const headerSubtitle = isThread ? `in ${title}` : open?.muted ? "Muted" : undefined;
   return (
     <div
       data-alpha-slack-conversation
@@ -468,7 +512,30 @@ function Conversation({ runtime, desk, shown, dismissed, onDismiss }: {
         title={isThread ? `Thread · ${title}` : title}
         detail
         leading={desk.can(closing) ? backButton(() => { setEditing(undefined); run(runtime, (d) => d.act(closing)); }, isThread ? "Back to channel" : "Back to conversations") : undefined}
-        className="mx-auto w-full max-w-(--breakpoint-md) shrink-0"
+        titleControl={(
+          <div className="flex min-w-0 flex-1 items-center gap-2.5 px-1">
+            {isThread ? (
+              <span aria-hidden className="flex size-8 shrink-0 items-center justify-center rounded-md bg-secondary text-muted-foreground">
+                <MessageSquare className="size-4" />
+              </span>
+            ) : isChannel ? (
+              <span aria-hidden className="flex size-8 shrink-0 items-center justify-center rounded-md bg-secondary text-muted-foreground">
+                {open?.kind === "private" ? <Lock className="size-4" /> : <Hash className="size-4" />}
+              </span>
+            ) : (
+              <Avatar size="sm" shape="rounded" name={title} aria-hidden />
+            )}
+            <div className="flex min-w-0 flex-1 flex-col">
+              <span className="truncate text-base leading-snug font-semibold text-foreground">
+                {isThread ? "Thread" : displayTitle}
+              </span>
+              {headerSubtitle ? (
+                <span className="truncate text-xs leading-tight text-muted-foreground">{headerSubtitle}</span>
+              ) : null}
+            </div>
+          </div>
+        )}
+        className="mx-auto w-full max-w-(--breakpoint-md) shrink-0 border-b border-border/50"
       >
         {!isThread && open !== undefined ? (
           <Menu>
@@ -499,13 +566,13 @@ function Conversation({ runtime, desk, shown, dismissed, onDismiss }: {
         tabIndex={-1}
         data-alpha-chat-scroller=""
         data-away-from-bottom={awayFromBottom ? "true" : undefined}
-        className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-2 py-2"
+        className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-0 py-2"
       >
         <div className="mx-auto flex w-full max-w-(--breakpoint-md) flex-col pb-12">
-          {shown.told?.kind === "not_sent" ? <Banner variant="destructive" className="mb-2">Not sent</Banner> : null}
-          {shown.told?.kind === "unconfirmed" ? <Banner variant="warn" className="mb-2">Slack didn’t confirm the message. Check before sending again.</Banner> : null}
+          {shown.told?.kind === "not_sent" ? <Banner variant="destructive" className="mx-3 mb-2">Not sent</Banner> : null}
+          {shown.told?.kind === "unconfirmed" ? <Banner variant="warn" className="mx-3 mb-2">Slack didn’t confirm the message. Check before sending again.</Banner> : null}
           {!isThread && shown.older !== undefined ? (
-            <div className="mb-2 flex justify-center">
+            <div className="mb-2 flex justify-center px-3">
               <Button variant="secondary" size="sm" onClick={() => run(runtime, (d) => d.loadOlder())}>Load older messages</Button>
             </div>
           ) : null}
@@ -525,10 +592,12 @@ function Conversation({ runtime, desk, shown, dismissed, onDismiss }: {
       </div>
       <Profile runtime={runtime} desk={desk} shown={shown} person={profile} onClose={() => setProfile(undefined)} />
       <ChatComposer
-        className={messagingComposerClearance}
+        unified
+        onSwapTarget={openAlpha}
         targetAvatar={{ name: title }}
         value={draft}
-        placeholder={isThread ? "Reply…" : `Message ${title}`}
+        placeholder={isThread ? "Reply..." : "Message"}
+        label={isThread ? "Reply…" : `Message ${title}`}
         context={editing ? { kind: "edit", excerpt: editing.original } : undefined}
         onCancelContext={editing ? () => { setEditing(undefined); setDraft(""); } : undefined}
         broadcast={isThread ? broadcast : undefined}
@@ -550,6 +619,63 @@ function Conversation({ runtime, desk, shown, dismissed, onDismiss }: {
         } : undefined}
       />
     </div>
+  );
+}
+
+function WorkspacesSheet({
+  runtime,
+  desk,
+  shown,
+  activeAccountId,
+  open,
+  onOpenChange,
+}: {
+  runtime: SlackRuntime;
+  desk: Desk;
+  shown: SlackShown;
+  activeAccountId: string | undefined;
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+}) {
+  return (
+    <Sheet open={open} onOpenChange={onOpenChange}>
+      <SheetContent
+        title="Workspaces"
+        closeLabel="Close workspaces"
+        actions={(
+          <Button
+            variant="secondary"
+            disabled={shown.joining || shown.signIn !== "available"}
+            onClick={() => {
+              onOpenChange(false);
+              run(runtime, (d) => d.connect());
+            }}
+          >
+            <Plus aria-hidden />
+            Add workspace
+          </Button>
+        )}
+      >
+        <ListGroup>
+          {shown.accounts.map((one) => {
+            const workspace = desk.numberShown("workspace", one.accountId);
+            const chooses: SlackScreenEvent | undefined = workspace === undefined ? undefined : { type: "chooseWorkspace", workspace };
+            return (
+              <ListRow
+                key={one.accountId}
+                title={one.teamName}
+                detail={one.userName}
+                selected={one.accountId === activeAccountId}
+                onClick={() => {
+                  onOpenChange(false);
+                  if (chooses !== undefined && desk.can(chooses)) run(runtime, (d) => d.act(chooses));
+                }}
+              />
+            );
+          })}
+        </ListGroup>
+      </SheetContent>
+    </Sheet>
   );
 }
 
@@ -575,25 +701,34 @@ function Workspace({ runtime, desk, shown, dismissed, onDismiss, onBack }: {
     ? draftQuery.text
     : screen.query;
   const account = desk.accountShown();
+  const teamLabel = account?.teamName ?? "Slack";
   const searching = screen.query !== "";
   const leavingAccount = shown.accounts.find((one) => one.accountId === leaving);
   const counts = sectionCounts(shown, account?.accountId);
-  const named = mentionText(directoryOf(shown, desk));
+  const directory = directoryOf(shown, desk);
+  const named = mentionText(directory);
   const { conversations } = shown;
-  const entries = useMemo(() => conversations.map((conversation): ChatListEntry => {
+  const nowMs = messagingClockNow(runtime, conversations.reduce((max, one) => Math.max(max, tsToMs(one.latestTs)), 0));
+  const entries: ChatListEntry[] = conversations.map((conversation) => {
     const channel = desk.numberShown("channel", conversation.id);
+    const peer = "peer" in conversation && typeof conversation.peer === "string" ? directoryUserOf(directory, conversation.peer) : undefined;
     return {
       id: conversation.id,
       title: formatSlackTitle(conversation),
       kind: kinds[conversation.kind],
-      time: conversation.latestTs ? timeOf(conversation.latestTs) : undefined,
+      avatarSrc: peer === undefined ? undefined : pictureOf(peer),
+      density: "compact",
+      time: conversation.latestTs ? listTimeOf(conversation.latestTs, nowMs) : undefined,
       preview: threadReplyPreview(conversation.threadReplies),
       muted: conversation.muted,
       unreadCount: conversation.unread,
       mentionCount: conversation.mentions,
       selectable: channel !== undefined && slackScreenEnabled(screen, { type: "openConversation", channel }),
     };
-  }), [conversations, screen, desk]);
+  });
+  const channelEntries = entries.filter((entry) => entry.kind === "channel-public" || entry.kind === "channel-private");
+  const directEntries = entries.filter((entry) => entry.kind === "direct" || entry.kind === "group");
+  const groupedAll = screen.section === "SlackAllSection" && !searching && channelEntries.length > 0 && directEntries.length > 0;
   const openConversation = useCallback((id: string) => {
     const channel = desk.numberShown("channel", id);
     const opens: SlackScreenEvent | undefined = channel === undefined ? undefined : { type: "openConversation", channel };
@@ -602,24 +737,44 @@ function Workspace({ runtime, desk, shown, dismissed, onDismiss, onBack }: {
   return (
     <Screen
       as="div"
-      title={account?.teamName ?? "Slack"}
+      title={teamLabel}
       leading={backButton(onBack)}
+      titleControl={(
+        <button
+          type="button"
+          onClick={() => setSwitching(true)}
+          aria-label={`Switch workspace, ${teamLabel}`}
+          className={cn(
+            focusRing,
+            "inline-flex min-h-11 min-w-0 flex-1 items-center gap-2 rounded-xl px-1.5 py-1 text-left transition-colors duration-fast ease-standard hover:bg-accent/60 active:bg-accent",
+          )}
+        >
+          <Avatar size="sm" shape="rounded" name={teamLabel} aria-hidden className="bg-primary text-primary-foreground" />
+          <span className="min-w-0 truncate text-lg font-semibold text-foreground">{teamLabel}</span>
+          <ChevronDown aria-hidden className="size-4 shrink-0 text-muted-foreground" />
+        </button>
+      )}
       className={launcherTop}
       data-alpha-slack-list
       actions={(
-        <Menu>
-          <MenuTrigger asChild>
-            <Button variant="ghost" size="icon" aria-label="Slack options"><Ellipsis aria-hidden /></Button>
-          </MenuTrigger>
-          <MenuContent sideOffset={8}>
-            <MenuItem disabled={account === undefined} onSelect={() => setWriting(true)}><SquarePen aria-hidden /><span>New message</span></MenuItem>
-            <MenuItem onSelect={() => setSwitching(true)}><Hash aria-hidden /><span>Workspaces</span></MenuItem>
-            <MenuItem disabled={shown.joining || shown.signIn !== "available"} onSelect={() => run(runtime, (d) => d.connect())}><Plus aria-hidden /><span>Add workspace</span></MenuItem>
-            {account ? (
-              <MenuItem destructive onSelect={() => setLeaving(account.accountId)}><LogOut aria-hidden /><span>Sign out {account.teamName}</span></MenuItem>
-            ) : null}
-          </MenuContent>
-        </Menu>
+        <div className="flex shrink-0 items-center">
+          <Button variant="ghost" size="icon" aria-label="New message" disabled={account === undefined} onClick={() => setWriting(true)}>
+            <SquarePen aria-hidden />
+          </Button>
+          <Menu>
+            <MenuTrigger asChild>
+              <Button variant="ghost" size="icon" aria-label="Slack options"><Ellipsis aria-hidden /></Button>
+            </MenuTrigger>
+            <MenuContent sideOffset={8}>
+              <MenuItem disabled={account === undefined} onSelect={() => setWriting(true)}><SquarePen aria-hidden /><span>New message</span></MenuItem>
+              <MenuItem onSelect={() => setSwitching(true)}><Hash aria-hidden /><span>Workspaces</span></MenuItem>
+              <MenuItem disabled={shown.joining || shown.signIn !== "available"} onSelect={() => run(runtime, (d) => d.connect())}><Plus aria-hidden /><span>Add workspace</span></MenuItem>
+              {account ? (
+                <MenuItem destructive onSelect={() => setLeaving(account.accountId)}><LogOut aria-hidden /><span>Sign out {account.teamName}</span></MenuItem>
+              ) : null}
+            </MenuContent>
+          </Menu>
+        </div>
       )}
     >
       {shown.trouble ? <Banner variant="destructive">{shown.trouble}</Banner> : null}
@@ -652,7 +807,7 @@ function Workspace({ runtime, desk, shown, dismissed, onDismiss, onBack }: {
               <TabsTrigger
                 key={tab.value}
                 value={tab.value}
-                className="flex-none shrink-0 whitespace-nowrap px-3.5"
+                className="flex-none shrink-0 px-2.5 whitespace-nowrap"
                 onClick={(event) => {
                   event.currentTarget.scrollIntoView?.({ block: "nearest", inline: "nearest" });
                 }}
@@ -666,16 +821,29 @@ function Workspace({ runtime, desk, shown, dismissed, onDismiss, onBack }: {
       </Tabs>
       {screen.listing && shown.conversations.length === 0 ? (
         <div className="flex flex-col gap-2">
-          <Skeleton className="h-16 w-full" />
-          <Skeleton className="h-16 w-full" />
+          <Skeleton className="h-12 w-full" />
+          <Skeleton className="h-12 w-full" />
         </div>
       ) : shown.conversations.length === 0 && !searching ? (
         <EmptyState title="No conversations" icon={<Hash />} />
       ) : shown.conversations.length === 0 && searching && shown.matches.length === 0 ? (
         <EmptyState title="No results" icon={<Hash />} />
       ) : (
-        <div className="flex flex-col gap-1">
-          <ChatList aria-label="Slack conversations" entries={entries} onSelect={openConversation} />
+        <div className="flex flex-col gap-2">
+          {groupedAll ? (
+            <div role="region" aria-label="Slack conversations" className="flex flex-col gap-3">
+              <div className="flex flex-col gap-0.5">
+                <h2 className="px-3 text-xs font-semibold tracking-caps text-muted-foreground uppercase">Channels</h2>
+                <ChatList aria-label="Channels" entries={channelEntries} onSelect={openConversation} />
+              </div>
+              <div className="flex flex-col gap-0.5">
+                <h2 className="px-3 text-xs font-semibold tracking-caps text-muted-foreground uppercase">Direct messages</h2>
+                <ChatList aria-label="Direct messages" entries={directEntries} onSelect={openConversation} />
+              </div>
+            </div>
+          ) : (
+            <ChatList aria-label="Slack conversations" entries={entries} onSelect={openConversation} />
+          )}
           {shown.more !== undefined && !screen.listing ? (
             <div className="flex justify-center pt-2">
               <Button variant="secondary" onClick={() => run(runtime, (d) => d.loadMore())}>Load more</Button>
@@ -699,35 +867,21 @@ function Workspace({ runtime, desk, shown, dismissed, onDismiss, onBack }: {
                 key={`${match.channel}:${match.ts}`}
                 title={rowTitle}
                 detail={formatSlackText(match.text, named)}
-                trailing={timeOf(match.ts)}
+                trailing={listTimeOf(match.ts, nowMs)}
                 onClick={opens !== undefined && desk.can(opens) ? () => run(runtime, (d) => d.act(opens)) : undefined}
               />
             );
           })}
         </ListGroup>
       ) : null}
-      <Sheet open={switching} onOpenChange={setSwitching}>
-        <SheetContent title="Workspaces" closeLabel="Close workspaces">
-          <ListGroup>
-            {shown.accounts.map((one) => {
-              const workspace = desk.numberShown("workspace", one.accountId);
-              const chooses: SlackScreenEvent | undefined = workspace === undefined ? undefined : { type: "chooseWorkspace", workspace };
-              return (
-                <ListRow
-                  key={one.accountId}
-                  title={one.teamName}
-                  detail={one.userName}
-                  selected={one.accountId === account?.accountId}
-                  onClick={() => {
-                    setSwitching(false);
-                    if (chooses !== undefined && desk.can(chooses)) run(runtime, (d) => d.act(chooses));
-                  }}
-                />
-              );
-            })}
-          </ListGroup>
-        </SheetContent>
-      </Sheet>
+      <WorkspacesSheet
+        runtime={runtime}
+        desk={desk}
+        shown={shown}
+        activeAccountId={account?.accountId}
+        open={switching}
+        onOpenChange={setSwitching}
+      />
       <NewMessage runtime={runtime} shown={shown} open={writing} onClose={() => setWriting(false)} />
       <ConfirmDialog
         open={leavingAccount !== undefined}

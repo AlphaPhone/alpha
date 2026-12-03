@@ -77,15 +77,26 @@ function photoAccount(status: Status | undefined): string {
   return `${status.user.id}:${status.auth.credentialRev}`
 }
 
-/** The revision Telegram currently advertises for this account or chat. */
+function messagePhotoVersion(message: object): string | undefined {
+  const version: unknown = Reflect.get(message, "fromPhotoVersion")
+  return typeof version === "string" && version !== "" ? version : undefined
+}
+
+/** The revision Telegram currently advertises for this account, chat, or group message sender. */
 export function photoVersionOf(shown: TelegramShown, chat: string): string | undefined {
   const listed = shown.list.chats.find((one) => one.chat === chat)
-  if (listed !== undefined) return listed.photoVersion
+  if (listed !== undefined && listed.photoVersion !== undefined) return listed.photoVersion
   const owner = shown.status?.user
-  if (owner !== undefined && chat === `user:${owner.id}`) return owner.photoVersion
+  if (owner !== undefined && chat === `user:${owner.id}` && owner.photoVersion !== undefined) return owner.photoVersion
   const found = shown.found?.chats.find((one) => one.chat === chat)
-  if (found !== undefined) return found.photoVersion
-  return shown.person !== undefined && chat === `user:${shown.person.id}` ? shown.person.photoVersion : undefined
+  if (found !== undefined && found.photoVersion !== undefined) return found.photoVersion
+  if (shown.person !== undefined && chat === `user:${shown.person.id}` && shown.person.photoVersion !== undefined) return shown.person.photoVersion
+  for (const message of shown.conversation.messages) {
+    if (message.from !== chat) continue
+    const version = messagePhotoVersion(message)
+    if (version !== undefined) return version
+  }
+  return undefined
 }
 
 function wantedPhotos(shown: TelegramShown): ReadonlyArray<readonly [string, string]> {
@@ -93,7 +104,8 @@ function wantedPhotos(shown: TelegramShown): ReadonlyArray<readonly [string, str
   if (owner === undefined) return []
   const chat = shown.conversation.state.chat
   const matches = shown.list.state.selected.query === "" ? [] : shown.found?.messages.map((one) => one.chat) ?? []
-  const peers = new Set([`user:${owner.id}`, chat, ...shown.list.chats.map((one) => one.chat), ...matches])
+  const senders = chat === "" ? [] : shown.conversation.messages.flatMap((one) => (one.from === undefined ? [] : [one.from]))
+  const peers = new Set([`user:${owner.id}`, chat, ...shown.list.chats.map((one) => one.chat), ...matches, ...senders])
   return [...peers].flatMap((peer): Array<[string, string]> => {
     const revision = photoVersionOf(shown, peer)
     return revision === undefined ? [] : [[peer, revision]]
