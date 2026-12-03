@@ -28,7 +28,7 @@ import { TabHost } from "../src/platform/browser.vibe";
 import { button, closeAll, drawn, fill, hardware, later, only, open, pick, press, pressOnTop, readInboxFirst, typeInto, underAct, until } from "./alpha.tsx";
 import { memoryIndexedDB } from "./fakes/indexeddb.ts";
 import { scene } from "./fakes/scene.ts";
-import { askedPage, textReview } from "./fakes/text-review.ts";
+import { alsoPending, askedPage, textReview } from "./fakes/text-review.ts";
 
 underAct();
 afterEach(closeAll);
@@ -964,9 +964,15 @@ describe("The Browser on a phone", () => {
     directRequest: boolean;
     forced?: boolean;
     waitCard: boolean;
+    alsoCloses?: string;
   }) {
     const world = { ...scene(), phone: true, image: true };
     const review = textReview(world.notes.owner, options.proposalId, { type: "browser_navigate", url: options.url });
+    const alsoCloses = options.alsoCloses;
+    if (alsoCloses !== undefined) {
+      alsoPending(review, "tab-close", { type: "browser_tab_close", target: alsoCloses });
+      review.extraCapabilities.push("browser.tabs.v1");
+    }
     world.telephony.textReview = review;
     const { alpha } = await open(world, only("home", "assistant", "view:Browser"));
     const ask = assistant.runtime(alpha);
@@ -980,10 +986,10 @@ describe("The Browser on a phone", () => {
     world.ask.nextReplyChunks = [options.reply];
     world.ask.nextActions = (_, capabilities) => (options.directRequest
       ? askedPage(review, `m${world.ask.said.length}u`, options.forced ? ["browser.open-direct.v1"] : capabilities)
-      : [{
+      : [options.proposalId, ...(alsoCloses === undefined ? [] : ["tab-close"])].map((proposalId) => ({
         action: "PROPOSE_DEVICE_ACTION",
-        data: { proposalId: options.proposalId, state: "pending", executed: false, approvalRequired: true, awaitingUserInput: true },
-      }]);
+        data: { proposalId, state: "pending", executed: false, approvalRequired: true, awaitingUserInput: true },
+      })));
     await fill("Message Alpha", options.prompt);
     await vi.waitFor(() => expect(button("Send")?.disabled).toBe(false));
     await press("Send");
@@ -994,7 +1000,7 @@ describe("The Browser on a phone", () => {
     return { world, review, alpha, front };
   }
 
-  it(`On an enrolled phone, the agent's page proposal opens in Browser only on Open in Ask Alpha's card (spec/app/browser/index.md, "Story: Let the agent open a page"; spec/app/browser/index.md, "The agent opens only an HTTPS address with no user name or password in it, in a new normal tab, one at a time")`, async () => {
+  it(`On an enrolled phone, the agent's page proposal opens in Browser only on Open in Ask Alpha's card, and the reply's other card then says it was withdrawn (spec/app/browser/index.md, "Story: Let the agent open a page"; spec/app/browser/index.md, "The agent opens only an HTTPS address with no user name or password in it, in a new normal tab, one at a time"; spec/app/assistant/cards.md, "A phone step's review is live only on the screen its reply was asked from, and once that screen changes an undecided one says it was withdrawn")`, async () => {
     const url = "https://en.wikipedia.org/wiki/Eiffel_Tower";
     const { world, review, alpha, front } = await askEnrolledProposal({
       proposalId: "page-open",
@@ -1003,8 +1009,10 @@ describe("The Browser on a phone", () => {
       reply: "Review this request on your phone before it can run.",
       directRequest: false,
       waitCard: true,
+      alsoCloses: "Felines - Wikipedia",
     });
     expect(document.body.textContent).toContain("en.wikipedia.org/wiki/Eiffel_Tower");
+    await drawn(() => vi.waitFor(() => expect(button("Approve")).toBeDefined()));
     expect(review.decisions).toEqual([]);
     expect([...world.browser.tabs.values()].some((tab) => tab.history[tab.at] === url)).toBe(false);
 
@@ -1012,6 +1020,10 @@ describe("The Browser on a phone", () => {
     await vi.waitFor(() => expect(review.receipts).toEqual([expect.objectContaining({ outcome: "applied", operationId: "page-open" })]), { timeout: 10_000 });
     expect(showing(await alpha.runtime.runPromise(Effect.flatMap(Shell, (sh) => sh.get())), "Browser")).toBe(true);
     await drawn(() => vi.waitFor(async () => expect(await front()).toBe(url), { timeout: 10_000 }));
+    await press("Open conversation");
+    await until(alpha, alpha.runtime, Shell, (s) => s.assistant === "Sheet");
+    await drawn(() => vi.waitFor(() => expect(document.body.textContent).toContain("Felines - Wikipedia. Withdrawn because the screen changed. Ask again from this screen.")));
+    expect([button("Approve"), review.receipts.length]).toEqual([undefined, 1]);
   });
 
   it(`A page my whole message asked for opens at once, with no card, and Ask Alpha lowers to its bar over it; a page I did not ask for whole still waits for my Open (spec/app/browser/index.md, "A page the owner's whole message asked for opens at once, typed or spoken, and any other page waits for the owner's Open"; spec/app/shell/index.md, "A page the agent opens in Browser lowers Ask Alpha to its bar"; spec/app/browser/index.md, "The agent opens only an HTTPS address with no user name or password in it, in a new normal tab, one at a time")`, async () => {

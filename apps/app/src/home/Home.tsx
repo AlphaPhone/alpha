@@ -1,4 +1,4 @@
-// spec/app/home/index.md, "Story: Open an app"; spec/app/home/index.md, "Story: Find an installed app in Apps"; spec/app/home/cards.md, "The row holds the agenda, Messages, Phone, Workflows, mail, Telegram, Slack and brief cards in that order, each only when drawn, and is not drawn when none is"; spec/app/home/index.md, "On the assistant alone Home shows no tile and no card"; spec/app/home/index.md, "Story: Edit Home"; spec/app/home/index.md, "Story: Pull down for notifications"
+// spec/app/home/index.md, "Story: Open an app"; spec/app/home/index.md, "Story: Find an installed app in Apps"; spec/app/home/cards.md, "The row leads with a running or ringing timer, then holds the agenda, Messages, Phone, Workflows, mail, Telegram, Slack, brief and next alarm cards in that order, each only when drawn, and is not drawn when none is"; spec/app/home/index.md, "On the assistant alone Home shows no tile and no card"; spec/app/home/index.md, "Story: Edit Home"; spec/app/home/index.md, "Story: Pull down for notifications"
 import type { InstalledApp } from "@elizaos/os-bridges";
 import { AppsDrawer, type AppsDrawerProps, type DrawerApp, HomeScreen, type HomeTileItem, InstalledAppIcon } from "@repo/ui";
 import { useCallback, useMemo, useState, useSyncExternalStore } from "react";
@@ -89,7 +89,7 @@ export function HomePage({ runtime, alpha }: Shown<HomeMachines | Resident>) {
   const s = shell.state;
   const landscapePhone = canvas.landscapeInput;
   const alongside = s !== undefined && Home.besideHomeSheet(s, landscapePhone);
-  const { cards: day, settled } = useDayCards(runtime, s, alongside);
+  const { cards: day, settled } = useDayCards(runtime, s, alongside, alpha.slot("home/cards"));
   const [mount, setMount] = useState<{ frame: HTMLElement; current: () => boolean }>();
   const homeScroller = useCallback((node: HTMLDivElement | null) => {
     const frame = node?.closest("main");
@@ -192,10 +192,8 @@ export function HomePage({ runtime, alpha }: Shown<HomeMachines | Resident>) {
     <HomeScreen
       launcher={h.host === "AsLauncher"}
       cards={Home.showsCards(h) ? day : []}
-      appCards={Home.showsCards(h) && alpha.slot("home/cards")}
       tiles={tiles}
       cardsInert={s.assistant !== "Bar" && (!alongside || h.editing)}
-      appCardsInert={s.assistant !== "Bar"}
       drawerInert={s.assistant !== "Bar" && !alongside}
       covered={h.editing && !editVisible}
       held={s.trail.length > 0}

@@ -90,7 +90,7 @@ export function InboxMessageRow({ sender, initial, subject, snippet, time, unrea
             <span data-inbox-subject="" className={cn("min-w-0 flex-1 truncate text-subject leading-tight", unread && "font-semibold")}>{subject}</span>
             <span aria-hidden className={cn("size-2 shrink-0 rounded-full", unread && "bg-primary")} />
           </span>
-          <span className="mt-0.5 block min-h-4 truncate text-snippet leading-tight text-muted-foreground">{snippet}</span>
+          <span data-screen-withheld="" className="mt-0.5 block min-h-4 truncate text-snippet leading-tight text-muted-foreground">{snippet}</span>
         </span>
         {attachment ? <span className="sr-only">Has attachments</span> : null}
       </button>

@@ -21,9 +21,8 @@ export interface SeenScreen {
 const withheldViews: ReadonlySet<string> = new Set(["passwords", "wallet", "approvals"]);
 const withheld = "[data-screen-withheld],[data-alpha-review],[data-alpha-review-send]";
 const beside = "[data-alpha-assistant-host],[data-alpha-top-alerts]";
-const outside = `${beside},${withheld}`;
 const away = "[inert],[aria-hidden='true'],[hidden]";
-const unseen = `${outside},[aria-hidden='true'],[hidden],script,style,template,noscript,iframe,svg,canvas,video,audio,object,embed`;
+const unseen = `${beside},${withheld},${away},script,style,template,noscript,iframe,svg,canvas,video,audio,object,embed`;
 const layers = "[role='dialog'],[role='alertdialog'],[role='menu'],[role='listbox']";
 const blocks = new Set(["ADDRESS", "ARTICLE", "ASIDE", "BLOCKQUOTE", "BR", "DD", "DIV", "DL", "DT", "FIELDSET", "FIGCAPTION", "FIGURE", "FOOTER", "FORM", "H1", "H2", "H3", "H4", "H5", "H6", "HEADER", "HR", "LI", "MAIN", "NAV", "OL", "P", "PRE", "SECTION", "TABLE", "TD", "TH", "TR", "UL", "LABEL"]);
 const typed = new Set(["", "text", "search", "email", "url", "tel", "number", "date", "time", "datetime-local", "month", "week"]);
@@ -33,6 +32,7 @@ const outwardWords = /^(?:send|resend|call|video call|dial|answer|accept|join|pa
 const destructiveWords = /^(?:delete|remove|erase|wipe|clear|empty|trash|move to trash|discard|uninstall|sign out|log out|disconnect|revoke|reset|factory reset|block|unsend|unsubscribe|deny|decline|end call|hang up|cancel subscription|forget)\b|\b(?:delete|erase|wipe|factory reset|sign out|log out)\b/i;
 const headings = "h1,h2,h3,[role='heading']";
 const groups = "form,fieldset,[role='group'],[role='row'],[role='listitem'],li,article,section,[role='dialog'],[role='alertdialog']";
+const rows = "li,[role='row'],[role='listitem']";
 const leaves = new Set(["INPUT", "TEXTAREA", "SELECT"]);
 const labelUnits = 120;
 const valueUnits = 200;
@@ -60,8 +60,12 @@ function cut(text: string, units: number): string {
   return text.length <= units ? text : `${text.slice(0, units - 1).trimEnd()}…`;
 }
 
+function contents(element: Element): boolean {
+  return element.ownerDocument.defaultView?.getComputedStyle(element).display === "contents";
+}
+
 function rendered(element: Element): boolean {
-  if (typeof element.checkVisibility === "function") return element.checkVisibility({ checkVisibilityCSS: true });
+  if (typeof element.checkVisibility === "function") return element.checkVisibility({ checkVisibilityCSS: true }) || contents(element);
   const view = element.ownerDocument.defaultView;
   for (let at: Element | null = element; at !== null; at = at.parentElement) {
     const style = view?.getComputedStyle(at);
@@ -71,7 +75,7 @@ function rendered(element: Element): boolean {
 }
 
 function boxed(element: Element): boolean {
-  if (typeof element.checkVisibility === "function") return element.checkVisibility();
+  if (typeof element.checkVisibility === "function") return element.checkVisibility() || contents(element);
   return element.ownerDocument.defaultView?.getComputedStyle(element).display !== "none";
 }
 
@@ -86,7 +90,7 @@ function wordsIn(node: Node): string {
   if (node.nodeType === 3) return node.nodeValue ?? "";
   if (node.nodeType !== 1) return "";
   const element = node as Element;
-  if (element.matches(unseen) || element.hasAttribute("inert")) return "";
+  if (element.matches(unseen)) return "";
   if (element.tagName === "IMG") return element.getAttribute("alt") ?? "";
   return Array.from(element.childNodes, wordsIn).join(" ");
 }
@@ -225,14 +229,14 @@ function read(node: Node, root: Element, reading: Reading, quiet: boolean): void
   reading.left -= 1;
   const element = node as Element;
   if (element.tagName === "IFRAME" && element !== root) return readFrame(element as HTMLIFrameElement, reading, quiet);
-  if (element !== root && (element.matches(unseen) || element.hasAttribute("inert"))) return;
+  if (element !== root && element.matches(unseen)) return;
   if (secret(element) || !boxed(element)) return;
   const block = blocks.has(element.tagName);
   if (block && !quiet) breakLine(reading);
   const control = reading.controls === undefined ? undefined : controlOf(element);
   if (control !== undefined) reading.controls?.push(control);
   const silent = quiet || control !== undefined || !rendered(element);
-  if (!silent && reading.heading === undefined && element.matches(headings)) reading.heading = cut(plain(element.textContent ?? ""), labelUnits) || undefined;
+  if (!silent && reading.heading === undefined && element.matches(headings)) reading.heading = cut(plain(element.textContent ?? ""), labelUnits);
   if (element.tagName === "IMG" && !silent) reading.line += ` ${element.getAttribute("alt") ?? ""} `;
   const leaf = leaves.has(element.tagName) || control?.control.role === "field";
   if (!leaf) for (const child of element.childNodes) read(child, root, reading, silent);
@@ -260,17 +264,18 @@ export function seeScreen(doc: Document): SeenScreen | undefined {
   return {
     ...(tab === undefined ? {} : { tab }),
     ...(front === undefined ? {} : { layer: layerName(front) }),
-    ...(reading.heading === undefined ? {} : { heading: reading.heading }),
+    ...(reading.heading === undefined || reading.heading === "" ? {} : { heading: reading.heading }),
     controls: toldApart(controls),
     text: reading.lines.join("\n"),
     ...(reading.left <= 0 ? { partial: true as const } : {}),
   };
 }
 
-/** Where `target` stands on `seen`, in the words its review card shows and its approval is bound to: the layer, tab and heading in front, the group it sits in, and the fields of that group with their values. @throws {never} */
+/** Where `target` stands on `seen`, in the words its review card shows and its approval is bound to: the layer, tab and heading in front, the group it sits in (by its name or heading, or a row by its words), and the fields of that group with their values. @throws {never} */
 export function screenSpot(seen: SeenScreen, target: SeenControl): string {
   const group = target.element.parentElement?.closest(groups) ?? undefined;
-  const named = group === undefined ? "" : referenced(group, "aria-labelledby") || plain(group.getAttribute("aria-label") ?? "") || cut(plain(wordsIn(group)), valueUnits);
+  const named = group === undefined ? "" : referenced(group, "aria-labelledby") || plain(group.getAttribute("aria-label") ?? "")
+    || plain(group.querySelector(`${headings},h4,h5,h6,legend`)?.textContent ?? "") || (group.matches(rows) ? cut(plain(wordsIn(group)), valueUnits) : "");
   const fields = group === undefined ? [] : seen.controls
     .filter((one) => one !== target && one.control.role === "field" && group.contains(one.element)).slice(0, besideMost)
     .map(({ control }) => `${control.label}: ${control.value ?? ""}`);

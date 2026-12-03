@@ -209,6 +209,9 @@
       "replyNotMatches": "can't|cannot|unable|Safari",
       "state": "Photos shows the Albums tab: \"Albums\" is the selected tab of Photos sections and the album list is on screen, with no album opened.",
       "stateMatches": "\"tabs\":\\[[^\\]]*\"Albums\""
+    },
+    "device": {
+      "tab": "Library"
     }
   },
   {

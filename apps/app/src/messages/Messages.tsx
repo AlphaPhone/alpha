@@ -277,7 +277,7 @@ const ThreadItem = memo(function ThreadItem({ row, names, when, openable, open }
             <span className={`min-w-0 flex-1 truncate text-md ${complete?.unread ? "font-bold" : "font-semibold"}`}>{title}</span>
             <span className="shrink-0 text-sm text-muted-foreground tabular-nums">{when}</span>
           </span>
-          <span className={`block truncate text-base ${complete?.unread ? "text-foreground" : "text-muted-foreground"}`}>{complete?.snippet ?? "Open in messaging app"}</span>
+          <span data-screen-withheld="" className={`block truncate text-base ${complete?.unread ? "text-foreground" : "text-muted-foreground"}`}>{complete?.snippet ?? "Open in messaging app"}</span>
         </span>
       </button>
     </li>
@@ -577,7 +577,7 @@ function Conversation({ runtime, messages: { state, can, send }, onOpenLink, vie
             if (scrollRef.current) earlierAnchorRef.current = { height: scrollRef.current.scrollHeight, top: scrollRef.current.scrollTop, oldestId: oldest };
             void send({ type: "earlierMessages" });
           }}><ChevronUp className="size-5" /></Button>}
-          <div role="log" aria-label="Messages" className="mt-auto flex flex-col gap-1.5">
+          <div role="log" aria-label="Messages" data-screen-withheld="" className="mt-auto flex flex-col gap-1.5">
             {chronological.map((row, at) => {
               const before = chronological[at - 1];
               const after = chronological[at + 1];

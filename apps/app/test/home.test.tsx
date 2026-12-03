@@ -521,7 +521,7 @@ describe("Home on a phone", () => {
     await drawn(() => { fromAreas.reminders([]); fromAreas.hidden([]); });
   });
 
-  it('Keeps no place for cards while none is drawn, so the tiles never jump (spec/app/home/cards.md, "The row holds the agenda, Messages, Phone, Workflows, mail, Telegram, Slack and brief cards in that order, each only when drawn, and is not drawn when none is")', async () => {
+  it('Keeps no place for cards while none is drawn, so the tiles never jump (spec/app/home/cards.md, "The row leads with a running or ringing timer, then holds the agenda, Messages, Phone, Workflows, mail, Telegram, Slack, brief and next alarm cards in that order, each only when drawn, and is not drawn when none is")', async () => {
     const world = holdingHome({ ...scene(), phone: true });
     world.calendar.silent = true;
     world.workflows.prompts.clear();
@@ -692,7 +692,7 @@ describe("Home on a phone", () => {
     });
     expect(card("Morning brief")?.textContent).toBe("Morning briefSome unavailableInbox sweep");
 
-    // spec/app/home/cards.md, "The row holds the agenda, Messages, Phone, Workflows, mail, Telegram, Slack and brief cards in that order, each only when drawn, and is not drawn when none is"
+    // spec/app/home/cards.md, "The row leads with a running or ringing timer, then holds the agenda, Messages, Phone, Workflows, mail, Telegram, Slack, brief and next alarm cards in that order, each only when drawn, and is not drawn when none is"
     expect([...document.querySelectorAll("section[aria-label='Your day'] > button")].map((found) => ["Messages", "Morning brief", "Inbox", "Latest brief"].find((title) => found.textContent?.startsWith(title) || heard(found).startsWith(title)))).toEqual(["Messages", "Morning brief", "Inbox", "Latest brief"]);
 
     await drawn(() => { fromAreas.messages([]); fromAreas.mail({ connected: false, unread: 0, rows: [], current: false }); fromAreas.flows({ rows: [], freshness: "UpToDate" }); fromAreas.brief(undefined); });

@@ -49,7 +49,7 @@ export function ReplyFailure({ kind, fix = "NoFix", waitMs = -1, live = false, c
   return <AssistantCard
     card={action === undefined || !fixShown(fix, kind)
       ? { kind: "plain", text: detail === undefined ? title : `${title}. ${detail}` }
-      : { kind: "action", action, title, ...(detail === undefined ? {} : { detail }), ...(action === "funding" ? { label: "Manage plan" } : {}) }}
+      : { kind: "action", action, title, ...(detail === undefined ? {} : { detail }), ...(action === "funding" ? { label: "Manage plan" } : action === "retry" ? { label: "Try again" } : {}) }}
     onAct={action === "retry" ? onRetry : action !== undefined ? onSettings : undefined}
   />;
 }

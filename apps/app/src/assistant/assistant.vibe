@@ -1386,6 +1386,7 @@ effect function readFix(ticket: number): void!!(Locator.Machine | Location | Tim
   const { board } = try Talk
   const found = try (try Location).fix()
   const now = try (try Time).now()
+  try Effect.logWarning(`LOCDBG readFix ${ticket} found ${JSON.stringify(found)} now ${now}`)
   if (Option.isNone(found)) {
     try contained(locator.send({ type: "fixed", ticket, ok: false, taken: untimed, now: untimed }), "reporting no position")
     return

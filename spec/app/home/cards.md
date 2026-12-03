@@ -516,20 +516,22 @@ pure def briefCard(brief: Outcome): BriefCard =
   if (brief == Finished) BriefShown else if (brief == RunFailed) FailureShown else NoBriefCard
 ```
 
-### The row holds the agenda, Messages, Phone, Workflows, mail, Telegram, Slack and brief cards in that order, each only when drawn, and is not drawn when none is
+### The row leads with a running or ringing timer, then holds the agenda, Messages, Phone, Workflows, mail, Telegram, Slack, brief and next alarm cards in that order, each only when drawn, and is not drawn when none is
 
 ```quint
-type Kind = AgendaCard | MessagesCard | PhoneCard | MailCard | TelegramCard | SlackCard | BriefOfToday | WorkflowsCard
+type Kind = TimerCard | AgendaCard | MessagesCard | PhoneCard | MailCard | TelegramCard | SlackCard | BriefOfToday | WorkflowsCard | AlarmCard
 
 pure val cardOrder: List[Kind] = List(
-  AgendaCard, MessagesCard, PhoneCard, WorkflowsCard, MailCard, TelegramCard, SlackCard, BriefOfToday)
+  TimerCard, AgendaCard, MessagesCard, PhoneCard, WorkflowsCard, MailCard, TelegramCard, SlackCard, BriefOfToday, AlarmCard)
 
 pure def shownBeside(kind: Kind, flows: Flows, brief: Outcome): bool =
   if (kind == BriefOfToday) briefCard(brief) != NoBriefCard
   else kind == WorkflowsCard and workflowsCard(flows) != Hidden
 
 pure def drawn(c: Cards, now: int, o: Others, kind: Kind): bool =
-  if (kind == AgendaCard) agendaCard(c, now, o) != Hidden
+  if (kind == TimerCard) timerCard(o.clock) != Hidden
+  else if (kind == AlarmCard) alarmCard(o.clock) != Hidden
+  else if (kind == AgendaCard) agendaCard(c, now, o) != Hidden
   else if (kind == MessagesCard) callsCard(o.image, o.messages) != Hidden
   else if (kind == PhoneCard) callsCard(o.image, o.phone) != Hidden
   else if (kind == MailCard) mailCard(o.mail) != Hidden
@@ -540,17 +542,49 @@ pure def drawn(c: Cards, now: int, o: Others, kind: Kind): bool =
 pure def row(c: Cards, now: int, o: Others): List[Kind] = cardOrder.select(k => drawn(c, now, o, k))
 ```
 
+## Story: See my running timer first
+
+> As the owner, I want a timer I started to be the first card on Home while
+> it counts down or rings, so I see what is left of it before anything else.
+
+### Clock tells Home whether a timer is running or ringing, or else whether an alarm is set ahead; a timer that runs or rings is shown as the timer card, otherwise the next alarm as the alarm card, and neither is drawn when Clock has neither
+
+A paused timer is not shown. Which timer and which alarm, the timer's name
+and the time left on it, or that its time is up, and when the alarm rings,
+are Clock's: Clock draws both cards in the row's card look, counts the time
+left from the time the shell passes it, and opens itself at its timers or
+its alarms when one is pressed. Stopping a ringing timer stays in Clock's
+alert.
+
+```quint
+type ClockNote = NoClockNote | ActiveTimer | NextAlarm
+
+pure def timerCard(clock: ClockNote): Card = if (clock == ActiveTimer) Current else Hidden
+
+pure def alarmCard(clock: ClockNote): Card = if (clock == NextAlarm) Current else Hidden
+```
+
+### A running or ringing timer is always the first card, and the next alarm is never drawn beside it
+
+```quint
+pure def lawATimerIsTheFirstCard(cards: Cards, now: int, others: Others): bool =
+  timerCard(others.clock) != Hidden implies
+    (row(cards, now, others).nthOr(0, AgendaCard) == TimerCard and not(row(cards, now, others).includes(AlarmCard)))
+```
+
 ## Story: Open my day from a card
 
 > As the owner, I want a tap on a card to open the app it comes from.
 
 ### A card opens its app: the agenda Calendar, Messages and Phone their own, mail Inbox, Telegram and Slack their own, the brief and Workflows Workflows; the agenda asks its calendar again if the last read did not succeed
 
-The shell opens the app.
+The shell opens the app. The timer and alarm cards are Clock's to open,
+so Home opens neither.
 
 ```quint
 pure def opens(kind: Kind): S::View =
-  if (kind == AgendaCard) S::Calendar
+  if (kind == TimerCard or kind == AlarmCard) S::Clock
+  else if (kind == AgendaCard) S::Calendar
   else if (kind == MessagesCard) S::Messages
   else if (kind == PhoneCard) S::Phone
   else if (kind == MailCard) S::Inbox
@@ -560,7 +594,7 @@ pure def opens(kind: Kind): S::View =
 
 pure def failed(f: Feed): bool = not(loading(f)) and (f.source == Broken or f.source == Unavailable or f.source == TimedOut)
 
-pure def canOpenCard(c: Cards, kind: Kind): bool = kind != MailCard
+pure def canOpenCard(c: Cards, kind: Kind): bool = kind != MailCard and kind != TimerCard and kind != AlarmCard
 
 pure def openCard(c: Cards, kind: Kind, now: int): Asked =
   val retry = kind == AgendaCard and failed(c.calendar)

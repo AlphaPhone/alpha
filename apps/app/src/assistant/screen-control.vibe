@@ -2,7 +2,7 @@
 import { NOT_DISPATCHED, chooseScreenControl, screenControlRun, type DeviceOperation, type ScreenDescription } from "@elizaos/agent"
 import { Machine as Conversation, type Showing } from "../../gen/app__assistant.effect.vibe"
 import { describesScreen, screenStepAllowed, type ScreenView } from "../../gen/app__assistant__context.effect.vibe"
-import { describeScreen, fillElement, frontDocument, pressElement, screenWithheld, seeScreen, type SeenControl } from "./screen-dom.ts"
+import { describeScreen, fillElement, frontDocument, pressElement, screenSpot, screenWithheld, seeScreen, type SeenControl, type SeenScreen } from "./screen-dom.ts"
 
 export type ScreenOperation = Extract<DeviceOperation, { type: "screen_press" | "screen_fill" }>
 
@@ -33,34 +33,55 @@ export function screenShown(view: string, revision: number, sensitive: boolean, 
   return seen === undefined ? undefined : describeScreen(seen, view, revision)
 }
 
-function named(operation: ScreenOperation): SeenControl | undefined {
+interface Named {
+  readonly seen: SeenScreen
+  readonly target: SeenControl
+}
+
+function named(operation: ScreenOperation): Named | undefined {
   const page = frontDocument()
   const seen = page === undefined ? undefined : seeScreen(page)
   if (seen === undefined) return undefined
   const choice = chooseScreenControl(seen.controls.map((one) => ({ label: one.control.label, role: one.control.role, one })), operation.label, operation.type === "screen_fill")
-  return choice.kind === "one" ? choice.control.one : undefined
+  return choice.kind === "one" && choice.control.label === operation.label ? { seen, target: choice.control.one } : undefined
 }
 
-/** How `operation` may run on the screen as it is now: only the one control its label names runs, a consequential one only once `reviewed`. */
+/** How `operation` may run on the screen as it is now: only the one control its exact label names runs, a consequential one only once `reviewed`. */
 export function screenRunNow(operation: ScreenOperation, reviewed: boolean): ScreenRun {
-  const target = named(operation)
-  return target === undefined ? "ControlNotRun" : screenControlRun(target.control, reviewed)
+  const found = named(operation)
+  return found === undefined ? "ControlNotRun" : screenControlRun(found.target.control, reviewed)
 }
 
-/** The words of the card that reviews a consequential press or fill, naming the control as the screen labels it. */
+/** Where the control `operation` names stands on the screen now, as its card shows it and its approval is bound to, or nothing while no one control has that exact label. */
+export function screenSpotNow(operation: ScreenOperation): string | undefined {
+  const found = named(operation)
+  return found === undefined ? undefined : screenSpot(found.seen, found.target)
+}
+
+/** The view, layer, tab and heading in front: several presses and fills of one reply run on only while it stays the same. */
+export function screenPlace(): string {
+  const page = frontDocument()
+  const seen = page === undefined ? undefined : seeScreen(page)
+  return JSON.stringify([page?.querySelector("[data-alpha-view]")?.getAttribute("data-alpha-view") ?? null, seen?.layer ?? null, seen?.tab ?? null, seen?.heading ?? null])
+}
+
+/** The words of the card that reviews a press or fill: the control as the screen labels it, what a fill types, and where the control stands. */
 export function screenWords(operation: ScreenOperation): { readonly title: string; readonly detail: string } {
+  const spot = screenSpotNow(operation) ?? ""
   return operation.type === "screen_fill"
-    ? { title: `Fill “${operation.label}”`, detail: operation.value }
-    : { title: `Press “${operation.label}”`, detail: "Alpha presses this control on the screen in front for you." }
+    ? { title: `Fill “${operation.label}”`, detail: [operation.value, spot].filter((line) => line !== "").join("\n\n") }
+    : { title: `Press “${operation.label}”`, detail: spot === "" ? "Alpha presses this control on the screen in front for you." : spot }
 }
 
-/** Presses or fills the one control `operation` names in the view in front, while the owner's request is still `current`: never on a sensitive or withheld view, and a consequential control only when `reviewed`. */
-export effect function screenAction(operation: ScreenOperation, current: () => Promise<boolean>, reviewed: boolean) {
+/** Presses or fills the one control `operation` names by its exact label in the view in front, while the owner's request is still `current`: never on a sensitive or withheld view, and, after a card, only where the card showed it, at the `reviewed` spot; a consequential control only after a card. */
+export effect function screenAction(operation: ScreenOperation, current: () => Promise<boolean>, reviewed: string | undefined) {
   const { context } = try (try Conversation).get()
   const still = tryPromise(current) catch () => false
   if (!screenStepAllowed(context.sensitive, shownAs(viewNamed(context.showing)), still)) return refused
-  const target = named(operation)
-  if (target === undefined || screenControlRun(target.control, reviewed) !== "ControlRunsNow") return refused
+  const found = named(operation)
+  if (found === undefined || screenControlRun(found.target.control, reviewed !== undefined) !== "ControlRunsNow"
+    || (reviewed !== undefined && screenSpot(found.seen, found.target) !== reviewed)) return refused
+  const { target } = found
   if (operation.type === "screen_fill") {
     if (!fillElement(target.element, operation.value)) return refused
   } else {
