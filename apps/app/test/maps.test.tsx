@@ -112,7 +112,7 @@ describe("Maps on a phone", () => {
     vi.stubGlobal("AlphaOverlayNative", {
       setTouchableRegions: () => undefined, setFocusable: () => undefined, dismiss: () => undefined, openAppIntent,
     });
-    const place = { name: "Starbucks", provider: "eliza-cloud", providerPlaceId: "test:near-star" };
+    const place = { name: "Starbucks", provider: "eliza-cloud", providerPlaceId: "test:near-star", categories: ["coffee_shop"] };
     const coordinates = { latitude: 43.731, longitude: 7.421 };
     const destination = { ...place, coordinates };
     const reply = serializeMapsCard({

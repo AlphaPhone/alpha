@@ -53,7 +53,7 @@ export type MapsStart = Extract<DeviceNavigationOperation, { readonly kind: "sta
 const navigationOperation = Schema.decodeUnknownOption(DeviceNavigationOperation)
 const directionsReceipt = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Struct({ mapsDirections: Schema.Literal("accepted") })))
 
-/** The exact route operation a signed Maps handoff may carry. @throws {never} */
+/** The exact route operation a signed Maps handoff may carry. */
 export function parseMapsDirections(input: unknown): MapsStart | undefined {
   const operation = Option.getOrUndefined(navigationOperation(input))
   return operation?.kind === "start" ? operation : undefined
@@ -72,7 +72,7 @@ export effect function openMapsDirections(directions: MapsStart, claimId: string
   return receipt.switched && Option.isSome(directionsReceipt(receipt.resultJson))
 }
 
-/** A directions card names a destination to use without repeating its search. @throws {never} */
+/** A directions card names a destination to use without repeating its search. */
 export function mapsCardDirections(card: MapsCard): MapsStart | undefined {
   const found = card.kind === "handoff" && card.handoffKind === "navigate" ? card.place
     : card.kind === "locate" && card.intent === "route-origin" ? card.destination : undefined
