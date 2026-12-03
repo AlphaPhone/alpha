@@ -3,7 +3,7 @@ import type { CloudClient } from "../platform/index.vibe"
 import { fresh } from "../runtime/index.vibe"
 import { createShelf } from "../runtime/index.vibe"
 import type { Point } from "./geometry.ts"
-import { tileKept } from "../../gen/app__maps__connection.ts"
+import { readAheadFresh, tileKept } from "../../gen/app__maps__connection.ts"
 
 /** What Cloud answered about the account's Maps: its provider, coverage, tiles and credits. */
 export type Coverage = Awaited<ReturnType<CloudClient["mapsCapabilities"]>>
@@ -148,6 +148,12 @@ export service Atlas {
   readonly putTile: (key: string, bytes: Uint8Array, maxAge: number, takenAt: number) => void
   /** The tile kept under `key` that is still fresh `now`, which becomes the most recently drawn. */
   readonly takeTile: (key: string, now: number) => Uint8Array | undefined
+  /** Holds what Cloud answered, read ahead at `readAt`: the signed-in account, by its number, and that account's coverage. */
+  readonly readAhead: (readAt: number, account: number, coverage: Coverage | undefined) => void
+  /** The account read ahead and still fresh `now`, taken once. */
+  readonly takeAccountAhead: (now: number) => number | undefined
+  /** The coverage read ahead for `account` and still fresh `now`, taken once. */
+  readonly takeCoverageAhead: (now: number, account: number) => Coverage | undefined
   readonly viewed: (view: View) => void
   readonly creditedFor: (credited: View) => void
   readonly accountOf: (id: string) => number
@@ -170,6 +176,7 @@ function createAtlas(): AtlasStore & { readonly reset: () => void } {
   const handles = new Map<number, string>()
   const tiles = new Map<string, KeptTile>()
   let tileBytes = 0
+  let ahead: { readAt: number; account: number; accountTaken: boolean; coverage: Coverage | undefined } | undefined
   let next = 1
   let seen: number | undefined
 
@@ -238,6 +245,21 @@ function createAtlas(): AtlasStore & { readonly reset: () => void } {
       shelf.update((current) => ({ ...current, coverages: boundedMap(current.coverages, ticket, coverage, maxCached) }))
     },
     coverage: (ticket: number): Coverage | undefined => shelf.get().coverages.get(ticket),
+    // spec/app/maps/connection.md, "Soon after Alpha starts, the account and the coverage are read ahead, and an opening within ten minutes takes them"
+    readAhead(readAt: number, account: number, coverage: Coverage | undefined): void {
+      ahead = { readAt, account, accountTaken: false, coverage }
+    },
+    takeAccountAhead(now: number): number | undefined {
+      if (ahead === undefined || ahead.accountTaken || !readAheadFresh(ahead.readAt, now)) return undefined
+      ahead = { ...ahead, accountTaken: true }
+      return ahead.account
+    },
+    takeCoverageAhead(now: number, account: number): Coverage | undefined {
+      if (ahead === undefined || ahead.account !== account || !readAheadFresh(ahead.readAt, now)) return undefined
+      const { coverage } = ahead
+      ahead = { ...ahead, coverage: undefined }
+      return coverage
+    },
     // spec/app/maps/connection.md, "A tile is kept only in memory, only as long as Cloud's answer to it allows, and is forgotten with the account"
     putTile(key: string, bytes: Uint8Array, maxAge: number, takenAt: number): void {
       dropTile(key)
@@ -305,6 +327,7 @@ function createAtlas(): AtlasStore & { readonly reset: () => void } {
       byProvider.clear()
       handles.clear()
       clearTiles()
+      ahead = undefined
       next = 1
       shelf.reset()
     },

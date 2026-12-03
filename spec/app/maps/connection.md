@@ -96,6 +96,26 @@ pure def canConnect(c: Connection): bool =
 pure def connect(c: Connection): Connection = { ...c, unoffered: false, coverage: R::ask(c.coverage) }
 ```
 
+### Soon after Alpha starts, the account and the coverage are read ahead, and an opening within ten minutes takes them
+
+While Home is idle after Alpha starts, Maps asks Cloud who is signed in and
+what its Maps covers, at once and nothing else, so the first opening does not
+wait for either. The first read of the account and the first read of the
+coverage within ten minutes of that answer take it instead of asking again,
+each once. No tile is asked for ahead: the first tile is still read with the
+coverage, once Maps opens.
+
+```quint
+pure val readAheadMs: int = 600000
+
+pure def readAheadFresh(readAt: int, now: int): bool = now >= readAt and now < readAt + readAheadMs
+
+pure val readAtValues = Set(0, 1000, 600000)
+
+pure def lawAReadAheadIsTakenOnlyWithinTenMinutes(readAt: int, now: int): bool =
+  readAheadFresh(readAt, now) implies (now >= readAt and now - readAt < readAheadMs)
+```
+
 ### Only the newest read's answer is taken, while signed in, and a healthy answer installs the provider for that account
 
 Google's map covers the world, so a Google provider is always drawn on its
