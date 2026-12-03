@@ -164,9 +164,9 @@ pure def alwaysGoogleIsDrawnOnItsOwnMap(c: Connection): bool =
 A rate limit or a spent allowance that names no end, or names one outside
 its bound, and any other wait Cloud asks for, hold one minute. A tile has
 its own limit, so a rate limit or any other wait named in a tile's answer
-fails only that tile and holds nothing; the map asks for it again when it
-is next in view. A spent allowance named in a tile's answer holds as any
-other. The first tile, read with the coverage, fails the read only when its
+affects only that tile and holds nothing. A short wait while Cloud prepares
+a tile allows the retry below. A spent allowance named in a tile's answer
+holds as any other. The first tile, read with the coverage, fails the read only when its
 answer says the account cannot pay for tiles. A wait only
 lengthens the one in force, and a refusal of a request asked for an earlier
 account changes nothing. While a wait holds, the owner reads "Maps request
@@ -371,6 +371,28 @@ pure def tileReadStops(waiting: int): bool = waiting <= 0
 pure val waitingValues = Set(0, 1, 2)
 
 pure def lawATileStillWaitedOnIsReadOn(waiting: int): bool = waiting >= 1 implies not(tileReadStops(waiting))
+```
+
+### A tile Cloud cannot answer yet is asked again once, when the short wait it names ends
+
+Cloud answers a tile "unavailable" while it prepares the account's tiles
+after a quiet spell, naming when to ask again, about a second on. The tile is
+asked again once when the named wait of at most three seconds ends, while
+the current account still needs that shared read and Maps is not held.
+An unavailable answer without a retry time, a longer wait, or a second
+refusal fails the tile, which the map asks for again when it is next in view.
+
+```quint
+pure val tileRetryLimitMs: int = 3000
+
+pure def tileRetryInMs(until: int, now: int): int =
+  if (until <= 0 or until - now > tileRetryLimitMs) -1
+  else if (until <= now) 0 else until - now
+
+pure val untilValues = Set(0, 1000, 5000)
+
+pure def lawATileIsAskedAgainWithinThreeSeconds(until: int, now: int): bool =
+  tileRetryInMs(until, now) >= -1 and tileRetryInMs(until, now) <= tileRetryLimitMs
 ```
 
 ### The map can be broken

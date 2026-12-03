@@ -61,6 +61,7 @@ const results = () => [...document.querySelectorAll("section[aria-label=Maps] bu
 async function openMaps(world: ReturnType<typeof scene>, ready: boolean | ((s: ScreenState) => boolean) = true) {
   const running = await open(world, withMaps);
   await showMaps(running.alpha);
+  await drawn(() => import("../src/maps/Maps.tsx"));
   const runtime = maps.runtime(running.alpha);
   if (typeof ready === "function") await until(running.alpha, runtime, Screen, ready);
   else if (ready) await until(running.alpha, runtime, Screen, (s) => s.link.provider !== 0);
@@ -1368,6 +1369,28 @@ describe("Maps in a browser", () => {
     const gone = new AbortController();
     gone.abort();
     await expect(runtime.runPromise(tile(5, 9, 14, gone.signal))).rejects.toThrow();
+
+    // spec/app/maps/connection.md, "A tile Cloud cannot answer yet is asked again once, when the short wait it names ends": a tile Cloud is preparing is drawn on the second ask, a second later
+    world.maps.tilesUnavailable = 1;
+    const warmFrom = world.maps.tiles.length;
+    let warmed = 0;
+    const warming = Promise.all([draw(30), draw(30)]).then((tiles) => { warmed = tiles.filter((bytes) => bytes.byteLength > 0).length; });
+    await drawn(() => vi.waitFor(() => expect(world.maps.tiles.at(-1)).toBe("5/9/30")));
+    await later(alpha, 500);
+    expect(world.maps.tiles.slice(warmFrom)).toEqual(["5/9/30"]);
+    await vi.waitFor(async () => { await later(alpha, 500); expect(warmed).toBe(2); }, { timeout: 10_000 });
+    await warming;
+    expect(world.maps.tiles.slice(warmFrom)).toEqual(["5/9/30", "5/9/30"]);
+
+    world.maps.tilesUnavailable = 1;
+    const leaving = new AbortController();
+    const cancelled = runtime.runPromise(tile(5, 9, 31, leaving.signal)).then(() => true, () => false);
+    await drawn(() => vi.waitFor(() => expect(world.maps.tiles.at(-1)).toBe("5/9/31")));
+    await later(alpha, 500);
+    leaving.abort();
+    expect(await cancelled).toBe(false);
+    await later(alpha, 1500);
+    expect(world.maps.tiles.filter((key) => key === "5/9/31")).toEqual(["5/9/31"]);
 
     // spec/app/maps/credits.md, "By the owner's choice, a moving map asks ahead for the tiles it is about to show": a tile asked ahead is drawn from memory, once, without asking Cloud again
     const aheadFrom = world.maps.tiles.length;
