@@ -8,6 +8,8 @@ import { Machine as Shell } from "../gen/app__shell.effect.vibe";
 import { Machine as Layers } from "../gen/app__shell__layers.effect.vibe";
 import { type Engagement, Engagements } from "../src/update/activity.vibe";
 import * as Updates from "../gen/app__update.effect.vibe";
+import { Machine as Conversation } from "../gen/app__assistant.effect.vibe";
+import { Machine as Pages } from "../gen/app__settings.effect.vibe";
 import * as Page from "../gen/app__update__page.effect.vibe";
 import * as Voice from "../gen/app__voice.effect.vibe";
 import { accountRuntime } from "../src/account/index.tsx";
@@ -16,7 +18,8 @@ import assistant from "../src/assistant/index.tsx";
 import home from "../src/home/index.tsx";
 import { Time, untimed } from "../src/runtime/index.vibe";
 import { scheduleAutomaticUpdates } from "../src/update/updates.vibe";
-import { button, closeAll, drawn, hardware, later, only, open as openAlpha, openOver, press, seen, underAct, until } from "./alpha.tsx";
+import { button, closeAll, drawn, fill, hardware, later, only, open as openAlpha, openOver, press, seen, underAct, until } from "./alpha.tsx";
+import { prepared } from "./fakes/notes.ts";
 import { listenerCount } from "./fakes/phone.ts";
 import { scene } from "./fakes/scene.ts";
 import { apk, manifestDigest, release, signer, tell } from "./fakes/update.ts";
@@ -114,6 +117,25 @@ describe("Updates", () => {
     await until(alpha, alpha.runtime, Updates.Machine, (s) => s.activity.home && !s.activity.open);
     await later(alpha, 60_000);
     expect(world.update.installs.length).toBe(1);
+  });
+
+  it('Ask Alpha checks for updates on Settings → General (spec/agent/index.md, "The launch names Home and every Alpha app but Notes and Browser as a view the agent may show, by the id the phone opens it by"; spec/app/update/index.md, "Check for updates checks at once, unless a check or an install is under way")', async () => {
+    const world = phoneWith([release(121)]);
+    const { alpha } = await open(world);
+    await until(alpha, alpha.runtime, Updates.Machine, (s) => s.checked === "Fine" && s.offer.release.version === 121);
+    await until(alpha, home.runtime(alpha), Home, (state) => state.tiles.load.status === "Loaded");
+    const ask = assistant.runtime(alpha);
+    const turn = (await ask.runPromise(Effect.flatMap(Conversation, (c) => c.get()))).turn.send.id + 1;
+    world.ask.nextReplyChunks = ["Checking for Alpha updates."];
+    world.ask.nextActions = (metadata) => [prepared(String((metadata as { viewClientId?: unknown }).viewClientId), "updates", false)];
+    if (document.querySelector<HTMLTextAreaElement>("textarea[aria-label='Message Alpha']")?.hidden !== false) await press("Type");
+    await fill("Message Alpha", "Check if there's an update for Alpha");
+    await press("Send");
+    await until(alpha, ask, Conversation, (c) => c.turn.send.id === turn && c.turn.reply === "Complete");
+    await until(alpha, alpha.runtime, Updates.Machine, (s) => s.asked && s.note === "Ready");
+    await until(alpha, alpha.runtime, Pages, (p) => p.page === "General");
+    await vi.waitFor(() => expect(world.notes.views.at(-1)).toMatchObject({ path: "result", body: { viewId: "updates", success: true } }));
+    expect([world.update.checks.length, document.body.textContent?.includes("A compatible update is ready below."), world.update.installs]).toEqual([2, true, []]);
   });
 
   it("Install update that Android refuses says why at once (spec/app/update/index.md, \"Story: Install an update\")", async () => {

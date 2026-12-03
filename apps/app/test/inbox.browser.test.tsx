@@ -7,14 +7,19 @@ import "../src/main.css";
 
 afterEach(closeAll);
 
+async function openInboxFromHome(world: Parameters<typeof open>[0], ...extraPlaces: Parameters<typeof only>) {
+  const { alpha } = await open(world, only("home", "view:Inbox", ...extraPlaces, "assistant"));
+  await coverLifted(alpha);
+  // spec/app/home/tiles.md, "Only Phone, Messages, Inbox, Telegram and Slack carry a badge, only when something waits there, and no tile does while Home is being edited": the tile's name is its app's, with what waits there said after it
+  await page.getByRole("navigation", { name: "Apps on Home" })
+    .getByRole("button", { name: /^Inbox(?![A-Za-z])/ }).click();
+}
+
 // spec/app/shell/keyboard.md, "Story: Read everything at the text size I chose"; spec/app/inbox/message.md, "Story: Read a message"
 it("Keep a message and its list on a wide phone canvas", async () => {
   await page.viewport(1280, 800);
   const world = { ...scene(), phone: true };
-  const { alpha } = await open(world, only("home", "view:Inbox", "assistant"));
-  await coverLifted(alpha);
-  await page.getByRole("navigation", { name: "Apps on Home" })
-    .getByRole("button", { name: /^Inbox(?![A-Za-z])/ }).click();
+  await openInboxFromHome(world);
   const subviewElement = async (name: string) => {
     const selector = `[data-alpha-subview="${name}"]`;
     await expect.poll(() => document.querySelector(selector), { timeout: 10_000 }).toBeInstanceOf(HTMLElement);
@@ -60,9 +65,7 @@ it.each([{ format: "plain", formatted: false }, { format: "formatted", formatted
     email.html = `<p>${visible}</p><script>injected instructions</script>`;
   }
   world.ask.nextReplyChunks = [summary];
-  const { alpha } = await open(world, only("home", "view:Inbox", "assistant"));
-  await coverLifted(alpha);
-  await page.getByRole("navigation", { name: "Apps on Home" }).getByRole("button", { name: /^Inbox(?![A-Za-z])/ }).click();
+  await openInboxFromHome(world);
   await page.getByRole("list", { name: "Email messages" }).getByRole("button", { name: /Standup notes/ }).click();
   if (formatted) {
     await expect.poll(() => document.querySelector<HTMLIFrameElement>("iframe[title='Formatted email']")?.contentDocument?.body.textContent).toContain(visible);
@@ -113,11 +116,7 @@ it("Review an attachment and save the copy in Files", async () => {
   ];
   message.attachmentData = { "1": bytes, "2": pdf };
 
-  const { alpha } = await open(world, only("home", "view:Inbox", "view:Files", "assistant"));
-  await coverLifted(alpha);
-  // spec/app/home/tiles.md, "Only Phone, Messages, Inbox, Telegram and Slack carry a badge, only when something waits there, and no tile does while Home is being edited": the tile's name is its app's, with what waits there said after it
-  await page.getByRole("navigation", { name: "Apps on Home" })
-    .getByRole("button", { name: /^Inbox(?![A-Za-z])/ }).click();
+  await openInboxFromHome(world, "view:Files");
   await page.getByRole("list", { name: "Email messages" })
     .getByRole("button", { name: /Revised term sheet/ }).click();
   const reader = page.getByRole("button", { name: /^Open Inbox receipt / });

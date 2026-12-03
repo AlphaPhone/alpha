@@ -16,14 +16,16 @@ permission itself.
 ## Story: Let my agent know where I am when I allow it
 
 > As the owner, I want my ordinary chats to carry my last known location
-> while Location for Alpha is on, indoors too, so that "near me" and "how
-> long to get home" just work without my message waiting for a fix, and I
-> want it gone the moment I turn it off.
+> while Location for Alpha is on, indoors too, the first one after Alpha
+> starts included, so that "near me" and "how long to get home" just work,
+> with my message waiting at most a moment for a position and never when I
+> turned it off or Android refuses it, and I want it gone the moment I turn
+> it off.
 
 ### The locator holds whether the owner allows it, the time last told, the last GPS fix and the last network answer, each read once under its ticket, and when each may be read again
 
-A turn never waits for the phone's position: it sends what the locator
-holds. Times are Alpha's, in milliseconds; a fix or an answer that is none is at -1.
+A turn sends what the locator holds, after waiting for a read only as the
+rule on waiting below allows. Times are Alpha's, in milliseconds; a fix or an answer that is none is at -1.
 Location for Alpha is on until the owner turns it off.
 
 ```quint
@@ -115,10 +117,15 @@ pure def fixed(l: Locator, ticket: int, ok: bool, taken: int, now: int): Locator
 
 ### The network is looked up only when GPS has nothing current, and its answer is reused before it is asked again
 
-The resident connection's warm-up, a Maps action or a locate card looks
-up, warm, after its GPS read left no current fix. A chat turn never waits
-for an answer: only when it has no position at all does it start one
-lookup behind it, so the next turn carries the answer. An answer is reused
+Alpha reads the position at the moments it warms the agent: at launch, on
+return to the foreground, after a sign-in and when Ask Alpha is raised from
+its bar ([Ask Alpha](./index.md), "Alpha asks the agent to warm up at
+launch, on return to the foreground, after a sign-in and when Ask Alpha is
+raised from its bar, only while the agent can answer, and shows nothing of
+it"), once the phone has read whether the owner allows it. That warm-up, a
+Maps action or a locate card looks up, warm, after its GPS read left no
+current fix. A chat turn that has no position at all starts one lookup
+beside its GPS read, and waits for them as the next rule says. An answer is reused
 for fifteen minutes; after that the same visible networks keep it,
 confirmed without a request, for up to an hour from when it was resolved; a
 failed lookup is not tried again for two minutes. An answer Maps looked up
@@ -144,6 +151,30 @@ pure def canConfirm(l: Locator, now: int): bool =
   allowed(l) and now >= l.clock and networkCurrent(l, now) and l.network.status != R::Loading
 
 pure def confirm(l: Locator, now: int): Locator = { ...l, clock: now, networkNext: now + networkReuseMs }
+```
+
+### A turn the locator holds no position for waits at most a second and a half for the reads under way, and never while the owner or Android withholds the location
+
+So the first "near me" after Alpha starts carries where the phone is. A
+turn waits only while the owner allows the location, the locator holds no
+current fix or answer, and a GPS read or a network lookup is still under
+way; it goes as soon as one answers with a position, both have answered,
+or `waitMs` has passed, with what the locator holds then. A turn that holds
+a position, or that the owner or Android withholds it from, never waits.
+
+```quint
+pure val waitMs = 1500
+
+pure def waitsForPosition(l: Locator, now: int): bool =
+  allowed(l) and not(located(l, now)) and (l.gps.status == R::Loading or l.network.status == R::Loading)
+
+pure def lawNothingIsWaitedForWithoutLeave(l: Locator, now: int): bool =
+  not(allowed(l)) implies not(waitsForPosition(l, now))
+
+pure def lawAHeldPositionIsNeverWaitedFor(l: Locator, now: int): bool =
+  located(l, now) implies not(waitsForPosition(l, now))
+
+pure def sometimesATurnWaitsForAPosition(l: Locator): bool = waitsForPosition(l, l.clock)
 ```
 
 ### A turn carries the location only while the owner allows it, from a screen that is not sensitive, to a peer that declares it, and only a GPS fix at most thirty minutes old or a network answer that still stands
@@ -434,8 +465,8 @@ of the view's own: each control a person could press or fill, by its role
 its own text), with what a field holds, whether a toggle is on, which tab or
 option is chosen and whether it is disabled; the chosen tab; the title of a
 dialog, sheet or menu in front of the view, whose controls and text are then
-the ones described; and the visible text beside the controls, with the
-words of a frame Alpha draws itself (a formatted email in Inbox) but no
+the ones described; the first heading; and the visible text beside the
+controls, with the visible words of a frame Alpha draws itself but no
 control in it. A control with
 no name is not described, so a view names each control it wants reachable.
 Controls that would share a name (two “New note” buttons, or two fields
@@ -451,18 +482,30 @@ never described, by label or by value. The assistant's own chat, the alerts
 above the screen, any part a view marks `data-screen-withheld` (every
 review and approval card, and every dialog in which the owner reviews what
 the agent proposed or what it may read) and every review a view marks
-`data-alpha-review`, with its send control, are never described. A sensitive screen sends no
+`data-alpha-review`, with its send control, are never described. Views
+mark withheld, too, what the owner shares with the agent only through its
+own consent or operation: the body of an email, the bubbles of a
+conversation and the previews of conversations and emails, the call log,
+voicemail and the keypad, and every Call and Send control of a call, text,
+email or chat, so a call or a message goes only through its own reviewed
+operation; a code the owner types for an account is marked secret. While a
+withheld layer stands in front, or the page is covered with no layer over
+it, the description holds no control and no text. A sensitive screen sends no
 description, and neither do Wallet, Passwords or Approvals, whatever they
 show. When there is more than fits, the controls on the visible part of the
 screen are kept first, then text is cut, and the description says it was
-cut.
+cut; a very large page is read only up to a bound, and the description
+says so too.
 
 A control that sends, calls, pays, signs out or deletes is described as
 consequential: one a view marks `data-consequence="outward"` or
 `data-consequence="destructive"` (the destructive button and the confirming
-button of a confirmation do), and otherwise a button or link whose name
-begins with such a word (Send, Call, Pay, Share, Delete, Remove, Sign out
-and their like) or a link that leaves Alpha.
+button of a confirmation do, as do the switches that turn an automation or
+a collection on), and otherwise a button, link or toggle whose name begins
+with such a word (Send, Call, Answer, Accept, Join, Pay, Share, Delete,
+Remove, Clear, Deny, Decline, Unsubscribe, Sign out and their like) or holds
+Send, Call, Pay, Delete or Sign out anywhere, or a link that is not a web
+address of Alpha's own.
 
 ```quint
 type ScreenView = OrdinaryView | WithheldView
@@ -487,20 +530,26 @@ The phone declares `screen.control.v1`, and the agent proposes a
 turn's description gave it
 (eliza's device operations, `spec/agent/deviceActions/operations.md`
 there, has the rule the agent and the phone share). The phone finds the control again on
-the screen as it is now, by the same reading and the same matching, and
-does nothing when the label names none or several, when the control is
+the screen as it is now, by the same reading and only by the exact label,
+and does nothing when the label names no control, when the control is
 disabled, on a sensitive or withheld view, or once the owner's request is
 no longer the current one. A press sends the control the pointer and click
 events a tap sends, and a fill types into the field in place of what it
-held as typing does and submits nothing, so the view's own handlers, and
-every guard of its machine, decide what happens.
+held as typing does and submits nothing, and never into a read-only field,
+so the view's own handlers, and every guard of its machine, decide what
+happens.
 
 A press or fill of a control that is not consequential, proposed for the
-owner's own message, runs right after the reply with no card; several of
-one reply run one after another in the reply's order, stopping at the first
-that does not run. A consequential control never runs that way: the reply
-shows a review card that names the control ("Press “Delete”"), and the
-press happens only when the owner approves it, on the screen as it then is.
+owner's own message whose words name it (for a fill, or hold what it
+types), runs right after the reply with no card; several of one reply run
+one after another in the reply's order, stopping at the first that does not
+run and once the view, layer, tab or heading in front has changed. Any
+other one, and a consequential control always, never runs that way: the
+reply shows a review card that names the control ("Press “Delete”") and
+where it stands (the layer, tab and heading in front, the group it sits in,
+and the fields of that group with what they hold), and the press happens
+only when the owner approves it, and only while the control stands where
+the card showed it.
 Whether a control is consequential is decided on the phone when it runs,
 whatever the agent was told. A control inside a review or approval card is
 never described and never matched, so no press of the agent's can approve

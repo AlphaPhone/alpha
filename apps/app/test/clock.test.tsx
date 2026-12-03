@@ -22,6 +22,7 @@ import { createClockRecords } from "../src/clock/records.ts";
 import { activeClockRecords, activeClockTicks } from "../src/clock/shelf.vibe";
 import { syncClockNow } from "../src/clock/sync.vibe";
 import { nextAlarmFireAt } from "../src/clock/time.ts";
+import { fromAreas } from "../src/home/cards.vibe";
 import home from "../src/home/index.tsx";
 import { agentAt } from "../src/platform/agent.vibe";
 import { phoneClockAlerts } from "../src/platform/clock-alerts.vibe";
@@ -270,7 +271,7 @@ describe("Clock journeys", () => {
     await waitFor(Alarms.Machine, (s) => s.items.every((a) => !a.missed));
   });
 
-  it("Concurrent timers, +1:00 extension while ringing, and alarm ring priority over timer (spec/app/clock/timers.md, \"Story: Run multiple countdown timers\"; spec/app/clock/index.md, \"A ringing alarm takes priority over a ringing timer\")", async () => {
+  it("Concurrent timers, +1:00 extension while ringing, alarm ring priority over timer, and a running timer first on Home (spec/app/clock/timers.md, \"Story: Run multiple countdown timers\"; spec/app/clock/index.md, \"A ringing alarm takes priority over a ringing timer\"; spec/app/home/cards.md, \"Story: See my running timer first\")", async () => {
     const startMs = new Date(2026, 10, 24, 9, 0, 0, 0).getTime();
     const remote = emptyRemote(startMs);
     const host = installClockScheduler();
@@ -369,6 +370,14 @@ describe("Clock journeys", () => {
     expect(document.body.textContent).toContain("Tea");
     await drawn(() => alpha.runtime.runPromise(Shell.Machine.use((m) => m.send({ type: "goHome" }))));
     expect(host.foreground()).toBe("");
+    // spec/app/home/cards.md, "A running or ringing timer is always the first card, and the next alarm is never drawn beside it": the timer is a card of the day's one row, ahead of the Workflows card, and the Breakfast alarm waits behind it
+    await drawn(() => fromAreas.flows({ rows: [{ title: "Morning brief", detail: "Daily" }], freshness: "UpToDate" }));
+    const rows = () => [...document.querySelectorAll("section[aria-label='Your day']")].map((row) => [...row.querySelectorAll("button")].map((card) => card.getAttribute("aria-label") ?? card.textContent ?? ""));
+    await expect.poll(() => {
+      const [day, ...others] = rows();
+      return { rows: 1 + others.length, first: day?.[0]?.startsWith("Clock timer: Tea "), workflows: day?.some((card) => card.startsWith("Morning brief")), alarm: day?.some((card) => card.startsWith("Clock alarm")) };
+    }).toEqual({ rows: 1, first: true, workflows: true, alarm: false });
+    await drawn(() => fromAreas.flows({ rows: [], freshness: "UpToDate" }));
     await press("Clock");
     await expect.poll(() => host.foreground()).toBe("Clock");
     await until(alpha, alpha.runtime, Shell.Machine, (s) => !Shell.showing(s, "Clock"));

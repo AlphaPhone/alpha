@@ -105,7 +105,7 @@ export function ConversationRow({
           {typing ? (
             <span className="min-w-0 flex-1 truncate text-sm font-medium text-primary">{typing}</span>
           ) : (
-            <span className={cn("min-w-0 flex-1 truncate text-sm", hasUnread && !muted ? "text-foreground" : "text-muted-foreground")}>
+            <span data-screen-withheld="" className={cn("min-w-0 flex-1 truncate text-sm", hasUnread && !muted ? "text-foreground" : "text-muted-foreground")}>
               {previewSender ? <span className="font-medium text-foreground">{previewSender}: </span> : null}
               {preview}
             </span>

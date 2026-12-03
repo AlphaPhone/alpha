@@ -51,6 +51,32 @@ pure def lawAReplyThatSaidMoreStays(cardShown: bool, ended: bool): bool = offerS
 pure def lawAPendingReviewKeepsItsReply(onlyOffered: bool, cardShown: bool): bool = offerShown(onlyOffered, cardShown, false)
 ```
 
+### A phone step's review is live only on the screen its reply was asked from, and once that screen changes an undecided one says it was withdrawn
+
+A review card the agent offered is for the screen its reply was asked
+from, as the reply is ([Ask Alpha](./index.md), "A reply is awaited only
+for the screen it was asked from"). While that screen shows, the owner may
+approve or decline it. Once the screen changes, whether the owner moved or
+an approved card of the same reply brought its app to the front, a card
+not yet decided stays under its reply, settled, offering nothing, and says
+it was withdrawn because the screen changed, so ask again from this
+screen. It is never dropped in silence. A card that waits for its view to
+be built ("Open Files to review") or whose decision is under way keeps to
+its own rule and is not shown as withdrawn.
+
+```quint
+type ReviewShown = ReviewLive | ReviewWithdrawn | ReviewHeld
+
+pure def reviewShown(offeredFor: int, screen: int, waitsForView: bool, deciding: bool): ReviewShown =
+  if (offeredFor == screen) ReviewLive else if (waitsForView or deciding) ReviewHeld else ReviewWithdrawn
+
+pure def lawOnlyTheScreenItWasOfferedForKeepsAReviewLive(offeredFor: int, screen: int, waitsForView: bool, deciding: bool): bool =
+  reviewShown(offeredFor, screen, waitsForView, deciding) == ReviewLive implies offeredFor == screen
+
+pure def lawAnUndecidedReviewIsNeverDroppedInSilence(offeredFor: int, screen: int): bool =
+  offeredFor != screen implies reviewShown(offeredFor, screen, false, false) == ReviewWithdrawn
+```
+
 ### What the simulator tries
 
 ```quint

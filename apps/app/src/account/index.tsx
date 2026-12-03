@@ -359,7 +359,7 @@ function AccountCodes({ runtime }: Pick<Shown<Resident | CheckoutRuntime | CodeR
       }}>
         <label className="flex flex-col gap-1 text-sm">
           Code
-          <Input aria-label="Redemption code" name="subscriptionCode" maxLength={64} autoComplete="off" spellCheck={false} required disabled={busy}
+          <Input aria-label="Redemption code" data-secret="" name="subscriptionCode" maxLength={64} autoComplete="off" spellCheck={false} required disabled={busy}
             onInput={(event) => event.currentTarget.setCustomValidity("")} />
         </label>
         <Button type="submit" disabled={busy}>{sending ? "Redeeming…" : "Redeem"}</Button>
@@ -381,7 +381,7 @@ function AccountCodes({ runtime }: Pick<Shown<Resident | CheckoutRuntime | CodeR
           const entered = input.value;
           void runtime.runPromise(submitCode(entered, "applyReferral")).then((sent) => { if (sent && input.value === entered) input.value = ""; });
         }}>
-          <label className="flex flex-col gap-1 text-sm">Friend’s code<Input name="referral" maxLength={100} autoComplete="off" required disabled={busy} /></label>
+          <label className="flex flex-col gap-1 text-sm">Friend’s code<Input name="referral" data-secret="" maxLength={100} autoComplete="off" required disabled={busy} /></label>
           <Button type="submit" variant="secondary" disabled={busy}>Apply referral</Button>
         </form>
       </details>

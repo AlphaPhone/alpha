@@ -347,7 +347,7 @@ it("Hear a brief acknowledgment and still get the whole answer: the replying dot
   await until(alpha, runtime, Conversation, (s) => s.turn.reply === "Complete");
 });
 
-it('Let my agent see the screen in front and work its controls: a press my message asked for reaches Home\'s own control at once, with no card (spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls")', async () => {
+it('Let my agent see the screen in front and work its controls: a press my message asked for reaches Home\'s own control at once, with no card, and one it did not name runs only after its card (spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls")', async () => {
   const world = { ...scene(), phone: true, image: true };
   const review = textReview(world.notes.owner, "press-notes", { type: "screen_press", label: "Notes" });
   world.telephony.textReview = review;
@@ -369,9 +369,28 @@ it('Let my agent see the screen in front and work its controls: a press my messa
   // spec/app/assistant/context.md, "A turn describes the view in front by its labeled controls and visible text, never a sensitive or withheld view, a secret field, the assistant's own chat or a review card": the turn named the tile the reply then pressed.
   await vi.waitFor(() => expect((world.ask.metadata?.[0] as { screen?: { controls: ReadonlyArray<{ label: string }> } } | undefined)?.screen?.controls.map(({ label }) => label)).toContain("Notes"));
   // spec/app/assistant/context.md, "A screen press or fill reaches one control of the view in front through the handlers the owner's own tap and typing reach, and a consequential one only after its review"
-  await vi.waitFor(() => expect(review.receipts).toEqual([expect.objectContaining({ outcome: "applied", operationId: "press-notes" })]), { timeout: 10_000 });
   await until(alpha, alpha.runtime, Shell, (s) => showing(s, "Notes"));
+  await later(alpha, 150);
+  await vi.waitFor(() => expect(review.receipts).toEqual([expect.objectContaining({ outcome: "applied", operationId: "press-notes" })]), { timeout: 10_000 });
   expect(document.querySelector("section[aria-label='Ask Alpha'] [data-screen-withheld]")).toBeNull();
+
+  Object.assign(review.proposal, { id: "press-new-note", state: "pending" });
+  review.proposal.payload.operation = { type: "screen_press", label: "New note" };
+  world.ask.nextReplyChunks = ["Review it on your phone."];
+  world.ask.nextActions = () => {
+    review.proposal.payload.requestMessageId = undefined;
+    return [{ action: "PROPOSE_DEVICE_ACTION", data: { proposalId: review.proposal.id, state: "pending", executed: false, approvalRequired: true, awaitingUserInput: true } }];
+  };
+  write("Start a fresh one");
+  await until(alpha, runtime, Composer, (s) => s.draft.sync === "Kept");
+  await press("Send");
+  // spec/app/assistant/context.md, "A screen press or fill reaches one control of the view in front through the handlers the owner's own tap and typing reach, and a consequential one only after its review": a press the owner's words did not name waits for its card, then runs where the card showed it.
+  await vi.waitFor(() => expect(button("Approve")).toBeDefined(), { timeout: 10_000 });
+  expect(review.receipts).toHaveLength(1);
+  await press("Approve");
+  await vi.waitFor(() => expect(review.receipts).toEqual([
+    expect.objectContaining({ operationId: "press-notes" }), expect.objectContaining({ outcome: "applied", operationId: "press-new-note" }),
+  ]), { timeout: 10_000 });
 });
 
 it('Read aloud and New chat from here stay on every reply across chats (spec/app/assistant/chats.md, "Read aloud hands a message of Alpha\'s in the conversation showing to the voice area"; spec/app/assistant/chats.md, "A fork is asked for from a message of the conversation showing")', async () => {
@@ -455,6 +474,7 @@ describe.each([["a browser", false], ["a phone", true]])("in %s", (_where, phone
     // spec/app/browser/reading.md, "Only the committed page of a normal tab in front, while Browser is the open screen and Browser page for Alpha is on, is ever handed over": a turn asked on Home takes no page.
     expect(world.ask.metadata[0]).not.toHaveProperty("browserPage");
     // spec/app/assistant/context.md, "A turn carries the location only while the owner allows it, from a screen that is not sensitive, to a peer that declares it, and only a GPS fix at most thirty minutes old or a network answer that still stands"
+    // spec/app/assistant/context.md, "The network is looked up only when GPS has nothing current, and its answer is reused before it is asked again": Alpha reads the position as it warms the agent at launch, so the first turn after it starts carries the phone's fix.
     const firstFix = locationIn(world.ask.metadata[0]);
     if (phone) expect(firstFix).toMatchObject({ latitude: 43.73, longitude: 7.42, accuracyMeters: 8 });
     else expect(firstFix).toBeUndefined();
@@ -600,7 +620,8 @@ describe.each([["a browser", false], ["a phone", true]])("in %s", (_where, phone
       write("Refresh");
       await press("Send");
       await until(alpha, runtime, Conversation, (s) => s.turn.send.id === 7 && s.turn.reply === "Complete");
-      await until(alpha, runtime, Locator, (s) => s.gpsAt >= 0);
+      // spec/app/assistant/context.md, "A turn the locator holds no position for waits at most a second and a half for the reads under way, and never while the owner or Android withholds the location": turned on again, the locator holds nothing, and the turn waits for the read it started and carries its fix.
+      expect(locationIn(world.ask.metadata?.at(-1))?.latitude).toBe(43.73);
       world.maps.here = undefined;
       await later(alpha, 1_800_001);
       write("Too old");
@@ -1371,6 +1392,23 @@ describe("Ask Alpha edge flows", () => {
     expect(JSON.parse(world.ask.drafts.get(key) ?? "{}")).toMatchObject({ text: "Unsent important draft", sending: false });
   });
 
+  it('A provider error offers Try again, a button that puts my message back in the composer and sends nothing (spec/app/assistant/reply.md, "A failed reply offers the fix the agent named, and a limit reached shows its live wait, never sending the message again")', async () => {
+    const world = { ...scene(), phone: true };
+    const { alpha, runtime } = await openKeptChat(world, "Ask Alpha");
+    await until(alpha, runtime, Composer, (s) => s.binding.conversation === 1 && s.slot === "Open");
+    world.ask.refusal = { failureKind: "provider_issue", planAction: "retry" };
+    write("Close my tabs");
+    await press("Send");
+    await until(alpha, runtime, Reply, (s) => s.status === "Interrupted");
+    const said = world.ask.said.length;
+    await drawn(() => vi.waitFor(() => expect(document.querySelector("[role=log]")?.textContent).toContain("Provider error")));
+    expect([button("Try again")?.tagName, composerText()]).toEqual(["BUTTON", ""]);
+    world.ask.refusal = undefined;
+    await press("Try again");
+    await vi.waitFor(() => expect(composerText()).toBe("Close my tabs"));
+    expect(world.ask.said.length).toBe(said);
+  });
+
   // spec/app/assistant/chats.md, "Story: Start a conversation, or fork one"; spec/app/assistant/composer.md, "Story: Send what I wrote"
   it("a failed first-send conversation creation does not auto-send when opening another chat", async () => {
     const world = { ...scene(), phone: false };
@@ -1477,6 +1515,7 @@ it("A Maps request keeps going when the phone's position has not arrived yet (sp
   const network = Promise.withResolvers<void>();
   world.maps.networkAnswer = network.promise;
   world.ask.metadata = [];
+  // spec/app/assistant/context.md, "A turn the locator holds no position for waits at most a second and a half for the reads under way, and never while the owner or Android withholds the location"; spec/app/assistant/context.md, "The network is looked up only when GPS has nothing current, and its answer is reused before it is asked again": with the network answer still pending the first turn goes without a position after its wait, and the next turn carries the answer.
   const { alpha, runtime } = await openAssistant(world);
   write("Find coffee shops near me");
   await press("Send");

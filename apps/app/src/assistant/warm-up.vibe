@@ -6,6 +6,7 @@ import { Device } from "../platform/index.vibe"
 import { ask } from "../platform/index.vibe"
 import { VoiceBridge } from "../platform/index.vibe"
 import { started } from "../runtime/index.vibe"
+import { type Locating, warmed } from "./locating.vibe"
 import { MediaReview } from "./media-review.vibe"
 
 schema Answering { readonly canRespond: boolean }
@@ -23,21 +24,18 @@ effect function warmUp(trigger: WarmTrigger): void!!(Agent | MediaReview | Conve
   try ignore(tryPromise(() => runtime.request("/api/turns/warm", {}, enrolled?.headers)))
 }
 
-/** One warm-up, detached and bounded as a whole: no trigger and no screen waits for it, and it never outlives its bound. */
-effect function asked<R>(trigger: WarmTrigger, warmLocation: void!!R): void!!(Agent | MediaReview | Conversation | R) {
-  const conversation = try Conversation
-  const position = effect {
-    if (!(try conversation.get()).context.sensitive) try warmLocation
-  }
-  fork.detached ignore(timeout(Effect.all([warmUp(trigger), position], { concurrency: "unbounded" }), bound))
+/** One warm-up of the agent and of the locator, each detached and bounded as a whole: no trigger and no screen waits for them, and neither outlives its bound. */
+effect function asked(trigger: WarmTrigger): void!!(Agent | MediaReview | Conversation | Locating) {
+  fork.detached ignore(timeout(warmUp(trigger), bound))
+  if (!(try (try Conversation).get()).context.sensitive) fork.detached ignore(timeout(warmed(), bound))
 }
 
-/** Warm the model and the permitted phone position before the owner starts talking. */
-export const agentWarmUp = <R>(warmLocation: void!!R) => started(effect {
+/** Each moment the owner may be about to talk: Ask Alpha loaded at launch, Alpha back in the foreground, the phone's sign-in settled, Ask Alpha raised from its bar. The only warm-up of the agent and the locator; Talk's warms speech alone. */
+export const agentWarmUp = started(effect {
   const device = try Device
   const shell = try Shell
   const signIns = Stream.map((try VoiceBridge).signIns, (): WarmTrigger => "SignedIn")
-  try asked("Launched", warmLocation)
+  try asked("Launched")
   let detent: Detent = (try shell.get()).assistant
   const foreground = Stream.map(Stream.filter(device.visible, (shown) => shown), (): WarmTrigger => "Foreground")
   const raisedStates = Stream.filter(shell.changes, (state) => {
@@ -46,5 +44,5 @@ export const agentWarmUp = <R>(warmLocation: void!!R) => started(effect {
     return raisedFromTheBar(before, state.assistant)
   })
   const raised = Stream.map(raisedStates, (): WarmTrigger => "Raised")
-  try Stream.runForEach(Stream.mergeAll([foreground, signIns, raised], { concurrency: "unbounded" }), (trigger) => asked(trigger, warmLocation))
-}, "warming the agent and location")
+  try Stream.runForEach(Stream.mergeAll([foreground, signIns, raised], { concurrency: "unbounded" }), asked)
+}, "warming the agent and the locator on launch, foreground, sign-in and Ask Alpha raised")

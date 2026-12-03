@@ -67,6 +67,7 @@ import { screenShown } from "./screen-control.vibe"
 import { MapsContext, mapsDirectionsIn, relayingMaps } from "./maps-context.vibe"
 import { MediaReview, mediaReview, noted, ranDirect, standing } from "./media-review.vibe"
 import { agentWarmUp } from "./warm-up.vibe"
+import { type Locating, heldForTurn } from "./locating.vibe"
 import { type ContactAttachmentScope, contactFileSendCurrent, contactFileTargetCurrent } from "./contact-attachments.vibe"
 import { type Attached, type Board, type BrowserPageOffer, type CommsRequest, type DraftSeat, type HistoryBounds, type Line, type Mending, type PostedMessage, type StoredNotice, Talk, keepUpTo, talk } from "./talk.vibe"
 import { Views, carried, carriedAloud, delivery, handoffs, pageIn, preparedIn, resendWithoutMode } from "./views.vibe"
@@ -381,41 +382,14 @@ function observed(
   return sendMessaging && bounded !== undefined ? { ...encoded, messagingContext: bounded } : encoded
 }
 
-// spec/app/assistant/context.md, "Turning Location for Alpha off, or Android taking the permission away, forgets every fix and answer, and leaves what was being read behind"
-effect function locationAllowed(): boolean!!(Locator.Machine | Prefs.Machine | Location) {
-  const locator = try Locator.Machine
-  const prefs = try (try Prefs.Machine).get()
-  if (prefs.document.read.status !== "Loading") {
-    try contained(locator.send({ type: "toggle", on: Prefs.allows(prefs, "AgentLocation") }), "telling Location for Alpha")
-  }
-  if (!(try locator.get()).enabled) return false
-  const grant = try (try Location).permission()
-  try contained(locator.send({ type: "permit", granted: grant === "precise" || grant === "approximate" }), "telling Android's permission")
-  return Locator.allowed(try locator.get())
-}
-
-// spec/app/assistant/context.md, "The network is looked up only when GPS has nothing current, and its answer is reused before it is asked again"
-effect function warmLocation(): void!!(Locator.Machine | Prefs.Machine | Location) {
-  const prefs = try Prefs.Machine
-  const ready = try Stream.runHead(Stream.filter(prefs.changes, (state) => state.document.read.status === "Loaded" || state.document.read.status === "Failed"))
-  if (Option.isNone(ready) || !Prefs.allows(ready.value, "AgentLocation") || !(try locationAllowed())) return
-  const locator = try Locator.Machine
-  try contained(locator.send({ type: "read", now: untimed }), "warming the position")
-  try Stream.runHead(Stream.filter(locator.changes, (state) => state.gps.status !== "Loading"))
-  try contained(locator.send({ type: "lookUp", now: untimed, warm: true }), "warming the network position")
-}
-
 // spec/app/assistant/context.md, "A turn carries the location only while the owner allows it, from a screen that is not sensitive, to a peer that declares it, and only a GPS fix at most thirty minutes old or a network answer that still stands"; spec/app/assistant/context.md, "The day and the location go only to a peer that takes them, and a sensitive screen sends no optional field"; spec/app/settings/preferences.md, "Alpha shares the phone's location, the Browser page open, or Telegram or Slack screen context with a chat turn, and changes Gmail or Calendar, only when the phone read that the owner allowed it"
-/** What the locator holds for a turn, never waiting for a position: the owner's setting and Android's permission are told first, and a new read or network lookup starts behind the turn. */
-effect function whereabouts(sensitive: boolean, told: boolean): (LocationObservation | undefined)!!(Locator.Machine | Prefs.Machine | Location | Time | Talk) {
-  if (!(try locationAllowed())) return undefined
-  const locator = try Locator.Machine
+/** Where the phone is for a turn, as the locator holds it once the turn's own reads answered or the wait for them ended. */
+effect function whereabouts(sensitive: boolean, told: boolean): (LocationObservation | undefined)!!(Locating | Talk) {
   const { board } = try Talk
-  const state = try locator.get()
-  const now = try (try Time).now()
+  const held = try heldForTurn()
+  if (held === undefined) return undefined
+  const { state, now } = held
   const position = Locator.gpsCurrent(state, now) ? board.positionFor(state.gps.ticket) : Locator.networkCurrent(state, now) ? board.networkFor(state.network.ticket) : undefined
-  try contained(locator.send({ type: "read", now: untimed }), "reading the position")
-  if (!Locator.located(state, now)) try contained(locator.send({ type: "lookUp", now: untimed, warm: false }), "looking the position up")
   if (position === undefined || !Locator.sendsLocation(state, now, !sensitive, told)) return undefined
   const accuracy = position.accuracy >= 0 && position.accuracy <= 1_000_000 ? { accuracyMeters: position.accuracy } : {}
   return { latitude: position.lat / 1e6, longitude: position.lng / 1e6, ...accuracy, capturedAt: Math.trunc(position.taken) }
@@ -1121,7 +1095,8 @@ function posted(ticket: number, told: boolean, context: Conversation.Context): S
       const stopWaiting = marked === undefined ? undefined : (try Turns).beforePost(text, (id) => Effect.runPromise(keepSendKey(store, marked, { ...mark, id })))
       const posting = tryPromise(() => controller.send({ text, ...(images.length === 0 ? {} : { images }), ...(Object.keys(metadata).length === 0 ? {} : { metadata }) }, { stream: hooks, ...(headers === undefined ? {} : { headers }) }))
       const withMaps = currentSurface().mode !== "overlay" && context.showing.tag === "App" && context.showing.view === "Maps" && !context.sensitive
-      const dispatched = withMaps ? relayingMaps(known.record.id, (try Turns).ask, posting) : posting
+      const bringing = contained(conversation.send({ type: "bring", ticket, view: "Maps" }), "keeping the turn over the Maps it brings forward")
+      const dispatched = withMaps ? relayingMaps(known.record.id, (try Turns).ask, bringing, posting) : posting
       const result = dispatched catch () => undefined
       stopWaiting?.()
       return result
@@ -2068,7 +2043,7 @@ const reached = started(effect {
   })
 }, "following Ask Alpha's agent")
 
-// spec/app/assistant/index.md, "A screen that changed takes a new revision and stops the turn in flight; an unchanged one is ignored"; spec/app/assistant/index.md, "A sensitive screen says only that it is sensitive: no selection and no day"; spec/app/assistant/composer.md, "What a view offered is dropped when another view shows before Send"
+// spec/app/assistant/index.md, "A screen that changed takes a new revision and stops the turn in flight, unless the turn's own request brought it forward; an unchanged one is ignored"; spec/app/assistant/index.md, "A sensitive screen says only that it is sensitive: no selection and no day"; spec/app/assistant/composer.md, "What a view offered is dropped when another view shows before Send"
 const looked = started(effect {
   const shell = try Shell
   const settings = try Pages.Machine
@@ -2745,7 +2720,7 @@ export const assisting = Layer.provideMerge(
     reacting(Dock, { carry: carryDock }),
     picker,
     reacting(Locator, { carry: carryLocator }),
-    reached, looked, opening, saving, merging, mending, bound, reviewedInFiles, submitted, allowing, forgetting, rested, keyboardRest, steppingBack, retireContactSearch, retireContactAttachments, carried, carriedAloud, agentWarmUp(warmLocation()),
+    reached, looked, opening, saving, merging, mending, bound, reviewedInFiles, submitted, allowing, forgetting, rested, keyboardRest, steppingBack, retireContactSearch, retireContactAttachments, carried, carriedAloud, agentWarmUp,
   ),
   Layer.mergeAll(Layer.fresh(turns), talk, handoffs, overlayScreenLayer),
 )
