@@ -592,13 +592,14 @@ pure def sometimesTheZoneIsNoted(a: Automations): bool = a.review.showing and S:
 
 ### A restart forgets the screen, keeps the change, and offers to recover one whose answer was lost
 
-The list, editor, open review and displayed run result are forgotten.
-The selected row and recorded change stay available to recovery.
+The list, editor, open review and results of settled changes are forgotten.
+The selected row and any kept change stay available to recovery.
 
 ```quint
 pure def restart(a: Automations): Automations = {
   ...invalidateAutomationList(a), editing: false, fired: NotFired,
-  change: Q::restart(a.change), recovering: a.change.attempt.outcome == A::Sent,
+  change: if (Q::kept(a.change)) Q::restart(a.change) else clearReportedChange(a.change),
+  recovering: a.change.attempt.outcome == A::Sent,
 }
 
 pure def canDismissRecovery(a: Automations): bool = a.recovering
