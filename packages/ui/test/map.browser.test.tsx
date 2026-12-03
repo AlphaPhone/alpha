@@ -51,6 +51,28 @@ async function shares(element: HTMLElement): Promise<{ bare: number; coarse: num
 let unmount: (() => void) | undefined;
 afterEach(() => unmount?.());
 
+/** A phone-sized map drawing tiles of `style`, kept until the test ends; `show` sets its camera. */
+function mounted(style: MapViewProps["style"]) {
+  const host = document.createElement("div");
+  host.style.cssText = "width:412px;height:915px;position:relative";
+  const sized = document.createElement("style");
+  sized.textContent = "[role=application]{width:412px;height:915px}";
+  document.head.append(sized);
+  document.body.append(host);
+  const root = createRoot(host);
+  unmount = () => { act(() => root.unmount()); host.remove(); sized.remove(); };
+  const show = (camera: MapCamera) => act(() => {
+    root.render(createElement(MapView, {
+      label: "Map", surface: 1, pins: [], camera, compass: () => false, zoomControls: false, className: "h-full rounded-none",
+      opening: { at: { lat: 0, lng: 0 }, zoom: 4 }, style,
+      onReady: () => undefined, onTrouble: () => undefined, onPin: () => undefined, onPress: () => undefined, onPressMove: () => undefined,
+      onPressEnd: () => undefined, onSettled: () => undefined,
+    }));
+  });
+  show({ kind: "keep" });
+  return { host, show };
+}
+
 describe('Pan (spec/app/maps/credits.md, "Under the provider\'s map lies the same map one zoom coarser, so a part still loading shows coarser instead of blank")', () => {
   it("shows the coarse map while sharp tiles load", async ({ annotate }) => {
     const held: Held[] = [];
@@ -61,28 +83,13 @@ describe('Pan (spec/app/maps/credits.md, "Under the provider\'s map lies the sam
       held.splice(0, held.length, ...held.filter((one) => !ready.includes(one)));
       return ready.length;
     };
-    const host = document.createElement("div");
-    host.style.cssText = "width:412px;height:915px;position:relative";
-    const sized = document.createElement("style");
-    sized.textContent = "[role=application]{width:412px;height:915px}";
-    document.head.append(sized);
-    document.body.append(host);
-    const root = createRoot(host);
-    unmount = () => { act(() => root.unmount()); host.remove(); sized.remove(); };
-    const props = (camera: MapCamera): MapViewProps => ({
-      label: "Map", surface: 1, pins: [], camera, compass: () => false, zoomControls: false, className: "h-full rounded-none",
-      opening: { at: { lat: 0, lng: 0 }, zoom: 4 },
-      style: { kind: "raster", tileSize: 256, minZoom: 0, maxZoom: 10, coarseMaxZoom: 9, coarsestMaxZoom: 8, tile: (z) => tile(z) },
-      onReady: () => undefined, onTrouble: () => undefined, onPin: () => undefined, onPress: () => undefined, onPressMove: () => undefined,
-      onPressEnd: () => undefined, onSettled: () => undefined,
-    });
-    act(() => { root.render(createElement(MapView, props({ kind: "keep" }))); });
+    const { host, show } = mounted({ kind: "raster", tileSize: 256, minZoom: 0, maxZoom: 10, coarseMaxZoom: 9, coarsestMaxZoom: 8, tile: (z) => tile(z) });
 
     await expect.poll(() => held.length, { timeout: 10_000 }).toBeGreaterThan(0);
     await expect.poll(async () => { await release([3, 4, 5]); return (await shares(host)).sharp; }, { timeout: 10_000 }).toBeGreaterThan(0.95);
     const floor = (await shares(host)).bare;
 
-    act(() => { root.render(createElement(MapView, props({ kind: "centre", key: "east", at: { lat: 0, lng: 15 }, zoom: 4 }))); });
+    show({ kind: "centre", key: "east", at: { lat: 0, lng: 15 }, zoom: 4 });
     await expect.poll(() => held.filter((one) => one.z === sharpZoom).length, { timeout: 10_000 }).toBeGreaterThan(0);
     const atOnce = await shares(host);
     const coarseAsked = await release([3, 4]);
@@ -91,7 +98,7 @@ describe('Pan (spec/app/maps/credits.md, "Under the provider\'s map lies the sam
     const sharpOut = held.filter((one) => one.z === sharpZoom).length;
     await expect.poll(async () => { await release([3, 4, 5]); return (await shares(host)).sharp; }, { timeout: 10_000 }).toBeGreaterThan(0.95);
 
-    act(() => { root.render(createElement(MapView, props({ kind: "centre", key: "far", at: { lat: 0, lng: 90 }, zoom: 4 }))); });
+    show({ kind: "centre", key: "far", at: { lat: 0, lng: 90 }, zoom: 4 });
     await expect.poll(() => held.filter((one) => one.z === sharpZoom).length, { timeout: 10_000 }).toBeGreaterThan(0);
     const farAtOnce = await shares(host);
     const farCoarseAsked = await release([3, 4]);
@@ -110,27 +117,12 @@ describe('Moving map (spec/app/maps/credits.md, "By the owner\'s choice, a movin
   it("asks ahead east while it moves east", async ({ annotate }) => {
     const asked: Array<{ z: number; x: number; y: number }> = [];
     const answer = solidTile(channels[5] ?? [0, 0, 255]);
-    const host = document.createElement("div");
-    host.style.cssText = "width:412px;height:915px;position:relative";
-    const sized = document.createElement("style");
-    sized.textContent = "[role=application]{width:412px;height:915px}";
-    document.head.append(sized);
-    document.body.append(host);
-    const root = createRoot(host);
-    unmount = () => { act(() => root.unmount()); host.remove(); sized.remove(); };
-    const props = (camera: MapCamera): MapViewProps => ({
-      label: "Map", surface: 1, pins: [], camera, compass: () => false, zoomControls: false, className: "h-full rounded-none",
-      opening: { at: { lat: 0, lng: 0 }, zoom: 4 },
-      style: {
-        kind: "raster", tileSize: 256, minZoom: 0, maxZoom: 10, coarseMaxZoom: 9, coarsestMaxZoom: 8, tile: () => answer,
-        ahead: { frames: 20, limit: 8, tile: (z, x, y) => { asked.push({ z, x, y }); } },
-      },
-      onReady: () => undefined, onTrouble: () => undefined, onPin: () => undefined, onPress: () => undefined, onPressMove: () => undefined,
-      onPressEnd: () => undefined, onSettled: () => undefined,
+    const { host, show } = mounted({
+      kind: "raster", tileSize: 256, minZoom: 0, maxZoom: 10, coarseMaxZoom: 9, coarsestMaxZoom: 8, tile: () => answer,
+      ahead: { frames: 20, limit: 8, tile: (z, x, y) => { asked.push({ z, x, y }); } },
     });
-    act(() => { root.render(createElement(MapView, props({ kind: "keep" }))); });
     await expect.poll(async () => (await shares(host)).sharp, { timeout: 10_000 }).toBeGreaterThan(0.95);
-    act(() => { root.render(createElement(MapView, props({ kind: "follow", key: "east", at: { lat: 0, lng: 20 } }))); });
+    show({ kind: "follow", key: "east", at: { lat: 0, lng: 20 } });
     await expect.poll(() => asked.length, { timeout: 10_000 }).toBeGreaterThan(0);
     const startColumn = 2 ** sharpZoom / 2;
     await annotate(`asked ahead while moving east: ${asked.length} tiles, columns ${[...new Set(asked.map((one) => one.x))].sort((a, b) => a - b).join(",")} (the view began around column ${startColumn})`);
