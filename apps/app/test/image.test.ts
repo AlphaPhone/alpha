@@ -11,7 +11,7 @@ import { alphaPrivileged, firstBootGrants } from "../gen/app__image.ts";
 import * as Channel from "../gen/release.ts";
 import { aosp, otaArguments, place, reviewedPixelEnrollment, reviewedPixelQualification, writeTelephonyDefaults } from "../scripts/aosp.ts";
 import { inventory, licences } from "../scripts/licences.ts";
-import { pixelSourceRequest } from "../scripts/pixel-source.ts";
+import { pixelReviewedOverrides, pixelSourceRequest } from "../scripts/pixel-source.ts";
 import {
   type Adb, type ChannelPort, type Offer, type OsManifestWire, type ToolsPin, ReleaseRefused, admitPixelTargetFiles, apkUrl, avbMetadata, checkOsChannelStatus, compareUrl, compared, createGithubChannel, custodyProof, kept, launcherLedger, ledger, manifestUrl, osArchiveUrl, osBuildOf,
   osKept, osManifestFacts, osManifestUrl, osPlanOf, osSignedOf, pilotUpdate, publishOsRelease, publishRelease, reconcilePublication, readBack, release, withPixelSigningKeys,
@@ -79,6 +79,8 @@ describe("Stage Alpha into an image (spec/app/image/index.md, \"Story: Stage Alp
     expect([checked.reference.sha256, checked.state.lock.digest, checked.state.verdict, checked.problems]).toEqual([review.catalogSha256, inventorySha256, "Match", []]);
     expect(() => pixelSourceRequest(inputs, { ...review, inventorySha256: review.catalogSha256 })).toThrow("inventory");
     expect(() => pixelSourceRequest(inputs, { ...review, catalog: inventory })).toThrow("catalog");
+    expect([pixelReviewedOverrides(review), pixelReviewedOverrides().map((entry) => entry.path)]).toEqual([[], expect.arrayContaining(["frameworks/base/tools/aapt2/Android.bp"])]);
+    expect(() => pixelReviewedOverrides({ ...review, inventorySha256: review.catalogSha256 })).toThrow("inventory");
     put(sourceRoot, board, 'name: "RELEASE_BOARD_API_LEVEL"\nvalue: { string_value: "202504" }\n');
     put(sourceRoot, vendor, "<manifest><sepolicy><version>202504</version></sepolicy></manifest>");
     expect((await Effect.runPromise(verifyDeviceSource(request))).problems).toEqual(expect.arrayContaining(["BoardApiDiffers", "VintfApiDiffers"]));
