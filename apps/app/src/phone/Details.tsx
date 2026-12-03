@@ -5,7 +5,7 @@ import { ChevronRight, ExternalLink } from "lucide-react";
 import type { Line, Machine as DetailsMachine } from "../../gen/app__phone__details.effect.vibe";
 import { imeiElsewhere, simSummary } from "../../gen/app__phone__details.ts";
 import { useMachine } from "../../gen/app__phone__details.react.ts";
-import { SystemSettings } from "../platform/index.vibe";
+import { SystemSettings, openCarrierSettings } from "../platform/index.vibe";
 
 export interface DetailsProps {
   /** Provides the page's machine, the area's own, and Android settings handoffs. */
@@ -41,6 +41,11 @@ export function Details({ runtime }: DetailsProps) {
   const openSettings = (target: "AppPermissions" | "MobileNetworks" | "AboutPhone") => {
     void runtime.runPromiseExit(Effect.flatMap(SystemSettings, (settings) => settings.open(target, "")));
   };
+  const openVoicemailSettings = () => {
+    void runtime.runPromiseExit(Effect.flatMap(openCarrierSettings("voicemail"), (opened) =>
+      opened === "refused" ? Effect.flatMap(SystemSettings, (settings) => settings.open("MobileNetworks", "")) : Effect.void,
+    ));
+  };
   return (
     <section aria-label="Phone details" className="flex flex-col gap-3 pb-2">
       {state.info.status === "Loading" && <div className="flex justify-center py-4"><Spinner label="Reading phone details" /></div>}
@@ -65,6 +70,11 @@ export function Details({ runtime }: DetailsProps) {
             {imeiElsewhere(state) && <SettingsFactRow title="IMEI" reading={{ word: "reported", value: "In Android settings" }} />}
           </ListGroup>
           <ListGroup>
+            <ListRow
+              title={state.voicemail === "VoicemailNotSetUp" ? "Set up voicemail" : "Voicemail settings"}
+              trailing={<ExternalLink role="img" aria-label="Opens in Android settings" className="size-4" />}
+              onClick={openVoicemailSettings}
+            />
             <ListRow
               title="Mobile network"
               trailing={<ExternalLink role="img" aria-label="Opens in Android settings" className="size-4" />}
