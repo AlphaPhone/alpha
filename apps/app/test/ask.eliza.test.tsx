@@ -215,7 +215,7 @@ it('Switch my AI voice from typed and spoken Ask Alpha (spec/app/assistant/index
   await onScreen(() => expect([...document.querySelectorAll('[role="log"] article[aria-label="Alpha"]')].at(-1)?.textContent).toMatch(/local/i));
   expect(posted).toBe(1);
 
-  await until(alpha, chat, Voice, (state) => state.warmed);
+  await until(alpha, chat, Voice, (state) => state.route.account === "SignedOut" && state.warmed);
   await drawn(async () => {
     await chat.runPromise(Effect.flatMap(Voice, (voice) => voice.send({ type: "permissionChanged", grant: "Granted" })));
     await chat.runPromise(Effect.flatMap(Voice, (voice) => voice.send({ type: "startTalking", now: untimed })));
