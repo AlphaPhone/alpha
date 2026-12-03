@@ -46,7 +46,7 @@ export function Approval({ runtime, run, owner, approvals }: ApprovalProps) {
     : undefined;
   const pill = cn(focusRing, "min-h-11 rounded-full px-4.5");
   return (
-    <section aria-label="Workflow approval" className="mt-5.5 flex flex-col gap-3 rounded-panel bg-secondary px-5 py-4.5 text-base leading-transcript">
+    <section aria-label="Workflow approval" data-screen-withheld="" className="mt-5.5 flex flex-col gap-3 rounded-panel bg-secondary px-5 py-4.5 text-base leading-transcript">
       <strong className="font-semibold">{approval.title}</strong>
       <p className="truncate">{approval.summary}</p>
       <p className="text-caption leading-transcript break-words text-muted-foreground">{[approval.operation, approval.target, approval.account].filter(Boolean).join(" · ")}</p>
@@ -95,7 +95,7 @@ export function WorkflowDeviceApproval({ runtime, run, owner }: ApprovalProps) {
     return { key: `${shown.number}:${line}:${count}`, line };
   });
   return (
-    <section aria-label="Review device action" className="mt-5.5 flex flex-col gap-3 rounded-panel bg-secondary px-5 py-4.5 text-base leading-transcript">
+    <section aria-label="Review device action" data-screen-withheld="" className="mt-5.5 flex flex-col gap-3 rounded-panel bg-secondary px-5 py-4.5 text-base leading-transcript">
       <strong className="font-semibold">{operations[shown.offer.operation.type]}</strong>
       <details className="text-sm leading-chat wrap-anywhere">
         <summary className={cn(focusRing, "min-h-11 cursor-pointer py-3 font-semibold")}>Details</summary>

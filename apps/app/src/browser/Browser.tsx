@@ -1,5 +1,6 @@
 // spec/app/browser/index.md, "Story: Open, pick and close tabs"; spec/app/browser/index.md, "Story: Let the agent open a page"; spec/app/browser/share.md, "Story: Share the page"; spec/app/browser/share.md, "Story: Open the page in another browser"; spec/app/browser/address.md, "Story: Go where I typed"; spec/app/browser/address.md, "Story: Watch a page load"; spec/app/browser/address.md, "Story: Browse privately"
 import { Button, BrowserAddressBar, type BrowserAddressChoice, BrowserAddressChoices, BrowserFindBar, BrowserBar, BrowserLibrary, type BrowserMenuItem, BrowserMenu, BrowserNewTab, BrowserReview, BrowserTabs, ConfirmDialog, Mark, PrivateMark } from "@repo/ui";
+import { sensitiveReadingUrl } from "@elizaos/os-bridges";
 import { ChevronLeft, Clock, ExternalLink, Link, Lock, Plus, RotateCw, Share2, Star } from "lucide-react";
 import { Effect, Option } from "effect";
 import { useCallback, useState, useSyncExternalStore } from "react";
@@ -19,14 +20,14 @@ import { useMachine as useShare } from "../../gen/app__browser__share.react.ts";
 import { useMachine as useShell } from "../../gen/app__shell.react.ts";
 import type { Shell as ShellState } from "../../gen/app__shell.ts";
 import type { Machine as Shell } from "../../gen/app__shell.effect.vibe";
-import { SafariExtension, TabHost } from "../platform/index.vibe";
+import { type BrowserDownloadsHandoff, SafariExtension, TabHost } from "../platform/index.vibe";
 import type { Alpha, Resident } from "../runtime/ui.tsx";
 import { Time } from "../runtime/index.vibe";
 import { AppBack } from "../shell/ui.tsx";
 import { desktopPreview } from "../shell/index.vibe";
 import type { ManagedRuntime } from "effect";
 import { Reviewing, approve, decline } from "./agent.vibe";
-import { Pages, type PageRuntime, addressOf, overPageChrome, idOf, inputOf, openPasswords, placed } from "./browser.vibe";
+import { Pages, type PageRuntime, addressOf, overPageChrome, idOf, inputOf, openDownloads, openPasswords, placed } from "./browser.vibe";
 import { LibraryRows, cancelHistory, editHistory, markPage, setMark } from "./library.vibe";
 import { askAboutPage, PageReading, SENSITIVE_READING_MESSAGE } from "./reading.vibe";
 import { SharePages, cancelExternal, confirmExternal, offerShare } from "./share.vibe";
@@ -37,7 +38,7 @@ import { SafariCopilotPanel } from "./SafariCopilotPanel.tsx";
 
 export interface BrowserProps {
   /** Provides the Browser's tabs and each tab's page, `browser` of browser.vibe, over the resident machines and the phone's tab host. */
-  runtime: ManagedRuntime.ManagedRuntime<Machine | Pages | LibraryMachine | LibraryRows | ReaderMachine | PageReading | ShareMachine | SharePages | Reviewing | SiteMachine | SiteRows | SafariCopilotMachine | SafariCopilotShelf | TabHost | Shell | Resident, unknown>;
+  runtime: ManagedRuntime.ManagedRuntime<Machine | Pages | LibraryMachine | LibraryRows | ReaderMachine | PageReading | ShareMachine | SharePages | Reviewing | SiteMachine | SiteRows | SafariCopilotMachine | SafariCopilotShelf | TabHost | BrowserDownloadsHandoff | Shell | Resident, unknown>;
   alpha: Alpha;
 }
 
@@ -243,8 +244,9 @@ function Tab({ runtime, alpha, tabs, page }: BrowserProps & { tabs: State; page:
   const safariCopilotAvailable = runtime.runSync(SafariExtension).present;
   const privateNotice = tabHost.web === undefined ? undefined : "Not saved in history";
   const fullOverlay = tabs.layer === "Library" || tabs.layer === "Switcher";
+  const screenWithheld = privateTab || (shownAddress !== undefined && sensitiveReadingUrl(shownAddress));
   return (
-    <div className="flex min-h-0 flex-1 flex-col pt-[var(--alpha-safe-top)] in-data-[alpha-launcher]:pt-[max(0px,calc(var(--alpha-safe-top)-2.75rem))]">
+    <div data-screen-withheld-view={screenWithheld ? "" : undefined} className="flex min-h-0 flex-1 flex-col pt-[var(--alpha-safe-top)] in-data-[alpha-launcher]:pt-[max(0px,calc(var(--alpha-safe-top)-2.75rem))]">
     <div className="relative flex min-h-0 flex-1 flex-col">
       <div inert={fullOverlay} aria-hidden={fullOverlay || undefined} className="shrink-0">
         {editing
@@ -267,7 +269,7 @@ function Tab({ runtime, alpha, tabs, page }: BrowserProps & { tabs: State; page:
         {state.phase === "Loading" && <div role="progressbar" aria-label="Loading website" className="h-0.75 shrink-0 overflow-hidden bg-secondary"><div className="h-full w-[35%] bg-alpha motion-safe:animate-page-loading motion-reduce:w-full" /></div>}
         {offerElsewhere && (
           <div className="flex shrink-0 justify-center px-4 py-2">
-            <Button variant="outline" onClick={() => void share.send(elsewhere)}>Open in browser<ExternalLink aria-hidden className="size-4" /></Button>
+            <Button variant="outline" consequence="outward" onClick={() => void share.send(elsewhere)}>Open in browser<ExternalLink aria-hidden className="size-4" /></Button>
           </div>
         )}
       </div>
@@ -401,7 +403,7 @@ function Library({ runtime, onBack, onOpen, onResetData }: Pick<BrowserProps, "r
   return <>
     <BrowserLibrary bookmarks={bookmarks} history={history.map(({ url, title }) => ({ url, title: title ?? titles.get(url) }))}
       loading={state === undefined || state.read.status === "Loading" || state.read.status === "Idle"}
-      failed={state?.read.status === "Failed"} onBack={onBack} onOpen={onOpen}
+      failed={state?.read.status === "Failed"} onBack={onBack} onOpen={onOpen} onDownloads={() => void runtime.runPromise(openDownloads)}
       onRemoveBookmark={can({ type: "unmark" }) ? (entry) => void runtime.runPromise(setMark(entry, false)) : undefined}
       onRemoveHistory={can({ type: "removeVisit" }) || reviewing ? ({ url }) => {
         if (!can({ type: "removeVisit" })) return;

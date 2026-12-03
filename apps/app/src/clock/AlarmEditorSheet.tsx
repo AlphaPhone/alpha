@@ -48,6 +48,8 @@ interface AlarmEditorFormProps {
   readonly onClose: () => void;
 }
 
+const presetChip = "text-xs [&_button]:px-2.5";
+
 function AlarmEditorForm({ runtime, existing, existingMeta, hour24, onClose }: AlarmEditorFormProps) {
   const alarms = useTimed(runtime, useAlarms);
   const view = useClockView(runtime);
@@ -134,9 +136,9 @@ function AlarmEditorForm({ runtime, existing, existingMeta, hour24, onClose }: A
           </>
         }
       >
-        <div className="flex flex-col gap-4 py-2">
-          <div className="flex items-center justify-center gap-4 rounded-tile bg-secondary p-4">
-            <div className="flex flex-col items-center gap-1">
+        <div className="flex flex-col gap-3 py-1">
+          <div className="flex items-center justify-center gap-4 rounded-tile bg-secondary px-4 py-2.5">
+            <div className="flex flex-col items-center gap-0.5">
               <Button variant="ghost" size="icon" aria-label="Increase hour" onClick={() => adjustHour(1)}>
                 <Plus aria-hidden className="size-4.5" />
               </Button>
@@ -148,7 +150,7 @@ function AlarmEditorForm({ runtime, existing, existingMeta, hour24, onClose }: A
               </Button>
             </div>
             <span className="text-3xl font-light text-muted-foreground">:</span>
-            <div className="flex flex-col items-center gap-1">
+            <div className="flex flex-col items-center gap-0.5">
               <Button variant="ghost" size="icon" aria-label="Increase minute" onClick={() => adjustMinute(1)}>
                 <Plus aria-hidden className="size-4.5" />
               </Button>
@@ -180,10 +182,10 @@ function AlarmEditorForm({ runtime, existing, existingMeta, hour24, onClose }: A
               ))}
             </div>
             <div className="flex flex-wrap gap-1.5">
-              <Chip pressed={daysMask === DAYS_MASK_WEEKDAYS} onPressedChange={() => setDaysMask(DAYS_MASK_WEEKDAYS)}>Weekdays</Chip>
-              <Chip pressed={daysMask === DAYS_MASK_WEEKENDS} onPressedChange={() => setDaysMask(DAYS_MASK_WEEKENDS)}>Weekends</Chip>
-              <Chip pressed={daysMask === DAYS_MASK_EVERY_DAY} onPressedChange={() => setDaysMask(DAYS_MASK_EVERY_DAY)}>Every day</Chip>
-              <Chip pressed={daysMask === 0} onPressedChange={() => setDaysMask(0)}>One-time</Chip>
+              <Chip className={presetChip} pressed={daysMask === DAYS_MASK_WEEKDAYS} onPressedChange={() => setDaysMask(DAYS_MASK_WEEKDAYS)}>Weekdays</Chip>
+              <Chip className={presetChip} pressed={daysMask === DAYS_MASK_WEEKENDS} onPressedChange={() => setDaysMask(DAYS_MASK_WEEKENDS)}>Weekends</Chip>
+              <Chip className={presetChip} pressed={daysMask === DAYS_MASK_EVERY_DAY} onPressedChange={() => setDaysMask(DAYS_MASK_EVERY_DAY)}>Every day</Chip>
+              <Chip className={presetChip} pressed={daysMask === 0} onPressedChange={() => setDaysMask(0)}>One-time</Chip>
             </div>
           </div>
 
@@ -198,7 +200,7 @@ function AlarmEditorForm({ runtime, existing, existingMeta, hour24, onClose }: A
             onChange={(event) => setLabel(event.target.value)}
           />
 
-          <div className="flex flex-col gap-3 rounded-tile bg-secondary p-3.5">
+          <div className="flex flex-col gap-2.5 rounded-tile bg-secondary p-3">
             <div className="flex items-center gap-2">
               <Label htmlFor="alarm-sound-select" className="w-18 shrink-0">Sound</Label>
               <Select value={sound} onValueChange={(next) => { if (isAlarmSound(next)) setSound(next); }}>

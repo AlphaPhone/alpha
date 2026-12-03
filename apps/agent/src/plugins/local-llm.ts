@@ -179,11 +179,15 @@ const QWEN_FUNCTION_BLOCK = /^<function=([^>\s]+)>([\s\S]*?)<\/function>$/;
 const QWEN_PARAMETER = /<parameter=([^>\s]+)>([\s\S]*?)<\/parameter>/g;
 const GEMMA_QUOTED = /<\|"\|>([\s\S]*?)<\|"\|>/g;
 const UNQUOTED_KEY = /([{,]\s*)([A-Za-z_][A-Za-z0-9_-]*)\s*:/g;
+const IMAGE_DATA_URL = /^data:image\/[a-z0-9.+-]+;base64,([A-Za-z0-9+/=\s]+)$/i;
+const IMAGE_TITLE = /^\s*(?:\*\*)?Title(?:\*\*)?:[ \t]*([^\r\n]+)/i;
+const VISION_DEFAULT_PROMPT = "Describe this image concisely.";
 
 interface LocalModelParams {
   readonly system?: string;
   readonly prompt?: string;
   readonly messages?: readonly Record<string, unknown>[];
+  readonly attachments?: readonly Record<string, unknown>[];
   readonly tools?: readonly {
     readonly name: string;
     readonly description?: string;
@@ -337,11 +341,61 @@ export function parseLocalModelOutput(
   };
 }
 
-function wireMessagesOf(params: LocalModelParams): readonly Record<string, unknown>[] {
+function imageBase64Of(source: unknown): string | undefined {
+  if (source instanceof Uint8Array) return source.byteLength > 0 ? Buffer.from(source).toString("base64") : undefined;
+  if (typeof source !== "string") return undefined;
+  const match = IMAGE_DATA_URL.exec(source.trim());
+  if (match === null) return undefined;
+  const base64 = (match[1] ?? "").replace(/\s+/g, "");
+  return base64.length > 0 ? base64 : undefined;
+}
+
+function partImageBase64(part: Record<string, unknown>): string | undefined {
+  if (part.type === "image") return imageBase64Of(part.image);
+  if (part.type === "image_url") return imageBase64Of(asRecord(part.image_url).url);
+  if (part.type === "file" && readString(part, "mediaType")?.toLowerCase().startsWith("image/") === true) {
+    return imageBase64Of(part.data);
+  }
+  return undefined;
+}
+
+function visionPromptFromText(text: string): string {
+  const trimmed = text.trim();
+  if (trimmed === "" || trimmed.startsWith("[host note")) return VISION_DEFAULT_PROMPT;
+  const visible = trimmed.split("\n\n[host note")[0]?.trim() ?? "";
+  return visible !== "" ? visible.slice(0, 240) : VISION_DEFAULT_PROMPT;
+}
+
+async function wireMessagesOf(
+  params: LocalModelParams,
+  describeImage?: (imageBase64: string, prompt: string) => Promise<string>,
+): Promise<readonly Record<string, unknown>[]> {
   const out: Record<string, unknown>[] = [];
   if (typeof params.system === "string" && params.system.trim() !== "") {
     out.push({ role: "system", content: params.system });
   }
+  const renderParts = async (parts: readonly unknown[]): Promise<string> => {
+    const textPieces: string[] = [];
+    for (const part of parts) {
+      const p = asRecord(part);
+      if (p.type === "text" && typeof p.text === "string") textPieces.push(p.text);
+    }
+    const prompt = visionPromptFromText(textPieces.join(" "));
+    const rendered: string[] = [];
+    for (const part of parts) {
+      const p = asRecord(part);
+      if (p.type === "text" && typeof p.text === "string") {
+        rendered.push(p.text);
+        continue;
+      }
+      if (describeImage === undefined) continue;
+      const imageBase64 = partImageBase64(p);
+      if (imageBase64 === undefined) continue;
+      const note = await describeImage(imageBase64, prompt);
+      if (note !== "") rendered.push(rendered.length > 0 ? `\n${note}` : note);
+    }
+    return rendered.join("");
+  };
   const messageList = params.messages;
   if (messageList !== undefined && messageList.length > 0) {
     for (const rawMsg of messageList) {
@@ -351,12 +405,7 @@ function wireMessagesOf(params: LocalModelParams): readonly Record<string, unkno
       const content = typeof rawContent === "string"
         ? rawContent
         : Array.isArray(rawContent)
-          ? rawContent
-              .map((part: unknown) => {
-                const p = asRecord(part);
-                return p.type === "text" && typeof p.text === "string" ? p.text : "";
-              })
-              .join("")
+          ? await renderParts(rawContent)
           : "";
       const rawCalls: readonly unknown[] = Array.isArray(msg.toolCalls) ? (msg.toolCalls as readonly unknown[]) : [];
       const calls = rawCalls.map((call) => {
@@ -381,8 +430,15 @@ function wireMessagesOf(params: LocalModelParams): readonly Record<string, unkno
     }
     return out;
   }
-  if (typeof params.prompt === "string" && params.prompt !== "") {
-    out.push({ role: "user", content: params.prompt });
+  const promptText = typeof params.prompt === "string" ? params.prompt : "";
+  const attachments = params.attachments ?? [];
+  if (promptText !== "" || attachments.length > 0) {
+    const parts: unknown[] = [
+      ...(promptText === "" ? [] : [{ type: "text", text: promptText }]),
+      ...attachments.map((file) => ({ type: "file", ...file })),
+    ];
+    const content = await renderParts(parts);
+    if (content !== "") out.push({ role: "user", content });
   }
   return out;
 }
@@ -700,13 +756,25 @@ export class AlphaLocalLlmController {
     return { ok: true, deletedModelId: entry.id, activeModelId: this.currentModelId };
   }
 
-  /** Executes one local chat completion over UDS or loopback HTTP, honoring streaming and tool calling. */
+  /** Executes one local chat completion over UDS or loopback HTTP, honoring streaming, mmproj vision, and tool calling. */
   async generate(rawParams: unknown): Promise<string | LocalGenerateResult> {
     if (this.currentMode !== "local") {
       throw new Error("Local LLM mode is inactive");
     }
     const params = asRecord(rawParams) as LocalModelParams;
-    const messages = wireMessagesOf(params);
+    const describeForTurn = this.socketPath === undefined
+      ? undefined
+      : async (imageBase64: string, prompt: string): Promise<string> => {
+          try {
+            const description = await this.describeImageOverUds(imageBase64, prompt, params.signal);
+            return `[Attached image: ${description}]`;
+          } catch (err) {
+            if (params.signal?.aborted) throw err;
+            const reason = err instanceof Error && err.message.trim() !== "" ? err.message.trim() : "Local vision unavailable";
+            return `[Attached image could not be inspected on-device: ${reason}]`;
+          }
+        };
+    const messages = await wireMessagesOf(params, describeForTurn);
     const tools = wireToolsOf(params);
     const allowedToolNames = new Set((params.tools ?? []).map((tool) => tool.name));
     const wantsResult = (params.tools?.length ?? 0) > 0
@@ -1038,40 +1106,79 @@ export class AlphaLocalLlmController {
     });
   }
 
-  private udsExchange(frame: Record<string, unknown>): Promise<Record<string, unknown>> {
+  /** Describes one base64 image via the on-device mmproj UDS op for {@code ModelType.IMAGE_DESCRIPTION}. */
+  async describeImage(rawParams: unknown): Promise<{ readonly title: string; readonly description: string }> {
+    if (this.currentMode !== "local") {
+      throw new Error("Local LLM mode is inactive");
+    }
+    const input = typeof rawParams === "string" ? { imageUrl: rawParams } : asRecord(rawParams);
+    const imageBase64 = imageBase64Of(input.imageUrl);
+    if (imageBase64 === undefined) {
+      throw new Error("Local vision requires a base64 image data URL");
+    }
+    const prompt = readString(input, "prompt") ?? VISION_DEFAULT_PROMPT;
+    const signal = input.signal instanceof AbortSignal ? input.signal : undefined;
+    const description = await this.describeImageOverUds(imageBase64, prompt, signal);
+    const titleMatch = IMAGE_TITLE.exec(description);
+    const title = titleMatch?.[1]?.replace(/\*\*/g, "").trim() || "Image Analysis";
+    return { title, description };
+  }
+
+  private async describeImageOverUds(imageBase64: string, prompt: string, signal?: AbortSignal): Promise<string> {
+    const reply = await this.udsExchange({
+      id: randomUUID(),
+      op: "describe_image",
+      modelId: this.currentModelId,
+      imageBase64,
+      prompt,
+    }, signal);
+    if (reply.ok !== true) {
+      throw new Error(readString(reply, "error") ?? "Local vision failed");
+    }
+    const text = readString(reply, "text");
+    if (text === undefined) throw new Error("Local vision returned empty description");
+    return text;
+  }
+
+  private udsExchange(frame: Record<string, unknown>, signal?: AbortSignal): Promise<Record<string, unknown>> {
     const socket = this.socketPath;
     if (socket === undefined) return Promise.reject(new Error("No local LLM socket"));
+    if (signal?.aborted) return Promise.reject(new Error("The local model call was aborted"));
     return new Promise((resolve, reject) => {
       const conn = net.createConnection(socket);
       let buf = "";
       let done = false;
+      const onAbort = () => {
+        if (done) return;
+        done = true;
+        conn.destroy();
+        reject(new Error("The local model call was aborted"));
+      };
+      const settle = (fn: () => void) => {
+        if (done) return;
+        done = true;
+        signal?.removeEventListener("abort", onAbort);
+        fn();
+      };
+      signal?.addEventListener("abort", onAbort, { once: true });
       conn.setEncoding("utf8");
       conn.on("connect", () => conn.write(`${JSON.stringify(frame)}\n`));
       conn.on("data", (chunk: string) => {
         buf += chunk;
         const idx = buf.indexOf("\n");
         if (idx >= 0 && !done) {
-          done = true;
-          conn.end();
-          try {
-            resolve(asRecord(JSON.parse(buf.slice(0, idx)) as unknown));
-          } catch (err) {
-            reject(err instanceof Error ? err : new Error(String(err)));
-          }
+          settle(() => {
+            conn.end();
+            try {
+              resolve(asRecord(JSON.parse(buf.slice(0, idx)) as unknown));
+            } catch (err) {
+              reject(err instanceof Error ? err : new Error(String(err)));
+            }
+          });
         }
       });
-      conn.on("error", (err) => {
-        if (!done) {
-          done = true;
-          reject(err);
-        }
-      });
-      conn.on("close", () => {
-        if (!done) {
-          done = true;
-          reject(new Error("Local LLM socket closed before answering"));
-        }
-      });
+      conn.on("error", (err) => settle(() => reject(err)));
+      conn.on("close", () => settle(() => reject(new Error("Local LLM socket closed before answering"))));
     });
   }
 
@@ -1112,8 +1219,8 @@ export class AlphaLocalLlmController {
 /**
  * Binds {@code ELIZA_BRAIN_PROVIDER} so Cloud and on-device Gemma 4 hot-switch cleanly per turn with
  * zero agent restart, pinned to the phone in local mode even without a local transport, and registers
- * local {@code TEXT_SMALL} and {@code TEXT_LARGE} handlers at low priority ({@code -10}) whenever one
- * is configured; true when they were registered.
+ * local {@code TEXT_SMALL}, {@code TEXT_LARGE}, and {@code IMAGE_DESCRIPTION} handlers at low priority
+ * ({@code -10}) whenever one is configured; true when they were registered.
  */
 export function registerLocalLlmModels(runtime: unknown, controller: AlphaLocalLlmController): boolean {
   controller.bindRuntime(runtime);
@@ -1123,6 +1230,7 @@ export function registerLocalLlmModels(runtime: unknown, controller: AlphaLocalL
   const metadata = { local: true, streamable: true, displayModel: controller.activeModelId() };
   target.registerModel("TEXT_SMALL", handler, localTextProvider, -10, metadata);
   target.registerModel("TEXT_LARGE", handler, localTextProvider, -10, metadata);
+  target.registerModel("IMAGE_DESCRIPTION", (_agent: unknown, params: unknown) => controller.describeImage(params), localTextProvider, -10, metadata);
   return true;
 }
 

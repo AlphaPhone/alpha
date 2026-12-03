@@ -47,7 +47,7 @@ export function InboxThreadNav({ place, count, threadRows, onOlder, onNewer }: I
             <strong className="min-w-0 truncate text-sm">{sender || "Unknown sender"}</strong>
             <small className="shrink-0 text-xs whitespace-nowrap text-muted-foreground">{date}</small>
           </span>
-          <span className="w-full truncate text-sm text-muted-foreground">{snippet}</span>
+          <span data-screen-withheld="" className="w-full truncate text-sm text-muted-foreground">{snippet}</span>
         </button>
       ))}
       {onNewer ? <button type="button" aria-label="More messages" onClick={onNewer} className={page}><ChevronDown aria-hidden />More</button> : null}

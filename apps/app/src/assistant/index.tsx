@@ -1,6 +1,6 @@
 // spec/app/voice/index.md, "Story: Hold a spoken conversation"; spec/app/assistant/dock.md, "While voice owns Ask Alpha nothing drags it, a drag under way is let go, and it is dragged again once voice ends"
 import { Effect, type Layer } from "effect";
-import { memo, useCallback, useMemo } from "react";
+import { memo, useCallback, useMemo, useRef } from "react";
 import { Machine as Dock } from "../../gen/app__assistant__dock.effect.vibe";
 import { useMachine as useComposer } from "../../gen/app__assistant__composer.react.ts";
 import { enabled as composerAllows } from "../../gen/app__assistant__composer.ts";
@@ -25,7 +25,7 @@ import { VoiceInterim } from "../voice/VoiceInterim.tsx";
 import { interimLiveness } from "../voice/voice.vibe";
 import { DictationControls } from "../voice/DictationControls.tsx";
 import type { DictationKeyboard } from "../voice/useTalkKeyboard.ts";
-import { Assistant } from "./Assistant.tsx";
+import { Assistant, type AssistantProps } from "./Assistant.tsx";
 import type { MessageActions } from "./history.tsx";
 import { assistantBack, assisting, spokenScreen } from "./assistant.vibe";
 import { copyMessage, emailDestination, emailMessage } from "./message-actions.vibe";
@@ -53,6 +53,7 @@ const speakerSeen = (speaker: ReturnType<typeof useSpeaker>["state"]) => speaker
 };
 /** Ask Alpha drawn again only when what it is handed changes, never for a change in Inbox, the phone or the speaker it does not show. */
 const ShownAssistant = memo(Assistant);
+const summarizeSelectedEmail = /^(?:(?:can you|please) )?summari[sz]e this e-?mail[?.]?$/iu;
 
 const screens = together(
   assisting, voiceArea, voiceReported("assistant"), aloud, talkFromComms, commsVoicePanel, spokenScreen, spokenReviewNotice, overlayEvents, interimLiveness, openingHandedDrafts,
@@ -86,6 +87,17 @@ function LiveAssistant({ runtime, alpha }: Shown<Layer.Success<typeof screens> |
   const [account, draft, session] = [destination?.account, destination?.draft, destination?.session];
   const readingMessage = speaker?.text === "Message" && speaker.reading ? speaker.item : undefined;
   const readingTicket = speaker?.ticket;
+  const openingMailReviewRef = useRef(false);
+  const reviewSelectedEmail = useCallback<NonNullable<AssistantProps["reviewSelectedEmail"]>>(({ route, text }) => {
+    if (!summarizeSelectedEmail.test(text.trim())) return false;
+    if (openingMailReviewRef.current) return true;
+    openingMailReviewRef.current = true;
+    void runtime.runPromiseExit(Effect.tryPromise(async (signal) => {
+      const [{ default: inbox }, { offerSelectedMailSummary }] = await Promise.all([import("../inbox/index.tsx"), import("../inbox/message.vibe")]);
+      if (!signal.aborted) await inbox.runtime(alpha).runPromise(offerSelectedMailSummary(route), { signal });
+    })).finally(() => { openingMailReviewRef.current = false; });
+    return true;
+  }, [alpha, runtime]);
   const openLink = useMemo(() => registered("AlphaBrowser") ? (href: string) => void runtime.runPromiseExit(Effect.tryPromise(async (signal) => {
     const [{ default: browser }, { openMessageLink }] = await Promise.all([import("../browser/index.tsx"), import("../browser/browser.vibe")]);
     if (signal.aborted) return false;
@@ -124,6 +136,7 @@ function LiveAssistant({ runtime, alpha }: Shown<Layer.Success<typeof screens> |
     onBack={onBack}
     messageActions={messageActions}
     calendarReview={calendarReview}
+    reviewSelectedEmail={reviewSelectedEmail}
     speech={speech}
   />;
 }

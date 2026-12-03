@@ -44,6 +44,8 @@ export interface MapsScene {
   here: { latitude: number; longitude: number; accuracy: number } | undefined;
   /** Where the network says the phone is when GPS is absent. */
   network?: { latitude: number; longitude: number; accuracy: number };
+  /** When set, a network location read waits for this answer. */
+  networkAnswer?: Promise<void>;
   /** Whether Android currently grants Alpha location permission. */
   allowed: "granted" | "denied" | "prompt";
   /** When set, Android's location prompt stays open until it settles. */
@@ -60,6 +62,8 @@ export interface MapsScene {
   tilesLimited: number | undefined;
   /** Tiles answer 402 insufficient_credits while true. */
   tilesInsufficientCredits?: boolean;
+  /** The max-age, in seconds, Cloud's tile answers name, as Google's do; none while 0. */
+  tileMaxAge: number;
   /** The tiles the page fetched, as `z/x/y`. */
   readonly tiles: string[];
 }
@@ -91,6 +95,7 @@ export function mapsScene(): MapsScene {
     watches: new Set(),
     guidance: { session: undefined, title: "", text: "", arrivals: [], opened: false },
     tilesLimited: undefined,
+    tileMaxAge: 60,
     tiles: [],
   };
 }
@@ -167,7 +172,8 @@ export function mapsRoutes(scene: MapsScene, now: () => number): Route[] {
         scene.tilesLimited = undefined;
         return rateLimited(wait);
       }
-      return new Response(new Uint8Array([137, 80, 78, 71]), { headers: { "content-type": "image/png" } });
+      const cacheControl = scene.tileMaxAge > 0 ? `private, max-age=${scene.tileMaxAge}` : "no-store";
+      return new Response(new Uint8Array([137, 80, 78, 71]), { headers: { "content-type": "image/png", "cache-control": cacheControl } });
     },
     (request, url) => {
       if (request.method !== "POST" || url.pathname !== "/api/v1/maps/tiles/viewport") return;
@@ -192,9 +198,12 @@ export function elizaLocation(scene: MapsScene, now: () => number): Faked {
         if (scene.allowed === "prompt") scene.allowed = "granted";
         return { location: scene.allowed, accuracy: scene.precision };
       },
-      getCurrentPosition: (options) => {
-        const found = options?.accuracy === "low" ? scene.network : scene.here;
-        return found && scene.allowed === "granted" ? Promise.resolve({ coords: { ...found, timestamp: now() }, cached: false }) : Promise.reject(rejection("TIMEOUT"));
+      getCurrentPosition: async (options) => {
+        const rough = options?.accuracy === "low";
+        if (rough && scene.networkAnswer !== undefined) await scene.networkAnswer;
+        const found = rough ? scene.network : scene.here;
+        if (!found || scene.allowed !== "granted") throw rejection("TIMEOUT");
+        return { coords: { ...found, timestamp: now() }, cached: false };
       },
       watchPosition: () => {
         if (scene.allowed !== "granted") return Promise.reject(rejection("PERMISSION_DENIED"));

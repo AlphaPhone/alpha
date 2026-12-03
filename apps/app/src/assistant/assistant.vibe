@@ -32,7 +32,8 @@ import * as Voice from "../../gen/app__voice.effect.vibe"
 import { Machine as Speaker } from "../../gen/app__voice__output.effect.vibe"
 import { Machine as Shell, type Shell as Placed, type View, askAlphaDrawn, barApp, canAgentGoHome, canAgentShowInside, canAgentShowView, canReturnCommsView, showing } from "../../gen/app__shell.effect.vibe"
 import { Machine as Canvas } from "../../gen/app__shell__keyboard.effect.vibe"
-import { Machine as Layers } from "../../gen/app__shell__layers.effect.vibe"
+import { Machine as Layers, listed as layerListed } from "../../gen/app__shell__layers.effect.vibe"
+import { accountLayerId, accountSectionNow, accountSections, accountTabOf } from "./account-context.ts"
 import { asked as calendarAsks, directCalendarChanged, type Ran } from "../calendar/asked.ts"
 import { CalendarReviews } from "../calendar/reviews.vibe"
 import { syncClockNow } from "../clock/sync.vibe"
@@ -63,15 +64,17 @@ import { type Job, answer, applying, asides, contained, fieldsOf, filledStore, f
 import { Time } from "../runtime/index.vibe"
 import { type SpokenChatContext, type SpokenChatLease, type TalkTurnGuard, VoiceWords, noteTalkTurn } from "../voice/voice.vibe"
 import { FileContext, documentObservation } from "./file-context.vibe"
-import { screenShown } from "./screen-control.vibe"
-import { MapsContext, relayingMaps } from "./maps-context.vibe"
+import { inboxDraftOnScreen, screenShown, type InboxScreenDraft } from "./screen-control.vibe"
+import { MapsContext, mapsDirectionsIn, openMapsDirections, relayingMaps } from "./maps-context.vibe"
 import { MediaReview, mediaReview, noted, ranDirect, standing } from "./media-review.vibe"
 import { agentWarmUp } from "./warm-up.vibe"
+import { type Locating, heldForTurn } from "./locating.vibe"
 import { type ContactAttachmentScope, contactFileSendCurrent, contactFileTargetCurrent } from "./contact-attachments.vibe"
 import { type Attached, type Board, type BrowserPageOffer, type CommsRequest, type DraftSeat, type HistoryBounds, type Line, type Mending, type PostedMessage, type StoredNotice, Talk, keepUpTo, talk } from "./talk.vibe"
 import { Views, carried, carriedAloud, delivery, handoffs, pageIn, preparedIn, resendWithoutMode } from "./views.vibe"
 import { attachmentAuthority, dropFiles, readFiles, rememberFiles, retireTranscript, sameBinding, stageFiles } from "./attachments.vibe"
-import { readMessage } from "./read-aloud.vibe"
+import { readMessage, readPage } from "./read-aloud.vibe"
+import { executeVoiceModeCommand, voiceModeCommand } from "../settings/voice-command.vibe"
 import { phoneStatus } from "../settings/status.vibe"
 import { withoutTurnTags } from "./words.ts"
 import { type DraftAddress, exchangePhoneDraft, readPhoneDraft } from "./draft-device.vibe"
@@ -342,7 +345,7 @@ function observed(
   location: LocationObservation | undefined,
   bridge: MessagingBridgeApi,
   prefs: Prefs.Preferences,
-  selected?: RendererNote | CalendarObject | MapsSelected | SmsSelection["observation"] | ReturnType<typeof documentObservation>,
+  selected?: RendererNote | CalendarObject | MapsSelected | SmsSelection["observation"] | ReturnType<typeof documentObservation> | { readonly kind: "settings"; readonly id: string },
   front?: PageInFront,
   email?: ReviewedEmail,
   useTranscript = false,
@@ -359,7 +362,7 @@ function observed(
   const section = Pages.selectionOf(context.section)
   const sensitive = context.sensitive || !shareAllowed
   const timeZone = Locator.zoneOf(context.zone, "", "", zone())
-  const selectedObject = sensitive ? undefined : front?.selection ?? (section === "" ? selected : { kind: "settings", id: section })
+  const selectedObject = sensitive ? undefined : front?.selection ?? (selected?.kind === "settings" ? selected : section === "" ? selected : { kind: "settings", id: section })
   const carriesEmail = Locator.sendsReviewedEmail(email !== undefined, email !== undefined, told)
   const carriesTranscript = Locator.sendsVoiceNoteTranscript(useTranscript, selectedObject?.kind === "canonical-note", sensitive, told)
   const carriesChatHeight = chatHeight !== undefined && Locator.sendsChatHeight(!sensitive, told)
@@ -381,22 +384,13 @@ function observed(
 }
 
 // spec/app/assistant/context.md, "A turn carries the location only while the owner allows it, from a screen that is not sensitive, to a peer that declares it, and only a GPS fix at most thirty minutes old or a network answer that still stands"; spec/app/assistant/context.md, "The day and the location go only to a peer that takes them, and a sensitive screen sends no optional field"; spec/app/settings/preferences.md, "Alpha shares the phone's location, the Browser page open, or Telegram or Slack screen context with a chat turn, and changes Gmail or Calendar, only when the phone read that the owner allowed it"
-/** What the locator holds for a turn, never waiting for a position: the owner's setting and Android's permission are told first, and a new read or network lookup starts behind the turn. */
-effect function whereabouts(sensitive: boolean, told: boolean): (LocationObservation | undefined)!!(Locator.Machine | Prefs.Machine | Location | Time | Talk) {
-  const locator = try Locator.Machine
+/** Where the phone is for a turn, as the locator holds it once the turn's own reads answered or the wait for them ended. */
+effect function whereabouts(sensitive: boolean, told: boolean): (LocationObservation | undefined)!!(Locating | Talk) {
   const { board } = try Talk
-  const prefs = try (try Prefs.Machine).get()
-  if (prefs.document.read.status !== "Loading") {
-    try contained(locator.send({ type: "toggle", on: Prefs.allows(prefs, "AgentLocation") }), "telling Location for Alpha")
-  }
-  if (!(try locator.get()).enabled) return undefined
-  const grant = try (try Location).permission()
-  try contained(locator.send({ type: "permit", granted: grant === "precise" || grant === "approximate" }), "telling Android's permission")
-  const state = try locator.get()
-  const now = try (try Time).now()
+  const held = try heldForTurn()
+  if (held === undefined) return undefined
+  const { state, now } = held
   const position = Locator.gpsCurrent(state, now) ? board.positionFor(state.gps.ticket) : Locator.networkCurrent(state, now) ? board.networkFor(state.network.ticket) : undefined
-  try contained(locator.send({ type: "read", now: untimed }), "reading the position")
-  if (!Locator.located(state, now)) try contained(locator.send({ type: "lookUp", now: untimed, warm: false }), "looking the position up")
   if (position === undefined || !Locator.sendsLocation(state, now, !sensitive, told)) return undefined
   const accuracy = position.accuracy >= 0 && position.accuracy <= 1_000_000 ? { accuracyMeters: position.accuracy } : {}
   return { latitude: position.lat / 1e6, longitude: position.lng / 1e6, ...accuracy, capturedAt: Math.trunc(position.taken) }
@@ -478,7 +472,7 @@ function attachedFrontOf(attachedPage: BrowserPageOffer | undefined, now: number
   return { selection: { kind: "browser-tab", id: tabId, revision: rev }, page: decoded.value }
 }
 
-type ScreenContext = Locator.Machine | Prefs.Machine | MessagingBridge | Location | Time | Talk | NotesSelection | NoteStore | SmsSelectionContext | Telephony | TabHost | SafariExtension | Shell | Dock.Machine | OverlayScreen
+type ScreenContext = Locator.Machine | Prefs.Machine | MessagingBridge | Location | Time | Talk | NotesSelection | NoteStore | SmsSelectionContext | Telephony | TabHost | SafariExtension | Shell | Layers | Dock.Machine | OverlayScreen
 
 interface ScreenTold {
   readonly metadata: (TurnContext & { readonly clientDevice?: { readonly calendarAgendaSource: AgendaSource }; readonly notesFolders?: readonly NoteFolder[]; readonly phoneStatus?: PhoneStatus }) | undefined
@@ -493,6 +487,7 @@ effect function screenTold(told: boolean, context: Conversation.Context, transcr
   const bridge = try MessagingBridge
   const prefState = try (try Prefs.Machine).get()
   const shellState = try (try Shell).get()
+  const layerState = try (try Layers).get()
   const dockState = try (try Dock.Machine).get()
   const overlayContext = currentSurface().mode === "overlay" ? (try OverlayScreen).snapshot() : undefined
   const chatHeight = wireChatHeight[Locator.chatHeightOf(
@@ -502,6 +497,11 @@ effect function screenTold(told: boolean, context: Conversation.Context, transcr
   )]
   const view = viewOf(context.showing)
   const seeSelection = told && !context.sensitive
+  // spec/app/assistant/context.md, "An open Account panel reports its fixed section and tab name, and never while signing in"
+  const accountOpen = (view === "settings" || view === "inbox") && layerListed(layerState, accountLayerId)
+  const account = accountOpen ? accountSectionNow() : undefined
+  const accountId = Locator.accountSelection(accountOpen, account?.signingIn === true, accountTabOf(account?.tab))
+  const accountSelected = seeSelection && accountId !== "" ? { kind: "settings" as const, id: accountId } : undefined
   const seen = seeSelection && view === "notes" ?
     (transcript === undefined ? try notesSelection() : (try transcriptCurrent(transcript)) ? transcript.record : undefined) : undefined
   const remoteNote = seeSelection && view === "notes" ? remoteNoteOf(overlayContext) : undefined
@@ -518,7 +518,7 @@ effect function screenTold(told: boolean, context: Conversation.Context, transcr
     : undefined
   const explicitFront = seeSelection ? attachedFrontOf(attachedPage, now) : undefined
   const front = explicitFront ?? localFront ?? safariFront ?? (seeSelection ? remoteFrontOf(overlayContext, context.revision, Prefs.allows(prefState, "BrowserPage"), now) : undefined)
-  const turnContext = observed(told, context, location, bridge, prefState, note ?? selection?.observation ?? event ?? (file === undefined ? place : documentObservation(file)), front, email, transcript !== undefined, chatHeight)
+  const turnContext = observed(told, context, location, bridge, prefState, accountSelected ?? note ?? selection?.observation ?? event ?? (file === undefined ? place : documentObservation(file)), front, email, transcript !== undefined, chatHeight)
   const agenda = turnContext?.observation?.calendarDay === undefined || view !== "calendar" ? undefined : subjectNow().agenda
   const folders = seeSelection && turnContext !== undefined ? try notesFolders() : undefined
   const foldered = turnContext === undefined ? undefined : {
@@ -560,10 +560,11 @@ function boardChanges(board: Board): Stream.Stream<void> {
 }
 
 // spec/app/voice/index.md, "Talk keeps what it sends in the selected Ask Alpha conversation"
-effect function spokenChat(session: number, turn: number, current: boolean!!): (SpokenChatLease | undefined)!!(Agent | Chats.Machine | Composer.Machine | Conversation.Machine | Talk | KeyValueStore.KeyValueStore | Time) {
+effect function spokenChat(session: number, turn: number, current: boolean!!): (SpokenChatLease | undefined)!!(Agent | Chats.Machine | Composer.Machine | Conversation.Machine | Talk | KeyValueStore.KeyValueStore | Time | Device | VoiceBridge | VoiceWords | Voice.Machine | Speaker) {
   const { board } = try Talk
   const agent = try Agent
   const apps = try Effect.context<Agent | KeyValueStore.KeyValueStore | Time>()
+  const audio = try Effect.context<Device | VoiceBridge | VoiceWords | Voice.Machine | Speaker>()
   const chats = try Chats.Machine
   const composer = try Composer.Machine
   const refused = (guard: TalkTurnGuard) => effect {
@@ -618,12 +619,47 @@ effect function spokenChat(session: number, turn: number, current: boolean!!): (
   }, Agent, agent)
   return {
     session, turn, record, authority: seat.authority, conversation: chosen, current: selected, verified, retired,
+    settleCommand: effect (spoken, answer, sourceCurrent, readAfterSwitch) => {
+      if (!(try verified) || !(try sourceCurrent)) return false
+      const live = try chats.get()
+      if (live.around !== 0) return false
+      const id = `talk-command-${session}-${turn}`
+      board.append(live.page.ticket, chosen, { id, mine: true, text: spoken, phoneCommand: true })
+      board.append(live.page.ticket, chosen, { id: `${id}-answer`, mine: false, text: answer, phoneCommand: true })
+      if (!readAfterSwitch) return false
+      const sameChat = effect {
+        const now = try chats.get()
+        return now.around === 0 && now.page.ticket === live.page.ticket && (try sourceCurrent) && (try verified)
+      }
+      fork.detached Effect.interruptible(Effect.provideContext(sayVoiceSwitch(session, turn, answer, sameChat, retired), audio))
+      return true
+    },
     settle: effect (result, spoken, resent) => {
       try Effect.provideService(Effect.provideService(
         settleSpoken(board, seat, chosen, record, result, spoken, resent, current), Chats.Machine, chats), Agent, agent)
       fork.detached Effect.provideContext(syncAlphaApps(result.reply.actionResults, { conversation: chosen, message: result.reply.messageId }), apps)
     },
   }
+}
+
+// spec/app/voice/index.md, "Talk keeps what it sends in the selected Ask Alpha conversation"
+effect function sayVoiceSwitch(session: number, turn: number, text: string, sameChat: boolean!!, retired: Stream.Stream<void>): void!!(Device | VoiceBridge | VoiceWords | Voice.Machine | Speaker) {
+  const voice = try Voice.Machine
+  const device = try Device
+  const sameTurn = (state: Voice.Voice) => state.session === session && state.turn === turn
+  const quiet = (state: Voice.Voice) => sameTurn(state) && state.phase === "Idle" && !state.latched && state.mic === "Off" && state.recorder.stage === "Closed"
+  const canRead = effect {
+    return (try sameChat) && (try device.showing()) && quiet(try voice.get())
+  }
+  if (!(try sameChat) || !(try device.showing())) return
+  if (Voice.canSentence(try voice.get(), session, turn)) {
+    try contained(voice.send({ type: "stop", keyboard: false }, (state) => Voice.canSentence(state, session, turn)), "ending Talk for the voice change")
+  }
+  const ended = Stream.runHead(Stream.filter(voice.changes, (state) => !sameTurn(state) || Voice.quiet(state)))
+  const stopped = Effect.raceFirst(ended, Effect.as(Stream.runHead(retired), Option.none<Voice.Voice>()))
+  const result = try Effect.timeoutOption(stopped, "5 seconds")
+  if (Option.isNone(result) || Option.isNone(result.value) || !quiet(result.value.value)) return
+  try ignore(readPage({ item: turn, source: "voice-confirmation", words: text, current: () => canRead, retire: () => succeed(undefined) }))
 }
 
 const maxEmailDraftOffers = 20
@@ -778,6 +814,7 @@ effect function settleReplied(input: {
   readonly messageTarget: Effect.Success<ReturnType<MediaReview.Shape["messageTarget"]>>
   readonly voicemail: Effect.Success<ReturnType<MediaReview.Shape["voicemailTarget"]>>
   readonly sms: Effect.Success<ReturnType<typeof screenTold>>["sms"]
+  readonly inboxDraft: InboxScreenDraft | undefined
   readonly transcript: ReturnType<Board["snapshot"]>["transcript"]
   readonly result: Extract<TurnResult, { kind: "Replied" }>
   readonly untold: readonly string[]
@@ -788,11 +825,11 @@ effect function settleReplied(input: {
   const conversation = try Conversation.Machine
   const views = try Views
   const review = try MediaReview
-  const { ticket, told, context, seat, chosen, conversationId, pageTicket, mine, asked, directFiles, requestedFiles, outsideOrigin, enrolled, messageTarget, voicemail, sms, transcript, result, untold } = input
+  const { ticket, told, context, seat, chosen, conversationId, pageTicket, mine, asked, directFiles, requestedFiles, outsideOrigin, enrolled, messageTarget, voicemail, sms, inboxDraft, transcript, result, untold } = input
   const prepared = told ? preparedIn(result.reply.actionResults, views.clientId) : undefined
   const page = told ? pageIn(result.reply.actionResults, views.clientId) : undefined
   let continueFiles: Effect.Effect<void> | undefined
-  let openAsked: Effect.Effect<void> | undefined
+  let openAsked: (boolean!!) | undefined
   if (result.reply.userMessageId !== undefined) {
     board.messageNumber(result.reply.userMessageId)
     board.rename(pageTicket, mine, result.reply.userMessageId)
@@ -834,22 +871,35 @@ effect function settleReplied(input: {
     const media = try review.pending(enrolled, result.reply.userMessageId, chosen, context.revision, messageTarget,
       { messageId: result.reply.messageId, clientMessageId: result.clientMessageId, conversationId, pageTicket,
         actionResults: replied ? result.reply.actionResults : [], ...(sms === undefined ? {} : { sms }),
+        ...(inboxDraft === undefined ? {} : { inboxDraft }),
         ...(voicemail === undefined ? {} : { voicemail }), ...(inFiles === undefined ? {} : { directFiles: inFiles }),
         ...(outsideFiles === undefined ? {} : { outsideFiles }) })
     // spec/app/browser/index.md, "A page the owner's whole message asked for opens at once, typed or spoken, and any other page waits for the owner's Open"
-    if (eligible && ranDirect(result.reply.actionResults)) openAsked = Effect.asVoid(review.openAsked(enrolled, result.reply.userMessageId, result.reply.actionResults, continued))
+    if (eligible && ranDirect(result.reply.actionResults)) openAsked = review.openAsked(enrolled, result.reply.userMessageId, result.reply.actionResults, continued, inboxDraft)
     if (board.lastSentId === result.clientMessageId && (try conversation.get()).context.revision === context.revision
       && (try history.get()).chosen === chosen) {
-      const deciding = board.snapshot().media.filter((card) => card.decision === "Deciding")
-      board.change({ media: [...deciding, ...media.filter((card) => !deciding.some((held) => held.id === card.id && held.digest === card.digest))] })
+      const kept = board.snapshot().media.filter((card) =>
+        card.decision === "Deciding" || (card.conversation === chosen && card.revision === context.revision && card.operation.type === "browser_navigate"))
+      const refreshed = kept.map((card) =>
+        card.decision !== "Deciding" && card.operation.type === "browser_navigate"
+        && media.some((next) => next.id === card.id && next.digest === card.digest)
+          ? (card.reasked ? card : { ...card, reasked: true }) : card)
+      board.change({ media: [...refreshed, ...media.filter((card) => !kept.some((held) => held.id === card.id && held.digest === card.digest))] })
       // spec/app/phone/index.md, "The agent reads the newest calls of the window the owner asked about, and only missed ones when asked"
       for (const card of media) if (card.asked === true) fork.detached review.decide(card, true)
     }
   }
   if (continueFiles !== undefined) try views.hold(ticket, { asked, continueFiles })
   else if (page !== undefined) try views.hold(ticket, { asked, page })
-  else if (openAsked !== undefined && (prepared === undefined || ["browser", "phone", "contacts", "calendar", "messages"].includes(prepared.navigationBinding.viewId.toLowerCase()))) try views.hold(ticket, { asked, openAsked })
+  else if (openAsked !== undefined) {
+    const ownView = prepared !== undefined && ["browser", "phone", "contacts", "calendar", "messages"].includes(prepared.navigationBinding.viewId.toLowerCase())
+    try views.hold(ticket, { asked, openAsked, ...(prepared === undefined ? {} : { handoff: prepared, handoffAfter: !ownView }) })
+  }
   else if (prepared !== undefined) try views.hold(ticket, { asked, handoff: prepared })
+  else if (result.reply.failureKind === undefined) {
+    const directions = mapsDirectionsIn(result.reply.actionResults)
+    if (directions !== undefined) try views.hold(ticket, { asked, directions })
+  }
 }
 
 // spec/app/assistant/context.md, "A reviewed email or voice-note transcript flag travels in structured turn context, never inside the owner's request text"
@@ -971,6 +1021,7 @@ function posted(ticket: number, told: boolean, context: Conversation.Context): S
     }
     // spec/app/assistant/context.md, "A reviewed email or voice-note transcript flag travels in structured turn context, never inside the owner's request text"
     const { metadata: screen, sms, attachment: openFile } = try screenTold(effectiveTold, context, transcript?.offered, mailReview.email, attachedPage?.offered)
+    const inboxDraft = screen?.screen?.view === "inbox" ? inboxDraftOnScreen() : undefined
     const selected = screen?.observation?.selectedObject
     const owns = try ownsSeat(board, seat)
     const checkedOwner = owns ? seat?.authority : undefined
@@ -990,13 +1041,37 @@ function posted(ticket: number, told: boolean, context: Conversation.Context): S
     const releasePage = board.holdTurnPage(pageTicket)
     try addFinalizer(() => Effect.map(history.get(), (selected) =>
       releasePage(selected.chosen === chats.chosen && selected.page.ticket === pageTicket)))
+    // spec/app/assistant/index.md, "An explicit voice mode command can answer on this phone"
+    const mode = request === undefined && !current.context.sensitive && !held.mail && !held.transcript && files.length === 0 && quoted === undefined
+      && Conversation.canFinishCommand(current, ticket) ? voiceModeCommand(text) : undefined
     const mine: Line = {
       id: `sent ${ticket}`, mine: true, text,
       ...(quoted === undefined ? {} : { quote: quoted.text }),
       ...(files.length === 0 ? {} : { attachments: files }),
+      ...(mode === undefined ? {} : { phoneCommand: true }),
     }
     board.append(pageTicket, chats.chosen, mine)
     board.lastSent = text
+    if (mode !== undefined) {
+      board.change({ reply: "", replyUntold: [], label: "", failure: undefined })
+      board.lastPost = undefined
+      const live = effect {
+        const state = try conversation.get()
+        return Conversation.canFinishCommand(state, ticket) && state.context.revision === context.revision
+          && (try ownsSeat(board, seat)) && (try history.get()).chosen === chats.chosen
+      }
+      const { text: answer } = try executeVoiceModeCommand(mode, live)
+      if (!(try live)) {
+        board.drop(pageTicket, mine)
+        Queue.offerUnsafe(queue, { type: "lose", ticket })
+      } else {
+        board.append(pageTicket, chats.chosen, { id: `phone-command-${ticket}-answer`, mine: false, text: answer, phoneCommand: true })
+        try ignore(reply.send({ type: "done", turn: ticket, units: answer.length }))
+        Queue.offerUnsafe(queue, { type: "finishCommand", ticket })
+      }
+      Queue.endUnsafe(queue)
+      return
+    }
     const previousStop = controller.stopped
     if (previousStop !== null) controller.releaseStopped(previousStop.clientMessageId)
     const post: PostedMessage = { turn: ticket, seat, record: known.record }
@@ -1047,7 +1122,11 @@ function posted(ticket: number, told: boolean, context: Conversation.Context): S
         if (fullText !== "") preview(fullText, false)
       },
     }
-    board.change({ media: board.snapshot().media.filter((card) => card.decision === "Deciding"), mediaNotes: standing(board.snapshot().mediaNotes) })
+    board.change({
+      media: board.snapshot().media.filter((card) =>
+        card.decision === "Deciding" || (card.conversation === chats.chosen && card.revision === context.revision && card.operation.type === "browser_navigate")),
+      mediaNotes: standing(board.snapshot().mediaNotes),
+    })
     const views = try Views
     const asked = try views.begin()
     // spec/app/assistant/context.md, "A turn asked while Files shows a readable document attaches it for that turn"
@@ -1065,7 +1144,10 @@ function posted(ticket: number, told: boolean, context: Conversation.Context): S
       const headers = enrolled === undefined ? undefined : try review.turnHeaders(enrolled, false)
       const stopWaiting = marked === undefined ? undefined : (try Turns).beforePost(text, (id) => Effect.runPromise(keepSendKey(store, marked, { ...mark, id })))
       const posting = tryPromise(() => controller.send({ text, ...(images.length === 0 ? {} : { images }), ...(Object.keys(metadata).length === 0 ? {} : { metadata }) }, { stream: hooks, ...(headers === undefined ? {} : { headers }) }))
-      const result = relayingMaps(known.record.id, (try Turns).ask, posting) catch () => undefined
+      const withMaps = currentSurface().mode !== "overlay" && context.showing.tag === "App" && context.showing.view === "Maps" && !context.sensitive
+      const bringing = contained(conversation.send({ type: "bring", ticket, view: "Maps" }), "keeping the turn over the Maps it brings forward")
+      const dispatched = withMaps ? relayingMaps(known.record.id, (try Turns).ask, bringing, posting) : posting
+      const result = dispatched catch () => undefined
       stopWaiting?.()
       return result
     }
@@ -1118,7 +1200,7 @@ function posted(ticket: number, told: boolean, context: Conversation.Context): S
     if (result?.kind === "Replied" && finishing) {
       try settleReplied({
         ticket, told, context, seat, chosen: chats.chosen, conversationId: known.record.id, pageTicket, mine, asked,
-        directFiles, requestedFiles, outsideOrigin, enrolled, messageTarget, voicemail, sms, transcript, result, untold,
+        directFiles, requestedFiles, outsideOrigin, enrolled, messageTarget, voicemail, sms, inboxDraft, transcript, result, untold,
       })
     } else if (result?.kind === "AgentFailed" && finishing && result.reply?.userMessageId !== undefined && result.reply.userMessageId !== "") {
       board.messageNumber(result.reply.userMessageId)
@@ -1348,6 +1430,13 @@ function giveBack(board: Board) {
   board.outgoing = ""
 }
 
+/** An admitted app opening still belongs to the completed reply and its screen. */
+function currentOpening(state: Conversation.Conversation, turn: number): boolean {
+  return state.opening.id === turn && state.opening.outcome === "Sent" && state.turn.send.id === turn
+    && state.turn.reply === "Complete" && !state.turn.stopping && !state.context.sensitive
+    && state.turn.revision === state.context.revision
+}
+
 function carryTurn(fx: Conversation.Effect): Job<Conversation.Event, Views | Agent | KeyValueStore.KeyValueStore | Turns | Talk | Chats.Machine | Attachments.Machine | Composer.Machine | Conversation.Machine | Reply.Machine | ContactAttachmentScope | MailQuestions | MediaReview | ScreenContext | NoteStore, []> {
   return match (fx) {
     when { tag: "CheckSupport", let support }: answer("support", supported(support), { type: "supported", ticket: support, ok: false, takes: false });
@@ -1370,6 +1459,14 @@ function carryTurn(fx: Conversation.Effect): Job<Conversation.Event, Views | Age
     // spec/app/shell/index.md, "Agent navigation shows an admitted app or Home, lowering Ask Alpha only where it would hide it"
     when { tag: "Navigate", let turn, let view, let inside }: answer("navigate", effect {
       if (currentSurface().mode === "overlay") {
+        if (view === "Maps" && inside) {
+          const views = try Views
+          const held = try views.take(turn)
+          const current = try (try Conversation.Machine).get()
+          const opened = currentOpening(current, turn) && Option.isSome(held) && "directions" in held.value && held.value.asked === (try views.current())
+            && (try openMapsDirections(held.value.directions, `maps-typed-${views.clientId}-${turn}`))
+          return { type: "navigated", ticket: turn, opened } as Conversation.Event
+        }
         const opened = try openAppViaOverlay(`alpha://${view.toLowerCase()}/`, `nav-${turn}`, JSON.stringify({ view, inside }))
         return { type: "navigated", ticket: turn, opened } as Conversation.Event
       }
@@ -1396,12 +1493,8 @@ function carryTurn(fx: Conversation.Effect): Job<Conversation.Event, Views | Age
       }
       const conversation = try Conversation.Machine
       const shell = try Shell
-      const opened = try contained(shell.send({ type: "agentOpenFilesFrom", source, panel, route, spoken: false }, () => {
-        const state = Effect.runSync(conversation.get())
-        return state.opening.id === turn && state.opening.outcome === "Sent" && state.turn.send.id === turn
-          && state.turn.reply === "Complete" && !state.turn.stopping && !state.context.sensitive
-          && state.turn.revision === state.context.revision
-      }), "opening Files for the completed reply")
+      const current = () => currentOpening(Effect.runSync(conversation.get()), turn)
+      const opened = try contained(shell.send({ type: "agentOpenFilesFrom", source, panel, route, spoken: false }, current), "opening Files for the completed reply")
       return { type: "navigated", ticket: turn, opened } as Conversation.Event
     }, { type: "navigated", ticket: turn, opened: false });
     when { tag: "Navigated" }: run("navigated", Effect.void);
@@ -1431,8 +1524,9 @@ effect function readFix(ticket: number): void!!(Locator.Machine | Location | Tim
     try contained(locator.send({ type: "fixed", ticket, ok: false, taken: untimed, now: untimed }), "reporting no position")
     return
   }
+  board.rememberPosition(ticket, sighting)
   const accepted = try contained(locator.send({ type: "fixed", ticket, ok: true, taken, now: untimed }), "recording the position")
-  if (accepted && (try locator.get()).gpsAt >= 0) board.rememberPosition(ticket, sighting)
+  if (!accepted || (try locator.get()).gpsAt < 0) board.forgetPosition()
 }
 
 // spec/app/assistant/context.md, "The network is looked up only when GPS has nothing current, and its answer is reused before it is asked again"
@@ -1447,8 +1541,9 @@ effect function lookedAt(ticket: number): void!!(Locator.Machine | Location | Ti
     try contained(locator.send({ type: "looked", ticket, ok: false, taken: untimed, now: untimed }), "reporting no network answer")
     return
   }
+  board.rememberNetwork(ticket, found.value)
   const accepted = try contained(locator.send({ type: "looked", ticket, ok: true, taken, now: untimed }), "recording the network answer")
-  if (accepted && (try locator.get()).networkAt >= 0) board.rememberNetwork(ticket, found.value)
+  if (!accepted || (try locator.get()).networkAt < 0) board.forgetNetwork()
 }
 
 function carryLocator(fx: Locator.Effect): Job<Locator.Event, Locator.Machine | Location | Time | Talk, []> {
@@ -2011,9 +2106,10 @@ const reached = started(effect {
   })
 }, "following Ask Alpha's agent")
 
-// spec/app/assistant/index.md, "A screen that changed takes a new revision and stops the turn in flight; an unchanged one is ignored"; spec/app/assistant/index.md, "A sensitive screen says only that it is sensitive: no selection and no day"; spec/app/assistant/composer.md, "What a view offered is dropped when another view shows before Send"
+// spec/app/assistant/index.md, "A screen that changed takes a new revision and stops the turn in flight, unless the turn's own request brought it forward; an unchanged one is ignored"; spec/app/assistant/index.md, "A sensitive screen says only that it is sensitive: no selection and no day"; spec/app/assistant/composer.md, "What a view offered is dropped when another view shows before Send"
 const looked = started(effect {
   const shell = try Shell
+  const layers = try Layers
   const settings = try Pages.Machine
   const bridge = try MessagingBridge
   const prefs = try Prefs.Machine
@@ -2034,6 +2130,7 @@ const looked = started(effect {
   }
   const tell = effect {
     const shown = try shell.get()
+    const layerState = try layers.get()
     const pages = try settings.get()
     const msgSnap = bridge.snapshot()
     const prefState = try prefs.get()
@@ -2050,18 +2147,24 @@ const looked = started(effect {
     const msgCtx = platform === undefined ? undefined : msgSnap.contexts[platform]
     const shareAllowed = platform !== undefined && Prefs.allows(prefState, shareOf(platform))
     const msgSensitive = platform !== undefined && (msgCtx?.sensitive === true || msgCtx?.pane === "auth")
-    const sensitive = (inOverlay && remote?.sensitive === true) || (view === "Settings" && Pages.sensitive(pages)) || msgSensitive
+    // spec/app/assistant/context.md, "An open Account panel reports its fixed section and tab name, and never while signing in"
+    const accountOpen = (view === "Settings" || view === "Inbox") && layerListed(layerState, accountLayerId)
+    const account = accountOpen ? accountSectionNow() : undefined
+    const accountSensitive = accountOpen && account?.signingIn === true
+    const accountId = Locator.accountSelection(accountOpen, accountSensitive, accountTabOf(account?.tab))
+    const sensitive = (inOverlay && remote?.sensitive === true) || (view === "Settings" && Pages.sensitive(pages)) || msgSensitive || accountSensitive
     const { note } = subject
     const currentZone = zone()
     const onCalendar = view === "Calendar" && !sensitive
     const msgSelected = !sensitive && platform !== undefined && shareAllowed && msgCtx !== undefined && msgCtx.authenticated && msgCtx.conversation !== undefined
     const contactSelected = view === "Contacts" && contact.front && Contacts.shown(contact) && contact.form === "Shut" && !contact.confirming
     const remoteSelected = inOverlay && !sensitive && (remote?.snapshot?.selectedObject !== undefined || remote?.webUri !== undefined)
-    const selected = (view === "Notes" && !sensitive && note > 0) || (onCalendar && calendar.event !== undefined) || msgSelected || contactSelected || remoteSelected
+    const accountSelected = !sensitive && accountId !== ""
+    const selected = (view === "Notes" && !sensitive && note > 0) || (onCalendar && calendar.event !== undefined) || msgSelected || contactSelected || remoteSelected || accountSelected
     const day = onCalendar && calendar.event === undefined ? calendar.day : 0
     const selectionKey = remoteSelected
       ? `${remote?.packageName ?? ""} ${remote?.webUri ?? ""} ${JSON.stringify(remote?.snapshot?.selectedObject ?? "")}`
-      : contactSelected ? `${contact.contact} ${contact.card.ticket}` : view === "Notes" ? note : onCalendar ? calendar.event?.id ?? "" : msgCtx?.conversation?.id ?? "msg"
+      : accountSelected ? accountId : contactSelected ? `${contact.contact} ${contact.card.ticket}` : view === "Notes" ? note : onCalendar ? calendar.event?.id ?? "" : msgCtx?.conversation?.id ?? "msg"
     const seen = `${viewKey} ${section} ${sensitive} ${currentZone} ${selected ? selectionKey : ""} ${day}`
     if (seen !== taken) {
       const event: Conversation.Event = { type: "look", showing: view === undefined ? { tag: "Home" } : { tag: "App", view }, zone: currentZone, day, selected, sensitive, section }
@@ -2104,12 +2207,14 @@ const looked = started(effect {
     : Stream.empty
   const sources = [
     Stream.as(shell.changes, undefined),
+    Stream.as(layers.changes, undefined),
     Stream.as(settings.changes, undefined),
     Stream.as(bridge.changes, undefined),
     Stream.as(prefs.changes, undefined),
     Stream.as(contacts.changes, undefined),
     Stream.tap(noteSubjects, (next) => sync(() => { subject = next })) |> Stream.as(%, undefined),
     Stream.tap(calendarSubjects, (next) => sync(() => { calendar = next })) |> Stream.as(%, undefined),
+    Stream.as(accountSections, undefined),
     Stream.as(conversation.changes, undefined),
     overlayContextStream,
   ]
@@ -2658,11 +2763,16 @@ export const assistantBack = effect {
 /** Settings pages an earlier build had and this one does not: Apps and the pages of the apps it listed. */
 const removedSections: ReadonlyArray<unknown> = ["Apps", "WorkflowsApp", "CameraApp", "PhotosApp", "MapsApp", "NotesApp"]
 
-/** A conversation kept before its context named the section shown, or while it named a Settings page since removed: read as at the top. */
+/** A conversation kept before its context named the section shown, its turn named brings, or while it named a Settings page since removed: read in today's shape. */
 function storedConversation(key: string, start = Conversation.initial) {
   const { section } = Conversation.initial.context
+  const { brings } = Conversation.initial.turn
   const current = (context: unknown) => removedSections.includes(fieldsOf(context)?.section) ? withoutFields(context, ["section"]) : context
-  return Layer.provide(Conversation.stored(key, start), filledStore(key, (kept) => ({ ...kept, context: withFields(current(kept.context), { section }) }), Conversation.parseState))
+  return Layer.provide(Conversation.stored(key, start), filledStore(key, (kept) => ({
+    ...kept,
+    turn: withFields(kept.turn, { brings }),
+    context: withFields(current(kept.context), { section }),
+  }), Conversation.parseState))
 }
 
 // spec/app/platform/index.md, "A state kept in a shape an earlier build wrote is read in today's shape, with what the owner kept in it"

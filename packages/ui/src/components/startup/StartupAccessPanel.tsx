@@ -4,7 +4,10 @@ import { Dialog, DialogContent, DialogTitle } from "../Dialog.tsx";
 import { StartupAccessRow, type StartupAccessRowProps } from "./StartupAccessRow.tsx";
 import type { StartupAccess, StartupAccessNotice } from "./vocabulary.ts";
 
-export type StartupAccessRowState = Pick<StartupAccessRowProps, "access" | "word" | "action" | "busy">;
+export type StartupAccessRowState = Pick<StartupAccessRowProps, "access" | "word" | "action" | "busy"> & {
+  /** Whether an earlier row can be tapped to reopen it for review during the walkthrough. */
+  reviewable?: boolean;
+};
 
 export type StartupAccessPanelProps = {
   /** Every access this walkthrough offers, in order. */
@@ -23,6 +26,8 @@ export type StartupAccessPanelProps = {
   notice?: StartupAccessNotice;
   /** Presses the action of a row; given exactly when the machine allows it. */
   onAct?: (access: StartupAccess) => void;
+  /** Reopens an earlier passed row during the walkthrough so the owner can review or change it. */
+  onReview?: (access: StartupAccess) => void;
   /** Passes a step that is ready, or says to allow it first; refused while Android is answering. */
   onContinue?: () => void;
   /** Passes a step without allowing it; offered once its state is known or it has stalled. */
@@ -69,7 +74,7 @@ export function useStartupPanel(onEscape: () => void) {
  * asked carrying its action, Continue and Skip, or Done. It stands over Home, which is held still beneath it.
  * @model spec/app/startup/access.md
  */
-export function StartupAccessPanel({ rows, current, review = false, place, continueReady = true, native, notice, onAct, onContinue, onSkip, onDone }: StartupAccessPanelProps) {
+export function StartupAccessPanel({ rows, current, review = false, place, continueReady = true, native, notice, onAct, onReview, onContinue, onSkip, onDone }: StartupAccessPanelProps) {
   const said = notice ? notices[notice] : undefined;
   const { headingRef, content } = useStartupPanel(() => {
     if (review) onDone?.();
@@ -81,8 +86,15 @@ export function StartupAccessPanel({ rows, current, review = false, place, conti
           <DialogTitle ref={headingRef} tabIndex={-1} className={startupHeading}>Access</DialogTitle>
           {place ? <p role="status" className="mb-2 text-center text-sm leading-chat text-muted-foreground">Step {place.step} of {place.count}</p> : null}
           <ol>
-            {rows.map((row) => (
-              <StartupAccessRow key={row.access} {...row} native={native} current={row.access === current} onAct={onAct && row.action ? () => onAct(row.access) : undefined} />
+            {rows.map(({ reviewable, ...row }) => (
+              <StartupAccessRow
+                key={row.access}
+                {...row}
+                native={native}
+                current={row.access === current}
+                onAct={onAct && row.action ? () => onAct(row.access) : undefined}
+                onReview={onReview && reviewable ? () => onReview(row.access) : undefined}
+              />
             ))}
           </ol>
           {said ? <p role={notice === "NotSaved" ? "alert" : "status"} className="mt-5 text-center text-sm">{said}</p> : null}

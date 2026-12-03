@@ -566,13 +566,19 @@ const VIEW_ALIASES: ReadonlyArray<{ readonly id: string; readonly label: string;
   { id: "home", label: "Home", patterns: ["home", "home screen", "launcher", "start screen"] },
   { id: "notes", label: "Notes", patterns: ["notes", "note", "sticky notes"] },
   { id: "photos", label: "Photos", patterns: ["photos", "photo", "photo graph", "gallery", "screenshots", "memory graph"] },
+  { id: "photo-library", label: "Photo library", patterns: ["photo grid", "all photos"] },
+  { id: "albums", label: "Photo albums", patterns: ["albums"] },
   { id: "clock", label: "Clock", patterns: ["clock", "alarms", "timers", "world clock", "stopwatch"] },
   { id: "reminders", label: "Reminders", patterns: ["reminders", "reminder", "tasks", "to do", "todo"] },
   { id: "browser", label: "Browser", patterns: ["browser", "safari", "web", "co-pilot", "copilot"] },
   { id: "calendar", label: "Calendar", patterns: ["calendar", "schedule", "events"] },
   { id: "settings", label: "Settings", patterns: ["settings", "preferences", "config"] },
   { id: "account", label: "Account", patterns: ["account", "ai provider", "profile", "billing"] },
-  { id: "files", label: "Files", patterns: ["files", "documents"] },
+  { id: "files", label: "Files", patterns: ["files"] },
+  { id: "downloads", label: "Downloads", patterns: [] },
+  { id: "all-files", label: "All files", patterns: [] },
+  { id: "documents", label: "Documents", patterns: [] },
+  { id: "files-trash", label: "Files Trash", patterns: ["trash"] },
   { id: "camera", label: "Camera", patterns: ["camera"] },
   { id: "inbox", label: "Inbox", patterns: ["inbox", "mail", "email"] },
   { id: "messages", label: "Messages", patterns: ["messages", "texts", "sms"] },
@@ -1737,10 +1743,16 @@ function matchOfflineNavigationView(text: string, availableViews?: readonly stri
 
 function parseOfflineCreateNoteText(text: string): { readonly title: string; readonly body: string } | undefined {
   const cleaned = stripConversationalPrefix(text);
-  const match = /^(?:create|add|make|write|take|save)\s+(?:a\s+)?(?:new\s+)?note(?:\s+(?:about|for|titled|saying|that|:))?\s+(.+)$/i.exec(cleaned);
-  if (!match?.[1]) return undefined;
-  const raw = match[1].trim();
+  const match = /^(?:create|add|make|write|take|save)\s+(?:a\s+)?(?:new\s+)?note(?:\s+(about|for|titled|named|called|saying|that|:))?\s+(.+)$/i.exec(cleaned);
+  const raw = match?.[2]?.trim();
   if (!raw) return undefined;
+  if (/^(?:titled|named|called)$/i.test(match?.[1] ?? "")) {
+    const delimiters = new Map([['"', '"'], ["“", "”"], ["'", "'"], ["‘", "’"]]);
+    const close = delimiters.get(raw.charAt(0));
+    if (close !== undefined && raw.endsWith(close) && raw.length > 2) {
+      return { title: raw.slice(1, -1), body: "" };
+    }
+  }
   const colonIdx = raw.indexOf(":");
   if (colonIdx > 0 && colonIdx < 60) {
     return { title: raw.slice(0, colonIdx).trim(), body: raw.slice(colonIdx + 1).trim() };
@@ -2057,10 +2069,10 @@ function buildAlphaNotesPlugin(notes: IosNotesStore, onDomainMutated?: DomainMut
   const createAction = paramsAction({
     name: "NOTES_CREATE",
     similes: ["CREATE_NOTE", "ADD_NOTE", "SAVE_NOTE"],
-    description: "Create a persistent note in Alpha Notes.",
+    description: "Create one saved note in Alpha Notes. Keep a supplied title exactly and draft a body when asked to supply content.",
     parameters: [
       { name: "title", description: "Short title for the note.", required: true, schema: { type: "string" } },
-      { name: "body", description: "Note body contents.", required: true, schema: { type: "string" } },
+      { name: "body", description: "Note body contents, omitted for a title-only note.", required: false, schema: { type: "string" } },
       { name: "color", description: "Optional sticky note color.", required: false, schema: { type: "string", enum: ["yellow", "green", "rose", "slate"] } },
     ],
   }, (params) => {

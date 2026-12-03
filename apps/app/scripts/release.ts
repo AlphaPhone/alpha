@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 // spec/release/index.md, "Story: Build a candidate"; spec/release/index.md, "Story: Sign a release"; spec/release/index.md, "Story: Publish a release"; spec/release/index.md, "A build is a candidate only when its verification recorded it distributable: no test mocks, the production bundle audit passed, Alpha's one signer, the runtime packaged with its notices, an on-device voice slot, and for an image its platform certificate"; spec/release/index.md, "An APK is admitted to the channel only as Alpha's launcher, first signed by Alpha's one key, at the candidate's version, not debuggable, of at most 2 GiB, and with only the entries a release may hold"; spec/release/index.md, "Phones read the launcher channel from the stable release of Alpha's repository, AlphaPhone/alpha, known by its permanent id; APKs kept under the repository's earlier names stay valid"; spec/release/index.md, "The anonymous download must return the exact size and digest before anything else moves"; spec/release/index.md, "The manifest is moved only after the download was verified, with the APK still in the channel's final inventory, the channel unchanged since publishing began, and the version above the floor and the published version as they are then"; spec/release/pilot.md, "Story: Update a pilot phone by cable"; spec/release/index.md, "Story: Read back a phone that updated itself"; spec/release/index.md, "A candidate is built only from an eliza pin that the branch its lock names reaches, by a compare made for exactly that pin"; spec/release/index.md, "The protected keys are proven to be the enrolled ones: each of the nine OS certificates, the two verified-boot keys and Alpha's app key pairs with its committed public identity, none is a test key, and no two are the same"; spec/release/os.md, "Story: Sign a preserving OS update"; spec/release/os.md, "Story: Publish a signed OS update"; spec/release/os.md, "Story: Recover an image"
+import { admitPixelArchiveLayout, admittedPixelToolArguments } from "./pixel-archive.ts";
 import { execFileSync, spawnSync } from "node:child_process";
 import { constants as cryptoConstants, createHash, createPrivateKey, randomBytes, sign as signBytes, verify as verifyBytes, X509Certificate } from "node:crypto";
 import { closeSync, constants, copyFileSync, createWriteStream, existsSync, fstatSync, linkSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync, writeSync } from "node:fs";
@@ -282,7 +283,7 @@ function singleAnonymousHop(
     let sink: ReturnType<typeof createWriteStream> | undefined;
     const req = https.request(
       url,
-      { method: "GET", headers: { "user-agent": "AlphaPhone-release", "cache-control": "no-store", "accept-encoding": "identity" }, timeout: IDLE_TIMEOUT_MS },
+      { method: "GET", headers: { "user-agent": "AlphaPhone-release", "cache-control": "no-cache, no-store", "accept-encoding": "identity" }, timeout: IDLE_TIMEOUT_MS },
       (res) => {
         const statusCode = res.statusCode ?? 0;
         const location = typeof res.headers.location === "string" ? res.headers.location : null;
@@ -515,10 +516,20 @@ function guardedKeystore(file: string) {
 /** A plan the reviewer read: the run, attempt and exact unsigned APK it signs, with Alpha's one signer. */
 interface Plan { readonly number: number; readonly attempt: number; readonly unsignedSha256: string; readonly signerSha256: string; readonly packageName: string }
 
-const runOf = (file: string) => ledger<Channel.Channel, Channel.Event>(Channel, file);
+export const launcherLedger = (file: string) => ledger<Channel.Channel, Channel.Event>({
+  ...Channel,
+  parseState(value: unknown) {
+    if (typeof value === "object" && value !== null && "stage" in value && value.stage === "Delivered"
+      && "qualifiedAt" in value && value.qualifiedAt === 0) {
+      const { qualifiedAt: _retired, ...delivered } = value;
+      return Channel.parseState(delivered);
+    }
+    return Channel.parseState(value);
+  },
+}, file);
 
 type LauncherPublication = {
-  readonly run: ReturnType<typeof runOf>; readonly port: ChannelPort; readonly apk: string; readonly manifestFile: string;
+  readonly run: ReturnType<typeof launcherLedger>; readonly port: ChannelPort; readonly apk: string; readonly manifestFile: string;
   readonly read: { readonly sha256: string; readonly apk: Apk };
 };
 
@@ -571,7 +582,7 @@ export const reconcilePublication = (publication: LauncherPublication) => Effect
 });
 
 /** Uploads the delivered APK and moves the pointer once, then waits for the ordinary anonymous URL to serve the exact manifest. */
-export const publishRelease = (publication: LauncherPublication, delays: readonly number[] = [2000, 3000, 5000, 10000, 15000, 15000, 20000, 20000]) => Effect.gen(function* () {
+export const publishRelease = (publication: LauncherPublication, delays: readonly number[] = [5_000, 10_000, 15_000, ...Array<number>(19).fill(30_000)]) => Effect.gen(function* () {
   const { run, port, apk, manifestFile, read } = publication;
   const number = run.state.number;
   const name = `alpha-phone-${number}.apk`;
@@ -912,7 +923,7 @@ const commands = {
     const reached = compared(yield* attempt(() => JSON.parse(readFileSync(upstream, "utf8")) as Partial<UpstreamRecord>), yield* attempt(() => elizaLock()));
     const event = { type: "build" as const, number: yield* attempt(() => whole(number, "number")), attempt: yield* attempt(() => whole(tried, "attempt")),
       blockers: { ...(yield* attempt(() => recordedBlockers(recorded, found.values["platform-certificate"], false))).blockers, upstream: upstreamBlocks(reached) } };
-    const run = yield* attempt(() => runOf(file));
+    const run = yield* attempt(() => launcherLedger(file));
     const lastRecorded = (yield* attempt(() => signerRecord(port.recordFile))).lastRelease?.versionCode ?? 0;
     for (const version of [lastRecorded, retainedFloor(retainedVersions(yield* port.listed))])
       if (run.can({ type: "retainElsewhere", version })) yield* attempt(() => run.take({ type: "retainElsewhere", version }));
@@ -925,15 +936,15 @@ const commands = {
   }),
   rerun: (argv: readonly string[], _port: ChannelPort) => Effect.gen(function* () {
     const [file = ""] = yield* attempt(() => flags(argv, ["run"]).need("run"));
-    return yield* attempt(() => runOf(file).take({ type: "rerun" }));
+    return yield* attempt(() => launcherLedger(file).take({ type: "rerun" }));
   }),
   abandon: (argv: readonly string[], _port: ChannelPort) => Effect.gen(function* () {
     const [file = ""] = yield* attempt(() => flags(argv, ["run"]).need("run"));
-    return yield* attempt(() => runOf(file).take({ type: "abandon" }));
+    return yield* attempt(() => launcherLedger(file).take({ type: "abandon" }));
   }),
   mirror: (argv: readonly string[], _port: ChannelPort) => Effect.gen(function* () {
     const [file = "", apk = "", to = ""] = yield* attempt(() => flags(argv, ["run", "apk", "to"]).need("run", "apk", "to"));
-    const run = yield* attempt(() => runOf(file));
+    const run = yield* attempt(() => launcherLedger(file));
     return yield* attempt(() => {
       const target = join(to, `alpha-phone-${run.state.number}-unsigned.apk`);
       const existing = existsSync(target);
@@ -949,7 +960,7 @@ const commands = {
   }),
   plan: (argv: readonly string[], _port: ChannelPort) => Effect.gen(function* () {
     const [file = "", apk = "", out = ""] = yield* attempt(() => flags(argv, ["run", "apk", "out"]).need("run", "apk", "out"));
-    const run = yield* attempt(() => runOf(file));
+    const run = yield* attempt(() => launcherLedger(file));
     return yield* attempt(() => {
       const event = { type: "makePlan" as const, attempt: run.state.attempt };
       if (!run.can(event)) throw new ReleaseRefused({ message: "no mirrored candidate waits for a plan" });
@@ -960,7 +971,7 @@ const commands = {
   }),
   review: (argv: readonly string[], _port: ChannelPort) => Effect.gen(function* () {
     const [file = "", planFile = "", approved = ""] = yield* attempt(() => flags(argv, ["run", "plan", "plan-sha256"]).need("run", "plan", "plan-sha256"));
-    const run = yield* attempt(() => runOf(file));
+    const run = yield* attempt(() => launcherLedger(file));
     return yield* attempt(() => {
       const plan = JSON.parse(readFileSync(planFile, "utf8")) as Plan;
       if (sha256File(planFile) !== approved || plan.attempt !== run.state.plan || plan.number !== run.state.number)
@@ -971,7 +982,7 @@ const commands = {
   sign: (argv: readonly string[], _port: ChannelPort) => Effect.gen(function* () {
     const found = yield* attempt(() => flags(argv, ["run", "plan", "apk", "out", "keystore", "key-label", "apksigner"]));
     const [file = "", planFile = "", apk = "", out = "", keystore = "", label = ""] = yield* attempt(() => found.need("run", "plan", "apk", "out", "keystore", "key-label"));
-    const run = yield* attempt(() => runOf(file));
+    const run = yield* attempt(() => launcherLedger(file));
     const plan = yield* attempt(() => JSON.parse(readFileSync(planFile, "utf8")) as Plan);
     const guarded = yield* attempt(() => guardedKeystore(keystore));
     const rotation = yield* attempt(() => Object.hasOwn(signerRecord(), "apkSigningRotation"));
@@ -997,7 +1008,7 @@ const commands = {
   }),
   deliver: (argv: readonly string[], _port: ChannelPort) => Effect.gen(function* () {
     const [file = "", apk = "", recorded = "", to = ""] = yield* attempt(() => flags(argv, ["run", "apk", "apk-manifest", "to"]).need("run", "apk", "apk-manifest", "to"));
-    const run = yield* attempt(() => runOf(file));
+    const run = yield* attempt(() => launcherLedger(file));
     if (!run.can({ type: "deliver", now: hours() })) return yield* new ReleaseRefused({ message: "no signed release waits to be delivered" });
     const verified = yield* attempt(() => recordedBlockers(recorded, undefined, true).blockers);
     if (!distributable(verified)) return yield* new ReleaseRefused({ message: `the signed build is not recorded distributable: ${JSON.stringify(verified)}` });
@@ -1015,7 +1026,7 @@ const commands = {
   publish: (argv: readonly string[], port: ChannelPort) => Effect.gen(function* () {
     const found = yield* attempt(() => flags(argv, ["run", "apk", "manifest"], ["execute", "reconcile"]));
     const [file = "", apk = "", manifestFile = ""] = yield* attempt(() => found.need("run", "apk", "manifest"));
-    const run = yield* attempt(() => runOf(file));
+    const run = yield* attempt(() => launcherLedger(file));
     const number = run.state.number;
     const read = yield* admit(apk, number);
     const manifest = yield* attempt(() => JSON.parse(readFileSync(manifestFile, "utf8")) as Partial<Offer> & { readonly schema?: string; readonly variant?: string });
@@ -1033,7 +1044,7 @@ const commands = {
   }),
   record: (argv: readonly string[], port: ChannelPort) => Effect.gen(function* () {
     const [file = "", manifestFile = ""] = yield* attempt(() => flags(argv, ["run", "manifest"]).need("run", "manifest"));
-    const run = yield* attempt(() => runOf(file));
+    const run = yield* attempt(() => launcherLedger(file));
     const { number, stage } = run.state;
     const manifest = yield* attempt(() => JSON.parse(readFileSync(manifestFile, "utf8")) as Partial<Offer> & { readonly versionName?: string });
     const digest = yield* attempt(() => sha256File(manifestFile));
@@ -1229,10 +1240,18 @@ const AGENT_RUNNING = /Detached agent health check passed|adopting it \(no relau
 const AGENT_REFUSED = /Private IPC recovery refused/;
 
 /** What dumpsys says of the installed package: its version and the identity an in-place update keeps. */
-export function packageFacts(dump: string) {
-  const field = (name: string) => new RegExp(`${name}=([^\\s]+)`).exec(dump)?.[1];
-  return { versionCode: Number(field("versionCode") ?? Number.NaN), identity: { uid: field("userId") ?? "", firstInstall: field("firstInstallTime") ?? "" } };
+export function packageFacts(dump: string, user = "0") {
+  const [global = "", ...users] = dump.split(/^[ \t]*User (\d+):[^\r\n]*/m);
+  const stamp = /^[ \t]*firstInstallTime=(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}(?:\.\d+)?)[ \t]*\r?$/m;
+  const profile = users.find((section, index) => index % 2 === 1 && users[index - 1] === user && /^[ \t]*firstInstallTime=/m.test(section));
+  const legacy = users.some((section) => /^[ \t]*firstInstallTime=/m.test(section)) ? "" : global;
+  const firstInstall = stamp.exec(profile ?? legacy)?.[1] ?? "";
+  const appId = /^[ \t]*(?:appId|userId)=([1-9]\d{0,4})(?=\s|$)/m.exec(global)?.[1];
+  const uid = appId && /^(0|[1-9]\d{0,4})$/.test(user) ? String(Number(user) * 100_000 + Number(appId)) : "";
+  return { versionCode: Number(/^[ \t]*versionCode=(\d+)\b/m.exec(dump)?.[1] ?? Number.NaN), identity: { uid, firstInstall } };
 }
+
+const hasInstallIdentity = ({ uid, firstInstall }: Observed["identity"]) => uid !== "" && firstInstall !== "";
 
 const quiet = (adb: Adb, args: readonly string[]) => { try { return adb(args); } catch (failure) { return failure instanceof Error ? failure.message : String(failure); } };
 
@@ -1320,7 +1339,8 @@ export function pilotUpdate({ adb, serial, apk, stockHome, locks = PILOT_LOCKS }
     const original = homeOf(adb, user);
     const observe = () => { const now = homeOf(adb, user).home; if (can({ type: "observeHome", home: now })) take({ type: "observeHome", home: now }); };
     take({ type: "claim", alphaHome: original.home === "AlphaHome" });
-    const before = packageFacts(adb(["shell", "dumpsys", "package", PACKAGE]));
+    const before = packageFacts(adb(["shell", "dumpsys", "package", PACKAGE]), user);
+    if (!hasInstallIdentity(before.identity)) throw new ReleaseRefused({ message: "Could not read Alpha's install identity before the pilot update" });
     try {
       if (original.home === "AlphaHome") {
         const stock = stockHomeOf(adb, user, stockHome);
@@ -1344,8 +1364,9 @@ export function pilotUpdate({ adb, serial, apk, stockHome, locks = PILOT_LOCKS }
       take({ type: "installerReturned", returned });
       if (returned) {
         observe();
-        const after = packageFacts(adb(["shell", "dumpsys", "package", PACKAGE]));
-        const path = /^package:(\/\S+\.apk)$/m.exec(adb(["shell", "pm", "path", PACKAGE]))?.[1] ?? "";
+        const after = packageFacts(adb(["shell", "dumpsys", "package", PACKAGE]), user);
+        if (!hasInstallIdentity(after.identity)) throw new ReleaseRefused({ message: "Could not read Alpha's install identity after the pilot update" });
+        const path = /^package:(\/\S+\.apk)$/m.exec(adb(["shell", "pm", "path", "--user", user, PACKAGE]))?.[1] ?? "";
         const installed = /^([0-9a-f]{64})\b/.exec(adb(["shell", "sha256sum", path]).trim())?.[1] ?? "";
         receipt = apkUpdateReceipt({
           candidate: { sha256: apk.sha256, versionCode: apk.versionCode }, installed: { sha256: installed, versionCode: after.versionCode },
@@ -1405,8 +1426,8 @@ export interface Observed {
 export function readBack({ adb, offer, before }: { readonly adb: Adb; readonly offer: Offer; readonly before?: Observed | undefined }) {
   const user = adb(["shell", "am", "get-current-user"]).trim();
   const dump = adb(["shell", "dumpsys", "package", PACKAGE]);
-  const facts = packageFacts(dump);
-  const path = /^package:(\/\S+\.apk)$/m.exec(adb(["shell", "pm", "path", PACKAGE]))?.[1] ?? "";
+  const facts = packageFacts(dump, user);
+  const path = /^package:(\/\S+\.apk)$/m.exec(adb(["shell", "pm", "path", "--user", user, PACKAGE]))?.[1] ?? "";
   const home = homeOf(adb, user);
   const observed: Observed = {
     offer, versionCode: facts.versionCode, identity: facts.identity,
@@ -1416,7 +1437,8 @@ export function readBack({ adb, offer, before }: { readonly adb: Adb; readonly o
   };
   if (before === undefined) return { observed, readback: undefined, passed: false };
   const readback: Readback = {
-    sameInstall: observed.identity.uid === before.identity.uid && observed.identity.firstInstall === before.identity.firstInstall && observed.identity.uid !== "",
+    sameInstall: hasInstallIdentity(observed.identity)
+      && observed.identity.uid === before.identity.uid && observed.identity.firstInstall === before.identity.firstInstall,
     advanced: before.versionCode < offer.versionCode && observed.versionCode === offer.versionCode,
     exact: observed.sha256 === offer.sha256,
     selfInitiated: observed.initiator === PACKAGE,
@@ -1765,6 +1787,10 @@ function pixelSigningRequest(file: string, scratch: string) {
     || readFileSync("/proc/sys/kernel/core_pattern", "utf8").trim().startsWith("|")) {
     return refuse("Pixel signing requires disabled swap and core dumps");
   }
+  for (const directory of [scratch, "/tmp", "/var/tmp"]) {
+    const options = execFileSync("findmnt", ["-n", "-o", "VFS-OPTIONS", "-T", directory], { encoding: "utf8" }).trim().split(",");
+    if (!options.includes("nosymfollow")) return refuse("Pixel archive extraction needs a private no-follow filesystem");
+  }
   const request: unknown = JSON.parse(readFileSync(file, "utf8"));
   if (request === null || typeof request !== "object" || Array.isArray(request)
     || ["keysDir", "managed", "apksigner", "incrementalFrom", "descriptor", "product", "channel", "keyManifest"].some((field) => Object.hasOwn(request, field))
@@ -1919,6 +1945,7 @@ const osArchiveNames = (zip: string) => execFileSync("unzip", ["-Z1", zip], {
 export function admitPixelTargetFiles(zip: string) {
   return releaseArchiveEntries(zip).pipe(
     Effect.mapError((cause) => new ReleaseRefused({ message: cause._tag === "SigningRefused" ? cause.reason : cause.message })),
+    Effect.tap((names) => Effect.tryPromise({ try: () => admitPixelArchiveLayout(zip, names), catch: refused })),
     Effect.flatMap((names) => attempt(() => {
       if (names.some((name) => name !== "META/liblz4.so" && /^META\/.*\.(?:py[co]?|sh|so|jar|zip)$/i.test(name))) {
         return refuse("the Pixel archive carries executable signing metadata");
@@ -1926,6 +1953,8 @@ export function admitPixelTargetFiles(zip: string) {
       const misc = fieldsOf(unzipText(zip, "META/misc_info.txt").split(/\r?\n/).map((line) => line.trim().replace(/\s*=\s*/, "=")).join("\n"));
       const extension = misc.tool_extensions ?? "";
       if ((extension !== "" && extension !== "vendor/google_devices/stallion/../common") || misc.avb_avbtool !== "avbtool"
+        || (misc.ext_mkuserimg !== undefined && misc.ext_mkuserimg !== "mkuserimg_mke2fs")
+        || Object.entries(misc).some(([name, value]) => name.endsWith("_args") && !admittedPixelToolArguments(name, value))
         || Object.entries(misc).some(([name, value]) => /signing[_-]helper|payload[_-]signer|extra[_-]signapk|enable[_-]lz4diff/.test(`${name}=${value}`.replace(/["'\\]/g, "")))) {
         return refuse("the Pixel archive selects an unreviewed signing tool or hook");
       }

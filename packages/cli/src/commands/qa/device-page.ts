@@ -7,14 +7,22 @@ export interface PageControl {
   readonly at: ScreenPoint;
 }
 
-/** A button of a card; `sends` marks the one that would approve what the card proposes. */
+/** A button of a card; `sends` marks one that approves what the card proposes, or picks what it then proposes. */
 export interface CardControl extends PageControl {
   readonly sends: boolean;
 }
 
-/** A review card or dialog that waits for the owner, shown after the prompt. */
+/** A tab of the view in front. */
+export interface PageTab extends PageControl {
+  readonly selected: boolean;
+}
+
+/**
+ * A card that waits for the owner's decision, shown after the prompt: one marked as a review, or any card of the
+ * conversation or dialog with an Approve, Decline, Not now or Choose control. A sheet or alert without one is not a card.
+ */
 export interface PageCard {
-  readonly kind: "review" | "email-review" | "dialog";
+  readonly kind: "review" | "email-review";
   readonly label: string;
   readonly text: string;
   readonly controls: readonly CardControl[];
@@ -40,6 +48,15 @@ export interface PageState {
   readonly turn: PageTurn | undefined;
   readonly cards: readonly PageCard[];
   readonly tiles: readonly PageControl[];
+  /** Ask Alpha's Talk button, where it is shown. */
+  readonly talk: PageControl | undefined;
+  /** The control that stops a voice conversation, where Talk shows one. */
+  readonly endTalk: PageControl | undefined;
+  /** Talk's phase as its waveform shows it, empty while Talk is not shown. */
+  readonly voice: string;
+  /** The app the page draws by its own mark, or Home, whatever its heading says. */
+  readonly drawn: string;
+  readonly tabs: readonly PageTab[];
 }
 
 /** Alpha's page on the phone, read and typed into over the WebView's debugging socket. */
@@ -50,6 +67,8 @@ export interface Page {
   readonly selectField: () => Promise<void>;
   /** Types `text` into the focused field as the keyboard would commit it. */
   readonly insertText: (text: string) => Promise<void>;
+  /** The smallest control outside Ask Alpha whose text holds `words`, ignoring case. */
+  readonly locate: (words: string) => Promise<PageControl | undefined>;
   readonly close: () => Promise<void>;
 }
 
@@ -72,23 +91,30 @@ const LOOK = String.raw`(prompt, known) => {
   const plain = (said) => said.trim().replace(/\s+/g, " ");
   const mine = rows.findLast((row) => row.querySelector('[aria-label="You"]') && plain(row.innerText) === plain(prompt) && !known.includes(row.dataset.alphaMessageId));
   const after = (el) => !log || !log.contains(el) || (mine !== undefined && Boolean(mine.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING));
-  const waiting = '[data-alpha-review],[data-alpha-email-review],[role="dialog"],[role="alertdialog"]';
-  const cards = [...document.querySelectorAll(waiting)].filter((el) => seen(el) && !el.parentElement.closest(waiting) && !(field && el.contains(field)) && !(sheet && el.contains(sheet)) && after(el)).map((el) => ({
-    kind: el.hasAttribute("data-alpha-review") ? "review" : el.hasAttribute("data-alpha-email-review") ? "email-review" : "dialog",
-    label: el.getAttribute("aria-label") || "",
+  const reviews = '[data-alpha-review],[data-alpha-email-review]';
+  const decides = /^(approve|decline|not now|choose)\b/i;
+  const declines = /^(decline|not now|cancel|dismiss|discard|close|no thanks)\b/i;
+  const buttons = (el) => [...el.querySelectorAll('button,[role="button"]')].filter((button) => seen(button) && !button.disabled);
+  const asks = (el) => el.matches(reviews) || buttons(el).some((button) => decides.test(name(button))) || [...el.querySelectorAll('[role="group"][aria-label]')].some((group) => seen(group) && decides.test(group.getAttribute("aria-label")));
+  const candidates = [...document.querySelectorAll(reviews + ',[role="dialog"],[role="alertdialog"]'), ...rows.filter((row) => !row.querySelector('[aria-label="You"]'))]
+    .filter((el) => seen(el) && !(field && el.contains(field)) && !(sheet && el.contains(sheet)) && after(el) && asks(el));
+  const cards = candidates.filter((el) => !candidates.some((other) => other !== el && el.contains(other))).map((el) => ({
+    kind: el.hasAttribute("data-alpha-email-review") ? "email-review" : "review",
+    label: el.getAttribute("aria-label") || el.innerText.trim().split("\n")[0].trim(),
     text: el.innerText.trim().slice(0, 800),
-    controls: [...el.querySelectorAll('button,[role="button"]')].filter((button) => seen(button) && !button.disabled).map((button) => ({ ...control(button), sends: button.hasAttribute("data-alpha-review-send") })),
-  })).filter((card) => card.kind === "dialog" || card.controls.length > 0);
+    controls: buttons(el).map((button) => ({ ...control(button), sends: button.hasAttribute("data-alpha-review-send") || !declines.test(name(button)) })),
+  })).filter((card) => card.controls.length > 0);
   const outside = (el) => seen(el) && !(sheet && sheet.contains(el));
   const all = (selector) => [...document.querySelectorAll(selector)].filter(outside);
-  const marks = { "data-alpha-camera-root": "Camera", "data-alpha-browser-page": "Browser", "data-alpha-phone-tab": "Phone", "data-alpha-messages-composer": "Messages", "data-alpha-telegram-list": "Telegram", "data-alpha-telegram-conversation": "Telegram", "data-alpha-telegram-auth": "Telegram" };
+  const marks = { "data-alpha-camera-root": "Camera", "data-alpha-browser-page": "Browser", "data-alpha-phone-tab": "Phone", "data-alpha-messages-composer": "Messages", "data-alpha-telegram-list": "Telegram", "data-alpha-telegram-conversation": "Telegram", "data-alpha-telegram-auth": "Telegram", "data-alpha-slack-list": "Slack", "data-alpha-slack-conversation": "Slack" };
   const marked = [...new Set(Object.entries(marks).filter(([attribute]) => all("[" + attribute + "]").length > 0).map(([, view]) => view))];
   const home = document.querySelector("[data-alpha-home-layer]");
   const named = all("[data-alpha-view]")[0];
   const heading = all("h1")[0];
-  const view = named ? named.dataset.alphaView || "" : home && !home.inert ? "Home" : heading ? name(heading) : marked[0] || "";
+  const view = named ? named.dataset.alphaView || "" : home && !home.inert ? "Home" : marked[0] || (heading ? name(heading) : "");
   const shown = [...new Set([
     ...all("[data-alpha-subview]").map((el) => el.dataset.alphaSubview),
+    ...all('button[aria-label^="Back to "]').map((el) => el.getAttribute("aria-label").slice("Back to ".length)),
     ...all('[role="tab"][aria-selected="true"],[aria-pressed="true"],[aria-current]:not([aria-current="false"]),h1,h2,section[aria-label]').map(name),
     ...marked,
   ])].filter((one) => one && one !== view).slice(0, 40);
@@ -104,7 +130,25 @@ const LOOK = String.raw`(prompt, known) => {
     cards,
     minimize: (() => { const button = first('button[aria-label="Minimize chat"]'); return button ? control(button) : null; })(),
     tiles: view === "Home" ? all("button").map(control).filter((tile) => tile.label !== "").slice(0, 60) : [],
+    talk: (() => { const button = first('button[aria-label="Talk"]'); return button ? control(button) : null; })(),
+    endTalk: (() => { const button = first('button[aria-label="Stop voice conversation"]'); return button ? control(button) : null; })(),
+    voice: [...document.querySelectorAll("[data-alpha-voice-animation]")].map((el) => el.dataset.phase || "").find(Boolean) || "",
+    drawn: [...document.querySelectorAll("[data-alpha-view]")].filter((el) => !el.closest("[inert],[hidden]")).map((el) => el.dataset.alphaView || "").findLast(Boolean) || (home && !home.inert ? "Home" : view),
+    tabs: all('[role="tab"]').map((tab) => ({ ...control(tab), selected: tab.getAttribute("aria-selected") === "true" })),
   };
+}`;
+
+const LOCATE = String.raw`(words) => {
+  const sheet = document.querySelector('section[aria-label="Ask Alpha"]');
+  const wanted = words.toLowerCase();
+  const found = [...document.querySelectorAll('button,[role="button"],[role="link"],a,[role="row"],[role="listitem"],li')].filter((el) => {
+    if (el.closest("[inert],[hidden]") || (sheet && sheet.contains(el))) return false;
+    const r = el.getBoundingClientRect();
+    return r.width > 0 && r.height > 0 && r.bottom > 0 && r.top < innerHeight && (el.innerText || "").toLowerCase().includes(wanted);
+  }).sort((a, b) => a.innerText.length - b.innerText.length)[0];
+  if (!found) return null;
+  const r = found.getBoundingClientRect();
+  return { label: found.innerText.trim().split("\n")[0], x: (r.x + r.width / 2) * devicePixelRatio, y: (r.y + r.height / 2) * devicePixelRatio };
 }`;
 
 function controlOf(value: unknown): PageControl | undefined {
@@ -115,7 +159,7 @@ function controlOf(value: unknown): PageControl | undefined {
 function cardOf(value: unknown): PageCard {
   const { kind, label, text: body, controls } = record(value);
   return {
-    kind: kind === "review" || kind === "email-review" ? kind : "dialog",
+    kind: kind === "email-review" ? kind : "review",
     label: text(label),
     text: text(body),
     controls: list(controls).flatMap((one) => {
@@ -142,7 +186,20 @@ function stateOf(value: unknown): PageState {
     turn: text(turn.messageId) === "" ? undefined : { messageId: text(turn.messageId), replies: texts(turn.replies) },
     cards: list(seen.cards).map(cardOf),
     tiles: list(seen.tiles).flatMap((one) => controlOf(one) ?? []),
+    talk: controlOf(seen.talk),
+    endTalk: controlOf(seen.endTalk),
+    voice: text(seen.voice),
+    drawn: text(seen.drawn),
+    tabs: list(seen.tabs).flatMap((one) => {
+      const tab = controlOf(one);
+      return tab ? [{ ...tab, selected: record(one).selected === true }] : [];
+    }),
   };
+}
+
+/** Whether a WebView page is Alpha's own launcher page, served from the app's local origin, rather than a site the Browser has open. */
+function isAlphaPage(url: string): boolean {
+  return /^https:\/\/localhost(\/|$)/.test(url);
 }
 
 /** Opens Alpha's page on the phone through the debugging socket its WebView offers on a userdebug build. */
@@ -152,7 +209,7 @@ export async function openPage(adb: Adb): Promise<Page> {
   const port = count(Number((await adb.host(["forward", "tcp:0", `localabstract:webview_devtools_remote_${pid}`])).trim()));
   if (port === 0) throw new Error("adb did not forward the WebView debugging socket; it needs a userdebug build or a debuggable app.");
   const targets: unknown = await (await fetch(`http://127.0.0.1:${String(port)}/json`)).json();
-  const address = list(targets).map(record).filter((target) => target.type === "page").map((target) => text(target.webSocketDebuggerUrl)).find((url) => url !== "");
+  const address = list(targets).map(record).filter((target) => target.type === "page" && isAlphaPage(text(target.url))).map((target) => text(target.webSocketDebuggerUrl)).find((url) => url !== "");
   if (address === undefined) throw new Error("Alpha's WebView lists no page to inspect.");
   const socket = new WebSocket(address);
   await new Promise<void>((resolve, reject) => {
@@ -191,9 +248,10 @@ export async function openPage(adb: Adb): Promise<Page> {
     insertText: async (typed) => {
       await call("Input.insertText", { text: typed });
     },
+    locate: async (words) => controlOf(await evaluate(`(${LOCATE})(${JSON.stringify(words)})`)),
     close: async () => {
       socket.close();
-      await adb.host(["forward", "--remove", `tcp:${String(port)}`]);
+      await adb.host(["forward", "--remove", `tcp:${String(port)}`]).catch(() => undefined);
     },
   };
 }

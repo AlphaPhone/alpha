@@ -88,6 +88,7 @@ data "google_project" "release" {
 
 resource "google_project_service" "release" {
   for_each = toset([
+    "cloudquotas.googleapis.com",
     "cloudresourcemanager.googleapis.com",
     "compute.googleapis.com",
     "iam.googleapis.com",
@@ -108,6 +109,62 @@ resource "google_project_service" "release" {
       condition     = tostring(data.google_project.release.number) == local.project_number
       error_message = "The Alpha release project number must match the enrolled release project."
     }
+  }
+}
+
+data "google_compute_snapshot" "pixel_input" {
+  project = local.project
+  name    = jsondecode(file("${path.module}/image/inputs.json")).snapshot
+}
+
+data "google_client_openid_userinfo" "operator" {}
+
+locals {
+  boot_disk_gb = 1500
+  concurrent_compute = {
+    release_vm    = { cpus = 64, ssd_gb = local.boot_disk_gb }
+    compiler_bake = { cpus = 32, ssd_gb = local.boot_disk_gb + data.google_compute_snapshot.pixel_input.disk_size_gb }
+    signer_bake   = { cpus = 32, ssd_gb = local.boot_disk_gb + data.google_compute_snapshot.pixel_input.disk_size_gb }
+  }
+  quota_justification = "Alpha Pixel releases: one release VM, one compiler bake and one owner signer bake can run at once in ${local.region}."
+}
+
+import {
+  to = google_cloud_quotas_quota_preference.cpus
+  id = "projects/alpha-aosp-lab-20261024/locations/global/quotaPreferences/alpha-pixel-release-cpus-global"
+}
+
+import {
+  to = google_cloud_quotas_quota_preference.ssd
+  id = "projects/alpha-aosp-lab-20261024/locations/global/quotaPreferences/alpha-pixel-release-ssd-useast1"
+}
+
+resource "google_cloud_quotas_quota_preference" "cpus" {
+  parent        = "projects/${local.project}"
+  name          = "alpha-pixel-release-cpus-global"
+  service       = "compute.googleapis.com"
+  quota_id      = "CPUS-ALL-REGIONS-per-project"
+  contact_email = data.google_client_openid_userinfo.operator.email
+  justification = local.quota_justification
+  depends_on    = [google_project_service.release]
+
+  quota_config {
+    preferred_value = sum([for vm in values(local.concurrent_compute) : vm.cpus])
+  }
+}
+
+resource "google_cloud_quotas_quota_preference" "ssd" {
+  parent        = "projects/${local.project}"
+  name          = "alpha-pixel-release-ssd-useast1"
+  service       = "compute.googleapis.com"
+  quota_id      = "SSD-TOTAL-GB-per-project-region"
+  dimensions    = { region = local.region }
+  contact_email = data.google_client_openid_userinfo.operator.email
+  justification = local.quota_justification
+  depends_on    = [google_project_service.release]
+
+  quota_config {
+    preferred_value = sum([for vm in values(local.concurrent_compute) : vm.ssd_gb])
   }
 }
 

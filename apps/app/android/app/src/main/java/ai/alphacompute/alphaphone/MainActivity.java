@@ -281,6 +281,7 @@ public class MainActivity extends BridgeActivity {
   }
   AlphaLauncher.register(this, image);
   pageState = state;
+  bridgeBuilder.setServerPath(AlphaDevBuild.page(this));
   super.onCreate(state);
   if (getBridge() == null) return;
   WebView page = getBridge().getWebView();

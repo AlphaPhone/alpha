@@ -1170,8 +1170,10 @@ its card as the other reads do.
 
 The read names a span (today, since the phone's local midnight; the last
 seven days; or every text), may ask for unread texts only, and may name one
-person. The phone reads its newest page of conversations and, of each one
-that falls in the span, the newest page of its texts. It shares at most
+person. The phone starts with its newest conversations and the newest
+texts in each. It can read up to eight pages at either level to reach
+matching rows, and stops once the requested span or row limit is reached.
+It shares at most
 twelve conversations and the newest twenty texts of each, oldest first: a
 text's direction, its local time, whether it is still unread and at most
 500 characters of its words. It says when a conversation, or the phone,

@@ -196,11 +196,11 @@ export function AssistantMessage({ author, text, quote, attachments = [], childr
         if (menuPressingRef.current && event.relatedTarget === null) return;
         if (!(event.relatedTarget instanceof Node && event.currentTarget.contains(event.relatedTarget))) close();
       }}
-      className={cn("flex flex-col gap-2", owner ? "ml-auto max-w-4/5 items-end" : "items-start", className)}
+      className={cn("flex min-w-0 flex-col gap-2", owner ? "ml-auto max-w-4/5 items-end" : "items-start", className)}
       {...props}
     >
       {attachments.length ? (
-        <div className={cn("flex flex-wrap gap-2", owner && "justify-end")}>
+        <div className={cn("flex max-w-full min-w-0 flex-wrap gap-2", owner && "justify-end")}>
           {attachments.map((attachment) => <AssistantAttachmentChip key={attachment.id} attachment={attachment} onPreview={onPreview && (() => onPreview(attachment.id))} />)}
         </div>
       ) : null}

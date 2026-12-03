@@ -22,6 +22,7 @@ import { accountRuntime } from "../src/account/index.tsx";
 import { executeMedia } from "../src/assistant/media-executors.ts";
 import home from "../src/home/index.tsx";
 import { reportOf } from "../src/settings/about.vibe";
+import { systemOperation } from "../src/settings/agent.vibe";
 import type { Place } from "../src/areas.ts";
 import settings from "../src/settings/index.tsx";
 import { Found } from "../src/settings/phone.vibe";
@@ -129,6 +130,7 @@ describe("Settings", () => {
       await until(alpha, alpha.runtime, Layers.Machine, (state) => Layers.listed(state, "account"));
       await vi.waitFor(() => expect(document.activeElement).toBe(button("Back to Settings")));
       expect(document.activeElement?.closest('[data-settings-page="Account"]')).not.toBeNull();
+      expect(document.querySelector("[data-alpha-assistant-host]")?.hasAttribute("inert")).toBe(false);
       await leave();
       await returnedToAccountRow(alpha);
     }
@@ -726,7 +728,7 @@ describe("Settings", () => {
     world.settings.hostFacts.permissions.Microphone = true;
     await seen(false);
     await seen(true);
-    await vi.waitFor(() => expect(document.querySelector('[role="dialog"] [aria-current="step"]')?.textContent).toContain("Allowed"));
+    await vi.waitFor(() => expect(document.querySelector('[role="dialog"] [aria-current="step"]')?.textContent).toContain("Only while using"));
     await press("Done");
     await vi.waitFor(() => expect(document.querySelector('[role="dialog"]')).toBeNull());
     expect(await page(alpha)).toBe("Privacy");
@@ -760,33 +762,64 @@ describe("Settings", () => {
 
   it('Ask Alpha to change a volume, the appearance and the text size (spec/app/settings/facts.md, "Story: Ask Alpha to change a volume"; spec/app/settings/preferences.md, "The owner changes a preference, the agent only the appearance and the text size, and the phone none")', async () => {
     const world = { ...scene(), phone: true };
-    const { alpha } = await open(world);
+    const { alpha } = await open(world, "notice");
     await until(alpha, alpha.runtime, Prefs.Machine, (s) => s.size === 100 && s.keeping.read.status !== "Loading");
     const asked = (operation: DeviceOperation, current = true) => executeMedia(alpha, operation, { proposalId: "asked", operationId: "asked", attemptId: 1 }, { current: () => Promise.resolve(current) });
     const level = (stream: string) => world.settings.volumes.find((one) => one.stream === stream)?.current;
+    expect([
+      systemOperation({ type: "system_volume", stream: "media", change: "max" }),
+      systemOperation({ type: "system_appearance", theme: "dark" }),
+      systemOperation({ type: "system_text_size", percent: 115 }),
+      systemOperation({ type: "browser_navigate", url: "https://example.com" }),
+    ]).toEqual([true, true, true, false]);
     // spec/app/settings/facts.md, "A volume step is taken on the stream's own levels, stays within them, and an unmute brings back the level it had"
     expect(await asked({ type: "system_volume", stream: "media", change: "max" })).toEqual({ kind: "applied", result: { kind: "system_volume", stream: "media", percent: 100, muted: false } });
     expect(await asked({ type: "system_volume", stream: "media", change: "down" })).toEqual({ kind: "applied", result: { kind: "system_volume", stream: "media", percent: 88, muted: false } });
     expect(await asked({ type: "system_volume", stream: "media", change: "mute" })).toEqual({ kind: "applied", result: { kind: "system_volume", stream: "media", percent: 0, muted: true } });
     expect(await asked({ type: "system_volume", stream: "media", change: "unmute" })).toEqual({ kind: "applied", result: { kind: "system_volume", stream: "media", percent: 88, muted: false } });
+    expect(await asked({ type: "system_volume", stream: "media", change: "up" })).toEqual({ kind: "applied", result: { kind: "system_volume", stream: "media", percent: 100, muted: false } });
     expect(await asked({ type: "system_volume", stream: "ring", percent: 100 })).toEqual({ kind: "applied", result: { kind: "system_volume", stream: "ring", percent: 100, muted: false } });
+    expect(await asked({ type: "system_volume", stream: "ring", change: "down" })).toEqual({ kind: "applied", result: { kind: "system_volume", stream: "ring", percent: 86, muted: false } });
+    world.settings.notificationPolicyAccess = false;
+    expect(await asked({ type: "system_volume", stream: "ring", change: "mute" })).toEqual({ kind: "applied", result: { kind: "system_volume", stream: "ring", percent: 86, muted: false } });
+    expect(world.settings.ringerMode).toBe("normal");
+    const notice = () => document.querySelector("[data-alpha-toast-region]")?.textContent;
+    await vi.waitFor(() => expect(notice()).toMatch(/Do Not Disturb access/i));
+    await later(alpha, 12_000);
+    world.settings.notificationPolicyAccess = true;
     expect(await asked({ type: "system_volume", stream: "ring", change: "mute" })).toEqual({ kind: "applied", result: { kind: "system_volume", stream: "ring", percent: 0, muted: true } });
-    // spec/app/settings/facts.md, "A volume step is taken on the stream's own levels, stays within them, and an unmute brings back the level it had": Android keeps an alarm audible, so the result is the level it read back, never the zero asked.
-    expect(await asked({ type: "system_volume", stream: "alarm", change: "mute" })).toEqual({ kind: "applied", result: { kind: "system_volume", stream: "alarm", percent: 14, muted: false } });
-    expect(await asked({ type: "system_volume", stream: "alarm", change: "up" })).toEqual({ kind: "applied", result: { kind: "system_volume", stream: "alarm", percent: 29, muted: false } });
-    expect([level("music"), level("ring"), level("alarm")]).toEqual([22, 0, 2]);
+    expect(world.settings.ringerMode).toBe("silent");
+    expect(await asked({ type: "system_volume", stream: "ring", change: "up" })).toEqual({ kind: "applied", result: { kind: "system_volume", stream: "ring", percent: 14, muted: false } });
+    expect([level("music"), level("ring"), level("alarm"), world.settings.ringerMode]).toEqual([25, 1, 4, "normal"]);
+    world.settings.ringerMode = "vibrate";
+    expect(await asked({ type: "system_volume", stream: "ring", change: "max" })).toEqual({ kind: "applied", result: { kind: "system_volume", stream: "ring", percent: 0, muted: true } });
+    expect(world.settings.ringerMode).toBe("vibrate");
+    await later(alpha, 12_000);
+    world.settings.alarmMinimum = 1;
+    expect(await asked({ type: "system_volume", stream: "alarm", change: "mute" })).toEqual({ kind: "applied", result: { kind: "system_volume", stream: "alarm", percent: 57, muted: false } });
+    expect([level("music"), level("ring"), level("alarm")]).toEqual([25, 7, 4]);
+    await vi.waitFor(() => expect(notice()).toMatch(/didn.t mute the alarm volume/i));
+    world.settings.alarmMinimum = 0;
+    expect(await asked({ type: "system_volume", stream: "alarm", change: "mute" })).toEqual({ kind: "applied", result: { kind: "system_volume", stream: "alarm", percent: 0, muted: true } });
+    expect(await asked({ type: "system_volume", stream: "alarm", change: "up" })).toEqual({ kind: "applied", result: { kind: "system_volume", stream: "alarm", percent: 14, muted: false } });
+    expect(await asked({ type: "system_volume", stream: "alarm", change: "max" })).toEqual({ kind: "applied", result: { kind: "system_volume", stream: "alarm", percent: 100, muted: false } });
+    expect(await asked({ type: "system_volume", stream: "alarm", change: "down" })).toEqual({ kind: "applied", result: { kind: "system_volume", stream: "alarm", percent: 86, muted: false } });
+    expect([level("music"), level("ring"), level("alarm")]).toEqual([25, 7, 6]);
     expect(world.settings.volumeAsks).toEqual([
-      { stream: "music", volume: 25 }, { stream: "music", volume: 22 }, { stream: "music", volume: 0 }, { stream: "music", volume: 22 },
-      { stream: "ring", volume: 7 }, { stream: "ring", volume: 0 }, { stream: "alarm", volume: 0 }, { stream: "alarm", volume: 2 },
+      { stream: "music", volume: 25 }, { stream: "music", volume: 22 }, { stream: "music", volume: 22 }, { stream: "music", volume: 25 },
+      { stream: "ring", volume: 7 }, { stream: "ring", volume: 6 }, { stream: "ring", volume: 1 }, { stream: "ring", volume: 7 },
+      { stream: "alarm", volume: 1 }, { stream: "alarm", volume: 7 }, { stream: "alarm", volume: 6 },
     ]);
-    expect(await asked({ type: "system_volume", stream: "media", change: "max" }, false)).toEqual({ kind: "refused", code: NOT_DISPATCHED });
-    expect(level("music")).toBe(22);
+    expect(await asked({ type: "system_volume", stream: "media", change: "down" }, false)).toEqual({ kind: "refused", code: NOT_DISPATCHED });
+    expect(level("music")).toBe(25);
     // spec/app/settings/preferences.md, "Asked to change the appearance, the agent chooses it as the owner would, and never the legible text"
     expect(await asked({ type: "system_appearance", theme: "dark" })).toEqual({ kind: "applied", result: { kind: "system_appearance", theme: "dark" } });
     await until(alpha, alpha.runtime, Prefs.Machine, (s) => s.kept === "Dark" && s.keeping.read.status === "Loaded");
     expect(document.documentElement.classList.contains("dark")).toBe(true);
     expect(await asked({ type: "system_appearance", theme: "light" })).toEqual({ kind: "applied", result: { kind: "system_appearance", theme: "light" } });
     expect(document.documentElement.classList.contains("dark")).toBe(false);
+    expect(await asked({ type: "system_appearance", theme: "system" })).toEqual({ kind: "applied", result: { kind: "system_appearance", theme: "system" } });
+    await until(alpha, alpha.runtime, Prefs.Machine, (s) => s.kept === "System" && s.keeping.read.status === "Loaded");
     // spec/app/settings/preferences.md, "Text is 75, 100, 115, 130 or 150 percent, applied by the phone, one change or read at a time"
     expect(await asked({ type: "system_text_size", change: "larger" })).toEqual({ kind: "applied", result: { kind: "system_text_size", percent: 115 } });
     expect(await asked({ type: "system_text_size", change: "smaller" })).toEqual({ kind: "applied", result: { kind: "system_text_size", percent: 100 } });

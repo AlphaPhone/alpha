@@ -1,4 +1,5 @@
 // spec/app/camera/index.md, "Story: Open the camera"; spec/app/camera/index.md, "Story: Leave and come back"; spec/app/camera/index.md, "Story: Frame the shot"; spec/app/camera/index.md, "Story: Take photos and videos"; spec/app/camera/index.md, "Story: Let Alpha take a photo"
+// spec/app/camera/index.md, "Alpha confirms a Camera setting on the viewfinder that accepted its press"
 import { MediaId, type PhotosClient } from "@elizaos/os-bridges"
 import * as Camera from "../../gen/app__camera.effect.vibe"
 import * as Film from "../../gen/app__camera__recording.effect.vibe"
@@ -7,7 +8,7 @@ import * as Shell from "../../gen/app__shell.effect.vibe"
 import * as Layers from "../../gen/app__shell__layers.effect.vibe"
 import { allows } from "../../gen/kit__permission.effect.vibe"
 import { Device } from "../platform/index.vibe"
-import { CameraPort, ownedCaptureId, playable, type CameraMedia, type LensFacts, type Point } from "../platform/index.vibe"
+import { CameraPort, ownedCaptureId, playable, type CameraMedia, type Flash, type LensFacts, type Point } from "../platform/index.vibe"
 import { PhotosPort, latestBrowserCapture, saveBrowserCapture } from "../platform/index.vibe"
 import type { CapturedPhotoOffer } from "../assistant/attachments.vibe"
 import { SystemSettings } from "../platform/index.vibe"
@@ -18,6 +19,12 @@ import { From } from "../runtime/index.vibe"
 type Phone = SentBy<"Phone">
 type CameraJob = Job<Camera.Event, CameraPort | Camera.Machine | CameraAssets | Shell.Machine | SystemSettings | PhotosPort, Phone>
 type Outcome = Camera.Camera["agent"]["result"]
+
+interface ControlReceipt<T> {
+  readonly ticket: number
+  readonly setting: T
+  readonly applied: boolean
+}
 
 /** What an external request to the viewfinder returned, with its media only when it reached a known capture. */
 export interface CaptureAnswer {
@@ -46,12 +53,16 @@ export service CameraAssets {
   setThumbnail(id: number, image: string): void!!
   setLens(ticket: number, lens: LensFacts): void!!
   lens(ticket: number): (LensFacts | undefined)!!
+  readonly modeWrites: SubscriptionRef.SubscriptionRef<ControlReceipt<Camera.Mode> | undefined>
+  readonly flashWrites: SubscriptionRef.SubscriptionRef<ControlReceipt<Flash> | undefined>
   setPoint(tap: number, point: Point): void!!
   point(tap: number): Point!!
 }
 
 const assets = Layer.effect(CameraAssets, effect {
   const mounted = try SubscriptionRef.make(false)
+  const modeWrites = try SubscriptionRef.make<ControlReceipt<Camera.Mode> | undefined>(undefined)
+  const flashWrites = try SubscriptionRef.make<ControlReceipt<Flash> | undefined>(undefined)
   const port = try CameraPort
   const shutter = try Semaphore.make(1)
   const captures = new Map<number, CameraMedia>()
@@ -69,6 +80,8 @@ const assets = Layer.effect(CameraAssets, effect {
       try SubscriptionRef.set(mounted, element !== null)
     },
     mounted: SubscriptionRef.changes(mounted),
+    modeWrites,
+    flashWrites,
     shutter,
     newest: () => sync(() => newest),
     clearNewest: (previous: number) => sync(() => { if (newest === previous) newest = 0 }),
@@ -137,7 +150,10 @@ effect function startPreview(ticket: number, lens: Camera.Lens): void!!(CameraPo
   }
   const facts = try port.start(ticket, lens, "4:3")
   const ok = facts !== undefined
-  if (facts !== undefined) try held.setLens(ticket, facts)
+  if (facts !== undefined) {
+    try held.setLens(ticket, facts)
+    if (facts.flashSetting !== undefined) try SubscriptionRef.set(held.flashWrites, { ticket, setting: facts.flashSetting, applied: true })
+  }
   if (!(try tell({ type: "previewStarted", ticket, ok }))) {
     try tell({ type: ok ? "staleOpened" : "staleFailed", ticket })
     if (ok) try port.stop(ticket)
@@ -204,6 +220,21 @@ effect function finish(): Camera.Event!!(CameraPort | CameraAssets | Camera.Mach
   return { type: "recordingEnded", ok: media !== undefined, video: id, now: untimed }
 }
 
+function nativeFlash(setting: Camera.FlashSetting, mode: Camera.Mode): Flash {
+  return setting === "FlashOff" ? "off" : setting === "FlashAuto" ? "auto" : mode === "Video" ? "torch" : "on"
+}
+
+effect function writeFlash(ticket: number, setting: Flash): void!!(CameraPort | CameraAssets | Camera.Machine) {
+  const port = try CameraPort
+  if (!port.nativePreview) return
+  const state = try (try Camera.Machine).get()
+  const assets = try CameraAssets
+  if (state.preview !== ticket || state.phase !== "Ready" ||
+    nativeFlash(Camera.flashOf(state), state.mode) !== setting || (try assets.lens(ticket))?.flash !== true) return
+  const applied = try port.light({ kind: "flash", ticket, mode: setting })
+  try SubscriptionRef.set(assets.flashWrites, { ticket, setting, applied })
+}
+
 function carry(fx: Camera.Effect): CameraJob {
   switch (fx.tag) {
     case "AskAccess": return answer("camera permission", permission("camera"), { type: "accessIs", grant: "Unasked", now: untimed }, From.phone)
@@ -211,9 +242,7 @@ function carry(fx: Camera.Effect): CameraJob {
     case "OpenSettings": return run("camera settings", effect { try (try SystemSettings).open("AppPermissions", "") }, From.phone)
     case "StartPreview": return run(`bind preview ${fx.ticket}`, startPreview(fx.ticket, fx.lens), From.phone)
     case "StopPreview": return run(`release preview ${fx.ticket}`, effect { try (try CameraPort).stop(fx.ticket) }, From.phone)
-    case "SetFlash": return run("flash", effect {
-      try (try CameraPort).light({ kind: "flash", mode: fx.auto ? "auto" : fx.on ? (fx.video ? "torch" : "on") : "off" })
-    }, From.phone)
+    case "SetFlash": return run("flash", writeFlash(fx.ticket, fx.auto ? "auto" : fx.on ? (fx.video ? "torch" : "on") : "off"), From.phone)
     case "SetTorch": return answer("camera light", effect {
       const applied = try (try CameraPort).light({ kind: "torch", ticket: fx.ticket, lit: fx.lit })
       return { type: "torchWritten", ticket: fx.ticket, write: fx.write, applied } as const
@@ -307,23 +336,22 @@ const volume = applying(Camera.Machine, Camera.volumeShutter, effect (enabled: b
   try (try CameraPort).volume(enabled)
 })
 
-const mode = applying(Camera.Machine, (state) => ({ ticket: state.phase === "Ready" ? state.preview : 0, mode: state.mode }), effect ({ ticket, mode }: { ticket: number; mode: Camera.Mode }) => {
-  if (ticket > 0) try (try CameraPort).mode(mode)
+const mode = applying(Camera.Machine, (state) => ({ ticket: state.phase === "Ready" ? state.preview : 0, setting: state.mode }), effect ({ ticket, setting }: { ticket: number; setting: Camera.Mode }) => {
+  if (ticket === 0) return
+  const port = try CameraPort
+  const assets = try CameraAssets
+  const applied = try port.mode(ticket, setting)
+  const current = try (try Camera.Machine).get()
+  const flash = nativeFlash(Camera.flashOf(current), setting)
+  const previous = try SubscriptionRef.get(assets.flashWrites)
+  if (applied && current.preview === ticket && current.mode === setting && (flash !== "off" || previous?.ticket === ticket && previous.setting !== flash)) {
+    try writeFlash(ticket, flash)
+  }
+  try SubscriptionRef.set(assets.modeWrites, { ticket, setting, applied })
 })
 
 const reapplyZoom = applying(Camera.Machine, (state) => ({ ticket: state.phase === "Ready" ? state.preview : 0, zoom: state.zoom }), effect ({ ticket, zoom }: { ticket: number; zoom: number }) => {
   if (ticket > 0 && zoom !== Camera.oneTime) try (try CameraPort).zoom(zoom)
-})
-
-const reapplyFlash = applying(Camera.Machine, (state) => ({
-  ticket: state.phase === "Ready" ? state.preview : 0,
-  flash: state.flash,
-  flashAuto: state.flashAuto,
-  video: state.mode === "Video",
-}), effect ({ ticket, flash, flashAuto, video }: { ticket: number; flash: boolean; flashAuto: boolean; video: boolean }) => {
-  if (ticket > 0 && (flash || flashAuto)) {
-    try (try CameraPort).light({ kind: "flash", mode: flashAuto ? "auto" : video ? "torch" : "on" })
-  }
 })
 
 const approval = started(effect {
@@ -450,7 +478,63 @@ const previousCopy = started(effect {
   try ignore(tryPromise(() => checkPreviousPendingCopy(phone.value)))
 }, "checking the earlier Alpha's saved copy")
 
-export const camera = together(reacting(Camera, { carry, timers }), assets, visit, hardware, volume, mode, reapplyZoom, reapplyFlash, approval, latest, videoThumbnail, previousCopy)
+export const camera = together(reacting(Camera, { carry, timers }), assets, visit, hardware, volume, mode, reapplyZoom, approval, latest, videoThumbnail, previousCopy)
+
+effect function confirmedSetting<T>(
+  writes: SubscriptionRef.SubscriptionRef<ControlReceipt<T> | undefined>, ticket: number, setting: T, previous?: ControlReceipt<T>,
+): boolean!! {
+  const confirmed = timeout(Stream.runHead(Stream.filter(SubscriptionRef.changes(writes), (receipt) =>
+    receipt !== undefined && receipt !== previous && receipt.ticket === ticket && receipt.setting === setting)), "5 seconds") catch () => Option.none()
+  return Option.getOrUndefined(confirmed)?.applied === true
+}
+
+type ScreenPressNeeds = Camera.Machine | CameraAssets | CameraPort | Shell.Machine | Layers.Machine | Device
+
+effect function cameraInFront(): boolean!!(Shell.Machine | Layers.Machine | Device) {
+  return Shell.showing(try (try Shell.Machine).get(), "Camera") &&
+    !Layers.pageInert(try (try Layers.Machine).get()) && (try (try Device).showing())
+}
+
+/** Press one of Camera's own controls once and confirm the resulting setting. */
+export effect function cameraScreenPress(setting: string, press: () => boolean, current: boolean!!): boolean!!ScreenPressNeeds {
+  const machine = try Camera.Machine
+  const before = try machine.get()
+  if (!Camera.ready(before) || !(try cameraInFront()) || !(try current)) return false
+  const { preview, visit } = before
+  const assets = try CameraAssets
+  const port = try CameraPort
+  if (setting === "Front" || setting === "Back") {
+    if (!(try sync(press))) return false
+    const settled = timeout(Stream.runHead(Stream.filter(machine.changes, (state) =>
+      state.visit !== visit || !state.showing || (state.preview > preview && state.phase !== "Starting"))), "5 seconds") catch () => Option.none()
+    const after = try machine.get()
+    return Option.isSome(settled) && after.lens === setting && Camera.confirmsControl(after, visit, preview + 1, true) && (try cameraInFront())
+  }
+  let applied: boolean
+  if (setting === "Photo" || setting === "Video") {
+    const previous = setting === before.mode ? undefined : try SubscriptionRef.get(assets.modeWrites)
+    applied = (try sync(press)) && (try confirmedSetting(assets.modeWrites, preview, setting, previous))
+  } else if (setting === "FlashOff" || setting === "FlashAuto" || setting === "FlashOn") {
+    if (port.nativePreview) {
+      const previous = Camera.flashOf(before) === setting ? undefined : try SubscriptionRef.get(assets.flashWrites)
+      applied = (try sync(press)) && (try confirmedSetting(assets.flashWrites, preview, nativeFlash(setting, before.mode), previous))
+    } else {
+      const lit = setting === "FlashOn"
+      if (!(try sync(press))) return false
+      const result = timeout(Stream.runHead(Stream.filter(machine.changes, (state) =>
+        state.preview !== preview || state.torch.write === 0 && (state.torch.issued > before.torch.issued || before.torch.lit === lit))), "5 seconds") catch () => Option.none()
+      const next = Option.getOrUndefined(result)
+      applied = next !== undefined && next.torch.lit === lit
+    }
+  } else {
+    return false
+  }
+  const after = try machine.get()
+  return Camera.confirmsControl(after, visit, preview, applied) &&
+    (setting === "Photo" || setting === "Video" ? after.mode === setting :
+      port.nativePreview ? after.mode === before.mode && Camera.flashOf(after) === setting : after.torch.lit === (setting === "FlashOn")) &&
+    (try cameraInFront())
+}
 
 /** Take one step within Camera before handing Back to the shell. */
 export const cameraBack = effect {

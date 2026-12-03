@@ -3,6 +3,7 @@ import type { ClientMessageId, ConversationRecord } from "@elizaos/agent"
 import * as KeyValueStore from "effect/persistence/KeyValueStore"
 import type { Binding } from "../../gen/app__assistant__composer.effect.vibe"
 import { sameArchiveAuthority, type ArchiveAuthority } from "../../gen/app__assistant__attachments.effect.vibe"
+import { pageReviewChoice } from "../../gen/app__assistant__cards.effect.vibe"
 import * as Chats from "../../gen/app__assistant__chats.effect.vibe"
 import type { MediaCard, MediaNote } from "./media-review.vibe"
 import type { CutOff, Failure, Fix } from "../../gen/app__assistant__reply.ts"
@@ -13,6 +14,7 @@ import { contained } from "../runtime/index.vibe"
 import type { CommsPrompt } from "../comms/index.vibe"
 import type { NoteTranscript } from "../notes/selection.vibe"
 import type { RecordingSummary } from "./recording-summary.vibe"
+import { sameBrowserPage } from "./words.ts"
 
 export type PhotoDraft =
   | { readonly kind: "ViewedPhoto"; readonly close: void!! }
@@ -90,11 +92,12 @@ export interface BrowserPageAttachment {
 /** A system notice the agent stored in a conversation's history, recognised from its fixed text. */
 export type StoredNotice = "model-unavailable" | "runtime-error" | "model-and-runtime-error"
 
-/** One message of the conversation showing, as the agent keeps it. */
+/** One message shown in the conversation. */
 export interface Line {
   readonly id: string
   readonly mine: boolean
   readonly text: string
+  readonly phoneCommand?: true
   /** The words of the message this one quotes. */
   readonly quote?: string
   /** Why a reply the agent keeps did not finish, as its history says, in Alpha's words. */
@@ -313,6 +316,32 @@ module pure {
 }
 import { unkept } from pure
 
+// spec/app/assistant/cards.md, "At most one pending open-page review waits in a conversation, and asking for the same page again keeps its card"
+function singlePendingPagePerChat(media: ReadonlyArray<MediaCard>): ReadonlyArray<MediaCard> {
+  const kept: MediaCard[] = []
+  for (const card of media) {
+    if (card.decision === "Deciding" || card.operation.type !== "browser_navigate") {
+      kept.push(card)
+      continue
+    }
+    const priorIndex = kept.findIndex((one) =>
+      one.conversation === card.conversation && one.decision !== "Deciding" && one.operation.type === "browser_navigate")
+    const prior = priorIndex >= 0 ? kept[priorIndex] : undefined
+    if (prior === undefined || prior.operation.type !== "browser_navigate") {
+      kept.push(card)
+      continue
+    }
+    const same = prior.revision === card.revision && sameBrowserPage(prior.operation.url, card.operation.url)
+    const choice = pageReviewChoice(true, false, same)
+    if (choice === "ReusePageCard") kept[priorIndex] = prior.reasked ? prior : { ...prior, reasked: true }
+    else if (choice === "ReplacePageCard") {
+      kept.splice(priorIndex, 1)
+      kept.push(card)
+    }
+  }
+  return kept
+}
+
 function emptySeen(titles: ReadonlyMap<number, string> = new Map(), emailDrafts: ReadonlyArray<EmailDraftOffer> = []): Seen {
   return {
     pages: new Map(), reply: "", replyUntold: [], label: "", failure: undefined, typed: "", files: [],
@@ -405,7 +434,7 @@ export const talk = Layer.effect(Talk, effect {
     change: (patch) => {
       const previous = seen.recordingSummary
       const previousDrafts = seen.emailDrafts
-      seen = { ...seen, ...patch }
+      seen = { ...seen, ...patch, ...(patch.media === undefined ? {} : { media: singlePendingPagePerChat(patch.media) }) }
       if (previewOrigin?.preview !== seen.preview) previewOrigin = undefined
       if (previous !== undefined && previous !== seen.recordingSummary) runFork(previous.runtime.disposeEffect)
       if (patch.emailDrafts !== undefined && patch.emailDrafts !== previousDrafts && draftsStoreKey !== undefined) {
@@ -551,8 +580,6 @@ export const talk = Layer.effect(Talk, effect {
     const restoredDrafts = restoreEmailDrafts(rememberedDrafts, records)
     messages.length = 0
     numbers.clear()
-    position = undefined
-    network = undefined
     loadedPage = undefined
     turnPage = undefined
     readLines = []

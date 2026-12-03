@@ -307,7 +307,7 @@ const ThreadItem = memo(function ThreadItem({ row, names, when, openable, open }
             <span className={`min-w-0 flex-1 truncate text-md ${complete?.unread ? "font-bold" : "font-semibold"}`}>{title}</span>
             <span className="shrink-0 text-sm text-muted-foreground tabular-nums">{when}</span>
           </span>
-          <span className={`block truncate text-base ${complete?.unread ? "text-foreground" : "text-muted-foreground"}`}>{complete?.snippet ?? "Open in messaging app"}</span>
+          <span data-screen-withheld="" className={`block truncate text-base ${complete?.unread ? "text-foreground" : "text-muted-foreground"}`}>{complete?.snippet ?? "Open in messaging app"}</span>
         </span>
       </button>
     </li>
@@ -401,12 +401,12 @@ const Bubble = memo(function Bubble({ row, today, choose, actions, hold, onOpenL
   };
   const label = complete ? complete.body || "Picture" : "Open in messaging app";
   return (
-    <div className={cn("flex flex-col", beside ? "max-w-[min(20rem,100%)]" : "max-w-[min(17.5rem,100%)]", outgoing ? "items-end self-end" : "items-start self-start")}>
+    <div className={cn("flex min-w-0 flex-col", beside ? "max-w-[min(20rem,100%)]" : "max-w-[min(17.5rem,100%)]", outgoing ? "items-end self-end" : "items-start self-start")}>
       {sender && <span className={cn("pt-1.5 text-caption font-semibold text-muted-foreground", beside ? "pl-12" : "pl-1.5")}>{sender}</span>}
-      <div className="flex max-w-full items-end gap-2">
+      <div className="flex max-w-full min-w-0 items-end gap-2">
         {beside && (mark ? <Avatar name={avatarName(mark)} aria-label={mark} className="mb-4.5 size-8 shrink-0 bg-accent text-2xs font-bold" /> : <span aria-hidden className="w-8 shrink-0" />)}
         <div ref={trigger} data-alpha-message-id={row.id} data-alpha-sms-outgoing={outgoing} role="button" tabIndex={0} aria-label={`Message actions: ${label}`} aria-haspopup="menu" aria-expanded={Boolean(actions)}
-          className={cn(focusRing, "flex max-w-full flex-col gap-0.5 rounded-tile", outgoing ? "items-end" : "items-start")}
+          className={cn(focusRing, "flex max-w-full min-w-0 flex-col gap-0.5 rounded-tile", outgoing ? "items-end" : "items-start")}
           onClick={(event) => {
             const suppressed = event.detail !== 0 && skipTapRef.current;
             skipTapRef.current = false;
@@ -478,9 +478,17 @@ function Conversation({ runtime, messages: { state, can, send }, onOpenLink, vie
     }
     if (nearEndRef.current) viewport.scrollTop = viewport.scrollHeight;
   }, []);
+  const thread = state?.thread;
   const viewport = useCallback((element: HTMLDivElement | null) => {
+    void thread;
     scrollRef.current = element;
-    if (!element || typeof ResizeObserver === "undefined") return;
+    if (!element) return;
+    nearEndRef.current = true;
+    earlierAnchorRef.current = null;
+    element.scrollTop = element.scrollHeight;
+    if (typeof ResizeObserver === "undefined") {
+      return () => { scrollRef.current = null; };
+    }
     const resize = new ResizeObserver(() => {
       const saved = earlierAnchorRef.current;
       if (saved && element.scrollHeight !== saved.height) {
@@ -494,7 +502,7 @@ function Conversation({ runtime, messages: { state, can, send }, onOpenLink, vie
     const log = element.querySelector('[role="log"]');
     if (log) resize.observe(log);
     return () => { resize.disconnect(); scrollRef.current = null; };
-  }, []);
+  }, [thread]);
   const choose = useCallback((id: string, toggle = false) => {
     const next = runtime.runSync(Effect.flatMap(Inbox, (inbox) => Effect.flatMap(inbox.get(), ({ chosen }) => {
       const picked = toggle && chosen === id ? "" : id;
@@ -606,7 +614,7 @@ function Conversation({ runtime, messages: { state, can, send }, onOpenLink, vie
             if (scrollRef.current) earlierAnchorRef.current = { height: scrollRef.current.scrollHeight, top: scrollRef.current.scrollTop, oldestId: oldest };
             void send({ type: "earlierMessages" });
           }}><ChevronUp className="size-5" /></Button>}
-          <div role="log" aria-label="Messages" className="mt-auto flex flex-col gap-1.5">
+          <div role="log" aria-label="Messages" data-screen-withheld="" className="mt-auto flex flex-col gap-1.5">
             {chronological.map((row, at) => {
               const before = chronological[at - 1];
               const after = chronological[at + 1];

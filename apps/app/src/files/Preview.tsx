@@ -1,4 +1,4 @@
-// spec/app/files/preview.md, "Story: Look at a file"; spec/app/files/preview.md, "Story: Act on the file I am looking at"; spec/app/files/preview.md, "Story: Get a file back when access was lost"; spec/app/files/recent.md, "Story: Find what I opened lately"; spec/app/files/preview.md, "The caption and Details show facts for the exact document held"
+// spec/app/files/preview.md, "Story: Look at a file"; spec/app/files/preview.md, "Story: Act on the file I am looking at"; spec/app/files/preview.md, "Story: Get a file back when access was lost"; spec/app/files/recent.md, "Story: Find what I opened lately"; spec/app/files/preview.md, "The caption and Details show facts for the exact document held"; spec/app/assistant/context.md, "A turn describes the view in front by its labeled controls and visible text, never a sensitive or withheld view, a secret field, the assistant's own chat or a review card"
 import { Alert, Button, cn, dockClearance, FilesCard, filesCardCancel, FilesRow, Input, LogoMark, Menu, MenuContent, MenuItem, MenuTrigger, Spinner } from "@repo/ui";
 import { Effect, Option, type ManagedRuntime } from "effect";
 import { memo, useCallback, useMemo, useRef, useState } from "react";
@@ -234,7 +234,7 @@ const TextCards = memo(function TextCards({ name, text }: { readonly name: strin
   const lines = text.split("\n").map((words, index) => ({ number: index + 1, words }));
   const cards = Array.from({ length: Math.ceil(lines.length / linesPerCard) }, (_, card) => lines.slice(card * linesPerCard, (card + 1) * linesPerCard));
   return cards.map((rows) => (
-    <div key={rows[0]?.number}
+    <div key={rows[0]?.number} data-screen-withheld=""
       // eslint-disable-next-line better-tailwindcss/no-unknown-classes -- design.md, "Dark": v119's paper stays white with dark text in either app theme
       className="light mt-5 aspect-[0.77] rounded-frame bg-background px-6.5 py-7.5 text-foreground shadow-md ring-1 ring-border [contain-intrinsic-size:auto_32rem] [content-visibility:auto]">
       <p className="mb-4.5 font-display text-quote font-normal">{rows[0]?.number === 1 ? name : `${name} (continued)`}</p>

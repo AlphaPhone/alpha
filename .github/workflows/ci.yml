@@ -21,8 +21,9 @@ permissions:
 jobs:
   verify:
     name: ${{ matrix.name }}
-    needs: vibestack-precompute-simulations
-    if: ${{ !cancelled() }}
+    permissions:
+      actions: read
+      contents: read
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -91,6 +92,32 @@ jobs:
         if: github.repository == 'lalalune/vibestack' && matrix.name == 'verify'
         continue-on-error: true
         run: node vibestack/spec.ts tasks '@repo/ui#gen'
+      - id: verify-before-simulations
+        if: matrix.name == 'verify' && github.repository != 'lalalune/vibestack'
+        continue-on-error: true
+        env:
+          TASKS: ${{ matrix.tasks }}
+        run: |
+          read -ra listed <<< "$TASKS"
+          tasks=()
+          for task in "${listed[@]}"; do
+            [[ $task == check ]] || tasks+=("$task")
+          done
+          node vibestack/spec.ts tasks "${tasks[@]}" --continue=dependencies-successful --summarize --log-order=stream --concurrency=4
+      - id: simulation-shards
+        if: matrix.name == 'verify' && github.repository != 'lalalune/vibestack'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          deadline=$((SECONDS + 7200))
+          until gh run view "$GITHUB_RUN_ID" --attempt "$GITHUB_RUN_ATTEMPT" --repo "$GITHUB_REPOSITORY" --json jobs \
+            --jq '[.jobs[] | select(.name | startswith("simulate-"))] | all(.status == "completed")' | grep -qx true; do
+            if (( SECONDS > deadline )); then
+              echo "::warning::The simulation shards did not finish within two hours; the ordinary check will compute their results."
+              exit 0
+            fi
+            sleep 60
+          done
       - id: simulations
         if: matrix.name == 'verify' && github.repository != 'lalalune/vibestack'
         continue-on-error: true
@@ -223,7 +250,9 @@ jobs:
           echo 'Skipping the spec cache upload after a full fixture replay.'
       - id: superseded-spec-cache
         if: >-
-          cancelled() && matrix.name == 'verify' && steps.verify-tasks.conclusion == 'cancelled' &&
+          cancelled() && matrix.name == 'verify' &&
+          (steps.verify-before-simulations.outcome == 'cancelled' || steps.simulation-shards.conclusion == 'cancelled' ||
+            steps.verify-tasks.conclusion == 'cancelled') &&
           steps.setup.outputs.spec-cache-key != '' &&
           github.event_name == 'push' && github.run_attempt == '1' &&
           github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
@@ -529,8 +558,36 @@ jobs:
           include-hidden-files: true
           retention-days: 1
 
+  changes:
+    runs-on: ubuntu-latest
+    outputs:
+      selftests: ${{ steps.selftests.outputs.run }}
+    steps:
+      - if: github.event_name == 'pull_request' && github.repository != 'lalalune/vibestack'
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 2
+          filter: blob:none
+          sparse-checkout: .github
+          persist-credentials: false
+      - id: selftests
+        env:
+          DIFF: ${{ github.event_name == 'pull_request' && github.repository != 'lalalune/vibestack' }}
+        run: |
+          run=true
+          if [[ $DIFF == true ]] && changed=$(git -c core.quotePath=false diff --no-renames --name-only HEAD^1 HEAD) && ! awk '
+            /^"/ || /^(vibestack|\.agents|packages|patches|spec|src|test)\// || /^apps\/[^\/]+\/(package\.json$|spec\/)/ ||
+            /^\.(codex|cursor)\/hooks\.json$/ || /^\.github\/(workflows\/ci\.yml|actions\/setup\/)/ ||
+            (/^[^\/]+$/ && (!/\.md$/ || /^(AGENTS|SPEC|README)\.md$/)) { found = 1 }
+            END { exit !found }' <<< "$changed"; then
+            run=false
+          fi
+          echo "run=$run" >> "$GITHUB_OUTPUT"
+
   vibestack-fixture-selftests:
     name: ${{ matrix.name }}
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.selftests != 'false' }}
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -546,47 +603,30 @@ jobs:
     env: *cache-env
     steps: *verification-steps
 
-  android-jvm-tests:
-    if: github.repository != 'lalalune/vibestack'
-    name: android-jvm-tests
-    runs-on: ubuntu-latest
-    timeout-minutes: 45
-    environment: *cache-environment
-    env: *cache-env
-    steps:
-      - uses: actions/checkout@v7
-      - uses: ./.github/actions/setup
-        with:
-          job: android-jvm-tests
-          verification: "false"
-      - uses: actions/setup-java@de7274f081f381c8f8158605e0321c36c376e2e6 # v6.0.1
-        with:
-          distribution: temurin
-          java-version: '21'
-      - uses: android-actions/setup-android@9fc6c4e9069bf8d3d10b2204b1fb8f6ef7065407 # v3.2.2
-        with:
-          packages: platform-tools platforms;android-36 build-tools;36.0.0
-          log-accepted-android-sdk-licenses: false
-      - name: Prepare the pinned Eliza packages and Android host
-        run: |
-          pnpm eliza
-          pnpm --filter @repo/app android pack
-          pnpm --filter @repo/app android host
-      - name: Prepare the pinned Robolectric Android framework
-        timeout-minutes: 10
-        run: bash scripts/ci/prepare-robolectric-android.sh "$HOME/.m2/repository"
-      - name: Run Android JVM unit tests
-        timeout-minutes: 15
-        working-directory: apps/app/android
-        run: ./gradlew --no-daemon testLauncherDebugUnitTest -PelizaParadeeApiOnly=true -PelizaSpeechBridgeCapacitor=true
-
   queue-launcher-release:
-    needs: [verify, vibestack-precompute-simulations, vibestack-fixture-selftests, android-jvm-tests]
+    needs: [verify, vibestack-precompute-simulations, vibestack-fixture-selftests]
     if: success() && github.event_name == 'push' && github.repository_id == '1396333361' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     permissions:
       actions: write
     steps:
+      - name: Wait for the Android JVM tests of this commit to pass
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          deadline=$((SECONDS + 7200))
+          while :; do
+            found=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow android.yml --commit "$GITHUB_SHA" --event push --json status,conclusion --jq '.[0] | "\(.status) \(.conclusion)"')
+            case "$found" in
+              "completed success") exit 0 ;;
+              completed*) echo "::error::The Android workflow of $GITHUB_SHA ended $found; no release is queued."; exit 1 ;;
+            esac
+            if (( SECONDS > deadline )); then
+              echo "::error::The Android workflow of $GITHUB_SHA did not finish within two hours; no release is queued."
+              exit 1
+            fi
+            sleep 60
+          done
       - name: Queue the versioned release for this successful main CI attempt
         env:
           GH_TOKEN: ${{ github.token }}

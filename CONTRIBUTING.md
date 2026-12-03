@@ -185,8 +185,10 @@ gh workflow run release.yml --repo AlphaPhone/alpha --ref main -f operation=deli
   -f candidate="$CANDIDATE_RUN" -f attempt="$CANDIDATE_ATTEMPT" -f plan-sha256="$PLAN_SHA256"
 ```
 
-If a delivery's publication failed, rerun its failed jobs within 24 hours of
-delivery, or publish it again from a new run with its `DELIVERY_RUN`:
+If publication failed before the public channel moved, retry within 24 hours
+of delivery. Set `DELIVERY_RUN` to the run ID that signed and stored the
+APK. To publish its original delivery receipt using the current workflow on
+`main`, run
 
 ```sh
 gh workflow run release.yml --repo AlphaPhone/alpha --ref main -f operation=publish \
@@ -194,9 +196,14 @@ gh workflow run release.yml --repo AlphaPhone/alpha --ref main -f operation=publ
 ```
 
 If publication moved the channel but its readback failed, keep the failed run
-ID and attempt. Once the channel serves the delivered APK, dispatch
-`operation=reconcile` on `main` with `publish-run` and `attempt`; it records
-the floor and queues the Pixel release. [Recovery command and receipts](docs/development.md#cut-a-pixel-release-from-github)
+ID and attempt. Once the public and stored manifests match the original
+signed APK, reconcile that exact attempt to record the floor and queue the
+Pixel release. [Recovery receipts](docs/development.md#cut-a-pixel-release-from-github)
+
+```sh
+gh workflow run release.yml --repo AlphaPhone/alpha --ref main -f operation=reconcile \
+  -f publish-run="$FAILED_PUBLISH_RUN" -f attempt="$FAILED_PUBLISH_ATTEMPT"
+```
 
 The [Pixel production image and OS OTA handoff](docs/development.md#pixel-10a-production-build-and-ota)
 covers the separate operating-system release.
@@ -542,12 +549,14 @@ configured scopes are in `knip.config.js`, `.madgerc`, `.jscpd.json` and
 
 | When | Runs |
 |---|---|
-| Pull request or push to `develop` | `pnpm no-bun` checks the active workspace without installing workspace dependencies. |
-| Pull request or push to `main` or `develop` | `verify` runs `pnpm no-bun`, build, types, tests, browser tests, all checks, ESLint, Stylelint, Knip, Madge, jscpd and the docs and examples self-tests with up to four concurrent Turbo tasks on the four-core hosted runner and `--continue=dependencies-successful`. In parallel, `selftest-a`, `selftest-b` and `selftest-rest` run the three tool self-test tasks. |
+| Pull request or push to `main` or `develop` | `verify` runs `pnpm no-bun`, build, types, tests, browser tests, all checks, ESLint, Stylelint, Knip, Madge, jscpd and the docs and examples self-tests with up to four concurrent Turbo tasks on the four-core hosted runner and `--continue=dependencies-successful`. Every task but the checks starts at once; the checks wait for the four `simulate-*` shards of the same run and import their receipts. In parallel, `selftest-a`, `selftest-b` and `selftest-rest` run the three tool self-test tasks, on a pull request only when it changes an input of theirs. |
+| Pull request or push to `develop`, touching the app, packages, Android or the pin | Android builds and audits the launcher APKs and runs their JVM unit tests; a newer push to a pull request cancels its run. |
+| Pull request to `main` from `develop` or a `promote/*` branch, or on demand | Promotion runs the full verification without cached receipts, on eight fresh simulation shards. |
 | PR merged into `main` or `develop` | The retirement workflow cancels any active run of `ci` for that PR. |
 | Nightly | Every check fresh under the fixed nightly profile; saved counterexamples become a pull request into the branch the run checked, or the default branch for a tag run. Beside it, the three `selftest:tools` tasks without the selftest's shared tool runs |
-| Successful CI for a canonical `main` push | Opens or resumes the draft for the reserved version and queues protected launcher preparation and signing. The release owner supplies physical voice evidence before launcher publication. [Releasing](#releasing) |
-| Successful launcher publication from `main` | `release-pixel.yml` queues an on-demand GCP build and full-image signature. The private receipt identifies the images for physical qualification. |
+| Successful CI for a canonical `main` push | Opens or resumes the draft for the reserved version. Alpha builds and signs the APK, verifies its public download, then moves the launcher manifest and records the published version. [Releasing](#releasing) |
+| Successful launcher publication or reconciliation on `main` | Queues the GCP Pixel build and signing run with the published APK embedded. |
+| Successful production Pixel signing | Queues OS publication. GitHub serves the signed whole OTA on `os-pilot` and the versioned release lists it alongside the APK, fastboot image, AVB public key and release index. A whole OTA of 2 GiB or more holds publication. [Pixel release handoff](docs/development.md#cut-a-pixel-release-from-github) |
 
 GitHub may require a maintainer with write access to approve workflow runs
 from a fork before jobs start. The workflow run page shows when approval is

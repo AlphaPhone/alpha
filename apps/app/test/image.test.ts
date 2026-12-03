@@ -1,10 +1,11 @@
 import { execFileSync } from "node:child_process";
 import { createHash, createPublicKey } from "node:crypto";
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync as readdir, realpathSync, rmSync, statSync, truncateSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync as readdir, realpathSync, rmSync, statSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { verifyDeviceSource } from "@elizaos/os";
-import { Cause, Effect, Exit, Schema } from "effect";
+import { Cause, Clock, Effect, Exit, Fiber, Schema } from "effect";
+import { TestClock } from "effect/testing";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { alphaPrivileged, firstBootGrants } from "../gen/app__image.ts";
 import * as Channel from "../gen/release.ts";
@@ -12,7 +13,7 @@ import { aosp, otaArguments, place, reviewedPixelEnrollment, reviewedPixelQualif
 import { inventory, licences } from "../scripts/licences.ts";
 import { pixelSourceRequest } from "../scripts/pixel-source.ts";
 import {
-  type Adb, type ChannelPort, type Offer, type OsManifestWire, type ToolsPin, ReleaseRefused, admitPixelTargetFiles, apkUrl, avbMetadata, checkOsChannelStatus, compareUrl, compared, createGithubChannel, custodyProof, kept, ledger, manifestUrl, osArchiveUrl, osBuildOf,
+  type Adb, type ChannelPort, type Offer, type OsManifestWire, type ToolsPin, ReleaseRefused, admitPixelTargetFiles, apkUrl, avbMetadata, checkOsChannelStatus, compareUrl, compared, createGithubChannel, custodyProof, kept, launcherLedger, ledger, manifestUrl, osArchiveUrl, osBuildOf,
   osKept, osManifestFacts, osManifestUrl, osPlanOf, osSignedOf, pilotUpdate, publishOsRelease, publishRelease, reconcilePublication, readBack, release, withPixelSigningKeys,
 } from "../scripts/release.ts";
 import * as Os from "../gen/release__os.ts";
@@ -83,7 +84,7 @@ describe("Stage Alpha into an image (spec/app/image/index.md, \"Story: Stage Alp
     expect((await Effect.runPromise(verifyDeviceSource(request))).problems).toEqual(expect.arrayContaining(["BoardApiDiffers", "VintfApiDiffers"]));
     const production = await run("source-request", "--aosp-source", sourceRoot, "--factory-image", inputs.factory);
     expect(production).toMatchObject({ ok: true, value: { profile: { name: "pixel10a", file: place("@elizaos/os/aosp/aosp.lock.json") },
-      boardConfiguration: board, vendorManifest: vendor, patches: [{ name: "soong-app-native" }] } });
+      boardConfiguration: board, vendorManifest: vendor, patches: [{ name: "soong-app-native" }, { name: "alpha-alarm-volume" }] } });
   });
 
   it("refuses an unreviewed or half-configured stage, naming every problem, before it reads any APK or source", async () => {
@@ -351,8 +352,19 @@ describe("Publish a release", () => {
     };
     // spec/release/index.md, "The anonymous download must return the exact size and digest before anything else moves"; spec/release/index.md, "Reading the manifest back settles it: naming this release confirms it, naming an older one sends the same candidate back to repair it, and naming a newer one means another release overtook this one"
     const first = delivered(122);
+    const original = JSON.parse(readFileSync(first.file, "utf8")) as { state: Channel.Channel; taken: unknown[] };
+    const historical = { ...original, state: { ...original.state, qualifiedAt: 0 } };
+    const archive = write(directory, "historical-delivery.json", historical);
+    for (const extra of [{ qualifiedAt: 1 }, { stage: "Planned" }, { unexpected: true }]) {
+      const invalid = write(directory, "invalid-delivery.json", { ...historical, state: { ...historical.state, ...extra } });
+      expect(() => launcherLedger(invalid)).toThrow("holds no state the spec allows");
+    }
+    copyFileSync(archive, first.file);
+    first.run = launcherLedger(first.file);
+    expect(readFileSync(first.file)).toEqual(readFileSync(archive));
     expect(await published(first)).toMatchObject({ ok: true, state: { stage: "Published", pointer: 122, pointerRead: true, reused: false } });
     expect(channel.uploads).toEqual(["alpha-phone-122.apk", "alpha-update-stable.json"]);
+    expect(JSON.parse(readFileSync(archive, "utf8"))).toEqual(historical);
     // spec/release/index.md, "Recording the release raises the floor to its version, only once the manifest was read back naming it"
     expect(await releasedOver(channel.port)("record", "--run", first.file, "--manifest", first.manifestFile)).toMatchObject({ ok: true, value: { lastRelease: { versionCode: 122 }, state: { stage: "Recorded", floor: 122 } } });
     expect((JSON.parse(readFileSync(recordFile, "utf8")) as { lastRelease: { versionCode: number } }).lastRelease.versionCode).toBe(122);
@@ -430,12 +442,19 @@ with patch("subprocess.run", side_effect=github):
 `], { cwd: place("../..") });
     const delayed = delivered(141);
     const previous = channel.assets["alpha-update-stable.json"];
-    let staleReads = 1;
-    const lagging = { ...channel.port, read: (url: string, bound: number) =>
-      url === manifestUrl() && channel.assets["alpha-update-stable.json"] !== previous && staleReads-- > 0
-        ? Effect.succeed({ size: previous.length, sha256: digestOf(previous), bytes: previous }) : channel.port.read(url, bound) };
+    const lagging = { ...channel.port, read: (url: string, bound: number) => Effect.gen(function* () {
+      if (url === manifestUrl() && channel.assets["alpha-update-stable.json"] !== previous && (yield* Clock.currentTimeMillis) < 180_000) {
+        return { size: previous.length, sha256: digestOf(previous), bytes: previous };
+      }
+      return yield* channel.port.read(url, bound);
+    }) };
     const writes = channel.uploads.length;
-    expect(await published(delayed, lagging, [0])).toMatchObject({ ok: true, state: { stage: "Published", pointer: 141, pointerRead: true } });
+    const settled = await Effect.runPromise(Effect.gen(function* () {
+      const publishing = yield* Effect.forkChild(publishRelease({ ...delayed, port: lagging }));
+      yield* TestClock.adjust("4 minutes");
+      return yield* Fiber.join(publishing);
+    }).pipe(Effect.provide(TestClock.layer())));
+    expect(settled).toMatchObject({ stage: "Published", pointer: 141, pointerRead: true });
     expect(channel.uploads.slice(writes)).toEqual(["alpha-phone-141.apk", "alpha-update-stable.json"]);
     const archived = delivered(142);
     const staleChannel = { ...channel.port, read: (url: string, bound: number) =>
@@ -918,7 +937,7 @@ function replyFor(answers: readonly [RegExp, () => string][], line: string) {
 /** A pilot phone at the other end of adb: Home's holder, Alpha's installed version and data, and every command it was sent. */
 function pilotPhone({ install = (): void => undefined, agentLog = "1790000003.000 ElizaAgent: Detached agent health check passed" } = {}) {
   const apk = digest("alpha 122");
-  const phone = { holders: [PACKAGE], activity: `${PACKAGE}/.MainActivity`, version: 121, started: false, sent: [] as string[] };
+  const phone = { holders: [PACKAGE], activity: `${PACKAGE}/.MainActivity`, version: 121, firstInstall: "2026-11-01 10:00:00", started: false, sent: [] as string[] };
   const adb: Adb = (args) => {
     const line = args.join(" ");
     phone.sent.push(line);
@@ -932,12 +951,12 @@ function pilotPhone({ install = (): void => undefined, agentLog = "1790000003.00
       [/^shell cmd role get-role-holders /, () => phone.holders.join(";")],
       [/^shell cmd package resolve-activity /, () => `priority=0 preferredOrder=0\n${phone.activity}`],
       [/^shell cmd package query-activities /, () => `${STOCK}\n${PACKAGE}/.MainActivity`],
-      [/^shell dumpsys package /, () => `versionCode=${phone.version} minSdk=35\n  userId=10234\n  firstInstallTime=2026-11-01 10:00:00`],
+      [/^shell dumpsys package /, () => `versionCode=${phone.version} minSdk=35\n  userId=10234\n  firstInstallTime=${phone.firstInstall}`],
       [/^shell am force-stop /, () => ""],
       [/^shell ps -A -o PID,NAME$/, () => `PID NAME\n1 init${phone.started ? `\n2 ${PACKAGE}` : ""}`],
       [/^shell run-as /, () => `${digest("notes")}  ./files/notes.db\nREADBACK_EXIT=0`],
       [/^shell content query /, () => "No content provider found"],
-      [/^shell pm path /, () => "package:/data/app/alpha/base.apk"],
+      [/^shell pm path --user 0 /, () => "package:/data/app/alpha/base.apk"],
       [/^shell sha256sum /, () => `${apk}  /data/app/alpha/base.apk`],
       [/^shell date \+%s$/, () => "1790000000"],
       [/^shell am start /, () => { phone.started = true; return ""; }],
@@ -976,6 +995,20 @@ describe("Update a pilot phone by cable (spec/release/pilot.md, \"Story: Update 
     expect([update.state.leg, update.state.agent, update.state.passed]).toEqual(["Done", "NotVerified", false]);
   });
 
+  it("requires readable install identity before dispatch and after the installer returns", () => {
+    // spec/release/pilot.md, "The install is sent only with the data read and the stock launcher still Home"; spec/release/pilot.md, "The install is verified by reading the data back, with the stock launcher still Home"
+    const before = pilotPhone();
+    before.phone.firstInstall = "";
+    const locks = scratch();
+    expect(() => pilotUpdate({ adb: before.adb, serial: "pilot-4", apk: before.apk, locks })).toThrow("install identity before");
+    expect(before.phone.sent.some((line) => /^(install|shell am force-stop|shell cmd role add-role-holder)/.test(line))).toBe(false);
+
+    const after = pilotPhone({ install: () => { after.phone.firstInstall = ""; } });
+    const update = pilotUpdate({ adb: after.adb, serial: "pilot-4", apk: after.apk, locks });
+    expect(update.state).toMatchObject({ leg: "Done", returned: true, verified: false, restoration: "Restored", agent: "Unstarted", passed: false });
+    expect(update.failures).toEqual([expect.stringContaining("install identity after")]);
+  });
+
   it("never takes an installer that did not return as installed, and then gives Home back without starting the agent", () => {
     const { phone, adb, apk } = pilotPhone({ install: () => { throw new Error("adb: device offline"); } });
     const update = pilotUpdate({ adb, serial: "pilot-2", apk, locks: scratch() });
@@ -988,13 +1021,13 @@ describe("Update a pilot phone by cable (spec/release/pilot.md, \"Story: Update 
 describe("Read back a phone that updated itself (spec/release/index.md, \"Story: Read back a phone that updated itself\")", () => {
   it("passes a phone that took the offer in place with Alpha as the installer, and not one another program installed", () => {
     const offer: Offer = { versionCode: 122, sha256: digest("alpha 122"), sizeBytes: 4096, apkUrl: "https://github.com/eliza-research/alpha/releases/download/app-stable-alphacompute/alpha-phone-122.apk", signerSha256: digest("signer") };
-    const phone = { version: 121, apk: digest("alpha 121"), initiator: "com.android.shell", sent: [] as string[] };
+    const phone = { version: 121, user: "0", appId: "10234", firstInstall: "2026-11-01 10:00:00", apk: digest("alpha 121"), initiator: "com.android.shell", sent: [] as string[] };
     const adb: Adb = (args) => {
       const line = args.join(" ");
       phone.sent.push(line);
       return replyFor([
-        [/^shell am get-current-user$/, () => "0"],
-        [/^shell dumpsys package /, () => `versionCode=${phone.version} minSdk=35\n  userId=10234\n  firstInstallTime=2026-11-01 10:00:00\n  initiatingPackageName=${phone.initiator}`],
+        [/^shell am get-current-user$/, () => phone.user],
+        [/^shell dumpsys package /, () => `versionCode=${phone.version} minSdk=35\n  appId=${phone.appId}\n  User 10: installed=true\n    firstInstallTime=2026-11-01 09:00:00\n  User 0: installed=true\n    firstInstallTime=${phone.firstInstall}\n  initiatingPackageName=${phone.initiator}`],
         [/^shell pm path /, () => "package:/data/app/alpha/base.apk"],
         [/^shell sha256sum /, () => `${phone.apk}  /data/app/alpha/base.apk`],
         [/^shell cmd role get-role-holders /, () => PACKAGE],
@@ -1002,9 +1035,23 @@ describe("Read back a phone that updated itself (spec/release/index.md, \"Story:
       ], line);
     };
     const before = readBack({ adb, offer });
+    expect(before.observed.identity).toEqual({ uid: "10234", firstInstall: phone.firstInstall });
     Object.assign(phone, { version: 122, apk: offer.sha256, initiator: PACKAGE });
     // spec/release/index.md, "A phone updated itself only when it kept its install, runs the offered version with the offered APK's exact bytes, Alpha started the install, and Home and the offer did not change"
     expect(readBack({ adb, offer, before: before.observed })).toMatchObject({ passed: true, readback: { sameInstall: true, advanced: true, exact: true, selfInitiated: true, homeKept: true, offerKept: true } });
+    phone.user = "10";
+    expect(readBack({ adb, offer, before: before.observed })).toMatchObject({
+      passed: false, observed: { identity: { uid: "1010234", firstInstall: "2026-11-01 09:00:00" } }, readback: { sameInstall: false },
+    });
+    phone.user = "0";
+    phone.firstInstall = "2026-11-01 11:00:00";
+    expect(readBack({ adb, offer, before: before.observed })).toMatchObject({ passed: false, readback: { sameInstall: false } });
+    for (const missing of [{ firstInstall: "" }, { firstInstall: "unknown" }, { appId: "null" }]) {
+      Object.assign(phone, { appId: "10234", firstInstall: before.observed.identity.firstInstall }, missing);
+      const incomplete = readBack({ adb, offer });
+      expect(readBack({ adb, offer, before: incomplete.observed }).readback?.sameInstall).toBe(false);
+    }
+    Object.assign(phone, { appId: "10234", firstInstall: before.observed.identity.firstInstall });
     phone.initiator = "com.android.shell";
     expect(readBack({ adb, offer, before: before.observed })).toMatchObject({ passed: false, readback: { selfInitiated: false } });
     expect(phone.sent.every((line) => !/install|role add|set-home|am start|force-stop/.test(line))).toBe(true);
@@ -1254,9 +1301,19 @@ describe("Sign a preserving OS update (spec/release/os.md, \"Story: Sign a prese
       "META/misc_info.txt": misc, "META/ab_partitions.txt": "system\nvendor\n", "META/liblz4.so": "incremental library",
       "SYSTEM/build.prop": "ro.system.build.type=user\n", "SYSTEM/bin/[": "tool", "SYSTEM/framework/arm64/boot@app.oat": "code",
     };
-    await Effect.runPromise(admitPixelTargetFiles(zipped(directory, "pixel-user", admitted)));
+    const portable = zipped(directory, "pixel-user", admitted);
+    const contents = join(directory, "pixel-user-entries");
+    symlinkSync("[", join(contents, "SYSTEM/bin/sh"));
+    execFileSync("zip", ["-qy", portable, "SYSTEM/bin/sh"], { cwd: contents });
+    await Effect.runPromise(admitPixelTargetFiles(portable));
+    symlinkSync("misc_info.txt", join(contents, "META/linked.txt"));
+    execFileSync("zip", ["-qy", portable, "META/linked.txt"], { cwd: contents });
+    const linked = await Effect.runPromiseExit(admitPixelTargetFiles(portable));
+    expect(Exit.isFailure(linked) && Cause.squash(linked.cause)).toBeInstanceOf(ReleaseRefused);
     for (const [name, updates] of [
       ["tool", { "META/misc_info.txt": misc.replace("avb_avbtool=avbtool", "avb_avbtool=/unreviewed/avbtool") }],
+      ["ext-image-tool", { "META/misc_info.txt": `${misc}ext_mkuserimg=unsupported-image-tool\n` }],
+      ["unknown-footer-option", { "META/misc_info.txt": `${misc}avb_system_add_hashtree_footer_args=--unsupported 1\n` }],
       ["helper", { "META/misc_info.txt": `${misc}avb_boot_add_hash_footer_args=--signing_"helper" helper\n` }],
       ["extension", { "META/misc_info.txt": misc.replace("vendor/google_devices/stallion/../common", "other") }],
       ["hook", { "META/releasetools.pyc": "unreviewed" }],

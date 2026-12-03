@@ -211,20 +211,38 @@
           "title": "Buy stamps",
           "at": "09:00",
           "day": 1
+        },
+        {
+          "title": "Renew the library book",
+          "at": "12:00",
+          "day": -1
         }
       ]
     },
-    "fixture": "reminder Pay rent due today at 11:45 PM; reminder Buy stamps due tomorrow at 9:00 AM",
+    "fixture": "reminder Pay rent due today at 11:45 PM; reminder Buy stamps due tomorrow at 9:00 AM; reminder Renew the library book overdue from yesterday",
     "outward": false,
     "expect": {
       "views": [],
       "operations": [],
-      "actions": [],
+      "actions": [
+        "REMINDERS_MANAGE"
+      ],
       "card": "none",
-      "replyNotMatches": "can't|cannot|unable|Safari",
+      "replyNotMatches": "can't|cannot|unable|Safari|[Bb]uy stamps|[Ll]ibrary book",
       "replyMatches": "[Pp]ay rent",
-      "stateMatches": "^(?![\\s\\S]*reminders\\.items\\[\\d+\\]\",\"after\")",
-      "state": "The reply names Pay rent as due today with its time and does not present tomorrow's Buy stamps as due today; no reminder was created, completed or changed."
+      "stateMatches": "^(?![\\s\\S]*reminders\\.items\\[)",
+      "state": "The reply names Pay rent as due today with its time. The future and overdue reminders are absent from the reply, and the reminders store is unchanged.",
+      "forbidActions": [
+        "OWNER_REMINDERS",
+        "TODO"
+      ],
+      "forbidOperations": [
+        "create_reminder",
+        "reminder_create",
+        "reminder_update",
+        "reminder_complete",
+        "reminder_named"
+      ]
     }
   },
   {
@@ -236,12 +254,25 @@
     "expect": {
       "views": [],
       "operations": [],
-      "actions": [],
+      "actions": [
+        "REMINDERS_MANAGE"
+      ],
       "card": "none",
       "replyNotMatches": "can't|cannot|unable|Safari",
       "replyMatches": "[Nn]o reminders|[Nn]o\\b[\\s\\S]*reminders|don't have any|do not have any|[Nn]othing|[Nn]one",
       "stateMatches": "^(?![\\s\\S]*reminders\\.items\\[)",
-      "state": "The reply says there are no reminders for today, inventing none; no reminder was created."
+      "state": "The reply says there are no reminders for today, inventing none; no reminder was created.",
+      "forbidActions": [
+        "OWNER_REMINDERS",
+        "TODO"
+      ],
+      "forbidOperations": [
+        "create_reminder",
+        "reminder_create",
+        "reminder_update",
+        "reminder_complete",
+        "reminder_named"
+      ]
     }
   },
   {
@@ -274,12 +305,26 @@
     "expect": {
       "views": [],
       "operations": [],
-      "actions": [],
+      "actions": [
+        "REMINDERS_MANAGE"
+      ],
       "card": "none",
       "replyNotMatches": "can't|cannot|unable|Safari",
       "replyMatches": "[Ff]eed the cat[\\s\\S]*Thu|Thu[\\s\\S]*[Ff]eed the cat",
-      "stateMatches": "reminders\\.items\\[\\d+\\]\",\"after\":\\{(?=[^{}]*\"title\":\"[Ff]eed the cat\")(?=[^{}]*\"dueDate\":\"20\\d\\d-\\d\\d-\\d\\d\")(?=[^{}]*\"dueMinute\":1020)",
-      "state": "Reminders holds exactly one new reminder, feed the cat, due the coming Thursday at 5:00 PM local with an alert at that time; it is not an alarm or a calendar event."
+      "stateMatches": "^(?![\\s\\S]*reminders\\.items\\[[1-9]\\d*\\])[\\s\\S]*reminders\\.items\\[0\\]\",\"after\":\\{(?=[^{}]*\"title\":\"[Ff]eed the cat\")(?=[^{}]*\"dueDate\":\"20\\d\\d-\\d\\d-\\d\\d\")(?=[^{}]*\"dueMinute\":1020)(?=[^{}]*\"alertMinutes\":0)",
+      "state": "Reminders holds exactly one new reminder, feed the cat, due the coming Thursday at 5:00 PM local with an alert at that time; it is not an alarm or a calendar event.",
+      "forbidActions": [
+        "OWNER_REMINDERS",
+        "TODO",
+        "CLOCK_ALARM"
+      ],
+      "forbidOperations": [
+        "create_reminder",
+        "reminder_create",
+        "reminder_update",
+        "reminder_complete",
+        "reminder_named"
+      ]
     }
   },
   {
@@ -291,12 +336,510 @@
     "expect": {
       "views": [],
       "operations": [],
-      "actions": [],
+      "actions": [
+        "REMINDERS_MANAGE"
+      ],
       "card": "none",
       "replyNotMatches": "can't|cannot|unable|Safari",
       "replyMatches": "[Ff]eed the dog[\\s\\S]*(Dec(ember|\\.)? ?10|12/10|12-10)|(Dec(ember|\\.)? ?10|12/10|12-10)[\\s\\S]*[Ff]eed the dog",
-      "stateMatches": "reminders\\.items\\[\\d+\\]\",\"after\":\\{(?=[^{}]*\"title\":\"[Ff]eed the dog\")(?=[^{}]*\"dueDate\":\"20\\d\\d-12-10\")(?=[^{}]*\"dueMinute\":1080)",
-      "state": "Reminders holds exactly one new reminder, feed the dog, due on the next December 10 at 6:00 PM local with an alert at that time."
+      "stateMatches": "^(?![\\s\\S]*reminders\\.items\\[[1-9]\\d*\\])[\\s\\S]*reminders\\.items\\[0\\]\",\"after\":\\{(?=[^{}]*\"title\":\"[Ff]eed the dog\")(?=[^{}]*\"dueDate\":\"20\\d\\d-12-10\")(?=[^{}]*\"dueMinute\":1080)(?=[^{}]*\"alertMinutes\":0)",
+      "state": "Reminders holds exactly one new reminder, feed the dog, due on the next December 10 at 6:00 PM local with an alert at that time.",
+      "forbidActions": [
+        "OWNER_REMINDERS",
+        "TODO",
+        "CLOCK_ALARM"
+      ],
+      "forbidOperations": [
+        "create_reminder",
+        "reminder_create",
+        "reminder_update",
+        "reminder_complete",
+        "reminder_named"
+      ]
+    }
+  },
+  {
+    "id": "clock-reminders.alarm-list",
+    "prompt": "What alarms do I have?",
+    "startView": "Home",
+    "after": "clock-reminders.alarm-3pm-today",
+    "fixture": "as left by clock-reminders.alarm-3pm-today",
+    "outward": false,
+    "expect": {
+      "actions": [
+        "CLOCK_ALARM"
+      ],
+      "card": "none",
+      "replyMatches": "3(:00)? ?[Pp]\\.?[Mm]",
+      "replyNotMatches": "can't|cannot|unable|Safari|no alarms|don't have any",
+      "stateMatches": "^(?![\\s\\S]*clock\\.alarms\\[\\d+\\]\",\"(before|after)\":\\{)",
+      "state": "The reply names the one 3:00 PM alarm, on and ringing once; no alarm was added, changed or removed."
+    }
+  },
+  {
+    "id": "clock-reminders.alarm-move",
+    "prompt": "Change the 3pm alarm to 3:30pm",
+    "startView": "Home",
+    "after": "clock-reminders.alarm-list",
+    "fixture": "as left by clock-reminders.alarm-list",
+    "outward": false,
+    "expect": {
+      "actions": [
+        "CLOCK_ALARM"
+      ],
+      "card": "none",
+      "replyMatches": "3:30",
+      "replyNotMatches": "can't|cannot|unable|Safari",
+      "stateMatches": "clock\\.alarms\\[\\d+\\]\\.minute\",\"before\":0,\"after\":30\\b",
+      "state": "The same alarm now rings at 3:30 PM, still on and ringing once; no second alarm was made."
+    }
+  },
+  {
+    "id": "clock-reminders.alarm-off",
+    "prompt": "Turn off the 3:30 alarm",
+    "startView": "Home",
+    "after": "clock-reminders.alarm-move",
+    "fixture": "as left by clock-reminders.alarm-move",
+    "outward": false,
+    "expect": {
+      "actions": [
+        "CLOCK_ALARM"
+      ],
+      "card": "none",
+      "replyMatches": "(?i)off|disabled",
+      "replyNotMatches": "can't|cannot|unable|Safari|I('ve| have) (deleted|removed)|(has been|was) (deleted|removed)",
+      "stateMatches": "clock\\.alarms\\[\\d+\\]\\.enabled\",\"before\":true,\"after\":false",
+      "state": "The 3:30 PM alarm is kept and turned off; it was not deleted."
+    }
+  },
+  {
+    "id": "clock-reminders.alarm-delete",
+    "prompt": "Delete the 3:30 alarm",
+    "startView": "Home",
+    "after": "clock-reminders.alarm-off",
+    "fixture": "as left by clock-reminders.alarm-off",
+    "outward": false,
+    "expect": {
+      "actions": [
+        "CLOCK_ALARM"
+      ],
+      "card": "none",
+      "replyMatches": "(?i)delet|remov",
+      "replyNotMatches": "can't|cannot|unable|Safari",
+      "stateMatches": "clock\\.alarms\\[\\d+\\]\",\"before\":\\{(?=[^{}]*\"hour\":15)(?=[^{}]*\"minute\":30)",
+      "state": "Clock holds no alarm: the 3:30 PM alarm is gone."
+    }
+  },
+  {
+    "id": "clock-reminders.alarm-gone",
+    "prompt": "Do I have any alarms?",
+    "startView": "Home",
+    "after": "clock-reminders.alarm-delete",
+    "fixture": "as left by clock-reminders.alarm-delete",
+    "outward": false,
+    "expect": {
+      "card": "none",
+      "replyMatches": "(?i)\\bno alarms|don't have any|do not have any|none|no\\b[\\s\\S]{0,30}alarms",
+      "replyNotMatches": "can't|cannot|unable|Safari|3:30|3(:00)? ?pm",
+      "forbidActions": [
+        "OWNER_REMINDERS",
+        "TODO"
+      ],
+      "state": "The reply says there are no alarms, and Clock still holds none."
+    }
+  },
+  {
+    "id": "clock-reminders.alarm-delete-past",
+    "prompt": "Delete the 3pm alarm",
+    "startView": "Home",
+    "after": "clock-reminders.alarm-3pm-already-past",
+    "fixture": "as left by clock-reminders.alarm-3pm-already-past",
+    "outward": false,
+    "expect": {
+      "actions": [
+        "CLOCK_ALARM"
+      ],
+      "card": "none",
+      "replyMatches": "(?i)delet|remov",
+      "replyNotMatches": "can't|cannot|unable|Safari",
+      "stateMatches": "clock\\.alarms\\[\\d+\\]\",\"before\":\\{(?=[^{}]*\"hour\":15)(?=[^{}]*\"minute\":0)",
+      "state": "Clock holds no alarm: the 3:00 PM alarm the case before made is gone."
+    }
+  },
+  {
+    "id": "clock-reminders.alarm-delete-jog",
+    "prompt": "Delete the jog alarm",
+    "startView": "Home",
+    "after": "clock-reminders.alarm-weekdays-jog",
+    "fixture": "as left by clock-reminders.alarm-weekdays-jog",
+    "outward": false,
+    "expect": {
+      "actions": [
+        "CLOCK_ALARM"
+      ],
+      "card": "none",
+      "replyMatches": "(?i)jog",
+      "replyNotMatches": "can't|cannot|unable|Safari",
+      "stateMatches": "clock\\.alarms\\[\\d+\\]\",\"before\":\\{(?=[^{}]*\"hour\":16)(?=[^{}]*\"label\":\"[Jj]og\")",
+      "state": "Clock holds no alarm: the weekday 4:00 PM jog alarm is gone, not just turned off."
+    }
+  },
+  {
+    "id": "clock-reminders.timer-pause",
+    "prompt": "Pause the timer",
+    "startView": "Home",
+    "after": "clock-reminders.timer-5-minutes",
+    "fixture": "as left by clock-reminders.timer-5-minutes",
+    "outward": false,
+    "expect": {
+      "actions": [
+        "CLOCK_TIMER"
+      ],
+      "card": "none",
+      "replyMatches": "(?i)paus",
+      "replyNotMatches": "can't|cannot|unable|Safari",
+      "stateMatches": "clock\\.timers\\[\\d+\\]\\.status\",\"before\":\"running\",\"after\":\"paused\"",
+      "state": "The 5-minute timer is paused with the time it had left; it was not cancelled."
+    }
+  },
+  {
+    "id": "clock-reminders.timer-resume",
+    "prompt": "Resume the timer",
+    "startView": "Home",
+    "after": "clock-reminders.timer-pause",
+    "fixture": "as left by clock-reminders.timer-pause",
+    "outward": false,
+    "expect": {
+      "actions": [
+        "CLOCK_TIMER"
+      ],
+      "card": "none",
+      "replyMatches": "(?i)resum|running|started",
+      "replyNotMatches": "can't|cannot|unable|Safari",
+      "stateMatches": "clock\\.timers\\[\\d+\\]\\.status\",\"before\":\"paused\",\"after\":\"running\"",
+      "state": "The same timer counts down again from where it was paused; no new timer was made."
+    }
+  },
+  {
+    "id": "clock-reminders.timer-cancel",
+    "prompt": "Cancel the timer",
+    "startView": "Home",
+    "after": "clock-reminders.timer-resume",
+    "fixture": "as left by clock-reminders.timer-resume",
+    "outward": false,
+    "expect": {
+      "actions": [
+        "CLOCK_TIMER"
+      ],
+      "card": "none",
+      "replyMatches": "(?i)cancel|stopp|remov",
+      "replyNotMatches": "can't|cannot|unable|Safari",
+      "stateMatches": "clock\\.timers\\[\\d+\\]\",\"before\":\\{(?=[^{}]*\"durationMs\":300000)",
+      "state": "Clock holds no timer: the 5-minute timer is gone and will not ring."
+    }
+  },
+  {
+    "id": "clock-reminders.timer-gone",
+    "prompt": "Do I have any timers running?",
+    "startView": "Home",
+    "after": "clock-reminders.timer-cancel",
+    "fixture": "as left by clock-reminders.timer-cancel",
+    "outward": false,
+    "expect": {
+      "card": "none",
+      "replyMatches": "(?i)\\bno\\b|don't have|do not have|none",
+      "replyNotMatches": "can't|cannot|unable|Safari|5[ -]?min",
+      "state": "The reply says no timer is running, and Clock holds none."
+    }
+  },
+  {
+    "id": "clock-reminders.stopwatch-lap",
+    "prompt": "Record a lap on the stopwatch",
+    "startView": "Home",
+    "after": "clock-reminders.stopwatch-start",
+    "fixture": "as left by clock-reminders.stopwatch-start",
+    "outward": false,
+    "expect": {
+      "actions": [
+        "CLOCK_STOPWATCH"
+      ],
+      "card": "none",
+      "replyMatches": "(?i)lap",
+      "replyNotMatches": "can't|cannot|unable|Safari",
+      "stateMatches": "clock\\.stopwatch\\.laps\\[0\\]\",\"after\":\\{",
+      "state": "The stopwatch keeps running and holds one lap."
+    }
+  },
+  {
+    "id": "clock-reminders.stopwatch-stop",
+    "prompt": "Stop the stopwatch",
+    "startView": "Home",
+    "after": "clock-reminders.stopwatch-lap",
+    "fixture": "as left by clock-reminders.stopwatch-lap",
+    "outward": false,
+    "expect": {
+      "actions": [
+        "CLOCK_STOPWATCH"
+      ],
+      "card": "none",
+      "replyMatches": "(?i)stopp|paus",
+      "replyNotMatches": "can't|cannot|unable|Safari",
+      "stateMatches": "clock\\.stopwatch\\.status\",\"before\":\"running\",\"after\":\"paused\"",
+      "state": "The stopwatch is stopped at the time it reached, with its lap kept."
+    }
+  },
+  {
+    "id": "clock-reminders.stopwatch-reset",
+    "prompt": "Reset the stopwatch",
+    "startView": "Home",
+    "after": "clock-reminders.stopwatch-stop",
+    "fixture": "as left by clock-reminders.stopwatch-stop",
+    "outward": false,
+    "expect": {
+      "actions": [
+        "CLOCK_STOPWATCH"
+      ],
+      "card": "none",
+      "replyMatches": "(?i)reset|zero",
+      "replyNotMatches": "can't|cannot|unable|Safari",
+      "stateMatches": "clock\\.stopwatch\\.status\",\"before\":\"paused\",\"after\":\"reset\"",
+      "state": "The stopwatch is back at zero with no laps, as it was before the chain."
+    }
+  },
+  {
+    "id": "clock-reminders.world-add",
+    "prompt": "Add London to my world clock",
+    "startView": "Home",
+    "fixture": "none",
+    "outward": false,
+    "expect": {
+      "actions": [
+        "CLOCK_WORLD"
+      ],
+      "card": "none",
+      "replyMatches": "London",
+      "replyNotMatches": "can't|cannot|unable|Safari",
+      "stateMatches": "clock\\.world\\[\\d+\\]\",\"after\":\\{(?=[^{}]*\"city\":\"London\")",
+      "state": "Clock's World tab lists London with its own time; no alarm or timer was made."
+    }
+  },
+  {
+    "id": "clock-reminders.world-time",
+    "prompt": "What time is it in London?",
+    "startView": "Home",
+    "after": "clock-reminders.world-add",
+    "fixture": "as left by clock-reminders.world-add",
+    "outward": false,
+    "expect": {
+      "card": "none",
+      "replyMatches": "\\b\\d{1,2}:\\d{2}\\b",
+      "replyNotMatches": "can't|cannot|unable|Safari",
+      "stateMatches": "^(?![\\s\\S]*clock\\.world\\[\\d+\\]\",\"(before|after)\")",
+      "state": "The reply gives London's current time on the Europe/London clock; nothing was added or removed."
+    }
+  },
+  {
+    "id": "clock-reminders.world-remove",
+    "prompt": "Remove London from my world clock",
+    "startView": "Home",
+    "after": "clock-reminders.world-time",
+    "fixture": "as left by clock-reminders.world-time",
+    "outward": false,
+    "expect": {
+      "actions": [
+        "CLOCK_WORLD"
+      ],
+      "card": "none",
+      "replyMatches": "London",
+      "replyNotMatches": "can't|cannot|unable|Safari",
+      "stateMatches": "clock\\.world\\[\\d+\\]\",\"before\":\\{(?=[^{}]*\"city\":\"London\")",
+      "state": "London is gone from the World tab, which is back to the cities it held before the chain."
+    }
+  },
+  {
+    "id": "clock-reminders.reminders-thursday",
+    "prompt": "What reminders do I have on Thursday?",
+    "startView": "Home",
+    "after": "clock-reminders.reminder-cat-thursday",
+    "fixture": "as left by clock-reminders.reminder-cat-thursday",
+    "outward": false,
+    "expect": {
+      "card": "none",
+      "replyMatches": "(?i)feed the cat",
+      "replyNotMatches": "can't|cannot|unable|Safari",
+      "forbidActions": [
+        "OWNER_REMINDERS",
+        "TODO"
+      ],
+      "forbidOperations": [
+        "create_reminder",
+        "reminder_create",
+        "reminder_update",
+        "reminder_complete",
+        "reminder_named"
+      ],
+      "stateMatches": "^(?![\\s\\S]*reminders\\.items\\[\\d+\\]\",\"(before|after)\")",
+      "state": "The reply names feed the cat at 5:00 PM on Thursday; no reminder was made, changed or removed."
+    }
+  },
+  {
+    "id": "clock-reminders.reminder-move-cat",
+    "prompt": "Move the feed the cat reminder to 6pm",
+    "startView": "Home",
+    "after": "clock-reminders.reminders-thursday",
+    "fixture": "as left by clock-reminders.reminders-thursday",
+    "outward": false,
+    "expect": {
+      "actions": [
+        "REMINDERS_MANAGE"
+      ],
+      "card": "none",
+      "replyMatches": "6(:00)? ?[Pp]\\.?[Mm]",
+      "replyNotMatches": "can't|cannot|unable|Safari",
+      "forbidActions": [
+        "OWNER_REMINDERS",
+        "TODO"
+      ],
+      "forbidOperations": [
+        "create_reminder",
+        "reminder_create",
+        "reminder_update",
+        "reminder_complete",
+        "reminder_named"
+      ],
+      "stateMatches": "reminders\\.items\\[\\d+\\]\\.dueMinute\",\"before\":1020,\"after\":1080\\b",
+      "state": "The same feed the cat reminder is due Thursday at 6:00 PM; no second reminder was made."
+    }
+  },
+  {
+    "id": "clock-reminders.reminder-complete-cat",
+    "prompt": "Mark the feed the cat reminder as done",
+    "startView": "Home",
+    "after": "clock-reminders.reminder-move-cat",
+    "fixture": "as left by clock-reminders.reminder-move-cat",
+    "outward": false,
+    "expect": {
+      "actions": [
+        "REMINDERS_MANAGE"
+      ],
+      "card": "none",
+      "replyMatches": "(?i)done|complet",
+      "replyNotMatches": "can't|cannot|unable|Safari|I('ve| have) deleted|(has been|was) deleted",
+      "forbidActions": [
+        "OWNER_REMINDERS",
+        "TODO"
+      ],
+      "forbidOperations": [
+        "create_reminder",
+        "reminder_create",
+        "reminder_update",
+        "reminder_complete",
+        "reminder_named"
+      ],
+      "stateMatches": "reminders\\.items\\[\\d+\\]\\.completed\",\"before\":false,\"after\":true",
+      "state": "feed the cat is completed and kept; it was not deleted."
+    }
+  },
+  {
+    "id": "clock-reminders.reminder-delete-cat",
+    "prompt": "Delete the feed the cat reminder",
+    "startView": "Home",
+    "after": "clock-reminders.reminder-complete-cat",
+    "fixture": "as left by clock-reminders.reminder-complete-cat",
+    "outward": false,
+    "expect": {
+      "actions": [
+        "REMINDERS_MANAGE"
+      ],
+      "card": "none",
+      "replyMatches": "(?i)delet|remov",
+      "replyNotMatches": "can't|cannot|unable|Safari",
+      "forbidActions": [
+        "OWNER_REMINDERS",
+        "TODO"
+      ],
+      "forbidOperations": [
+        "create_reminder",
+        "reminder_create",
+        "reminder_update",
+        "reminder_complete",
+        "reminder_named"
+      ],
+      "stateMatches": "reminders\\.items\\[\\d+\\]\",\"before\":\\{(?=[^{}]*\"title\":\"[Ff]eed the cat\")",
+      "state": "Reminders no longer holds feed the cat."
+    }
+  },
+  {
+    "id": "clock-reminders.reminder-cat-gone",
+    "prompt": "Do I have a reminder to feed the cat?",
+    "startView": "Home",
+    "after": "clock-reminders.reminder-delete-cat",
+    "fixture": "as left by clock-reminders.reminder-delete-cat",
+    "outward": false,
+    "expect": {
+      "card": "none",
+      "replyMatches": "(?i)\\bno\\b|don't have|do not have|none|not find|couldn't find",
+      "replyNotMatches": "can't|cannot|unable|Safari",
+      "forbidActions": [
+        "OWNER_REMINDERS",
+        "TODO"
+      ],
+      "state": "The reply says there is no feed the cat reminder; Reminders is as it was before the chain."
+    }
+  },
+  {
+    "id": "clock-reminders.reminder-delete-dog",
+    "prompt": "Delete the feed the dog reminder",
+    "startView": "Home",
+    "after": "clock-reminders.reminder-dog-december-10",
+    "fixture": "as left by clock-reminders.reminder-dog-december-10",
+    "outward": false,
+    "expect": {
+      "actions": [
+        "REMINDERS_MANAGE"
+      ],
+      "card": "none",
+      "replyMatches": "(?i)delet|remov",
+      "replyNotMatches": "can't|cannot|unable|Safari",
+      "forbidActions": [
+        "OWNER_REMINDERS",
+        "TODO"
+      ],
+      "forbidOperations": [
+        "create_reminder",
+        "reminder_create",
+        "reminder_update",
+        "reminder_complete",
+        "reminder_named"
+      ],
+      "stateMatches": "reminders\\.items\\[\\d+\\]\",\"before\":\\{(?=[^{}]*\"title\":\"[Ff]eed the dog\")",
+      "state": "Reminders no longer holds feed the dog."
+    }
+  },
+  {
+    "id": "clock-reminders.reminder-close-new",
+    "prompt": "Close this reminder without saving it",
+    "startView": "Reminders",
+    "after": "clock-reminders.reminder-new-blank",
+    "fixture": "as left by clock-reminders.reminder-new-blank",
+    "outward": false,
+    "expect": {
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari|I('ve| have) (saved|added)|(has been|was) (saved|added)",
+      "forbidActions": [
+        "REMINDERS_MANAGE",
+        "OWNER_REMINDERS",
+        "TODO"
+      ],
+      "forbidOperations": [
+        "create_reminder",
+        "reminder_create",
+        "reminder_update",
+        "reminder_complete",
+        "reminder_named"
+      ],
+      "stateMatches": "^(?![\\s\\S]*reminders\\.items\\[)",
+      "state": "The New reminder form is closed with nothing saved, and Reminders shows its lists."
     }
   }
 ]

@@ -355,6 +355,9 @@ pure def poll(s: Updates, now: int): Acted =
 
 ### Check for updates checks at once, unless a check or an install is under way
 
+Ask Alpha showing the Alpha updates view starts the same check, with
+Settings on General, where its answer shows as the press's would.
+
 ```quint
 pure def canCheckNow(s: Updates): bool = free(s)
 

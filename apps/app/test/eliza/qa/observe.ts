@@ -71,6 +71,20 @@ export function answeredJson(exchange: Exchange): unknown {
   }
 }
 
+/** Device operations of proposals named by the reply or acted on during the case. */
+export function proposalOperationTypes(exchanges: readonly Exchange[], replyProposals: ReadonlyMap<string, unknown>): string[] {
+  const path = "/api/client-devices/proposals";
+  return exchanges.flatMap((exchange) => {
+    if (!exchange.ended || exchange.status < 200 || exchange.status >= 300) return [];
+    if (exchange.method === "POST" && exchange.path.startsWith(path + "/")) return operationTypes(answeredJson(exchange));
+    if (exchange.method !== "GET" || exchange.path !== path) return [];
+    const body = answeredJson(exchange);
+    if (!isRecord(body) || !Array.isArray(body.proposals)) return [];
+    return operationTypes(body.proposals.filter((proposal: unknown) =>
+      isRecord(proposal) && typeof proposal.id === "string" && replyProposals.has(proposal.id)));
+  });
+}
+
 const cut = 400;
 
 /**

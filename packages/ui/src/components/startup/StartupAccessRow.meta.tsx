@@ -4,6 +4,7 @@ import { inGroup } from "./samples.ts";
 import type { StartupAccessRowProps } from "./StartupAccessRow.tsx";
 
 const onAct = fn();
+const onReview = fn();
 
 export const meta: ComponentMeta<StartupAccessRowProps> = {
   args: { access: "Camera", word: "AskFirst", current: true, action: "Allow", onAct },
@@ -14,10 +15,11 @@ export const meta: ComponentMeta<StartupAccessRowProps> = {
     "Could not check": { word: "CouldNotCheck", action: "Try again" },
     "Android never answered": { action: "Check" },
     "Being read": { word: "Reading", action: undefined },
-    "Allowed, in review": { word: "Allowed", action: "Settings" },
-    "Not the step": { access: "Calendar", word: "Allowed", current: false, action: undefined, onAct: undefined },
-    "Precise location": { access: "Location", word: "Precise", current: false, action: undefined, onAct: undefined },
-    "Selected photos": { access: "Photos", word: "SelectedPhotos", current: false, action: undefined, onAct: undefined },
+    "Allowed, in review": { word: "Allowed", native: true, action: "Settings" },
+    "Not the step": { access: "Calendar", word: "Allowed", native: true, current: false, action: undefined, onAct: undefined, onReview: undefined },
+    "Earlier step, reviewable": { access: "Microphone", word: "Allowed", native: true, current: false, action: undefined, onAct: undefined, onReview },
+    "Precise location": { access: "Location", word: "Precise", native: true, current: false, action: undefined, onAct: undefined, onReview: undefined },
+    "Selected photos": { access: "Photos", word: "SelectedPhotos", native: true, current: false, action: undefined, onAct: undefined, onReview: undefined },
   },
   play: {
     Default: async ({ canvasElement }: { canvasElement: HTMLElement }) => {
@@ -35,5 +37,12 @@ export const meta: ComponentMeta<StartupAccessRowProps> = {
     },
     "Being read": ({ canvasElement }: { canvasElement: HTMLElement }) => expect(within(canvasElement).getByRole("button", { name: "Checking" })).toBeDisabled(),
     "Not the step": ({ canvasElement }: { canvasElement: HTMLElement }) => expect(within(canvasElement).queryByText("Photos and text scans")).toBeNull(),
+    "Earlier step, reviewable": async ({ canvasElement }: { canvasElement: HTMLElement }) => {
+      onReview.mockClear();
+      const canvas = within(canvasElement);
+      await expect(canvas.getByText("Only while using")).toBeVisible();
+      await userEvent.click(canvas.getByRole("button", { name: /Microphone/ }));
+      await expect(onReview.mock.calls.length).toBe(1);
+    },
   },
 };

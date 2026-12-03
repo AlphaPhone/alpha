@@ -19,7 +19,7 @@ type Effect =
   | RunScan({ ticket: int })
   | CancelScan({ ticket: int })
   | SyncGeofences({ count: int })
-  | AskPhotoMemory({ ticket: int })
+  | AskPhotoMemory({ ticket: int, question: str })
 type PhotoGraph = {
   available: bool,
   scanning: bool,
@@ -54,6 +54,7 @@ pure val initial: PhotoGraph = {
 pure def clampGeofences(requested: int): int =
   if (requested <= 0) 0 else if (requested > maxGeofences) maxGeofences else requested
 
+pure val questionValues = Set("", "Where was lunch?")
 pure val ticketValues = Set(1, 2)
 pure val addedValues = Set(0, 2, 5)
 pure val placesValues = Set(0, 2, 25)
@@ -77,7 +78,7 @@ pure def canBind(s: PhotoGraph, present: bool): bool = s.available != present
 
 pure def bind(s: PhotoGraph, present: bool): PhotoGraph =
   if (present) { ...s, available: true }
-  else { ...s, available: false, scanning: false, asking: false, geofences: 0 }
+  else { ...s, available: false, scanning: false, asking: false, answered: false, geofences: 0 }
 ```
 
 ### A screenshot scan runs one at a time only when Photo Graph is available
@@ -130,11 +131,11 @@ pure def armGeofences(s: PhotoGraph, requested: int): Step =
 ### On-device memory questions run one at a time and ignore stale answers
 
 ```quint
-pure def canAskMemory(s: PhotoGraph): bool = s.available and not(s.asking)
+pure def canAskMemory(s: PhotoGraph, question: str): bool = s.available and not(s.asking) and question != ""
 
-pure def askMemory(s: PhotoGraph): Step =
+pure def askMemory(s: PhotoGraph, question: str): Step =
   val ticket = s.askTicket + 1
-  { state: { ...s, asking: true, askTicket: ticket }, out: List(AskPhotoMemory({ ticket: ticket })) }
+  { state: { ...s, asking: true, answered: false, askTicket: ticket }, out: List(AskPhotoMemory({ ticket: ticket, question: question })) }
 
 pure def canAnswerMemory(s: PhotoGraph, ticket: int, ok: bool): bool =
   s.asking and ticket == s.askTicket
@@ -152,6 +153,11 @@ pure def alwaysGeofencesWithinCap(s: PhotoGraph): bool =
 pure def alwaysCountsNonNegative(s: PhotoGraph): bool =
   s.indexed >= 0 and s.places >= 0 and s.deadlines >= 0
 
+pure def alwaysAnswerBelongsToCurrentQuestion(s: PhotoGraph): bool =
+  s.askTicket >= 0
+    and ((s.asking or s.answered) implies (s.available and s.askTicket > 0))
+    and not(s.asking and s.answered)
+
 pure def alwaysBusyOnlyWhenAvailable(s: PhotoGraph): bool =
   (s.scanning or s.asking) implies s.available
 
@@ -160,7 +166,7 @@ pure def stepScanOnlyWhenAvailable(before: PhotoGraph, via: str, after: PhotoGra
     | RunScan(r) => via == "startScan" and before.available and not(before.scanning) and r.ticket == after.scanTicket
     | CancelScan(c) => via == "cancelScan" and before.available and before.scanning and not(after.scanning) and c.ticket == before.scanTicket
     | SyncGeofences(g) => via == "armGeofences" and before.available and g.count >= 0 and g.count <= maxGeofences
-    | AskPhotoMemory(q) => via == "askMemory" and before.available and not(before.asking) and q.ticket == after.askTicket
+    | AskPhotoMemory(q) => via == "askMemory" and before.available and not(before.asking) and q.ticket == after.askTicket and q.question != ""
   })
 
 pure def lawGeofenceClampNeverExceedsCap(requested: int): bool =

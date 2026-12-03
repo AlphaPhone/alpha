@@ -1,8 +1,9 @@
 // spec/app/shell/index.md, "Story: Move between Home and the apps"; spec/app/shell/index.md, "On Phone, Messages and Contacts the app's own bar stands in for Ask Alpha at rest, until Ask Alpha rises"; spec/app/shell/gestures.md, "A swipe travels more than 46 points; a sideways one from within 30 points of a side edge, towards the middle, is Back"; spec/app/shell/gestures.md, "On the launcher a swipe up from the bottom bar goes Home; nothing else is a shell swipe"; spec/app/shell/layers.md, "The page under a layer or a hold takes no touch, and a covering layer or a hold takes none for Ask Alpha either"; spec/app/update/page.md, "A page that was not mounted mounts its editors only once no update is pending"; spec/app/assistant/dock.md, "The composer sits on the bottom of the canvas frame, which ends at the keyboard while it covers the composer, and is never lifted again"
 import { Alert, AppHeader, SHEET_EASE, StartupFailureScreen, StartupMark, cn, pageMark } from "@repo/ui";
-import { Effect, Stream } from "effect";
+import { Effect, Option, Stream } from "effect";
 import { type MouseEvent, type PointerEvent, type ReactNode, type SyntheticEvent, type TouchEvent, useCallback, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { useMachineSelector as useComms } from "../gen/app__phone__comms.react.ts";
+import * as ClockView from "../gen/app__clock.effect.vibe";
 import type { Comms } from "../gen/app__phone__comms.ts";
 import * as Pages from "../gen/app__settings.effect.vibe";
 import { Machine as ShellMachine } from "../gen/app__shell.effect.vibe";
@@ -17,8 +18,12 @@ import { type Access, completed as accessCompleted, coveredAt as accessCoveredAt
 import { barHeight, edge, swipe } from "../gen/app__shell__gestures.ts";
 import { useMachineSelector as usePage } from "../gen/app__update__page.react.ts";
 import { type Page, dialogShown, editorsMounted } from "../gen/app__update__page.ts";
+import { accountSections } from "./account/sections.vibe";
+import { MapsContext, parseMapsDirections } from "./assistant/maps-context.vibe";
 import { BrowserFrames } from "./browser/BrowserFrames.tsx";
+import { showClockTab } from "./clock/clock.vibe";
 import { OverlayControlBanner } from "./control/ControlBanner.tsx";
+import { FilesPlaces, parseFilesPlace } from "./files/places.vibe";
 import { addLayerAt } from "./home/addHome.vibe";
 import { MessagingBridge } from "./messaging/bridge.vibe";
 import { noteSubjects, notesSelection } from "./notes/selection.vibe";
@@ -368,6 +373,20 @@ async function handleAppViewIntent(
   detail: AlphaIntentDetail,
 ): Promise<AlphaIntentResult> {
   const payload = parseIntentPayload(detail.payloadJson);
+  if (view === "Clock" && payload.clockTab !== undefined) {
+    const selected = ClockView.parseEvent({ type: "selectTab", tab: payload.clockTab });
+    if (selected?.type === "selectTab" && await alpha.runtime.runPromise(Effect.flatMap(ClockView.Machine, (clock) => showClockTab(clock, selected.tab)))) {
+      return { switched: true, result: { view, uri: detail.uri, clockTab: selected.tab } };
+    }
+    return { switched: false, errorCode: "ClockTabUnavailable" };
+  }
+  if (view === "Reminders" && payload.reminderForm === "new") {
+    const { agentNewReminder } = await import("./reminders/agent.vibe");
+    if (await alpha.runtime.runPromise(agentNewReminder())) {
+      return { switched: true, result: { view, uri: detail.uri, reminderForm: "new" } };
+    }
+    return { switched: false, errorCode: "ReminderFormUnavailable" };
+  }
   if (view === "Notes") {
     const target = typeof payload.target === "object" && payload.target !== null
       ? (payload.target as Record<string, unknown>)
@@ -385,18 +404,75 @@ async function handleAppViewIntent(
       };
     }
   }
-  if (view === "Browser") {
-    const url = typeof payload.url === "string" ? payload.url : undefined;
-    if (url !== undefined && url.length > 0) {
+  if (view === "Browser" && Object.hasOwn(payload, "url")) {
+    if (payload.view !== view || typeof payload.url !== "string" || payload.url.length === 0) {
+      return { switched: false, errorCode: "IntentFailed" };
+    }
+    const url = payload.url;
+    if (payload.action === "browser_open" && typeof payload.atOnce === "boolean") {
+      const [{ default: browser }, { openAgentPage }] = await Promise.all([
+        import("./browser/index.tsx"),
+        import("./browser/agent.vibe"),
+      ]);
+      const accepted = await browser.runtime(alpha).runPromise(openAgentPage({
+        operation: { type: "browser_navigate", url },
+        atOnce: payload.atOnce,
+        current: Effect.succeed(true),
+      }));
+      return { switched: accepted, result: { view, uri: detail.uri, opened: accepted && payload.atOnce } };
+    }
+    if (payload.action === "open_link" && payload.from === "Inbox") {
       const [{ default: browser }, { openMessageLink }] = await Promise.all([
         import("./browser/index.tsx"),
         import("./browser/browser.vibe"),
       ]);
       const opened = await browser.runtime(alpha).runPromise(openMessageLink(url, "Ask Alpha"));
-      return { switched: true, result: { view, uri: detail.uri, opened } };
+      return { switched: opened, result: { view, uri: detail.uri, opened } };
     }
+    return { switched: false, errorCode: "IntentFailed" };
+  }
+  if (view === "Photos" && Object.hasOwn(payload, "photoTab")) {
+    const photoTab = payload.photoTab;
+    if (payload.view !== view || detail.claimId.length === 0 || typeof photoTab !== "string") {
+      return { switched: false, errorCode: "IntentFailed" };
+    }
+    const [{ default: photos }, { photosTabs, showTab }] = await Promise.all([
+      import("./photos/index.tsx"),
+      import("./photos/tabs.vibe"),
+    ]);
+    const tab = photosTabs.get(photoTab);
+    if (tab === undefined) return { switched: false, errorCode: "IntentFailed" };
+    const switched = await photos.runtime(alpha).runPromise(showTab(tab));
+    return { switched, result: { view, uri: detail.uri, ...(switched ? { photoTab } : {}) } };
+  }
+  if (view === "Files" && payload.filesPlace !== undefined) {
+    const place = Option.getOrUndefined(parseFilesPlace(payload.filesPlace));
+    const shown = detail.claimId.length > 0 && place !== undefined && await alpha.runtime.runPromise(
+      Effect.flatMap(FilesPlaces, (files) => files.show(place, Effect.succeed(true))),
+    );
+    return shown ? { switched: true, result: { filesPlace: place } } : { switched: false, errorCode: "FilesPlaceUnavailable" };
+  }
+  if (view === "Maps" && Object.hasOwn(payload, "mapsDirections")) {
+    const directions = parseMapsDirections(payload.mapsDirections);
+    if (payload.view !== view || detail.uri !== "alpha://maps/" || detail.claimId.length === 0 || detail.nonce.length === 0 || directions === undefined) {
+      return { switched: false, errorCode: "IntentFailed" };
+    }
+    const answer = await alpha.runtime.runPromise(Effect.flatMap(MapsContext, (maps) =>
+      maps.navigate?.(directions, true) ?? Effect.succeed(undefined),
+    ));
+    if (answer !== undefined && "status" in answer && (answer.status.state === "awaiting-confirmation" || answer.status.state === "awaiting-location")) {
+      return { switched: true, result: { mapsDirections: answer.status.state } };
+    }
+    return { switched: false, errorCode: "MapsDirectionsUnavailable" };
   }
   if (view === "Settings") {
+    const accountView = typeof payload.accountView === "string" ? payload.accountView : undefined;
+    const accountSection = accountView === undefined ? undefined : accountSections.get(accountView);
+    if (accountSection !== undefined) {
+      const [{ accountRuntime }, { showSection }] = await Promise.all([import("./account/index.tsx"), import("./account/agent.vibe")]);
+      const opened = await accountRuntime(alpha).runPromise(showSection(accountSection));
+      return { switched: opened, result: { view, uri: detail.uri, opened, accountView } };
+    }
     const section = typeof payload.section === "string" ? payload.section : undefined;
     if (section !== undefined && section.length > 0) {
       const parsed = Pages.parseEvent({ type: "openSection", page: section });
@@ -417,9 +493,10 @@ function AppSurface({ alpha, view }: { readonly alpha: Alpha; readonly view: Vie
   const canGoBack = hasStepBack || (state !== undefined && cause === undefined && (state.trail.length > 1 || state.assistant !== "Bar"));
   const appRef = useCallback((node: HTMLElement | null) => {
     if (!node) return;
-    void send({ type: "openView", view });
+    const entered = send({ type: "openView", view });
     const stopChrome = watchChrome(node, (event) => { void alpha.runtime.runPromise(measureChrome(event)); });
     const stopApp = watchAppSurface(view, async (detail) => {
+      await entered;
       node.ownerDocument.defaultView?.dispatchEvent(new CustomEvent("alpha-view-intent", { detail }));
       return handleAppViewIntent(alpha, view, detail);
     });
@@ -569,7 +646,7 @@ function MonolithApp({ alpha, surface: given }: { readonly alpha: Alpha; readonl
   const accessHolding = enrolled && (!access || !access.begun || !access.completed || access.allSet);
   const accessMayShow = accessHolding && !accessCovered;
   const accessStage = access !== undefined && access.panel;
-  const accessShowing = accessMayShow && (accessStage === "Walkthrough" || accessStage === "AllSet");
+  const accessShowing = accessMayShow && (accessStage === "Walkthrough" || accessStage === "AllSet" || accessStage === "Review");
   const [homeShown, setHomeShown] = useState(() => !alpha.slot("home"));
   const homeLayer = useCallback((node: HTMLDivElement | null) => {
     const main = node?.closest("main");
@@ -681,6 +758,7 @@ function MonolithApp({ alpha, surface: given }: { readonly alpha: Alpha; readonl
               {showing !== undefined && (
                 <div
                   ref={holdLayer}
+                  data-alpha-view={showing}
                   onAnimationEnd={(event) => { if (event.target === event.currentTarget) risenOver(); }}
                   className={cn("relative flex min-h-0 flex-1 flex-col in-data-[alpha-camera-native]:bg-transparent in-data-[alpha-browser-under]:bg-transparent", !windowed && "motion-safe:animate-rise", showing === "Camera" ? "bg-camera-panel" : "bg-background")}
                 >

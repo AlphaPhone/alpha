@@ -6,6 +6,7 @@ import type { LauncherScene } from "./launcher.ts";
 import { answered, type Faked, plugin, rejection } from "./phone.ts";
 
 type AppPermission = "camera" | "notifications";
+type VolumeReply = SystemVolumeStatus & { muted: boolean; policyAccessRequired?: true };
 
 /** A field as Alpha's `AlphaCarrierSetup` plugin reports one. */
 export interface CarrierField { status: "available" | "permission-denied" | "unavailable" | "unsupported" | "not-read"; value?: string }
@@ -26,8 +27,11 @@ export interface ListenerScene {
 /** What the fake phone holds for Settings, and how it behaves; a journey changes it between steps. */
 export interface SettingsScene {
   facts: SystemFacts;
-  /** Android's audio streams, each at its own level; a volume asked for is clamped to the stream, and an alarm stays audible, as `AudioManager` keeps them. */
+  /** The saved level of each of Android's audio streams. */
   volumes: SystemVolumeStatus[];
+  alarmMinimum: 0 | 1;
+  ringerMode: "normal" | "vibrate" | "silent";
+  notificationPolicyAccess: boolean;
   /** Each level Alpha asked Android for, oldest first. */
   readonly volumeAsks: Array<{ stream: string; volume: number }>;
   recovery?: RecoveryScene;
@@ -91,7 +95,7 @@ export function settingsScene(): SettingsScene {
       { stream: "music", current: 10, max: 25 }, { stream: "ring", current: 5, max: 7 }, { stream: "alarm", current: 4, max: 7 },
       { stream: "notification", current: 5, max: 7 }, { stream: "system", current: 5, max: 7 }, { stream: "voiceCall", current: 4, max: 7 },
     ],
-    volumeAsks: [],
+    alarmMinimum: 0, ringerMode: "normal", notificationPolicyAccess: true, volumeAsks: [],
     roles: [
       { role: "home", androidRole: "android.app.role.HOME", held: false, holders: ["com.android.launcher3"], available: true },
       { role: "assistant", androidRole: "android.app.role.ASSISTANT", held: false, holders: [], available: true },
@@ -124,9 +128,22 @@ const page = (scene: SettingsScene, name: string) => {
  * info page, the shade and how Alpha is presented, from `home`; the phone's facts, roles and pages, from `scene`.
  */
 export function elizaSystem(home: LauncherScene, scene: SettingsScene): Faked {
-  return plugin<SystemPlugin & SystemHostPlugin, { launcherAppsChanged: LauncherAppsChange }>((emit) => {
+  return plugin<SystemPlugin & SystemHostPlugin & {
+    setStreamLevel(options: Parameters<SystemPlugin["setVolume"]>[0]): Promise<VolumeReply>;
+    setStreamMuted(options: { stream: SystemVolumeStatus["stream"]; muted: boolean }): Promise<VolumeReply>;
+  }, { launcherAppsChanged: LauncherAppsChange }>((emit) => {
     home.changed = () => emit("launcherAppsChanged", { reason: "changed" });
     const known = (target: LaunchTarget) => target.packageName === "ai.alphacompute.alphaphone" || home.apps.some((app) => app.packageName === target.packageName);
+    const readVolume = (held: SystemVolumeStatus) => ({
+      ...held, current: held.stream === "ring" && scene.ringerMode !== "normal" ? 0 : held.current,
+    });
+    const setVolume: SystemPlugin["setVolume"] = ({ stream, volume }) => {
+      const held = scene.volumes.find((one) => one.stream === stream);
+      if (held === undefined) return Promise.reject(rejection("unsupported"));
+      scene.volumeAsks.push({ stream, volume });
+      held.current = Math.min(held.max, Math.max(stream === "alarm" ? scene.alarmMinimum : 0, volume));
+      return Promise.resolve({ ...held });
+    };
     return {
       listLauncherApps: () => (home.unlisted ? Promise.reject(rejection("failed")) : Promise.resolve({ apps: home.apps })),
       launchApp(target) {
@@ -146,14 +163,31 @@ export function elizaSystem(home: LauncherScene, scene: SettingsScene): Faked {
       },
       openSettings: () => page(scene, "home"),
       openNetworkSettings: () => page(scene, "network"),
-      getDeviceSettings: () => Promise.resolve({ brightness: 50, brightnessMode: "manual", canWriteSettings: false, volumes: scene.volumes.map((volume) => ({ ...volume })) }),
+      getDeviceSettings: () => Promise.resolve({ brightness: 50, brightnessMode: "manual", canWriteSettings: false, volumes: scene.volumes.map(readVolume) }),
       setScreenBrightness: () => Promise.reject(rejection("unsupported")),
-      setVolume({ stream, volume }) {
+      setVolume: async (request) => readVolume(await setVolume(request)),
+      async setStreamLevel(request) {
+        const changed = await setVolume(request);
+        if (changed.stream === "ring" && changed.current > 0 && scene.ringerMode === "silent") {
+          if (!scene.notificationPolicyAccess) return { ...readVolume(changed), muted: true, policyAccessRequired: true };
+          scene.ringerMode = "normal";
+        }
+        const observed = readVolume(changed);
+        return { ...observed, muted: observed.current === 0 };
+      },
+      setStreamMuted({ stream, muted }) {
         const held = scene.volumes.find((one) => one.stream === stream);
         if (held === undefined) return Promise.reject(rejection("unsupported"));
-        scene.volumeAsks.push({ stream, volume });
-        held.current = Math.min(held.max, Math.max(stream === "alarm" ? 1 : 0, volume));
-        return Promise.resolve({ ...held });
+        if (stream === "alarm" && muted && scene.alarmMinimum > 0) return Promise.resolve({ ...held, muted: false });
+        if (stream === "ring") {
+          const wanted = muted ? "silent" : "normal";
+          if (scene.ringerMode !== wanted && !scene.notificationPolicyAccess) {
+            return Promise.resolve({ ...readVolume(held), muted: scene.ringerMode === "silent", policyAccessRequired: true });
+          }
+          scene.ringerMode = wanted;
+        }
+        held.current = muted ? 0 : Math.max(1, held.current);
+        return Promise.resolve({ ...held, muted });
       },
       setFlashlight: () => Promise.resolve({ available: false, enabled: false }),
       openWriteSettings: () => page(scene, "write-settings"),

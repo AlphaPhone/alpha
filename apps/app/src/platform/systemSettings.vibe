@@ -1,5 +1,5 @@
 // spec/app/settings/facts.md, "Story: See what the phone says"; spec/app/settings/android.md, "Story: Change what only Android can change"
-import type { AndroidRoleStatus, DeviceSettingsStatus, FilesAccess, LibraryScopeKind, LocationPermissionStatus, MirrorStatus, NativeCrashEntry, PasswordsClient, SettingsHandoff, StorageVolume, SystemFacts, SystemSettingsPage } from "@elizaos/os-bridges"
+import type { AndroidRoleStatus, DeviceSettingsStatus, FilesAccess, LibraryScopeKind, LocationPermissionStatus, MirrorStatus, NativeCrashEntry, PasswordsClient, SettingsHandoff, StorageVolume, SystemClient, SystemFacts, SystemSettingsPage, SystemVolumeStream, VolumeChange } from "@elizaos/os-bridges"
 import type { Opened, Target } from "../../gen/app__settings__android.ts"
 import type { Access, AccessGrant, Alert, Holder, Reading } from "../../gen/app__settings__facts.ts"
 import { storageKnown } from "../../gen/app__settings__facts.effect.vibe"
@@ -11,14 +11,43 @@ import { registered } from "./device.vibe"
 import { microphoneAccess } from "./voice.vibe"
 
 module held {
+  import { Capacitor } from "@capacitor/core"
   import {
-    type ElizaFilesPlugin, type ElizaPasswordsPlugin, type LocationPlugin, type NotificationsNativePlugin, type PermittedPhotosPlugin, type SystemClient, type WiFiPlugin,
+    type ElizaFilesPlugin, type ElizaPasswordsPlugin, type LocationPlugin, type NotificationsNativePlugin, type PermittedPhotosPlugin, type SystemClient, type SystemVolumeStream, type WiFiPlugin,
     createPasswordsClient, filesClient, locationClient, noticesClient, permittedPhotosClient, wifiClient,
   } from "@elizaos/os-bridges"
   import { plugin as capacitorPlugin } from "./capacitor.ts"
 
   export type PasswordProviderAction = "settings" | "install" | "open"
   export type AppPermission = "camera" | "notifications"
+
+  type StreamLevel = Parameters<SystemClient["setVolume"]>[0]
+
+  interface VolumeHost {
+    setStreamMuted(input: { stream: SystemVolumeStream; muted: boolean }): Promise<unknown>
+    setStreamLevel(input: StreamLevel): Promise<unknown>
+  }
+
+  /** Whether Alpha's Android host advertises an operation with a physical mute readback. @throws {never} */
+  export function streamMethodAvailable(method: keyof VolumeHost): boolean {
+    const { PluginHeaders } = Capacitor as { PluginHeaders?: ReadonlyArray<{ name: string; methods?: ReadonlyArray<{ name: string }> }> }
+    return PluginHeaders?.some((plugin) => plugin.name === "ElizaSystem" && plugin.methods?.some((entry) => entry.name === method)) === true
+  }
+
+  function volumeHost(): VolumeHost {
+    const existing = (Capacitor as { Plugins?: Record<string, unknown> }).Plugins?.ElizaSystem as VolumeHost | undefined
+    return existing ?? capacitorPlugin<VolumeHost>("ElizaSystem")
+  }
+
+  export async function muteOf(stream: SystemVolumeStream): Promise<unknown> {
+    await systemOf()
+    return volumeHost().setStreamMuted({ stream, muted: true })
+  }
+
+  export async function levelOf(input: StreamLevel): Promise<unknown> {
+    await systemOf()
+    return volumeHost().setStreamLevel(input)
+  }
 
   interface SettingsHost {
     settingsFacts(): Promise<unknown>
@@ -78,7 +107,7 @@ module held {
     return capacitorPlugin<SettingsHost>("AlphaDevice")
   }
 }
-import { type AppPermission, type PasswordProviderAction, filesOf, hostOf, locationOf, noticeHostOf, noticesOf, passwordsOf, photosOf, systemOf, wifiOf } from held
+import { type AppPermission, type PasswordProviderAction, filesOf, hostOf, levelOf, locationOf, muteOf, noticeHostOf, noticesOf, passwordsOf, photosOf, streamMethodAvailable, systemOf, wifiOf } from held
 export { type PasswordProviderAction, noticeHostOf, noticesOf, passwordsOf, systemOf }
 
 module web {
@@ -185,6 +214,39 @@ function grantOf(state: PermissionState | LocationPermissionStatus["location"] |
 }
 
 const settled = <A>(call: () => Promise<A>) => Effect.option(tryPromise(call))
+
+type SystemStreamChange = VolumeChange & { readonly policyAccessRequired?: true }
+
+schema StreamVolumeReply {
+  readonly stream: string
+  readonly muted: boolean
+  readonly current: Schema.Int
+  readonly max: Schema.Int
+  readonly policyAccessRequired?: true
+}
+
+effect function receivedVolume(stream: SystemVolumeStream, call: () => Promise<unknown>): (SystemStreamChange | undefined)!! {
+  const got = (tryPromise(call) catch () => undefined)
+  const reading = (Schema.decodeUnknownEffect(StreamVolumeReply)(got) catch () => undefined)
+  if (reading?.stream !== stream || reading.max <= 0 || reading.current < 0 || reading.current > reading.max) return undefined
+  return {
+    stream, reading: { kind: "reported", level: reading.current }, muted: reading.muted ? "on" : "off",
+    ...(reading.policyAccessRequired ? { policyAccessRequired: true as const } : {}),
+  }
+}
+
+/** Ask Android for a level and observe both the value and the stream's actual mute state where supported. */
+export effect function setSystemStreamVolume(input: Parameters<SystemClient["setVolume"]>[0]): (SystemStreamChange | undefined)!! {
+  if (streamMethodAvailable("setStreamLevel")) return try receivedVolume(input.stream, () => levelOf(input))
+  return (tryPromise(async () => (await systemOf()).setVolume(input)) catch () => undefined)
+}
+
+/** Ask Android to mute a stream, or to set true Silent for the ringer, and observe what it applied. */
+export effect function muteSystemStream(stream: SystemVolumeStream): (SystemStreamChange | undefined)!! {
+  if (streamMethodAvailable("setStreamMuted")) return try receivedVolume(stream, () => muteOf(stream))
+  if (stream !== "music") return { stream, reading: { kind: "not-allowed" }, muted: "unknown" }
+  return try setSystemStreamVolume({ stream, volume: 0, showUi: true })
+}
 
 /** The storage the primary volume reports, as used of total, only where Android reported a total and used is never above it. */
 function storageOf(volumes: ReadonlyArray<StorageVolume> | undefined): Reading | undefined {

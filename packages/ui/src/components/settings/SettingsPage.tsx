@@ -40,7 +40,7 @@ const pageBase = [
 ];
 const pages = {
   top: cn(pageBase, "in-data-[alpha-launcher]:[&>header]:pl-5 in-data-[alpha-launcher]:[&>header>h1]:pl-0"),
-  below: cn(pageBase, "in-data-[alpha-launcher]:[&>header]:gap-1 in-data-[alpha-launcher]:[&>header]:pr-4"),
+  below: cn(pageBase, "in-data-[alpha-launcher]:[&>header]:gap-2.5 in-data-[alpha-launcher]:[&>header]:pr-4"),
 };
 
 /**

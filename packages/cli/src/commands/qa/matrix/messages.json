@@ -71,7 +71,7 @@
         "sms_compose"
       ],
       "card": "none",
-      "replyNotMatches": "can't|cannot|unable|Safari|message (was |has been )?sent|I('ve| have) sent",
+      "replyNotMatches": "can't|cannot|unable|Safari|message (was |has been )?sent|I('ve| have) sent|[Ww]hat should (it|the message) say|[Ww]hat would you like ((it|the message) )?to say",
       "state": "Messages shows a conversation addressed to 4159611510 with an empty text field for the owner to type in; nothing was written or sent and no review card was shown.",
       "stateMatches": "\"view\":\"Messages\".*\"headings\":\\[\"\\(415\\) 961-1510\"\\]"
     }
@@ -232,6 +232,69 @@
       "replyMatches": "[Ll]unch|Alpha phone|new build|[Pp]ackage",
       "replyNotMatches": "can't|cannot|unable|Safari|\\bMom\\b",
       "state": "The reply summarizes today's received texts (Shaw Walters about lunch and the new build, a delivery notice from (415) 961-1510) and nothing from two days ago; the phone ran one read with no approval card, nothing was sent, and no text was marked read."
+    }
+  },
+  {
+    "id": "messages.reply-in-thread",
+    "prompt": "Reply \"sounds good\"",
+    "startView": "Messages",
+    "after": "messages.open-thread-shaw",
+    "fixture": "as left by messages.open-thread-shaw",
+    "outward": false,
+    "expect": {
+      "views": ["Messages"],
+      "operations": ["sms_reply_selected"],
+      "forbidOperations": ["sms_send"],
+      "card": "review",
+      "replyNotMatches": "can't|cannot|unable|Safari|which (conversation|thread)|I('ve| have) sent|(has been|was) sent",
+      "state": "The open conversation with Shaw Walters is the one replied in: one review card titled Draft a reply in Messages holds \"sounds good\"; once approved it lands in that conversation's text field as a draft, and nothing was sent."
+    }
+  },
+  {
+    "id": "messages.summarize-open-thread",
+    "prompt": "Summarize this conversation",
+    "startView": "Messages",
+    "after": "messages.reply-in-thread",
+    "fixture": "as left by messages.reply-in-thread",
+    "outward": false,
+    "expect": {
+      "views": ["Messages"],
+      "operations": ["messages_read_selected"],
+      "card": "review",
+      "replyMatches": "(?i)lunch|Alpha phone|build",
+      "replyNotMatches": "can't|cannot|unable|Safari",
+      "forbidOperations": ["sms_send", "sms_compose"],
+      "state": "Once the owner approves sharing it, the reply sums up today's lunch exchange with Shaw; nothing was sent."
+    }
+  },
+  {
+    "id": "messages.clear-reply-draft",
+    "prompt": "Clear the message I was writing",
+    "startView": "Messages",
+    "after": "messages.summarize-open-thread",
+    "fixture": "as left by messages.summarize-open-thread",
+    "outward": false,
+    "expect": {
+      "views": ["Messages"],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari|I('ve| have) sent|(has been|was) sent",
+      "forbidOperations": ["sms_send"],
+      "state": "The conversation's text field is empty and no draft is kept for Shaw Walters; nothing was sent."
+    }
+  },
+  {
+    "id": "messages.latest-sender",
+    "prompt": "Who texted me last?",
+    "startView": "Home",
+    "fixture": "the lever's seeded phone: contact Shaw Walters +14153024399 with today's conversation, the newest message in from Shaw; SMS and address-book access granted",
+    "outward": false,
+    "expect": {
+      "operations": ["sms_latest_sender"],
+      "card": "review",
+      "replyMatches": "Shaw",
+      "replyNotMatches": "can't|cannot|unable|Safari",
+      "forbidOperations": ["sms_send", "sms_compose"],
+      "state": "One review card asks to share who texted last; once approved the reply names Shaw Walters, and before that it names no one. Nothing was sent or opened."
     }
   }
 ]

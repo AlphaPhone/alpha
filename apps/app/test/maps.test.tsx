@@ -1,11 +1,18 @@
 // @vitest-environment happy-dom
+import { serializeMapsCard } from "@elizaos/plugin-maps-client";
 import { Effect } from "effect";
 import { act } from "react";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { Machine as Conversation } from "../gen/app__assistant.effect.vibe";
+import { Machine as Composer } from "../gen/app__assistant__composer.effect.vibe";
+import { Machine as Reply } from "../gen/app__assistant__reply.effect.vibe";
 import { Machine as Screen, type Maps as ScreenState } from "../gen/app__maps.effect.vibe";
 import { Machine as Credits } from "../gen/app__maps__credits.effect.vibe";
 import { Machine as Shell } from "../gen/app__shell.effect.vibe";
 import { Machine as Canvas } from "../gen/app__shell__keyboard.effect.vibe";
+import { Machine as Layers } from "../gen/app__shell__layers.effect.vibe";
+import { listed as layerListed } from "../gen/app__shell__layers.ts";
+import assistant from "../src/assistant/index.tsx";
 import { Atlas } from "../src/maps/atlas.vibe";
 import { mapsSelected, readSelected } from "../src/maps/agent.vibe";
 import { measured, meters, pointIn, toLine } from "../src/maps/geometry.ts";
@@ -14,9 +21,10 @@ import maps from "../src/maps/index.tsx";
 import { handedOver, tile } from "../src/maps/maps.vibe";
 import { navigated } from "../src/maps/relay.vibe";
 import type { Alpha } from "../src/runtime/area.tsx";
-import { button, closeAll, drawn, fill, hardware, later, only, open, press, pressOnTop, seen, underAct, until } from "./alpha.tsx";
-import { cloudRoute, gallery, harbour, move, speech } from "./fakes/maps.ts";
+import { button, closeAll, drawn, fill, hardware, later, only, open, openOver, press, pressOnTop, seen, underAct, until } from "./alpha.tsx";
+import { cloudPlace, cloudRoute, gallery, harbour, move, speech } from "./fakes/maps.ts";
 import { scene } from "./fakes/scene.ts";
+import { fakeWorld } from "./fakes/world.vibe";
 
 underAct();
 afterEach(closeAll);
@@ -94,6 +102,128 @@ async function startHarbourGuidance(world: ReturnType<typeof scene>, ready: (s: 
 }
 
 describe("Maps on a phone", () => {
+  it.each(["completed reply", "card tap"])('Passes the directions to the nearest Starbucks to standalone Maps via %s (spec/app/maps/index.md, "Story: Let the agent help with Maps"; spec/app/assistant/index.md, "A complete reply may open one view, once, while the screen it was asked from still shows")', async (opensFrom) => {
+    const world = { ...scene(), phone: true };
+    const originalUrl = window.location.href;
+    window.history.replaceState(null, "", "?surface=overlay");
+    onTestFinished(() => {
+      window.history.replaceState(null, "", originalUrl);
+      vi.unstubAllGlobals();
+    });
+    const openAppIntent = vi.fn((_uri: string, _claimId: string, _payloadJson: string) => true);
+    vi.stubGlobal("AlphaOverlayNative", {
+      setTouchableRegions: () => undefined, setFocusable: () => undefined, dismiss: () => undefined, openAppIntent,
+    });
+    const place = { name: "Starbucks", provider: "eliza-cloud", providerPlaceId: "test:near-star", categories: ["coffee_shop"] };
+    const coordinates = { latitude: 43.731, longitude: 7.421 };
+    const destination = { ...place, coordinates };
+    const reply = serializeMapsCard({
+      kind: "handoff", handoffKind: "navigate", place: { ...place, ...coordinates },
+      geoUri: "geo:43.731,7.421", appleMapsUri: "https://maps.apple.com/?daddr=43.731,7.421",
+      webUri: "https://www.openstreetmap.org/directions?to=43.731%2C7.421",
+    });
+    const done = Promise.withResolvers<void>();
+    world.ask.holdDoneAfterReady = done.promise;
+    world.ask.nextReplyChunks = [reply];
+    world.ask.nextReplyProvisional = true;
+    if (opensFrom === "completed reply") {
+      world.ask.nextActions = () => [{ action: "MAPS_NAVIGATION_START", data: { state: "handoff", destination, travelMode: "drive" } }];
+    }
+    const { alpha } = await openOver(fakeWorld(world), only("assistant"), { world, surface: { mode: "overlay" } });
+    const chat = assistant.runtime(alpha);
+    await until(alpha, chat, Composer, (s) => s.slot === "Open");
+    await until(alpha, chat, Conversation, (s) => s.ready && s.observing && !s.context.sensitive);
+    await drawn(() => vi.waitFor(() => expect(document.querySelector("textarea[aria-label='Message Alpha']")).not.toBeNull()));
+    if (document.querySelector<HTMLTextAreaElement>("textarea[aria-label='Message Alpha']")?.hidden) await press("Type");
+    await fill("Message Alpha", "Give me directions to the nearest starbucks");
+    await drawn(() => vi.waitFor(() => expect(button("Send")?.disabled).toBe(false)));
+    await press("Send");
+    try {
+      await until(alpha, chat, Reply, (s) => !s.provisional && s.shown === reply.length);
+      expect(openAppIntent).not.toHaveBeenCalled();
+    } finally {
+      done.resolve();
+    }
+    if (opensFrom === "card tap") {
+      await until(alpha, chat, Conversation, (s) => s.turn.reply === "Complete");
+      expect(openAppIntent).not.toHaveBeenCalled();
+      await drawn(() => vi.waitFor(() => expect(button("Directions to Starbucks")).toBeDefined()));
+      await press("Directions to Starbucks");
+    }
+    await drawn(() => vi.waitFor(() => expect(openAppIntent).toHaveBeenCalledTimes(1)));
+    const opened = openAppIntent.mock.calls[0];
+    if (opened === undefined) throw new Error("The native overlay did not open Maps.");
+    const [uri, claimId, payloadJson] = opened;
+    expect(uri).toBe("alpha://maps/");
+    expect(JSON.parse(payloadJson)).toEqual({ view: "Maps", mapsDirections: { kind: "start", request: { destination, travelMode: "drive" } } });
+    if (opensFrom === "completed reply") await until(alpha, chat, Conversation, (s) => s.opening.outcome === "Sent");
+    await drawn(() => {
+      window.dispatchEvent(new CustomEvent("alpha-action-result", { detail: { claimId, switched: true, resultJson: '{"mapsDirections":"awaiting-confirmation"}' } }));
+    });
+    if (opensFrom === "completed reply") await until(alpha, chat, Conversation, (s) => s.opening.outcome === "Confirmed");
+    else expect(button("Directions to Starbucks")).toBeUndefined();
+    expect(openAppIntent).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(["completed reply", "card tap"])('Open directions to the nearest Starbucks via %s and start guidance in Maps (spec/app/maps/index.md, "Story: Let the agent help with Maps"; spec/app/maps/index.md, "Story: Navigate")', async (opensFrom) => {
+    const world = { ...scene(), phone: true };
+    const start = { latitude: 43.73, longitude: 7.42 };
+    const farther = cloudPlace("test:far-star", "Starbucks", 43.738, 7.425);
+    const nearest = cloudPlace("test:near-star", "Starbucks", 43.731, 7.421, undefined, { address: "Nearby branch, Monaco" });
+    world.maps.places = [farther, nearest];
+    world.maps.routes = [cloudRoute("starbucks", start, nearest.coordinate, 140, 3)];
+    const destination = {
+      name: nearest.name, provider: "eliza-cloud", providerPlaceId: nearest.id,
+      formattedAddress: "Nearby branch, Monaco", categories: ["coffee_shop"],
+    };
+    const completed = Promise.withResolvers<void>();
+    world.ask.holdDoneAfterReady = completed.promise;
+    if (opensFrom === "completed reply") world.ask.nextActions = () => [{
+      action: "MAPS_NAVIGATION_START",
+      data: { state: "handoff", travelMode: "drive", destination: { ...destination, coordinates: nearest.coordinate } },
+    }];
+    const card = serializeMapsCard({
+      kind: "handoff",
+      handoffKind: "navigate",
+      place: { ...destination, ...nearest.coordinate },
+      geoUri: "geo:43.731,7.421",
+      appleMapsUri: "https://maps.apple.com/?daddr=43.731,7.421",
+      webUri: "https://www.openstreetmap.org/directions?to=43.731%2C7.421",
+    });
+    world.ask.nextReplyChunks = [card];
+    world.ask.nextReplyProvisional = true;
+    const { alpha } = await open(world, only("home", "assistant", "view:Maps"));
+    const chat = assistant.runtime(alpha);
+    const runtime = maps.runtime(alpha);
+    await until(alpha, chat, Composer, (s) => s.slot === "Open");
+    await until(alpha, chat, Conversation, (s) => s.ready);
+    const composer = () => document.querySelector<HTMLTextAreaElement>("textarea[aria-label='Message Alpha']");
+    await drawn(() => vi.waitFor(() => expect(composer()).not.toBeNull()));
+    if (composer()?.hidden) await press("Type");
+    await fill("Message Alpha", "Give me directions to the nearest starbucks");
+    await press("Send");
+    try {
+      await until(alpha, chat, Reply, (s) => !s.provisional && s.shown === card.length);
+      expect(world.maps.asked).toEqual([]);
+      expect(document.querySelector("section[aria-label=Maps]")).toBeNull();
+    } finally {
+      completed.resolve();
+    }
+
+    if (opensFrom === "card tap") {
+      await until(alpha, chat, Reply, (s) => s.status === "Settled");
+      await drawn(() => vi.waitFor(() => expect(button("Directions to Starbucks")).toBeDefined()));
+      await press("Directions to Starbucks");
+    }
+    await until(alpha, runtime, Screen, (s) => s.directions && s.trip.route !== 0);
+    expect(world.maps.asked.filter(({ path }) => path === "/api/v1/maps/places/search" || path === "/api/v1/maps/routes").map(({ body }) => body))
+      .toEqual([{ from: start, to: nearest.coordinate, mode: "drive" }]);
+    expect(world.maps.guidance.session).toBeUndefined();
+    await press("Start");
+    await until(alpha, runtime, Screen, (s) => s.trip.guidance === "Going" && s.trip.service === "Running");
+    expect(world.maps.guidance.session).toBe("alpha-maps-1");
+  });
+
   it("Search for a place, get directions and navigate (spec/app/maps/index.md, \"Story: Search for a place\"; spec/app/maps/index.md, \"Story: Get directions\"; spec/app/maps/index.md, \"Story: Navigate\")", async () => {
     const world = { ...scene(), phone: true };
     const start = { latitude: 43.7300, longitude: 7.4200 };
@@ -652,18 +782,16 @@ describe("Maps in a browser", () => {
     await later(alpha, 60_000);
     await until(alpha, runtime, Screen, (s) => s.link.held === 0);
 
-    // spec/app/maps/connection.md, "A wait Cloud names holds every Maps request back until it ends: a rate limit for at most a day, a spent allowance for at most 400 days, and any other wait one minute": a tile's wait holds the search, and a search's wait refuses tiles without asking
+    // spec/app/maps/connection.md, "A wait Cloud names holds every Maps request back until it ends: a rate limit for at most a day, a spent allowance for at most 400 days, and any other wait one minute": a tile's rate limit fails that tile alone and holds nothing, and a search's wait refuses tiles without asking
     world.maps.tilesLimited = 90;
     const tried = (z: number) => act(() => runtime.runPromise(Effect.match(tile(z, 0, 0, new AbortController().signal), { onFailure: () => false, onSuccess: () => true })));
     expect(await tried(1)).toBe(false);
-    await until(alpha, runtime, Screen, (s) => s.link.held >= 89 && s.link.held <= 91);
     const searches = world.maps.asked.length;
     await fill("Search Maps", "cafe");
     await enter("Search Maps");
-    await later(alpha, 500);
-    expect(world.maps.asked.length).toBe(searches);
-    await later(alpha, 92_000);
-    await until(alpha, runtime, Screen, (s) => s.link.held === 0);
+    await until(alpha, runtime, Screen, (s) => s.search.status !== "Loading");
+    const free = await runtime.runPromise(Effect.flatMap(Screen, (screen) => screen.get()));
+    expect([free.link.held, world.maps.asked.length > searches]).toEqual([0, true]);
     world.maps.limited = 120;
     await fill("Search Maps", "harbour gallery");
     await enter("Search Maps");
@@ -1024,11 +1152,15 @@ describe("Maps in a browser", () => {
     await hardware("home");
     await until(alpha, alpha.runtime, Shell, (s) => s.trail.at(-1) !== "Maps");
     const cafe = { provider: "eliza-cloud", providerPlaceId: harbour.id, name: harbour.name, coordinates: harbour.coordinate, categories: [] };
-    const asks = async (operation: Parameters<typeof navigated>[0]) => {
+    const asks = async (...request: Parameters<typeof navigated>) => {
       let answer: unknown;
-      await drawn(async () => { answer = await runtime.runPromise(navigated(operation)); });
+      await drawn(async () => { answer = await runtime.runPromise(navigated(...request)); });
       return answer;
     };
+
+    expect(await asks({ kind: "start", request: { destination: cafe, travelMode: "drive" } }, true))
+      .toMatchObject({ failed: { code: "MAPS_DEVICE_UNAVAILABLE" } });
+    expect(document.querySelector("section[aria-label=Maps]")).toBeNull();
 
     // spec/app/maps/index.md, "A map card in the conversation opens its place on the phone's map once Maps is on screen, never over navigation": asked from Home, the shell brings Maps forward first
     expect(await asks({ kind: "select", place: cafe })).toEqual({ status: { state: "selected", placeName: "Harbour Cafe" } });
@@ -1042,6 +1174,57 @@ describe("Maps in a browser", () => {
 
     // spec/app/maps/index.md, "The agent may reroute the guidance the owner started, from a fix that can guide when the reroute is sent, or stop it": with no guidance the agent is told so
     expect(await asks({ kind: "stop" })).toEqual({ failed: { code: "MAPS_DEVICE_UNAVAILABLE", message: "No guidance is running to stop." } });
+  });
+
+  it('Proposes a route from Home on cold Maps start and after permission is granted without prompting Android (spec/app/maps/index.md, "Story: Let the agent help with Maps")', async () => {
+    const start = { latitude: 43.7300, longitude: 7.4200 };
+    const cafe = { provider: "eliza-cloud", providerPlaceId: harbour.id, name: harbour.name, coordinates: harbour.coordinate, categories: [] };
+    const askFrom = async (runtime: ReturnType<typeof maps.runtime>, operation: Parameters<typeof navigated>[0]) => {
+      let answer: unknown;
+      await drawn(async () => { answer = await runtime.runPromise(navigated(operation)); });
+      return answer;
+    };
+
+    // spec/app/maps/index.md, "The agent may propose a route to a place from coordinates, another place or the phone, which is put to the owner when it arrives": cold start from Home observes already-granted location before proposing the route
+    const coldWorld = { ...scene(), phone: true };
+    coldWorld.maps.allowed = "granted";
+    coldWorld.maps.precision = "precise";
+    coldWorld.maps.routes = [cloudRoute("fast", start, harbour.coordinate, 400, 3)];
+    const cold = await open(coldWorld, only("home", "view:Maps"));
+    const coldRuntime = maps.runtime(cold.alpha);
+    expect(await askFrom(coldRuntime, { kind: "start", request: { destination: cafe, travelMode: "drive" } })).toEqual({
+      status: { state: "awaiting-confirmation", placeName: "Harbour Cafe", travelMode: "drive" },
+    });
+    await until(cold.alpha, coldRuntime, Screen, (s) => s.trip.route !== 0 && s.question === "StartTrip" && s.trip.guidance === "Stopped");
+    expect((await coldRuntime.runPromise(Effect.flatMap(Screen, (screen) => screen.get()))).link.location).toEqual({ grant: "Granted", asked: false });
+    expect(coldWorld.maps.asked.at(-1)?.body).toMatchObject({ from: start, to: harbour.coordinate, mode: "drive" });
+    await cold.close();
+
+    // spec/app/maps/index.md, "What Android reports about location is taken at once; guidance without it ends": re-entering Maps from Home after Android grants location observes it without prompting
+    const laterWorld = { ...scene(), phone: true };
+    laterWorld.maps.allowed = "denied";
+    laterWorld.maps.routes = [cloudRoute("fast", start, harbour.coordinate, 400, 3)];
+    const reopened = await openMaps(laterWorld);
+    await hardware("home");
+    await until(reopened.alpha, reopened.alpha.runtime, Shell, (s) => s.trail.at(-1) !== "Maps");
+    laterWorld.maps.allowed = "granted";
+    laterWorld.maps.precision = "precise";
+    expect(await askFrom(reopened.runtime, { kind: "start", request: { destination: cafe, travelMode: "drive" } })).toEqual({
+      status: { state: "awaiting-confirmation", placeName: "Harbour Cafe", travelMode: "drive" },
+    });
+    await until(reopened.alpha, reopened.runtime, Screen, (s) => s.trip.route !== 0 && s.question === "StartTrip" && s.trip.guidance === "Stopped");
+    expect((await reopened.runtime.runPromise(Effect.flatMap(Screen, (screen) => screen.get()))).link.location.asked).toBe(false);
+    await reopened.close();
+
+    const promptWorld = { ...scene(), phone: true };
+    promptWorld.maps.allowed = "prompt";
+    const unasked = await open(promptWorld, only("home", "view:Maps"));
+    const unaskedRuntime = maps.runtime(unasked.alpha);
+    expect(await askFrom(unaskedRuntime, { kind: "start", request: { destination: cafe, travelMode: "drive" } })).toEqual({
+      status: { state: "awaiting-location", placeName: "Harbour Cafe" },
+    });
+    expect((await unaskedRuntime.runPromise(Effect.flatMap(Screen, (screen) => screen.get()))).link.location).toEqual({ grant: "Unasked", asked: false });
+    await unasked.close();
   });
 
   it("A Calendar event hands Maps its place's words, and Back goes back to the event (spec/app/maps/index.md, \"Story: Come from a Calendar event\")", async () => {
@@ -1092,20 +1275,50 @@ describe("Maps in a browser", () => {
     const { alpha, runtime } = await openMaps(world, (s) => s.link.coverage.status === "Loaded" || s.link.coverage.status === "Failed");
 
     const failed = await runtime.runPromise(Effect.flatMap(Screen, (screen) => screen.get()));
-    expect([failed.link.coverage.status, failed.link.provider, failed.link.google, failed.link.basemap, failed.link.held, world.maps.tiles]).toEqual(["Failed", 0, false, "World", 0, ["0/0/0"]]);
+    expect([failed.link.coverage.status, failed.link.provider, failed.link.google, failed.link.basemap, failed.link.held, world.maps.tiles]).toEqual(["Failed", 0, false, "World", 0, ["3/1/2"]]);
     expect(document.querySelector("[role=application]")).not.toBeNull();
 
     world.maps.tilesInsufficientCredits = false;
     await press("Retry");
     await until(alpha, runtime, Screen, (s) => s.link.provider !== 0 && s.link.google && s.link.basemap === "Cloud");
-    expect(world.maps.tiles).toEqual(["0/0/0", "0/0/0"]);
-    const cached = await runtime.runPromise(tile(0, 0, 0, new AbortController().signal));
-    expect([cached.byteLength > 0, world.maps.tiles]).toEqual([true, ["0/0/0", "0/0/0"]]);
+    expect(world.maps.tiles).toEqual(["3/1/2", "3/1/2"]);
+    const cached = await runtime.runPromise(tile(3, 1, 2, new AbortController().signal));
+    expect([cached.byteLength > 0, world.maps.tiles]).toEqual([true, ["3/1/2", "3/1/2"]]);
 
     world.maps.tilesInsufficientCredits = true;
     await expect(runtime.runPromise(tile(1, 1, 0, new AbortController().signal))).rejects.toThrow();
     await searchFor(alpha, runtime, "harbour");
     expect(results()).toEqual(["Harbour Cafe", "Harbour Gallery"]);
+
+    // spec/app/maps/connection.md, "A wait Cloud names holds every Maps request back until it ends: a rate limit for at most a day, a spent allowance for at most 400 days, and any other wait one minute": a rate-limited first tile still installs the cloud map and holds nothing
+    const reopen = async () => {
+      await hardware("home");
+      await until(alpha, alpha.runtime, Shell, (s) => s.trail.length === 0);
+      await showMaps(alpha);
+    };
+    world.maps.tilesInsufficientCredits = false;
+    world.signedIn = false;
+    await reopen();
+    await until(alpha, runtime, Screen, (s) => s.link.account === 0);
+    world.signedIn = true;
+    world.maps.tilesLimited = 30;
+    const probes = world.maps.tiles.length;
+    await reopen();
+    await until(alpha, runtime, Screen, (s) => s.link.provider !== 0 && s.link.basemap === "Cloud");
+    const limited = await runtime.runPromise(Effect.flatMap(Screen, (screen) => screen.get()));
+    expect([limited.link.held, limited.link.google, world.maps.tiles.length - probes]).toEqual([0, true, 1]);
+
+    // spec/app/maps/connection.md, "A tile is kept only in memory, only as long as Cloud's answer to it allows, and is forgotten with the account": a tile is asked once while its max-age lasts and again after it, and a tile with no max-age every time
+    const draw = (y: number) => runtime.runPromise(tile(5, 9, y, new AbortController().signal));
+    const asked = world.maps.tiles.length;
+    await draw(11);
+    await draw(11);
+    await later(alpha, 61_000);
+    await draw(11);
+    world.maps.tileMaxAge = 0;
+    await draw(12);
+    await draw(12);
+    expect(world.maps.tiles.slice(asked)).toEqual(["5/9/11", "5/9/11", "5/9/12", "5/9/12"]);
   });
 
   it(`Falls back to AlphaNetworkLocation after 4 seconds indoors and offsets the search bar by the safe top inset (spec/app/maps/connection.md, "Story: Use my location")`, async () => {
@@ -1160,5 +1373,27 @@ describe("Maps in a browser", () => {
     await press("Pharmacy");
     await until(alpha, runtime, Screen, (s) => s.search.status === "Loaded");
     expect((world.maps.asked.at(-1)?.body as { query?: string } | undefined)?.query).toBe("pharmacy");
+  });
+
+  it(`Offers a Sign in action in the signed-out status pill and spaces attribution cleanly beside Recenter (spec/app/maps/connection.md, "Story: Serve Maps through my cloud account"; spec/app/maps/credits.md, "Story: See the map for what I am looking at")`, async () => {
+    const world = { ...scene(), phone: true };
+    world.signedIn = false;
+    const { alpha } = await openMaps(world, (s) => s.link.known && s.link.account === 0);
+
+    const statusCard = document.querySelector<HTMLElement>("[role=status][aria-label='Maps status']");
+    expect(statusCard?.textContent).toContain("Sign in required");
+    expect(statusCard?.className).toContain("shadow-float");
+    expect(button("Sign in")).toBeDefined();
+
+    const creditLink = [...document.querySelectorAll<HTMLAnchorElement>("section[aria-label=Maps] a")].find((link) => link.textContent === "OpenFreeMap");
+    const creditPill = creditLink?.closest("span");
+    const creditRow = creditPill?.parentElement;
+    expect(creditPill?.textContent).toContain("OpenMapTiles");
+    expect(creditPill?.textContent).toContain("OpenStreetMap");
+    expect(creditPill?.className).toContain("[&_a]:no-underline");
+    expect(creditRow?.className).toContain("right-21");
+
+    await press("Sign in");
+    await until(alpha, alpha.runtime, Layers, (state) => layerListed(state, "account"));
   });
 });

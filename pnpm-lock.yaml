@@ -292,12 +292,21 @@ importers:
       '@elizaos/agent-host':
         specifier: link:../../.eliza/packages/agent-host
         version: link:../../.eliza/packages/agent-host
+      '@elizaos/core':
+        specifier: link:../../.eliza/packages/core
+        version: link:../../.eliza/packages/core
+      '@elizaos/plugin-calendar-client':
+        specifier: link:../../.eliza/packages/plugin-calendar-client
+        version: link:../../.eliza/packages/plugin-calendar-client
       '@elizaos/plugin-notes':
         specifier: link:../../.eliza/packages/plugin-notes
         version: link:../../.eliza/packages/plugin-notes
       '@elizaos/plugin-notes-client':
         specifier: link:../../.eliza/packages/plugin-notes-client
         version: link:../../.eliza/packages/plugin-notes-client
+      '@elizaos/plugin-telegram-client':
+        specifier: link:../../.eliza/packages/plugin-telegram-client
+        version: link:../../.eliza/packages/plugin-telegram-client
       '@repo/deployment':
         specifier: workspace:*
         version: link:../../packages/deployment
@@ -317,9 +326,6 @@ importers:
       '@effect/vitest':
         specifier: 4.1.1
         version: 4.1.1(effect@4.1.1)(vitest@5.1.0)
-      '@elizaos/core':
-        specifier: link:../../.eliza/packages/core
-        version: link:../../.eliza/packages/core
       '@types/node':
         specifier: 'catalog:'
         version: 26.6.6
@@ -462,6 +468,9 @@ importers:
       '@types/react-dom':
         specifier: 'catalog:'
         version: 19.3.0(@types/react@19.3.0)
+      '@types/yauzl':
+        specifier: 3.4.0
+        version: 3.4.0
       '@vitejs/plugin-react':
         specifier: 'catalog:'
         version: 6.3.0(vite@8.3.5(@types/node@26.6.6)(esbuild@0.28.2)(jiti@2.7.0)(yaml@2.9.1))
@@ -495,6 +504,9 @@ importers:
       vitest:
         specifier: 'catalog:'
         version: 5.1.0(@opentelemetry/api@1.10.0)(@types/node@26.6.6)(@vitest/browser-playwright@5.1.0)(@vitest/ui@5.1.0)(happy-dom@21.0.4)(jsdom@31.0.1)(vite@8.3.5(@types/node@26.6.6)(esbuild@0.28.2)(jiti@2.7.0)(yaml@2.9.1))
+      yauzl:
+        specifier: 3.4.0
+        version: 3.4.0
 
   apps/cloud:
     dependencies:
@@ -3588,6 +3600,9 @@ packages:
   '@types/ws@8.18.2':
     resolution: {integrity: sha512-67MQl+fpWKVTT1NYdnmo3U4sc/xPo/zQBncVnI74qmQa0z/b+1g6iYqNmGCPbxO+zz2aklb08a0oHfegiVd0/w==}
 
+  '@types/yauzl@3.4.0':
+    resolution: {integrity: sha512-NRPn5w6h8dhcnmx3YIRQcqMywY/+nND/uOkJessedcrowO3C0AssHp3tMJpxKAwOhFOo0OV1y9VtsC5hbKKBAw==}
+
   '@typescript-eslint/eslint-plugin@8.72.2':
     resolution: {integrity: sha512-222PKFXKihmFpi/pS5njoBgdAqsPhj2/GBmFbrNw8Tq8gEG9Sv+kSlKFy4u2q+mJv9ZzJgM2Gkv/bUzRZwZw5g==}
     engines: {node: ^18.18.0 || ^20.9.0 || >=21.1.0}
@@ -6209,6 +6224,10 @@ packages:
 
   yauzl@2.10.0:
     resolution: {integrity: sha512-p4a9I6X6nu6IhoGmBqAcbJy1mlC4j27vEPZX9F4L4/vZT3Lyq1VkFHw/V/PUcB9Buo+DG3iHkT0x3Qya58zc3g==}
+
+  yauzl@3.4.0:
+    resolution: {integrity: sha512-jIH9yLR9wqr0wOS0TpBvo/g/2UgZH5qePVbjgRliiF0BYvOZyaBknKsF+x9Iht0O6sqgnB93rCICdOZFecJuDw==}
+    engines: {node: '>=12'}
 
   yocto-queue@0.1.0:
     resolution: {integrity: sha512-rVksvsnNCdJ/ohGc6xgPwyN8eheCxsiLM8mxuE/t/mOVqJewPuO1miLpTHQiRgTKCLexL4MeAFVagts7HmNZ2Q==}
@@ -8872,6 +8891,10 @@ snapshots:
   '@types/whatwg-mimetype@3.0.2': {}
 
   '@types/ws@8.18.2':
+    dependencies:
+      '@types/node': 26.6.6
+
+  '@types/yauzl@3.4.0':
     dependencies:
       '@types/node': 26.6.6
 
@@ -11673,6 +11696,10 @@ snapshots:
     dependencies:
       buffer-crc32: 0.2.13
       fd-slicer: 1.1.0
+
+  yauzl@3.4.0:
+    dependencies:
+      pend: 1.2.0
 
   yocto-queue@0.1.0: {}
 

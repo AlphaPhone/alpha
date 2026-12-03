@@ -37,6 +37,14 @@ export function UpdateRows({ runtime }: UpdateRowsProps) {
     <ListGroup aria-label="Updates">
       {status !== "" && <SettingsFactRow title="Automatic updates" reading={{ word: "reported", value: status }} />}
       {can(allow) && <ListRow title="Allow automatic updates" leading={<Shield aria-hidden />} trailing={<ChevronRight aria-hidden className="size-4" />} onClick={() => void send(allow)} />}
+      <ListRow
+        title={checkLabel(state)}
+        aria-label={checkLabel(state)}
+        leading={<RotateCw aria-hidden />}
+        {...(can(check) ? { onClick: () => void send(check) } : {})}
+        trailing={checking(state) ? <Spinner size="sm" label="Checking" /> : undefined}
+      />
+      {note !== "" && <div role="status"><SettingsFactRow title="Update check" reading={{ word: "reported", value: note, ...(noteIsTrouble(state) ? { status: "warn" as const } : {}) }} /></div>}
       {installRowShown(state) && (
         <ListRow
           title={installLabel(state)}
@@ -47,14 +55,6 @@ export function UpdateRows({ runtime }: UpdateRowsProps) {
         />
       )}
       {installRowShown(state) && notes !== "" && <p className="px-4 pb-2 text-sm whitespace-pre-line text-muted-foreground">{notes}</p>}
-      <ListRow
-        title={checkLabel(state)}
-        aria-label={checkLabel(state)}
-        leading={<RotateCw aria-hidden />}
-        {...(can(check) ? { onClick: () => void send(check) } : {})}
-        trailing={checking(state) ? <Spinner size="sm" label="Checking" /> : undefined}
-      />
-      {note !== "" && <div role="status"><SettingsFactRow title="Update check" reading={{ word: "reported", value: note, ...(noteIsTrouble(state) ? { status: "warn" as const } : {}) }} /></div>}
     </ListGroup>
   );
 }

@@ -3,6 +3,7 @@ import { Alert, cn, dockClearance, focusRing, glideBack, holdGlide, Input, type 
 import { Effect } from "effect";
 import { ArrowUpDown, Bike, Bus, Car, Check, ChevronLeft, Clock, Coffee, Dumbbell, ExternalLink, Footprints, Fuel, Globe, Info, Link, LocateFixed, Lock, type LucideIcon, Mail, MapPin, Navigation, Phone, RotateCw, Search, Share2, ShoppingCart, SquarePlus, Star, Utensils, X } from "lucide-react";
 import { type CSSProperties, type PointerEvent, type ReactNode, useCallback, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { openAccount } from "../account/profile.vibe";
 import { Time } from "../runtime/index.vibe";
 import { type Resident, shallow, type Shown } from "../runtime/ui.tsx";
 import { untimed } from "../runtime/index.vibe";
@@ -21,7 +22,7 @@ import { hasRoom, servedHere } from "../../gen/app__maps__places.ts";
 import { useMachine as useCanvas } from "../../gen/app__shell__keyboard.react.ts";
 import type { Canvas } from "../../gen/app__shell__keyboard.ts";
 import { Atlas, type AtlasStore, type Coverage, type Seen, type Spot, type Way } from "./atlas.vibe";
-import { degreesOf, normalizeLng, pointIn } from "./geometry.ts";
+import { degreesOf, normalizeLng, openingOf, pointIn } from "./geometry.ts";
 import googleMaps from "./google-maps-attribution.svg";
 import { liftOver } from "./lift.ts";
 import { coverageOf, settled, tile } from "./maps.vibe";
@@ -123,9 +124,6 @@ function lineOf(way: Way): ReadonlyArray<ReturnType<typeof degreesOf>> {
   degreeLines.set(way, line);
   return line;
 }
-
-/** Where the world map first stands: North America, as develop opens it, a little closer on the provider's raster tiles. */
-const openings = { raster: { at: { lat: 45, lng: -98 }, zoom: 2 }, vector: { at: { lat: 45, lng: -98 }, zoom: 2.4 } } as const;
 
 const worldMap: MapStyle = { kind: "vector", url: worldStyle };
 
@@ -300,6 +298,7 @@ function useMapInputs(runtime: MapsRuntime, { state, can, send }: Screen, store:
       : worldMap,
     [basemap, tiles, runtime],
   );
+  const opening = useMemo(() => openingOf(seen.view, style.kind), [seen.view, style.kind]);
   const pins = useMemo(() => pinsOf(store, seen, searching, results, place), [store, seen, searching, results, place]);
   const here = useMemo(() => seen.here === undefined ? undefined : degreesOf(seen.here.at), [seen.here]);
   const following = state !== undefined && followsThePhone(state) && seen.here !== undefined;
@@ -321,7 +320,7 @@ function useMapInputs(runtime: MapsRuntime, { state, can, send }: Screen, store:
       onMenu: (at) => sent({ type: "menuPin", lat: Math.round(at.lat * 1e6), lng: Math.round(normalizeLng(at.lng) * 1e6) }),
     } satisfies Partial<MapViewProps>;
   }, [runtime, can, send]);
-  return { pins, here, following, compass, mapEvents, style, coverage, tiles };
+  return { pins, here, following, compass, mapEvents, style, opening, coverage, tiles };
 }
 
 /**
@@ -339,7 +338,7 @@ export function Maps({ runtime, alpha }: Shown<ScreenMachine | CreditsMachine | 
   const { launcher, visible } = useCanvas(alpha.runtime, canvasOf, shallow).state;
   const { state, can, send } = screen;
   const setTyped = (text: string) => setField({ text, query: state?.query ?? "" });
-  const { pins, here, following, compass, mapEvents, style, coverage, tiles } = useMapInputs(runtime, screen, store, seen);
+  const { pins, here, following, compass, mapEvents, style, opening, coverage, tiles } = useMapInputs(runtime, screen, store, seen);
   if (screen.cause) return <Alert variant="destructive" className="m-4">Couldn't open Maps</Alert>;
   const info = credits.state;
   if (!state || !info) return null;
@@ -410,6 +409,7 @@ export function Maps({ runtime, alpha }: Shown<ScreenMachine | CreditsMachine | 
   const backToEvent = (now === "Browse" || now === "Search" || now === "Place") && can({ type: "returnToEvent" });
   const showSaved = now === "Browse" && saved.length > 0;
   const retryConnect = state.link.coverage.status === "Failed" && !holding(state.link) && can({ type: "connect" });
+  const signedOut = state.link.known && state.link.account === 0;
   // spec/app/maps/index.md, "Story: Use my location": every state Maps reports stands in one card under the search field, as on develop.
   const said: string[] = [
     ...(disclosing ? ["Maps uses your location for positioning and routing. Your agent isn't told your location."] : []),
@@ -418,7 +418,7 @@ export function Maps({ runtime, alpha }: Shown<ScreenMachine | CreditsMachine | 
     ...(refused ? ["Location permission needed"] : []),
     ...(state.link.coverage.status === "Failed" && !holding(state.link) ? ["Maps unreachable"] : []),
     ...(holding(state.link) ? [waitNotice(state.link.wait, state.link.held)] : []),
-    ...(state.link.known && state.link.account === 0 ? ["Sign in required"] : []),
+    ...(signedOut ? ["Sign in required"] : []),
     ...(state.missedFix ? ["No location fix"] : []),
     ...(!state.keepable ? ["Couldn't load saved places"] : []),
     ...(now === "Place" && coverage?.available && saysOutsideCoverage(state, inside) ? [`Outside ${coverage.sources.data} coverage`] : []),
@@ -428,10 +428,12 @@ export function Maps({ runtime, alpha }: Shown<ScreenMachine | CreditsMachine | 
   ];
   const statusActions: ReactNode[] = [
     disclosing && <MapsPillButton key="continue" className="text-sm font-normal" onClick={() => void send({ type: "continueDisclosure" })}>Continue</MapsPillButton>,
+    signedOut && <MapsPillButton key="signIn" className="text-sm font-normal" onClick={() => void alpha.runtime.runPromise(openAccount("Inbox"))}>Sign in</MapsPillButton>,
     (retryMap || refused) && myLocation && <MapsPillButton key="here" className="text-sm font-normal" onClick={myLocation}>My location</MapsPillButton>,
     retryMap && <MapsPillButton key="map" tone="fill" aria-label="Retry map" className="gap-1.5 px-3 text-sm font-normal [&_svg]:size-4.5" onClick={retryMap}><RotateCw aria-hidden />Retry</MapsPillButton>,
     retryConnect && <MapsPillButton key="connect" tone="fill" className="gap-1.5 px-3 text-sm font-normal [&_svg]:size-4.5" onClick={() => void send({ type: "connect" })}><RotateCw aria-hidden />Retry</MapsPillButton>,
   ].filter(Boolean);
+  const compactSignInCard = signedOut && !disclosing && said.length === 1 && statusActions.length === 1;
   const infoShown = !badgeOnly(state.link) && coverage?.available === true;
   const clockNow = runtime.runSync(Effect.flatMap(Time, (t) => t.latest()));
   return (
@@ -446,7 +448,7 @@ export function Maps({ runtime, alpha }: Shown<ScreenMachine | CreditsMachine | 
           zoomControls={false}
           followZoom={followZoom}
           fitPadding={fitPadding}
-          opening={openings[style.kind]}
+          opening={opening}
           compassBottom={now === "Navigating" ? 198 : floatBottom + 60}
           label={spot === undefined ? "Map" : `Map of ${placeName}`}
           surface={state.link.plane}
@@ -510,7 +512,12 @@ export function Maps({ runtime, alpha }: Shown<ScreenMachine | CreditsMachine | 
 
       {said.length > 0 && (
         <MapsStatusCard role={disclosing ? "dialog" : "status"} aria-label={disclosing ? "Location" : "Maps status"}
-          className={cn("absolute inset-x-5 max-h-[calc(100%-240px)] overflow-y-auto", disclosing ? "z-dialog" : "z-10", statusTop[now])}
+          className={cn(
+            "absolute inset-x-5 max-h-[calc(100%-240px)] overflow-y-auto shadow-float dark:shadow-float-dark",
+            compactSignInCard && "flex-row items-center justify-between gap-3 py-2.5 pr-2.5 pl-4 [&>div]:mt-0",
+            disclosing ? "z-dialog" : "z-10",
+            statusTop[now],
+          )}
           text={said.map((line, index) => <span key={line} className={cn("block", index > 0 && "mt-1.5")}>{line}</span>)}
           actions={statusActions.length > 0 ? statusActions : undefined} />
       )}
@@ -524,18 +531,18 @@ export function Maps({ runtime, alpha }: Shown<ScreenMachine | CreditsMachine | 
         <MapsRoundButton tone="night" size="xl" aria-label="Recenter" className="absolute right-4 bottom-34 z-10" onClick={() => { setRecentered((n) => n + 1); void send({ type: "recenter" }); }}><LocateFixed /></MapsRoundButton>
       )}
       {now !== "Navigating" && !hideFloatingForSheet && (
-        <Floating at={floatBottom} className="absolute right-19 left-4 z-10 flex items-center gap-2 text-xs leading-normal text-foreground" style={{ bottom: `min(${floatBottom}px, ${floatCeiling})` }}>
+        <Floating at={floatBottom} className="pointer-events-none absolute right-21 left-4 z-10 flex items-center gap-2 text-xs leading-tight text-muted-foreground" style={{ bottom: `min(${floatBottom}px, ${floatCeiling})` }}>
           {badgeOnly(state.link)
-            ? credits.can({ type: "openInfo" }) && <button type="button" aria-label="Google Maps" className={cn(focusRing, "inline-flex min-h-11 items-center rounded-full bg-background/90 px-3 shadow-sm")} onClick={() => void credits.send({ type: "openInfo" })}><img src={googleMaps} alt="Google Maps" width={98} height={18} className="dark:invert" /></button>
+            ? credits.can({ type: "openInfo" }) && <button type="button" aria-label="Google Maps" className={cn(focusRing, "pointer-events-auto inline-flex min-h-11 items-center rounded-full bg-background/90 px-3 shadow-sm")} onClick={() => void credits.send({ type: "openInfo" })}><img src={googleMaps} alt="Google Maps" width={98} height={18} className="dark:invert" /></button>
             : (
-              <span className="min-w-0 flex-1 rounded-md bg-background px-2 py-1.5 wrap-anywhere shadow-credit dark:shadow-credit-dark [&_a]:underline">
+              <span className="pointer-events-auto min-w-0 max-w-full rounded-xl bg-background/90 px-2.5 py-1.5 wrap-anywhere shadow-credit ring-1 ring-border/60 backdrop-blur-sm dark:shadow-credit-dark [&_a]:font-medium [&_a]:text-foreground/80 [&_a]:no-underline [&_a]:hover:underline [&_a]:focus-visible:underline">
                 {style.kind === "raster"
                   ? coverage?.available ? coverage.attribution : null
                   : <><a href="https://openfreemap.org/" target="_blank" rel="noopener noreferrer">OpenFreeMap</a> · <a href="https://www.openmaptiles.org/" target="_blank" rel="noopener noreferrer">© OpenMapTiles</a> · <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">© OpenStreetMap</a>{coverage?.available && coverage.attribution !== "" && ` · ${coverage.attribution}`}</>}
               </span>
             )}
           {infoShown && (credits.can({ type: "openInfo" }) || info.infoOpen) && (
-            <div className="relative -order-1 shrink-0">
+            <div className="pointer-events-auto relative -order-1 shrink-0">
               <MapsRoundButton tone="float" size="md" aria-label="Map credits" aria-expanded={info.infoOpen}
                 onClick={() => void credits.send({ type: info.infoOpen ? "closeInfo" : "openInfo" })}><Info className="size-5" /></MapsRoundButton>
               {info.infoOpen && (

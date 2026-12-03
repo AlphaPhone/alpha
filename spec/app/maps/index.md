@@ -1745,10 +1745,11 @@ pure def agentSearch(m: Maps, query: str): Stepped = { state: m, out: List(FindF
 
 ### A map card in the conversation opens its place on the phone's map once Maps is on screen, never over navigation
 
-The shell brings Maps forward first. A card of a place, of a route or of
-directions opens the place it names, the route's destination, on its card; a
-card of a search hands Maps its search. The agent asking to show a place
-opens it the same way.
+The shell brings Maps forward first. A place or route card opens its
+place, a directions card prepares a route to its destination, and a search
+card hands Maps its search. The agent asking to show a place opens it the
+same way. If the owner leaves Maps before it handles the card, the card
+does not bring Maps forward again.
 
 ```quint
 pure def canOpenFromChat(m: Maps, place: int): bool =
@@ -1801,12 +1802,17 @@ pure def sometimesRouteFromThePhoneShownAsItsPlace(m: Maps): bool =
 
 From the phone only with location already allowed: the agent never makes
 Android ask, and a request it cannot locate for ends as denied. The route is
-then asked from the phone's own fix. The agent's requests reach the screen
-while its turn runs, over eliza's Maps relay: the shell brings Maps forward,
-waits up to fifteen seconds for a provider to work, and answers each request
-with where the screen stands or why it could not. A route the phone cannot
-propose, with location not allowed, shows the place on its card instead and
-is answered as waiting for the phone's location.
+then asked from the phone's own fix. During a typed turn with Maps already
+on screen, the agent's requests reach it over eliza's Maps relay. A typed
+or spoken reply that returns a directions handoff opens Maps under the
+reply's view request and prepares its route. A directions card opens the
+same route when tapped. The Android WebView overlay sends the selected
+place and travel mode to standalone Maps in a signed app intent. Maps
+reports whether it accepted the request for a route preview or is waiting
+for the phone's location. The phone waits up to fifteen seconds for a
+provider to work. With location not allowed, it shows the destination and
+lets the owner choose Directions to set a starting point. Only the owner's
+Start begins guidance.
 
 ```quint
 pure def canProposeRoute(m: Maps, place: int, origin: N::Origin, lat: int, lng: int): bool =

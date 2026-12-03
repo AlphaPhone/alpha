@@ -1,10 +1,12 @@
 // @vitest-environment happy-dom
 import type { TelegramChat, TelegramMessage } from "@elizaos/plugin-telegram-client";
 import { Effect } from "effect";
+import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { Machine as Shell } from "../gen/app__shell.effect.vibe";
 import { waiting } from "../src/home/waiting.vibe";
 import { MessagingBridge } from "../src/messaging/bridge.vibe";
+import { type TimelineRuntime, useChatScroll } from "../src/messaging/timeline.tsx";
 import { TelegramDesk } from "../src/telegram/desk.vibe";
 import { button, choose, closeAll, drawn, fill, goHome, hardware, later, only, open, pick, press, pressOnTop, shownText, underAct, until } from "./alpha.tsx";
 import { tapNotice } from "./fakes/messaging.ts";
@@ -25,6 +27,15 @@ const stepBack = () => drawn(() => {
 const message = (id: number, key: string, text: string, patch: Partial<TelegramMessage> = {}): TelegramMessage => ({
   id, chat: key, date: 1_700_000_000 + id, text, out: false, mentioned: false, reactions: [], fromName: "Alex", ...patch,
 });
+const signedInWorld = (now: number) => {
+  const world = { ...scene(), phone: true, now };
+  world.telegram.status = {
+    ...world.telegram.status,
+    auth: { ...world.telegram.status.auth, stage: "Authenticated", account: 1, credentialRev: 1 },
+    user: world.telegram.me,
+  };
+  return world;
+};
 
 describe('Telegram (spec/app/telegram/index.md, "Story: Use my Telegram account on my phone"; spec/app/telegram/index.md, "Story: Sign in to Telegram again now that my agent holds it"; spec/app/telegram/index.md, "Story: Open Telegram from its notice")', () => {
   it("erases the phone's own session, signs in through the agent with a code and a password, reads, writes, decides the agent's proposal, opens what a notice is about and signs out", async () => {
@@ -194,12 +205,7 @@ describe('Telegram (spec/app/telegram/index.md, "Story: Use my Telegram account 
   });
 
   it("clears the New chat input when dismissed without submitting", async () => {
-    const world = { ...scene(), phone: true, now: 1_700_000_300_000 };
-    world.telegram.status = {
-      ...world.telegram.status,
-      auth: { ...world.telegram.status.auth, stage: "Authenticated", account: 1, credentialRev: 1 },
-      user: world.telegram.me,
-    };
+    const world = signedInWorld(1_700_000_300_000);
     const { alpha } = await open(world, only("home", "view:Telegram"));
     await drawn(() => alpha.runtime.runPromise(Effect.flatMap(Shell, (shell) => shell.send({ type: "openView", view: "Telegram" }))));
     await vi.waitFor(() => expect(shownText()).toContain("No chats"));
@@ -215,5 +221,113 @@ describe('Telegram (spec/app/telegram/index.md, "Story: Use my Telegram account 
     await choose("Telegram options", "New chat");
     await vi.waitFor(() => expect(document.querySelector<HTMLInputElement>("#telegram-person")).not.toBeNull());
     expect(document.querySelector<HTMLInputElement>("#telegram-person")?.value).toBe("");
+  });
+
+  // spec/app/telegram/index.md, "Story: Use my Telegram account on my phone"
+  it("shows waiting proposals inside an open conversation and approves or declines them in place", async () => {
+    const world = signedInWorld(1_700_000_400_000);
+    world.telegram.chats = [chat("user:2", "Alex", { username: "alex_dev", lastMessage: message(1, "user:2", "Hi!") })];
+    world.telegram.messages.set("user:2", [message(1, "user:2", "Hi!")]);
+    const { alpha } = await open(world, only("home", "view:Telegram"));
+    const desk = <A,>(work: (one: TelegramDesk.Shape) => Effect.Effect<A>) => drawn(() => alpha.runtime.runPromise(Effect.flatMap(TelegramDesk, work)));
+    await drawn(() => alpha.runtime.runPromise(Effect.flatMap(Shell, (shell) => shell.send({ type: "openView", view: "Telegram" }))));
+    await vi.waitFor(() => expect(shownText()).toContain("Alex"));
+
+    await press(/Alex/);
+    await vi.waitFor(() => expect(document.querySelector("[data-alpha-telegram-conversation]")).not.toBeNull());
+    await vi.waitFor(() => expect(shownText()).toContain("Hi!"));
+
+    world.telegram.proposal = { id: 10, chat: "user:2", title: "shawmakesmagic", text: "hello", revision: 1 };
+    await desk((one) => one.look());
+    await vi.waitFor(() => expect(document.querySelector('[data-alpha-telegram-conversation] [data-alpha-review="telegram-proposal-10"]')).not.toBeNull());
+    expect(shownText()).toContain("shawmakesmagic");
+    expect(shownText()).toContain("hello");
+    await drawn(() => document.querySelector<HTMLButtonElement>('[data-alpha-review="telegram-proposal-10"] [data-alpha-review-send]')?.click());
+    await vi.waitFor(() => expect(world.telegram.sent.at(-1)).toEqual({ chat: "user:2", text: "hello", key: "proposal:10:1" }));
+    await vi.waitFor(() => expect(document.querySelector('[data-alpha-review="telegram-proposal-10"]')).toBeNull());
+    expect(shownText()).toContain("Hi!");
+
+    world.telegram.proposal = { id: 11, chat: "user:2", title: "shawmakesmagic", text: "hold off", revision: 1 };
+    await desk((one) => one.look());
+    await vi.waitFor(() => expect(document.querySelector('[data-alpha-telegram-conversation] [data-alpha-review="telegram-proposal-11"]')).not.toBeNull());
+    await press("Decline");
+    await vi.waitFor(() => expect(world.telegram.proposal).toBeUndefined());
+    await vi.waitFor(() => expect(document.querySelector('[data-alpha-review="telegram-proposal-11"]')).toBeNull());
+    expect(shownText()).toContain("Hi!");
+  });
+
+  // spec/app/telegram/index.md, "Story: Use my Telegram account on my phone"
+  it("snaps chat scroll to the bottom when the log mounts asynchronously and resets when switching chats", async () => {
+    const observed: Element[] = [];
+    const OriginalResizeObserver = globalThis.ResizeObserver;
+    let triggerResize: (() => void) | undefined;
+    class FakeResizeObserver {
+      readonly #callback: ResizeObserverCallback;
+      constructor(callback: ResizeObserverCallback) {
+        this.#callback = callback;
+        triggerResize = () => this.#callback([], this);
+      }
+      observe(target: Element) { observed.push(target); }
+      unobserve(target: Element) {
+        const index = observed.indexOf(target);
+        if (index >= 0) observed.splice(index, 1);
+      }
+      disconnect() { observed.length = 0; }
+    }
+    vi.stubGlobal("ResizeObserver", FakeResizeObserver);
+    const runtime: TimelineRuntime = {
+      runFork: (effect) => Effect.runFork(effect),
+    };
+    const host = document.createElement("div");
+    document.body.appendChild(host);
+    const root = createRoot(host);
+    let scrollHeight = 0;
+    function Harness({ chatKey, loaded }: { readonly chatKey: string; readonly loaded: boolean }) {
+      const { bindScroll } = useChatScroll(runtime, chatKey);
+      return (
+        <div ref={bindScroll} data-test-scroller="">
+          {loaded ? (
+            <>
+              <div role="log">Loaded messages</div>
+              <div data-alpha-scroll-sentinel="" />
+            </>
+          ) : (
+            <div>Loading...</div>
+          )}
+        </div>
+      );
+    }
+    try {
+      await drawn(() => root.render(<Harness chatKey="chat-1" loaded={false} />));
+      const scroller = host.querySelector<HTMLElement>("[data-test-scroller]");
+      expect(scroller).not.toBeNull();
+      if (!scroller) return;
+      Object.defineProperty(scroller, "scrollHeight", { configurable: true, get: () => scrollHeight });
+      Object.defineProperty(scroller, "clientHeight", { configurable: true, value: 400 });
+      expect(scroller.scrollTop).toBe(0);
+
+      scrollHeight = 1200;
+      await drawn(() => root.render(<Harness chatKey="chat-1" loaded={true} />));
+      const log = host.querySelector('[role="log"]');
+      await vi.waitFor(() => {
+        expect(log).not.toBeNull();
+        expect(observed).toContain(log);
+        expect(scroller.scrollTop).toBe(1200);
+      });
+
+      scrollHeight = 1600;
+      triggerResize?.();
+      expect(scroller.scrollTop).toBe(1600);
+
+      scroller.scrollTop = 100;
+      await drawn(() => scroller.dispatchEvent(new Event("scroll")));
+      scrollHeight = 900;
+      await drawn(() => root.render(<Harness chatKey="chat-2" loaded={true} />));
+      await vi.waitFor(() => expect(scroller.scrollTop).toBe(900));
+    } finally {
+      await drawn(() => root.unmount());
+      host.remove();
+      vi.stubGlobal("ResizeObserver", OriginalResizeObserver);
+    }
   });
 });

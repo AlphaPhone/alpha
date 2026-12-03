@@ -51,6 +51,80 @@ pure def lawAReplyThatSaidMoreStays(cardShown: bool, ended: bool): bool = offerS
 pure def lawAPendingReviewKeepsItsReply(onlyOffered: bool, cardShown: bool): bool = offerShown(onlyOffered, cardShown, false)
 ```
 
+### A phone step's review is live only on the screen its reply was asked from, and once that screen changes an undecided one says it was withdrawn
+
+A review card the agent offered is for the screen its reply was asked
+from, as the reply is ([Ask Alpha](./index.md), "A reply is awaited only
+for the screen it was asked from"). While that screen shows, the owner may
+approve or decline it. Once the screen changes, whether the owner moved or
+an approved card of the same reply brought its app to the front, a card
+not yet decided stays under its reply, settled, offering nothing, and says
+it was withdrawn because the screen changed, so ask again from this
+screen. It is never dropped in silence. A card that waits for its view to
+be built ("Open Files to review") or whose decision is under way keeps to
+its own rule and is not shown as withdrawn.
+
+```quint
+type ReviewShown = ReviewLive | ReviewWithdrawn | ReviewHeld
+
+pure def reviewShown(offeredFor: int, screen: int, waitsForView: bool, deciding: bool): ReviewShown =
+  if (offeredFor == screen) ReviewLive else if (waitsForView or deciding) ReviewHeld else ReviewWithdrawn
+
+pure def lawOnlyTheScreenItWasOfferedForKeepsAReviewLive(offeredFor: int, screen: int, waitsForView: bool, deciding: bool): bool =
+  reviewShown(offeredFor, screen, waitsForView, deciding) == ReviewLive implies offeredFor == screen
+
+pure def lawAnUndecidedReviewIsNeverDroppedInSilence(offeredFor: int, screen: int): bool =
+  offeredFor != screen implies reviewShown(offeredFor, screen, false, false) == ReviewWithdrawn
+```
+
+### A pending phone-step review card stays anchored to the turn that offered it
+
+A pending review card stands under the reply that offered it when that
+reply is drawn, else under the assistant reply directly following the
+request that asked for it, else under that request itself, and falls back
+to the end of the transcript only when none of those rows is on the page.
+Later messages therefore never push an earlier review card below them.
+
+```quint
+type ReviewAnchor = OfferReply | RequestReply | RequestMessage | TranscriptFoot
+
+pure def reviewCardAnchor(offerReplyDrawn: bool, requestDrawn: bool, requestReplyDrawn: bool): ReviewAnchor =
+  if (offerReplyDrawn) OfferReply
+  else if (requestDrawn and requestReplyDrawn) RequestReply
+  else if (requestDrawn) RequestMessage
+  else TranscriptFoot
+
+pure def lawADrawnTurnAlwaysAnchorsItsReviewCard(offerReplyDrawn: bool, requestDrawn: bool, requestReplyDrawn: bool): bool =
+  (offerReplyDrawn or requestDrawn) implies reviewCardAnchor(offerReplyDrawn, requestDrawn, requestReplyDrawn) != TranscriptFoot
+```
+
+### At most one pending open-page review waits in a conversation, and asking for the same page again keeps its card
+
+When a pending open-page review is already waiting in the conversation and
+a later turn proposes the same canonical page (ignoring case, a leading
+`www.`, or a trailing slash on the root path), the existing card stays in
+place with a tap-Open prompt instead of adding a second card. When a later
+turn proposes a different page, the newer review replaces the earlier
+unanswered open-page card; a decision already in flight is never replaced.
+
+```quint
+type PageReviewChoice = AddPageCard | ReusePageCard | ReplacePageCard
+
+pure def pageReviewChoice(hasPending: bool, deciding: bool, samePage: bool): PageReviewChoice =
+  if (not(hasPending) or deciding) AddPageCard
+  else if (samePage) ReusePageCard
+  else ReplacePageCard
+
+pure def lawSamePageReusesExistingCard(samePage: bool): bool =
+  samePage implies pageReviewChoice(true, false, samePage) == ReusePageCard
+
+pure def lawDifferentPageReplacesPendingCard(samePage: bool): bool =
+  not(samePage) implies pageReviewChoice(true, false, samePage) == ReplacePageCard
+
+pure def lawDecidingPageCardIsNeverReplaced(hasPending: bool, samePage: bool): bool =
+  pageReviewChoice(hasPending, true, samePage) == AddPageCard
+```
+
 ### What the simulator tries
 
 ```quint

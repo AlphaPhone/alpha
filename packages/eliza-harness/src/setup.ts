@@ -23,21 +23,41 @@ declare module "vitest" {
 
 /** The credits each journey's owner is given: enough for its turns, and little enough that a charge shows. */
 const granted = 1_000_000;
+/** Below cloud-worker's `verifyPerIp` (10/min) so loopback sign-in never trips IP rate limits as journeys grow. */
+const maxOwnersPerCloud = 8;
 const journeys = /^(.+)\.eliza\.test\.tsx$/;
+const usesHarness = /\b(?:owned|elizaOwner)\s*\(/;
 
 export default async function setup(project: TestProject) {
   const state = scratch();
-  const names = fs.readdirSync(path.join(project.config.root, "test")).flatMap((file) => journeys.exec(file)?.[1] ?? []);
+  const testDir = path.join(project.config.root, "test");
+  const names = fs.readdirSync(testDir).sort().flatMap((file) => {
+    const name = journeys.exec(file)?.[1];
+    if (name === undefined) return [];
+    return usesHarness.test(fs.readFileSync(path.join(testDir, file), "utf8")) ? [name] : [];
+  });
   const email = (name: string) => `${name}@alpha.test`;
-  let cloud: Promise<Cloud> | undefined;
+  const shardOf = new Map<string, number>();
+  const shards: string[][] = [];
+  for (const name of names) {
+    const index = Math.floor(shardOf.size / maxOwnersPerCloud);
+    shardOf.set(name, index);
+    (shards[index] ??= []).push(name);
+  }
+  const clouds = new Map<number, Promise<Cloud>>();
   const agents: Agent[] = [];
   const owners = new Map<string, Promise<Owned>>();
   async function owned(name: string): Promise<Owned> {
+    const shard = shardOf.get(name);
+    if (shard === undefined) throw new Error(`no owner ${name}: an owner is named after its journey's file, test/${name}.eliza.test.tsx`);
+    let cloud = clouds.get(shard);
     if (cloud === undefined) {
-      cloud = startCloud(state, names.map(email), granted).catch((cause: unknown) => {
-        cloud = undefined;
+      const members = shards[shard] ?? [];
+      const started = startCloud(path.join(state, `cloud-${shard}`), members.map(email), granted).catch((cause: unknown) => {
+        if (clouds.get(shard) === started) clouds.delete(shard);
         throw cause;
       });
+      clouds.set(shard, cloud = started);
     }
     const running = await cloud;
     const key = running.owners.get(email(name));
@@ -66,7 +86,7 @@ export default async function setup(project: TestProject) {
     server.close();
     await Promise.allSettled([...owners.values()]);
     for (const agent of agents) await agent.stop();
-    await (await cloud?.catch(() => undefined))?.stop();
+    for (const started of clouds.values()) await (await started.catch(() => undefined))?.stop();
     fs.rmSync(state, { recursive: true, force: true });
   };
 }

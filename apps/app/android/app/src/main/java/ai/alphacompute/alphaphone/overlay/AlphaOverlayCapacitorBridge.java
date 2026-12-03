@@ -308,6 +308,7 @@ final class AlphaOverlayCapacitorBridge implements AutoCloseable {
             + "  { name: 'ElizaSystem', methods: ["
             + "   { name: 'getSystemFacts', rtype: 'promise' }, { name: 'getStatus', rtype: 'promise' },"
             + "   { name: 'getBuildInfo', rtype: 'promise' }, { name: 'getDeviceSettings', rtype: 'promise' },"
+            + "   { name: 'setVolume', rtype: 'promise' }, { name: 'setStreamLevel', rtype: 'promise' }, { name: 'setStreamMuted', rtype: 'promise' },"
             + "   { name: 'openSettings', rtype: 'promise' }, { name: 'openSettingsPage', rtype: 'promise' },"
             + "   { name: 'crashLog', rtype: 'promise' }, { name: 'clearCrashLog', rtype: 'promise' }"
             + "  ]},"

@@ -140,7 +140,12 @@ pure def alwaysGoogleIsDrawnOnItsOwnMap(c: Connection): bool =
 ### A wait Cloud names holds every Maps request back until it ends: a rate limit for at most a day, a spent allowance for at most 400 days, and any other wait one minute
 
 A rate limit or a spent allowance that names no end, or names one outside
-its bound, and any other wait Cloud asks for, hold one minute. A wait only
+its bound, and any other wait Cloud asks for, hold one minute. A tile has
+its own limit, so a rate limit or any other wait named in a tile's answer
+fails only that tile and holds nothing; the map asks for it again when it
+is next in view. A spent allowance named in a tile's answer holds as any
+other. The first tile, read with the coverage, fails the read only when its
+answer says the account cannot pay for tiles. A wait only
 lengthens the one in force, and a refusal of a request asked for an earlier
 account changes nothing. While a wait holds, the owner reads "Maps request
 limit reached. Try again in N minutes." for a rate limit, "You have used
@@ -300,6 +305,33 @@ pure def stepANewSurfaceReplacesTheOld(before: Connection, via: str, after: Conn
   after.plane != before.plane implies (after.plane == before.plane + 1 and after.surface == Drawing)
 
 pure def alwaysASurfaceIsNumbered(c: Connection): bool = c.plane > 0
+```
+
+### A tile is kept only in memory, only as long as Cloud's answer to it allows, and is forgotten with the account
+
+A tile is kept in the phone's memory for the max-age Cloud's answer to it
+names, and never past a day. Coming back to Maps then draws the tiles
+already seen without asking Cloud again. A tile whose answer names no
+max-age is not kept, except the first tile read with the coverage, which is
+handed to the map once. Nothing is kept on storage, nothing is asked for
+before the map needs it, the kept tiles take at most 32 MiB with the least
+recently drawn going first, and every kept tile is forgotten when the
+account changes.
+
+```quint
+pure val tileKeepLimitSeconds: int = 86400
+
+pure def tileKept(maxAge: int, takenAt: int, now: int): bool =
+  val kept = if (maxAge < tileKeepLimitSeconds) maxAge else tileKeepLimitSeconds
+  kept > 0 and now >= takenAt and now < takenAt + kept * 1000
+
+pure val maxAgeValues = Set(-1, 0, 1, 60, 86400, 86401)
+pure val takenAtValues = Set(0, 1000)
+
+pure def lawATileWithNoMaxAgeIsNeverKept(takenAt: int, now: int): bool = not(tileKept(0, takenAt, now))
+
+pure def lawNoTileIsKeptPastADay(maxAge: int, takenAt: int, now: int): bool =
+  tileKept(maxAge, takenAt, now) implies now < takenAt + tileKeepLimitSeconds * 1000
 ```
 
 ### The map can be broken

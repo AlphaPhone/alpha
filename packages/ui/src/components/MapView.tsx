@@ -41,12 +41,13 @@ export type MapStyle =
       tile: (z: number, x: number, y: number, signal: AbortSignal) => Promise<Uint8Array>;
     };
 
-/** A view of the map: its bounds in degrees and its whole zoom. */
+/** A view of the map: its bounds in degrees, the camera's centre and its whole zoom. */
 export interface MapBounds {
   north: number;
   south: number;
   east: number;
   west: number;
+  centre: MapPoint;
   zoom: number;
 }
 
@@ -397,7 +398,8 @@ export const MapView = memo(function MapView(props: MapViewProps) {
     instance.on("dragstart", () => latestRef.current.onDragged?.());
     instance.on("moveend", () => {
       const bounds = instance.getBounds();
-      latestRef.current.onSettled({ north: bounds.getNorth(), south: bounds.getSouth(), east: bounds.getEast(), west: bounds.getWest(), zoom: Math.round(instance.getZoom()) });
+      const centre = instance.getCenter().wrap();
+      latestRef.current.onSettled({ north: bounds.getNorth(), south: bounds.getSouth(), east: bounds.getEast(), west: bounds.getWest(), centre: { lat: centre.lat, lng: centre.lng }, zoom: Math.round(instance.getZoom()) });
     });
     const turned = () => {
       const bearing = Math.trunc(instance.getBearing());
