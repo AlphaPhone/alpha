@@ -601,6 +601,7 @@ function accountPlugins(scene: AccountScene): Record<string, Faked> {
       reviewRecovery: () => Promise.resolve(scene.agentState === "failed" && scene.agentFailure === "storage" && scene.retainedRecords > 0
         ? { kind: "reviewable", reviewToken: "rec-tok-1", retainedCount: scene.retainedRecords }
         : { kind: "unavailable" }),
+      reviewScheduledMessages: () => Promise.resolve({ kind: "unavailable" }),
       archiveRecovery: ({ reviewToken }) => {
         if (reviewToken !== "rec-tok-1" || scene.retainedRecords <= 0) return Promise.resolve({ kind: "unavailable" });
         const count = scene.archivedRecords > 0 ? scene.archivedRecords : scene.retainedRecords;

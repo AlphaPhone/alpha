@@ -183,6 +183,7 @@ export function elizaAgent(agent: Answering, platform: Pick<PlatformScene, "abor
       reviewRecovery: () => Promise.resolve(recovery !== undefined && state === "failed"
         ? { kind: "reviewable", reviewToken: "1.check", retainedCount: recovery.retained }
         : { kind: "unavailable" }),
+      reviewScheduledMessages: () => Promise.resolve({ kind: "unavailable" }),
       archiveRecovery: async ({ reviewToken }) => {
         if (recovery === undefined || state !== "failed" || reviewToken !== "1.check") return { kind: "unavailable" };
         recovery.tokens.push(reviewToken);
