@@ -62,10 +62,12 @@ export interface MapsScene {
   tilesLimited: number | undefined;
   /** Tiles answer 402 insufficient_credits while true. */
   tilesInsufficientCredits?: boolean;
+  tilesAllowanceUntil?: number;
   /** The max-age, in seconds, Cloud's tile answers name, as Google's do; none while 0. */
   tileMaxAge: number;
   /** How many times the page read the coverage. */
   coverageReads: number;
+  coverageAnswer?: Promise<void>;
   /** The tiles the page fetched, as `z/x/y`. */
   readonly tiles: string[];
 }
@@ -136,7 +138,7 @@ export function mapsRoutes(scene: MapsScene, now: () => number): Route[] {
     (request, url) => {
       if (request.method !== "GET" || url.pathname !== "/api/v1/maps/capabilities") return;
       scene.coverageReads += 1;
-      return Response.json(scene.coverage);
+      return scene.coverageAnswer?.then(() => Response.json(scene.coverage)) ?? Response.json(scene.coverage);
     },
     (request, url) => {
       if (request.method !== "POST" || url.pathname !== "/api/v1/maps/places/search") return;
@@ -171,6 +173,9 @@ export function mapsRoutes(scene: MapsScene, now: () => number): Route[] {
       const tile = /^\/api\/v1\/maps\/tiles\/(\d+)\/(\d+)\/(\d+)$/.exec(url.pathname);
       if (request.method !== "GET" || tile === null) return;
       scene.tiles.push(`${tile[1]}/${tile[2]}/${tile[3]}`);
+      if (scene.tilesAllowanceUntil !== undefined && scene.tilesAllowanceUntil > now()) {
+        return Response.json({ error: "allowance_exhausted", resetsAt: scene.tilesAllowanceUntil }, { status: 402 });
+      }
       if (scene.tilesInsufficientCredits) {
         return Response.json({ error: "insufficient_credits", errorDescription: "Insufficient credits.", retryable: false }, { status: 402 });
       }

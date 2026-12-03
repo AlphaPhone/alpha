@@ -1,4 +1,5 @@
 // spec/app/maps/index.md, "The screen holds its connection, its trip, the search, the place on the card, the directions sheet, the saved places, the Calendar event it came from, the agent's question and the agent's last read"
+import type { CredentialId } from "@elizaos/os-bridges"
 import type { CloudClient } from "../platform/index.vibe"
 import { fresh } from "../runtime/index.vibe"
 import { createShelf } from "../runtime/index.vibe"
@@ -148,12 +149,16 @@ export service Atlas {
   readonly putTile: (key: string, bytes: Uint8Array, maxAge: number, takenAt: number) => void
   /** The tile kept under `key` that is still fresh `now`, which becomes the most recently drawn. */
   readonly takeTile: (key: string, now: number) => Uint8Array | undefined
-  /** Holds what Cloud answered, read ahead at `readAt`: the signed-in account, by its number, and that account's coverage. */
-  readonly readAhead: (readAt: number, account: number, coverage: Coverage | undefined) => void
-  /** The account read ahead and still fresh `now`, taken once. */
-  readonly takeAccountAhead: (now: number) => number | undefined
-  /** The coverage read ahead for `account` and still fresh `now`, taken once. */
-  readonly takeCoverageAhead: (now: number, account: number) => Coverage | undefined
+  readonly accountReads: Semaphore.Semaphore
+  readonly beginReadAhead: (done: Deferred.Deferred<void>) => boolean
+  readonly openingReadAhead: () => Deferred.Deferred<void> | undefined
+  readonly hasReadAhead: (now: number) => boolean
+  readonly readAheadCredential: (account: number) => CredentialId | undefined
+  readonly retireReadAhead: () => void
+  /** Holds what Cloud answered for a single credential, at `readAt`. */
+  readonly readAhead: (readAt: number, account: number, credential: CredentialId, coverage: Coverage | undefined) => void
+  readonly takeAccountAhead: (now: number, credential: CredentialId) => number | undefined
+  readonly takeCoverageAhead: (now: number, credential: CredentialId, account: number) => Coverage | undefined
   readonly viewed: (view: View) => void
   readonly creditedFor: (credited: View) => void
   readonly accountOf: (id: string) => number
@@ -176,7 +181,9 @@ function createAtlas(): AtlasStore & { readonly reset: () => void } {
   const handles = new Map<number, string>()
   const tiles = new Map<string, KeptTile>()
   let tileBytes = 0
-  let ahead: { readAt: number; account: number; accountTaken: boolean; coverage: Coverage | undefined } | undefined
+  let opening = false
+  let aheadRead: Deferred.Deferred<void> | undefined
+  let ahead: { readAt: number; credential: CredentialId; account: number; accountTaken: boolean; coverage: Coverage | undefined } | undefined
   let next = 1
   let seen: number | undefined
 
@@ -246,16 +253,31 @@ function createAtlas(): AtlasStore & { readonly reset: () => void } {
     },
     coverage: (ticket: number): Coverage | undefined => shelf.get().coverages.get(ticket),
     // spec/app/maps/connection.md, "Soon after Alpha starts, the account and the coverage are read ahead, and an opening within ten minutes takes them"
-    readAhead(readAt: number, account: number, coverage: Coverage | undefined): void {
-      ahead = { readAt, account, accountTaken: false, coverage }
+    accountReads: Semaphore.makeUnsafe(1),
+    beginReadAhead(done: Deferred.Deferred<void>): boolean {
+      if (opening || aheadRead !== undefined) return false
+      aheadRead = done
+      return true
     },
-    takeAccountAhead(now: number): number | undefined {
-      if (ahead === undefined || ahead.accountTaken || !readAheadFresh(ahead.readAt, now)) return undefined
+    openingReadAhead(): Deferred.Deferred<void> | undefined {
+      opening = true
+      return aheadRead
+    },
+    hasReadAhead: (now) => ahead !== undefined && readAheadFresh(ahead.readAt, now) && (!ahead.accountTaken || ahead.coverage !== undefined),
+    readAheadCredential: (account) => ahead?.accountTaken && ahead.account === account ? ahead.credential : undefined,
+    retireReadAhead(): void {
+      ahead = undefined
+    },
+    readAhead(readAt: number, account: number, credential: CredentialId, coverage: Coverage | undefined): void {
+      ahead = { readAt, credential, account, accountTaken: false, coverage }
+    },
+    takeAccountAhead(now: number, credential: CredentialId): number | undefined {
+      if (ahead === undefined || ahead.credential !== credential || ahead.accountTaken || !readAheadFresh(ahead.readAt, now)) return undefined
       ahead = { ...ahead, accountTaken: true }
       return ahead.account
     },
-    takeCoverageAhead(now: number, account: number): Coverage | undefined {
-      if (ahead === undefined || ahead.account !== account || !readAheadFresh(ahead.readAt, now)) return undefined
+    takeCoverageAhead(now: number, credential: CredentialId, account: number): Coverage | undefined {
+      if (ahead === undefined || ahead.credential !== credential || ahead.account !== account || !readAheadFresh(ahead.readAt, now)) return undefined
       const { coverage } = ahead
       ahead = { ...ahead, coverage: undefined }
       return coverage
@@ -327,6 +349,8 @@ function createAtlas(): AtlasStore & { readonly reset: () => void } {
       byProvider.clear()
       handles.clear()
       clearTiles()
+      opening = false
+      aheadRead = undefined
       ahead = undefined
       next = 1
       shelf.reset()

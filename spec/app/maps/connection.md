@@ -99,10 +99,12 @@ pure def connect(c: Connection): Connection = { ...c, unoffered: false, coverage
 ### Soon after Alpha starts, the account and the coverage are read ahead, and an opening within ten minutes takes them
 
 While Home is idle after Alpha starts, Maps asks Cloud who is signed in and
-what its Maps covers, at once and nothing else, so the first opening does not
-wait for either. The first read of the account and the first read of the
-coverage within ten minutes of that answer take it instead of asking again,
-each once. No tile is asked for ahead: the first tile is still read with the
+what its Maps covers, at once and nothing else, when the phone can bind both
+requests to its current credential. An opening uses an idle read in progress
+instead of starting another. The first read of the account and the first read
+of the coverage take the replies once while the same credential is current
+and less than ten minutes have passed since both replies arrived. The ordinary reads serve an
+opening without a usable read-ahead answer. The first tile is read with the
 coverage, once Maps opens.
 
 ```quint

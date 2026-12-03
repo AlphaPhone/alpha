@@ -1262,14 +1262,35 @@ describe("Maps in a browser", () => {
     await until(alpha, alpha.runtime, Shell, (s) => s.trail.at(-1) === "Calendar");
   });
 
-  it(`Reads the account and the coverage ahead while Home is idle, so the first opening reads neither again (spec/app/maps/connection.md, "Soon after Alpha starts, the account and the coverage are read ahead, and an opening within ten minutes takes them")`, async () => {
+  it(`Uses one current account's pending read-ahead on the first opening (spec/app/maps/connection.md, "Soon after Alpha starts, the account and the coverage are read ahead, and an opening within ten minutes takes them")`, async () => {
+    const cold = { ...scene(), phone: true };
+    const direct = await openMaps(cold);
+    await later(direct.alpha, 4_000);
+    expect(cold.maps.coverageReads).toBe(1);
+    await closeAll();
+
     const world = { ...scene(), phone: true };
+    const answer = Promise.withResolvers<void>();
+    world.maps.coverageAnswer = answer.promise;
     const { alpha } = await open(world, withMaps);
     await later(alpha, 2_500);
     await vi.waitFor(() => expect(world.maps.coverageReads).toBe(1));
     await showMaps(alpha);
+    await later(alpha, 610_000);
+    expect(world.maps.coverageReads).toBe(1);
+    answer.resolve();
     await until(alpha, maps.runtime(alpha), Screen, (s) => s.link.provider !== 0);
     expect(world.maps.coverageReads).toBe(1);
+    await closeAll();
+
+    const signedOut = { ...scene(), phone: true };
+    const other = await open(signedOut, withMaps);
+    await later(other.alpha, 2_500);
+    await vi.waitFor(() => expect(signedOut.maps.coverageReads).toBe(1));
+    signedOut.signedIn = false;
+    await showMaps(other.alpha);
+    await until(other.alpha, maps.runtime(other.alpha), Screen, (s) => s.link.known && s.link.account === 0);
+    expect(signedOut.maps.tiles).toEqual([]);
   });
 
   it(`Keeps the world map usable when old Cloud tiles return 402, retries Google tiles, and keeps search available (spec/app/maps/connection.md, "Story: Serve Maps through my cloud account"; spec/app/maps/connection.md, "Google's content is drawn only on Google's own map, whose only credit is the Google Maps badge")`, async () => {
@@ -1290,11 +1311,21 @@ describe("Maps in a browser", () => {
     expect(document.querySelector("[role=application]")).not.toBeNull();
 
     world.maps.tilesInsufficientCredits = false;
+    world.maps.tilesAllowanceUntil = world.now + 120_000;
     await press("Retry");
-    await until(alpha, runtime, Screen, (s) => s.link.provider !== 0 && s.link.google && s.link.basemap === "Cloud");
+    await until(alpha, runtime, Screen, (s) => s.link.wait === "AllowanceSpent" && s.link.held > 0 && s.link.coverage.status === "Failed");
+    const reads = world.maps.coverageReads;
+    await later(alpha, 31_000);
+    await vi.waitFor(() => expect(world.maps.coverageReads).toBeGreaterThan(reads));
+    await until(alpha, runtime, Screen, (s) => s.link.coverage.status === "Failed");
     expect(world.maps.tiles).toEqual(["3/1/2", "3/1/2"]);
+
+    await later(alpha, 90_000);
+    await later(alpha, 31_000);
+    await until(alpha, runtime, Screen, (s) => s.link.provider !== 0 && s.link.google && s.link.basemap === "Cloud");
+    expect(world.maps.tiles).toEqual(["3/1/2", "3/1/2", "3/1/2"]);
     const cached = await runtime.runPromise(tile(3, 1, 2, new AbortController().signal));
-    expect([cached.byteLength > 0, world.maps.tiles]).toEqual([true, ["3/1/2", "3/1/2"]]);
+    expect([cached.byteLength > 0, world.maps.tiles]).toEqual([true, ["3/1/2", "3/1/2", "3/1/2"]]);
 
     world.maps.tilesInsufficientCredits = true;
     await expect(runtime.runPromise(tile(1, 1, 0, new AbortController().signal))).rejects.toThrow();
