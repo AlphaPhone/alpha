@@ -30,7 +30,7 @@ export type MapCamera =
   | { kind: "fit"; key: string; points: readonly MapPoint[]; maxZoom: number; bottom?: number }
   | { kind: "northUp"; key: string };
 
-/** What the map draws: a vector style by its address, or the provider's raster tiles, fetched by `tile`. */
+/** What the map draws: a vector style by its address, or the provider's raster tiles, fetched by `tile`, over the same tiles one zoom coarser up to `coarseMaxZoom`. */
 export type MapStyle =
   | { kind: "vector"; url: string }
   | {
@@ -38,6 +38,7 @@ export type MapStyle =
       tileSize: 256 | 512;
       minZoom: number;
       maxZoom: number;
+      coarseMaxZoom: number;
       tile: (z: number, x: number, y: number, signal: AbortSignal) => Promise<Uint8Array>;
     };
 
@@ -106,14 +107,22 @@ export interface MapViewProps {
 
 let protocols = 0;
 
+/** How long a sharp tile takes to show over the coarser one beneath it, in milliseconds. */
+const sharpFade = 100;
+
 function styleOf(style: MapStyle, protocol: string, land: string): string | StyleSpecification {
   if (style.kind === "vector") return style.url;
+  const tiles = [`${protocol}://tiles/{z}/{x}/{y}`];
   return {
     version: 8,
-    sources: { cloud: { type: "raster", tiles: [`${protocol}://tiles/{z}/{x}/{y}`], tileSize: style.tileSize, minzoom: style.minZoom, maxzoom: style.maxZoom } },
+    sources: {
+      coarse: { type: "raster", tiles, tileSize: style.tileSize * 2, minzoom: style.minZoom, maxzoom: style.coarseMaxZoom },
+      cloud: { type: "raster", tiles, tileSize: style.tileSize, minzoom: style.minZoom, maxzoom: style.maxZoom },
+    },
     layers: [
       { id: "land", type: "background", paint: { "background-color": land } },
-      { id: "cloud-raster", type: "raster", source: "cloud" },
+      { id: "coarse-raster", type: "raster", source: "coarse", paint: { "raster-fade-duration": 0 } },
+      { id: "cloud-raster", type: "raster", source: "cloud", paint: { "raster-fade-duration": sharpFade } },
     ],
   };
 }
@@ -310,7 +319,7 @@ export const MapView = memo(function MapView(props: MapViewProps) {
   const [map, setMap] = useState<MapLibre>();
   const [turn, setTurn] = useState({ bearing: 0, pitch: 0 });
   const paintedRef = useRef<Painted>(unpainted());
-  const styleKey = style.kind === "raster" ? `${style.tileSize}/${style.minZoom}/${style.maxZoom}` : style.url;
+  const styleKey = style.kind === "raster" ? `${style.tileSize}/${style.minZoom}/${style.maxZoom}/${style.coarseMaxZoom}` : style.url;
 
   const mount = useCallback((node: HTMLDivElement | null) => {
     if (!node || !drawn) return;
@@ -323,7 +332,8 @@ export const MapView = memo(function MapView(props: MapViewProps) {
         if (!address) throw new Error("This is not a map tile.");
         const current = latestRef.current.style;
         if (current.kind !== "raster") throw new Error("Map style changed.");
-        const bytes = await current.tile(Number(address[1]), Number(address[2]), Number(address[3]), abort.signal);
+        const asked = current.tile(Number(address[1]), Number(address[2]), Number(address[3]), abort.signal);
+        const bytes = await asked.catch((failure: unknown) => { throw abort.signal.aborted ? new DOMException("The map tile is no longer needed.", "AbortError") : failure; });
         if (abort.signal.aborted) throw new DOMException("The map tile is no longer needed.", "AbortError");
         return { data: bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer };
       });
@@ -333,6 +343,7 @@ export const MapView = memo(function MapView(props: MapViewProps) {
     try {
       maplibregl.setWorkerUrl(mapWorkerUrl);
       maplibregl.setWorkerCount(1);
+      maplibregl.config.MAX_PARALLEL_IMAGE_REQUESTS_PER_FRAME = maplibregl.config.MAX_PARALLEL_IMAGE_REQUESTS;
       instance = new maplibregl.Map({
         container: node, style: styleOf(chosen, protocol, mapLand(node)), attributionControl: false,
         center: opening === undefined ? [0, 20] : [opening.at.lng, opening.at.lat], zoom: opening?.zoom ?? 1.5,

@@ -52,6 +52,7 @@ vi.mock("maplibre-gl", () => {
     Map,
     Marker,
     LngLatBounds,
+    config: { MAX_PARALLEL_IMAGE_REQUESTS: 16, MAX_PARALLEL_IMAGE_REQUESTS_PER_FRAME: 8 },
     setWorkerUrl() {},
     setWorkerCount() {},
     addProtocol() {},

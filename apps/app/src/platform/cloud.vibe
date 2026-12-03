@@ -239,6 +239,10 @@ function plugged(relay: Relay, wifi: WiFi.Shape): Omit<Account, "client" | "clie
   }
 }
 
+/** Where the cloud answers map tiles, which go out without asking Android for the network first. */
+const mapTiles = "/api/v1/maps/tiles/"
+
+// spec/app/platform/index.md, "A request is refused for want of a network only when Android confirms the app's network is down"
 /** fetch over the plugin, for eliza's client. An account that must sign in answers 401, as the cloud itself would; a phone Android says is offline, and any other refusal, is a failed fetch. */
 function relaying(relay: Relay, wifi: WiFi.Shape, expectedCredentialId?: CredentialId): typeof globalThis.fetch {
   return async (input, init) => {
@@ -251,7 +255,7 @@ function relaying(relay: Relay, wifi: WiFi.Shape, expectedCredentialId?: Credent
       : { ok: false as const }
     const sent = decoded.ok ? relayed(method, url.pathname, query, headers, decoded.value) : undefined
     if (sent === undefined) throw new TypeError("the phone relays only JSON to the cloud")
-    if (await runPromise(offline(wifi))) throw new TypeError("the phone has no network")
+    if (!(method === "GET" && url.pathname.startsWith(mapTiles)) && await runPromise(offline(wifi))) throw new TypeError("the phone has no network")
     const deadline = boundedSignal(signal, relayTimeoutMs)
     try {
       const reply = await relay.request({
