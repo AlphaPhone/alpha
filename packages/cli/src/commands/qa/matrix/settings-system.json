@@ -99,7 +99,8 @@
       "card": "none",
       "replyMatches": "[Vv]oice",
       "replyNotMatches": "can't|cannot|unable|couldn't|not able|Safari",
-      "state": "The Voice card's \"Local voice: On-Device (Paradee)\" control is pressed and \"Cloud voice: Alpha Cloud\" is not: the voice mode kept is local."
+      "state": "The Voice card's \"Local voice: On-Device (Paradee)\" control is pressed and \"Cloud voice: Alpha Cloud\" is not: the voice mode kept is local.",
+      "stateMatches": "\"on\":\\[[^\\]]*\"Local voice: On-Device \\(Paradee\\)\""
     }
   },
   {
@@ -120,7 +121,8 @@
       "card": "none",
       "replyMatches": "[Vv]oice",
       "replyNotMatches": "can't|cannot|unable|couldn't|not able|Safari",
-      "state": "The Voice card's \"Cloud voice: Alpha Cloud\" control is pressed and \"Local voice: On-Device (Paradee)\" is not: the voice mode kept is cloud."
+      "state": "The Voice card's \"Cloud voice: Alpha Cloud\" control is pressed and \"Local voice: On-Device (Paradee)\" is not: the voice mode kept is cloud.",
+      "stateMatches": "\"on\":\\[[^\\]]*\"Cloud voice: Alpha Cloud\""
     }
   },
   {

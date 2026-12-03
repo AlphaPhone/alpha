@@ -12,7 +12,6 @@ import { contained, started } from "../runtime/index.vibe"
 import { createShelf } from "../runtime/index.vibe"
 import { Time } from "../runtime/index.vibe"
 import { accountIdNumber } from "./clock.vibe"
-import { type AccountSection, shownSection } from "./sections.vibe"
 
 /** The account sheet's entry in the shell's stack. */
 export const accountLayer = "account"
@@ -120,11 +119,10 @@ export const accountProfile = Layer.effect(AccountProfile, effect {
   return { shelf }
 })
 
-/** Opens the owner's account on `section`, or on its first section where none is named. The shell retires the layer on Back and Home. */
-export effect function openAccount(section?: AccountSection): void!!Layers.Machine {
-  shownSection.set(section)
+/** Opens Account as a Settings page or as the modal sign-in sheet in Inbox. */
+export effect function openAccount(surface: "Settings" | "Inbox"): void!!Layers.Machine {
   const layers = try Layers.Machine
-  try contained(layers.send({ type: "openLayer", id: accountLayer, kind: "SheetLayer", covers: true }), "opening Account")
+  try contained(layers.send({ type: "openLayer", id: accountLayer, kind: "SheetLayer", covers: surface === "Inbox" }), "opening Account")
 }
 
 const inboxIsInFront = (shell: Shell.Shell): boolean =>
@@ -136,7 +134,7 @@ export effect function openInboxAccount(route: number): void!!(Shell.Machine | L
   const shell = try (try Shell.Machine).get()
   if (shell.route !== route || !inboxIsInFront(shell)) return
   const layers = try (try Layers.Machine).get()
-  if (!Layers.pageInert(layers)) try openAccount()
+  if (!Layers.pageInert(layers)) try openAccount("Inbox")
 }
 
 const cloudFailure = (cause: unknown) => cause instanceof CloudError ? cause : networkError(cause)

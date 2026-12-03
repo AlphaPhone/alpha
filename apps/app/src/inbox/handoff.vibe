@@ -47,22 +47,20 @@ export effect function showInbox(): boolean!!Shell.Machine {
   return Shell.showing(state, "Inbox") && state.assistant === "Bar"
 }
 
-/** The one email address the phone's contacts hold for the person named `name`, or nothing where they hold none, several, or cannot be read. */
+/** Resolve one exact, unambiguous contact through the phone's permitted address book. */
 effect function contactAddress(name: string): (string | undefined)!!Telephony {
-  const wanted = name.trim().toLowerCase()
-  const page = effect {
-    const book = try readAddressBook("open contacts for a named email recipient", (contacts) => contacts.open())
-    if (!book.available || !book.readable) return undefined
-    return try readAddressBook("find a named email recipient", (contacts) => contacts.list({ kind: "ExplicitRead", query: name, limit: 20 }))
-  } catch () => undefined
-  if (page === undefined) return undefined
-  const named = page.contacts.flatMap((row) => "incomplete" in row ? [] : [row])
-  const exact = named.filter((row) => row.name.trim().toLowerCase() === wanted)
-  const found = new Map<string, string>()
-  for (const row of exact.length > 0 ? exact : named) {
-    for (const email of row.emails) if (acceptable(email)) found.set(email.toLowerCase(), email)
-  }
-  return found.size === 1 ? [...found.values()][0] : undefined
+  const normalized = (value: string) => value.trim().replace(/\s+/gu, " ").normalize("NFKC").toLowerCase()
+  const wanted = normalized(name)
+  const page = readAddressBook("find a named email recipient", async (contacts) => {
+    const access = await contacts.open()
+    return access.available && access.readable ? contacts.list({ kind: "ExplicitRead", query: name, limit: 20 }) : undefined
+  }) catch () => undefined
+  if (page === undefined || page.next !== null || page.contacts.some((row) => "incomplete" in row)) return undefined
+  const exact = page.contacts.flatMap((row) => "incomplete" in row || normalized(row.name) !== wanted ? [] : [row])
+  const contact = exact.length === 1 ? exact[0] : undefined
+  if (contact === undefined) return undefined
+  const addresses = new Map(contact.emails.filter(acceptable).map((email) => [email.toLowerCase(), email]))
+  return addresses.size === 1 ? [...addresses.values()][0] : undefined
 }
 
 /** What the phone did with a handed draft: the sender it opened under, and the named people it found no single address for. */
@@ -77,8 +75,12 @@ export effect function openEmailDraft(draft: EmailDraftHandoff, account: number)
   const inbox = try Inbox.Machine
   const mail = try Mail
   const composer = try Drafts.Machine
+  const shell = try Shell.Machine
   const mailbox = try inbox.get()
-  if (mailbox.selected.account !== account || emailDraftAvailability(mailbox, try composer.get(), mail.ownerConfirmed()) !== "ready") return undefined
+  const session = try composer.get()
+  const where = try shell.get()
+  const generation = mail.generation(account)
+  if (mailbox.selected.account !== account || emailDraftAvailability(mailbox, session, mail.ownerConfirmed()) !== "ready") return undefined
   const from = mail.email(account)
   const unaddressed: string[] = []
   const recipients = [...draft.to]
@@ -87,8 +89,12 @@ export effect function openEmailDraft(draft: EmailDraftHandoff, account: number)
     if (address === undefined) unaddressed.push(name)
     else if (!recipients.some((one) => one.toLowerCase() === address.toLowerCase())) recipients.push(address)
   }
-  if (emailDraftAvailability(try inbox.get(), try composer.get(), mail.ownerConfirmed()) !== "ready") return undefined
-  if (!canShowInbox(try (try Shell.Machine).get()) || !(try begin({ kind: "Fresh", account }))) return undefined
+  const current = try inbox.get()
+  const writing = try composer.get()
+  const visible = try shell.get()
+  if (visible.route !== where.route || writing.session !== session.session || current.selected.account !== account
+    || mail.generation(account) !== generation || emailDraftAvailability(current, writing, mail.ownerConfirmed()) !== "ready"
+    || !canShowInbox(visible) || !(try begin({ kind: "Fresh", account }))) return undefined
   const opened = try composer.get()
   const id = opened.letter.id
   if (!opened.open || opened.letter.account !== account || id <= 0) return undefined

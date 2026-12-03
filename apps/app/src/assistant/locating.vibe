@@ -1,0 +1,57 @@
+// spec/app/assistant/context.md, "The network is looked up only when GPS has nothing current, and its answer is reused before it is asked again"; spec/app/assistant/context.md, "A turn the locator holds no position for waits at most a second and a half for the reads under way, and never while the owner or Android withholds the location"; spec/app/settings/preferences.md, "Alpha shares the phone's location, the Browser page open, or Telegram or Slack screen context with a chat turn, and changes Gmail or Calendar, only when the phone read that the owner allowed it"
+import * as Locator from "../../gen/app__assistant__context.effect.vibe"
+import * as Prefs from "../../gen/app__settings__preferences.effect.vibe"
+import { Location } from "../platform/index.vibe"
+import { contained, untimed } from "../runtime/index.vibe"
+import { Time } from "../runtime/index.vibe"
+
+/** What locating needs: the locator, the owner's preferences, Android's permission and Alpha's time. */
+export type Locating = Locator.Machine | Prefs.Machine | Location | Time
+
+/** The locator told the owner's setting, as the phone last read it, and Android's permission: whether it may read now. */
+effect function allowed(): boolean!!(Locator.Machine | Prefs.Machine | Location) {
+  const locator = try Locator.Machine
+  const prefs = try (try Prefs.Machine).get()
+  if (prefs.document.read.status !== "Loading") {
+    try contained(locator.send({ type: "toggle", on: Prefs.allows(prefs, "AgentLocation") }), "telling Location for Alpha")
+  }
+  if (!(try locator.get()).enabled) return false
+  const grant = try (try Location).permission()
+  try contained(locator.send({ type: "permit", granted: grant === "precise" || grant === "approximate" }), "telling Android's permission")
+  return Locator.allowed(try locator.get())
+}
+
+/** The first state of the locator, from now on, that `settled` holds of; it waits for ever where none comes. */
+effect function first(settled: (state: Locator.Locator) => boolean): void!!Locator.Machine {
+  const locator = try Locator.Machine
+  try Stream.runHead(Stream.filter(Stream.concat(Stream.fromEffect(locator.get()), locator.changes), settled))
+}
+
+/**
+ * The locator as a turn sends it, with a GPS read and, where it holds no position, a network lookup started: what it
+ * held as the turn was sent, or, with nothing held, what it holds once those reads answered or `waitMs` passed.
+ * Nothing while the owner or Android withholds the location.
+ */
+export effect function heldForTurn(): ({ readonly state: Locator.Locator; readonly now: number } | undefined)!!Locating {
+  if (!(try allowed())) return undefined
+  const locator = try Locator.Machine
+  const time = try Time
+  const asked = try time.now()
+  const held = try locator.get()
+  try contained(locator.send({ type: "read", now: untimed }), "reading the position")
+  if (Locator.located(held, asked)) return { state: held, now: asked }
+  try contained(locator.send({ type: "lookUp", now: untimed, warm: false }), "looking the position up")
+  try Effect.raceFirst(first((state) => !Locator.waitsForPosition(state, asked)), time.until(asked + Locator.waitMs))
+  return { state: try locator.get(), now: try time.now() }
+}
+
+/** The locator warmed for the turn the owner is about to send, once the phone has read whether the owner allows it: a GPS read, then a warm network lookup where it left no current fix. */
+export effect function warmed(): void!!Locating {
+  const prefs = try Prefs.Machine
+  try Stream.runHead(Stream.filter(Stream.concat(Stream.fromEffect(prefs.get()), prefs.changes), (read) => read.document.read.status === "Loaded" || read.document.read.status === "Failed"))
+  if (!(try allowed())) return
+  const locator = try Locator.Machine
+  try contained(locator.send({ type: "read", now: untimed }), "reading the position")
+  try first((state) => state.gps.status !== "Loading")
+  if (!Locator.gpsCurrent(try locator.get(), try (try Time).now())) try contained(locator.send({ type: "lookUp", now: untimed, warm: true }), "looking the position up")
+}

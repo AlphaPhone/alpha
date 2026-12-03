@@ -552,8 +552,6 @@ export const talk = Layer.effect(Talk, effect {
     const restoredDrafts = restoreEmailDrafts(rememberedDrafts, records)
     messages.length = 0
     numbers.clear()
-    position = undefined
-    network = undefined
     loadedPage = undefined
     turnPage = undefined
     readLines = []

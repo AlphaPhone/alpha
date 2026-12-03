@@ -23,7 +23,7 @@ export type SettingsActionRowProps = {
  */
 export function SettingsActionRow({ title, detail, declinable = false, unsettled = false, onDecline, onReconcile }: SettingsActionRowProps) {
   return (
-    <div className="flex flex-col gap-2 border-t border-border px-4 py-3 first:border-t-0">
+    <div data-screen-withheld="" className="flex flex-col gap-2 border-t border-border px-4 py-3 first:border-t-0">
       <div className="flex items-center gap-3">
         <span className="min-w-0 flex-1 text-base font-medium break-words">{title}</span>
         {declinable ? <StatusDot status="warn" label="Proposed" /> : unsettled ? <StatusDot status="error" label="Outcome unknown" /> : null}

@@ -1,7 +1,6 @@
 // @vitest-environment happy-dom
-import { request as nodeRequest } from "node:http";
-import { Readable } from "node:stream";
 import { ConversationRecord, type DeviceOperation } from "@elizaos/agent";
+import { noteFolderId } from "@elizaos/plugin-notes-client";
 import { Effect, Schema } from "effect";
 import * as HttpClientRequest from "effect/http/HttpClientRequest";
 import { afterEach, beforeAll, expect, it, onTestFinished, vi } from "vitest";
@@ -19,10 +18,9 @@ import { Machine as Phone } from "../gen/app__phone.effect.vibe";
 import { Machine as Preferences } from "../gen/app__settings__preferences.effect.vibe";
 import { Machine as Library } from "../gen/app__photos.effect.vibe";
 import { Machine as Viewer } from "../gen/app__photos__viewer.effect.vibe";
-import { Machine as Shell } from "../gen/app__shell.effect.vibe";
+import { Machine as Shell, showing } from "../gen/app__shell.effect.vibe";
 import { Machine as Voice } from "../gen/app__voice.effect.vibe";
 import * as Pages from "../gen/app__settings.effect.vibe";
-import type { Shell as ShellState } from "../gen/app__shell.ts";
 import { at } from "../src/areas.ts";
 import ask from "../src/ask/index.tsx";
 import assistant from "../src/assistant/index.tsx";
@@ -30,14 +28,15 @@ import home from "../src/home/index.tsx";
 import inbox from "../src/inbox/index.tsx";
 import photos from "../src/photos/index.tsx";
 import { Agent } from "../src/platform/agent.vibe";
-import type { Alpha } from "../src/runtime/area.tsx";
+import { NoteStore } from "../src/platform/notes.vibe";
 import { untimed } from "../src/runtime/reactor.vibe";
 import { Cloud } from "../src/platform/cloud.vibe";
 import { askExample, askExampleLines, button, chatAction, closeAll, drawn, fill, hardware, later, only, openOver, press, pressOnTop, underAct, until } from "./alpha.tsx";
 import { owned } from "@repo/eliza-harness";
+import { onScreen, raiseConversation, sendAndHear } from "./eliza/conversation.ts";
+import { forward } from "./eliza/forward.ts";
 import { elizaWorld } from "./eliza/world.vibe";
 import { memoryIndexedDB } from "./fakes/indexeddb.ts";
-import type { Answering } from "./fakes/routes.ts";
 import { scene, services } from "./fakes/scene.ts";
 import { fakeWorld } from "./fakes/world.vibe";
 
@@ -50,29 +49,6 @@ beforeAll(async () => {
   // spec/app/ask/index.md, "Story: Talk to my agent": the owner signs in by the code the cloud mails, and the device is given its key.
   mine = await owned("ask");
 }, 600_000);
-
-/** Hold `check` against the drawn screen until it passes, for at most `timeout` ms. */
-const onScreen = (check: () => void | Promise<void>, timeout = 30_000) => vi.waitFor(async () => {
-  await drawn(() => undefined);
-  await check();
-}, { timeout });
-
-type Chat = ReturnType<typeof assistant.runtime>;
-
-/** Raise the conversation from Home once it is ready, until the shell shows it as `sheet` says. */
-async function raiseConversation(alpha: Alpha, chat: Chat, sheet: (state: ShellState) => boolean = (state) => state.assistant === "Sheet") {
-  await until(alpha, chat, Conversation, (state) => state.ready);
-  await press("Open conversation");
-  await until(alpha, alpha.runtime, Shell, sheet);
-}
-
-/** Send the draft as written, and wait for the finished turn's `reply` in the transcript, looking with `screen`. */
-async function sendAndHear(alpha: Alpha, chat: Chat, reply: string, screen: typeof onScreen = onScreen) {
-  await screen(() => expect(button("Send")?.disabled).toBe(false));
-  await press("Send");
-  await until(alpha, chat, Conversation, (state) => state.turn.reply === "Complete");
-  await screen(() => expect(document.querySelector("[role=log]")?.textContent).toContain(reply));
-}
 
 // spec/app/ask/index.md, "Story: Talk to my agent"
 it("Talk to my agent, through eliza's agent and cloud (spec/app/ask/index.md, \"Story: Talk to my agent\")", async () => {
@@ -202,37 +178,25 @@ it('Ask and stop a reply from Home through the real resident and cloud (spec/app
   expect(matching.map((text) => text.split("\n", 1)[0])).toEqual([prompt, next]);
 }, 300_000);
 
-function forward(origin: string, token: string): Answering {
-  const service = new URL(origin);
-  if (service.protocol !== "http:" || service.hostname !== "127.0.0.1" || !service.port || service.username || service.password) {
-    throw new Error("The journey forwards only to its loopback service");
-  }
-  return async (request) => {
-    const { pathname, search } = new URL(request.url);
-    const target = new URL(service.origin);
-    target.pathname = pathname;
-    target.search = search;
-    const headers = new Headers(request.headers);
-    headers.set("authorization", `Bearer ${token}`);
-    headers.set("accept-encoding", "identity");
-    headers.delete("host");
-    headers.delete("transfer-encoding");
-    headers.delete("content-length");
-    const body = request.body === null ? undefined : Buffer.from(await request.arrayBuffer());
-    if (body !== undefined) headers.set("content-length", String(body.byteLength));
-    return new Promise<Response>((resolve, reject) => {
-      const outgoing = nodeRequest(target, { method: request.method, headers: Object.fromEntries(headers), signal: request.signal }, (incoming) => {
-        const status = incoming.statusCode ?? 502;
-        const received = new Headers(Object.entries(incoming.headersDistinct).flatMap(([name, values]) => values?.map((value) => [name, value]) ?? []));
-        const bodyless = request.method === "HEAD" || status === 204 || status === 205 || status === 304;
-        if (bodyless) incoming.resume();
-        const stream = bodyless ? null : Readable.toWeb(incoming) as ReadableStream<Uint8Array>;
-        resolve(new Response(stream, { status, headers: received }));
-      });
-      outgoing.once("error", reject).end(body);
-    });
-  };
-}
+it.each([
+  { prompt: "Open maps", name: "Maps", view: "maps" },
+  { prompt: "Open notes", name: "Notes", view: "notes" },
+  { prompt: "Open files", name: "Files", view: "files" },
+  { prompt: "Open my inbox", name: "Inbox", view: "inbox" },
+  { prompt: "Open Telegram", name: "Telegram", view: "telegram" },
+  { prompt: "Open Slack", name: "Slack", view: "slack" },
+] as const)('Open $name through Ask Alpha (spec/app/assistant/index.md, "Story: Let Alpha open what it is talking about"; spec/app/shell/index.md, "Agent navigation shows an admitted app or Home, lowering Ask Alpha only where it would hide it")', async ({ prompt, name, view }) => {
+  const { alpha } = await openOver(elizaWorld(mine), only("home", "assistant", "notice", `view:${name}`));
+  const chat = assistant.runtime(alpha);
+  await raiseConversation(alpha, chat);
+  await until(alpha, chat, Composer, (state) => state.binding.owner > 0 && state.slot === "Open" && state.away === "Free");
+  await mine.script({ kind: "tool", name: "VIEWS", input: { view } }, prompt);
+  await mine.script({ kind: "text", parts: [`[answer] Opening ${name}.`] }, prompt);
+  await fill("Message Alpha", prompt);
+  await onScreen(() => expect(button("Send")?.disabled).toBe(false));
+  await press("Send");
+  await until(alpha, alpha.runtime, Shell, (state) => showing(state, name));
+}, 300_000);
 
 it('Send one reviewed email as context to my resident agent (spec/app/inbox/message.md, "Story: Ask Alpha about a message")', async () => {
   const world = scene();
@@ -270,8 +234,8 @@ it('Send one reviewed email as context to my resident agent (spec/app/inbox/mess
   });
   const review = () => document.querySelector("[role=alertdialog]")?.textContent ?? "";
   await waitForScreen(() => expect(review()).toContain(source.body));
-  const prompt = "Who owns the onboarding copy?";
-  const reply = "Maya owns the onboarding copy.";
+  const prompt = "Can you summarize this email?";
+  const reply = "The standup notes say Maya owns the onboarding copy.";
   // spec/app/assistant/context.md, "A reviewed email or voice-note transcript flag travels in structured turn context, never inside the owner's request text"
   const hostLead = `${prompt}\n\nNote from the agent host, not the person:\n`;
   const carrying = async () => (await mine.asked()).map((request) => request.findLast((message) => message.role === "user")?.content)
@@ -673,14 +637,119 @@ it('Approve the resident agent’s exact text once and read its recorded outcome
   expect(world.telephony.sent).toEqual([{ operationId: id, recipients: operation.recipients, body: operation.body }]);
 }, 300_000);
 
-it('Filter Files from Home and open the named file with the resident agent (spec/app/files/index.md, "An exact Files request from another screen may open Files once after the typed reply finishes"); (spec/app/files/index.md, "An explicit request to open or filter Files may act directly on the same idle Files view")', async () => {
+it('Open Notes, write two notes, and organize a named note with the resident agent (spec/app/assistant/index.md, "Story: Let Alpha open what it is talking about"; spec/app/notes/editor.md, "Story: Write a note"; spec/app/notes/index.md, "Story: Organise my notes"; spec/app/notes/index.md, "Story: Let the agent suggest changes to my notes")', async () => {
+  const world = { ...scene(), phone: true, image: true, now: Date.now() };
+  const enrollment: NonNullable<typeof world.telephony.enrollment> = { journal: new Map() };
+  world.telephony.enrollment = enrollment;
+  const { alpha } = await openOver(fakeWorld(world, {
+    agent: forward(mine.agent.origin, mine.agent.token),
+    cloud: forward(mine.cloud.local, mine.key.token),
+  }), only("home", "assistant", "view:Notes", "notice"));
+  const runtime = assistant.runtime(alpha);
+  const conversation = () => runtime.runPromise(Effect.flatMap(Conversation, (machine) => machine.get()));
+  const shell = () => alpha.runtime.runPromise(Effect.flatMap(Shell, (machine) => machine.get()));
+  const records = () => runtime.runPromise(Effect.flatMap(NoteStore, (store) => store.read()));
+  const send = async (prompt: string, name: string, input: Record<string, unknown>, reply: string) => {
+    await onScreen(async () => {
+      const composer = await runtime.runPromise(Effect.flatMap(Composer, (machine) => machine.get()));
+      expect([composer.binding.owner > 0, composer.slot, composer.away], `Composer before ${prompt}`).toEqual([true, "Open", "Free"]);
+    }, 60_000);
+    const { turn } = await conversation();
+    await mine.script({ kind: "tool", name, input }, prompt);
+    await mine.script({ kind: "text", parts: [`[answer] ${reply}`] }, prompt);
+    await fill("Message Alpha", prompt);
+    await onScreen(() => expect(button("Send")?.disabled).toBe(false));
+    await press("Send");
+    await onScreen(async () => {
+      const { turn: answered } = await conversation();
+      expect([answered.send.id > turn.send.id, answered.reply], prompt).toEqual([true, "Complete"]);
+    }, 60_000);
+  };
+
+  const raise = async () => {
+    await onScreen(async () => expect((await conversation()).ready, "Notes agent ready").toBe(true), 60_000);
+    if ((await shell()).assistant !== "Sheet") await press("Open conversation");
+    await onScreen(async () => expect((await shell()).assistant, "Notes conversation open").toBe("Sheet"), 60_000);
+  };
+  await onScreen(async () => {
+    const preferences = await alpha.runtime.runPromise(Effect.flatMap(Preferences, (machine) => machine.get()));
+    expect([preferences.document.read.status, preferences.askFirst], "Notes journey ready").toEqual(["Loaded", false]);
+  }, 60_000);
+  await raise();
+  await send("Open notes", "VIEWS", { action: "show", view: "notes" }, "Opening Notes.");
+  await onScreen(async () => expect((await shell()).trail.at(-1), "Open Notes switched to the app").toBe("Notes"), 60_000);
+  await raise();
+
+  const title = "test note";
+  const findNote = async () => (await records()).notes.find((note) => note.title === title);
+  await send("Create a new note titled “test note”", "NOTES_CREATE", { content: title }, "I created test note.");
+  const saved = await findNote();
+  expect(saved).toMatchObject({ title, body: "" });
+  await onScreen(() => expect(button(`Open ${title}`)).toBeDefined());
+
+  const tacoTitle = "Ingredients for tacos";
+  const ingredients = ["Tortillas", "Ground beef or beans", "Taco seasoning", "Lettuce", "Tomatoes", "Cheese", "Salsa"];
+  await send("Create a new note to get ingredients for tacos, and add the basic ingredients for tacos", "NOTES_CREATE", {
+    content: tacoTitle, body: ingredients.join("\n"),
+  }, "I saved your taco ingredients.");
+  expect((await records()).notes.find((note) => note.title === tacoTitle)?.body.trimStart()).toBe(ingredients.join("\n"));
+
+  const folder = "main notes folder";
+  const operation = { type: "notes_folder_create", name: folder } satisfies DeviceOperation;
+  await send("Create a new notes folder named main notes folder", "PROPOSE_DEVICE_ACTION", { operation }, "Review the new Notes folder.");
+  await onScreen(() => expect(button("Approve")?.disabled).toBe(false));
+  expect(button(folder)).toBeUndefined();
+  expect(enrollment.journal.size).toBe(0);
+  await press("Approve");
+  await onScreen(() => {
+    expect(button(folder)?.disabled).toBe(false);
+    const receipts = [...enrollment.journal.values()].map((entry) => {
+      const recorded: unknown = JSON.parse(entry.operation);
+      return { operation: recorded, acknowledged: entry.acknowledged };
+    });
+    expect(receipts).toEqual([{ operation, acknowledged: true }]);
+  });
+
+  await send("Put the test note note into the main notes folder", "NOTES_MOVE", { content: title, folder }, "I moved test note into the folder.");
+  const moved = await findNote();
+  expect(moved?.id).toBe(saved?.id);
+  expect(noteFolderId(moved?.format)).toBeDefined();
+  await hardware("back");
+  await onScreen(async () => expect((await shell()).assistant, "Notes folder visible after closing Ask Alpha").toBe("Bar"), 60_000);
+  await press(folder);
+  await onScreen(() => expect(button(`Open ${title}`)).toBeDefined());
+
+  await raise();
+  await send("Take the test note note out of the main notes folder", "NOTES_MOVE", { content: title, folder: null }, "I took test note out of the folder.");
+  const removed = await findNote();
+  expect(removed?.id).toBe(saved?.id);
+  expect(noteFolderId(removed?.format)).toBeUndefined();
+  await onScreen(() => expect(button(`Open ${title}`)).toBeUndefined());
+}, 300_000);
+
+it('Show Files destinations, filter from Home and open the named file with the resident agent (spec/app/files/index.md, "The owner opens a volume, a category, a listed folder, a step of the path, or goes back to the top; a category lists exactly the files of its kind"); (spec/app/files/index.md, "An exact Files request from another screen may open Files once after the typed reply finishes"); (spec/app/files/index.md, "An explicit request to open or filter Files may act directly on the same idle Files view")', async () => {
   const world = { ...scene(), phone: true, image: true, now: Date.now() };
   world.telephony.enrollment = { journal: new Map() };
   const path = "Documents/notes.txt";
   const contents = "This exact file is open on the phone.";
   world.files.texts[path] = contents;
+  world.files.trash.push({ id: "9", deletedAt: world.now - 1000, was: {
+    volume: "primary", path: "Documents/discarded.txt", directory: false, mimeType: "text/plain", size: 100, modified: 1,
+  } });
+  const before = structuredClone({ stored: world.files.stored, trash: world.files.trash });
+  const navigated: { readonly viewId: string; readonly success: boolean }[] = [];
+  const posted: string[] = [];
+  const resident = forward(mine.agent.origin, mine.agent.token);
   const { alpha } = await openOver(fakeWorld(world, {
-    agent: forward(mine.agent.origin, mine.agent.token),
+    agent: async (request) => {
+      const payload: unknown = new URL(request.url).pathname === "/api/views/interact-result" ? await request.clone().json() : undefined;
+      const view = typeof payload === "object" && payload !== null && "viewId" in payload && typeof payload.viewId === "string" ? payload.viewId : undefined;
+      if (view !== undefined) posted.push(view);
+      const response = await resident(request);
+      if (response?.ok && view !== undefined && typeof payload === "object" && payload !== null && "success" in payload
+        && typeof payload.success === "boolean") navigated.push({ viewId: view, success: payload.success });
+      return response;
+    },
     cloud: forward(mine.cloud.local, mine.key.token),
   }), only("home", "assistant", "view:Files", "notice"));
   const runtime = assistant.runtime(alpha);
@@ -696,6 +765,44 @@ it('Filter Files from Home and open the named file with the resident agent (spec
   };
 
   await until(alpha, alpha.runtime, Preferences, (state) => state.document.read.status === "Loaded" && !state.askFirst);
+  await raiseConversation(alpha, runtime, (state) => state.trail.length === 0 && state.assistant === "Sheet");
+
+  const destinations = [
+    { prompt: "Show me downloads", view: "downloads", rows: ["beach.jpg", "lease.pdf"], absent: "notes.txt" },
+    { prompt: "Show me all files", view: "all-files", rows: ["Download", "Documents"], absent: "beach.jpg" },
+    { prompt: "Show me documents", view: "documents", rows: ["notes.txt", "lease.pdf"], absent: "beach.jpg" },
+    { prompt: "Show me trash", view: "files-trash", rows: ["discarded.txt"], absent: "notes.txt" },
+  ];
+  for (const { prompt, view, rows, absent } of destinations) {
+    const shell = await alpha.runtime.runPromise(Effect.flatMap(Shell, (machine) => machine.get()));
+    if (shell.assistant === "Bar") await raiseConversation(alpha, runtime);
+    await until(alpha, runtime, Composer, (state) => state.binding.owner > 0 && state.slot === "Open" && state.away === "Free");
+    await mine.script({ kind: "tool", name: "VIEWS", input: { view } }, prompt);
+    await mine.script({ kind: "text", parts: ["[answer] I’ll show that in Files."] }, prompt);
+    await fill("Message Alpha", prompt);
+    await waitForScreen(() => expect(button("Send")?.disabled).toBe(false));
+    const listing = view === "all-files" ? Promise.withResolvers<void>() : undefined;
+    const calls = world.files.calls.length;
+    if (listing !== undefined) world.files.gate = listing.promise;
+    try {
+      await press("Send");
+      if (listing !== undefined) {
+        await waitForScreen(() => expect(world.files.calls.slice(calls)).toContain("storageList"));
+        expect(posted).not.toContain(view);
+      }
+    } finally {
+      listing?.resolve();
+    }
+    await waitForScreen(() => {
+      expect(navigated.at(-1)).toEqual({ viewId: view, success: true });
+      expect(rows.map((name) => Boolean(button(name)))).toEqual(rows.map(() => true));
+      expect(button(absent)).toBeUndefined();
+    });
+  }
+  expect({ stored: world.files.stored, trash: world.files.trash }).toEqual(before);
+
+  await hardware("home");
+  await until(alpha, alpha.runtime, Shell, (state) => state.trail.length === 0 && state.assistant === "Bar");
   await raiseConversation(alpha, runtime, (state) => state.trail.length === 0 && state.assistant === "Sheet");
 
   const filter = { type: "files_filter", kind: "pdf", folder: "Download" } as const;

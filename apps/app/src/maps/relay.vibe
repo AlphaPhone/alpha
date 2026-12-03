@@ -4,7 +4,7 @@ import * as Screen from "../../gen/app__maps.effect.vibe"
 import type { Event as Ev, Maps as State } from "../../gen/app__maps.effect.vibe"
 import { holding, working } from "../../gen/app__maps__connection.effect.vibe"
 import { maxFixAgeMs, offers, type Travel } from "../../gen/app__maps__navigation.effect.vibe"
-import { Machine as Shell } from "../../gen/app__shell.effect.vibe"
+import { Machine as Shell, showing } from "../../gen/app__shell.effect.vibe"
 import type { Navigated } from "../assistant/maps-context.vibe"
 import { Time } from "../runtime/index.vibe"
 import { Atlas, type Spot } from "./atlas.vibe"
@@ -30,10 +30,13 @@ function whyNot(state: State): string {
 }
 
 /** Maps in front with a provider working: the shell brings it forward, and the wait ends with why it could not be. */
-effect function inFront(): State!DeviceNavigationFailure!Needs {
+effect function inFront(onlyWhileShown?: true): State!DeviceNavigationFailure!Needs {
   const screen = try Screen.Machine
   const time = try Time
-  try ignore((try Shell).send({ type: "openView", view: "Maps" }))
+  const shell = try Shell
+  if (onlyWhileShown) {
+    if (!showing(try shell.get(), "Maps")) throw unavailable("Maps is no longer shown on the phone.")
+  } else try ignore(shell.send({ type: "openView", view: "Maps" }))
   const ready = (state: State) => !state.trip.away && working(state.link) && !holding(state.link)
   const arrived = Stream.runHead(Stream.filter(Stream.concat(Stream.fromEffect(screen.get()), screen.changes), ready))
   const gaveUp = Effect.as(time.until((try time.now()) + patienceMs), Option.none<State>())
@@ -64,18 +67,18 @@ effect function told(event: Ev, message: string): State!DeviceNavigationFailure!
   return moved.state
 }
 
-effect function carriedOut(operation: DeviceNavigationOperation): MapsDeviceNavigationStatus!DeviceNavigationFailure!Needs {
+effect function carriedOut(operation: DeviceNavigationOperation, onlyWhileShown?: true): MapsDeviceNavigationStatus!DeviceNavigationFailure!Needs {
   const screen = try Screen.Machine
   const store = try Atlas
   if (operation.kind === "select") {
-    const place = store.numberOf(try spotOf(operation.place, try inFront()))
+    const place = store.numberOf(try spotOf(operation.place, try inFront(onlyWhileShown)))
     try told({ type: "openFromChat", place }, "Maps cannot show the place while it guides.")
     return { state: "selected", placeName: operation.place.name }
   }
   if (operation.kind === "start") {
     const { destination, travelMode } = operation.request
     const travel = travels[travelMode]
-    const front = try inFront()
+    const front = try inFront(onlyWhileShown)
     if (!offers(front.link.offer, travel)) throw new DeviceNavigationFailure({ code: "MAPS_UNSUPPORTED_REGION", message: `Cloud Maps does not plan ${travelMode} routes.` })
     const place = store.numberOf(try spotOf(destination, front))
     const proposed = Effect.option(screen.send({ type: "proposeRoute", place, origin: "MyLocation", lat: 0, lng: 0 }))
@@ -103,8 +106,8 @@ effect function carriedOut(operation: DeviceNavigationOperation): MapsDeviceNavi
  * position for the owner to start, or the guidance the owner started rerouted or stopped. The answer says where the
  * screen stands, or why it could not; guidance is never started here.
  */
-export effect function navigated(operation: DeviceNavigationOperation): Navigated!!Needs {
+export effect function navigated(operation: DeviceNavigationOperation, onlyWhileShown?: true): Navigated!!Needs {
   return effect {
-    return { status: try carriedOut(operation) }
+    return { status: try carriedOut(operation, onlyWhileShown) }
   } catch (failure) => ({ failed: { code: failure.code, message: failure.message } })
 }

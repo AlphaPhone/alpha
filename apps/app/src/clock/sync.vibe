@@ -31,7 +31,7 @@ import { ClockRecords, ClockSyncState, ClockTicks, type SyncCoordinator, activeC
 import { stopwatch } from "./stopwatch.vibe"
 import { residentClockTick } from "./ticker.vibe"
 import { nextAlarmFireAt, ringsAtItsWallTime } from "./time.ts"
-import { timers } from "./timers.vibe"
+import { timers, toldHome } from "./timers.vibe"
 import { worldClock } from "./world.vibe"
 
 schema AlarmRecordSchema {
@@ -712,6 +712,7 @@ export const clockResident = together(
   openInstalledClock,
   installedClock,
   residentClockTick,
+  toldHome,
   clockSync,
 )
 

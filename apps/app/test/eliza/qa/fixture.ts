@@ -62,12 +62,19 @@ const record = (value: unknown): Record<string, unknown> => (typeof value === "o
 const list = (value: unknown): Record<string, unknown>[] => (Array.isArray(value) ? value.map(record) : []);
 const words = (value: unknown) => (typeof value === "string" ? value : "");
 
-/** A time a case's setup names: `"17:30"` on the day `day` days from today, or a number of minutes ago. */
+/** A time a case's setup names: a clock time on a relative day or upcoming `MM-DD`, or a number of minutes ago. */
 function timeOf(now: number, at: unknown, day: unknown): number {
   if (typeof at === "number") return now - at * minute;
   const found = /^(\d{1,2}):(\d{2})$/.exec(words(at));
-  const base = todayAt(now, found === null ? 12 : Number(found[1]), found === null ? 0 : Number(found[2]));
-  return base + (typeof day === "number" ? day : 0) * 24 * 60 * minute;
+  const base = new Date(todayAt(now, found === null ? 12 : Number(found[1]), found === null ? 0 : Number(found[2])));
+  const named = /^(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/.exec(words(day));
+  if (named !== null) {
+    const month = Number(named[1]) - 1;
+    const date = Number(named[2]);
+    const elapsed = month < base.getMonth() || (month === base.getMonth() && date < base.getDate());
+    return base.setFullYear(base.getFullYear() + Number(elapsed), month, date);
+  }
+  return base.setDate(base.getDate() + (typeof day === "number" ? day : 0));
 }
 
 const isoDay = (at: number) => {
@@ -97,7 +104,7 @@ function seedBrowser(world: Scene) {
 }
 
 /** The keys of a case's `setup` the lever seeds; any other key is reported as not set up. */
-export const setupKeys = ["contacts", "calls", "onlyCalls", "texts", "events", "onlyEvents", "alarms", "reminders", "camera", "browser", "phoneStatus"] as const;
+export const setupKeys = ["contacts", "calls", "onlyCalls", "texts", "events", "onlyEvents", "alarms", "reminders", "camera", "browser", "photoAlbum", "phoneStatus"] as const;
 
 /**
  * Seed what a case's `setup` asks for, on the fake phone and in the agent's own stores, before the page opens:
@@ -105,9 +112,9 @@ export const setupKeys = ["contacts", "calls", "onlyCalls", "texts", "events", "
  * log first), `texts` (`name` or `number`, `mine`, `body`, `at`), `events` (`title`, `at`, `minutes`, `day`;
  * `onlyEvents` empties the phone's calendar first), `alarms` (`hour`, `minute`, `label`, `daysMask`), `reminders`
  * (`title`, `at`, `day`), `camera` (the fields of the fake camera to set), `browser` (`"wikipedia-google"` for the
- * Browser conversation) and `phoneStatus` (`battery` with `percent`
- * and `charging`, `volumes` with `stream` and `current`). A time is `"HH:MM"` today, `day` days
- * on, or a number of minutes ago. It answers what it could not seed.
+ * Browser conversation), `photoAlbum` (an album containing the first fixture photo) and `phoneStatus` (`battery` with `percent`
+ * and `charging`, `volumes` with `stream` and `current`). A time is `"HH:MM"` today, on the
+ * relative day or upcoming `MM-DD` named by `day`, or a number of minutes ago. It answers what it could not seed.
  */
 export async function seed(world: Scene, agentSays: AgentSays, setup: Readonly<Record<string, unknown>>): Promise<string[]> {
   const now = Date.now();
@@ -115,11 +122,20 @@ export async function seed(world: Scene, agentSays: AgentSays, setup: Readonly<R
   const numberOf = (entry: Record<string, unknown>) => words(entry.number) || world.telephony.people.find((one) => one.displayName === words(entry.name))?.phoneNumbers[0]?.number || "";
   for (const entry of list(setup.contacts)) {
     const name = words(entry.name);
+    const number = words(entry.number);
+    const email = words(entry.email);
+    const emailAddresses = email === "" ? [] : [{ address: email, type: "home" }];
+    const known = number === "" ? undefined : world.telephony.people.find((one) =>
+      one.displayName === name && one.phoneNumbers.some((phone) => phone.number === number));
+    if (known !== undefined) {
+      if (typeof entry.email === "string") known.emailAddresses = emailAddresses;
+      continue;
+    }
     const [givenName = "", ...rest] = name.split(" ");
     world.telephony.people.push({
       id: String(100 + world.telephony.people.length), displayName: name, givenName, familyName: rest.join(" "),
-      phoneNumbers: words(entry.number) === "" ? [] : [{ number: words(entry.number), type: "mobile" }],
-      emailAddresses: words(entry.email) === "" ? [] : [{ address: words(entry.email), type: "home" }], notes: "", starred: false, revision: 1,
+      phoneNumbers: number === "" ? [] : [{ number, type: "mobile" }],
+      emailAddresses, notes: "", starred: false, revision: 1,
     });
   }
   if (setup.onlyCalls === true) world.telephony.calls = [];
@@ -141,6 +157,12 @@ export async function seed(world: Scene, agentSays: AgentSays, setup: Readonly<R
   Object.assign(world.camera, record(setup.camera));
   if (setup.browser === "wikipedia-google") seedBrowser(world);
   else if (setup.browser !== undefined) unmet.push("setup.browser must name the wikipedia-google fixture");
+  if (setup.photoAlbum !== undefined) {
+    const name = words(setup.photoAlbum).trim();
+    const memberIds = world.photos.rows.slice(0, 1).map(({ id }) => id);
+    if (name === "") unmet.push("setup.photoAlbum must name the album to create");
+    else world.photos.albums.push({ id: "qa-album", name, memberIds, count: memberIds.length, revision: "1" });
+  }
   const status = record(setup.phoneStatus);
   const battery = record(status.battery);
   if (typeof battery.percent === "number") world.settings.facts = { ...world.settings.facts, batteryPercent: battery.percent, ...(typeof battery.charging === "boolean" ? { charging: battery.charging } : {}) };

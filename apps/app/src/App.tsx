@@ -1,8 +1,9 @@
 // spec/app/shell/index.md, "Story: Move between Home and the apps"; spec/app/shell/index.md, "On Phone, Messages and Contacts the app's own bar stands in for Ask Alpha at rest, until Ask Alpha rises"; spec/app/shell/gestures.md, "A swipe travels more than 46 points; a sideways one from within 30 points of a side edge, towards the middle, is Back"; spec/app/shell/gestures.md, "On the launcher a swipe up from the bottom bar goes Home; nothing else is a shell swipe"; spec/app/shell/layers.md, "The page under a layer or a hold takes no touch, and a covering layer or a hold takes none for Ask Alpha either"; spec/app/update/page.md, "A page that was not mounted mounts its editors only once no update is pending"; spec/app/assistant/dock.md, "The composer sits on the bottom of the canvas frame, which ends at the keyboard while it covers the composer, and is never lifted again"
 import { Alert, AppHeader, SHEET_EASE, StartupFailureScreen, StartupMark, cn, pageMark } from "@repo/ui";
-import { Effect, Stream } from "effect";
+import { Effect, Option, Stream } from "effect";
 import { type MouseEvent, type PointerEvent, type ReactNode, type SyntheticEvent, type TouchEvent, useCallback, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { useMachineSelector as useComms } from "../gen/app__phone__comms.react.ts";
+import * as ClockView from "../gen/app__clock.effect.vibe";
 import type { Comms } from "../gen/app__phone__comms.ts";
 import * as Pages from "../gen/app__settings.effect.vibe";
 import { Machine as ShellMachine } from "../gen/app__shell.effect.vibe";
@@ -19,7 +20,9 @@ import { useMachineSelector as usePage } from "../gen/app__update__page.react.ts
 import { type Page, dialogShown, editorsMounted } from "../gen/app__update__page.ts";
 import { accountSections } from "./account/sections.vibe";
 import { BrowserFrames } from "./browser/BrowserFrames.tsx";
+import { showClockTab } from "./clock/clock.vibe";
 import { OverlayControlBanner } from "./control/ControlBanner.tsx";
+import { FilesPlaces, parseFilesPlace } from "./files/places.vibe";
 import { addLayerAt } from "./home/addHome.vibe";
 import { MessagingBridge } from "./messaging/bridge.vibe";
 import { noteSubjects, notesSelection } from "./notes/selection.vibe";
@@ -369,6 +372,20 @@ async function handleAppViewIntent(
   detail: AlphaIntentDetail,
 ): Promise<AlphaIntentResult> {
   const payload = parseIntentPayload(detail.payloadJson);
+  if (view === "Clock" && payload.clockTab !== undefined) {
+    const selected = ClockView.parseEvent({ type: "selectTab", tab: payload.clockTab });
+    if (selected?.type === "selectTab" && await alpha.runtime.runPromise(Effect.flatMap(ClockView.Machine, (clock) => showClockTab(clock, selected.tab)))) {
+      return { switched: true, result: { view, uri: detail.uri, clockTab: selected.tab } };
+    }
+    return { switched: false, errorCode: "ClockTabUnavailable" };
+  }
+  if (view === "Reminders" && payload.reminderForm === "new") {
+    const { agentNewReminder } = await import("./reminders/agent.vibe");
+    if (await alpha.runtime.runPromise(agentNewReminder())) {
+      return { switched: true, result: { view, uri: detail.uri, reminderForm: "new" } };
+    }
+    return { switched: false, errorCode: "ReminderFormUnavailable" };
+  }
   if (view === "Notes") {
     const target = typeof payload.target === "object" && payload.target !== null
       ? (payload.target as Record<string, unknown>)
@@ -426,6 +443,13 @@ async function handleAppViewIntent(
     if (tab === undefined) return { switched: false, errorCode: "IntentFailed" };
     const switched = await photos.runtime(alpha).runPromise(showTab(tab));
     return { switched, result: { view, uri: detail.uri, ...(switched ? { photoTab } : {}) } };
+  }
+  if (view === "Files" && payload.filesPlace !== undefined) {
+    const place = Option.getOrUndefined(parseFilesPlace(payload.filesPlace));
+    const shown = detail.claimId.length > 0 && place !== undefined && await alpha.runtime.runPromise(
+      Effect.flatMap(FilesPlaces, (files) => files.show(place, Effect.succeed(true))),
+    );
+    return shown ? { switched: true, result: { filesPlace: place } } : { switched: false, errorCode: "FilesPlaceUnavailable" };
   }
   if (view === "Settings") {
     const accountView = typeof payload.accountView === "string" ? payload.accountView : undefined;

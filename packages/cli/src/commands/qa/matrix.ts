@@ -16,6 +16,16 @@ export interface Expect {
   readonly stateMatches?: string;
 }
 
+/** What the phone needs that the local lever's seeded phone does not: how to reach the start state, and what to expect of state the phone keeps from case to case and from the owner's own use. */
+export interface OnDevice {
+  /** The tab of the start view the device lever selects before it asks. */
+  readonly tab?: string;
+  /** Words of the row in the start view the device lever opens before it asks; the case needs setup when no row shows them. */
+  readonly open?: string;
+  /** Expectations that replace the case's own on the phone. */
+  readonly expect: Expect;
+}
+
 /** One line of the owner's QA list as an area's matrix file states it, with the file it came from as its area. */
 export interface QaCase {
   readonly id: string;
@@ -29,6 +39,7 @@ export interface QaCase {
   readonly setup: Readonly<Record<string, unknown>>;
   readonly outward: boolean;
   readonly expect: Expect;
+  readonly device: OnDevice;
 }
 
 export interface Matrix {
@@ -48,6 +59,12 @@ function expectOf(value: unknown): Expect {
     ...(card === undefined ? {} : { card }),
     ...words("replyMatches"), ...words("replyNotMatches"), ...words("state"), ...words("stateMatches"),
   };
+}
+
+function onDeviceOf(value: unknown): OnDevice {
+  const read = record(value);
+  const words = (name: string) => (typeof read[name] === "string" && read[name] !== "" ? { [name]: read[name] } : {});
+  return { ...words("tab"), ...words("open"), expect: expectOf(read.expect) };
 }
 
 /** Every case of the matrix files in `directory`, in file and then written order. */
@@ -84,7 +101,7 @@ export function loadMatrix(directory: string): Matrix {
       const after = text(read.after);
       cases.push({
         id, area, prompt, startView: text(read.startView) || "Home", ...(after === "" ? {} : { after }), fixture: text(read.fixture), setup: record(read.setup),
-        ...(read.replySource === "phone" ? { replySource: "phone" as const } : {}), outward: read.outward === true, expect: expectOf(read.expect),
+        ...(read.replySource === "phone" ? { replySource: "phone" as const } : {}), outward: read.outward === true, expect: expectOf(read.expect), device: onDeviceOf(read.device),
       });
     }
   }

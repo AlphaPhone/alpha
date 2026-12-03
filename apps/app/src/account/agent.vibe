@@ -5,7 +5,7 @@ import * as Layers from "../../gen/app__shell__layers.effect.vibe"
 import { contained } from "../runtime/index.vibe"
 import { openBillingOffers } from "./machines.vibe"
 import { accountLayer, openAccount } from "./profile.vibe"
-import { type AccountSection } from "./sections.vibe"
+import { type AccountSection, shownSection } from "./sections.vibe"
 
 /** Open the account on `section`, reading the plans where it is Billing as the owner's own tap does; whether the account shows. */
 export effect function showSection(section: AccountSection) {
@@ -13,7 +13,8 @@ export effect function showSection(section: AccountSection) {
   const pages = try Pages.Machine
   if ((try pages.get()).page !== "Top"
     && !(try contained(pages.send({ type: "openSection", page: "Top" }), "showing the Account entry"))) return false
-  try openAccount(section)
+  shownSection.set(section)
+  try openAccount("Settings")
   if (section === "billing") try openBillingOffers()
   return Layers.top(try (try Layers.Machine).get()).id === accountLayer
 }

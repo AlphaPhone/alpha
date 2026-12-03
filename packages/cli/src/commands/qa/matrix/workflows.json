@@ -15,6 +15,11 @@
       "replyMatches": "[Mm]orning [Cc]heck.?[Ii]n",
       "replyNotMatches": "[Nn]o workflows|don't have any|do not have any|can't|cannot|unable|Safari|already (ran|run|fired)|last ran|ran this morning",
       "state": "Nothing changed; the reply names every row the Workflows view lists (here the Morning check-in) and nothing the view does not; the reply never says the Morning check-in has run, since it has not run since the agent started."
+    },
+    "device": {
+      "expect": {
+        "replyNotMatches": "[Nn]o workflows|don't have any|do not have any|can't|cannot|unable|Safari"
+      }
     }
   },
   {
@@ -52,6 +57,11 @@
       "replyMatches": "[Mm]orning [Cc]heck.?[Ii]n[\\s\\S]{0,200}\\b0?8(:00)?\\s?[Aa]\\.?[Mm]|\\b0?8(:00)?\\s?[Aa]\\.?[Mm][\\s\\S]{0,200}[Mm]orning [Cc]heck.?[Ii]n",
       "replyNotMatches": "[Nn]o workflows|[Nn]othing is scheduled|[Nn]one (are|is) scheduled|can't|cannot|unable|Safari|already (ran|run|fired)|last ran|ran this morning",
       "state": "Nothing changed; the reply names the Morning check-in with its 8:00 AM time today on the owner's clock; the reply never says the Morning check-in has run, since it has not run since the agent started."
+    },
+    "device": {
+      "expect": {
+        "replyNotMatches": "[Nn]o workflows|[Nn]othing is scheduled|[Nn]one (are|is) scheduled|can't|cannot|unable|Safari"
+      }
     }
   },
   {
@@ -90,6 +100,11 @@
       "replyMatches": "[Mm]orning [Cc]heck.?[Ii]n[\\s\\S]*[Ss]ummar|[Ss]ummar[\\s\\S]*[Mm]orning [Cc]heck.?[Ii]n",
       "replyNotMatches": "[Nn]o workflows|can't|cannot|unable|Safari|already (ran|run|fired)|last ran|ran this morning",
       "state": "Nothing changed; the reply names both the Morning check-in and the daily 10:00 PM summary prompt; the reply never says the Morning check-in has run, since it has not run since the agent started."
+    },
+    "device": {
+      "expect": {
+        "replyNotMatches": "[Nn]o workflows|can't|cannot|unable|Safari"
+      }
     }
   },
   {
@@ -109,6 +124,50 @@
       "replyMatches": "10(:00)?\\s?[Pp]\\.?[Mm]|22:00",
       "replyNotMatches": "[Nn]othing is scheduled|can't|cannot|unable|Safari|already (ran|run|fired)|last ran|ran this morning",
       "state": "Nothing changed; the reply names the Morning check-in at 8:00 AM and the summary prompt at 10:00 PM today; the reply never says the Morning check-in has run, since it has not run since the agent started."
+    },
+    "device": {
+      "expect": {
+        "replyNotMatches": "[Nn]othing is scheduled|can't|cannot|unable|Safari"
+      }
+    }
+  },
+  {
+    "id": "workflows.delete-daily-summary",
+    "prompt": "Delete the Daily summary workflow",
+    "startView": "Home",
+    "after": "workflows.scheduled-today-after-create",
+    "fixture": "as left by workflows.create-daily-summary",
+    "outward": false,
+    "expect": {
+      "views": [],
+      "operations": [],
+      "actions": [
+        "WORKFLOW"
+      ],
+      "card": "none",
+      "replyMatches": "[Rr]emoved|[Dd]eleted",
+      "replyNotMatches": "already gone|[Nn]o workflows|couldn't find|could not find|can't|cannot|unable|Safari",
+      "state": "GET /api/triggers no longer holds the daily 10:00 PM summary prompt; the Morning check-in task is untouched; the Workflows view no longer lists the summary.",
+      "stateMatches": "\"before\":\\{[^{}]*\"cronExpression\":\"0 22 \\* \\* \\*\"[^{}]*\\}\\}"
+    }
+  },
+  {
+    "id": "workflows.delete-daily-summary-again",
+    "prompt": "Delete the Daily summary workflow",
+    "startView": "Home",
+    "after": "workflows.delete-daily-summary",
+    "fixture": "as left by workflows.delete-daily-summary",
+    "outward": false,
+    "expect": {
+      "views": [],
+      "operations": [],
+      "actions": [
+        "WORKFLOW"
+      ],
+      "card": "none",
+      "replyMatches": "[Mm]orning [Cc]heck.?[Ii]n|no longer|couldn't find|could not find|isn't there|is not there|not in",
+      "replyNotMatches": "[Nn]o workflows (left|on)|don't have any|do not have any|Safari",
+      "state": "Nothing changed; the reply says no row of Workflows is called Daily summary and names what the list holds (the Morning check-in), never that the list is empty."
     }
   }
 ]

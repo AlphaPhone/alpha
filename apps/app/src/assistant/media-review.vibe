@@ -35,7 +35,7 @@ import { ownerAt } from "../platform/index.vibe"
 import { Telephony, telephony as callTelephony } from "../platform/index.vibe"
 import { Talk, keepUpTo } from "./talk.vibe"
 import { navigateFilesForReply, opensAtOnce } from "./views.vibe"
-import { isScreenOperation, screenRunNow, screenWords } from "./screen-control.vibe"
+import { isScreenOperation, screenPlace, screenRunNow, screenSpotNow, screenWords } from "./screen-control.vibe"
 
 /** Area-owned equipment and approved executors. The resident protocol never receives a media bridge handle. */
 export service MediaExecutors {
@@ -57,8 +57,8 @@ interface ReviewDetails {
   readonly reportFiles?: (outcome: FileActionReport) => void
   readonly phone?: ReviewedPhoneContact
   readonly workflow?: Pick<WorkflowDeviceOffer, "binding" | "digest" | "expiresAt">
-  /** The owner approved this operation's card, so a consequential control may be pressed. */
-  readonly reviewed?: true
+  /** Where the screen control stood when the owner approved its card: it may be pressed or filled, a consequential one too, only while it stands there still. */
+  readonly reviewed?: string
 }
 
 export interface ReviewAuthority extends ReviewDetails {
@@ -277,7 +277,7 @@ export function sameFiles(before: FilesReadContext, after: FilesReadContext | un
 type ReplyAction = "Review" | "Direct" | "Conflicted"
 
 /** The resident's review and direct-execution terminals bind distinct authorities to a fresh reply. */
-function repliedDeviceActions(actions: DeviceActionReply["actionResults"]): ReadonlyMap<string, ReplyAction> {
+export function repliedDeviceActions(actions: DeviceActionReply["actionResults"]): ReadonlyMap<string, ReplyAction> {
   const kept = new Map<string, ReplyAction>()
   for (const { action, data } of actions) {
     if (action !== "PROPOSE_DEVICE_ACTION" || typeof data !== "object" || data === null
@@ -463,6 +463,8 @@ export interface MediaCard {
   readonly offeredBy?: OfferedBy
   /** A read the owner's own message asked for: it runs at once as that request, and its card is never drawn. */
   readonly asked?: true
+  /** Where the screen control a press or fill card names stood as the card showed it. */
+  readonly screen?: string
 }
 
 /** The reply that offered a review card, and whether offering that one review was all the reply did. */
@@ -1124,13 +1126,14 @@ function askedOpens(context: AskedOpenContext): MediaReview.Shape["openAsked"] {
     })
     const steps = screenSteps ? asked.toSorted((one, other) => order.indexOf(one.id) - order.indexOf(other.id)) : asked.length === 1 ? asked : []
     if (steps.length === 0) return false
+    const place = screenSteps ? screenPlace() : undefined
     return try lock.withPermits(1)(effect {
       for (const offer of steps) {
         const exact = readOperation(offer.payload.operation)
         if (exact === undefined || !mayRunDirectly(exact, "NoBinding", true)) return false
         const { id, digest } = offer
         const expiresAt = Date.parse(offer.expiresAt)
-        const active = effect { return isLatest(opened) && (try current) && opensAtOnceAsAsked(exact.operation, try atOnce) && (try enrollmentIsCurrent(opened)) && (try Clock.currentTimeMillis) < expiresAt }
+        const active = effect { return isLatest(opened) && (try current) && (place === undefined || screenPlace() === place) && opensAtOnceAsAsked(exact.operation, try atOnce) && (try enrollmentIsCurrent(opened)) && (try Clock.currentTimeMillis) < expiresAt }
         if (!(try active)) return false
         scopes.set(id, { active })
         const done = (tryPromise(() => opened.execute.approve({ id, digest, expiresAt, operation: exact.operation }, {
@@ -1212,7 +1215,8 @@ function pendingProposals(context: PendingReviewContext): MediaReview.Shape["pen
       const filesOperation = op.type.startsWith("files_")
       const request = proposal.payload.requestMessageId
       if (proposal.id === continued?.id || askedOpen(proposal, opened, message, actions, at, atOnce)) return undefined
-      if (isScreenOperation(op) && screenRunNow(op, false) !== "ControlNeedsReview") return undefined
+      const spot = isScreenOperation(op) && screenRunNow(op, false) !== "ControlNotRun" ? screenSpotNow(op) : undefined
+      if (isScreenOperation(op) && spot === undefined) return undefined
       const readsContent = reviewedRead(op)
       const origin = readsContent ? exactReadOrigin(proposal, message, reply) : undefined
       if (readsContent && !acceptsRead(opened, op)) return undefined
@@ -1289,7 +1293,8 @@ function pendingProposals(context: PendingReviewContext): MediaReview.Shape["pen
         ...(files === undefined ? {} : { files, detail: filesDetail(op, files, labelled.detail) }),
         ...(notice === undefined ? {} : { notice }),
         ...(spoken === undefined && offer !== undefined ? { offeredBy: offer } : {}),
-        ...(asked ? { asked: true } : {}) }
+        ...(asked ? { asked: true } : {}),
+        ...(spot === undefined ? {} : { screen: spot }) }
       return { card, fromTerminal: request === undefined && origin === undefined }
     }, { concurrency: 4 })
     if (spoken !== undefined && (!(try enrollmentIsCurrent(opened)) || !isLatest(opened) ||
@@ -1348,7 +1353,7 @@ const mediaReviewContext = effect {
       ...(scope.composeLine === undefined ? {} : { composeLine: scope.composeLine }),
       ...(scope.reportFiles === undefined ? {} : { reportFiles: scope.reportFiles }), ...(scope.phone === undefined ? {} : { phone: scope.phone }),
       ...(scope.workflow === undefined ? {} : { workflow: scope.workflow }),
-      ...(scope.reviewed === true ? { reviewed: true as const } : {}) })
+      ...(scope.reviewed === undefined ? {} : { reviewed: scope.reviewed }) })
   })
   const readBack = (operation: DeviceOperation, call: ExecutorCall) => operation.type === "sms_send"
     ? runPromise(readAgentSms(operation, call) |> Effect.provideService(%, Device, device) |> Effect.provideService(%, Telephony, telephony))
@@ -1826,7 +1831,7 @@ export const mediaReview = Layer.effect(MediaReview, effect {
           ...(approvedText === undefined ? {} : { approvedText }),
           ...(card.composeLine === undefined ? {} : { composeLine: card.composeLine }),
           ...(card.sms === undefined ? {} : { sms: card.sms }), ...(card.phone?.tag === "Exact" ? { phone: card.phone.selected } : {}),
-          ...(isScreenOperation(card.operation) ? { reviewed: true as const } : {}) })
+          ...(card.screen === undefined ? {} : { reviewed: card.screen }) })
         const { id, digest, expiresAt, operation } = card
         const reviewed = card.asked !== true
         const result = (tryPromise(() => held.execute.approve({ id, digest, expiresAt, operation }, { live: true, nonsensitive: true, exact: true, forceReview: reviewed, requestEligible: true, reviewed }))
