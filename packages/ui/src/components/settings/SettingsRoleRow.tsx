@@ -1,3 +1,4 @@
+import { Home, Sparkles } from "lucide-react";
 import { SettingsFactRow } from "./SettingsFactRow.tsx";
 import type { Reading } from "./vocabulary.ts";
 
@@ -9,6 +10,7 @@ export type SettingsRoleRowProps = {
 };
 
 const titles = { home: "Home app", assistant: "Assistant app" };
+const icons = { home: Home, assistant: Sparkles } as const;
 
 const readings: Record<SettingsRoleRowProps["word"], Reading> = {
   waiting: { word: "waiting" },
@@ -24,5 +26,6 @@ const readings: Record<SettingsRoleRowProps["word"], Reading> = {
  * @model spec/app/settings/facts.md
  */
 export function SettingsRoleRow({ role, word }: SettingsRoleRowProps) {
-  return <SettingsFactRow title={titles[role]} reading={readings[word]} />;
+  const Icon = icons[role];
+  return <SettingsFactRow title={titles[role]} icon={<Icon />} reading={readings[word]} />;
 }

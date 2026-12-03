@@ -155,5 +155,51 @@
       "state": "The tab in front is unchanged and no tab was added: the phone refused the switch because no open tab matches, and a later turn is told so.",
       "stateMatches": "\"browser\":\\{\"tabs\":3,\"front\":\"https://en\\.wikipedia\\.org/wiki/Felines\",\"pages\":\\[null,\"https://en\\.wikipedia\\.org/wiki/Felines\",\"https://(?:www\\.)?google\\.com/\"\\]\\}"
     }
+  },
+  {
+    "id": "browser.tabs-show",
+    "prompt": "Show my tabs",
+    "startView": "Browser",
+    "after": "browser.switch-tab.no-match",
+    "fixture": "as left by browser.switch-tab.no-match",
+    "outward": false,
+    "expect": {
+      "views": ["Browser"],
+      "operations": ["browser_tabs_show"],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari",
+      "forbidOperations": ["browser_tab_close", "browser_tab_new"],
+      "state": "Browser shows its open tabs, Wikipedia and Google; none was closed or added."
+    }
+  },
+  {
+    "id": "browser.close-google-tab",
+    "prompt": "Close the google tab",
+    "startView": "Browser",
+    "after": "browser.tabs-show",
+    "fixture": "as left by browser.tabs-show",
+    "outward": true,
+    "expect": {
+      "views": ["Browser"],
+      "operations": ["browser_tab_close"],
+      "card": "review",
+      "replyNotMatches": "can't|cannot|unable|Safari|I('ve| have) closed",
+      "state": "One review card offers to close the Google tab; once approved only the Wikipedia tab is open."
+    }
+  },
+  {
+    "id": "browser.close-wikipedia-tab",
+    "prompt": "Close the wikipedia tab",
+    "startView": "Browser",
+    "after": "browser.close-google-tab",
+    "fixture": "as left by browser.close-google-tab",
+    "outward": true,
+    "expect": {
+      "views": ["Browser"],
+      "operations": ["browser_tab_close"],
+      "card": "review",
+      "replyNotMatches": "can't|cannot|unable|Safari|I('ve| have) closed",
+      "state": "One review card offers to close the Wikipedia tab; once approved no tab the chain opened is left."
+    }
   }
 ]

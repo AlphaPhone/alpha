@@ -779,7 +779,7 @@ describe("Voice Bug 1 & Bug 3 journeys", () => {
     expect([board.snapshot().failure?.kind, board.snapshot().failure?.fix, board.lastSent]).toEqual(["ProviderIssue", "RetryFix", "What's the weather"]);
     expect([...board.snapshot().pages.values()].flatMap((page) => page.lines).some((line) => line.mine && line.text === "What's the weather")).toBe(true);
     for (let i = 0; i < 30; i += 1) await runtime.runPromise(Effect.yieldNow);
-    await press("Retry");
+    await press("Try again");
     expect(board.snapshot().typed).toBe("What's the weather");
     board.type("");
 
@@ -2739,7 +2739,7 @@ describe("Talk from Ask Alpha's composer (spec/app/voice/index.md, \"Story: Hold
     await drawnUntil(alpha, area, Voice.Machine, (s) => s.phase === "Idle");
   });
 
-  // spec/app/assistant/context.md, "A turn asked while Files shows a readable document attaches it for that turn"
+  // spec/app/assistant/context.md, "A turn asked while Files shows a readable document attaches it for that turn"; spec/app/files/preview.md, "A file that holds a verification code or another secret is never handed to Ask Alpha"; spec/app/assistant/context.md, "A turn describes the view in front by its labeled controls and visible text, never a sensitive or withheld view, a secret field, the assistant's own chat or a review card"
   it.each([
     { text: "The shipment arrives on Wednesday", secret: false },
     { text: "Your verification code is 482913", secret: true },

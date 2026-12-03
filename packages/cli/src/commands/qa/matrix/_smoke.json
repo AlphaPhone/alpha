@@ -111,5 +111,21 @@
       "replyMatches": "[Ss]topwatch",
       "stateMatches": "clock\\.stopwatch[^}]*\"running\""
     }
+  },
+  {
+    "id": "_smoke.reset-stopwatch",
+    "prompt": "Stop and reset the stopwatch",
+    "startView": "Home",
+    "after": "_smoke.start-stopwatch",
+    "fixture": "as left by _smoke.start-stopwatch",
+    "outward": false,
+    "expect": {
+      "actions": ["CLOCK_STOPWATCH"],
+      "card": "none",
+      "replyMatches": "(?i)reset|zero",
+      "replyNotMatches": "can't|cannot|unable|Safari",
+      "stateMatches": "clock\\.stopwatch\\.status\",\"before\":\"running\",\"after\":\"reset\"",
+      "state": "The stopwatch is stopped and back at zero, as the phone was before the smoke run."
+    }
   }
 ]

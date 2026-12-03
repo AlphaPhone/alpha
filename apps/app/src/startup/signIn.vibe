@@ -261,16 +261,16 @@ interface SignInFlow {
   readonly setSignedInBy: (next: CredentialId) => void
 }
 
+const endedSignInErrors = new Set(["Expired", "InvalidInput", "Cancelled"])
+const endedSignInProblems = new Set(["Expired", "Cancelled"])
+
 function attemptEndedError(error: unknown): boolean {
-  const cause = typeof error === "object" && error !== null && "cause" in error ? error.cause : error
-  return cause instanceof SignInRefused
-    && (cause.code === "Expired" || cause.code === "InvalidInput" || cause.code === "Cancelled")
+  const target = error !== null && typeof error === "object" && "cause" in error ? error.cause : error
+  return target instanceof SignInRefused && endedSignInErrors.has(target.code)
 }
 
 function attemptEndedReceipt(receipt: SignInReceipt | undefined): boolean {
-  return receipt !== undefined
-    && receipt.verdict.kind === "Ended"
-    && (receipt.verdict.problem === "Expired" || receipt.verdict.problem === "Cancelled")
+  return receipt?.verdict.kind === "Ended" && endedSignInProblems.has(receipt.verdict.problem)
 }
 
 function startCodeRequest(method: SignIn.SignIn["method"], address: string) {

@@ -353,7 +353,7 @@ it('Let my agent see the screen in front and work its controls: a press my messa
   const world = { ...scene(), phone: true, image: true };
   const review = textReview(world.notes.owner, "press-notes", { type: "screen_press", label: "Notes" });
   world.telephony.textReview = review;
-  const { alpha } = await open(world, [...mounts, { at: "home", load: () => import("../src/home/index.tsx") }]);
+  const { alpha } = await open(world, [...mounts, { at: "home", load: () => import("../src/home/index.tsx") }, { at: "view:Notes", load: () => import("../src/notes/index.tsx") }]);
   const runtime = assistant.runtime(alpha);
   await until(alpha, runtime, Composer, (s) => s.slot === "Open");
   await until(alpha, runtime, Conversation, (s) => s.ready);
@@ -383,6 +383,8 @@ it('Let my agent see the screen in front and work its controls: a press my messa
     review.proposal.payload.requestMessageId = undefined;
     return [{ action: "PROPOSE_DEVICE_ACTION", data: { proposalId: review.proposal.id, state: "pending", executed: false, approvalRequired: true, awaitingUserInput: true } }];
   };
+  await drawn(() => vi.waitFor(() => expect(button("New note")).toBeDefined(), { timeout: 10_000 }));
+  if (button("Send") === undefined) await press("Open conversation");
   write("Start a fresh one");
   await until(alpha, runtime, Composer, (s) => s.draft.sync === "Kept");
   await press("Send");
@@ -390,9 +392,12 @@ it('Let my agent see the screen in front and work its controls: a press my messa
   await vi.waitFor(() => expect(button("Approve")).toBeDefined(), { timeout: 10_000 });
   expect(review.receipts).toHaveLength(1);
   await press("Approve");
-  await vi.waitFor(() => expect(review.receipts).toEqual([
-    expect.objectContaining({ operationId: "press-notes" }), expect.objectContaining({ outcome: "applied", operationId: "press-new-note" }),
-  ]), { timeout: 10_000 });
+  await vi.waitFor(async () => {
+    if (review.receipts.length < 2) await later(alpha, 50);
+    expect(review.receipts).toEqual([
+      expect.objectContaining({ operationId: "press-notes" }), expect.objectContaining({ outcome: "applied", operationId: "press-new-note" }),
+    ]);
+  }, { timeout: 10_000 });
 });
 
 it('Read aloud and New chat from here stay on every reply across chats (spec/app/assistant/chats.md, "Read aloud hands a message of Alpha\'s in the conversation showing to the voice area"; spec/app/assistant/chats.md, "A fork is asked for from a message of the conversation showing")', async () => {
@@ -1521,6 +1526,7 @@ it("A Maps request keeps going when the phone's position has not arrived yet (sp
   const { alpha, runtime } = await openAssistant(world);
   write("Find coffee shops near me");
   await press("Send");
+  await later(alpha, 1_500);
   await until(alpha, runtime, Conversation, (s) => s.turn.send.id === 1 && s.turn.reply === "Complete");
   expect(world.ask.metadata.map((one) => (one as { observation?: { location?: unknown } }).observation?.location)).toEqual([undefined]);
 
@@ -1631,7 +1637,7 @@ describe('Keep what I am writing, settled without a word by the field (spec/app/
     storageDown(world);
     write("Lunch at noon");
     await until(alpha, runtime, Composer, (s) => s.failing);
-    expect([byTheField(), button("Retry"), inConversation("Try again")]).toEqual([[], undefined, undefined]);
+    expect([byTheField(), button("Try again"), inConversation("Try again")]).toEqual([[], undefined, undefined]);
 
     storageUp(world);
     write("Lunch at noon!");
@@ -2070,7 +2076,7 @@ describe('Keep what I am writing, settled without a word by the field (spec/app/
   });
 
   // spec/app/assistant/reply.md, "A failed reply offers the fix the agent named, and a limit reached shows its live wait, never sending the message again"
-  it("settles a provider_issue reply without Check for reply or stuck draft and restores the prompt on Retry", async () => {
+  it("settles a provider_issue reply without Check for reply or stuck draft and restores the prompt on Try again", async () => {
     const world = { ...scene(), phone: true };
     const { alpha, runtime } = await openAssistant(world);
     world.ask.refusal = { failureKind: "provider_issue", planAction: "retry" };
@@ -2087,12 +2093,12 @@ describe('Keep what I am writing, settled without a word by the field (spec/app/
       conv.turn.reply,
       composerText(),
       logText.includes("Provider error"),
-      Boolean(button("Retry")),
+      Boolean(button("Try again")),
       button("Check for reply"),
       document.querySelector('[aria-label="May not have arrived"]'),
     ]).toEqual(["Confirmed", "Complete", "", true, true, undefined, null]);
 
-    await press("Retry");
+    await press("Try again");
     await until(alpha, runtime, Composer, (s) => s.editor.text);
     expect(composerText()).toBe("Shaw walters");
 

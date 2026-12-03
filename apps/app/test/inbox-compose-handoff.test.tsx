@@ -294,7 +294,7 @@ describe("Ask Alpha inline email draft card", () => {
 
   it("leaves an open draft the owner is writing as it is when Alpha hands another, and says why (spec/app/inbox/drafts.md, \"A new message, a reply, a reply to all or a forward begins as [one draft](./letter.md) says; a reply to a message with no usable address is refused and the owner told\")", async () => {
     const world = scene();
-    const { alpha } = await askForEmailDraft(
+    const { alpha, chat } = await askForEmailDraft(
       world,
       false,
       "Create a new email to lena@ruiz.example",
@@ -304,7 +304,9 @@ describe("Ask Alpha inline email draft card", () => {
     await until(alpha, alpha.runtime, Drafts, (state) => state.open && state.stored && !state.pending);
     const initialId = (await alpha.runtime.runPromise(Effect.flatMap(Drafts, (machine) => machine.get()))).letter.id;
     await fill("Subject", "Owner's own subject");
+    await later(alpha, 2000);
     await until(alpha, alpha.runtime, Drafts, (state) => state.open && state.letter.id === initialId && state.stored && !state.pending);
+    await until(alpha, chat, Conversation, (state) => state.turn.reply === "Complete" || state.turn.reply === "Silent");
 
     world.ask.nextReplyChunks = ["Drafted the email body."];
     world.ask.nextActions = () => [composeActionResult(`m${world.ask.said.length}u`, { to: ["lena@ruiz.example"], subject: "test input", body: "Hey this is a test email" })];

@@ -1,10 +1,10 @@
 {
   "key": "alpha/app/assistant/index@1",
   "spec": "spec/app/assistant/index.md",
-  "shape": "c63e6d8b6958ea31",
+  "shape": "9652fd656028a3aa",
   "sealed": {
-    "shape": "c63e6d8b6958ea31",
-    "state": "752ba6bc9b1020a1"
+    "shape": "9652fd656028a3aa",
+    "state": "f69f87d14487a0b3"
   },
   "state": {
     "ready": false,
@@ -22,7 +22,10 @@
       "attachments": 0,
       "reply": "Silent",
       "stopping": false,
-      "revision": 0
+      "revision": 0,
+      "brings": {
+        "tag": "BringsNothing"
+      }
     },
     "context": {
       "showing": {
@@ -120,6 +123,50 @@
           "selected": false,
           "sensitive": false,
           "section": "Apps",
+          "revision": 0
+        },
+        "check": "Unchecked",
+        "aborted": false,
+        "recheck": {
+          "status": "Idle",
+          "ticket": 0
+        },
+        "opening": {
+          "id": 0,
+          "outcome": "Planned"
+        }
+      }
+    },
+    {
+      "from": "7a653883f2",
+      "until": "3576d2c360",
+      "state": {
+        "ready": false,
+        "support": {
+          "status": "Idle",
+          "ticket": 0
+        },
+        "observing": false,
+        "turn": {
+          "send": {
+            "id": 0,
+            "outcome": "Planned"
+          },
+          "hold": 0,
+          "attachments": 0,
+          "reply": "Silent",
+          "stopping": false,
+          "revision": 0
+        },
+        "context": {
+          "showing": {
+            "tag": "Home"
+          },
+          "zone": "",
+          "day": 0,
+          "selected": false,
+          "sensitive": false,
+          "section": "Top",
           "revision": 0
         },
         "check": "Unchecked",

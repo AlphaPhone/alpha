@@ -579,15 +579,18 @@ interface VoicePost {
 
 type VoiceCompletion = Extract<Voice.Event, { type: "replyEnds" | "refusedForFunds" }>
 
-const spokenFailures: Readonly<Record<string, Failure>> = {
-  credential_invalid: "CredentialInvalid",
-  insufficient_credits: "InsufficientCredits",
-  limit_reached: "LimitReached",
-  rate_limited: "LimitReached",
-  provider_issue: "ProviderIssue",
-  timeout: "TimedOut",
-  missing_capability: "MissingCapability",
-  no_provider: "NoProvider",
+function spokenFailureKind(rawKind: string | undefined): Failure {
+  switch (rawKind) {
+    case "credential_invalid": return "CredentialInvalid"
+    case "insufficient_credits": return "InsufficientCredits"
+    case "limit_reached":
+    case "rate_limited": return "LimitReached"
+    case "provider_issue": return "ProviderIssue"
+    case "timeout": return "TimedOut"
+    case "missing_capability": return "MissingCapability"
+    case "no_provider": return "NoProvider"
+    default: return "OtherFailure"
+  }
 }
 
 /** The live failure card for a spoken turn whose reply did not finish, or undefined when it succeeded or was stopped by the owner. */
@@ -602,7 +605,7 @@ function spokenTurnFailure(result: TurnResult | undefined): {
   if (result?.kind === "Replied" && result.reply.failureKind === undefined) return undefined
   const reply = result?.kind === "Replied" || result?.kind === "AgentFailed" ? result.reply : undefined
   const rawKind = reply?.failureKind ?? (result?.kind === "AgentFailed" ? result.code : undefined)
-  const kind = (rawKind !== undefined ? spokenFailures[rawKind] : undefined) ?? "OtherFailure"
+  const kind = spokenFailureKind(rawKind)
   const planAction = reply?.planAction
   const fix: Fix = planAction === "sign-in" ? "SignInFix" : planAction === "funding" ? "FundingFix" : planAction === "retry" ? "RetryFix" : "NoFix"
   const waitMs = typeof reply?.retryAfterMs === "number" ? reply.retryAfterMs : -1

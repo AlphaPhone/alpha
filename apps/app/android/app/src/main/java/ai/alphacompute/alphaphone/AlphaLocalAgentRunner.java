@@ -291,7 +291,7 @@ public final class AlphaLocalAgentRunner {
         failLocked("payload", String.join("; ", failed.errors()));
         return;
       }
-      prepared = ((PayloadCheck.Ready) check).payload();
+      prepared = AlphaDevBuild.agent(appContext, ((PayloadCheck.Ready) check).payload());
     } catch (IOException | PackageManager.NameNotFoundException failed) {
       failLocked("payload", "The agent runtime could not be verified: " + failed.getMessage());
       return;

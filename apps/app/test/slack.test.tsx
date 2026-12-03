@@ -511,5 +511,8 @@ describe('Slack (spec/app/slack/index.md, "Story: Connect a Slack workspace from
     await vi.waitFor(() => expect(shownText()).toContain("#design"));
     expect(shownText()).not.toContain("Slack didn’t send this message.");
     expect(shownText()).not.toContain("Retry later");
+    const backSvg = document.querySelector<SVGElement>("header button[aria-label='Back'] svg");
+    expect(backSvg?.classList.contains("lucide-chevron-left")).toBe(true);
+    expect(backSvg?.classList.contains("lucide-arrow-left")).toBe(false);
   });
 });

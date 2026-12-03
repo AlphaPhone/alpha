@@ -48,6 +48,7 @@ const config: CapacitorConfig = {
     },
   },
   server: { androidScheme: "https" },
+  cordova: { preferences: { DisableDeploy: "true" } },
   android: { path: androidPaths.project, allowMixedContent: false, webContentsDebuggingEnabled: false },
 };
 

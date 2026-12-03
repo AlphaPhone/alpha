@@ -19,6 +19,7 @@ import { barHeight, edge, swipe } from "../gen/app__shell__gestures.ts";
 import { useMachineSelector as usePage } from "../gen/app__update__page.react.ts";
 import { type Page, dialogShown, editorsMounted } from "../gen/app__update__page.ts";
 import { accountSections } from "./account/sections.vibe";
+import { MapsContext, parseMapsDirections } from "./assistant/maps-context.vibe";
 import { BrowserFrames } from "./browser/BrowserFrames.tsx";
 import { showClockTab } from "./clock/clock.vibe";
 import { OverlayControlBanner } from "./control/ControlBanner.tsx";
@@ -451,6 +452,19 @@ async function handleAppViewIntent(
     );
     return shown ? { switched: true, result: { filesPlace: place } } : { switched: false, errorCode: "FilesPlaceUnavailable" };
   }
+  if (view === "Maps" && Object.hasOwn(payload, "mapsDirections")) {
+    const directions = parseMapsDirections(payload.mapsDirections);
+    if (payload.view !== view || detail.uri !== "alpha://maps/" || detail.claimId.length === 0 || detail.nonce.length === 0 || directions === undefined) {
+      return { switched: false, errorCode: "IntentFailed" };
+    }
+    const answer = await alpha.runtime.runPromise(Effect.flatMap(MapsContext, (maps) =>
+      maps.navigate?.(directions, true) ?? Effect.succeed(undefined),
+    ));
+    if (answer !== undefined && "status" in answer && (answer.status.state === "awaiting-confirmation" || answer.status.state === "awaiting-location")) {
+      return { switched: true, result: { mapsDirections: answer.status.state } };
+    }
+    return { switched: false, errorCode: "MapsDirectionsUnavailable" };
+  }
   if (view === "Settings") {
     const accountView = typeof payload.accountView === "string" ? payload.accountView : undefined;
     const accountSection = accountView === undefined ? undefined : accountSections.get(accountView);
@@ -744,6 +758,7 @@ function MonolithApp({ alpha, surface: given }: { readonly alpha: Alpha; readonl
               {showing !== undefined && (
                 <div
                   ref={holdLayer}
+                  data-alpha-view={showing}
                   onAnimationEnd={(event) => { if (event.target === event.currentTarget) risenOver(); }}
                   className={cn("relative flex min-h-0 flex-1 flex-col in-data-[alpha-camera-native]:bg-transparent in-data-[alpha-browser-under]:bg-transparent", !windowed && "motion-safe:animate-rise", showing === "Camera" ? "bg-camera-panel" : "bg-background")}
                 >

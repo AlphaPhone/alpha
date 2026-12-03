@@ -72,6 +72,7 @@ import { HomeTileGrid } from "../src/components/home/HomeTileGrid.tsx";
 import { InboxListScreen } from "../src/components/inbox/InboxListScreen.tsx";
 import { InboxMessageRow } from "../src/components/inbox/InboxMessageRow.tsx";
 import { MapView } from "../src/components/MapView.tsx";
+import { AuthStepFrame } from "../src/components/messaging/AuthStepFrame.tsx";
 import { ChatComposer } from "../src/components/messaging/ChatComposer.tsx";
 import { MessageItem } from "../src/components/messaging/MessageItem.tsx";
 import { PhotosMenu } from "../src/components/photos/PhotosMenu.tsx";
@@ -674,5 +675,17 @@ describe("UI component contracts", () => {
     expect(composeButton?.disabled).toBe(false);
     act(() => { composeButton?.click(); });
     expect(onCompose).toHaveBeenCalledTimes(1);
+  });
+
+  // spec/app/telegram/index.md, "Story: Use my Telegram account on my phone"; spec/app/slack/index.md, "Story: See what changed in Slack while it is open"
+  it("uses ChevronLeft for the AuthStepFrame back button", () => {
+    const onBack = vi.fn();
+    const container = render(<AuthStepFrame platform="Slack" title="Connect Slack" onBack={onBack} />);
+    const back = container.querySelector<HTMLButtonElement>('button[aria-label="Back"]');
+    expect(back).not.toBeNull();
+    expect(back?.querySelector("svg")?.classList.contains("lucide-chevron-left")).toBe(true);
+    expect(back?.querySelector("svg")?.classList.contains("lucide-arrow-left")).toBe(false);
+    act(() => { back?.click(); });
+    expect(onBack).toHaveBeenCalledTimes(1);
   });
 });

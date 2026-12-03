@@ -997,6 +997,7 @@ describe("Update a pilot phone by cable (spec/release/pilot.md, \"Story: Update 
   });
 
   it("requires readable install identity before dispatch and after the installer returns", () => {
+    // spec/release/pilot.md, "The install is sent only with the data read and the stock launcher still Home"; spec/release/pilot.md, "The install is verified by reading the data back, with the stock launcher still Home"
     const before = pilotPhone();
     before.phone.firstInstall = "";
     const locks = scratch();

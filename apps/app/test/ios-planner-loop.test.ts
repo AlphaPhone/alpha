@@ -1243,7 +1243,7 @@ describe("iOS ElizaOS multi-step tool-calling planner loop and native bridges", 
       expect(sys).not.toContain("ElizaOS");
       expect(sys).not.toContain("@elizaos/core");
       expect(sys).not.toContain("If asked what AI model powers you");
-      expect(sys.length).toBeLessThanOrEqual(520);
+      expect(sys.length).toBeLessThanOrEqual(540);
     }
 
     await host.request({

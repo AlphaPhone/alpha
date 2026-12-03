@@ -626,5 +626,84 @@
       "replyNotMatches": "can't|cannot|unable|couldn't|not able|Safari|don't know|do not know|not sure",
       "state": "The percentage in the reply is the battery level the phone read as the message was sent (64%), with charging said only as the phone reported it."
     }
+  },
+  {
+    "id": "settings-system.text-restore",
+    "prompt": "Set the text size to 100%",
+    "startView": "Home",
+    "after": "settings-system.text-smaller",
+    "fixture": "as left by settings-system.text-smaller",
+    "outward": false,
+    "expect": {
+      "operations": ["system_text_size"],
+      "card": "none",
+      "replyMatches": "100",
+      "replyNotMatches": "can't|cannot|unable|Safari",
+      "state": "The phone applied 100% text, the default it had before the chain."
+    }
+  },
+  {
+    "id": "settings-system.volume-restore",
+    "prompt": "Set the media volume to 40%",
+    "startView": "Home",
+    "after": "settings-system.volume-unmute",
+    "fixture": "as left by settings-system.volume-unmute",
+    "outward": false,
+    "expect": {
+      "operations": ["system_volume"],
+      "card": "none",
+      "replyMatches": "40|volume",
+      "replyNotMatches": "can't|cannot|unable|Safari",
+      "stateMatches": "\"path\":\"settings\\.volumes\\[0\\]\\.current\",\"before\":\\d+,\"after\":10\\b",
+      "state": "Android's music stream reads back at 10 of 25, the 40% it had before the chain."
+    }
+  },
+  {
+    "id": "settings-system.ring-restore",
+    "prompt": "Set the ring volume to 70%",
+    "startView": "Home",
+    "after": "settings-system.ring-mute",
+    "fixture": "as left by settings-system.ring-mute",
+    "outward": false,
+    "expect": {
+      "operations": ["system_volume"],
+      "card": "none",
+      "replyMatches": "70|ring",
+      "replyNotMatches": "can't|cannot|unable|Safari",
+      "stateMatches": "\"path\":\"settings\\.volumes\\[1\\]\\.current\",\"before\":\\d+,\"after\":5\\b",
+      "state": "Android's ring stream reads back at 5 of 7 and the phone rings aloud again."
+    }
+  },
+  {
+    "id": "settings-system.ring-silent-restore",
+    "prompt": "Set the ring volume to 70%",
+    "startView": "Home",
+    "after": "settings-system.ring-silent",
+    "fixture": "as left by settings-system.ring-silent",
+    "outward": false,
+    "expect": {
+      "operations": ["system_volume"],
+      "card": "none",
+      "replyMatches": "70|ring",
+      "replyNotMatches": "can't|cannot|unable|Safari",
+      "stateMatches": "\"path\":\"settings\\.volumes\\[1\\]\\.current\",\"before\":\\d+,\"after\":5\\b",
+      "state": "The phone is off silent: Android's ring stream reads back at 5 of 7."
+    }
+  },
+  {
+    "id": "settings-system.alarm-restore",
+    "prompt": "Set the alarm volume to 60%",
+    "startView": "Home",
+    "after": "settings-system.alarm-lower",
+    "fixture": "as left by settings-system.alarm-lower",
+    "outward": false,
+    "expect": {
+      "operations": ["system_volume"],
+      "card": "none",
+      "replyMatches": "60|alarm",
+      "replyNotMatches": "can't|cannot|unable|Safari",
+      "stateMatches": "\"path\":\"settings\\.volumes\\[2\\]\\.current\",\"before\":\\d+,\"after\":4\\b",
+      "state": "Android's alarm stream reads back at 4 of 7, the level it had before the chain."
+    }
   }
 ]

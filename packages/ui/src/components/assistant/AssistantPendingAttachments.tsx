@@ -17,7 +17,7 @@ export type AssistantPendingAttachmentsProps = {
 export function AssistantPendingAttachments({ attachments, limit, className, onRemove, onPreview }: AssistantPendingAttachmentsProps) {
   const files = attachments.filter((attachment) => attachment.kind === "file" || attachment.kind === "image").length;
   return (
-    <div role="group" aria-label="Attached" className={cn("flex flex-wrap items-center gap-1.5 px-3 py-1", className)}>
+    <div role="group" aria-label="Attached" className={cn("flex max-w-full min-w-0 flex-wrap items-center gap-1.5 px-3 py-1", className)}>
       {attachments.map((attachment) => (
         <AssistantAttachmentChip
           key={attachment.id}
