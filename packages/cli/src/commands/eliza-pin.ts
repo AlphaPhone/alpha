@@ -46,7 +46,7 @@ async function pnpm(rootDir: string, args: readonly string[]): Promise<string | 
   return code === 0 ? undefined : `pnpm ${args.join(" ")} exited ${String(code)}`;
 }
 
-type Kept = "pinned by a worktree" | "building" | "newest";
+type Kept = "pinned by a worktree" | "linked by a clone" | "building" | "newest";
 
 interface ElizaPruneReport {
   readonly store: string;
@@ -68,6 +68,36 @@ function pinnedByWorktrees(rootDir: string): ReadonlySet<string> {
   }));
 }
 
+/** Whether a clone that `pnpm eliza` recorded in `checkout` (`.alpha/linked/`) still links it as its `.eliza`, wherever on the machine that clone is. */
+function linkedByAClone(checkout: string): boolean {
+  const clones = path.join(checkout, ".alpha/linked");
+  if (!fs.existsSync(clones)) return false;
+  return fs.readdirSync(clones).some((name) => {
+    const link = path.join(fs.readFileSync(path.join(clones, name), "utf8").trim(), ".eliza");
+    return fs.existsSync(link) && fs.realpathSync(link) === checkout;
+  });
+}
+
+/** Whether `<checkout>.building` is held: its holder is alive, or it changed within the hour, as `pnpm eliza`'s own lock counts it. */
+function building(checkout: string): boolean {
+  const lock = `${checkout}.building`;
+  const stat = fs.statSync(lock, { throwIfNoEntry: false });
+  if (stat === undefined) return false;
+  const owner = path.join(lock, "owner.json");
+  const holder: unknown = fs.existsSync(owner) ? JSON.parse(fs.readFileSync(owner, "utf8")) : undefined;
+  const pid = typeof holder === "object" && holder !== null && "pid" in holder && typeof holder.pid === "number" ? holder.pid : undefined;
+  return pid === undefined ? Date.now() - stat.mtimeMs < 3_600_000 : alive(pid);
+}
+
+function alive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (cause) {
+    return (cause as NodeJS.ErrnoException).code === "EPERM";
+  }
+}
+
 /** The agent packs (`~/.cache/alpha/eliza-pack`) whose git borrows the objects of `checkout`: they go with it. */
 function packsOn(store: string, checkout: string): readonly string[] {
   const packs = path.join(path.dirname(store), "eliza-pack");
@@ -79,8 +109,8 @@ function packsOn(store: string, checkout: string): readonly string[] {
 }
 
 /**
- * The pinned checkouts `pnpm eliza` built beside this worktree's, each a few GB: every one a worktree pins or one is
- * still building stays, and so do the `keep` built last; the rest, and the agent packs that borrow their objects, go
+ * The pinned checkouts `pnpm eliza` built beside this worktree's, each a few GB: every one a worktree pins, another clone
+ * on the machine still links or one is still building stays, and so do the `keep` built last; the rest, and the agent packs that borrow their objects, go
  * when `apply` says so. Each is first renamed aside, so that no one finds it half removed.
  */
 function prune(rootDir: string, keep: number, apply: boolean): ElizaPruneReport {
@@ -93,7 +123,7 @@ function prune(rootDir: string, keep: number, apply: boolean): ElizaPruneReport 
     .sort((a, b) => built(b.root) - built(a.root));
   const newest = new Set(checkouts.filter(({ root }) => built(root) > 0).slice(0, keep).map(({ name }) => name));
   const why = ({ name, root }: { name: string; root: string }): Kept | undefined =>
-    pinned.has(name) ? "pinned by a worktree" : fs.existsSync(`${root}.building`) ? "building" : newest.has(name) ? "newest" : undefined;
+    pinned.has(name) ? "pinned by a worktree" : linkedByAClone(root) ? "linked by a clone" : building(root) ? "building" : newest.has(name) ? "newest" : undefined;
   const kept = checkouts.flatMap((checkout) => {
     const reason = why(checkout);
     return reason === undefined ? [] : [{ name: checkout.name, why: reason }];

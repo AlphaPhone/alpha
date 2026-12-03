@@ -1,5 +1,5 @@
 import { execFileSync, spawn } from "node:child_process";
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { once } from "node:events";
 import fs from "node:fs";
 import os from "node:os";
@@ -97,11 +97,16 @@ const versionOf = (file: string, name: string) => (JSON.parse(fs.readFileSync(fi
 /**
  * `.eliza` at the repository root names the checkout, so that `link:` dependencies and tools find the pinned packages.
  * The page runs eliza's client on its own copy of Effect, so the two must be one version: a pin that moves eliza's
- * Effect is refused here, and not found out in a browser.
+ * Effect is refused here, and not found out in a browser. Every clone that links a checkout is written down in it
+ * (`.alpha/linked/`), since the checkouts are shared by every clone on the machine and `eliza-pin --prune` keeps one
+ * while any of them still links it.
  */
 function linked(at: Checkout) {
   const [theirs, ours] = [versionOf(path.join(at.root, "packages/agent/package.json"), "effect"), versionOf(path.join(repository, "package.json"), "effect")];
   if (theirs !== ours) throw new Error(`eliza ${at.commit.slice(0, 12)} is on effect ${theirs} and Alpha on ${ours}: move both together`);
+  const clones = path.join(at.root, ".alpha/linked");
+  fs.mkdirSync(clones, { recursive: true });
+  fs.writeFileSync(path.join(clones, createHash("sha256").update(repository).digest("hex").slice(0, 16)), repository);
   const link = path.join(repository, ".eliza");
   try {
     if (fs.existsSync(link) && fs.realpathSync(link) === fs.realpathSync(at.root)) return;
