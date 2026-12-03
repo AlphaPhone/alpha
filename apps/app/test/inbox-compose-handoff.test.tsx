@@ -304,6 +304,7 @@ describe("Ask Alpha inline email draft card", () => {
     await until(alpha, alpha.runtime, Drafts, (state) => state.open && state.stored && !state.pending);
     const initialId = (await alpha.runtime.runPromise(Effect.flatMap(Drafts, (machine) => machine.get()))).letter.id;
     await fill("Subject", "Owner's own subject");
+    await later(alpha, 2000);
     await until(alpha, alpha.runtime, Drafts, (state) => state.open && state.letter.id === initialId && state.stored && !state.pending);
 
     world.ask.nextReplyChunks = ["Drafted the email body."];
