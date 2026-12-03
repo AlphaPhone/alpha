@@ -1,0 +1,219 @@
+package {
+    default_applicable_licenses: ["Android-Apache-2.0"],
+}
+
+runtime_resource_overlay {
+    name: "AlphaThemeInkDarkFramework",
+    manifest: "packs/ink-dark/framework/AndroidManifest.xml",
+    resource_dirs: ["packs/ink-dark/framework/res"],
+    product_specific: true,
+    certificate: "platform",
+    sdk_version: "current",
+}
+
+runtime_resource_overlay {
+    name: "AlphaThemeInkDarkSystemUI",
+    manifest: "packs/ink-dark/systemui/AndroidManifest.xml",
+    resource_dirs: ["packs/ink-dark/systemui/res"],
+    product_specific: true,
+    certificate: "platform",
+    sdk_version: "current",
+}
+
+runtime_resource_overlay {
+    name: "AlphaThemeInkDarkLauncher3",
+    manifest: "packs/ink-dark/launcher3/AndroidManifest.xml",
+    resource_dirs: ["packs/ink-dark/launcher3/res"],
+    product_specific: true,
+    certificate: "platform",
+    sdk_version: "current",
+}
+
+runtime_resource_overlay {
+    name: "AlphaThemeInkDarkSettings",
+    manifest: "packs/ink-dark/settings/AndroidManifest.xml",
+    resource_dirs: ["packs/ink-dark/settings/res"],
+    product_specific: true,
+    certificate: "platform",
+    sdk_version: "current",
+}
+
+runtime_resource_overlay {
+    name: "AlphaThemeCrispLightFramework",
+    manifest: "packs/crisp-light/framework/AndroidManifest.xml",
+    resource_dirs: ["packs/crisp-light/framework/res"],
+    product_specific: true,
+    certificate: "platform",
+    sdk_version: "current",
+}
+
+runtime_resource_overlay {
+    name: "AlphaThemeCrispLightSystemUI",
+    manifest: "packs/crisp-light/systemui/AndroidManifest.xml",
+    resource_dirs: ["packs/crisp-light/systemui/res"],
+    product_specific: true,
+    certificate: "platform",
+    sdk_version: "current",
+}
+
+runtime_resource_overlay {
+    name: "AlphaThemeCrispLightLauncher3",
+    manifest: "packs/crisp-light/launcher3/AndroidManifest.xml",
+    resource_dirs: ["packs/crisp-light/launcher3/res"],
+    product_specific: true,
+    certificate: "platform",
+    sdk_version: "current",
+}
+
+runtime_resource_overlay {
+    name: "AlphaThemeCrispLightSettings",
+    manifest: "packs/crisp-light/settings/AndroidManifest.xml",
+    resource_dirs: ["packs/crisp-light/settings/res"],
+    product_specific: true,
+    certificate: "platform",
+    sdk_version: "current",
+}
+
+runtime_resource_overlay {
+    name: "AlphaThemeTokyoNightFramework",
+    manifest: "packs/tokyo-night/framework/AndroidManifest.xml",
+    resource_dirs: ["packs/tokyo-night/framework/res"],
+    product_specific: true,
+    certificate: "platform",
+    sdk_version: "current",
+}
+
+runtime_resource_overlay {
+    name: "AlphaThemeTokyoNightSystemUI",
+    manifest: "packs/tokyo-night/systemui/AndroidManifest.xml",
+    resource_dirs: ["packs/tokyo-night/systemui/res"],
+    product_specific: true,
+    certificate: "platform",
+    sdk_version: "current",
+}
+
+runtime_resource_overlay {
+    name: "AlphaThemeTokyoNightLauncher3",
+    manifest: "packs/tokyo-night/launcher3/AndroidManifest.xml",
+    resource_dirs: ["packs/tokyo-night/launcher3/res"],
+    product_specific: true,
+    certificate: "platform",
+    sdk_version: "current",
+}
+
+runtime_resource_overlay {
+    name: "AlphaThemeTokyoNightSettings",
+    manifest: "packs/tokyo-night/settings/AndroidManifest.xml",
+    resource_dirs: ["packs/tokyo-night/settings/res"],
+    product_specific: true,
+    certificate: "platform",
+    sdk_version: "current",
+}
+
+runtime_resource_overlay {
+    name: "AlphaThemeGruvboxFramework",
+    manifest: "packs/gruvbox/framework/AndroidManifest.xml",
+    resource_dirs: ["packs/gruvbox/framework/res"],
+    product_specific: true,
+    certificate: "platform",
+    sdk_version: "current",
+}
+
+runtime_resource_overlay {
+    name: "AlphaThemeGruvboxSystemUI",
+    manifest: "packs/gruvbox/systemui/AndroidManifest.xml",
+    resource_dirs: ["packs/gruvbox/systemui/res"],
+    product_specific: true,
+    certificate: "platform",
+    sdk_version: "current",
+}
+
+runtime_resource_overlay {
+    name: "AlphaThemeGruvboxLauncher3",
+    manifest: "packs/gruvbox/launcher3/AndroidManifest.xml",
+    resource_dirs: ["packs/gruvbox/launcher3/res"],
+    product_specific: true,
+    certificate: "platform",
+    sdk_version: "current",
+}
+
+runtime_resource_overlay {
+    name: "AlphaThemeGruvboxSettings",
+    manifest: "packs/gruvbox/settings/AndroidManifest.xml",
+    resource_dirs: ["packs/gruvbox/settings/res"],
+    product_specific: true,
+    certificate: "platform",
+    sdk_version: "current",
+}
+
+runtime_resource_overlay {
+    name: "AlphaThemeCatppuccinFramework",
+    manifest: "packs/catppuccin/framework/AndroidManifest.xml",
+    resource_dirs: ["packs/catppuccin/framework/res"],
+    product_specific: true,
+    certificate: "platform",
+    sdk_version: "current",
+}
+
+runtime_resource_overlay {
+    name: "AlphaThemeCatppuccinSystemUI",
+    manifest: "packs/catppuccin/systemui/AndroidManifest.xml",
+    resource_dirs: ["packs/catppuccin/systemui/res"],
+    product_specific: true,
+    certificate: "platform",
+    sdk_version: "current",
+}
+
+runtime_resource_overlay {
+    name: "AlphaThemeCatppuccinLauncher3",
+    manifest: "packs/catppuccin/launcher3/AndroidManifest.xml",
+    resource_dirs: ["packs/catppuccin/launcher3/res"],
+    product_specific: true,
+    certificate: "platform",
+    sdk_version: "current",
+}
+
+runtime_resource_overlay {
+    name: "AlphaThemeCatppuccinSettings",
+    manifest: "packs/catppuccin/settings/AndroidManifest.xml",
+    resource_dirs: ["packs/catppuccin/settings/res"],
+    product_specific: true,
+    certificate: "platform",
+    sdk_version: "current",
+}
+
+runtime_resource_overlay {
+    name: "AlphaThemeEverforestFramework",
+    manifest: "packs/everforest/framework/AndroidManifest.xml",
+    resource_dirs: ["packs/everforest/framework/res"],
+    product_specific: true,
+    certificate: "platform",
+    sdk_version: "current",
+}
+
+runtime_resource_overlay {
+    name: "AlphaThemeEverforestSystemUI",
+    manifest: "packs/everforest/systemui/AndroidManifest.xml",
+    resource_dirs: ["packs/everforest/systemui/res"],
+    product_specific: true,
+    certificate: "platform",
+    sdk_version: "current",
+}
+
+runtime_resource_overlay {
+    name: "AlphaThemeEverforestLauncher3",
+    manifest: "packs/everforest/launcher3/AndroidManifest.xml",
+    resource_dirs: ["packs/everforest/launcher3/res"],
+    product_specific: true,
+    certificate: "platform",
+    sdk_version: "current",
+}
+
+runtime_resource_overlay {
+    name: "AlphaThemeEverforestSettings",
+    manifest: "packs/everforest/settings/AndroidManifest.xml",
+    resource_dirs: ["packs/everforest/settings/res"],
+    product_specific: true,
+    certificate: "platform",
+    sdk_version: "current",
+}

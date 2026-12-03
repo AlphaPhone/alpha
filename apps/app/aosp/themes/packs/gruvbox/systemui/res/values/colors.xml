@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Generated from packages/design-system/themes (gruvbox -> systemui) -->
+<resources>
+  <color name="alpha_theme_accent">#4A443D</color>
+  <color name="alpha_theme_background">#23201C</color>
+  <color name="alpha_theme_border">#504942</color>
+  <color name="alpha_theme_card">#2D2925</color>
+  <color name="alpha_theme_destructive">#FF7262</color>
+  <color name="alpha_theme_foreground">#EADBBE</color>
+  <color name="alpha_theme_muted">#3B3631</color>
+  <color name="alpha_theme_muted_foreground">#BAAE9C</color>
+  <color name="alpha_theme_ok">#B3BE49</color>
+  <color name="alpha_theme_primary">#F1BA44</color>
+  <color name="alpha_theme_primary_foreground">#1B1814</color>
+  <color name="alpha_theme_warn">#F7913E</color>
+  <color name="biometric_dialog_accent">#F1BA44</color>
+  <color name="material_dynamic_primary80">#F1BA44</color>
+  <color name="notification_shade_background_color">#23201C</color>
+  <color name="qs_tile_icon_active">#1B1814</color>
+  <color name="shade_scrim_background_dark">#23201C</color>
+</resources>

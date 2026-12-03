@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Generated from packages/design-system/themes (crisp-light -> systemui) -->
+<resources>
+  <color name="alpha_theme_accent">#E6E6E6</color>
+  <color name="alpha_theme_background">#FFFFFF</color>
+  <color name="alpha_theme_border">#E3E3E3</color>
+  <color name="alpha_theme_card">#FAFAFA</color>
+  <color name="alpha_theme_destructive">#C5221F</color>
+  <color name="alpha_theme_foreground">#000000</color>
+  <color name="alpha_theme_muted">#F3F3F3</color>
+  <color name="alpha_theme_muted_foreground">#666666</color>
+  <color name="alpha_theme_ok">#147A38</color>
+  <color name="alpha_theme_primary">#0000FF</color>
+  <color name="alpha_theme_primary_foreground">#FFFFFF</color>
+  <color name="alpha_theme_warn">#8F5A00</color>
+  <color name="biometric_dialog_accent">#0000FF</color>
+  <color name="material_dynamic_primary80">#0000FF</color>
+  <color name="notification_shade_background_color">#FFFFFF</color>
+  <color name="qs_tile_icon_active">#FFFFFF</color>
+  <color name="shade_scrim_background_dark">#FFFFFF</color>
+</resources>
