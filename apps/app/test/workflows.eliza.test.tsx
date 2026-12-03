@@ -95,8 +95,9 @@ it("Lists, runs, and schedules workflows from an owner conversation with the res
   const messages = `/api/conversations/${encodeURIComponent(conversation.id)}/messages`;
   const timeZone = "America/New_York";
   const metadata = { observation: { view: "home", revision: 1, sensitive: false, timeZone } } satisfies TurnContext;
-  const workflow = async (text: string, input: Record<string, string>) => {
+  const workflow = async (text: string, input: Record<string, string>, modelAnswer?: string) => {
     await elizaHandle.script({ kind: "tool", name: "WORKFLOW", input }, text);
+    if (modelAnswer !== undefined) await elizaHandle.script({ kind: "text", parts: [`[answer] ${modelAnswer}`] }, text);
     const reply = Schema.decodeUnknownSync(ResidentAnswer)(await elizaHandle.agentSays<unknown>(messages, { text, metadata }));
     const ran = reply.actionResults.find(({ action }) => action === "WORKFLOW");
     if (ran === undefined) throw new Error(`The resident agent did not run WORKFLOW for ${text}`);
@@ -168,8 +169,12 @@ it("Lists, runs, and schedules workflows from an owner conversation with the res
   const recap = await workflow("Create a new workflow for every day a 10pm to summarize everything that happened in Slack, Telegram, email and messages for the day", {
     action: "create", name: scopedName,
     instruction: "Summarize the day's Slack, Telegram, email and phone messages. Report unavailable sources and post in this conversation.", cron,
-  });
+  }, "I saved your daily recap.");
   expect(recap).toMatchObject({ mutationApplied: true, automation: { name: scopedName, cron } });
+  const setup = Schema.decodeUnknownSync(ResidentMessages)(await elizaHandle.agentSays<unknown>(messages));
+  expect(setup.messages.at(-1)).toMatchObject({
+    role: "assistant", text: expect.stringContaining("approve Phone Messages in Workflows"),
+  });
   const stored = Schema.decodeUnknownSync(ResidentPrompts)(await elizaHandle.agentSays<unknown>("/api/triggers"));
   const scoped = stored.triggers.find(({ displayName }) => displayName === scopedName);
   if (scoped === undefined) throw new Error("The resident agent did not save the communications recap program");
