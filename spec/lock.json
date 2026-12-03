@@ -271,7 +271,7 @@
         "2f0d9257d8d7"
       ],
       "Story: Run Alpha's agent on the phone / The agent may run the actions the old phone's agent ran plus Alpha's Clock, Reminders and Device Control actions and the owner's Slack and Telegram actions, and every other action the bundle registers is listed as refused with its reason": [
-        "878fdc985ac1",
+        "cf1ff7e18705",
         "46dbb3f1565c",
         "5c5599d3bc0d"
       ],
@@ -323,43 +323,43 @@
         "cb7c14b8762e"
       ],
       "Story: Run Alpha's agent on the phone / The page reaches exactly the routes its platform services call, and nothing else": [
-        "a86f80bbf91b",
-        "4912951e6e0c"
+        "db8b27d31ad0",
+        "38be66fe6002"
       ],
       "Story: Run Alpha's agent on the phone / The local browser can request a private transcription of a reviewed note": [
         "aef7c656c4cb",
         "ff98bb9d4aff",
-        "496251c25015"
+        "2a137a3ae8b1"
       ],
       "Story: Run Alpha's agent on the phone / Only Android's native speech transport can call the resident recognizer": [
         "dbec7b4f08a1",
         "ab70a2c6afa7",
-        "496251c25015"
+        "2a137a3ae8b1"
       ],
       "Story: Run Alpha's agent on the phone / Android's digest inbox verifies the launch before admitting results": [
         "9d632bdbf825",
         "c468c6340334",
-        "496251c25015"
+        "2a137a3ae8b1"
       ],
       "Story: Run Alpha's agent on the phone / A browser can confirm only its own recording cleanup": [
         "3585f69a5637",
         "8e2d0eb2311d",
-        "496251c25015"
+        "2a137a3ae8b1"
       ],
       "Story: Run Alpha's agent on the phone / Only the phone's native channel can verify that a reviewed recording was erased": [
         "d0c47e124ad2",
         "2bd3dc7a4d44",
-        "7d275721268c"
+        "6a3f82d4ded2"
       ],
       "Story: Run Alpha's agent on the phone / Only Android's native control executor can post UI observations, poll queued operations, submit receipts, or fire native interrupts": [
         "a0e6594c1123",
         "bcd1b83a0537",
-        "1f4da3bcae8e"
+        "d1caaf3042c6"
       ],
       "Story: Run Alpha's agent on the phone / The page names the query values each gated route can receive": [
         "4d252ea65009",
-        "a8647201b302",
-        "496251c25015"
+        "31ce68bba116",
+        "2a137a3ae8b1"
       ],
       "Story: Run Alpha's agent on the phone / The agent keeps its memory across restarts, without embeddings": [
         "7e7151f98cf5",
@@ -811,8 +811,8 @@
       ],
       "Story: Keep my plan up to date / An answer can be renewed before it runs out": [
         "e3b0c44298fc",
-        "f5306a2f3515",
-        "16f18348dbbd"
+        "a8cad5d3fa58",
+        "e319d0877e73"
       ],
       "Story: Keep my plan up to date / The owner, or a return from a payment, can check the plan at once, and the newest check is the one that counts": [
         "e3b0c44298fc",
@@ -831,8 +831,8 @@
       ],
       "Story: Keep my plan up to date / The network's return can check a plan kept offline": [
         "e3b0c44298fc",
-        "19c3a9182177",
-        "d47565dc94d8"
+        "a54fec1b9e73",
+        "7278b54c3c24"
       ],
       "## Story: Keep my plan across a restart and an erase": [
         "bb5dbffe984c"
@@ -4281,7 +4281,7 @@
         "e74ec73b2f8e"
       ],
       "Story: Let my agent see the screen in front and work its controls / A screen press or fill reaches one control of the view in front through the handlers the owner's own tap and typing reach, and a consequential one only after its review": [
-        "51333ae51434",
+        "49f288b16b2b",
         "431690944116",
         "ac00b0552619"
       ],
@@ -4983,8 +4983,8 @@
         "a00400b8d833"
       ],
       "Story: Tell the agent what I am looking at / A turn's own request may bring one view forward while the turn is awaited": [
-        "ec7e7e604edc",
-        "5e77638ddbb0",
+        "e0d9b6fe9b8c",
+        "f4f1cbbdb1fc",
         "8df5f9d435ab"
       ],
       "Story: Tell the agent what I am looking at / A reply is awaited only for the screen it was asked from": [
@@ -12000,10 +12000,10 @@
         "ecbe584d9075"
       ],
       "Story: Publish a release / A manifest names the release by a version name of 1 to 64 characters with no control character, and by notes of at most 500, as phones show them": [
-        "31a0113dc257",
+        "3ef8c4231b50",
         "ad4fa539b9e2"
       ],
-      "Story: Publish a release / The channel is healthy only while its manifest names a launcher of Alpha's one key, above the retired channel and the last recorded release, at an address it keeps, served with exactly its size and digest": [
+      "Story: Publish a release / The channel is healthy only while its manifest names a launcher of Alpha's one key, above the retired channel and at least the last recorded release, at an address it keeps, served with exactly its size and digest": [
         "ffbd855876ef",
         "f19e5c070eed",
         "ecbe584d9075"
@@ -13583,7 +13583,7 @@
         "e77300cbc3f8"
       ],
       "Story: Serve Maps through my cloud account / Soon after Alpha starts, the account and the coverage are read ahead, and an opening within ten minutes takes them": [
-        "b5486481b7c9",
+        "d509abcc286f",
         "a1134ec38d47"
       ],
       "Story: Serve Maps through my cloud account / Only the newest read's answer is taken, while signed in, and a healthy answer installs the provider for that account": [
@@ -13597,7 +13597,7 @@
         "e77300cbc3f8"
       ],
       "Story: Serve Maps through my cloud account / A wait Cloud names holds every Maps request back until it ends: a rate limit for at most a day, a spent allowance for at most 400 days, and any other wait one minute": [
-        "d56be89203c9",
+        "b4667cd337fc",
         "d5f8d510f57d",
         "5f6911792742"
       ],
@@ -13669,12 +13669,12 @@
         "9901fcb64b11"
       ],
       "Story: See the map / A tile is asked of Cloud once at a time: another drawing of it waits on the same answer, and the read stops only when nothing waits on it": [
-        "55e3806b96f3",
+        "bde6525c1e4e",
         "15515189cd83"
       ],
       "Story: See the map / A tile Cloud cannot answer yet is asked again once, when the short wait it names ends": [
-        "8b36b3bfe84e",
-        "9fa5d44b6f62"
+        "839838d3fb91",
+        "bcbd6e5e8e5e"
       ],
       "Story: See the map / The map can be broken": [
         "e3b0c44298fc",
@@ -13770,7 +13770,7 @@
         "eafdade83229"
       ],
       "Story: See the map for what I am looking at / A failed tile never breaks a surface whose style has loaded, and a cancelled tile breaks nothing": [
-        "6594ca338804",
+        "99713da4b4c7",
         "0cfea0458464"
       ],
       "Story: See the map for what I am looking at / The compass shows only while the map is turned or tilted and guidance is not following, and puts north up": [
@@ -18877,7 +18877,7 @@
         "a26185fe6fcb"
       ],
       "Domain / The library": [
-        "b6e677076f49",
+        "fc28cbb073ed",
         "c7eea6145065",
         "6f4be62f64e1"
       ],
@@ -18983,12 +18983,12 @@
         "bc618d214e06"
       ],
       "Story: Browse the library / Switching between Library and Albums lists the new tab afresh and ends the selection": [
-        "b579a6606d15",
-        "3980375f7516",
+        "bbc58d28e2db",
+        "17d86bf99dc5",
         "fac9e00a3726"
       ],
       "Story: Browse the library / The owner, or the agent, narrows the Library to favourites, videos, or a search, without changing it": [
-        "e5324c3189be",
+        "a10cb2822fae",
         "cb92881f1476",
         "fac9e00a3726"
       ],
@@ -19054,7 +19054,7 @@
         "bc618d214e06"
       ],
       "Story: Select photos / The agent can select items the owner is looking at, while no change runs": [
-        "e3b0c44298fc",
+        "30e68dde63da",
         "f47999915f65",
         "bc618d214e06"
       ],
@@ -22750,9 +22750,9 @@
         "7f9835b68a70",
         "95dabe5fbb00"
       ],
-      "Story: Keep the offer that fits this phone / Between restarts the installed version never goes down, the signing root never changes, and a phone past its first 30 seconds is never starting again": [
-        "7a5865514da0",
-        "d3f455f0bcac",
+      "Story: Keep the offer that fits this phone / Between restarts the installed version never goes down, the signing root never changes, and a reported required or supported install permission remains settled": [
+        "2f5d53228035",
+        "028f5a753f6f",
         "95dabe5fbb00"
       ],
       "Story: Keep the offer that fits this phone / The saved offer is always the launcher signed by this phone's root, or waits for the phone's first report after a restart": [
@@ -22890,19 +22890,19 @@
         "77c1cb097716"
       ],
       "Story: Install an update / When the install ends, is put off, or finds its offer changed or withdrawn, Alpha is free again": [
-        "7ef1fc9ea51d",
-        "946ca9d5ced2",
-        "bf1d8bdb61b3"
+        "e6cc9c842f60",
+        "74f5c876038c",
+        "4b75f8a0e0f8"
       ],
       "Story: Install an update / An install Android took is not started again automatically before a new check": [
         "e3b0c44298fc",
         "13a6f604786e",
-        "a5e0583f0016"
+        "1115d304bee9"
       ],
       "Story: Install an update / After Install update, Settings says whether Android took the update, the offer is gone, Android's permission is missing, or it could not start": [
         "e3b0c44298fc",
         "a2e94306911e",
-        "438abfb29d66"
+        "04d516c7a010"
       ],
       "Story: Install an update / An install Android refused for its permission offers Allow automatic updates at once": [
         "e3b0c44298fc",
@@ -22917,7 +22917,7 @@
       "Story: Install an update / An automatic update can wait to be tried again": [
         "e3b0c44298fc",
         "4880f06f3aa6",
-        "53569d92e179"
+        "6cb6737efb98"
       ],
       "Story: Install an update / A background update commits only on Android 12 or newer after startup, while the phone is unlocked, asleep, quiet and silently updatable": [
         "442728b2f434",
