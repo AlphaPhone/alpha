@@ -80,6 +80,7 @@ export interface AssistantProps {
   onBack?: () => void;
   /** Calendar's card for a change a reply filed (calendar/sheet.tsx). */
   calendarReview?: ReactNode;
+  reviewSelectedEmail?: (request: { route: number; text: string }) => boolean;
 }
 
 function noticeOf(writing: Writing): AssistantDraftNoticeProps["status"] | undefined {
@@ -235,6 +236,7 @@ interface MailReviewDialogsProps {
 }
 
 const nothing = () => undefined;
+const mailFailureTitle = { tooLarge: "Email too long to share", changed: "Review email again", unselected: "Open an email first" };
 
 /** The questions about the mail open in Inbox: shown only while Ask Alpha is open, and drawn again only when they change. */
 const MailReviewDialogs = memo(function MailReviewDialogs({ runtime, board, open, type, composerRef }: MailReviewDialogsProps) {
@@ -279,7 +281,7 @@ const MailReviewDialogs = memo(function MailReviewDialogs({ runtime, board, open
           {source.subject || "(no subject)"}{"\n"}{source.from}{"\n"}{source.to.join(", ")}{"\n\n"}{source.bodyText}
         </span>}
       </ConfirmDialog>
-      <ConfirmDialog open={open && review.failure !== undefined} title={review.failure === "tooLarge" ? "Email too long to share" : "Review email again"}
+      <ConfirmDialog open={open && review.failure !== undefined} title={review.failure === undefined ? "" : mailFailureTitle[review.failure]}
         confirmLabel="OK" onConfirm={dismiss} onCancel={dismiss} />
     </>
   );
@@ -418,7 +420,7 @@ function commsDraftText(runtime: AssistantProps["runtime"], subject: string): st
 }
 
 /** @model spec/app/assistant/index.md */
-export function Assistant({ runtime, messageActions, speech, canReadAloud = false, onBack, calendarReview }: AssistantProps) {
+export function Assistant({ runtime, messageActions, speech, canReadAloud = false, onBack, calendarReview, reviewSelectedEmail }: AssistantProps) {
   const conversation = useConversation(runtime);
   const attachments = useAttachments(runtime, previewable);
   const chats = useChats(runtime);
@@ -515,6 +517,9 @@ export function Assistant({ runtime, messageActions, speech, canReadAloud = fals
   const pageLabel = sameBinding(seen.page?.binding, writing.binding) ? seen.page?.offered.label : undefined;
 
   const send = () => {
+    if (currentView === "Inbox" && searchRoute !== undefined && writing.editing === 0 && !mail.attached()
+      && reviewSelectedEmail?.({ route: searchRoute, text: board.snapshot().typed })) return;
+    if (!open) openSheet();
     if (subject !== undefined) {
       const contact = contactDraft !== undefined && searchRoute !== undefined ? { draft: contactDraft, route: searchRoute } : undefined;
       void runtime.runPromise(askComms({ about: subject, text: request, contact }));
@@ -640,10 +645,7 @@ export function Assistant({ runtime, messageActions, speech, canReadAloud = fals
           onType: compact ? revealComposer : undefined,
           // spec/app/assistant/dock.md, "A bar or pill a drag left in place changes between them without an entrance until the sheet next opens"
           still: dock.state?.placed === true,
-          onSend: sendable && !inFlight(talking.turn) ? () => {
-            if (!open) openSheet();
-            send();
-          } : undefined,
+          onSend: sendable && !inFlight(talking.turn) ? send : undefined,
           onStop: conversation.can({ type: "stop" }) ? () => void conversation.send({ type: "stop" }) : undefined,
           stopping: talking.turn.stopping,
           onAttach: selectedContact !== undefined && searchRoute !== undefined && contactFiles.length < maxFiles && !inFlight(talking.turn)

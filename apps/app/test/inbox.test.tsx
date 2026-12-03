@@ -64,7 +64,7 @@ const afterDraw = (check: () => void | Promise<void>) => vi.waitFor(async () => 
   await drawn(() => undefined);
   await check();
 }, { timeout: 15_000 });
-async function shareMessageWithAskAlpha(world: Scene, subject: string, verifyDialog = false) {
+async function shareMessageWithAskAlpha(world: Scene, subject: string, prompt?: string) {
   const { alpha } = await open(world, only("home", "view:Inbox", "assistant"));
   const inboxState = inbox.runtime(alpha);
   const chatState = assistant.runtime(alpha);
@@ -72,9 +72,21 @@ async function shareMessageWithAskAlpha(world: Scene, subject: string, verifyDia
   await until(alpha, inboxState, List, (state) => state.list.status === "Loaded");
   await row(subject);
   await until(alpha, inboxState, Shown, (state) => state.body.status === "Loaded");
-  await menu("Ask Alpha");
+  if (prompt === undefined) {
+    await menu("Ask Alpha");
+  } else {
+    await until(alpha, chatState, Conversation, (state) => state.ready);
+    await press("Open conversation");
+    await until(alpha, alpha.runtime, Shell, (state) => state.assistant === "Sheet");
+    await fill("Message Alpha", prompt);
+    await afterDraw(() => expect(button("Send")?.disabled).toBe(false));
+    await press("Send");
+  }
   await until(alpha, alpha.runtime, Shell, (state) => state.assistant === "Sheet");
-  if (verifyDialog) await afterDraw(() => expect(document.querySelector("[role=alertdialog]")?.textContent ?? "").toContain("Share this email with Alpha?"));
+  if (prompt !== undefined) {
+    await afterDraw(() => expect(document.querySelector("[role=alertdialog]")?.textContent ?? "").toContain("Share this email with Alpha?"));
+    expect([world.ask.said, world.ask.metadata]).toEqual([[], []]);
+  }
   await confirm("Add to chat");
   return { alpha, inboxState, chatState };
 }
@@ -1063,12 +1075,14 @@ it("normalizes wide recipient lists and control characters at mail review so Ask
     },
   };
   world.inbox.mail.splice(0, world.inbox.mail.length, wide);
-  const { alpha, chatState } = await shareMessageWithAskAlpha(world, "Q4\tBudget\u0007Review", true);
+  const prompt = "Can you summarize this email?";
+  const { alpha, chatState } = await shareMessageWithAskAlpha(world, "Q4\tBudget\u0007Review", prompt);
   await until(alpha, chatState, Conversation, (state) => state.observing);
-  await fill("Message Alpha", "Summarize this budget thread");
+  await afterDraw(() => expect(button("Remove Mail")).toBeDefined());
+  expect(world.ask.said).toEqual([]);
   await press("Send");
   await until(alpha, chatState, Conversation, (state) => state.turn.reply === "Complete");
-  expect(world.ask.said).toEqual(["Summarize this budget thread"]);
+  expect(world.ask.said).toEqual([prompt]);
   const reviewed = (world.ask.metadata[0] as { reviewedEmail?: { from: string; to: string[]; subject: string; bodyText: string } } | undefined)?.reviewedEmail;
   expect(reviewed).toBeDefined();
   expect(reviewed?.from).toBe("Finance Lead <finance@northpoint.test>");
