@@ -52,6 +52,7 @@ export function plugins(world: Scene, services: { readonly agent: Answering; rea
     ...(world.image ? telephonyPlugins(world.telephony, () => world.now) : {}),
     AlphaDevice: (emit, onUnplug) => ({ ...alphaDevice(world.update, () => world.now)(emit, onUnplug), ...settingsHost(world.settings), ...alphaAgentConsent(world.settings), ...cameraKeys(world.camera),
       ...windows(world.launcher, emit),
+      ...(world.workflows.nativeMessagesReview === undefined ? {} : { presentScheduledMessagesReview: world.workflows.nativeMessagesReview }),
       takeBillingReturn: () => {
       const session = world.checkout?.returned ?? null;
       if (world.checkout) world.checkout.returned = null;

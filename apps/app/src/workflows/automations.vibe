@@ -5,7 +5,7 @@ import type { Change, Effect as Out, Event, Fired, Kind, Status } from "../../ge
 import * as Listing from "../../gen/app__workflows__list.effect.vibe"
 import { canFile } from "../../gen/app__workflows__request.effect.vibe"
 import { daily, same, type Preset, type When } from "../../gen/app__workflows__schedule.effect.vibe"
-import { Agent, Device } from "../platform/index.vibe"
+import { Agent, Device, presentScheduledMessagesReview } from "../platform/index.vibe"
 import { ownerAt } from "../platform/index.vibe"
 import { Garbled, Refused, ask, outcomeOf } from "../platform/index.vibe"
 import { Attempts } from "../runtime/index.vibe"
@@ -160,6 +160,12 @@ export function rowOffers(row: WorkflowRow, wanted: Change): boolean {
 }
 
 const selectedRow = (place: Listing.Place): number => place.tag === "ListingDetail" ? place.row : 0
+
+export function messagesReviewOrigin(prompt: Prompt | undefined): string | undefined {
+  return prompt?.enabled && prompt.triggerType === "cron" && prompt.program === "communications-recap-v1" && prompt.revision > 0
+    ? prompt.deliveryConversationId
+    : undefined
+}
 
 const HeldAutomationChange = Schema.fromJsonString(Schema.Struct({
   id: Schema.Int,
@@ -445,6 +451,40 @@ effect function checkAutomationChange(ticket: number, id: number): Event!!Needs 
   return { type: "changeChecked", ticket, ok: true, found }
 }
 
+const messagesReplyOf = {
+  authorized: "MessagesAllowed", revoked: "MessagesRevoked", stale: "MessagesStale",
+  unavailable: "MessagesUnavailable", dismissed: "MessagesDismissed",
+} as const
+
+// spec/app/workflows/automations.md, "A saved communications recap offers Phone Messages review only for the current owner and automation"
+effect function nativeMessagesReview(selected: Extract<Out, { tag: "PresentMessagesReview" }>): Event!!Needs {
+  const { owner, row, readTicket, ticket, decision } = selected
+  const unavailable = { type: "messagesReviewFinished", ticket, reply: "MessagesUnavailable" } as const
+  const rows = try Rows
+  const machine = try Model.Machine
+  const listing = try Listing.Machine
+  const words = try AutomationWords
+  const current = effect {
+    const scope = ownerAt() catch () => ""
+    if (!(try rows.sameOwner(scope, owner))) return false
+    const state = try machine.get()
+    const view = try listing.get()
+    return state.owner === owner && state.row === row && state.list.ticket === readTicket &&
+      view.owner === owner && selectedRow(view.place) === row && Model.canMessagesReviewFinished(state, ticket, "MessagesUnavailable")
+  }
+  const prompt = try words.current(owner, row, readTicket)
+  const entry = try rows.row(owner, row)
+  const conversationId = messagesReviewOrigin(prompt)
+  if (prompt === undefined || entry?.kind !== "Prompt" || prompt.id !== entry.id || conversationId === undefined) return unavailable
+  const grantExpiresAt = decision === "AllowMessages" ? (try (try Time).now()) + Model.messagesAccessMillis : 0
+  if (!(try current)) return unavailable
+  const status = try presentScheduledMessagesReview({ triggerId: prompt.id, revision: prompt.revision, conversationId,
+    decision: decision === "AllowMessages" ? "authorize" : "revoke", grantExpiresAt })
+  if (!(try current) || (status === "authorized" && decision !== "AllowMessages") ||
+    (status === "revoked" && decision !== "RevokeMessages")) return unavailable
+  return { type: "messagesReviewFinished", ticket, reply: messagesReplyOf[status] }
+}
+
 function carry(fx: Out): Job<Event, Needs, []> {
   return match (fx) {
     when { tag: "ReadAutomations", let ticket, let owner }: answer("workflow automation list", read(ticket, owner), {
@@ -453,6 +493,9 @@ function carry(fx: Out): Job<Event, Needs, []> {
     when { tag: "AskAgent", let id, change: let wanted, when: let schedule, let minutes }: answer("change automation", change(id, wanted, schedule, minutes), { type: "changeUnanswered" });
     when { tag: "ReadChangeRecord", let ticket, let id }: answer("automation receipt",
       checkAutomationChange(ticket, id), { type: "changeChecked", ticket, ok: false, found: false });
+    when { tag: "PresentMessagesReview", let owner, let row, let readTicket, let ticket, let decision }: answer("scheduled Messages review",
+      nativeMessagesReview({ tag: "PresentMessagesReview", owner, row, readTicket, ticket, decision }),
+      { type: "messagesReviewFinished", ticket, reply: "MessagesUnavailable" });
   }
 }
 

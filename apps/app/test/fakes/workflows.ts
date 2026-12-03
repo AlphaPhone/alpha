@@ -90,6 +90,8 @@ type Prompt = PromptTiming & {
   enabled: boolean;
   revision: number;
   timezone: string;
+  program?: string;
+  deliveryConversationId?: string;
 };
 
 type PostApprovalNotice = Parameters<NotificationsNativePlugin["postWorkflowApproval"]>[0];
@@ -218,6 +220,7 @@ export interface WorkflowsScene {
   hosted?: { entries: DigestResult[]; reads: number; acknowledgements: string[] };
   nativeDigests?: NativeDigestScene;
   nativeNotices?: NativeApprovalNotices;
+  nativeMessagesReview?: (selection: unknown) => Promise<unknown>;
 }
 
 export const workflowsScene = (): WorkflowsScene => ({
