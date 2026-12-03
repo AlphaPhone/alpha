@@ -55,6 +55,7 @@ const ResidentPrompts = Schema.Struct({
   triggers: Schema.Array(Schema.Struct({
     id: Schema.String, displayName: Schema.String, instructions: Schema.String,
     cronExpression: Schema.optionalKey(Schema.String), timezone: Schema.String, enabled: Schema.Boolean,
+    program: Schema.optionalKey(Schema.Literal("communications-recap-v1")),
   })),
 });
 const ResidentMessages = Schema.Struct({
@@ -159,4 +160,22 @@ it("Lists, runs, and schedules workflows from an owner conversation with the res
   expect(history.messages).toContainEqual({ role: "assistant", text: summary });
   const otherHistory = Schema.decodeUnknownSync(ResidentMessages)(await elizaHandle.agentSays<unknown>(`/api/conversations/${encodeURIComponent(later.id)}/messages`));
   expect(otherHistory.messages).toEqual([]);
+
+  const program = "communications-recap-v1";
+  const scopedName = "Scheduled communications recap";
+  await workflow(`Create a new ${scopedName} every day at 10pm to summarize Slack, Telegram, email and phone messages from the day.`, {
+    action: "create", name: scopedName, instruction, cron, program,
+  });
+  const stored = Schema.decodeUnknownSync(ResidentPrompts)(await elizaHandle.agentSays<unknown>("/api/triggers"));
+  const scoped = stored.triggers.find(({ displayName }) => displayName === scopedName);
+  if (scoped === undefined) throw new Error("The resident agent did not save the communications recap program");
+  expect(scoped).toMatchObject({ cronExpression: cron, timezone: timeZone, enabled: true, program });
+  expect(await elizaHandle.agentSays<unknown>(`/api/triggers/${encodeURIComponent(scoped.id)}/execute`, {}))
+    .toEqual({ ok: true, result: { status: "success" } });
+  const afterRecap = Schema.decodeUnknownSync(ResidentMessages)(await elizaHandle.agentSays<unknown>(messages));
+  const report = afterRecap.messages.at(-1);
+  expect(report?.role).toBe("assistant");
+  for (const source of ["Slack", "Telegram", "Gmail", "Phone Messages"]) expect(report?.text).toContain(`${source}: unavailable`);
+  const stillOther = Schema.decodeUnknownSync(ResidentMessages)(await elizaHandle.agentSays<unknown>(`/api/conversations/${encodeURIComponent(later.id)}/messages`));
+  expect(stillOther.messages).toEqual([]);
 }, 300_000);
