@@ -2093,6 +2093,11 @@ describe("Talk from Ask Alpha's composer (spec/app/voice/index.md, \"Story: Hold
     const previousPosts = world.ask.said.length;
     await drawn(() => {
       say(capture, "speech-start");
+      say(capture, "partial", { seq: 1, text: "[Music]" });
+    });
+    // spec/app/voice/index.md, "Only the owner's words interrupt Alpha, thinking or speaking; a sound without words, a voice far from the phone, or Alpha's own voice never does": a sound tag is never shown as the owner's words.
+    expect(seenInterim()).toBeUndefined();
+    await drawn(() => {
       say(capture, "partial", { seq: 1, text: "And then" });
       say(capture, "partial", { seq: 1, text: "Duplicate partial" });
       say("an-earlier-capture", "partial", { seq: 2, text: "Outside the capture" });

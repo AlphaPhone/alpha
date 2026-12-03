@@ -409,7 +409,10 @@ effect function hearNativePreview(capture: LiveCapture, current: () => boolean, 
       return
     }
     if (capture.phase !== "Listening" || words.seq <= turn.sequence) return
-    if (capture.nearAlpha && reference.echoes(words.text)) return
+    const shown = reference.hearing(words.text, {
+      overAlpha: capture.nearAlpha, duringAlpha: capture.duringAlpha || reference.speaking, claimed: capture.claimed === words.turnId, partial: true, levelDb: undefined,
+    })
+    if (!makesATurn(heardOf(shown))) return
     turn.sequence = words.seq
     preview.show(words.text)
   }))
@@ -488,7 +491,7 @@ function makeNativeEvents(
             live.nearAlpha = false
             live.duringAlpha = false
             live.claimed = undefined
-            if (!makesATurn(kind)) {
+            if (!makesATurn(kind) || (kind === "Distant" && reference.speaking)) {
               live.preview?.clear()
               return kind === "Filler" ? [interrupting] : []
             }
