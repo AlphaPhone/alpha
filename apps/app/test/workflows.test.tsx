@@ -42,6 +42,17 @@ const choose = (name: string) => drawn(() => {
   row.click();
 });
 
+const recap = {
+  id: "daily-recap", displayName: "Nightly recap", revision: 7, enabled: true, instructions: "Recap the day's messages.",
+  triggerType: "cron", cronExpression: "0 22 * * *", timezone: "America/New_York", program: "communications-recap-v1",
+  deliveryConversationId: "original-chat",
+} as const;
+const automationMenu = () => drawn(() => {
+  const opener = document.querySelector<HTMLElement>("summary[aria-label='More automation actions']");
+  if (!(opener?.parentElement instanceof HTMLDetailsElement)) throw new Error("no automation actions disclosure");
+  if (!opener.parentElement.open) opener.click();
+});
+
 /** Open the workflow actions disclosure and choose its visible action. */
 const pressWorkflowAction = (name: string) => drawn(() => {
   const opener = document.querySelector<HTMLElement>("summary[aria-label='Workflow actions']");
@@ -245,6 +256,73 @@ describe("Workflows", () => {
     await until(alpha, area, Automations, (state) => state.change.attempt.outcome === "Refused");
     expect(world.workflows.promptEdits).toEqual([{ enabled: false, expectedRevision: 1 }, { enabled: true, expectedRevision: 2 }]);
     expect(world.workflows.prompts.get("desk-check")).toMatchObject({ enabled: false, instructions: "Edited elsewhere", revision: 3 });
+  });
+
+  it('Reviews Phone Messages access for the saved recap in native Alpha (spec/app/workflows/automations.md, "A saved communications recap offers Phone Messages review only for the current owner and automation")', async () => {
+    const world = scene();
+    world.workflows.prompts.set(recap.id, recap);
+    const calls: unknown[] = [];
+    let native = Promise.withResolvers<unknown>();
+    world.workflows.nativeMessagesReview = (selection) => {
+      calls.push(selection);
+      return native.promise;
+    };
+    const { alpha, area } = await onList(world, { complete: true });
+
+    await choose("Desk check");
+    await until(alpha, area, Automations, (state) => state.present && state.list.status === "Loaded");
+    await automationMenu();
+    expect(button("Review Phone Messages access")).toBeUndefined();
+    await drawn(() => alpha.back());
+    await choose(recap.displayName);
+    await until(alpha, area, Automations, (state) => state.present && state.list.status === "Loaded");
+
+    await automationMenu();
+    await press("Review Phone Messages access");
+    await until(alpha, area, Automations, (state) => state.messagesReview.status === "Loading");
+    const pending = await area.runPromise(Automations.use((machine) => machine.get()));
+    await vi.waitFor(() => expect(calls).toEqual([{
+      triggerId: recap.id, revision: recap.revision, conversationId: recap.deliveryConversationId,
+      decision: "authorize", grantExpiresAt: world.now + 30 * 24 * 60 * 60 * 1000,
+    }]));
+    native.resolve({ status: "dismissed" });
+    await until(alpha, area, Automations, (state) => state.messagesReply === "MessagesDismissed");
+
+    native = Promise.withResolvers<unknown>();
+    await automationMenu();
+    await press("Review Phone Messages access");
+    native.resolve({ status: "authorized" });
+    await until(alpha, area, Automations, (state) => state.messagesReply === "MessagesAllowed");
+    expect(calls).toHaveLength(2);
+
+    native = Promise.withResolvers<unknown>();
+    await automationMenu();
+    await press("Remove Phone Messages access");
+    await vi.waitFor(() => expect(calls[2]).toEqual({
+      triggerId: recap.id, revision: recap.revision, conversationId: recap.deliveryConversationId,
+      decision: "revoke", grantExpiresAt: 0,
+    }));
+    await drawn(() => alpha.back());
+    await until(alpha, area, Listing, (state) => state.place.tag === "ListingRows");
+    native.resolve({ status: "revoked" });
+    await choose("Desk check");
+    await until(alpha, area, Automations, (state) => state.row !== pending.row && state.present && state.list.status === "Loaded");
+    const result = await area.runPromise(Automations.use((machine) => machine.get()));
+    expect(result.messagesReply).toBe("NoMessagesReply");
+    expect(world.workflows.promptEdits).toEqual([]);
+  });
+
+  it('Keeps the recap available when this surface cannot present native Messages review (spec/app/workflows/automations.md, "A saved communications recap offers Phone Messages review only for the current owner and automation")', async () => {
+    const world = scene();
+    world.workflows.prompts.set(recap.id, recap);
+    const { alpha, area } = await onList(world, { complete: true });
+    await choose(recap.displayName);
+    await until(alpha, area, Automations, (state) => state.present && state.list.status === "Loaded");
+    await automationMenu();
+    expect(button("Review Phone Messages access")).toBeUndefined();
+    expect(button("Remove Phone Messages access")).toBeUndefined();
+    expect(button("Edit prompt")).toBeDefined();
+    expect(world.workflows.prompts.get(recap.id)).toEqual(recap);
   });
 
   it('Keeps the saved schedule while editing prompt instructions (spec/app/workflows/automations.md, "Story: Create or edit an automation on a schedule")', async () => {

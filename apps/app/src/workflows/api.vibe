@@ -76,6 +76,8 @@ const PromptFields = {
   enabled: Schema.Boolean,
   revision: Schema.Int,
   timezone: Schema.NonEmptyString,
+  program: Schema.optionalKey(Schema.NonEmptyString),
+  deliveryConversationId: Schema.optionalKey(Identifier),
 }
 export const PromptSchema = Schema.Union([
   Schema.Struct({ ...PromptFields, ...Once }),

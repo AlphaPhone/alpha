@@ -1,4 +1,5 @@
 // spec/app/workflows/automations.md, "Story: Act on an automation"; spec/app/workflows/automations.md, "Story: Create or edit an automation on a schedule"
+// spec/app/workflows/automations.md, "A saved communications recap offers Phone Messages review only for the current owner and automation"
 import { Alert, Button, ConfirmDialog, Input, Spinner, Switch, Textarea, WorkflowAction, WorkflowActions, WorkflowChoice, cn, focusRing } from "@repo/ui";
 import { Play, Repeat } from "lucide-react";
 import { useState, useSyncExternalStore } from "react";
@@ -7,7 +8,8 @@ import { useMachine } from "../../gen/app__workflows__automations.react.ts";
 import type { Machine } from "../../gen/app__workflows__automations.effect.vibe";
 import type { Preset, When } from "../../gen/app__workflows__schedule.ts";
 import type { Resident, Shown } from "../runtime/ui.tsx";
-import { AutomationWords, type TaskFailureReason, editAutomation, promptEditEvent, reviewAutomation, reviewPromptPower, rowOffers } from "./automations.vibe";
+import { canPresentScheduledMessagesReview } from "../platform/device.vibe";
+import { AutomationWords, type TaskFailureReason, editAutomation, messagesReviewOrigin, promptEditEvent, reviewAutomation, reviewPromptPower, rowOffers } from "./automations.vibe";
 import type { Prompt } from "./api.vibe";
 import type { WorkflowRow } from "./list.vibe";
 
@@ -41,6 +43,14 @@ const failureText: Readonly<Record<TaskFailureReason, string>> = {
   InvalidSummary: "Invalid summary",
   DispatchFailed: "Run failed",
 };
+const messagesReviewWords = {
+  NoMessagesReply: undefined,
+  MessagesAllowed: "Phone Messages access approved.",
+  MessagesRevoked: "Phone Messages access removed.",
+  MessagesStale: "This Phone Messages review is out of date. Reopen the recap to try again.",
+  MessagesUnavailable: "Couldn’t check Phone Messages access. Try again in Alpha on your phone.",
+  MessagesDismissed: undefined,
+} as const;
 
 function EditFields({ initial, canReview, onReview }: { initial: { title: string; text: string }; canReview: boolean; onReview: (title: string, instructions: string) => void }) {
   const [title, setTitle] = useState(initial.title);
@@ -122,6 +132,11 @@ export function Automation({ runtime, row, owner }: AutomationProps) {
     ? snapshot.observed.prompt
     : undefined;
   const canEdit = observed !== undefined && model.can(promptEditEvent(observed));
+  const allowMessages = { type: "presentMessagesReview", decision: "AllowMessages" } as const;
+  const revokeMessages = { type: "presentMessagesReview", decision: "RevokeMessages" } as const;
+  const recap = messagesReviewOrigin(observed) !== undefined;
+  const nativeReview = canPresentScheduledMessagesReview();
+  const offerMessages = recap && nativeReview && model.can(allowMessages);
   const time = `${String(state.when.hour).padStart(2, "0")}:${String(state.when.minute).padStart(2, "0")}`;
   const schedule = draft.source.kind === "Existing" && !state.timingEditable
     ? savedSchedule(draft.source.prompt) : editedSchedule(state.when, time, draft.zone);
@@ -155,14 +170,21 @@ export function Automation({ runtime, row, owner }: AutomationProps) {
             {canReopen && (
               <Button variant="secondary" onClick={() => send(reopen)}>Reopen</Button>
             )}
-            {(offered.length > 0 || canEdit) && <WorkflowActions label="More automation actions">
+            {(offered.length > 0 || canEdit || offerMessages) && <WorkflowActions label="More automation actions">
               {canEdit && <WorkflowAction onClick={editor}>{editLabels[row.kind]}</WorkflowAction>}
+              {offerMessages && <>
+                <WorkflowAction onClick={() => send(allowMessages)}>Review Phone Messages access</WorkflowAction>
+                <WorkflowAction onClick={() => send(revokeMessages)}>Remove Phone Messages access</WorkflowAction>
+              </>}
               {offered.map(([wanted]) => <WorkflowAction key={wanted} aria-label={wanted === "Snooze" ? "Snooze 10 minutes" : undefined}
                 onClick={() => send(eventFor(wanted))}>{menuLabel(row, wanted)}</WorkflowAction>)}
             </WorkflowActions>}
           </div>
         );
       })()}
+      {recap && !nativeReview && <p className="text-sm text-muted-foreground">Review Phone Messages access in Alpha on your phone.</p>}
+      {state.messagesReview.status === "Loading" && <Spinner size="sm" label="Reviewing Phone Messages access" />}
+      {messagesReviewWords[state.messagesReply] !== undefined && <p role="status">{messagesReviewWords[state.messagesReply]}</p>}
       {editing && <>
         {state.timingEditable ? <fieldset className="flex flex-col gap-2">
           <legend className="mb-2 text-sm">When</legend>

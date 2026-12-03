@@ -5,6 +5,8 @@ import ai.alphacompute.alphaphone.ipc.AlphaPreferencesProvider;
 import ai.alphacompute.alphaphone.overlay.AlphaControlRuntimeBridge;
 import ai.alphacompute.alphaphone.runtime.RuntimeUpdatePause;
 import ai.alphacompute.ipc.AlphaIpcContract;
+import ai.alphacompute.ipc.AlphaScheduledMessagesReader;
+import ai.alphacompute.ipc.ScheduledMessagesWire;
 import ai.alphacompute.localllm.AlphaLocalInferenceHost;
 import ai.alphacompute.localllm.AlphaLocalLlmCatalog;
 import ai.alphacompute.localllm.AlphaLocalModelManager;
@@ -14,6 +16,7 @@ import ai.eliza.os.agent.AgentCredentials;
 import ai.eliza.os.agent.AgentService;
 import ai.eliza.os.agent.ChannelPolicy.CallerKind;
 import ai.eliza.os.agent.ChannelPolicy.Outcome;
+import ai.eliza.os.agent.ScheduledMessagesTransport;
 import ai.eliza.os.agent.inference.InferenceHost;
 import ai.eliza.plugins.signin.CredentialReader;
 import ai.eliza.plugins.signin.DeviceCustody;
@@ -24,9 +27,11 @@ import android.app.NotificationChannel;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.os.CancellationSignal;
 import java.io.File;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Objects;
@@ -60,6 +65,24 @@ public final class AlphaAgentService extends AgentService {
   private static AutoCloseable pendingStartModeSync;
 
   private record SpeechHost(String name, InferenceHost host) {}
+
+  @Override protected ScheduledMessagesTransport.Reader scheduledMessagesReader() {
+    Context app = getApplicationContext();
+    return (window, current, cancelled) -> {
+      var cancellation = new CancellationSignal();
+      cancelled.whenComplete((ignored, failure) -> cancellation.cancel());
+      return AlphaScheduledMessagesReader.read(app, new ScheduledMessagesWire.Window(window.startAt(), window.endAt()),
+          current, cancellation).thenApply(result -> {
+        if (!(result instanceof ScheduledMessagesWire.Read read)) return ScheduledMessagesTransport.Unavailable.INSTANCE;
+        var texts = new ArrayList<ScheduledMessagesTransport.Text>(read.texts().size());
+        for (var text : read.texts()) {
+          texts.add(new ScheduledMessagesTransport.Text(ScheduledMessagesTransport.Kind.valueOf(text.kind()),
+              ScheduledMessagesTransport.Direction.valueOf(text.direction()), text.date(), text.body()));
+        }
+        return new ScheduledMessagesTransport.Read(texts, read.partial());
+      });
+    };
+  }
 
   private AgentCredentials.Account launchAccount() {
     try {
