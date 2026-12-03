@@ -94,9 +94,9 @@ pure def focusRow(a: Automations, row: int): Automations = {
 
 ### The list is read for the owner signed in, once at a time, and only its newest answer is taken
 
-If a change answers during a read, the panel waits for that read to finish,
-sets its old answer aside, and asks once more. The read belongs to the
-current owner and focused row.
+If a change answers or loses its answer during a read, the panel waits for
+that read to finish, sets its old answer aside, and asks once more. The
+read belongs to the current owner and focused row.
 
 ```quint
 pure def canReadAutomations(a: Automations): bool = a.list.status != R::Loading and a.owner >= 1
@@ -145,7 +145,8 @@ pure def automationsRead(a: Automations, ticket: int, ok: bool, complete: bool, 
 ```quint
 pure def stepOnlyACompleteListSettles(before: Automations, via: str, after: Automations): bool =
   (via == "automationsRead" and Q::kept(before.change) and not(Q::kept(after.change)))
-    implies (after.complete and not(before.change.live) and before.changing != Fire and before.changing != Create and before.changing != Edit)
+    implies (after.complete and not(before.refreshOwed) and not(before.change.live)
+      and before.changing != Fire and before.changing != Create and before.changing != Edit)
 ```
 
 ### The list can be empty, failed, read only in part, and rows can have issues
@@ -293,7 +294,8 @@ for recovery.
 ```quint
 pure def canChangeUnanswered(a: Automations, id: int): bool = Q::canAnswer(a.change, id)
 
-pure def changeUnanswered(a: Automations, id: int): Automations = { ...a, change: Q::lose(a.change) }
+pure def changeUnanswered(a: Automations, id: int): Automations =
+  { ...a, change: Q::lose(a.change), refreshOwed: a.list.status == R::Loading }
 
 pure def canCheckChange(a: Automations): bool = Q::canCheck(a.change)
 
