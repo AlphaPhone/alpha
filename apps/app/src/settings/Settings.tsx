@@ -301,7 +301,9 @@ function Top({ runtime, alpha, common }: PageProps) {
   return (
     <SettingsTopPage {...common} leading={<AppBack alpha={alpha} firstPage />} onPhone={phone}
       developer={development} accountDetail={<AccountStatus alpha={alpha} />} micMayBeOn={listener?.mayBeOn}
-      onHandOver={(neighbour) => neighbour === "listener" ? common.onAndroid({ target: "android-home" }) : common.onHandOver(neighbour)} />
+      onHandOver={(neighbour) => neighbour === "listener" ? common.onAndroid({ target: "android-home" }) : common.onHandOver(neighbour)}>
+      {alpha.slot("settings/os-extensions")}
+    </SettingsTopPage>
   );
 }
 

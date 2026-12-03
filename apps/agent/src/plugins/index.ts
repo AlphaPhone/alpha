@@ -6,6 +6,12 @@ import { AlphaControlCoordinator, controlActions, controlProvider, controlRoutes
 import { type CloudAccount, importLegacyStoreForRuntime, type LegacyStoreOpener, parseEarlierOwner } from "./legacy-import.ts";
 import { AlphaLocalLlmController, localLlmRoutes, registerLocalLlmModels } from "./local-llm.ts";
 import { AlphaMemoryGraphCoordinator, memoryGraphActions, memoryGraphProvider, memoryGraphRoutes } from "./memory-graph.ts";
+import {
+  AlphaNotificationSummaryCoordinator,
+  notificationsDigestAction,
+  notificationsDigestProvider,
+  notificationSummaryRoutes,
+} from "./notifications-summary.ts";
 import { remindersAction, remindersProvider, remindersRoutes } from "./reminders.ts";
 import { AlphaAppsStore } from "./store.ts";
 import type { AgentRuntimeLike } from "./types.ts";
@@ -22,6 +28,7 @@ export function createAlphaAppsPlugin(options: {
   readonly control?: AlphaControlCoordinator;
   readonly localLlm?: AlphaLocalLlmController;
   readonly memoryGraph?: AlphaMemoryGraphCoordinator;
+  readonly notifications?: AlphaNotificationSummaryCoordinator;
   readonly launchBackend?: string;
   readonly environment?: Readonly<Record<string, string>>;
   readonly controlWaitTimeoutMs?: number;
@@ -38,6 +45,7 @@ export function createAlphaAppsPlugin(options: {
   readonly control: AlphaControlCoordinator;
   readonly localLlm: AlphaLocalLlmController;
   readonly memoryGraph: AlphaMemoryGraphCoordinator;
+  readonly notifications: AlphaNotificationSummaryCoordinator;
 } {
   const store = options.store ?? new AlphaAppsStore({ stateDirectory: options.stateDirectory });
   const control = options.control ?? new AlphaControlCoordinator();
@@ -47,10 +55,14 @@ export function createAlphaAppsPlugin(options: {
     launchBackend: options.launchBackend,
     environment: options.environment,
   });
+  const notifications = options.notifications ?? new AlphaNotificationSummaryCoordinator({
+    stateDirectory: options.stateDirectory,
+    localLlm,
+  });
   const timeZone = options.timeZone ?? "UTC";
   const plugin: AgentPlugin = {
     name: alphaAppsPluginName,
-    description: "Alpha first-party Clock, Reminders, Local LLM, Memory Graph, Safari Co-Pilot, and bounded Device Control actions, providers, and HTTP routes.",
+    description: "Alpha first-party Clock, Reminders, Local LLM, Memory Graph, Notification Intelligence, Safari Co-Pilot, and bounded Device Control actions, providers, and HTTP routes.",
     init: async (_config, runtime) => {
       registerLocalLlmModels(runtime, localLlm);
       const contexts = (runtime as { contexts?: { tryRegister?: (ctx: unknown) => void } } | undefined)?.contexts;
@@ -79,12 +91,14 @@ export function createAlphaAppsPlugin(options: {
       remindersAction(store, timeZone),
       ...controlActions(control, () => Date.now(), options.controlWaitTimeoutMs),
       ...memoryGraphActions(memoryGraph),
+      notificationsDigestAction(notifications),
     ],
     providers: [
       clockProvider(store, timeZone),
       remindersProvider(store, timeZone),
       controlProvider(control),
       memoryGraphProvider(memoryGraph),
+      notificationsDigestProvider(notifications),
     ],
     routes: [
       ...clockRoutes(store, timeZone),
@@ -92,9 +106,10 @@ export function createAlphaAppsPlugin(options: {
       ...controlRoutes(control),
       ...localLlmRoutes(localLlm),
       ...memoryGraphRoutes(memoryGraph),
+      ...notificationSummaryRoutes(notifications),
     ],
   };
-  return { plugin, store, control, localLlm, memoryGraph };
+  return { plugin, store, control, localLlm, memoryGraph, notifications };
 }
 
 /**
@@ -142,6 +157,7 @@ export {
   SAFARI_COPILOT_ACTION_NAME,
   isSensitiveSafariDomain,
 } from "./memory-graph.ts";
+export { AlphaNotificationSummaryCoordinator } from "./notifications-summary.ts";
 /** @public main.vibe imports it by name in the generated host entry. */
 export { makeNativeNotesCleanup } from "./notes-cleanup.vibe";
 

@@ -301,7 +301,7 @@ Safari.
 ```quint
 pure val productPluginName: str = "alpha-apps"
 pure val coreActions: List[str] = List("REPLY", "IGNORE", "NONE")
-pure val alphaAppActions: List[str] = List("CLOCK_ALARM", "CLOCK_TIMER", "CLOCK_STOPWATCH", "CLOCK_WORLD", "REMINDERS_MANAGE", "DEVICE_CONTROL", "MEMORY_GRAPH", "SAFARI_COPILOT")
+pure val alphaAppActions: List[str] = List("CLOCK_ALARM", "CLOCK_TIMER", "CLOCK_STOPWATCH", "CLOCK_WORLD", "REMINDERS_MANAGE", "DEVICE_CONTROL", "NOTIFICATIONS_DIGEST", "MEMORY_GRAPH", "SAFARI_COPILOT")
 pure def concatNames(a: List[str], b: List[str]): List[str] = a.concat(b)
 pure val allowedActions: List[str] = concatNames(coreActions, List(
   "OWNER_REMINDERS", "OWNER_GOALS", "TODO", "OWNER_ROUTINES", "BRIEF",
@@ -313,7 +313,7 @@ pure val allowedActions: List[str] = concatNames(coreActions, List(
   "BROWSER", "BROWSER_BACK", "BROWSER_FORWARD", "BROWSER_RELOAD", "BROWSER_OPEN",
   "NOTES_LIST", "NOTES_GET", "NOTES_CREATE", "NOTES_UPDATE", "NOTES_DELETE", "NOTES_RESTORE", "NOTES_MOVE",
   "PROPOSE_DEVICE_ACTION", "VIEWS",
-  "CLOCK_ALARM", "CLOCK_TIMER", "CLOCK_STOPWATCH", "CLOCK_WORLD", "REMINDERS_MANAGE", "DEVICE_CONTROL",
+  "CLOCK_ALARM", "CLOCK_TIMER", "CLOCK_STOPWATCH", "CLOCK_WORLD", "REMINDERS_MANAGE", "DEVICE_CONTROL", "NOTIFICATIONS_DIGEST",
   "WALLET",
   "SLACK_LIST_CONVERSATIONS", "SLACK_READ_MESSAGES", "SLACK_SEARCH_MESSAGES", "SLACK_SEND_MESSAGE",
   "TELEGRAM_LIST_CHATS", "TELEGRAM_READ_MESSAGES", "TELEGRAM_SEARCH_MESSAGES", "TELEGRAM_SEND_MESSAGE", "TELEGRAM_MESSAGES_TODAY"
@@ -835,6 +835,12 @@ pure val pageRoutesTasksWallet: List[Route] = List(
   { method: Post, path: "/api/alpha/memory/records", stream: false },
   { method: Post, path: "/api/alpha/memory/safari-action", stream: false },
 )
+pure val pageRoutesNotifications: List[Route] = List(
+  { method: Post, path: "/api/alpha/notifications/summarize", stream: false },
+  { method: Get, path: "/api/alpha/notifications/policy", stream: false },
+  { method: Post, path: "/api/alpha/notifications/policy", stream: false },
+  { method: Get, path: "/api/alpha/notifications/status", stream: false },
+)
 pure val controlLeasePath = "/api/alpha/control/lease"
 pure val controlStopPath = "/api/alpha/control/stop"
 pure val controlLeaseLimit = 4096
@@ -847,6 +853,10 @@ pure val memoryRecordsPath = "/api/alpha/memory/records"
 pure val memoryRecordsLimit = 65536
 pure val memorySafariActionPath = "/api/alpha/memory/safari-action"
 pure val memorySafariActionLimit = 4096
+pure val notificationsSummarizePath = "/api/alpha/notifications/summarize"
+pure val notificationsSummarizeLimit = 32768
+pure val notificationsPolicyPath = "/api/alpha/notifications/policy"
+pure val notificationsPolicyLimit = 8192
 pure val pageRoutesMessaging: List[Route] = List(
   { method: Get, path: "/api/slack/accounts", stream: false },
   { method: Post, path: "/api/slack/oauth/start", stream: false },
@@ -917,7 +927,7 @@ pure val telegramPageBodyLimits: List[RequestBodyLimit] = List(
   { path: "/api/telegram/account/proposals/decline", bytes: 256 }
 )
 pure def concatRoutes(a: List[Route], b: List[Route]): List[Route] = a.concat(b)
-pure val pageRoutes: List[Route] = concatRoutes(concatRoutes(concatRoutes(pageRoutesCore, pageRoutesApps), concatRoutes(pageRoutesWorkflows, pageRoutesTasksWallet)), concatRoutes(pageRoutesMessaging, pageRoutesTelegram))
+pure val pageRoutes: List[Route] = concatRoutes(concatRoutes(concatRoutes(pageRoutesCore, pageRoutesApps), concatRoutes(pageRoutesWorkflows, pageRoutesTasksWallet)), concatRoutes(concatRoutes(pageRoutesMessaging, pageRoutesTelegram), pageRoutesNotifications))
 pure def admitted(listed: List[Route], r: Route): bool = listed.includes(r)
 pure def routeListAdmitted(listed: List[Route]): bool =
   listed.length() == pageRoutes.length() and listed.every(r => pageRoutes.includes(r)) and pageRoutes.every(r => listed.includes(r))

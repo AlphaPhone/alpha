@@ -1377,6 +1377,7 @@ function privilegedPermissionsForSuiteApp(entry: SuiteAppEntry): readonly string
         ...alphaPrivileged,
         "android.permission.WRITE_SECURE_SETTINGS",
         "android.permission.SCHEDULE_EXACT_ALARM",
+        "android.permission.CHANGE_OVERLAY_PACKAGES",
       ]),
     ];
   }
@@ -1641,11 +1642,18 @@ function writeSuiteOverlayConfig(
   const mutableThemePackages = modules.themes.enabled
     ? (modules.themes.overlayPackages ?? []).filter((pkg) => !uniqueImmutable.includes(pkg))
     : [];
+  const hasNavModeOverlays = modules.themes.enabled && existsSync(join(root, "aosp/branding/nav-mode/nav-mode.mk"));
   const xml = [
     '<?xml version="1.0" encoding="utf-8"?>',
     "<config>",
     ...uniqueImmutable.map((pkg) => `    <overlay package="${pkg}" mutable="false" enabled="true" />`),
     ...mutableThemePackages.map((pkg) => `    <overlay package="${pkg}" mutable="true" enabled="false" />`),
+    ...(hasNavModeOverlays
+      ? [
+        '    <overlay package="ai.alphacompute.alpha.navmode.stockrecents" mutable="true" enabled="true" />',
+        '    <overlay package="ai.alphacompute.alpha.navmode.focusedhomeback" mutable="true" enabled="false" />',
+      ]
+      : []),
     '    <overlay package="com.android.internal.systemui.navbar.gestural" mutable="true" enabled="true" />',
     '    <overlay package="com.android.internal.systemui.navbar.threebutton" mutable="true" enabled="false" />',
     "</config>",
@@ -1720,6 +1728,9 @@ function renderSuiteMakefile(
     } else {
       const themeModules = parseBlueprintModuleNames(join(root, SUITE_THEMES_DIR), "runtime_resource_overlay");
       if (themeModules.length > 0) lines.push(`PRODUCT_PACKAGES += ${themeModules.join(" ")}`);
+    }
+    if (existsSync(join(root, "aosp/branding/nav-mode/nav-mode.mk"))) {
+      lines.push("$(call inherit-product, $(alpha_suite_dir)/branding/nav-mode/nav-mode.mk)");
     }
   }
   return `${lines.join("\n")}\n`;

@@ -72,6 +72,7 @@ export const allMounts: readonly Mount[] = [
   at("view:Wallet", () => import("./wallet/index.tsx")),
   at("settings/voice", () => import("./assistant/settingsVoice.tsx")),
   at("settings/notification-collection", () => import("./notices/SettingsCollection.tsx")),
+  at("settings/os-extensions", () => import("./settings/OsExtensionsSlot.tsx")),
   at("assistant/calendar", () => import("./calendar/sheet.tsx")),
   at("overlay", () => import("./calendar/availability.tsx")),
 ];

@@ -157,6 +157,16 @@ lemma TasksWalletNotNative(route: Route)
   if i < 10 { TasksWalletNotNativeA(i); } else if i < 20 { TasksWalletNotNativeB(i); } else if i < 30 { TasksWalletNotNativeC(i); } else { TasksWalletNotNativeD(i); }
 }
 
+lemma NotificationsNotNative(route: Route)
+  requires route in pageRoutesNotifications
+  ensures route !in nativeSpeechRoutes
+  ensures route !in nativeControlRoutes
+{
+  assert |pageRoutesNotifications| == 4;
+  var i :| 0 <= i < 4 && pageRoutesNotifications[i] == route;
+  if i == 0 { NotNativeSpeechOrControl(pageRoutesNotifications[0]); } else if i == 1 { NotNativeSpeechOrControl(pageRoutesNotifications[1]); } else if i == 2 { NotNativeSpeechOrControl(pageRoutesNotifications[2]); } else { NotNativeSpeechOrControl(pageRoutesNotifications[3]); }
+}
+
 lemma MessagingNotNativeA(i: int)
   requires 0 <= i < 12
   ensures pageRoutesMessaging[i] !in nativeSpeechRoutes
@@ -227,7 +237,8 @@ lemma PageRouteNotNative(route: Route)
   else if route in pageRoutesWorkflows { WorkflowsNotNative(route); }
   else if route in pageRoutesTasksWallet { TasksWalletNotNative(route); }
   else if route in pageRoutesMessaging { MessagingNotNative(route); }
-  else { TelegramNotNative(route); }
+  else if route in pageRoutesTelegram { TelegramNotNative(route); }
+  else { NotificationsNotNative(route); }
 }
 
 lemma lawSpeechRoutesAreAbsentFromThePage_ensures(route: Route)
@@ -268,5 +279,6 @@ lemma lawBrowserNotesCleanupIsOnThePage_ensures(method_: Method)
     NotOtherCleanup(pageRoutesTasksWallet, method_);
     NotOtherCleanup(pageRoutesMessaging, method_);
     NotOtherCleanup(pageRoutesTelegram, method_);
+    NotOtherCleanup(pageRoutesNotifications, method_);
   }
 }

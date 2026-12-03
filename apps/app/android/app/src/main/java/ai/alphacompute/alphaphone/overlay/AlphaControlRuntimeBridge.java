@@ -3,6 +3,8 @@ package ai.alphacompute.alphaphone.overlay;
 import ai.alphacompute.alphaphone.AlphaAgentService;
 import ai.alphacompute.control.AlphaAccessibilityService;
 import ai.alphacompute.control.AlphaUiControlExecutor;
+import ai.alphacompute.notifications.AlphaNotificationSummaryBridgeService;
+import ai.alphacompute.notifications.NotificationSummaryClient;
 import ai.eliza.os.agent.AgentChannel;
 import ai.eliza.os.agent.AgentService;
 import android.content.Context;
@@ -29,6 +31,9 @@ public final class AlphaControlRuntimeBridge {
             if (executor != null) return;
             AlphaUiControlExecutor created = new AlphaUiControlExecutor(appContext, AlphaControlRuntimeBridge::dispatchNativeRequest);
             executor = created;
+            AlphaNotificationSummaryBridgeService.configureClient(
+                new NotificationSummaryClient(AlphaControlRuntimeBridge::dispatchNotificationRequest)
+            );
             readyObserver = AlphaAgentService.onReady(() -> startIfAttached(created));
             statusObserver = AlphaAgentService.observe(() -> {
                 String state = AlphaAgentService.status(appContext).optString("state", "");
@@ -56,6 +61,7 @@ public final class AlphaControlRuntimeBridge {
             executor = null;
             statusObserver = null;
             readyObserver = null;
+            AlphaNotificationSummaryBridgeService.configureClient(null);
         }
         closeQuietly(ready);
         closeQuietly(status);
@@ -89,6 +95,21 @@ public final class AlphaControlRuntimeBridge {
                     return new AlphaUiControlExecutor.TransportResponse(503, new byte[0]);
                 }
                 return new AlphaUiControlExecutor.TransportResponse(response.status(), response.body());
+            });
+    }
+
+    private static CompletableFuture<NotificationSummaryClient.TransportResponse> dispatchNotificationRequest(
+        String method,
+        String path,
+        byte[] body,
+        long timeoutMs
+    ) {
+        return AgentService.request(method, path, body)
+            .handle((AgentChannel.Response response, Throwable error) -> {
+                if (error != null || response == null) {
+                    return new NotificationSummaryClient.TransportResponse(503, new byte[0]);
+                }
+                return new NotificationSummaryClient.TransportResponse(response.status(), response.body());
             });
     }
 

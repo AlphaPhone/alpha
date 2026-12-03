@@ -1,5 +1,6 @@
 @import "@repo/design-system/fonts.css";
 @import "@repo/design-system/theme.css";
+@import "@repo/design-system/themes.css";
 @import "@repo/ui/styles.css";
 
 @custom-variant landscape (&:where([data-alpha-landscape], [data-alpha-landscape] *));

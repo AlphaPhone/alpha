@@ -181,6 +181,41 @@ describe("Alpha NEXT modular AOSP suite validation and staging", () => {
     expect(modules.coreLauncher?.revision).toBe("94b4c163b7dfe5ce3607f7bb8456f9573f7de57d");
   });
 
+  it("validates and stages the live merged --full-alpha-next suite with v2 control-bridge, NAS, 24 theme RROs, nav-mode overlays, and CHANGE_OVERLAY_PACKAGES", async () => {
+    const res = await runAosp("suite", "validate", "--full-alpha-next");
+    expect(res.ok).toBe(true);
+    const modules = res.ok ? (res.value.modules as Record<string, Record<string, unknown>>) : {};
+    expect(modules.controlBridge?.protocolVersion).toBe(2);
+    expect(modules.controlBridge?.v2Ready).toBe(true);
+    expect(modules.notificationAssistant?.present).toBe(true);
+    expect(modules.themes?.present).toBe(true);
+    expect(modules.themes?.overlayPackages).toHaveLength(24);
+    expect(modules.themes?.themePacks).toEqual(["ink-dark", "crisp-light", "tokyo-night", "gruvbox", "catppuccin", "everforest"]);
+
+    const validated = validateSuiteState({ selection: suiteModuleSelection(new Set(["full-alpha-next"])) });
+    const apksDir = makeTempDir("alpha-live-pixel-apks-");
+    for (const appEntry of validated.registry.apps) {
+      buildArm64FixtureApk(apksDir, `${appEntry.id}.apk`, appEntry.id === "core");
+    }
+    const output = join(makeTempDir("alpha-live-pixel-stage-"), "vendor-alphaphone");
+    const staged = stageSuiteDirectory({
+      target: "Pixel10a",
+      output,
+      apksDir,
+      selection: suiteModuleSelection(new Set(["full-alpha-next"])),
+    });
+    const suiteMk = readFileSync(staged.makefile, "utf8");
+    const overlayConfig = readFileSync(join(output, "overlay-config/config.xml"), "utf8");
+    const privapp = readFileSync(join(output, "permissions/privapp-permissions-alpha-suite.xml"), "utf8");
+    expect(suiteMk).toContain("$(call inherit-product, $(alpha_suite_dir)/branding/nav-mode/nav-mode.mk)");
+    expect(overlayConfig).toContain('package="ai.alphacompute.alpha.navmode.stockrecents" mutable="true" enabled="true"');
+    expect(overlayConfig).toContain('package="ai.alphacompute.alpha.navmode.focusedhomeback" mutable="true" enabled="false"');
+    expect(overlayConfig).toContain('package="ai.alphacompute.alpha.theme.tokyonight.systemui" mutable="true" enabled="false"');
+    expect(privapp).toContain("android.permission.CHANGE_OVERLAY_PACKAGES");
+    expect(privapp).not.toContain("com.google.android");
+    expect(privapp).not.toContain("com.android.vending");
+  });
+
   it("validates a complete --full-alpha-next suite fixture and stages Pixel 10a product makefiles, arm64 JNI, NAS, and mutable theme overlays", () => {
     const root = copyFullAlphaNextFixtureRoot();
     const selection = suiteModuleSelection(new Set(["full-alpha-next"]), root);
