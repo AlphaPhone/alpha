@@ -9,7 +9,7 @@
             android:name="ai.alphacompute.notifications.AlphaNotificationSummaryBridgeService"
             android:directBootAware="false"
             android:exported="true"
-            android:permission="ai.alphacompute.permission.AGENT_IPC">
+            android:permission="android.permission.STATUS_BAR_SERVICE">
             <intent-filter>
                 <action android:name="ai.alphacompute.notifications.ACTION_NOTIFICATION_SUMMARY_BRIDGE" />
             </intent-filter>

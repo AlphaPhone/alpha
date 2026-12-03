@@ -100,8 +100,8 @@ class NotificationAssistantPlanTest(unittest.TestCase):
         perms = {node.attrib[ANDROID_NS + 'name'] for node in manifest.findall('uses-permission')}
         self.assertEqual(perms, {
             'android.permission.STATUS_BAR_SERVICE',
-            'ai.alphacompute.permission.AGENT_IPC',
         })
+        self.assertNotIn('ai.alphacompute.permission.AGENT_IPC', perms)
         self.assertNotIn('android.permission.INTERNET', perms)
         self.assertNotIn('android.permission.INJECT_EVENTS', perms)
         self.assertNotIn('android.permission.WRITE_SECURE_SETTINGS', perms)

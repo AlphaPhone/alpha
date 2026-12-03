@@ -207,6 +207,11 @@ describe("Notification intelligence: hybrid smart router, RAM guardrail, fallbac
         expect(localDecision.redacted).toBe(false);
         expect(localDecision.summary).toBe("Local Gemma summary: Sam bringing coffee");
         expect(cloudCalls).toBe(0);
+        expect((await coordinator.status()).localReady).toBe(true);
+
+        localLlm.setMode("cloud");
+        expect((await coordinator.status()).localReady).toBe(false);
+        localLlm.setMode("local");
 
         freeRam = MIN_LOCAL_NOTIFICATION_RAM_MB - 256;
         const cloudDecision = await coordinator.summarize({

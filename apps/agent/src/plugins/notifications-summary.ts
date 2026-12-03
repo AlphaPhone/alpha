@@ -464,7 +464,9 @@ export class AlphaNotificationSummaryCoordinator {
     const llmMode: LocalAiMode = llmStatus?.llmMode ?? this.localLlm?.mode() ?? "cloud";
     const localInstalled = this.localRunner !== undefined
       || (this.localLlm !== undefined && this.localLlm.hasLocalTransport() && (llmStatus?.engineReady === true || llmStatus?.activeStatus === "ready"));
-    const localReady = localInstalled && freeRam >= MIN_LOCAL_NOTIFICATION_RAM_MB;
+    const localReady = localInstalled
+      && freeRam >= MIN_LOCAL_NOTIFICATION_RAM_MB
+      && (this.localRunner !== undefined || llmMode === "local");
     const cloudAvailable = this.hasCloudRunner();
     return {
       policy: this.getPolicy(),
