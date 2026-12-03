@@ -79,8 +79,11 @@ describe("Stage Alpha into an image (spec/app/image/index.md, \"Story: Stage Alp
     expect([checked.reference.sha256, checked.state.lock.digest, checked.state.verdict, checked.problems]).toEqual([review.catalogSha256, inventorySha256, "Match", []]);
     expect(() => pixelSourceRequest(inputs, { ...review, inventorySha256: review.catalogSha256 })).toThrow("inventory");
     expect(() => pixelSourceRequest(inputs, { ...review, catalog: inventory })).toThrow("catalog");
-    expect([pixelReviewedOverrides(review), pixelReviewedOverrides().map((entry) => entry.path)]).toEqual([[], expect.arrayContaining(["frameworks/base/tools/aapt2/Android.bp"])]);
-    expect(() => pixelReviewedOverrides({ ...review, inventorySha256: review.catalogSha256 })).toThrow("inventory");
+    const patched = put(sourceRoot, "patched/file.txt", "reviewed postimage");
+    const patch = { name: "fixture", manifestFile: write(directory, "patch.json", { project: "patched", files: [{ path: "file.txt", afterSha256: patched.sha256 }] }), manifestSha256: "", patchFile: "" };
+    expect([pixelReviewedOverrides({ sourceRoot, patches: [patch] }, review), pixelReviewedOverrides({ sourceRoot }).map((entry) => entry.path)])
+      .toEqual([[patched], expect.arrayContaining(["frameworks/base/tools/aapt2/Android.bp"])]);
+    expect(() => pixelReviewedOverrides({ sourceRoot }, { ...review, inventorySha256: review.catalogSha256 })).toThrow("inventory");
     put(sourceRoot, board, 'name: "RELEASE_BOARD_API_LEVEL"\nvalue: { string_value: "202504" }\n');
     put(sourceRoot, vendor, "<manifest><sepolicy><version>202504</version></sepolicy></manifest>");
     expect((await Effect.runPromise(verifyDeviceSource(request))).problems).toEqual(expect.arrayContaining(["BoardApiDiffers", "VintfApiDiffers"]));

@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { readFileSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { boardConfigurationPath, vendorManifestPath, type verifyDeviceSource } from "@elizaos/os";
@@ -14,6 +14,9 @@ const selectedInventory = Schema.decodeUnknownSync(Schema.Struct({
 }));
 const inventoryOverrides = Schema.decodeUnknownSync(Schema.Struct({
   overrides: Schema.Array(Schema.Struct({ path: Schema.String, sizeBytes: Schema.Number, sha256: Schema.String })),
+}));
+const patchPostimages = Schema.decodeUnknownSync(Schema.Struct({
+  project: Schema.String, files: Schema.Array(Schema.Struct({ path: Schema.String, afterSha256: Schema.String })),
 }));
 const reviewed = {
   catalog: asset("aosp.lock.json"), catalogSha256: release.sourceLock.catalogSha256, inventorySha256: release.sourceLock.sha256,
@@ -58,7 +61,11 @@ export function pixelSourceRequest({ sourceRoot, factory, patches = pixelImagePa
     sourceRoot, factory, boardConfiguration, vendorManifest, patches };
 }
 
-/** The source overrides the pinned Pixel inventory reviews: the only changes the secure camera check admits in its modules. */
-export function pixelReviewedOverrides(review = reviewed) {
-  return inventoryOverrides(JSON.parse(reviewedInventory(review).toString("utf8"))).overrides;
+/** The changes the pinned Pixel inventory and the image's patches review: the only ones the secure camera check admits in its modules. */
+export function pixelReviewedOverrides({ sourceRoot, patches = [] }: Pick<SourceInputs, "sourceRoot" | "patches">, review = reviewed) {
+  const patched = patches.flatMap(({ manifestFile }) => {
+    const { project, files } = patchPostimages(JSON.parse(readFileSync(manifestFile, "utf8")));
+    return files.map(({ path, afterSha256 }) => ({ path: `${project}/${path}`, sizeBytes: statSync(join(sourceRoot, project, path)).size, sha256: afterSha256 }));
+  });
+  return [...inventoryOverrides(JSON.parse(reviewedInventory(review).toString("utf8"))).overrides, ...patched];
 }
