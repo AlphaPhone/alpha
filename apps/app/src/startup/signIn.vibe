@@ -371,8 +371,9 @@ function signInActions(flow: SignInFlow) {
   const verify = (typed: string) => flow.exclusive(effect {
     const attempt = flow.getAttempt()
     const code = signInCode(typed)
-    if (attempt === undefined || Option.isNone(code) || !(try flow.canAct)) return false
-    const asked = try flow.move({ type: "checkCode", code: code.value, now: try flow.nowMs, online: true })
+    const secret = Option.flatMap(code, Schema.decodeUnknownOption(SignIn.Schemas.SecretCode))
+    if (attempt === undefined || Option.isNone(code) || Option.isNone(secret) || !(try flow.canAct)) return false
+    const asked = try flow.move({ type: "checkCode", code: secret.value, now: try flow.nowMs, online: true })
     if (Option.isNone(asked)) return false
     const state = asked.value.state
     const factor = state.step === "Second" ? state.factor === "Totp" ? "totp" as const : "sms" as const : undefined
