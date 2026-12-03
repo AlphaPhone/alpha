@@ -1490,7 +1490,7 @@ const bridgeEvents = hearing(
       }
       return match (event) {
         when { kind: "speechStart", let session }: { type: "speechHeard", session };
-        when { kind: "speechEnd", let session }: { type: "turnEnded", session };
+        when { kind: "speechEnd", let session, let text }: text === "" ? { type: "utteranceEmpty", session } : { type: "turnEnded", session };
         when { kind: "bargeIn", let session, let echo }: { type: "bargeIn", session, echo };
         when { kind: "recordingStopped", let ticket, let recorded }: recorded
           ? { type: "recordingStopped", ticket, showing: try dictationVisible(), now: untimed }

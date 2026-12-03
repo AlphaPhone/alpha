@@ -442,6 +442,7 @@ function makeNativeEvents(
           register("liveCaptureFrames", (data, live) => {
             if (Array.isArray(data.vad) && data.vad.some((edge) => asRecord(edge)?.type === "speech-start")) {
               live.nearAlpha = reference.near(nowMs())
+              if (!live.nearAlpha) return [{ kind: "speechStart", session: live.session }]
             }
             return []
           }),
@@ -452,14 +453,16 @@ function makeNativeEvents(
               retireNativePreview(live)
               return [{ kind: "ended", session, reason: failure, fault: "NotTheNetwork", waitMs: 0 }]
             }
-            const text = asString(asRecord(data.final)?.text).trim()
+            const final = asRecord(data.final)
+            if (final === undefined || typeof final.text !== "string") return []
+            const text = final.text.trim()
             // spec/app/voice/index.md, "The owner speaking over Alpha interrupts it and starts the next turn, but Alpha's own voice never does"
             const nearAlpha = live.heardOverAlpha || live.nearAlpha || reference.nearFinal(nowMs())
             live.heardOverAlpha = false
             live.nearAlpha = false
             if (text === "" || (nearAlpha && reference.echoes(text))) {
               live.preview?.clear()
-              return []
+              return [{ kind: "speechEnd", session, text: "" }]
             }
             retireNativePreview(live)
             return [{ kind: "speechStart", session }, { kind: "speechEnd", session, text }]

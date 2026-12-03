@@ -1294,21 +1294,29 @@ describe("Talk from Ask Alpha's composer (spec/app/voice/index.md, \"Story: Hold
     expect(world.voice.activeMicSession).toBeUndefined();
     expect(document.querySelector('section[aria-label="Voice conversation"]')).toBeNull();
 
-    await press("Talk");
-    await drawnUntil(alpha, area, Voice.Machine, (state) => state.phase === "Listening" && !state.network && state.mic === "On");
-    const capture = world.voice.activeMicSession;
-    expect(capture).toBeDefined();
-    await drawn(() => publish(world.platform, "voice", {
-      type: "agent_event", stream: "voice-transcript",
-      payload: { type: "voice-transcript", sessionId: capture, turnId: "test-turn", phase: "speech-start" },
-    }));
-    await drawnUntil(alpha, area, Voice.Machine, (state) => state.heard);
-    await press("Stop voice conversation");
-    await drawnUntil(alpha, area, Voice.Machine, (state) => state.ending && state.mic === "On");
+    async function stopWhileSpeaking() {
+      await talksAgain(world, alpha, area);
+      const capture = world.voice.activeMicSession;
+      expect(capture).toBeDefined();
+      await drawn(() => world.voice.emitLocal?.("liveCaptureFrames", {
+        captureId: capture, frames: [], vad: [{ type: "speech-start", timestampMs: Date.now() }], peak: 0.4,
+      }));
+      await drawnUntil(alpha, area, Voice.Machine, (state) => state.heard);
+      await press("Stop voice conversation");
+      await drawnUntil(alpha, area, Voice.Machine, (state) => state.ending && state.mic === "On");
+      return capture;
+    }
+
+    const emptyCapture = await stopWhileSpeaking();
+    await drawn(() => world.voice.emitLocal?.("liveCaptureTranscript", { captureId: emptyCapture, soFar: { text: "Interim words" } }));
     const listeningMic = button("Microphone listening until you finish speaking");
     expect([listeningMic?.disabled, listeningMic?.getAttribute("aria-pressed"), world.voice.activeMicSession, world.ask.said])
-      .toEqual([true, "false", capture, []]);
+      .toEqual([true, "false", emptyCapture, []]);
+    await drawn(() => speakUtterance(world, ""));
+    await drawnUntil(alpha, area, Voice.Machine, (state) => state.phase === "Idle");
+    expect([world.voice.activeMicSession, (await getVoice(area)).sent, world.ask.said]).toEqual([undefined, 0, []]);
 
+    const capture = await stopWhileSpeaking();
     const spoken = "What is on my calendar?";
     const closing = Promise.withResolvers<void>();
     world.voice.liveCaptureStopGate = () => closing.promise;
@@ -1984,9 +1992,13 @@ describe("Talk from Ask Alpha's composer (spec/app/voice/index.md, \"Story: Hold
     await drawn(() => world.voice.emitCloud?.({ type: "speech-start", sessionId }));
     await later(alpha, 300);
     await press("Stop voice conversation");
-    await drawnUntil(alpha, area, Voice.Machine, (s) => s.ending && s.mic === "Off");
+    await drawnUntil(alpha, area, Voice.Machine, (s) => s.ending && s.mic === "Closing");
+    expect([button("Microphone status unconfirmed")?.getAttribute("aria-pressed"), world.ask.said]).toEqual(["mixed", []]);
     await drawn(() => world.voice.emitCloud?.({ type: "speech-end", sessionId, text: asked }));
-    await expectAnsweredThenEnded(alpha, area, world, state, asked);
+    await later(alpha, CLOUD_TURN_GAP_MS);
+    await drawnUntil(alpha, area, Voice.Machine, (s) => s.phase === "Idle");
+    const ended = await state();
+    expect([ended.sent, ended.ending, ended.mic, world.ask.said]).toEqual([1, false, "Off", [asked]]);
   });
 
   // spec/app/voice/index.md, "Stop while the owner is speaking still sends what they said, Alpha answers it, and then Talk ends"

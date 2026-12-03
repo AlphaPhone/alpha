@@ -18,8 +18,9 @@ Alpha is raised; voice asks it to move and hears where it went.
 
 The conversation is idle, starting, listening, transcribing, thinking,
 speaking, stopping, or failed. A session counts conversations and a
-turn counts what was said in one; every answer from the voice service names
-them, and an answer to an earlier one is refused. The microphone is off,
+turn counts what was said in one. Capture events name the current session,
+and reply and playback events also name the turn. Events for an earlier
+session or turn are refused. The microphone is off,
 asked for, opening, on or closing. A conversation the owner stopped while
 speaking is ending: it answers what they said, then shuts down. Voice also tracks whether the speech
 pipeline has been prewarmed for the current foreground and account, whether
@@ -238,9 +239,8 @@ Nor does one start while a stop made while Alpha was hidden waits to be
 explained: after Alpha's hiding, or a call while it was hidden, ended a
 conversation, Talk starts again only once Alpha shows again or the phone
 reports the call while Alpha is in the foreground. Each start is a new
-session and a new turn. A conversation that starts over while muted listens with the microphone off until the owner unmutes. When
-the microphone was already asked for and is not allowed, the start fails at
-once as denied, without asking again. Holding
+session and a new turn, with the microphone unmuted. If the microphone was
+already asked for and is still denied, Talk ends without asking again. Holding
 the speech engine while talking keeps models warm across turns until the
 conversation stops or fails. Speaking to Alpha and hearing its reply are the
 owner's use of the phone, so the phone holds the screen on with the engine
@@ -397,10 +397,27 @@ stays out of drafts and history. It clears when the capture, owner, chat
 or screen context changes, the microphone is muted, or Talk leaves
 Listening.
 
+Android's native capture reports when speech starts, before the final
+words arrive. A completed utterance without words clears what was heard
+and leaves the number of sent turns unchanged. If the owner pressed
+Stop during that utterance, Talk ends quietly.
+
 ```quint
 pure def canSpeechHeard(v: Voice, session: int): bool = v.phase == Listening and v.mic == On and session == v.session
 
 pure def speechHeard(v: Voice, session: int): Voice = { ...v, heard: true }
+
+pure def canUtteranceEmpty(v: Voice, session: int): bool =
+  v.phase == Listening and v.heard and not(v.muted) and session == v.session
+    and (v.mic == On or (v.ending and v.network and (v.mic == Closing or v.mic == Off)))
+
+pure def utteranceEmpty(v: Voice, session: int): Change =
+  val cleared = { ...v, heard: false }
+  if (v.ending) shutDown(D::NoFailure, false, cleared) else { state: cleared, out: List() }
+
+pure def stepAnEmptyUtteranceSendsNothing(before: Voice, via: str, after: Voice, out: List[Effect]): bool =
+  via == "utteranceEmpty" implies (after.sent == before.sent and not(after.heard)
+    and out.every(e => match e { | Send(_) => false | _ => true }))
 ```
 
 ### When the owner finishes speaking, the microphone closes, and only then is the turn sent, once and automatically
@@ -422,7 +439,7 @@ pressing Stop, the owner can take those words back by pressing Mute. The
 relay drops the words it holds, and speech after Unmute starts a new turn.
 A gap that ends while the microphone is still closing ends the turn as
 it closes, and one that ends while it is still opening ends the
-turn as soon as it is open. The relay's capture ending within the gap
+turn as soon as it is open. An unexpected relay capture end within the gap
 sends nothing, as the Sunday demo build's voice session dropped an
 utterance whose capture ended (voice-assistant-session.ts:786-797).
 
@@ -513,7 +530,8 @@ back what may become one"), and a streamed reply that ends in what may
 become one is not said past it until the next words decide.
 
 Where the microphone's capture cancels Alpha's own voice, the first
-sentence opens the microphone again, so the owner speaking over Alpha
+sentence opens the microphone again if it is unmuted and Talk is not
+finishing after Stop. The owner speaking over Alpha then
 interrupts it, as the Sunday demo build kept the phone's microphone open
 through the reply (v119 apps/app/src/prototype/voice-adapter.ts:885-889).
 This holds on the phone's own recognizer and on the Cloud speech relay
@@ -628,8 +646,8 @@ decision is being confirmed. When that review settles or leaves this
 chat, the notice clears without stopping Talk. A turn that asked Files
 directly and ran its Files step says that step's result even beside the
 page's card it shows ([Files](../files/index.md)), as v119 never hushed a
-direct turn: the result is said in full, Talk then listens, and the notice
-still follows that card.
+direct turn. The result is said in full. Talk then listens and the notice
+still follows that card, or Talk ends if Stop made this the last turn.
 
 Nothing the owner says decides a review, and the owner's words are never
 matched against a phrase. The review stays shown with its Send and Decline
@@ -819,7 +837,8 @@ the send it waited for is never refused because of it, and it is then sent
 once, after that send, in the selected conversation. Only a send still in
 hand 30 s after the owner's turn ended gives the turn up, and then quietly,
 as a turn that ends unsent: nothing is said or shown, the turn is never
-sent later, and Alpha listens again. A turn that has taken the posting
+sent later. Alpha listens again, or Talk ends if Stop made this its final
+turn. A turn that has taken the posting
 place is no longer given up for the wait: making its conversation and
 asking for its reply go on as any turn's do.
 
