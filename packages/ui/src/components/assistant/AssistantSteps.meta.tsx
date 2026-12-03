@@ -11,7 +11,7 @@ export const meta: ComponentMeta<AssistantStepsProps> = {
   },
   play: {
     "Three parts": async ({ canvasElement }: { canvasElement: HTMLElement }) => {
-      await expect(within(canvasElement).getByRole("list", { name: "3 of 3 steps finished" })).toBeInTheDocument();
+      await expect(within(canvasElement).getByRole("list", { name: "2 of 3 steps finished" })).toBeInTheDocument();
       await expect(within(canvasElement).getByRole("img", { name: "Not done" })).toBeInTheDocument();
     },
   },

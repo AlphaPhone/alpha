@@ -356,9 +356,9 @@ export const LiveTranscript = memo(function LiveTranscript({ runtime, messageAct
     ...(seen.replyUntold.length === 0 ? {} : { children: <UntoldSteps untold={seen.replyUntold} /> }),
   } as const] : [], [onOpenLink, replyWords, seen.replyUntold]);
   // spec/app/assistant/reply.md, "Each step the agent takes shows in the order it started, running until the agent says it was done, proposed or not done"
-  const stepsShown = useMemo(() => seen.steps.length < 2 ? [] : [{
+  const stepsShown = useMemo(() => !writingNow || seen.steps.length < 2 ? [] : [{
     id: "steps", author: "alpha", text: "", children: <AssistantSteps steps={seen.steps} />,
-  } as const], [seen.steps]);
+  } as const], [seen.steps, writingNow]);
   const standing = useMemo(() => draftCard ? <DraftCard runtime={runtime} board={board} /> : undefined, [board, draftCard, runtime]);
   const returnToOriginal = useCallback(() => {
     const now = runtime.runSyncExit(Effect.flatMap(ComposerMachine, (machine) => machine.get()));

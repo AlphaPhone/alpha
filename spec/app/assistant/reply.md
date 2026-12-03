@@ -133,26 +133,26 @@ time one starts or ends, each with the app it uses and whether it is
 running, done, waiting for the owner's approval, or not done. The list
 shows under the label at the foot of the conversation once the turn has
 two steps, so the owner sees how far it has come ("2 of 3 done") and
-which step did not work; one step shows as its label alone, as before. A
-list from the turn under way only ever adds steps or ends them, so a list
-shorter than the one shown is an older one and is refused. The list stays
-under the reply once it is written, so the owner can still see what ran,
-and a new turn starts with none. The reply itself tells what each step
-found; the list says only what ran and how it ended.
+which step did not work; one step shows as its label alone, as before.
+Each list replaces the last: the stream tells a turn's lists in order, and
+one can be shorter when the agent takes back a step that was only advice to
+itself and tries again. A list of another turn is refused. The list shows
+while the reply is being written, and goes once it ends: the stored reply
+tells, part by part, what was done, what was found and what could not be
+done, and a new turn starts with none.
 
 ```quint
-pure def canShowSteps(r: Reply, turn: int, told: int): bool = live(r) and turn == r.turn and told >= r.steps and told >= 1
+pure def canShowSteps(r: Reply, turn: int, told: int): bool = live(r) and turn == r.turn and told >= 0
 
 pure def showSteps(r: Reply, turn: int, told: int): Reply = { ...r, status: if (r.status == Planning) Working else r.status, steps: told }
 
 pure val toldValues = Set(0, 1, 2, 5)
 
-pure def stepStepsNeverShrinkInATurn(before: Reply, via: str, after: Reply): bool =
-  after.turn == before.turn implies after.steps >= before.steps
-
 pure def lawANewTurnShowsNoSteps(r: Reply, turn: int): bool = canBegin(r, turn) implies begin(r, turn).steps == 0
 
-pure def lawAnOlderListIsRefused(r: Reply, told: int): bool = told < r.steps implies not(canShowSteps(r, r.turn, told))
+pure def lawAListOfAnotherTurnIsRefused(r: Reply, turn: int, told: int): bool = turn != r.turn implies not(canShowSteps(r, turn, told))
+
+pure def lawTheListShownIsTheLastTold(r: Reply, told: int): bool = canShowSteps(r, r.turn, told) implies showSteps(r, r.turn, told).steps == told
 
 pure def sometimesSeveralStepsShow(r: Reply): bool = r.status == Working and r.steps >= 2
 ```

@@ -1002,6 +1002,7 @@ function posted(ticket: number, told: boolean, context: Conversation.Context): S
     const outsideOrigin = mayAskFiles && !lookingAtFiles ? try review.filesOrigin() : undefined
     const voicemail = enrolled === undefined ? undefined : try review.voicemailTarget()
     try ignore(reply.send({ type: "begin", turn: ticket }))
+    board.change({ steps: [] })
     const transcript = staged?.transcript
     const attachedPage = sameBinding(board.snapshot().page?.binding, composer.binding) ? board.snapshot().page : undefined
     const effectiveTold = try ensureOptionalFieldsSupport(told, held.mail || held.transcript || attachedPage !== undefined)
@@ -1047,7 +1048,7 @@ function posted(ticket: number, told: boolean, context: Conversation.Context): S
     board.append(pageTicket, chats.chosen, mine)
     board.lastSent = text
     if (mode !== undefined) {
-      board.change({ reply: "", replyUntold: [], label: "", steps: [], failure: undefined })
+      board.change({ reply: "", replyUntold: [], label: "", failure: undefined })
       board.lastPost = undefined
       const live = effect {
         const state = try conversation.get()
@@ -1079,7 +1080,7 @@ function posted(ticket: number, told: boolean, context: Conversation.Context): S
         .then((sent) => { if (board.draftSeat === seat) draw(sent) }))
     }
     let heard = false
-    board.change({ reply: "", replyUntold: [], label: "", steps: [], failure: undefined })
+    board.change({ reply: "", replyUntold: [], label: "", failure: undefined })
     const preview = (written: string, provisional: boolean) => {
       if (board.draftSeat !== seat) return
       if (!heard) Queue.offerUnsafe(queue, { type: "hear", ticket })
@@ -1178,7 +1179,7 @@ function posted(ticket: number, told: boolean, context: Conversation.Context): S
     const ending = replied(ticket, result, untold)
     const keepStreamed = ending.type === "stop" || (ending.type === "failed" && !Reply.refusedBeforeOutput(ending.kind))
     show(ending, () => board.change({
-      ...(keepStreamed ? {} : { reply: "", replyUntold: [] }), label: "",
+      ...(keepStreamed ? {} : { reply: "", replyUntold: [] }), label: "", steps: [],
       ...(ending.type === "failed" ? { failure: {
         kind: ending.kind, fix: fixOf(result), waitMs: waitOf(result), cutOff: cutOffOf(result), ...(messageId === undefined ? {} : { messageId }),
       } } : {}),
@@ -2389,7 +2390,7 @@ const bound = started(effect {
     }
     const here = writing.binding.conversation
     if (shown.chosen !== here) {
-      board.change({ reply: "", replyUntold: [], label: "", steps: [], failure: undefined })
+      board.change({ reply: "", replyUntold: [], label: "", failure: undefined })
       const moving = here === 0 && shown.chosen > 0 && (Composer.content(writing.editor) || Composer.attached(writing.editor) || writing.draft.sync !== "Kept")
       const carrying = here > 0 && shown.chosen === 0 && !shown.ids.includes(here) && Composer.canCarry(writing)
       const event: Composer.Event = moving ? { type: "adopt", conversation: shown.chosen }

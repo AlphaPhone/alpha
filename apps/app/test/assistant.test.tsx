@@ -821,7 +821,7 @@ describe.each([["a browser", false], ["a phone", true]])("in %s", (_where, phone
     world.ask.nextSteps = [
       [{ ...calendar, status: "running" }],
       [{ ...calendar, status: "done" }, { ...booking, status: "running" }],
-      [{ ...calendar, status: "running" }],
+      [{ ...calendar, status: "done" }],
       [{ ...calendar, status: "done" }, { ...booking, status: "not_done" }],
     ];
     world.ask.holdReady = ready.promise;
@@ -832,7 +832,7 @@ describe.each([["a browser", false], ["a phone", true]])("in %s", (_where, phone
       // spec/app/assistant/reply.md, "Each step the agent marked untold draws Alpha's step notice under its reply, live and read again, and a reply with no text that marks one is answered, never declined": the stored reply's announcement draws the notice at once, and the provisional text it settled away from never shows.
       ready.resolve();
       await vi.waitFor(() => expect(writingReply()).toBe("Book table did not complete"));
-      // spec/app/assistant/reply.md, "Each step the agent takes shows in the order it started, running until the agent says it was done, proposed or not done": a shorter, older list is refused, and both steps show with the one that did not work.
+      // spec/app/assistant/reply.md, "Each step the agent takes shows in the order it started, running until the agent says it was done, proposed or not done": a step the agent took back leaves the list until it tries again, and both steps show with the one that did not work.
       await until(alpha, runtime, Reply, (s) => s.steps === 2);
       await vi.waitFor(() => expect(stepsShown()).toEqual({ name: "2 of 2 steps finished", steps: ["Done Using Calendar", "Not done Working"] }));
     } finally {
