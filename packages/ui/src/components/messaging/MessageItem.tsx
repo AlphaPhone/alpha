@@ -388,7 +388,7 @@ export function MessageItem({
           ) : null}
           {replyTo ? <ReplyQuote replyTo={replyTo} /> : null}
           <div className="flex items-start justify-between gap-2">
-            <p className={cn("min-w-0 flex-1 text-base break-words whitespace-pre-line", failed && "rounded-md border border-destructive px-2.5 py-1.5")}>
+            <p className={cn("min-w-0 flex-1 text-base wrap-anywhere whitespace-pre-line", failed && "rounded-md border border-destructive px-2.5 py-1.5")}>
               <MessageBody body={body} onOpenLink={onOpenLink} />
             </p>
             {grouped ? (
@@ -409,10 +409,10 @@ export function MessageItem({
     <article
       aria-label={`${own ? "You" : sender} at ${time}`}
       data-highlighted={highlighted ? "true" : undefined}
-      className={cn("flex scroll-mt-4 flex-col gap-1.5 px-3 py-1", own ? "items-end pl-10" : "items-start pr-10", className)}
+      className={cn("flex min-w-0 scroll-mt-4 flex-col gap-1.5 px-3 py-1", own ? "items-end pl-10" : "items-start pr-10", className)}
       {...props}
     >
-      <div className={cn("flex max-w-full items-end gap-1.5", own && "flex-row-reverse")}>
+      <div className={cn("flex max-w-full min-w-0 items-end gap-1.5", own && "flex-row-reverse")}>
         {!own && !grouped ? <Avatar size="sm" name={sender} src={avatarSrc} aria-hidden /> : !own ? <span aria-hidden className="w-8 shrink-0" /> : null}
         <div
           className={cn(
@@ -424,7 +424,7 @@ export function MessageItem({
         >
           {!own && !grouped ? <span className="text-xs font-semibold text-primary">{sender}</span> : null}
           {replyTo ? <ReplyQuote replyTo={replyTo} /> : null}
-          <p className="text-base break-words whitespace-pre-line"><MessageBody body={body} onOpenLink={onOpenLink} /></p>
+          <p className="text-base wrap-anywhere whitespace-pre-line"><MessageBody body={body} onOpenLink={onOpenLink} /></p>
           <div className="flex items-center justify-end gap-2">{meta}</div>
         </div>
         {actions}

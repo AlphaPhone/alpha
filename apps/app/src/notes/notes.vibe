@@ -359,9 +359,9 @@ const opening = started(effect {
 }, "enter Notes")
 
 // spec/app/notes/index.md, "Story: See my notes"
-/** Refresh the Notes list now when idle, without disturbing an open editor, bin, link, voice view, or active selection; refresh Recently deleted when it is showing undisturbed. */
+/** Read the Notes list after an agent write, even while the opening read is under way. Leave an open editor, bin, link, voice view, or active selection undisturbed, and refresh Recently deleted when it is showing undisturbed. */
 export effect function syncNotesNow(): void!!(Notes.Machine | Editor.Machine | Trash.Machine | Link.Machine | Voice.Machine) {
-  try refreshUndisturbed((read) => read === "Loaded")
+  try refreshUndisturbed((read) => read !== "Idle")
   const trash = try Trash.Machine
   const bin = try trash.get()
   if (bin.showing && bin.question === "NoQuestion" && Trash.canMaintain(bin, untimed, phone)) {

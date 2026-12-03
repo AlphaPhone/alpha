@@ -751,6 +751,17 @@ export effect function openFindFromMenu(tab: number) {
   return try tellPage(tab, page.finding ? { type: "typeFind", empty: true } : { type: "openFind" })
 }
 
+// spec/app/files/index.md, "Another area opens Files at Downloads: the Download folder of the main volume where the phone has one, else the Downloads category; the owner's own move to the top, a volume or a category ends that walk"
+/** Open the phone's download list from Library, or Files at Downloads in the web app. */
+export const openDownloads: void!!(Tabs.Machine | Shell | TabHost | BrowserDownloadsHandoff) = effect {
+  const shell = try Shell
+  if (!showing(try shell.get(), "Browser")) return
+  const tabs = try Tabs.Machine
+  if (!(try contained(tabs.send({ type: "uncover" }, (state) => state.layer === "Library"), "leaving the Browser library")) || !showing(try shell.get(), "Browser")) return
+  if ((try TabHost).web !== undefined) try (try BrowserDownloadsHandoff).open()
+  else try contained(hosted("downloads", (plugin, session) => plugin.downloads({ session })), "opening Browser downloads")
+}
+
 // spec/app/browser/share.md, "Story: Open the page in another browser"
 /** Place the current native tab before its plugin opens an Android action for it. */
 export effect function presentForAction(id: string): boolean!!(TabHost | Tabs.Machine | Shell) {

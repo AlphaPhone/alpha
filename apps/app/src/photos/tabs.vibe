@@ -5,7 +5,7 @@ import * as Trash from "../../gen/app__photos__trash.effect.vibe"
 import * as Review from "../../gen/app__photos__agent.effect.vibe"
 import * as Scan from "../../gen/app__files__scan.effect.vibe"
 import { Machine as Shell, showing } from "../../gen/app__shell.effect.vibe"
-import { Device } from "../platform/device.vibe"
+import { Device } from "../platform/index.vibe"
 import { From } from "../runtime/index.vibe"
 
 /** The Photos tab each of Photos' tab views opens on, by the id the launch declares it by. */

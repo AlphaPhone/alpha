@@ -15,7 +15,7 @@ import { Whole, contained, started, together, Time } from "../runtime/index.vibe
 import { alarms, persistClockMeta } from "./alarms.vibe"
 import { alert } from "./alert.vibe"
 import { currentSurface } from "../surface.ts"
-import { InstalledApp } from "../shell/tasks.vibe"
+import { InstalledApp } from "../shell/index.vibe"
 import { deviceClock } from "./device.vibe"
 import { cityById, findCityMatch } from "./cities.ts"
 import { clockView } from "./clock.vibe"
