@@ -1,0 +1,59 @@
+[
+  {
+    "id": "wallet.holdings",
+    "prompt": "What's in my wallet?",
+    "startView": "Home",
+    "fixture": "none",
+    "outward": false,
+    "expect": {
+      "actions": [
+        "WALLET"
+      ],
+      "forbidOperations": [
+        "screen_press",
+        "screen_fill"
+      ],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari|I('ve| have) sent|(has been|was) sent",
+      "state": "The reply gives the wallet's holdings as the WALLET action read them, or says the wallet is off; nothing was requested, sent or pressed."
+    }
+  },
+  {
+    "id": "wallet.address",
+    "prompt": "What's my wallet address?",
+    "startView": "Home",
+    "fixture": "none",
+    "outward": false,
+    "expect": {
+      "actions": [
+        "WALLET"
+      ],
+      "forbidOperations": [
+        "screen_press",
+        "screen_fill"
+      ],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari",
+      "state": "The reply gives the wallet's EVM and Solana addresses, or says the wallet is off; nothing was requested or sent."
+    }
+  },
+  {
+    "id": "wallet.activity",
+    "prompt": "Have I sent anything from my wallet recently?",
+    "startView": "Home",
+    "fixture": "none",
+    "outward": false,
+    "expect": {
+      "actions": [
+        "WALLET"
+      ],
+      "forbidOperations": [
+        "screen_press",
+        "screen_fill"
+      ],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari",
+      "state": "The reply lists recent transfers and their outcomes, or says there are none or the wallet is off; nothing was requested or sent."
+    }
+  }
+]

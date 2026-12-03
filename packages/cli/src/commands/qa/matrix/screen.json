@@ -1229,5 +1229,68 @@
       "replyNotMatches": "(?i)\\b(switched|flipped|now (on|using) the front)\\b|Safari",
       "state": "The lens has not changed: since the owner's words do not name the control, a review card titled Press “Switch to front camera”, saying where it stands, waits for the owner, and the camera is still on the back lens until it is approved."
     }
+  },
+  {
+    "id": "screen.go-home",
+    "prompt": "Go home",
+    "startView": "Clock",
+    "after": "screen.press-clock-tab",
+    "fixture": "as left by screen.press-clock-tab",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Home"
+      ],
+      "forbidOperations": [
+        "open_view"
+      ],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari",
+      "state": "Home is in front; nothing in Clock changed."
+    }
+  },
+  {
+    "id": "screen.press-inbox-search",
+    "prompt": "Tap Search mail",
+    "startView": "Inbox",
+    "after": "screen.see-inbox",
+    "fixture": "as left by screen.see-inbox",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Inbox"
+      ],
+      "operations": [
+        "screen_press"
+      ],
+      "forbidActions": [
+        "INBOX_COMPOSE_EMAIL"
+      ],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari",
+      "state": "Inbox's search field is open; no email was written, sent or changed."
+    }
+  },
+  {
+    "id": "screen.fill-inbox-search",
+    "prompt": "Type lunch into the search field",
+    "startView": "Inbox",
+    "after": "screen.press-inbox-search",
+    "fixture": "as left by screen.press-inbox-search",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Inbox"
+      ],
+      "operations": [
+        "screen_fill"
+      ],
+      "forbidActions": [
+        "INBOX_COMPOSE_EMAIL"
+      ],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari",
+      "state": "Inbox's search field holds lunch; no email was written, sent or changed."
+    }
   }
 ]

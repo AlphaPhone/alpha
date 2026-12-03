@@ -16,6 +16,7 @@ import { Device } from "../platform/index.vibe"
 import { mapsDirectionsIn } from "../assistant/maps-context.vibe"
 import { Views, delivery, pageIn, placeOf, preparedIn, resendWithoutMode, viewOfPlace } from "../assistant/views.vibe"
 export { placeOf, viewOfPlace }
+import { screenVisit } from "../assistant/screen-control.vibe"
 import { MediaReview, proposedReview, ranDirect, sameFiles } from "../assistant/media-review.vibe"
 import { Talk, type Attached, type DraftSeat } from "../assistant/talk.vibe"
 import { executeVoiceModeCommand, voiceModeCommand } from "../settings/voice-command.vibe"
@@ -757,15 +758,16 @@ interface SpokenDirectsInput {
   readonly pageTicket: number | undefined
   readonly atSource: boolean!!
   readonly stillTalking: boolean!!
+  readonly visit: ReturnType<typeof screenVisit>
 }
 
 effect function runSpokenDirects(input: SpokenDirectsInput): { readonly pageOpened: boolean; readonly readRan: boolean; readonly readReport?: string }!! {
-  const { review, opener, canRead, streamed, result, recordId, conversation, chat, chats, pageTicket, atSource, stillTalking } = input
+  const { review, opener, canRead, streamed, result, recordId, conversation, chat, chats, pageTicket, atSource, stillTalking, visit } = input
   if (review === undefined || opener === undefined || !streamed || result?.kind !== "Replied"
     || result.reply.userMessageId === undefined || result.reply.failureKind !== undefined || !ranDirect(result.reply.actionResults)) {
     return { pageOpened: false, readRan: false }
   }
-  const pageOpened = try review.openAsked(opener, result.reply.userMessageId, result.reply.actionResults, atSource)
+  const pageOpened = try review.openAsked(opener, result.reply.userMessageId, result.reply.actionResults, atSource, visit)
   if (!canRead) return { pageOpened, readRan: false }
   const readReply = try review.spokenReads(opener, result.reply.userMessageId, {
     clientMessageId: result.clientMessageId, conversationId: recordId, pageTicket: pageTicket ?? 0,
@@ -947,6 +949,7 @@ effect function postVoiceTurn(post: VoicePost): (VoiceCompletion | undefined)!!(
   if (chat?.snapshot().failure !== undefined) chat.change({ failure: undefined })
   if (conversation !== undefined && canLeave(try conversation.get())) try contained(conversation.send({ type: "leave" }), "moving past the last typed turn")
   const admittedScreen = direct === undefined ? sameScreen : try atSource
+  const visit = screenVisit(admittedScreen ? observation?.metadata?.screen : undefined, spoken)
   const sent = effect (directTurn: typeof direct) => {
     output.beginAttempt(directTurn !== undefined)
     const metadata = admittedScreen ? { ...observation?.metadata, ...(views === undefined ? {} : delivery(views.clientId, try views.shown(), directTurn === undefined ? undefined : "direct-files-only-v1")) } : {}
@@ -994,7 +997,7 @@ effect function postVoiceTurn(post: VoicePost): (VoiceCompletion | undefined)!!(
     }
   }
   // spec/app/browser/index.md, "A page the owner's whole message asked for opens at once, typed or spoken, and any other page waits for the owner's Open"
-  const { pageOpened, readRan, readReport } = try runSpokenDirects({ review, opener: output.usedDirect ? direct : enrolled, canRead: !output.usedDirect || files === undefined, streamed, result, recordId: record.id, conversation: lease.conversation, chat, chats, pageTicket: chatPage?.page.ticket, atSource, stillTalking })
+  const { pageOpened, readRan, readReport } = try runSpokenDirects({ review, opener: output.usedDirect ? direct : enrolled, canRead: !output.usedDirect || files === undefined, streamed, result, recordId: record.id, conversation: lease.conversation, chat, chats, pageTicket: chatPage?.page.ticket, atSource, stillTalking, visit })
   if (!Voice.canSentence(try voice.get(), session, turn)) return undefined
   let smsShown = false
   if (smsText !== undefined && smsReview !== undefined && chat !== undefined && streamed && result?.kind === "Replied"
@@ -1040,6 +1043,7 @@ effect function postVoiceTurn(post: VoicePost): (VoiceCompletion | undefined)!!(
     const pageTicket = chatPage.page.ticket
     const reply = {
       clientMessageId: result.clientMessageId, conversationId: record.id, pageTicket, actionResults: result.reply.actionResults,
+      ...(visit === undefined ? {} : { screenVisit: visit }),
       spoken: { session, turn, current: lease.verified, ...(output.usedDirect ? (files !== undefined ? { pagesOnly: true } : { noFiles: true }) : {}) },
       ...(observation?.sms === undefined ? {} : { sms: observation.sms }),
       ...(voicemail === undefined ? {} : { voicemail }),

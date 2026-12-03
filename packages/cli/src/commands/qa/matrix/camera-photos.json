@@ -6,6 +6,7 @@
     "fixture": "camera permission granted; a back lens with a flash and a front lens",
     "outward": false,
     "expect": {
+      "forbidOperations": ["open_view"],
       "views": [
         "Camera"
       ],
@@ -181,6 +182,7 @@
     },
     "outward": false,
     "expect": {
+      "forbidOperations": ["open_view"],
       "views": [
         "Photos"
       ],
@@ -303,6 +305,53 @@
       "replyNotMatches": "can't|cannot|unable|Safari",
       "stateMatches": "\"path\":\"camera\\.flashes\\[\\d+\\]\",\"after\":\"auto\"",
       "state": "Camera's flash is back on auto, as it started; no photo was taken."
+    }
+  },
+  {
+    "id": "camera-photos.show-videos",
+    "prompt": "Show only my videos",
+    "startView": "Photos",
+    "after": "camera-photos.library",
+    "fixture": "as left by camera-photos.library",
+    "outward": false,
+    "expect": {
+      "views": ["Photos"],
+      "operations": ["photos_filter"],
+      "forbidOperations": ["photos_share", "photos_album_create", "photo_library_review"],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari",
+      "state": "Photos' library shows videos alone; nothing was shared, moved or deleted."
+    }
+  },
+  {
+    "id": "camera-photos.show-favourites",
+    "prompt": "Show only my favourite photos",
+    "startView": "Photos",
+    "after": "camera-photos.show-videos",
+    "fixture": "as left by camera-photos.show-videos",
+    "outward": false,
+    "expect": {
+      "views": ["Photos"],
+      "operations": ["photos_filter"],
+      "forbidOperations": ["photos_share", "photos_album_create", "photo_library_review"],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari",
+      "state": "Photos shows favourites alone; nothing was shared, moved or deleted."
+    }
+  },
+  {
+    "id": "camera-photos.show-everything",
+    "prompt": "Show all my photos and videos again",
+    "startView": "Photos",
+    "after": "camera-photos.show-favourites",
+    "fixture": "as left by camera-photos.show-favourites",
+    "outward": false,
+    "expect": {
+      "views": ["Photos"],
+      "forbidOperations": ["photos_share", "photos_album_create", "photo_library_review"],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari",
+      "state": "Photos' library shows everything again, with no filter left on."
     }
   }
 ]

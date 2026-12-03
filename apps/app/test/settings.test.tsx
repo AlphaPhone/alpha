@@ -20,6 +20,7 @@ import { NOT_DISPATCHED, type DeviceOperation } from "@elizaos/agent";
 import { showSection } from "../src/account/agent.vibe";
 import { accountRuntime } from "../src/account/index.tsx";
 import { executeMedia } from "../src/assistant/media-executors.ts";
+import { seeScreen } from "../src/assistant/screen-dom.ts";
 import home from "../src/home/index.tsx";
 import { reportOf } from "../src/settings/about.vibe";
 import { systemOperation } from "../src/settings/agent.vibe";
@@ -748,6 +749,9 @@ describe("Settings", () => {
     await press("Light");
     await until(first.alpha, first.alpha.runtime, Prefs.Machine, (s) => s.kept === "Light" && s.keeping.read.status === "Loaded");
     // spec/app/settings/preferences.md, "Legible text is turned on or off by the owner and kept with the appearance, the same way"
+    const offered = seeScreen(document)?.controls.map(({ control }) => control.label);
+    expect(offered).toEqual(expect.arrayContaining(["Light", "150 percent"]));
+    expect(offered).not.toContain("Legible text");
     await tap("Legible text");
     await until(first.alpha, first.alpha.runtime, Prefs.Machine, (s) => s.keptLegible);
     // spec/app/settings/preferences.md, "The size shown is the one the phone says it applied; when it cannot say, Alpha says so and reads the size again"
@@ -825,6 +829,31 @@ describe("Settings", () => {
     expect(await asked({ type: "system_text_size", change: "smaller" })).toEqual({ kind: "applied", result: { kind: "system_text_size", percent: 100 } });
     expect(await asked({ type: "system_text_size", percent: 140 })).toEqual({ kind: "applied", result: { kind: "system_text_size", percent: 130 } });
     expect(document.documentElement.style.fontSize).toBe("130%");
+    // spec/app/settings/preferences.md, "The size shown is the one the phone says it applied; when it cannot say, Alpha says so and reads the size again"
+    const persist = localStorage.setItem.bind(localStorage);
+    const read = localStorage.getItem.bind(localStorage);
+    for (const result of ["unchanged", "saved", "unreadable"] as const) {
+      const wanted = result === "unreadable" ? 100 : 150;
+      const write = vi.spyOn(localStorage, "setItem");
+      const inspect = vi.spyOn(localStorage, "getItem");
+      try {
+        write.mockImplementation((key, value) => {
+          if (key !== "alpha.textScale" || result === "saved") persist(key, value);
+          if (key === "alpha.textScale") throw new Error("Storage did not confirm the write");
+        });
+        inspect.mockImplementation((key) => {
+          if (key === "alpha.textScale" && result === "unreadable") throw new Error("Storage unavailable");
+          return read(key);
+        });
+        const reply = await asked({ type: "system_text_size", percent: wanted });
+        expect(reply).toEqual(result === "saved" ? { kind: "applied", result: { kind: "system_text_size", percent: wanted } } : undefined);
+        expect((await alpha.runtime.runPromise(Prefs.Machine.use((prefs) => prefs.get()))).size).toBe({ unchanged: 130, saved: 150, unreadable: 0 }[result]);
+        expect(document.documentElement.style.fontSize).toBe(result === "unchanged" ? "130%" : "150%");
+      } finally {
+        inspect.mockRestore();
+        write.mockRestore();
+      }
+    }
   });
 
   it('Ask Alpha for a section of the account (spec/agent/index.md, "The launch names Home and every Alpha app but Notes and Browser as a view the agent may show, by the id the phone opens it by")', async () => {

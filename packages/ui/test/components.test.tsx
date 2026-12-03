@@ -28,7 +28,7 @@ vi.mock("maplibre-gl", () => {
     once(event: string, fn: () => void) { this.on(event, fn); }
     on(event: string, fn: () => void) {
       this.handlers.set(event, [...(this.handlers.get(event) ?? []), fn]);
-      if (event === "load") fn();
+      if (event === "style.load" || event === "load") fn();
     }
     addSource() {}
     addLayer() {}
@@ -52,6 +52,7 @@ vi.mock("maplibre-gl", () => {
     Map,
     Marker,
     LngLatBounds,
+    config: { MAX_PARALLEL_IMAGE_REQUESTS: 16, MAX_PARALLEL_IMAGE_REQUESTS_PER_FRAME: 8 },
     setWorkerUrl() {},
     setWorkerCount() {},
     addProtocol() {},

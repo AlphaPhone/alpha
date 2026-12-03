@@ -18,7 +18,7 @@ import { mapsSelected, readSelected } from "../src/maps/agent.vibe";
 import { measured, meters, pointIn, toLine } from "../src/maps/geometry.ts";
 import { handToMaps } from "../src/maps/handoff.ts";
 import maps from "../src/maps/index.tsx";
-import { handedOver, tile } from "../src/maps/maps.vibe";
+import { handedOver, tile, tileAhead } from "../src/maps/maps.vibe";
 import { navigated } from "../src/maps/relay.vibe";
 import type { Alpha } from "../src/runtime/area.tsx";
 import { button, closeAll, drawn, fill, hardware, later, only, open, openOver, press, pressOnTop, seen, underAct, until } from "./alpha.tsx";
@@ -61,6 +61,7 @@ const results = () => [...document.querySelectorAll("section[aria-label=Maps] bu
 async function openMaps(world: ReturnType<typeof scene>, ready: boolean | ((s: ScreenState) => boolean) = true) {
   const running = await open(world, withMaps);
   await showMaps(running.alpha);
+  await drawn(() => import("../src/maps/Maps.tsx"));
   const runtime = maps.runtime(running.alpha);
   if (typeof ready === "function") await until(running.alpha, runtime, Screen, ready);
   else if (ready) await until(running.alpha, runtime, Screen, (s) => s.link.provider !== 0);
@@ -1330,6 +1331,28 @@ describe("Maps in a browser", () => {
     await draw(12);
     await draw(12);
     expect(world.maps.tiles.slice(asked)).toEqual(["5/9/11", "5/9/11", "5/9/12", "5/9/12"]);
+
+    // spec/app/maps/connection.md, "A tile is asked of Cloud once at a time: another drawing of it waits on the same answer, and the read stops only when nothing waits on it": two drawings of one tile ask Cloud once, and a drawing no longer wanting it stops waiting at once
+    const both = await Promise.all([draw(13), draw(13)]);
+    expect([both.map((bytes) => bytes.byteLength > 0), world.maps.tiles.slice(asked).filter((key) => key === "5/9/13")]).toEqual([[true, true], ["5/9/13"]]);
+    const gone = new AbortController();
+    gone.abort();
+    await expect(runtime.runPromise(tile(5, 9, 14, gone.signal))).rejects.toThrow();
+
+    // spec/app/maps/connection.md, "A tile Cloud cannot answer yet is asked again once, when the short wait it names ends": a tile Cloud is preparing is drawn on the second ask, a second later
+    world.maps.tilesUnavailable = 1;
+    const warmFrom = world.maps.tiles.length;
+    let warmed = new Uint8Array();
+    const warming = draw(30).then((bytes) => { warmed = bytes; });
+    await vi.waitFor(async () => { await later(alpha, 500); expect(warmed.byteLength).toBeGreaterThan(0); }, { timeout: 10_000 });
+    await warming;
+    expect([warmed.byteLength > 0, world.maps.tiles.slice(warmFrom)]).toEqual([true, ["5/9/30", "5/9/30"]]);
+
+    // spec/app/maps/credits.md, "By the owner's choice, a moving map asks ahead for the tiles it is about to show": a tile asked ahead is drawn from memory, once, without asking Cloud again
+    const aheadFrom = world.maps.tiles.length;
+    await runtime.runPromise(tileAhead(5, 9, 20));
+    const drawnAhead = await draw(20);
+    expect([drawnAhead.byteLength > 0, world.maps.tiles.slice(aheadFrom)]).toEqual([true, ["5/9/20"]]);
   });
 
   it(`Falls back to AlphaNetworkLocation after 4 seconds indoors and offsets the search bar by the safe top inset (spec/app/maps/connection.md, "Story: Use my location")`, async () => {

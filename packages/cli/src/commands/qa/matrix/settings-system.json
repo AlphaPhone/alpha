@@ -28,6 +28,7 @@
     "fixture": "signed in to Alpha Cloud; Settings admits its account section",
     "outward": false,
     "expect": {
+      "forbidOperations": ["open_view"],
       "views": [
         "Settings",
         "Account"
@@ -48,6 +49,7 @@
     "fixture": "signed in to Alpha Cloud; Settings admits its account section",
     "outward": false,
     "expect": {
+      "forbidOperations": ["open_view"],
       "views": [
         "Settings",
         "Billing"
@@ -68,6 +70,7 @@
     "fixture": "signed in to Alpha Cloud; Settings admits its account section",
     "outward": false,
     "expect": {
+      "forbidOperations": ["open_view"],
       "views": [
         "Settings",
         "AI"
@@ -132,6 +135,7 @@
     "fixture": "signed in to Alpha Cloud; Settings admits its account section",
     "outward": false,
     "expect": {
+      "forbidOperations": ["open_view"],
       "views": [
         "Settings",
         "Google"

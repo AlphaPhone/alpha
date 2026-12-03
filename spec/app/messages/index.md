@@ -1185,10 +1185,11 @@ holds more than it shared. An unread-only read shares received texts not
 yet read, and no conversation without one. A conversation is named as the
 list names it: its contacts' names, and readable numbers for the rest.
 
-A person the owner named is looked up as a conversation the agent opens
-is: a contact with exactly one number shares only that number's
-conversation; no matching contact, or several numbers, is told to the agent
-and shares nothing. Without SMS access, off an Alpha image, or once Alpha
+For a person the owner named, the phone looks in Contacts. One matching
+contact with one number shares only that number’s one-to-one conversation.
+No match reports that the contact was not found. Multiple choices report
+ambiguity, even when just one of those numbers has an existing conversation.
+Both answers share no texts. Without SMS access, off an Alpha image, or once Alpha
 is no longer showing, nothing is read and the agent is told the read never
 ran.
 

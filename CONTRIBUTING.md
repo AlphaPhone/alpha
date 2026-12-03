@@ -143,11 +143,11 @@ errors in subscribers, since Node reports a thrown subscriber error as an uncaug
 
 ## Releasing
 
-Every push to `main` is released with no person in between. The push reserves
-a launcher version: its run number plus 1000. Successful main-push CI opens
+Merge the release source into `main`. Each push reserves a launcher version
+using its run number plus 1000. Successful CI for that push opens
 the GitHub draft `alpha-v<version>` at that exact source commit, with
 `alpha-release-source.json`, and the [launcher release workflow](.github/workflows/release.yml)
-then runs on its own:
+then builds, signs and publishes automatically.
 
 1. `prepare` builds the unsigned APK, stores it privately and writes a signing
    plan; `deliver` signs exactly that plan's APK with Alpha's one key in the
@@ -551,8 +551,8 @@ configured scopes are in `knip.config.js`, `.madgerc`, `.jscpd.json` and
 
 | When | Runs |
 |---|---|
-| Pull request or push to `main` or `develop` | `verify` runs `pnpm no-bun`, build, types, tests, browser tests, all checks, ESLint, Stylelint, Knip, Madge, jscpd and the docs and examples self-tests with up to four concurrent Turbo tasks on the four-core hosted runner and `--continue=dependencies-successful`. Every task but the checks starts at once; the checks wait for the four `simulate-*` shards of the same run and import their receipts. In parallel, `selftest-a`, `selftest-b` and `selftest-rest` run the three tool self-test tasks, on a pull request only when it changes an input of theirs. |
-| Pull request or push to `develop`, touching the app, packages, Android or the pin | Android builds and audits the launcher APKs and runs their JVM unit tests; a newer push to a pull request cancels its run. |
+| Pull request or push to `main` or `develop` | `verify` runs `pnpm no-bun`, build, types, tests, browser tests, all checks, ESLint, Stylelint, Knip, Madge, jscpd and the docs and examples self-tests with up to four concurrent Turbo tasks on the four-core hosted runner and `--continue=dependencies-successful`. It starts beside the four `simulate-*` shards rather than after them, builds the pin, then waits for the shards of the same run and imports their receipts before its one Turbo run. In parallel, `selftest-a`, `selftest-b` and `selftest-rest` run the three tool self-test tasks, on a pull request only when it changes an input of theirs. |
+| Every push to `main` or `develop`, and a pull request into either that touches the app, packages, Android or the pin | Android builds and audits the launcher APKs and runs their JVM unit tests; a newer push to a pull request cancels its run. A `main` push queues its launcher release only after this run passes. |
 | Pull request to `main` from `develop` or a `promote/*` branch, or on demand | Promotion runs the full verification without cached receipts, on eight fresh simulation shards. |
 | PR merged into `main` or `develop` | The retirement workflow cancels any active run of `ci` for that PR. |
 | Nightly | Every check fresh under the fixed nightly profile; saved counterexamples become a pull request into the branch the run checked, or the default branch for a tag run. Beside it, the three `selftest:tools` tasks without the selftest's shared tool runs |

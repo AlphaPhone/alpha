@@ -4,6 +4,7 @@ import { fresh } from "../runtime/index.vibe"
 import { createShelf } from "../runtime/index.vibe"
 import type { Point } from "./geometry.ts"
 import { readAheadFresh, tileKept } from "../../gen/app__maps__connection.ts"
+import { sharedReads } from "./readings.ts"
 
 /** What Cloud answered about the account's Maps: its provider, coverage, tiles and credits. */
 export type Coverage = Awaited<ReturnType<CloudClient["mapsCapabilities"]>>
@@ -79,6 +80,12 @@ export interface Seen {
 const maxCached = 12
 const maxKeptTileBytes = 32 * 1024 * 1024
 
+/** What Cloud answers for a tile: its bytes, and the seconds its answer lets it be kept. */
+export interface TileAnswer {
+  readonly bytes: Uint8Array
+  readonly maxAgeSeconds: number
+}
+
 /** A tile in memory: its bytes, when Cloud answered it and the max-age it named, or handed to the map once where it named none. */
 interface KeptTile {
   readonly bytes: Uint8Array
@@ -148,6 +155,12 @@ export service Atlas {
   readonly putTile: (key: string, bytes: Uint8Array, maxAge: number, takenAt: number) => void
   /** The tile kept under `key` that is still fresh `now`, which becomes the most recently drawn. */
   readonly takeTile: (key: string, now: number) => Uint8Array | undefined
+  /** The answer for the tile at `key`, from the read already under way or from `read`, which stops once no drawing waits on it; this drawing stops waiting when `signal` aborts. */
+  readonly joinTile: (key: string, signal: AbortSignal, read: (signal: AbortSignal) => Promise<TileAnswer>) => Promise<TileAnswer>
+  /** The answer for the tile at `key`, asked ahead of the map: it joins a read under way, and its own read runs until Cloud answers. */
+  readonly askTileAhead: (key: string, read: (signal: AbortSignal) => Promise<TileAnswer>) => Promise<TileAnswer>
+  /** Whether a tile is held under `key` that the map may still take `now`, without taking it. */
+  readonly holdsTile: (key: string, now: number) => boolean
   /** Holds what Cloud answered, read ahead at `readAt`: the signed-in account, by its number, and that account's coverage. */
   readonly readAhead: (readAt: number, account: number, coverage: Coverage | undefined) => void
   /** The account read ahead and still fresh `now`, taken once. */
@@ -177,6 +190,7 @@ function createAtlas(): AtlasStore & { readonly reset: () => void } {
   const tiles = new Map<string, KeptTile>()
   let tileBytes = 0
   let ahead: { readAt: number; account: number; accountTaken: boolean; coverage: Coverage | undefined } | undefined
+  const readings = sharedReads<TileAnswer>()
   let next = 1
   let seen: number | undefined
 
@@ -245,6 +259,12 @@ function createAtlas(): AtlasStore & { readonly reset: () => void } {
       shelf.update((current) => ({ ...current, coverages: boundedMap(current.coverages, ticket, coverage, maxCached) }))
     },
     coverage: (ticket: number): Coverage | undefined => shelf.get().coverages.get(ticket),
+    joinTile: (key: string, signal: AbortSignal, read: (signal: AbortSignal) => Promise<TileAnswer>): Promise<TileAnswer> => readings.join(key, signal, read),
+    askTileAhead: (key: string, read: (signal: AbortSignal) => Promise<TileAnswer>): Promise<TileAnswer> => readings.ahead(key, read),
+    holdsTile(key: string, now: number): boolean {
+      const kept = tiles.get(key)
+      return kept !== undefined && (kept.once || tileKept(kept.maxAge, kept.takenAt, now))
+    },
     // spec/app/maps/connection.md, "Soon after Alpha starts, the account and the coverage are read ahead, and an opening within ten minutes takes them"
     readAhead(readAt: number, account: number, coverage: Coverage | undefined): void {
       ahead = { readAt, account, accountTaken: false, coverage }
@@ -328,6 +348,7 @@ function createAtlas(): AtlasStore & { readonly reset: () => void } {
       handles.clear()
       clearTiles()
       ahead = undefined
+      readings.clear()
       next = 1
       shelf.reset()
     },

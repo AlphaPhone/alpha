@@ -108,8 +108,9 @@ effect function sizeApplied(sizeAsk: number, percent: number): Event!!Device {
 }
 
 effect function sizeAsked(sizeAsk: number): Event!!Device {
-  const kept = try (try Device).textScale()
-  return { type: "sizeReported", sizeAsk, percent: Option.getOrElse(kept, () => 100) }
+  const device = try Device
+  const percent = Effect.map(device.textScale(), (kept) => Option.getOrElse(kept, () => 100)) catch () => 0
+  return { type: "sizeReported", sizeAsk, percent }
 }
 
 function carry(fx: Out): Job<Event, KeyValueStore.KeyValueStore | Device | PrefsTurn, SentBy<Sender>> {
