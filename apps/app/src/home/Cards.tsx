@@ -1,4 +1,4 @@
-// spec/app/home/cards.md, "Story: The agenda card"; spec/app/home/cards.md, "Story: The other cards"; spec/app/home/cards.md, "Story: Open my day from a card"
+// spec/app/home/cards.md, "Story: The agenda card"; spec/app/home/cards.md, "Story: The other cards"; spec/app/home/cards.md, "Story: See my running timer first"; spec/app/home/cards.md, "Story: Open my day from a card"
 import { HomeAgendaCard, type HomeAgendaItem, type HomeAgendaMark, type HomeAgendaNext, HomeBriefCard, HomeCallsCard, type HomeCardMeta, HomeMailCard, HomeWorkflowsCard, dateFormat } from "@repo/ui";
 import type { ManagedRuntime } from "effect";
 import { type ReactNode, useMemo } from "react";
@@ -96,10 +96,11 @@ export interface DayCards {
 }
 
 /**
- * Home's row of cards, in the spec's order and only those drawn: the agenda, Messages, Phone, Workflows, mail and the
- * brief, each from what its area told Home; a press opens the card's app. Empty when no card is drawn.
+ * Home's row of cards, in the spec's order and only those drawn: a running timer, the agenda, Messages, Phone,
+ * Workflows, mail, the brief and the next alarm, each from what its area told Home; a press opens the card's app.
+ * `clock` is the card Clock draws for its timer or alarm. Empty when no card is drawn.
  */
-export function useDayCards(runtime: ManagedRuntime.ManagedRuntime<Machine | HomeMachine | Resident, unknown>, shell: Shell | undefined, beside: boolean): DayCards {
+export function useDayCards(runtime: ManagedRuntime.ManagedRuntime<Machine | HomeMachine | Resident, unknown>, shell: Shell | undefined, beside: boolean, clock: ReactNode): DayCards {
   const { state, can, send } = useTimed(runtime, useMachine);
   const titles = useStore(named);
   const given = useStore(fromAreas);
@@ -126,7 +127,10 @@ export function useDayCards(runtime: ManagedRuntime.ManagedRuntime<Machine | Hom
         onClick: () => void send({ type: "openCard", kind, now: untimed }),
       };
     };
+    const clockCard = () => <div key="clock" className="contents" inert={shell.assistant !== "Bar" || undefined} data-screen-shown={shell.assistant !== "Bar" ? "" : undefined}>{clock}</div>;
     const drawn: Record<Cards.Kind, () => ReactNode> = {
+      TimerCard: clockCard,
+      AlarmCard: clockCard,
       AgendaCard: () => {
         const items = Cards.candidates(state, told);
         const first = Cards.lead(items, now)[0];
@@ -180,5 +184,5 @@ export function useDayCards(runtime: ManagedRuntime.ManagedRuntime<Machine | Hom
     };
     const cards = Cards.row(state, now, told).map((kind) => drawn[kind]());
     return { cards, settled: answered || cards.some(Boolean) };
-  }, [runtime, state, shell, beside, titles, given, messaging, now, can, send]);
+  }, [runtime, state, shell, beside, clock, titles, given, messaging, now, can, send]);
 }

@@ -128,7 +128,8 @@ async function callRoute(
 describe("Alpha product plugin: what the model may pass and what the owner sees", () => {
   it("declares each action's parameters, so a call with the model's arguments runs, and echoes no result text to the owner", async () => {
     const store = new AlphaAppsStore({ now: () => Date.UTC(2026, 10, 24, 18, 0) });
-    const { plugin } = createAlphaAppsPlugin({ store, timeZone: "UTC", runtime: makeFakeRuntime().runtime });
+    const { runtime, tasks } = makeFakeRuntime();
+    const { plugin } = createAlphaAppsPlugin({ store, timeZone: "UTC", runtime });
     const declared = Object.fromEntries((plugin.actions ?? []).map((action) => [action.name, (action.parameters ?? []).map((parameter) => parameter.name)]));
     expect(declared.CLOCK_TIMER).toEqual(expect.arrayContaining(["action", "durationSeconds", "label", "id"]));
     expect(declared.CLOCK_ALARM).toEqual(expect.arrayContaining(["action", "hour", "minute", "days", "label", "enabled", "id"]));
@@ -137,17 +138,22 @@ describe("Alpha product plugin: what the model may pass and what the owner sees"
     const said: string[] = [];
     const callback = (content: { text?: string }) => { said.push(content.text ?? ""); return Promise.resolve([]); };
     const timer = plugin.actions!.find((action) => action.name === "CLOCK_TIMER")!;
-    const started = await timer.handler(makeFakeRuntime().runtime, emptyMessage("Set a timer for 5 minutes"), emptyState, { parameters: { action: "start", durationSeconds: 300 } }, callback);
+    const started = await timer.handler(runtime, emptyMessage("Set a timer for 5 minutes"), emptyState, { parameters: { action: "start", durationSeconds: 300 } }, callback);
     expect(started?.success).toBe(true);
     expect(store.getClock().timers[0]?.durationMs).toBe(300_000);
     const reminders = plugin.actions!.find((action) => action.name === "REMINDERS_MANAGE")!;
-    const added = await reminders.handler(makeFakeRuntime().runtime, emptyMessage("remind me to call the plumber at 6pm"), emptyState, { parameters: { op: "create", title: "Call the plumber", dueDate: "2026-11-24", dueMinute: 1080 } }, callback);
+    const added = await reminders.handler(runtime, emptyMessage("remind me to call the plumber at 6pm"), emptyState, { parameters: { op: "create", title: "Call the plumber", dueDate: "2026-11-24", dueMinute: 1080 } }, callback);
     expect(added?.success).toBe(true);
     expect(store.getReminders().items.map(({ title, dueDate, dueMinute }) => ({ title, dueDate, dueMinute }))).toEqual([{ title: "Call the plumber", dueDate: "2026-11-24", dueMinute: 1080 }]);
-    const remind = (parameters: Record<string, string | number>) => reminders.handler(makeFakeRuntime().runtime, emptyMessage(""), emptyState, { parameters }, callback);
-    const weekday = await remind({ op: "create", title: "Feed the cat", dueDate: "Thursday", dueMinute: 1020 });
+    const remind = (parameters: Record<string, string | number>, text = "") => reminders.handler(runtime, emptyMessage(text), emptyState, { parameters }, callback);
+    // spec/agent/index.md, "A timed reminder uses the single clock time the owner said": the owner says 5 PM and the model sends 6 PM.
+    const weekday = await remind({ op: "create", title: "Feed the cat", dueDate: "Thursday", dueMinute: 1080 }, "Create a new reminder to feed the cat at 5pm on Thursday");
+    expect(tasks.find(({ promptInstructions }) => promptInstructions === "Feed the cat")?.trigger).toEqual({ kind: "once", atIso: "2026-11-26T17:00:00.000Z" });
     await remind({ op: "create", title: "Feed the dog", dueDate: "December 10", dueMinute: 1080 });
     await remind({ op: "create", title: "Stretch", dueMinute: 600 });
+    await remind({ op: "create", title: "Collect the parcel", dueDate: "Thursday", dueMinute: 1050 }, "Remind me to collect the parcel between 5 and 6 PM on Thursday");
+    await remind({ op: "create", title: "Call the office", dueDate: "Thursday", dueMinute: 480 }, "Remind me to call the office at 5 PM Tokyo time on Thursday");
+    await remind({ op: "create", title: "Call at 5 PM", dueDate: "Thursday", dueMinute: 1080 }, "Create a reminder called 'Call at 5 PM' for Thursday around dinner");
     const unread = await remind({ op: "create", title: "Guess", dueDate: "someday soon", dueMinute: 600 });
     const untitled = await remind({ op: "create" });
     expect({ told: weekday?.text, unread: unread?.success, untitled: untitled?.text?.includes("New Reminder view") }).toEqual({
@@ -157,6 +163,9 @@ describe("Alpha product plugin: what the model may pass and what the owner sees"
       { title: "Feed the cat", dueDate: "2026-11-26", dueMinute: 1020, alertMinutes: 0 },
       { title: "Feed the dog", dueDate: "2026-12-10", dueMinute: 1080, alertMinutes: 0 },
       { title: "Stretch", dueDate: "2026-11-25", dueMinute: 600, alertMinutes: 0 },
+      { title: "Collect the parcel", dueDate: "2026-11-26", dueMinute: 1050, alertMinutes: 0 },
+      { title: "Call the office", dueDate: "2026-11-26", dueMinute: 480, alertMinutes: 0 },
+      { title: "Call at 5 PM", dueDate: "2026-11-26", dueMinute: 1080, alertMinutes: 0 },
     ]);
     expect(said).toEqual([]);
   });
@@ -190,12 +199,12 @@ describe("Alpha product plugin: Clock reads the model's arguments, never the own
 });
 
 describe("Alpha product plugin: Clock acts only on what the model named", () => {
-  const clockOf = () => {
-    let nowMs = Date.UTC(2026, 10, 24, 5, 59);
+  const clockOf = (start = Date.UTC(2026, 10, 24, 5, 59)) => {
+    let nowMs = start;
     const store = new AlphaAppsStore({ now: () => nowMs });
     const { plugin } = createAlphaAppsPlugin({ store, timeZone: "UTC" });
-    const run = (name: string, parameters: Record<string, string | number | boolean | readonly string[]>) =>
-      plugin.actions!.find((action) => action.name === name)!.handler(makeFakeRuntime().runtime, emptyMessage(""), emptyState, { parameters: parameters as never });
+    const run = (name: string, parameters: Record<string, string | number | boolean | readonly string[]>, message = emptyMessage("")) =>
+      plugin.actions!.find((action) => action.name === name)!.handler(makeFakeRuntime().runtime, message, emptyState, { parameters: parameters as never });
     return { store, run, at: (ms: number) => { nowMs = ms; } };
   };
 
@@ -212,6 +221,28 @@ describe("Alpha product plugin: Clock acts only on what the model named", () => 
     expect({ told: grouped?.text, kept: store.getClock().alarms.map(({ hour, daysMask, label }) => ({ hour, daysMask, label })) }).toEqual({
       told: "Alarm set for 4:00 PM (jog), every weekday, next rings Tue, Nov 24, 4:00 PM UTC.", kept: [{ hour: 16, daysMask: 62, label: "jog" }],
     });
+  });
+
+  it("confirms one-time alarms and schedules weekday alarms in the phone's time zone", async () => {
+    const { store, run, at } = clockOf(Date.UTC(2026, 11, 4, 19, 59));
+    const timeZone = "America/New_York";
+    const message = emptyMessage("Create a new alarm for 3pm today");
+    const observed = { ...message, content: { ...message.content, metadata: { observation: { view: "home", revision: 0, sensitive: false, timeZone } } } };
+    const spoken = { ...message, content: { ...message.content, metadata: { voiceUi: { uiTimeZone: timeZone } } } };
+    const today = await run("CLOCK_ALARM", { action: "set", hour: 15 }, observed);
+    at(Date.UTC(2026, 11, 5, 0, 11));
+    const tomorrow = await run("CLOCK_ALARM", { action: "set", hour: 15 }, spoken);
+    const weekdays = await run("CLOCK_ALARM", { action: "set", hour: 16, days: ["weekdays"], label: "jog" }, observed);
+    expect([today?.success, tomorrow?.success, weekdays?.success]).toEqual([true, true, true]);
+    expect([today, tomorrow]).toMatchObject([
+      { userFacingText: "Alarm set for today, Fri, Dec 4, 3:00 PM EST.", verifiedUserFacing: true, data: { safetyCopy: true } },
+      { userFacingText: "Alarm set for tomorrow, Sat, Dec 5, 3:00 PM EST.", verifiedUserFacing: true, data: { safetyCopy: true } },
+    ]);
+    expect(store.getClock().alarms.map(({ daysMask, fireAtMs, label }) => ({ daysMask, fireAtMs, label }))).toEqual([
+      { daysMask: 0, fireAtMs: Date.UTC(2026, 11, 4, 20), label: "" },
+      { daysMask: 0, fireAtMs: Date.UTC(2026, 11, 5, 20), label: "" },
+      { daysMask: 62, fireAtMs: Date.UTC(2026, 11, 7, 21), label: "jog" },
+    ]);
   });
 
   it("acts on the alarm the model named even while another rings, and on a timer only when it is named or the only one", async () => {
@@ -613,11 +644,11 @@ function createRemindersTestHarness(nowMs: number, initialTasks: Parameters<type
   return { store, plugin, ...fake, action: plugin.actions!.find((a) => a.name === "REMINDERS_MANAGE")!, routes: plugin.routes! };
 }
 
-  // spec/agent/index.md, "A reminder with a due time keeps one scheduled task, and the task follows what the owner does to the reminder"; spec/agent/index.md, "The page names the query values each gated route can receive"
+  // spec/agent/index.md, "A reminder with a due time keeps one scheduled task, and the task follows what the owner does to the reminder"; spec/agent/index.md, "Asking what reminders are due today reads only reminders dated today"; spec/agent/index.md, "The page names the query values each gated route can receive"
   it("keeps each reminder's scheduled task following it, so a delete, completion or new time made in the app or in chat holds, and says so only when it does", async () => {
     const nowMs = Date.UTC(2026, 10, 24, 15, 0, 0);
     const { runtime, tasks, refusing, action, routes } = createRemindersTestHarness(nowMs, [
-      { taskId: "plumber-task", kind: "personal-assistant.reminder", ownerVisible: true, promptInstructions: "Call the plumber", status: "Scheduled", trigger: { kind: "once", atIso: "2026-11-24T18:00:00.000Z" }, metadata: { title: "Call the plumber" } },
+      { taskId: "plumber-task", kind: "personal-assistant.reminder", ownerVisible: true, promptInstructions: "Call the plumber", status: "Scheduled", trigger: { kind: "once", atIso: "2026-11-23T18:00:00.000Z" }, metadata: { title: "Call the plumber" } },
       { taskId: "dentist-task", kind: "personal-assistant.reminder", ownerVisible: true, promptInstructions: "Call the dentist", status: "Scheduled", trigger: { kind: "once", atIso: "2026-11-24T19:00:00.000Z" }, metadata: { title: "Call the dentist" } },
     ]);
     const read = async () => (await callRoute(routes, "GET", "/api/alpha/reminders")).body as unknown as RemindersSnapshot;
@@ -627,6 +658,12 @@ function createRemindersTestHarness(nowMs: number, initialTasks: Parameters<type
     const walk = await action.handler(runtime, emptyMessage("remind me to walk the dog at 8pm"), emptyState, { parameters: { op: "create", title: "Walk the dog", dueDate: "2026-11-24", dueMinute: 1200 } });
     const listed = await action.handler(runtime, emptyMessage("what reminders do I have"), emptyState, { parameters: { op: "list" } });
     expect({ receipt: walk?.effectReceipts?.[0]?.outcome, listed: listed?.text?.includes("Walk the dog due Tuesday 2026-11-24 8:00 PM (UTC; pending)"), listReceipts: listed?.effectReceipts }).toEqual({ receipt: "applied", listed: true, listReceipts: undefined });
+    const today = await action.handler(runtime, emptyMessage("Do I have any reminders for today?"), emptyState, { parameters: { op: "list", view: "today" } });
+    const overdue = await action.handler(runtime, emptyMessage("Which reminders are overdue?"), emptyState, { parameters: { op: "list", view: "overdue" } });
+    expect([today?.data, overdue?.data]).toMatchObject([
+      { items: [{ title: "Call the dentist" }, { title: "Walk the dog" }] },
+      { items: [{ title: "Call the plumber" }] },
+    ]);
     const walkGone = await action.handler(runtime, emptyMessage("delete it"), emptyState, { parameters: { op: "delete", title: "Walk the dog" } });
     expect({ success: walkGone?.success, receipt: walkGone?.effectReceipts?.[0]?.operation, left: await named("Walk the dog") }).toEqual({ success: true, receipt: "alpha.reminder.delete", left: undefined });
 
@@ -1711,5 +1748,82 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
       await new Promise<void>((resolve) => uds.close(() => resolve()));
       fs.rmSync(dir, { recursive: true, force: true });
     }
+  });
+
+  // spec/agent/index.md, "Story: Run Alpha's agent on the phone"
+  it("forwards image parts to the on-device mmproj describe_image UDS op and handles unavailable vision or abort cleanly", async () => {
+    const requests: Record<string, unknown>[] = [];
+    let failVision = false;
+    const sampleBase64 = Buffer.from("fake-jpeg-bytes").toString("base64");
+    await withLocalUdsServer(
+      "alpha-local-uds-vision-",
+      (parsed) => {
+        requests.push(parsed);
+        const id = typeof parsed.id === "string" ? parsed.id : "";
+        if (parsed.op === "describe_image") {
+          return failVision
+            ? { id, ok: false, code: "VISION_FAILED", error: "Vision mmproj projector is not installed for gemma-4-e2b-it-q4" }
+            : { id, ok: true, modelId: parsed.modelId, text: "Title: Espresso Cup\nA white ceramic espresso cup on a wood table." };
+        }
+        return { id, ok: true, text: "That looks like an espresso cup.", finishReason: "stop" };
+      },
+      async ({ dir, sock }) => {
+        const controller = new AlphaLocalLlmController({
+          stateDirectory: dir,
+          launchBackend: "none",
+          environment: { ALPHA_AI_MODE: "local", ALPHA_LOCAL_LLM_SOCKET: sock },
+        });
+        const reply = await controller.generate({
+          messages: [
+            {
+              role: "user",
+              content: [
+                { type: "text", text: "What is this\n\n[host note, not the person:\nScreen context]" },
+                { type: "image", image: `data:image/jpeg;base64,${sampleBase64}`, mediaType: "image/jpeg" },
+              ],
+            },
+          ],
+        });
+        expect(reply).toBe("That looks like an espresso cup.");
+        expect(requests).toHaveLength(2);
+        expect(requests[0]).toMatchObject({
+          op: "describe_image",
+          modelId: "gemma-4-e2b-it-q4",
+          imageBase64: sampleBase64,
+          prompt: "What is this",
+        });
+        const genMessages = requests[1]?.messages as { content?: string }[];
+        expect(genMessages[0]?.content).toContain("[Attached image: Title: Espresso Cup");
+
+        const described = await controller.describeImage({ imageUrl: `data:image/jpeg;base64,${sampleBase64}`, prompt: "Identify object" });
+        expect(described).toEqual({
+          title: "Espresso Cup",
+          description: "Title: Espresso Cup\nA white ceramic espresso cup on a wood table.",
+        });
+
+        failVision = true;
+        await controller.generate({
+          messages: [
+            {
+              role: "user",
+              content: [
+                { type: "text", text: "What is this" },
+                { type: "image_url", image_url: { url: `data:image/jpeg;base64,${sampleBase64}` } },
+              ],
+            },
+          ],
+        });
+        const fallbackGenMessages = requests.at(-1)?.messages as { content?: string }[];
+        expect(fallbackGenMessages[0]?.content).toContain("[Attached image could not be inspected on-device: Vision mmproj projector is not installed for gemma-4-e2b-it-q4]");
+
+        await expect(controller.generate({
+          signal: AbortSignal.abort(),
+          messages: [{ role: "user", content: [{ type: "image", image: `data:image/jpeg;base64,${sampleBase64}`, mediaType: "image/jpeg" }] }],
+        })).rejects.toThrow("aborted");
+
+        controller.setMode("cloud");
+        await expect(controller.describeImage(`data:image/jpeg;base64,${sampleBase64}`)).rejects.toThrow("Local LLM mode is inactive");
+      },
+    );
   });
 });

@@ -51,6 +51,8 @@ export interface TelephonyScene {
   texts: Text[];
   /** How many conversations Android lists on one page, when fewer than Alpha asks for. */
   threadPageLimit?: number;
+  /** How many messages Android lists on one page, when fewer than Alpha asks for. */
+  messagePageLimit?: number;
   /** Leaves the staged SMS deletion open so the owner can Undo. */
   holdMessageDeletion: boolean;
   /** What reaches Alpha when it asks Android to stage a deletion. */
@@ -256,9 +258,11 @@ function telephony(world: TelephonyScene): Faked {
         world.dialer = true;
         return Promise.resolve(status());
       },
-      listRecentCalls: ({ limit }) => {
+      listRecentCalls: ({ limit, beforeDate, beforeId, number }) => {
         if (world.callLog !== "granted") return Promise.reject(rejection("Call-log access is not granted", "permission-required"));
-        const rows = [...world.calls].sort((x, y) => y.date - x.date).slice(0, limit + 1);
+        const rows = world.calls.filter((call) => (number === undefined || call.number === number)
+          && (beforeDate === undefined || call.date < beforeDate || (call.date === beforeDate && beforeId !== undefined && call.id < beforeId)))
+          .sort((x, y) => y.date - x.date || y.id - x.id).slice(0, limit + 1);
         return Promise.resolve({ calls: rows.map((one) => ({ id: String(one.id), number: one.number, cachedName: one.name, date: one.date, durationSeconds: one.seconds ?? 30, type: one.type, isNew: one.type === "missed" })) });
       },
       dial,
@@ -334,10 +338,14 @@ function telephony(world: TelephonyScene): Faked {
         const last = page.at(-1);
         return Promise.resolve({ threads: page.map(({ row }) => row), next: last !== undefined && listed.length > page.length ? `${last.row.date}:thread:${last.n}` : null });
       },
-      listMessages: ({ threadId, limit }) => {
+      listMessages: ({ threadId, limit, cursor }) => {
         smsGranted();
-        const rows = world.texts.filter((one) => `thread:${one.thread}` === threadId).sort((x, y) => y.date - x.date).slice(0, limit);
-        return Promise.resolve({ messages: rows.map(message), next: null });
+        const listed = world.texts.filter((one) => `thread:${one.thread}` === threadId)
+          .sort((one, other) => other.date - one.date || other.id - one.id).map(message);
+        const after = cursor === undefined ? 0 : listed.findIndex((one) => `${one.date}:${one.id}` === cursor) + 1;
+        const rows = listed.slice(after, after + Math.min(limit, world.messagePageLimit ?? limit));
+        const last = rows.at(-1);
+        return Promise.resolve({ messages: rows, next: last !== undefined && after + rows.length < listed.length ? `${last.date}:${last.id}` : null });
       },
       latestIncomingSender: (options?: { includeAddress: true }) => {
         world.textReview?.senderReads.push(options?.includeAddress === true);
@@ -414,6 +422,18 @@ function telephony(world: TelephonyScene): Faked {
       },
     };
   });
+}
+
+function samePhoneNumber(stored: string, query: string): boolean {
+  if (stored === query) return true;
+  const left = stored.replace(/\D/g, "");
+  const right = query.replace(/\D/g, "");
+  if (left === "" || right === "") return false;
+  if (left === right) return true;
+  const national = (digits: string) => digits.length === 11 && digits.startsWith("1") ? digits.slice(1) : digits;
+  const normalizedLeft = national(left);
+  const normalizedRight = national(right);
+  return normalizedLeft.length === 10 && normalizedLeft === normalizedRight;
 }
 
 /** `ElizaContacts`: the address book, over `world`. */
@@ -500,7 +520,15 @@ function contacts(world: TelephonyScene, now: () => number): Faked {
         else void world.holdContactDeletion.then(settle);
         return { status: "queued", deletion: staged };
       },
-      resolveNames: ({ numbers }) => Promise.resolve({ names: numbers.map((number) => ({ number, name: world.threadNames?.[number] ?? world.people.find((one) => one.phoneNumbers.some((phone) => phone.number === number))?.displayName ?? null, photo: null })) }),
+      resolveNames: ({ numbers }) => Promise.resolve({
+        names: numbers.map((number) => ({
+          number,
+          name: world.threadNames?.[number]
+            ?? world.people.find((one) => one.phoneNumbers.some((phone) => samePhoneNumber(phone.number, number)))?.displayName
+            ?? null,
+          photo: null,
+        })),
+      }),
     };
   });
 }

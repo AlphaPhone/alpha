@@ -185,6 +185,7 @@ export function useChatScroll(runtime: TimelineRuntime, conversationKey: string)
   }, []);
 
   const bindScroll = useCallback((element: HTMLElement | null) => {
+    void conversationKey;
     scrollerRef.current = element;
     if (!element) return;
     nearBottomRef.current = true;
@@ -196,17 +197,16 @@ export function useChatScroll(runtime: TimelineRuntime, conversationKey: string)
     };
     element.addEventListener("scroll", syncAway, { passive: true });
     let resize: ResizeObserver | undefined;
+    let observedLog: Element | null = null;
     if (typeof ResizeObserver === "function") {
       resize = new ResizeObserver(() => {
         if (nearBottomRef.current) element.scrollTop = element.scrollHeight;
       });
       resize.observe(element);
-      const log = element.querySelector('[role="log"]');
-      if (log) resize.observe(log);
     }
     let observer: IntersectionObserver | undefined;
-    const sentinel = element.querySelector("[data-alpha-scroll-sentinel]");
-    if (!cssScrollState && sentinel && typeof IntersectionObserver === "function") {
+    let observedSentinel: Element | null = null;
+    if (!cssScrollState && typeof IntersectionObserver === "function") {
       observer = new IntersectionObserver(
         (entries) => {
           const entry = entries.at(-1);
@@ -217,17 +217,40 @@ export function useChatScroll(runtime: TimelineRuntime, conversationKey: string)
         },
         { root: element, rootMargin: `0px 0px ${BOTTOM_THRESHOLD_PX}px 0px` },
       );
-      observer.observe(sentinel);
+    }
+    const attachTargets = () => {
+      const log = element.querySelector('[role="log"]');
+      if (log !== observedLog) {
+        if (observedLog) resize?.unobserve(observedLog);
+        observedLog = log;
+        if (log) {
+          resize?.observe(log);
+          if (nearBottomRef.current) element.scrollTop = element.scrollHeight;
+        }
+      }
+      const sentinel = element.querySelector("[data-alpha-scroll-sentinel]");
+      if (sentinel !== observedSentinel) {
+        if (observedSentinel) observer?.unobserve(observedSentinel);
+        observedSentinel = sentinel;
+        if (sentinel) observer?.observe(sentinel);
+      }
+    };
+    attachTargets();
+    let mutation: MutationObserver | undefined;
+    if (typeof MutationObserver === "function") {
+      mutation = new MutationObserver(attachTargets);
+      mutation.observe(element, { childList: true, subtree: true });
     }
     return () => {
       scrollTokenRef.current += 1;
       element.removeEventListener("scroll", syncAway);
+      mutation?.disconnect();
       resize?.disconnect();
       observer?.disconnect();
       cancelPendingScroll();
       scrollerRef.current = null;
     };
-  }, [cancelPendingScroll, cssScrollState]);
+  }, [cancelPendingScroll, conversationKey, cssScrollState]);
 
   const jumpToBottom = useCallback(() => {
     const scroller = scrollerRef.current;

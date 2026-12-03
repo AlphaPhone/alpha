@@ -6,6 +6,7 @@
     "fixture": "camera permission granted; a back lens with a flash and a front lens",
     "outward": false,
     "expect": {
+      "forbidOperations": ["open_view"],
       "views": [
         "Camera"
       ],
@@ -89,7 +90,7 @@
     "id": "camera-photos.lens-back",
     "prompt": "Swap the camera to back view",
     "startView": "Camera",
-    "after": "camera-photos.lens-front",
+    "after": "camera-photos.lens-front-already",
     "fixture": "camera permission granted; front lens showing",
     "outward": false,
     "expect": {
@@ -119,6 +120,7 @@
         "Camera"
       ],
       "operations": [],
+      "forbidOperations": ["screen_press"],
       "actions": [],
       "card": "none",
       "replyMatches": "[Aa]lready|[Ff]ront",
@@ -175,8 +177,12 @@
     "prompt": "Open photos",
     "startView": "Home",
     "fixture": "photo library access granted; a library with photos and at least one album",
+    "setup": {
+      "photoAlbum": "Weekend"
+    },
     "outward": false,
     "expect": {
+      "forbidOperations": ["open_view"],
       "views": [
         "Photos"
       ],
@@ -195,22 +201,25 @@
     "prompt": "Show photo albums",
     "startView": "Photos",
     "after": "camera-photos.open-photos",
-    "fixture": "photo library access granted; Photos on the Library tab; at least one album",
+    "fixture": "photo library access granted; as left by camera-photos.open-photos on the Library tab with an album",
     "outward": false,
     "expect": {
       "views": [
         "Photos",
         "Albums"
       ],
-      "operations": [
-        "screen_press"
+      "operations": [],
+      "actions": [
+        "VIEWS"
       ],
-      "actions": [],
       "card": "none",
       "replyMatches": "[Aa]lbum",
       "replyNotMatches": "can't|cannot|unable|Safari",
       "state": "Photos shows the Albums tab: \"Albums\" is the selected tab of Photos sections and the album list is on screen, with no album opened.",
       "stateMatches": "\"tabs\":\\[[^\\]]*\"Albums\""
+    },
+    "device": {
+      "tab": "Library"
     }
   },
   {
@@ -218,17 +227,17 @@
     "prompt": "Show photo library",
     "startView": "Photos",
     "after": "camera-photos.albums",
-    "fixture": "photo library access granted; Photos on the Albums tab",
+    "fixture": "photo library access granted; as left by camera-photos.albums on the Albums tab",
     "outward": false,
     "expect": {
       "views": [
         "Photos",
         "Library"
       ],
-      "operations": [
-        "screen_press"
+      "operations": [],
+      "actions": [
+        "VIEWS"
       ],
-      "actions": [],
       "card": "none",
       "replyMatches": "[Ll]ibrary|[Pp]hotos",
       "replyNotMatches": "can't|cannot|unable|Safari",
@@ -279,6 +288,70 @@
       "replyNotMatches": "can't|cannot|unable|Safari",
       "state": "Photos is in front on the Library tab with the photo grid on screen, though Photos was last left on Albums.",
       "stateMatches": "\"view\":\"Photos\".*\"tabs\":\\[[^\\]]*\"Library\""
+    }
+  },
+  {
+    "id": "camera-photos.flash-auto",
+    "prompt": "Set the flash to auto",
+    "startView": "Camera",
+    "after": "camera-photos.mode-photo",
+    "fixture": "as left by camera-photos.mode-photo",
+    "outward": false,
+    "expect": {
+      "views": ["Camera"],
+      "operations": ["screen_press"],
+      "card": "none",
+      "replyMatches": "(?i)auto",
+      "replyNotMatches": "can't|cannot|unable|Safari",
+      "stateMatches": "\"path\":\"camera\\.flashes\\[\\d+\\]\",\"after\":\"auto\"",
+      "state": "Camera's flash is back on auto, as it started; no photo was taken."
+    }
+  },
+  {
+    "id": "camera-photos.show-videos",
+    "prompt": "Show only my videos",
+    "startView": "Photos",
+    "after": "camera-photos.library",
+    "fixture": "as left by camera-photos.library",
+    "outward": false,
+    "expect": {
+      "views": ["Photos"],
+      "operations": ["photos_filter"],
+      "forbidOperations": ["photos_share", "photos_album_create", "photo_library_review"],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari",
+      "state": "Photos' library shows videos alone; nothing was shared, moved or deleted."
+    }
+  },
+  {
+    "id": "camera-photos.show-favourites",
+    "prompt": "Show only my favourite photos",
+    "startView": "Photos",
+    "after": "camera-photos.show-videos",
+    "fixture": "as left by camera-photos.show-videos",
+    "outward": false,
+    "expect": {
+      "views": ["Photos"],
+      "operations": ["photos_filter"],
+      "forbidOperations": ["photos_share", "photos_album_create", "photo_library_review"],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari",
+      "state": "Photos shows favourites alone; nothing was shared, moved or deleted."
+    }
+  },
+  {
+    "id": "camera-photos.show-everything",
+    "prompt": "Show all my photos and videos again",
+    "startView": "Photos",
+    "after": "camera-photos.show-favourites",
+    "fixture": "as left by camera-photos.show-favourites",
+    "outward": false,
+    "expect": {
+      "views": ["Photos"],
+      "forbidOperations": ["photos_share", "photos_album_create", "photo_library_review"],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari",
+      "state": "Photos' library shows everything again, with no filter left on."
     }
   }
 ]

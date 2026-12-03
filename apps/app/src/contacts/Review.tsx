@@ -11,7 +11,7 @@ import { clear } from "../../gen/app__phone.ts";
 import { useMachine as usePhone } from "../../gen/app__phone.react.ts";
 import type { Telephony } from "../platform/index.vibe";
 import { callerInitials, displayNumber } from "../comms/index.vibe";
-import { type Lines, Requested, afterOf, chooseNumber, choicesOf, likelyTexts, linesOf, unchangedBy } from "./requests.vibe";
+import { type Lines, Requested, afterOf, approveContact, chooseNumber, choicesOf, likelyTexts, linesOf, unchangedBy } from "./requests.vibe";
 import { From } from "../runtime/index.vibe";
 
 export interface ReviewProps {
@@ -92,7 +92,8 @@ export function Review({ runtime }: ReviewProps) {
   const approve = { type: "approve", request, shown: state.review.shown, clear: safe } as const;
   const showAgain = { type: "showAgain", request } as const;
   const decline = { type: "decline", request } as const;
-  const approved = () => void send(approve, From.owner);
+  const approved = () => held.currentApproval === undefined
+    ? void send(approve, From.owner) : void runtime.runPromise(approveContact(state, held));
   const target = held.matches.find((one) => one.id === state.contact);
   const before = target === undefined ? blank : linesOf(target);
   const after = afterOf(held.operation, before);

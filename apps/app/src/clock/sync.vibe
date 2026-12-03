@@ -11,10 +11,11 @@ import * as Stopwatch from "../../gen/app__clock__stopwatch.effect.vibe"
 import { newerStamp, shownOf } from "./shown.ts"
 import * as World from "../../gen/app__clock__world.effect.vibe"
 import { Agent, Device, PhoneClockAlerts, ask, withDomainRefreshes, isIOS, launchSiblingApp } from "../platform/index.vibe"
-import { contained, started, together, Time } from "../runtime/index.vibe"
+import { Whole, contained, started, together, Time } from "../runtime/index.vibe"
 import { alarms, persistClockMeta } from "./alarms.vibe"
 import { alert } from "./alert.vibe"
 import { currentSurface } from "../surface.ts"
+import { InstalledApp } from "../shell/index.vibe"
 import { deviceClock } from "./device.vibe"
 import { cityById, findCityMatch } from "./cities.ts"
 import { clockView } from "./clock.vibe"
@@ -30,7 +31,7 @@ import { ClockRecords, ClockSyncState, ClockTicks, type SyncCoordinator, activeC
 import { stopwatch } from "./stopwatch.vibe"
 import { residentClockTick } from "./ticker.vibe"
 import { nextAlarmFireAt, ringsAtItsWallTime } from "./time.ts"
-import { timers } from "./timers.vibe"
+import { timers, toldHome } from "./timers.vibe"
 import { worldClock } from "./world.vibe"
 
 schema AlarmRecordSchema {
@@ -654,22 +655,44 @@ const pushOnLocalMutation = started(effect {
   })
 }, "pushing Clock mutations to agent")
 
+type HandOff = Shell.Machine | PhoneClockAlerts | Device | ClockRecords | Agent | Alarms.Machine | Timers.Machine | World.Machine | Stopwatch.Machine | Time | KeyValueStore.KeyValueStore
+
+/**
+ * The standalone Clock takes the Clock the trail opened, unless a notification opened it, a tap of one waits, the page
+ * is hidden, or the records hold changes the agent has not had: those it syncs first when `syncing`, and otherwise keeps
+ * Alpha's own Clock for. The trail then leaves Clock as Back would.
+ */
+effect function handOffClock(state: Shell.Shell, syncing: boolean): boolean!!HandOff {
+  const host = try PhoneClockAlerts
+  if (!host.present || state.trail.at(-1) !== "Clock") return false
+  const shell = try Shell.Machine
+  const { store: records, notificationRoute } = try ClockRecords
+  if (state.route === (try Ref.get(notificationRoute)) || !(try (try Device).showing()) || (try host.pendingTap()) !== undefined) return false
+  if (records.snapshot().dirty && !(syncing && (try syncClockNow()))) return false
+  const current = (where: Shell.Shell) => where.route === state.route && where.trail.at(-1) === "Clock"
+  if (!current(try shell.get()) || !(try launchSiblingApp("Clock"))) return false
+  try contained(shell.send({ type: "goBack" }, current), "returning to the launcher after opening the standalone Clock")
+  return true
+}
+
+/**
+ * The standalone Clock, offered the Clock a launcher that opens each app in its own task is about to give a task. It
+ * answers at once, never waiting on a sync, so the windows the page follows never wait on it.
+ */
+const installedClock = Layer.effect(InstalledApp, effect {
+  const whole = try Whole
+  return { took: effect (state: Shell.Shell) => {
+    const context = try whole.context
+    return try Effect.provideContext(handOffClock(state, false), context as Context.Context<HandOff>)
+  } }
+})
+
 const openInstalledClock = started(effect {
-  if (currentSurface().mode !== "monolith" || !(try PhoneClockAlerts).present) return
+  if (currentSurface().mode !== "monolith") return
   const shell = Context.getOption(try Effect.context<never>(), Shell.Machine)
   if (Option.isNone(shell)) return
-  const host = try PhoneClockAlerts
-  const device = try Device
-  const { store: records, notificationRoute } = try ClockRecords
   const shown = Stream.changesWith(shell.value.changes, (a, b) => a.trail.at(-1) === b.trail.at(-1))
-  try Stream.runForEach(shown, effect (state) => {
-    if (state.trail.at(-1) !== "Clock" || state.route === (try Ref.get(notificationRoute)) || !(try device.showing()) || (try host.pendingTap()) !== undefined) return
-    if (records.snapshot().dirty && !(try syncClockNow())) return
-    const current = (where: Shell.Shell) => where.route === state.route && where.trail.at(-1) === "Clock"
-    if (current(try shell.value.get()) && (try launchSiblingApp("Clock"))) {
-      try contained(shell.value.send({ type: "goBack" }, current), "returning to the launcher after opening the standalone Clock")
-    }
-  })
+  try Stream.runForEach(shown, (state) => Effect.asVoid(handOffClock(state, true)))
 }, "using the installed Clock app")
 
 const clockSync = together(syncOnBootAndForeground, syncWhileClockOpen, pushOnLocalMutation)
@@ -687,7 +710,9 @@ export const clockResident = together(
   alert,
   deviceClock,
   openInstalledClock,
+  installedClock,
   residentClockTick,
+  toldHome,
   clockSync,
 )
 

@@ -8,7 +8,8 @@ import type { AddressInfo } from "node:net";
 import { promisify } from "node:util";
 import { describe, expect, it } from "@effect/vitest";
 import { Effect } from "effect";
-import { awaitChildService, keptAgentState } from "../src/services.ts";
+import { awaitChildService, keptAgentState, said, scratch, startCloud } from "../src/services.ts";
+import { qaGmail } from "../src/providers/google-gmail.ts";
 
 describe("eliza harness services", () => {
   // spec/agent/index.md, "The wallet can be made only on a launch with the signed-in account's storage key"
@@ -75,4 +76,47 @@ describe("eliza harness services", () => {
       await new Promise<void>((done) => server.close(() => done()));
     }
   });
+
+  // spec/cloud/local.md, "Story: Check Alpha's contract on my computer"
+  it("connects managed Gmail only for requested owners and serves MailAccess through the loopback device-lease broker", async () => {
+    const state = scratch();
+    const unconnected = "owner@alpha.test";
+    const connected = "gmail@alpha.test";
+    const cloud = await startCloud(state, [unconnected, connected], 5_000_000, undefined, undefined, undefined, qaGmail(Date.now(), connected), [connected]);
+    try {
+      const plainKey = cloud.owners.get(unconnected)!;
+      const gmailKey = cloud.owners.get(connected)!;
+      expect(plainKey.mailBroker).toBeDefined();
+      expect(gmailKey.mailBroker).toBeDefined();
+
+      const plainAccounts = await said<unknown[]>(`${plainKey.mailBroker!.url}/api/v1/eliza/google/accounts?side=owner`, {
+        headers: { authorization: `Bearer ${plainKey.mailBroker!.token}` },
+      });
+      expect(plainAccounts).toEqual([]);
+
+      const gmailAccounts = await said<{ connectionId: string; identity: { email: string } | null }[]>(`${gmailKey.mailBroker!.url}/api/v1/eliza/google/accounts?side=owner`, {
+        headers: { authorization: `Bearer ${gmailKey.mailBroker!.token}` },
+      });
+      expect(gmailAccounts).toHaveLength(1);
+      expect(gmailAccounts[0]?.identity?.email).toBe(connected);
+
+      const grantId = gmailAccounts[0]?.connectionId ?? "";
+      expect(grantId).not.toBe("");
+      const today = await said<{ messages: { id: string; from: string }[] }>(
+        `${gmailKey.mailBroker!.url}/api/v1/eliza/google/gmail/search?${new URLSearchParams({ side: "owner", grantId, query: "in:inbox newer_than:1d", maxResults: "25" })}`,
+        { headers: { authorization: `Bearer ${gmailKey.mailBroker!.token}` } },
+      );
+      expect(today.messages.map((m) => m.id)).toEqual(["qa-msg-contract", "qa-msg-invoice", "qa-msg-tacos"]);
+
+      const invoice = await said<{ bodyHtmlStatus: string; bodyHtml: string | null }>(
+        `${new URL(gmailKey.mailBroker!.url).origin}/cloud/api/v1/eliza/google/gmail/read?${new URLSearchParams({ grantId, messageId: "qa-msg-invoice" })}`,
+        { headers: { authorization: `Bearer ${gmailKey.mailBroker!.token}` } },
+      );
+      expect(invoice.bodyHtmlStatus).toBe("available");
+      expect(invoice.bodyHtml).toContain("$42.10");
+    } finally {
+      await cloud.stop();
+      fs.rmSync(state, { recursive: true, force: true });
+    }
+  }, 180_000);
 });

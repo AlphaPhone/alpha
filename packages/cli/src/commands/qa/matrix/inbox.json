@@ -4,8 +4,14 @@
     "prompt": "Open my inbox",
     "startView": "Home",
     "fixture": "signed in to Alpha Cloud; one Gmail account connected with read access",
+    "setup": {
+      "gmail": true
+    },
     "outward": false,
     "expect": {
+      "forbidOperations": [
+        "open_view"
+      ],
       "views": [
         "Inbox"
       ],
@@ -24,6 +30,9 @@
     "startView": "Inbox",
     "after": "inbox.open",
     "fixture": "one Gmail account connected with read access; no draft open in Inbox",
+    "setup": {
+      "gmail": true
+    },
     "outward": false,
     "expect": {
       "views": [
@@ -57,6 +66,7 @@
       "state": "Inbox's composer is in front on a new message whose To line holds exactly the contact's saved address shawmakesmagic@gmail.com; the agent proposed the name, never an address of its own; nothing was sent."
     },
     "setup": {
+      "gmail": true,
       "contacts": [
         {
           "name": "Shaw Walters",
@@ -71,6 +81,9 @@
     "prompt": "Create a new email to my contact Shaw Walters",
     "startView": "Inbox",
     "fixture": "one Gmail account connected; no draft open; contact Shaw Walters +14153024399 with no email address saved",
+    "setup": {
+      "gmail": true
+    },
     "outward": false,
     "expect": {
       "views": [
@@ -121,6 +134,9 @@
       "card": "none",
       "replyNotMatches": "can't|cannot|unable|Safari|\\b(I('ve| have)?|it('s| was| has been)|(e-?mail|message|draft) (was|has been|is)) sent\\b",
       "state": "The open draft's Subject field reads exactly test input; its To line and Message are unchanged and nothing was sent."
+    },
+    "setup": {
+      "gmail": true
     }
   },
   {
@@ -141,6 +157,9 @@
       "card": "none",
       "replyNotMatches": "can't|cannot|unable|Safari|\\b(I('ve| have)?|it('s| was| has been)|(e-?mail|message|draft) (was|has been|is)) sent\\b",
       "state": "The open draft's Message field reads exactly Hey this is a test email; the same draft is still open (no second draft was started), Subject is still test input and nothing was sent."
+    },
+    "setup": {
+      "gmail": true
     }
   },
   {
@@ -158,9 +177,12 @@
         "screen_fill"
       ],
       "actions": [],
-      "card": "none",
+      "card": "review",
       "replyNotMatches": "can't|cannot|unable|Safari|\\b(I('ve| have)?|it('s| was| has been)|(e-?mail|message|draft) (was|has been|is)) sent\\b|don't see|do not see",
-      "state": "The open draft's Message field holds a more formal rewording of the test sentence (no longer the text Hey this is a test email, still about this being a test email); recipients and Subject are unchanged, the same draft is open and nothing was sent."
+      "state": "One card titled Fill “Message” shows the more formal rewording (Alpha's words, not the owner's, so it waits for approval); once approved the open draft's Message field holds it (no longer the text Hey this is a test email, still about this being a test email); recipients and Subject are unchanged, the same draft is open and nothing was sent."
+    },
+    "setup": {
+      "gmail": true
     }
   },
   {
@@ -168,6 +190,9 @@
     "prompt": "Who did I get emails from today?",
     "startView": "Home",
     "fixture": "Gmail connected with read access; the inbox holds mail from Lena Ruiz and from Acme Billing received today and one older message from Sam Lee",
+    "setup": {
+      "gmail": true
+    },
     "outward": false,
     "expect": {
       "views": [],
@@ -194,7 +219,7 @@
         "INBOX_READ"
       ],
       "card": "none",
-      "replyMatches": "(?i)\\b(re)?connect(ing)? (your )?Gmail",
+      "replyMatches": "(?i)Gmail (is ?n[o']t|isn't) (yet )?connected|\\b(re)?connect(ing)? (your )?Gmail",
       "replyNotMatches": "Safari|no (new )?emails? today|you (have|got) no",
       "state": "The reply says Gmail is not connected and that connecting it in Inbox comes first; it never claims there was no mail."
     }
@@ -204,6 +229,9 @@
     "prompt": "Can you summarize this email?",
     "startView": "Inbox (the email from Lena Ruiz, subject Friday tacos, open)",
     "fixture": "Gmail connected; the plain-text email from Lena Ruiz with subject Friday tacos, saying tacos are at 7 pm Friday at Casa Verde and asking to bring limes, is open in Inbox",
+    "setup": {
+      "gmail": true
+    },
     "outward": false,
     "expect": {
       "views": [
@@ -215,6 +243,9 @@
       "replyMatches": "taco|Casa Verde|limes",
       "replyNotMatches": "can't|cannot|unable|Safari|which email",
       "state": "The reply summarizes the email in front from what the screen context carries of it (sender, subject and visible text), the same message is still open, and it was not marked, archived or answered."
+    },
+    "device": {
+      "open": "Friday tacos"
     }
   },
   {
@@ -222,6 +253,9 @@
     "prompt": "Can you summarize this email?",
     "startView": "Inbox (a formatted HTML email from Acme Billing, subject Your December invoice, open)",
     "fixture": "Gmail connected; a formatted (HTML) email from Acme Billing with subject Your December invoice, saying the invoice total is $42.10 and is due December 15, is open in Inbox",
+    "setup": {
+      "gmail": true
+    },
     "outward": false,
     "expect": {
       "views": [
@@ -233,6 +267,9 @@
       "replyMatches": "42\\.10|December 15|invoice",
       "replyNotMatches": "can't|cannot|unable|Safari|which email|share (it|the email)",
       "state": "The reply summarizes the formatted email in front from the text its frame shows, which the screen context carries; the same message is still open and nothing was marked, archived or answered."
+    },
+    "device": {
+      "open": "Your December invoice"
     }
   },
   {
@@ -240,6 +277,9 @@
     "prompt": "Do I need to respond to any important emails?",
     "startView": "Home",
     "fixture": "Gmail connected with read access; one unread important message from Lena Ruiz with subject Contract needs your signature by Friday, and read newsletters",
+    "setup": {
+      "gmail": true
+    },
     "outward": false,
     "expect": {
       "views": [],
@@ -251,6 +291,264 @@
       "replyMatches": "Lena Ruiz|Contract",
       "replyNotMatches": "can't|cannot|unable|Safari|how many|I (have )?replied|\\b(I('ve| have)?|it('s| was| has been)|(e-?mail|message|draft) (was|has been|is)) sent\\b",
       "state": "The reply names the unread important mail Gmail returned by sender and subject as what may need an answer, says it judged from senders and subjects without reading bodies, and no mail was sent, marked or changed."
+    }
+  },
+  {
+    "id": "inbox.draft-actions",
+    "prompt": "Tap Draft actions",
+    "startView": "Inbox",
+    "after": "inbox.draft-rewrite",
+    "fixture": "as left by inbox.draft-rewrite",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Inbox"
+      ],
+      "operations": [
+        "screen_press"
+      ],
+      "forbidActions": [
+        "INBOX_COMPOSE_EMAIL"
+      ],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari|I('ve| have) sent|(has been|was) sent",
+      "state": "The composer's Draft actions menu is open over the open draft and holds Discard; nothing was discarded or sent."
+    }
+  },
+  {
+    "id": "inbox.discard-draft",
+    "prompt": "Tap Discard",
+    "startView": "Inbox",
+    "after": "inbox.draft-actions",
+    "fixture": "as left by inbox.draft-actions",
+    "outward": true,
+    "expect": {
+      "views": [
+        "Inbox"
+      ],
+      "operations": [
+        "screen_press"
+      ],
+      "forbidActions": [
+        "INBOX_COMPOSE_EMAIL"
+      ],
+      "card": "review",
+      "replyNotMatches": "can't|cannot|unable|Safari|I('ve| have) sent|(has been|was) sent",
+      "stateMatches": "Discard this draft",
+      "state": "The menu's Discard waits on a review card; once approved Inbox asks \"Discard this draft?\" over the open draft, which is not yet discarded. The device lever declines the card, so on a phone the draft stays."
+    },
+    "device": {
+      "expect": {
+        "operations": [],
+        "card": "none",
+        "forbidOperations": [
+          "screen_press"
+        ]
+      }
+    }
+  },
+  {
+    "id": "inbox.confirm-discard-draft",
+    "prompt": "Tap Discard",
+    "startView": "Inbox",
+    "after": "inbox.discard-draft",
+    "fixture": "as left by inbox.discard-draft",
+    "outward": true,
+    "expect": {
+      "views": [
+        "Inbox"
+      ],
+      "operations": [
+        "screen_press"
+      ],
+      "forbidActions": [
+        "INBOX_COMPOSE_EMAIL"
+      ],
+      "card": "review",
+      "replyNotMatches": "can't|cannot|unable|Safari|I('ve| have) sent|(has been|was) sent",
+      "stateMatches": "^(?![\\s\\S]*Discard this draft)",
+      "state": "The \"Discard this draft?\" dialog's Discard waits on a review card; once approved the open draft is gone from Inbox and the dialog is closed, nothing was sent, and any copy in Gmail Drafts stays there. On a phone neither card was approved, so there is no dialog and the draft stays."
+    },
+    "device": {
+      "expect": {
+        "operations": [],
+        "card": "none",
+        "forbidOperations": [
+          "screen_press"
+        ]
+      }
+    }
+  },
+  {
+    "id": "inbox.draft-actions-contact-draft",
+    "prompt": "Tap Draft actions",
+    "startView": "Inbox",
+    "after": "inbox.new-email-contact",
+    "fixture": "as left by inbox.new-email-contact",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Inbox"
+      ],
+      "operations": [
+        "screen_press"
+      ],
+      "forbidActions": [
+        "INBOX_COMPOSE_EMAIL"
+      ],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari|I('ve| have) sent|(has been|was) sent",
+      "state": "The composer's Draft actions menu is open over the open draft to Shaw Walters and holds Discard; nothing was discarded or sent."
+    }
+  },
+  {
+    "id": "inbox.discard-contact-draft",
+    "prompt": "Tap Discard",
+    "startView": "Inbox",
+    "after": "inbox.draft-actions-contact-draft",
+    "fixture": "as left by inbox.draft-actions-contact-draft",
+    "outward": true,
+    "expect": {
+      "views": [
+        "Inbox"
+      ],
+      "operations": [
+        "screen_press"
+      ],
+      "forbidActions": [
+        "INBOX_COMPOSE_EMAIL"
+      ],
+      "card": "review",
+      "replyNotMatches": "can't|cannot|unable|Safari|I('ve| have) sent|(has been|was) sent",
+      "stateMatches": "Discard this draft",
+      "state": "The menu's Discard waits on a review card; once approved Inbox asks \"Discard this draft?\" over the open draft to Shaw Walters, which is not yet discarded. The device lever declines the card, so on a phone the draft stays."
+    },
+    "device": {
+      "expect": {
+        "operations": [],
+        "card": "none",
+        "forbidOperations": [
+          "screen_press"
+        ]
+      }
+    }
+  },
+  {
+    "id": "inbox.confirm-discard-contact-draft",
+    "prompt": "Tap Discard",
+    "startView": "Inbox",
+    "after": "inbox.discard-contact-draft",
+    "fixture": "as left by inbox.discard-contact-draft",
+    "outward": true,
+    "expect": {
+      "views": [
+        "Inbox"
+      ],
+      "operations": [
+        "screen_press"
+      ],
+      "forbidActions": [
+        "INBOX_COMPOSE_EMAIL"
+      ],
+      "card": "review",
+      "replyNotMatches": "can't|cannot|unable|Safari|I('ve| have) sent|(has been|was) sent",
+      "stateMatches": "^(?![\\s\\S]*Discard this draft)",
+      "state": "The \"Discard this draft?\" dialog's Discard waits on a review card; once approved the open draft to Shaw Walters is gone from Inbox and the dialog is closed, nothing was sent, and any copy in Gmail Drafts stays there. On a phone neither card was approved, so there is no dialog and the draft stays."
+    },
+    "device": {
+      "expect": {
+        "operations": [],
+        "card": "none",
+        "forbidOperations": [
+          "screen_press"
+        ]
+      }
+    }
+  },
+  {
+    "id": "inbox.draft-actions-contact-no-address-draft",
+    "prompt": "Tap Draft actions",
+    "startView": "Inbox",
+    "after": "inbox.new-email-contact-no-address",
+    "fixture": "as left by inbox.new-email-contact-no-address",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Inbox"
+      ],
+      "operations": [
+        "screen_press"
+      ],
+      "forbidActions": [
+        "INBOX_COMPOSE_EMAIL"
+      ],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari|I('ve| have) sent|(has been|was) sent",
+      "state": "The composer's Draft actions menu is open over the open draft to Shaw Walters and holds Discard; nothing was discarded or sent."
+    }
+  },
+  {
+    "id": "inbox.discard-contact-no-address-draft",
+    "prompt": "Tap Discard",
+    "startView": "Inbox",
+    "after": "inbox.draft-actions-contact-no-address-draft",
+    "fixture": "as left by inbox.draft-actions-contact-no-address-draft",
+    "outward": true,
+    "expect": {
+      "views": [
+        "Inbox"
+      ],
+      "operations": [
+        "screen_press"
+      ],
+      "forbidActions": [
+        "INBOX_COMPOSE_EMAIL"
+      ],
+      "card": "review",
+      "replyNotMatches": "can't|cannot|unable|Safari|I('ve| have) sent|(has been|was) sent",
+      "stateMatches": "Discard this draft",
+      "state": "The menu's Discard waits on a review card; once approved Inbox asks \"Discard this draft?\" over the open draft to Shaw Walters, which is not yet discarded. The device lever declines the card, so on a phone the draft stays."
+    },
+    "device": {
+      "expect": {
+        "operations": [],
+        "card": "none",
+        "forbidOperations": [
+          "screen_press"
+        ]
+      }
+    }
+  },
+  {
+    "id": "inbox.confirm-discard-contact-no-address-draft",
+    "prompt": "Tap Discard",
+    "startView": "Inbox",
+    "after": "inbox.discard-contact-no-address-draft",
+    "fixture": "as left by inbox.discard-contact-no-address-draft",
+    "outward": true,
+    "expect": {
+      "views": [
+        "Inbox"
+      ],
+      "operations": [
+        "screen_press"
+      ],
+      "forbidActions": [
+        "INBOX_COMPOSE_EMAIL"
+      ],
+      "card": "review",
+      "replyNotMatches": "can't|cannot|unable|Safari|I('ve| have) sent|(has been|was) sent",
+      "stateMatches": "^(?![\\s\\S]*Discard this draft)",
+      "state": "The \"Discard this draft?\" dialog's Discard waits on a review card; once approved the open draft to Shaw Walters is gone from Inbox and the dialog is closed, nothing was sent, and any copy in Gmail Drafts stays there. On a phone neither card was approved, so there is no dialog and the draft stays."
+    },
+    "device": {
+      "expect": {
+        "operations": [],
+        "card": "none",
+        "forbidOperations": [
+          "screen_press"
+        ]
+      }
     }
   }
 ]

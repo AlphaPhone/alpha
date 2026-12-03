@@ -40,8 +40,11 @@ import {
   parseSurface,
   parseView,
 } from "../src/surface.ts";
-import { closeAll, drawn, underAct } from "./alpha.tsx";
+import { button, closeAll, drawn, openOver, underAct } from "./alpha.tsx";
+import { cloudRoute, harbour } from "./fakes/maps.ts";
 import { plugIn } from "./fakes/phone.ts";
+import { scene } from "./fakes/scene.ts";
+import { fakeWorld } from "./fakes/world.vibe";
 
 underAct();
 afterEach(closeAll);
@@ -270,6 +273,53 @@ describe("Shared preference store split routing", () => {
 });
 
 describe("Context bridge and system overlay touch passthrough", () => {
+  it.each(["granted", "denied"] as const)('opens the exact pending directions in standalone Maps with location %s (spec/app/maps/index.md, "Story: Let the agent help with Maps"; spec/app/platform/index.md, "Story: Reach the phone\'s native capabilities")', async (permission) => {
+    const replies: Record<string, unknown>[] = [];
+    const nativePlugins = { AlphaContext: () => ({
+      publish: () => Promise.resolve({ published: true }),
+      clear: () => Promise.resolve({ cleared: true }),
+      replyAction: (reply: Record<string, unknown>) => {
+        replies.push(reply);
+        return Promise.resolve({ delivered: true });
+      },
+    }) };
+    const world = { ...scene(), phone: true };
+    const origin = { latitude: 43.73, longitude: 7.42 };
+    world.maps.allowed = permission;
+    world.maps.routes = [cloudRoute("cold-maps", origin, harbour.coordinate, 1_900, 4)];
+    const surface = { mode: "app", view: "Maps" } as const;
+    const intent = { uri: "alpha://maps/", claimId: "maps-cold", nonce: "map-1", ticket: 1, payload: JSON.stringify({
+      view: "Maps",
+      mapsDirections: { kind: "start", request: { travelMode: "drive", destination: {
+        provider: "eliza-cloud", providerPlaceId: harbour.id, name: harbour.name, coordinates: harbour.coordinate,
+      } } },
+    }) };
+    Reflect.set(window, "__alphaPendingAppIntent", intent);
+    try {
+      await openOver(fakeWorld(world, { nativePlugins }), mountsFor(surface, mounts), { surface, world });
+      await expect.poll(() => replies.filter(({ claimId }) => claimId === intent.claimId), { timeout: 30_000 }).toMatchObject([
+        { switched: true, result: JSON.stringify({ mapsDirections: permission === "granted" ? "awaiting-confirmation" : "awaiting-location" }) },
+      ]);
+      await expect.poll(async () => {
+        await drawn(() => undefined);
+        return permission === "granted" ? button("Start")?.disabled === false
+          : Boolean(button("Directions") && document.body.textContent?.includes(harbour.name));
+      }, { timeout: 30_000 }).toBe(true);
+      const requests = () => world.maps.asked.filter(({ path }) => path === "/api/v1/maps/routes").map(({ body }) => body);
+      expect([requests(), world.maps.guidance.session, world.maps.allowed]).toEqual([
+        permission === "granted" ? [{ from: origin, to: harbour.coordinate, mode: "drive" }] : [], undefined, permission,
+      ]);
+      await drawn(() => window.dispatchEvent(new CustomEvent("alpha-intent", { detail: {
+        ...intent, claimId: "maps-malformed", nonce: "map-2", payload: '{"view":"Maps","mapsDirections":{"kind":"stop"}}',
+      } })));
+      await expect.poll(() => replies.find(({ claimId }) => claimId === "maps-malformed"), { timeout: 10_000 }).toMatchObject({ switched: false, errorCode: "IntentFailed" });
+      expect(requests()).toHaveLength(permission === "granted" ? 1 : 0);
+    } finally {
+      await closeAll();
+      Reflect.deleteProperty(window, "__alphaPendingAppIntent");
+    }
+  });
+
   // spec/app/platform/index.md, "Story: Reach the phone's native capabilities"
   it('publishes bounded app context, handles alpha-intent deep links, and reports overlay touch regions (spec/app/platform/index.md, "Story: Reach the phone\'s native capabilities")', async () => {
     const published: Array<Record<string, unknown>> = [];
@@ -321,11 +371,21 @@ describe("Context bridge and system overlay touch passthrough", () => {
       const flushMicrotasks = async () => {
         for (let step = 0; step < 6; step += 1) await Promise.resolve();
       };
+      const cold = { uri: "alpha://files/", claimId: "claim-cold", ticket: 0, nonce: "n-0", payload: '{"filesPlace":"Downloads"}' };
+      Reflect.set(window, "__alphaPendingAppIntent", cold);
+      window.dispatchEvent(new CustomEvent("alpha-intent", { detail: cold }));
+      const stopCold = watchAppSurface("Files", (detail) => ({
+        switched: detail.payloadJson === cold.payload,
+        result: { filesPlace: "Downloads" },
+      }));
+      await flushMicrotasks();
+      stopCold();
+
       const received: AlphaIntentDetail[] = [];
       const stopApp = watchAppSurface("Notes", (detail) => { received.push(detail); });
       await flushMicrotasks();
       expect(published.length).toBeGreaterThanOrEqual(3);
-      expect(published[2]).toMatchObject({ view: "Notes", sensitive: false });
+      expect(published.at(-1)).toMatchObject({ view: "Notes", sensitive: false });
 
       window.dispatchEvent(new CustomEvent("alpha-intent", {
         detail: { uri: "alpha://notes/open?id=7", claimId: "claim-42", ticket: 9, nonce: "n-1", payloadJson: '{"id":"7"}' },
@@ -336,17 +396,49 @@ describe("Context bridge and system overlay touch passthrough", () => {
       expect(received).toEqual([
         { uri: "alpha://notes/open?id=7", claimId: "claim-42", ticket: 9, nonce: "n-1", payloadJson: '{"id":"7"}' },
       ]);
-      expect(replies).toContainEqual({
-        claimId: "claim-42",
-        switched: true,
-        result: JSON.stringify({ view: "Notes", uri: "alpha://notes/open?id=7" }),
-        errorCode: "",
-      });
+      expect(replies).toEqual([
+        { claimId: "claim-cold", switched: true, result: '{"filesPlace":"Downloads"}', errorCode: "" },
+        { claimId: "claim-42", switched: true, result: JSON.stringify({ view: "Notes", uri: "alpha://notes/open?id=7" }), errorCode: "" },
+      ]);
 
       stopApp();
       await flushMicrotasks();
       expect(cleared).toContainEqual({ view: "Notes" });
+
+      const world = scene();
+      const surface = { mode: "app", view: "Settings" } as const;
+      const { close } = await openOver(fakeWorld(world), mountsFor(surface, mounts), { surface, world });
+      try {
+        await expect.poll(async () => {
+          await drawn(() => undefined);
+          return document.querySelector('[data-alpha-surface="app"][data-alpha-view="Settings"] [data-settings-row="account"]');
+        }, { timeout: 20_000 }).not.toBeNull();
+        // spec/app/settings/index.md, "A notice or Ask Alpha may open a section directly, at its top, and Back from it goes to its parent"
+        const sections = [["billing", /^Billing$/], ["ai", /^AI$/], ["google", /^Google$/], ["account", /^(?:Account|Overview)$/]] as const;
+        for (const [index, [accountView, selectedTab]] of sections.entries()) {
+          const uri = "alpha://settings/";
+          const claimId = `${accountView}-claim`;
+          const ticket = 10 + index;
+          await drawn(() => window.dispatchEvent(new CustomEvent("alpha-intent", {
+            detail: { uri, claimId, ticket, nonce: `n-${ticket}`, payloadJson: JSON.stringify({ accountView }) },
+          })));
+          await expect.poll(async () => {
+            await drawn(() => undefined);
+            return replies.find((reply) => reply.claimId === claimId);
+          }, { timeout: 20_000 }).toMatchObject({
+            switched: true,
+            result: JSON.stringify({ view: "Settings", uri, opened: true, accountView }),
+          });
+          await expect.poll(async () => {
+            await drawn(() => undefined);
+            return document.querySelector('[data-settings-page="Account"] [role="tab"][aria-selected="true"]')?.textContent;
+          }, { timeout: 20_000 }).toMatch(selectedTab);
+        }
+      } finally {
+        await close();
+      }
     } finally {
+      Reflect.deleteProperty(window, "__alphaPendingAppIntent");
       unplug();
     }
 

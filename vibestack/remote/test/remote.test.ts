@@ -10,6 +10,7 @@ import { addressOf, boatProvider, boatTypeFor, findKey, jsonValues } from "../bo
 import { jobKey as jobKeyOf } from "../client.ts";
 import { depotPaths, gcDepot, openDepot } from "../depot.ts";
 import { bootId, judge, keepOn, openJournal, replaces, type JobClock, type JobState, type Lifetime, type Replacing } from "../job.ts";
+import { withLock } from "../lock.ts";
 import { digest, EXIT_UNAVAILABLE, findWorktree, normalizeOrigin } from "../machine.ts";
 import { emptyLedger, type Ledger } from "../packs.ts";
 import { planSetup, provisionDue, toolFingerprint, type ProvisionRecord, type SetupRecord } from "../prepare.ts";
@@ -20,7 +21,7 @@ import { around, harvest, ledgerAfter, seedPool } from "../warm.ts";
 import { decodeFromBox, decodeToBox, encode, isJobKey, lineReader, type FromBox, type JobKey, type Link, type Numbered, type RunRecord, type RunRequest, type ToBox } from "../wire.ts";
 
 const dirs: string[] = [];
-afterEach(() => { for (const dir of dirs.splice(0)) fs.rmSync(dir, { recursive: true, force: true }); });
+afterEach(() => { for (const dir of dirs.splice(0)) fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }); });
 
 function repo(files: Record<string, string>): string {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "vsr-test-"));
@@ -194,6 +195,27 @@ describe("applyDelta", () => {
     expect(read(dir, "gen/b.ts")).toBe("b-edited-locally\n");
     expect(keptContent.get("gen/b.ts")?.toString()).toBe("b2-from-box\n");
   });
+  it("streams empty files, duplicate blobs, executable bits, and symlinks cleanly", async () => {
+    const dir = repo({ "seed.txt": "seed\n" });
+    const index = path.join(dir, ".git", "vsr.index");
+    const base = (await snapshot({ worktree: dir, indexFile: index }, opts)).commit;
+    write(dir, "empty.txt", "");
+    write(dir, "dup-a.txt", "same-body\n");
+    write(dir, "dup-b.txt", "same-body\n");
+    write(dir, "bin/run.sh", "#!/bin/sh\necho hi\n");
+    fs.chmodSync(path.join(dir, "bin/run.sh"), 0o755);
+    fs.symlinkSync("dup-a.txt", path.join(dir, "link.txt"));
+    const target = (await snapshot({ worktree: dir, indexFile: index }, opts)).commit;
+    const box = fs.mkdtempSync(path.join(os.tmpdir(), "vsr-stream-"));
+    dirs.push(box);
+    git(dir, "worktree", "add", "-q", "--detach", box, base);
+    await applyDelta(box, base, target, "target-wins");
+    expect(read(box, "empty.txt")).toBe("");
+    expect(read(box, "dup-a.txt")).toBe("same-body\n");
+    expect(read(box, "dup-b.txt")).toBe("same-body\n");
+    expect(fs.statSync(path.join(box, "bin/run.sh")).mode & 0o111).not.toBe(0);
+    expect(fs.readlinkSync(path.join(box, "link.txt"))).toBe("dup-a.txt");
+  });
 });
 
 describe("safePath", () => {
@@ -219,9 +241,13 @@ describe("project", () => {
   });
 
   it("derives per-command requirements, later layers winning", () => {
-    const layers = [{ memoryGb: 4 }, parseRemoteProject({ memoryGb: 8, commands: { check: { memoryGb: 24 }, dev: { watch: false }, deploy: { local: true } } }, "x", "strict")];
+    const layers = [{ memoryGb: 4, timeoutMinutes: 60 }, parseRemoteProject({ memoryGb: 8, commands: { "*": { timeoutMinutes: 90 }, check: { memoryGb: 24, timeoutMinutes: 180 }, dev: { watch: false }, deploy: { local: true } } }, "x", "strict")];
     expect(requirementsFor(layers, "check").memoryBytes).toBe(24 * 1024 ** 3);
+    expect(requirementsFor(layers, "check").lifetime).toMatchObject({ kind: "result", ceilingMs: 180 * 60_000 });
     expect(requirementsFor(layers, "test").memoryBytes).toBe(8 * 1024 ** 3);
+    expect(requirementsFor(layers, "test").lifetime).toMatchObject({ kind: "result", ceilingMs: 90 * 60_000 });
+    expect(requirementsFor(layers, null).lifetime).toMatchObject({ kind: "result", ceilingMs: 90 * 60_000 });
+    expect(requirementsFor([{ timeoutMinutes: 60 }], null).lifetime).toMatchObject({ kind: "result", ceilingMs: 60 * 60_000 });
     expect(requirementsFor(layers, "studio").watch).toBe(true);
     expect(requirementsFor(layers, "dev:web").watch).toBe(true);
     expect(requirementsFor(layers, "dev").watch).toBe(false);
@@ -310,6 +336,15 @@ describe("wire", () => {
     expect(() => decodeToBox(JSON.stringify({ t: "hello", seen: 0 }))).toThrow();
     expect(() => decodeFromBox(JSON.stringify({ t: "gone" }))).toThrow();
     expect(() => decodeFromBox(encode({ t: "phase", phase: "bogus" as "setup", detail: "" }, 1))).toThrow();
+  });
+
+  it("rejects oversized lines in lineReader", () => {
+    let overflowed = false;
+    const feed = lineReader(() => undefined, { maxLength: 16, onOverflow: () => { overflowed = true; } });
+    feed("x".repeat(32));
+    expect(overflowed).toBe(true);
+    const strict = lineReader(() => undefined, { maxLength: 16 });
+    expect(() => strict("x".repeat(32) + "\n")).toThrow(/16/);
   });
 });
 
@@ -1081,6 +1116,29 @@ describe("lock", () => {
     await Promise.all([closed(first), closed(holder("b", 600)), closed(holder("c", 600))]);
     expect(fs.readFileSync(log, "utf8")).toMatch(/^a in\na out\n(?:b in\nb out\nc in\nc out|c in\nc out\nb in\nb out)\n$/);
   }, 90_000);
+
+  it("recovers empty/zero pid locks and preserves a replacement holder's lock on release", async () => {
+    for (const corruptPid of ["", "0", "nan"]) {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), "vsr-lock-pid-"));
+      dirs.push(dir);
+      const lock = path.join(dir, "lock");
+      fs.mkdirSync(lock);
+      fs.writeFileSync(path.join(lock, "pid"), corruptPid);
+      let entered = false;
+      await withLock(lock, () => { entered = true; });
+      expect(entered).toBe(true);
+      expect(fs.readdirSync(dir)).toEqual([]);
+    }
+
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "vsr-lock-owner-"));
+    dirs.push(dir);
+    const lock = path.join(dir, "lock");
+    await withLock(lock, () => {
+      fs.writeFileSync(path.join(lock, "owner"), "other-holder");
+    });
+    expect(fs.existsSync(lock)).toBe(true);
+    expect(fs.readFileSync(path.join(lock, "owner"), "utf8")).toBe("other-holder");
+  });
 });
 
 describe("providers", () => {

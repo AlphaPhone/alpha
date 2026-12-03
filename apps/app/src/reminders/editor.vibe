@@ -54,7 +54,7 @@ export effect function clearPersistedDraft(): void!!(KeyValueStore.KeyValueStore
 }
 
 /** Close the editor page cleanly and discard any persisted draft in `KeyValueStore`. */
-effect function closeReminderEditor(): boolean!!(Editor.Machine | KeyValueStore.KeyValueStore | EditorDraftShelf) {
+export effect function closeReminderEditor(): boolean!!(Editor.Machine | KeyValueStore.KeyValueStore | EditorDraftShelf) {
   const editor = try Editor.Machine
   const state = try editor.get()
   if (!Editor.canClose(state)) return false

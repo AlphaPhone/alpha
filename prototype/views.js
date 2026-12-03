@@ -333,7 +333,7 @@ function renderBrowser(S) {
       ${active ? `<article class="card" style="display:flex;flex-direction:column;gap:10px" data-proto-id="browser-page-card">
         <div style="font-size:12px;color:var(--muted-foreground)">${esc(active.url)}</div>
         <h2 class="display-font" style="margin:0;font-size:1.75rem">${esc(active.title)}</h2>
-        <p style="margin:0;font-size:15px;line-height:1.55">${esc(active.excerpt)}</p>
+        ${active.title === "Google" ? `<label class="search-wrap" data-proto-id="google-search">${icon("search", "ico-sm")}<input type="search" class="search-input" aria-label="Search the web" /></label>` : `<p style="margin:0;font-size:15px;line-height:1.55">${esc(active.excerpt)}</p>`}
         ${active.sensitive ? `<div class="banner banner-warn"><span>Sensitive page — content is never shared with Ask Alpha.</span></div>` : ""}
       </article>` : ""}
     </div>
@@ -456,15 +456,18 @@ function renderCalendar(S) {
 
 function renderCamera(S) {
   const denied = S.cameraPermission === "denied";
+  const light = S.cameraMode === "Video" ? "Light" : "Flash";
   return `<div class="camera-screen" data-proto-id="view-camera">
     <div class="camera-top">
       <button type="button" class="icon-btn" style="color:oklch(1 0 0)" data-act="back" aria-label="Back">${icon("chevronLeft")}</button>
       <div style="display:flex;gap:8px;align-items:center">
         ${S.cameraRecording ? `<span style="padding:4px 10px;border-radius:999px;background:var(--record);font-size:12px;font-weight:700" class="tabular" data-proto-id="camera-rec-timer">REC ${fmtTime(S.cameraRecordSec)}</span>` : ""}
-        <button type="button" class="proto-pill" style="background:oklch(1 0 0 / 0.14);color:oklch(1 0 0)" data-act="cam-flash" data-proto-id="camera-flash-btn">${icon("zap", "ico-sm")} ${S.cameraFlash}</button>
+        ${!denied && !S.cameraRecording && S.cameraLens === "Back" ? `<div role="radiogroup" aria-label="${light}" data-proto-id="camera-flash-btn">
+          ${(S.cameraMode === "Video" ? ["Off", "On"] : ["Off", "Auto", "On"]).map((setting) => `<button type="button" class="proto-pill" role="radio" aria-checked="${setting === S.cameraFlash}" aria-label="${light} ${setting.toLowerCase()}" data-act="cam-flash" data-setting="${setting}">${setting}</button>`).join("")}
+        </div>` : ""}
         <button type="button" class="proto-pill" style="background:oklch(1 0 0 / 0.14);color:oklch(1 0 0)" data-act="cam-timer" data-proto-id="camera-timer-btn">${S.cameraTimer}</button>
       </div>
-      <button type="button" class="icon-btn" style="color:oklch(1 0 0)" data-act="cam-lens" aria-label="Switch camera" data-proto-id="camera-lens-btn">${icon("switchCam")}</button>
+      <button type="button" class="icon-btn" style="color:oklch(1 0 0)" data-act="cam-lens" aria-label="Switch to ${S.cameraLens === "Back" ? "front" : "back"} camera" data-proto-id="camera-lens-btn" ${denied || S.cameraRecording ? "disabled" : ""}>${icon("switchCam")}</button>
     </div>
     ${denied
       ? `<div style="flex:1;margin:16px;border-radius:22px;background:var(--camera-panel);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;padding:24px;text-align:center" data-proto-id="camera-permission-panel">
@@ -481,9 +484,8 @@ function renderCamera(S) {
     <div class="camera-zoom-row" data-proto-id="camera-zoom-row">
       ${[".5", "1×", "2", "5"].map((z) => `<button type="button" class="zoom-chip ${S.cameraZoom === z ? "active" : ""}" data-act="cam-zoom" data-zoom="${z}">${z}</button>`).join("")}
     </div>
-    <div style="display:flex;justify-content:center;gap:18px;padding:4px 0 8px;font-size:13px;font-weight:600" data-proto-id="camera-mode-row">
-      <button type="button" style="color:${S.cameraMode === "Photo" ? "var(--camera-focus)" : "oklch(1 0 0 / 0.65)"}" data-act="cam-mode" data-mode="Photo">Photo</button>
-      <button type="button" style="color:${S.cameraMode === "Video" ? "var(--camera-focus)" : "oklch(1 0 0 / 0.65)"}" data-act="cam-mode" data-mode="Video">Video</button>
+    <div style="display:flex;justify-content:center;gap:18px;padding:4px 0 8px;font-size:13px;font-weight:600" role="radiogroup" aria-label="Camera mode" data-proto-id="camera-mode-row">
+      ${["Photo", "Video"].map((mode) => `<button type="button" style="color:${S.cameraMode === mode ? "var(--camera-focus)" : "oklch(1 0 0 / 0.65)"}" role="radio" aria-label="${mode} mode" aria-checked="${S.cameraMode === mode}" data-act="cam-mode" data-mode="${mode}" ${denied || S.cameraRecording ? "disabled" : ""}>${mode}</button>`).join("")}
     </div>
     <div class="camera-controls">
       <button type="button" class="proto-pill" style="background:oklch(1 0 0 / 0.14);color:oklch(1 0 0)" data-act="nav" data-view="Photos" data-proto-id="camera-gallery-btn">${icon("photos", "ico-sm")} ${S.cameraCapturedCount}</button>
@@ -933,6 +935,14 @@ function renderOtherApp(S) {
         <span class="list-row-icon" style="${r.done ? "background:var(--alpha);color:var(--alpha-foreground)" : ""}">${r.done ? icon("check", "ico-sm") : ""}</span>
         <span class="list-row-body"><span class="list-row-title" style="${r.done ? "text-decoration:line-through;color:var(--muted-foreground)" : ""}">${esc(r.title)}</span><span class="list-row-sub">${esc(r.due)} · ${esc(r.priority)}</span></span>
       </button>`).join("")}</div></div>`;
+  } else if (v === "Photos") {
+    const albums = S.photosTab === "Albums";
+    inner = `<div style="padding:0 16px" data-proto-id="photos-sections">
+      <div class="tabs-list" role="tablist" aria-label="Photos sections">${["Library", "Albums"].map((tab) => `<button type="button" class="tab-trigger ${S.photosTab === tab ? "active" : ""}" role="tab" aria-selected="${S.photosTab === tab}" data-act="photos-tab" data-tab="${tab}" data-proto-id="photos-${tab.toLowerCase()}">${tab}</button>`).join("")}</div>
+      <div class="list-group" role="tabpanel" aria-label="${S.photosTab}">
+        <div class="list-row"><span class="list-row-icon">${icon("photos")}</span><span class="list-row-body"><span class="list-row-title">${albums ? "Camera" : "Recents"}</span><span class="list-row-sub">${S.cameraCapturedCount} items</span></span></div>
+      </div>
+    </div>`;
   } else if (v === "Workflows") {
     inner = `<div style="padding:0 16px;display:flex;flex-direction:column;gap:12px">
       <div class="list-group">${S.workflows.map((w) => `

@@ -28,7 +28,7 @@ vi.mock("maplibre-gl", () => {
     once(event: string, fn: () => void) { this.on(event, fn); }
     on(event: string, fn: () => void) {
       this.handlers.set(event, [...(this.handlers.get(event) ?? []), fn]);
-      if (event === "load") fn();
+      if (event === "style.load" || event === "load") fn();
     }
     addSource() {}
     addLayer() {}
@@ -52,6 +52,7 @@ vi.mock("maplibre-gl", () => {
     Map,
     Marker,
     LngLatBounds,
+    config: { MAX_PARALLEL_IMAGE_REQUESTS: 16, MAX_PARALLEL_IMAGE_REQUESTS_PER_FRAME: 8 },
     setWorkerUrl() {},
     setWorkerCount() {},
     addProtocol() {},
@@ -66,10 +67,13 @@ import { AssistantSearchSheet } from "../src/components/assistant/AssistantSearc
 import { BrowserMenu } from "../src/components/browser/BrowserMenu.tsx";
 import { BrowserTabs } from "../src/components/browser/BrowserTabs.tsx";
 import { CalendarEventMenu, CalendarEventPage } from "../src/components/calendar/CalendarEventPage.tsx";
-import { CalendarChip } from "../src/components/calendar/CalendarForm.tsx";
+import { CalendarChip, CalendarDayChips, CalendarFormPage } from "../src/components/calendar/CalendarForm.tsx";
+import { aboveDockFootPadding, dockReserve } from "../src/lib/styles.ts";
 import { HomeTileGrid } from "../src/components/home/HomeTileGrid.tsx";
+import { InboxListScreen } from "../src/components/inbox/InboxListScreen.tsx";
 import { InboxMessageRow } from "../src/components/inbox/InboxMessageRow.tsx";
 import { MapView } from "../src/components/MapView.tsx";
+import { AuthStepFrame } from "../src/components/messaging/AuthStepFrame.tsx";
 import { ChatComposer } from "../src/components/messaging/ChatComposer.tsx";
 import { MessageItem } from "../src/components/messaging/MessageItem.tsx";
 import { PhotosMenu } from "../src/components/photos/PhotosMenu.tsx";
@@ -497,7 +501,7 @@ describe("UI component contracts", () => {
     const onOpenChange = vi.fn();
     render(
       <Sheet open onOpenChange={onOpenChange}>
-        <SheetContent title="Example sheet" closeLabel="Close Example sheet">
+        <SheetContent title="Example sheet" closeLabel="Close Example sheet" actions={<button type="button">Save</button>}>
           <p>Body</p>
         </SheetContent>
       </Sheet>,
@@ -505,10 +509,32 @@ describe("UI component contracts", () => {
     const dialog = document.querySelector<HTMLElement>('[role="dialog"]');
     expect(dialog).not.toBeNull();
     expect(dialog?.className).toContain("max-h-[min(85dvh,calc(var(--alpha-viewport-height,100dvh)_-_var(--alpha-safe-top,0px)_-_--spacing(35)))]");
+    expect(dialog?.className).toContain(aboveDockFootPadding);
+    const actionsRow = dialog?.querySelector<HTMLButtonElement>("button:not([aria-label])")?.parentElement;
+    expect(actionsRow?.className).toContain("border-t");
     const closeButtons = dialog?.querySelectorAll<HTMLButtonElement>('button[aria-label="Close Example sheet"]');
     expect(closeButtons?.length).toBe(1);
     act(() => { closeButtons?.[0]?.click(); });
     expect(onOpenChange).toHaveBeenCalledWith(false);
+  });
+
+  // spec/app/calendar/editor.md, "Story: Write an event"; spec/app/shell/keyboard.md, "Ask Alpha's footprint is what it covers now and its bar alone, which is never more; while nothing of Ask Alpha shows, the last footprint stays"
+  it("reserves Ask Alpha's resting dock footprint below CalendarFormPage's scroller without covering Ask Alpha and adds scroll padding to CalendarDayChips", () => {
+    const container = render(
+      <CalendarFormPage onBack={noop}>
+        <CalendarDayChips days={[
+          { key: 1, top: "Today", date: 2, label: "Today", chosen: true, onPick: noop },
+          { key: 2, top: "Thu", date: 3, label: "Tomorrow", chosen: false, onPick: noop },
+        ]} />
+      </CalendarFormPage>,
+    );
+    const pageEl = container.querySelector<HTMLElement>('[data-alpha-subview="calendar-form"]');
+    const region = container.querySelector<HTMLElement>('[role="region"][aria-label="Event details"]');
+    const dayStrip = container.querySelector<HTMLElement>('[aria-label="Today 2"]')?.parentElement;
+    expect(pageEl?.hasAttribute("data-alpha-covers-assistant")).toBe(false);
+    expect(region?.parentElement?.className).toContain(dockReserve);
+    expect(region?.className).toContain(aboveDockFootPadding);
+    expect(dayStrip?.className).toContain("scroll-px-5");
   });
 
   // spec/app/assistant/search.md, "Story: Search my conversations"; spec/app/shell/layers.md, "Story: Keep a sheet or a dialog above the phone"
@@ -604,5 +630,63 @@ describe("UI component contracts", () => {
       box.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", metaKey: true, bubbles: true, cancelable: true }));
     });
     expect(onSend).toHaveBeenCalledTimes(0);
+  });
+
+  // spec/app/inbox/index.md, "Story: Connect Gmail and keep to its grant"; spec/app/inbox/index.md, "Choosing a folder or a search reads its first page"
+  it("hides Compose while signed out or reconnecting while keeping Search and Sign in available", () => {
+    const onOpenSearch = vi.fn();
+    const onStateAction = vi.fn();
+    const onCompose = vi.fn();
+
+    for (const state of ["signedOut", "leaseNeeded"] as const) {
+      const container = render(
+        <InboxListScreen
+          folder="incoming"
+          rows={[]}
+          search=""
+          onSearchChange={noop}
+          onOpenSearch={onOpenSearch}
+          state={state}
+          onStateAction={onStateAction}
+        />,
+      );
+      expect(container.querySelector('button[aria-label="Compose"]')).toBeNull();
+      const searchButton = container.querySelector<HTMLButtonElement>('button[aria-label="Search email"]');
+      expect(searchButton).not.toBeNull();
+      expect(searchButton?.disabled).toBe(false);
+      const actionButton = container.querySelector<HTMLButtonElement>(`button[data-focus-key="inbox-${state}"]`);
+      expect(actionButton).not.toBeNull();
+      act(() => { actionButton?.click(); });
+    }
+    expect(onStateAction).toHaveBeenCalledTimes(2);
+
+    const signedIn = render(
+      <InboxListScreen
+        account="owner@gmail.test"
+        folder="incoming"
+        rows={[]}
+        search=""
+        onSearchChange={noop}
+        onOpenSearch={onOpenSearch}
+        onCompose={onCompose}
+      />,
+    );
+    const composeButton = signedIn.querySelector<HTMLButtonElement>('button[aria-label="Compose"]');
+    expect(composeButton).not.toBeNull();
+    expect(composeButton?.disabled).toBe(false);
+    act(() => { composeButton?.click(); });
+    expect(onCompose).toHaveBeenCalledTimes(1);
+  });
+
+  // spec/app/telegram/index.md, "Story: Use my Telegram account on my phone"; spec/app/slack/index.md, "Story: See what changed in Slack while it is open"
+  it("uses ChevronLeft for the AuthStepFrame back button", () => {
+    const onBack = vi.fn();
+    const container = render(<AuthStepFrame platform="Slack" title="Connect Slack" onBack={onBack} />);
+    const back = container.querySelector<HTMLButtonElement>('button[aria-label="Back"]');
+    expect(back).not.toBeNull();
+    expect(back?.querySelector("svg")?.classList.contains("lucide-chevron-left")).toBe(true);
+    expect(back?.querySelector("svg")?.classList.contains("lucide-arrow-left")).toBe(false);
+    act(() => { back?.click(); });
+    expect(onBack).toHaveBeenCalledTimes(1);
   });
 });

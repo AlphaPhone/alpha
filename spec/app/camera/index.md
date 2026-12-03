@@ -72,7 +72,7 @@ type Effect =
   | OpenSettings
   | StartPreview({ ticket: int, lens: Lens })
   | StopPreview({ ticket: int })
-  | SetFlash({ on: bool, auto: bool, video: bool })
+  | SetFlash({ ticket: int, on: bool, auto: bool, video: bool })
   | SetTorch({ ticket: int, write: int, lit: bool })
   | SetZoom({ level: int })
   | FocusAt({ tap: int })
@@ -503,7 +503,7 @@ pure def canChooseFlash(s: Camera, flash: FlashSetting, by: Actor): bool =
   lightable(s, by) and flash != flashOf(s) and (flash == FlashAuto implies s.mode == Photo)
 
 pure def chooseFlash(s: Camera, flash: FlashSetting, by: Actor): Done =
-  emit(List(SetFlash({ on: flash == FlashOn, auto: flash == FlashAuto, video: s.mode == Video })),
+  emit(List(SetFlash({ ticket: s.preview, on: flash == FlashOn, auto: flash == FlashAuto, video: s.mode == Video })),
     { ...s, flash: flash == FlashOn, flashAuto: flash == FlashAuto })
 ```
 
@@ -539,6 +539,19 @@ pure val eval_witness_sometimesTorchIsLit = (
   ("open", 0, Phone), ("accessIs", P::Granted, 0, Phone),
   ("previewStarted", 1, true, Phone), ("toggleTorch", Owner),
   ("torchWritten", 1, 1, true, Phone))
+```
+
+### Alpha confirms a Camera setting on the viewfinder that accepted its press
+
+Alpha presses the same light, lens or mode control the owner presses.
+A lens switch is confirmed by its new preview, and a native light or mode
+change by the phone's answer to its write. On the web, light is confirmed by
+its own torch answer. A press whose setting was refused, or whose viewfinder
+changed before the answer, is not reported as applied.
+
+```quint
+pure def confirmsControl(s: Camera, visit: int, ticket: int, applied: bool): bool =
+  applied and ready(s) and s.visit == visit and s.preview == ticket
 ```
 
 ### Zoom moves within what the lens allows, by chip or by pinch, including while a recording runs

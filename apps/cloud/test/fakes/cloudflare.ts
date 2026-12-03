@@ -21,8 +21,15 @@ export interface FakeCloudflare {
 const envelope = (result: unknown, totalPages = 1) => JSON.stringify({ success: true, errors: [], result, result_info: { page: 1, per_page: 50, total_pages: totalPages } });
 
 /** Start the fake: `account` owns `zone`, and only `token` is admitted. */
-export async function startCloudflare(at: { readonly account: string; readonly zone: string; readonly token: string; readonly hyperdrives?: Hyperdrive[] }): Promise<FakeCloudflare> {
+export async function startCloudflare(at: {
+  readonly account: string;
+  readonly zone: string;
+  readonly token: string;
+  readonly hyperdrives?: Hyperdrive[];
+  readonly script?: ReadonlyArray<{ readonly status: number; readonly body?: string; readonly contentType?: string }>;
+}): Promise<FakeCloudflare> {
   const hyperdrives = [...(at.hyperdrives ?? [])];
+  const scripted = [...(at.script ?? [])];
   const requests: string[] = [];
   const zoneId = "a".repeat(32);
   const server = http.createServer((request, response) => {
@@ -30,7 +37,12 @@ export async function startCloudflare(at: { readonly account: string; readonly z
     request.setEncoding("utf8").on("data", (part: string) => { body += part; }).on("end", () => {
       const url = new URL(request.url ?? "/", "http://cloudflare");
       requests.push(`${request.method} ${url.pathname}`);
-      const answer = (status: number, text: string) => response.writeHead(status, { "content-type": "application/json" }).end(text);
+      const answer = (status: number, text: string, contentType = "application/json") =>
+        response.writeHead(status, { "content-type": contentType }).end(text);
+      const next = scripted.shift();
+      if (next !== undefined) {
+        return answer(next.status, next.body ?? JSON.stringify({ success: false, errors: [] }), next.contentType);
+      }
       if (request.headers.authorization !== `Bearer ${at.token}`) return answer(403, JSON.stringify({ success: false, errors: [{ code: 10000 }] }));
       if (url.pathname === "/zones") return answer(200, envelope(url.searchParams.get("name") === at.zone ? [{ id: zoneId, name: at.zone, account: { id: at.account } }] : []));
       if (url.pathname === `/accounts/${at.account}/hyperdrive/configs` && request.method === "GET") return answer(200, envelope(hyperdrives));

@@ -3,7 +3,7 @@ import { TestClock } from "effect/testing"
 import { agentAt } from "../../src/platform/agent.vibe"
 import { cloudAt } from "../../src/platform/cloud.vibe"
 import { type Platform, pagePlatform, phonePlatform } from "../../src/platform/platform.vibe"
-import { plugIn } from "./phone.ts"
+import { type Faked, plugIn } from "./phone.ts"
 import { plugins } from "./plugins.ts"
 import { type Answering, fetched } from "./routes.ts"
 import { type Scene, services } from "./scene.ts"
@@ -36,12 +36,12 @@ function clockAt(world: Scene) {
  * browser's fetch, answered by the fake services' routes, or, where `world.phone`, the plugins Android gives the page,
  * over the same routes.
  */
-export function fakeWorld(world: Scene, options?: Partial<Pick<ReturnType<typeof services>, "agent" | "cloud">>): Layer.Layer<Platform | TestClock.TestClock> {
+export function fakeWorld(world: Scene, options?: Partial<Pick<ReturnType<typeof services>, "agent" | "cloud">> & { readonly nativePlugins?: Readonly<Record<string, Faked>> }): Layer.Layer<Platform | TestClock.TestClock> {
   const defaults = services(world)
   const agent = options?.agent ?? defaults.agent
   const cloud = options?.cloud ?? defaults.cloud
   const platform = world.phone
-    ? Layer.provide(phonePlatform(), Layer.effectDiscard(acquireRelease(sync(() => plugIn(plugins(world, { agent, cloud }), world.platform.unavailableListener)), (unplug) => sync(unplug))))
+    ? Layer.provide(phonePlatform(), Layer.effectDiscard(acquireRelease(sync(() => plugIn({ ...plugins(world, { agent, cloud }), ...options?.nativePlugins }, world.platform.unavailableListener)), (unplug) => sync(unplug))))
     : pagePlatform(Layer.provide(agentAt("http://agent.test"), fetching(agent)), Layer.provide(cloudAt("http://cloud.test"), fetching(cloud)))
   return Layer.provideMerge(platform, clockAt(world))
 }

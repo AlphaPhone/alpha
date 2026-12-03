@@ -773,7 +773,10 @@ while the editor is empty and no other send is in hand. An unsent draft
 keeps its own slot. Typed and spoken turns take the same exclusive posting
 place while either may still reach the agent. The recorded user and reply
 rows appear under the identities the agent confirms, on the latest page
-of that conversation. Opening older history keeps its place.
+of that conversation. Opening older history keeps its place. An explicit
+voice mode command uses that same posting place and the active
+owner. Its phone-handled answer is spoken and appears with the utterance
+on the latest page of the selected conversation on this phone.
 
 ```quint
 pure def alwaysSentTurnsBelongToASession(v: Voice): bool =
@@ -956,9 +959,14 @@ to take all of Alpha's voice out of the microphone, and the last of a reply
 can still sound as the microphone reopens. So words that began while Alpha
 spoke, or within a moment of its last audio, that are mostly Alpha's own
 words in order, with at least three of them word for word as Alpha said
-them, are its echo: they never interrupt it and never become a turn. One or
-two words are echo only when they are among the last words Alpha said, so
-the owner's short "no" or "wait" still interrupts. When they began is when
+them, are its echo: they never interrupt it and never become a turn. Two
+words are echo only when Alpha said them together. One word is echo only
+while Alpha is still saying it, or, once heard whole, when it is one of the
+first words of what Alpha is saying, where the echo canceller is still
+adapting, so the owner's short "no", "wait" or "yes" still interrupts or
+answers. Discovered on the owner's Pixel: one word was echo only when it
+was the whole reply, so the "sure" of "Sure, taking you home" came back as
+the owner's next turn. When they began is when
 the speech started, not when the recognizer's final arrived after its
 end-of-speech silence; and the phone's own voice, which does not report its
 end, is taken to say each sentence after the ones queued before it. A
@@ -1174,9 +1182,10 @@ pure def sometimesSecondQuietRetry(v: Voice): bool = v.retries == 2 and v.retryA
 ### An active voice conversation may ask the shell to open Home or any admitted screen
 
 Place 1 names Home and every higher place names an admitted app. A
-completed reply moves the shell only by what its actions prepared, a view or
-a page, never by the words of the reply. A streaming preview cannot move the
-shell. An admitted navigation
+completed reply moves the shell only by what its actions prepared, a view,
+a page or directions, never by the words of the reply. The launcher opens
+the prepared directions in Maps and waits for the owner's Start.
+A streaming preview cannot move the shell. An admitted navigation
 belongs to the current voice turn and the source route that it was sent
 from. Once admitted, its claim remains until the shell's route is observed
 or the shell declines to move.

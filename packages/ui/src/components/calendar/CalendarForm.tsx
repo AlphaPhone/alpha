@@ -1,7 +1,7 @@
 import { type ComponentProps, type ReactNode, useId } from "react";
 import { ChevronLeft, Clock, Minus, Plus, Search, X } from "lucide-react";
 import { cn, focusRing } from "../../lib/cn.ts";
-import { dockClearance } from "../../lib/styles.ts";
+import { aboveDockFootPadding, dockReserve } from "../../lib/styles.ts";
 import { CalendarHeaderAction } from "./CalendarHeader.tsx";
 
 type InputProps = Omit<ComponentProps<"input">, "children" | "dangerouslySetInnerHTML">;
@@ -30,8 +30,11 @@ export function CalendarFormPage({ onBack, onSave, actions, saving = false, clas
               onSave ? "bg-alpha text-alpha-foreground" : "bg-secondary text-muted-foreground")}>Save</button>
         )}
       </div>
-      <div role="region" aria-label="Event details" tabIndex={0} className={cn(focusRing, dockClearance, "min-h-0 grow touch-pan-y overflow-x-hidden overflow-y-auto overscroll-contain pt-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden")}>
-        {children}
+      <div className={cn("relative flex min-h-0 grow flex-col", dockReserve)}>
+        <div role="region" aria-label="Event details" tabIndex={0} className={cn(focusRing, "min-h-0 grow touch-pan-y overflow-x-hidden overflow-y-auto overscroll-contain pt-1 pb-[max(--spacing(4),var(--alpha-safe-bottom,env(safe-area-inset-bottom,0px)))] scroll-pb-[max(--spacing(4),var(--alpha-safe-bottom,env(safe-area-inset-bottom,0px)))] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden", aboveDockFootPadding)}>
+          {children}
+        </div>
+        <div aria-hidden className="pointer-events-none absolute inset-x-0 bottom-0 h-3 bg-linear-to-t from-background to-transparent" />
       </div>
     </div>
   );
@@ -69,7 +72,7 @@ export function CalendarFormDate({ label, inset = false, id, className, ...props
     );
   }
   return (
-    <label htmlFor={inputId} className={cn("mx-6 my-3 flex flex-wrap items-center gap-3 text-base leading-plain", className)}>
+    <label htmlFor={inputId} className={cn("mx-6 my-2 flex flex-wrap items-center gap-3 text-base leading-plain", className)}>
       {label}
       <input id={inputId} type="date" className={cn(focusRing, "h-15 min-w-0 flex-1 rounded-sm border-0 bg-secondary p-2 text-foreground scheme-normal")} {...props} />
     </label>
@@ -90,7 +93,7 @@ export interface CalendarFormDay {
 /** The days to choose from, in a row that scrolls sideways. */
 export function CalendarDayChips({ days, className, ...props }: Omit<ComponentProps<"div">, "children"> & { days: ReadonlyArray<CalendarFormDay> }) {
   return (
-    <div className={cn("flex touch-pan-x gap-2 overflow-x-auto px-5 pt-3.5 pb-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden", className)} {...props}>
+    <div className={cn("flex touch-pan-x scroll-px-5 gap-2 overflow-x-auto px-5 pt-2.5 pb-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden", className)} {...props}>
       {days.map((day) => (
         <button key={day.key} type="button" aria-label={`${day.top} ${day.date}`} aria-description={day.label} aria-pressed={day.chosen} disabled={!day.onPick} onClick={day.onPick}
           className={cn(focusRing, "box-border flex min-h-13 min-w-14 shrink-0 flex-col items-center justify-center gap-0.5 rounded-xl px-1.5",

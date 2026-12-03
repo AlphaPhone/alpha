@@ -1,8 +1,8 @@
-// spec/app/reminders/editor.md, "Opening the editor for a new or existing reminder shows its form and resets its draft onto that item's base revision"
+// spec/app/reminders/editor.md, "Opening the editor for a new or existing reminder shows its form and resets its draft onto that item's base revision"; spec/app/reminders/editor.md, "Closing discards the open editor from any of its pages, and reopening after a restart keeps an open unsaved draft editable"
 import * as KeyValueStore from "effect/persistence/KeyValueStore"
 import * as Reminders from "../../gen/app__reminders.effect.vibe"
 import * as Editor from "../../gen/app__reminders__editor.effect.vibe"
-import { beginNewReminder } from "./editor.vibe"
+import { beginNewReminder, closeReminderEditor } from "./editor.vibe"
 import { EditorDraftShelf, RemindersShelf } from "./shelf.vibe"
 import { DEFAULT_LIST_ID } from "./store.ts"
 
@@ -32,4 +32,25 @@ export effect function agentNewReminder(): boolean!! {
   ))
   const opened = try editor.value.get()
   return opened.open && opened.itemId === 0
+}
+
+/**
+ * Show Reminders' lists for the agent's plain Reminders view: an editor open on a draft with nothing typed since it opened
+ * closes, and one holding the owner's unsaved edits stays open. Whether the lists show; a screen where Reminders is not
+ * resident has no editor in front of them.
+ */
+export effect function agentReminderLists(): boolean!! {
+  const here = try Effect.context<never>()
+  const editor = Context.getOption(here, Editor.Machine)
+  const drafts = Context.getOption(here, EditorDraftShelf)
+  const kept = Context.getOption(here, KeyValueStore.KeyValueStore)
+  if (Option.isNone(editor) || Option.isNone(drafts) || Option.isNone(kept)) return true
+  const shown = try editor.value.get()
+  if (!shown.open) return true
+  if (!Editor.givesWayToLists(shown)) return false
+  return try Effect.provide(closeReminderEditor(), Layer.mergeAll(
+    Layer.succeed(Editor.Machine, editor.value),
+    Layer.succeed(EditorDraftShelf, drafts.value),
+    Layer.succeed(KeyValueStore.KeyValueStore, kept.value),
+  ))
 }

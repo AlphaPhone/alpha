@@ -11,7 +11,7 @@ import { say } from "../notices/index.vibe"
 import { reacting, run, started, together, type Job, type SentBy } from "../runtime/index.vibe"
 import { Catalog, type Row } from "./catalog.vibe"
 import { From } from "../runtime/index.vibe"
-import type { Sender } from "vibestack/machine"
+import type { Sender } from "../../gen/_machine.ts"
 
 module mediaIds {
   import { Schema } from "effect"

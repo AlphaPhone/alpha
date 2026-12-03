@@ -239,9 +239,14 @@ call’s local date and timestamp, so the whole date counts when the clocks
 change. Future calls are excluded. A missed-only read shares the calls the owner
 missed, rejected or had blocked. Each call is named as Recents names it, by the contact's name
 or else by its number, with its direction, local time and length; a call
-that hides its number names neither. Without call-log access the agent is
-told access is denied, and a read that fails that it is unavailable. The
-agent's answer then follows in chat from what the phone shared.
+that hides its number names neither. The phone follows up to ten call-log
+pages to find those rows, stopping when it passes the start of the window
+or has enough to tell that only part of the result is shown. It reports
+truncation if it has not reached the end of the requested window. It checks
+that the request and call-log access still hold before sharing the rows.
+Without call-log access the agent is told access is denied, and a read
+that fails that it is unavailable. The agent's answer then follows in chat
+from what the phone shared.
 
 ```quint
 type CallKind = IncomingCall | OutgoingCall | MissedCall | RejectedCall | BlockedCall | VoicemailCall | OtherCall
@@ -250,6 +255,8 @@ type CallWindow = AnyDay | Today | Yesterday | LastWeek
 type CallMoment = { at: int, day: int }
 
 pure val sharedCallsMost = 20
+pure val sharedCallPages = 10
+pure val dayLength = 86400000
 pure val callValues = Set({ at: -1, day: -1 }, { at: 0, day: 0 }, { at: 1, day: 0 }, { at: 2, day: 1 }, { at: 7, day: 6 }, { at: 8, day: 7 })
 pure val nowValues = callValues
 

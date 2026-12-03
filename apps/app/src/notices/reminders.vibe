@@ -8,7 +8,7 @@ import { Whole, contained, Time } from "../runtime/index.vibe"
 import { createDeskStore } from "./desk.ts"
 import { type Said, say } from "./toasts.vibe"
 import { From } from "../runtime/index.vibe"
-import type { Sender } from "vibestack/machine"
+import type { Sender } from "../../gen/_machine.ts"
 
 /** Metadata for a notice-side scheduled reminder. */
 export interface NoticeReminderDetail {

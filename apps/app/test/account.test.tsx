@@ -142,7 +142,7 @@ async function bootAccount(overrides: Partial<AccountScene> = {}, options: { rea
 }
 
 async function openAccountSheet(alpha: Alpha) {
-  await drawn(() => alpha.runtime.runPromise(openAccount()));
+  await drawn(() => alpha.runtime.runPromise(openAccount("Settings")));
   await waitFor(alpha.runtime, Layers.Machine, (l) => Layers.listed(l, accountLayer));
 }
 
@@ -272,7 +272,7 @@ async function onIosAccount(alpha: Alpha, detach: () => void, check: (statusHost
         statusRoot.render(<AccountStatus alpha={alpha} />);
       });
     }
-    await drawn(() => alpha.runtime.runPromise(openAccount()));
+    await drawn(() => alpha.runtime.runPromise(openAccount("Settings")));
     await waitFor(alpha.runtime, Layers.Machine, (l) => Layers.listed(l, accountLayer));
     await check(statusHost);
   } finally {
@@ -309,7 +309,7 @@ describe("Account", () => {
     expect(await runtime.runPromise(SignIn.Machine.use((m) => m.get()))).toMatchObject({
       step: "Closed", factor: "Totp", ticket: 41, attempt: 23,
     });
-    await drawn(() => alpha.runtime.runPromise(openAccount()));
+    await drawn(() => alpha.runtime.runPromise(openAccount("Settings")));
 
     // spec/app/account/session.md, "Alpha asks for a sign-in only when the phone has said none is saved and neither the owner's own key nor on-device AI is in use": signed out with the AI on the phone, Overview says the account is signed out and what needs it, offers Sign in, and names where the AI runs, with no second way to choose the model there.
     const panel = () => document.querySelector('[role="dialog"]')?.textContent ?? "";
@@ -342,6 +342,15 @@ describe("Account", () => {
     await vi.waitFor(() => expect([resendButton()?.textContent, resendButton()?.disabled]).toEqual(["Resend code", false]));
     await press("Resend code");
     await waitFor(runtime, SignIn.Machine, (s) => s.step === "Code" && s.attempt === codeState.attempt + 1 && s.work === "Resting");
+
+    // spec/app/account/signIn.md, "A code whose ten minutes are over is spent": Account resend falls back to a fresh code after native expiry.
+    await advance(600_000);
+    await waitFor(runtime, SignIn.Machine, (s) => s.step === "Code" && s.spent && s.trouble === "CodeSpent");
+    scene.signInResendRefusal = "expired";
+    await press("Resend code");
+    await waitFor(runtime, SignIn.Machine, (s) => s.step === "Code" && s.attempt === codeState.attempt + 2 && !s.spent && s.trouble === "Fine" && s.work === "Resting");
+    expect(scene.sentPhones).toEqual(["+14155550100", "+14155550100"]);
+    scene.signInResendRefusal = undefined;
 
     // spec/app/account/signIn.md, "The phone's answer hands the sign-in over, asks for a second check, counts a wrong code, or ends the attempt"
     await runtime.runPromise(SignIn.Machine.use((m) => m.send({ type: "checkCode", code: "000000", now: untimed, online: true })));
@@ -569,7 +578,7 @@ describe("Account", () => {
   };
 
   const openAccountTab = async (alpha: Alpha, label: string) => {
-    await drawn(() => alpha.runtime.runPromise(openAccount()));
+    await drawn(() => alpha.runtime.runPromise(openAccount("Settings")));
     await waitFor(alpha.runtime, Layers.Machine, (l) => Layers.listed(l, accountLayer));
     await selectAccountTab(label);
   };
@@ -775,7 +784,7 @@ describe("Account", () => {
     expect(scene.agentState).toBe("running");
 
     // spec/app/account/index.md, "Story: Have the agent running"
-    await drawn(() => alpha.runtime.runPromise(openAccount()));
+    await drawn(() => alpha.runtime.runPromise(openAccount("Settings")));
     await waitFor(alpha.runtime, Layers.Machine, (l) => Layers.listed(l, accountLayer));
     expect(document.querySelector('[role="dialog"]')?.textContent).toContain("Account");
     expect(document.querySelector('[role="dialog"]')?.textContent).toContain("Alpha account");
@@ -925,24 +934,63 @@ describe("Account", () => {
       expect(btn?.disabled).toBe(false);
     });
 
+    // spec/app/account/signIn.md, "Another code is asked for on the code step once a minute has passed since the last went out": resend recovers with a fresh code when native rejects with expired before local expiry.
+    scene.signInResendRefusal = "expired";
+    const emailsBeforeEarlyExpiredResend = scene.sentEmails.length;
     let resent = false;
     await drawn(async () => {
       resent = await startupRoot.runtime.runPromise(StartupSignIn.use((s) => s.resend()));
     });
     expect(resent).toBe(true);
+    scene.signInResendRefusal = undefined;
     const afterResend = await startupRoot.runtime.runPromise(SignIn.Machine.use((m) => m.get()));
     expect(afterResend.attempt).toBe(2);
     expect(afterResend.resendAt).toBe(startNow + 120_000);
+    expect(scene.sentEmails.length).toBe(emailsBeforeEarlyExpiredResend + 1);
     await vi.waitFor(() => {
       expect(findResendButton()?.textContent).toBe("Resend · 60s");
     });
     await drawn(() => startupRoot.runtime.runPromise(Effect.repeat(Effect.yieldNow, { times: 5 })));
 
     await advance(600_000);
-    await vi.waitFor(() => {
-      expect(findVerifyButton()?.disabled).toBe(true);
+    await vi.waitFor(async () => {
+      const expired = await startupRoot.runtime.runPromise(SignIn.Machine.use((m) => m.get()));
+      expect([expired.spent, expired.trouble, findVerifyButton()?.disabled]).toEqual([true, "CodeSpent", true]);
     });
     expect(await startupRoot.runtime.runPromise(StartupSignIn.use((s) => s.verify("123456")))).toBe(false);
+
+    // spec/app/account/signIn.md, "A code whose ten minutes are over is spent": resend after native attempt expiry starts a fresh code.
+    scene.signInResendRefusal = "expired";
+    const emailsBeforeFreshResend = scene.sentEmails.length;
+    let recovered = false;
+    await drawn(async () => {
+      recovered = await startupRoot.runtime.runPromise(StartupSignIn.use((s) => s.resend()));
+    });
+    expect(recovered).toBe(true);
+    const afterRecovered = await startupRoot.runtime.runPromise(SignIn.Machine.use((m) => m.get()));
+    expect([afterRecovered.attempt, afterRecovered.spent, afterRecovered.trouble, scene.sentEmails.length]).toEqual([3, false, "Fine", emailsBeforeFreshResend + 1]);
+    await vi.waitFor(() => {
+      expect(findVerifyButton()?.disabled).toBe(false);
+    });
+
+    // spec/app/account/signIn.md, "Story: Change my mind": Back still leaves Enter code after a resend error even when native cancel returns false.
+    await advance(60_000);
+    scene.signInResendRefusal = "unavailable";
+    scene.signInCancelReturnsFalse = true;
+    await drawn(async () => {
+      await startupRoot.runtime.runPromise(StartupSignIn.use((s) => s.resend()));
+    });
+    await vi.waitFor(async () => {
+      const afterNotResent = await startupRoot.runtime.runPromise(SignIn.Machine.use((m) => m.get()));
+      expect([afterNotResent.step, afterNotResent.trouble, container.textContent?.includes("Couldn’t resend code")]).toEqual(["Code", "NotResent", true]);
+    });
+    const backButton = Array.from(container.querySelectorAll("button")).find((btn) => btn.textContent === "Back");
+    expect(backButton).toBeDefined();
+    await drawn(() => { backButton?.click(); });
+    await vi.waitFor(async () => {
+      const afterBack = await startupRoot.runtime.runPromise(SignIn.Machine.use((m) => m.get()));
+      expect([afterBack.step, afterBack.prefill, afterBack.address]).toEqual(["Choose", true, "owner@alpha.test"]);
+    });
   });
 
   it("exposes 3-way AI mode switcher, Gemma 4 catalog, and Billing review-to-Stripe checkout inside AccountPanel (spec/app/account/billing.md, \"Story: Pay in the browser\")", async () => {
@@ -2007,7 +2055,7 @@ describe("Account", () => {
   it("tapping the AI tab shows the AI settings without switching provider or asking to switch to Alpha Cloud", async () => {
     const { alpha, runtime } = await bootFreeAccount();
 
-    await drawn(() => alpha.runtime.runPromise(openAccount()));
+    await drawn(() => alpha.runtime.runPromise(openAccount("Settings")));
     await waitFor(alpha.runtime, Layers.Machine, (l) => Layers.listed(l, accountLayer));
 
     const modeBefore = runtime.runSync(AccountShelf.use((s) => Effect.succeed(s.snapshot()))).aiMode;

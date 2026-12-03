@@ -10,6 +10,14 @@ type Turn = { readonly kind: "Taken"; readonly front: Front } | { readonly kind:
 
 const paint = Duration.millis(48)
 
+/**
+ * An app the phone has installed on its own, offered each app the trail opens before Alpha asks for that app's window:
+ * whether it took the app. The trail then holds what the window behind it shows.
+ */
+export service InstalledApp {
+  took(state: ShellState): boolean!!
+}
+
 function drawnView(drawn: Drawn): View | undefined {
   return drawn.tag === "AppFront" ? drawn.view : undefined
 }
@@ -23,7 +31,7 @@ function wanted(state: ShellState): View | undefined {
  * it is in; when the trail wants another app, or Home, it asks for that window, and when a window takes the page,
  * whoever brought it forward, the shell draws what that window holds and says so once it is painted. The trail asks
  * for nothing until the page knows which window it is in, and a window it no longer wants by the time it comes is asked
- * away again rather than drawn.
+ * away again rather than drawn. An app an installed app of its own takes is never asked for.
  */
 export effect function followFront(surface: AlphaSurface): void!!Shell.Machine {
   if (surface.mode !== "launcher") return
@@ -31,10 +39,17 @@ export effect function followFront(surface: AlphaSurface): void!!Shell.Machine {
   let asked: { readonly view: View | undefined } | undefined
   let last = -1
   const placed = try Deferred.make<void>()
+  const installed = Context.getOption(try Effect.context<never>(), InstalledApp)
   const follow = effect () => {
     const state = try shell.get()
     const want = wanted(state)
     if (asked !== undefined ? asked.view === want : want === drawnView(state.front)) return
+    if (want !== undefined && Option.isSome(installed) && (try installed.value.took(state))) {
+      const behind = drawnView((try shell.get()).front)
+      try contained(shell.send(behind === undefined ? { type: "homeInFront" } : { type: "appInFront", view: behind }), "drawing the window behind the installed app")
+      return
+    }
+    if (wanted(try shell.get()) !== want) return
     asked = { view: want }
     try showFront(want)
   }

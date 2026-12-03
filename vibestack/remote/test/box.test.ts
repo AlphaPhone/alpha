@@ -57,7 +57,8 @@ async function runOnBox(script: string, memoryBytes: number) {
   const text = (t: "out" | "err") => frames().map((frame) => (frame.t === t ? Buffer.from(frame.data, "base64").toString() : "")).join("");
   const result = frames().find((frame) => frame.t === "result");
   const files = result?.t === "result" ? execFileSync("git", ["ls-tree", "-r", "--name-only", result.result], { cwd: bare, encoding: "utf8" }).split("\n") : [];
-  return { record: exit.t === "exit" ? exit.record : null, out: text("out"), err: text("err"), files };
+  const ports = frames().flatMap((frame) => (frame.t === "port" && frame.open ? [frame.port] : []));
+  return { record: exit.t === "exit" ? exit.record : null, out: text("out"), err: text("err"), files, ports };
 }
 
 describe("box memory", () => {
@@ -69,5 +70,13 @@ describe("box memory", () => {
     expect(record).toMatchObject({ outcome: "exited", exitCode: 0, requestedBytes: asked, cgroupPeakBytes: expect.any(Number) as number });
     expect(record!.limitBytes).toBeLessThanOrEqual(os.totalmem() * 0.9);
     expect(files).toContain("gen/x.txt");
+  }, 300_000);
+});
+
+describe("box ports", () => {
+  it.runIf(process.platform === "linux")("forwards the port a command that is not a watcher listens on once it has run for a few seconds", async () => {
+    const { record, ports } = await runOnBox(`node -e "require('node:net').createServer().listen(0, '127.0.0.1'); setTimeout(() => process.exit(0), 8000)"`, 256 * 1024 ** 2);
+    expect(record).toMatchObject({ outcome: "exited", exitCode: 0 });
+    expect(ports).toHaveLength(1);
   }, 300_000);
 });

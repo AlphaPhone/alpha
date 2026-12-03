@@ -29,6 +29,16 @@ export function soongNativePatch() {
     patchFile: asset("patches/soong-app-native/soong-app-native.patch") };
 }
 
+/** Source changes required in both Pixel image build and signing guests. */
+export function pixelImagePatches() {
+  const alarm = new URL("../aosp/branding/alarm-volume/", import.meta.url);
+  const manifestFile = fileURLToPath(new URL("manifest.json", alarm));
+  return [soongNativePatch(), {
+    name: "alpha-alarm-volume", manifestFile, manifestSha256: digest(readFileSync(manifestFile)),
+    patchFile: fileURLToPath(new URL("alpha-alarm-volume.patch", alarm)),
+  }];
+}
+
 type SourceInputs = Pick<Parameters<typeof verifyDeviceSource>[0], "sourceRoot" | "patches"> & { readonly factory: string };
 
 function reviewedInventory(review: typeof reviewed) {
@@ -42,7 +52,7 @@ function reviewedInventory(review: typeof reviewed) {
 }
 
 /** Binds the SDK profile catalog and its selected physical inventory to Alpha's reviewed product. */
-export function pixelSourceRequest({ sourceRoot, factory, patches = [soongNativePatch()] }: SourceInputs, review = reviewed) {
+export function pixelSourceRequest({ sourceRoot, factory, patches = pixelImagePatches() }: SourceInputs, review = reviewed) {
   reviewedInventory(review);
   const boardConfiguration = boardConfigurationPath(review.releaseConfig);
   const vendorManifest = vendorManifestPath(review.codename);

@@ -69,13 +69,13 @@ function SettingsCollection({ runtime }: Shown<Machine | Resident>) {
       {panel.failed ? <Banner variant="warn">Couldn’t update notification collection</Banner> : null}
       <ListGroup>
         <SettingsSwitchRow title="Other apps" detail={status === "On" || status === "Off" ? "Not shared with agent" : `${status} · Not shared with agent`}
-          checked={policy.enabled} saving={saving} onCheckedChange={action(policy.enabled ? "DisableCollection" : "EnableCollection")} />
+          checked={policy.enabled} saving={saving} consequence="outward" onCheckedChange={action(policy.enabled ? "DisableCollection" : "EnableCollection")} />
         {access}
         {policy.paused && policy.enabled ? <ListRow title="Resume" aria-label="Resume reading notifications" leading={<Play />} onClick={action("ResumeCollection")} /> : null}
         {policy.apps.map((app) => (
           <div key={app.packageName} className="flex items-center">
             {app.available ? <div className="min-w-0 flex-1"><SettingsSwitchRow title={app.label} detail="Show previews"
-                checked={app.preview} onCheckedChange={action(app.preview ? "DisablePreview" : "EnablePreview", app.packageName)} /></div>
+                checked={app.preview} consequence="outward" onCheckedChange={action(app.preview ? "DisablePreview" : "EnablePreview", app.packageName)} /></div>
               : <div className="min-w-0 flex-1"><ListRow title={app.label} detail="Choose again" /></div>}
             <Button type="button" size="icon" variant="ghost" aria-label={`Remove ${app.label}`} disabled={!can(pick("RemoveApp", app.packageName), "Owner")}
               onClick={action("RemoveApp", app.packageName)}><X /></Button>
@@ -88,7 +88,7 @@ function SettingsCollection({ runtime }: Shown<Machine | Resident>) {
             onClick={action("AddApp", app.packageName)} />
         )) : null}
         <SettingsSwitchRow title="History" detail={policy.historyUnavailable ? "Unavailable" : "24 h · no message text"}
-          checked={policy.history} onCheckedChange={action(policy.history ? "DisableHistory" : "EnableHistory")} />
+          checked={policy.history} consequence="outward" onCheckedChange={action(policy.history ? "DisableHistory" : "EnableHistory")} />
         <SettingsNavRow title="View" aria-label="View local metadata history" icon={<SlidersHorizontal />} disabled={!viewHistory} onOpen={viewHistory} />
         <ListRow title="Clear" aria-label="Clear local metadata history" leading={<Trash2 />} disabled={!clearHistory} onClick={clearHistory} />
         {panel.viewing ? panel.history.length ? panel.history.map(({ id, appLabel, at, word }) =>

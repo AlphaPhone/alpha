@@ -451,6 +451,32 @@ describe("Contacts on an Alpha image", () => {
     await drawn(() => changing);
     expect(answered).toEqual({ kind: "applied", result: { kind: "contact-write", status: "saved" } });
     expect(world.telephony.people.find((one) => one.phoneNumbers.some((phone) => phone.number === "+14155550177"))?.emailAddresses.map((email) => email.address)).toEqual(["maya@example.com"]);
+
+    let authorized = true;
+    const deleting = alpha.runtime.runPromise(contactAction({ type: "contact_delete", query: "5550177" }, () => Promise.resolve(authorized)));
+    await until(alpha, alpha.runtime, Agent, (s) => s.stage === "Shown" && s.ask === "DeleteContact");
+    authorized = false;
+    await press("Delete Maya Chen");
+    await expect(deleting).resolves.toEqual({ kind: "refused", code: "DEVICE_NOT_DISPATCHED", result: { kind: "contact-write", status: "cancelled" } });
+    expect(world.telephony.people.some((one) => one.phoneNumbers.some(({ number }) => number === "+14155550177"))).toBe(true);
+
+    // spec/app/contacts/agent.md, "A change is shown line by line, and a removed value never reads as kept"
+    world.telephony.people.push({
+      id: "12", displayName: "Test User", givenName: "Test", familyName: "User",
+      phoneNumbers: [{ number: "+14159611510", type: "mobile" }], emailAddresses: [], revision: 1,
+    });
+    let replaced: unknown;
+    const replacing = alpha.runtime.runPromise(
+      contactAction({ type: "contact_update", query: "Test User", set: { phoneNumbers: ["4155550100"] } }, () => Promise.resolve(true)),
+    ).then((answer) => { replaced = answer; });
+    await until(alpha, alpha.runtime, Agent, (s) => s.stage === "Shown" && s.ask === "ChangeContact" && s.contact === "12");
+    const reviewText = document.querySelector("[role=dialog]")?.textContent ?? "";
+    expect(reviewText).toContain("Remove (415) 961-1510");
+    expect(reviewText).toContain("Add (415) 555-0100, saved as Maya Chen");
+    await press("Save changes to Test User");
+    await drawn(() => replacing);
+    expect(replaced).toEqual({ kind: "applied", result: { kind: "contact-write", status: "saved" } });
+    expect(world.telephony.people.find((one) => one.id === "12")?.phoneNumbers.map((phone) => phone.number)).toEqual(["4155550100"]);
   });
 
   it("Let the agent read what I have open, and draft a reply that never sends (spec/app/contacts/agent.md, \"Story: Let the agent read what I have open\"; spec/app/messages/composer.md, \"Story: Let Alpha suggest a draft\")", async () => {

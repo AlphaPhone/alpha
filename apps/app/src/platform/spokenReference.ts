@@ -9,6 +9,9 @@ export const ECHO_SHARE = 0.6
 /** Heard words are Alpha's echo only when at least this many of them, or all of fewer, run on exactly as Alpha said them: common words scattered through a reply are no echo. */
 export const ECHO_RUN = 3
 
+/** One heard word is Alpha's echo when it is among this many words that open what Alpha is saying: the phone's echo canceller is still adapting as Alpha starts, so its first words leak into the microphone. */
+export const ECHO_OPENING = 3
+
 /** A recognizer's final arrives up to this long after the words it holds ended: its end-of-speech silence and its decoding. */
 export const FINAL_LAG_MS = 2000
 
@@ -30,13 +33,15 @@ export function spokenWords(text: string): string[] {
   return text.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter((word) => word !== "")
 }
 
-/** Whether `heard` appears as consecutive words inside `said`. @throws {never} */
-function containsPhrase(heard: ReadonlyArray<string>, said: ReadonlyArray<string>): boolean {
+/** Whether `heard` appears as consecutive words inside `said`, optionally allowing minor ASR substitutions. @throws {never} */
+function containsPhrase(heard: ReadonlyArray<string>, said: ReadonlyArray<string>, fuzzy = false): boolean {
   if (heard.length === 0 || heard.length > said.length) return false
   for (let i = 0; i <= said.length - heard.length; i++) {
     let match = true
     for (let j = 0; j < heard.length; j++) {
-      if (said[i + j] !== heard[j]) {
+      const saidWord = said[i + j] ?? ""
+      const heardWord = heard[j] ?? ""
+      if (fuzzy ? !wordsMatch(heardWord, saidWord) : saidWord !== heardWord) {
         match = false
         break
       }
@@ -46,28 +51,59 @@ function containsPhrase(heard: ReadonlyArray<string>, said: ReadonlyArray<string
   return false
 }
 
+/** Whether the edit distance between `a` and `b` is at most `max`. @throws {never} */
+function editDistanceWithin(a: string, b: string, max: number): boolean {
+  if (Math.abs(a.length - b.length) > max) return false
+  let prev = Array.from({ length: b.length + 1 }, (_, i) => i)
+  for (let i = 1; i <= a.length; i++) {
+    const curr = new Array<number>(b.length + 1)
+    curr[0] = i
+    let rowMin = i
+    for (let j = 1; j <= b.length; j++) {
+      const cost = a[i - 1] === b[j - 1] ? 0 : 1
+      const best = Math.min((prev[j] ?? i) + 1, (curr[j - 1] ?? j) + 1, (prev[j - 1] ?? 0) + cost)
+      curr[j] = best
+      if (best < rowMin) rowMin = best
+    }
+    if (rowMin > max) return false
+    prev = curr
+  }
+  return (prev[b.length] ?? max + 1) <= max
+}
+
+/** Whether a heard word matches a word Alpha said, allowing minor AEC-distorted ASR substitutions (such as "top"/"tap" or "account"/"accounts"). @throws {never} */
+function wordsMatch(heard: string, said: string): boolean {
+  if (heard === said) return true
+  if (heard.length < 3 || said.length < 3 || heard[0] !== said[0]) return false
+  if (heard.length === 3 && said.length === 3) {
+    return heard[2] === said[2] && editDistanceWithin(heard, said, 1)
+  }
+  return editDistanceWithin(heard, said, Math.min(heard.length, said.length) >= 6 ? 2 : 1)
+}
+
 /** How many of `heard`, in order, are found in order within `said`. @throws {never} */
 function inOrder(heard: ReadonlyArray<string>, said: ReadonlyArray<string>): number {
   let row = new Array<number>(said.length + 1).fill(0)
   for (const word of heard) {
     const next = new Array<number>(said.length + 1).fill(0)
     for (let j = 1; j <= said.length; j++) {
-      next[j] = said[j - 1] === word ? row[j - 1] + 1 : Math.max(row[j], next[j - 1])
+      const saidWord = said[j - 1] ?? ""
+      next[j] = wordsMatch(word, saidWord) ? (row[j - 1] ?? 0) + 1 : Math.max(row[j] ?? 0, next[j - 1] ?? 0)
     }
     row = next
   }
-  return row[said.length]
+  return row[said.length] ?? 0
 }
 
-/** The longest run of `heard` found word for word within `said`. @throws {never} */
+/** The longest run of `heard` found consecutively within `said`. @throws {never} */
 function longestRun(heard: ReadonlyArray<string>, said: ReadonlyArray<string>): number {
   let best = 0
   let row = new Array<number>(said.length + 1).fill(0)
   for (const word of heard) {
     const next = new Array<number>(said.length + 1).fill(0)
     for (let j = 1; j <= said.length; j++) {
-      if (said[j - 1] !== word) continue
-      next[j] = row[j - 1] + 1
+      if (!wordsMatch(word, said[j - 1] ?? "")) continue
+      next[j] = (row[j - 1] ?? 0) + 1
       best = Math.max(best, next[j])
     }
     row = next
@@ -112,6 +148,15 @@ export class SpokenReference {
     this.#quietAt = Math.max(this.#quietAt, at) + lastsMs
   }
 
+  /** Clear remembered words and quiet window once a Talk session's audio is confirmed quiet. @throws {never} */
+  clear(): void {
+    this.#turn = 0
+    this.#current = []
+    this.#previous = []
+    this.#playing = 0
+    this.#quietAt = Number.NEGATIVE_INFINITY
+  }
+
   /** Whether Alpha is speaking now. */
   get speaking(): boolean {
     return this.#playing > 0
@@ -127,15 +172,12 @@ export class SpokenReference {
     return this.near(at - FINAL_LAG_MS)
   }
 
-  /** Whether `heard` is mostly Alpha's own words, in the order Alpha said them, with a run of them word for word; one word is Alpha's only as a word of what it says now while still being heard, or as all it said once heard, and two only as words Alpha said together. @throws {never} */
+  /** Whether `heard` is mostly Alpha's own words, in the order Alpha said them, with a run of them word for word; one word is Alpha's only as a word of what it says now while still being heard, or as one of the words that open it once heard, and two only as words Alpha said together. @throws {never} */
   echoes(heard: string, partial = false): boolean {
     const words = spokenWords(heard).slice(0, HEARD_WORDS)
     if (words.length === 0) return false
-    if (words.length === 1) {
-      if (partial) return containsPhrase(words, this.#current)
-      return this.#current.length === 1 && this.#current[0] === words[0]
-    }
-    if (words.length === 2) return containsPhrase(words, this.#current) || containsPhrase(words, this.#previous)
+    if (words.length === 1) return partial ? containsPhrase(words, this.#current) : containsPhrase(words, this.#current.slice(0, ECHO_OPENING), true)
+    if (words.length === 2) return containsPhrase(words, this.#current, true) || containsPhrase(words, this.#previous, true)
     const said = [...this.#previous, ...this.#current]
     return longestRun(words, said) >= ECHO_RUN && inOrder(words, said) >= Math.ceil(words.length * ECHO_SHARE)
   }
