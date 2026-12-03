@@ -654,14 +654,14 @@ export effect function tile(z: number, x: number, y: number, signal: AbortSignal
   return found.bytes
 }
 
-// spec/app/maps/credits.md, "By the owner's choice, a moving map asks ahead for the tiles it is about to show"
+// spec/app/maps/credits.md, "By the owner's choice, the map asks ahead for the tiles it is about to show"
 /** Asks Cloud ahead of the map for the tile at `z/x/y`, unless one is held or Cloud asks Alpha to wait, and keeps the answer for the map. */
 export effect function tileAhead(z: number, x: number, y: number): void!!(Cloud | Time | Screen.Machine | Atlas) {
   const store = try Atlas
   const key = `${z}/${x}/${y}`
   if (store.holdsTile(key, try (try Time).now())) return
   const { link } = try (try Screen.Machine).get()
-  if (link.basemap !== "Cloud" || !Credits.asksAhead(true, false, holding(link))) return
+  if (link.basemap !== "Cloud" || !Credits.asksAhead(holding(link))) return
   const readKey = tileReadKey(link, key)
   const read = try tileReader({ z, x, y }, link)
   const asked: TileAnswer!Unanswered = tryPromise({ try: () => store.askTileAhead(readKey, read), catch: (cause) => new Unanswered({ cause }) })
