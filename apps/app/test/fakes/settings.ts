@@ -77,7 +77,7 @@ export interface SettingsScene {
   joinAnswer: ApprovedJoinResult["status"];
   readonly joins: ConnectOptions[];
   connectivity: ConnectivityResult;
-  carrier: { slots: Array<{ slotIndex: number; imei: CarrierField; simState: CarrierField }>; iccid: CarrierField; eid: CarrierField };
+  carrier: { slots: Array<{ slotIndex: number; imei: CarrierField; simState: CarrierField }>; iccid: CarrierField; eid: CarrierField; refusesSettings?: boolean };
   /** Each Google consent Alpha's host kept to launch the agent with, oldest first: one told again unchanged is kept once, as `AlphaAgentService.keep` does. */
   readonly consents: Array<{ gmailChanges: boolean; calendarEdits: boolean }>;
   /** How many times Alpha told the host a consent at all, kept or not. */
@@ -286,6 +286,7 @@ export function alphaCarrierSetup(scene: SettingsScene): Faked {
     }),
     readEid: () => Promise.resolve(scene.carrier.eid),
     openSettings: async ({ page: target }: { page: string }) => {
+      if (scene.carrier.refusesSettings) throw new Error("Unsupported carrier settings page.");
       await page(scene, target);
       return { status: "opened", specific: true };
     },
