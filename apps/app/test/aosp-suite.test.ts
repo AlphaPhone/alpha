@@ -301,4 +301,51 @@ describe("Alpha NEXT modular AOSP suite validation and staging", () => {
       '<resources><color name="bg">oklch(0.1 0 0)</color></resources>\n');
     expect(() => validateSuiteState({ rootDir: badTheme, selection })).toThrow(/not raw oklch/);
   });
+
+  it("validates and stages --full-alpha-next --with-native-ui without breaking Phase 1 behavior", async () => {
+    expect(suiteModuleSelection(new Set(["full-alpha-next", "with-native-ui"]))).toEqual({
+      launcher3: true,
+      controlBridge: true,
+      sandboxedPlay: true,
+      coreLauncher: true,
+      notificationAssistant: true,
+      themes: true,
+      requireControlBridgeV2: true,
+      nativeUi: true,
+    });
+
+    const res = await runAosp("suite", "validate", "--full-alpha-next", "--with-native-ui");
+    expect(res.ok).toBe(true);
+    const modules = res.ok ? (res.value.modules as Record<string, Record<string, unknown>>) : {};
+    expect(modules.nativeUi?.enabled).toBe(true);
+    expect(modules.nativeUi?.present).toBe(true);
+    expect(modules.nativeUi?.nativeModules).toEqual([
+      "AlphaAssistant",
+      "AlphaMessages",
+      "AlphaNotes",
+      "AlphaOsSettings",
+      "AlphaOverlay",
+      "AlphaPhone",
+    ]);
+
+    const selection = suiteModuleSelection(new Set(["full-alpha-next", "with-native-ui"]));
+    const output = join(makeTempDir("alpha-live-native-stage-"), "vendor-alphaphone");
+    const staged = stageSuiteDirectory({
+      target: "Pixel10a",
+      output,
+      selection,
+    });
+    const suiteMk = readFileSync(staged.makefile, "utf8");
+    const blueprint = readFileSync(staged.blueprint, "utf8");
+    const rolesConfig = readFileSync(join(output, "roles/res/values/config.xml"), "utf8");
+    expect(suiteMk).toContain("$(call inherit-product, $(alpha_suite_dir)/native-suite/native-suite.mk)");
+    expect(suiteMk).toContain("AlphaCoreRuntime");
+    expect(blueprint).toContain('name: "AlphaCoreRuntime"');
+    expect(blueprint).not.toContain('name: "AlphaPhone"');
+    expect(rolesConfig).toContain("ai.alphacompute.native.assistant");
+    expect(rolesConfig).toContain("ai.alphacompute.native.phone");
+    expect(rolesConfig).toContain("ai.alphacompute.native.messages");
+    expect(rolesConfig).toContain("ai.alphacompute.native.notes");
+    expect(staged.stagedDirectories).toContain("native-suite");
+  });
 });
