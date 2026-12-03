@@ -1238,8 +1238,8 @@ function carryVoice(fx: Voice.Effect): Job<Voice.Event, Agent | Device | Layers.
       const confirmed = try (try VoiceBridge).setSpeakerMuted(session, muted)
       return { type: "speakerSet", session, speakerTicket, muted, confirmed }
     }, { type: "speakerSet", session, speakerTicket, muted, confirmed: false });
-    when { tag: "CloseMicrophone", let session }: answer("mic", effect {
-      const closed = effect { try (try VoiceBridge).closeMic(session); return true } catch () => false
+    when { tag: "CloseMicrophone", let session, let keep }: answer("mic", effect {
+      const closed = effect { try (try VoiceBridge).closeMic(session, keep); return true } catch () => false
       return closed ? { type: "micClosed", session } : { type: "micCloseFailed", session }
     }, { type: "micCloseFailed", session });
     when { tag: "Send", let session, let turn }: stream("send", sendVoiceTurn(session, turn), { type: "replyEnds", session, turn, asks: false, says: true });

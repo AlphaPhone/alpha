@@ -221,7 +221,8 @@ export service VoiceBridge {
   holdEngine(): boolean!!
   releaseEngineHold(): void!!
   openMic(session: number, network: boolean, preview?: VoicePreview): boolean!VoiceBridgeFailed!Agent
-  closeMic(session: number): void!VoiceBridgeFailed
+  /** Shut the microphone; `keep` keeps the words the relay still holds for the turn, and otherwise they are dropped. */
+  closeMic(session: number, keep: boolean): void!VoiceBridgeFailed
   awaitSpeechOutputWarmup(session: number): void!!
   playSentence(session: number, turn: number, text: string, append: boolean): ((() => void!!) | undefined)!VoiceBridgeFailed
   /** Speak a turn's acknowledgment in place of anything playing, running `started` at its first audible playback (never at synthesis); settles once it has played, failed or was hushed. */
@@ -1009,22 +1010,19 @@ function cloudMicController(config: CloudMicConfig) {
     clearPreview(session)
     const previewOwner: CloudMicPreview = { session, outlet: preview }
     config.setPreview(previewOwner)
-    // spec/app/voice/index.md, "When the owner finishes speaking, the microphone closes, and only then is the turn sent, once and automatically": the relay's final waits out the long gap on Alpha's own clock, and speech before it ends joins the same turn (v119 45f6bed30 voice-adapter.ts:987). Unmute within the gap keeps its words and timer for the reopened capture, as v119 kept the utterance across the capture Unmute opened (voice-assistant-session.ts:612-622 and 722-735).
-    const kept = owner.gap?.waiting === true ? owner.gap : undefined
-    if (kept === undefined) owner.gap?.cancel()
+    // spec/app/voice/index.md, "When the owner finishes speaking, the microphone closes, and only then is the turn sent, once and automatically": the relay's final waits out the long gap on Alpha's own clock, and speech before it ends joins the same turn (v119 45f6bed30 voice-adapter.ts:987).
+    owner.gap?.cancel()
     const context = try Effect.context<never>()
     const clock = {
       set: (run: () => void, ms: number): unknown => runFork(Effect.provideContext(Effect.andThen(sleep(ms), sync(run)), context)),
       clear: (fiber: unknown): void => { runFork(Fiber.interrupt(fiber as Fiber.Fiber<void>)) },
     }
-    const gap: TurnGap = kept ?? new TurnGap((text) => {
+    const gap: TurnGap = new TurnGap((text) => {
       const shown = config.getPreview()
       if (shown?.session === session) shown.outlet?.clear()
       if (config.currentSession() === session && owner.gap === gap) config.publish({ kind: "speechEnd", session, text })
     }, clock)
     owner.gap = gap
-    // spec/app/voice/index.md, "When the owner finishes speaking, the microphone closes, and only then is the turn sent, once and automatically": Mute pressed again while the microphone Unmute reopened is still opening keeps the words held on the gap, as v119's Mute kept the utterance whether or not its capture had opened (voice-assistant-session.ts:593-622).
-    const unopened = (): void => { if (gap !== kept || !gap.waiting) gap.cancel() }
     const capture = onInterrupt(
       tryPromise({
         try: () => owner.stream.listen({
@@ -1066,7 +1064,7 @@ function cloudMicController(config: CloudMicConfig) {
         catch: (cause) => new VoiceBridgeFailed({ method: "startCloudSpeech", cause }),
       }),
       () => sync(() => {
-        unopened()
+        gap.cancel()
         owner.abort.abort()
       }),
     ) catch effect (failure) => {
@@ -1461,9 +1459,10 @@ function phoneNativeCapture(
   return { current: () => nativeCapture, openLocal, stop, retire }
 }
 
-function dropEmptyGap(owner: CloudVoiceSession): void {
-  // spec/app/voice/index.md, "When the owner finishes speaking, the microphone closes, and only then is the turn sent, once and automatically": words Mute finds waiting on the gap, or still being spoken, are still sent when the gap after them ends, as v119's setMuted finalized the speech, closed the capture and then still sent it (voice-assistant-session.ts:593-611).
-  if (owner.gap !== undefined && !owner.gap.waiting) {
+function closeGap(owner: CloudVoiceSession, keep: boolean): void {
+  // spec/app/voice/index.md, "When the owner finishes speaking, the microphone closes, and only then is the turn sent, once and automatically": words Stop finds waiting on the gap, or still being spoken, are still sent when the gap after them ends, and Mute drops them.
+  if (keep) owner.gap?.close()
+  else if (owner.gap !== undefined) {
     owner.gap.cancel()
     owner.gap = undefined
   }
@@ -1587,11 +1586,11 @@ export const phoneVoiceBridge = Layer.effect(VoiceBridge, effect {
     return try nativeCap.openLocal(session, reopen, preview)
   }
 
-  effect function closeMic(session: number): void!VoiceBridgeFailed {
+  effect function closeMic(session: number, keep: boolean): void!VoiceBridgeFailed {
     clearCloudPreview(session)
     const owner = cloudSpeech
     if (owner?.session === session) {
-      dropEmptyGap(owner)
+      closeGap(owner, keep)
       if (owner.capture !== undefined) {
         const capture = owner.capture
         owner.capture = undefined
@@ -1707,11 +1706,11 @@ export const browserVoiceBridge = Layer.effect(VoiceBridge, effect {
     return try browserMic.listen(session, PAGE_CREDENTIAL, relay, preview)
   }
 
-  effect function closeMic(session: number): void!VoiceBridgeFailed {
+  effect function closeMic(session: number, keep: boolean): void!VoiceBridgeFailed {
     clearCloudPreview(session)
     const owner = cloudSpeech
     if (owner?.session !== session) return
-    dropEmptyGap(owner)
+    closeGap(owner, keep)
     if (owner.capture === undefined) return
     const capture = owner.capture
     owner.capture = undefined

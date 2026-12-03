@@ -20,7 +20,8 @@ The conversation is idle, starting, listening, transcribing, thinking,
 speaking, stopping, or failed. A session counts conversations and a
 turn counts what was said in one; every answer from the voice service names
 them, and an answer to an earlier one is refused. The microphone is off,
-asked for, opening, on or closing. Voice also tracks whether the speech
+asked for, opening, on or closing. A conversation the owner stopped while
+speaking is ending: it answers what they said, then shuts down. Voice also tracks whether the speech
 pipeline has been prewarmed for the current foreground and account, whether
 the native speech engine is held open for the active conversation, and
 whether an agent action is waiting for the owner's review in chat while
@@ -42,7 +43,7 @@ type Mic = Off | Asking | Opening | On | Closing
 type Output = SpeakerUnknown | SpeakerChecking | SpeakerUnavailable | SpeakerOn | SpeakerMuting | SpeakerOff | SpeakerUnmuting
 
 type Voice = {
-  phase: Phase, session: int, turn: int, sent: int, mic: Mic, muted: bool, heard: bool, duplex: bool,
+  phase: Phase, session: int, turn: int, sent: int, mic: Mic, muted: bool, heard: bool, ending: bool, duplex: bool,
   speaker: Output, speakerTicket: int,
   network: bool, disclosing: bool, retries: int, retryAt: int,
   queued: int, played: int, replied: bool, playing: int,
@@ -52,7 +53,7 @@ type Voice = {
 }
 
 pure val initial: Voice = {
-  phase: Idle, session: 0, turn: 0, sent: 0, mic: Off, muted: false, heard: false, duplex: false,
+  phase: Idle, session: 0, turn: 0, sent: 0, mic: Off, muted: false, heard: false, ending: false, duplex: false,
   speaker: SpeakerUnknown, speakerTicket: 0,
   network: false, disclosing: false, retries: 0, retryAt: 0,
   queued: 0, played: 0, replied: false, playing: 0,
@@ -115,7 +116,7 @@ type Effect =
   | AskMicrophone
   | OpenSettings
   | Listen({ session: int, network: bool })
-  | CloseMicrophone({ session: int })
+  | CloseMicrophone({ session: int, keep: bool })
   | Send({ session: int, turn: int, network: bool })
   | Play({ session: int, turn: int })
   | SetSpeakerOutput({ session: int, speakerTicket: int, muted: bool })
@@ -141,12 +142,12 @@ pure def alphaResponds(v: Voice): bool = v.phase == Transcribing or v.phase == T
 
 pure def hearsOverAlpha(v: Voice): bool = v.duplex
 
-pure def mayListen(v: Voice): bool = v.phase == Listening or (v.phase == Speaking and hearsOverAlpha(v))
+pure def mayListen(v: Voice): bool = not(v.ending) and (v.phase == Listening or (v.phase == Speaking and hearsOverAlpha(v)))
 
 pure def closedMic(m: Mic): Mic = if (opened(m)) Closing else if (m == Asking) Off else m
 
-pure def closeOut(v: Voice): List[Effect] =
-  if (opened(v.mic)) List(CloseMicrophone({ session: v.session })) else List()
+pure def closeOut(v: Voice, keep: bool): List[Effect] =
+  if (opened(v.mic)) List(CloseMicrophone({ session: v.session, keep: keep })) else List()
 
 pure def holdOut(v: Voice): List[Effect] =
   if (v.engineHeld) List() else List(HoldEngine)
@@ -259,7 +260,7 @@ pure def canStartTalking(v: Voice, now: int): bool =
   quiet(v) and v.recorder.stage == D::Closed and not(v.latched) and not(v.prompting) and v.callNotice == NoCallNotice
 
 pure def startTalking(v: Voice, now: int): Change =
-  val fresh = { ...v, phase: Starting, session: v.session + 1, turn: v.turn + 1, heard: false, muted: false,
+  val fresh = { ...v, phase: Starting, session: v.session + 1, turn: v.turn + 1, heard: false, muted: false, ending: false,
     failure: D::NoFailure, retries: 0, retryAt: 0, followed: 0, network: false, reviewPending: false }
   if (R::asksConsent(v.route, now)) { state: { ...fresh, disclosing: true }, out: List() }
   else begin(onNetwork(v.route, now), fresh)
@@ -367,7 +368,7 @@ pure def micOpened(v: Voice, session: int, duplex: bool): Change =
   val listening = { ...v, mic: On, duplex: duplex, phase: if (v.phase == Starting) Listening else v.phase }
   val ticket = v.speakerTicket + 1
   if (v.phase == Speaking and not(duplex))
-    { state: { ...v, mic: Closing, duplex: false }, out: List(CloseMicrophone({ session: v.session })) }
+    { state: { ...v, mic: Closing, duplex: false }, out: List(CloseMicrophone({ session: v.session, keep: false })) }
   else if (v.speaker != SpeakerUnknown) { state: listening, out: List() }
   else
     { state: { ...listening, speaker: SpeakerChecking, speakerTicket: ticket },
@@ -408,40 +409,31 @@ and its voice session's long gap). Speech that starts again within them
 continues the same turn: its words join the ones before, so a pause inside
 a sentence never sends half of it. Speech on the phone keeps its own timing.
 
-Mute pressed within that gap shuts the microphone at once, and the words
-already heard are still sent when the gap ends, as the Sunday demo build's
-voice session closed the capture on Mute and then still sent the utterance
-waiting on its long gap (v119, .eliza/client-features/packages/voice/src/
-voice-assistant-session.ts:596-611). Mute pressed while the owner is still
-speaking keeps what they said up to then: the relay's final words for it
-still arrive as the microphone shuts, and are sent once the gap after them
-ends, as that session's Mute finalized the speech up to then and sent it
-(voice-assistant-session.ts:593-611). Unmute pressed within the gap opens
-the microphone again and keeps those words and their gap: speech that
-starts on the reopened microphone joins them, and they are sent once, when
-the gap ends, as that session kept the utterance and its timer across the
-capture Unmute opened (voice-assistant-session.ts:612-622 and 722-735).
-Mute pressed again while that microphone is still opening keeps them too:
-they are still sent once, when the gap ends, as that session's Mute kept the
-utterance whether or not its capture had opened (voice-assistant-session.ts:
-593-622). A
-gap that ends while the reopened microphone is still closing ends the turn
-as it closes, and one that ends while it is still opening ends the turn as
-soon as it is open. Stop, or the relay's capture ending,
-within the gap sends nothing, as that session dropped an utterance not yet
-sent (voice-assistant-session.ts:574-575 and 786-797).
+Stop pressed while the owner is still speaking, or within that gap, still
+sends what they said: Stop means they are done, not that they take it back.
+Over the Cloud speech relay the microphone shuts at once, the relay's final
+words still arrive as it shuts, and they are sent once the gap after them
+ends. The phone's own recognizer drops its words when its microphone shuts,
+so there the microphone stays open until the owner's words end. Mute
+pressed then is how the owner takes them back: nothing heard so far is
+sent, and the relay drops the words it holds, so speech after Unmute starts
+a new turn. A gap that ends while the microphone is still closing ends the
+turn as it closes, and one that ends while it is still opening ends the
+turn as soon as it is open. The relay's capture ending within the gap
+sends nothing, as the Sunday demo build's voice session dropped an
+utterance whose capture ended (voice-assistant-session.ts:786-797).
 
 ```quint
 pure def canTurnEnded(v: Voice, session: int): bool =
   v.phase == Listening and v.heard and session == v.session
-    and (v.mic == On or (v.network and (v.muted or v.mic == Closing)))
+    and (v.mic == On or (v.network and (v.mic == Closing or (v.ending and v.mic == Off))))
 
 pure def turnEndWaits(v: Voice, session: int): bool =
   v.phase == Listening and v.heard and session == v.session and v.network and not(v.muted) and v.mic == Opening
 
 pure def turnEnded(v: Voice, session: int): Change =
   if (v.mic == On)
-    { state: { ...v, phase: Transcribing, mic: Closing }, out: List(CloseMicrophone({ session: v.session })) }
+    { state: { ...v, phase: Transcribing, mic: Closing }, out: List(CloseMicrophone({ session: v.session, keep: false })) }
   else if (v.mic == Closing) { state: { ...v, phase: Transcribing }, out: List() }
   else
     { state: { ...v, phase: Thinking, sent: v.turn, heard: false },
@@ -460,7 +452,7 @@ pure def micClosed(v: Voice, session: int): Change =
 pure def stepATurnIsSentOnlyOnceTheMicrophoneHasClosed(before: Voice, via: str, after: Voice, out: List[Effect]): bool =
   out.every(e => match e {
     | Send(x) => ((via == "micClosed" and before.phase == Transcribing)
-        or (via == "turnEnded" and before.phase == Listening and before.muted and before.network and before.mic == Off))
+        or (via == "turnEnded" and before.phase == Listening and before.ending and before.network and before.mic == Off))
         and after.mic == Off and out.length() == 1
         and x.session == before.session and x.turn == before.turn and after.sent == before.turn
     | _ => true
@@ -535,7 +527,7 @@ pure def canSentence(v: Voice, session: int, turn: int): bool =
   (v.phase == Thinking or v.phase == Speaking) and session == v.session and turn == v.turn and not(v.replied)
 
 pure def sentence(v: Voice, session: int, turn: int): Change =
-  val reopen = not(v.muted) and v.mic == Off and hearsOverAlpha(v)
+  val reopen = not(v.muted) and not(v.ending) and v.mic == Off and hearsOverAlpha(v)
   { state: { ...v, phase: Speaking, queued: v.queued + 1, playing: v.turn, retries: 0, mic: if (reopen) Opening else v.mic },
     out: List(Play({ session: v.session, turn: v.turn }))
       .concat(if (reopen) List(Listen({ session: v.session, network: v.network })) else List()) }
@@ -604,7 +596,8 @@ relay stream under the same owner, for every turn of the conversation.
 ```quint
 pure def nextTurn(heard: bool, v: Voice): Change =
   val reopen = not(v.muted) and v.mic == Off
-  { state: { ...v, phase: Listening, turn: v.turn + 1, heard: heard, queued: 0, played: 0, replied: false, playing: 0,
+  if (v.ending) shutDown(D::NoFailure, false, v)
+  else { state: { ...v, phase: Listening, turn: v.turn + 1, heard: heard, queued: 0, played: 0, replied: false, playing: 0,
       mic: if (reopen) Opening else v.mic },
     out: if (reopen) List(Listen({ session: v.session, network: v.network })) else List() }
 
@@ -875,7 +868,7 @@ pure def alwaysPlaybackIsTheCurrentTurns(v: Voice): bool =
 > As the owner, I want to mute the microphone, cut Alpha off when it is
 > talking, and end the conversation at any time.
 
-### Mute turns the microphone off, and unmuting opens it again only where Alpha listens
+### Mute turns the microphone off and discards what was said and not yet sent, and unmuting opens it again only where Alpha listens
 
 The microphone control acts while Alpha listens, and whenever the
 microphone is open while Alpha answers. While Talk connects it waits,
@@ -892,15 +885,18 @@ microphone open through the reply and offered Mute there
 (voice-adapter.ts:885-889, 1117 and 1631). The control never shows the
 microphone paused or off while it is open, and an open microphone can
 always be shut without ending Talk.
-Stop and the speaker stay available.
+Stop and the speaker stay available. Mute while Alpha listens discards
+what the owner said that has not been sent: muting is how they take it
+back. Once the owner has pressed Stop while speaking, the control waits.
 
 ```quint
 pure def canMute(v: Voice): bool =
-  talking(v) and not(v.muted) and v.mic != Asking and (v.phase == Listening or (alphaResponds(v) and opened(v.mic)))
+  talking(v) and not(v.muted) and not(v.ending) and v.mic != Asking and (v.phase == Listening or (alphaResponds(v) and opened(v.mic)))
 
 pure def micHeld(v: Voice): bool = alphaResponds(v) and not(v.muted) and (v.mic == Off or v.mic == Closing)
 
-pure def mute(v: Voice): Change = { state: { ...v, muted: true, mic: closedMic(v.mic) }, out: closeOut(v) }
+pure def mute(v: Voice): Change =
+  { state: { ...v, muted: true, mic: closedMic(v.mic), heard: false }, out: closeOut(v, false) }
 
 pure def canUnmute(v: Voice): bool = talking(v) and v.muted
 
@@ -910,6 +906,8 @@ pure def unmute(v: Voice): Change =
   else { state: { ...v, muted: false }, out: List() }
 
 pure def alwaysMutedMeansTheMicrophoneIsOff(v: Voice): bool = v.muted implies (v.mic == Off or v.mic == Closing)
+
+pure def alwaysMutedMeansNothingHeardWaitsToBeSent(v: Voice): bool = v.muted implies not(v.heard)
 
 pure def sometimesMutedWhileListening(v: Voice): bool = v.muted and v.phase == Listening
 
@@ -1011,9 +1009,40 @@ pure def interrupt(v: Voice): Change =
   { state: n.state, out: List(Hush({ turn: v.turn })).concat(n.out) }
 ```
 
+### Stop while the owner is speaking still sends what they said, Alpha answers it, and then Talk ends
+
+Stop pressed while Alpha listens and the owner has said something not yet
+sent ends the owner's turn rather than throwing it away: what they said is
+sent once, as when they finish speaking, Alpha answers it aloud with the
+microphone closed, and the conversation then shuts down as Stop does. Stop
+pressed again before then shuts it down at once, the answer included. If
+the words the owner began bring nothing once the microphone has shut,
+nothing is asked and Talk ends. A stop asked for the keyboard sends
+nothing.
+
+```quint
+pure def stopSends(v: Voice): bool = v.phase == Listening and v.heard and not(v.ending) and v.mic != Asking
+
+pure def alwaysAnEndingConversationOnlyAnswersWhatWasSaid(v: Voice): bool =
+  v.ending implies ((v.phase == Listening and v.heard and not(v.muted)) or (alphaResponds(v) and not(opened(v.mic))))
+
+pure def stepStopWhileSpeakingSendsInsteadOfShuttingDown(before: Voice, via: str, after: Voice, out: List[Effect]): bool =
+  (via == "stop" and stopSends(before) and after.phase != Stopping)
+    implies (after.ending and after.heard and after.sent == before.sent
+      and out.every(e => match e { | Shut(_) => false | CloseMicrophone(x) => x.keep | _ => true }))
+
+pure def sometimesAnsweringAfterStop(v: Voice): bool = v.ending and v.phase == Thinking
+
+pure val eval_witness_sometimesAnsweringAfterStop = (
+  ("startTalking", 0), ("answerPrompt", true), ("micOpened", 1, false), ("speechHeard", 1),
+  ("stop", false), ("turnEnded", 1), ("micClosed", 1)
+)
+```
+
 ### Stop shuts the conversation down, and a stop asked for the keyboard then hands it over
 
-A stop is settled once the microphone and speech are confirmed off. Only
+Any other Stop shuts the conversation down at once. A stop is settled once
+the microphone and speech are confirmed off. Only
 what could go on listening or making sound counts: the agent acknowledging
 that it closed its side of the speech session, a Cloud speech session the
 relay was never asked to start or refused to start, and the speaker's volume
@@ -1023,13 +1052,16 @@ demo build.
 
 ```quint
 pure def shutDown(failure: D::Failure, keyboard: bool, v: Voice): Change =
-  { state: { ...v, phase: Stopping, failure: failure, mic: closedMic(v.mic), disclosing: false, retryAt: 0,
+  { state: { ...v, phase: Stopping, failure: failure, mic: closedMic(v.mic), disclosing: false, retryAt: 0, ending: false,
       queued: 0, played: 0, replied: false, playing: 0, claim: 0, claimRoute: 0, engineHeld: false, reviewPending: false, speaker: SpeakerUnknown },
     out: List(Shut({ session: v.session, keyboard: keyboard })).concat(releaseOut(v)) }
 
 pure def canStop(v: Voice, keyboard: bool): bool = talking(v)
 
-pure def stop(v: Voice, keyboard: bool): Change = shutDown(D::NoFailure, keyboard, v)
+pure def stop(v: Voice, keyboard: bool): Change =
+  if (keyboard or not(stopSends(v))) shutDown(D::NoFailure, keyboard, v)
+  else if (v.network and opened(v.mic)) { state: { ...v, ending: true, mic: Closing }, out: closeOut(v, true) }
+  else { state: { ...v, ending: true }, out: List() }
 
 pure def canStopped(v: Voice, confirmed: bool): bool = v.phase == Stopping
 
@@ -1158,7 +1190,8 @@ pure def speechFailed(v: Voice, session: int, fault: R::Fault, wait: int, device
   val base = { ...v, route: route, queued: 0, played: 0, replied: false, playing: 0, claim: 0, claimRoute: 0, speaker: SpeakerUnknown }
   val shut = List(Shut({ session: v.session, keyboard: false }))
   val onPhone = begin(false, { ...base, phase: Starting, session: v.session + 1, turn: v.turn + 1, heard: false, mic: Off })
-  if (v.network and R::fallsBack(fault) and v.played == 0 and v.queued == 0 and deviceReady)
+  if (v.ending) shutDown(if (transient) D::NoFailure else D::Recognition, false, { ...v, route: route })
+  else if (v.network and R::fallsBack(fault) and v.played == 0 and v.queued == 0 and deviceReady)
     { state: onPhone.state, out: shut.concat(onPhone.out) }
   else if (transient and v.retries < 2 and wait <= 30000)
     { state: { ...base, phase: Starting, mic: Off, turn: v.turn + 1, heard: false, retries: v.retries + 1,

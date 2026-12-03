@@ -1696,7 +1696,7 @@ describe("Talk from Ask Alpha's composer (spec/app/voice/index.md, \"Story: Hold
     await drawnUntil(alpha, area, Voice.Machine, (state) => state.muted && state.mic === "Off");
     expect(preview()).toBeUndefined();
 
-    // spec/app/voice/index.md, "Mute turns the microphone off, and unmuting opens it again only where Alpha listens"; spec/app/voice/index.md, "When the whole reply has been heard, Alpha listens for the next turn"
+    // spec/app/voice/index.md, "Mute turns the microphone off and discards what was said and not yet sent, and unmuting opens it again only where Alpha listens"; spec/app/voice/index.md, "When the whole reply has been heard, Alpha listens for the next turn"
     await press("Unmute microphone");
     await drawnUntil(alpha, area, Voice.Machine, (state) => !state.muted && state.phase === "Listening" && state.mic === "On");
     expect(world.voice.activeMicSession).toBe(sessionId);
@@ -1734,7 +1734,7 @@ describe("Talk from Ask Alpha's composer (spec/app/voice/index.md, \"Story: Hold
     await drawnUntil(alpha, area, Voice.Machine, (s) => s.route.account === "SignedOut" && !s.route.consent);
   });
 
-  // spec/app/voice/index.md, "What the owner said shows at once as their message, with Alpha's working dots and then its reply under it, until the conversation records it"; spec/app/voice/index.md, "Mute turns the microphone off, and unmuting opens it again only where Alpha listens"; spec/app/voice/index.md, "Speaker mute is offered after the current speech bridge confirms gain control"
+  // spec/app/voice/index.md, "What the owner said shows at once as their message, with Alpha's working dots and then its reply under it, until the conversation records it"; spec/app/voice/index.md, "Mute turns the microphone off and discards what was said and not yet sent, and unmuting opens it again only where Alpha listens"; spec/app/voice/index.md, "Speaker mute is offered after the current speech bridge confirms gain control"
   it("draws a Talk turn as the Sunday demo build did: the speaker dimmed while connecting, what was said with working dots at once, and the relay microphone really closed, and shown paused, while Alpha answers", async () => {
     const { world, alpha, area } = await openCloudVoiceSheet(false);
     world.voice.relayEchoCancelled = false;
@@ -1904,49 +1904,6 @@ describe("Talk from Ask Alpha's composer (spec/app/voice/index.md, \"Story: Hold
     await finishJoinedCloudTurn(alpha, area, world, sessionId, `${name} ${items}`, items);
   });
 
-  async function muteThenUnmute(
-    alpha: Awaited<ReturnType<typeof startCloudTalk>>["alpha"],
-    area: Awaited<ReturnType<typeof startCloudTalk>>["area"],
-    targetMic: "On" | "Opening" = "On",
-  ) {
-    await later(alpha, 100);
-    await press("Mute microphone");
-    await drawnUntil(alpha, area, Voice.Machine, (s) => s.muted && s.mic === "Off");
-    await press("Unmute microphone");
-    await drawnUntil(alpha, area, Voice.Machine, (s) => !s.muted && s.mic === targetMic);
-  }
-
-  async function expectSentOnceWhileMuted(
-    alpha: Awaited<ReturnType<typeof startCloudTalk>>["alpha"],
-    area: Awaited<ReturnType<typeof startCloudTalk>>["area"],
-    world: Awaited<ReturnType<typeof startCloudTalk>>["world"],
-    state: Awaited<ReturnType<typeof startCloudTalk>>["state"],
-    asked: string,
-    afterSent: () => void = () => {},
-  ) {
-    expect([(await state()).sent, world.ask.said]).toEqual([0, []]);
-    await later(alpha, CLOUD_TURN_GAP_MS);
-    await drawnUntil(alpha, area, Voice.Machine, (s) => s.sent === 1 && s.muted && s.mic === "Off" && s.phase === "Listening");
-    expect(world.ask.said).toEqual([asked]);
-    await drawn(afterSent);
-    await later(alpha, 2000);
-    expect([(await state()).sent, world.ask.said]).toEqual([1, [asked]]);
-    await press("Stop voice conversation");
-    await drawnUntil(alpha, area, Voice.Machine, (s) => s.phase === "Idle");
-  }
-
-  // spec/app/voice/index.md, "When the owner finishes speaking, the microphone closes, and only then is the turn sent, once and automatically"; spec/app/voice/index.md, "Mute turns the microphone off, and unmuting opens it again only where Alpha listens"
-  it("over the Cloud relay, Mute within the gap shuts the microphone at once and still sends the finished sentence when the gap ends, as v119 did", async () => {
-    const { world, alpha, area, state, heard } = await startCloudTalk();
-    const asked = "What is on my calendar tomorrow?";
-    await heard(asked);
-    await later(alpha, 200);
-    await press("Mute microphone");
-    await drawnUntil(alpha, area, Voice.Machine, (s) => s.muted && s.mic === "Off");
-    // spec/app/voice/index.md, "When the owner finishes speaking, the microphone closes, and only then is the turn sent, once and automatically": v119 setMuted closed the capture, then still sent the utterance at its long gap (voice-assistant-session.ts:596-611).
-    await expectSentOnceWhileMuted(alpha, area, world, state, asked);
-  });
-
   async function finishJoinedCloudTurn(
     alpha: Awaited<ReturnType<typeof startCloudTalk>>["alpha"],
     area: Awaited<ReturnType<typeof startCloudTalk>>["area"],
@@ -1963,103 +1920,91 @@ describe("Talk from Ask Alpha's composer (spec/app/voice/index.md, \"Story: Hold
     await drawnUntil(alpha, area, Voice.Machine, (s) => s.phase === "Idle");
   }
 
-  // spec/app/voice/index.md, "When the owner finishes speaking, the microphone closes, and only then is the turn sent, once and automatically"; spec/app/voice/index.md, "Mute turns the microphone off, and unmuting opens it again only where Alpha listens"
-  it("over the Cloud relay, Mute and then Unmute within the gap keep the finished sentence, and it is sent once when the gap ends, as v119 did", async () => {
-    const { world, alpha, area, state, heard } = await startCloudTalk();
-    const asked = "What is on my calendar tomorrow?";
-    await heard(asked);
-    await later(alpha, 100);
-    await press("Mute microphone");
-    await drawnUntil(alpha, area, Voice.Machine, (s) => s.muted && s.mic === "Off");
-    await later(alpha, 50);
-    // spec/app/voice/index.md, "When the owner finishes speaking, the microphone closes, and only then is the turn sent, once and automatically": v119 kept the utterance and its timer across the capture Unmute opened (voice-assistant-session.ts:612-622 and 722-735).
-    await press("Unmute microphone");
-    await drawnUntil(alpha, area, Voice.Machine, (s) => !s.muted && s.mic === "On");
-    expect([(await state()).sent, world.ask.said]).toEqual([0, []]);
-    await later(alpha, CLOUD_TURN_GAP_MS - 150);
-    await drawnUntil(alpha, area, Voice.Machine, (s) => s.sent === 1 && s.turn === 2 && s.phase === "Listening" && s.mic === "On" && !s.muted);
-    expect(world.ask.said).toEqual([asked]);
-    await later(alpha, 2000);
-    expect([(await state()).sent, world.ask.said]).toEqual([1, [asked]]);
-
-    // spec/app/voice/index.md, "When the owner finishes speaking, the microphone closes, and only then is the turn sent, once and automatically": a gap that ends while the reopened microphone is still opening ends the turn as soon as it is open.
-    const next = "And the day after?";
-    let opens = () => {};
-    world.voice.cloudUnmuteGate = () => new Promise<void>((resolve) => { opens = resolve; });
-    await heard(next);
-    await muteThenUnmute(alpha, area, "Opening");
+  async function expectAnsweredThenEnded(
+    alpha: Awaited<ReturnType<typeof startCloudTalk>>["alpha"],
+    area: Awaited<ReturnType<typeof startCloudTalk>>["area"],
+    world: Awaited<ReturnType<typeof startCloudTalk>>["world"],
+    state: Awaited<ReturnType<typeof startCloudTalk>>["state"],
+    asked: string,
+  ) {
+    expect([(await state()).ending, (await state()).sent, world.ask.said]).toEqual([true, 0, []]);
+    expect(button("Microphone off")?.getAttribute("aria-pressed")).toBe("true");
     await later(alpha, CLOUD_TURN_GAP_MS);
-    expect([(await state()).sent, (await state()).mic, world.ask.said]).toEqual([1, "Opening", [asked]]);
-    await drawn(() => opens());
-    await drawnUntil(alpha, area, Voice.Machine, (s) => s.sent === 2 && s.turn === 3 && s.phase === "Listening");
-    expect(world.ask.said).toEqual([asked, next]);
-
-    await press("Stop voice conversation");
     await drawnUntil(alpha, area, Voice.Machine, (s) => s.phase === "Idle");
-  });
+    const ended = await state();
+    expect([ended.sent, ended.ending, ended.mic, world.ask.said]).toEqual([1, false, "Off", [asked]]);
+  }
 
-  // spec/app/voice/index.md, "When the owner finishes speaking, the microphone closes, and only then is the turn sent, once and automatically"; spec/app/voice/index.md, "Mute turns the microphone off, and unmuting opens it again only where Alpha listens"
-  it("over the Cloud relay, Mute pressed again while the microphone Unmute reopened within the gap is still opening keeps the finished sentence, and it is sent once when the gap ends, as v119 did", async () => {
+  // spec/app/voice/index.md, "When the owner finishes speaking, the microphone closes, and only then is the turn sent, once and automatically"; spec/app/voice/index.md, "Stop while the owner is speaking still sends what they said, Alpha answers it, and then Talk ends"
+  it("over the Cloud relay, Stop within the gap still sends the finished sentence, Alpha answers it, and Talk then ends", async () => {
     const { world, alpha, area, state, heard } = await startCloudTalk();
     const asked = "What is on my calendar tomorrow?";
-    let opens = () => {};
-    world.voice.cloudUnmuteGate = () => new Promise<void>((resolve) => { opens = resolve; });
     await heard(asked);
-    await muteThenUnmute(alpha, area, "Opening");
-    // spec/app/voice/index.md, "When the owner finishes speaking, the microphone closes, and only then is the turn sent, once and automatically": v119's Mute kept the utterance whether or not its capture had opened (voice-assistant-session.ts:593-622).
-    await press("Mute microphone");
-    await drawnUntil(alpha, area, Voice.Machine, (s) => s.muted && s.mic === "Off");
-    await expectSentOnceWhileMuted(alpha, area, world, state, asked, () => opens());
+    await later(alpha, 200);
+    await press("Stop voice conversation");
+    await drawnUntil(alpha, area, Voice.Machine, (s) => s.ending && s.mic === "Off" && s.phase === "Listening");
+    await expectAnsweredThenEnded(alpha, area, world, state, asked);
   });
 
-  // spec/app/voice/index.md, "When the owner finishes speaking, the microphone closes, and only then is the turn sent, once and automatically"; spec/app/voice/index.md, "Mute turns the microphone off, and unmuting opens it again only where Alpha listens"
-  it("over the Cloud relay, speech on the microphone Unmute reopened within the gap joins the words held for it, and both are sent as one turn", async () => {
-    const { world, alpha, area, sessionId, state, heard } = await startCloudTalk();
-    const name = "Make a checklist called shoot day checklist.";
-    const items = "Pixel, pack the tripod plate, bring the blue notebook.";
-    await heard(name);
-    await muteThenUnmute(alpha, area, "On");
-    await later(alpha, 100);
-    // spec/app/voice/index.md, "When the owner finishes speaking, the microphone closes, and only then is the turn sent, once and automatically": speech before the gap ends holds it open, as v119 cleared its timers on new speech (voice-assistant-session.ts:827-830).
-    await drawn(() => world.voice.emitCloud?.({ type: "speech-start", sessionId }));
-    await later(alpha, 1000);
-    expect([(await state()).sent, world.ask.said]).toEqual([0, []]);
-    await finishJoinedCloudTurn(alpha, area, world, sessionId, `${name} ${items}`, items);
-  });
-
-  // spec/app/voice/index.md, "When the owner finishes speaking, the microphone closes, and only then is the turn sent, once and automatically"; spec/app/voice/index.md, "Mute turns the microphone off, and unmuting opens it again only where Alpha listens"
-  it("over the Cloud relay, Mute pressed while the owner is still speaking keeps what they said, and sends it once when the gap after its final ends, as v119 did", async () => {
+  // spec/app/voice/index.md, "When the owner finishes speaking, the microphone closes, and only then is the turn sent, once and automatically"; spec/app/voice/index.md, "Stop while the owner is speaking still sends what they said, Alpha answers it, and then Talk ends"
+  it("over the Cloud relay, Stop pressed while the owner is still speaking sends what they said once the relay's final arrives, and Talk then ends", async () => {
     const { world, alpha, area, sessionId, state } = await startCloudTalk();
     const asked = "What is on my calendar tomorrow?";
     await drawn(() => world.voice.emitCloud?.({ type: "speech-start", sessionId }));
     await later(alpha, 300);
-    // spec/app/voice/index.md, "When the owner finishes speaking, the microphone closes, and only then is the turn sent, once and automatically": v119's Mute finalized the speech up to then and sent it (voice-assistant-session.ts:593-611); the relay gives its final as the microphone shuts.
-    await press("Mute microphone");
-    await drawnUntil(alpha, area, Voice.Machine, (s) => s.muted && s.mic === "Closing");
+    await press("Stop voice conversation");
+    await drawnUntil(alpha, area, Voice.Machine, (s) => s.ending && s.mic !== "On");
     await drawn(() => world.voice.emitCloud?.({ type: "speech-end", sessionId, text: asked }));
-    await drawnUntil(alpha, area, Voice.Machine, (s) => s.muted && s.mic === "Off");
-    await expectSentOnceWhileMuted(alpha, area, world, state, asked);
+    await expectAnsweredThenEnded(alpha, area, world, state, asked);
   });
 
-  // spec/app/voice/index.md, "When the owner finishes speaking, the microphone closes, and only then is the turn sent, once and automatically"; spec/app/voice/index.md, "Stop shuts the conversation down, and a stop asked for the keyboard then hands it over"
-  it("over the Cloud relay, Stop within the gap sends nothing, as v119's stop dropped an utterance not yet sent", async () => {
-    const { world, alpha, area } = await openCloudVoiceSheet(false);
-    await press("Talk");
-    await drawnUntil(alpha, area, Voice.Machine, (s) => s.phase === "Listening" && s.mic === "On" && s.network);
-    const sessionId = world.voice.activeMicSession;
-    const state = () => area.runPromise(Effect.flatMap(Voice.Machine, (m) => m.get()));
-    await drawn(() => {
-      world.voice.emitCloud?.({ type: "speech-start", sessionId });
-      world.voice.emitCloud?.({ type: "speech-end", sessionId, text: "What is on my calendar tomorrow?" });
-    });
-    await later(alpha, 200);
+  // spec/app/voice/index.md, "Stop while the owner is speaking still sends what they said, Alpha answers it, and then Talk ends"
+  it("over the Cloud relay, a second Stop while the owner's words are still on their way ends Talk at once and sends nothing", async () => {
+    const { world, alpha, area, sessionId, state } = await startCloudTalk();
+    await drawn(() => world.voice.emitCloud?.({ type: "speech-start", sessionId }));
+    await later(alpha, 300);
+    await press("Stop voice conversation");
+    await drawnUntil(alpha, area, Voice.Machine, (s) => s.ending);
     await press("Stop voice conversation");
     await drawnUntil(alpha, area, Voice.Machine, (s) => s.phase === "Idle");
-    await later(alpha, 2000);
-    expect([(await state()).sent, (await state()).phase, world.ask.said, document.querySelector("[data-alpha-voice-said]")]).toEqual([0, "Idle", [], null]);
+    await drawn(() => world.voice.emitCloud?.({ type: "speech-end", sessionId, text: "What is on my calendar tomorrow?" }));
+    await later(alpha, CLOUD_TURN_GAP_MS + 2000);
+    expect([(await state()).sent, world.ask.said]).toEqual([0, []]);
   });
 
-  // spec/app/voice/index.md, "Mute turns the microphone off, and unmuting opens it again only where Alpha listens"
+  // spec/app/voice/index.md, "When the owner finishes speaking, the microphone closes, and only then is the turn sent, once and automatically"; spec/app/voice/index.md, "Mute turns the microphone off and discards what was said and not yet sent, and unmuting opens it again only where Alpha listens"
+  it("over the Cloud relay, Mute within the gap or while the owner is still speaking discards what they said, and speech after Unmute is a turn of its own", async () => {
+    const { world, alpha, area, sessionId, state, heard } = await startCloudTalk();
+    const dropped = "Make a checklist called shoot day checklist.";
+    const asked = "What is on my calendar tomorrow?";
+    await heard(dropped);
+    await later(alpha, 100);
+    await press("Mute microphone");
+    await drawnUntil(alpha, area, Voice.Machine, (s) => s.muted && s.mic === "Off" && !s.heard);
+    await later(alpha, CLOUD_TURN_GAP_MS + 1000);
+    expect([(await state()).sent, world.ask.said]).toEqual([0, []]);
+
+    await press("Unmute microphone");
+    await drawnUntil(alpha, area, Voice.Machine, (s) => !s.muted && s.mic === "On");
+    await drawn(() => world.voice.emitCloud?.({ type: "speech-start", sessionId }));
+    await later(alpha, 300);
+    await press("Mute microphone");
+    await drawnUntil(alpha, area, Voice.Machine, (s) => s.muted && !s.heard);
+    await drawn(() => world.voice.emitCloud?.({ type: "speech-end", sessionId, text: dropped }));
+    await later(alpha, CLOUD_TURN_GAP_MS + 1000);
+    expect([(await state()).sent, world.ask.said]).toEqual([0, []]);
+
+    await press("Unmute microphone");
+    await drawnUntil(alpha, area, Voice.Machine, (s) => !s.muted && s.mic === "On");
+    await heard(asked);
+    await later(alpha, CLOUD_TURN_GAP_MS);
+    await drawnUntil(alpha, area, Voice.Machine, (s) => s.sent === 1 && s.turn === 2 && s.phase === "Listening");
+    expect(world.ask.said).toEqual([asked]);
+    await press("Stop voice conversation");
+    await drawnUntil(alpha, area, Voice.Machine, (s) => s.phase === "Idle");
+  });
+
+  // spec/app/voice/index.md, "Mute turns the microphone off and discards what was said and not yet sent, and unmuting opens it again only where Alpha listens"
   it("lets the owner shut the microphone the phone's recognizer keeps open while Alpha speaks, without ending Talk or the reply", async () => {
     const { world, alpha, area } = await openPhoneTalk(true);
     world.ask.acknowledgment = "Checking.";
