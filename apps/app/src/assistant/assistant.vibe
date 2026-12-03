@@ -630,6 +630,7 @@ effect function spokenChat(session: number, turn: number, current: boolean!!): (
         const now = try chats.get()
         return now.around === 0 && now.page.ticket === live.page.ticket && (try sourceCurrent) && (try verified)
       }
+      try Effect.provideContext(stopVoiceSwitch(session, turn), audio)
       fork.detached Effect.interruptible(Effect.provideContext(sayVoiceSwitch(session, turn, answer, sameChat, retired), audio))
       return true
     },
@@ -638,6 +639,13 @@ effect function spokenChat(session: number, turn: number, current: boolean!!): (
         settleSpoken(board, seat, chosen, record, result, spoken, resent, current), Chats.Machine, chats), Agent, agent)
       fork.detached Effect.provideContext(syncAlphaApps(result.reply.actionResults, { conversation: chosen, message: result.reply.messageId }), apps)
     },
+  }
+}
+
+effect function stopVoiceSwitch(session: number, turn: number): void!!Voice.Machine {
+  const voice = try Voice.Machine
+  if (Voice.canSentence(try voice.get(), session, turn)) {
+    try contained(voice.send({ type: "stop", keyboard: false }, (state) => Voice.canSentence(state, session, turn)), "ending Talk for the voice change")
   }
 }
 
@@ -651,9 +659,7 @@ effect function sayVoiceSwitch(session: number, turn: number, text: string, same
     return (try sameChat) && (try device.showing()) && quiet(try voice.get())
   }
   if (!(try sameChat) || !(try device.showing())) return
-  if (Voice.canSentence(try voice.get(), session, turn)) {
-    try contained(voice.send({ type: "stop", keyboard: false }, (state) => Voice.canSentence(state, session, turn)), "ending Talk for the voice change")
-  }
+  try stopVoiceSwitch(session, turn)
   const ended = Stream.runHead(Stream.filter(voice.changes, (state) => !sameTurn(state) || Voice.quiet(state)))
   const stopped = Effect.raceFirst(ended, Effect.as(Stream.runHead(retired), Option.none<Voice.Voice>()))
   const result = try Effect.timeoutOption(stopped, "5 seconds")

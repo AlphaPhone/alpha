@@ -51,6 +51,8 @@ async function shares(element: HTMLElement): Promise<{ bare: number; coarse: num
 let unmount: (() => void) | undefined;
 afterEach(() => unmount?.());
 
+const noop = () => undefined;
+
 /** A phone-sized map drawing tiles of `style`, kept until the test ends; `show` sets its camera. */
 function mounted(style: MapViewProps["style"]) {
   const host = document.createElement("div");
@@ -65,8 +67,8 @@ function mounted(style: MapViewProps["style"]) {
     root.render(createElement(MapView, {
       label: "Map", surface: 1, pins: [], camera, compass: () => false, zoomControls: false, className: "h-full rounded-none",
       opening: { at: { lat: 0, lng: 0 }, zoom: 4 }, style,
-      onReady: () => undefined, onTrouble: () => undefined, onPin: () => undefined, onPress: () => undefined, onPressMove: () => undefined,
-      onPressEnd: () => undefined, onSettled: () => undefined,
+      onReady: noop, onTrouble: noop, onPin: noop, onPress: noop, onPressMove: noop,
+      onPressEnd: noop, onSettled: noop,
     }));
   });
   show({ kind: "keep" });
