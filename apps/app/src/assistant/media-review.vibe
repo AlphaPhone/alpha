@@ -35,19 +35,11 @@ import { Device, registered } from "../platform/index.vibe"
 import { nativeReadingAvailable } from "../platform/index.vibe"
 import { ownerAt } from "../platform/index.vibe"
 import { Telephony, telephony as callTelephony } from "../platform/index.vibe"
+import { MediaExecutors } from "./executors.vibe"
 import { Talk, keepUpTo } from "./talk.vibe"
 import { sameBrowserPage } from "./words.ts"
 import { navigateFilesForReply, opensAtOnce } from "./views.vibe"
 import { isScreenOperation, sameInboxScreenDraft, screenPlace, screenRunNow, screenSpotNow, screenWords, type InboxScreenDraft, type ScreenVisit } from "./screen-control.vibe"
-
-/** Area-owned equipment and approved executors. The resident protocol never receives a media bridge handle. */
-export service MediaExecutors {
-  execute(operation: DeviceOperation, call: ExecutorCall, authority: ReviewAuthority): unknown!!
-  reviewFiles(operation: DeviceOperation): (FileReview | undefined)!!
-  filesContext(): (FilesReadContext | undefined)!!
-  readyFiles(): (FilesReadContext | undefined)!!
-  static readonly defaultValue = () => ({ readyFiles: () => succeed(undefined), execute: () => succeed({ kind: "refused", code: NOT_DISPATCHED }), reviewFiles: () => succeed(undefined), filesContext: () => succeed(undefined) })
-}
 
 interface ReviewDetails {
   readonly screenVisit?: ScreenVisit

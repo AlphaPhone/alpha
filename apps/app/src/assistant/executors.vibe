@@ -1,0 +1,13 @@
+// spec/app/contacts/agent.md, "Only the owner approves, only what is shown as it is now, and only when the phone has ruled out an emergency call"
+import { NOT_DISPATCHED, type DeviceOperation, type ExecutorCall } from "@elizaos/agent"
+import type { FileReview, FilesReadContext } from "../files/agent.vibe"
+import type { ReviewAuthority } from "./media-review.vibe"
+
+/** Area-owned equipment and approved executors. The resident protocol never receives a media bridge handle. */
+export service MediaExecutors {
+  execute(operation: DeviceOperation, call: ExecutorCall, authority: ReviewAuthority): unknown!!
+  reviewFiles(operation: DeviceOperation): (FileReview | undefined)!!
+  filesContext(): (FilesReadContext | undefined)!!
+  readyFiles(): (FilesReadContext | undefined)!!
+  static readonly defaultValue = () => ({ readyFiles: () => succeed(undefined), execute: () => succeed({ kind: "refused", code: NOT_DISPATCHED }), reviewFiles: () => succeed(undefined), filesContext: () => succeed(undefined) })
+}

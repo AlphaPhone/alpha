@@ -1,0 +1,11 @@
+// spec/agent/index.md, "The launch names Home and every Alpha app but Notes and Browser as a view the agent may show, by the id the phone opens it by"; spec/app/photos/index.md, "Switching between Library and Albums lists the new tab afresh and ends the selection"
+import type { Tab } from "../../gen/app__photos.ts"
+
+/** The Photos tab each of Photos' tab views opens on, by the id the launch declares it by. */
+export const photosTabs: ReadonlyMap<string, Tab> = new Map([["photo-library", "Library"], ["albums", "Albums"]])
+
+/** Shows a tab of the retained Photos area once Photos is in front, and says whether it shows. Where no Photos area is given, nothing shows. */
+export service PhotosTabs {
+  show(tab: Tab, current: boolean!!): boolean!!
+  static readonly defaultValue = () => ({ show: () => succeed(false) })
+}
