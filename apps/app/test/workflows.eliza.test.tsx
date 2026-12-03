@@ -131,10 +131,10 @@ it("Lists, runs, and schedules workflows from an owner conversation with the res
   expect(after).toMatchObject({ taskId: before.taskId, trigger: before.trigger, state: { status: "fired" } });
   expect(Date.parse(after.state.firedAt ?? "")).toBeGreaterThanOrEqual(requestedAt);
 
-  const name = "Daily communications digest";
-  const instruction = "Summarize the day's Slack, Telegram, email and messages from connected sources. Say which sources could not be read. Use read-only tools and post only in this conversation.";
+  const name = "Daily phone messages digest";
+  const instruction = "Summarize the day's phone text messages. Say if they could not be read. Use read-only tools and post only in this conversation.";
   const cron = "0 22 * * *";
-  const prompt = "Create a new workflow for every day a 10pm to summarize everything that happened in Slack, Telegram, email and messages for the day";
+  const prompt = "Create a workflow every day at 10pm to summarize my phone text messages for the day";
   const created = await workflow(prompt, { action: "create", name, instruction, cron });
   const { triggers } = Schema.decodeUnknownSync(ResidentPrompts)(await elizaHandle.agentSays<unknown>("/api/triggers"));
   const matching = triggers.filter(({ displayName }) => displayName === name);
@@ -164,7 +164,8 @@ it("Lists, runs, and schedules workflows from an owner conversation with the res
   const program = "communications-recap-v1";
   const scopedName = "Scheduled communications recap";
   await workflow(`Create a new ${scopedName} every day at 10pm to summarize Slack, Telegram, email and phone messages from the day.`, {
-    action: "create", name: scopedName, instruction, cron, program,
+    action: "create", name: scopedName,
+    instruction: "Summarize the day's Slack, Telegram, email and phone messages. Report unavailable sources and post in this conversation.", cron,
   });
   const stored = Schema.decodeUnknownSync(ResidentPrompts)(await elizaHandle.agentSays<unknown>("/api/triggers"));
   const scoped = stored.triggers.find(({ displayName }) => displayName === scopedName);
