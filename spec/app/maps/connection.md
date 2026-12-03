@@ -332,9 +332,10 @@ pure def alwaysASurfaceIsNumbered(c: Connection): bool = c.plane > 0
 A tile is kept in the phone's memory for the max-age Cloud's answer to it
 names, and never past a day. Coming back to Maps then draws the tiles
 already seen without asking Cloud again. A tile whose answer names no
-max-age is not kept, except the first tile read with the coverage, which is
-handed to the map once. Nothing is kept on storage, nothing is asked for
-before the map needs it, the kept tiles take at most 32 MiB with the least
+max-age is not kept, except the first tile read with the coverage and a tile
+a moving map asks ahead, each handed to the map once. Nothing is kept on
+storage, nothing is asked for before the map needs it except what a moving
+map asks ahead (credits.md), the kept tiles take at most 32 MiB with the least
 recently drawn going first, and every kept tile is forgotten when the
 account changes.
 
