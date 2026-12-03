@@ -88,6 +88,8 @@ export interface Cloud {
   readonly provider: string;
   /** Each owner the cloud was started with, by email: signed in by the mailed code, with a device key, and funded. */
   readonly owners: ReadonlyMap<string, DeviceKey>;
+  /** The current mail-lease access of the owner `email`, from the mail broker's own rotation, so a refresh is never spent twice. */
+  mailAccess(email: string): Promise<string>;
   stop(): Promise<void>;
 }
 
@@ -570,19 +572,6 @@ const challenged = () => {
  * Sign `email` in by the code the cloud mails, and pair a device, as the phone's native code does: the code from the
  * staging mailbox, then a device grant redeemed and acknowledged. The whole of sign-in, with no one to type the code.
  */
-/** The Gmail access a QA owner gives Alpha at Google's sheet: reading, drafts, sending and managing mail. */
-const gmailCapabilities = ["google.gmail.triage", "google.gmail.drafts", "google.gmail.send", "google.gmail.manage"];
-
-/** The owner of `key` connecting Gmail as the phone's browser flow does: the cloud's Google sheet, the owner's consent there, and Google's return to the cloud's callback. */
-async function connectGmail(local: string, key: DeviceKey, gmail: GmailFake) {
-  const { authUrl } = await said<{ authUrl: string }>(`${local}/api/v1/eliza/google/connect/initiate`, { body: { capabilities: gmailCapabilities }, headers: { authorization: `Bearer ${key.token}` } });
-  const callback = new URL("/api/v1/oauth/google/callback", local);
-  callback.searchParams.set("state", new URL(authUrl).searchParams.get("state") ?? "");
-  callback.searchParams.set("code", gmail.consent(authUrl));
-  const landed = await exchange(callback.href);
-  if (landed.status !== 200) throw new Error(`Gmail did not connect: the callback answered ${landed.status} ${landed.text.slice(0, 200)}`);
-}
-
 async function signIn(local: string, email: string, signInReturn: string): Promise<DeviceKey> {
   const call = <A>(route: string, body?: unknown, credential?: string) => said<A>(`${local}${route}`, { body, headers: credential === undefined ? {} : { authorization: `Bearer ${credential}` } });
   const first = challenged();
@@ -635,7 +624,7 @@ async function startMailBroker(local: string, owners: Map<string, DeviceKey>) {
     byToken.set(brokerToken, { refresh: key.leaseRefresh, expiresAt: 0 });
     tokensByEmail.set(email, brokerToken);
   }
-  if (byToken.size === 0) return { stop: () => Promise.resolve() };
+  if (byToken.size === 0) return { access: (email: string) => Promise.reject(new Error(`no mail lease for ${email}`)), stop: () => Promise.resolve() };
   const upstream = new URL(local);
   const freshLease = (state: LeaseState): Promise<string> => {
     if (state.access !== undefined && Date.now() < state.expiresAt - 120_000) return Promise.resolve(state.access);
@@ -700,7 +689,11 @@ async function startMailBroker(local: string, owners: Map<string, DeviceKey>) {
     const held = owners.get(email);
     if (held !== undefined) owners.set(email, { ...held, mailBroker: { url: `${origin}/__owner-gmail`, token: brokerToken } });
   }
-  return { stop: () => new Promise<void>((done) => { server.close(() => done()); server.closeAllConnections(); }) };
+  const access = (email: string) => {
+    const state = byToken.get(tokensByEmail.get(email) ?? "");
+    return state === undefined ? Promise.reject(new Error(`no mail lease for ${email}`)) : freshLease(state);
+  };
+  return { access, stop: () => new Promise<void>((done) => { server.close(() => done()); server.closeAllConnections(); }) };
 }
 
 /**
@@ -772,7 +765,7 @@ export async function startCloud(
   const at = [...deployment, "--port", String(port), "--host", "127.0.0.1"];
   const owners = new Map<string, DeviceKey>();
   let running: ChildProcess | undefined;
-  let broker: { stop(): Promise<void> } | undefined;
+  let broker: Awaited<ReturnType<typeof startMailBroker>> | undefined;
   const keys: Readonly<Record<string, string>> = speech === undefined ? {} : { [speechSettings.apiKeyEnv]: speech.key };
   try {
     const first = await served(secrets, [...at, "--seed", file("seed.json", JSON.stringify(seed))], local, keys);
@@ -796,7 +789,7 @@ export async function startCloud(
     broker = await startMailBroker(local, owners);
     const activeBroker = broker;
     const front = await startFront(home, new URL(local));
-    return { api: front.api, caFile: front.caFile, local, model, provider: provider.origin, owners, stop: async () => { await front.stop(); await activeBroker.stop(); await ended(active); await provider.stop(); } };
+    return { api: front.api, caFile: front.caFile, local, model, provider: provider.origin, owners, mailAccess: activeBroker.access, stop: async () => { await front.stop(); await activeBroker.stop(); await ended(active); await provider.stop(); } };
   } catch (cause) {
     if (broker !== undefined) await broker.stop();
     if (running !== undefined) await ended(running);
