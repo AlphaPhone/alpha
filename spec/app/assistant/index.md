@@ -877,11 +877,13 @@ turn runs ([Maps](../maps/index.md), "The agent may propose a route to a
 place from coordinates, another place or the phone, which is put to the
 owner when it arrives"). The phone tells the conversation which view the
 turn is bringing before it moves the screen, and only for the turn it is
-awaiting, never over a sensitive screen.
+awaiting, never over a sensitive screen. Repeating a claim for that view
+keeps the same view.
 
 ```quint
 pure def canBring(c: Conversation, ticket: int, view: S::View): bool =
   ticket == c.turn.send.id and awaited(c.turn) and not(c.context.sensitive)
+    and (c.turn.brings == BringsNothing or c.turn.brings == Brings({ view: view }))
 
 pure def bring(c: Conversation, ticket: int, view: S::View): Moved =
   { state: { ...c, turn: { ...c.turn, brings: Brings({ view: view }) } }, out: List() }

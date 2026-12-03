@@ -806,10 +806,9 @@ export const characterOf = (email: string) => ({ name: "Alpha", system: `You are
  * its cloud credential: its bundle, the plugins and modules its policy loads, the actions it allows, the workflow
  * worker it pins, the phone's host context revision, so an enrolled device is offered and shown its proposals as on
  * the phone, and the views the phone declares, so the agent can show its apps; `persist` keeps its conversations in `state`.
- * `handed` is what the phone's agent service puts in the process's environment beside the launch, such as its mail broker.
  */
 export async function startAgent(state: string, cloud: Cloud, key: DeviceKey, character: { name: string; system: string },
-  persist: boolean, browserNotesSpeech?: string, timeZone?: string, handed: Readonly<Record<string, string>> = {},
+  persist: boolean, browserNotesSpeech?: string, timeZone?: string,
 ): Promise<Agent> {
   const pack = await builtPack();
   const { home, launch, storageKey } = persist ? keptAgentState(state, key) : {
@@ -832,7 +831,6 @@ export async function startAgent(state: string, cloud: Cloud, key: DeviceKey, ch
   const port = await freePort();
   const child = spawn(node, [pack.bundle, "serve", "--launch", launch, "--state", home, "--http", `127.0.0.1:${port}`], {
     env: {
-      ...handed,
       PATH: process.env.PATH,
       HOME: home,
       TMPDIR: home,

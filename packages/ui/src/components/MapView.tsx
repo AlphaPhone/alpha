@@ -123,24 +123,26 @@ interface MercatorView {
  * The sharp tiles of the view `now` will reach after moving `frames` more times as it moved from `before`, which `now`
  * does not already show: a drag or fling shifts it, a zoom out widens it. Nearest the view first.
  */
-export function tilesAhead(before: MercatorView, now: MercatorView, frames: number, raster: { readonly tileSize: number; readonly minZoom: number; readonly maxZoom: number }): Array<{ z: number; x: number; y: number }> {
+function tilesAhead(before: MercatorView, now: MercatorView, frames: number, raster: { readonly tileSize: number; readonly minZoom: number; readonly maxZoom: number }): Array<{ z: number; x: number; y: number }> {
   const dx = ((now.west + now.east) / 2 - (before.west + before.east) / 2) * frames;
   const dy = ((now.north + now.south) / 2 - (before.north + before.south) / 2) * frames;
   const dz = Math.min(0, (now.zoom - before.zoom) * frames);
   if (dx === 0 && dy === 0 && dz === 0) return [];
-  const grow = 2 ** -dz;
-  const halfWide = ((now.east - now.west) / 2) * grow;
+  const zoom = Math.max(raster.minZoom, Math.min(raster.maxZoom, now.zoom + dz));
+  const grow = 2 ** Math.max(0, now.zoom - zoom);
+  const halfWide = Math.min(0.5, ((now.east - now.west) / 2) * grow);
   const halfTall = ((now.south - now.north) / 2) * grow;
   const centreX = (now.west + now.east) / 2 + dx;
   const centreY = (now.north + now.south) / 2 + dy;
-  const zoom = Math.max(raster.minZoom, Math.min(raster.maxZoom, now.zoom + dz));
   const z = Math.max(0, raster.minZoom, Math.min(raster.maxZoom, Math.round(zoom + Math.log2(512 / raster.tileSize))));
   const n = 2 ** z;
   const shown = (x: number, y: number) => z === Math.max(0, raster.minZoom, Math.min(raster.maxZoom, Math.round(now.zoom + Math.log2(512 / raster.tileSize))))
     && (x + 1) / n > now.west && x / n < now.east && (y + 1) / n > now.north && y / n < now.south;
   const found: Array<{ z: number; x: number; y: number; far: number }> = [];
+  const firstColumn = Math.floor((centreX - halfWide) * n);
+  const lastColumn = Math.min(firstColumn + n - 1, Math.floor((centreX + halfWide) * n));
   for (let y = Math.max(0, Math.floor((centreY - halfTall) * n)); y <= Math.min(n - 1, Math.floor((centreY + halfTall) * n)); y++) {
-    for (let column = Math.floor((centreX - halfWide) * n); column <= Math.floor((centreX + halfWide) * n); column++) {
+    for (let column = firstColumn; column <= lastColumn; column++) {
       if (shown(column, y)) continue;
       found.push({ z, x: ((column % n) + n) % n, y, far: Math.hypot((column + 0.5) / n - (now.west + now.east) / 2, (y + 0.5) / n - (now.north + now.south) / 2) });
     }
