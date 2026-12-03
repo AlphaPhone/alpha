@@ -299,7 +299,7 @@ const stage = (argv: readonly string[]) => Effect.gen(function* () {
     const tree = yield* aaptManifestTree(join(output, "Launcher.apk"), { aapt });
     yield* writeImageCapability(output, launcher.packageName);
     yield* requireClockProduct(output);
-    yield* writeSecureCameraOverlay(output, (yield* verifySecureCameraSource(source, { reviewedOverrides: factory === undefined ? [] : yield* attempt(() => pixelReviewedOverrides()) })).source);
+    yield* writeSecureCameraOverlay(output, (yield* verifySecureCameraSource(source, { reviewedOverrides: factory === undefined ? [] : yield* attempt(() => pixelReviewedOverrides({ sourceRoot: source, patches })) })).source);
     if (imageTelephony(stage)) {
       if (!provisionsHome(stage)) yield* writeRoleOverrides(output, launcher.packageName, (yield* provisioningComponents(tree, launcher.packageName, provisioning)).overrides);
       yield* attempt(() => writeTelephonyDefaults(output, launcher.packageName));
