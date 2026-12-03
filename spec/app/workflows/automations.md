@@ -532,7 +532,12 @@ pure def setZone(a: Automations, zone: int): Automations = { ...a, when: S::setZ
 
 ### What is asked is always one the agent can be asked for
 
-Discovered by the proof: an open editor is always proposing a Create or Edit.
+Both the draft in the editor and what was last asked have a well-formed
+schedule and at most 2000 characters of text. A draft names no negative
+workflow, and an edit of a workflow automation names its workflow. What is
+asked snoozes for at most 1440 minutes. Discovered by the proof: an open
+editor is always proposing a Create or Edit, and an open review is the
+editor's review exactly when it proposes a Create or Edit.
 
 ```quint
 pure def alwaysTheScheduleIsWellFormed(a: Automations): bool = and {
@@ -650,6 +655,10 @@ pure def stepAKeptChangeIsLetGoOnlyWhenSettled(before: Automations, via: str, af
 ```
 
 ### A change can be recovered after a restart
+
+Recovered means the agent's record confirmed the change was applied and no
+recovery offer is left open. The witness reaches it across a restart; a
+lost answer checked without one reaches it too.
 
 ```quint
 pure def sometimesAChangeIsRecovered(a: Automations): bool =
