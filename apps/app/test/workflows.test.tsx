@@ -300,10 +300,17 @@ describe("Workflows", () => {
     native = Promise.withResolvers<ScheduledMessagesReviewOutcome>();
     await automationMenu();
     await press("Remove Phone Messages access");
-    await vi.waitFor(() => expect(calls[2]).toEqual({
+    const revocation = {
       triggerId: recap.id, revision: recap.revision, conversationId: recap.deliveryConversationId,
       decision: "revoke", grantExpiresAt: 0,
-    }));
+    } as const;
+    native.resolve({ kind: "authorized" });
+    await until(alpha, area, Automations, (state) => state.messagesReply === "MessagesUnavailable");
+
+    native = Promise.withResolvers<ScheduledMessagesReviewOutcome>();
+    await automationMenu();
+    await press("Remove Phone Messages access");
+    await vi.waitFor(() => expect(calls.slice(2)).toEqual([revocation, revocation]));
     await drawn(() => alpha.back());
     await until(alpha, area, Listing, (state) => state.place.tag === "ListingRows");
     native.resolve({ kind: "revoked" });
