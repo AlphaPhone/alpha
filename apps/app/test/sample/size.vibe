@@ -19,7 +19,9 @@ function timers(state: Size.Size) {
 
 // spec/app/sample/size.md, "When Alpha opens, the phone says the size it kept, once, and a size it does not offer counts as none": the opening carries what only the phone knows, so it is an effect that asks first.
 const opening = effect {
-  const start: Event = { type: "start", was: Option.getOrElse(try (try Device).textScale(), () => 0) }
+  const device = try Device
+  const kept = device.textScale() catch () => Option.none()
+  const start: Event = { type: "start", was: Option.getOrElse(kept, () => 0) }
   return [start, From.phone] as const
 }
 

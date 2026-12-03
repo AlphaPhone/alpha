@@ -831,6 +831,7 @@ export async function startAgent(state: string, cloud: Cloud, key: DeviceKey, ch
   const port = await freePort();
   const child = spawn(node, [pack.bundle, "serve", "--launch", launch, "--state", home, "--http", `127.0.0.1:${port}`], {
     env: {
+      ...handed,
       PATH: process.env.PATH,
       HOME: home,
       TMPDIR: home,

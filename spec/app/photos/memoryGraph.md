@@ -128,6 +128,8 @@ pure def armGeofences(s: PhotoGraph, requested: int): Step =
 
 ### On-device memory questions run one at a time and ignore stale answers
 
+A reply must carry the positive ticket issued for the pending question.
+
 ```quint
 pure def canAskMemory(s: PhotoGraph, question: str): bool = s.available and not(s.asking) and question != ""
 
@@ -136,7 +138,7 @@ pure def askMemory(s: PhotoGraph, question: str): Step =
   { state: { ...s, asking: true, answered: false, askTicket: ticket }, out: List(AskPhotoMemory({ ticket: ticket, question: question })) }
 
 pure def canAnswerMemory(s: PhotoGraph, ticket: int, ok: bool): bool =
-  s.asking and ticket == s.askTicket
+  s.asking and ticket > 0 and ticket == s.askTicket
 
 pure def answerMemory(s: PhotoGraph, ticket: int, ok: bool): PhotoGraph =
   { ...s, asking: false, answered: ok }

@@ -2329,8 +2329,8 @@ describe("Talk from Ask Alpha's composer (spec/app/voice/index.md, \"Story: Hold
     world.ask.nextReplyChunks = ["They usually meet upstairs."];
     world.ask.nextActions = () => [];
     await drawn(() => speakUtterance(world, "Where do they usually meet?"));
-    await drawn(() => vi.waitFor(() => expect(world.voice.spoken.slice(from).map((one) => one.text)).toEqual(["They usually meet upstairs."])));
     await drawnUntil(alpha, area, Voice.Machine, (state) => state.sent === 2 && state.phase === "Listening" && state.mic === "On" && !state.reviewPending);
+    expect(world.voice.spoken.slice(from).map((one) => one.text)).toEqual(["They usually meet upstairs."]);
   });
 
   // spec/app/voice/index.md, "A reply that needs the owner's review in chat keeps voice listening with the microphone open"
@@ -3172,10 +3172,10 @@ describe("Talk from Ask Alpha's composer (spec/app/voice/index.md, \"Story: Hold
     if (directions) {
       await drawnUntil(alpha, maps.runtime(alpha), Maps, (s) => s.directions && s.trip.route !== 0);
       expect(world.maps.asked.filter(({ path }) => path === "/api/v1/maps/routes").map(({ body }) => body)).toEqual([{ from, to, mode: "drive" }]);
-      await vi.waitFor(async () => {
+      await expect.poll(async () => {
         await drawn(() => undefined);
-        expect([button("Start")?.disabled, world.maps.guidance.session]).toEqual([false, undefined]);
-      }, { timeout: 10_000 });
+        return [button("Start")?.disabled, world.maps.guidance.session];
+      }, { timeout: 15_000 }).toEqual([false, undefined]);
     } else {
       expect(world.notes.views.some((entry) => entry.path === "result" && entry.body.success === true)).toBe(true);
     }

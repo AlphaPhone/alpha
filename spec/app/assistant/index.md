@@ -933,10 +933,10 @@ Notes stays, and the full screen lowers so the note shows ([Shell](../shell/inde
 where it would hide it"). One of Clock's tabs, World Clock, Alarms, Timers
 or Stopwatch, opens Clock and then shows that tab, as a tap on it would; a
 sheet open over Clock keeps its tab, and the agent is told the view did not
-show. Reminders' New Reminder form opens Reminders and then its blank
-new-reminder form ([Reminder editor](../reminders/editor.md), "Opening the
-editor for a new or existing reminder shows its form and resets its draft
-onto that item's base revision").
+show. After a reply opens Reminders, its request for New Reminder keeps an
+open new-reminder draft or starts a blank form where the owner can add one.
+A saved reminder already being edited stays open, and the agent is told
+its request did not open. [Reminder editor](../reminders/editor.md)
 
 ```quint
 pure def canNavigate(c: Conversation, ticket: int, view: S::View, inside: bool): bool =
