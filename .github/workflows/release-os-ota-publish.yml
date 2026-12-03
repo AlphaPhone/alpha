@@ -102,7 +102,7 @@ jobs:
             .head_sha | select(test("^[a-f0-9]{40}$"))')
           gh api "repos/$GITHUB_REPOSITORY/compare/$controller...$GITHUB_SHA" | jq -e --arg s "$controller" '.merge_base_commit.sha == $s'
           job=$(gh api --paginate --slurp "$base/jobs?per_page=100" | jq -ce '
-            [.[] | .jobs[] | select((.name == "sign" or .name == "sign / sign") and .conclusion == "success")] | select(length == 1) | first')
+            [.[] | .jobs[] | select((.name == "sign" or .name == "sign / sign" or .name == "compute / sign / sign") and .conclusion == "success")] | select(length == 1) | first')
           receipts="$RUNNER_TEMP/pixel-bundle-receipts"
           mkdir -m 700 "$receipts"
           gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/actions/runs/$PIXEL_RUN/artifacts?per_page=100" > "$receipts/artifacts.json"
