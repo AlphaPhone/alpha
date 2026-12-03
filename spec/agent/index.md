@@ -277,9 +277,11 @@ Slack's module registers `SLACK_LIST_CONVERSATIONS`, `SLACK_READ_MESSAGES`,
 while the owner is signed in to a workspace; a send waits for the owner's
 approval of the exact text before it is posted. Telegram's account module
 registers `TELEGRAM_LIST_CHATS`, `TELEGRAM_READ_MESSAGES`,
-`TELEGRAM_SEARCH_MESSAGES`, `TELEGRAM_SEND_MESSAGE` and
+`TELEGRAM_SEARCH_MESSAGES`, `TELEGRAM_SEND_MESSAGE`,
 `TELEGRAM_MESSAGES_TODAY`, which answers who messaged the owner today as
-the next rule says. The owner can ask
+the next rule says, and `TELEGRAM_READ_DAY`, which reads bounded text
+excerpts of one saved local day for a scheduled communications recap and
+changes nothing. The owner can ask
 in a general Ask Alpha conversation or while looking at Telegram. A
 signed-out request says how to sign in when the phone supports sign-in;
 only a signed-in account can read or propose a send for the owner to
@@ -318,7 +320,7 @@ pure val allowedActions: List[str] = concatNames(coreActions, List(
   "CLOCK_ALARM", "CLOCK_TIMER", "CLOCK_STOPWATCH", "CLOCK_WORLD", "REMINDERS_MANAGE", "DEVICE_CONTROL",
   "WALLET",
   "SLACK_LIST_CONVERSATIONS", "SLACK_READ_MESSAGES", "SLACK_SEARCH_MESSAGES", "SLACK_SEND_MESSAGE",
-  "TELEGRAM_LIST_CHATS", "TELEGRAM_READ_MESSAGES", "TELEGRAM_SEARCH_MESSAGES", "TELEGRAM_SEND_MESSAGE", "TELEGRAM_MESSAGES_TODAY"
+  "TELEGRAM_LIST_CHATS", "TELEGRAM_READ_MESSAGES", "TELEGRAM_SEARCH_MESSAGES", "TELEGRAM_SEND_MESSAGE", "TELEGRAM_MESSAGES_TODAY", "TELEGRAM_READ_DAY"
 ))
 pure def lawCoreActionsAreAlwaysAllowed(a: str): bool = coreActions.includes(a) implies allowedActions.includes(a)
 pure def sameNames(a: List[str], b: List[str]): bool =
