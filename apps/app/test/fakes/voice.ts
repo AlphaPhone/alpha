@@ -95,7 +95,7 @@ export interface VoiceScene {
   holdPagePlayback?: boolean;
   activeMicSession: string | undefined;
   emitLocal?: (event: string, data: unknown) => void;
-  /** The phone's recognizer answering what it has heard so far of the open segment, as `LiveSegmentPipe.java` reports a `soFar` on `liveCaptureTranscript`. */
+  /** The phone's recognizer answering what it has heard so far of the open segment, as `LiveSegmentPipe.java` reports a `soFar` on `liveCaptureTranscript`; the segment is the one the next final ends, as on the device. */
   hearSoFar?: (text: string, at?: HeardAt) => void;
   /** The phone's recognizer ending a segment with its final words, as `LiveSegmentPipe.java` reports a `final` on `liveCaptureTranscript`. */
   hearFinal?: (text: string, at?: HeardAt) => void;
@@ -160,10 +160,13 @@ export function voiceScene(): VoiceScene {
 export function alphaVoiceCloud(voice: VoiceScene): Faked {
   return (emit) => {
     voice.emitLocal = emit;
-    voice.hearSoFar = (text, { turnId = "so-far", levelDbfs = -20 } = {}) =>
+    let segment = 1;
+    voice.hearSoFar = (text, { turnId = `segment-${segment}`, levelDbfs = -20 } = {}) =>
       emit("liveCaptureTranscript", { captureId: voice.activeMicSession, soFar: { turnId, text, heardMs: 300 + text.length * 60, levelDbfs } });
-    voice.hearFinal = (text, { turnId = "test-turn", levelDbfs = -20 } = {}) =>
+    voice.hearFinal = (text, { turnId = `segment-${segment}`, levelDbfs = -20 } = {}) => {
+      segment += 1;
       emit("liveCaptureTranscript", { captureId: voice.activeMicSession, final: { turnId, text, mode: "device", levelDbfs } });
+    };
     let playbackSeq = 0;
     let pagePlaybackId: string | undefined;
     const texts = new Map<string, string>();

@@ -131,10 +131,7 @@ async function startComposerRecording(world: Scene): Promise<VoiceRuntime> {
 }
 
 function speakUtterance(world: Scene, text: string): void {
-  world.voice.emitLocal?.("liveCaptureTranscript", {
-    captureId: world.voice.activeMicSession,
-    final: { turnId: "test-turn", text, mode: "device" },
-  });
+  world.voice.hearFinal?.(text);
 }
 
 underAct();
@@ -539,14 +536,23 @@ describe("Voice Bug 1 & Bug 3 journeys", () => {
     await advance(runtime, CLOUD_TURN_GAP_MS);
     expect([(await getVoice(runtime)).phase, world.voice.hushCalls, world.ask.said]).toEqual(["Speaking", hushed, ["Tell me a story"]]);
 
+    // spec/app/voice/index.md, "Only the owner's words interrupt Alpha, thinking or speaking; a sound without words, a voice far from the phone, or Alpha's own voice never does": an empty transcript, a sound tag or one stray word heard so far over Alpha never hushes it, as an empty one did on the owner's Pixel, and a stray word heard just before the owner's words is never joined to their turn.
+    world.voice.emitCloud?.({ type: "speech-start", sessionId: relay });
+    for (const heard of ["", "[Music]", "Okay."]) world.voice.emitCloud?.({ type: "transcript", sessionId: relay, text: heard, final: false });
+    world.voice.emitCloud?.({ type: "speech-end", sessionId: relay, text: "(coughs)" });
+    await advance(runtime, CLOUD_TURN_GAP_MS);
+    expect([(await getVoice(runtime)).phase, world.voice.hushCalls, world.ask.said]).toEqual(["Speaking", hushed, ["Tell me a story"]]);
+
     world.ask.nextReplyChunks = ["It is noon."];
+    world.voice.emitCloud?.({ type: "speech-start", sessionId: relay });
+    world.voice.emitCloud?.({ type: "speech-end", sessionId: relay, text: "Okay." });
     world.voice.emitCloud?.({ type: "speech-start", sessionId: relay });
     world.voice.emitCloud?.({ type: "transcript", sessionId: relay, text: "wait what time is it", final: false });
     await until(runtime, Voice.Machine, (s) => s.phase === "Listening" && s.heard && s.mic === "On");
     await untilCondition(runtime, () => world.voice.hushCalls > hushed, () => ({ hushed, calls: world.voice.hushCalls }));
     expect(world.voice.hushCalls).toBeGreaterThan(hushed);
     playing.resolve();
-    world.voice.emitCloud?.({ type: "speech-end", sessionId: relay, text: "Wait, what time is it" });
+    world.voice.emitCloud?.({ type: "speech-end", sessionId: relay, text: "Once there was a lighthouse. Wait, what time is it" });
     await advance(runtime, CLOUD_TURN_GAP_MS);
     await until(runtime, Voice.Machine, (s) => s.sent === 2);
     expect(world.ask.said).toEqual(["Tell me a story", "Wait, what time is it"]);
@@ -604,6 +610,7 @@ describe("Voice Bug 1 & Bug 3 journeys", () => {
     for (let i = 0; i < 20; i += 1) await runtime.runPromise(Effect.yieldNow);
     expect((await getVoice(runtime)).phase).toBe("Speaking");
 
+    speakUtterance(world, "Nothing");
     speakUtterance(world, "open Settings, tap Accounts");
     for (let i = 0; i < 20; i += 1) await runtime.runPromise(Effect.yieldNow);
     expect([(await getVoice(runtime)).phase, world.ask.said]).toEqual(["Speaking", ["How do I connect email?"]]);
@@ -619,7 +626,7 @@ describe("Voice Bug 1 & Bug 3 journeys", () => {
     playing.resolve();
     world.voice.playbackHold = undefined;
 
-    speakUtterance(world, "Top account.");
+    world.voice.hearFinal?.("Top account.", { turnId: "tail" });
     for (let i = 0; i < 20; i += 1) await runtime.runPromise(Effect.yieldNow);
     expect([(await getVoice(runtime)).phase, world.ask.said]).toEqual(["Listening", ["How do I connect email?"]]);
 

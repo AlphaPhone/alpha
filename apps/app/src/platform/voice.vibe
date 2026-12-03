@@ -1,7 +1,7 @@
 // spec/app/voice/index.md, "Story: Hold a spoken conversation"; spec/app/voice/index.md, "The speech pipeline warms on startup, foreground return and account readiness without opening the microphone"; spec/app/voice/index.md, "Starting asks for the microphone the first time, opens it once it is allowed, and holds the speech engine while talking"
 import { parseVoiceTranscriptEnvelope } from "@elizaos/agent"
 import { type CloudStreamPort, type CloudStreamingSpeech, createCloudStreamingSpeech, type CredentialId, type EnvironmentName } from "@elizaos/os-bridges"
-import { type Heard, heardOf } from "../../gen/app__voice.effect.vibe"
+import { type Heard, heardOf, makesATurn } from "../../gen/app__voice.effect.vibe"
 import { fresh } from "../runtime/index.vibe"
 import { Agent } from "./agent.vibe"
 import { registered } from "./device.vibe"
@@ -472,7 +472,7 @@ function makeNativeEvents(
             // spec/app/voice/index.md, "Only the owner's words interrupt Alpha, thinking or speaking; a sound without words, a voice far from the phone, or Alpha's own voice never does"
             const soFar = "soFar" in decoded.value
             const heard = "soFar" in decoded.value ? decoded.value.soFar : decoded.value.final
-            const owners = live.claimed !== undefined && live.claimed === heard.turnId
+            const owners = live.claimed === heard.turnId
             const text = (owners && !soFar ? reference.ownerPart(heard.text) : heard.text).trim()
             const overAlpha = !owners && (soFar || live.nearAlpha || reference.nearFinal(nowMs()))
             const kind = heardOf(reference.hearing(text, { overAlpha, partial: soFar, levelDb: heard.levelDbfs }))
@@ -483,7 +483,7 @@ function makeNativeEvents(
             }
             live.nearAlpha = false
             live.claimed = undefined
-            if (kind !== "Words") {
+            if (!makesATurn(kind)) {
               live.preview?.clear()
               return kind === "Filler" ? [interrupting] : []
             }
@@ -892,6 +892,8 @@ interface CloudVoiceSession {
   nearAlpha: boolean
   /** Whether the start of the owner's speech in the utterance being heard has been told. */
   told: boolean
+  /** Whether the owner's words have interrupted Alpha in the utterance being heard, which makes what it holds theirs. */
+  claimed: boolean
 }
 
 interface CloudMicPreview {
@@ -1010,6 +1012,7 @@ function cloudMicController(config: CloudMicConfig) {
       duplex: false,
       nearAlpha: false,
       told: true,
+      claimed: false,
       stream: createCloudStreamingSpeech({
         environment: CLOUD_ENVIRONMENT,
         credentialId,
@@ -1017,7 +1020,7 @@ function cloudMicController(config: CloudMicConfig) {
         onInterim: (text) => {
           if (config.currentSession() !== session) return
           const heard = tellOwnerWords(owner, text, true)
-          if (heard !== "Words" && heard !== "Filler") return
+          if (!makesATurn(heard) && heard !== "Filler") return
           const current = config.getPreview()
           if (current?.session !== session) return
           current.outlet?.show(owner.gap?.joined(text) ?? text)
@@ -1054,17 +1057,19 @@ function cloudMicController(config: CloudMicConfig) {
             gap.speechStarted()
             owner.nearAlpha = config.reference.near(nowMs())
             owner.told = false
+            owner.claimed = false
             if (!owner.nearAlpha) tellSpeech(owner)
           },
           onSpeechEnd: () => undefined,
           onSegment: (text) => {
-            const heard = text === null ? "NoWords" : tellOwnerWords(owner, text, false)
+            const said = text !== null && owner.claimed ? config.reference.ownerPart(text) : text
+            const heard = said === null ? "NoWords" : tellOwnerWords(owner, said, false)
             if (heard === "Echo") {
               gap.segment(null)
               owner.nearAlpha = config.reference.near(nowMs())
               return
             }
-            gap.segment(heard === "Words" ? text : null)
+            gap.segment(makesATurn(heard) ? said : null)
             if (config.getPreview() !== previewOwner) return
             if (gap.held === "") preview?.clear()
             else preview?.show(gap.held)
@@ -1113,12 +1118,16 @@ function cloudMicController(config: CloudMicConfig) {
     owner.told = true
     config.publish({ kind: "speechStart", session: owner.session })
   }
-  // spec/app/voice/index.md, "Only the owner's words interrupt Alpha, thinking or speaking; a sound without words, a voice far from the phone, or Alpha's own voice never does": words that began while Alpha spoke, or a moment after, and are mostly Alpha's own are its echo; the relay reports no loudness, so its words count as near.
+  // spec/app/voice/index.md, "Only the owner's words interrupt Alpha, thinking or speaking; a sound without words, a voice far from the phone, or Alpha's own voice never does": words that began while Alpha spoke, or a moment after, and are mostly Alpha's own are its echo, until the owner's words have interrupted it; the relay reports no loudness, so its words count as near.
   const tellOwnerWords = (owner: CloudVoiceSession, text: string, partial: boolean): Heard => {
-    const heard = heardOf(config.reference.hearing(text, { overAlpha: owner.nearAlpha, partial, levelDb: undefined }))
-    if (config.currentSession() !== owner.session || (heard !== "Words" && heard !== "Filler")) return heard
-    config.publish({ kind: "bargeIn", session: owner.session, heard })
-    if (heard === "Words") tellSpeech(owner)
+    const overAlpha = owner.nearAlpha && !owner.claimed
+    const heard = heardOf(config.reference.hearing(text, { overAlpha, partial, levelDb: undefined }))
+    if (config.currentSession() !== owner.session) return heard
+    if (heard === "Words" || heard === "Filler") {
+      owner.claimed = owner.claimed || overAlpha
+      config.publish({ kind: "bargeIn", session: owner.session, heard })
+    }
+    if (makesATurn(heard)) tellSpeech(owner)
     return heard
   }
   return { clearPreview, listen }

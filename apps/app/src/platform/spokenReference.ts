@@ -14,8 +14,8 @@ export const ECHO_RUN = 3
 /** One heard word is Alpha's echo when it is among this many words that open what Alpha is saying: the phone's echo canceller is still adapting as Alpha starts, so its first words leak into the microphone. */
 export const ECHO_OPENING = 3
 
-/** Alpha's words open a segment the owner took over only as a run of at least this many, as two words are echo only when Alpha said them together. */
-export const ECHO_PAIR = 2
+/** How many of the words Alpha said last a segment the owner took over is compared with: about the two sentences that were sounding as it began. */
+export const SAYING_WORDS = 40
 
 /** A recognizer's final arrives up to this long after the words it holds ended: its end-of-speech silence and its decoding. */
 export const FINAL_LAG_MS = 2000
@@ -181,28 +181,37 @@ export class SpokenReference {
     return longestRun(words, said) >= ECHO_RUN && inOrder(words, said) >= Math.ceil(words.length * ECHO_SHARE)
   }
 
-  /** What `heard` holds for the spec's `heardOf` to class: its words and fillers, without sound tags, whether they are Alpha's echo, and how loud they were. @throws {never} */
+  /** What `heard` holds for the spec's `heardOf` to class: its words and fillers, without sound tags, its one word when it says only one besides fillers, whether they are Alpha's echo, and how loud they were. @throws {never} */
   hearing(heard: string, at: { readonly overAlpha: boolean; readonly partial: boolean; readonly levelDb: number | undefined }): Hearing {
     const words = spokenWordsOf(heard)
-    const fillers = words.filter(isFillerWord).length
+    const said = words.filter((word) => !isFillerWord(word))
     return {
-      words: words.length - fillers,
-      fillers,
+      words: said.length,
+      fillers: words.length - said.length,
+      lone: said.length === 1 ? (said[0] ?? "") : "",
       echo: at.overAlpha && this.echoes(words.join(" "), at.partial),
       overAlpha: at.overAlpha,
       levelDb: Math.round(at.levelDb ?? 0),
     }
   }
 
-  /** `heard` without its leading run of Alpha's words in Alpha's order: the echo that opened a segment the owner then took over. @throws {never} */
+  /**
+   * `heard` without the run of at least `ECHO_RUN` words that opens it as Alpha had just said them: the echo that opened a segment the owner then took over.
+   * Its last word is always kept, and a word such as "can't" is never cut. @throws {never}
+   */
   ownerPart(heard: string): string {
-    const found = [...heard.matchAll(/[\p{L}\p{N}]+/gu)]
-    const words = found.map((match) => match[0].toLowerCase())
-    const said = [...this.#previous, ...this.#current]
+    const found = [...heard.matchAll(/[\p{L}\p{N}]+(?:['’-][\p{L}\p{N}]+)*/gu)]
+    const saying = this.#current.slice(-SAYING_WORDS)
     let echoed = 0
-    while (echoed < words.length && containsPhrase(words.slice(0, echoed + 1), said, true)) echoed += 1
+    let run: string[] = []
+    while (echoed < found.length - 1) {
+      const next = [...run, ...spokenWords(found[echoed]?.[0] ?? "")]
+      if (!containsPhrase(next, saying, true)) break
+      run = next
+      echoed += 1
+    }
     const last = found[echoed - 1]
-    if (echoed < ECHO_PAIR || last === undefined) return heard
+    if (run.length < ECHO_RUN || last === undefined) return heard
     return heard.slice(last.index + last[0].length).replace(/^[^\p{L}\p{N}]+/u, "")
   }
 }

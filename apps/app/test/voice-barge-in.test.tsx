@@ -37,13 +37,13 @@ async function talking() {
   return { world, alpha, area, hear, settle, voice };
 }
 
-/** Alpha saying its whole story aloud, still playing, with the owner's microphone open over it. */
-async function speaking() {
+/** Alpha saying its whole `reply` aloud, still playing, with the owner's microphone open over it. */
+async function speaking(reply = STORY) {
   const talk = await talking();
   const { world, alpha, area, hear } = talk;
   const playing = Promise.withResolvers<void>();
   world.voice.playbackHold = () => playing.promise;
-  world.ask.nextReplyChunks = [STORY];
+  world.ask.nextReplyChunks = [reply];
   hear.final("Tell me a story");
   await until(alpha, area, Voice.Machine, (s) => s.phase === "Speaking" && s.mic === "On" && s.replied);
   return { ...talk, playing, hushed: world.voice.hushCalls };
@@ -77,10 +77,13 @@ describe("Talk on the phone's own recognizer (spec/app/voice/index.md, \"Story: 
 });
 
 describe("Only the owner's words interrupt Alpha (spec/app/voice/index.md, \"Only the owner's words interrupt Alpha, thinking or speaking; a sound without words, a voice far from the phone, or Alpha's own voice never does\")", () => {
-  it("never stops Alpha for a sound without words, and the reply ends by itself", async () => {
+  it("never stops Alpha for a sound without words or one stray word, and the reply ends by itself", async () => {
     const { world, alpha, area, hear, settle, voice, playing, hushed } = await speaking();
     for (const sound of ["", "[Music]", "(coughs)", "♪ ♪"]) hear.soFar(sound);
     hear.final("(laughs)");
+    hear.soFar("Yeah.");
+    hear.final("Yeah.");
+    hear.final("Oh");
     await settle();
     expect([(await voice()).phase, world.voice.hushCalls - hushed, world.ask.said]).toEqual(["Speaking", 0, ["Tell me a story"]]);
 
@@ -112,6 +115,18 @@ describe("Only the owner's words interrupt Alpha (spec/app/voice/index.md, \"Onl
     hear.final("once there was wait what time is it", { turnId: "owner" });
     await until(alpha, area, Voice.Machine, (s) => s.phase === "Listening" && s.sent === 2);
     expect(world.ask.said).toEqual(["Tell me a story", "wait what time is it"]);
+  });
+
+  it("keeps the owner's own words that start as Alpha's did", async () => {
+    const { world, alpha, area, hear, playing } = await speaking("Do you want me to add it to your calendar? I can also set a reminder.");
+    hear.soFar("do you know");
+    await until(alpha, area, Voice.Machine, (s) => s.phase === "Listening" && s.mic === "On" && s.heard);
+    playing.resolve();
+
+    world.ask.nextReplyChunks = ["It is noon."];
+    hear.final("Do you know the time?");
+    await until(alpha, area, Voice.Machine, (s) => s.phase === "Listening" && s.sent === 2);
+    expect(world.ask.said).toEqual(["Tell me a story", "Do you know the time?"]);
   });
 
   it("interrupts on a short word heard only whole, when its final arrives", async () => {
