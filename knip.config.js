@@ -108,6 +108,7 @@ export default {
     "packages/eliza-harness": {
       "entry": [
         "src/index.ts",
+        "src/qa.ts",
         "scripts/no-bun.ts",
         "test/**/*.test.{ts,vibe}"
       ],
@@ -175,7 +176,9 @@ export default {
     "apps/*": app,
     "apps/app": {
       ...app,
-      entry: [...app.entry, "src/slack-browser.tsx"],
+      entry: [...app.entry, "src/slack-browser.tsx", "test/eliza/qa.run.tsx", "scripts/release.ts"],
+      project: [...app.project, "scripts/release.ts", "scripts/pixel-archive.ts"],
+      ignoreBinaries: [...app.ignoreBinaries, "findmnt"],
       ignoreDependencies: [...app.ignoreDependencies, "@capacitor/android", "@tesseract.js-data/eng", "tesseract.js", "tesseract.js-core"]
     }
   }
