@@ -1,0 +1,315 @@
+// spec/app/wallet/passes.md, "Story: Hold my passes, boarding passes, tickets, loyalty cards, and safe bank links"; spec/app/wallet/passes.md, "Story: Add or import a pass while rejecting raw payment card numbers"; spec/app/wallet/passes.md, "Story: Present a pass with scannable barcode, brightness boost, and NFC tap"; spec/app/wallet/passes.md, "Story: Pin, archive, delete passes, and open safe banking quick-links"
+import * as KeyValueStore from "effect/persistence/KeyValueStore"
+import * as Passes from "../../gen/app__wallet__passes.effect.vibe"
+import type { BarcodeFormat, Effect as Out, Event, PassKind } from "../../gen/app__wallet__passes.effect.vibe"
+import { InboxBrowserLinks, native, plugin, registered, systemOf } from "../platform/index.vibe"
+import { type Job, type Shelf, answer, createShelf, reacting, run, started, together } from "../runtime/index.vibe"
+import { type PassField, type PassRecord, decodePassRecords, parsePkpass, summaryOf, validateBankLinkUrl } from "./pkpass.ts"
+
+const STORE_KEY = "wallet-passes:v1"
+
+module host {
+  export interface AlphaNfcPlugin {
+    startPassTap(options: { readonly id: string; readonly payload: string }): Promise<{ readonly status?: string }>
+    stopPassTap(): Promise<void>
+  }
+
+  interface WebNdefReader {
+    write(message: string, options?: { readonly signal?: AbortSignal }): Promise<void>
+  }
+
+  let nfcAbort: AbortController | undefined
+  let savedBrightness: number | undefined
+
+  /** Starts an NFC pass tap handoff via native AlphaNfc or Web NFC; returns false when NFC is unavailable. @throws {never} */
+  export async function startNfc(id: string, payload: string, nativeNfc?: AlphaNfcPlugin): Promise<boolean> {
+    if (payload.trim() === "") return false
+    if (nativeNfc) {
+      try {
+        const reply = await nativeNfc.startPassTap({ id, payload })
+        return reply?.status === "tapped" || reply?.status === "handed-off"
+      } catch {
+        return false
+      }
+    }
+    const Reader = (globalThis as { NDEFReader?: new () => WebNdefReader }).NDEFReader
+    if (typeof Reader !== "function") return false
+    nfcAbort?.abort()
+    const controller = new AbortController()
+    nfcAbort = controller
+    try {
+      await new Reader().write(payload, { signal: controller.signal })
+      return !controller.signal.aborted
+    } catch {
+      return false
+    } finally {
+      if (nfcAbort === controller) nfcAbort = undefined
+    }
+  }
+
+  /** Cancels any active NFC pass tap session. @throws {never} */
+  export async function stopNfc(nativeNfc?: AlphaNfcPlugin): Promise<void> {
+    nfcAbort?.abort()
+    nfcAbort = undefined
+    if (nativeNfc) {
+      try {
+        await nativeNfc.stopPassTap()
+      } catch {
+        return
+      }
+    }
+  }
+
+  /** Boosts or restores window brightness for barcode scanning on native phones. @throws {never} */
+  export async function applyBrightness(boosted: boolean, system: { setScreenBrightness(input: { brightness: number }): Promise<unknown> }): Promise<void> {
+    try {
+      if (boosted) {
+        if (savedBrightness === undefined) savedBrightness = 0.5
+        await system.setScreenBrightness({ brightness: 1 })
+      } else if (savedBrightness !== undefined) {
+        const restore = savedBrightness
+        savedBrightness = undefined
+        await system.setScreenBrightness({ brightness: restore })
+      }
+    } catch {
+      return
+    }
+  }
+
+  /** Opens an HTTPS banking portal in a clean browser tab on web. @throws {never} */
+  export function openWebUrl(url: string): boolean {
+    if (typeof window === "undefined" || typeof window.open !== "function") return false
+    try {
+      window.open(url, "_blank", "noopener,noreferrer")
+      return true
+    } catch {
+      return false
+    }
+  }
+
+  /** Creates a unique pass identifier without touching global clock APIs inside React components. @throws {never} */
+  export function makePassId(prefix: string): string {
+    const suffix = typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+      ? crypto.randomUUID().slice(0, 12)
+      : Math.random().toString(36).slice(2, 12)
+    return `${prefix}-${suffix}`
+  }
+}
+import { type AlphaNfcPlugin, applyBrightness, makePassId, openWebUrl, startNfc, stopNfc } from host
+
+/** Runtime-scoped rich pass details paired with the formal Passes state machine. */
+export service PassRecords {
+  readonly shelf: Shelf<Readonly<Record<string, PassRecord>>>
+  get(): Readonly<Record<string, PassRecord>>!!
+  put(record: PassRecord): void!!
+  replaceAll(records: readonly PassRecord[]): void!!
+}
+
+/** Reads the runtime-scoped pass records shelf for React rendering via useSyncExternalStore. */
+export const passRecordsShelf = effect {
+  return (try PassRecords).shelf
+}
+
+const passRecordsLayer = Layer.effect(PassRecords, effect {
+  const shelf = createShelf<Readonly<Record<string, PassRecord>>>({}, { reset: () => ({}) })
+  try Effect.addFinalizer(() => sync(() => { shelf.reset() }))
+  return {
+    shelf,
+    get: () => sync(() => shelf.get()),
+    put: (record: PassRecord) => sync(() => { shelf.set({ ...shelf.get(), [record.id]: record }) }),
+    replaceAll: (records: readonly PassRecord[]) => sync(() => {
+      const next: Record<string, PassRecord> = {}
+      for (const record of records) next[record.id] = record
+      shelf.set(next)
+    }),
+  }
+})
+
+/** Input for creating a manual boarding pass, event ticket, loyalty card, membership card, or transit pass. */
+export interface ManualPassInput {
+  readonly kind: Exclude<PassKind, "BankLink">
+  readonly title: string
+  readonly subtitle: string
+  readonly organizationName: string
+  readonly barcodeFormat: BarcodeFormat
+  readonly barcodeValue: string
+  readonly nfcMessage: string
+  readonly fields: readonly PassField[]
+  readonly backgroundColor?: string
+}
+
+/** Result of an owner-initiated pass add or .pkpass import action. */
+export type PassActionResult =
+  | { readonly ok: true; readonly id: string }
+  | { readonly ok: false; readonly reason: "pan-rejected" | "invalid"; readonly message: string }
+
+const EMPTY_PASS_DEFAULTS: Omit<PassRecord, "id" | "kind" | "title" | "subtitle" | "organizationName"> = {
+  serialNumber: "",
+  barcodeFormat: "NoBarcode",
+  barcodeValue: "",
+  altText: "",
+  hasNfc: false,
+  nfcMessage: "",
+  bankUrl: "",
+  backgroundColor: "",
+  foregroundColor: "",
+  labelColor: "",
+  logoDataUrl: "",
+  stripDataUrl: "",
+  headerFields: [],
+  primaryFields: [],
+  secondaryFields: [],
+  auxiliaryFields: [],
+  backFields: [],
+  relevantDate: "",
+  pinned: false,
+  archived: false,
+}
+
+effect function commitPassRecord(record: PassRecord, fromImport: boolean): PassActionResult!!(Passes.Machine | PassRecords) {
+  const machine = try Passes.Machine
+  const records = try PassRecords
+  const summary = summaryOf(record)
+  if (summary.rawPanPresent) {
+    try ignore(machine.send({ type: "rejectPan" }))
+    return {
+      ok: false,
+      reason: "pan-rejected",
+      message: "Payment card numbers cannot be stored in Alpha Wallet. Use a bank quick-link or your banking app instead.",
+    }
+  }
+  if (!Passes.canAddPass(try machine.get(), summary, fromImport)) {
+    if (fromImport) try ignore(machine.send({ type: "reportImportFailed" }))
+    return { ok: false, reason: "invalid", message: "Pass could not be added." }
+  }
+  try records.put(record)
+  try ignore(machine.send({ type: "addPass", pass: summary, fromImport }))
+  return { ok: true, id: record.id }
+}
+
+// spec/app/wallet/passes.md, "Valid passes with unique IDs and no raw payment card data are added and persisted; raw PAN entries are rejected without changing stored passes"
+/** Imports a `.pkpass` archive into Wallet passes, rejecting malformed archives and any raw payment card PAN/CVV data. */
+export effect function importPkpassBytes(bytes: Uint8Array): PassActionResult!!(Passes.Machine | PassRecords) {
+  const machine = try Passes.Machine
+  const id = makePassId("pkpass")
+  const parsed = tryPromise(() => parsePkpass(bytes, id)) catch () => ({ ok: false as const, reason: "invalid" as const, message: "Could not read .pkpass file." })
+  if (!parsed.ok) {
+    if (parsed.reason === "pan-rejected") try ignore(machine.send({ type: "rejectPan" }))
+    else try ignore(machine.send({ type: "reportImportFailed" }))
+    return parsed
+  }
+  return try commitPassRecord(parsed.record, true)
+}
+
+/** Saves a manually created pass or loyalty card after enforcing the no-raw-PAN safety invariant. */
+export effect function saveManualPass(input: ManualPassInput): PassActionResult!!(Passes.Machine | PassRecords) {
+  const title = input.title.trim()
+  if (title === "") return { ok: false, reason: "invalid", message: "Enter a pass title." }
+  const barcodeValue = input.barcodeValue.trim()
+  const barcodeFormat: BarcodeFormat = barcodeValue === "" ? "NoBarcode" : input.barcodeFormat
+  const nfcMessage = input.nfcMessage.trim()
+  const record: PassRecord = {
+    ...EMPTY_PASS_DEFAULTS,
+    id: makePassId("pass"),
+    kind: input.kind,
+    title: title.slice(0, 120),
+    subtitle: input.subtitle.trim().slice(0, 140),
+    organizationName: input.organizationName.trim().slice(0, 100),
+    barcodeFormat,
+    barcodeValue: barcodeValue.slice(0, 2048),
+    altText: barcodeValue.slice(0, 120),
+    hasNfc: nfcMessage !== "",
+    nfcMessage: nfcMessage.slice(0, 512),
+    backgroundColor: input.backgroundColor ?? "",
+    primaryFields: input.fields.slice(0, 2),
+    secondaryFields: input.fields.slice(2, 6),
+    auxiliaryFields: input.fields.slice(6, 10),
+  }
+  return try commitPassRecord(record, false)
+}
+
+/** Saves an HTTPS banking portal quick-link (never storing raw card numbers or credentials). */
+export effect function saveBankQuickLink(name: string, rawUrl: string, accent = ""): PassActionResult!!(Passes.Machine | PassRecords) {
+  const checked = validateBankLinkUrl(rawUrl)
+  if (!checked.ok) return { ok: false, reason: "invalid", message: checked.reason }
+  const title = name.trim() || checked.host
+  const record: PassRecord = {
+    ...EMPTY_PASS_DEFAULTS,
+    id: makePassId("bank"),
+    kind: "BankLink",
+    title: title.slice(0, 120),
+    subtitle: checked.host,
+    organizationName: title.slice(0, 100),
+    bankUrl: checked.url,
+    backgroundColor: accent,
+  }
+  return try commitPassRecord(record, false)
+}
+
+effect function persistPasses(): void!!(Passes.Machine | PassRecords | KeyValueStore.KeyValueStore) {
+  const state = try (try Passes.Machine).get()
+  const store = try PassRecords
+  const held = try store.get()
+  const synced: PassRecord[] = []
+  for (const item of state.items) {
+    const existing = held[item.id]
+    if (!existing) continue
+    const nextRecord: PassRecord = { ...existing, pinned: item.pinned, archived: item.archived }
+    if (!summaryOf(nextRecord).rawPanPresent) synced.push(nextRecord)
+  }
+  try store.replaceAll(synced)
+  const encoded = try Effect.orDie(Effect.try({ try: () => JSON.stringify(synced), catch: (cause) => cause }))
+  try ignore((try KeyValueStore.KeyValueStore).set(STORE_KEY, encoded))
+}
+
+effect function requestBrightness(boosted: boolean): void!! {
+  if (!native()) return
+  try ignore(tryPromise(async () => {
+    const system = await systemOf()
+    await applyBrightness(boosted, system)
+  }))
+}
+
+effect function performNfcTap(id: string): Event!!PassRecords {
+  const record = (try (try PassRecords).get())[id]
+  const payload = record?.nfcMessage ?? ""
+  const nativeNfc = registered("AlphaNfc") ? plugin<AlphaNfcPlugin>("AlphaNfc") : undefined
+  const available = tryPromise(() => startNfc(id, payload, nativeNfc)) catch () => false
+  return { type: "nfcSettled", available }
+}
+
+effect function performBankLink(id: string): Event!!(PassRecords | InboxBrowserLinks) {
+  const record = (try (try PassRecords).get())[id]
+  const checked = record ? validateBankLinkUrl(record.bankUrl) : { ok: false as const, reason: "Missing URL" }
+  if (!checked.ok) return { type: "bankLinkResult", ok: false }
+  if (native() && registered("AlphaBrowser")) {
+    const opened = try (try InboxBrowserLinks).open(checked.url, succeed(true))
+    return { type: "bankLinkResult", ok: opened }
+  }
+  return { type: "bankLinkResult", ok: openWebUrl(checked.url) }
+}
+
+function carry(fx: Out): Job<Event, Passes.Machine | PassRecords | KeyValueStore.KeyValueStore | InboxBrowserLinks, []> {
+  return match (fx) {
+    when { tag: "PersistPasses" }: run("persistPasses", persistPasses());
+    when { tag: "RequestBrightness", let boosted }: run("brightness", requestBrightness(boosted));
+    when { tag: "StartNfcTap", let id }: answer("nfc", performNfcTap(id), { type: "nfcSettled", available: false });
+    when { tag: "StopNfcTap" }: run("stopNfc", ignore(tryPromise(() => stopNfc(registered("AlphaNfc") ? plugin<AlphaNfcPlugin>("AlphaNfc") : undefined))));
+    when { tag: "OpenBankLink", let id }: answer("bankLink", performBankLink(id), { type: "bankLinkResult", ok: false });
+  }
+}
+
+const machine = reacting(Passes, { carry })
+
+// spec/app/wallet/passes.md, "Saved passes are hydrated only when every entry is valid and free of raw payment card data"
+const hydrated = started(effect {
+  const saved = (try KeyValueStore.KeyValueStore).get(STORE_KEY) catch () => undefined
+  if (typeof saved !== "string" || saved === "") return
+  const decoded = decodePassRecords(saved)
+  if (decoded.length === 0) return
+  try (try PassRecords).replaceAll(decoded)
+  try ignore((try Passes.Machine).send({ type: "hydrate", loaded: decoded.map(summaryOf) }))
+}, "hydrating saved wallet passes")
+
+/** Wallet passes & cards runtime layer: formal Passes machine, persisted rich records shelf, NFC tap, brightness boost, and safe bank links. */
+export const passes = Layer.provideMerge(together(machine, hydrated), passRecordsLayer)
