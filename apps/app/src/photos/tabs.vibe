@@ -8,15 +8,6 @@ import { Machine as Shell, showing } from "../../gen/app__shell.effect.vibe"
 import { Device } from "../platform/index.vibe"
 import { From } from "../runtime/index.vibe"
 
-/** The Photos tab each of Photos' tab views opens on, by the id the launch declares it by. */
-export const photosTabs: ReadonlyMap<string, Library.Tab> = new Map([["photo-library", "Library"], ["albums", "Albums"]])
-
-/** Shows a tab of the retained Photos area once Photos is in front, and says whether it shows. Where no Photos area is given, nothing shows. */
-export service PhotosTabs {
-  show(tab: Library.Tab, current: boolean!!): boolean!!
-  static readonly defaultValue = () => ({ show: () => succeed(false) })
-}
-
 /** Whether the foreground Photos section is free of any screen or review over its grid. */
 export effect function sectionAvailable(current: boolean!! = succeed(true)) {
   if (!(try current) || !(try (try Device).showing()) || !showing(try (try Shell).get(), "Photos")) return false
