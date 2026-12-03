@@ -418,7 +418,8 @@ export const LiveTranscript = memo(function LiveTranscript({ runtime, messageAct
     return [...(offer ? [row] : []), ...anchoredMedia, ...chips.map(receipt), ...emailCards, ...(row.id === endedUnder ? calendarCard : [])];
   });
   const unplacedMediaCards = activeMedia.filter(({ card }) => mediaAnchors.get(card.id) === undefined).map(mediaRow);
-  const unplacedEmailDrafts = emailOffers.filter((item) => !emailDrawn(item)).map(emailRow);
+  const newestReply = newest ? lines.findLast((line) => !line.mine)?.id : undefined;
+  const unplacedEmailDrafts = emailOffers.filter((item) => !emailDrawn(item) && item.message === newestReply).map(emailRow);
   const offer = seen.recordingSummary;
   const recordingSummary = offer !== undefined && !talking.context.sensitive && offer.conversation === shown.chosen
     && lines.some((line) => !line.mine && line.id === offer.message)
