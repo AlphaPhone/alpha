@@ -692,10 +692,12 @@ describe("Home on a phone", () => {
     await drawn(() => fromAreas.phone([{ title: "A private caller", detail: "A private call preview" }], 1, 0, "1 missed call"));
     const screen = seeScreen(document);
     const controls = ["Phone", "Messages", "Inbox"].map((app) => screen?.controls.find(({ element }) => element === card(app)));
+    const [unreadLabel, mailLabel] = [controls[1]?.control.label ?? "", controls[2]?.control.label ?? ""];
+    expect(`${unreadLabel}\n${mailLabel}`).toMatch(/^Messages, \d+ unread\nInbox, 4\+? unread$/u);
     expect(controls.map((target) => target?.control)).toEqual([
       { role: "button", label: "Phone, 1 waiting" },
-      { role: "button", label: expect.stringMatching(/^Messages, \d+ unread$/u) },
-      { role: "button", label: expect.stringMatching(/^Inbox, 4\+? unread$/u) },
+      { role: "button", label: unreadLabel },
+      { role: "button", label: mailLabel },
     ]);
     expect(JSON.stringify({ controls: screen?.controls.map(({ control }) => control), text: screen?.text })).not.toMatch(/A private caller|A private call preview|Lunch at one\?|Statement ready/u);
     const messages = controls[1];
