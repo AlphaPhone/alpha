@@ -11,21 +11,25 @@ import { run } from "./run.ts";
 import { runningServices, stopServices } from "./services.ts";
 import { insideHeavy } from "./shell.ts";
 import { qaSurface } from "./surface.ts";
+import { runQaVoice, voiceFlags } from "./voice.ts";
 
 /**
  * The QA lever: `run` puts the owner's QA matrix to the real agent and model over a fake phone on this machine,
  * `rebuild` brings what a run reads back in step with the source trees, `services` shows or stops the cloud and
  * agents runs share, `device` puts the matrix to the real phone, `tasks` walks the launcher that opens each app in its
- * own task on the real phone, `lint` checks the matrix against the names and keys a run can see, `coverage` maps
- * each line of the owner's QA list to its cases and their latest local and device results, and `surface` holds the
- * matrix against the accounting of every button, flow, state and CRUD operation a walk of the phone must show working.
+ * own task on the real phone, `voice` plays spoken and non-word clips from this machine's speakers into the real
+ * phone's microphone while Talk runs and grades when Alpha stops speaking, `lint` checks the matrix against the names
+ * and keys a run can see, `coverage` maps each line of the owner's QA list to its cases and their latest local and
+ * device results, and `surface` holds the matrix against the accounting of every button, flow, state and CRUD
+ * operation a walk of the phone must show working.
  */
 export const qaCommand = defineCommand({
   name: "qa",
   summary: "Run the QA matrix over the real agent with a fake phone, and rebuild what a run reads",
-  usage: "pnpm cli qa <run|rebuild|services|device|tasks|lint|coverage|surface> [options] [--json]",
+  usage: "pnpm cli qa <run|rebuild|services|device|tasks|voice|lint|coverage|surface> [options] [--json]",
   flags: {
     ...deviceFlags,
+    ...voiceFlags,
     jobs: { kind: "string", description: "run: how many pages run cases at once, 1 to 4 (default 1)" },
     dry: { kind: "boolean", description: "rebuild: say what would be rebuilt, and build nothing" },
     "pin-pack": { kind: "boolean", description: "rebuild: build the agent pack from the pinned eliza's own clone, with none of this tree's eliza edits, for when this tree cannot be packed" },
@@ -38,6 +42,7 @@ export const qaCommand = defineCommand({
     const [sub] = positionals;
     if (sub === "device") return runQaDevice(flags, ctx);
     if (sub === "tasks") return runQaTasks(flags, ctx);
+    if (sub === "voice") return runQaVoice(flags, ctx);
     if (sub === "lint") {
       const found = lintMatrix(ctx.rootDir, matrixDirectory(ctx.rootDir, ctx.cwd, flags.matrix));
       const summary = `${String(found.cases)} cases, ${String(found.problems.length)} problems`;
@@ -88,6 +93,6 @@ export const qaCommand = defineCommand({
       const summary = `${pass} passed, ${fail} failed, ${error} could not run, ${skipped} skipped of ${report.results.length} on model ${report.model} in ${Math.round(report.ms / 1000)} s; report ${path.join(report.out, "report.json")}`;
       return fail + error === 0 ? { ok: true, data: report.results, lines: [summary] } : { ok: false, message: summary, data: report.results };
     }
-    return { ok: false, message: `Unknown qa subcommand "${sub ?? ""}": run, rebuild, services, device, tasks, lint, coverage or surface`, exitCode: 2 };
+    return { ok: false, message: `Unknown qa subcommand "${sub ?? ""}": run, rebuild, services, device, tasks, voice, lint, coverage or surface`, exitCode: 2 };
   },
 });

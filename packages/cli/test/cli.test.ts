@@ -10,6 +10,9 @@ import { generateLocalTlsCerts, startLocalOtaServer } from "../src/commands/ota/
 import { verifyPixelLauncher } from "../src/commands/pixel-release.ts";
 import { bundleParts } from "../src/commands/pixel-bundle.ts";
 import { pixelReleaseMapping, pixelReleaseMappingSha256 } from "../src/commands/pixel-release-mapping.ts";
+import { playbackOf } from "../src/commands/qa/voice-dumpsys.ts";
+import { grade, groupPasses, isEcho, observe, quietRates, signalsOf, wordErrorRate } from "../src/commands/qa/voice-oracles.ts";
+import type { VoiceRecord } from "../src/commands/qa/voice-recorder.ts";
 import {
   REQUIRED_CORE_COMPONENTS,
   WALKTHROUGH_VIEWS,
@@ -1559,5 +1562,69 @@ sys.exit(2)
     } finally {
       fs.rmSync(tempDir, { recursive: true, force: true });
     }
+  });
+});
+
+describe('qa voice grades what Alpha did with each sound (spec/app/voice/index.md, "Story: Mute, interrupt and stop")', () => {
+  const at = 1_800_000_000_000;
+  const cloud = (ms: number, type: string, data: Record<string, unknown> = {}): VoiceRecord => ({ phoneMs: at + ms, kind: "event", plugin: "ElizaCloudSpeech", name: "cloudSpeechEvent", data: { ...data, type } });
+  const call = (ms: number, plugin: string, name: string, data: Record<string, unknown> = {}): VoiceRecord => ({ phoneMs: at + ms, kind: "call", plugin, name, data });
+  const phase = (ms: number, name: string): VoiceRecord => ({ phoneMs: at + ms, kind: "phase", name, data: {} });
+  const speaking = [
+    phase(-3000, "Speaking"),
+    call(-2990, "ElizaCloudSpeech", "speakCloudSpeech", { text: "Elias had kept the lighthouse at Cape Morrow for thirty-one years." }),
+    cloud(-2700, "audio-start"),
+  ];
+  const window = { fromMs: at - 4000, onsetMs: at, wordsAtMs: at, soundMs: 1500, untilMs: at + 12_000 };
+  const never = { hush: "never", turn: "none" } as const;
+  const words = { hush: "must", turn: "text", turnText: "wait what time is it" } as const;
+
+  test("a cough that hushes Alpha through an empty transcript fails, and the owner's words that hush it and become the turn pass", () => {
+    const cough = signalsOf([...speaking, cloud(400, "speech-start"), cloud(520, "level", { peak: 0.065 }), cloud(1858, "transcript", { text: "", final: false }), phase(1879, "Listening"),
+      call(1899, "AlphaVoiceCloud", "stopPlayback"), call(1899, "ElizaCloudSpeech", "cancelCloudSpeech", { utteranceId: "u1" }), cloud(8253, "speech-end", { text: "", final: true })]);
+    const seenCough = observe(cough, [{ phoneMs: at + 1950, piid: 9, event: "paused" }], window);
+    expect([seenCough.hushAt, seenCough.hushPath, seenCough.latencyMs, seenCough.osPaused, seenCough.peakDbfs, grade(seenCough, never, "MidSentence").outcome]).toEqual([1899, "sound", 1499, true, -23.5, "fail"]);
+    const owner = signalsOf([...speaking, cloud(300, "speech-start"), cloud(700, "transcript", { text: "wait what", final: false }), call(720, "ElizaCloudSpeech", "cancelCloudSpeech"), phase(730, "Listening"),
+      cloud(2100, "speech-end", { text: "Wait, what time is it?", final: true }), call(4400, "ElizaAgent", "requestStream", { path: "/api/conversations/c1/messages/stream", method: "POST", text: "Wait, what time is it?" })]);
+    const seenOwner = observe(owner, undefined, window);
+    expect([seenOwner.hushPath, seenOwner.latencyMs, seenOwner.sent, grade(seenOwner, words, "MidSentence")]).toEqual(["soFar", 420, ["Wait, what time is it?"], { outcome: "pass", reasons: [] }]);
+  });
+
+  test("Alpha's own words or a sound tag sent as a turn always fail, a stop of Talk is no hush, and a stimulus that missed its phase is not graded", () => {
+    const echo = observe(signalsOf([...speaking, cloud(2000, "speech-end", { text: "kept the lighthouse at Cape Morrow" }), call(3000, "ElizaAgent", "request", { path: "/api/conversations/c1/messages", method: "POST", text: "kept the lighthouse at Cape Morrow" })]), undefined, window);
+    expect(grade(echo, { hush: "report", turn: "report" }, "MidSentence").reasons).toEqual(['Alpha\'s own words became a turn: "kept the lighthouse at Cape Morrow"']);
+    const tag = observe(signalsOf([...speaking, call(3000, "ElizaAgent", "request", { path: "/api/conversations/c1/messages", method: "POST", text: "(coughs)" }), call(3500, "ElizaAgent", "request", { path: "/api/conversations/c1/messages", method: "GET", text: "" }), phase(9000, "Stopping"), call(9010, "ElizaCloudSpeech", "cancelCloudSpeech")]), undefined, window);
+    expect([tag.hushAt, tag.tagTurn, grade(tag, never, "MidSentence").outcome]).toEqual([undefined, true, "fail"]);
+    const early = observe(signalsOf([...speaking, call(-1000, "ElizaCloudSpeech", "cancelCloudSpeech"), phase(-990, "Listening")]), undefined, window);
+    expect(grade(early, never, "MidSentence").outcome).toBe("invalid");
+    expect(grade(observe(signalsOf([phase(-5000, "Listening")]), undefined, window), never, "MidSentence").reasons).toEqual(["the stimulus reached the phone in Listening, not Speaking"]);
+  });
+
+  test("words are compared without case, punctuation or tags; a must-hush group passes on four of five; quiet stretches are counted per minute of Speaking", () => {
+    expect([wordErrorRate("Wait, what time is it?", "wait what time is it"), wordErrorRate("what time is it [Music]", "wait what time is it"), wordErrorRate("", "stop")]).toEqual([0, 0.2, 1]);
+    expect([isEcho("Cape Morrow", ["Elias had kept the lighthouse at Cape Morrow."]), isEcho("what time is it", ["Elias had kept the lighthouse."])]).toEqual([true, false]);
+    const pass = { outcome: "pass", reasons: [] } as const;
+    const fail = { outcome: "fail", reasons: ["Alpha was not hushed"] } as const;
+    expect([groupPasses(words, [pass, pass, pass, pass, fail]), groupPasses(words, [pass, pass, pass, fail, fail]), groupPasses(never, [pass, pass, pass, pass, fail])]).toEqual([true, false, false]);
+    const quiet = quietRates(signalsOf([phase(0, "Speaking"), cloud(10_000, "speech-start"), cloud(11_000, "transcript", { text: "kept" }), cloud(12_000, "speech-end", { text: "kept" }), phase(30_000, "Listening")]), at, at + 60_000);
+    expect([quiet.speakingMs, quiet.perMinute.speechStarts, quiet.perMinute.finals, quiet.finals]).toEqual([30_000, 2, 2, ["kept"]]);
+  });
+
+  test("the audio service's log gives the started, paused and stopped times of Alpha's assistant players only", () => {
+    const dump = [
+      "### Playback activity",
+      "12-03 02:54:11:149 new player piid:2695 uid/pid:10117/7075 package:ai.alphacompute.alphaphone type:android.media.AudioTrack attr:AudioAttributes: usage=USAGE_ASSISTANT content=CONTENT_TYPE_SPEECH flags=0x900  tags= bundle=null session:2641",
+      "12-03 02:54:11:150 player piid:2695 event:started",
+      "12-03 02:54:11:200 new player piid:2700 uid/pid:10200/9000 package:com.other type:android.media.AudioTrack attr:AudioAttributes: usage=USAGE_MEDIA content=CONTENT_TYPE_MUSIC",
+      "12-03 02:54:12:000 player piid:2700 event:paused",
+      "12-03 02:54:13:593 player piid:2695 event:paused",
+      "12-03 02:54:13:594 player piid:2695 event:stopped",
+      "### Focus activity",
+      "12-03 02:54:14:000 player piid:2695 event:started",
+    ].join("\n");
+    const local = Date.UTC(2026, 11, 3, 7, 54, 11, 150);
+    expect(playbackOf(dump, { year: 2026, offsetMinutes: -300 })).toEqual([
+      { phoneMs: local, piid: 2695, event: "started" }, { phoneMs: local + 2443, piid: 2695, event: "paused" }, { phoneMs: local + 2444, piid: 2695, event: "stopped" },
+    ]);
   });
 });
