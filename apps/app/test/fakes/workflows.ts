@@ -90,6 +90,8 @@ type Prompt = PromptTiming & {
   enabled: boolean;
   revision: number;
   timezone: string;
+  program?: "communications-recap-v1";
+  deliveryConversationId?: string;
 };
 
 type PostApprovalNotice = Parameters<NotificationsNativePlugin["postWorkflowApproval"]>[0];
