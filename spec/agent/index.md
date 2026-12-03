@@ -613,8 +613,9 @@ retained page after storing it, using the final result's cursor and run ID.
 Notes reads the same owner identity and calls the Notes module to
 read and edit notes, erase Trash and finish recording cleanup. The scanner
 hands the owner’s reviewed scan text to Notes through that module. The approvals area lists the agent's proposals and resolves one
-through the approvals module. Ask Alpha completes a reviewed Messages read only
-for the exact owner turn after the agent acknowledges its device receipt.
+through the approvals module. Ask Alpha completes a device read such as
+Messages or call history for the exact owner turn after the agent acknowledges
+its device receipt.
 Wallet reads the wallet module's status, holdings, waiting requests and
 activity, makes and switches the wallet, asks for a transfer, and opens and
 decides its review. Settings reads and updates Alpha's on-device local LLM

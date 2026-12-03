@@ -139,7 +139,7 @@ describe("screen-dom and screen-control security hardening", () => {
 
     try {
       page.setAttribute("inert", "");
-      const pressed = await runtime.runPromise(screenAction({ type: "screen_press", label: "Next" }, () => Promise.resolve(true), false));
+      const pressed = await runtime.runPromise(screenAction({ type: "screen_press", label: "Next" }, () => Promise.resolve(true), undefined));
       expect(pressed).toEqual({ kind: "applied" });
       expect(clicks).toBe(1);
       page.removeAttribute("inert");
@@ -152,7 +152,7 @@ describe("screen-dom and screen-control security hardening", () => {
       expect(isScreenTargetProtected(hiddenBtn)).toBe(true);
 
       page.querySelector("main")?.setAttribute("data-screen-withheld-view", "");
-      const afterWithheld = await runtime.runPromise(screenAction({ type: "screen_press", label: "Next" }, () => Promise.resolve(true), false));
+      const afterWithheld = await runtime.runPromise(screenAction({ type: "screen_press", label: "Next" }, () => Promise.resolve(true), undefined));
       expect(afterWithheld).toEqual({ kind: "refused", code: NOT_DISPATCHED });
       expect(clicks).toBe(1);
     } finally {

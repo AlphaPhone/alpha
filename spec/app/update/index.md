@@ -187,8 +187,9 @@ pure def applies(s: Updates): bool =
 
 A running Alpha is one installed package, so while it runs a report of a
 lower version or another root is refused. A page lives within one boot, so
-once the phone has reported the permission as required or supported it is
-not starting any more. What a restart finds is another matter: the owner
+once the phone has reported the permission as required or supported it
+keeps one of those two statuses during that run. What a restart finds is
+another matter: the owner
 may have removed Alpha's updates in Android's settings, or flashed an image
 whose Alpha is older or signed by another key, so the first report after a
 restart is taken as it is, and a saved offer signed for another root than
@@ -199,7 +200,7 @@ pure def booted(p: Permission): bool = p == Required or p == Supported
 
 pure def canObservePhone(s: Updates, installed: int, signer: int, permission: Permission): bool =
   installed >= s.installed and signer > 0 and (s.signer == 0 or signer == s.signer)
-    and not(permission == Starting and booted(s.permission))
+    and (booted(s.permission) implies booted(permission))
 
 pure def observePhone(s: Updates, installed: int, signer: int, permission: Permission): Updates =
   {
@@ -210,7 +211,7 @@ pure def observePhone(s: Updates, installed: int, signer: int, permission: Permi
 pure def stepTheInstalledVersionOnlyAdvances(before: Updates, via: str, after: Updates): bool =
   via != "restart" implies
     (after.installed >= before.installed and (before.signer != 0 implies after.signer == before.signer)
-      and (booted(before.permission) implies after.permission != Starting))
+      and (booted(before.permission) implies booted(after.permission)))
 ```
 
 ### The saved offer is always the launcher signed by this phone's root, or waits for the phone's first report after a restart
@@ -583,8 +584,9 @@ pure def stepAnAutomaticInstallWaitsForIdle(before: Updates, after: Updates, out
 
 Android puts an install off while it is still starting, while its
 permission is missing, where it cannot install Alpha's updates itself, or
-for a reason of its own; the first three say what Android's permission is
-now. A changed offer, and one Android took, waits for a new check before an
+for a reason of its own. The first three report Android's permission, with
+starting and unsupported reports kept only before the phone has finished
+starting. A changed offer, and one Android took, waits for a new check before an
 automatic update, so that Alpha never hands Android the same release twice
 from one check, whether the owner or Alpha started the first; a withdrawn
 one is removed, and a check falls due at once.
@@ -597,7 +599,7 @@ pure def putOff(ending: Ending): bool =
 
 pure def permissionAfter(p: Permission, ending: Ending): Permission =
   if (ending == WithoutPermission) Required
-  else if (ending == WithoutSupport) Unsupported
+  else if (ending == WithoutSupport and not(booted(p))) Unsupported
   else if (ending == WhileStarting and not(booted(p))) Starting
   else p
 
