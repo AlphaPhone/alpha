@@ -5,7 +5,7 @@ import type { CliContext, CommandResult, FlagSpecs, FlagValues } from "../../run
 import { adbFor, ALPHA_PACKAGE, isSerial, readySerials, versionCode } from "./device-adb.ts";
 import { type DeviceCaseResult, runDeviceCase } from "./device-run.ts";
 import { agentStateDir } from "./device-store.ts";
-import { conversations, loadMatrix } from "./matrix.ts";
+import { conversations, loadMatrix, matrixDirectory } from "./matrix.ts";
 
 /** What one run of the matrix on the phone found. */
 export interface DeviceQaReport {
@@ -32,7 +32,7 @@ function line(result: DeviceCaseResult): string {
   const did = [...(seen?.actions ?? []), ...(result.device?.turn?.operations ?? []).map((operation) => `${operation.type}:${operation.phase}`)].join(", ");
   const cards = (seen?.cards ?? []).map((card) => `"${card.title}" ${card.ended}`).join(", ");
   const head = `[${result.status.toUpperCase()}] ${result.id}: ${JSON.stringify(result.prompt)} -> ${[...new Set(seen?.views ?? [])].slice(0, 6).join(" / ") || "?"}${did ? ` did ${did}` : ""}${cards ? ` card ${cards}` : ""} reply ${JSON.stringify((seen?.reply ?? "").replaceAll("\n", " ").slice(0, 140))}`;
-  return [head, ...(result.skipped === undefined ? [] : [`    ${result.skipped}`]), ...result.checks.filter((check) => check.verdict === "fail").map((check) => `    x ${check.name}: ${check.reason}`)].join("\n");
+  return [head, ...(result.skipped === undefined ? [] : [`    ${result.skipped}`]), ...(result.leftovers ?? []).map((left) => `    left on the phone: ${left}`), ...result.checks.filter((check) => check.verdict === "fail").map((check) => `    x ${check.name}: ${check.reason}`)].join("\n");
 }
 
 /** Says the chosen matrix cases to Ask Alpha on the real phone, one after another, and never approves a card. */
@@ -43,7 +43,7 @@ export async function runQaDevice(flags: FlagValues<typeof deviceFlags>, ctx: Cl
   if (!ready.includes(serial)) return { ok: false, message: `adb does not list ${serial} as a ready device.` };
   const timeoutMs = Number(flags.timeout ?? "120") * 1000;
   if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) return { ok: false, exitCode: 2, message: `--timeout takes seconds, not "${String(flags.timeout)}".` };
-  const matrixDir = flags.matrix === undefined ? path.join(ctx.rootDir, "packages/cli/src/commands/qa/matrix") : path.resolve(ctx.cwd, flags.matrix);
+  const matrixDir = matrixDirectory(ctx.rootDir, ctx.cwd, flags.matrix);
   const matrix = loadMatrix(matrixDir);
   const picked = flags.only === undefined ? matrix.cases.filter((one) => flags.area === undefined || one.area === flags.area) : matrix.cases.filter((one) => one.id === flags.only);
   if (picked.length === 0) return { ok: false, exitCode: 2, message: `No case in ${matrixDir} matches${flags.area ? ` --area ${flags.area}` : ""}${flags.only ? ` --only ${flags.only}` : ""}.` };
@@ -71,6 +71,7 @@ export async function runQaDevice(flags: FlagValues<typeof deviceFlags>, ctx: Cl
   const counts = { pass: tally("pass"), fail: tally("fail"), error: tally("error"), skipped: tally("skipped") };
   const report: DeviceQaReport = { serial, alphaVersion: await versionCode(adb, ALPHA_PACKAGE), outDir, problems: matrix.problems, counts, results: found };
   fs.writeFileSync(path.join(outDir, "report.json"), `${JSON.stringify(report, null, 2)}\n`);
-  const summary = `${String(counts.pass)} passed, ${String(counts.fail)} failed, ${String(counts.error)} could not run, ${String(counts.skipped)} skipped of ${String(found.length)} on ${serial} (Alpha ${report.alphaVersion}); screenshots and report.json in ${outDir}`;
+  const leaving = found.filter((result) => (result.leftovers ?? []).length > 0).length;
+  const summary = `${String(counts.pass)} passed, ${String(counts.fail)} failed, ${String(counts.error)} could not run, ${String(counts.skipped)} skipped of ${String(found.length)} on ${serial} (Alpha ${report.alphaVersion}); ${String(leaving)} left something on the phone; screenshots and report.json in ${outDir}`;
   return counts.pass === found.length ? { ok: true, data: report, lines: [summary] } : { ok: false, message: summary, data: report };
 }

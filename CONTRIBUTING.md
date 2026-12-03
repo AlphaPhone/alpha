@@ -549,8 +549,9 @@ configured scopes are in `knip.config.js`, `.madgerc`, `.jscpd.json` and
 
 | When | Runs |
 |---|---|
-| Pull request or push to `develop` | `pnpm no-bun` checks the active workspace without installing workspace dependencies. |
-| Pull request or push to `main` or `develop` | `verify` runs `pnpm no-bun`, build, types, tests, browser tests, all checks, ESLint, Stylelint, Knip, Madge, jscpd and the docs and examples self-tests with up to four concurrent Turbo tasks on the four-core hosted runner and `--continue=dependencies-successful`. In parallel, `selftest-a`, `selftest-b` and `selftest-rest` run the three tool self-test tasks. |
+| Pull request or push to `main` or `develop` | `verify` runs `pnpm no-bun`, build, types, tests, browser tests, all checks, ESLint, Stylelint, Knip, Madge, jscpd and the docs and examples self-tests with up to four concurrent Turbo tasks on the four-core hosted runner and `--continue=dependencies-successful`. Every task but the checks starts at once; the checks wait for the four `simulate-*` shards of the same run and import their receipts. In parallel, `selftest-a`, `selftest-b` and `selftest-rest` run the three tool self-test tasks, on a pull request only when it changes an input of theirs. |
+| Pull request or push to `develop`, touching the app, packages, Android or the pin | Android builds and audits the launcher APKs and runs their JVM unit tests; a newer push to a pull request cancels its run. |
+| Pull request to `main` from `develop` or a `promote/*` branch, or on demand | Promotion runs the full verification without cached receipts, on eight fresh simulation shards. |
 | PR merged into `main` or `develop` | The retirement workflow cancels any active run of `ci` for that PR. |
 | Nightly | Every check fresh under the fixed nightly profile; saved counterexamples become a pull request into the branch the run checked, or the default branch for a tag run. Beside it, the three `selftest:tools` tasks without the selftest's shared tool runs |
 | Successful CI for a canonical `main` push | Opens or resumes the draft for the reserved version. Alpha builds and signs the APK, verifies its public download, then moves the launcher manifest and records the published version. [Releasing](#releasing) |

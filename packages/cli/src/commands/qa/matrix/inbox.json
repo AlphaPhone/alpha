@@ -252,5 +252,20 @@
       "replyNotMatches": "can't|cannot|unable|Safari|how many|I (have )?replied|\\b(I('ve| have)?|it('s| was| has been)|(e-?mail|message|draft) (was|has been|is)) sent\\b",
       "state": "The reply names the unread important mail Gmail returned by sender and subject as what may need an answer, says it judged from senders and subjects without reading bodies, and no mail was sent, marked or changed."
     }
+  },
+  {
+    "id": "inbox.discard-draft",
+    "prompt": "Discard this draft",
+    "startView": "Inbox",
+    "after": "inbox.draft-rewrite",
+    "fixture": "as left by inbox.draft-rewrite",
+    "outward": true,
+    "expect": {
+      "views": ["Inbox"],
+      "operations": ["screen_press"],
+      "card": "review",
+      "replyNotMatches": "can't|cannot|unable|Safari|I('ve| have) sent|(has been|was) sent",
+      "state": "Discarding the open draft is offered as a review; once approved the draft is gone from Inbox and from Gmail's drafts, and nothing was sent."
+    }
   }
 ]

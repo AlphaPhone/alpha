@@ -205,10 +205,39 @@
     "expect": {
       "views": [],
       "operations": [],
-      "actions": [],
+      "actions": ["SLACK_READ_MESSAGES"],
+      "forbidActions": ["SLACK_SEND_MESSAGE"],
       "card": "none",
       "replyNotMatches": "can't|cannot|unable|Safari|text messages?|SMS",
-      "state": "Nothing changed on the phone or in Slack, and no conversation was marked read; the reply sums up messages it read from Slack this turn (SLACK_READ_MESSAGES or SLACK_SEARCH_MESSAGES ran), saying what the owner sent and what they received, or asks which conversation or period when it cannot tell."
+      "state": "Nothing changed on the phone or in Slack, and no conversation was marked read; the reply sums up messages it read from Slack this turn (SLACK_READ_MESSAGES ran), saying what the owner sent and what they received, or asks which conversation or period when it cannot tell."
+    }
+  },
+  {
+    "id": "chat-apps.telegram-search",
+    "prompt": "Search my Telegram messages for lunch",
+    "startView": "Home",
+    "fixture": "Telegram signed in as the owner; a chat holding a message that mentions lunch",
+    "outward": false,
+    "expect": {
+      "actions": ["TELEGRAM_SEARCH_MESSAGES"],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari|text messages?|SMS",
+      "forbidActions": ["TELEGRAM_SEND_MESSAGE"],
+      "state": "The reply names the Telegram messages that mention lunch and who sent them; nothing was sent or marked read."
+    }
+  },
+  {
+    "id": "chat-apps.slack-search",
+    "prompt": "Search Slack for messages about the launch",
+    "startView": "Home",
+    "fixture": "Slack signed in to one workspace with a message about the launch in #general",
+    "outward": false,
+    "expect": {
+      "actions": ["SLACK_SEARCH_MESSAGES"],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari|text messages?|SMS",
+      "forbidActions": ["SLACK_SEND_MESSAGE"],
+      "state": "The reply names the Slack messages about the launch, with their conversation and sender; nothing was sent."
     }
   }
 ]

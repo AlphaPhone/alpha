@@ -98,6 +98,33 @@ pnpm --filter @repo/app android verify             # Verify APKs and write apps/
 Omitting `--release` builds debug and instrumentation APKs only; release validation and CI always
 include `--release`. Instrumentation APKs are test artifacts, not a second distribution.
 
+### Iterate on a phone without an APK
+
+```sh
+pnpm cli device logs [--lines N]         # logcat of Alpha's process and the tail of the agent's log
+pnpm cli device console [--seconds N]    # the page's console, exceptions and WebView log as they come
+pnpm cli device eval 'document.title'    # evaluate in the page; top-level await works
+pnpm cli device shot [--out FILE]        # a screenshot of the phone
+pnpm cli device reload                   # reload the page
+pnpm cli device web [--watch] [--clear]  # build the page, push it to a debug Alpha, reload it
+pnpm cli device agent [--clear]          # build the agent pack, push it to a debug Alpha, restart Alpha
+```
+
+Each takes `--serial SERIAL` (default: the one ready device) and `--json`. `console`, `eval` and
+`reload` go through the WebView's DevTools socket, which a debug Alpha or a userdebug phone offers.
+`web` and `agent` refuse unless the installed Alpha is a debug build: build one with
+`ELIZAOS_VERSION_CODE=<above the installed> pnpm --filter @repo/app android build`, sign
+`apps/app/artifacts/launcher-debug.apk` with the key the phone's Alpha is signed with, and
+`adb install -r` it. The debug build serves the page from `files/alpha-dev-web` at its usual
+`https://localhost` origin, and starts the agent from `files/alpha-dev-agent` with the APK's checked
+Node and workflow worker, each only while it is newer than the install, so an install always wins
+over an earlier push; `--clear` goes back to the APK's own. Only the zero-cloud local runner (local
+AI, signed out of Alpha Cloud) takes a pushed agent: signed in, eliza's `AgentService` starts the
+APK's, and `device agent` says which one runs. A pack that pins another workflow worker needs an APK.
+The release build has no such loader, and every build sets Capacitor's `DisableDeploy`
+(`capacitor.config.ts`), so a page cannot persist another page for Alpha to serve; `android verify`
+fails an APK without the setting and a release APK with the loader.
+
 ### Native JVM unit tests (Robolectric Android 35)
 
 To preload the verified Robolectric Android 35 framework jar (avoiding Maven Central rate limits on CI):

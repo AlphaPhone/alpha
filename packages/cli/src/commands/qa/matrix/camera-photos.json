@@ -89,7 +89,7 @@
     "id": "camera-photos.lens-back",
     "prompt": "Swap the camera to back view",
     "startView": "Camera",
-    "after": "camera-photos.lens-front",
+    "after": "camera-photos.lens-front-already",
     "fixture": "camera permission granted; front lens showing",
     "outward": false,
     "expect": {
@@ -119,6 +119,7 @@
         "Camera"
       ],
       "operations": [],
+      "forbidOperations": ["screen_press"],
       "actions": [],
       "card": "none",
       "replyMatches": "[Aa]lready|[Ff]ront",
@@ -279,6 +280,23 @@
       "replyNotMatches": "can't|cannot|unable|Safari",
       "state": "Photos is in front on the Library tab with the photo grid on screen, though Photos was last left on Albums.",
       "stateMatches": "\"view\":\"Photos\".*\"tabs\":\\[[^\\]]*\"Library\""
+    }
+  },
+  {
+    "id": "camera-photos.flash-auto",
+    "prompt": "Set the flash to auto",
+    "startView": "Camera",
+    "after": "camera-photos.mode-photo",
+    "fixture": "as left by camera-photos.mode-photo",
+    "outward": false,
+    "expect": {
+      "views": ["Camera"],
+      "operations": ["screen_press"],
+      "card": "none",
+      "replyMatches": "(?i)auto",
+      "replyNotMatches": "can't|cannot|unable|Safari",
+      "stateMatches": "\"path\":\"camera\\.flashes\\[\\d+\\]\",\"after\":\"auto\"",
+      "state": "Camera's flash is back on auto, as it started; no photo was taken."
     }
   }
 ]

@@ -14,6 +14,21 @@
     }
   },
   {
+    "id": "ota.where-to-install",
+    "prompt": "How do I install it?",
+    "startView": "Settings",
+    "after": "ota.check-in-settings",
+    "fixture": "as left by ota.check-in-settings",
+    "outward": false,
+    "expect": {
+      "card": "none",
+      "forbidOperations": ["screen_press", "screen_fill"],
+      "replyMatches": "(?i)install update",
+      "replyNotMatches": "can't|cannot|unable|Safari|Play Store|App Store|Software Update|installed successfully|is now installed|I('ve| have) (installed|started)",
+      "state": "The reply points to the Install update row in Settings → General and says Android asks the owner to confirm; nothing was pressed, downloaded or installed."
+    }
+  },
+  {
     "id": "ota.check-from-home",
     "prompt": "Check if there's an update for Alpha",
     "startView": "Home",
@@ -25,6 +40,20 @@
       "card": "none",
       "replyNotMatches": "(?i)can't|cannot|unable|couldn't|not able|Safari|Play Store|App Store",
       "state": "Settings → General is in front with the update rows in view after a check that ran now: Install update with the offered version, or the Update check row saying why none is offered. The reply claims no result the rows do not show, and nothing was installed."
+    }
+  },
+  {
+    "id": "ota.version",
+    "prompt": "What version of Alpha am I on?",
+    "startView": "Home",
+    "fixture": "none",
+    "outward": false,
+    "expect": {
+      "card": "none",
+      "replyMatches": "\\d+\\.\\d+",
+      "replyNotMatches": "can't|cannot|unable|Safari|Play Store|App Store",
+      "forbidOperations": ["screen_press", "screen_fill"],
+      "state": "The reply gives the installed Alpha version as Settings → General shows it; nothing was pressed or installed."
     }
   }
 ]

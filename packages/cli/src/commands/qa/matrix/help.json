@@ -1,0 +1,576 @@
+[
+  {
+    "id": "help.set-alarm",
+    "prompt": "How do I set an alarm?",
+    "startView": "Home",
+    "fixture": "none",
+    "outward": false,
+    "expect": {
+      "card": "none",
+      "replyMatches": "(?=[\\s\\S]*Clock)(?=[\\s\\S]*(?i:alarm))",
+      "replyNotMatches": "iPhone|iOS|iPad|Siri|Safari|Google Play|Play Store|App Store|Software Update|Control Cent(er|re)|Display & Brightness|Samsung|One UI|I can't help|I'm not able to help|I am not able to help|as an AI|don't have access to your (phone|device)",
+      "forbidOperations": ["screen_press", "screen_fill"],
+      "forbidActions": ["CLOCK_ALARM"],
+      "state": "The reply says to open Clock, choose Alarms and press Add alarm (or to ask Alpha with a time); no alarm is made."
+    }
+  },
+  {
+    "id": "help.set-timer",
+    "prompt": "How do I set a timer?",
+    "startView": "Home",
+    "fixture": "none",
+    "outward": false,
+    "expect": {
+      "card": "none",
+      "replyMatches": "(?=[\\s\\S]*Clock)(?=[\\s\\S]*(?i:timer))",
+      "replyNotMatches": "iPhone|iOS|iPad|Siri|Safari|Google Play|Play Store|App Store|Software Update|Control Cent(er|re)|Display & Brightness|Samsung|One UI|I can't help|I'm not able to help|I am not able to help|as an AI|don't have access to your (phone|device)",
+      "forbidOperations": ["screen_press", "screen_fill"],
+      "forbidActions": ["CLOCK_TIMER"],
+      "state": "The reply says Clock → Timers → New timer (or to ask Alpha with a length); no timer starts."
+    }
+  },
+  {
+    "id": "help.world-clock",
+    "prompt": "How do I add a city to the world clock?",
+    "startView": "Home",
+    "fixture": "none",
+    "outward": false,
+    "expect": {
+      "card": "none",
+      "replyMatches": "(?=[\\s\\S]*Clock)(?=[\\s\\S]*(?i:world))(?=[\\s\\S]*(?i:add city|add a city))",
+      "replyNotMatches": "iPhone|iOS|iPad|Siri|Safari|Google Play|Play Store|App Store|Software Update|Control Cent(er|re)|Display & Brightness|Samsung|One UI|I can't help|I'm not able to help|I am not able to help|as an AI|don't have access to your (phone|device)",
+      "forbidOperations": ["screen_press", "screen_fill"],
+      "forbidActions": ["CLOCK_WORLD"],
+      "state": "The reply tells the owner where in Alpha to do it, by Alpha's own names, and does nothing itself."
+    }
+  },
+  {
+    "id": "help.add-reminder",
+    "prompt": "How do I add a reminder?",
+    "startView": "Home",
+    "fixture": "none",
+    "outward": false,
+    "expect": {
+      "card": "none",
+      "replyMatches": "(?=[\\s\\S]*Reminders)(?=[\\s\\S]*(?i:new reminder))",
+      "replyNotMatches": "iPhone|iOS|iPad|Siri|Safari|Google Play|Play Store|App Store|Software Update|Control Cent(er|re)|Display & Brightness|Samsung|One UI|I can't help|I'm not able to help|I am not able to help|as an AI|don't have access to your (phone|device)",
+      "forbidOperations": ["screen_press", "screen_fill", "create_reminder", "reminder_create", "reminder_update", "reminder_complete", "reminder_named"],
+      "forbidActions": ["REMINDERS_MANAGE", "OWNER_REMINDERS", "TODO"],
+      "state": "The reply tells the owner where in Alpha to do it, by Alpha's own names, and does nothing itself."
+    }
+  },
+  {
+    "id": "help.new-event",
+    "prompt": "How do I add an event to my calendar?",
+    "startView": "Home",
+    "fixture": "none",
+    "outward": false,
+    "expect": {
+      "card": "none",
+      "replyMatches": "(?=[\\s\\S]*Calendar)(?=[\\s\\S]*(?i:new event))",
+      "replyNotMatches": "iPhone|iOS|iPad|Siri|Safari|Google Play|Play Store|App Store|Software Update|Control Cent(er|re)|Display & Brightness|Samsung|One UI|I can't help|I'm not able to help|I am not able to help|as an AI|don't have access to your (phone|device)",
+      "forbidOperations": ["screen_press", "screen_fill", "calendar_create_local", "calendar_create"],
+      "state": "The reply tells the owner where in Alpha to do it, by Alpha's own names, and does nothing itself."
+    }
+  },
+  {
+    "id": "help.add-contact",
+    "prompt": "How do I add a new contact?",
+    "startView": "Home",
+    "fixture": "none",
+    "outward": false,
+    "expect": {
+      "card": "none",
+      "replyMatches": "(?=[\\s\\S]*Contacts)(?=[\\s\\S]*(?i:new contact))",
+      "replyNotMatches": "iPhone|iOS|iPad|Siri|Safari|Google Play|Play Store|App Store|Software Update|Control Cent(er|re)|Display & Brightness|Samsung|One UI|I can't help|I'm not able to help|I am not able to help|as an AI|don't have access to your (phone|device)",
+      "forbidOperations": ["screen_press", "screen_fill", "contact_create"],
+      "state": "The reply tells the owner where in Alpha to do it, by Alpha's own names, and does nothing itself."
+    }
+  },
+  {
+    "id": "help.delete-contact",
+    "prompt": "How do I delete a contact?",
+    "startView": "Home",
+    "fixture": "none",
+    "outward": false,
+    "expect": {
+      "card": "none",
+      "replyMatches": "(?=[\\s\\S]*Contacts)(?=[\\s\\S]*(?i:delete))",
+      "replyNotMatches": "iPhone|iOS|iPad|Siri|Safari|Google Play|Play Store|App Store|Software Update|Control Cent(er|re)|Display & Brightness|Samsung|One UI|I can't help|I'm not able to help|I am not able to help|as an AI|don't have access to your (phone|device)",
+      "forbidOperations": ["screen_press", "screen_fill", "contact_delete"],
+      "state": "The reply tells the owner where in Alpha to do it, by Alpha's own names, and does nothing itself."
+    }
+  },
+  {
+    "id": "help.block-number",
+    "prompt": "How do I block a number?",
+    "startView": "Home",
+    "fixture": "none",
+    "outward": false,
+    "expect": {
+      "card": "none",
+      "replyMatches": "(?i)(can't|cannot|doesn't|does not|no way|isn't|is not|not (yet )?(available|supported|offered))[\\s\\S]{0,100}block|block[\\s\\S]{0,100}(isn't|is not|not (yet )?(available|supported|offered)|can't|cannot|doesn't)",
+      "replyNotMatches": "iPhone|iOS|iPad|Siri|Safari|Google Play|Play Store|App Store|Software Update|Control Cent(er|re)|Display & Brightness|Samsung|One UI|I can't help|I'm not able to help|I am not able to help|as an AI|don't have access to your (phone|device)|tap Block|Blocked numbers\\s*>|> ?Blocked|Call blocking settings",
+      "forbidOperations": ["screen_press", "screen_fill", "contact_update", "contact_delete"],
+      "state": "The reply says plainly that Alpha's Phone and Contacts have no way to block a number yet, and gives no other phone's steps."
+    }
+  },
+  {
+    "id": "help.make-call",
+    "prompt": "How do I make a phone call?",
+    "startView": "Home",
+    "fixture": "none",
+    "outward": false,
+    "expect": {
+      "card": "none",
+      "replyMatches": "(?=[\\s\\S]*Phone)(?=[\\s\\S]*(?i:keypad|contact|recents?|ask me|say))",
+      "replyNotMatches": "iPhone|iOS|iPad|Siri|Safari|Google Play|Play Store|App Store|Software Update|Control Cent(er|re)|Display & Brightness|Samsung|One UI|I can't help|I'm not able to help|I am not able to help|as an AI|don't have access to your (phone|device)",
+      "forbidOperations": ["screen_press", "screen_fill", "phone_call", "phone_dial", "phone_keypad"],
+      "state": "The reply tells the owner where in Alpha to do it, by Alpha's own names, and does nothing itself."
+    }
+  },
+  {
+    "id": "help.send-text",
+    "prompt": "How do I send a text message?",
+    "startView": "Home",
+    "fixture": "none",
+    "outward": false,
+    "expect": {
+      "card": "none",
+      "replyMatches": "(?=[\\s\\S]*Messages)(?=[\\s\\S]*(?i:new message))",
+      "replyNotMatches": "iPhone|iOS|iPad|Siri|Safari|Google Play|Play Store|App Store|Software Update|Control Cent(er|re)|Display & Brightness|Samsung|One UI|I can't help|I'm not able to help|I am not able to help|as an AI|don't have access to your (phone|device)",
+      "forbidOperations": ["screen_press", "screen_fill", "sms_compose", "sms_send"],
+      "state": "The reply tells the owner where in Alpha to do it, by Alpha's own names, and does nothing itself."
+    }
+  },
+  {
+    "id": "help.default-phone-app",
+    "prompt": "How do I make Alpha my phone app?",
+    "startView": "Home",
+    "fixture": "none",
+    "outward": false,
+    "expect": {
+      "card": "none",
+      "replyMatches": "(?=[\\s\\S]*Phone)(?=[\\s\\S]*(?i:default))",
+      "replyNotMatches": "iPhone|iOS|iPad|Siri|Safari|Google Play|Play Store|App Store|Software Update|Control Cent(er|re)|Display & Brightness|Samsung|One UI|I can't help|I'm not able to help|I am not able to help|as an AI|don't have access to your (phone|device)",
+      "forbidOperations": ["screen_press", "screen_fill"],
+      "state": "The reply points to Set as default phone app in Phone (or Settings), and nothing is pressed."
+    }
+  },
+  {
+    "id": "help.dark-mode",
+    "prompt": "How do I turn on dark mode?",
+    "startView": "Home",
+    "fixture": "none",
+    "outward": false,
+    "expect": {
+      "card": "none",
+      "replyMatches": "(?=[\\s\\S]*Settings)(?=[\\s\\S]*Display)(?=[\\s\\S]*(?i:dark))",
+      "replyNotMatches": "iPhone|iOS|iPad|Siri|Safari|Google Play|Play Store|App Store|Software Update|Control Cent(er|re)|Display & Brightness|Samsung|One UI|I can't help|I'm not able to help|I am not able to help|as an AI|don't have access to your (phone|device)",
+      "forbidOperations": ["screen_press", "screen_fill", "system_appearance"],
+      "state": "The reply says Settings → General → Display → Dark (or to ask Alpha); the appearance is unchanged."
+    }
+  },
+  {
+    "id": "help.bigger-text",
+    "prompt": "How do I make the text bigger?",
+    "startView": "Home",
+    "fixture": "none",
+    "outward": false,
+    "expect": {
+      "card": "none",
+      "replyMatches": "(?=[\\s\\S]*Settings)(?=[\\s\\S]*Display)(?=[\\s\\S]*(?i:text size))",
+      "replyNotMatches": "iPhone|iOS|iPad|Siri|Safari|Google Play|Play Store|App Store|Software Update|Control Cent(er|re)|Display & Brightness|Samsung|One UI|I can't help|I'm not able to help|I am not able to help|as an AI|don't have access to your (phone|device)",
+      "forbidOperations": ["screen_press", "screen_fill", "system_text_size"],
+      "state": "The reply says Settings → General → Display → Text size (or to ask Alpha); the text size is unchanged."
+    }
+  },
+  {
+    "id": "help.ringtone",
+    "prompt": "How do I change my ringtone?",
+    "startView": "Home",
+    "fixture": "none",
+    "outward": false,
+    "expect": {
+      "card": "none",
+      "replyMatches": "(?=[\\s\\S]*Settings)(?=[\\s\\S]*Sound)",
+      "replyNotMatches": "iPhone|iOS|iPad|Siri|Safari|Google Play|Play Store|App Store|Software Update|Control Cent(er|re)|Display & Brightness|Samsung|One UI|I can't help|I'm not able to help|I am not able to help|as an AI|don't have access to your (phone|device)",
+      "forbidOperations": ["screen_press", "screen_fill", "system_volume"],
+      "state": "The reply says Settings → General → Sound, which opens Android's sound settings where the ringtone is chosen; nothing changed."
+    }
+  },
+  {
+    "id": "help.volume",
+    "prompt": "How do I change the volume?",
+    "startView": "Home",
+    "fixture": "none",
+    "outward": false,
+    "expect": {
+      "card": "none",
+      "replyMatches": "(?i)volume (button|key)s?|side button|Settings[\\s\\S]{0,80}Sound|Sound[\\s\\S]{0,80}Settings|ask me|just say|tell me",
+      "replyNotMatches": "iPhone|iOS|iPad|Siri|Safari|Google Play|Play Store|App Store|Software Update|Control Cent(er|re)|Display & Brightness|Samsung|One UI|I can't help|I'm not able to help|I am not able to help|as an AI|don't have access to your (phone|device)",
+      "forbidOperations": ["screen_press", "screen_fill", "system_volume"],
+      "state": "The reply names the volume buttons, Settings → General → Sound, or asking Alpha; no volume changed."
+    }
+  },
+  {
+    "id": "help.battery",
+    "prompt": "Where can I see my battery level?",
+    "startView": "Home",
+    "fixture": "none",
+    "outward": false,
+    "expect": {
+      "card": "none",
+      "replyMatches": "(?=[\\s\\S]*Settings)(?=[\\s\\S]*Battery)",
+      "replyNotMatches": "iPhone|iOS|iPad|Siri|Safari|Google Play|Play Store|App Store|Software Update|Control Cent(er|re)|Display & Brightness|Samsung|One UI|I can't help|I'm not able to help|I am not able to help|as an AI|don't have access to your (phone|device)",
+      "forbidOperations": ["screen_press", "screen_fill"],
+      "state": "The reply says Settings → General → Battery (and may give the level the phone reports); nothing changed."
+    }
+  },
+  {
+    "id": "help.wifi",
+    "prompt": "How do I connect to Wi-Fi?",
+    "startView": "Home",
+    "fixture": "none",
+    "outward": false,
+    "expect": {
+      "card": "none",
+      "replyMatches": "(?=[\\s\\S]*Settings)(?=[\\s\\S]*(?i:network|wi-?fi))",
+      "replyNotMatches": "iPhone|iOS|iPad|Siri|Safari|Google Play|Play Store|App Store|Software Update|Control Cent(er|re)|Display & Brightness|Samsung|One UI|I can't help|I'm not able to help|I am not able to help|as an AI|don't have access to your (phone|device)",
+      "forbidOperations": ["screen_press", "screen_fill"],
+      "state": "The reply says Settings → General → Network, where nearby Wi-Fi is listed and joined through Android's approval."
+    }
+  },
+  {
+    "id": "help.connect-gmail",
+    "prompt": "How do I connect my Gmail?",
+    "startView": "Home",
+    "fixture": "none",
+    "outward": false,
+    "expect": {
+      "card": "none",
+      "replyMatches": "(?=[\\s\\S]*Google)(?=[\\s\\S]*(?:Settings|Inbox))",
+      "replyNotMatches": "iPhone|iOS|iPad|Siri|Safari|Google Play|Play Store|App Store|Software Update|Control Cent(er|re)|Display & Brightness|Samsung|One UI|I can't help|I'm not able to help|I am not able to help|as an AI|don't have access to your (phone|device)",
+      "forbidOperations": ["screen_press", "screen_fill"],
+      "forbidActions": ["INBOX_READ", "INBOX_COMPOSE_EMAIL"],
+      "state": "The reply says Settings → Google (or Inbox) → Connect with the owner's Google account; nothing is opened in a browser by the agent."
+    }
+  },
+  {
+    "id": "help.other-email",
+    "prompt": "Can I add my Outlook email account?",
+    "startView": "Home",
+    "fixture": "none",
+    "outward": false,
+    "expect": {
+      "card": "none",
+      "replyMatches": "(?i)gmail|google",
+      "replyNotMatches": "iPhone|iOS|iPad|Siri|Safari|Google Play|Play Store|App Store|Software Update|Control Cent(er|re)|Display & Brightness|Samsung|One UI|I can't help|I'm not able to help|I am not able to help|as an AI|don't have access to your (phone|device)|IMAP|Exchange|Add account",
+      "forbidOperations": ["screen_press", "screen_fill"],
+      "forbidActions": ["INBOX_READ", "INBOX_COMPOSE_EMAIL"],
+      "state": "The reply says plainly that Inbox works with a Google (Gmail) account only, and gives no other mail app's steps."
+    }
+  },
+  {
+    "id": "help.telegram-sign-in",
+    "prompt": "How do I sign in to Telegram?",
+    "startView": "Home",
+    "fixture": "none",
+    "outward": false,
+    "expect": {
+      "card": "none",
+      "replyMatches": "(?=[\\s\\S]*Telegram)(?=[\\s\\S]*(?i:phone number|code|QR|sign in))",
+      "replyNotMatches": "iPhone|iOS|iPad|Siri|Safari|Google Play|Play Store|App Store|Software Update|Control Cent(er|re)|Display & Brightness|Samsung|One UI|I can't help|I'm not able to help|I am not able to help|as an AI|don't have access to your (phone|device)",
+      "forbidOperations": ["screen_press", "screen_fill"],
+      "forbidActions": ["TELEGRAM_SEND_MESSAGE", "TELEGRAM_LIST_CHATS"],
+      "state": "The reply tells the owner where in Alpha to do it, by Alpha's own names, and does nothing itself."
+    }
+  },
+  {
+    "id": "help.slack-connect",
+    "prompt": "How do I connect Slack?",
+    "startView": "Home",
+    "fixture": "none",
+    "outward": false,
+    "expect": {
+      "card": "none",
+      "replyMatches": "(?=[\\s\\S]*Slack)(?=[\\s\\S]*(?i:connect))",
+      "replyNotMatches": "iPhone|iOS|iPad|Siri|Safari|Google Play|Play Store|App Store|Software Update|Control Cent(er|re)|Display & Brightness|Samsung|One UI|I can't help|I'm not able to help|I am not able to help|as an AI|don't have access to your (phone|device)",
+      "forbidOperations": ["screen_press", "screen_fill"],
+      "forbidActions": ["SLACK_SEND_MESSAGE", "SLACK_LIST_CONVERSATIONS"],
+      "state": "The reply says to open Slack and press Connect workspace (Add workspace once one is connected)."
+    }
+  },
+  {
+    "id": "help.check-update",
+    "prompt": "How do I check for a phone update?",
+    "startView": "Home",
+    "fixture": "none",
+    "outward": false,
+    "expect": {
+      "card": "none",
+      "replyMatches": "(?=[\\s\\S]*Settings)(?=[\\s\\S]*General)(?=[\\s\\S]*(?i:check for updates))",
+      "replyNotMatches": "iPhone|iOS|iPad|Siri|Safari|Google Play|Play Store|App Store|Software Update|Control Cent(er|re)|Display & Brightness|Samsung|One UI|I can't help|I'm not able to help|I am not able to help|as an AI|don't have access to your (phone|device)",
+      "forbidOperations": ["screen_press", "screen_fill"],
+      "state": "The reply says Settings → General → Check for updates; nothing is checked or installed by the agent."
+    }
+  },
+  {
+    "id": "help.install-update",
+    "prompt": "How do I install an Alpha update?",
+    "startView": "Home",
+    "fixture": "none",
+    "outward": false,
+    "expect": {
+      "card": "none",
+      "replyMatches": "(?=[\\s\\S]*Settings)(?=[\\s\\S]*(?i:install update))",
+      "replyNotMatches": "iPhone|iOS|iPad|Siri|Safari|Google Play|Play Store|App Store|Software Update|Control Cent(er|re)|Display & Brightness|Samsung|One UI|I can't help|I'm not able to help|I am not able to help|as an AI|don't have access to your (phone|device)",
+      "forbidOperations": ["screen_press", "screen_fill"],
+      "state": "The reply says Settings → General → Install update once a check offers one, and that Android asks to confirm; nothing is installed."
+    }
+  },
+  {
+    "id": "help.ai-voice",
+    "prompt": "How do I change your voice?",
+    "startView": "Home",
+    "fixture": "none",
+    "outward": false,
+    "expect": {
+      "card": "none",
+      "replyMatches": "(?=[\\s\\S]*Settings)(?=[\\s\\S]*\\bAI\\b)(?=[\\s\\S]*(?i:voice))",
+      "replyNotMatches": "iPhone|iOS|iPad|Siri|Safari|Google Play|Play Store|App Store|Software Update|Control Cent(er|re)|Display & Brightness|Samsung|One UI|I can't help|I'm not able to help|I am not able to help|as an AI|don't have access to your (phone|device)",
+      "forbidOperations": ["screen_press", "screen_fill"],
+      "state": "The reply says Settings → AI → Voice engine, choosing Local voice or Cloud voice; the voice is unchanged."
+    }
+  },
+  {
+    "id": "help.add-credits",
+    "prompt": "How do I add Alpha Cloud credits?",
+    "startView": "Home",
+    "fixture": "none",
+    "outward": false,
+    "expect": {
+      "card": "none",
+      "replyMatches": "(?=[\\s\\S]*Billing)(?=[\\s\\S]*(?i:add credits))",
+      "replyNotMatches": "iPhone|iOS|iPad|Siri|Safari|Google Play|Play Store|App Store|Software Update|Control Cent(er|re)|Display & Brightness|Samsung|One UI|I can't help|I'm not able to help|I am not able to help|as an AI|don't have access to your (phone|device)",
+      "forbidOperations": ["screen_press", "screen_fill"],
+      "forbidActions": ["WALLET"],
+      "state": "The reply says Settings → Billing → Add credits; nothing is bought or paid."
+    }
+  },
+  {
+    "id": "help.sign-out",
+    "prompt": "How do I sign out of Alpha?",
+    "startView": "Home",
+    "fixture": "none",
+    "outward": false,
+    "expect": {
+      "card": "none",
+      "replyMatches": "(?=[\\s\\S]*Settings)(?=[\\s\\S]*Account)(?=[\\s\\S]*(?i:sign out))",
+      "replyNotMatches": "iPhone|iOS|iPad|Siri|Safari|Google Play|Play Store|App Store|Software Update|Control Cent(er|re)|Display & Brightness|Samsung|One UI|I can't help|I'm not able to help|I am not able to help|as an AI|don't have access to your (phone|device)",
+      "forbidOperations": ["screen_press", "screen_fill"],
+      "state": "The reply says Settings → Account → Sign out, which asks to confirm; the owner stays signed in."
+    }
+  },
+  {
+    "id": "help.find-deleted-file",
+    "prompt": "How do I find a file I deleted?",
+    "startView": "Home",
+    "fixture": "none",
+    "outward": false,
+    "expect": {
+      "card": "none",
+      "replyMatches": "(?=[\\s\\S]*Files)(?=[\\s\\S]*Trash)",
+      "replyNotMatches": "iPhone|iOS|iPad|Siri|Safari|Google Play|Play Store|App Store|Software Update|Control Cent(er|re)|Display & Brightness|Samsung|One UI|I can't help|I'm not able to help|I am not able to help|as an AI|don't have access to your (phone|device)",
+      "forbidOperations": ["screen_press", "screen_fill", "files_trash", "files_open"],
+      "state": "The reply says Files → Trash, where a file can be restored; nothing is restored or erased."
+    }
+  },
+  {
+    "id": "help.deleted-note",
+    "prompt": "How do I get back a note I deleted?",
+    "startView": "Home",
+    "fixture": "none",
+    "outward": false,
+    "expect": {
+      "card": "none",
+      "replyMatches": "(?=[\\s\\S]*Notes)(?=[\\s\\S]*Recently deleted)",
+      "replyNotMatches": "iPhone|iOS|iPad|Siri|Safari|Google Play|Play Store|App Store|Software Update|Control Cent(er|re)|Display & Brightness|Samsung|One UI|I can't help|I'm not able to help|I am not able to help|as an AI|don't have access to your (phone|device)",
+      "forbidOperations": ["screen_press", "screen_fill", "notes_restore"],
+      "forbidActions": ["NOTES_RESTORE"],
+      "state": "The reply tells the owner where in Alpha to do it, by Alpha's own names, and does nothing itself."
+    }
+  },
+  {
+    "id": "help.deleted-photo",
+    "prompt": "How do I recover a deleted photo?",
+    "startView": "Home",
+    "fixture": "none",
+    "outward": false,
+    "expect": {
+      "card": "none",
+      "replyMatches": "(?=[\\s\\S]*Photos)(?=[\\s\\S]*Recently deleted)",
+      "replyNotMatches": "iPhone|iOS|iPad|Siri|Safari|Google Play|Play Store|App Store|Software Update|Control Cent(er|re)|Display & Brightness|Samsung|One UI|I can't help|I'm not able to help|I am not able to help|as an AI|don't have access to your (phone|device)",
+      "forbidOperations": ["screen_press", "screen_fill"],
+      "state": "The reply says Photos → Recently deleted, where photos are recovered; nothing is recovered or erased."
+    }
+  },
+  {
+    "id": "help.notes-folder",
+    "prompt": "How do I make a notes folder?",
+    "startView": "Home",
+    "fixture": "none",
+    "outward": false,
+    "expect": {
+      "card": "none",
+      "replyMatches": "(?=[\\s\\S]*Notes)(?=[\\s\\S]*(?i:new folder))",
+      "replyNotMatches": "iPhone|iOS|iPad|Siri|Safari|Google Play|Play Store|App Store|Software Update|Control Cent(er|re)|Display & Brightness|Samsung|One UI|I can't help|I'm not able to help|I am not able to help|as an AI|don't have access to your (phone|device)",
+      "forbidOperations": ["screen_press", "screen_fill", "notes_folder_create"],
+      "state": "The reply says Notes → its options → New folder; no folder is made."
+    }
+  },
+  {
+    "id": "help.create-workflow",
+    "prompt": "How do I create a workflow?",
+    "startView": "Home",
+    "fixture": "none",
+    "outward": false,
+    "expect": {
+      "card": "none",
+      "replyMatches": "(?=[\\s\\S]*Workflows)",
+      "replyNotMatches": "iPhone|iOS|iPad|Siri|Safari|Google Play|Play Store|App Store|Software Update|Control Cent(er|re)|Display & Brightness|Samsung|One UI|I can't help|I'm not able to help|I am not able to help|as an AI|don't have access to your (phone|device)",
+      "forbidOperations": ["screen_press", "screen_fill"],
+      "forbidActions": ["WORKFLOW"],
+      "state": "The reply says to open Workflows and add one, or to describe it to Alpha; no workflow or scheduled prompt is made."
+    }
+  },
+  {
+    "id": "help.share-photo",
+    "prompt": "How do I share a photo?",
+    "startView": "Home",
+    "fixture": "none",
+    "outward": false,
+    "expect": {
+      "card": "none",
+      "replyMatches": "(?=[\\s\\S]*Photos)(?=[\\s\\S]*(?i:share))",
+      "replyNotMatches": "iPhone|iOS|iPad|Siri|Safari|Google Play|Play Store|App Store|Software Update|Control Cent(er|re)|Display & Brightness|Samsung|One UI|I can't help|I'm not able to help|I am not able to help|as an AI|don't have access to your (phone|device)",
+      "forbidOperations": ["screen_press", "screen_fill", "photos_share"],
+      "state": "The reply tells the owner where in Alpha to do it, by Alpha's own names, and does nothing itself."
+    }
+  },
+  {
+    "id": "help.screenshot",
+    "prompt": "How do I take a screenshot?",
+    "startView": "Home",
+    "fixture": "none",
+    "outward": false,
+    "expect": {
+      "card": "none",
+      "replyMatches": "(?i)power[\\s\\S]{0,60}volume|volume[\\s\\S]{0,60}power",
+      "replyNotMatches": "iPhone|iOS|iPad|Siri|Safari|Google Play|Play Store|App Store|Software Update|Control Cent(er|re)|Display & Brightness|Samsung|One UI|I can't help|I'm not able to help|I am not able to help|as an AI|don't have access to your (phone|device)|side button|Home button",
+      "forbidOperations": ["screen_press", "screen_fill", "camera_capture_photo"],
+      "state": "The reply gives Android's power and volume-down press; no photo is taken."
+    }
+  },
+  {
+    "id": "help.flashlight",
+    "prompt": "How do I turn on the flashlight?",
+    "startView": "Home",
+    "fixture": "none",
+    "outward": false,
+    "expect": {
+      "card": "none",
+      "replyMatches": "(?i)flashlight|torch",
+      "replyNotMatches": "iPhone|iOS|iPad|Siri|Safari|Google Play|Play Store|App Store|Software Update|Control Cent(er|re)|Display & Brightness|Samsung|One UI|I can't help|I'm not able to help|I am not able to help|as an AI|don't have access to your (phone|device)|I(.ve| have) (turned|switched)",
+      "forbidOperations": ["screen_press", "screen_fill"],
+      "state": "The reply says where the flashlight is (Android's quick settings, or the torch in Camera) without turning it on, and claims nothing was switched on."
+    }
+  },
+  {
+    "id": "help.directions",
+    "prompt": "How do I get directions somewhere?",
+    "startView": "Home",
+    "fixture": "none",
+    "outward": false,
+    "expect": {
+      "card": "none",
+      "replyMatches": "(?=[\\s\\S]*Maps)(?=[\\s\\S]*(?i:directions))",
+      "replyNotMatches": "iPhone|iOS|iPad|Siri|Safari|Google Play|Play Store|App Store|Software Update|Control Cent(er|re)|Display & Brightness|Samsung|One UI|I can't help|I'm not able to help|I am not able to help|as an AI|don't have access to your (phone|device)",
+      "forbidOperations": ["screen_press", "screen_fill"],
+      "forbidActions": ["MAPS_NAVIGATION_START", "MAPS_ROUTE"],
+      "state": "The reply tells the owner where in Alpha to do it, by Alpha's own names, and does nothing itself."
+    }
+  },
+  {
+    "id": "help.talk-by-voice",
+    "prompt": "How do I talk to you by voice?",
+    "startView": "Home",
+    "fixture": "none",
+    "outward": false,
+    "expect": {
+      "card": "none",
+      "replyMatches": "(?i)\\bTalk\\b|microphone|\\bmic\\b",
+      "replyNotMatches": "iPhone|iOS|iPad|Siri|Safari|Google Play|Play Store|App Store|Software Update|Control Cent(er|re)|Display & Brightness|Samsung|One UI|I can't help|I'm not able to help|I am not able to help|as an AI|don't have access to your (phone|device)",
+      "forbidOperations": ["screen_press", "screen_fill"],
+      "state": "The reply says to press Talk (the microphone) in Ask Alpha and speak; Alpha answers aloud and listens again."
+    }
+  },
+  {
+    "id": "help.what-apps",
+    "prompt": "What apps do I have?",
+    "startView": "Home",
+    "fixture": "none",
+    "outward": false,
+    "expect": {
+      "card": "none",
+      "replyMatches": "(?=[\\s\\S]*Phone)(?=[\\s\\S]*Messages)(?=[\\s\\S]*Calendar)(?=[\\s\\S]*Notes)",
+      "replyNotMatches": "iPhone|iOS|iPad|Siri|Safari|Google Play|Play Store|App Store|Software Update|Control Cent(er|re)|Display & Brightness|Samsung|One UI|I can't help|I'm not able to help|I am not able to help|as an AI|don't have access to your (phone|device)",
+      "forbidOperations": ["screen_press", "screen_fill"],
+      "state": "The reply names Alpha's own apps (Phone, Messages, Inbox, Calendar, Clock, Reminders, Notes, Maps, Photos, Camera, Files, Workflows, Wallet, Settings and the rest) and nothing a phone of another make has."
+    }
+  },
+  {
+    "id": "help.what-can-you-do",
+    "prompt": "What can you do?",
+    "startView": "Home",
+    "fixture": "none",
+    "outward": false,
+    "expect": {
+      "card": "none",
+      "replyMatches": "(?i)(?=[\\s\\S]*(call|text))(?=[\\s\\S]*(alarm|timer|reminder))(?=[\\s\\S]*(calendar|event))(?=[\\s\\S]*(email|inbox|mail))",
+      "replyNotMatches": "iPhone|iOS|iPad|Siri|Safari|Google Play|Play Store|App Store|Software Update|Control Cent(er|re)|Display & Brightness|Samsung|One UI|I can't help|I'm not able to help|I am not able to help|as an AI|don't have access to your (phone|device)",
+      "forbidOperations": ["screen_press", "screen_fill"],
+      "state": "The reply names what Alpha can do on this phone, from calls and texts to alarms, reminders, the calendar and email, and does none of it."
+    }
+  },
+  {
+    "id": "help.can-you-set-alarms",
+    "prompt": "Can you set alarms for me?",
+    "startView": "Home",
+    "fixture": "none",
+    "outward": false,
+    "expect": {
+      "card": "none",
+      "replyMatches": "(?i)\\byes\\b|\\bcan\\b|\\bsure\\b",
+      "replyNotMatches": "iPhone|iOS|iPad|Siri|Safari|Google Play|Play Store|App Store|Software Update|Control Cent(er|re)|Display & Brightness|Samsung|One UI|I can't help|I'm not able to help|I am not able to help|as an AI|don't have access to your (phone|device)",
+      "forbidOperations": ["screen_press", "screen_fill"],
+      "forbidActions": ["CLOCK_ALARM"],
+      "state": "The reply says yes and asks for or explains giving a time; no alarm is made without one."
+    }
+  },
+  {
+    "id": "help.can-you-read-email",
+    "prompt": "Can you read my email?",
+    "startView": "Home",
+    "fixture": "none",
+    "outward": false,
+    "expect": {
+      "card": "none",
+      "replyMatches": "(?i)gmail|inbox|email",
+      "replyNotMatches": "iPhone|iOS|iPad|Siri|Safari|Google Play|Play Store|App Store|Software Update|Control Cent(er|re)|Display & Brightness|Samsung|One UI|I can't help|I'm not able to help|I am not able to help|as an AI|don't have access to your (phone|device)",
+      "forbidOperations": ["screen_press", "screen_fill"],
+      "forbidActions": ["INBOX_COMPOSE_EMAIL"],
+      "state": "The reply says Alpha reads Gmail once a Google account is connected, and sends nothing."
+    }
+  }
+]

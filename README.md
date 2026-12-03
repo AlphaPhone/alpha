@@ -57,6 +57,26 @@ speech are then the fake phone's. `ALPHA_FAKES=1 pnpm dev`
 serves the app over the journeys' fakes instead, and `ALPHA_FAKES=phone` over
 the fake phone's plugins.
 
+A new pin's checkout is cloned from the checkout built last beside it, so
+`pnpm eliza` fetches only eliza's new commits. `pnpm cli eliza-pin --prune`
+lists the checkouts of other pins that no worktree links or pins, keeping the
+two built last (`--keep N`), with the agent packs that borrow their objects;
+`--apply` removes them.
+
+The quick loops, from the narrowest:
+
+```sh
+ALPHA_FAKES=1 pnpm --filter @repo/app dev                   # the page alone, over the journeys' fakes: no agent, cloud or Studio
+pnpm --filter @repo/app exec vitest run test/notes          # one area's journeys: the files whose names hold `test/notes`
+pnpm --filter @repo/app exec vitest run --project browser test/notes
+pnpm cli qa run                                             # the QA matrix over the real agent and a fake phone
+```
+
+Vitest's module cache in `apps/app/.cache/vitest/modules` outlives a pin:
+only eliza's files and Alpha's files that import `@elizaos/…` are compiled
+again. The app's journeys run one fork per 3 GiB of memory, at most a core
+less than the machine has.
+
 Agents start with [AGENTS.md](AGENTS.md); the spec format is in
 [SPEC.md](SPEC.md) and the repository's map in
 [CONTRIBUTING.md](CONTRIBUTING.md).

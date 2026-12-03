@@ -3,7 +3,6 @@
   "globalPassThroughEnv": ["ALPHA_ELIZA_DIR", "QUINT_HOME"],
   "globalDependencies": [
     ".nvmrc",
-    "eliza.lock.json",
     "pnpm-workspace.yaml",
     "tsconfig.base.json",
     "vibestack/*.ts",
@@ -172,6 +171,7 @@
         "*",
         "!.git",
         "!*.md",
+        "!eliza.lock.json",
         "vibestack/**",
         "!vibestack/{examples,studio}/**",
         "!vibestack/selftests/{docs,examples}.ts",
@@ -339,6 +339,11 @@
         "TELEGRAM_API_HASH"
       ]
     },
+    "@repo/agent#typecheck": {
+      "dependsOn": ["gen", "//#gen", "^build"],
+      "inputs": ["$TURBO_DEFAULT$", "$TURBO_ROOT$/eliza.lock.json"],
+      "outputs": [".vibe/declarations/**"]
+    },
     "@repo/agent#test": {
       "dependsOn": [
         "@repo/agent#build"
@@ -376,8 +381,19 @@
       "dependsOn": ["gen", "//#gen", "^build", "build:pages"],
       "outputs": ["dist/**"]
     },
+    "@repo/cloud#typecheck": {
+      "dependsOn": ["gen", "//#gen", "^build"],
+      "inputs": ["$TURBO_DEFAULT$", "$TURBO_ROOT$/eliza.lock.json"],
+      "outputs": [".vibe/declarations/**"]
+    },
     "@repo/cloud#test": {
       "dependsOn": ["@repo/cloud#build"],
+      "outputs": [".cache/test-result-*.json"],
+      "env": ["VIBESTACK_QUINT_EVALUATOR"]
+    },
+    "@repo/eliza-harness#test": {
+      "dependsOn": ["gen", "//#gen", "^build"],
+      "inputs": ["$TURBO_DEFAULT$", "$TURBO_ROOT$/eliza.lock.json"],
       "outputs": [".cache/test-result-*.json"],
       "env": ["VIBESTACK_QUINT_EVALUATOR"]
     },
@@ -637,6 +653,7 @@
       "dependsOn": [
         "^build"
       ],
+      "inputs": ["$TURBO_DEFAULT$", "$TURBO_ROOT$/eliza.lock.json"],
       "env": [
         "ANDROID_HOME",
         "ANDROID_SDK_ROOT"
