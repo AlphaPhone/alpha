@@ -259,7 +259,7 @@ function relaying(relay: Relay, wifi: WiFi.Shape, expectedCredentialId?: Credent
         ...(deadline.signal === undefined ? {} : { signal: deadline.signal }),
         ...(expectedCredentialId === undefined ? {} : { expectedCredentialId }),
       })
-      const head = { etag: reply.etag, "content-type": reply.contentType, "retry-after": reply.retryAfter }
+      const head = { etag: reply.etag, "content-type": reply.contentType, "retry-after": reply.retryAfter, "cache-control": reply.cacheControl }
       return answer(reply.body as Uint8Array<ArrayBuffer>, reply.status, Object.fromEntries(Object.entries(head).filter((one): one is [string, string] => one[1] !== undefined)))
     } catch (cause) {
       if (heldForSignIn(cause)) return unauthorized(cloudStatusOf(true, 0))

@@ -138,9 +138,9 @@ effect function covered(ticket: number): Ev!!(Cloud | Time | Screen.Machine | At
       const first = tileUnder(openingOf(store.snapshot().view, "raster"), found.tiles)
       const probe = effect {
         const answer = try tryPromise({ try: (signal) => client.mapsTile(first, { signal }), catch: (cause) => new Unanswered({ cause }) })
-        return { ok: true as const, bytes: answer.bytes }
+        return { ok: true as const, bytes: answer.bytes, maxAge: answer.maxAgeSeconds }
       } catch (failed) => ({ ok: false as const, cause: failed.cause })
-      if (probe.ok) store.putTile(`${first.z}/${first.x}/${first.y}`, probe.bytes)
+      if (probe.ok) store.putTile(`${first.z}/${first.x}/${first.y}`, probe.bytes, probe.maxAge, try (try Time).now())
       else {
         try tileHeld(probe.cause, link.account)
         if (unpaid(probe.cause)) throw new Unanswered({ cause: probe.cause })
@@ -592,12 +592,15 @@ function carryCredits(fx: CreditsOut): Job<CreditsEv, Cloud | Time | Screen.Mach
 
 const credits = reacting(Credits, { carry: carryCredits })
 
-// spec/app/maps/credits.md, "A failed tile never breaks a surface whose style has loaded, and a cancelled tile breaks nothing"
+// spec/app/maps/credits.md, "A failed tile never breaks a surface whose style has loaded, and a cancelled tile breaks nothing"; spec/app/maps/connection.md, "A tile is kept only in memory, only as long as Cloud's answer to it allows, and is forgotten with the account"
 /** The provider's tile at `z/x/y` for the map drawing it, cancelled with `signal`, and refused while Cloud's wait holds. */
 export effect function tile(z: number, x: number, y: number, signal: AbortSignal): Uint8Array!Unanswered!(Cloud | Time | Screen.Machine | Atlas) {
-  const cached = (try Atlas).takeTile(`${z}/${x}/${y}`)
-  if (cached !== undefined) return cached
+  const store = try Atlas
+  const key = `${z}/${x}/${y}`
+  const kept = store.takeTile(key, try (try Time).now())
+  if (kept !== undefined) return kept
   const found = try askedUnder((client, own) => client.mapsTile({ z, x, y }, { signal: own }), tileHeld, signal)
+  if (found.maxAgeSeconds > 0) store.putTile(key, found.bytes, found.maxAgeSeconds, try (try Time).now())
   return found.bytes
 }
 

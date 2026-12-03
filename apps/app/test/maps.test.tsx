@@ -1190,6 +1190,18 @@ describe("Maps in a browser", () => {
     await until(alpha, runtime, Screen, (s) => s.link.provider !== 0 && s.link.basemap === "Cloud");
     const limited = await runtime.runPromise(Effect.flatMap(Screen, (screen) => screen.get()));
     expect([limited.link.held, limited.link.google, world.maps.tiles.length - probes]).toEqual([0, true, 1]);
+
+    // spec/app/maps/connection.md, "A tile is kept only in memory, only as long as Cloud's answer to it allows, and is forgotten with the account": a tile is asked once while its max-age lasts and again after it, and a tile with no max-age every time
+    const draw = (y: number) => runtime.runPromise(tile(5, 9, y, new AbortController().signal));
+    const asked = world.maps.tiles.length;
+    await draw(11);
+    await draw(11);
+    await later(alpha, 61_000);
+    await draw(11);
+    world.maps.tileMaxAge = 0;
+    await draw(12);
+    await draw(12);
+    expect(world.maps.tiles.slice(asked)).toEqual(["5/9/11", "5/9/11", "5/9/12", "5/9/12"]);
   });
 
   it(`Falls back to AlphaNetworkLocation after 4 seconds indoors and offsets the search bar by the safe top inset (spec/app/maps/connection.md, "Story: Use my location")`, async () => {
