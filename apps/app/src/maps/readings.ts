@@ -46,6 +46,10 @@ export function sharedReads<A>() {
         );
       });
     },
+    /** The answer for `key`, asked ahead by a drawing that never stops waiting, so the read runs until Cloud answers. @throws {never} */
+    ahead(key: string, read: (signal: AbortSignal) => Promise<A>): Promise<A> {
+      return this.join(key, new AbortController().signal, read);
+    },
     /** Forgets every read under way, for a runtime that is closing. @throws {never} */
     clear(): void {
       readings.clear();
