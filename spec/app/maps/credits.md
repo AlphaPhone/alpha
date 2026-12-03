@@ -47,15 +47,31 @@ pure def drawnOn(s: Credits, plane: int, raster: bool): Credits =
     copyrightShown: false, copyrightFailed: false, infoOpen: false, copyright: "" }
 ```
 
+### Under the provider's map lies the same map one zoom coarser, so a part still loading shows coarser instead of blank
+
+Each tile of the coarser layer covers the ground of four sharp ones, so a
+phone's view needs about two coarse tiles for every five sharp ones, and
+the coarse tiles reach past the edges of the view: a part not yet sharp shows the coarser image, and a short drag shows
+the map coarser before it sharpens, instead of the bare land. Both layers
+ask only for tiles they draw. The coarser layer stops one zoom short of the
+provider's greatest, never below its least.
+
+```quint
+pure def coarserMaxZoom(minZoom: int, maxZoom: int): int = if (maxZoom - 1 < minZoom) minZoom else maxZoom - 1
+
+pure def lawTheCoarserLayerStaysWithinTheProvidersZooms(minZoom: int, maxZoom: int): bool =
+  minZoom <= maxZoom implies (coarserMaxZoom(minZoom, maxZoom) >= minZoom and coarserMaxZoom(minZoom, maxZoom) <= maxZoom)
+```
+
 ### A failed tile never breaks a surface whose style has loaded, and a cancelled tile breaks nothing
 
 Tiles draw as they arrive. Once the style has loaded, a tile the provider
 refused or could not send leaves the rest of the map in place and is asked
-again when it is next in view; a tile no longer in view is cancelled, and
-its request with it. Only an error before the style loaded, or one that is
-not a tile's, breaks the plane and offers Retry. The plane never zooms
-outside the provider's least and greatest zoom, so it never asks for a tile
-the provider does not serve.
+again when it is next in view. A drawing stops waiting when its tile leaves
+view, and the request stops when no drawing waits. Only an error before the
+style loaded, or one that is not a tile's, breaks the plane and offers Retry.
+The plane never zooms outside the provider's least and greatest zoom, so it
+never asks for a tile the provider does not serve.
 
 ```quint
 pure def breaksThePlane(styleLoaded: bool, tileError: bool, cancelled: bool): bool =

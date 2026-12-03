@@ -58,6 +58,8 @@ export type MessageItemProps = Omit<ComponentProps<"article">, "children"> & {
   time: string;
   /** Message body: text, or text between the people it mentions. */
   body: string | readonly MessageBodyPart[];
+  /** Optional media or attachment content shown above the message body. */
+  media?: ReactNode;
   /** Optional quoted reply reference shown above the body. */
   replyTo?: MessageReplyQuote;
   /** Marks the message as edited after sending. */
@@ -329,6 +331,7 @@ export function MessageItem({
   own = false,
   time,
   body,
+  media,
   replyTo,
   edited = false,
   status,
@@ -347,6 +350,7 @@ export function MessageItem({
   ...props
 }: MessageItemProps) {
   const failed = status === "failed";
+  const hasBody = typeof body === "string" ? body !== "" : body.length > 0;
   const meta = (
     <span className="inline-flex items-center gap-1.5 text-xs text-muted-foreground">
       {edited ? <span>edited</span> : null}
@@ -387,10 +391,13 @@ export function MessageItem({
             </div>
           ) : null}
           {replyTo ? <ReplyQuote replyTo={replyTo} /> : null}
+          {media}
           <div className="flex items-start justify-between gap-2">
-            <p className={cn("min-w-0 flex-1 text-base wrap-anywhere whitespace-pre-line", failed && "rounded-md border border-destructive px-2.5 py-1.5")}>
-              <MessageBody body={body} onOpenLink={onOpenLink} />
-            </p>
+            {hasBody || media === undefined ? (
+              <p className={cn("min-w-0 flex-1 text-base wrap-anywhere whitespace-pre-line", failed && "rounded-md border border-destructive px-2.5 py-1.5")}>
+                <MessageBody body={body} onOpenLink={onOpenLink} />
+              </p>
+            ) : <span className="min-w-0 flex-1" />}
             {grouped ? (
               <div className="flex shrink-0 items-center gap-1">
                 {meta}
@@ -424,7 +431,8 @@ export function MessageItem({
         >
           {!own && !grouped ? <span className="text-xs font-semibold text-primary">{sender}</span> : null}
           {replyTo ? <ReplyQuote replyTo={replyTo} /> : null}
-          <p className="text-base wrap-anywhere whitespace-pre-line"><MessageBody body={body} onOpenLink={onOpenLink} /></p>
+          {media}
+          {hasBody || media === undefined ? <p className="text-base wrap-anywhere whitespace-pre-line"><MessageBody body={body} onOpenLink={onOpenLink} /></p> : null}
           <div className="flex items-center justify-end gap-2">{meta}</div>
         </div>
         {actions}

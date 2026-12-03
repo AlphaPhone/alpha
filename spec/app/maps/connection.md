@@ -356,6 +356,21 @@ pure def lawNoTileIsKeptPastADay(maxAge: int, takenAt: int, now: int): bool =
   tileKept(maxAge, takenAt, now) implies now < takenAt + tileKeepLimitSeconds * 1000
 ```
 
+### A tile is asked of Cloud once at a time: another drawing of it waits on the same answer, and the read stops only when nothing waits on it
+
+Both layers of the map, and a map drawn again while a tile is on its way,
+ask for the same tile: the second waits on the first answer instead of
+asking Cloud again. A drawing that no longer needs the tile stops waiting
+at once; Cloud's read of it stops when no drawing waits on it any more.
+
+```quint
+pure def tileReadStops(waiting: int): bool = waiting <= 0
+
+pure val waitingValues = Set(0, 1, 2)
+
+pure def lawATileStillWaitedOnIsReadOn(waiting: int): bool = waiting >= 1 implies not(tileReadStops(waiting))
+```
+
 ### The map can be broken
 
 ```quint

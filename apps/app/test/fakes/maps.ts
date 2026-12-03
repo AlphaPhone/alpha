@@ -65,6 +65,7 @@ export interface MapsScene {
   tilesAllowanceUntil?: number;
   /** The max-age, in seconds, Cloud's tile answers name, as Google's do; none while 0. */
   tileMaxAge: number;
+  tileAnswer?: Promise<void>;
   /** How many times the page read the coverage. */
   coverageReads: number;
   coverageAnswer?: Promise<void>;
@@ -185,7 +186,8 @@ export function mapsRoutes(scene: MapsScene, now: () => number): Route[] {
         return rateLimited(wait);
       }
       const cacheControl = scene.tileMaxAge > 0 ? `private, max-age=${scene.tileMaxAge}` : "no-store";
-      return new Response(new Uint8Array([137, 80, 78, 71]), { headers: { "content-type": "image/png", "cache-control": cacheControl } });
+      const answer = new Response(new Uint8Array([137, 80, 78, 71]), { headers: { "content-type": "image/png", "cache-control": cacheControl } });
+      return scene.tileAnswer?.then(() => answer) ?? answer;
     },
     (request, url) => {
       if (request.method !== "POST" || url.pathname !== "/api/v1/maps/tiles/viewport") return;
