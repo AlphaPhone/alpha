@@ -20,14 +20,14 @@ import { useMachine as useShare } from "../../gen/app__browser__share.react.ts";
 import { useMachine as useShell } from "../../gen/app__shell.react.ts";
 import type { Shell as ShellState } from "../../gen/app__shell.ts";
 import type { Machine as Shell } from "../../gen/app__shell.effect.vibe";
-import { SafariExtension, TabHost } from "../platform/index.vibe";
+import { type BrowserDownloadsHandoff, SafariExtension, TabHost } from "../platform/index.vibe";
 import type { Alpha, Resident } from "../runtime/ui.tsx";
 import { Time } from "../runtime/index.vibe";
 import { AppBack } from "../shell/ui.tsx";
 import { desktopPreview } from "../shell/index.vibe";
 import type { ManagedRuntime } from "effect";
 import { Reviewing, approve, decline } from "./agent.vibe";
-import { Pages, type PageRuntime, addressOf, overPageChrome, idOf, inputOf, openPasswords, placed } from "./browser.vibe";
+import { Pages, type PageRuntime, addressOf, overPageChrome, idOf, inputOf, openDownloads, openPasswords, placed } from "./browser.vibe";
 import { LibraryRows, cancelHistory, editHistory, markPage, setMark } from "./library.vibe";
 import { askAboutPage, PageReading, SENSITIVE_READING_MESSAGE } from "./reading.vibe";
 import { SharePages, cancelExternal, confirmExternal, offerShare } from "./share.vibe";
@@ -38,7 +38,7 @@ import { SafariCopilotPanel } from "./SafariCopilotPanel.tsx";
 
 export interface BrowserProps {
   /** Provides the Browser's tabs and each tab's page, `browser` of browser.vibe, over the resident machines and the phone's tab host. */
-  runtime: ManagedRuntime.ManagedRuntime<Machine | Pages | LibraryMachine | LibraryRows | ReaderMachine | PageReading | ShareMachine | SharePages | Reviewing | SiteMachine | SiteRows | SafariCopilotMachine | SafariCopilotShelf | TabHost | Shell | Resident, unknown>;
+  runtime: ManagedRuntime.ManagedRuntime<Machine | Pages | LibraryMachine | LibraryRows | ReaderMachine | PageReading | ShareMachine | SharePages | Reviewing | SiteMachine | SiteRows | SafariCopilotMachine | SafariCopilotShelf | TabHost | BrowserDownloadsHandoff | Shell | Resident, unknown>;
   alpha: Alpha;
 }
 
@@ -403,7 +403,7 @@ function Library({ runtime, onBack, onOpen, onResetData }: Pick<BrowserProps, "r
   return <>
     <BrowserLibrary bookmarks={bookmarks} history={history.map(({ url, title }) => ({ url, title: title ?? titles.get(url) }))}
       loading={state === undefined || state.read.status === "Loading" || state.read.status === "Idle"}
-      failed={state?.read.status === "Failed"} onBack={onBack} onOpen={onOpen}
+      failed={state?.read.status === "Failed"} onBack={onBack} onOpen={onOpen} onDownloads={() => void runtime.runPromise(openDownloads)}
       onRemoveBookmark={can({ type: "unmark" }) ? (entry) => void runtime.runPromise(setMark(entry, false)) : undefined}
       onRemoveHistory={can({ type: "removeVisit" }) || reviewing ? ({ url }) => {
         if (!can({ type: "removeVisit" })) return;
