@@ -1,7 +1,7 @@
 // spec/app/phone/details.md, "Story: See my SIM, carrier and number on the image"; spec/app/phone/details.md, "Story: Keep Alpha as my phone and SMS app"
 import { Alert, Banner, Button, ListGroup, ListRow, SettingsFactRow, Spinner } from "@repo/ui";
 import { Effect, type ManagedRuntime } from "effect";
-import { ExternalLink } from "lucide-react";
+import { ChevronRight, ExternalLink } from "lucide-react";
 import type { Line, Machine as DetailsMachine } from "../../gen/app__phone__details.effect.vibe";
 import { imeiElsewhere, simSummary } from "../../gen/app__phone__details.ts";
 import { useMachine } from "../../gen/app__phone__details.react.ts";
@@ -58,9 +58,9 @@ export function Details({ runtime }: DetailsProps) {
         <>
           <ListGroup heading="Apps">
             <SettingsFactRow title="Calls" reading={{ word: "reported", value: state.holders.phoneAlpha ? "Alpha" : state.holders.phoneApp || "None" }} />
-            {can({ type: "roleAsked", sms: false }) && <ListRow title="Set as default phone app" onClick={() => void send({ type: "roleAsked", sms: false })} />}
+            {can({ type: "roleAsked", sms: false }) && <ListRow title="Set as default phone app" trailing={<ChevronRight aria-hidden className="size-4" />} onClick={() => void send({ type: "roleAsked", sms: false })} />}
             <SettingsFactRow title="Texts" reading={{ word: "reported", value: state.holders.smsAlpha ? "Alpha" : state.holders.smsApp || "None" }} />
-            {can({ type: "roleAsked", sms: true }) && <ListRow title="Set as default SMS app" onClick={() => void send({ type: "roleAsked", sms: true })} />}
+            {can({ type: "roleAsked", sms: true }) && <ListRow title="Set as default SMS app" trailing={<ChevronRight aria-hidden className="size-4" />} onClick={() => void send({ type: "roleAsked", sms: true })} />}
             {state.voicemail !== "VoicemailUnknown" && <SettingsFactRow title="Voicemail" reading={{ word: "reported", value: voicemails[state.voicemail] }} />}
             {imeiElsewhere(state) && <SettingsFactRow title="IMEI" reading={{ word: "reported", value: "In Android settings" }} />}
           </ListGroup>
