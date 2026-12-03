@@ -26,11 +26,11 @@ turn is refused.
 type Status = Idle | Planning | Streaming | Working | Settled | Interrupted | Ignored
 type Reply = {
   turn: int, status: Status, shown: int, provisional: bool, spoken: int,
-  acks: int, ackUnits: int, final: int, stopped: bool,
+  acks: int, ackUnits: int, final: int, stopped: bool, steps: int,
 }
 
 pure val initial: Reply = {
-  turn: 0, status: Idle, shown: 0, provisional: false, spoken: 0, acks: 0, ackUnits: 0, final: 0, stopped: false,
+  turn: 0, status: Idle, shown: 0, provisional: false, spoken: 0, acks: 0, ackUnits: 0, final: 0, stopped: false, steps: 0,
 }
 
 pure val ackLimit = 120
@@ -122,6 +122,39 @@ pure def lawAnAcknowledgmentAfterAToolIsRefused(r: Reply, units: int): bool =
 
 pure def lawTextBeforeTheFirstToolIsNeverAnAcknowledgment(units: int): bool =
   toolStarts(token(begin(initial, 1), 1, units, false), 1).acks == 0
+```
+
+### Each step the agent takes shows in the order it started, running until the agent says it was done, proposed or not done
+
+A request of several parts runs several steps: "text Sam I'm late, move
+my three o'clock and remind me to buy milk" is three. While the turn
+works, the agent's stream tells the whole list of its steps so far each
+time one starts or ends, each with the app it uses and whether it is
+running, done, waiting for the owner's approval, or not done. The list
+shows under the label at the foot of the conversation once the turn has
+two steps, so the owner sees how far it has come ("2 of 3 done") and
+which step did not work; one step shows as its label alone, as before. A
+list from the turn under way only ever adds steps or ends them, so a list
+shorter than the one shown is an older one and is refused. The list stays
+under the reply once it is written, so the owner can still see what ran,
+and a new turn starts with none. The reply itself tells what each step
+found; the list says only what ran and how it ended.
+
+```quint
+pure def canShowSteps(r: Reply, turn: int, told: int): bool = live(r) and turn == r.turn and told >= r.steps and told >= 1
+
+pure def showSteps(r: Reply, turn: int, told: int): Reply = { ...r, status: if (r.status == Planning) Working else r.status, steps: told }
+
+pure val toldValues = Set(0, 1, 2, 5)
+
+pure def stepStepsNeverShrinkInATurn(before: Reply, via: str, after: Reply): bool =
+  after.turn == before.turn implies after.steps >= before.steps
+
+pure def lawANewTurnShowsNoSteps(r: Reply, turn: int): bool = canBegin(r, turn) implies begin(r, turn).steps == 0
+
+pure def lawAnOlderListIsRefused(r: Reply, told: int): bool = told < r.steps implies not(canShowSteps(r, r.turn, told))
+
+pure def sometimesSeveralStepsShow(r: Reply): bool = r.status == Working and r.steps >= 2
 ```
 
 ### The settled reply is the whole final answer, shown and spoken, never the acknowledgment

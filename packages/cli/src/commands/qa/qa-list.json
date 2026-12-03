@@ -126,5 +126,6 @@
   {"section":"Settings","line":"Mute the alarm volume"},
   {"section":"Settings","line":"Raise the alarm volume"},
   {"section":"Settings","line":"Lower the alarm volume"},
-  {"section":"Settings","line":"How much battery do I have left?"}
+  {"section":"Settings","line":"How much battery do I have left?"},
+  {"section":"Features","line":"Stack several actions for a request of up to six parts, show each step and how far it has come, and look wider before saying something vague was not found","cases":["multi-step."]}
 ]
