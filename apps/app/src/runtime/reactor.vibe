@@ -70,6 +70,9 @@ export interface Moved<S, Fx> {
 /** The `By` of a machine whose events take a sender: one the host's sign-in made, in a `*.auth.vibe` module. */
 export type SentBy<By> = [by: Sender<By>]
 
+/** Every sender a machine's `admits` table lets send one of its events, as `Admitted<typeof Notes.admits>` names them. */
+export type Admitted<Admits extends { readonly [step: string]: readonly unknown[] }> = Admits[keyof Admits][number]
+
 /**
  * The members of every generated `Machine`, whatever its module. `M` is what `send` returns, the state or a `Moved`;
  * `By` is `[]`, or `SentBy<Sender>` where the spec's events take a sender.

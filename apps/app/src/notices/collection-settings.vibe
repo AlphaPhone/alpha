@@ -7,7 +7,7 @@ import * as Layers from "../../gen/app__shell__layers.effect.vibe"
 import { Device, registered } from "../platform/index.vibe"
 import { CLOUD_ENVIRONMENT, signInAccounts, VoiceBridge } from "../platform/index.vibe"
 import { noticesOf } from "../platform/index.vibe"
-import { type Job, answer, contained, reacting, started, stop, together, type SentBy } from "../runtime/index.vibe"
+import { type Admitted, type Job, answer, contained, reacting, started, stop, together, type SentBy } from "../runtime/index.vibe"
 import { From } from "../runtime/index.vibe"
 
 type Surroundings = Device | Settings.Machine | Shell.Machine | Layers.Machine
@@ -130,9 +130,7 @@ effect function history(ticket: number): Collection.Event!!ReadWork {
     ({ id, appLabel, at: Math.trunc(at), word: state })) }
 }
 
-type Sent = (typeof Collection.admits)[keyof typeof Collection.admits][number]
-
-function carry(fx: Collection.Effect): Job<Collection.Event, ReadWork, SentBy<Sent>> {
+function carry(fx: Collection.Effect): Job<Collection.Event, ReadWork, SentBy<Admitted<typeof Collection.admits>>> {
   const { act, ticket } = fx
   switch (act) {
     case "ReadPolicy": return answer("read notification policy", policy(ticket, false), answerPolicy(ticket, undefined, true), From.phone)

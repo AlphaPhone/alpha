@@ -4,7 +4,7 @@ import type * as Notices from "../../gen/app__notices.effect.vibe"
 import type * as Posting from "../../gen/app__notices__posting.effect.vibe"
 import type { Grant } from "../../gen/kit__permission.ts"
 import { SystemSettings } from "../platform/index.vibe"
-import { type Job, answer, contained, due, reacting, run, started, together, untimed, type SentBy } from "../runtime/index.vibe"
+import { type Admitted, type Job, answer, contained, due, reacting, run, started, together, untimed, type SentBy } from "../runtime/index.vibe"
 import { createDeskStore } from "./desk.ts"
 import { type NoticeDesk, askAboutWaitingTap, tapNotice } from "./notices.vibe"
 import { markNoticeSpent } from "./posting.vibe"
@@ -208,9 +208,7 @@ const shadeShelf = Layer.sync(ShadeShelf, () => {
   }
 })
 
-type Sent = (typeof Collection.admits)[keyof typeof Collection.admits][number]
-
-function carry(fx: Collection.Effect): Job<Collection.Event, ShadeShelf | SystemSettings | Posting.Machine, SentBy<Sent>> {
+function carry(fx: Collection.Effect): Job<Collection.Event, ShadeShelf | SystemSettings | Posting.Machine, SentBy<Admitted<typeof Collection.admits>>> {
   return match (fx.act) {
     when "Listing": answer(
       `collection-list-${fx.ticket}`,
@@ -238,7 +236,7 @@ const collectionMachine = reacting(Collection, {
   timers: (state) => {
     const dueAt = state.keptSince + Collection.historyAge
     return Collection.canForget(state, dueAt, "Phone")
-      ? [due<Collection.Event, SentBy<Sent>>("collection-forget-history", dueAt, { type: "forget", now: dueAt }, From.phone)]
+      ? [due<Collection.Event, SentBy<Admitted<typeof Collection.admits>>>("collection-forget-history", dueAt, { type: "forget", now: dueAt }, From.phone)]
       : []
   },
 })

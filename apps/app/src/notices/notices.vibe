@@ -2,11 +2,10 @@
 import * as Notices from "../../gen/app__notices.effect.vibe"
 import type * as Posting from "../../gen/app__notices__posting.effect.vibe"
 import type * as Toasts from "../../gen/app__notices__toasts.effect.vibe"
-import { type Job, answer, contained, reacting, run, together, type SentBy } from "../runtime/index.vibe"
+import { type Admitted, From, type Job, answer, contained, reacting, run, together, type SentBy } from "../runtime/index.vibe"
 import { createDeskStore } from "./desk.ts"
 import { markNoticeSpent } from "./posting.vibe"
 import { type Said, say } from "./toasts.vibe"
-import { From } from "../runtime/index.vibe"
 import type { Sender } from "../../gen/_machine.ts"
 
 /** Metadata carried alongside a notice tap token. */
@@ -221,9 +220,7 @@ function spendNoticeAnswer(
   )
 }
 
-type Sent = (typeof Notices.admits)[keyof typeof Notices.admits][number]
-
-function carry(fx: Notices.Effect): Job<Notices.Event, NoticeDesk | Posting.Machine | Toasts.Machine | Said, SentBy<Sent>> {
+function carry(fx: Notices.Effect): Job<Notices.Event, NoticeDesk | Posting.Machine | Toasts.Machine | Said, SentBy<Admitted<typeof Notices.admits>>> {
   return match (fx.does) {
     when "Open": answer(
       `notice-open-${fx.token}`,
