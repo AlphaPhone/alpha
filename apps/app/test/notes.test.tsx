@@ -15,6 +15,7 @@ import { Machine as Trash } from "../gen/app__notes__trash.effect.vibe";
 import { Machine as Voice } from "../gen/app__notes__voice.effect.vibe";
 import { Machine as List, nothing, writing as listWriting } from "../gen/app__notes.effect.vibe";
 import { Machine as Talk } from "../gen/app__voice.effect.vibe";
+import { Machine as UpdatePage } from "../gen/app__update__page.effect.vibe";
 import { Machine as Shell, showing } from "../gen/app__shell.effect.vibe";
 import assistant from "../src/assistant/index.tsx";
 import { Views } from "../src/assistant/views.vibe";
@@ -31,7 +32,7 @@ import { cloudAt } from "../src/platform/cloud.vibe";
 import { IosElizaAgentHost, iosAgentFor } from "../src/platform/index.vibe";
 import { pagePlatform } from "../src/platform/platform.vibe";
 import { untimed } from "../src/runtime/reactor.vibe";
-import { button, closeAll, drawn, fill, hardware, later, only, open, openOver, press, pressOnTop, underAct, until } from "./alpha.tsx";
+import { button, closeAll, drawn, fill, hardware, later, only, open, openOver, press, pressOnTop, seen, underAct, until } from "./alpha.tsx";
 import { note, notesRoutes, prepared } from "./fakes/notes.ts";
 import { freshIosStores } from "./fakes/ios.ts";
 import { type Answering, answering, fetched } from "./fakes/routes.ts";
@@ -345,8 +346,8 @@ describe("Notes", () => {
   });
 
   it("Write a note (spec/app/notes/editor.md, \"Story: Write a note\")", async () => {
-    const world = scene();
-    const { alpha, runtime } = await openNotesFromHome(world);
+    const world = { ...scene(), phone: true };
+    const { alpha, runtime, close } = await openNotesFromHome(world);
     await until(alpha, runtime, List, (s) => s.read.status === "Loaded");
 
     // spec/app/notes/index.md, "A voice note opens only as a voice note, a link note only in its dialog, and text and checklists only in the editor"
@@ -357,22 +358,41 @@ describe("Notes", () => {
     // spec/app/notes/editor.md, "The owner types, adds or ticks an item, and the phone keeps the draft within a second, and at once when the note closes, Notes is left or Alpha goes to the background"
     await fill("Title", "Enclave launch plan");
     await until(alpha, runtime, Editor, (s) => s.draft.sync === "Edited");
+    // spec/app/update/page.md, "A page is ready for an update only with no voice turn, connection step, call or recording under way, and for a hands-off update only while the phone is still idle"
+    await seen(false);
+    world.update.state = { pending: true, phase: "preparing", activationId: "editing", bridgeId: "notes-page", automatic: true };
+    window.dispatchEvent(new Event("alpha-launcher-update-changed"));
+    await until(alpha, alpha.runtime, UpdatePage, (s) => s.reply === "Refused");
+    expect(world.update.answers).toEqual([{ activationId: "editing", ready: false }]);
+    world.update.state = { idle: true, activationId: "editing", bridgeId: "notes-page", outcome: "canceled" };
+    window.dispatchEvent(new Event("alpha-launcher-update-changed"));
+    await until(alpha, alpha.runtime, UpdatePage, (s) => s.activation === 0 && !s.frozen);
+    await seen(true);
     await hardware("home");
     await until(alpha, runtime, Editor, (s) => !s.showing && waiting(s));
     const content = runtime.runSync(NoteContent);
     const kept = await runtime.runPromise(content.rawDraft(content.snapshot().collection.owner));
     expect(JSON.parse(kept ?? "{}")).toMatchObject({ id: "enclave", title: "Enclave launch plan" });
-    await drawn(() => runtime.runPromise(Effect.flatMap(Shell, (shell) => shell.send({ type: "openView", view: "Notes" }))));
+    // spec/app/update/index.md, "A page lets a hands-off update go ahead while the owner is idle with no call and normal audio, on screen or asleep"
+    await seen(false);
+    world.update.state = { pending: true, phase: "preparing", activationId: "home", bridgeId: "notes-page", automatic: true };
+    window.dispatchEvent(new Event("alpha-launcher-update-changed"));
+    await until(alpha, alpha.runtime, UpdatePage, (s) => s.reply === "Readied");
+    expect(world.update.answers).toEqual([{ activationId: "editing", ready: false }, { activationId: "home", ready: true }]);
+    await close();
+    world.update.state = { idle: true };
+    await seen(true);
+    const reopened = await openNotesFromHome(world);
     await control("Reopen");
     await press("Reopen");
-    await until(alpha, runtime, Editor, (s) => s.showing && s.draft.sync === "Edited");
+    await until(reopened.alpha, reopened.runtime, Editor, (s) => s.showing && s.draft.sync === "Edited");
     expect(editorTitle()).toBe("Enclave launch plan");
 
     // spec/app/notes/editor.md, "A save lands, finds a newer revision, finds the note deleted, or fails, and only the phone's answer to the last save counts"
     await press("Done");
-    await until(alpha, runtime, Editor, (s) => !s.showing && s.draft.sync === "Kept");
+    await until(reopened.alpha, reopened.runtime, Editor, (s) => !s.showing && s.draft.sync === "Kept");
     expect(world.notes.notes.find((note) => note.id === "enclave")?.title).toBe("Enclave launch plan");
-    await until(alpha, runtime, List, (s) => s.read.status === "Loaded" && s.version === world.notes.revision + 1);
+    await until(reopened.alpha, reopened.runtime, List, (s) => s.read.status === "Loaded" && s.version === world.notes.revision + 1);
   });
 
   it('Pins the exact saved voice note from More (spec/app/notes/voice.md, "Pinning writes the chosen flag over the revision shown")', async () => {
