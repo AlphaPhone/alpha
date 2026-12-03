@@ -2,6 +2,7 @@ import path from "node:path";
 import { defineCommand } from "../../runner.ts";
 import { deviceFlags, runQaDevice } from "./device.ts";
 import { rebuild } from "./rebuild.ts";
+import { runQaTasks } from "./tasks.ts";
 import { run } from "./run.ts";
 import { runningServices, stopServices } from "./services.ts";
 import { insideHeavy } from "./shell.ts";
@@ -9,12 +10,13 @@ import { insideHeavy } from "./shell.ts";
 /**
  * The QA lever: `run` puts the owner's QA matrix to the real agent and model over a fake phone on this machine,
  * `rebuild` brings what a run reads back in step with the source trees, `services` shows or stops the cloud and
- * agents runs share, and `device` puts the matrix to the real phone.
+ * agents runs share, `device` puts the matrix to the real phone, and `tasks` walks the launcher that opens each app in
+ * its own task on the real phone.
  */
 export const qaCommand = defineCommand({
   name: "qa",
   summary: "Run the QA matrix over the real agent with a fake phone, and rebuild what a run reads",
-  usage: "pnpm cli qa <run|rebuild|services|device> [options] [--json]",
+  usage: "pnpm cli qa <run|rebuild|services|device|tasks> [options] [--json]",
   flags: {
     ...deviceFlags,
     jobs: { kind: "string", description: "run: how many pages run cases at once, 1 to 4 (default 1)" },
@@ -26,6 +28,7 @@ export const qaCommand = defineCommand({
   run: async ({ flags, positionals }, ctx) => {
     const [sub] = positionals;
     if (sub === "device") return runQaDevice(flags, ctx);
+    if (sub === "tasks") return runQaTasks(flags, ctx);
     if ((sub === "rebuild" || sub === "run") && insideHeavy()) {
       return { ok: false, exitCode: 2, message: `Run "pnpm cli qa ${sub}" without "heavy": it takes a heavy slot for each of its own steps, after the locks they need.` };
     }

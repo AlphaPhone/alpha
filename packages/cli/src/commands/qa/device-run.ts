@@ -78,7 +78,8 @@ function proposedTypes(turn: StoreTurn | undefined): readonly string[] {
     .filter((type) => type !== "");
 }
 
-async function until(look: () => Promise<PageState>, done: (state: PageState) => boolean, limitMs: number): Promise<PageState> {
+/** The page once `done` holds of it, or as it is when `limitMs` has passed. */
+export async function until(look: () => Promise<PageState>, done: (state: PageState) => boolean, limitMs: number): Promise<PageState> {
   const end = performance.now() + limitMs;
   for (;;) {
     const state = await look();
@@ -88,7 +89,7 @@ async function until(look: () => Promise<PageState>, done: (state: PageState) =>
 }
 
 /** The page once the control `pick` names has stopped moving, so that a tap lands on it. */
-async function steady(look: () => Promise<PageState>, pick: (state: PageState) => ScreenPoint | undefined, limitMs = 3000): Promise<PageState> {
+export async function steady(look: () => Promise<PageState>, pick: (state: PageState) => ScreenPoint | undefined, limitMs = 3000): Promise<PageState> {
   const end = performance.now() + limitMs;
   let last = await look();
   for (;;) {
