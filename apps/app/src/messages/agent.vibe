@@ -192,7 +192,7 @@ effect function talkedWith(numbers: ReadonlyArray<string>): ReadonlyArray<string
 }
 
 /** The one number the contacts or existing SMS threads named `query` hold on this phone, or, when they hold several, the one of them this phone already has a conversation with; otherwise why there is not exactly one. */
-export effect function namedNumber(query: string): (DraftDestination | { readonly status: ConversationStatus })!!Telephony {
+effect function namedNumber(query: string): (DraftDestination | { readonly status: ConversationStatus })!!Telephony {
   const access = telephony("open", (client) => client.contacts.open()) catch () => undefined
   if (access?.available !== true || !access.readable) return { status: "unavailable" }
   const found = try phoneContactChoices(query, true)

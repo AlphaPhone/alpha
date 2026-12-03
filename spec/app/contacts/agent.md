@@ -359,7 +359,7 @@ pure def rowTakesTheTap(row: ReviewRow, r: Request, clear: bool): bool =
 pure def lawOnlyTheTextRowApproves(row: ReviewRow): bool = rowApproves(row) iff row != KeepRow
 ```
 
-### Only a text to a number the owner wrote names the number at once
+### A direct call or text can show a number the owner wrote without a contact search
 
 ```quint
 pure def alwaysAnAddressedRequestReachesANumber(r: Request): bool = r.addressed implies reachesANumber(r.ask)
