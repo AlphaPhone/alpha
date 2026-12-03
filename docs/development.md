@@ -517,10 +517,10 @@ that reuses the same launcher has its own
 `alpha-os-<buildNumber>` release if that launcher version already has a
 completed bundle. Use that tag in the same download command.
 
-Verify the files from the empty download directory. When GitHub holds the
-image in parts, the index lists them in assembly order. This command reads
-each part in that order, verifies every byte count and SHA-256, and verifies
-the complete image before saving it under its release filename.
+Verify the files from the download directory. This also downloads the whole OTA
+for this release, even after a newer OTA reaches the channel. When GitHub holds
+the factory image in parts, the command assembles them in index order and checks
+the complete image. Each file is checked against its indexed size and SHA-256.
 
 ```sh
 (
@@ -534,7 +534,8 @@ the complete image before saving it under its release filename.
   }
   rows=$(mktemp .release-files.XXXXXX)
   joined=$(mktemp .fastboot-image.XXXXXX)
-  trap 'rm -f "$rows" "$joined"' EXIT
+  partial=$(mktemp .os-ota.XXXXXX)
+  trap 'rm -f "$rows" "$joined" "$partial"' EXIT
   jq -er '([.apk, .avb] + .fastboot.parts)[] | [.name, .bytes, .sha256] | @tsv' "$index" > "$rows"
   while IFS="$(printf '\t')" read -r name bytes sha; do
     case "$name" in ''|.*|*/*) exit 1 ;; esac
@@ -551,13 +552,22 @@ the complete image before saving it under its release filename.
     check_file "$joined" "$bytes" "$digest"
     mv "$joined" "./$image"
   fi
-  printf 'Verified %s and the APK and AVB key.\n' "$image"
+  ota_url=$(jq -er '.ota.url | select(test("^https://github[.]com/AlphaPhone/alpha/releases/download/os-pilot/[A-Za-z0-9][A-Za-z0-9._-]{0,127}[.]zip$"))' "$index")
+  ota=${ota_url##*/}
+  bytes=$(jq -er .ota.bytes "$index")
+  digest=$(jq -er .ota.sha256 "$index")
+  if [ -f "./$ota" ]; then
+    check_file "./$ota" "$bytes" "$digest"
+  else
+    curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --retry 3 --output "$partial" "$ota_url"
+    check_file "$partial" "$bytes" "$digest"
+    mv "$partial" "./$ota"
+  fi
+  printf 'Verified %s, %s, the APK and the AVB key.\n' "$image" "$ota"
 )
 ```
 
-To download the OTA separately, use `.ota.url` in the index, then check its
-byte length and SHA-256 against `.ota.bytes` and `.ota.sha256`. Android's OS
-updater continues to fetch one whole archive from its reviewed pilot manifest.
+Android's OS updater fetches the same whole archive from its reviewed pilot manifest.
 [GitHub Releases](https://github.com/AlphaPhone/alpha/releases)
 
 A Pixel build for an existing launcher publication can be dispatched with
