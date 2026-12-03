@@ -59,7 +59,7 @@ What the person typed is given to Android's join of the network they chose,
 and to nothing else.
 
 ```quint
-pure def declassifyPassphraseToJoin(passphrase: SecretPassphrase): str = passphrase
+pure def declassifyToJoin(passphrase: SecretPassphrase): str = passphrase
 ```
 
 ### Opening the page scans and reads whether the phone is online, each unless already asked, with ten seconds to answer
