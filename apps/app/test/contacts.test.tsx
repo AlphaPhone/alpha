@@ -441,10 +441,10 @@ describe("Contacts on an Alpha image", () => {
     expect(world.telephony.people).not.toContain(ben);
 
     // spec/app/contacts/agent.md, "Story: Learn how the request ended": a change approved in chat answers the agent as the phone's request ended.
-    expect(await alpha.runtime.runPromise(contactAction({ type: "contact_delete", query: "Nobody Here" }, async () => true)))
+    expect(await alpha.runtime.runPromise(contactAction({ type: "contact_delete", query: "Nobody Here" }, () => Promise.resolve(true))))
       .toEqual({ kind: "refused", code: "DEVICE_NOT_DISPATCHED", result: { kind: "contact-write", status: "not-found" } });
     let answered: unknown;
-    const changing = alpha.runtime.runPromise(contactAction({ type: "contact_update", query: "5550177", add: { emailAddresses: ["maya@example.com"] } }, async () => true)).then((answer) => { answered = answer; });
+    const changing = alpha.runtime.runPromise(contactAction({ type: "contact_update", query: "5550177", add: { emailAddresses: ["maya@example.com"] } }, () => Promise.resolve(true))).then((answer) => { answered = answer; });
     await until(alpha, alpha.runtime, Agent, (s) => s.stage === "Shown" && s.ask === "ChangeContact");
     expect(document.querySelector("[role=dialog]")?.textContent).toContain("Add maya@example.com");
     await press("Save changes to Maya Chen");

@@ -1597,7 +1597,6 @@ export const mediaReview = Layer.effect(MediaReview, effect {
     proposals, messageTarget, voicemailTarget, reviewContext, enrollmentIsCurrent, isLatest, sameSms,
     executors, telephony, pinnedFiles, actOnFiles, continueInFiles, preferences, recipientName,
   })
-  const spokenReview = makeSpokenReview({ proposals, enrollmentIsCurrent, isLatest, telephony, sameSms, recipientName })
   return {
     session,
     effect turnHeaders(opened, filesOnly) {
@@ -1612,7 +1611,7 @@ export const mediaReview = Layer.effect(MediaReview, effect {
       return answer?.some((proposal) => actions.get(proposal.id) === "Review" && fromThisEnrollment(proposal, opened)
         && operation(proposal.payload.operation)?.type === "sms_send") === true
     },
-    ...spokenReview,
+    ...makeSpokenReview({ proposals, enrollmentIsCurrent, isLatest, telephony, sameSms, recipientName }),
     effect workflowDevice() {
       const opened = try session()
       if (opened === undefined || opened.workflowProtocol === 0 || !(try enrollmentIsCurrent(opened))) return undefined

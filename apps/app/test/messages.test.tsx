@@ -785,7 +785,7 @@ describe("Messages on an Alpha image", () => {
     world.telephony.sms = "denied";
     expect(await read({ window: "all" })).toEqual(refusal);
     world.telephony.sms = "granted";
-    world.telephony.readContacts = async () => { visit.abort(); };
+    world.telephony.readContacts = () => Promise.resolve(visit.abort());
     expect(await read({ window: "all", person: "Nobody" })).toEqual(refusal);
   });
 
