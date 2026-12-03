@@ -43,7 +43,7 @@ export function ConfirmDialog({ open, title, children, confirmLabel, cancelLabel
         <AlertDialogPrimitive.Overlay className={confirmOverlay} />
         <AlertDialogPrimitive.Content ref={layerRef} className={confirmPanel} data-screen-withheld={withheld ? "" : undefined} {...(children ? {} : { "aria-describedby": undefined })}>
           <AlertDialogPrimitive.Title className={surfaceTitle}>{title}</AlertDialogPrimitive.Title>
-          {children ? <AlertDialogPrimitive.Description className="mt-1.5 text-sm text-muted-foreground wrap-anywhere">{children}</AlertDialogPrimitive.Description> : null}
+          {children ? <AlertDialogPrimitive.Description asChild><div className="mt-1.5 text-sm text-muted-foreground wrap-anywhere">{children}</div></AlertDialogPrimitive.Description> : null}
           <div className="mt-6 flex gap-2.5 *:h-13 *:flex-1">
             <AlertDialogPrimitive.Cancel asChild>
               <Button variant="secondary" disabled={loading}>{cancelLabel}</Button>
