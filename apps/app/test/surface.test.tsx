@@ -275,14 +275,14 @@ describe("Shared preference store split routing", () => {
 describe("Context bridge and system overlay touch passthrough", () => {
   it.each(["granted", "denied"] as const)('opens the exact pending directions in standalone Maps with location %s (spec/app/maps/index.md, "Story: Let the agent help with Maps"; spec/app/platform/index.md, "Story: Reach the phone\'s native capabilities")', async (permission) => {
     const replies: Record<string, unknown>[] = [];
-    const unplug = plugIn({ AlphaContext: () => ({
+    const nativePlugins = { AlphaContext: () => ({
       publish: () => Promise.resolve({ published: true }),
       clear: () => Promise.resolve({ cleared: true }),
       replyAction: (reply: Record<string, unknown>) => {
         replies.push(reply);
         return Promise.resolve({ delivered: true });
       },
-    }) });
+    }) };
     const world = { ...scene(), phone: true };
     const origin = { latitude: 43.73, longitude: 7.42 };
     world.maps.allowed = permission;
@@ -296,7 +296,7 @@ describe("Context bridge and system overlay touch passthrough", () => {
     }) };
     Reflect.set(window, "__alphaPendingAppIntent", intent);
     try {
-      await openOver(fakeWorld(world), mountsFor(surface, mounts), { surface, world });
+      await openOver(fakeWorld(world, { nativePlugins }), mountsFor(surface, mounts), { surface, world });
       await expect.poll(() => replies.filter(({ claimId }) => claimId === intent.claimId), { timeout: 30_000 }).toMatchObject([
         { switched: true, result: JSON.stringify({ mapsDirections: permission === "granted" ? "awaiting-confirmation" : "awaiting-location" }) },
       ]);
@@ -317,7 +317,6 @@ describe("Context bridge and system overlay touch passthrough", () => {
     } finally {
       await closeAll();
       Reflect.deleteProperty(window, "__alphaPendingAppIntent");
-      unplug();
     }
   });
 
