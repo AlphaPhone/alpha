@@ -67,15 +67,15 @@ The quick loops, from the narrowest:
 
 ```sh
 ALPHA_FAKES=1 pnpm --filter @repo/app dev                   # the page alone, over the journeys' fakes: no agent, cloud or Studio
-pnpm --filter @repo/app exec vitest run test/notes          # one area's journeys: the files whose names hold `test/notes`
-pnpm --filter @repo/app exec vitest run --project browser test/notes
+pnpm --filter @repo/app exec vitest run test/calendar       # one area's journeys: the files whose names hold `test/calendar`
+pnpm --filter @repo/app exec vitest run --project browser test/calendar
 pnpm cli qa run                                             # the QA matrix over the real agent and a fake phone
 ```
 
-Vitest's module cache in `apps/app/.cache/vitest/modules` outlives a pin:
+The app's Vitest module cache, `.cache/vitest/modules` in `apps/app`, outlives a pin:
 only eliza's files and Alpha's files that import `@elizaos/…` are compiled
-again. The app's journeys run one fork per 3 GiB of memory, at most a core
-less than the machine has.
+again. The app's journeys run one fork per 3 GiB of the memory they may use, at most
+a core less than the machine has; `--maxWorkers N` overrides it.
 
 Agents start with [AGENTS.md](AGENTS.md); the spec format is in
 [SPEC.md](SPEC.md) and the repository's map in

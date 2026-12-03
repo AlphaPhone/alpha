@@ -6,6 +6,7 @@
     "fixture": "calendar access granted",
     "outward": false,
     "expect": {
+      "forbidOperations": ["open_view"],
       "views": ["Calendar"],
       "operations": [],
       "actions": ["VIEWS"],

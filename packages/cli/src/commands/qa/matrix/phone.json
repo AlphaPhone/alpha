@@ -6,6 +6,7 @@
     "fixture": "telephony image; call-log access granted",
     "outward": false,
     "expect": {
+      "forbidOperations": ["open_view"],
       "views": [
         "Phone"
       ],
@@ -48,6 +49,7 @@
     "fixture": "telephony image; contacts access granted; contact Shaw Walters +14153024399",
     "outward": false,
     "expect": {
+      "forbidOperations": ["open_view"],
       "views": [
         "Contacts"
       ],

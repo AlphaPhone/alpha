@@ -35,7 +35,7 @@ const surfaceOverrides = ["VITE_ALPHA_SURFACE", "VITE_ALPHA_VIEW"];
 const signingNames = ["ELIZAOS_KEYSTORE_PATH", "ELIZAOS_KEYSTORE_PASSWORD", "ELIZAOS_KEY_ALIAS", "ELIZAOS_KEY_PASSWORD"];
 const TELEGRAM_API_ID_PATTERN = /^[1-9][0-9]*$/;
 const TELEGRAM_API_HASH_PATTERN = /^[0-9a-fA-F]{32}$/;
-const usage = "Usage: node scripts/android.ts <pin|inputs|pack|stage|web [--view-tasks]|host|build [--release] [--view-tasks] [--flavor launcher|core]|verify [--debug-only|--release-only] [--flavor launcher|core]|audit DIR>";
+const usage = "Usage: node scripts/android.ts <pin|inputs|pack|stage|web [--view-tasks]|serve PORT|host|build [--release] [--view-tasks] [--flavor launcher|core]|verify [--debug-only|--release-only] [--flavor launcher|core]|audit DIR>";
 
 function resolveFlavor(explicit?: string, env: NodeJS.ProcessEnv = process.env): string {
   const candidate = (explicit ?? env.ALPHA_FLAVOR ?? DEFAULT_FLAVOR).trim();
@@ -375,6 +375,13 @@ export function keepGzipAssets(assets: string) {
 export type LauncherMode = "monolith" | "tasks";
 
 /** The page, built with the test mocks off for the launcher's `mode`, and the record that says so. */
+/** Serves the page a launcher APK builds, as Vite's development server with hot replacement, for a debug Alpha that `pnpm cli device serve` pointed at `port`. */
+export function serveWeb(port: number) {
+  run("pnpm", ["exec", "vite", "--mode", "android", "--host", "127.0.0.1", "--port", String(port), "--strictPort"], {
+    env: { ...environment(), VITE_ALPHA_SURFACE: "", VITE_ALPHA_VIEW: "" },
+  });
+}
+
 export function buildWeb(mode: LauncherMode = "monolith") {
   run("pnpm", ["run", "build", "--mode", "android", "--outDir", androidPaths.web, "--emptyOutDir"], {
     env: { ...environment(), NODE_ENV: "production", VITE_ALPHA_SURFACE: mode === "tasks" ? "launcher" : "", VITE_ALPHA_VIEW: "" },
@@ -596,11 +603,12 @@ const REQUIRED_CLASSES = [
   ...["PermittedPhotosPlugin", "PermittedMediaCatalog", "OwnedPhotoEdits", "OwnedVideoPlayback", "OwnedCaptures",
     "SelectedDocuments", "DocumentDestinations"].map((name) => `Lai/eliza/plugins/media/${name};`),
 ];
-/** The directories only the debug build's `AlphaDevBuild` reads a pushed page and agent from; a release dex names neither. */
-const DEV_ONLY_DIRECTORIES = ["alpha-dev-web", "alpha-dev-agent"];
+/** The directories only the debug build's `AlphaDevBuild` reads a pushed page, development server and agent from; a release dex names none. */
+const DEV_ONLY_DIRECTORIES = ["alpha-dev-web", "alpha-dev-server", "alpha-dev-agent"];
 
 /** Whether the APK's Cordova `config.xml` sets `DisableDeploy`, which stops Capacitor serving a page path a page persisted. */
-function deployDisabled(aapt: string, file: string): boolean {
+export function deployDisabled(file: string, env: NodeJS.ProcessEnv): boolean {
+  const aapt = buildTool("aapt", env);
   const table = execFileSync(aapt, ["dump", "--values", "resources", file], { encoding: "utf8", maxBuffer: 256 * 1024 * 1024 });
   const entry = /:xml\/config: t=0x03[^\n]*\n\s*\(string8\) "([^"]+)"/.exec(table)?.[1];
   if (entry === undefined) return false;
@@ -818,7 +826,7 @@ export function checkApk(file: string, mode: "debug" | "release", env: NodeJS.Pr
   const devOnly = DEV_ONLY_DIRECTORIES.filter((directory) => dex.some((bytes) => bytes.includes(directory)));
   if (mode === "release" && devOnly.length > 0) throw new Error(`${name} carries the debug build's pushed page and agent loader (${devOnly.join(", ")})`);
   if (mode === "debug" && devOnly.length !== DEV_ONLY_DIRECTORIES.length) throw new Error(`${name} lacks the debug build's pushed page and agent loader`);
-  if (!deployDisabled(aapt, file)) throw new Error(`${name} lets a page persist another page to serve: its config.xml does not set DisableDeploy`);
+  if (!deployDisabled(file, env)) throw new Error(`${name} lets a page persist another page to serve: its config.xml does not set DisableDeploy`);
   const { signed, signerSha256 } = verifyApkSignature(file, name, mode, env);
   const allRuntimeNotices = runtimeNotices && entries.includes("assets/public/licenses/THIRD_PARTY_NOTICES.txt") && entries.includes("assets/public/licenses/third-party-notices.json");
   const licenceBlockers = currentLicenceBlockers();
@@ -916,6 +924,12 @@ async function main(argv: readonly string[]) {
     case "web":
       buildWeb(parseFlavorFlag(rest, new Set(["--view-tasks"])).flags.has("--view-tasks") ? "tasks" : "monolith");
       return auditOutcome(join(app, androidPaths.web));
+    case "serve": {
+      const port = Number(rest[0]);
+      if (!Number.isInteger(port) || port < 1024 || port > 65535) throw new Error(usage);
+      serveWeb(port);
+      return 0;
+    }
     case "audit":
       return auditOutcome(resolve(rest[0] ?? join(app, androidPaths.web)));
     case "host": {

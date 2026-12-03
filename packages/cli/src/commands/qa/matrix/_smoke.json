@@ -6,6 +6,7 @@
     "fixture": "none",
     "outward": false,
     "expect": {
+      "forbidOperations": ["open_view"],
       "views": [
         "Clock"
       ],

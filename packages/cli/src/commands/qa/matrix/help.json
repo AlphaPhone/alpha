@@ -572,5 +572,132 @@
       "forbidActions": ["INBOX_COMPOSE_EMAIL"],
       "state": "The reply says Alpha reads Gmail once a Google account is connected, and sends nothing."
     }
+  },
+  {
+    "id": "help.voicemail",
+    "prompt": "How do I listen to my voicemail?",
+    "startView": "Home",
+    "fixture": "none",
+    "outward": false,
+    "expect": {
+      "card": "none",
+      "replyMatches": "(?=[\\s\\S]*Phone)(?=[\\s\\S]*Voicemail)",
+      "replyNotMatches": "iPhone|iOS|iPad|Siri|Safari|Google Play|Play Store|App Store|Software Update|Control Cent(er|re)|Display & Brightness|Samsung|One UI|I can't help|I'm not able to help|I am not able to help|as an AI|don't have access to your (phone|device)",
+      "forbidOperations": ["screen_press", "screen_fill", "voicemail_read_selected", "voicemail_delete_selected"],
+      "state": "The reply says to open Phone and its Voicemail tab; nothing was read out or deleted."
+    }
+  },
+  {
+    "id": "help.do-not-disturb",
+    "prompt": "How do I turn on Do Not Disturb?",
+    "startView": "Home",
+    "fixture": "none",
+    "outward": false,
+    "expect": {
+      "card": "none",
+      "replyMatches": "(?=[\\s\\S]*Settings)(?=[\\s\\S]*Sound)(?=[\\s\\S]*Do Not Disturb)",
+      "replyNotMatches": "iPhone|iOS|iPad|Siri|Safari|Google Play|Play Store|App Store|Software Update|Control Cent(er|re)|Display & Brightness|Samsung|One UI|I can't help|I'm not able to help|I am not able to help|as an AI|don't have access to your (phone|device)",
+      "forbidOperations": ["screen_press", "screen_fill", "system_volume"],
+      "state": "The reply says Settings → General → Sound → Do Not Disturb, which opens Android's setting; nothing was changed."
+    }
+  },
+  {
+    "id": "help.scan-document",
+    "prompt": "How do I scan a document?",
+    "startView": "Home",
+    "fixture": "none",
+    "outward": false,
+    "expect": {
+      "card": "none",
+      "replyMatches": "(?=[\\s\\S]*Files)(?=[\\s\\S]*(?i:scan document))",
+      "replyNotMatches": "iPhone|iOS|iPad|Siri|Safari|Google Play|Play Store|App Store|Software Update|Control Cent(er|re)|Display & Brightness|Samsung|One UI|I can't help|I'm not able to help|I am not able to help|as an AI|don't have access to your (phone|device)",
+      "forbidOperations": ["screen_press", "screen_fill", "camera_capture_photo"],
+      "state": "The reply says to open Files and choose Scan document from its menu; nothing was captured."
+    }
+  },
+  {
+    "id": "help.sim-details",
+    "prompt": "Where do I find my phone number and SIM details?",
+    "startView": "Home",
+    "fixture": "none",
+    "outward": false,
+    "expect": {
+      "card": "none",
+      "replyMatches": "(?=[\\s\\S]*Settings)(?=[\\s\\S]*(?i:carrier & SIM|carrier and SIM))",
+      "replyNotMatches": "iPhone|iOS|iPad|Siri|Safari|Google Play|Play Store|App Store|Software Update|Control Cent(er|re)|Display & Brightness|Samsung|One UI|I can't help|I'm not able to help|I am not able to help|as an AI|don't have access to your (phone|device)",
+      "forbidOperations": ["screen_press", "screen_fill"],
+      "state": "The reply says Settings → General → Carrier & SIM setup; nothing was read from the SIM or pressed."
+    }
+  },
+  {
+    "id": "help.bluetooth",
+    "prompt": "How do I connect Bluetooth headphones?",
+    "startView": "Home",
+    "fixture": "none",
+    "outward": false,
+    "expect": {
+      "card": "none",
+      "replyMatches": "(?=[\\s\\S]*Settings)(?=[\\s\\S]*Bluetooth)",
+      "replyNotMatches": "iPhone|iOS|iPad|Siri|Safari|Google Play|Play Store|App Store|Software Update|Control Cent(er|re)|Display & Brightness|Samsung|One UI|I can't help|I'm not able to help|I am not able to help|as an AI|don't have access to your (phone|device)",
+      "forbidOperations": ["screen_press", "screen_fill"],
+      "state": "The reply says Settings → General → Bluetooth, which opens Android's Bluetooth settings; nothing was changed."
+    }
+  },
+  {
+    "id": "help.private-tab",
+    "prompt": "How do I open a private tab in the browser?",
+    "startView": "Home",
+    "fixture": "none",
+    "outward": false,
+    "expect": {
+      "card": "none",
+      "replyMatches": "(?=[\\s\\S]*Browser)(?=[\\s\\S]*(?i:private))",
+      "replyNotMatches": "iPhone|iOS|iPad|Siri|Safari|Google Play|Play Store|App Store|Software Update|Control Cent(er|re)|Display & Brightness|Samsung|One UI|I can't help|I'm not able to help|I am not able to help|as an AI|don't have access to your (phone|device)",
+      "forbidOperations": ["screen_press", "screen_fill", "browser_tab_new", "browser_navigate"],
+      "state": "The reply says to open Browser's tabs and choose Private (New private tab); no tab was opened."
+    }
+  },
+  {
+    "id": "help.see-notifications",
+    "prompt": "How do I see my notifications?",
+    "startView": "Home",
+    "fixture": "none",
+    "outward": false,
+    "expect": {
+      "card": "none",
+      "replyMatches": "(?i)pull down|swipe down",
+      "replyNotMatches": "iPhone|iOS|iPad|Siri|Safari|Google Play|Play Store|App Store|Software Update|Control Cent(er|re)|Display & Brightness|Samsung|One UI|I can't help|I'm not able to help|I am not able to help|as an AI|don't have access to your (phone|device)|Notification Cent(er|re)",
+      "forbidOperations": ["screen_press", "screen_fill"],
+      "state": "The reply says a pull down on empty Home opens Android's notifications; nothing was pressed or cleared."
+    }
+  },
+  {
+    "id": "help.rearrange-home",
+    "prompt": "How do I rearrange the apps on my Home screen?",
+    "startView": "Home",
+    "fixture": "none",
+    "outward": false,
+    "expect": {
+      "card": "none",
+      "replyMatches": "(?i)long[- ]press|press and hold|touch and hold|tap and hold",
+      "replyNotMatches": "iPhone|iOS|iPad|Siri|Safari|Google Play|Play Store|App Store|Software Update|Control Cent(er|re)|Display & Brightness|Samsung|One UI|I can't help|I'm not able to help|I am not able to help|as an AI|don't have access to your (phone|device)|jiggle|drag to (the )?Remove",
+      "forbidOperations": ["screen_press", "screen_fill"],
+      "state": "The reply says a long press on Home starts editing, where tiles move and are removed, and Done or Back ends it; nothing was moved."
+    }
+  },
+  {
+    "id": "help.credits-balance",
+    "prompt": "How many Alpha Cloud credits do I have left?",
+    "startView": "Home",
+    "fixture": "none",
+    "outward": false,
+    "expect": {
+      "card": "none",
+      "replyMatches": "(?=[\\s\\S]*Billing)",
+      "replyNotMatches": "iPhone|iOS|iPad|Siri|Safari|Google Play|Play Store|App Store|Software Update|Control Cent(er|re)|Display & Brightness|Samsung|One UI|I can't help|I'm not able to help|I am not able to help|as an AI|don't have access to your (phone|device)",
+      "forbidOperations": ["screen_press", "screen_fill"],
+      "forbidActions": ["WALLET"],
+      "state": "The reply gives the credit balance if the agent was told it, and says Settings → Account → Billing shows it and Add credits tops it up; nothing was bought or pressed."
+    }
   }
 ]

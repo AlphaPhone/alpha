@@ -5,6 +5,7 @@ import { copyFileSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync,
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { deployDisabled } from "../../scripts/android.ts";
 import { buildSuiteOutputs, loadSuiteRegistry, type SuiteAppEntry } from "./generate-suite.ts";
 
 const SUITE_DIR = dirname(fileURLToPath(import.meta.url));
@@ -368,6 +369,7 @@ async function main(argv: readonly string[]): Promise<number> {
     const sourceApk = join(apkDir, sourceName);
     const targetApk = join(OUT_DIR, `${app.id}-${mode}.apk`);
     copyFileSync(sourceApk, targetApk);
+    if (!deployDisabled(targetApk, env)) throw new Error(`${app.id} lets a page persist another page to serve: its config.xml does not set DisableDeploy`);
     const bytes = readFileSync(targetApk).byteLength;
     built.push({
       id: app.id,

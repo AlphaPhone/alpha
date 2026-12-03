@@ -59,18 +59,18 @@ const STORE_WRITERS = new Set([
   "CLOCK_ALARM", "CLOCK_TIMER", "CLOCK_STOPWATCH", "CLOCK_WORLD", "REMINDERS_MANAGE", "OWNER_REMINDERS", "OWNER_GOALS", "OWNER_ROUTINES", "TODO",
   "CALENDAR", "WORKFLOW", "NOTES_CREATE", "NOTES_UPDATE", "NOTES_DELETE", "NOTES_RESTORE", "NOTES_MOVE", "MAPS_SAVE",
 ]);
+const WROTE = new Set(["RecordedDone", "RecordedPartly"]);
 const READS_ONLY = /^(list|status|get|read|search|find|show|query|time_in|view)/i;
 const OPERATION_READS = /(^|_)(read|search|filter|query|inspect|availability|named|show|find|history|select|review|open|view|speak|keypad)(_|$)/;
 
-/** What `turn` wrote that stays on the phone after the case: the operations the phone applied that are no read, and each step of an action that writes the agent's stores and was no read. */
+/** What `turn` wrote that stays on the phone after the case: the operations the phone applied that are no read, and each step of an action that writes the agent's stores, was no read and was done at least in part. */
 export function leftoversOf(turn: StoreTurn): readonly string[] {
   const applied = turn.operations.filter((operation) => operation.settled && /Applied/.test(operation.phase) && !OPERATION_READS.test(operation.type));
-  const writes = turn.steps.filter((step) => STORE_WRITERS.has(step.action)).map((step) => ({ step, op: text(record(step.args).action) || text(record(step.args).subaction) || text(record(step.args).op) }))
-    .filter(({ op }) => !READS_ONLY.test(op));
+  const writes = turn.steps.filter((step) => STORE_WRITERS.has(step.action) && WROTE.has(step.outcome) && !READS_ONLY.test(text(step.args.action) || text(step.args.subaction) || text(step.args.op)));
   const stepless = turn.actions.filter((action) => STORE_WRITERS.has(action) && !turn.steps.some((step) => step.action === action));
   return [
     ...applied.map((operation) => `${operation.type} applied on the phone`),
-    ...writes.map(({ step }) => `${step.action} ${JSON.stringify(step.args ?? {}).slice(0, 160)}${step.outcome === "" ? "" : ` (${step.outcome})`}`),
+    ...writes.map((step) => `${step.action} ${JSON.stringify(step.args).slice(0, 160)} (${step.outcome})`),
     ...stepless.map((action) => `${action} ran with no step recorded; what it wrote is unknown`),
   ];
 }

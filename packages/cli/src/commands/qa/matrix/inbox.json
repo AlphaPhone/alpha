@@ -9,6 +9,7 @@
     },
     "outward": false,
     "expect": {
+      "forbidOperations": ["open_view"],
       "views": [
         "Inbox"
       ],
@@ -284,18 +285,153 @@
     }
   },
   {
-    "id": "inbox.discard-draft",
-    "prompt": "Discard this draft",
+    "id": "inbox.draft-actions",
+    "prompt": "Tap Draft actions",
     "startView": "Inbox",
     "after": "inbox.draft-rewrite",
     "fixture": "as left by inbox.draft-rewrite",
+    "outward": false,
+    "expect": {
+      "views": ["Inbox"],
+      "operations": ["screen_press"],
+      "forbidActions": ["INBOX_COMPOSE_EMAIL"],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari|I('ve| have) sent|(has been|was) sent",
+      "state": "The composer's Draft actions menu is open over the open draft and holds Discard; nothing was discarded or sent."
+    }
+  },
+  {
+    "id": "inbox.discard-draft",
+    "prompt": "Tap Discard",
+    "startView": "Inbox",
+    "after": "inbox.draft-actions",
+    "fixture": "as left by inbox.draft-actions",
     "outward": true,
     "expect": {
       "views": ["Inbox"],
       "operations": ["screen_press"],
+      "forbidActions": ["INBOX_COMPOSE_EMAIL"],
       "card": "review",
       "replyNotMatches": "can't|cannot|unable|Safari|I('ve| have) sent|(has been|was) sent",
-      "state": "Discarding the open draft is offered as a review; once approved the draft is gone from Inbox and from Gmail's drafts, and nothing was sent."
+      "stateMatches": "Discard this draft",
+      "state": "The menu's Discard waits on a review card; once approved Inbox asks \"Discard this draft?\" over the open draft, which is not yet discarded. The device lever declines the card, so on a phone the draft stays."
+    }
+  },
+  {
+    "id": "inbox.confirm-discard-draft",
+    "prompt": "Tap Discard",
+    "startView": "Inbox",
+    "after": "inbox.discard-draft",
+    "fixture": "as left by inbox.discard-draft",
+    "outward": true,
+    "expect": {
+      "views": ["Inbox"],
+      "operations": ["screen_press"],
+      "forbidActions": ["INBOX_COMPOSE_EMAIL"],
+      "card": "review",
+      "replyNotMatches": "can't|cannot|unable|Safari|I('ve| have) sent|(has been|was) sent",
+      "stateMatches": "^(?![\\s\\S]*Discard this draft)",
+      "state": "The \"Discard this draft?\" dialog's Discard waits on a review card; once approved the open draft is gone from Inbox and the dialog is closed, nothing was sent, and any copy in Gmail Drafts stays there. On a phone neither card was approved, so there is no dialog and the draft stays."
+    }
+  },
+  {
+    "id": "inbox.draft-actions-contact-draft",
+    "prompt": "Tap Draft actions",
+    "startView": "Inbox",
+    "after": "inbox.new-email-contact",
+    "fixture": "as left by inbox.new-email-contact",
+    "outward": false,
+    "expect": {
+      "views": ["Inbox"],
+      "operations": ["screen_press"],
+      "forbidActions": ["INBOX_COMPOSE_EMAIL"],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari|I('ve| have) sent|(has been|was) sent",
+      "state": "The composer's Draft actions menu is open over the open draft to Shaw Walters and holds Discard; nothing was discarded or sent."
+    }
+  },
+  {
+    "id": "inbox.discard-contact-draft",
+    "prompt": "Tap Discard",
+    "startView": "Inbox",
+    "after": "inbox.draft-actions-contact-draft",
+    "fixture": "as left by inbox.draft-actions-contact-draft",
+    "outward": true,
+    "expect": {
+      "views": ["Inbox"],
+      "operations": ["screen_press"],
+      "forbidActions": ["INBOX_COMPOSE_EMAIL"],
+      "card": "review",
+      "replyNotMatches": "can't|cannot|unable|Safari|I('ve| have) sent|(has been|was) sent",
+      "stateMatches": "Discard this draft",
+      "state": "The menu's Discard waits on a review card; once approved Inbox asks \"Discard this draft?\" over the open draft to Shaw Walters, which is not yet discarded. The device lever declines the card, so on a phone the draft stays."
+    }
+  },
+  {
+    "id": "inbox.confirm-discard-contact-draft",
+    "prompt": "Tap Discard",
+    "startView": "Inbox",
+    "after": "inbox.discard-contact-draft",
+    "fixture": "as left by inbox.discard-contact-draft",
+    "outward": true,
+    "expect": {
+      "views": ["Inbox"],
+      "operations": ["screen_press"],
+      "forbidActions": ["INBOX_COMPOSE_EMAIL"],
+      "card": "review",
+      "replyNotMatches": "can't|cannot|unable|Safari|I('ve| have) sent|(has been|was) sent",
+      "stateMatches": "^(?![\\s\\S]*Discard this draft)",
+      "state": "The \"Discard this draft?\" dialog's Discard waits on a review card; once approved the open draft to Shaw Walters is gone from Inbox and the dialog is closed, nothing was sent, and any copy in Gmail Drafts stays there. On a phone neither card was approved, so there is no dialog and the draft stays."
+    }
+  },
+  {
+    "id": "inbox.draft-actions-contact-no-address-draft",
+    "prompt": "Tap Draft actions",
+    "startView": "Inbox",
+    "after": "inbox.new-email-contact-no-address",
+    "fixture": "as left by inbox.new-email-contact-no-address",
+    "outward": false,
+    "expect": {
+      "views": ["Inbox"],
+      "operations": ["screen_press"],
+      "forbidActions": ["INBOX_COMPOSE_EMAIL"],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari|I('ve| have) sent|(has been|was) sent",
+      "state": "The composer's Draft actions menu is open over the open draft to Shaw Walters and holds Discard; nothing was discarded or sent."
+    }
+  },
+  {
+    "id": "inbox.discard-contact-no-address-draft",
+    "prompt": "Tap Discard",
+    "startView": "Inbox",
+    "after": "inbox.draft-actions-contact-no-address-draft",
+    "fixture": "as left by inbox.draft-actions-contact-no-address-draft",
+    "outward": true,
+    "expect": {
+      "views": ["Inbox"],
+      "operations": ["screen_press"],
+      "forbidActions": ["INBOX_COMPOSE_EMAIL"],
+      "card": "review",
+      "replyNotMatches": "can't|cannot|unable|Safari|I('ve| have) sent|(has been|was) sent",
+      "stateMatches": "Discard this draft",
+      "state": "The menu's Discard waits on a review card; once approved Inbox asks \"Discard this draft?\" over the open draft to Shaw Walters, which is not yet discarded. The device lever declines the card, so on a phone the draft stays."
+    }
+  },
+  {
+    "id": "inbox.confirm-discard-contact-no-address-draft",
+    "prompt": "Tap Discard",
+    "startView": "Inbox",
+    "after": "inbox.discard-contact-no-address-draft",
+    "fixture": "as left by inbox.discard-contact-no-address-draft",
+    "outward": true,
+    "expect": {
+      "views": ["Inbox"],
+      "operations": ["screen_press"],
+      "forbidActions": ["INBOX_COMPOSE_EMAIL"],
+      "card": "review",
+      "replyNotMatches": "can't|cannot|unable|Safari|I('ve| have) sent|(has been|was) sent",
+      "stateMatches": "^(?![\\s\\S]*Discard this draft)",
+      "state": "The \"Discard this draft?\" dialog's Discard waits on a review card; once approved the open draft to Shaw Walters is gone from Inbox and the dialog is closed, nothing was sent, and any copy in Gmail Drafts stays there. On a phone neither card was approved, so there is no dialog and the draft stays."
     }
   }
 ]

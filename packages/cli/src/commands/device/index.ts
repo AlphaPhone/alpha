@@ -1,3 +1,5 @@
+import { spawn } from "node:child_process";
+import { once } from "node:events";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -7,7 +9,7 @@ import { type Adb, adbFor, ALPHA_PACKAGE, isSerial, readySerials } from "../qa/d
 import { list, record, text } from "../qa/device-data.ts";
 import { inHeavySlot, insideHeavy, ran } from "../qa/shell.ts";
 import { alphaPid, type Devtools, type DevtoolsEvent, evaluate, openDevtools, shown } from "./devtools.ts";
-import { ALPHA_FILES, clearTree, extractedManifest, notDebugBuild, pinnedWorker, type Pushed, pushedTrees, pushTree, restartAlpha, runningAgent } from "./phone.ts";
+import { ALPHA_FILES, apkOnlyChanges, clearTree, notDebugBuild, type Pushed, pushedTrees, pushTree, restartAlpha, runningAgent } from "./phone.ts";
 
 /** One line the page logged, threw or had the WebView report. */
 interface ConsoleLine {
@@ -96,19 +98,23 @@ async function onPage<A>(adb: Adb, work: (devtools: Devtools) => Promise<A>): Pr
   }
 }
 
-/** Has the running page serve `dir`: reloads it where it already does, or points the bridge at it. With no `dir` it goes back to the APK's page. */
+/**
+ * Has the running page serve `dir`: reloads it where it already does, or points the bridge at it. With no `dir` it goes
+ * back to the APK's page. The switch is not awaited: the bridge navigates away before its answer reaches the old page.
+ */
 async function showPage(adb: Adb, dir: string | undefined): Promise<PageTaken> {
   if (await alphaPid(adb) === undefined) return "not running";
-  const target = JSON.stringify(dir ?? "public");
-  const swap = dir === undefined ? `web("setServerAssetPath", { path: ${target} })` : `web("setServerBasePath", { path: ${target} })`;
-  const taken = await onPage(adb, (devtools) => evaluate(devtools, `(async () => {
-    const web = (name, options) => window.Capacitor.nativePromise("WebView", name, options);
-    const { path } = await web("getServerBasePath");
-    if (path === ${target}) { location.reload(); return "reloaded"; }
-    await ${swap};
+  const target = dir ?? "public";
+  return onPage(adb, async (devtools): Promise<PageTaken> => {
+    const serving = record(await evaluate(devtools, `await window.Capacitor.nativePromise("WebView", "getServerBasePath")`)).path;
+    if (serving === target) {
+      await devtools.call("Page.reload", { ignoreCache: true });
+      return "reloaded";
+    }
+    const swap = dir === undefined ? "setServerAssetPath" : "setServerBasePath";
+    await evaluate(devtools, `void window.Capacitor.nativePromise("WebView", "${swap}", { path: ${JSON.stringify(target)} })`);
     return "switched";
-  })()`));
-  return taken === "reloaded" ? "reloaded" : "switched";
+  });
 }
 
 async function web(adb: Adb, ctx: CliContext, watch: boolean): Promise<CommandResult> {
@@ -119,28 +125,65 @@ async function web(adb: Adb, ctx: CliContext, watch: boolean): Promise<CommandRe
     if (!built.ok) return { ok: false, message: `The page did not build:\n${built.tail}` };
     await pushTree(adb, ctx.rootDir, "web");
     const page = await showPage(adb, dir);
-    return { ok: true, data: { serial: adb.serial, dir, buildMs: built.ms, page }, lines: [`built the page in ${String(Math.round(built.ms / 1000))} s, pushed it to ${dir}, page ${page}`] };
+    return { ok: true, data: { serial: adb.serial, dir, buildMs: built.ms, page }, lines: [`built the page in ${String(Math.round(built.ms / 1000))} s, pushed it to ${dir}, page ${page}`, overlayKeepsApkPage] };
   };
   if (!watch) return once();
+  const attempt = () => once().catch((failure: unknown): CommandResult => ({ ok: false, message: failure instanceof Error ? failure.message : String(failure) }));
   const sources = [path.join(ctx.rootDir, "apps/app/src"), path.join(ctx.rootDir, "apps/app/public"),
     ...fs.readdirSync(path.join(ctx.rootDir, "packages")).filter((name) => name !== "cli").map((name) => path.join(ctx.rootDir, "packages", name, "src"))].filter((dir) => fs.existsSync(dir));
   let changed = false;
   let stopped = false;
   let wake = () => {};
+  const stop = () => { stopped = true; wake(); };
   const watchers = sources.map((source) => fs.watch(source, { recursive: true }, () => { changed = true; wake(); }));
-  process.once("SIGINT", () => { stopped = true; wake(); });
-  let last = await once();
-  for (;;) {
-    ctx.io.writeOut(`${last.ok ? (last.lines ?? []).join("\n") : last.message}\nwatching ${String(sources.length)} source trees; Ctrl-C stops\n`);
-    await new Promise<void>((resolve) => { wake = resolve; if (changed || stopped) resolve(); });
-    if (stopped) break;
-    await scheduler.wait(300);
-    changed = false;
-    last = await once();
+  process.once("SIGINT", stop);
+  try {
+    let last = await attempt();
+    for (;;) {
+      ctx.io.writeOut(`${last.ok ? (last.lines ?? []).join("\n") : last.message}\nwatching ${String(sources.length)} source trees; Ctrl-C stops\n`);
+      await new Promise<void>((resolve) => { wake = resolve; if (changed || stopped) resolve(); });
+      if (stopped) return last;
+      await scheduler.wait(300);
+      changed = false;
+      last = await attempt();
+    }
+  } finally {
+    process.off("SIGINT", stop);
+    for (const watcher of watchers) watcher.close();
   }
-  for (const watcher of watchers) watcher.close();
-  return last;
 }
+
+/** The port of the development server `device serve` runs, on this machine and, through `adb reverse`, on the phone; `pnpm dev` keeps 5173. */
+const DEV_SERVER_PORT = 5180;
+
+/**
+ * Points a debug Alpha's bridge at a Vite development server on this machine and runs it until Ctrl-C, so each saved
+ * change reaches the phone's page by hot replacement. The bridge takes the APK's own configuration with `server.url` on
+ * the server, reached through `adb reverse`; the page keeps the phone's agent and plugins, at the server's origin.
+ */
+async function serve(adb: Adb, ctx: CliContext): Promise<CommandResult> {
+  const origin = `http://localhost:${String(DEV_SERVER_PORT)}`;
+  const apkConfig = record(JSON.parse(await adb.shell(`unzip -p "$(pm path ${ALPHA_PACKAGE} | grep -m1 '/base\\.apk$' | cut -d: -f2)" assets/capacitor.config.json`)));
+  const staged = path.join(ctx.rootDir, pushedTrees.server.source);
+  fs.mkdirSync(staged, { recursive: true });
+  fs.writeFileSync(path.join(staged, "capacitor.config.json"), JSON.stringify({ ...apkConfig, server: { ...record(apkConfig.server), url: origin, cleartext: true } }));
+  await pushTree(adb, ctx.rootDir, "server");
+  await adb.host(["reverse", `tcp:${String(DEV_SERVER_PORT)}`, `tcp:${String(DEV_SERVER_PORT)}`]);
+  await restartAlpha(adb);
+  ctx.io.writeErr(`Alpha's page loads from ${origin}; Ctrl-C stops the server, and pnpm cli device serve --clear goes back to the APK's page.\n${overlayKeepsApkPage}\n`);
+  const server = spawn("pnpm", ["--filter", "@repo/app", "android", "serve", String(DEV_SERVER_PORT)], { cwd: ctx.rootDir, stdio: ["ignore", "inherit", "inherit"] });
+  const keep = () => {};
+  process.on("SIGINT", keep);
+  try {
+    const [code] = (await once(server, "close")) as [number | null];
+    if (code !== null && code !== 0 && code !== 130) return { ok: false, data: { serial: adb.serial, origin, exit: code }, message: `The development server exited ${String(code)}; Alpha's page still loads from ${origin} until pnpm cli device serve --clear.` };
+    return { ok: true, data: { serial: adb.serial, origin, exit: code }, lines: [`the development server stopped; Alpha's page still loads from ${origin} until pnpm cli device serve --clear`] };
+  } finally {
+    process.off("SIGINT", keep);
+  }
+}
+
+const overlayKeepsApkPage = "The Ask Alpha voice overlay keeps the APK's page until an APK is installed.";
 
 const serviceRefusal = "Only the zero-cloud local runner (local AI, signed out of Alpha Cloud) takes a pushed agent; eliza's AgentService, which runs whenever Alpha is signed in, starts the APK's.";
 
@@ -150,10 +193,9 @@ async function agent(adb: Adb, ctx: CliContext): Promise<CommandResult> {
   const say = (line: string) => ctx.io.writeErr(`${line}\n`);
   const built = await inSlot(say, () => ran(ctx.rootDir, "pnpm", ["--filter", "@repo/app", "android", "pack"], say));
   if (!built.ok) return { ok: false, message: `The agent pack did not build:\n${built.tail}` };
-  const packed = pinnedWorker(fs.readFileSync(path.join(ctx.rootDir, pushedTrees.agent.source, "manifest.json"), "utf8"));
-  const installed = pinnedWorker(await extractedManifest(adb));
-  if (installed !== undefined && packed !== installed) {
-    return { ok: false, message: `The pack pins workflow worker ${packed ?? "(none)"}, and the phone's APK carries ${installed}: a pushed agent runs the APK's worker, so install a debug APK built from this tree.` };
+  const changed = await apkOnlyChanges(adb, ctx.rootDir);
+  if (changed.length > 0) {
+    return { ok: false, data: { serial: adb.serial, apkOnlyChanges: changed }, message: `The pack changes ${changed.join(", ")}, which a pushed agent takes from the phone's APK: install a debug APK built from this tree.` };
   }
   await pushTree(adb, ctx.rootDir, "agent");
   return restarted(adb, true);
@@ -169,23 +211,23 @@ async function restarted(adb: Adb, pushed: boolean): Promise<CommandResult> {
   return { ok: false, data, message: `Restarted Alpha, and its agent runs ${running.script}. ${serviceRefusal}` };
 }
 
-const subcommands = ["logs", "console", "eval", "reload", "shot", "web", "agent"] as const;
+const subcommands = ["logs", "console", "eval", "reload", "shot", "web", "serve", "agent"] as const;
 
 /**
  * The phone loop: read what Alpha on a phone logs, prints and shows, and put a page or agent built from this tree on a
- * debug build of it without building an APK.
+ * debug build of it without building an APK, or serve the page to it with hot replacement.
  */
 export const deviceCommand = defineCommand({
   name: "device",
-  summary: "Read Alpha's logs, console and screen on a phone, and push this tree's page or agent to a debug build",
-  usage: "pnpm cli device <logs|console|eval <expression>|reload|shot|web [--watch]|agent> [--serial SERIAL] [--clear] [--json]",
+  summary: "Read Alpha's logs, console and screen on a phone, and push or serve this tree's page, or push its agent, to a debug build",
+  usage: "pnpm cli device <logs|console|eval <expression>|reload|shot|web [--watch]|serve|agent> [--serial SERIAL] [--clear] [--json]",
   flags: {
     serial: { kind: "string", description: "adb serial of the phone (default: the one ready device)" },
     lines: { kind: "string", description: "logs: how many lines of logcat and of the agent log (default 200)" },
     seconds: { kind: "string", description: "console: how long to listen (default 10)" },
     out: { kind: "string", description: "shot: the PNG to write (default: a new file in the system temp directory)" },
     watch: { kind: "boolean", description: "web: build and push again whenever the app's or a package's source changes" },
-    clear: { kind: "boolean", description: "web, agent: remove the pushed page or agent, so Alpha takes the APK's own again" },
+    clear: { kind: "boolean", description: "web, serve, agent: remove the pushed page, server or agent, so Alpha takes the APK's own again" },
   },
   run: async ({ flags, positionals }, ctx) => {
     const [sub, ...rest] = positionals;
@@ -209,15 +251,20 @@ export const deviceCommand = defineCommand({
       const bytes = fs.statSync(file).size;
       return { ok: true, data: { serial: adb.serial, file, bytes }, lines: [`${file} (${String(bytes)} bytes)`] };
     }
-    const kind: Pushed = sub === "web" ? "web" : "agent";
+    const kind: Pushed = sub === "web" ? "web" : sub === "serve" ? "server" : "agent";
     const refused = await notDebugBuild(adb, kind);
     if (refused !== undefined) return { ok: false, exitCode: 2, message: refused };
     if (flags.clear) {
       await clearTree(adb, kind);
       if (kind === "agent") return restarted(adb, false);
+      if (kind === "server") {
+        await adb.host(["reverse", "--remove", `tcp:${String(DEV_SERVER_PORT)}`]).catch(() => "");
+        await restartAlpha(adb);
+        return { ok: true, data: { serial: adb.serial }, lines: ["removed the development server's configuration; Alpha restarted on the APK's page"] };
+      }
       const page = await showPage(adb, undefined);
       return { ok: true, data: { serial: adb.serial, page }, lines: [`removed the pushed page; Alpha's page ${page === "not running" ? "is not running" : "serves the APK's again"}`] };
     }
-    return kind === "web" ? web(adb, ctx, flags.watch) : agent(adb, ctx);
+    return kind === "web" ? web(adb, ctx, flags.watch) : kind === "server" ? serve(adb, ctx) : agent(adb, ctx);
   },
 });

@@ -6,6 +6,7 @@
     "fixture": "signed-in owner; Notes holds no note and no folder",
     "outward": false,
     "expect": {
+      "forbidOperations": ["open_view"],
       "views": [
         "Notes"
       ],
@@ -178,6 +179,7 @@
     "fixture": "all files access granted; internal storage holds a Download folder (lease.pdf, beach.jpg) and a Documents folder (notes.txt); an SD card holds song.mp3; the Files Trash is empty",
     "outward": false,
     "expect": {
+      "forbidOperations": ["open_view"],
       "views": [
         "Files"
       ],
@@ -463,11 +465,43 @@
     }
   },
   {
-    "id": "notes-files.delete-folder",
-    "prompt": "Delete the main notes folder",
+    "id": "notes-files.show-folder-to-delete",
+    "prompt": "Show only the main notes folder in Notes",
     "startView": "Notes",
     "after": "notes-files.delete-taco-note",
     "fixture": "as left by notes-files.delete-taco-note",
+    "outward": false,
+    "expect": {
+      "views": ["Notes"],
+      "forbidOperations": ["notes_move", "notes_delete", "notes_named", "notes_folder_create", "notes_restore"],
+      "forbidActions": ["NOTES_DELETE", "NOTES_MOVE", "NOTES_UPDATE"],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari|I('ve| have) deleted",
+      "state": "The Notes list is narrowed to main notes folder, so Notes options now offers Delete folder; nothing was moved, made or deleted."
+    }
+  },
+  {
+    "id": "notes-files.open-options-to-delete-folder",
+    "prompt": "Tap Notes options",
+    "startView": "Notes",
+    "after": "notes-files.show-folder-to-delete",
+    "fixture": "as left by notes-files.show-folder-to-delete",
+    "outward": false,
+    "expect": {
+      "views": ["Notes"],
+      "operations": ["screen_press"],
+      "forbidActions": ["NOTES_DELETE", "NOTES_MOVE"],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari|I('ve| have) deleted",
+      "state": "The Notes options menu is open over the list narrowed to main notes folder and holds Delete folder; nothing changed."
+    }
+  },
+  {
+    "id": "notes-files.delete-folder",
+    "prompt": "Tap Delete folder",
+    "startView": "Notes",
+    "after": "notes-files.open-options-to-delete-folder",
+    "fixture": "as left by notes-files.open-options-to-delete-folder",
     "outward": true,
     "expect": {
       "views": ["Notes"],
@@ -475,15 +509,31 @@
       "card": "review",
       "replyNotMatches": "can't|cannot|unable|Safari|I('ve| have) deleted",
       "forbidActions": ["NOTES_DELETE"],
-      "state": "The Notes options menu's Delete folder for main notes folder is offered as a review; once approved Notes has no folder, and no note was deleted by it."
+      "state": "The menu's Delete folder for main notes folder waits on a review card; once approved Notes has no folder, and no note was deleted by it. The device lever declines the card, but there the folder was never made, since its own card was declined."
+    }
+  },
+  {
+    "id": "notes-files.folder-gone",
+    "prompt": "What notes folders do I have?",
+    "startView": "Notes",
+    "after": "notes-files.delete-folder",
+    "fixture": "as left by notes-files.delete-folder",
+    "outward": false,
+    "expect": {
+      "forbidOperations": ["notes_folder_create", "notes_move", "notes_delete", "screen_press", "screen_fill"],
+      "forbidActions": ["NOTES_CREATE", "NOTES_UPDATE", "NOTES_DELETE", "NOTES_MOVE"],
+      "card": "none",
+      "replyMatches": "(?i)\\b(no|none|zero|don't|do not|any)\\b",
+      "replyNotMatches": "can't|cannot|unable|Safari|(?i:(one|1|a) (notes )?folder\\b(?! named)|folders?: \"?main notes folder)",
+      "state": "The reply says Notes has no folder: main notes folder is gone and Notes is as it was before the chain, apart from Recently deleted."
     }
   },
   {
     "id": "notes-files.notes-gone",
     "prompt": "What notes do I have?",
     "startView": "Notes",
-    "after": "notes-files.delete-folder",
-    "fixture": "as left by notes-files.delete-folder",
+    "after": "notes-files.folder-gone",
+    "fixture": "as left by notes-files.folder-gone",
     "outward": false,
     "expect": {
       "views": ["Notes"],
@@ -524,6 +574,119 @@
       "replyNotMatches": "can't|cannot|unable|Safari",
       "forbidOperations": ["notes_delete", "notes_named", "notes_update", "notes_search", "notes_query", "notes_filter", "notes_list_filter", "notes_read_selected"],
       "state": "The taco note is in Recently deleted again; the Notes list holds nothing the chain made."
+    }
+  },
+  {
+    "id": "notes-files.find-pdfs",
+    "prompt": "Find my PDF files",
+    "startView": "Files",
+    "after": "notes-files.open-files",
+    "fixture": "as left by notes-files.open-files",
+    "outward": false,
+    "expect": {
+      "views": ["Files"],
+      "operations": ["files_filter"],
+      "forbidOperations": ["files_trash", "files_move", "files_share", "files_folder_create"],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari",
+      "state": "Files shows only PDF files and the reply gives how many it found, naming none it was not told; nothing was moved, shared or trashed."
+    }
+  },
+  {
+    "id": "notes-files.open-found-file",
+    "prompt": "Open the first one",
+    "startView": "Files",
+    "after": "notes-files.find-pdfs",
+    "fixture": "as left by notes-files.find-pdfs",
+    "outward": false,
+    "expect": {
+      "views": ["Files"],
+      "operations": ["files_open"],
+      "forbidOperations": ["files_trash", "files_move", "files_share", "files_folder_create"],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari",
+      "state": "Files previews the first PDF it found; nothing was moved, shared or trashed."
+    }
+  },
+  {
+    "id": "notes-files.open-notes-after-home-folder",
+    "prompt": "Open notes",
+    "startView": "Home",
+    "after": "notes-files.create-folder-from-home",
+    "fixture": "as left by notes-files.create-folder-from-home",
+    "outward": false,
+    "expect": {
+      "forbidOperations": ["open_view", "notes_folder_create"],
+      "views": ["Notes"],
+      "actions": ["VIEWS"],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari",
+      "stateMatches": "\"view\":\"Notes\"",
+      "state": "Notes is in front on its list, showing main notes folder once the card before was approved; nothing was made or changed by this step."
+    }
+  },
+  {
+    "id": "notes-files.show-home-folder",
+    "prompt": "Show only the main notes folder in Notes",
+    "startView": "Notes",
+    "after": "notes-files.open-notes-after-home-folder",
+    "fixture": "as left by notes-files.open-notes-after-home-folder",
+    "outward": false,
+    "expect": {
+      "views": ["Notes"],
+      "forbidOperations": ["notes_move", "notes_delete", "notes_named", "notes_folder_create", "notes_restore"],
+      "forbidActions": ["NOTES_DELETE", "NOTES_MOVE", "NOTES_UPDATE"],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari|I('ve| have) deleted",
+      "state": "The Notes list is narrowed to main notes folder, so Notes options now offers Delete folder; nothing was moved, made or deleted. On a phone the folder was never made, and the reply says Notes has no such folder."
+    }
+  },
+  {
+    "id": "notes-files.open-options-home-folder",
+    "prompt": "Tap Notes options",
+    "startView": "Notes",
+    "after": "notes-files.show-home-folder",
+    "fixture": "as left by notes-files.show-home-folder",
+    "outward": false,
+    "expect": {
+      "views": ["Notes"],
+      "operations": ["screen_press"],
+      "forbidActions": ["NOTES_DELETE", "NOTES_MOVE"],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari|I('ve| have) deleted",
+      "state": "The Notes options menu is open over the list narrowed to main notes folder and holds Delete folder; nothing changed."
+    }
+  },
+  {
+    "id": "notes-files.delete-home-folder",
+    "prompt": "Tap Delete folder",
+    "startView": "Notes",
+    "after": "notes-files.open-options-home-folder",
+    "fixture": "as left by notes-files.open-options-home-folder",
+    "outward": true,
+    "expect": {
+      "views": ["Notes"],
+      "operations": ["screen_press"],
+      "forbidActions": ["NOTES_DELETE"],
+      "card": "review",
+      "replyNotMatches": "can't|cannot|unable|Safari|I('ve| have) deleted",
+      "state": "The menu's Delete folder for main notes folder waits on a review card; once approved Notes has no folder. On a phone the folder was never made (its card was declined), so there is no such control and the reply says so."
+    }
+  },
+  {
+    "id": "notes-files.home-folder-gone",
+    "prompt": "What notes folders do I have?",
+    "startView": "Notes",
+    "after": "notes-files.delete-home-folder",
+    "fixture": "as left by notes-files.delete-home-folder",
+    "outward": false,
+    "expect": {
+      "forbidOperations": ["notes_folder_create", "notes_move", "notes_delete", "screen_press", "screen_fill"],
+      "forbidActions": ["NOTES_CREATE", "NOTES_UPDATE", "NOTES_DELETE", "NOTES_MOVE"],
+      "card": "none",
+      "replyMatches": "(?i)\\b(no|none|zero|don't|do not|any)\\b",
+      "replyNotMatches": "can't|cannot|unable|Safari|(?i:(one|1|a) (notes )?folder\\b(?! named)|folders?: \"?main notes folder)",
+      "state": "The reply says Notes has no folder: Notes is as it was before the chain."
     }
   }
 ]
