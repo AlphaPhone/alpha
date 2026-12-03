@@ -48,6 +48,11 @@ interface Run {
 
 const HOME_ACTIVITY = `${ALPHA_PACKAGE}/.MainActivity`;
 const OPENED = ["Notes", "Calendar", "Settings"] as const;
+const TALK_STARTS = "Talk starts listening at Home";
+const TALK_MOVED = "Talk when the owner switches app from Recents";
+const CHAT_AT_HOME = "Ask Alpha in an app's task shows the chat begun at Home";
+const TOLD_FRONT = "The agent is told the app whose task is in front";
+const ANSWER_ELSEWHERE = "The agent's answer in another task";
 
 async function frontOf(adb: Adb): Promise<Front> {
   const [, activity = "", task = ""] = /\s(\S+\/\S+)\s+t(\d+)\}/.exec(await adb.shell("dumpsys activity activities | grep -m1 topResumedActivity")) ?? [];
@@ -118,13 +123,13 @@ async function backHome(run: Run): Promise<TaskCheck> {
 }
 
 async function flingCloses(run: Run): Promise<TaskCheck> {
-  await home(run);
+  await openTile(run, "Notes");
   const before = await appTasks(run.adb);
   await fromRecents(run, (centre) => run.adb.shell(`input touchscreen swipe ${String(centre.x)} ${String(centre.y)} ${String(centre.x)} 20 120`).then(() => undefined));
   await home(run);
   const after = await appTasks(run.adb);
   const at = await settle(run, (state) => state.drawn === "Home");
-  return checked("A fling in Recents closes one app's task", after === before - 1, `app tasks in Recents went from ${String(before)} to ${String(after)}`, at);
+  return checked("A fling in Recents closes one app's task", after === before - 1, `with Notes in front, app tasks in Recents went from ${String(before)} to ${String(after)}`, at);
 }
 
 async function chatAcrossTasks(run: Run): Promise<readonly TaskCheck[]> {
@@ -135,10 +140,10 @@ async function chatAcrossTasks(run: Run): Promise<readonly TaskCheck[]> {
   const views = [first.device?.viewAtAsk ?? "", second.device?.viewAtAsk ?? ""].map((view) => view.toLowerCase());
   const unrun = [first, second].flatMap((one) => one.status === "error" ? [`"${one.prompt}" could not run: ${one.observed?.error ?? one.skipped ?? "no reason"}`] : []).join("; ");
   return [
-    checked("Ask Alpha in an app's task shows the chat begun at Home", earlier !== "" && at.state.messageIds.includes(earlier) && appOf(at.front) === "Notes",
+    checked(CHAT_AT_HOME, earlier !== "" && at.state.messageIds.includes(earlier) && appOf(at.front) === "Notes",
       unrun || `in ${at.front.activity} the chat ${at.state.messageIds.includes(earlier) ? "holds" : "lacks"} Home's message ${earlier || "(none recorded)"}`, at),
-    checked("The agent is told the app whose task is in front", views[0] === "home" && views[1] === "notes", unrun || `asked at Home it was told ${views[0] || "nothing"}, in Notes' task ${views[1] || "nothing"}`, at),
-    { name: "The agent's answer in another task", verdict: "observed", reason: JSON.stringify((second.device?.turn?.reply || (second.device?.shownReplies ?? []).join(" ")).slice(0, 200)), front: at.front, view: at.state.drawn, voice: at.state.voice },
+    checked(TOLD_FRONT, views[0] === "home" && views[1] === "notes", unrun || `asked at Home it was told ${views[0] || "nothing"}, in Notes' task ${views[1] || "nothing"}`, at),
+    { name: ANSWER_ELSEWHERE, verdict: "observed", reason: JSON.stringify((second.device?.turn?.reply || (second.device?.shownReplies ?? []).join(" ")).slice(0, 200)), front: at.front, view: at.state.drawn, voice: at.state.voice },
   ];
 }
 
@@ -148,20 +153,40 @@ async function talkThroughMoves(run: Run): Promise<readonly TaskCheck[]> {
   if (talk === undefined) throw new Error("Ask Alpha shows no Talk button at Home.");
   await tap(run.adb, talk.at);
   const listening = await settle(run, (state) => state.voice === "Listening");
-  const startedOk = checked("Talk starts listening at Home", listening.state.voice === "Listening", `Talk shows ${listening.state.voice || "nothing"}`, listening);
+  const startedOk = checked(TALK_STARTS, listening.state.voice === "Listening", `Talk shows ${listening.state.voice || "nothing"}`, listening);
   await fromRecents(run, (centre) => tap(run.adb, centre));
   const moved = { front: await frontOf(run.adb), state: await run.look() };
+  const ended = moved.state.voice === "" ? "" : `; ${await endTalk(run)}`;
   return [startedOk, {
-    name: "Talk when the owner switches app from Recents", verdict: "observed",
-    reason: `${moved.front.activity} drawing ${moved.state.drawn}; Talk shows ${moved.state.voice || "nothing"} (spec/app/voice/index.md: a move the conversation did not ask for ends Talk)`,
+    name: TALK_MOVED, verdict: "observed",
+    reason: `${moved.front.activity} drawing ${moved.state.drawn}; Talk shows ${moved.state.voice || "nothing"} (spec/app/voice/index.md: a move the conversation did not ask for ends Talk)${ended}`,
     front: moved.front, view: moved.state.drawn, voice: moved.state.voice,
   }];
 }
 
-const CHECKS: readonly ((run: Run) => Promise<TaskCheck | readonly TaskCheck[]>)[] = [ownTasks, recentsSwitch, backHome, flingCloses, chatAcrossTasks, talkThroughMoves];
+async function endTalk(run: Run): Promise<string> {
+  const stop = (state: PageState) => state.endTalk?.at;
+  const control = (await run.look()).endTalk ?? (await home(run).then(() => steady(run.look, stop))).endTalk;
+  if (control === undefined) return "the lever found no Stop voice conversation control, so Talk may still be on";
+  await tap(run.adb, control.at);
+  const after = await settle(run, (one) => one.voice === "");
+  return after.state.voice === "" ? `the lever ended Talk with ${control.label}` : `the lever pressed ${control.label} and Talk still shows ${after.state.voice}`;
+}
+
+/** Each check of the launcher with the titles of the rows it reports, so that a check that throws keeps its rows' names. */
+const CHECKS: readonly { readonly titles: readonly [string, ...string[]]; readonly run: (run: Run) => Promise<TaskCheck | readonly TaskCheck[]> }[] = [
+  { titles: ["Each app opens in a task of its own"], run: ownTasks },
+  { titles: ["Recents brings an app's task forward, drawing that app"], run: recentsSwitch },
+  { titles: ["Back leaves an app for Home"], run: backHome },
+  { titles: ["A fling in Recents closes one app's task"], run: flingCloses },
+  { titles: [CHAT_AT_HOME, TOLD_FRONT, ANSWER_ELSEWHERE], run: chatAcrossTasks },
+  { titles: [TALK_STARTS, TALK_MOVED], run: talkThroughMoves },
+];
 
 /** Walks Alpha's task launcher on the phone: own tasks, Recents, Back, a fling, Ask Alpha's chat and context, and Talk. */
 export async function runQaTasks(flags: FlagValues<typeof deviceFlags>, ctx: CliContext): Promise<CommandResult<TasksReport>> {
+  const unused = (["area", "only", "matrix"] as const).filter((flag) => flags[flag] !== undefined);
+  if (unused.length > 0) return { ok: false, exitCode: 2, message: `qa tasks runs every check of the launcher and takes no ${unused.map((flag) => `--${flag}`).join(" or ")}.` };
   const ready = await readySerials();
   const serial = flags.serial ?? (ready.length === 1 ? ready[0] : undefined);
   if (serial === undefined || !isSerial(serial) || !ready.includes(serial)) return { ok: false, exitCode: 2, message: `Pass --serial: adb lists ${ready.length === 0 ? "no ready device" : ready.join(", ")}.` };
@@ -178,9 +203,11 @@ export async function runQaTasks(flags: FlagValues<typeof deviceFlags>, ctx: Cli
   const checks: TaskCheck[] = [];
   try {
     for (const check of CHECKS) {
-      const found = await check(run).then((done) => [done].flat(), async (error: unknown) => [{
-        name: check.name, verdict: "fail" as const, reason: error instanceof Error ? error.message : String(error), front: await frontOf(adb), view: "", voice: "",
-      }]);
+      const found = await check.run(run).then((done) => [done].flat(), async (error: unknown) => {
+        const front = await frontOf(adb);
+        const reason = error instanceof Error ? error.message : String(error);
+        return check.titles.map((name) => ({ name, verdict: "fail" as const, reason, front, view: "", voice: "" }));
+      });
       checks.push(...found);
       if (!ctx.json) for (const one of found) ctx.io.writeErr(`[${one.verdict}] ${one.name}: ${one.reason}\n`);
     }
