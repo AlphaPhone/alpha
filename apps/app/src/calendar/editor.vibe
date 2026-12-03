@@ -13,7 +13,7 @@ import { loadedReads } from "./deletions.vibe"
 import { editForm } from "../../gen/app__calendar__sharing.effect.vibe"
 import { allows } from "../../gen/kit__permission.effect.vibe"
 import { type Readback, type WriteKind, agentCalendarAccepts, answerReadback, defaultStart, deviceRoute, newEventTarget, readbackSeen } from "../../gen/app__calendar__writing.effect.vibe"
-import { Agent, draftOpened } from "../platform/index.vibe"
+import { Agent } from "../platform/index.vibe"
 import { Device } from "../platform/index.vibe"
 import { ask, attemptedWith } from "../platform/index.vibe"
 import type { AndroidCalendarEditorFields } from "@elizaos/os-bridges"
@@ -269,11 +269,11 @@ effect function openDraft(fields: Fields, current: () => Promise<boolean>): bool
 // spec/app/calendar/editor.md, "A note or a scan opens a new event already filled in, as edits to review, only when no other draft is kept"
 /** The agent's new event: Calendar's new-event form opens holding what the owner gave, and the owner saves it there. */
 export effect function draftEvent(operation: NewEvent, current: () => Promise<boolean>) {
-  const opened = try openDraft(draftFields(operation, try (try Time).latest()), current)
-  if (!opened && !Editor.canFromNote(try (try Editor.Machine).get()) && (tryPromise(current) catch () => false)) {
-    try say("Save or discard the event open in Calendar first", true)
-  }
-  return draftOpened(operation, "calendar-draft", opened)
+  const held = !Editor.canFromNote(try (try Editor.Machine).get()) && (tryPromise(current) catch () => false) && (try (try Device).showing())
+  const opened = !held && (try openDraft(draftFields(operation, try (try Time).latest()), current))
+  const result = readResult(operation, { kind: "calendar-draft", status: opened ? "opened" : held ? "draft-open" : "unavailable" })
+  if (result === undefined) return undefined
+  return opened || held ? { kind: "applied", result } : { kind: "refused", code: NOT_DISPATCHED, result }
 }
 
 const readsSettleWithin = "10 seconds"
