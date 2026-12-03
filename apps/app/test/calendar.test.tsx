@@ -2496,9 +2496,11 @@ describe("the agent on a phone", () => {
     const slot = `alpha.calendar.form.${owner}`;
     const unreadable = "{";
     localStorage.setItem(slot, unreadable);
-    const restarted = await onGrantedPhone();
-    await until(restarted.alpha, restarted.runtime, Editor, (state) => state.unreadable && state.form === "NoForm");
-    expect(await executeMedia(restarted.alpha, { type: "calendar_create_local", fields }, call("create-unavailable"), approved)).toEqual({
+    const { alpha: restarted } = await open(world, only("view:Calendar"));
+    const after = calendar.runtime(restarted);
+    await until(restarted, after, View, (state) => state.front);
+    await until(restarted, after, Editor, (state) => state.owner === owner && state.unreadable && state.form === "NoForm");
+    expect(await executeMedia(restarted, { type: "calendar_create_local", fields }, call("create-unavailable"), approved)).toEqual({
       kind: "refused", code: NOT_DISPATCHED, result: { kind: "calendar-draft", status: "unavailable" },
     });
     expect([localStorage.getItem(slot), button("Save event")]).toEqual([unreadable, undefined]);

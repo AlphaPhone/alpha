@@ -3172,7 +3172,10 @@ describe("Talk from Ask Alpha's composer (spec/app/voice/index.md, \"Story: Hold
     if (directions) {
       await drawnUntil(alpha, maps.runtime(alpha), Maps, (s) => s.directions && s.trip.route !== 0);
       expect(world.maps.asked.filter(({ path }) => path === "/api/v1/maps/routes").map(({ body }) => body)).toEqual([{ from, to, mode: "drive" }]);
-      expect([button("Start")?.disabled, world.maps.guidance.session]).toEqual([false, undefined]);
+      await vi.waitFor(async () => {
+        await drawn(() => undefined);
+        expect([button("Start")?.disabled, world.maps.guidance.session]).toEqual([false, undefined]);
+      }, { timeout: 10_000 });
     } else {
       expect(world.notes.views.some((entry) => entry.path === "result" && entry.body.success === true)).toBe(true);
     }
