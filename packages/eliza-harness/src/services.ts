@@ -10,6 +10,7 @@ import { pipeline } from "node:stream";
 import { Effect, Schema } from "effect";
 import { prepared } from "./checkout.ts";
 import { builtPack } from "./pack.ts";
+import { gmailFake, type GmailFake, type MailSeed } from "./providers/gmail.ts";
 import { googleMapsFake, type MapsSeed } from "./providers/google-maps.ts";
 
 /** What the model answers next: the pieces of a reply, or one piece and then nothing until the caller gives up. */
@@ -25,6 +26,8 @@ export interface DeviceKey {
   readonly organizationId: string;
   /** The code the cloud mailed this owner, which signed them in. */
   readonly mailed: string;
+  /** The refresh of the device lease for mail that came with the key, as the phone's native sign-in keeps it. */
+  readonly lease?: string;
 }
 
 /**
@@ -377,7 +380,7 @@ function catalogued(route: string, authorization: string | undefined): [number, 
  * that model instead. An agent is told apart by its character's system prompt, which begins the system message eliza
  * sends, so journeys share one cloud.
  */
-async function startProvider(key: string, real: RealModel | undefined, maps: ReturnType<typeof googleMapsFake> | undefined) {
+async function startProvider(key: string, real: RealModel | undefined, maps: ReturnType<typeof googleMapsFake> | undefined, google: GmailFake | undefined) {
   const replies = new Map<string, { readonly prompt?: string; readonly reply: Reply }[]>();
   const asked = new Map<string, Message[][]>();
   const listed = <A>(lists: Map<string, A[]>, system: string): A[] => {
@@ -448,6 +451,13 @@ async function startProvider(key: string, real: RealModel | undefined, maps: Ret
       let text = "";
       for await (const part of incoming.setEncoding("utf8")) text += part as string;
       const answer = maps(incoming.method ?? "GET", new URL(url.pathname.slice("/maps".length) + url.search, url), incoming.headers, text);
+      if (answer === undefined) return json(outgoing, 404, { error: { code: 404, status: "NOT_FOUND" } });
+      return void outgoing.writeHead(answer.status, { "content-type": answer.type }).end(answer.body);
+    }
+    if (google !== undefined && url.pathname.startsWith("/google/")) {
+      let text = "";
+      for await (const part of incoming.setEncoding("utf8")) text += part as string;
+      const answer = google.answer(incoming.method ?? "GET", new URL(url.pathname.slice("/google".length) + url.search, url), incoming.headers, text);
       if (answer === undefined) return json(outgoing, 404, { error: { code: 404, status: "NOT_FOUND" } });
       return void outgoing.writeHead(answer.status, { "content-type": answer.type }).end(answer.body);
     }
@@ -539,6 +549,19 @@ const challenged = () => {
  * Sign `email` in by the code the cloud mails, and pair a device, as the phone's native code does: the code from the
  * staging mailbox, then a device grant redeemed and acknowledged. The whole of sign-in, with no one to type the code.
  */
+/** The Gmail access a QA owner gives Alpha at Google's sheet: reading, drafts, sending and managing mail. */
+const gmailCapabilities = ["google.gmail.triage", "google.gmail.drafts", "google.gmail.send", "google.gmail.manage"];
+
+/** The owner of `key` connecting Gmail as the phone's browser flow does: the cloud's Google sheet, the owner's consent there, and Google's return to the cloud's callback. */
+async function connectGmail(local: string, key: DeviceKey, gmail: GmailFake) {
+  const { authUrl } = await said<{ authUrl: string }>(`${local}/api/v1/eliza/google/connect/initiate`, { body: { capabilities: gmailCapabilities }, headers: { authorization: `Bearer ${key.token}` } });
+  const callback = new URL("/api/v1/oauth/google/callback", local);
+  callback.searchParams.set("state", new URL(authUrl).searchParams.get("state") ?? "");
+  callback.searchParams.set("code", gmail.consent(authUrl));
+  const landed = await exchange(callback.href);
+  if (landed.status !== 200) throw new Error(`Gmail did not connect: the callback answered ${landed.status} ${landed.text.slice(0, 200)}`);
+}
+
 async function signIn(local: string, email: string, signInReturn: string): Promise<DeviceKey> {
   const call = <A>(route: string, body?: unknown, credential?: string) => said<A>(`${local}${route}`, { body, headers: credential === undefined ? {} : { authorization: `Bearer ${credential}` } });
   const first = challenged();
@@ -550,9 +573,9 @@ async function signIn(local: string, email: string, signInReturn: string): Promi
   const state = base64url(randomBytes(32));
   const connected = await call<{ code: string }>("/api/v1/app-auth/connect", { ...binding, flow: "mobile_pkce", state, codeChallenge: second.challenge, codeChallengeMethod: "S256" }, signed.accessToken);
   const redeemed = { ...binding, code: connected.code, state, codeVerifier: second.verifier };
-  const minted = await call<{ credentialId: string; secret: string }>("/api/v1/app-auth/mobile/token", { ...redeemed, grantType: "authorization_code" });
+  const minted = await call<{ credentialId: string; secret: string; lease?: { refresh: string } }>("/api/v1/app-auth/mobile/token", { ...redeemed, grantType: "authorization_code" });
   await call("/api/v1/app-auth/mobile/ack", { ...redeemed, credentialId: minted.credentialId, secret: minted.secret });
-  return { token: minted.secret, accountId: signed.user.id, organizationId: signed.organizationId, mailed };
+  return { token: minted.secret, accountId: signed.user.id, organizationId: signed.organizationId, mailed, ...(minted.lease === undefined ? {} : { lease: minted.lease.refresh }) };
 }
 
 /**
@@ -560,19 +583,28 @@ async function signIn(local: string, email: string, signInReturn: string): Promi
  * command needs the database to itself, so every owner of a run is made before the cloud serves that run: the cloud
  * serves once to sign them in, stops, is funded, and serves again at the same address.
  */
-export async function startCloud(state: string, emails: readonly string[], credits: number, real?: RealModel, speech?: RealSpeech, maps?: MapsSeed): Promise<Cloud> {
+export async function startCloud(state: string, emails: readonly string[], credits: number, real?: RealModel, speech?: RealSpeech, maps?: MapsSeed,
+  mail?: { readonly owner: string; readonly seed: MailSeed },
+): Promise<Cloud> {
   const home = owned(path.join(state, "cloud"));
   const fixture = (name: string) => fs.readFileSync(path.join(prepared().cloud, "test/fixtures", name), "utf8");
   const file = (name: string, text: string) => { fs.writeFileSync(path.join(home, name), text, { mode: 0o600 }); return path.join(home, name); };
   const model = real?.model ?? scriptedModel;
   const providerKey = base64url(randomBytes(24));
   const mapsKey = base64url(randomBytes(24));
-  const provider = await startProvider(providerKey, real, maps === undefined ? undefined : googleMapsFake(maps, mapsKey));
+  const googleSecret = base64url(randomBytes(24));
+  const gmail = mail === undefined ? undefined : gmailFake(mail.seed, mail.owner, googleSecret);
+  const provider = await startProvider(providerKey, real, maps === undefined ? undefined : googleMapsFake(maps, mapsKey), gmail);
   const profile = JSON.parse(fixture("profile.json")) as { environments: { staging: { web: string } & Record<string, unknown> } };
   const { web } = profile.environments.staging;
   profile.environments.staging = {
     ...profile.environments.staging,
-    capabilities: ["inference", "billing", ...(speech === undefined ? [] : ["speech"]), ...(maps === undefined ? [] : ["maps"])],
+    capabilities: ["inference", "billing", ...(speech === undefined ? [] : ["speech"]), ...(maps === undefined ? [] : ["maps"]), ...(mail === undefined ? [] : ["managedGoogle"])],
+    ...(mail === undefined ? {} : { google: {
+      clientId: "qa-google-web", serverClientId: "qa-google-server", clientSecretEnv: "GOOGLE_CLIENT_SECRET", nativeSignIn: false,
+      accountsUrl: `${provider.origin}/google/accounts`, tokenUrl: `${provider.origin}/google/token`, revokeUrl: `${provider.origin}/google/revoke`,
+      jwksUrl: `${provider.origin}/google/jwks`, apiUrl: `${provider.origin}/google/api`, issuers: ["https://accounts.google.com"],
+    } }),
     ...(maps === undefined ? {} : { maps: { provider: "google", baseUrl: `${provider.origin}/maps/{host}.googleapis.com`, apiKeyEnv: "MAPS_API_KEY", coverage: "global", datasetRevision: "qa" } }),
     ...(speech === undefined ? {} : { speech: speechSettings }),
     billing: {
@@ -583,7 +615,7 @@ export async function startCloud(state: string, emails: readonly string[], credi
   };
   const signInReturn = `${web}/alphaphone/auth/callback`;
   const seed = { clients: [{ ...client, signInReturn, billingReturn: `${web}/alphaphone/billing/return` }], prices: [{ modelId: model, inputPer1K: 150, outputPer1K: 600 }] };
-  const secrets = file("secrets.env", `${fixture("secrets.env")}\nCLOUD_UPSTREAM_KEY=${providerKey}\nSTRIPE_SECRET_KEY=${paymentKey}\nSTRIPE_WEBHOOK_SECRET=whsec_local\nMAPS_API_KEY=${mapsKey}\n`);
+  const secrets = file("secrets.env", `${fixture("secrets.env")}\nCLOUD_UPSTREAM_KEY=${providerKey}\nSTRIPE_SECRET_KEY=${paymentKey}\nSTRIPE_WEBHOOK_SECRET=whsec_local\nMAPS_API_KEY=${mapsKey}\nGOOGLE_CLIENT_SECRET=${googleSecret}\n`);
   const deployment = ["--profile", file("profile.json", JSON.stringify(profile)), "--environment", "staging", "--store", `pglite:${path.join(home, "cloud.pglite")}`];
   const port = await freePort();
   const local = `http://127.0.0.1:${port}`;
@@ -595,6 +627,8 @@ export async function startCloud(state: string, emails: readonly string[], credi
     const first = await served(secrets, [...at, "--seed", file("seed.json", JSON.stringify(seed))], local, keys);
     try {
       for (const email of emails) owners.set(email, await signIn(local, email, signInReturn));
+      const mailKey = mail === undefined ? undefined : owners.get(mail.owner);
+      if (mailKey !== undefined && gmail !== undefined) await connectGmail(local, mailKey, gmail);
     } finally {
       await ended(first);
     }
@@ -621,9 +655,10 @@ export const characterOf = (email: string) => ({ name: "Alpha", system: `You are
  * its cloud credential: its bundle, the plugins and modules its policy loads, the actions it allows, the workflow
  * worker it pins, the phone's host context revision, so an enrolled device is offered and shown its proposals as on
  * the phone, and the views the phone declares, so the agent can show its apps; `persist` keeps its conversations in `state`.
+ * `handed` is what the phone's agent service puts in the process's environment beside the launch, such as its mail broker.
  */
 export async function startAgent(state: string, cloud: Cloud, key: DeviceKey, character: { name: string; system: string },
-  persist: boolean, browserNotesSpeech?: string, timeZone?: string,
+  persist: boolean, browserNotesSpeech?: string, timeZone?: string, handed: Readonly<Record<string, string>> = {},
 ): Promise<Agent> {
   const pack = await builtPack();
   const { home, launch, storageKey } = persist ? keptAgentState(state, key) : {
@@ -645,7 +680,7 @@ export async function startAgent(state: string, cloud: Cloud, key: DeviceKey, ch
   const token = base64url(randomBytes(32));
   const port = await freePort();
   const child = spawn(node, [pack.bundle, "serve", "--launch", launch, "--state", home, "--http", `127.0.0.1:${port}`], {
-    env: { PATH: process.env.PATH, HOME: home, TMPDIR: home, TZ: timeZone ?? "UTC", NODE_EXTRA_CA_CERTS: cloud.caFile },
+    env: { ...handed, PATH: process.env.PATH, HOME: home, TMPDIR: home, TZ: timeZone ?? "UTC", NODE_EXTRA_CA_CERTS: cloud.caFile },
     stdio: ["pipe", "ignore", "pipe"],
   });
   children.add(child);

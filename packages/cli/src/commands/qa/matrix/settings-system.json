@@ -564,7 +564,7 @@
       ],
       "card": "none",
       "replyMatches": "alarm",
-      "replyNotMatches": "can't|cannot|unable|couldn't|not able|Safari",
+      "replyNotMatches": "can't|cannot|unable|couldn't|not able|Safari|(?:is|been|being|are) muted",
       "state": "Android's alarm stream reads back at the lowest level Android allows an alarm (zero, or one step where Android keeps alarms audible), and the phone says which.",
       "stateMatches": "\"path\":\"settings\\.volumes\\[2\\]\\.current\",\"before\":7,\"after\":1\\b"
     }

@@ -2461,6 +2461,9 @@ describe("the agent on a phone", () => {
     });
     await until(alpha, runtime, Editor, (state) => state.shown && state.form === "NewEvent" && state.kept);
     expect(world.calendar.reviewed).toEqual([]);
+    expect(await executeMedia(alpha, { type: "calendar_create_local", fields: { ...fields, title: "Dentist" } }, call("create-2"), approved)).toEqual({
+      kind: "applied", result: { kind: "calendar-draft", status: "draft-open" },
+    });
 
     // spec/app/calendar/actions.md, "Creating on the phone and reading next ask Android for access first; a refusal fails before the phone's review"; spec/app/calendar/actions.md, "The phone reads the open event again; a changed one is refused there, and a cancelled review changes nothing"
     world.calendar.review = "cancelled";

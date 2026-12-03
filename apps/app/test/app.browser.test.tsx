@@ -172,6 +172,8 @@ it("Full Ask Alpha keeps focus off the Home it covers (spec/app/shell/index.md, 
     shrink?.focus();
     note?.focus();
     expect(document.activeElement).toBe(shrink);
+    // spec/app/assistant/context.md, "A turn describes the view in front by its labeled controls and visible text, never a sensitive or withheld view, a secret field, the assistant's own chat or a review card": the Home that Ask Alpha covers is still the view in front, described by its tiles.
+    expect(seeScreen(document)?.controls.map(({ control }) => control.label)).toContain("Notes");
 
     // The emulated touch pointer puts the same full dock beside Home.
     await page.viewport(1024, 390);

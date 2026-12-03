@@ -41,9 +41,7 @@ export effect function heldForTurn(): ({ readonly state: Locator.Locator; readon
   try contained(locator.send({ type: "read", now: untimed }), "reading the position")
   if (Locator.located(held, asked)) return { state: held, now: asked }
   try contained(locator.send({ type: "lookUp", now: untimed, warm: false }), "looking the position up")
-  try Effect.logWarning(`LOCDBG turn held ${JSON.stringify(held)} after ${JSON.stringify(try locator.get())} asked ${asked}`)
   try Effect.raceFirst(first((state) => !Locator.waitsForPosition(state, asked)), time.until(asked + Locator.waitMs))
-  try Effect.logWarning(`LOCDBG turn waited ${JSON.stringify(try locator.get())} now ${try time.now()}`)
   return { state: try locator.get(), now: try time.now() }
 }
 
@@ -51,12 +49,9 @@ export effect function heldForTurn(): ({ readonly state: Locator.Locator; readon
 export effect function warmed(): void!!Locating {
   const prefs = try Prefs.Machine
   try Stream.runHead(Stream.filter(Stream.concat(Stream.fromEffect(prefs.get()), prefs.changes), (read) => read.document.read.status === "Loaded" || read.document.read.status === "Failed"))
-  try Effect.logWarning(`LOCDBG warm prefs read`)
   if (!(try allowed())) return
   const locator = try Locator.Machine
-  try Effect.logWarning(`LOCDBG warm allowed ${JSON.stringify(try locator.get())}`)
   try contained(locator.send({ type: "read", now: untimed }), "reading the position")
-  try Effect.logWarning(`LOCDBG warm read sent ${JSON.stringify(try locator.get())}`)
   try first((state) => state.gps.status !== "Loading")
   if (!Locator.gpsCurrent(try locator.get(), try (try Time).now())) try contained(locator.send({ type: "lookUp", now: untimed, warm: true }), "looking the position up")
 }

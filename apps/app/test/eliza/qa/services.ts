@@ -1,12 +1,16 @@
 import fs from "node:fs";
 import { request as nodeRequest } from "node:http";
 
-/** What a run is told of the lever's services (`@repo/eliza-harness`, `QaServices`): where to ask for an agent, the local cloud, and the owner's device key. */
+/** One owner's device key, as the lever's cloud signed them in. */
+export interface OwnerKey { readonly token: string; readonly accountId: string; readonly organizationId: string }
+
+/** What a run is told of the lever's services (`@repo/eliza-harness`, `QaServices`): where to ask for an agent, the local cloud, the owner's device key and that of the owner whose Gmail is connected. */
 export interface Services {
   readonly control: string;
   readonly token: string;
   readonly cloud: { readonly local: string };
-  readonly key: { readonly token: string; readonly accountId: string; readonly organizationId: string };
+  readonly key: OwnerKey;
+  readonly mailKey: OwnerKey;
   readonly model: string;
   readonly modelLog: string;
 }
@@ -38,7 +42,8 @@ export function servicesAt(file: string) {
   const told = JSON.parse(fs.readFileSync(file, "utf8")) as Services;
   return {
     ...told,
-    agent: () => said<StartedAgent>(`${told.control}/agents`, { token: told.token, body: {} }),
+    agent: (gmail: boolean) => said<StartedAgent>(`${told.control}/agents`, { token: told.token, body: { gmail } }),
     stop: (id: string) => said<unknown>(`${told.control}/agents/${id}`, { token: told.token, method: "DELETE" }),
+    mailLease: (gmail: boolean) => said<{ readonly access: string }>(`${told.control}/mail-lease?gmail=${gmail}`, { token: told.token }).then(({ access }) => access),
   };
 }

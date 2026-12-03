@@ -20,7 +20,7 @@ export interface Expect {
 export interface OnDevice {
   /** The tab of the start view the device lever selects before it asks. */
   readonly tab?: string;
-  /** Words of the row in the start view the device lever opens before it asks; the case needs setup when no row shows them. */
+  /** Words of the row in the start view both levers open before they ask, as the owner's tap does; the case needs setup when no row shows them. */
   readonly open?: string;
   /** Expectations that replace the case's own on the phone. */
   readonly expect: Expect;

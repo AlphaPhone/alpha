@@ -18,11 +18,12 @@ const kept = 400_000;
 
 /**
  * A fake plugin's service that is a real one on this machine: each request goes to the loopback `origin` under `token`,
- * as the phone's native code adds its credential, and its answer comes back as it is written, a stream included. Each
+ * or, for one the fake plugin sends under its device lease for mail, under the access `lease` gives, as the phone's
+ * native code adds its credential, and its answer comes back as it is written, a stream included. Each
  * exchange is appended to `heard`, where one is given, as it starts, and filled in as its answer arrives.
  * @throws {Error} where `origin` is not a loopback service
  */
-export function forward(origin: string, token: string, heard?: Exchange[]): Answering {
+export function forward(origin: string, token: string, heard?: Exchange[], lease?: () => Promise<string>): Answering {
   const service = new URL(origin);
   if (service.protocol !== "http:" || service.hostname !== "127.0.0.1" || !service.port || service.username || service.password) {
     throw new Error("The lever forwards only to its loopback service");
@@ -34,7 +35,7 @@ export function forward(origin: string, token: string, heard?: Exchange[]): Answ
     target.search = search;
     const headers = new Headers(request.headers);
     const declared = Object.fromEntries([...headers].filter(([name]) => name.startsWith("x-eliza-") && name !== "x-eliza-device-key"));
-    headers.set("authorization", `Bearer ${token}`);
+    headers.set("authorization", `Bearer ${lease !== undefined && headers.get("authorization") === "Bearer mail-lease" ? await lease() : token}`);
     headers.set("accept-encoding", "identity");
     headers.delete("host");
     headers.delete("transfer-encoding");

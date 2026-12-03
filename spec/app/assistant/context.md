@@ -490,7 +490,14 @@ voicemail and the keypad, and every Call and Send control of a call, text,
 email or chat, so a call or a message goes only through its own reviewed
 operation; a code the owner types for an account is marked secret. While a
 withheld layer stands in front, or the page is covered with no layer over
-it, the description holds no control and no text. A sensitive screen sends no
+it, the description holds no control and no text. Ask Alpha's own sheet
+covers nothing here: Home under it, at any height, is the view in front, as
+an open view is, and Home's cards and Apps tile, which stay drawn but take
+no input while Ask Alpha is open, are described with its tiles, the
+previews of conversations, email and calls on those cards withheld as
+everywhere (a part kept
+from input only while Ask Alpha stands over it is marked
+`data-screen-shown`). A sensitive screen sends no
 description, and neither do Wallet, Passwords or Approvals, whatever they
 show. When there is more than fits, the controls on the visible part of the
 screen are kept first, then text is cut, and the description says it was
@@ -541,7 +548,8 @@ happens.
 
 A press or fill of a control that is not consequential, proposed for the
 owner's own message whose words name it (for a fill, or hold what it
-types), runs right after the reply with no card; several of one reply run
+types), runs right after the reply with no card while the owner's settled
+preferences have Ask before Alpha acts off; several of one reply run
 one after another in the reply's order, stopping at the first that does not
 run and once the view, layer, tab or heading in front has changed. Any
 other one, and a consequential control always, never runs that way: the

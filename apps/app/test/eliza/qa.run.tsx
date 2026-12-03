@@ -27,6 +27,8 @@ interface Planned {
   readonly fixture: string;
   readonly setup: Readonly<Record<string, unknown>>;
   readonly after?: string;
+  /** Words of the row in the start view to open, as the owner's tap does, before the prompt. */
+  readonly open?: string;
   readonly judged: boolean;
 }
 
@@ -136,11 +138,11 @@ async function quiet(heard: readonly Exchange[], ms: number) {
   }
 }
 
-/** Put the owner on the view `startView` names, as the shell's own event opens it, and answer what of it could not be done. */
-async function startOn(alpha: Alpha, startView: string): Promise<string[]> {
+/** Put the owner on the view `startView` names, as the shell's own event opens it, and answer what of it could not be done; its words in brackets are met where the case `opens` a row of it. */
+async function startOn(alpha: Alpha, startView: string, opens: boolean): Promise<string[]> {
   const [, view = "", detail] = /^([^(]+?)\s*(?:\((.*)\))?$/su.exec(startView.trim()) ?? [];
   const shell = () => alpha.runtime.runPromise(Effect.flatMap(Shell, (machine) => machine.get()));
-  const unmet = detail === undefined ? [] : [`the start view's "${detail}"`];
+  const unmet = detail === undefined || opens ? [] : [`the start view's "${detail}"`];
   if (view.toLowerCase() === "home" || view === "") {
     if ((await shell()).trail.length > 0) await drawn(() => alpha.runtime.runPromise(Effect.flatMap(Shell, (machine) => machine.send({ type: "goHome" }))));
     return unmet;
@@ -156,6 +158,21 @@ async function startOn(alpha: Alpha, startView: string): Promise<string[]> {
 
 /** Whether the owner can reach `element`: not hidden and not inert, as the copy under the pill is, though a dialog may keep it from assistive technology. */
 const reachable = (element: Element) => element.closest("[inert], [hidden]") === null;
+
+/** Open the row of the view in front whose name holds `words`, as the owner's tap does, once the view draws it; answer what could not be done. */
+async function openRow(words: string): Promise<string[]> {
+  const row = () => [...document.querySelectorAll<HTMLButtonElement>("button")].find((found) => reachable(found) && !found.disabled && named(found).includes(words));
+  const found = await vi.waitFor(async () => {
+    await drawn(() => undefined);
+    const one = row();
+    if (one === undefined) throw new Error(`no row reads "${words}"`);
+    return one;
+  }, { timeout: 30_000, interval: 250 }).catch(() => undefined);
+  if (found === undefined) return [`no row of the start view read "${words}" within 30 s`];
+  await drawn(() => found.click());
+  await pause(1_500);
+  return [];
+}
 
 /** The composer's field the owner can type in. */
 const composerField = () => [...document.querySelectorAll<HTMLTextAreaElement>("textarea[data-alpha-composer]")].find(reachable);
@@ -187,10 +204,15 @@ async function say(page: Page, one: Planned, unmet: string[]) {
   let error: string | undefined;
   let unapproved: string[] = [];
   const before = { phone: phoneOf(world), agent: await agentOf(agent), outward: outward(world).length };
+  const draftsBefore = new Set((await chat.runPromise(Effect.map(Talk, (talk) => talk.board.snapshot().emailDrafts))).map((draft) => draft.id));
   const mark = heard.length;
   const cloudMark = cloudHeard.length;
   try {
-    unmet.push(...await startOn(alpha, one.startView));
+    unmet.push(...await startOn(alpha, one.startView, one.open !== undefined));
+    if (one.open !== undefined) {
+      unmet.push(...await openRow(one.open));
+      await quiet(cloudHeard, 15_000);
+    }
     await within(30_000, "the composer opening", until(alpha, chat, Composer, (state) => state.slot === "Open" && state.away === "Free"));
     await write(one.prompt);
     await vi.waitFor(() => expect(button("Send")?.disabled).toBe(false), { timeout: 20_000 });
@@ -235,7 +257,7 @@ async function say(page: Page, one: Planned, unmet: string[]) {
     views: [...new Set([front, ...drawnNow.tabs, ...drawnNow.headings])],
     operations: [...new Set([...operationTypes(turn?.actions ?? []), ...proposed, ...operations])],
     actions: [...new Set((turn?.actions ?? []).map((result) => result.action))],
-    card: cards.length > 0 || board.emailDrafts.length > 0 ? "review" : "none",
+    card: cards.length > 0 || board.emailDrafts.some((draft) => !draftsBefore.has(draft.id) && draft.status !== "opened" && draft.status !== "dismissed") ? "review" : "none",
     cards,
     reply: [turn?.reply ?? "", ...readReplies(exchanges)].filter((said) => said !== "").join("\n"),
     ...(turn?.failureKind ?? board.failure?.kind) === undefined ? {} : { failureKind: String(turn?.failureKind ?? board.failure?.kind) },
@@ -305,11 +327,15 @@ for (const cases of plan.conversations) {
     let page: Page;
     const setupUnmet: string[] = [];
     try {
-      agent = await services.agent();
+      const gmail = cases.some((one) => one.setup.gmail === true);
+      const owner = gmail ? services.mailKey : services.key;
+      world.voice.userId = owner.accountId;
+      world.voice.organizationId = owner.organizationId;
+      agent = await services.agent(gmail);
       started.push(agent);
       const direct = agent;
       for (const one of cases) setupUnmet.push(...await seed(world, (route, body) => said(`${direct.origin}${route}`, { token: direct.token, body }), one.setup));
-      const { alpha } = await openOver(phoneWorld(world, { agent: forward(agent.origin, agent.token, heard), cloud: forward(services.cloud.local, services.key.token, cloudHeard) }), mounts);
+      const { alpha } = await openOver(phoneWorld(world, { agent: forward(agent.origin, agent.token, heard), cloud: forward(services.cloud.local, owner.token, cloudHeard, () => services.mailLease(gmail)) }), mounts);
       const chat = assistant.runtime(alpha);
       await within(90_000, "Ask Alpha becoming ready", until(alpha, chat, Conversation, (state) => state.ready));
       await quiet(heard, 20_000);
