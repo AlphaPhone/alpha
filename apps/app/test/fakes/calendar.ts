@@ -44,6 +44,8 @@ export interface FakeEvent {
 export interface CalendarScene {
   /** The agent's Calendar. */
   events: FakeEvent[];
+  /** The synced feed can still show an older snapshot after the agent commits a change. */
+  syncedEvents?: readonly FakeEvent[];
   /** What `/api/lifeops/calendar/feed` reports as its `state` (defaults to `"complete"`). */
   feedState?: "complete" | "partial" | "unavailable";
   /** How many times `/api/lifeops/calendar/feed` was read. */
@@ -255,7 +257,7 @@ export function calendarRoutes(scene: CalendarScene): Route[] {
       scene.feedReads = (scene.feedReads ?? 0) + 1;
       const [timeMin, timeMax] = [url.searchParams.get("timeMin") ?? "", url.searchParams.get("timeMax") ?? ""];
       const [from, to] = [Date.parse(timeMin), Date.parse(timeMax)];
-      const events = scene.events.filter((event) => Date.parse(event.startAt) < to && Date.parse(event.endAt) > from);
+      const events = (scene.syncedEvents ?? scene.events).filter((event) => Date.parse(event.startAt) < to && Date.parse(event.endAt) > from);
       const answer = { calendarId: "all", events, source: "synced", state: scene.feedState ?? "complete", sources: [], timeMin, timeMax, syncedAt: timeMax };
       return heldWhile(scene.holdFeed, scene.heldFeed, () => Response.json(answer));
     },

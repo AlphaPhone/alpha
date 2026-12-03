@@ -9,7 +9,7 @@ import { Agent, ask, attemptedWith } from "../platform/index.vibe"
 import { type Attempts, type Job, Time, answer, contained, following, reacting, run, started, together, type SentBy } from "../runtime/index.vibe"
 import * as View from "../../gen/app__calendar.effect.vibe"
 import { type AgentCalendar, readsRequestsAgain, refreshes } from "../../gen/app__calendar__agent.ts"
-import { asked } from "./asked.ts"
+import { CalendarReviews } from "./reviews.vibe"
 import { readFeed, versionOf } from "./calendar.vibe"
 import { Calendars } from "./owner.vibe"
 import { type Request, complete, decodeRequest } from "./requests.ts"
@@ -242,7 +242,8 @@ effect function listRequests(): void!!(Agent | Changes.Machine | KeyValueStore.K
 
 // spec/app/calendar/agent.md, "The card shows in Ask Alpha too, under the reply that filed its request, typed or spoken"
 /** Tell Ask Alpha what the card has to show there, a change under way or how one a reply filed ended, and the request it holds. */
-effect function tellAskAlpha(s: AgentCalendar): void!!Requests {
+effect function tellAskAlpha(s: AgentCalendar): void!!(CalendarReviews | Requests) {
+  const asked = (try CalendarReviews).asked
   const id = (try Requests).find(s.filing)?.id
   asked.show(Changes.inAskAlpha(s, id !== undefined && asked.snapshot().filed.some((one) => one.request === id)), id ?? "")
 }

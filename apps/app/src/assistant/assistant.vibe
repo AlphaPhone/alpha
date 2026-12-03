@@ -34,7 +34,7 @@ import { Machine as Shell, type Shell as Placed, type View, askAlphaDrawn, barAp
 import { Machine as Canvas } from "../../gen/app__shell__keyboard.effect.vibe"
 import { Machine as Layers, listed as layerListed } from "../../gen/app__shell__layers.effect.vibe"
 import { accountLayerId, accountSectionNow, accountSections, accountTabOf } from "./account-context.ts"
-import { asked as calendarAsks, directCalendarChanged, type Ran } from "../calendar/asked.ts"
+import { directCalendarChanged, type Ran } from "../calendar/asked.ts"
 import { CalendarReviews } from "../calendar/reviews.vibe"
 import { syncClockNow } from "../clock/sync.vibe"
 import { type AgendaSource, type CalendarObject, calendarSubjects, dateOfDay, subjectNow } from "../calendar/selection.ts"
@@ -726,11 +726,11 @@ effect function syncAlphaApps(actionResults: ReadonlyArray<Ran>, reply: { readon
   const ranReminders = actionResults.some((result) => result.action === "REMINDERS_MANAGE" || result.action === "OWNER_REMINDERS" || /reminder/i.test(result.action))
   const ranNotes = actionResults.some((result) => result.action.startsWith("NOTES_") && result.action !== "NOTES_LIST" && result.action !== "NOTES_GET")
   const ranWorkflows = mutatedWorkflows(actionResults)
-  const filed = calendarAsks.file(reply.conversation, reply.message, actionResults)
-  const ranCalendar = directCalendarChanged(actionResults)
-  if (!ranClock && !ranReminders && !ranNotes && !ranWorkflows && !filed && !ranCalendar) return
   const ctx = try Effect.context<never>()
   const reviews = Context.getOption(ctx, CalendarReviews)
+  const filed = Option.isSome(reviews) && reviews.value.asked.file(reply.conversation, reply.message, actionResults)
+  const ranCalendar = directCalendarChanged(actionResults)
+  if (!ranClock && !ranReminders && !ranNotes && !ranWorkflows && !filed && !ranCalendar) return
   if (filed && Option.isSome(reviews)) try reviews.value.relist()
   if (ranCalendar && Option.isSome(reviews)) try reviews.value.syncNow()
   if (ranClock) {
