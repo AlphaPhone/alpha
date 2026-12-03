@@ -467,6 +467,12 @@ pure val fair_renew = "weak"
 ```quint
 pure def sometimesRenewedBeforeRunningOut(p: Plan): bool =
   p.standing == Member and p.check.status == R::Loading and p.seen >= p.until - renewMargin and p.seen < p.until
+
+pure val eval_witness_sometimesRenewedBeforeRunningOut = (
+  ("reset", 1, 10000),
+  ("checked", 1, { kind: Signed, tier: Plus, until: 50000, paidTo: 100000, ending: false, revision: 1, usage: -1 }, 1, 10000),
+  ("renew", 10000, 1)
+)
 ```
 
 ### The owner, or a return from a payment, can check the plan at once, and the newest check is the one that counts
@@ -514,6 +520,15 @@ pure val fair_recheck = "weak"
 
 ```quint
 pure def sometimesTheNetworkReturnChecks(p: Plan): bool = p.standing == Grace and p.check.status == R::Loading and not(p.permit)
+
+pure val eval_witness_sometimesTheNetworkReturnChecks = (
+  ("reset", 1, 10000),
+  ("checked", 1, { kind: Signed, tier: Plus, until: 50000, paidTo: 100000, ending: false, revision: 1, usage: -1 }, 1, 10000),
+  ("recheck", 70000, 1, true, false),
+  ("unanswered", 2, false, 1, 70000),
+  "networkBack",
+  ("reconnected", 1, true)
+)
 ```
 
 ## Story: Keep my plan across a restart and an erase
