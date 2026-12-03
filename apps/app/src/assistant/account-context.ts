@@ -43,16 +43,13 @@ export function accountTabOf(tab: AccountPanelTab | undefined): AccountTab {
 }
 
 /** Each section state Account reports, starting with the one currently held. */
-export const accountSections: Stream.Stream<AccountSection | undefined> = Stream.callback<AccountSection | undefined>((queue) =>
-  Effect.acquireRelease(
+export const accountSections: Stream.Stream<AccountSection | undefined> = Stream.callback<AccountSection | undefined>((queue) => {
+  const push = () => { Queue.offerUnsafe(queue, current); };
+  return Effect.acquireRelease(
     Effect.sync(() => {
-      const told = () => {
-        Queue.offerUnsafe(queue, current);
-      };
-      listeners.add(told);
-      told();
-      return told;
+      listeners.add(push);
+      push();
     }),
-    (told) => Effect.sync(() => listeners.delete(told)),
-  ),
-);
+    () => Effect.sync(() => { listeners.delete(push); }),
+  );
+});

@@ -61,14 +61,19 @@ export async function openDevtools(adb: Adb): Promise<Devtools> {
       for (const heard of listeners) heard({ method: answer.method, params: record(answer.params) });
       return;
     }
-    const asked = waiting.get(count(answer.id));
+    const id = count(answer.id);
+    const asked = waiting.get(id);
     if (asked === undefined) return;
-    waiting.delete(count(answer.id));
-    if (answer.error !== undefined) asked.reject(new Error(text(record(answer.error).message)));
-    else asked.resolve(record(answer.result));
+    waiting.delete(id);
+    if (answer.error === undefined) {
+      asked.resolve(record(answer.result));
+      return;
+    }
+    asked.reject(new Error(text(record(answer.error).message)));
   });
   socket.addEventListener("close", () => {
-    for (const asked of waiting.values()) asked.reject(new Error("The WebView DevTools socket closed."));
+    const closed = new Error("The WebView DevTools socket closed.");
+    for (const pending of waiting.values()) pending.reject(closed);
     waiting.clear();
     void unforward();
   });

@@ -30,13 +30,15 @@ export function spokenWords(text: string): string[] {
   return text.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter((word) => word !== "")
 }
 
-/** Whether `heard` appears as consecutive words inside `said`. @throws {never} */
-function containsPhrase(heard: ReadonlyArray<string>, said: ReadonlyArray<string>): boolean {
+/** Whether `heard` appears as consecutive words inside `said`, optionally allowing minor ASR substitutions. @throws {never} */
+function containsPhrase(heard: ReadonlyArray<string>, said: ReadonlyArray<string>, fuzzy = false): boolean {
   if (heard.length === 0 || heard.length > said.length) return false
   for (let i = 0; i <= said.length - heard.length; i++) {
     let match = true
     for (let j = 0; j < heard.length; j++) {
-      if (said[i + j] !== heard[j]) {
+      const saidWord = said[i + j] ?? ""
+      const heardWord = heard[j] ?? ""
+      if (fuzzy ? !wordsMatch(heardWord, saidWord) : saidWord !== heardWord) {
         match = false
         break
       }
@@ -90,15 +92,15 @@ function inOrder(heard: ReadonlyArray<string>, said: ReadonlyArray<string>): num
   return row[said.length] ?? 0
 }
 
-/** The longest run of `heard` found word for word within `said`. @throws {never} */
+/** The longest run of `heard` found consecutively within `said`. @throws {never} */
 function longestRun(heard: ReadonlyArray<string>, said: ReadonlyArray<string>): number {
   let best = 0
   let row = new Array<number>(said.length + 1).fill(0)
   for (const word of heard) {
     const next = new Array<number>(said.length + 1).fill(0)
     for (let j = 1; j <= said.length; j++) {
-      if (said[j - 1] !== word) continue
-      next[j] = row[j - 1] + 1
+      if (!wordsMatch(word, said[j - 1] ?? "")) continue
+      next[j] = (row[j - 1] ?? 0) + 1
       best = Math.max(best, next[j])
     }
     row = next
@@ -175,7 +177,7 @@ export class SpokenReference {
       if (partial) return containsPhrase(words, this.#current)
       return this.#current.length === 1 && this.#current[0] === words[0]
     }
-    if (words.length === 2) return containsPhrase(words, this.#current) || containsPhrase(words, this.#previous)
+    if (words.length === 2) return containsPhrase(words, this.#current, true) || containsPhrase(words, this.#previous, true)
     const said = [...this.#previous, ...this.#current]
     return longestRun(words, said) >= ECHO_RUN && inOrder(words, said) >= Math.ceil(words.length * ECHO_SHARE)
   }

@@ -121,6 +121,7 @@ describe("Updates", () => {
 
   it('Ask Alpha checks for updates on Settings → General (spec/agent/index.md, "The launch names Home and every Alpha app but Notes and Browser as a view the agent may show, by the id the phone opens it by"; spec/app/update/index.md, "Check for updates checks at once, unless a check or an install is under way")', async () => {
     const world = phoneWith([release(121)]);
+    world.update.permission = "permission-required";
     const { alpha } = await open(world);
     await until(alpha, alpha.runtime, Updates.Machine, (s) => s.checked === "Fine" && s.offer.release.version === 121);
     await until(alpha, home.runtime(alpha), Home, (state) => state.tiles.load.status === "Loaded");

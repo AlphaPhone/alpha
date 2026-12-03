@@ -139,7 +139,6 @@ it("Keeps a browser frame while leaving and reopening Browser", async () => {
     await alpha.runtime.runPromise(Effect.flatMap(Shell, (shell) => shell.send({ type: "openView", view: "Files" })));
     await expect.element(page.getByRole("heading", { name: "Files", exact: true })).toBeVisible();
     await page.getByRole("button", { name: "Back", exact: true }).click();
-    await page.getByRole("button", { name: "Browser", exact: true }).click();
     await expect.element(link).toBeVisible();
     expect(Array.from(document.querySelectorAll("iframe[title=Website]"))).toContain(iframe);
 

@@ -1513,8 +1513,9 @@ effect function readFix(ticket: number): void!!(Locator.Machine | Location | Tim
     try contained(locator.send({ type: "fixed", ticket, ok: false, taken: untimed, now: untimed }), "reporting no position")
     return
   }
+  board.rememberPosition(ticket, sighting)
   const accepted = try contained(locator.send({ type: "fixed", ticket, ok: true, taken, now: untimed }), "recording the position")
-  if (accepted && (try locator.get()).gpsAt >= 0) board.rememberPosition(ticket, sighting)
+  if (!accepted || (try locator.get()).gpsAt < 0) board.forgetPosition()
 }
 
 // spec/app/assistant/context.md, "The network is looked up only when GPS has nothing current, and its answer is reused before it is asked again"
@@ -1529,8 +1530,9 @@ effect function lookedAt(ticket: number): void!!(Locator.Machine | Location | Ti
     try contained(locator.send({ type: "looked", ticket, ok: false, taken: untimed, now: untimed }), "reporting no network answer")
     return
   }
+  board.rememberNetwork(ticket, found.value)
   const accepted = try contained(locator.send({ type: "looked", ticket, ok: true, taken, now: untimed }), "recording the network answer")
-  if (accepted && (try locator.get()).networkAt >= 0) board.rememberNetwork(ticket, found.value)
+  if (!accepted || (try locator.get()).networkAt < 0) board.forgetNetwork()
 }
 
 function carryLocator(fx: Locator.Effect): Job<Locator.Event, Locator.Machine | Location | Time | Talk, []> {
@@ -2750,11 +2752,16 @@ export const assistantBack = effect {
 /** Settings pages an earlier build had and this one does not: Apps and the pages of the apps it listed. */
 const removedSections: ReadonlyArray<unknown> = ["Apps", "WorkflowsApp", "CameraApp", "PhotosApp", "MapsApp", "NotesApp"]
 
-/** A conversation kept before its context named the section shown, or while it named a Settings page since removed: read as at the top. */
+/** A conversation kept before its context named the section shown, its turn named brings, or while it named a Settings page since removed: read in today's shape. */
 function storedConversation(key: string, start = Conversation.initial) {
   const { section } = Conversation.initial.context
+  const { brings } = Conversation.initial.turn
   const current = (context: unknown) => removedSections.includes(fieldsOf(context)?.section) ? withoutFields(context, ["section"]) : context
-  return Layer.provide(Conversation.stored(key, start), filledStore(key, (kept) => ({ ...kept, context: withFields(current(kept.context), { section }) }), Conversation.parseState))
+  return Layer.provide(Conversation.stored(key, start), filledStore(key, (kept) => ({
+    ...kept,
+    turn: withFields(kept.turn, { brings }),
+    context: withFields(current(kept.context), { section }),
+  }), Conversation.parseState))
 }
 
 // spec/app/platform/index.md, "A state kept in a shape an earlier build wrote is read in today's shape, with what the owner kept in it"
