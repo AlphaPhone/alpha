@@ -32,7 +32,7 @@ export function AssistantAttachmentChip({ attachment, onRemove, onPreview }: Ass
     : <Icon aria-hidden className="size-4 shrink-0" />;
   const label = <span className="truncate text-base">{attachment.name}</span>;
   return (
-    <span className="inline-flex max-w-full items-center overflow-hidden rounded-action border border-border bg-secondary text-secondary-foreground">
+    <span className="inline-flex max-w-full min-w-0 items-center overflow-hidden rounded-action border border-border bg-secondary text-secondary-foreground">
       {onPreview && attachment.kind === "image" ? (
         <button type="button" aria-label={`Preview ${attachment.name}`} onClick={onPreview} className={cn(press, "transition-colors duration-fast ease-standard motion-reduce:transition-none hover:bg-accent")}>{face}{label}</button>
       ) : (
