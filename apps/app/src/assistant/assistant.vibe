@@ -64,7 +64,7 @@ import { type Job, answer, applying, asides, contained, fieldsOf, filledStore, f
 import { Time } from "../runtime/index.vibe"
 import { type SpokenChatContext, type SpokenChatLease, type TalkTurnGuard, VoiceWords, noteTalkTurn } from "../voice/voice.vibe"
 import { FileContext, documentObservation } from "./file-context.vibe"
-import { inboxDraftOnScreen, screenShown, type InboxScreenDraft } from "./screen-control.vibe"
+import { inboxDraftOnScreen, screenShown, screenVisit, type InboxScreenDraft, type ScreenVisit } from "./screen-control.vibe"
 import { MapsContext, mapsDirectionsIn, openMapsDirections, relayingMaps } from "./maps-context.vibe"
 import { MediaReview, mediaReview, noted, ranDirect, standing } from "./media-review.vibe"
 import { agentWarmUp } from "./warm-up.vibe"
@@ -459,14 +459,13 @@ function attachedFrontOf(attachedPage: BrowserPageOffer | undefined, now: number
   if (attachedPage === undefined) return undefined
   const tabId = attachedPage.tabId ?? `attached:${attachedPage.host}`
   const rev = attachedPage.revision ?? "1"
-  const rawText = attachedPage.text?.trim()
   const decoded = remoteBrowserPage({
     tabId,
     revision: rev,
     url: attachedPage.url,
     title: attachedPage.title ?? attachedPage.host,
     capturedAt: Math.trunc(now),
-    ...(rawText !== undefined && rawText !== "" ? { text: rawText.slice(0, 6000), truncated: rawText.length > 6000 } : { withheld: "unreadable" }),
+    ...(attachedPage.content ?? { withheld: "unreadable" }),
   })
   if (Option.isNone(decoded)) return undefined
   return { selection: { kind: "browser-tab", id: tabId, revision: rev }, page: decoded.value }
@@ -800,6 +799,7 @@ effect function settleReplied(input: {
   readonly conversationId: string
   readonly pageTicket: number
   readonly mine: Line
+  readonly visit: ScreenVisit | undefined
   readonly asked: number
   readonly directFiles: boolean
   readonly requestedFiles: Effect.Success<ReturnType<MediaReview.Shape["filesContext"]>>
@@ -819,7 +819,7 @@ effect function settleReplied(input: {
   const conversation = try Conversation.Machine
   const views = try Views
   const review = try MediaReview
-  const { ticket, told, context, seat, chosen, conversationId, pageTicket, mine, asked, directFiles, requestedFiles, outsideOrigin, enrolled, messageTarget, voicemail, sms, inboxDraft, transcript, result, untold } = input
+  const { ticket, told, context, seat, chosen, conversationId, pageTicket, mine, visit, asked, directFiles, requestedFiles, outsideOrigin, enrolled, messageTarget, voicemail, sms, inboxDraft, transcript, result, untold } = input
   const prepared = told ? preparedIn(result.reply.actionResults, views.clientId) : undefined
   const page = told ? pageIn(result.reply.actionResults, views.clientId) : undefined
   let continueFiles: Effect.Effect<void> | undefined
@@ -864,12 +864,12 @@ effect function settleReplied(input: {
         hold: (work: Effect.Effect<void>) => { continueFiles = work } }
     const media = try review.pending(enrolled, result.reply.userMessageId, chosen, context.revision, messageTarget,
       { messageId: result.reply.messageId, clientMessageId: result.clientMessageId, conversationId, pageTicket,
-        actionResults: replied ? result.reply.actionResults : [], ...(sms === undefined ? {} : { sms }),
+        actionResults: replied ? result.reply.actionResults : [], ...(visit === undefined ? {} : { screenVisit: visit }), ...(sms === undefined ? {} : { sms }),
         ...(inboxDraft === undefined ? {} : { inboxDraft }),
         ...(voicemail === undefined ? {} : { voicemail }), ...(inFiles === undefined ? {} : { directFiles: inFiles }),
         ...(outsideFiles === undefined ? {} : { outsideFiles }) })
     // spec/app/browser/index.md, "A page the owner's whole message asked for opens at once, typed or spoken, and any other page waits for the owner's Open"
-    if (eligible && ranDirect(result.reply.actionResults)) openAsked = review.openAsked(enrolled, result.reply.userMessageId, result.reply.actionResults, continued, inboxDraft)
+    if (eligible && ranDirect(result.reply.actionResults)) openAsked = review.openAsked(enrolled, result.reply.userMessageId, result.reply.actionResults, continued, visit, inboxDraft)
     if (board.lastSentId === result.clientMessageId && (try conversation.get()).context.revision === context.revision
       && (try history.get()).chosen === chosen) {
       const kept = board.snapshot().media.filter((card) =>
@@ -1193,7 +1193,7 @@ function posted(ticket: number, told: boolean, context: Conversation.Context): S
     const finishing = Conversation.canFinish(try conversation.get(), ticket)
     if (result?.kind === "Replied" && finishing) {
       try settleReplied({
-        ticket, told, context, seat, chosen: chats.chosen, conversationId: known.record.id, pageTicket, mine, asked,
+        ticket, told, context, seat, chosen: chats.chosen, conversationId: known.record.id, pageTicket, mine, visit: screenVisit(screen?.screen, request === undefined ? text : ""), asked,
         directFiles, requestedFiles, outsideOrigin, enrolled, messageTarget, voicemail, sms, inboxDraft, transcript, result, untold,
       })
     } else if (result?.kind === "AgentFailed" && finishing && result.reply?.userMessageId !== undefined && result.reply.userMessageId !== "") {

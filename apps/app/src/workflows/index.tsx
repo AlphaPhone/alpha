@@ -14,6 +14,7 @@ import { backList } from "./list.vibe";
 import { applying, contained, started, together } from "../runtime/index.vibe";
 import { automations, backAutomations } from "./automations.vibe";
 import { backClock, clock } from "./clock.vibe";
+import { recap } from "./recap.vibe";
 import { backDigests, digests } from "./digests.vibe";
 import { mediaReview } from "../assistant/media-review.vibe";
 import { NativeDigestPanel } from "./native-digests.vibe";
@@ -34,7 +35,7 @@ const steppingWorkflows = started(Effect.gen(function* () {
     if (yield* contained(layers.send({ type: has ? "offerStep" : "withdrawStep", place: "view:Workflows" }), "offering Back")) offered = has;
   }));
 }), "offering Back");
-const mounted = together(history, lifecycle, runs, approvals, authoring, automations, clock, digests, mediaReview, clockNotice, scheduleNotice, steppingWorkflows);
+const mounted = together(history, lifecycle, runs, approvals, authoring, automations, recap, clock, digests, mediaReview, clockNotice, scheduleNotice, steppingWorkflows);
 
 const back = Effect.gen(function* () {
   for (const step of [backClock(), backDigests(), backDraft(), backAutomations(), backRuns(), backLifecycle(), backHistory()]) {

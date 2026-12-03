@@ -36,27 +36,22 @@ type Kind = PromptTask | ReminderTask | WorkflowTask
 type Status = Scheduled | Completed | Dismissed | Skipped | Expired | Failed
 type Change = Create | Edit | Enable | Disable | Remove | Fire | Snooze | Complete | Dismiss | Skip | Reopen
 type Fired = NotFired | Dispatched | Deferred | Raced | SkippedRun | DispatchFailed
-type MessagesDecision = AllowMessages | RevokeMessages
-type MessagesReply = NoMessagesReply | MessagesAllowed | MessagesRevoked | MessagesStale | MessagesUnavailable | MessagesDismissed
 type Asked = { kind: Kind, when: S::When, text: int, target: int, minutes: int }
 type Effect =
   | ReadAutomations({ ticket: int, owner: int })
   | AskAgent({ id: int, change: Change, kind: Kind, when: S::When, text: int, target: int, minutes: int })
   | ReadChangeRecord({ ticket: int, id: int })
-  | PresentMessagesReview({ owner: int, row: int, readTicket: int, ticket: int, decision: MessagesDecision })
 type Automations = {
   owner: int, row: int, list: R::Read, complete: bool, count: int, issues: int,
   present: bool, on: bool, status: Status, issue: bool, rowKind: Kind,
   editing: bool, kind: Kind, when: S::When, timingEditable: bool, text: int, target: int,
   review: V::Review, proposed: Change, minutes: int,
   change: Q::Request, changing: Change, asked: Asked, fired: Fired, recovering: bool,
-  messagesReview: R::Read, messagesDecision: MessagesDecision, messagesReply: MessagesReply,
 }
 type Moved = { state: Automations, out: List[Effect] }
 
 pure val maxText = 2000
 pure val maxSnooze = 1440
-pure val messagesAccessMillis = 2592000000
 pure val nothingAsked: Asked = { kind: PromptTask, when: S::daily(0), text: 0, target: 0, minutes: 0 }
 
 pure val initial: Automations = {
@@ -65,7 +60,6 @@ pure val initial: Automations = {
   editing: false, kind: PromptTask, when: S::daily(0), timingEditable: true, text: 0, target: 0,
   review: V::unreviewed, proposed: Create, minutes: 10,
   change: Q::unasked, changing: Create, asked: nothingAsked, fired: NotFired, recovering: false,
-  messagesReview: R::unread, messagesDecision: AllowMessages, messagesReply: NoMessagesReply,
 }
 
 pure val ticketValues = Set(1, 2, 3)
@@ -83,8 +77,6 @@ pure val minutesValues = Set(0, 15, 1441)
 pure val workflowValues = Set(0, 1)
 pure val ownerValues = Set(0, 1, 2)
 pure val rowValues = Set(0, 1, 2)
-pure val decisionValues = Set(AllowMessages, RevokeMessages)
-pure val replyValues = Set(NoMessagesReply, MessagesAllowed, MessagesRevoked, MessagesStale, MessagesUnavailable, MessagesDismissed)
 ```
 
 ### Changing the focused row closes its editor and actions when no change is kept
@@ -95,7 +87,6 @@ pure def canFocusRow(a: Automations, row: int): bool = a.owner >= 1 and row >= 0
 pure def focusRow(a: Automations, row: int): Automations = {
   ...a, row: row, list: { ...a.list, status: R::Idle }, present: false, on: false, issue: false,
   editing: false, review: V::dismiss(V::revise(a.review)),
-  messagesReview: R::drop(a.messagesReview), messagesReply: NoMessagesReply,
 }
 ```
 
@@ -107,8 +98,7 @@ pure def canReadAutomations(a: Automations): bool = a.list.status != R::Loading 
 pure def readAutomations(a: Automations): Moved =
   val asked = R::ask(a.list)
   val review = if (a.review.showing and powerChange(a.proposed)) V::dismiss(V::revise(a.review)) else a.review
-  { state: { ...a, list: asked, review: review, messagesReview: R::drop(a.messagesReview), messagesReply: NoMessagesReply },
-    out: List(ReadAutomations({ ticket: asked.ticket, owner: a.owner })) }
+  { state: { ...a, list: asked, review: review }, out: List(ReadAutomations({ ticket: asked.ticket, owner: a.owner })) }
 
 pure def canAutomationsRead(a: Automations, ticket: int, count: int, issues: int): bool =
   R::canAnswer(a.list, ticket) and count >= 0 and issues >= 0 and issues <= count
@@ -190,7 +180,6 @@ pure def sometimesARowHasAnIssue(a: Automations): bool = a.list.status == R::Loa
 ```quint
 pure def free(a: Automations): bool =
   a.list.status == R::Loaded and a.complete and Q::canFile(a.change) and not(a.review.showing) and not(a.editing)
-    and a.messagesReview.status != R::Loading
 ```
 
 ### A row that ended (done, dismissed, skipped, expired or failed) offers only Reopen; a scheduled row offers every other control
@@ -248,56 +237,6 @@ pure def confirmChange(a: Automations): Automations =
   { ...a, review: V::confirm(a.review), change: Q::file(a.change), changing: a.proposed, asked: content, editing: false, fired: NotFired }
 ```
 
-### A saved communications recap offers Phone Messages review only for the current owner and automation
-
-The machine admits a review request for the current owner's enabled,
-scheduled prompt on the selected row of a complete list. The shell offers and opens
-the review only while that exact list answer identifies an enabled
-recurring communications recap and its original conversation. It passes
-the saved ID, revision and original conversation to the foreground Android
-review. Allowing access proposes 30 days and the native dialog shows the
-expiry. The schedule stays enabled after Messages access expires.
-The native dialog alone authorizes or revokes access. On a surface without
-this dialog, Alpha tells the owner where to review the same automation.
-A result can be shown only while the selected owner and row still hold
-the review. Its ticket keeps the requested decision. A successful reply
-reports only that decision. A stale, unavailable or dismissed reply can
-finish either request. Reading the row again, changing selection or
-signing out drops the outstanding result. Alpha never repeats it on the
-owner's behalf.
-
-```quint
-pure def canPresentMessagesReview(a: Automations): bool =
-  a.owner > 0 and a.row > 0 and a.rowKind == PromptTask and a.present and a.on and a.status == Scheduled and free(a)
-
-pure def presentMessagesReview(a: Automations, decision: MessagesDecision): Moved =
-  val pending = R::ask(a.messagesReview)
-  { state: { ...a, messagesReview: pending, messagesDecision: decision, messagesReply: NoMessagesReply },
-    out: List(PresentMessagesReview({ owner: a.owner, row: a.row, readTicket: a.list.ticket, ticket: pending.ticket, decision: decision })) }
-
-pure def messagesReplyMatches(decision: MessagesDecision, reply: MessagesReply): bool =
-  reply != NoMessagesReply
-    and (reply == MessagesAllowed implies decision == AllowMessages)
-    and (reply == MessagesRevoked implies decision == RevokeMessages)
-
-pure def canMessagesReviewFinished(a: Automations, ticket: int, reply: MessagesReply): bool =
-  R::canAnswer(a.messagesReview, ticket) and messagesReplyMatches(a.messagesDecision, reply)
-
-pure def messagesReviewFinished(a: Automations, ticket: int, reply: MessagesReply): Automations =
-  { ...a, messagesReview: R::answer(a.messagesReview, true), messagesReply: reply }
-
-pure def stepOnlyTheCurrentMessagesReviewCanFinish(before: Automations, via: str, after: Automations): bool =
-  via == "messagesReviewFinished" implies
-    (canMessagesReviewFinished(before, after.messagesReview.ticket, after.messagesReply) and
-      before.owner == after.owner and before.row == after.row and before.messagesDecision == after.messagesDecision)
-
-pure val eval_witness_canMessagesReviewFinished = (
-  ("ownerChanged", 1), ("focusRow", 1), "readAutomations",
-  ("automationsRead", 1, true, true, 1, 0, true, true, Scheduled, false, PromptTask),
-  ("presentMessagesReview", AllowMessages), ("messagesReviewFinished", 1, MessagesAllowed),
-)
-```
-
 ### A recorded change is sent once, naming its number, what it does and exactly what was reviewed
 
 ```quint
@@ -322,8 +261,7 @@ pure def canChangeAnswered(a: Automations, id: int, applied: bool, fired: Fired)
 
 pure def changeAnswered(a: Automations, id: int, applied: bool, fired: Fired): Moved =
   val asked = R::ask(a.list)
-  { state: { ...a, change: Q::answer(a.change, applied), fired: fired, list: asked,
-      messagesReview: R::drop(a.messagesReview), messagesReply: NoMessagesReply },
+  { state: { ...a, change: Q::answer(a.change, applied), fired: fired, list: asked },
     out: List(ReadAutomations({ ticket: asked.ticket, owner: a.owner })) }
 ```
 
@@ -391,9 +329,6 @@ pure def alwaysOneChangeIsKeptHonestly(a: Automations): bool = and {
   a.list.status != R::Idle implies a.owner >= 1,
   a.editing implies a.owner >= 1,
   a.review.showing implies a.owner >= 1,
-  a.messagesReview.status != R::Idle implies
-    (a.owner >= 1 and a.row >= 1 and a.present and a.on and a.status == Scheduled and a.list.status == R::Loaded),
-  a.messagesReply != NoMessagesReply implies messagesReplyMatches(a.messagesDecision, a.messagesReply),
 }
 ```
 
@@ -421,9 +356,6 @@ pure def stepTheAgentIsAskedForTheRecordedChange(before: Automations, via: str, 
         and ((via == "sendChange" and before.change.attempt.outcome == A::Recorded) or (via == "resendChange" and before.change.offered))
     | ReadAutomations(r) => r.ticket == after.list.ticket and r.owner == after.owner
     | ReadChangeRecord(r) => r.ticket == after.change.record.ticket and r.id == after.change.attempt.id
-    | PresentMessagesReview(r) => via == "presentMessagesReview" and canPresentMessagesReview(before)
-        and r.owner == after.owner and r.row == after.row and r.readTicket == after.list.ticket
-        and R::canAnswer(after.messagesReview, r.ticket) and r.decision == after.messagesDecision
   })
 ```
 
@@ -614,7 +546,6 @@ pure def sometimesTheZoneIsNoted(a: Automations): bool = a.review.showing and S:
 pure def restart(a: Automations): Automations = {
   ...a, list: { ...a.list, status: R::Idle }, complete: false, editing: false, review: V::dismiss(a.review),
   change: Q::restart(a.change), recovering: a.change.attempt.outcome == A::Sent,
-  messagesReview: R::drop(a.messagesReview), messagesReply: NoMessagesReply,
 }
 
 pure def canDismissRecovery(a: Automations): bool = a.recovering
@@ -634,7 +565,7 @@ pure def canOwnerChanged(a: Automations, owner: int): bool = owner != a.owner an
 
 pure def ownerChanged(a: Automations, owner: int): Automations =
   { ...initial, owner: owner, list: { ...a.list, status: R::Idle }, change: Q::abandon(a.change), changing: a.changing,
-    asked: a.asked, fired: a.fired, messagesReview: R::drop(a.messagesReview) }
+    asked: a.asked, fired: a.fired }
 ```
 
 ### A kept change is let go only by the agent's answer, its record, a complete list, the owner, or its owner signing out

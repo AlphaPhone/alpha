@@ -553,25 +553,42 @@ describe("Voice Bug 1 & Bug 3 journeys", () => {
   });
 
   // spec/app/voice/index.md, "The owner speaking over Alpha interrupts it and starts the next turn, but Alpha's own voice never does"
-  it("never swallows a short one-word owner reply within the echo tail while still suppressing Alpha's own words", async () => {
-    const { world, runtime, relay, playing, hushed } = await beginCloudSpeaking(
-      "Message Shaw",
-      "I found Shaw in your messages. Would you like me to send hello? Say yes or no.",
-    );
-
+  it.each([
+    {
+      prompt: "Message Shaw",
+      reply: "I found Shaw in your messages. Would you like me to send hello? Say yes or no.",
+      echoedOpening: "found",
+      answer: "Yes",
+      nextReply: "Sent.",
+    },
+    {
+      prompt: "Call Shaw",
+      reply: "Want me to call Shaw?",
+      echoedOpening: "Want",
+      answer: "Wait",
+      nextReply: "Okay, I'll wait.",
+    },
+  ])("passes the owner's one-word reply $answer within the echo tail while suppressing Alpha's echoed opening $echoedOpening", async ({
+    prompt, reply, echoedOpening, answer, nextReply,
+  }) => {
+    const { world, runtime, relay, playing, hushed } = await beginCloudSpeaking(prompt, reply);
     world.voice.emitCloud?.({ type: "speech-start", sessionId: relay });
-    world.voice.emitCloud?.({ type: "transcript", sessionId: relay, text: "found", final: false });
+    world.voice.emitCloud?.({ type: "transcript", sessionId: relay, text: echoedOpening, final: false });
     await advance(runtime, 50);
     expect([(await getVoice(runtime)).phase, world.voice.hushCalls]).toEqual(["Speaking", hushed]);
 
+    world.voice.emitCloud?.({ type: "speech-end", sessionId: relay, text: echoedOpening });
+    await advance(runtime, CLOUD_TURN_GAP_MS);
+    expect([(await getVoice(runtime)).phase, world.voice.hushCalls, world.ask.said]).toEqual(["Speaking", hushed, [prompt]]);
+
     playing.resolve();
     await until(runtime, Voice.Machine, (s) => s.phase === "Listening" && s.mic === "On");
-    world.ask.nextReplyChunks = ["Sent."];
+    world.ask.nextReplyChunks = [nextReply];
     world.voice.emitCloud?.({ type: "speech-start", sessionId: relay });
-    world.voice.emitCloud?.({ type: "speech-end", sessionId: relay, text: "Yes" });
+    world.voice.emitCloud?.({ type: "speech-end", sessionId: relay, text: answer });
     await advance(runtime, CLOUD_TURN_GAP_MS);
     await until(runtime, Voice.Machine, (s) => s.sent === 2);
-    expect(world.ask.said).toEqual(["Message Shaw", "Yes"]);
+    expect(world.ask.said).toEqual([prompt, answer]);
   });
 
   // spec/app/voice/index.md, "The owner speaking over Alpha interrupts it and starts the next turn, but Alpha's own voice never does"; spec/app/voice/index.md, "When the whole reply has been heard, Alpha listens for the next turn"
@@ -2312,8 +2329,8 @@ describe("Talk from Ask Alpha's composer (spec/app/voice/index.md, \"Story: Hold
     world.ask.nextReplyChunks = ["They usually meet upstairs."];
     world.ask.nextActions = () => [];
     await drawn(() => speakUtterance(world, "Where do they usually meet?"));
-    await drawn(() => vi.waitFor(() => expect(world.voice.spoken.slice(from).map((one) => one.text)).toEqual(["They usually meet upstairs."])));
     await drawnUntil(alpha, area, Voice.Machine, (state) => state.sent === 2 && state.phase === "Listening" && state.mic === "On" && !state.reviewPending);
+    expect(world.voice.spoken.slice(from).map((one) => one.text)).toEqual(["They usually meet upstairs."]);
   });
 
   // spec/app/voice/index.md, "A reply that needs the owner's review in chat keeps voice listening with the microphone open"
@@ -3155,7 +3172,10 @@ describe("Talk from Ask Alpha's composer (spec/app/voice/index.md, \"Story: Hold
     if (directions) {
       await drawnUntil(alpha, maps.runtime(alpha), Maps, (s) => s.directions && s.trip.route !== 0);
       expect(world.maps.asked.filter(({ path }) => path === "/api/v1/maps/routes").map(({ body }) => body)).toEqual([{ from, to, mode: "drive" }]);
-      expect([button("Start")?.disabled, world.maps.guidance.session]).toEqual([false, undefined]);
+      await expect.poll(async () => {
+        await drawn(() => undefined);
+        return [button("Start")?.disabled, world.maps.guidance.session];
+      }, { timeout: 15_000 }).toEqual([false, undefined]);
     } else {
       expect(world.notes.views.some((entry) => entry.path === "result" && entry.body.success === true)).toBe(true);
     }

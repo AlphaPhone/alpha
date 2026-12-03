@@ -149,8 +149,7 @@ describe("Build the pack only from the pinned eliza", () => {
       { method: "POST", path: "/api/host/scheduled-messages-review/prepare", stream: false, maxBodyBytes: 4096 },
       { method: "POST", path: "/api/host/scheduled-messages-review", stream: false, maxBodyBytes: 4096 },
     ])
-    expect(listed().some(({ path }) => ["/api/alpha-speech/scope", "/api/asr/local-inference/live", "/api/alpha-runtime/scope", "/api/alpha-runtime/notes-recording-cleanup", "/api/notes/trash/recordings/complete", "/api/alpha-control/observe", "/api/alpha-control/next", "/api/alpha-control/receipt", "/api/alpha-control/interrupt"].includes(path))).toBe(false)
-    expect(listed().some(({ path }) => path === "/api/host/scheduled-messages-review" || path === "/api/host/scheduled-messages-review/prepare")).toBe(false)
+    expect(listed().some(({ path }) => ["/api/alpha-speech/scope", "/api/asr/local-inference/live", "/api/alpha-runtime/scope", "/api/alpha-runtime/notes-recording-cleanup", "/api/notes/trash/recordings/complete", "/api/alpha-control/observe", "/api/alpha-control/next", "/api/alpha-control/receipt", "/api/alpha-control/interrupt", "/api/host/scheduled-messages-review/prepare", "/api/host/scheduled-messages-review"].includes(path))).toBe(false)
     expect(plugins.product).toBe(productPluginName)
     expect(registered).toEqual(expect.arrayContaining(["TELEGRAM_MESSAGES_TODAY", "TELEGRAM_READ_DAY"]))
     expect(entryCarried(built.packages.map(({ name }) => name))).toBe(true)

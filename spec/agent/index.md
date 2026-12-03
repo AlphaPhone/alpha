@@ -277,13 +277,10 @@ Slack's module registers `SLACK_LIST_CONVERSATIONS`, `SLACK_READ_MESSAGES`,
 while the owner is signed in to a workspace; a send waits for the owner's
 approval of the exact text before it is posted. Telegram's account module
 registers `TELEGRAM_LIST_CHATS`, `TELEGRAM_READ_MESSAGES`,
-`TELEGRAM_SEARCH_MESSAGES`, `TELEGRAM_SEND_MESSAGE` and `TELEGRAM_READ_DAY`.
-Alpha also registers `TELEGRAM_MESSAGES_TODAY` for questions about who sent
-messages during the current local day.
-The scheduled day read gathers incoming and outgoing text excerpts over the saved
-local-day window for a scheduled communications recap. It makes no
-changes, returns results only to the owner, and reports partial coverage.
-The owner can ask
+`TELEGRAM_SEARCH_MESSAGES`, `TELEGRAM_SEND_MESSAGE`,
+`TELEGRAM_MESSAGES_TODAY` and `TELEGRAM_READ_DAY`. The last reads bounded
+text excerpts of one saved local day for a scheduled
+communications recap and changes nothing. The owner can ask
 in a general Ask Alpha conversation or while looking at Telegram. A
 signed-out request says how to sign in when the phone supports sign-in;
 only a signed-in account can read or propose a send for the owner to
@@ -674,8 +671,9 @@ retained page after storing it, using the final result's cursor and run ID.
 Notes reads the same owner identity and calls the Notes module to
 read and edit notes, erase Trash and finish recording cleanup. The scanner
 hands the owner’s reviewed scan text to Notes through that module. The approvals area lists the agent's proposals and resolves one
-through the approvals module. Ask Alpha completes a reviewed Messages read only
-for the exact owner turn after the agent acknowledges its device receipt.
+through the approvals module. Ask Alpha completes a device read such as
+Messages or call history for the exact owner turn after the agent acknowledges
+its device receipt.
 Wallet reads the wallet module's status, holdings, waiting requests and
 activity, makes and switches the wallet, asks for a transfer, and opens and
 decides its review. Settings reads and updates Alpha's on-device local LLM
@@ -690,8 +688,9 @@ deletes and reacts to the owner's own messages, searches messages, reads
 the agent's drafts and revises, approves or declines one, and asks what
 changed since the last event it saw. Telegram (`apps/app/src/telegram/desk.vibe`)
 reads the account's status and takes each sign-in step, signs out, lists
-chats by filter, folder and search, reads a chat's history and a current
-account or chat photo, searches messages, sends, edits, deletes, reacts,
+chats by filter, folder and search, reads a chat's history, a current
+account or chat photo, and media from a named message in its chat, searches
+messages, sends, edits, deletes, reacts,
 marks read, mutes, says which chat
 is in front, finds a person by name, and reads and approves or declines
 the agent's proposals. Before an account write reaches Telegram's module,
@@ -896,6 +895,7 @@ pure val pageRoutesTelegram: List[Route] = List(
   { method: Post, path: "/api/telegram/account/sign-out", stream: false },
   { method: Get, path: "/api/telegram/account/chats", stream: false },
   { method: Get, path: "/api/telegram/account/photo", stream: false },
+  { method: Get, path: "/api/telegram/account/media", stream: false },
   { method: Get, path: "/api/telegram/account/history", stream: false },
   { method: Get, path: "/api/telegram/account/search", stream: false },
   { method: Post, path: "/api/telegram/account/send", stream: false },
@@ -1023,17 +1023,10 @@ from the phone's durable removal evidence. In either phase the resident
 requires its current reserved receipt with no saved references. The Notes
 service clears the receipt only after receiving its proof in that request.
 The page can read pending receipts. It cannot complete them.
-Android also uses the native channel to prepare and confirm a Phone Messages
-review for an exact scheduled recap. The resident verifies the two native
-proofs. The page receives neither route, and the native routes accept
-buffered POST requests with at most 4096 bytes.
 
 ```quint
 pure val nativeNotesCleanup = "/api/alpha-runtime/notes-recording-cleanup"
 pure val nativeNotesCleanupLimit = 2048
-pure val nativeMessagesReview = "/api/host/scheduled-messages-review"
-pure val nativeMessagesReviewPrepare = "/api/host/scheduled-messages-review/prepare"
-pure val nativeMessagesReviewLimit = 4096
 pure val nativeControlObserve = "/api/alpha-control/observe"
 pure val nativeControlNext = "/api/alpha-control/next"
 pure val nativeControlReceipt = "/api/alpha-control/receipt"
@@ -1080,6 +1073,28 @@ receipts.
 pure val controlRouteValues: Set[Route] = nativeControlRoutes.foldl(Set(), (routes, route) => routes.union(Set(route)))
 pure def lawControlNativeRoutesAreAbsentFromThePage(controlRoute: Route): bool =
   nativeControlRoutes.includes(controlRoute) implies not(pageRoutes.includes(controlRoute))
+```
+
+### Only the phone's own review of a recap's Phone Messages can prepare or record it
+
+eliza's native review of a scheduled communications recap first asks the
+resident for the exact saved recap and the phone's enrollment, then records
+the owner's approval or revocation. Both requests are signed by the phone's
+native review key, carry at most 4 KiB, and travel only on the native
+channel, so the page can open the review but never answer it.
+
+```quint
+pure val nativeMessagesReview = "/api/host/scheduled-messages-review"
+pure val nativeMessagesReviewPrepare = "/api/host/scheduled-messages-review/prepare"
+pure val nativeMessagesReviewLimit = 4096
+pure val nativeMessagesReviewRoutes: List[Route] = List(
+  { method: Post, path: nativeMessagesReviewPrepare, stream: false },
+  { method: Post, path: nativeMessagesReview, stream: false },
+)
+pure val messagesReviewRouteValues: Set[Route] = nativeMessagesReviewRoutes.foldl(Set(), (routes, route) => routes.union(Set(route)))
+pure def lawMessagesReviewRoutesAreAbsentFromThePage(messagesReviewRoute: Route): bool =
+  nativeMessagesReviewRoutes.includes(messagesReviewRoute) implies
+    (not(pageRoutes.includes(messagesReviewRoute)) and nativeRoutes.includes(messagesReviewRoute))
 ```
 
 ### The page names the query values each gated route can receive
@@ -1167,6 +1182,9 @@ pure val pageQueries: List[RequestQuery] = List(
   { method: Get, path: "/api/telegram/account/chats", key: "limit", kind: AnyQuery, value: "", example: "50" },
   { method: Get, path: "/api/telegram/account/photo", key: "chat", kind: PatternQuery, value: "(?:user|chat|channel):[1-9][0-9]{0,15}", example: "user:2" },
   { method: Get, path: "/api/telegram/account/photo", key: "revision", kind: PatternQuery, value: "-?[1-9][0-9]{0,19}", example: "-911" },
+  { method: Get, path: "/api/telegram/account/media", key: "chat", kind: PatternQuery, value: "(?:user|chat|channel):[1-9][0-9]{0,15}", example: "channel:9" },
+  { method: Get, path: "/api/telegram/account/media", key: "message", kind: PatternQuery, value: "[1-9][0-9]{0,9}", example: "101" },
+  { method: Get, path: "/api/telegram/account/media", key: "id", kind: PatternQuery, value: "-?[1-9][0-9]{0,19}", example: "-911" },
   { method: Get, path: "/api/telegram/account/history", key: "chat", kind: AnyQuery, value: "", example: "user:2" },
   { method: Get, path: "/api/telegram/account/history", key: "cursor", kind: AnyQuery, value: "", example: "120" },
   { method: Get, path: "/api/telegram/account/history", key: "limit", kind: AnyQuery, value: "", example: "50" },

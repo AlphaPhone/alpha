@@ -2489,6 +2489,19 @@ describe("the agent on a phone", () => {
     const range = { type: "read_calendar_range", calendarIds: ["local"], start: new Date(world.at(0, 0)).toISOString(), end: new Date(world.at(1, 0)).toISOString(), timeZone: "UTC", maximumEvents: 5 } as const;
     expect(await executeMedia(alpha, range, call("range-1"), approved)).toMatchObject({ kind: "applied", result: { kind: "calendar", events: [{ id: "p1", title: "Gym" }] } });
     expect(await executeMedia(alpha, { ...range, maximumEvents: 0 }, call("range-2"), approved)).toMatchObject({ kind: "refused" });
+
+    // spec/app/calendar/editor.md, "A note or a scan opens a new event already filled in, as edits to review, only when no other draft is kept": an unreadable slot cannot open a form and is not an event the owner can save or discard.
+    const { owner } = await runtime.runPromise(Effect.flatMap(Editor, (editor) => editor.get()));
+    await closeAll();
+    const slot = `alpha.calendar.form.${owner}`;
+    const unreadable = "{";
+    localStorage.setItem(slot, unreadable);
+    const { alpha: restarted, runtime: after } = await onCalendar(world);
+    await until(restarted, after, Editor, (state) => state.owner === owner && state.unreadable && state.form === "NoForm");
+    expect(await executeMedia(restarted, { type: "calendar_create_local", fields }, call("create-unavailable"), approved)).toEqual({
+      kind: "refused", code: NOT_DISPATCHED, result: { kind: "calendar-draft", status: "unavailable" },
+    });
+    expect([localStorage.getItem(slot), button("Save event")]).toEqual([unreadable, undefined]);
   });
 
   it("Choose the calendars and see the answer before it is shared (spec/app/calendar/sharing.md, \"Story: Choose the calendars and see the answer before it is shared\"; spec/app/calendar/sharing.md, \"Story: Offer the agent only the Calendar actions this phone runs\")", async () => {

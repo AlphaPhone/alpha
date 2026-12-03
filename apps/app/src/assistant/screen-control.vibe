@@ -29,6 +29,25 @@ export type ScreenRun = ReturnType<typeof screenControlRun>
 
 export type ConfirmedPress = (setting: string, press: () => boolean) => Promise<boolean>
 
+export interface ScreenVisit {
+  readonly view: string
+  readonly revision: number
+  readonly homeLabel?: string
+}
+
+/** The described view on this turn and the Home control the owner's whole request explicitly named. */
+export function screenVisit(screen: ScreenDescription | undefined, words: string): ScreenVisit | undefined {
+  if (screen === undefined) return undefined
+  const visit = { view: screen.view, revision: screen.revision }
+  if (screen.view !== "home" || screen.layer !== undefined) return visit
+  const label = /^(?:(?:can|could|would) you )?(?:please[ ,]+)?(?:press|tap|click) (.+?)[.!?]*$/iu.exec(words.trim())?.[1]
+  if (label === undefined) return visit
+  const normal = (value: string) => value.trim().replace(/\s+/gu, " ").toLowerCase()
+  const choice = chooseScreenControl(screen.controls, label, false)
+  return choice.kind === "one" && !choice.control.disabled && normal(choice.control.label) === normal(label)
+    ? { ...visit, homeLabel: choice.control.label } : visit
+}
+
 const refused = { kind: "refused", code: NOT_DISPATCHED } as const
 const settleMillis = 150
 
@@ -37,11 +56,12 @@ export function isScreenOperation(operation: DeviceOperation): operation is Scre
 }
 
 /** The name a turn gives the view in front. */
-export function viewNamed(showing: Showing): string {
+function viewNamed(showing: Showing): string {
   return showing.tag === "App" ? showing.view.toLowerCase() : "home"
 }
 
 function shownAs(view: string): ScreenView {
+  if (view === "home") return "HomeView"
   return screenWithheld(view) ? "WithheldView" : "OrdinaryView"
 }
 
@@ -58,23 +78,28 @@ interface Named {
   readonly target: SeenControl
 }
 
-function named(operation: ScreenOperation): Named | undefined {
+function named(operation: ScreenOperation, visit: ScreenVisit | undefined): Named | undefined {
   const page = frontDocument()
-  const seen = page === undefined ? undefined : seeScreen(page)
-  if (seen === undefined) return undefined
+  if (page === undefined || visit === undefined) return undefined
+  const home = page.querySelector("[data-alpha-shell-page] [data-alpha-home-layer]:not([inert])")
+  if ((home !== null) !== (visit.view === "home") || (home !== null && (operation.type !== "screen_press" || visit.homeLabel === undefined))) return undefined
+  const seen = seeScreen(page)
+  if (seen === undefined || (home !== null && seen.layer !== undefined)) return undefined
   const choice = chooseScreenControl(seen.controls.map((one) => ({ label: one.control.label, role: one.control.role, one })), operation.label, operation.type === "screen_fill")
-  return choice.kind === "one" && choice.control.label === operation.label ? { seen, target: choice.control.one } : undefined
+  return choice.kind === "one" && choice.control.label === operation.label
+    && (home === null || (choice.control.label === visit.homeLabel && home.contains(choice.control.one.element)))
+    ? { seen, target: choice.control.one } : undefined
 }
 
 /** How `operation` may run on the screen as it is now: only the one control its exact label names runs, a consequential one only once `reviewed`. */
-export function screenRunNow(operation: ScreenOperation, reviewed: boolean): ScreenRun {
-  const found = named(operation)
+export function screenRunNow(operation: ScreenOperation, reviewed: boolean, visit: ScreenVisit | undefined): ScreenRun {
+  const found = named(operation, visit)
   return found === undefined ? "ControlNotRun" : screenControlRun(found.target.control, reviewed)
 }
 
 /** Where the control `operation` names stands on the screen now, as its card shows it and its approval is bound to, or nothing while no one control has that exact label. */
-export function screenSpotNow(operation: ScreenOperation): string | undefined {
-  const found = named(operation)
+export function screenSpotNow(operation: ScreenOperation, visit: ScreenVisit | undefined): string | undefined {
+  const found = named(operation, visit)
   return found === undefined ? undefined : screenSpot(found.seen, found.target)
 }
 
@@ -86,23 +111,25 @@ export function screenPlace(): string {
 }
 
 /** The words of the card that reviews a press or fill: the control as the screen labels it, what a fill types, and where the control stands. */
-export function screenWords(operation: ScreenOperation): { readonly title: string; readonly detail: string } {
-  const spot = screenSpotNow(operation) ?? ""
+export function screenWords(operation: ScreenOperation, visit?: ScreenVisit): { readonly title: string; readonly detail: string } {
+  const spot = screenSpotNow(operation, visit) ?? ""
   return operation.type === "screen_fill"
     ? { title: `Fill “${operation.label}”`, detail: [operation.value, spot].filter((line) => line !== "").join("\n\n") }
     : { title: `Press “${operation.label}”`, detail: spot === "" ? "Alpha presses this control on the screen in front for you." : spot }
 }
 
 /** Presses or fills the one control `operation` names by its exact label in the view in front, while the owner's request is still `current`: never on a sensitive or withheld view or a protected control, a Camera setting only through `confirmPress`, and, after a card, only where the card showed it, at the `reviewed` spot; a consequential control only after a card. */
-export effect function screenAction(operation: ScreenOperation, current: () => Promise<boolean>, reviewed: string | undefined, confirmPress?: ConfirmedPress) {
+export effect function screenAction(operation: ScreenOperation, current: () => Promise<boolean>, reviewed: string | boolean | undefined, visit: ScreenVisit | undefined, confirmPress?: ConfirmedPress) {
   const still = tryPromise(current) catch () => false
   const conversation = try Conversation
   const { context, turn } = try conversation.get()
   const view = viewNamed(context.showing)
-  if (!screenStepAllowed(context.sensitive, shownAs(view), still)) return refused
-  const found = named(operation)
-  if (found === undefined || isScreenTargetProtected(found.target.element) || screenControlRun(found.target.control, reviewed !== undefined) !== "ControlRunsNow"
-    || (reviewed !== undefined && screenSpot(found.seen, found.target) !== reviewed)) return refused
+  if (visit === undefined || visit.view !== view || visit.revision !== context.revision
+    || !screenStepAllowed(context.sensitive, shownAs(visit.view), still, operation.type === "screen_press" && visit.homeLabel !== undefined)) return refused
+  const found = named(operation, visit)
+  const isReviewed = typeof reviewed === "string" || reviewed === true
+  if (found === undefined || isScreenTargetProtected(found.target.element) || screenControlRun(found.target.control, isReviewed) !== "ControlRunsNow"
+    || (typeof reviewed === "string" && screenSpot(found.seen, found.target) !== reviewed)) return refused
   const { target } = found
   const setting = operation.type === "screen_press" && view === "camera" ? cameraSettingOf(target.element) : null
   if (operation.type === "screen_fill") {
@@ -110,10 +137,11 @@ export effect function screenAction(operation: ScreenOperation, current: () => P
   } else if (setting !== null) {
     if (confirmPress === undefined) return refused
     const press = () => {
-      const ready = named(operation)?.target
-      if (ready?.element !== target.element || isScreenTargetProtected(ready.element) ||
-        cameraSettingOf(ready.element) !== setting || screenControlRun(ready.control, reviewed !== undefined) !== "ControlRunsNow") return false
-      pressElement(ready.element)
+      const ready = named(operation, visit)
+      if (ready?.target.element !== target.element || isScreenTargetProtected(ready.target.element) ||
+        cameraSettingOf(ready.target.element) !== setting || screenControlRun(ready.target.control, isReviewed) !== "ControlRunsNow"
+        || (typeof reviewed === "string" && screenSpot(ready.seen, ready.target) !== reviewed)) return false
+      pressElement(ready.target.element)
       return true
     }
     const confirmed = tryPromise(() => confirmPress(setting, press)) catch () => false

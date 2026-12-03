@@ -8,7 +8,7 @@ import { useMachine as useTrash } from "../../gen/app__photos__trash.react.ts";
 import { useMachine as useAgent } from "../../gen/app__photos__agent.react.ts";
 import { useMachine as useViewer } from "../../gen/app__photos__viewer.react.ts";
 import { useMachine as useShell } from "../../gen/app__shell.react.ts";
-import { chooserTakes, chooserTypes, type Density, type Event } from "../../gen/app__photos.ts";
+import { chooserTakes, chooserTypes, memoryShown, type Density, type Event } from "../../gen/app__photos.ts";
 import type { Shelf } from "../../gen/app__photos__albums.ts";
 import type { Event as TrashEvent } from "../../gen/app__photos__trash.ts";
 import { cameraBack, type Viewer as ViewerState } from "../../gen/app__photos__viewer.ts";
@@ -330,8 +330,9 @@ export function Photos({ runtime, alpha }: PhotosProps) {
     <AppHeader title="Photos" className={cn("shrink-0", launcherFirstHeader)} leading={<AppBack alpha={alpha} firstPage label="Back to apps" />} />
   </section>;
   const opened = viewer.state?.open ?? 0;
-  const memoryAvailable = isIOS() && !state.secure && !state.locked && photoGraph.state?.available === true;
-  const memoryOpen = memoryAvailable && state.memory;
+  const graphAvailable = isIOS() && photoGraph.state?.available === true;
+  const memoryAvailable = graphAvailable && !state.secure && !state.locked;
+  const memoryOpen = memoryShown(state, graphAvailable);
   const album = content.albums.get(state.album);
   const albumList = state.tab === "Albums" && state.album === 0 && !inTrash;
   const index = ids.indexOf(opened);

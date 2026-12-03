@@ -267,6 +267,7 @@ function unifiedLife(host: IosElizaAgentHost): Life {
     stop: readyStatus,
     review: () => succeed({ kind: "unavailable" }),
     archive: () => succeed({ kind: "unavailable" }),
+    reviewMessages: () => succeed({ kind: "unavailable" }),
   }
 }
 

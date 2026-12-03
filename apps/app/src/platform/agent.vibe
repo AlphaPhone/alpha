@@ -5,7 +5,6 @@ import type { AgentEvent, AgentMethod, AgentRecoveryArchive, AgentRecoveryReview
 import { type ViewStep, agentStatusOf, chunkTaken, deliveryOf, fingerprintWritten, replied } from "../../gen/app__platform.effect.vibe"
 import { Machine as Feed, type FrameKind, machine as feedMachine } from "../../gen/app__platform__feed.effect.vibe"
 import { fresh } from "../runtime/index.vibe"
-import { Device, isAndroidNative, registered } from "./device.vibe"
 import { type Failure, type Listening, type Opened, type Remote, type Wired, Refused, Unreachable, Unsent, parsed, patience, refusal, remoteAt, sse } from "./remote.vibe"
 
 /** Whether the resident's failed turn carries Cloud's own code for spent allowance and credits. */
@@ -23,17 +22,6 @@ module held {
   }
 }
 import { client } from held
-
-// spec/app/workflows/automations.md, "A saved communications recap offers Phone Messages review only for the current owner and automation"
-export function canPresentScheduledMessagesReview(): boolean {
-  return isAndroidNative() && registered("ElizaAgent", "reviewScheduledMessages")
-}
-
-export effect function presentScheduledMessagesReview(selection: ScheduledMessagesReviewSelection): ScheduledMessagesReviewOutcome["kind"]!!Device {
-  if (!canPresentScheduledMessagesReview() || !(try (try Device).showing())) return "unavailable"
-  const outcome = tryPromise(() => client().reviewScheduledMessages(selection)) catch () => ({ kind: "unavailable" } as const)
-  return outcome.kind
-}
 
 module web {
   import type { AgentTopic, ElizaAgentPlugin } from "@elizaos/os-bridges"
@@ -113,6 +101,8 @@ export interface Life {
   stop(): AgentStatus!(Unsent | Unreachable)
   review(): AgentRecoveryReview!(Unsent | Unreachable)
   archive(reviewToken: string): AgentRecoveryArchive!(Unsent | Unreachable)
+  /** The phone's own review of whether a saved communications recap may read that day's Phone Messages, and what the owner chose there. */
+  reviewMessages(selection: ScheduledMessagesReviewSelection): ScheduledMessagesReviewOutcome!(Unsent | Unreachable)
 }
 
 export service Agent: Reached {}
@@ -303,6 +293,7 @@ function reachedOnly(direct: Wired): Life {
     stop: () => refused("stop"),
     review: () => succeed<AgentRecoveryReview>({ kind: "unavailable" }),
     archive: () => succeed<AgentRecoveryArchive>({ kind: "unavailable" }),
+    reviewMessages: () => succeed<ScheduledMessagesReviewOutcome>({ kind: "unavailable" }),
   }
 }
 
@@ -489,6 +480,7 @@ function hosted(plugin: ElizaAgentPlugin): Life {
     stop: () => asked(() => plugin.stop()),
     review: () => asked(() => plugin.reviewRecovery()),
     archive: (reviewToken: string) => asked(() => plugin.archiveRecovery({ reviewToken })),
+    reviewMessages: (selection: ScheduledMessagesReviewSelection) => asked(() => plugin.reviewScheduledMessages(selection)),
   }
 }
 

@@ -26,14 +26,10 @@ module web {
   }
 
   /** Whether the phone's host registered `plugin` in this build. @throws {never} */
-  export function registered(plugin: string, method?: string): boolean {
+  export function registered(plugin: string): boolean {
     if (!Capacitor.isNativePlatform()) return false
-    const headers = (globalThis as { Capacitor?: { PluginHeaders?: ReadonlyArray<{
-      readonly name: string; readonly methods?: ReadonlyArray<{ readonly name: string }>
-    }> } }).Capacitor?.PluginHeaders
-    return headers !== undefined
-      ? headers.some((one) => one.name === plugin && (method === undefined || one.methods?.some((entry) => entry.name === method) === true))
-      : method === undefined && Capacitor.isPluginAvailable(plugin)
+    const headers = (globalThis as { Capacitor?: { PluginHeaders?: ReadonlyArray<{ readonly name: string }> } }).Capacitor?.PluginHeaders
+    return headers !== undefined ? headers.some((one) => one.name === plugin) : Capacitor.isPluginAvailable(plugin)
   }
   /** Whether the page runs inside the phone's host. @throws {never} */
   export function native(): boolean {
@@ -148,8 +144,8 @@ const [smallest, largest] = [75, 150]
 /** The phone itself: what it admits, the page's text size and marks, the Back and Home it hands to Alpha, and whether the page shows. */
 export service Device {
   capabilities(): Capabilities!!
-  /** Reads the text size that is kept, in percent, and applies it to the page; none where the owner never chose one. */
-  textScale(): Option.Option<number>!!
+  /** Reads the saved text size and applies it to the page. The value is absent before the first choice, and an unreadable or invalid value fails the read. */
+  textScale(): Option.Option<number>!KeyValueStore.KeyValueStoreError
   /**
    * Text at `percent` of its size, 75 to 150: the page's root size, which every `rem` follows, on a phone as in a
    * browser, kept so that the next launch opens with it. Whether the page has it now and it was kept.
@@ -213,9 +209,14 @@ const key = "alpha.textScale"
 /** The page's part of the phone, the same on a phone and in a browser; the text size kept is applied before the first paint. */
 effect function paged() {
   const store = try KeyValueStore.KeyValueStore
-  effect function textScale(): Option.Option<number>!! {
-    const kept = Number((store.get(key) catch () => undefined) ?? Number.NaN)
-    return Number.isFinite(kept) && kept >= smallest && kept <= largest ? Option.some(zoom(kept)) : Option.none()
+  effect function textScale(): Option.Option<number>!KeyValueStore.KeyValueStoreError {
+    const raw = try store.get(key)
+    if (raw === undefined) return Option.none()
+    const kept = Number(raw)
+    if (!Number.isFinite(kept) || kept < smallest || kept > largest) {
+      throw new KeyValueStore.KeyValueStoreError({ method: "get", key, message: "Invalid saved text size" })
+    }
+    return Option.some(zoom(kept))
   }
   try ignore(textScale())
   return {

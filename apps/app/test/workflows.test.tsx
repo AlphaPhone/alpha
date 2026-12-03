@@ -1,5 +1,4 @@
 // @vitest-environment happy-dom
-import type { ScheduledMessagesReviewOutcome, ScheduledMessagesReviewSelection } from "@elizaos/os-bridges";
 import { workflowSha } from "@elizaos/plugin-workflow-client";
 import { Effect } from "effect";
 import * as KeyValueStore from "effect/persistence/KeyValueStore";
@@ -14,11 +13,13 @@ import { Machine as Builder } from "../gen/app__workflows__builder.effect.vibe";
 import { Machine as Runs } from "../gen/app__workflows__runs.effect.vibe";
 import { Machine as Sheet } from "../gen/app__workflows__sheet.effect.vibe";
 import { Machine as Clock } from "../gen/app__workflows__clock.effect.vibe";
+import { Machine as Recap } from "../gen/app__workflows__recap.effect.vibe";
 import { Machine as Approvals } from "../gen/app__workflows__approvals.effect.vibe";
 import { Machine as Toasts } from "../gen/app__notices__toasts.effect.vibe";
 import { Machine as DigestSchedules } from "../gen/app__digests__schedules.effect.vibe";
 import { Machine as Layers } from "../gen/app__shell__layers.effect.vibe";
 import { ownerAt } from "../src/platform/owner.vibe";
+import { Time } from "../src/runtime/index.vibe";
 import { AlarmLabel } from "../src/workflows/clock.vibe";
 import { DraftWords } from "../src/workflows/authoring.vibe";
 import assistant from "../src/assistant/index.tsx";
@@ -44,18 +45,7 @@ const choose = (name: string) => drawn(() => {
 });
 
 const recap = {
-  id: "daily-recap", displayName: "Nightly recap", revision: 7, enabled: true, instructions: "Recap the day's messages.",
-  triggerType: "cron", cronExpression: "0 22 * * *", timezone: "America/New_York", program: "communications-recap-v1",
-  deliveryConversationId: "original-chat",
-} as const;
-const automationMenu = () => drawn(() => {
-  const opener = document.querySelector<HTMLElement>("summary[aria-label='More automation actions']");
-  if (!(opener?.parentElement instanceof HTMLDetailsElement)) throw new Error("no automation actions disclosure");
-  if (!opener.parentElement.open) opener.click();
-});
-
-/** Open the workflow actions disclosure and choose its visible action. */
-const pressWorkflowAction = (name: string) => drawn(() => {
+  id: "daily-recap", displayName: "Nightly recap", revision: 7, enabled: true, instructions:  string) => drawn(() => {
   const opener = document.querySelector<HTMLElement>("summary[aria-label='Workflow actions']");
   const menu = opener?.parentElement;
   if (opener === null || !(menu instanceof HTMLDetailsElement)) throw new Error("no workflow actions disclosure");
@@ -259,79 +249,45 @@ describe("Workflows", () => {
     expect(world.workflows.prompts.get("desk-check")).toMatchObject({ enabled: false, instructions: "Edited elsewhere", revision: 3 });
   });
 
-  it('Reviews Phone Messages access for the saved recap in native Alpha (spec/app/workflows/automations.md, "A saved communications recap offers Phone Messages review only for the current owner and automation")', async () => {
+  it('Lets a scheduled recap read Phone Messages only through the phone\'s own review, for 30 days, and stops it (spec/app/workflows/recap.md, "Story: Let a recap read my Phone Messages")', async () => {
     const world = scene();
+    world.workflows.prompts.set("evening-recap", {
+      id: "evening-recap", displayName: "Evening recap", instructions: "Summarize Slack, Telegram, email and texts", enabled: true, revision: 2,
+      triggerType: "cron", cronExpression: "0 21 * * *", timezone: "UTC", program: "communications-recap-v1", deliveryConversationId: "conversation-1",
+    });
     world.phone = true;
-    world.workflows.prompts.set(recap.id, recap);
-    const calls: ScheduledMessagesReviewSelection[] = [];
-    let native = Promise.withResolvers<ScheduledMessagesReviewOutcome>();
-    world.workflows.nativeMessagesReview = (selection) => {
-      calls.push(selection);
-      return native.promise;
-    };
+    world.platform.messagesReview.answer = "authorized";
     const { alpha, area } = await onList(world, { complete: true });
 
     await choose("Desk check");
     await until(alpha, area, Automations, (state) => state.present && state.list.status === "Loaded");
-    await automationMenu();
-    expect(button("Review Phone Messages access")).toBeUndefined();
-    await drawn(() => alpha.back());
-    await choose(recap.displayName);
-    await until(alpha, area, Automations, (state) => state.present && state.list.status === "Loaded");
-
-    await automationMenu();
-    await press("Review Phone Messages access");
-    await until(alpha, area, Automations, (state) => state.messagesReview.status === "Loading");
-    const pending = await area.runPromise(Automations.use((machine) => machine.get()));
-    await vi.waitFor(() => expect(calls).toEqual([{
-      triggerId: recap.id, revision: recap.revision, conversationId: recap.deliveryConversationId,
-      decision: "authorize", grantExpiresAt: world.now + 30 * 24 * 60 * 60 * 1000,
-    }]));
-    native.resolve({ kind: "dismissed" });
-    await until(alpha, area, Automations, (state) => state.messagesReply === "MessagesDismissed");
-
-    native = Promise.withResolvers<ScheduledMessagesReviewOutcome>();
-    await automationMenu();
-    await press("Review Phone Messages access");
-    native.resolve({ kind: "authorized" });
-    await until(alpha, area, Automations, (state) => state.messagesReply === "MessagesAllowed");
-    expect(calls).toHaveLength(2);
-
-    native = Promise.withResolvers<ScheduledMessagesReviewOutcome>();
-    await automationMenu();
-    await press("Remove Phone Messages access");
-    const revocation = {
-      triggerId: recap.id, revision: recap.revision, conversationId: recap.deliveryConversationId,
-      decision: "revoke", grantExpiresAt: 0,
-    } as const;
-    native.resolve({ kind: "authorized" });
-    await until(alpha, area, Automations, (state) => state.messagesReply === "MessagesUnavailable");
-
-    native = Promise.withResolvers<ScheduledMessagesReviewOutcome>();
-    await automationMenu();
-    await press("Remove Phone Messages access");
-    await vi.waitFor(() => expect(calls.slice(2)).toEqual([revocation, revocation]));
+    expect(document.querySelector('[aria-label="Phone Messages"]')).toBeNull();
     await drawn(() => alpha.back());
     await until(alpha, area, Listing, (state) => state.place.tag === "ListingRows");
-    native.resolve({ kind: "revoked" });
-    await choose("Desk check");
-    await until(alpha, area, Automations, (state) => state.row !== pending.row && state.present && state.list.status === "Loaded");
-    const result = await area.runPromise(Automations.use((machine) => machine.get()));
-    expect(result.messagesReply).toBe("NoMessagesReply");
-    expect(world.workflows.promptEdits).toEqual([]);
-  });
 
-  it('Keeps the recap available when this surface cannot present native Messages review (spec/app/workflows/automations.md, "A saved communications recap offers Phone Messages review only for the current owner and automation")', async () => {
-    const world = scene();
-    world.workflows.prompts.set(recap.id, recap);
-    const { alpha, area } = await onList(world, { complete: true });
-    await choose(recap.displayName);
-    await until(alpha, area, Automations, (state) => state.present && state.list.status === "Loaded");
-    await automationMenu();
-    expect(button("Review Phone Messages access")).toBeUndefined();
-    expect(button("Remove Phone Messages access")).toBeUndefined();
-    expect(button("Edit prompt")).toBeDefined();
-    expect(world.workflows.prompts.get(recap.id)).toEqual(recap);
+    await choose("Evening recap");
+    await until(alpha, area, Recap, (state) => state.offered && state.revision === 2);
+    const clock = () => area.runPromise(Effect.flatMap(Time, (time) => time.latest()));
+    const before = await clock();
+    await press("Allow Phone Messages");
+    await until(alpha, area, Recap, (state) => state.outcome === "Allowed");
+    expect(document.querySelector('[aria-label="Phone Messages"] [role="status"]')?.textContent).toBe("This recap reads Phone Messages for 30 days");
+    const [allowed] = world.platform.messagesReview.asked;
+    expect(allowed).toMatchObject({ triggerId: "evening-recap", revision: 2, conversationId: "conversation-1", decision: "authorize" });
+    expect(allowed?.grantExpiresAt).toBeGreaterThanOrEqual(before + 30 * 86_400_000);
+    expect(allowed?.grantExpiresAt).toBeLessThanOrEqual(await clock() + 30 * 86_400_000);
+
+    world.platform.messagesReview.answer = "revoked";
+    await press("Stop Phone Messages");
+    await until(alpha, area, Recap, (state) => state.outcome === "Stopped");
+    expect(world.platform.messagesReview.asked.at(-1)).toEqual({
+      triggerId: "evening-recap", revision: 2, conversationId: "conversation-1", decision: "revoke", grantExpiresAt: 0,
+    });
+
+    world.platform.messagesReview.answer = "authorized";
+    await press("Stop Phone Messages");
+    await until(alpha, area, Recap, (state) => state.outcome === "Unclear");
+    expect(document.querySelector('[aria-label="Phone Messages"] [role="status"]')?.textContent).toBe("Couldn’t tell whether Phone Messages changed");
   });
 
   it('Keeps the saved schedule while editing prompt instructions (spec/app/workflows/automations.md, "Story: Create or edit an automation on a schedule")', async () => {

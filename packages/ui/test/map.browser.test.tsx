@@ -109,6 +109,7 @@ describe('Pan (spec/app/maps/credits.md, "Under the provider\'s map lies the sam
 describe('Moving map (spec/app/maps/credits.md, "By the owner\'s choice, a moving map asks ahead for the tiles it is about to show")', () => {
   it("asks ahead east while it moves east", async ({ annotate }) => {
     const asked: Array<{ z: number; x: number; y: number }> = [];
+    let settledZoom = 4;
     const answer = solidTile(channels[5] ?? [0, 0, 255]);
     const host = document.createElement("div");
     host.style.cssText = "width:412px;height:915px;position:relative";
@@ -126,7 +127,7 @@ describe('Moving map (spec/app/maps/credits.md, "By the owner\'s choice, a movin
         ahead: { frames: 20, limit: 8, tile: (z, x, y) => { asked.push({ z, x, y }); } },
       },
       onReady: () => undefined, onTrouble: () => undefined, onPin: () => undefined, onPress: () => undefined, onPressMove: () => undefined,
-      onPressEnd: () => undefined, onSettled: () => undefined,
+      onPressEnd: () => undefined, onSettled: ({ zoom }) => { settledZoom = zoom; },
     });
     act(() => { root.render(createElement(MapView, props({ kind: "keep" }))); });
     await expect.poll(async () => (await shares(host)).sharp, { timeout: 10_000 }).toBeGreaterThan(0.95);
@@ -135,5 +136,16 @@ describe('Moving map (spec/app/maps/credits.md, "By the owner\'s choice, a movin
     const startColumn = 2 ** sharpZoom / 2;
     await annotate(`asked ahead while moving east: ${asked.length} tiles, columns ${[...new Set(asked.map((one) => one.x))].sort((a, b) => a - b).join(",")} (the view began around column ${startColumn})`);
     expect([asked.every((one) => one.z >= sharpZoom - 1 && one.x >= startColumn), new Set(asked.map((one) => `${one.z}/${one.x}/${one.y}`)).size === asked.length]).toEqual([true, true]);
+
+    await expect.poll(() => settledZoom, { timeout: 10_000 }).toBeGreaterThan(4);
+    const beforeZoomOut = settledZoom;
+    const canvas = host.querySelector("canvas");
+    if (canvas === null) throw new Error("the map did not mount");
+    const bounds = canvas.getBoundingClientRect();
+    canvas.dispatchEvent(new WheelEvent("wheel", {
+      bubbles: true, cancelable: true, deltaY: 4_000,
+      clientX: bounds.left + bounds.width / 2, clientY: bounds.top + bounds.height / 2,
+    }));
+    await expect.poll(() => settledZoom, { timeout: 10_000 }).toBeLessThan(beforeZoomOut);
   });
 });

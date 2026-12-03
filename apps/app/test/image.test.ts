@@ -11,7 +11,7 @@ import { alphaPrivileged, firstBootGrants } from "../gen/app__image.ts";
 import * as Channel from "../gen/release.ts";
 import { aosp, otaArguments, place, reviewedPixelEnrollment, reviewedPixelQualification, writeTelephonyDefaults } from "../scripts/aosp.ts";
 import { inventory, licences } from "../scripts/licences.ts";
-import { pixelSourceRequest } from "../scripts/pixel-source.ts";
+import { pixelReviewedOverrides, pixelSourceRequest } from "../scripts/pixel-source.ts";
 import {
   type Adb, type ChannelPort, type Offer, type OsManifestWire, type ToolsPin, ReleaseRefused, admitPixelTargetFiles, apkUrl, avbMetadata, checkOsChannelStatus, compareUrl, compared, createGithubChannel, custodyProof, kept, launcherLedger, ledger, manifestUrl, osArchiveUrl, osBuildOf,
   osKept, osManifestFacts, osManifestUrl, osPlanOf, osSignedOf, pilotUpdate, publishOsRelease, publishRelease, reconcilePublication, readBack, release, withPixelSigningKeys,
@@ -79,6 +79,11 @@ describe("Stage Alpha into an image (spec/app/image/index.md, \"Story: Stage Alp
     expect([checked.reference.sha256, checked.state.lock.digest, checked.state.verdict, checked.problems]).toEqual([review.catalogSha256, inventorySha256, "Match", []]);
     expect(() => pixelSourceRequest(inputs, { ...review, inventorySha256: review.catalogSha256 })).toThrow("inventory");
     expect(() => pixelSourceRequest(inputs, { ...review, catalog: inventory })).toThrow("catalog");
+    const patched = put(sourceRoot, "patched/file.txt", "reviewed postimage");
+    const patch = { name: "fixture", manifestFile: write(directory, "patch.json", { project: "patched", files: [{ path: "file.txt", afterSha256: patched.sha256 }] }), manifestSha256: "", patchFile: "" };
+    expect([pixelReviewedOverrides({ sourceRoot, patches: [patch] }, review), pixelReviewedOverrides({ sourceRoot }).map((entry) => entry.path)])
+      .toEqual([[patched], expect.arrayContaining(["frameworks/base/tools/aapt2/Android.bp"])]);
+    expect(() => pixelReviewedOverrides({ sourceRoot }, { ...review, inventorySha256: review.catalogSha256 })).toThrow("inventory");
     put(sourceRoot, board, 'name: "RELEASE_BOARD_API_LEVEL"\nvalue: { string_value: "202504" }\n');
     put(sourceRoot, vendor, "<manifest><sepolicy><version>202504</version></sepolicy></manifest>");
     expect((await Effect.runPromise(verifyDeviceSource(request))).problems).toEqual(expect.arrayContaining(["BoardApiDiffers", "VintfApiDiffers"]));
@@ -511,11 +516,12 @@ with patch("subprocess.run", side_effect=github):
     expect(long.ok ? "" : long.said).toContain("notes of at most 500");
   });
 
-  it("reports the channel healthy only for a launcher of Alpha's one key above every floor, kept and served exactly (spec/release/index.md, \"The channel is healthy only while its manifest names a launcher of Alpha's one key, above the retired channel and the last recorded release, at an address it keeps, served with exactly its size and digest\")", async () => {
+  it("reports the channel healthy only for a launcher of Alpha's one key that meets the version floors, kept and served exactly (spec/release/index.md, \"The channel is healthy only while its manifest names a launcher of Alpha's one key, above the retired channel and at least the last recorded release, at an address it keeps, served with exactly its size and digest\")", async () => {
     const apk = json("alpha 122");
     const offer = { schema: "alpha-update/v1", variant: "launcher", versionCode: 122, signerSha256: enrolledSigner.signerSha256, apkUrl: apkUrl(122), sha256: digestOf(apk), sizeBytes: apk.length };
     const status = (manifest: unknown, recordFile?: string) => releasedOver(channelAt({ "alpha-update-stable.json": json(manifest), "alpha-phone-122.apk": apk }, recordFile).port)("status");
     expect(await status(offer)).toMatchObject({ ok: true, value: { versionCode: 122, kept: true, exact: true } });
+    expect(await status(offer, testSignerRecord(scratch(), 122))).toMatchObject({ ok: true, value: { versionCode: 122 } });
     expect(await status(offer, testSignerRecord(scratch(), 123))).toMatchObject({ ok: false, tag: "ReleaseRefused" });
     for (const unhealthy of [{ signerSha256: digest("another key") }, { variant: "companion" }, { sha256: digest("other bytes") }]) {
       const checked = await status({ ...offer, ...unhealthy });

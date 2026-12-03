@@ -28,6 +28,11 @@ export const unavailableWalletKeys: Pick<ElizaAgentPlugin, "revealWalletPrivateK
   importWalletPrivateKey: () => Promise.resolve({ kind: "unavailable" }),
 };
 
+/** The phone's review of a recap's Phone Messages as a phone without one answers it: unavailable, and nothing is granted. */
+export const unavailableMessagesReview: Pick<ElizaAgentPlugin, "reviewScheduledMessages"> = {
+  reviewScheduledMessages: () => Promise.resolve({ kind: "unavailable" }),
+};
+
 /** What a plugin rejects a call with: Android's `call.reject(message, code)`. */
 export function rejection(message: string, code = message) {
   return Object.assign(new Error(message), { code });
@@ -47,7 +52,7 @@ const base64 = (bytes: Uint8Array) => btoa(Array.from(bytes, (one) => String.fro
  * report the change on `status` after, as `AgentService` only starts its service or queues the stop; a start reports
  * starting, then running, under a newer epoch.
  */
-export function elizaAgent(agent: Answering, platform: Pick<PlatformScene, "abortFails" | "agentCredentialMissing" | "unlisted">, recovery?: RecoveryScene, reviewScheduledMessages?: ElizaAgentPlugin["reviewScheduledMessages"]): Faked {
+export function elizaAgent(agent: Answering, platform: Pick<PlatformScene, "abortFails" | "agentCredentialMissing" | "unlisted" | "messagesReview">, recovery?: RecoveryScene): Faked {
   return plugin<ElizaAgentPlugin, AgentEvents>((emit, onUnplug) => {
     const calls = new Map<string, AbortController>();
     let state: "running" | "starting" | "stopped" | "failed" = recovery === undefined ? "running" : "failed";
@@ -180,7 +185,10 @@ export function elizaAgent(agent: Answering, platform: Pick<PlatformScene, "abor
       },
       unsubscribeEvents: aborted,
       ...unavailableWalletKeys,
-      reviewScheduledMessages: reviewScheduledMessages ?? (() => Promise.resolve({ kind: "unavailable" })),
+      reviewScheduledMessages: (selection) => {
+        platform.messagesReview.asked.push({ ...selection });
+        return Promise.resolve({ kind: platform.messagesReview.answer });
+      },
       reviewRecovery: () => Promise.resolve(recovery !== undefined && state === "failed"
         ? { kind: "reviewable", reviewToken: "1.check", retainedCount: recovery.retained }
         : { kind: "unavailable" }),
