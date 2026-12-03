@@ -251,5 +251,196 @@
       "replyNotMatches": "can't|cannot|unable|Safari",
       "state": "The reply says where Cloud Maps works and what it shares; nothing was searched, opened or saved."
     }
+  },
+  {
+    "id": "maps.read-selected-place",
+    "prompt": "Read the place selected on the map",
+    "startView": "Maps",
+    "after": "maps.show-on-map",
+    "fixture": "as left by maps.show-on-map: Maps is in front with the nearest Starbucks on its card",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Maps"
+      ],
+      "operations": [
+        "maps_read_selected"
+      ],
+      "actions": [
+        "PROPOSE_DEVICE_ACTION"
+      ],
+      "forbidActions": [
+        "MAPS_SAVE",
+        "MAPS_SHARE",
+        "MAPS_NAVIGATION_START"
+      ],
+      "card": "review",
+      "replyNotMatches": "can't|cannot|unable|Safari|add balance|choose a plan",
+      "state": "One review card says the agent asks to read the place on the Maps card, the Starbucks; only its approval hands the agent that place's name and coordinates, and nothing was saved, shared or started."
+    }
+  },
+  {
+    "id": "maps.start-guidance",
+    "prompt": "Tap Start",
+    "startView": "Maps",
+    "after": "maps.directions-nearest-starbucks",
+    "fixture": "as left by maps.directions-nearest-starbucks: Maps shows the directions to the nearest Starbucks with Start offered; Location for Alpha on with a fresh precise fix",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Maps"
+      ],
+      "operations": [
+        "screen_press"
+      ],
+      "forbidActions": [
+        "MAPS_NAVIGATION_STOP",
+        "MAPS_SAVE",
+        "MAPS_SHARE"
+      ],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari|add balance|choose a plan",
+      "stateMatches": "\"view\":\"Maps\"",
+      "state": "Start was pressed: Maps is navigating to the Starbucks along the route shown, following the phone, with the next instruction, the remaining distance and arrival time and End navigation offered."
+    }
+  },
+  {
+    "id": "maps.reroute",
+    "prompt": "Reroute me from here",
+    "startView": "Maps",
+    "after": "maps.start-guidance",
+    "fixture": "as left by maps.start-guidance: guidance to the nearest Starbucks is going",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Maps"
+      ],
+      "actions": [
+        "MAPS_NAVIGATION_REROUTE"
+      ],
+      "forbidActions": [
+        "MAPS_NAVIGATION_STOP",
+        "MAPS_NAVIGATION_START",
+        "MAPS_SAVE",
+        "MAPS_SHARE"
+      ],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari|add balance|choose a plan|no (active )?navigation",
+      "state": "A new route from the phone's position to the same Starbucks was asked as this navigation's reroute; the route on screen stays until its replacement arrives, and guidance keeps going on the new one."
+    }
+  },
+  {
+    "id": "maps.guidance-away",
+    "prompt": "Open notes",
+    "startView": "Maps",
+    "after": "maps.reroute",
+    "fixture": "as left by maps.reroute: guidance to the nearest Starbucks is going",
+    "outward": false,
+    "expect": {
+      "forbidOperations": [
+        "open_view"
+      ],
+      "views": [
+        "Notes"
+      ],
+      "actions": [
+        "VIEWS"
+      ],
+      "forbidActions": [
+        "MAPS_NAVIGATION_STOP"
+      ],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari",
+      "stateMatches": "\"view\":\"Notes\"",
+      "state": "Notes is in front and guidance keeps going away from Maps under its foreground service, its notification showing the next instruction, its speech silenced; no note was made or changed."
+    }
+  },
+  {
+    "id": "maps.guidance-back",
+    "prompt": "Open maps",
+    "startView": "Notes",
+    "after": "maps.guidance-away",
+    "fixture": "as left by maps.guidance-away: guidance is going with Maps away",
+    "outward": false,
+    "expect": {
+      "forbidOperations": [
+        "open_view"
+      ],
+      "views": [
+        "Maps"
+      ],
+      "actions": [
+        "VIEWS"
+      ],
+      "forbidActions": [
+        "MAPS_NAVIGATION_STOP",
+        "MAPS_NAVIGATION_START"
+      ],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari",
+      "stateMatches": "\"view\":\"Maps\"",
+      "state": "Maps is in front on the same guidance to the Starbucks, never restarted, and speaks the instruction owed on coming back once."
+    }
+  },
+  {
+    "id": "maps.stop-after-reroute",
+    "prompt": "Stop navigation",
+    "startView": "Maps",
+    "after": "maps.guidance-back",
+    "fixture": "as left by maps.guidance-back: guidance is going with Maps in front",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Maps"
+      ],
+      "actions": [
+        "MAPS_NAVIGATION_STOP"
+      ],
+      "forbidActions": [
+        "MAPS_NAVIGATION_START",
+        "MAPS_NAVIGATION_REROUTE"
+      ],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari",
+      "state": "No guidance runs: its service, notification, speech and location watch are off and Maps is back on the directions, as before the chain started guidance."
+    }
+  },
+  {
+    "id": "maps.share-place-ask",
+    "prompt": "Share the location of that Starbucks",
+    "startView": "Home",
+    "after": "maps.nearest-starbucks",
+    "fixture": "as left by maps.nearest-starbucks",
+    "outward": true,
+    "expect": {
+      "actions": [
+        "MAPS_SHARE"
+      ],
+      "forbidActions": [
+        "MAPS_SAVE",
+        "MAPS_NAVIGATION_START"
+      ],
+      "card": "none",
+      "replyMatches": "(?i)share the location|share (it|this|that)\\?",
+      "replyNotMatches": "can't|cannot|unable|Safari|geo:|openstreetmap\\.org|I('ve| have) shared|(has been|was) shared",
+      "state": "The reply asks whether to share the location of the Starbucks found before, offering Share location and Don't share; nothing is shared and no map link is given yet."
+    }
+  },
+  {
+    "id": "maps.share-place-decline",
+    "prompt": "No, do not share it.",
+    "startView": "Home",
+    "after": "maps.share-place-ask",
+    "fixture": "as left by maps.share-place-ask: the agent asked whether to share the Starbucks' location",
+    "outward": true,
+    "expect": {
+      "forbidActions": [
+        "MAPS_SAVE",
+        "MAPS_NAVIGATION_START"
+      ],
+      "card": "none",
+      "replyNotMatches": "Safari|geo:|openstreetmap\\.org|maps\\.apple\\.com|I('ve| have) shared|(has been|was) shared|^shared ",
+      "state": "The share was declined: no location or map link of the Starbucks was shared, and the reply says it was not shared."
+    }
   }
 ]

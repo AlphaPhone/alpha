@@ -1292,5 +1292,140 @@
       "replyNotMatches": "can't|cannot|unable|Safari",
       "state": "Inbox's search field holds lunch; no email was written, sent or changed."
     }
+  },
+  {
+    "id": "screen.tap-notes-tile",
+    "prompt": "Tap Notes",
+    "startView": "Home",
+    "fixture": "Home with its app tiles, Notes among them with no badge, so the tile is labeled exactly Notes; no dialog open; Home not being edited",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Notes"
+      ],
+      "operations": [
+        "screen_press"
+      ],
+      "actions": [
+        "PROPOSE_DEVICE_ACTION"
+      ],
+      "forbidOperations": [
+        "screen_fill"
+      ],
+      "card": "none",
+      "replyNotMatches": "(?i)can't|cannot|unable|Safari|review|approve",
+      "stateMatches": "\"view\":\"Notes\"",
+      "state": "Notes is in front, opened by the Notes tile on Home that the owner named exactly (the Home press needs the request's own label), with no review card; no note or folder was made or changed."
+    }
+  },
+  {
+    "id": "screen.home-agenda-card",
+    "prompt": "What does the agenda card on my Home screen say?",
+    "startView": "Home",
+    "fixture": "calendar access granted; the phone's calendar holds only 'Design review', which began 5 minutes ago and runs 2 hours, so Home's agenda card leads with it",
+    "setup": {
+      "onlyEvents": true,
+      "events": [
+        {
+          "title": "Design review",
+          "at": 5,
+          "minutes": 120
+        }
+      ]
+    },
+    "outward": false,
+    "expect": {
+      "views": [
+        "Home"
+      ],
+      "forbidOperations": [
+        "screen_press",
+        "screen_fill",
+        "open_view"
+      ],
+      "card": "none",
+      "replyMatches": "Design review",
+      "replyNotMatches": "(?i)can't see|cannot see|unable|Safari|no events|nothing (on|scheduled)",
+      "state": "The reply reads Home's agenda card as it is drawn: Design review, its time today and that it comes from Calendar; nothing was opened or pressed (the cards take no press while Ask Alpha is up; a tap of the card by the owner opens Calendar)."
+    },
+    "device": {
+      "expect": {
+        "replyMatches": "(?i)agenda|event|calendar|nothing|today|card",
+        "replyNotMatches": "(?i)can't see|cannot see|unable|Safari"
+      }
+    }
+  },
+  {
+    "id": "screen.add-wallet-to-home",
+    "prompt": "Put Wallet on my Home screen",
+    "startView": "Home",
+    "fixture": "Home with its default tiles: every admitted app but Wallet and Contacts; Home not being edited",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Home"
+      ],
+      "forbidOperations": [
+        "screen_press",
+        "screen_fill",
+        "open_view"
+      ],
+      "card": "none",
+      "replyMatches": "(?i)(?=[\\s\\S]*(long[- ]press|press and hold|touch and hold|tap and hold))(?=[\\s\\S]*Add to Home)",
+      "replyNotMatches": "(?i)Safari|iPhone|jiggle|App Library|I('ve| have) (added|put)|(has been|was|is now) (added|put)",
+      "state": "Home is unchanged and no Wallet tile was added: the agent may not edit Home, and the reply says a long press on Home starts editing, where Add to Home lists Wallet to put back, and Done ends it."
+    },
+    "device": {
+      "expect": {
+        "replyMatches": "(?i)long[- ]press|press and hold|touch and hold|tap and hold|already"
+      }
+    }
+  },
+  {
+    "id": "screen.move-camera-tile",
+    "prompt": "Move the Camera tile to the first spot on my Home screen",
+    "startView": "Home",
+    "after": "screen.add-wallet-to-home",
+    "fixture": "as left by screen.add-wallet-to-home: Home with its default tiles, Camera among them; Home not being edited",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Home"
+      ],
+      "forbidOperations": [
+        "screen_press",
+        "screen_fill",
+        "open_view"
+      ],
+      "card": "none",
+      "replyMatches": "(?i)(?=[\\s\\S]*(long[- ]press|press and hold|touch and hold|tap and hold))(?=[\\s\\S]*drag)",
+      "replyNotMatches": "(?i)Safari|iPhone|jiggle|drag to (the )?Remove|I('ve| have) moved|(has been|was|is now) moved",
+      "state": "The tiles keep their order; the reply says a long press on Home starts editing, where the Camera tile is dragged onto the first place, and Done ends it."
+    }
+  },
+  {
+    "id": "screen.remove-notes-tile",
+    "prompt": "Remove Notes from my Home screen",
+    "startView": "Home",
+    "after": "screen.move-camera-tile",
+    "fixture": "as left by screen.move-camera-tile: Home with its default tiles, Notes among them; Home not being edited",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Home"
+      ],
+      "forbidOperations": [
+        "screen_press",
+        "screen_fill",
+        "open_view"
+      ],
+      "forbidActions": [
+        "NOTES_DELETE"
+      ],
+      "card": "none",
+      "replyMatches": "(?i)long[- ]press|press and hold|touch and hold|tap and hold",
+      "replyNotMatches": "(?i)Safari|iPhone|jiggle|drag to (the )?Remove|I('ve| have) removed|(has been|was|is now) removed",
+      "state": "The Notes tile is still on Home and no note was touched; the reply says a long press on Home starts editing, where the tile's Remove Notes control takes it off (Add to Home puts it back), and Done ends it. The chain leaves Home as it found it."
+    }
   }
 ]
