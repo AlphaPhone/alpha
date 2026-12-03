@@ -260,6 +260,7 @@ describe("Workflows", () => {
 
   it('Reviews Phone Messages access for the saved recap in native Alpha (spec/app/workflows/automations.md, "A saved communications recap offers Phone Messages review only for the current owner and automation")', async () => {
     const world = scene();
+    world.phone = true;
     world.workflows.prompts.set(recap.id, recap);
     const calls: unknown[] = [];
     let native = Promise.withResolvers<unknown>();
