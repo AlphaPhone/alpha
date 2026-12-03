@@ -1030,4 +1030,37 @@ const openStepsBuilder = async (alpha: Awaited<ReturnType<typeof open>>["alpha"]
     await until(alpha, area, Runs, (state) => state.reading.ticket > runsBefore && state.reading.status === "Loaded");
     expect((await readList()).place.tag).toBe("ListingDetail");
   });
+
+  it('Uses brand serif display headings on Workflows subpages without font-sans overrides (spec/app/workflows/list.md, "From the list the owner can open a row, Add to Workflows, or the digests; Back returns to the same filters")', async () => {
+    const { alpha, area } = await launchWorkflows(undefined, true);
+    const expectHeading = (expectedTitle: string, expectedSizeClass: string) => {
+      const heading = document.querySelector<HTMLHeadingElement>("header h1");
+      expect(heading?.textContent).toBe(expectedTitle);
+      expect(heading?.className).toContain("in-data-[alpha-launcher]:font-display");
+      expect(heading?.className).toContain("in-data-[alpha-launcher]:font-light");
+      expect(heading?.className).toContain(expectedSizeClass);
+      const frameClass = heading?.closest("header")?.parentElement?.className ?? "";
+      expect(frameClass).not.toContain("font-sans");
+      expect(frameClass).not.toContain("font-bold");
+    };
+
+    expectHeading("Workflows", "in-data-[alpha-launcher]:text-3xl");
+
+    await press("Add to Workflows");
+    await until(alpha, area, Listing, (state) => state.place.tag === "ListingAdd");
+    expectHeading("Add to Workflows", "in-data-[alpha-launcher]:text-home-display");
+
+    await press("Scheduled digest");
+    await until(alpha, area, Listing, (state) => state.place.tag === "ListingDigests");
+    expectHeading("Scheduled digests", "in-data-[alpha-launcher]:text-home-display");
+
+    await drawn(() => alpha.back());
+    await until(alpha, area, Listing, (state) => state.place.tag === "ListingAdd");
+    await drawn(() => alpha.back());
+    await until(alpha, area, Listing, (state) => state.place.tag === "ListingRows");
+
+    await choose("Desk check");
+    await until(alpha, area, Listing, (state) => state.place.tag === "ListingDetail");
+    expectHeading("Desk check", "in-data-[alpha-launcher]:text-home-display");
+  });
 });

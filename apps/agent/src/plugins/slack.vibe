@@ -1,0 +1,95 @@
+// spec/agent/index.md, "Slack questions use the owner's dated message history, and an exact Slack send waits for review"
+import type { AgentModule } from "@elizaos/agent-host"
+import type { Action, ActionResult } from "@elizaos/core"
+import { Option, Schema } from "effect"
+import { slackSearchGuidance, slackSendGuidance } from "../../gen/agent.effect.vibe"
+import { turnDay } from "./turn-day.vibe"
+
+const searchAction = "SLACK_SEARCH_MESSAGES"
+const sendAction = "SLACK_SEND_MESSAGE"
+const slackContexts = ["general"] as const
+const wrappedActions = new WeakSet<Action>()
+
+const searchParameters = Schema.decodeUnknownOption(Schema.Struct({
+  query: Schema.String,
+}))
+const sendParameters = Schema.decodeUnknownOption(Schema.Struct({
+  channel: Schema.optionalKey(Schema.String),
+  person: Schema.optionalKey(Schema.String),
+}))
+const refusalData = Schema.decodeUnknownOption(Schema.Struct({
+  refusal: Schema.String,
+}))
+
+const relativeDateToken = /(^|\s)(on|after|before):(today|yesterday)(?=\s|$)/gi
+const slackConversationId = /^[CGD][A-Z0-9]{6,}$/
+
+/** Rewrite Slack relative date qualifiers into the phone's exact local civil dates. */
+function resolveRelativeDates(query: string, today: string, yesterday: string): string {
+  return query.replace(relativeDateToken, (_match, prefix: string, kind: string, word: string) =>
+    `${prefix}${kind.toLowerCase()}:${word.toLowerCase() === "today" ? today : yesterday}`)
+}
+
+function refusalOf(result: ActionResult | void): string | undefined {
+  if (result === undefined || result.success) return undefined
+  return Option.getOrUndefined(refusalData(result.data))?.refusal
+}
+
+function withLocalSearchDates(action: Action, timeZone?: string): void {
+  const original = action.handler
+  action.handler = async (runtime, message, state, options, callback, responses) => {
+    const parameters = options?.parameters
+    if (parameters === null || typeof parameters !== "object" || Array.isArray(parameters)) {
+      return original(runtime, message, state, options, callback, responses)
+    }
+    const query = Option.getOrUndefined(searchParameters(parameters))?.query
+    if (query === undefined || !relativeDateToken.test(query)) {
+      relativeDateToken.lastIndex = 0
+      return original(runtime, message, state, options, callback, responses)
+    }
+    relativeDateToken.lastIndex = 0
+    const now = Date.now()
+    const today = turnDay(message, now, timeZone)
+    const yesterday = turnDay(message, today.startMs - 1, timeZone)
+    const normalized = resolveRelativeDates(query, today.date, yesterday.date)
+    return original(runtime, message, state, { ...options, parameters: { ...parameters, query: normalized } }, callback, responses)
+  }
+}
+
+function withPersonFallback(action: Action): void {
+  const original = action.handler
+  action.handler = async (runtime, message, state, options, callback, responses) => {
+    const first = await original(runtime, message, state, options, callback, responses)
+    if (refusalOf(first) !== "unknown-channel") return first
+    const parameters = options?.parameters
+    if (parameters === null || typeof parameters !== "object" || Array.isArray(parameters)) return first
+    const given = Option.getOrUndefined(sendParameters(parameters))
+    const channel = given?.channel?.trim() ?? ""
+    const person = given?.person?.trim() ?? ""
+    if (channel === "" || person !== "" || channel.startsWith("#") || slackConversationId.test(channel)) return first
+    const second = await original(runtime, message, state, { ...options, parameters: { ...parameters, channel: "", person: channel } }, callback, responses)
+    if (refusalOf(second) === "unknown-person" && !channel.startsWith("@")) return first
+    return second
+  }
+}
+
+/**
+ * Configure Slack actions for Alpha's phone: general context, guidance, local-day date normalization, and DM person fallback.
+ * @public
+ */
+export function withSlackActions(module: AgentModule, timeZone?: string): AgentModule {
+  for (const action of module.plugin.actions ?? []) {
+    action.contexts = [...new Set([...(action.contexts ?? module.plugin.contexts ?? []), ...slackContexts])]
+    if (wrappedActions.has(action)) continue
+    wrappedActions.add(action)
+    if (action.name === searchAction) {
+      action.description += ` ${slackSearchGuidance}`
+      withLocalSearchDates(action, timeZone)
+    }
+    if (action.name === sendAction) {
+      action.description += ` ${slackSendGuidance}`
+      withPersonFallback(action)
+    }
+  }
+  return module
+}

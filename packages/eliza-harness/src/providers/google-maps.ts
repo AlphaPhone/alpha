@@ -72,7 +72,10 @@ function encodedPolyline(points: readonly LatLng[]): string {
 }
 
 const folded = (text: string) => text.toLowerCase().normalize("NFD").replace(/\p{Diacritic}/gu, "");
-const matches = (query: string, place: SeededPlace) => [place.name, ...place.kinds].some((word) => folded(query).includes(folded(word)));
+const matches = (query: string, place: SeededPlace) => {
+  const asked = folded(query.trim());
+  return [place.name, ...place.kinds].some((word) => asked.includes(folded(word))) || (asked.length >= 3 && folded(place.name).includes(asked));
+};
 
 const googlePlace = (place: SeededPlace) => ({
   id: place.id, displayName: { text: place.name, languageCode: "en" }, formattedAddress: place.address, location: place.at,

@@ -138,15 +138,15 @@ describe("screen-dom and screen-control security hardening", () => {
     }));
 
     try {
-      page.setAttribute("inert", "");
-      const whileCovered = await runtime.runPromise(screenAction({ type: "screen_press", label: "Next" }, () => Promise.resolve(true), undefined));
-      expect(whileCovered).toEqual({ kind: "refused", code: NOT_DISPATCHED });
-      expect(clicks).toBe(0);
-      page.removeAttribute("inert");
-
       const pressed = await runtime.runPromise(screenAction({ type: "screen_press", label: "Next" }, () => Promise.resolve(true), undefined));
       expect(pressed).toEqual({ kind: "applied" });
       expect(clicks).toBe(1);
+
+      page.setAttribute("inert", "");
+      const whileCovered = await runtime.runPromise(screenAction({ type: "screen_press", label: "Next" }, () => Promise.resolve(true), undefined));
+      expect(whileCovered).toEqual({ kind: "refused", code: NOT_DISPATCHED });
+      expect(clicks).toBe(1);
+      page.removeAttribute("inert");
 
       const hiddenBtn = document.createElement("button");
       hiddenBtn.type = "button";

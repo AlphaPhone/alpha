@@ -15,7 +15,7 @@ const seenLabels = {
   SeenOffline: { dot: "off" as const, text: "Offline" },
 };
 
-/** Resident agent status card and kept-records archive review dialog for Account. */
+/** Alpha assistant recovery card and kept-records archive review dialog for Account. */
 export function RecordsView({ runtime }: { readonly runtime: AccountRuntime }) {
   const resident = useResident(runtime);
   const records = useRecords(runtime);
@@ -24,9 +24,13 @@ export function RecordsView({ runtime }: { readonly runtime: AccountRuntime }) {
   const recState = records.state;
   if (!resState || !recState) return null;
 
-  const status = seenLabels[seen(shelf.online, resState)];
   const held = resState.forSignIn || resState.forKey || resState.forUpdate || resState.erasing;
   const reviewing = resState.phase === "Review";
+  if (!ownerIsAsked(resState) && resState.phase !== "Unstopped" && !reviewing && !phoneMustRestart(recState)) {
+    return null;
+  }
+
+  const status = seenLabels[seen(shelf.online, resState)];
   const canStart = resident.can({ type: "start", found: false, origin: "ByOwner" }, "SignInChange");
   const canRetryStop = resident.can({ type: "retryStop" }, "SignInChange");
   const canArchive = records.can({ type: "archive", review: recState.review.ticket, reviewing, held });
@@ -35,7 +39,7 @@ export function RecordsView({ runtime }: { readonly runtime: AccountRuntime }) {
     <div className="space-y-3">
       <Card className="space-y-2 p-4">
         <div className="flex items-center justify-between gap-2">
-          <CardTitle>Resident agent</CardTitle>
+          <CardTitle>Alpha assistant</CardTitle>
           <StatusDot status={status.dot} label={status.text} showLabel />
         </div>
         {ownerIsAsked(resState) ? (

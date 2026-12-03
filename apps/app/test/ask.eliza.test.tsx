@@ -420,7 +420,7 @@ it('Open Photos and switch between Albums and Library with the resident agent (s
     await onScreen(() => expect(composer()).not.toBeNull());
     if (composer()?.hidden) await press("Type");
     await onScreen(() => expect(composer()?.hidden).toBe(false));
-    const sent = await chat.runPromise(Conversation.use((machine) => machine.get()));
+    const sent = await chat.runPromise(Effect.flatMap(Conversation, (machine) => machine.get()));
     await fill("Message Alpha", prompt);
     await onScreen(() => expect(button("Send")?.disabled).toBe(false));
     await press("Send");
@@ -439,8 +439,11 @@ it('Open Photos and switch between Albums and Library with the resident agent (s
   await askFor("Show photo library", "photo-library", "Opening Photo Library.");
   await until(alpha, library, Library, (state) => state.library.status === "Loaded" && state.tab === "Library");
   await onScreen(() => expect(button("Park.jpg")).toBeDefined());
-  await onScreen(() => expect(results).toEqual(["photos", "albums", "photo-library"].map((viewId) =>
-    expect.objectContaining({ viewId, success: true, result: { switched: true } }))));
+  const readResults = Schema.decodeUnknownSync(Schema.Array(Schema.Struct({
+    viewId: Schema.String, success: Schema.Boolean, result: Schema.Unknown,
+  })));
+  await onScreen(() => expect(readResults(results)).toEqual(["photos", "albums", "photo-library"].map((viewId) =>
+    ({ viewId, success: true, result: { switched: true } }))));
   expect(world.photos.promptCount).toBe(0);
 }, 300_000);
 
@@ -1043,6 +1046,7 @@ it('Call by short name, full name and a written number from Ask Alpha (spec/app/
 
 it('Ask Alpha which account is signed in and how much battery is left (spec/app/assistant/context.md, "A turn carries what the phone reads of itself as it is sent: the battery, the volumes, the appearance, the text size and the account signed in")', async () => {
   const world = { ...scene(), phone: true, image: true, now: Date.now() };
+  world.telephony.enrollment = { journal: new Map() };
   world.settings.facts = { ...world.settings.facts, batteryPercent: 43 };
   const { alpha } = await openOver(fakeWorld(world, {
     agent: forward(mine.agent.origin, mine.agent.token),
@@ -1067,7 +1071,7 @@ it('Ask Alpha which account is signed in and how much battery is left (spec/app/
   }
 }, 300_000);
 
-it('Switch my AI voice from typed and spoken Ask Alpha (spec/app/assistant/index.md, "An explicit voice mode command can answer on this phone"; spec/app/voice/index.md, "Story: Hold a spoken conversation"; spec/app/account/provider.md, "Story: See where my requests go")', async () => {
+it('Switch my AI voice from typed and spoken Ask Alpha (spec/app/assistant/index.md, "An explicit voice mode command can answer on this phone"; spec/app/voice/index.md, "Talk keeps what it sends in the selected Ask Alpha conversation"; spec/app/account/provider.md, "Story: See where my requests go")', async () => {
   const world = { ...scene(), phone: true, image: true, now: Date.now() };
   const forwardAgent = forward(mine.agent.origin, mine.agent.token);
   let posted = 0;
@@ -1109,5 +1113,7 @@ it('Switch my AI voice from typed and spoken Ask Alpha (spec/app/assistant/index
   }));
   await onScreen(() => expect(localStorage.getItem("alpha.voiceMode")).toBe("cloud"));
   await onScreen(() => expect([...document.querySelectorAll('[role="log"] article[aria-label="Alpha"]')].at(-1)?.textContent).toMatch(/cloud voice is selected/i));
+  await onScreen(() => expect([world.voice.activeMicSession, world.voice.played.map(({ text }) => text)])
+    .toEqual([undefined, [expect.stringMatching(/cloud voice is selected/i)]]));
   expect(posted).toBe(1);
 }, 300_000);

@@ -225,7 +225,7 @@ export function elizaCloud(cloud: Answering, signedIn: () => boolean, lease: Mai
       }
       const bearer = mail ? "mail-lease" : expectedSessionCredentialId === undefined ? "device-key" : "billing-session";
       const response = await cloud(new Request(new URL(target, "http://cloud.phone"), { method, headers: { ...headers, authorization: `Bearer ${bearer}`, ...(body === undefined ? {} : { "content-type": "application/json" }) }, body })).catch(() => { throw rejection("network"); });
-      const found = { etag: response.headers.get("etag"), contentType: response.headers.get("content-type"), retryAfter: response.headers.get("retry-after") };
+      const found = { etag: response.headers.get("etag"), contentType: response.headers.get("content-type"), retryAfter: response.headers.get("retry-after"), cacheControl: response.headers.get("cache-control") };
       return { status: response.status, body: base64(new Uint8Array(await response.arrayBuffer())), ...Object.fromEntries(Object.entries(found).filter(([, value]) => value !== null)) };
     },
     readGrant: () => Promise.reject(rejection("grant-unknown")),

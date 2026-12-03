@@ -62,6 +62,8 @@ export interface MapsScene {
   tilesLimited: number | undefined;
   /** Tiles answer 402 insufficient_credits while true. */
   tilesInsufficientCredits?: boolean;
+  /** The max-age, in seconds, Cloud's tile answers name, as Google's do; none while 0. */
+  tileMaxAge: number;
   /** The tiles the page fetched, as `z/x/y`. */
   readonly tiles: string[];
 }
@@ -93,6 +95,7 @@ export function mapsScene(): MapsScene {
     watches: new Set(),
     guidance: { session: undefined, title: "", text: "", arrivals: [], opened: false },
     tilesLimited: undefined,
+    tileMaxAge: 60,
     tiles: [],
   };
 }
@@ -169,7 +172,8 @@ export function mapsRoutes(scene: MapsScene, now: () => number): Route[] {
         scene.tilesLimited = undefined;
         return rateLimited(wait);
       }
-      return new Response(new Uint8Array([137, 80, 78, 71]), { headers: { "content-type": "image/png" } });
+      const cacheControl = scene.tileMaxAge > 0 ? `private, max-age=${scene.tileMaxAge}` : "no-store";
+      return new Response(new Uint8Array([137, 80, 78, 71]), { headers: { "content-type": "image/png", "cache-control": cacheControl } });
     },
     (request, url) => {
       if (request.method !== "POST" || url.pathname !== "/api/v1/maps/tiles/viewport") return;
