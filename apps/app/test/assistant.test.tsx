@@ -1631,7 +1631,7 @@ describe('Keep what I am writing, settled without a word by the field (spec/app/
     storageDown(world);
     write("Lunch at noon");
     await until(alpha, runtime, Composer, (s) => s.failing);
-    expect([byTheField(), button("Retry"), inConversation("Try again")]).toEqual([[], undefined, undefined]);
+    expect([byTheField(), button("Try again"), inConversation("Try again")]).toEqual([[], undefined, undefined]);
 
     storageUp(world);
     write("Lunch at noon!");

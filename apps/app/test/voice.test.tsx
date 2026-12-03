@@ -779,7 +779,7 @@ describe("Voice Bug 1 & Bug 3 journeys", () => {
     expect([board.snapshot().failure?.kind, board.snapshot().failure?.fix, board.lastSent]).toEqual(["ProviderIssue", "RetryFix", "What's the weather"]);
     expect([...board.snapshot().pages.values()].flatMap((page) => page.lines).some((line) => line.mine && line.text === "What's the weather")).toBe(true);
     for (let i = 0; i < 30; i += 1) await runtime.runPromise(Effect.yieldNow);
-    await press("Retry");
+    await press("Try again");
     expect(board.snapshot().typed).toBe("What's the weather");
     board.type("");
 
