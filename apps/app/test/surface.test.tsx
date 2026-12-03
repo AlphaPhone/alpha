@@ -273,7 +273,7 @@ describe("Shared preference store split routing", () => {
 });
 
 describe("Context bridge and system overlay touch passthrough", () => {
-  it('opens the exact pending directions in standalone Maps and waits for Start (spec/app/maps/index.md, "Story: Let the agent help with Maps"; spec/app/platform/index.md, "Story: Reach the phone\'s native capabilities")', async () => {
+  it.each(["granted", "denied"] as const)('opens the exact pending directions in standalone Maps with location %s (spec/app/maps/index.md, "Story: Let the agent help with Maps"; spec/app/platform/index.md, "Story: Reach the phone\'s native capabilities")', async (permission) => {
     const replies: Record<string, unknown>[] = [];
     const unplug = plugIn({ AlphaContext: () => ({
       publish: () => Promise.resolve({ published: true }),
@@ -285,6 +285,7 @@ describe("Context bridge and system overlay touch passthrough", () => {
     }) });
     const world = { ...scene(), phone: true };
     const origin = { latitude: 43.73, longitude: 7.42 };
+    world.maps.allowed = permission;
     world.maps.routes = [cloudRoute("cold-maps", origin, harbour.coordinate, 1_900, 4)];
     const surface = { mode: "app", view: "Maps" } as const;
     const intent = { uri: "alpha://maps/", claimId: "maps-cold", nonce: "map-1", ticket: 1, payload: JSON.stringify({
@@ -296,19 +297,23 @@ describe("Context bridge and system overlay touch passthrough", () => {
     Reflect.set(window, "__alphaPendingAppIntent", intent);
     try {
       await openOver(fakeWorld(world), mountsFor(surface, mounts), { surface, world });
+      await expect.poll(() => replies.filter(({ claimId }) => claimId === intent.claimId), { timeout: 30_000 }).toMatchObject([
+        { switched: true, result: JSON.stringify({ mapsDirections: permission === "granted" ? "awaiting-confirmation" : "awaiting-location" }) },
+      ]);
       await expect.poll(async () => {
         await drawn(() => undefined);
-        return { receipts: replies.filter(({ claimId }) => claimId === intent.claimId), canStart: button("Start")?.disabled === false };
-      }, { timeout: 30_000 }).toMatchObject({
-        receipts: [{ switched: true, result: '{"mapsDirections":"accepted"}' }], canStart: true,
-      });
+        return permission === "granted" ? button("Start")?.disabled === false
+          : Boolean(button("Directions") && document.body.textContent?.includes(harbour.name));
+      }, { timeout: 30_000 }).toBe(true);
       const requests = () => world.maps.asked.filter(({ path }) => path === "/api/v1/maps/routes").map(({ body }) => body);
-      expect([requests(), world.maps.guidance.session]).toEqual([[{ from: origin, to: harbour.coordinate, mode: "drive" }], undefined]);
+      expect([requests(), world.maps.guidance.session, world.maps.allowed]).toEqual([
+        permission === "granted" ? [{ from: origin, to: harbour.coordinate, mode: "drive" }] : [], undefined, permission,
+      ]);
       await drawn(() => window.dispatchEvent(new CustomEvent("alpha-intent", { detail: {
         ...intent, claimId: "maps-malformed", nonce: "map-2", payload: '{"view":"Maps","mapsDirections":{"kind":"stop"}}',
       } })));
       await expect.poll(() => replies.find(({ claimId }) => claimId === "maps-malformed"), { timeout: 10_000 }).toMatchObject({ switched: false, errorCode: "IntentFailed" });
-      expect(requests()).toHaveLength(1);
+      expect(requests()).toHaveLength(permission === "granted" ? 1 : 0);
     } finally {
       await closeAll();
       Reflect.deleteProperty(window, "__alphaPendingAppIntent");

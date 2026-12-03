@@ -461,7 +461,7 @@ async function handleAppViewIntent(
       maps.navigate?.(directions, true) ?? Effect.succeed(undefined),
     ));
     if (answer !== undefined && "status" in answer && (answer.status.state === "awaiting-confirmation" || answer.status.state === "awaiting-location")) {
-      return { switched: true, result: { mapsDirections: "accepted" } };
+      return { switched: true, result: { mapsDirections: answer.status.state } };
     }
     return { switched: false, errorCode: "MapsDirectionsUnavailable" };
   }

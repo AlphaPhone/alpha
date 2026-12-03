@@ -158,7 +158,7 @@ describe("Maps on a phone", () => {
     expect(JSON.parse(payloadJson)).toEqual({ view: "Maps", mapsDirections: { kind: "start", request: { destination, travelMode: "drive" } } });
     if (opensFrom === "completed reply") await until(alpha, chat, Conversation, (s) => s.opening.outcome === "Sent");
     await drawn(() => {
-      window.dispatchEvent(new CustomEvent("alpha-action-result", { detail: { claimId, switched: true, resultJson: '{"mapsDirections":"accepted"}' } }));
+      window.dispatchEvent(new CustomEvent("alpha-action-result", { detail: { claimId, switched: true, resultJson: '{"mapsDirections":"awaiting-confirmation"}' } }));
     });
     if (opensFrom === "completed reply") await until(alpha, chat, Conversation, (s) => s.opening.outcome === "Confirmed");
     else expect(button("Directions to Starbucks")).toBeUndefined();
