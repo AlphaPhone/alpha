@@ -1,6 +1,19 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
+    <!-- Guarded at runtime before initializing SpeechRecognizer; graceful fallback if ungranted -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+
+    <!-- Android 11+ package visibility for resident Alpha agent broker and system speech recognition -->
+    <queries>
+        <intent>
+            <action android:name="ai.alphacompute.ipc.ACTION_AGENT_BROKER" />
+        </intent>
+        <intent>
+            <action android:name="android.speech.RecognitionService" />
+        </intent>
+    </queries>
+
     <application
         android:allowBackup="false"
         android:icon="@mipmap/ic_launcher"
@@ -50,6 +63,26 @@
                 <category android:name="android.intent.category.DEFAULT" />
             </intent-filter>
         </activity>
+
+        <!-- Real Android Quick Settings Tile launching Ask Alpha directly from the QS shade -->
+        <service
+            android:name=".AlphaQuickSettingsTileService"
+            android:exported="true"
+            android:icon="@drawable/ic_qs_ask_alpha"
+            android:label="@string/ask_alpha_label"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+
+            <meta-data
+                android:name="android.service.quicksettings.ACTIVE_TILE"
+                android:value="false" />
+            <meta-data
+                android:name="android.service.quicksettings.TOGGLEABLE_TILE"
+                android:value="false" />
+        </service>
 
     </application>
 </manifest>
