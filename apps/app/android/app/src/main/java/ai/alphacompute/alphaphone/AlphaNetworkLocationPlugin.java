@@ -39,7 +39,13 @@ import javax.net.ssl.HttpsURLConnection;
 @CapacitorPlugin(name="AlphaNetworkLocation")
 public final class AlphaNetworkLocationPlugin extends Plugin {
  private static final long FRESH_SCAN_MS=120_000;
+ private static final long SCAN_WAIT_MS=1_500;
  private final ExecutorService worker=Executors.newSingleThreadExecutor();
+
+ static boolean hasLocationPermission(Context context){
+  return context.checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION)==PackageManager.PERMISSION_GRANTED
+   ||context.checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION)==PackageManager.PERMISSION_GRANTED;
+ }
 
  @PluginMethod public void locate(PluginCall call){
   PluginWorkers.submit(worker,()->run(call),()->call.reject("Network location is unavailable","unavailable"));
@@ -47,7 +53,7 @@ public final class AlphaNetworkLocationPlugin extends Plugin {
 
  private void run(PluginCall call){
   Context context=getContext();
-  if(context.checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION)!=PackageManager.PERMISSION_GRANTED){call.reject("Location permission is not granted","permission-denied");return;}
+  if(!hasLocationPermission(context)){call.reject("Location permission is not granted","permission-denied");return;}
   LocationManager location=context.getSystemService(LocationManager.class);
   if(location==null||!location.isLocationEnabled()){call.reject("Device location is off","location-off");return;}
   NetworkLocationQuery query=new NetworkLocationQuery();
@@ -56,7 +62,7 @@ public final class AlphaNetworkLocationPlugin extends Plugin {
   if(!query.usable())query=new NetworkLocationQuery();
   String fingerprint=query.usable()?Integer.toHexString(query.fingerprint().hashCode()):"";
   if(Thread.currentThread().isInterrupted()){call.reject("Network location was stopped","unavailable");return;}
-  if(context.checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION)!=PackageManager.PERMISSION_GRANTED){call.reject("Location permission is not granted","permission-denied");return;}
+  if(!hasLocationPermission(context)){call.reject("Location permission is not granted","permission-denied");return;}
   if(!location.isLocationEnabled()){call.reject("Device location is off","location-off");return;}
   if(!fingerprint.isEmpty()&&fingerprint.equals(call.getString("unchangedFrom",""))){JSObject same=new JSObject();same.put("unchanged",true);same.put("fingerprint",fingerprint);call.resolve(same);return;}
   HttpsURLConnection connection=null;
@@ -89,30 +95,36 @@ public final class AlphaNetworkLocationPlugin extends Plugin {
   return out.toString("UTF-8");
  }
 
- private void addWifi(Context context,NetworkLocationQuery query){
+ void addWifi(Context context,NetworkLocationQuery query){
   if(context.checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION)!=PackageManager.PERMISSION_GRANTED||context.checkSelfPermission(Manifest.permission.ACCESS_WIFI_STATE)!=PackageManager.PERMISSION_GRANTED)return;
   WifiManager wifi=context.getApplicationContext().getSystemService(WifiManager.class);
   if(wifi==null)return;
   List<ScanResult> results=wifi.getScanResults();
   long now=SystemClock.elapsedRealtime();
   boolean fresh=false;
-  for(ScanResult result:results)if(now-result.timestamp/1000<FRESH_SCAN_MS){fresh=true;break;}
-  if(!fresh&&(wifi.isWifiEnabled()||wifi.isScanAlwaysAvailable())){
+  for(ScanResult result:results){
+   long age=now-result.timestamp/1000;
+   if(age<FRESH_SCAN_MS)fresh=true;
+   if(age>FRESH_SCAN_MS*3)continue;
+   @SuppressWarnings("deprecation") String ssid=result.SSID;
+   query.addWifi(result.BSSID,ssid,result.level,age);
+  }
+  if(!fresh&&!query.usable()&&(wifi.isWifiEnabled()||wifi.isScanAlwaysAvailable())){
    CountDownLatch done=new CountDownLatch(1);
    BroadcastReceiver receiver=new BroadcastReceiver(){@Override public void onReceive(Context c,Intent i){done.countDown();}};
    context.registerReceiver(receiver,new IntentFilter(WifiManager.SCAN_RESULTS_AVAILABLE_ACTION),Context.RECEIVER_NOT_EXPORTED);
    try{
     @SuppressWarnings("deprecation") boolean started=wifi.startScan();
-    if(started)done.await(5,TimeUnit.SECONDS);
+    if(started)done.await(SCAN_WAIT_MS,TimeUnit.MILLISECONDS);
    }catch(InterruptedException interrupted){Thread.currentThread().interrupt();}
    finally{context.unregisterReceiver(receiver);}
    results=wifi.getScanResults();now=SystemClock.elapsedRealtime();
-  }
-  for(ScanResult result:results){
-   long age=now-result.timestamp/1000;
-   if(age>FRESH_SCAN_MS*3)continue;
-   @SuppressWarnings("deprecation") String ssid=result.SSID;
-   query.addWifi(result.BSSID,ssid,result.level,age);
+   for(ScanResult result:results){
+    long age=now-result.timestamp/1000;
+    if(age>FRESH_SCAN_MS*3)continue;
+    @SuppressWarnings("deprecation") String ssid=result.SSID;
+    query.addWifi(result.BSSID,ssid,result.level,age);
+   }
   }
  }
 

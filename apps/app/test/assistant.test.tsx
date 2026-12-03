@@ -635,6 +635,7 @@ describe.each([["a browser", false], ["a phone", true]])("in %s", (_where, phone
       expect(locationIn(world.ask.metadata?.at(-1))).toBe(undefined);
 
       // spec/app/assistant/context.md, "A turn carries the location only while the owner allows it, from a screen that is not sensitive, to a peer that declares it, and only a GPS fix at most thirty minutes old or a network answer that still stands": a fix older than thirty minutes is never sent.
+      world.platform.network.failing = true;
       await alpha.runtime.runPromise(Effect.flatMap(Prefs.Machine, (prefs) => prefs.send({ type: "setShare", share: "AgentLocation", on: true, at: untimed }, From.owner)));
       await until(alpha, alpha.runtime, Prefs.Machine, (s) => Prefs.allows(s, "AgentLocation"));
       await until(alpha, runtime, Locator, (s) => s.enabled);
@@ -1532,6 +1533,7 @@ it("Maps knows where I am on the first request after the warm-up (spec/app/assis
 it("A Maps request keeps going when the phone's position has not arrived yet (spec/app/assistant/context.md, \"Story: Let my agent know where I am when I allow it\")", async () => {
   const world = { ...scene(), phone: true };
   world.maps.here = undefined;
+  world.platform.network.failing = true;
   world.maps.network = { latitude: 43.7311, longitude: 7.4222, accuracy: 900 };
   const network = Promise.withResolvers<void>();
   world.maps.networkAnswer = network.promise;
@@ -1551,6 +1553,23 @@ it("A Maps request keeps going when the phone's position has not arrived yet (sp
   await until(alpha, runtime, Conversation, (s) => s.turn.send.id === 2 && s.turn.reply === "Complete");
   expect(world.ask.metadata.at(-1)).toMatchObject({
     observation: { location: { latitude: 43.7311, longitude: 7.4222, accuracyMeters: 900 } },
+  });
+});
+
+it("Carries AlphaNetworkLocation indoors on a near-me turn when GPS is absent (spec/app/assistant/context.md, \"The network is looked up only when GPS has nothing current, and its answer is reused before it is asked again\")", async () => {
+  const world = { ...scene(), phone: true };
+  world.maps.here = undefined;
+  world.platform.network.lat = 37.329;
+  world.platform.network.lng = -121.889;
+  world.platform.network.accuracy = 45;
+  world.ask.metadata = [];
+  const { alpha, runtime } = await openAssistant(world);
+  write("Find coffee shops near me");
+  await press("Send");
+  await until(alpha, runtime, Conversation, (s) => s.turn.send.id === 1 && s.turn.reply === "Complete");
+  expect(world.platform.network.asked).toEqual([undefined]);
+  expect(world.ask.metadata.at(-1)).toMatchObject({
+    observation: { location: { latitude: 37.329, longitude: -121.889, accuracyMeters: 45 } },
   });
 });
 
