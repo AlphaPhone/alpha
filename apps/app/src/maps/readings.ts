@@ -14,6 +14,7 @@ export function sharedReads<A>() {
   return {
     /** The answer for `key`, from the read under way or from `read`, which stops once no drawing waits on it; this drawing stops waiting when `signal` aborts. @throws {never} */
     join(key: string, signal: AbortSignal, read: (signal: AbortSignal) => Promise<A>): Promise<A> {
+      if (signal.aborted) return Promise.reject(new DOMException("The map tile is no longer needed.", "AbortError"));
       const known = readings.get(key);
       const stop = known?.stop ?? new AbortController();
       const reading: Reading<A> = known ?? { answer: read(stop.signal), stop, waiting: 0 };
@@ -24,19 +25,24 @@ export function sharedReads<A>() {
       }
       reading.waiting += 1;
       return new Promise<A>((resolve, reject) => {
-        const leave = () => {
-          reading.waiting -= 1;
+        let waits = true;
+        const done = () => {
+          signal.removeEventListener("abort", leave);
+          if (waits) reading.waiting -= 1;
+          waits = false;
+        };
+        function leave() {
+          done();
           if (tileReadStops(reading.waiting)) {
             if (readings.get(key) === reading) readings.delete(key);
             reading.stop.abort();
           }
           reject(new DOMException("The map tile is no longer needed.", "AbortError"));
-        };
-        if (signal.aborted) return leave();
+        }
         signal.addEventListener("abort", leave, { once: true });
         reading.answer.then(
-          (answer) => { signal.removeEventListener("abort", leave); reading.waiting -= 1; resolve(answer); },
-          (failure: Error) => { signal.removeEventListener("abort", leave); reading.waiting -= 1; reject(failure); },
+          (answer) => { if (waits) { done(); resolve(answer); } },
+          (failure: Error) => { if (waits) { done(); reject(failure); } },
         );
       });
     },

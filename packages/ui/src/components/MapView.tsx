@@ -345,7 +345,7 @@ export const MapView = memo(function MapView(props: MapViewProps) {
       maplibregl.setWorkerCount(1);
       maplibregl.config.MAX_PARALLEL_IMAGE_REQUESTS_PER_FRAME = maplibregl.config.MAX_PARALLEL_IMAGE_REQUESTS;
       instance = new maplibregl.Map({
-        container: node, style: styleOf(chosen, protocol, mapLand(node)), attributionControl: false,
+        container: node, style: styleOf(chosen, protocol, mapLand(node)), attributionControl: false, cancelPendingTileRequestsWhileZooming: false,
         center: opening === undefined ? [0, 20] : [opening.at.lng, opening.at.lat], zoom: opening?.zoom ?? 1.5,
         ...(chosen.kind === "raster" ? { minZoom: chosen.minZoom, maxZoom: chosen.maxZoom } : {}),
       });
@@ -356,8 +356,8 @@ export const MapView = memo(function MapView(props: MapViewProps) {
     }
     const pin = (key: string) => latestRef.current.onPin(key);
     let themeObserver: MutationObserver | undefined;
-    instance.once("style.load", () => { styleLoaded = true; });
-    instance.on("load", () => {
+    instance.once("style.load", () => {
+      styleLoaded = true;
       instance.addSource("route", { type: "geojson", data: lineOf([]) });
       instance.addLayer({ id: "route-line", type: "line", source: "route", paint: { "line-width": 6, "line-color": mapAccent(node) } });
       if (typeof MutationObserver !== "undefined") {
@@ -370,8 +370,8 @@ export const MapView = memo(function MapView(props: MapViewProps) {
       paintedRef.current = unpainted();
       paint(instance, paintedRef.current, latestRef.current, pin);
       setMap(instance);
-      latestRef.current.onReady(surface);
     });
+    instance.once("load", () => latestRef.current.onReady(surface));
     instance.on("error", (event) => {
       const cause: unknown = event.error;
       latestRef.current.onTrouble(surface, {

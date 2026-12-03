@@ -364,7 +364,7 @@ at once; Cloud's read of it stops when no drawing waits on it any more.
 ```quint
 pure def tileReadStops(waiting: int): bool = waiting <= 0
 
-pure val waitingValues = Set(-1, 0, 1, 2)
+pure val waitingValues = Set(0, 1, 2)
 
 pure def lawATileStillWaitedOnIsReadOn(waiting: int): bool = waiting >= 1 implies not(tileReadStops(waiting))
 ```

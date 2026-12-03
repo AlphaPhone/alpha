@@ -374,6 +374,10 @@ type Net = NetUnknown | NetOnline | NetOffline
 pure def refusedOffline(network: Net): bool = network == NetOffline
 
 pure def lawOnlyAConfirmedOfflineRefuses(network: Net): bool = refusedOffline(network) iff network == NetOffline
+
+pure def asksAndroidFirst(mapTile: bool): bool = not(mapTile)
+
+pure def lawAMapTileNeverWaitsOnAndroid(network: Net): bool = asksAndroidFirst(true) == false
 ```
 
 ## Story: Know roughly where my phone is without GPS

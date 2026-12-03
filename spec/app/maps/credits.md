@@ -49,9 +49,9 @@ pure def drawnOn(s: Credits, plane: int, raster: bool): Credits =
 
 ### Under the provider's map lies the same map one zoom coarser, so a part still loading shows coarser instead of blank
 
-Each tile of the coarser layer covers the ground of four sharp ones, so it
-arrives in a quarter of the requests and reaches past the edges of the
-view: a part not yet sharp shows the coarser image, and a short drag shows
+Each tile of the coarser layer covers the ground of four sharp ones, so a
+phone's view needs about two coarse tiles for every five sharp ones, and
+the coarse tiles reach past the edges of the view: a part not yet sharp shows the coarser image, and a short drag shows
 the map coarser before it sharpens, instead of the bare land. Both layers
 ask only for tiles they draw. The coarser layer stops one zoom short of the
 provider's greatest, never below its least.
