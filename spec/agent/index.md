@@ -278,9 +278,10 @@ while the owner is signed in to a workspace; a send waits for the owner's
 approval of the exact text before it is posted. Telegram's account module
 registers `TELEGRAM_LIST_CHATS`, `TELEGRAM_READ_MESSAGES`,
 `TELEGRAM_SEARCH_MESSAGES`, `TELEGRAM_SEND_MESSAGE` and `TELEGRAM_READ_DAY`.
-The day read takes a specified time window, reads incoming and outgoing
-text for a reply only the owner can see, and reports when it could read
-only part of that window. The owner can ask
+The day read gathers incoming and outgoing text excerpts over the saved
+local-day window for a scheduled communications recap. It makes no
+changes, returns results only to the owner, and reports partial coverage.
+The owner can ask
 in a general Ask Alpha conversation or while looking at Telegram. A
 signed-out request says how to sign in when the phone supports sign-in;
 only a signed-in account can read or propose a send for the owner to
