@@ -114,8 +114,8 @@ from its name and signature:
 | `type NoteId = str` | a name for a string or an integer | `type NoteId`, which a bare string is and gives, and which no other named string is: in what an event carries, a `SessionId` is not sent for a `NoteId` |
 | `pure def isOpen(p: Phase): bool = p == Draft or p == Open` | a predicate on one plain sum | `isOpen`; and, where it holds of some variants and not of others, the type of those, `OpenPhase` (the predicate's name without `is`, then the sum's). In the Effect adapter `isOpen(p)` narrows `p` to it |
 | `pure val holdRoute: Endpoint = { …, machine: reflected }` | an instance of a kind the spec imports | a constant of `gen/<name>.ts`, once it meets every rule of its kind ([Kinds and instances](#kinds-and-instances)) |
-| `type SecretCard = str` | a secret: a type named `Secret…` | nothing new; `check` keeps its values out of every other place ([Secrets](#secrets)) |
-| `pure def declassifyLast4(c: SecretCard): str` | the one way out for a secret | a function whose result is public; review names it |
+| `type SecretCard = str` | a secret: a type named `Secret…` | `type SecretCard`, a brand the program can hold but not read; `check` keeps its values out of every other place ([Secrets](#secrets)) |
+| `pure def declassifyLast4(c: SecretCard): str` | the one way out for a secret | a function that takes the brand and returns a public value; review names it |
 | `pure val idValues = Set(1, 2, 3)` | what the simulator tries for a parameter named `id`. It must be a set whose elements match the parameter type; any supported Quint is allowed in it | nothing: it never reaches TypeScript |
 | `pure val weight_pay = 5` | how often the simulator tries `pay`: a whole number from 1 to 100, times as often as an event of weight 1 (the default). For deep interleavings, such as a message lost, repeated and reordered | nothing |
 | `pure val eval_witness_sometimesPaid = (("authorize", 8), ("pay", 8), "finish")` | an example path from `initial` to the named `sometimes` rule | nothing |
@@ -182,7 +182,7 @@ with the generated TypeScript, and the proof checks each such step rule.
 
 Refused, each with a message saying why: the generated and harness names
 (`init`, `step`, `inv`, `enabled`, `parseEvent`, `parseState`, `Event`,
-`current`, `event`, `state`, …) and `ProofLib`; JavaScript globals and
+`Secret`, `Plain`, `current`, `event`, `state`, …) and `ProofLib`; JavaScript globals and
 keywords (`Number`, `delete`, …); Quint built-ins (`to`, `next`, `all`,
 `size`, …); a parameter named like a variant; a variant field called `tag`;
 two record types with the same fields; a field `__proto__`; names beginning
@@ -321,8 +321,33 @@ public. Review marks a rule that defines one, whenever it is new or changed,
 `and declassifies a secret through <name>`; confirm that what it lets out may
 be public. `vibestack/fixtures/card.md` in the vibestack repository is the
 example, and `vibestack/examples/assistant` keeps a saved card out of speech
-this way. The check reads the spec only: the shell must keep secrets out of
-its own logs.
+this way.
+
+In `gen/<name>.ts` a secret is a brand, `Secret<"<module>.<Type>", <what it
+holds>>` of `gen/_machine.ts`: `type SecretCard = Secret<"index.SecretCard",
+string>`. The program holds it, keeps it in a state and sends it in an
+event, but the compiler refuses to read it as what it holds: it is not a
+`string`, cannot be compared with one, returned or passed where one is
+wanted, has no `toString` or `valueOf` of its own to call, and no `string`
+becomes one. Generated code alone makes one, from
+what `parseEvent`, `parseState` and the adapter's `decodeEvent`,
+`decodeState`, `receive` and `Schemas.<Type>` decoded, and alone reads one,
+inside the definitions the spec wrote: the `declassify…` functions return
+what they read as public values, and a rule returns only `true` or `false`.
+`Schemas.SecretCard` decodes a `string` into the brand and encodes the brand
+into itself, never into a `string`, so the shell takes a secret in through
+it: `try Schema.decodeUnknownEffect(Schemas.SecretCard)(typed)`. The lint
+(`machine/casts`) refuses an `as`, or a type guard, that names a secret type
+outside `gen/`, by its own name or by another the file gives it; where the
+file has the program's types, as a TypeScript module of `vibestackConfig`
+does, it also refuses an `as` of a value, or to a type, that holds a secret
+in a field or a list, and such a value in a template, beside a `+`, given to
+`console`, `Console`, `Effect.log…` or `String`, or made text by its
+`join`, `toString` or `toLocaleString`. A `.vibe` file has no such types:
+there the compiler refuses only what it refuses everywhere, and a secret in
+a template or beside a `+` is the shell's to keep out. Anything else that takes
+`unknown`, such as `JSON.stringify`, takes a secret as its text: keep the
+state that holds one where it belongs.
 
 ### Kinds and instances
 
@@ -678,8 +703,8 @@ package imports no other package for it and publishes it with its `gen/`:
   `vibestack/eslint`, or `machineRules(files)` in a config written by hand,
   refuses an import of `prove` outside `gen/`
   (`machine/proofs`), an import of `authenticated` outside a `*.auth.*` module
-  (`machine/senders`), an `as` to a proof, a receipt or a sender
-  (`machine/casts`), and `parseSender` or `decodeSender` on what a request
+  (`machine/senders`), an `as` to a proof, a receipt, a sender or a secret
+  (`machine/casts`, which also holds secrets to [Secrets](#secrets)), and `parseSender` or `decodeSender` on what a request
   carried, read by the names `request`, `req`, `body`, `payload`, `params`,
   `query`, `headers`, `form` and `input` and by `.json()`, `.formData()` and
   `.text()` (`machine/requests`).

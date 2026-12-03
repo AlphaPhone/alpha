@@ -3762,6 +3762,7 @@ function eachCheckC() {
     const sampled = "type S = { n: int }\npure val initial: S = { n: 0 }\npure def canAdd(s: S, amount: int): bool = amount > 0\npure def add(s: S, amount: int): S = { n: s.n + amount }";
     const refused: [string, string, RegExp][] = [
       ["a type named like a generated one", "type Event = { n: int }\npure val initial: Event = { n: 0 }", /cannot be used as a name/],
+      ["a type named like the brand of a secret", "type Secret = str\npure def keep(s: Secret): Secret = s", /`Secret` cannot be used as a name/],
       ["a definition named like a JavaScript global", "pure val initial: int = 0\npure def Number(n: int): int = n", /cannot be used as a name/],
       ["a parameter named like Dafny's standard library", "pure val initial: int = 0\npure def f(Std: int): int = Std", /`Std` cannot be used as a name/],
       ["a parameter named like a word Dafny reserves and LemmaScript does not rename", "pure val initial: int = 0\npure def f(assigned: int): int = assigned", /`assigned` cannot be used as a name/],
@@ -3873,6 +3874,41 @@ function eachCheckC() {
     assert.deepEqual(ok.failed, ["review"], ok.text);
     assert.ok(ok.said("review", /new, and declassifies a secret through declassifyNone/), ok.text);
     leaks.forEach(([what, , message], i) => assert.equal(broken[i].said("model", message)?.ok, false, `${what}\n${broken[i].text}`));
+  });
+
+  test("a secret the shell holds is a brand it cannot read, compare, return, pass or encode as what it holds, nor make from that: it enters through a decode and leaves through a declassify function", async () => {
+    const refused = [
+      `const plain: string = card`,
+      `const same = card === "4111"`,
+      `const back = ((): string => card)()`,
+      `const made: SecretCard = "4111"`,
+      `const told = card as string`,
+      `const digits = card.length`,
+      `const spelled = (): string => card.toString()`,
+      `const encoded: string = Schema.encodeSync(Schemas.SecretCard)(card)`,
+      `const shown: Effect = { tag: "Shown", text: card }`,
+    ];
+    const shell = (marked: boolean) => [
+      `import { type Effect, type SecretCard, type Wallet, Schemas, declassifyNone, initial, parseState } from "../gen/card.effect.vibe"`,
+      `export effect function hold(typed: string, stored: unknown) {`,
+      `  const card: SecretCard = try Schema.decodeUnknownEffect(Schemas.SecretCard)(typed)`,
+      `  const wallet: Wallet = { ...(parseState(stored) ?? initial), card }`,
+      `  const typedInto: Effect = { tag: "Typed", card: wallet.card }`,
+      ...refused.flatMap((line) => [...marked ? ["  // @ts-expect-error"] : [], `  ${line}`]),
+      `  return [declassifyNone(wallet.card), typedInto] as const`,
+      `}`,
+      ``,
+    ].join("\n");
+    const project = (marked: boolean) => scratch({ "package.json": PACKAGE["package.json"], "spec/card.md": read("vibestack/fixtures/card.md"), "src/hold.vibe": shell(marked) });
+    const [fits, unfit] = [project(true), project(false)];
+    await Promise.all([fits, unfit].map(genAll));
+    assert.match(read("gen/card.ts", fits), /^export type SecretCard = Secret<"card\.SecretCard", string>;$/m);
+    assert.match(read("gen/card.ts", fits), /^export function declassifyNone\(c: SecretCard\): boolean \{$/m);
+    const [compiled, miscompiled] = await Promise.all([fits, unfit].map((root) => tool("vibelang", ["--noEmit", "-p", "."], root)));
+    assert.ok(compiled.ok, compiled.out);
+    const first = shell(false).split("\n").indexOf(`  ${refused[0]}`) + 1;
+    const lines = [...stripVTControlCharacters(miscompiled.out).matchAll(/src\/hold\.vibe(?:\((\d+),\d+\):|:(\d+):\d+ -) error TS/g)].map((found) => Number(found[1] ?? found[2]));
+    assert.deepEqual([...new Set(lines)].sort((a, b) => a - b), refused.map((_, at) => first + at), miscompiled.out);
   });
 
   test("an opaque function is simulated as a table its laws allow, chosen per trace, and proved only through its laws", async () => {
@@ -7247,7 +7283,6 @@ await settle();
 assert.equal(firstCan({ type: "inc" }), false);
 assert.equal(fullRenders.at(-1).canInc, false);
 await act(async () => { rootEl.unmount(); });
-// Out-of-band update while unmounted does not flash stale snapshot on remount.
 await runtime.runPromise(Machine.use((m) => m.send({ type: "rename", text: "after-unmount" })));
 const remountNotes = [];
 function Remounted() {
@@ -7258,8 +7293,7 @@ function Remounted() {
 const rootEl2 = createRoot(container);
 await act(async () => { rootEl2.render(React.createElement(Remounted)); });
 await settle();
-assert.equal(remountNotes[0], undefined, "unmounting last subscriber clears stale seen snapshot");
-assert.equal(remountNotes.at(-1), "after-unmount");
+assert.deepEqual([...new Set(remountNotes)], ["after-unmount"], "a component mounted again over a built runtime shows its machine's current state from its first render: never the state from before it unmounted, and never none");
 await act(async () => { rootEl2.unmount(); });
 const readied = ManagedRuntime.make(machine({ count: 0, note: "readied", tags: [] }));
 const unreadied = ManagedRuntime.make(machine({ count: 3, note: "unreadied", tags: [] }));
@@ -7490,6 +7524,45 @@ await win.close();
       'export const kept = async (logs: { get(key: string): Promise<Response> }) => parseSender(((await (await logs.get("last")).json()) as { by?: unknown }).by);',
     ]), ["3 machine/requests", "7 machine/requests"]);
     assert.deepEqual(await hits("apps/app/src/late.ts", ['import { "prove" as made } from "../gen/_machine.ts";', 'export const later = [made, import("../gen/_machine.ts")];']), ["1 machine/proofs", "2 machine/proofs", "2 machine/senders"]);
+    assert.deepEqual(await hits("apps/app/src/secret.ts", [
+      'import type { SecretCard } from "../gen/card.ts";',
+      'import type * as T from "../gen/card.ts";',
+      'export const made = ["4111" as SecretCard, <T.SecretCard>"4111", "4111" as unknown as Array<SecretCard>];',
+      'export const isCard = (x: unknown): x is SecretCard => typeof x === "string";',
+      'export const plain = "4111" as string;',
+      'import type { SecretCard as Card } from "../gen/card.ts";',
+      'export const aliased = "4111" as unknown as Card;',
+      "type Kept = SecretCard;",
+      'export const kept = "4111" as unknown as Kept;',
+    ]), ["3 machine/casts", "3 machine/casts", "3 machine/casts", "4 machine/casts", "7 machine/casts", "9 machine/casts"]);
+    assert.deepEqual(await hits("apps/app/src/secret.vibe", ['import type { SecretCard } from "../gen/card.ts"', 'export const made = "4111" as SecretCard']), ["2 machine/casts"]);
+    // Where the file has the program's types, a value that holds a secret is neither asserted nor spoken.
+    const typed = scratch({
+      "package.json": JSON.stringify({ name: "secret-probe", type: "module" }),
+      "tsconfig.json": JSON.stringify({ compilerOptions: { strict: true, target: "es2023", module: "nodenext", allowImportingTsExtensions: true, noEmit: true, skipLibCheck: true, types: [] }, include: ["gen/*.ts", "src/*.ts"] }),
+      "gen/_machine.ts": read("vibestack/machine.ts"),
+      "gen/card.ts": 'import type { Secret } from "./_machine.ts";\nexport type SecretCard = Secret<"card.SecretCard", string>;\nexport interface Wallet { card: SecretCard; held: number }\n',
+      "src/speak.ts": [
+        'import type { SecretCard, Wallet } from "../gen/card.ts";',
+        "export function speak(card: SecretCard, wallet: Wallet, n: number, stored: unknown) {",
+        "  console.log(card);",
+        "  console.info({ wallet });",
+        "  const line = `card ${card}`;",
+        '  const joined = "card " + card;',
+        "  const text = String(wallet);",
+        "  const laundered = card as unknown as string;",
+        "  const counted = `n ${n}` + String(wallet.held);",
+        '  const listed = [card].join(", ");',
+        "  const shown = `${[wallet]}`;",
+        "  const opened = stored as Wallet;",
+        "  return [line, joined, text, laundered, counted, listed, shown, opened] as const;",
+        "}",
+        "",
+      ].join("\n"),
+    });
+    const typedLint = new ESLint({ cwd: typed, overrideConfigFile: true, overrideConfig: vibestackConfig({ root: typed, plugins: { js, tseslint, vibelang }, untyped: [], own: [] }) as never });
+    const [spoken] = await typedLint.lintFiles([path.join(typed, "src/speak.ts")]);
+    assert.deepEqual(spoken!.messages.filter((m) => !m.ruleId || m.ruleId.startsWith("machine/")).map((m) => `${m.line} ${m.ruleId ?? m.message}`), ["3 machine/casts", "4 machine/casts", "5 machine/casts", "6 machine/casts", "7 machine/casts", "8 machine/casts", "10 machine/casts", "11 machine/casts", "12 machine/casts"]);
     // Where the project is checked out exempts nothing: only where the file is in it.
     const under = path.join(scratch({ "gen/app/package.json": JSON.stringify({ name: "under-gen", type: "module" }) }), "gen/app");
     const within = new ESLint({ cwd: under, overrideConfigFile: true, overrideConfig: vibestackConfig({ root: under, plugins: { js, tseslint, vibelang }, untyped: ["**"], own: [] }) as never });

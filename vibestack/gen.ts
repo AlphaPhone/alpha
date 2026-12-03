@@ -15,7 +15,7 @@ import { harness, HARNESS, type Eval, type Fairness, type WitnessStep } from "./
 import { REFLECTED, type Kind } from "./gen/kinds.ts";
 import { ADAPTER } from "./gen/vibe.ts";
 import { BUILTIN, printer } from "./gen/print.ts";
-import { checkSecrets } from "./gen/secrecy.ts";
+import { checkSecrets, sealing } from "./gen/secrecy.ts";
 import { EMITTED, HELPERS, typescript } from "./gen/typescript.ts";
 import { fail, typeOfIn, typeWalks, type Json } from "./gen/types.ts";
 import path from "node:path";
@@ -336,8 +336,9 @@ export function generate(ir: Json, name: string, source: string, origin: (def: s
     const helper = (which: string) => local(`${which}_${name}`);
     // A definition from another module is spelled <module>_<name>, however it was imported.
     const ref = (n: string) => (localNames.has(n) ? local(n) : cameFrom.has(n) ? `${cameFrom.get(n)}_${n.split("::").pop()}` : n);
-    const scoped = prefix === "" ? types : prefix === `${name}_` ? proofTypes : typeWalks(typedefs, name, prefix);
-    const print = printer({ types: scoped, inferred, importedConstantType, ref, helper, bind, variants, definitions: new Set([...localNames, ...cameFrom.keys()]), simulatorOnly, proof });
+    const scoped = !proof ? typeWalks(typedefs, name, prefix, true) : prefix === "" ? types : prefix === `${name}_` ? proofTypes : typeWalks(typedefs, name, prefix);
+    const print = printer({ types: scoped, inferred, importedConstantType, ref, helper, bind, variants, definitions: new Set([...localNames, ...cameFrom.keys()]), simulatorOnly, proof,
+      sealing: proof ? undefined : sealing({ funs, vals, sig, inferred, variants }, scoped) });
     return typescript({ header: proof ? bundleHeader : header, typedefs: localTypedefs, vals, funs, sig, typeOf, doc: docs ? doc : () => "", local, source }, roles, scoped, print, helper);
   };
   const ts = render("", true, false);

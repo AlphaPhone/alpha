@@ -1,4 +1,5 @@
 // Quint expressions as TypeScript. Anything outside the supported subset throws with the name of the construct.
+import type { Sealing } from "./secrecy.ts";
 import { fail, typeOfIn, type Json, type Types } from "./types.ts";
 
 // Operator precedence, loosest first. Mixed `&&`/`||` is always parenthesised.
@@ -57,6 +58,8 @@ export interface Scope {
    * infer it (`Expected`). Otherwise the two are the same text.
    */
   proof: boolean;
+  /** In the module Node runs, where a secret is a brand: the expressions whose type changes there (secrecy.ts). */
+  sealing?: Sealing;
 }
 
 /**
@@ -160,8 +163,8 @@ const renderMatch = (
   return [arms.reduceRight((rest, arm) => `${arm.test} ? ${arm.result} : ${rest}`, last.result), arms.length ? TERNARY : OR];
 };
 
-export function printer({ types, inferred, importedConstantType, ref, helper, bind, variants, definitions, simulatorOnly, proof }: Scope) {
-  const { fields, payload, typedef, resolve, tagged, isScalar, setElem, keyOf, storedKey, holdsSet, named, ownerOf, typeName, tsType } = types;
+export function printer({ types, inferred, importedConstantType, ref, helper, bind, variants, definitions, simulatorOnly, proof, sealing }: Scope) {
+  const { isSecret, fields, payload, typedef, resolve, tagged, isScalar, setElem, keyOf, storedKey, holdsSet, named, ownerOf, typeName, tsType } = types;
   const typeOf = typeOfIn(inferred);
   /** Which helpers the printed code needs (see typescript.ts), and the types of the maps it looks things up in. */
   const helpers = new Set<string>();
@@ -196,9 +199,11 @@ export function printer({ types, inferred, importedConstantType, ref, helper, bi
     try { return render(); } finally { locals = outer; }
   };
 
+  /** An expression whose type the sealed module changes (Scope.sealing), through the helper of that name. */
+  const sealed = (e: Json, printed: [string, number]) => (["reveal", "conceal"] as const).reduce<[string, number]>((was, which) => (sealing?.[which].has(e.id) ? [`${helper(which)}(${(helpers.add(which), was[0])})`, ATOM] : was), printed);
   const ex = (e: Json, min = ARROW): string => {
     nesting++;
-    const [text, prec] = print(e);
+    const [text, prec] = sealed(e, print(e));
     nesting--;
     return prec < min ? `(${text})` : text;
   };
@@ -229,7 +234,7 @@ export function printer({ types, inferred, importedConstantType, ref, helper, bi
   const equal = (a: string, b: string) => `${helper("equal")}(${(helpers.add("equal"), a)}, ${b})`;
   const typed = (text: string, e: Json): string => {
     const d = nesting > 1 ? named(typeOf(e.id), "rec") : undefined;
-    return !d ? text : proof && expected === "strings" ? ascribe(text, typeName(d)) : `(${text} as ${typeName(d)})`;
+    return !d || (sealing && isSecret({ kind: "const", name: d.name })) ? text : proof && expected === "strings" ? ascribe(text, typeName(d)) : `(${text} as ${typeName(d)})`;
   };
   /** `name: value` for each pair of a record literal's arguments. */
   const pairs = (args: Json[]) => at(within(), () => args.flatMap((_, i) => (i % 2 ? [] : [`${args[i].value}: ${ex(args[i + 1], TERNARY)}`])));
