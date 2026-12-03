@@ -14,6 +14,12 @@ export const LLM_MODE_KEY = "alpha.llmMode"
 /** Shared preference key selecting the active Voice provider (`"local" | "cloud"`) independently of LLM. */
 export const VOICE_MODE_KEY = "alpha.voiceMode"
 
+/** Shared preference key holding `"true"` once the owner chose where the LLM runs; absent while it follows the account. */
+export const LLM_MODE_CHOSEN_KEY = "alpha.llmModeChosen"
+
+/** Shared preference key holding `"true"` once the owner chose where the voice runs; absent while it follows the account. */
+export const VOICE_MODE_CHOSEN_KEY = "alpha.voiceModeChosen"
+
 /** Shared preference key naming the preferred on-device GGUF model id. */
 export const LOCAL_MODEL_KEY = "alpha.localModel"
 

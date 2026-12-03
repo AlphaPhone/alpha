@@ -1333,8 +1333,12 @@ phone's own provider, `alpha-local-llm`, whether or not the agent was given
 a way to reach the phone's model. Without one, eliza finds no handler for
 the pinned provider and the turn fails; it never falls through to Cloud,
 which would answer it and bill the owner's account. In Cloud mode and with
-the owner's own key nothing is pinned. Being signed in to Alpha Cloud, for
-mail or anything else, never changes this.
+the owner's own key nothing is pinned. The pin lasts exactly as long as
+local mode; being signed in does not lift it while local mode is chosen.
+Account ends a local mode the owner never chose once they are signed in to a
+plan with AI ([account session](../app/account/session.md), "Signed in to an
+account whose plan allows AI, a language model or voice the owner never
+chose runs on Alpha Cloud, and one the owner chose stays where they put it").
 
 ```quint
 pure val localTextProvider: str = "alpha-local-llm"
