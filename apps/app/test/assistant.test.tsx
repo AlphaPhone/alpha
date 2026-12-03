@@ -14,19 +14,21 @@ import * as Pages from "../gen/app__settings.effect.vibe";
 import * as Prefs from "../gen/app__settings__preferences.effect.vibe";
 import { Machine as Shell, showing } from "../gen/app__shell.effect.vibe";
 import type { Detent, Event as ShellEvent } from "../gen/app__shell.ts";
-import { Machine as Layers } from "../gen/app__shell__layers.effect.vibe";
+import { Machine as Layers, listed as layerListed } from "../gen/app__shell__layers.effect.vibe";
 import { Machine as Speaker } from "../gen/app__voice__output.effect.vibe";
 import type { Mount } from "../src/areas.ts";
 import assistant from "../src/assistant/index.tsx";
 import { Talk } from "../src/assistant/talk.vibe";
+import { sameBrowserPage } from "../src/assistant/words.ts";
 import { MailQuestions } from "../src/inbox/mail-context.vibe";
 import { MessagingBridge } from "../src/messaging/bridge.vibe";
 import { untimed } from "../src/runtime/reactor.vibe";
 import type { Alpha } from "../src/runtime/area.tsx";
-import { button, chatAction, closeAll, drawn, fill, hardware, later, open, press, seen, typeInto, underAct, until } from "./alpha.tsx";
+import { button, chatAction, closeAll, drawn, fill, hardware, later, only, open, press, seen, typeInto, underAct, until } from "./alpha.tsx";
 import { draftKey, untoldStep } from "./fakes/ask.ts";
+import { prepared } from "./fakes/notes.ts";
 import { scene } from "./fakes/scene.ts";
-import { textReview } from "./fakes/text-review.ts";
+import { alsoPending, textReview } from "./fakes/text-review.ts";
 import * as From from "../src/runtime/senders.auth.vibe";
 
 underAct();
@@ -2098,5 +2100,137 @@ describe('Keep what I am writing, settled without a word by the field (spec/app/
     await press("Send");
     await until(alpha, runtime, Conversation, (s) => s.turn.send.id === 2 && s.turn.reply === "Complete");
     expect([composerText(), lines().at(-1)]).toEqual(["", "You said: Shaw walters"]);
+  });
+
+  // spec/app/assistant/cards.md, "A pending phone-step review card stays anchored to the turn that offered it"; spec/app/assistant/cards.md, "At most one pending open-page review waits in a conversation, and asking for the same page again keeps its card"
+  it("keeps open-page review cards anchored to their offering turn across later typed turns, deduplicates near-duplicate re-asks with tap-Open guidance, replaces on a different page, and opens a preserved card on tap", async () => {
+    expect([
+      sameBrowserPage("https://chase.com", "https://www.chase.com/"),
+      sameBrowserPage("https://example.com/guide#install", "https://example.com/guide#config"),
+      sameBrowserPage("https://example.com/guide/", "https://example.com/guide"),
+    ]).toEqual([true, false, false]);
+
+    const world = { ...scene(), phone: true, image: true };
+    const review = textReview(world.notes.owner, "chase-1", { type: "browser_navigate", url: "https://chase.com" });
+    alsoPending(review, "chase-2", { type: "browser_navigate", url: "https://www.chase.com/" });
+    alsoPending(review, "example-3", { type: "browser_navigate", url: "https://example.com/" });
+    world.telephony.textReview = review;
+    const propose = (proposalId: string) => () => [{
+      action: "PROPOSE_DEVICE_ACTION",
+      data: { proposalId, state: "pending", executed: false, approvalRequired: true, awaitingUserInput: true },
+    }];
+
+    const opened = await openAssistant(world);
+    await sheet(opened.alpha);
+
+    world.ask.nextReplyChunks = ["You said: Open chase.com"];
+    world.ask.nextActions = propose("chase-1");
+    await sendTurn(opened, "Open chase.com");
+
+    const openButtons = () => [...document.querySelectorAll("section[aria-label='Ask Alpha'] [role=log] button")].filter((one) => one.textContent === "Open");
+    const rowOrder = () => [...document.querySelectorAll("section[aria-label='Ask Alpha'] [role=log] [data-alpha-message-id]")].map((row) => row.getAttribute("data-alpha-message-id") ?? "");
+    const logText = () => document.querySelector("section[aria-label='Ask Alpha'] [role=log]")?.textContent ?? "";
+    await drawn(() => vi.waitFor(() => expect(openButtons()).toHaveLength(1)));
+    expect(logText()).toContain("chase.com");
+
+    const firstTurnEnd = rowOrder().indexOf("media chase-1");
+    expect(firstTurnEnd).toBeGreaterThan(-1);
+
+    world.ask.nextReplyChunks = ["You said: Go ahead and open it"];
+    world.ask.nextActions = propose("chase-2");
+    await sendTurn(opened, "Go ahead and open it");
+
+    await drawn(() => vi.waitFor(() => expect(logText()).toContain("Tap Open to open this page.")));
+    expect(openButtons()).toHaveLength(1);
+    const afterReask = rowOrder();
+    expect(afterReask.indexOf("media chase-1")).toBe(firstTurnEnd);
+    expect(afterReask.indexOf("media chase-1")).toBeLessThan(afterReask.length - 2);
+
+    await sendTurn(opened, "Is that link safe?");
+    expect(rowOrder().indexOf("media chase-1")).toBe(firstTurnEnd);
+    expect(openButtons()).toHaveLength(1);
+
+    await press("Open");
+    await vi.waitFor(() => expect(review.decisions).toEqual(["chase-1"]));
+    await drawn(() => vi.waitFor(() => expect(openButtons()).toHaveLength(0)));
+
+    world.ask.nextReplyChunks = ["You said: Open chase.com again"];
+    world.ask.nextActions = propose("chase-2");
+    await sendTurn(opened, "Open chase.com again");
+    await drawn(() => vi.waitFor(() => expect(rowOrder()).toContain("media chase-2")));
+
+    world.ask.nextReplyChunks = ["You said: Open example.com instead"];
+    world.ask.nextActions = propose("example-3");
+    await sendTurn(opened, "Open example.com instead");
+
+    await drawn(() => vi.waitFor(() => expect(logText()).toContain("example.com")));
+    expect(openButtons()).toHaveLength(1);
+    expect(rowOrder()).not.toContain("media chase-2");
+    expect(rowOrder()).toContain("media example-3");
+  });
+
+  // spec/app/assistant/context.md, "An open Account panel reports its fixed section and tab name, and never while signing in"; spec/app/settings/index.md, "A notice or Ask Alpha may open a section directly, at its top, and Back from it goes to its parent"
+  it("reports Account section and active tab over non-Top Settings pages, marks Account sign-in sensitive, and closes Account when VIEWS opens a Settings section", async () => {
+    const world = { ...scene(), phone: true, signedIn: false };
+    world.ask.metadata = [];
+    const { alpha, close } = await open(world, [...mounts, ...only("settings/account")]);
+    const runtime = assistant.runtime(alpha);
+    await until(alpha, runtime, Conversation, (s) => s.ready && s.observing);
+
+    await drawn(() => alpha.runtime.runPromise(Effect.flatMap(Shell, (s) => s.send({ type: "openView", view: "Settings" }))));
+    await drawn(() => alpha.runtime.runPromise(Effect.flatMap(Pages.Machine, (p) => p.send({ type: "openSection", page: "General" }))));
+    await until(alpha, alpha.runtime, Pages.Machine, (s) => s.page === "General");
+    await drawn(() => alpha.runtime.runPromise(Effect.flatMap(Layers, (l) => l.send({ type: "openLayer", id: "account", kind: "SheetLayer", covers: true }))));
+    await drawn(() => vi.waitFor(() => expect(document.querySelector("[role=tab][data-tab='google']")).not.toBeNull()));
+    await until(alpha, runtime, Conversation, (s) => s.context.showing.tag === "App" && s.context.showing.view === "Settings" && s.context.selected && !s.context.sensitive);
+
+    await sheet(alpha);
+    await sendTurn({ alpha, runtime, close }, "Where am I in Settings?");
+    const onOverview = world.ask.metadata.at(-1) as { observation?: { view?: string; sensitive?: boolean; selectedObject?: { kind?: string; id?: string } }; voiceUi?: { uiViews?: string[] } };
+    expect(onOverview.observation).toMatchObject({ view: "settings", sensitive: false, selectedObject: { kind: "settings", id: "settings-account-overview" } });
+    expect(onOverview.voiceUi?.uiViews).toEqual(expect.arrayContaining(["settings", "general", "display", "sound", "notifications", "battery", "privacy", "permissions"]));
+
+    const pickAccountTab = async (name: "overview" | "google") => {
+      const tab = document.querySelector<HTMLElement>(`[role=tab][data-tab='${name}']`);
+      if (!tab) throw new Error(`missing tab ${name}`);
+      await drawn(() => {
+        tab.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0 }));
+        tab.click();
+      });
+      await drawn(() => vi.waitFor(() => expect(tab.getAttribute("aria-selected")).toBe("true")));
+    };
+
+    await pickAccountTab("google");
+    await sendTurn({ alpha, runtime, close }, "Which Account tab is open?");
+    const onGoogle = world.ask.metadata.at(-1) as { observation?: { selectedObject?: { kind?: string; id?: string } } };
+    expect(onGoogle.observation?.selectedObject).toEqual({ kind: "settings", id: "settings-account-google" });
+
+    world.ask.nextReplyChunks = ["You said: Open display settings"];
+    world.ask.nextActions = (metadata) => [prepared(String((metadata as { viewClientId?: unknown }).viewClientId), "display", false)];
+    await sendTurn({ alpha, runtime, close }, "Open display settings");
+    await until(alpha, alpha.runtime, Pages.Machine, (s) => s.page === "Display");
+    expect(layerListed(await alpha.runtime.runPromise(Effect.flatMap(Layers, (l) => l.get())), "account")).toBe(false);
+
+    await drawn(() => alpha.runtime.runPromise(Effect.flatMap(Layers, (l) => l.send({ type: "openLayer", id: "account", kind: "SheetLayer", covers: true }))));
+    await drawn(() => vi.waitFor(() => expect(document.querySelector("[role=tab][data-tab='overview']")).not.toBeNull()));
+    await pickAccountTab("overview");
+    await drawn(() => vi.waitFor(() => expect(button("Sign in")?.disabled).toBe(false)));
+    await press("Sign in");
+    await expect.poll(
+      async () => {
+        const s = await runtime.runPromise(Effect.flatMap(Conversation, (m) => m.get()));
+        return { sensitive: s.context.sensitive, selected: s.context.selected };
+      },
+      { timeout: 5000 },
+    ).toEqual({ sensitive: true, selected: false });
+
+    await drawn(() => alpha.runtime.runPromise(Effect.flatMap(Layers, (l) => l.send({ type: "closeLayer", id: "account" }))));
+    await expect.poll(
+      async () => {
+        const s = await runtime.runPromise(Effect.flatMap(Conversation, (m) => m.get()));
+        return { sensitive: s.context.sensitive, selected: s.context.selected, section: s.context.section };
+      },
+      { timeout: 5000 },
+    ).toEqual({ sensitive: false, selected: true, section: "Display" });
   });
 });

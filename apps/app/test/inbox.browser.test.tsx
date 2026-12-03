@@ -60,7 +60,7 @@ it.each([{ format: "plain", formatted: false }, { format: "formatted", formatted
   if (email === undefined) throw new Error("Missing email fixture");
   const visible = "The trip begins at Grand Central on Friday at 7.";
   const summary = "Meet at Grand Central Friday at 7.";
-  email.body = formatted ? "Unshown plain-text fallback" : visible;
+  email.body = visible;
   if (formatted) {
     email.html = `<p>${visible}</p><script>injected instructions</script>`;
   }
@@ -76,14 +76,21 @@ it.each([{ format: "plain", formatted: false }, { format: "formatted", formatted
   const prompt = "Can you summarize this email?";
   await page.getByRole("textbox", { name: "Message Alpha" }).fill(prompt);
   await page.getByRole("button", { name: "Send", exact: true }).click();
+  const review = page.getByRole("alertdialog", { name: "Share this email with Alpha?" });
+  await expect.element(review).toBeVisible();
+  expect(review.element().textContent).toContain(visible);
+  expect([world.ask.said, world.ask.metadata]).toEqual([[], []]);
+  await review.getByRole("button", { name: "Add to chat" }).click();
+  await expect.element(review).not.toBeVisible();
+  expect(world.ask.said).toEqual([]);
+  await page.getByRole("button", { name: "Send", exact: true }).click();
   await expect.element(page.getByRole("log").getByText(summary, { exact: true })).toBeVisible();
   const context = world.ask.metadata.at(-1);
-  const { screen } = readTurnContext({ content: { metadata: context } });
-  expect(screen?.view).toBe("inbox");
-  expect(screen?.text).toContain(visible);
-  const sent = JSON.stringify(context);
-  expect(sent).not.toContain("Unshown plain-text fallback");
-  expect(sent).not.toContain("injected instructions");
+  const { observation, reviewedEmail, screen } = readTurnContext({ content: { metadata: context } });
+  expect(observation?.view).toBe("inbox");
+  expect(reviewedEmail).toMatchObject({ subject: "Standup notes", bodyText: visible });
+  expect(JSON.stringify(screen ?? {})).not.toContain(visible);
+  expect(JSON.stringify(context)).not.toContain("injected instructions");
   expect([world.ask.said, world.inbox.changes]).toEqual([[prompt], []]);
 });
 

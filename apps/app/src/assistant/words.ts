@@ -150,3 +150,13 @@ export function replyBlocks(text: string, streaming = false): Blocks {
 export function wordsOf(line: { readonly mine: boolean; readonly text: string }, spoken = false): string {
   return line.mine ? line.text : replyWords(replyBlocks(line.text).words, spoken);
 }
+
+/** Whether two browser URLs name the same page, ignoring host case, a leading `www.`, and a root trailing slash. @throws {never} */
+export function sameBrowserPage(left: string, right: string): boolean {
+  const a = URL.parse(left);
+  const b = URL.parse(right);
+  if (a === null || b === null) return left.trim() === right.trim();
+  const host = (parsed: URL) => parsed.hostname.toLowerCase().replace(/^www\./, "");
+  const path = (parsed: URL) => (parsed.pathname === "/" ? "" : parsed.pathname);
+  return a.protocol === b.protocol && host(a) === host(b) && a.port === b.port && path(a) === path(b) && a.search === b.search && a.hash === b.hash;
+}

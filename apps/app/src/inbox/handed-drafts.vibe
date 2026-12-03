@@ -8,13 +8,13 @@ import type { Telephony } from "../platform/index.vibe"
 import { started } from "../runtime/index.vibe"
 import type { Letters } from "./composer.vibe"
 import { Mail } from "./gmail.vibe"
-import { emailDraftAvailability, openEmailDraft, showInbox, updateOpenEmailDraft } from "./handoff.vibe"
+import { emailDraftAvailability, openEmailDraft, showInbox } from "./handoff.vibe"
 
 type Opening = Inbox.Machine | Drafts.Machine | Letters | Mail | Shell.Machine | Telephony
 
 const accountsWait = "10 seconds"
 
-/** Open the draft Alpha was just asked to start (or update the open draft in place when targeted), reading Gmail's accounts first where Inbox has not yet, and mark its card with what the phone did. */
+/** Open the draft Alpha was just asked to start, reading Gmail's accounts first where Inbox has not yet, and mark its card with what the phone did. */
 effect function openHanded(board: Board, offer: EmailDraftOffer): void!!Opening {
   const inbox = try Inbox.Machine
   const composer = try Drafts.Machine
@@ -24,13 +24,8 @@ effect function openHanded(board: Board, offer: EmailDraftOffer): void!!Opening 
     if (!(try showInbox())) return
     try Effect.timeoutOption(Stream.runHead(Stream.filter(inbox.changes, (state) => state.accounts.status !== "Idle" && state.accounts.status !== "Loading")), accountsWait)
   }
-  const status = try availability
-  const account = (try inbox.get()).selected.account
-  const opened = status === "ready"
-    ? try openEmailDraft(offer.draft, account)
-    : status === "draft-open"
-      ? try updateOpenEmailDraft(offer.draft, account)
-      : undefined
+  if ((try availability) !== "ready") return
+  const opened = try openEmailDraft(offer.draft, (try inbox.get()).selected.account)
   if (opened === undefined) return
   board.change({
     emailDrafts: board.snapshot().emailDrafts.map((item) => item.id === offer.id && item.status === "pending"

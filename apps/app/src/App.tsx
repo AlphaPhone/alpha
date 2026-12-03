@@ -632,7 +632,7 @@ function MonolithApp({ alpha, surface: given }: { readonly alpha: Alpha; readonl
   const accessHolding = enrolled && (!access || !access.begun || !access.completed || access.allSet);
   const accessMayShow = accessHolding && !accessCovered;
   const accessStage = access !== undefined && access.panel;
-  const accessShowing = accessMayShow && (accessStage === "Walkthrough" || accessStage === "AllSet");
+  const accessShowing = accessMayShow && (accessStage === "Walkthrough" || accessStage === "AllSet" || accessStage === "Review");
   const [homeShown, setHomeShown] = useState(() => !alpha.slot("home"));
   const homeLayer = useCallback((node: HTMLDivElement | null) => {
     const main = node?.closest("main");

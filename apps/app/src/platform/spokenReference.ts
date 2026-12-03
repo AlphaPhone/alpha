@@ -46,17 +46,48 @@ function containsPhrase(heard: ReadonlyArray<string>, said: ReadonlyArray<string
   return false
 }
 
+/** Whether the edit distance between `a` and `b` is at most `max`. @throws {never} */
+function editDistanceWithin(a: string, b: string, max: number): boolean {
+  if (Math.abs(a.length - b.length) > max) return false
+  let prev = Array.from({ length: b.length + 1 }, (_, i) => i)
+  for (let i = 1; i <= a.length; i++) {
+    const curr = new Array<number>(b.length + 1)
+    curr[0] = i
+    let rowMin = i
+    for (let j = 1; j <= b.length; j++) {
+      const cost = a[i - 1] === b[j - 1] ? 0 : 1
+      const best = Math.min((prev[j] ?? i) + 1, (curr[j - 1] ?? j) + 1, (prev[j - 1] ?? 0) + cost)
+      curr[j] = best
+      if (best < rowMin) rowMin = best
+    }
+    if (rowMin > max) return false
+    prev = curr
+  }
+  return (prev[b.length] ?? max + 1) <= max
+}
+
+/** Whether a heard word matches a word Alpha said, allowing minor AEC-distorted ASR substitutions (such as "top"/"tap" or "account"/"accounts"). @throws {never} */
+function wordsMatch(heard: string, said: string): boolean {
+  if (heard === said) return true
+  if (heard.length < 3 || said.length < 3 || heard[0] !== said[0]) return false
+  if (heard.length === 3 && said.length === 3) {
+    return heard[2] === said[2] && editDistanceWithin(heard, said, 1)
+  }
+  return editDistanceWithin(heard, said, Math.min(heard.length, said.length) >= 6 ? 2 : 1)
+}
+
 /** How many of `heard`, in order, are found in order within `said`. @throws {never} */
 function inOrder(heard: ReadonlyArray<string>, said: ReadonlyArray<string>): number {
   let row = new Array<number>(said.length + 1).fill(0)
   for (const word of heard) {
     const next = new Array<number>(said.length + 1).fill(0)
     for (let j = 1; j <= said.length; j++) {
-      next[j] = said[j - 1] === word ? row[j - 1] + 1 : Math.max(row[j], next[j - 1])
+      const saidWord = said[j - 1] ?? ""
+      next[j] = wordsMatch(word, saidWord) ? (row[j - 1] ?? 0) + 1 : Math.max(row[j] ?? 0, next[j - 1] ?? 0)
     }
     row = next
   }
-  return row[said.length]
+  return row[said.length] ?? 0
 }
 
 /** The longest run of `heard` found word for word within `said`. @throws {never} */
@@ -110,6 +141,15 @@ export class SpokenReference {
   spoken(text: string, at: number, lastsMs: number): void {
     this.#current = [...this.#current, ...spokenWords(text)].slice(-REFERENCE_WORDS)
     this.#quietAt = Math.max(this.#quietAt, at) + lastsMs
+  }
+
+  /** Clear remembered words and quiet window once a Talk session's audio is confirmed quiet. @throws {never} */
+  clear(): void {
+    this.#turn = 0
+    this.#current = []
+    this.#previous = []
+    this.#playing = 0
+    this.#quietAt = Number.NEGATIVE_INFINITY
   }
 
   /** Whether Alpha is speaking now. */
