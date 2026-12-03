@@ -220,6 +220,7 @@ effect function read(ticket: number, owner: number): Event!!Needs {
   const live = try machine.get()
   if (confirmed !== scope || live.row !== state.row || live.owner !== owner ||
     !Model.canAutomationsRead(live, ticket, count, 0)) return failed
+  if (live.refreshOwed) return found.event
   const box = try AutomationWords
   if (found.prompt !== undefined) try box.remember({ owner, row: state.row, ticket, prompt: found.prompt })
   if (found.taskFailure !== undefined) try box.rememberTaskFailure({ owner, row: state.row, ticket, reason: found.taskFailure })
@@ -282,6 +283,8 @@ function cron(when: When): string {
 effect function change(id: number, wanted: Change, when: When, minutes: number): Event!!(Needs | Attempts) {
   const machine = try Model.Machine
   const state = try machine.get()
+  const unanswered = { type: "changeUnanswered", id } as const
+  if (!Model.canChangeUnanswered(state, id)) return unanswered
   const rows = try Rows
   const store = try KeyValueStore.KeyValueStore
   const selected = try rows.row(state.owner, state.row)
@@ -324,7 +327,7 @@ effect function change(id: number, wanted: Change, when: When, minutes: number):
       const applied = trigger.id === original.id && trigger.revision === original.revision + 1 && trigger.enabled === original.enabled &&
         trigger.displayName === form.displayName && trigger.instructions === form.instructions &&
         trigger.timezone === form.timezone && sameTiming(trigger, timing)
-      return applied ? { ...failed, applied } : ({ type: "changeUnanswered" } as const)
+      return applied ? { ...failed, applied } : unanswered
     }
     if (selected === undefined || selected.kind === "Routine") return failed
     if (selected.kind === "Prompt") {
@@ -339,7 +342,7 @@ effect function change(id: number, wanted: Change, when: When, minutes: number):
         try persistHeld({ id, wanted, targetKind: "Prompt", targetId: selected.id, expectedRevision: reviewed.revision })
         const { trigger } = try ask(Agent, put(path, { enabled, expectedRevision: reviewed.revision }), TriggerReply)
         return trigger.id === reviewed.id && trigger.enabled === enabled && trigger.revision === reviewed.revision + 1
-          ? { ...failed, applied: true } : ({ type: "changeUnanswered" } as const)
+          ? { ...failed, applied: true } : unanswered
       }
       if (wanted === "Remove") {
         try persistHeld({ id, wanted, targetKind: "Prompt", targetId: selected.id, expectedRevision: selected.record.revision })
@@ -371,9 +374,9 @@ effect function change(id: number, wanted: Change, when: When, minutes: number):
     return { ...failed, applied: task.taskId === selected.id }
   } catch (error) => {
     const outcome = outcomeOf(error)
-    return outcome.known && !(error instanceof Garbled) ? failed : ({ type: "changeUnanswered" } as const)
+    return outcome.known && !(error instanceof Garbled) ? failed : unanswered
   }
-  if ((ownerAt() catch () => "") !== scope) return { type: "changeUnanswered" }
+  if ((ownerAt() catch () => "") !== scope) return unanswered
   if (resolved.type === "changeAnswered") try ignore(store.remove(heldKey))
   try refresh()
   return resolved
@@ -383,6 +386,7 @@ effect function checkAutomationChange(ticket: number, id: number): Event!!Needs 
   const failed: Event = { type: "changeChecked", ticket, ok: false, found: false }
   const machine = try Model.Machine
   const state = try machine.get()
+  if (state.change.attempt.id !== id || !Model.canChangeChecked(state, ticket)) return failed
   const rows = try Rows
   const store = try KeyValueStore.KeyValueStore
   const scope = ownerAt() catch () => ""
@@ -450,7 +454,7 @@ function carry(fx: Out): Job<Event, Needs, []> {
     when { tag: "ReadAutomations", let ticket, let owner }: answer("workflow automation list", read(ticket, owner), {
       type: "automationsRead", ticket, ok: false, complete: false, count: 0, issues: 0, present: false, on: false, status: "Scheduled", issue: false, kind: "PromptTask",
     });
-    when { tag: "AskAgent", let id, change: let wanted, when: let schedule, let minutes }: answer("change automation", change(id, wanted, schedule, minutes), { type: "changeUnanswered" });
+    when { tag: "AskAgent", let id, change: let wanted, when: let schedule, let minutes }: answer("change automation", change(id, wanted, schedule, minutes), { type: "changeUnanswered", id });
     when { tag: "ReadChangeRecord", let ticket, let id }: answer("automation receipt",
       checkAutomationChange(ticket, id), { type: "changeChecked", ticket, ok: false, found: false });
   }

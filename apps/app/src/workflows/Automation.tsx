@@ -127,6 +127,7 @@ export function Automation({ runtime, row, owner }: AutomationProps) {
     ? savedSchedule(draft.source.prompt) : editedSchedule(state.when, time, draft.zone);
   const reviewEdit = state.proposed === "Edit" || state.proposed === "Create";
   const reviewedTitle = reviewEdit ? draft.title : row?.title ?? draft.title;
+  const canConfirm = model.can({ type: "confirmChange" });
   const canSetCurrentTime = model.can({ type: "setTime", hour: state.when.hour, minute: state.when.minute });
   const reviewedPower = state.review.showing && (state.proposed === "Enable" || state.proposed === "Disable")
     ? snapshot.power : undefined;
@@ -217,14 +218,14 @@ export function Automation({ runtime, row, owner }: AutomationProps) {
           <p className="leading-chat font-semibold">{reviewedPower ? `${reviewLabel(state.proposed)} “${reviewedPower.name}”?`
             : state.proposed === "Remove" ? `${menuLabel(row, "Remove")}?` : `${reviewLabel(state.proposed)}?`}</p>
           <div className="mt-6 flex flex-wrap gap-2.5">
-            <button type="button" onClick={() => send({ type: "confirmChange" })}
-              className={cn(focusRing, "min-h-11 rounded-full bg-primary px-4.5 py-2.5 text-base text-primary-foreground")}>Confirm {state.proposed === "Remove" ? menuLabel(row, "Remove") : reviewLabel(state.proposed)}</button>
+            {canConfirm && <button type="button" onClick={() => send({ type: "confirmChange" })}
+              className={cn(focusRing, "min-h-11 rounded-full bg-primary px-4.5 py-2.5 text-base text-primary-foreground")}>Confirm {state.proposed === "Remove" ? menuLabel(row, "Remove") : reviewLabel(state.proposed)}</button>}
             <button type="button" onClick={() => send({ type: "cancelReview" })}
               className={cn(focusRing, "min-h-11 rounded-full bg-secondary px-4.5 py-2.5 text-base")}>Cancel</button>
           </div>
         </div>
       )}
-      <ConfirmDialog open={state.review.showing && (row === undefined || reviewEdit)} title={`${reviewLabel(state.proposed)} “${reviewedTitle}”?`}
+      <ConfirmDialog open={canConfirm && (row === undefined || reviewEdit)} title={`${reviewLabel(state.proposed)} “${reviewedTitle}”?`}
         confirmLabel={reviewLabel(state.proposed)} destructive={state.proposed === "Remove"}
         onConfirm={() => send({ type: "confirmChange" })} onCancel={() => send({ type: "cancelReview" })}>
         {reviewEdit ? `${draft.text} · ${schedule}` : undefined}
