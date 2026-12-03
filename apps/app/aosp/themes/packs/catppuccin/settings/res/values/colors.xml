@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Generated from packages/design-system/themes (catppuccin -> settings) -->
+<resources>
+  <color name="alpha_color_accent">#3E4153</color>
+  <color name="alpha_color_background">#1C1D29</color>
+  <color name="alpha_color_border">#46495B</color>
+  <color name="alpha_color_card">#262735</color>
+  <color name="alpha_color_foreground">#CED7F0</color>
+  <color name="alpha_color_muted_foreground">#AAAFC2</color>
+  <color name="alpha_color_primary">#CCA6FC</color>
+  <color name="alpha_color_primary_foreground">#12131D</color>
+  <color name="settingslib_accent_primary_variant">#CCA6FC</color>
+  <color name="settingslib_background_surface">#1C1D29</color>
+  <color name="settingslib_surface_dark">#262735</color>
+  <color name="settingslib_surface_light">#262735</color>
+  <color name="settingslib_text_color_primary_device_default">#CED7F0</color>
+  <color name="settingslib_text_color_secondary_device_default">#AAAFC2</color>
+  <color name="switchbar_background_color">#313343</color>
+</resources>

@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="ai.alphacompute.alpha.theme.catppuccin.settings">
+    <application android:hasCode="false" />
+    <overlay
+        android:category="ai.alphacompute.alpha.theme.settings"
+        android:isStatic="false"
+        android:priority="1010"
+        android:targetPackage="com.android.settings" />
+</manifest>

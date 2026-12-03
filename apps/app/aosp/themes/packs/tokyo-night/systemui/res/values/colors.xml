@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Generated from packages/design-system/themes (tokyo-night -> systemui) -->
+<resources>
+  <color name="alpha_theme_accent">#31384F</color>
+  <color name="alpha_theme_background">#161925</color>
+  <color name="alpha_theme_border">#363D55</color>
+  <color name="alpha_theme_card">#1E2333</color>
+  <color name="alpha_theme_destructive">#FA7383</color>
+  <color name="alpha_theme_foreground">#C7D2F3</color>
+  <color name="alpha_theme_muted">#292E41</color>
+  <color name="alpha_theme_muted_foreground">#9CA4BB</color>
+  <color name="alpha_theme_ok">#97CD79</color>
+  <color name="alpha_theme_primary">#7AA8FE</color>
+  <color name="alpha_theme_primary_foreground">#0E111C</color>
+  <color name="alpha_theme_warn">#E8B364</color>
+  <color name="biometric_dialog_accent">#7AA8FE</color>
+  <color name="material_dynamic_primary80">#7AA8FE</color>
+  <color name="notification_shade_background_color">#161925</color>
+  <color name="qs_tile_icon_active">#0E111C</color>
+  <color name="shade_scrim_background_dark">#161925</color>
+</resources>

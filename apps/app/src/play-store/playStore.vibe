@@ -1,0 +1,106 @@
+// spec/app/playStore/index.md, "Story: Install Sandboxed Google Play in strict verified order"
+import * as PlayStore from "../../gen/app__playStore.effect.vibe"
+import type { Actor, Event, PlayEffect as Out, PlayPackage } from "../../gen/app__playStore.effect.vibe"
+import { From, type Job, type SentBy, answer, reacting } from "../runtime/index.vibe"
+import { type PlayStorePort, createLivePlayStorePort } from "./bridge.ts"
+
+error PlayBridgeFailed {}
+
+/** Native Sandboxed Google Play installer and sandbox-audit bridge service. */
+export service PlayStoreBridge {
+  readonly port: PlayStorePort
+}
+
+/** Live Capacitor-backed `PlayStoreBridge` layer (fails closed when GmsCompat is absent). */
+export const livePlayStoreBridge = Layer.sync(PlayStoreBridge, () => ({ port: createLivePlayStorePort() }))
+
+/** Build a `PlayStoreBridge` layer over a custom port for deterministic testing. */
+export function playStoreBridgeLayer(port: PlayStorePort): Layer.Layer<PlayStoreBridge> {
+  return Layer.succeed(PlayStoreBridge, { port })
+}
+
+const open = effect {
+  return [{ type: "requestRefresh" } satisfies Event, From.phone] as const
+}
+
+// spec/app/playStore/index.md, "Checking sandbox status reports whether GmsCompat is present and fails closed if any privileged Google grant or non-user partition is detected"
+effect function readStatus(reqId: number): Event!!PlayStoreBridge {
+  const { port } = try PlayStoreBridge
+  return effect {
+    const status = try Effect.tryPromise({ try: () => port.status(), catch: () => new PlayBridgeFailed() })
+    return {
+      type: "reportStatus",
+      reqId,
+      gmsCompatReady: status.gmsCompatReady,
+      gsf: status.gsfInstalled,
+      gms: status.gmsInstalled,
+      store: status.storeInstalled,
+      privGrants: status.googlePrivAppGrants,
+      inDataApp: status.sandboxedInDataApp,
+    } satisfies Event
+  } catch () => ({
+    type: "reportStatus",
+    reqId,
+    gmsCompatReady: false,
+    gsf: false,
+    gms: false,
+    store: false,
+    privGrants: 0,
+    inDataApp: true,
+  } satisfies Event)
+}
+
+// spec/app/playStore/index.md, "Passing cryptographic verification with zero privileged grants begins installing GSF first; any failure stops closed"
+effect function verifyRelease(reqId: number): Event!!PlayStoreBridge {
+  const { port } = try PlayStoreBridge
+  return effect {
+    const result = try Effect.tryPromise({ try: () => port.verifyRelease(), catch: () => new PlayBridgeFailed() })
+    return { type: "verificationDone", reqId, ok: result.ok, privGrants: result.googlePrivAppGrants } satisfies Event
+  } catch () => ({ type: "verificationDone", reqId, ok: false, privGrants: 0 } satisfies Event)
+}
+
+// spec/app/playStore/index.md, "GSF must complete inside the user app sandbox with zero privileged grants before GMS installation starts"
+effect function installStep(reqId: number, pkg: PlayPackage): Event!!PlayStoreBridge {
+  const { port } = try PlayStoreBridge
+  const eventType = pkg === "PkgGsf" ? "gsfDone" : pkg === "PkgGms" ? "gmsDone" : "storeDone"
+  return effect {
+    const result = try Effect.tryPromise({ try: () => port.installPackage(pkg), catch: () => new PlayBridgeFailed() })
+    return {
+      type: eventType,
+      reqId,
+      ok: result.ok,
+      inDataApp: result.sandboxedInDataApp,
+      privGrants: result.googlePrivAppGrants,
+    } satisfies Event
+  } catch () => ({ type: eventType, reqId, ok: false, inDataApp: true, privGrants: 0 } satisfies Event)
+}
+
+// spec/app/playStore/index.md, "The owner can remove sandboxed Google Play packages and return to idle when no privileged grants exist"
+effect function uninstallSuite(reqId: number): Event!!PlayStoreBridge {
+  const { port } = try PlayStoreBridge
+  return effect {
+    const result = try Effect.tryPromise({ try: () => port.uninstallSuite(), catch: () => new PlayBridgeFailed() })
+    return { type: "uninstallDone", reqId, ok: result.ok } satisfies Event
+  } catch () => ({ type: "uninstallDone", reqId, ok: false } satisfies Event)
+}
+
+function carry(fx: Out): Job<Event, PlayStoreBridge, SentBy<Actor>> {
+  return match (fx) {
+    when { tag: "CheckSandboxStatus", let reqId }:
+      answer("status", readStatus(reqId), { type: "reportStatus", reqId, gmsCompatReady: false, gsf: false, gms: false, store: false, privGrants: 0, inDataApp: true }, From.phone);
+    when { tag: "VerifyPlayRelease", let reqId }:
+      answer("install", verifyRelease(reqId), { type: "verificationDone", reqId, ok: false, privGrants: 0 }, From.phone);
+    when { tag: "InstallPlayPackage", let reqId, let pkg }:
+      answer(
+        "install",
+        installStep(reqId, pkg),
+        { type: pkg === "PkgGsf" ? "gsfDone" : pkg === "PkgGms" ? "gmsDone" : "storeDone", reqId, ok: false, inDataApp: true, privGrants: 0 },
+        From.phone,
+      );
+    when { tag: "UninstallPlaySuite", let reqId }:
+      answer("uninstall", uninstallSuite(reqId), { type: "uninstallDone", reqId, ok: false }, From.phone);
+  }
+}
+
+/** Reactive Sandboxed Google Play machine carrying verified install and sandbox audit effects. */
+export const playStore = reacting(PlayStore, { open, carry })

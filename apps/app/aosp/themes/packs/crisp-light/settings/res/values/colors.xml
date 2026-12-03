@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Generated from packages/design-system/themes (crisp-light -> settings) -->
+<resources>
+  <color name="alpha_color_accent">#E6E6E6</color>
+  <color name="alpha_color_background">#FFFFFF</color>
+  <color name="alpha_color_border">#E3E3E3</color>
+  <color name="alpha_color_card">#FAFAFA</color>
+  <color name="alpha_color_foreground">#000000</color>
+  <color name="alpha_color_muted_foreground">#666666</color>
+  <color name="alpha_color_primary">#0000FF</color>
+  <color name="alpha_color_primary_foreground">#FFFFFF</color>
+  <color name="settingslib_accent_primary_variant">#0000FF</color>
+  <color name="settingslib_background_surface">#FFFFFF</color>
+  <color name="settingslib_surface_dark">#FAFAFA</color>
+  <color name="settingslib_surface_light">#FAFAFA</color>
+  <color name="settingslib_text_color_primary_device_default">#000000</color>
+  <color name="settingslib_text_color_secondary_device_default">#666666</color>
+  <color name="switchbar_background_color">#F3F3F3</color>
+</resources>

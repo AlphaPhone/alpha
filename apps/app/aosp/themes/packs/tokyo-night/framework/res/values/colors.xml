@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Generated from packages/design-system/themes (tokyo-night -> framework) -->
+<resources>
+  <color name="accent_device_default_dark">#7AA8FE</color>
+  <color name="accent_device_default_light">#7AA8FE</color>
+  <color name="background_device_default_dark">#161925</color>
+  <color name="background_device_default_light">#161925</color>
+  <color name="config_defaultNotificationColor">#FF7AA8FE</color>
+  <color name="primary_dark_device_default_settings">#161925</color>
+  <color name="primary_device_default_dark">#161925</color>
+  <color name="primary_device_default_light">#161925</color>
+  <color name="primary_device_default_settings">#161925</color>
+  <color name="surface_dark">#1E2333</color>
+  <color name="surface_header_dark">#292E41</color>
+  <color name="surface_variant_dark">#31384F</color>
+  <color name="system_on_primary_container_dark">#0E111C</color>
+  <color name="system_on_primary_dark">#0E111C</color>
+  <color name="system_on_surface_dark">#C7D2F3</color>
+  <color name="system_on_surface_variant_dark">#9CA4BB</color>
+  <color name="system_outline_dark">#666E87</color>
+  <color name="system_outline_variant_dark">#363D55</color>
+  <color name="system_primary_container_dark">#7AA8FE</color>
+  <color name="system_primary_dark">#7AA8FE</color>
+  <color name="system_primary_dim_dark">#7AA8FE</color>
+  <color name="system_surface_bright_dark">#31384F</color>
+  <color name="system_surface_container_dark">#1E2333</color>
+  <color name="system_surface_container_high_dark">#292E41</color>
+  <color name="system_surface_container_highest_dark">#31384F</color>
+  <color name="system_surface_container_low_dark">#1E2333</color>
+  <color name="system_surface_container_lowest_dark">#161925</color>
+  <color name="system_surface_dark">#161925</color>
+  <color name="system_surface_dim_dark">#161925</color>
+  <color name="system_surface_tint_dark">#7AA8FE</color>
+  <color name="system_surface_variant_dark">#31384F</color>
+  <color name="system_under_surface_dark">#161925</color>
+</resources>

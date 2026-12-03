@@ -1,0 +1,85 @@
+// spec/app/themes/index.md, "Story: Switch curated full-OS theme packs and navigation mode atomically"
+import * as Themes from "../../gen/app__themes.effect.vibe"
+import type { Actor, Event, NavMode, ThemeEffect as Out, ThemePackId } from "../../gen/app__themes.effect.vibe"
+import { From, type Job, type SentBy, answer, applying, reacting } from "../runtime/index.vibe"
+import { type ThemeBridgePort, applyThemePackToDocument, createLiveThemeBridgePort } from "./bridge.ts"
+
+error ThemeBridgeFailed {}
+
+/** Native full-OS theme pack and navigation overlay bridge service. */
+export service ThemeBridge {
+  readonly port: ThemeBridgePort
+}
+
+/** Live Capacitor-backed `ThemeBridge` layer with browser storage fallback. */
+export const liveThemeBridge = Layer.sync(ThemeBridge, () => ({ port: createLiveThemeBridgePort() }))
+
+/** Build a `ThemeBridge` layer over a custom port for deterministic testing. */
+export function themeBridgeLayer(port: ThemeBridgePort): Layer.Layer<ThemeBridge> {
+  return Layer.succeed(ThemeBridge, { port })
+}
+
+const open = effect {
+  return [{ type: "requestStatus" } satisfies Event, From.phone] as const
+}
+
+// spec/app/themes/index.md, "Reading device theme status loads the persisted pack, navigation mode, and whether full-OS RRO overlays are available"
+effect function readStatus(reqId: number): Event!!ThemeBridge {
+  const { port } = try ThemeBridge
+  return effect {
+    const status = try Effect.tryPromise({ try: () => port.getStatus(), catch: () => new ThemeBridgeFailed() })
+    return {
+      type: "reportStatus",
+      reqId,
+      pack: status.pack,
+      mode: status.mode,
+      osOverlays: status.osOverlaysAvailable,
+    } satisfies Event
+  } catch () => ({
+    type: "reportStatus",
+    reqId,
+    pack: "InkDark",
+    mode: "StockRecents",
+    osOverlays: false,
+  } satisfies Event)
+}
+
+// spec/app/themes/index.md, "Choosing a different theme pack applies one switch at a time, and any failure rolls back to the active pack"
+effect function applyTheme(reqId: number, pack: ThemePackId): Event!!ThemeBridge {
+  const { port } = try ThemeBridge
+  return effect {
+    const ok = try Effect.tryPromise({ try: () => port.applyTheme(pack), catch: () => new ThemeBridgeFailed() })
+    return { type: "themeApplied", reqId, ok } satisfies Event
+  } catch () => ({ type: "themeApplied", reqId, ok: false } satisfies Event)
+}
+
+// spec/app/themes/index.md, "Toggling navigation policy between stock Android Recents and focused Home + Back runs one switch at a time and rolls back on failure"
+effect function applyNav(reqId: number, mode: NavMode): Event!!ThemeBridge {
+  const { port } = try ThemeBridge
+  return effect {
+    const ok = try Effect.tryPromise({ try: () => port.setNavigationMode(mode), catch: () => new ThemeBridgeFailed() })
+    return { type: "navModeApplied", reqId, ok } satisfies Event
+  } catch () => ({ type: "navModeApplied", reqId, ok: false } satisfies Event)
+}
+
+function carry(fx: Out): Job<Event, ThemeBridge, SentBy<Actor>> {
+  return match (fx) {
+    when { tag: "ReadThemeStatus", let reqId }:
+      answer("status", readStatus(reqId), { type: "reportStatus", reqId, pack: "InkDark", mode: "StockRecents", osOverlays: false }, From.phone);
+    when { tag: "ApplyThemePack", let reqId, let pack }:
+      answer("theme", applyTheme(reqId, pack), { type: "themeApplied", reqId, ok: false }, From.phone);
+    when { tag: "ApplyNavMode", let reqId, let mode }:
+      answer("nav", applyNav(reqId, mode), { type: "navModeApplied", reqId, ok: false }, From.phone);
+  }
+}
+
+const machine = reacting(Themes, { open, carry })
+
+const syncDocument = applying(
+  Themes.Machine,
+  (state) => state.activePack,
+  (pack) => effect { applyThemePackToDocument(pack) },
+)
+
+/** Reactive full-OS theme pack and navigation policy machine with live DOM token synchronization. */
+export const themes = Layer.provideMerge(syncDocument, machine)

@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Generated from packages/design-system/themes (ink-dark -> systemui) -->
+<resources>
+  <color name="alpha_theme_accent">#262626</color>
+  <color name="alpha_theme_background">#000000</color>
+  <color name="alpha_theme_border">#262626</color>
+  <color name="alpha_theme_card">#0B0B0B</color>
+  <color name="alpha_theme_destructive">#FF6B60</color>
+  <color name="alpha_theme_foreground">#FFFFFF</color>
+  <color name="alpha_theme_muted">#151515</color>
+  <color name="alpha_theme_muted_foreground">#8F8F8F</color>
+  <color name="alpha_theme_ok">#05C853</color>
+  <color name="alpha_theme_primary">#8A93FF</color>
+  <color name="alpha_theme_primary_foreground">#000000</color>
+  <color name="alpha_theme_warn">#E8A200</color>
+  <color name="biometric_dialog_accent">#8A93FF</color>
+  <color name="material_dynamic_primary80">#8A93FF</color>
+  <color name="notification_shade_background_color">#000000</color>
+  <color name="qs_tile_icon_active">#000000</color>
+  <color name="shade_scrim_background_dark">#000000</color>
+</resources>

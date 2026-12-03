@@ -263,6 +263,11 @@ public final class PlayVerifierUnitTest {
                 "userdebug build accepts debug signer");
         check(!AlphaPlayInstallerService.isAuthorizedSigner(true, false, false),
                 "userdebug build rejects unknown signer");
+        check("ai.alphacompute.playinstaller.IAlphaPlayInstaller".equals(
+                AlphaPlayInstallerService.BINDER_DESCRIPTOR),
+                "binder IPC descriptor matches AlphaPlayBridge");
+        check(AlphaPlayInstallerService.TRANSACTION_INSTALL_PACKAGE == android.os.IBinder.FIRST_CALL_TRANSACTION,
+                "binder IPC install transaction code matches FIRST_CALL_TRANSACTION");
 
         System.out.println("PASS sandboxed-play compile and verifier unit suite");
     }
