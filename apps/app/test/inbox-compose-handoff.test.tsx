@@ -272,6 +272,49 @@ describe("Ask Alpha inline email draft card", () => {
     expect({ to: words.to, subject: words.subject, text: words.text, changes: world.inbox.changes }).toEqual({ to, subject: "", text: "", changes: [] });
   });
 
+  it("updates an already-open draft's subject and body in place without opening a second draft or sending (spec/app/inbox/drafts.md, \"A new message, a reply, a reply to all or a forward begins as [one draft](./letter.md) says; a reply to a message with no usable address is refused and the owner told\")", async () => {
+    const world = scene();
+    const { alpha, chat } = await askForEmailDraft(
+      world,
+      false,
+      "Create a new email to lena@ruiz.example",
+      "A new email is open for you.",
+      { to: ["lena@ruiz.example"], subject: "", body: "" },
+    );
+    await until(alpha, alpha.runtime, Drafts, (state) => state.open && state.stored && !state.pending);
+    const initialId = (await alpha.runtime.runPromise(Effect.flatMap(Drafts, (machine) => machine.get()))).letter.id;
+
+    const sendEdit = async (prompt: string, reply: string, draft: DraftFixture) => {
+      await until(alpha, chat, Conversation, (state) => state.turn.reply === "Complete" || state.turn.reply === "Silent");
+      world.ask.nextReplyChunks = [reply];
+      world.ask.nextActions = () => [composeActionResult(`m${world.ask.said.length}u`, draft)];
+      await alpha.runtime.runPromise(Effect.flatMap(Shell, (shell) => shell.send({ type: "raise", detent: "Sheet" })));
+      await drawn(() => vi.waitFor(() => expect(document.querySelector("textarea[aria-label='Message Alpha']")).not.toBeNull()));
+      act(() => {
+        const box = document.querySelector<HTMLTextAreaElement>("textarea[aria-label='Message Alpha']");
+        if (!box) throw new Error("no composer");
+        typeInto(box, prompt);
+      });
+      await press("Send");
+    };
+
+    await sendEdit('Edit the email title to be "test input"', "Updated the subject.", { to: [], subject: "test input", body: "" });
+    await until(alpha, alpha.runtime, Drafts, (state) => state.open && state.letter.id === initialId && state.stored && !state.pending &&
+      alpha.runtime.runSync(Effect.map(Letters, (letters) => letters.words(state.letter.id).subject)) === "test input");
+
+    await sendEdit('Draft email text "Hey this is a test email"', "Drafted the email body.", { to: ["lena@ruiz.example"], subject: "", body: "Hey this is a test email" });
+    await until(alpha, alpha.runtime, Drafts, (state) => state.open && state.letter.id === initialId && state.stored && !state.pending &&
+      alpha.runtime.runSync(Effect.map(Letters, (letters) => letters.words(state.letter.id).text)) === "Hey this is a test email");
+
+    const finalWords = await alpha.runtime.runPromise(Effect.map(Letters, (letters) => letters.words(initialId)));
+    expect({ to: finalWords.to, subject: finalWords.subject, text: finalWords.text }).toEqual({
+      to: ["lena@ruiz.example"],
+      subject: "test input",
+      text: "Hey this is a test email",
+    });
+    expect(world.inbox.changes).toEqual([]);
+  });
+
   it("keeps the offer pending when the phone cannot save the opened draft (spec/app/inbox/drafts.md, \"Story: Keep my draft on the phone\")", async () => {
     const world = scene();
     const setItem = localStorage.setItem.bind(localStorage);
