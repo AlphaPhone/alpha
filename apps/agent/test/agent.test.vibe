@@ -383,7 +383,7 @@ describe(`Ask about the Slack account I connected (spec/agent/index.md, "Slack q
     const ask = effect (prompt: string, replies: readonly Reply[]) => {
       for (const reply of replies) try tryPromise(() => said<unknown>(run.cloud.provider + "/operator/model", { body: { prompt, system, reply } }))
       const answer = try promise(() => controller.send({ text: prompt, metadata: { observation: { view: "home", revision: 1, sensitive: false, timeZone: "UTC" } } }, { stream: { onPreview: () => {} } }))
-      return answer.kind === "Replied" ? answer.reply.text : answer.kind
+      return answer.kind === "Replied" ? answer.reply : { text: answer.kind, actionResults: [] }
     }
     const search = (query: string, descriptionIncludes: string): Reply => ({ kind: "tool", name: "SLACK_SEARCH_MESSAGES", input: { query, limit: 20 }, descriptionIncludes })
     const heard = () => tryPromise(() => said<{ role: string; content?: unknown }[][]>(run.cloud.provider + "/operator/asked?system=" + encodeURIComponent(system)))
@@ -391,7 +391,7 @@ describe(`Ask about the Slack account I connected (spec/agent/index.md, "Slack q
     const posts = () => tryPromise(() => said<{ requests: RecordedRequest[] }>(slack.origin + "/__control/requests?path=/api/chat.postMessage"))
 
     const todayQuery = "to:me on:" + today
-    const who = try ask("Did anyone send me any messages on Slack today?", [search("to:me on:today", "to:me on:YYYY-MM-DD"), { kind: "text", parts: ["[answer] Maya Chen sent you a direct message today."] }])
+    const { text: who } = try ask("Did anyone send me any messages on Slack today?", [search("to:me on:today", "to:me on:YYYY-MM-DD"), { kind: "text", parts: ["[answer] Maya Chen sent you a direct message today."] }])
     const calls = try heard()
     const firstEvidence = JSON.stringify(calls)
     const examined = (try reads()).requests.map(({ body }) => body)
@@ -407,7 +407,7 @@ describe(`Ask about the Slack account I connected (spec/agent/index.md, "Slack q
     const since = new Date(Number(ts) * 1000 - 7 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10)
     const sentQuery = "from:me after:" + since
     const receivedQuery = "to:me after:" + since
-    const recap = try ask("Summarize the Slack messages I’ve sent and received", [
+    const { text: recap } = try ask("Summarize the Slack messages I’ve sent and received", [
       search(sentQuery, "search from:me and to:me in separate calls"), search(receivedQuery, "past week"),
       { kind: "text", parts: ["[answer] This week, you shared the agenda and Maya confirmed the review moved to Friday."] },
     ])
@@ -441,7 +441,7 @@ describe(`Ask about the Slack account I connected (spec/agent/index.md, "Slack q
       sent: "sent", writes: [expect.objectContaining({ channel: draft.channel, text: "hello" })],
     }))
 
-    try ask("Recap the Slack DMs in the saved October 27 window", [
+    const window = try ask("Recap the Slack DMs in the saved October 27 window", [
       {
         kind: "tool", name: "SLACK_SEARCH_MESSAGES",
         input: {
@@ -453,7 +453,7 @@ describe(`Ask about the Slack account I connected (spec/agent/index.md, "Slack q
       { kind: "text", parts: ["[answer] Maya was grabbing coffee before joining."] },
     ])
     const windowSearch = (try reads()).requests.at(-1)?.body
-    const windowEvidence = JSON.stringify((try heard()).at(-1)?.filter(({ role }) => role === "tool") ?? [])
+    const windowEvidence = JSON.stringify(window.actionResults.find(({ action }) => action === "SLACK_SEARCH_MESSAGES")?.data ?? {})
     try Effect.try(() => {
       expect(windowSearch).toMatchObject({ query: "to:me on:2024-10-27" })
       expect(windowEvidence).toContain("Grabbing coffee and joining in 5.")
