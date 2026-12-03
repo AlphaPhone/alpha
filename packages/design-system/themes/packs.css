@@ -1,6 +1,8 @@
 /* Generated from packages/design-system/themes/catalog.ts */
 
-[data-alpha-theme="ink-dark"] {
+[data-alpha-theme="ink-dark"],
+:root[data-alpha-theme="ink-dark"],
+:root:not(.light)[data-alpha-theme="ink-dark"] {
   color-scheme: dark;
 
   --background: oklch(0% 0 0deg);
@@ -32,7 +34,9 @@
   --alpha-foreground: oklch(0% 0 0deg);
 }
 
-[data-alpha-theme="crisp-light"] {
+[data-alpha-theme="crisp-light"],
+:root[data-alpha-theme="crisp-light"],
+:root:not(.light)[data-alpha-theme="crisp-light"] {
   color-scheme: light;
 
   --background: oklch(100% 0 0deg);
@@ -64,7 +68,9 @@
   --alpha-foreground: oklch(100% 0 0deg);
 }
 
-[data-alpha-theme="tokyo-night"] {
+[data-alpha-theme="tokyo-night"],
+:root[data-alpha-theme="tokyo-night"],
+:root:not(.light)[data-alpha-theme="tokyo-night"] {
   color-scheme: dark;
 
   --background: oklch(21.5% 0.025 273deg);
@@ -96,7 +102,9 @@
   --alpha-foreground: oklch(18% 0.024 273deg);
 }
 
-[data-alpha-theme="gruvbox"] {
+[data-alpha-theme="gruvbox"],
+:root[data-alpha-theme="gruvbox"],
+:root:not(.light)[data-alpha-theme="gruvbox"] {
   color-scheme: dark;
 
   --background: oklch(24.5% 0.008 70deg);
@@ -128,7 +136,9 @@
   --alpha-foreground: oklch(21% 0.008 70deg);
 }
 
-[data-alpha-theme="catppuccin"] {
+[data-alpha-theme="catppuccin"],
+:root[data-alpha-theme="catppuccin"],
+:root:not(.light)[data-alpha-theme="catppuccin"] {
   color-scheme: dark;
 
   --background: oklch(23.5% 0.024 282deg);
@@ -160,7 +170,9 @@
   --alpha-foreground: oklch(19% 0.022 282deg);
 }
 
-[data-alpha-theme="everforest"] {
+[data-alpha-theme="everforest"],
+:root[data-alpha-theme="everforest"],
+:root:not(.light)[data-alpha-theme="everforest"] {
   color-scheme: dark;
 
   --background: oklch(25.5% 0.015 215deg);

@@ -259,7 +259,9 @@ export function renderThemePacksCss(packs: readonly ThemePack[] = THEME_PACKS): 
       (key) => `  ${THEME_CSS_VAR_KEYS[key]}: ${formatCssOklch(pack.palette[key])};`,
     );
     return [
-      `[data-alpha-theme="${pack.id}"] {`,
+      `[data-alpha-theme="${pack.id}"],`,
+      `:root[data-alpha-theme="${pack.id}"],`,
+      `:root:not(.light)[data-alpha-theme="${pack.id}"] {`,
       `  color-scheme: ${pack.scheme};`,
       "",
       ...declarations,
