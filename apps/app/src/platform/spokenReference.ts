@@ -1,5 +1,5 @@
 // spec/app/voice/index.md, "Only the owner's words interrupt Alpha, thinking or speaking; a sound without words, a voice far from the phone, or Alpha's own voice never does"
-import type { Hearing } from "../../gen/app__voice.ts"
+import { type Hearing, interruptWords } from "../../gen/app__voice.ts"
 import { isFillerWord, spokenWordsOf } from "@elizaos/agent"
 
 /** Speech that starts this long after Alpha's last audio ended is the owner's, whatever it says: a room's echo of the speaker has died away by then. */
@@ -181,22 +181,29 @@ export class SpokenReference {
     return longestRun(words, said) >= ECHO_RUN && inOrder(words, said) >= Math.ceil(words.length * ECHO_SHARE)
   }
 
-  /** What `heard` holds for the spec's `heardOf` to class: its words and fillers, without sound tags, its one word when it says only one besides fillers, whether they are Alpha's echo, and how loud they were. @throws {never} */
-  hearing(heard: string, at: { readonly overAlpha: boolean; readonly partial: boolean; readonly levelDb: number | undefined }): Hearing {
+  /**
+   * What `heard` holds for the spec's `heardOf` to class: its words and fillers, without sound tags, its first two words
+   * besides fillers, whether they are Alpha's echo, and how loud they were. In a segment the owner's words have claimed,
+   * nothing is weighed as echo, but it is still heard near Alpha's voice. @throws {never}
+   */
+  hearing(heard: string, at: { readonly overAlpha: boolean; readonly duringAlpha: boolean; readonly claimed: boolean; readonly partial: boolean; readonly levelDb: number | undefined }): Hearing {
     const words = spokenWordsOf(heard)
     const said = words.filter((word) => !isFillerWord(word))
     return {
       words: said.length,
       fillers: words.length - said.length,
-      lone: said.length === 1 ? (said[0] ?? "") : "",
-      echo: at.overAlpha && this.echoes(words.join(" "), at.partial),
+      first: said[0] ?? "",
+      second: said[1] ?? "",
+      echo: at.overAlpha && !at.claimed && this.echoes(words.join(" "), at.partial),
       overAlpha: at.overAlpha,
+      duringAlpha: at.duringAlpha,
       levelDb: Math.round(at.levelDb ?? 0),
     }
   }
 
   /**
-   * `heard` without the run of at least `ECHO_RUN` words that opens it as Alpha had just said them: the echo that opened a segment the owner then took over.
+   * `heard` without the words that open it as Alpha had just said them: the echo that opened a segment the owner then
+   * took over, a run of at least `ECHO_RUN` words, or one or two words right before the owner's first interrupt word.
    * Its last word is always kept, and a word such as "can't" is never cut. @throws {never}
    */
   ownerPart(heard: string): string {
@@ -211,7 +218,8 @@ export class SpokenReference {
       echoed += 1
     }
     const last = found[echoed - 1]
-    if (run.length < ECHO_RUN || last === undefined) return heard
+    const beforeInterrupt = run.length > 0 && run.length < ECHO_RUN && interruptWords.includes(spokenWords(found[echoed]?.[0] ?? "")[0] ?? "")
+    if ((run.length < ECHO_RUN && !beforeInterrupt) || last === undefined) return heard
     return heard.slice(last.index + last[0].length).replace(/^[^\p{L}\p{N}]+/u, "")
   }
 }

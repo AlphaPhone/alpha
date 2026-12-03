@@ -49,6 +49,8 @@ interface LiveCapture {
   openingStop: Promise<{ captureId: string; serverClosed: boolean }> | undefined
   echoCancelled: boolean
   nearAlpha: boolean
+  /** Whether the segment being heard began while Alpha's voice was sounding. */
+  duringAlpha: boolean
   /** The recognizer's turn whose words have interrupted Alpha: what it hears of that segment is the owner's. */
   claimed: string | undefined
 }
@@ -457,6 +459,7 @@ function makeNativeEvents(
           register("liveCaptureFrames", (data, live) => {
             if (Array.isArray(data.vad) && data.vad.some((edge) => asRecord(edge)?.type === "speech-start")) {
               live.nearAlpha = reference.near(nowMs())
+              live.duringAlpha = reference.speaking
             }
             return []
           }),
@@ -471,17 +474,19 @@ function makeNativeEvents(
             if (Option.isNone(decoded)) return []
             // spec/app/voice/index.md, "Only the owner's words interrupt Alpha, thinking or speaking; a sound without words, a voice far from the phone, or Alpha's own voice never does"
             const soFar = "soFar" in decoded.value
+            if (soFar) live.duringAlpha = true
             const heard = "soFar" in decoded.value ? decoded.value.soFar : decoded.value.final
             const owners = live.claimed === heard.turnId
             const text = (owners && !soFar ? reference.ownerPart(heard.text) : heard.text).trim()
-            const overAlpha = !owners && (soFar || live.nearAlpha || reference.nearFinal(nowMs()))
-            const kind = heardOf(reference.hearing(text, { overAlpha, partial: soFar, levelDb: heard.levelDbfs }))
+            const overAlpha = soFar || live.nearAlpha || reference.nearFinal(nowMs())
+            const kind = heardOf(reference.hearing(text, { overAlpha, duringAlpha: live.duringAlpha, claimed: owners, partial: soFar, levelDb: heard.levelDbfs }))
             const interrupting: VoiceEvent = { kind: "bargeIn", session, heard: kind }
             if (soFar) {
               if (kind === "Words") live.claimed = heard.turnId
               return [interrupting]
             }
             live.nearAlpha = false
+            live.duringAlpha = false
             live.claimed = undefined
             if (!makesATurn(kind)) {
               live.preview?.clear()
@@ -890,6 +895,8 @@ interface CloudVoiceSession {
   duplex: boolean
   /** Whether the utterance being heard began while Alpha spoke or a moment after, so its words are compared with Alpha's. */
   nearAlpha: boolean
+  /** Whether the utterance being heard began while Alpha's voice was sounding. */
+  duringAlpha: boolean
   /** Whether the start of the owner's speech in the utterance being heard has been told. */
   told: boolean
   /** Whether the owner's words have interrupted Alpha in the utterance being heard, which makes what it holds theirs. */
@@ -1013,6 +1020,7 @@ function cloudMicController(config: CloudMicConfig) {
       gap: undefined,
       duplex: false,
       nearAlpha: false,
+      duringAlpha: false,
       told: true,
       claimed: false,
       failed: false,
@@ -1059,6 +1067,7 @@ function cloudMicController(config: CloudMicConfig) {
           onSpeechStart: () => {
             gap.speechStarted()
             owner.nearAlpha = config.reference.near(nowMs())
+            owner.duringAlpha = config.reference.speaking
             owner.told = false
             owner.claimed = false
             if (!owner.nearAlpha) tellSpeech(owner)
@@ -1125,8 +1134,8 @@ function cloudMicController(config: CloudMicConfig) {
   }
   // spec/app/voice/index.md, "Only the owner's words interrupt Alpha, thinking or speaking; a sound without words, a voice far from the phone, or Alpha's own voice never does": words that began while Alpha spoke, or a moment after, and are mostly Alpha's own are its echo, until the owner's words have interrupted it; the relay reports no loudness, so its words count as near.
   const tellOwnerWords = (owner: CloudVoiceSession, text: string, partial: boolean): Heard => {
-    const overAlpha = owner.nearAlpha && !owner.claimed
-    const heard = heardOf(config.reference.hearing(text, { overAlpha, partial, levelDb: undefined }))
+    const overAlpha = owner.nearAlpha
+    const heard = heardOf(config.reference.hearing(text, { overAlpha, duringAlpha: owner.duringAlpha, claimed: owner.claimed, partial, levelDb: undefined }))
     if (config.currentSession() !== owner.session) return heard
     if (heard === "Words") owner.claimed = owner.claimed || overAlpha
     if (heard === "Words" || heard === "Filler") config.publish({ kind: "bargeIn", session: owner.session, heard })
@@ -1447,7 +1456,7 @@ function phoneNativeCapture(
     if (nativeCapture !== undefined) retireNativePreview(nativeCapture)
     const capture: LiveCapture = {
       session, captureId: fresh(), preview, stopPreview: undefined, phase: "Opening",
-      requested: false, openingStop: undefined, echoCancelled: false, nearAlpha: false, claimed: undefined,
+      requested: false, openingStop: undefined, echoCancelled: false, nearAlpha: false, duringAlpha: false, claimed: undefined,
     }
     nativeCapture = capture
     const start = effect {

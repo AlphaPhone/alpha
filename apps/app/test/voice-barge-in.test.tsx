@@ -77,13 +77,15 @@ describe("Talk on the phone's own recognizer (spec/app/voice/index.md, \"Story: 
 });
 
 describe("Only the owner's words interrupt Alpha (spec/app/voice/index.md, \"Only the owner's words interrupt Alpha, thinking or speaking; a sound without words, a voice far from the phone, or Alpha's own voice never does\")", () => {
-  it("never stops Alpha for a sound without words or one stray word, and the reply ends by itself", async () => {
+  it("never stops Alpha for a sound without words or one or two stray words, and the reply ends by itself", async () => {
     const { world, alpha, area, hear, settle, voice, playing, hushed } = await speaking();
     for (const sound of ["", "[Music]", "(coughs)", "♪ ♪"]) hear.soFar(sound);
     hear.final("(laughs)");
     hear.soFar("Yeah.");
     hear.final("Yeah.");
     hear.final("Oh");
+    hear.soFar("And very", { turnId: "knock" });
+    hear.final("I can", { turnId: "knock" });
     await settle();
     expect([(await voice()).phase, world.voice.hushCalls - hushed, world.ask.said]).toEqual(["Speaking", 0, ["Tell me a story"]]);
 
@@ -115,6 +117,18 @@ describe("Only the owner's words interrupt Alpha (spec/app/voice/index.md, \"Onl
     hear.final("once there was wait what time is it", { turnId: "owner" });
     await until(alpha, area, Voice.Machine, (s) => s.phase === "Listening" && s.sent === 2);
     expect(world.ask.said).toEqual(["Tell me a story", "wait what time is it"]);
+  });
+
+  it("takes Alpha's stray word off the owner's words that interrupted it", async () => {
+    const { world, alpha, area, hear, playing } = await speaking("Captain Reyes climbed the stairs of the lighthouse.");
+    hear.soFar("captain wait", { turnId: "owner" });
+    await until(alpha, area, Voice.Machine, (s) => s.phase === "Listening" && s.mic === "On" && s.heard);
+    playing.resolve();
+
+    world.ask.nextReplyChunks = ["It is noon."];
+    hear.final("Captain Wait, what time? Is it?", { turnId: "owner" });
+    await until(alpha, area, Voice.Machine, (s) => s.phase === "Listening" && s.sent === 2);
+    expect(world.ask.said).toEqual(["Tell me a story", "Wait, what time? Is it?"]);
   });
 
   it("keeps the owner's own words that start as Alpha's did", async () => {

@@ -553,6 +553,7 @@ describe("Voice Bug 1 & Bug 3 journeys", () => {
     expect(world.voice.hushCalls).toBeGreaterThan(hushed);
     playing.resolve();
     world.voice.emitCloud?.({ type: "speech-end", sessionId: relay, text: "Once there was a lighthouse. Wait, what time is it" });
+    world.voice.emitCloud?.({ type: "speech-end", sessionId: relay, text: "Long anyone." });
     await advance(runtime, CLOUD_TURN_GAP_MS);
     await until(runtime, Voice.Machine, (s) => s.sent === 2);
     expect(world.ask.said).toEqual(["Tell me a story", "Wait, what time is it"]);
