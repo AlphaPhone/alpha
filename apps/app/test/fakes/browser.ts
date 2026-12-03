@@ -216,6 +216,7 @@ export function alphaBrowser(world: BrowserScene): Faked {
     const markupOf = (url: string) => world.pages?.get(url)?.markup ?? drawn(url);
     const documentTitle = (url: string) => world.pages?.get(url)?.title ?? titleOf(url);
     world.openWebLink = (url) => emit("openWebLink", { url });
+    world.showInFiles = () => emit("showDownloads", { session });
     world.emitFindResult = (event) => emit("findResult", event);
     const stateOf = (tab: Held): BrowserTabState => {
       const url = tab.history[tab.at];
@@ -265,6 +266,7 @@ export function alphaBrowser(world: BrowserScene): Faked {
       active = false;
       world.shown = undefined;
       delete world.openWebLink;
+      world.showInFiles = undefined;
       delete world.emitFindResult;
       if (typeof document !== "undefined") document.querySelector(`[${surface}]`)?.remove();
     });
@@ -493,12 +495,8 @@ export function alphaBrowser(world: BrowserScene): Faked {
         }
         return Promise.resolve(stateOf(tab));
       },
-      downloads: ({ session: requested }) => {
+      downloads: () => {
         world.calls.push("downloads");
-        world.showInFiles = () => {
-          world.showInFiles = undefined;
-          emit("showDownloads", { session: requested });
-        };
         return Promise.resolve();
       },
       loginFillStatus: () => Promise.resolve({ available: false }),

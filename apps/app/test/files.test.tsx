@@ -259,15 +259,11 @@ describe("Files on a phone", () => {
     await hardware("home");
     await openFromHome("Browser");
     await until(alpha, browser.runtime(alpha), Tabs, (s) => s.hydrated);
-    const showInFiles = async () => {
-      await press("Menu");
-      await press("Downloads");
-      await drawn(() => {
-        const choose = world.browser.showInFiles;
-        if (choose === undefined) throw new Error("the phone did not open Browser Downloads");
-        choose();
-      });
-    };
+    const showInFiles = () => drawn(() => {
+      const choose = world.browser.showInFiles;
+      if (choose === undefined) throw new Error("the phone's Browser is not open");
+      choose();
+    });
     await showInFiles();
     await until(alpha, runtime, Browser, (s) => s.open && s.handed && s.trail.length === 2 && s.listing.status === "Loaded");
     expect(listed().sort()).toEqual(["beach.jpg", "lease.pdf"]);
