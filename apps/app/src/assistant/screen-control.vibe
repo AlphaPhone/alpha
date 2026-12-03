@@ -6,6 +6,24 @@ import { cameraSettingOf, describeScreen, fillElement, frontDocument, isScreenTa
 
 export type ScreenOperation = Extract<DeviceOperation, { type: "screen_press" | "screen_fill" }>
 
+export interface InboxScreenDraft {
+  readonly key: string
+  readonly revision: string
+}
+
+/** The Inbox composer in front, with a local draft identity and revision that never enter turn metadata. */
+export function inboxDraftOnScreen(): InboxScreenDraft | undefined {
+  const composer = frontDocument()?.querySelector("[data-alpha-shell-page] [data-alpha-subview='inbox-composing']")
+  const key = composer?.getAttribute("data-alpha-draft")
+  const revision = composer?.getAttribute("data-alpha-draft-revision")
+  return key == null || revision == null ? undefined : { key, revision }
+}
+
+export function sameInboxScreenDraft(draft: InboxScreenDraft, checkRevision: boolean): boolean {
+  const current = inboxDraftOnScreen()
+  return current?.key === draft.key && (!checkRevision || current.revision === draft.revision)
+}
+
 /** How a press or fill of the control a label names may run now: at once, after the owner's review, or not at all. */
 export type ScreenRun = ReturnType<typeof screenControlRun>
 

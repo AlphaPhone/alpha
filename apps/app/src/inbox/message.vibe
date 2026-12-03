@@ -1,6 +1,7 @@
 // spec/app/inbox/message.md, "Story: Read a message"; spec/app/inbox/marking.md, "Story: Mark mail read or unread"
 import * as Inbox from "../../gen/app__inbox.effect.vibe"
 import { accessOf } from "../../gen/app__inbox.effect.vibe"
+import { Machine as Drafts } from "../../gen/app__inbox__drafts.effect.vibe"
 import * as Message from "../../gen/app__inbox__message.effect.vibe"
 import type { Effect as Out, Event } from "../../gen/app__inbox__message.effect.vibe"
 import * as Marking from "../../gen/app__inbox__marking.effect.vibe"
@@ -121,14 +122,18 @@ export const questionAbout = (account: number, message: number, revision: number
   const agent = try Agent
   const shell = try Shell
   const questions = try MailQuestions
+  const drafts = try Drafts
   const initial = try view.get()
   const generation = ledger.generation(account)
   const grant = ledger.grant(account)
+  const sameReader = effect {
+    const screen = try shell.get()
+    return showing(screen, "Inbox") && !(try drafts.get()).open
+  }
   const live = effect {
     const shown = try view.get()
     const mailbox = try list.get()
-    const onScreen = (try shell.get()).trail.at(-1) === "Inbox"
-    return onScreen && shown.account === account && shown.message === message && shown.revision === revision
+    return (try sameReader) && shown.account === account && shown.message === message && shown.revision === revision
       && shown.body.status === "Loaded" && shown.body.ticket === initial.body.ticket && ledger.generation(account) === generation
       && mailbox.selected.account === account && accessOf(mailbox, account).grant.read
   }
@@ -156,11 +161,31 @@ export const questionAbout = (account: number, message: number, revision: number
       return { source: sourceOf(grant, fetched), destination: target }
     }
     questions.show({ question: { review, current, ...(notice === undefined ? {} : { notice }) } })
-  } catch (cause) => questions.show({ failure: cause instanceof MailContextRefused && cause.reason === "too-large" ? "tooLarge" : "changed" })
-  try ignore(shell.send({ type: "raise", detent: "Sheet" }))
+  } catch effect (cause) => {
+    if (try sameReader) questions.show({ failure: cause instanceof MailContextRefused && cause.reason === "too-large" ? "tooLarge" : "changed" })
+  }
+  if (try sameReader) try ignore(shell.send({ type: "raise", detent: "Sheet" }, (screen) => showing(screen, "Inbox")))
 }
 
-function carry(fx: Out): Job<Event, Cloud | Agent | MailQuestions | Mail | Inbox.Machine | InboxAhead | Marking.Machine | Message.Machine | Shell | ThreadPages | AttachmentPreviews | InboxAttachmentFiles | InboxBrowserLinks | Toasts | Said, []> {
+// spec/app/inbox/message.md, "Ask Alpha is handed the message on screen, once it has loaded, named by its account, number and history revision"
+/** Offer the same review when the owner asks in the dock about this email. */
+export effect function offerSelectedMailSummary(route: number) {
+  const shell = try Shell
+  const screen = try shell.get()
+  if (screen.route !== route || !showing(screen, "Inbox")) return
+  const questions = try MailQuestions
+  const pending = questions.snapshot()
+  if (pending.question !== undefined || pending.failure !== undefined) return
+  const selected = try (try Message.Machine).get()
+  if ((try (try Drafts).get()).open || !Message.canAskAlpha(selected)) {
+    questions.show({ failure: "unselected" })
+    try ignore(shell.send({ type: "raise", detent: "Sheet" }, (screen) => screen.route === route))
+    return
+  }
+  try questionAbout(selected.account, selected.message, selected.revision)
+}
+
+function carry(fx: Out): Job<Event, Cloud | Agent | MailQuestions | Mail | Inbox.Machine | Drafts | InboxAhead | Marking.Machine | Message.Machine | Shell | ThreadPages | AttachmentPreviews | InboxAttachmentFiles | InboxBrowserLinks | Toasts | Said, []> {
   return match (fx) {
     when { tag: "ReadMessage", let ticket, let account, let message, let position, let place }:
       stream("read", Stream.filter(Stream.fromEffect(read(ticket, account, message, position, place)), (event): event is Event => event !== undefined),
