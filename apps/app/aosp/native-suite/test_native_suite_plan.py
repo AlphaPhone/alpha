@@ -159,6 +159,17 @@ class NativeSuitePlanTest(unittest.TestCase):
             if name == "AlphaOsSettings":
                 self.assertIn("com.android.settings.action.IA_SETTINGS", manifest_text)
                 self.assertIn("com.android.settings.category.ia.homepage", manifest_text)
+            elif name == "AlphaOverlay":
+                self.assertIn("android.service.quicksettings.action.QS_TILE", manifest_text)
+                self.assertIn("android.permission.BIND_QUICK_SETTINGS_TILE", manifest_text)
+            elif name == "AlphaPhone":
+                self.assertIn("android.intent.action.DIAL", manifest_text)
+                self.assertIn("android.telecom.InCallService", manifest_text)
+                self.assertIn("android.permission.BIND_INCALL_SERVICE", manifest_text)
+            elif name == "AlphaMessages":
+                self.assertIn("android.provider.Telephony.SMS_DELIVER", manifest_text)
+                self.assertIn("android.provider.Telephony.WAP_PUSH_DELIVER", manifest_text)
+                self.assertIn("android.intent.action.RESPOND_VIA_MESSAGE", manifest_text)
 
         for kt_file in NATIVE_GRADLE_ROOT.rglob("*.kt"):
             normalized = kt_file.as_posix()
