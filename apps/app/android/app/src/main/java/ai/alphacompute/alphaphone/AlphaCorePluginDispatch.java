@@ -1334,23 +1334,13 @@ public final class AlphaCorePluginDispatch {
             }
             case "openSettings" -> {
                 String page = options.optString("page", "");
-                String action = switch (page) {
-                    case "sim" -> Build.VERSION.SDK_INT >= 31 ? Settings.ACTION_MANAGE_ALL_SIM_PROFILES_SETTINGS : Settings.ACTION_WIRELESS_SETTINGS;
-                    case "apn" -> Settings.ACTION_APN_SETTINGS;
-                    default -> null;
-                };
-                if (action == null) {
+                String[] actions = AlphaCarrierSetupPlugin.settingsActions(page, Build.VERSION.SDK_INT);
+                if (actions == null) {
                     reject.accept("INVALID", "Unsupported carrier settings page.");
                     return;
                 }
-                boolean specific = !("sim".equals(page) && Build.VERSION.SDK_INT < 31);
                 try {
-                    try {
-                        context.startActivity(new Intent(action).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
-                    } catch (android.content.ActivityNotFoundException missing) {
-                        specific = false;
-                        context.startActivity(new Intent(Settings.ACTION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
-                    }
+                    boolean specific = AlphaCarrierSetupPlugin.openCarrierSettings(context, page, actions, Build.VERSION.SDK_INT);
                     resolve.accept(new JSONObject().put("status", "opened").put("page", page).put("specific", specific));
                 } catch (JSONException | RuntimeException unavailable) {
                     reject.accept("UNAVAILABLE", "Android carrier settings are unavailable.");
