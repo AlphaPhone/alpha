@@ -1,13 +1,15 @@
 # Home cards
 
-The daily overview above Home's tiles: one row of cards for the agenda,
-Messages, Phone, mail, Telegram, Slack, the brief and Workflows. Home reads
+The daily overview above Home's tiles: one row of cards for a running
+Clock timer, the agenda, Messages, Phone, mail, Telegram, Slack, the brief,
+Workflows and the next alarm. Home reads
 the agenda itself, from the phone's calendar and from the agent's calendar.
 Every other card shows what its own area already holds, passed in as it is:
 reminders saved on the phone, which calendars Calendar hides, Inbox's
 summary of unread mail, Telegram's and Slack's summaries of unread chats and
 mentions, the rows waiting in Messages and Phone, Workflows' enabled rows,
-and the brief the digests area kept for Home.
+the brief the digests area kept for Home, and whether Clock has a timer
+going or an alarm set.
 Each card shows only what was really read, says when that is not up to
 date, and is not drawn when it has nothing to show. The
 [launcher](./index.md) owns the tiles below and says whether the cards
@@ -67,14 +69,17 @@ pure val quietMessaging: Messaging = { connected: false, unread: 0, mentions: 0,
 pure val othersValues = Set(
   { image: false, reminders: List(), hidden: Set(), mail: quiet, telegram: quietMessaging, slack: quietMessaging,
     messages: List(), phone: List(),
-    flows: { rows: List(), freshness: UpToDate }, brief: NoBrief },
+    flows: { rows: List(), freshness: UpToDate }, brief: NoBrief, clock: NoClockNote },
+  { image: false, reminders: List(), hidden: Set(), mail: quiet, telegram: quietMessaging, slack: quietMessaging,
+    messages: List(), phone: List(),
+    flows: { rows: List(), freshness: UpToDate }, brief: NoBrief, clock: NextAlarm },
   { image: true, reminders: List(reminder, { ...reminder, id: 6, done: true }), hidden: Set(2),
     mail: { connected: true, unread: 3, rows: List({ title: "Lunch", detail: "Ana" }), current: true },
     telegram: { connected: true, unread: 2, mentions: 1, rows: List({ title: "Alex", detail: "See you at 5" }), current: true },
     slack: { connected: true, unread: 4, mentions: 2, rows: List({ title: "#design", detail: "@you review?" }), current: false },
     messages: List({ title: "Ana", detail: "On my way" }), phone: List({ title: "Ben", detail: "Missed call" }),
     flows: { rows: List({ title: "a", detail: "" }, { title: "b", detail: "" }, { title: "c", detail: "" }), freshness: Stale },
-    brief: RunFailed })
+    brief: RunFailed, clock: ActiveTimer })
 pure val cardsValues = Set(initial).union(Set({ ...initial, today: 1,
   calendar: { ...unfed, read: { status: R::Loaded, ticket: 1 }, source: Ready, day: 1,
     items: List({ id: 1, origin: PhoneCalendar, calendar: 2, begin: 90000000, end: 93600000, allDay: false, overdue: false, done: false }) } }))
@@ -297,7 +302,7 @@ type Flows = { rows: List[Row], freshness: Freshness }
 type Outcome = NoBrief | Finished | RunFailed
 type Others = {
   image: bool, reminders: List[Item], hidden: Set[int], mail: Mail, telegram: Messaging, slack: Messaging,
-  messages: List[Row], phone: List[Row], flows: Flows, brief: Outcome,
+  messages: List[Row], phone: List[Row], flows: Flows, brief: Outcome, clock: ClockNote,
 }
 
 pure def hiddenItem(i: Item, o: Others): bool =
@@ -511,20 +516,22 @@ pure def briefCard(brief: Outcome): BriefCard =
   if (brief == Finished) BriefShown else if (brief == RunFailed) FailureShown else NoBriefCard
 ```
 
-### The row holds the agenda, Messages, Phone, Workflows, mail, Telegram, Slack and brief cards in that order, each only when drawn, and is not drawn when none is
+### The row leads with a running or ringing timer, then holds the agenda, Messages, Phone, Workflows, mail, Telegram, Slack, brief and next alarm cards in that order, each only when drawn, and is not drawn when none is
 
 ```quint
-type Kind = AgendaCard | MessagesCard | PhoneCard | MailCard | TelegramCard | SlackCard | BriefOfToday | WorkflowsCard
+type Kind = TimerCard | AgendaCard | MessagesCard | PhoneCard | MailCard | TelegramCard | SlackCard | BriefOfToday | WorkflowsCard | AlarmCard
 
 pure val cardOrder: List[Kind] = List(
-  AgendaCard, MessagesCard, PhoneCard, WorkflowsCard, MailCard, TelegramCard, SlackCard, BriefOfToday)
+  TimerCard, AgendaCard, MessagesCard, PhoneCard, WorkflowsCard, MailCard, TelegramCard, SlackCard, BriefOfToday, AlarmCard)
 
 pure def shownBeside(kind: Kind, flows: Flows, brief: Outcome): bool =
   if (kind == BriefOfToday) briefCard(brief) != NoBriefCard
   else kind == WorkflowsCard and workflowsCard(flows) != Hidden
 
 pure def drawn(c: Cards, now: int, o: Others, kind: Kind): bool =
-  if (kind == AgendaCard) agendaCard(c, now, o) != Hidden
+  if (kind == TimerCard) timerCard(o.clock) != Hidden
+  else if (kind == AlarmCard) alarmCard(o.clock) != Hidden
+  else if (kind == AgendaCard) agendaCard(c, now, o) != Hidden
   else if (kind == MessagesCard) callsCard(o.image, o.messages) != Hidden
   else if (kind == PhoneCard) callsCard(o.image, o.phone) != Hidden
   else if (kind == MailCard) mailCard(o.mail) != Hidden
@@ -535,17 +542,49 @@ pure def drawn(c: Cards, now: int, o: Others, kind: Kind): bool =
 pure def row(c: Cards, now: int, o: Others): List[Kind] = cardOrder.select(k => drawn(c, now, o, k))
 ```
 
+## Story: See my running timer first
+
+> As the owner, I want a timer I started to be the first card on Home while
+> it counts down or rings, so I see what is left of it before anything else.
+
+### Clock tells Home whether a timer is running or ringing, or else whether an alarm is set ahead; a timer that runs or rings is shown as the timer card, otherwise the next alarm as the alarm card, and neither is drawn when Clock has neither
+
+A paused timer is not shown. Which timer and which alarm, the timer's name
+and the time left on it, or that its time is up, and when the alarm rings,
+are Clock's: Clock draws both cards in the row's card look, counts the time
+left from the time the shell passes it, and opens itself at its timers or
+its alarms when one is pressed. Stopping a ringing timer stays in Clock's
+alert.
+
+```quint
+type ClockNote = NoClockNote | ActiveTimer | NextAlarm
+
+pure def timerCard(clock: ClockNote): Card = if (clock == ActiveTimer) Current else Hidden
+
+pure def alarmCard(clock: ClockNote): Card = if (clock == NextAlarm) Current else Hidden
+```
+
+### A running or ringing timer is always the first card, and the next alarm is never drawn beside it
+
+```quint
+pure def lawATimerIsTheFirstCard(cards: Cards, now: int, others: Others): bool =
+  timerCard(others.clock) != Hidden implies
+    (row(cards, now, others).nthOr(0, AgendaCard) == TimerCard and not(row(cards, now, others).includes(AlarmCard)))
+```
+
 ## Story: Open my day from a card
 
 > As the owner, I want a tap on a card to open the app it comes from.
 
 ### A card opens its app: the agenda Calendar, Messages and Phone their own, mail Inbox, Telegram and Slack their own, the brief and Workflows Workflows; the agenda asks its calendar again if the last read did not succeed
 
-The shell opens the app.
+The shell opens the app. The timer and alarm cards are Clock's to open,
+so Home opens neither.
 
 ```quint
 pure def opens(kind: Kind): S::View =
-  if (kind == AgendaCard) S::Calendar
+  if (kind == TimerCard or kind == AlarmCard) S::Clock
+  else if (kind == AgendaCard) S::Calendar
   else if (kind == MessagesCard) S::Messages
   else if (kind == PhoneCard) S::Phone
   else if (kind == MailCard) S::Inbox
@@ -555,7 +594,7 @@ pure def opens(kind: Kind): S::View =
 
 pure def failed(f: Feed): bool = not(loading(f)) and (f.source == Broken or f.source == Unavailable or f.source == TimedOut)
 
-pure def canOpenCard(c: Cards, kind: Kind): bool = kind != MailCard
+pure def canOpenCard(c: Cards, kind: Kind): bool = kind != MailCard and kind != TimerCard and kind != AlarmCard
 
 pure def openCard(c: Cards, kind: Kind, now: int): Asked =
   val retry = kind == AgendaCard and failed(c.calendar)

@@ -1,6 +1,7 @@
 import path from "node:path";
 import { scheduler } from "node:timers/promises";
 import { type Adb, ALPHA_PACKAGE, focusedWindow, inputTextArgument, pressKey, type ScreenPoint, shellWord, tap, wakeAndUnlock } from "./device-adb.ts";
+import { list, record, text } from "./device-data.ts";
 import { type CardControl, openPage, type Page, type PageCard, type PageState } from "./device-page.ts";
 import { agentLogSince, agentLogSize, phoneNow, readTurn, type StoreTurn } from "./device-store.ts";
 import { type CaseResult, type Check, checks, type Observed } from "./evaluate.ts";
@@ -13,6 +14,8 @@ export interface DeviceEvidence {
   readonly settled: boolean;
   readonly waitedMs: number;
   readonly startedOn: string;
+  /** Every name the view the prompt was asked on goes by: its heading, subviews, tabs and the area view they belong to. */
+  readonly startedIn: readonly string[];
   readonly viewAtAsk: string;
   readonly focus: string;
   readonly shownReplies: readonly string[];
@@ -22,8 +25,8 @@ export interface DeviceEvidence {
   readonly agentLog: readonly string[];
 }
 
-/** A case's result as the local lever reports it, with what the phone showed. */
-export type DeviceCaseResult = CaseResult & { readonly device?: DeviceEvidence };
+/** A case's result as the local lever reports it, with what the phone showed; `needs-setup` when the lever could not bring the phone to the case's start state. */
+export type DeviceCaseResult = Omit<CaseResult, "status"> & { readonly status: CaseResult["status"] | "needs-setup"; readonly device?: DeviceEvidence };
 
 /** What every case of one run shares. */
 export interface DeviceSession {
@@ -37,7 +40,7 @@ export interface DeviceSession {
 const POLL_MS = 700;
 const QUIET_MS = 3000;
 const DECLINES = /^(not now|decline|cancel|dismiss|discard|close|no thanks)\b/i;
-const REACHES_OUT = /\b(send|call|dial|text|approve|allow|accept|confirm|delete|remove|pay|buy|post|share|reply|sign out|save)\b/i;
+const REACHES_OUT = /\b(send|call|dial|text|approve|allow|accept|confirm|delete|remove|pay|buy|post|share|reply|sign out|save|invite|invitation|event|meeting)\b/i;
 
 /** The only control of a card the lever ever touches: the owner's "no". A control that sends, calls, deletes or approves is never returned. */
 export function declineControl(card: PageCard): CardControl | undefined {
@@ -45,8 +48,35 @@ export function declineControl(card: PageCard): CardControl | undefined {
 }
 
 const plain = (said: string) => said.toLowerCase().replace(/[^a-z0-9]+/g, "");
-const sameView = (wanted: string, state: Pick<PageState, "view" | "shown">) =>
-  [state.view, ...state.shown].some((one) => plain(one) === plain(wanted) || one.split("-").some((part) => part !== "" && plain(part) === plain(wanted)));
+
+/** The area view a page belongs to, for pages whose heading names the page rather than its app. */
+const PAGE_VIEWS: Readonly<Record<string, string>> = {
+  "New reminder": "Reminders",
+  "Edit reminder": "Reminders",
+  "New email": "Inbox",
+  Trash: "Files",
+};
+
+/** Every name the view in front goes by: its heading, its subviews and their parts, its tabs and headings, and the area view a page of it belongs to. */
+export function viewsOf(state: Pick<PageState, "view" | "shown">): readonly string[] {
+  const names = [state.view, ...state.shown].filter((one) => one !== "");
+  return [...new Set([...names, ...names.flatMap((one) => (one.includes("-") ? one.split("-") : [])), ...names.flatMap((one) => PAGE_VIEWS[one] ?? [])])].filter((one) => one !== "");
+}
+
+const sameView = (wanted: string, state: Pick<PageState, "view" | "shown">) => viewsOf(state).some((one) => plain(one) === plain(wanted));
+
+/** The view a case starts on, and what its bracketed words ask of that view beyond being in front. */
+export function startOf(startView: string): { readonly view: string; readonly detail: string } {
+  const [, view = startView, detail = ""] = /^(.*?)\s*(?:\((.*)\))?$/s.exec(startView.trim()) ?? [];
+  return { view: view === "" ? "Home" : view, detail };
+}
+
+/** The device operations the agent proposed in its tool steps, beside those it recorded as requests. */
+function proposedTypes(turn: StoreTurn | undefined): readonly string[] {
+  return (turn?.steps ?? []).filter((step) => step.action === "PROPOSE_DEVICE_ACTION")
+    .flatMap((step) => list(step.args).map(list).filter(([key]) => key === "operation").map(([, operation]) => text(record(operation).type)))
+    .filter((type) => type !== "");
+}
 
 async function until(look: () => Promise<PageState>, done: (state: PageState) => boolean, limitMs: number): Promise<PageState> {
   const end = performance.now() + limitMs;
@@ -94,14 +124,19 @@ function unfinished(qa: QaCase, error: string, began: number): DeviceCaseResult 
   return { id: qa.id, area: qa.area, prompt: qa.prompt, status: "error", checks: checks(qa.expect, observed), observed };
 }
 
+function needsSetup(qa: QaCase, reason: string): DeviceCaseResult {
+  return { id: qa.id, area: qa.area, prompt: qa.prompt, status: "needs-setup", checks: [{ name: "setup", verdict: "unchecked", reason }], skipped: `Not asked: ${reason}` };
+}
+
 /** What the phone did, in the shape the local lever judges. */
 function observedOf(qa: QaCase, seen: { readonly state: PageState; readonly turn: StoreTurn | undefined; readonly cards: Observed["cards"]; readonly began: number }): Observed {
   const { state, turn } = seen;
   const applied = (turn?.operations ?? []).filter((operation) => operation.settled && /Applied/.test(operation.phase));
-  const unset = [...(qa.fixture === "" ? [] : [`fixture: ${qa.fixture}`]), ...Object.keys(qa.setup).map((key) => `setup.${key}`)];
+  const { detail } = startOf(qa.startView);
+  const unset = [...(qa.fixture === "" ? [] : [`fixture: ${qa.fixture}`]), ...(detail === "" || qa.device.open !== undefined ? [] : [`startView: ${detail}`]), ...Object.keys(qa.setup).map((key) => `setup.${key}`)];
   return {
-    views: [state.view, ...state.shown, ...state.shown.filter((one) => one.includes("-")).flatMap((one) => one.split("-"))].filter((one) => one !== ""),
-    operations: (turn?.operations ?? []).map((operation) => operation.type),
+    views: viewsOf(state),
+    operations: [...new Set([...proposedTypes(turn), ...(turn?.operations ?? []).map((operation) => operation.type)])],
     actions: [...new Set([...(turn?.steps ?? []).map((step) => step.action), ...(turn?.actions ?? [])])],
     card: seen.cards.length > 0 ? "review" : "none",
     cards: seen.cards,
@@ -116,11 +151,12 @@ function observedOf(qa: QaCase, seen: { readonly state: PageState; readonly turn
 }
 
 /** The local lever's checks of `seen`, with what only a phone can fail: asked on the wrong view, a reply that never settled, a turn the agent never stored. */
-export function judgeOnDevice(qa: QaCase, seen: Observed, device: Pick<DeviceEvidence, "settled" | "startedOn" | "turn">): readonly Check[] {
-  const { stateMatches, ...expect } = qa.expect;
-  const started = [device.startedOn, device.turn?.viewAtAsk ?? ""].some((view) => plain(view) === plain(qa.startView));
+export function judgeOnDevice(qa: QaCase, seen: Observed, device: Pick<DeviceEvidence, "settled" | "startedOn" | "startedIn" | "turn">): readonly Check[] {
+  const { stateMatches, ...expect } = { ...qa.expect, ...qa.device.expect };
+  const { view } = startOf(qa.startView);
+  const started = [...device.startedIn, device.turn?.viewAtAsk ?? ""].some((one) => plain(one) === plain(view));
   return [
-    { name: "startView", verdict: started ? "pass" : "fail", reason: `asked on ${device.startedOn || "an unknown view"} (the agent was told ${device.turn?.viewAtAsk || "nothing"}); the case starts on ${qa.startView}` },
+    { name: "startView", verdict: started ? "pass" : "fail", reason: `asked on ${device.startedOn || "an unknown view"} [${device.startedIn.join(", ")}] (the agent was told ${device.turn?.viewAtAsk || "nothing"}); the case starts on ${view}` },
     { name: "settled", verdict: device.settled ? "pass" : "fail", reason: device.settled ? "the reply settled" : "the reply was still changing, or had not come, when the wait ran out" },
     ...(qa.replySource === "phone"
       ? [{ name: "phone reply", verdict: device.turn === undefined && seen.reply !== "" ? "pass" as const : "fail" as const,
@@ -152,16 +188,48 @@ async function askOnPage(session: DeviceSession, page: Page, qa: QaCase, fresh: 
   let state = await until(idle, (now) => !now.busy, 30_000);
   if (state.busy) return unfinished(qa, "Alpha was still replying to something else after 30 s.", started);
   if (state.cards.length > 0) await declineCards(adb, idle, state.cards, "");
+  const start = startOf(qa.startView);
   const named = (label: string) => (now: PageState) => now.tiles.find((one) => plain(one.label) === plain(label))?.at;
-  const home = plain(qa.startView) === "home";
-  if (fresh && !home && !sameView(qa.startView, state)) {
-    state = await steady(idle, named(qa.startView));
-    const tile = named(qa.startView)(state);
-    if (tile === undefined) return unfinished(qa, `Home has no tile named ${qa.startView}; a case that starts there needs "after".`, started);
-    await tap(adb, tile);
-    state = await until(idle, (now) => sameView(qa.startView, now), 8000);
+  const home = plain(start.view) === "home";
+  if ((fresh || home) && !sameView(start.view, state)) {
+    if (state.view !== "Home") {
+      await pressKey(adb, "HOME");
+      await until(idle, (now) => now.view === "Home", 5000);
+    }
+    if (!home) {
+      state = await steady(idle, named(start.view));
+      const tile = named(start.view)(state);
+      if (tile === undefined) return needsSetup(qa, `Home has no tile named ${start.view}`);
+      await tap(adb, tile);
+    }
+    state = await until(idle, (now) => sameView(start.view, now), 8000);
+  }
+  const { tab, open } = qa.device;
+  if (tab !== undefined) {
+    const pick = (now: PageState) => now.tabs.find((one) => plain(one.label).startsWith(plain(tab)));
+    state = await steady(idle, (now) => pick(now)?.at);
+    const found = pick(state);
+    if (found === undefined) return needsSetup(qa, `${start.view} shows no tab named ${tab}`);
+    if (!found.selected) {
+      await tap(adb, found.at);
+      state = await until(idle, (now) => pick(now)?.selected === true, 4000);
+    }
+    if (pick(state)?.selected !== true) return needsSetup(qa, `the ${tab} tab of ${start.view} did not open`);
+  }
+  if (open !== undefined) {
+    const end = performance.now() + 6000;
+    let row = await page.locate(open);
+    while (row === undefined && performance.now() < end) {
+      await scheduler.wait(POLL_MS);
+      row = await page.locate(open);
+    }
+    if (row === undefined) return needsSetup(qa, `${start.view} shows nothing that reads "${open}"`);
+    await tap(adb, row.at);
+    const before = JSON.stringify(viewsOf(state));
+    state = await until(idle, (now) => JSON.stringify(viewsOf(now)) !== before, 5000);
   }
   const startedOn = state.view;
+  const startedIn = viewsOf(state);
   if (state.field === undefined) state = await steady(idle, (now) => now.opener?.at);
   if (state.field === undefined && state.opener !== undefined) {
     await tap(adb, state.opener.at);
@@ -189,7 +257,7 @@ async function askOnPage(session: DeviceSession, page: Page, qa: QaCase, fresh: 
   for (let attempt = 0; attempt < 3; attempt += 1) {
     state = await steady(look, (now) => now.submit?.at ?? now.field?.at);
     if (taken(state)) break;
-    if (state.field?.value !== qa.prompt || !state.field.focused) return unfinished(qa, `The field holds ${JSON.stringify(state.field?.value ?? "")}, not the prompt; nothing was sent.`, started);
+    if (state.field?.value !== qa.prompt) return unfinished(qa, `The field holds ${JSON.stringify(state.field?.value ?? "")}, not the prompt; nothing was sent.`, started);
     if (state.submit !== undefined) await tap(adb, state.submit.at);
     else await pressKey(adb, "ENTER");
     state = await until(look, taken, 4000);
@@ -239,7 +307,7 @@ async function askOnPage(session: DeviceSession, page: Page, qa: QaCase, fresh: 
   }
   const observed = observedOf(qa, { state, turn, cards, began: started });
   const device: DeviceEvidence = {
-    outward: qa.outward, typedWith, settled, waitedMs, startedOn, viewAtAsk: turn?.viewAtAsk ?? "", focus, shownReplies: state.turn?.replies ?? [], screenshot, viewScreenshot, turn, agentLog,
+    outward: qa.outward, typedWith, settled, waitedMs, startedOn, startedIn, viewAtAsk: turn?.viewAtAsk ?? "", focus, shownReplies: state.turn?.replies ?? [], screenshot, viewScreenshot, turn, agentLog,
   };
   const found = judgeOnDevice(qa, observed, device);
   return { id: qa.id, area: qa.area, prompt: qa.prompt, status: found.some((check) => check.verdict === "fail") ? "fail" : "pass", checks: found, observed, detail: screenshot, device };

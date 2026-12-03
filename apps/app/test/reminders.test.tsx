@@ -22,7 +22,8 @@ import { pagePlatform } from "../src/platform/platform.vibe";
 import { PhoneReminders, RemindersUnread } from "../src/platform/reminders.vibe";
 import { syncAlertsWithSnapshot } from "../src/reminders/alerts.vibe";
 import alertOverlayArea from "../src/reminders/alertOverlay.tsx";
-import { backFromReminderEditor, beginEditReminder, updateEditorDraft } from "../src/reminders/editor.vibe";
+import { agentReminderLists } from "../src/reminders/agent.vibe";
+import { beginEditReminder, updateEditorDraft } from "../src/reminders/editor.vibe";
 import remindersArea from "../src/reminders/index.tsx";
 import { advanceDueDate, civilDateAt, dueInstantMs, formatCivilDate, formatRelativeDue } from "../src/reminders/recurrence.ts";
 import {
@@ -867,7 +868,10 @@ describe("Reminders full journeys", () => {
     await expect.poll(receipts).toEqual([["blank-form", true, "new"]]);
     const blank = await editorNow();
     expect([blank.open, blank.itemId, blank.hasDueDate, document.querySelector<HTMLInputElement>("input[aria-label='Title']")?.value]).toEqual([true, 0, false, ""]);
-    await drawn(() => runtime.runPromise(backFromReminderEditor()));
+    // spec/app/reminders/editor.md, "Closing discards the open editor from any of its pages, and reopening after a restart keeps an open unsaved draft editable": the agent's plain Reminders view closes the untouched blank form for the lists, and leaves an edited draft open.
+    const lists: boolean[] = [];
+    await drawn(async () => { lists.push(await runtime.runPromise(agentReminderLists())); });
+    expect([(await editorNow()).open, document.querySelector("input[aria-label='Title']")]).toEqual([false, null]);
 
     await drawn(() => runtime.runPromise(beginEditReminder(created)));
     await until(alpha, runtime, EditorMachine.Machine, (e) => e.open && e.draft.sync === "Kept");
@@ -878,6 +882,8 @@ describe("Reminders full journeys", () => {
     await drawn(() => runtime.runPromise(updateEditorDraft({ recurrence: "weekly" })));
     const afterRecurrence = await runtime.runPromise(EditorMachine.Machine.use((m) => m.get()));
     expect(afterRecurrence.draft.sync).toBe("Edited");
+    await drawn(async () => { lists.push(await runtime.runPromise(agentReminderLists())); });
+    expect([lists, (await editorNow()).open]).toEqual([[true, false], true]);
 
     const shelf = runtime.runSync(RemindersShelf);
     const curSnap = shelf.store.snapshot().snapshot;

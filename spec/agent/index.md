@@ -73,7 +73,11 @@ tool"), so the prompt also tells the agent to say in plain words what it
 did or cannot do, and to keep how it does it behind the scenes, and what any
 of that is called, out of its replies. The sentence names no tools itself:
 one that said "never mention your tools" did no better in 100 real-model
-asks. The model still decides what a request means; nothing matches the
+asks. Asked to check for updates, the model answered that the phone's app
+store handles them, so the prompt also tells the agent that Alpha updates
+itself from its own update channel, never through an app store, and that
+showing the Alpha updates view checks that channel at once and installs
+nothing. The model still decides what a request means; nothing matches the
 owner's words, and nothing is taken out of a reply. The words are in `apps/agent/host/character.json`.
 
 The model searches from the phone's current location for nearby places,
@@ -522,7 +526,14 @@ page with that section of the account showing, so asking for the billing
 settings shows the plan and not the sign-in. Photos' two tabs follow Photos
 as views of their own, by a path inside Photos: Photo library and Photo
 albums, which the phone opens as Photos on that tab, so asking for the albums
-shows the album list and not the tab Photos was last left on. The model chooses which view a request means, by one of
+shows the album list and not the tab Photos was last left on. Alpha updates
+follows Settings as a view of its own, by a path inside Settings, which the
+phone opens as Settings on General with a check of Alpha's own update
+channel started, as Check for updates there starts one: asked to check for
+an update, the model answered that the phone's app store handles them,
+where Alpha updates itself from its own channel and a check installs
+nothing. The launch names 33 views, within the 48 eliza's launch allows.
+The model chooses which view a request means, by one of
 these names; nothing matches the owner's words. Whether a prepared view
 opens is the phone's: an app the phone does not admit, or any app over a
 sensitive screen, stays closed (`spec/app/assistant/index.md`, "Story: Let
@@ -563,6 +574,7 @@ pure val launchViews: List[LaunchView] = List(
   { id: "billing", label: "Billing", path: "/settings/billing", aliases: List("billing settings", "plan") },
   { id: "ai", label: "AI settings", path: "/settings/ai", aliases: List("ai provider", "language model", "ai voice") },
   { id: "google", label: "Google settings", path: "/settings/google", aliases: List("google account") },
+  { id: "updates", label: "Alpha updates", path: "/settings/updates", aliases: List("software update", "app update", "check for updates") },
 )
 pure def viewsAdmitted(views: List[LaunchView]): bool = views == launchViews
 ```
