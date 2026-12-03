@@ -579,8 +579,9 @@ and any explicit `delivery_run`, `os_ci_run` and `os_ci_attempt` inputs. The new
 ID gives it a fresh create-only storage prefix and works with earlier admitted
 product CLIs. An in-place retry after a partial upload requires both an OS source
 that understands `--job-attempt` and an enrolled signer that reads and writes those
-attempts. Start a fresh run if the failed continuation already deleted its builder
-or the failed job already uploaded its GitHub receipt before cleanup.
+attempts. If both attempts uploaded a receipt, the publisher uses the immutable
+artifact ID and digest recorded by the successful signing job. A fresh run is
+needed if those records are missing or the failed continuation deleted its builder.
 For a versioned release, the automatic Pixel build uses the launcher's verified
 commit when its Pixel release inputs (board release configuration, `eliza.lock.json`,
 the Pixel descriptor, channel and enrollment records and `apps/app/aosp/signing`)
