@@ -101,6 +101,7 @@ export default {
         "src/**/*.ts",
         "test/**/*.ts"
       ],
+      "ignoreBinaries": ["adb", "flock"],
       "ignoreDependencies": [
         "vibestack"
       ]
@@ -176,7 +177,7 @@ export default {
     "apps/*": app,
     "apps/app": {
       ...app,
-      entry: [...app.entry, "src/slack-browser.tsx", "test/eliza/qa.run.tsx", "scripts/release.ts"],
+      entry: [...app.entry, "src/slack-browser.tsx", "src/slack-return.tsx", "test/eliza/qa.run.tsx", "scripts/release.ts"],
       project: [...app.project, "scripts/release.ts", "scripts/pixel-archive.ts"],
       ignoreBinaries: [...app.ignoreBinaries, "findmnt"],
       ignoreDependencies: [...app.ignoreDependencies, "@capacitor/android", "@tesseract.js-data/eng", "tesseract.js", "tesseract.js-core"]
