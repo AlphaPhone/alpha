@@ -35,6 +35,8 @@ dependencies {
     api(project(":alpha-ipc"))
     api(project(":alpha-control"))
     api(project(":alpha-notifications"))
+    api(project(":alpha-play-bridge"))
+    api(project(":alpha-theme-bridge"))
 
     api("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2")
     implementation("androidx.core:core-ktx:1.16.0")

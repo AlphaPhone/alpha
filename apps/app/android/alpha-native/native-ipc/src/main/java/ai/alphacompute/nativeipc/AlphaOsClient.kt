@@ -3,16 +3,17 @@ package ai.alphacompute.nativeipc
 import ai.alphacompute.control.AlphaControlBridgeClient
 import ai.alphacompute.control.AppFunctionsBridge
 import ai.alphacompute.control.ReversibleProfileController
+import ai.alphacompute.control.VirtualDisplaySessionManager
 import ai.alphacompute.ipc.AlphaIpcContract
 import ai.alphacompute.ipc.IAlphaAgentBroker
 import ai.alphacompute.nativeui.theme.AlphaThemeMode
+import ai.alphacompute.playbridge.AlphaPlayBridge
 import android.app.ActivityManager
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.ServiceConnection
 import android.content.pm.ApplicationInfo
-import android.content.pm.PackageInfo
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.IBinder
@@ -29,48 +30,78 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import org.json.JSONObject
-import java.security.MessageDigest
-import kotlin.math.roundToInt
 
 /**
  * Pure Kotlin coroutine + [StateFlow] client for Alpha OS native settings and apps.
  *
- * Binds opportunistically to Alpha's resident [IAlphaAgentBroker], [AlphaControlBridgeClient],
- * Android 16/17 [AppFunctionsBridge], [NotificationPolicyEngine], [SandboxedPlayStateMachine],
- * and [AlphaThemeOverlayController], while providing responsive interactive local state when
- * running standalone on stock Android 16 emulators.
+ * Delegates directly to Phase 1's real Android bridges and live OS APIs:
+ * - [IAlphaAgentBroker] (`AlphaIpcContract.ACTION_AGENT_BROKER`)
+ * - [AlphaControlBridgeClient] v2 + [VirtualDisplaySessionManager] + [AppFunctionsBridge]
+ * - [ReversibleProfileController.AndroidSettingStore] (via [ReversibleProfileManager])
+ * - [AlphaPlayBridge] (`PackageManager` audit + `IAlphaPlayInstaller` Binder IPC)
+ * - [ai.alphacompute.themebridge.AlphaThemeBridge] + `OverlayManager` (via [AlphaThemeOverlayController])
+ * - `ActivityManager.MemoryInfo` live RAM + `PackageManager` installed launchable apps +
+ *   `NotificationPrivacyFilter` + durable `SharedPreferences("alpha_os_settings_prefs")`
  */
 class AlphaOsClient(
     private val context: Context? = null,
-    private val themeController: AlphaThemeOverlayController? = null,
+    prefsStore: SettingsPreferenceStore? = null,
+    themeController: AlphaThemeOverlayController? = null,
+    profileManager: ReversibleProfileManager? = null,
+    private val playBridge: AlphaPlayBridge? = context?.let { AlphaPlayBridge(it.applicationContext) },
     dispatcher: CoroutineDispatcher = Dispatchers.Main.immediate,
     private val playStepDelayMs: Long = 450L,
+    detectedRamGbOverride: Double? = null,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + dispatcher)
-    private val profileManager = ReversibleProfileManager()
-    private val resolvedRamGb: Double = detectDeviceRamGb(context)
+    private val prefs: SettingsPreferenceStore = prefsStore
+        ?: context?.let { AndroidSettingsPreferenceStore(it.applicationContext) }
+        ?: InMemorySettingsPreferenceStore()
+
+    private val activeProfileManager: ReversibleProfileManager = profileManager
+        ?: context?.let { ReversibleProfileManager.createAndroid(it.applicationContext) }
+        ?: ReversibleProfileManager()
+
+    private val resolvedRamGb: Double = detectedRamGbOverride ?: detectDeviceRamGb(context)
+
     private val notificationEngine = NotificationPolicyEngine(
-        deviceRamGb = if (resolvedRamGb >= 8.0) resolvedRamGb else 8.0,
+        deviceRamGb = resolvedRamGb,
+        prefs = prefs,
     )
+
     private val playStateMachine = SandboxedPlayStateMachine(
-        gmsCompatPresent = true,
-        installerServiceReady = true,
+        gmsCompatPresent = false,
+        installerServiceReady = false,
     )
+
     private val activeThemeController: AlphaThemeOverlayController = themeController
         ?: if (context != null) {
-            AlphaThemeOverlayController.createAndroid(context)
+            AlphaThemeOverlayController.createAndroid(context.applicationContext, prefs)
         } else {
             AlphaThemeOverlayController(
                 backend = object : AlphaThemeOverlayController.OverlayBackend {
                     override fun isSupported(): Boolean = false
                     override fun setEnabledExclusiveInCategory(overlayPackage: String): Boolean = false
                 },
-                store = InMemoryKeyValueStore(),
+                prefs = prefs,
             )
         }
 
     private val controlBridgeClient: AlphaControlBridgeClient? =
         context?.let { AlphaControlBridgeClient(it.applicationContext) }
+
+    private val virtualDisplaySessionManager = VirtualDisplaySessionManager(
+        VirtualDisplaySessionManager.fromClient(controlBridgeClient),
+        VirtualDisplaySessionManager.SessionListener { snapshot ->
+            _state.update { current ->
+                current.copy(
+                    phoneUse = current.phoneUse.copy(
+                        virtualDisplaySessionState = formatSessionState(snapshot.state),
+                    ),
+                )
+            }
+        },
+    )
 
     private var agentBroker: IAlphaAgentBroker? = null
     private var agentServiceBound: Boolean = false
@@ -115,7 +146,7 @@ class AlphaOsClient(
     private val _state = MutableStateFlow(buildInitialState())
     val state: StateFlow<AlphaOsUiState> = _state.asStateFlow()
 
-    /** Begin non-blocking Binder and Android runtime probes. */
+    /** Begin non-blocking Binder and live Android OS runtime probes. */
     fun start() {
         val ctx = context?.applicationContext ?: return
         bindAgentBroker(ctx)
@@ -123,22 +154,56 @@ class AlphaOsClient(
             val bridgeConnected = runCatching {
                 controlBridgeClient?.connect(600L) ?: false
             }.getOrDefault(false)
-            val appFunctions = discoverAppFunctions(ctx)
-            syncRealPlayPackagesIfGmsCompatPresent(ctx)
+            val vdSupported = bridgeConnected && (controlBridgeClient?.supportsVirtualDisplay() == true)
+            val appFunctionsBridge = runCatching { AppFunctionsBridge(ctx) }.getOrNull()
+            val appFunctionsLive = appFunctionsBridge?.isAvailable() ?: (Build.VERSION.SDK_INT >= AppFunctionsBridge.MIN_APP_FUNCTIONS_API)
+            val appFunctions = discoverAppFunctions(appFunctionsBridge)
+
+            // Real Phase 1 AlphaPlayBridge audit against live PackageManager.
+            runCatching { playBridge?.audit() }?.getOrNull()?.let { audit ->
+                playStateMachine.syncFromAlphaPlayAudit(audit)
+            }
+
+            // Real PackageManager installed user apps for per-app notification toggles.
+            val installedApps = queryInstalledLauncherApps(ctx)
+            if (installedApps.isNotEmpty()) {
+                notificationEngine.updateInstalledApps(installedApps)
+            }
+
+            // Real ActivityManager RAM refresh.
+            val liveRam = detectDeviceRamGb(ctx)
+            notificationEngine.updateDeviceRamGb(liveRam)
+
+            // Real AndroidSettingStore live reads + write-permission check.
+            val liveSettings = activeProfileManager.currentValues()
+            val hasWritePerms = ReversibleProfileManager.hasLiveOsWritePermissions(ctx)
+
+            val refreshedThemes = activeThemeController.currentState()
+            val tierLabel = buildControlTierLabel(
+                appFunctionsReady = appFunctionsLive,
+                bridgeV2 = vdSupported,
+            )
+
             _state.update { current ->
-                val tierLabel = buildControlTierLabel(
-                    appFunctionsReady = appFunctions.isNotEmpty() || Build.VERSION.SDK_INT >= AppFunctionsBridge.MIN_APP_FUNCTIONS_API,
-                    bridgeV2 = bridgeConnected && (controlBridgeClient?.supportsVirtualDisplay() == true),
-                )
                 current.copy(
+                    agent = current.agent.copy(
+                        deviceRamGb = liveRam,
+                        meetsLocalRamGuardrail = NotificationPolicyEngine.meetsLocalModelRamGuardrail(liveRam),
+                    ),
                     phoneUse = current.phoneUse.copy(
-                        appFunctionsAvailable = Build.VERSION.SDK_INT >= AppFunctionsBridge.MIN_APP_FUNCTIONS_API,
+                        appFunctionsAvailable = appFunctionsLive,
                         controlBridgeV2Connected = bridgeConnected,
+                        virtualDisplaySupported = vdSupported,
+                        virtualDisplaySessionState = formatSessionState(virtualDisplaySessionManager.currentSnapshot().state),
+                        liveOsSettingsBacked = activeProfileManager.isLiveAndroidStore,
+                        liveOsWritePermissionsGranted = hasWritePerms,
                         controlTierLabel = tierLabel,
                         discoveredFunctions = appFunctions,
+                        currentSettingValues = liveSettings,
                     ),
+                    notifications = notificationEngine.currentState(),
                     sandboxedPlay = playStateMachine.currentState(),
-                    themes = activeThemeController.currentState(),
+                    themes = refreshedThemes,
                 )
             }
         }
@@ -147,6 +212,7 @@ class AlphaOsClient(
     /** Release Binder bindings and background jobs. */
     fun close() {
         playJob?.cancel()
+        runCatching { virtualDisplaySessionManager.stopSession("client_closed") }
         val ctx = context?.applicationContext
         if (ctx != null && agentServiceBound) {
             runCatching { ctx.unbindService(agentConnection) }
@@ -159,6 +225,7 @@ class AlphaOsClient(
     // ---- Phone Use & APK Control ----
 
     fun setExecutionMode(mode: PhoneUseExecutionMode) {
+        prefs.putString(SettingsPreferenceStore.KEY_EXECUTION_MODE, mode.id)
         _state.update { current ->
             current.copy(phoneUse = current.phoneUse.copy(executionMode = mode))
         }
@@ -172,30 +239,30 @@ class AlphaOsClient(
     }
 
     fun previewProfile(profileId: String) {
-        val preview = profileManager.preview(profileId) ?: return
+        val preview = activeProfileManager.preview(profileId) ?: return
         _state.update { current ->
             current.copy(
                 phoneUse = current.phoneUse.copy(
                     previewingProfile = preview,
-                    currentSettingValues = profileManager.currentValues(),
+                    currentSettingValues = activeProfileManager.currentValues(),
                 ),
             )
         }
     }
 
     fun dismissProfilePreview() {
-        profileManager.dismissPreview()
+        activeProfileManager.dismissPreview()
         _state.update { current ->
             current.copy(phoneUse = current.phoneUse.copy(previewingProfile = null))
         }
     }
 
     fun applyProfile(profileId: String) {
-        val active = profileManager.apply(profileId) ?: return
+        val active = activeProfileManager.apply(profileId) ?: return
         _state.update { current ->
             current.copy(
                 phoneUse = current.phoneUse.copy(
-                    currentSettingValues = profileManager.currentValues(),
+                    currentSettingValues = activeProfileManager.currentValues(),
                     previewingProfile = null,
                     activeProfile = active,
                     lastRestoreSummary = null,
@@ -205,18 +272,18 @@ class AlphaOsClient(
     }
 
     /**
-     * Simulate or apply an owner manual setting override mid-profile (e.g. changing Do Not Disturb
-     * or Screen timeout manually) so Restore proves manual-edit preservation live.
+     * Record an owner manual setting override mid-profile (e.g. changing Do Not Disturb manually)
+     * so Restore proves Phase 1's [ReversibleProfileController] manual-edit preservation live.
      */
     fun applyManualProfileEdit(
         key: ReversibleProfileController.SettingKey = ReversibleProfileController.SettingKey.DO_NOT_DISTURB,
         value: String = "total_silence",
     ) {
-        val updated = profileManager.applyManualEdit(key, value)
+        val updated = activeProfileManager.applyManualEdit(key, value)
         _state.update { current ->
             current.copy(
                 phoneUse = current.phoneUse.copy(
-                    currentSettingValues = profileManager.currentValues(),
+                    currentSettingValues = activeProfileManager.currentValues(),
                     activeProfile = updated,
                 ),
             )
@@ -224,11 +291,11 @@ class AlphaOsClient(
     }
 
     fun restoreActiveProfile() {
-        val summary = profileManager.restore() ?: return
+        val summary = activeProfileManager.restore() ?: return
         _state.update { current ->
             current.copy(
                 phoneUse = current.phoneUse.copy(
-                    currentSettingValues = profileManager.currentValues(),
+                    currentSettingValues = activeProfileManager.currentValues(),
                     activeProfile = null,
                     previewingProfile = null,
                     lastRestoreSummary = summary,
@@ -262,8 +329,41 @@ class AlphaOsClient(
     // ---- Sandboxed Google Play ----
 
     fun startSandboxedPlayInstall() {
-        if (_state.value.sandboxedPlay.isBusy || _state.value.sandboxedPlay.isFullyInstalled) return
+        val currentPlay = _state.value.sandboxedPlay
+        if (currentPlay.isBusy || currentPlay.isFullyInstalled) return
         playJob?.cancel()
+
+        // On real Alpha ROM with GmsCompat + AlphaPlayInstallerService: run real Binder IPC installSuite.
+        if (playBridge != null && currentPlay.gmsCompatPresent && currentPlay.installerServiceReady && !currentPlay.usingStockRomPreview) {
+            playJob = scope.launch(Dispatchers.IO) {
+                val result = runCatching {
+                    playBridge.installSuite(null) { phase, _, failureCode ->
+                        val next = playStateMachine.onBridgePhase(
+                            phase = phase,
+                            failureMessage = failureCode.takeIf { it.isNotBlank() },
+                        )
+                        _state.update { current -> current.copy(sandboxedPlay = next) }
+                    }
+                }.getOrNull()
+                val refreshedAudit = runCatching { playBridge.audit() }.getOrNull()
+                if (refreshedAudit != null) {
+                    val synced = playStateMachine.syncFromAlphaPlayAudit(refreshedAudit)
+                    val failure = result?.optString("failureMessage", "")?.takeIf { it.isNotBlank() }
+                    _state.update { current ->
+                        current.copy(
+                            sandboxedPlay = if (failure != null && !result.optBoolean("ok", false)) {
+                                synced.copy(phase = PlayInstallPhase.FAILED, failureMessage = failure)
+                            } else {
+                                synced
+                            },
+                        )
+                    }
+                }
+            }
+            return
+        }
+
+        // Standalone stock Android / unit-test interactive sandbox progression.
         val started = playStateMachine.beginInstall()
         _state.update { it.copy(sandboxedPlay = started) }
         if (started.phase == PlayInstallPhase.FAILED) return
@@ -278,8 +378,26 @@ class AlphaOsClient(
     }
 
     fun uninstallSandboxedPlay() {
-        if (_state.value.sandboxedPlay.isBusy) return
+        val currentPlay = _state.value.sandboxedPlay
+        if (currentPlay.isBusy) return
         playJob?.cancel()
+
+        if (playBridge != null && currentPlay.gmsCompatPresent && !currentPlay.usingStockRomPreview) {
+            val removing = playStateMachine.beginUninstall()
+            _state.update { it.copy(sandboxedPlay = removing) }
+            playJob = scope.launch(Dispatchers.IO) {
+                runCatching { playBridge.uninstallSuite() }
+                val audit = runCatching { playBridge.audit() }.getOrNull()
+                val next = if (audit != null) {
+                    playStateMachine.syncFromAlphaPlayAudit(audit)
+                } else {
+                    playStateMachine.completeUninstall()
+                }
+                _state.update { current -> current.copy(sandboxedPlay = next) }
+            }
+            return
+        }
+
         val removing = playStateMachine.beginUninstall()
         _state.update { it.copy(sandboxedPlay = removing) }
         playJob = scope.launch {
@@ -304,10 +422,9 @@ class AlphaOsClient(
     // ---- Internal helpers ----
 
     private fun buildInitialState(): AlphaOsUiState {
-        val meetsGuardrail = resolvedRamGb >= NotificationPolicyEngine.MIN_LOCAL_MODEL_RAM_GB
-        val notifState = notificationEngine.currentState().copy(
-            deviceRamGb = resolvedRamGb,
-            meetsLocalModelRamGuardrail = meetsGuardrail,
+        val meetsGuardrail = NotificationPolicyEngine.meetsLocalModelRamGuardrail(resolvedRamGb)
+        val savedExecutionMode = PhoneUseExecutionMode.fromId(
+            prefs.getString(SettingsPreferenceStore.KEY_EXECUTION_MODE, PhoneUseExecutionMode.VIRTUAL_DISPLAY.id),
         )
         return AlphaOsUiState(
             agent = AgentRuntimeStatus(
@@ -322,16 +439,20 @@ class AlphaOsClient(
                 appFunctionsAvailable = Build.VERSION.SDK_INT >= AppFunctionsBridge.MIN_APP_FUNCTIONS_API,
                 accessibilityActive = true,
                 controlBridgeV2Connected = false,
+                virtualDisplaySupported = false,
+                virtualDisplaySessionState = formatSessionState(virtualDisplaySessionManager.currentSnapshot().state),
+                liveOsSettingsBacked = activeProfileManager.isLiveAndroidStore,
+                liveOsWritePermissionsGranted = ReversibleProfileManager.hasLiveOsWritePermissions(context),
                 controlTierLabel = buildControlTierLabel(
                     appFunctionsReady = true,
                     bridgeV2 = false,
                 ),
-                executionMode = PhoneUseExecutionMode.VIRTUAL_DISPLAY,
+                executionMode = savedExecutionMode,
                 discoveredFunctions = defaultDiscoveredAppFunctions(),
                 takeoverGuards = PhoneUseState.defaultTakeoverGuards(),
-                currentSettingValues = profileManager.currentValues(),
+                currentSettingValues = activeProfileManager.currentValues(),
             ),
-            notifications = notifState,
+            notifications = notificationEngine.currentState(),
             sandboxedPlay = playStateMachine.currentState(),
             themes = activeThemeController.currentState(),
         )
@@ -350,11 +471,10 @@ class AlphaOsClient(
         }.getOrDefault(false)
     }
 
-    private fun discoverAppFunctions(ctx: Context): List<DiscoveredAppFunction> {
+    private fun discoverAppFunctions(bridge: AppFunctionsBridge?): List<DiscoveredAppFunction> {
         val discovered = runCatching {
-            val bridge = AppFunctionsBridge(ctx)
-            val outcome = bridge.discover("")
-            if (outcome.ok && outcome.functions.isNotEmpty()) {
+            val outcome = bridge?.discover("")
+            if (outcome != null && outcome.ok && outcome.functions.isNotEmpty()) {
                 outcome.functions.map { fn ->
                     DiscoveredAppFunction(
                         functionId = fn.functionId,
@@ -373,71 +493,37 @@ class AlphaOsClient(
         return discovered.ifEmpty { defaultDiscoveredAppFunctions() }
     }
 
-    private fun syncRealPlayPackagesIfGmsCompatPresent(ctx: Context) {
-        val pm = ctx.packageManager
-        val gmsCompatInstalled = isPackageInstalled(pm, "app.grapheneos.gmscompat")
-        if (!gmsCompatInstalled) {
-            // Running on stock Android / non-GmsCompat emulator: keep interactive local sandbox mode.
-            return
+    private fun queryInstalledLauncherApps(ctx: Context): List<InstalledAppDescriptor> {
+        return runCatching {
+            val pm = ctx.packageManager
+            val launcherIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+            val resolved = pm.queryIntentActivities(launcherIntent, PackageManager.MATCH_ALL)
+            val ownPkg = ctx.packageName
+            resolved.mapNotNull { info ->
+                val activityInfo = info.activityInfo ?: return@mapNotNull null
+                val pkg = activityInfo.packageName ?: return@mapNotNull null
+                if (pkg == ownPkg) return@mapNotNull null
+                val label = info.loadLabel(pm)?.toString()?.trim().orEmpty().ifBlank { pkg }
+                val isSystem = ((activityInfo.applicationInfo?.flags ?: 0) and ApplicationInfo.FLAG_SYSTEM) != 0
+                val category = if (isSystem) "System app" else "User app"
+                InstalledAppDescriptor(
+                    packageName = pkg,
+                    appName = label,
+                    categoryLabel = category,
+                )
+            }
+                .distinctBy { it.packageName }
+                .take(24)
+        }.getOrDefault(emptyList())
+    }
+
+    private fun formatSessionState(sessionState: VirtualDisplaySessionManager.SessionState): String =
+        when (sessionState) {
+            VirtualDisplaySessionManager.SessionState.IDLE -> "Idle"
+            VirtualDisplaySessionManager.SessionState.RUNNING -> "Running"
+            VirtualDisplaySessionManager.SessionState.PAUSED_FOR_TAKEOVER -> "Paused for takeover"
+            VirtualDisplaySessionManager.SessionState.STOPPED -> "Stopped"
         }
-        val gsf = inspectPackage(pm, SandboxedPlayStateMachine.PACKAGE_GSF)
-        val gms = inspectPackage(pm, SandboxedPlayStateMachine.PACKAGE_GMS)
-        val store = inspectPackage(pm, SandboxedPlayStateMachine.PACKAGE_VENDING)
-        val packages = listOf(gsf, gms, store)
-        val privGrants = packages.count { it.installed && it.privileged }
-        val allInData = packages.all { !it.installed || SandboxedPlayStateMachine.isSandboxedPath(it.sourceDir) }
-        val signersOk = packages.all { !it.installed || it.matchesGoogleSigner }
-        playStateMachine.syncFromDevice(
-            gsfInstalled = gsf.installed,
-            gmsInstalled = gms.installed,
-            storeInstalled = store.installed,
-            privilegedGrantCount = privGrants,
-            allInDataApp = allInData,
-            signersVerified = signersOk,
-        )
-    }
-
-    private data class LocalPkgFacts(
-        val installed: Boolean,
-        val sourceDir: String,
-        val privileged: Boolean,
-        val matchesGoogleSigner: Boolean,
-    )
-
-    private fun isPackageInstalled(pm: PackageManager, pkg: String): Boolean = try {
-        pm.getPackageInfo(pkg, 0)
-        true
-    } catch (_: PackageManager.NameNotFoundException) {
-        false
-    }
-
-    private fun inspectPackage(pm: PackageManager, pkg: String): LocalPkgFacts {
-        return try {
-            val info: PackageInfo = pm.getPackageInfo(pkg, PackageManager.GET_SIGNING_CERTIFICATES)
-            val appInfo = info.applicationInfo
-            val flags = appInfo?.flags ?: 0
-            val privileged = (flags and (ApplicationInfo.FLAG_SYSTEM or ApplicationInfo.FLAG_UPDATED_SYSTEM_APP)) != 0
-            val sourceDir = appInfo?.sourceDir ?: ""
-            val signers = info.signingInfo?.apkContentsSigners?.map { sig ->
-                sha256Hex(sig.toByteArray())
-            } ?: emptyList()
-            val matches = signers.size == 1 &&
-                signers.first().equals(SandboxedPlayStateMachine.OFFICIAL_GOOGLE_SIGNER_SHA256, ignoreCase = true)
-            LocalPkgFacts(
-                installed = true,
-                sourceDir = sourceDir,
-                privileged = privileged,
-                matchesGoogleSigner = matches,
-            )
-        } catch (_: PackageManager.NameNotFoundException) {
-            LocalPkgFacts(false, "", false, true)
-        }
-    }
-
-    private fun sha256Hex(bytes: ByteArray): String {
-        val digest = MessageDigest.getInstance("SHA-256").digest(bytes)
-        return digest.joinToString("") { "%02x".format(it) }
-    }
 
     private fun buildControlTierLabel(appFunctionsReady: Boolean, bridgeV2: Boolean): String = when {
         appFunctionsReady && bridgeV2 -> "AppFunctions + Accessibility · Control Bridge v2 active"
@@ -451,8 +537,7 @@ class AlphaOsClient(
             val am = ctx.getSystemService(ActivityManager::class.java) ?: return 8.0
             val info = ActivityManager.MemoryInfo()
             am.getMemoryInfo(info)
-            val gb = info.totalMem.toDouble() / (1024.0 * 1024.0 * 1024.0)
-            ((gb * 10.0).roundToInt() / 10.0).coerceAtLeast(1.0)
+            NotificationPolicyEngine.bytesToRamGb(info.totalMem)
         }.getOrDefault(8.0)
     }
 
@@ -490,12 +575,4 @@ class AlphaOsClient(
             parameters = listOf("command"),
         ),
     )
-
-    private class InMemoryKeyValueStore : AlphaThemeOverlayController.KeyValueStore {
-        private val map = mutableMapOf<String, String>()
-        override fun getString(key: String, defaultValue: String): String = map[key] ?: defaultValue
-        override fun putString(key: String, value: String) {
-            map[key] = value
-        }
-    }
 }

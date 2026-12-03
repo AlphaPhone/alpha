@@ -124,7 +124,12 @@ fun NotificationsScreen(
         }
 
         item(key = "apps_header") {
-            SettingsSectionHeader(title = "App summarization")
+            val appsTitle = if (state.livePackagesDiscovered && state.installedUserAppsCount > 0) {
+                "Installed apps (${state.installedUserAppsCount})"
+            } else {
+                "App summarization"
+            }
+            SettingsSectionHeader(title = appsTitle)
         }
 
         item(key = "apps_group") {

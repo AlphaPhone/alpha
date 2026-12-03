@@ -13,7 +13,14 @@ extra["junitVersion"] = "4.13.2"
 
 // Keep linked Phase 1 library build outputs isolated inside alpha-native/build/.
 subprojects {
-    if (project.name in setOf("alpha-ipc", "alpha-control", "alpha-notifications")) {
+    if (project.name in setOf(
+            "alpha-ipc",
+            "alpha-control",
+            "alpha-notifications",
+            "alpha-play-bridge",
+            "alpha-theme-bridge",
+        )
+    ) {
         layout.buildDirectory.set(
             rootProject.layout.buildDirectory.dir("linked-modules/${project.name}"),
         )

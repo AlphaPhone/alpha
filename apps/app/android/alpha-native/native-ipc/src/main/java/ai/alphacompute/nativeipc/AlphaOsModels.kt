@@ -2,6 +2,7 @@ package ai.alphacompute.nativeipc
 
 import ai.alphacompute.control.ReversibleProfileController
 import ai.alphacompute.nativeui.theme.AlphaThemeMode
+import ai.alphacompute.playbridge.AlphaPlayBridge
 
 /** Resident agent runtime summary surfaced on the Alpha OS Settings Hub. */
 data class AgentRuntimeStatus(
@@ -32,6 +33,12 @@ enum class PhoneUseExecutionMode(
         label = "Background VirtualDisplay",
         summary = "Isolated headless sandbox via AlphaControlBridge v2 without interrupting you.",
     ),
+    ;
+
+    companion object {
+        fun fromId(rawId: String?): PhoneUseExecutionMode =
+            entries.firstOrNull { it.id.equals(rawId?.trim(), ignoreCase = true) } ?: VIRTUAL_DISPLAY
+    }
 }
 
 /** Discovered Android 16/17 AppFunction schema entry. */
@@ -86,12 +93,16 @@ data class ProfileRestoreSummary(
     val preservedEditDescriptions: List<String>,
 )
 
-/** Phone Use & APK Control subsystem state. */
+/** Phone Use & APK Control subsystem state backed by Phase 1 control bridges & Android OS stores. */
 data class PhoneUseState(
     val appFunctionsAvailable: Boolean = true,
     val accessibilityActive: Boolean = true,
     val controlBridgeV2Connected: Boolean = false,
-    val controlTierLabel: String = "AppFunctions + Accessibility · Bridge v2 ready",
+    val virtualDisplaySupported: Boolean = false,
+    val virtualDisplaySessionState: String = "Idle",
+    val liveOsSettingsBacked: Boolean = false,
+    val liveOsWritePermissionsGranted: Boolean = false,
+    val controlTierLabel: String = "AppFunctions + Accessibility · Bridge v2 standby",
     val executionMode: PhoneUseExecutionMode = PhoneUseExecutionMode.VIRTUAL_DISPLAY,
     val discoveredFunctions: List<DiscoveredAppFunction> = emptyList(),
     val takeoverGuards: List<TakeoverGuardItem> = defaultTakeoverGuards(),
@@ -142,7 +153,20 @@ enum class NotificationSummaryMode(
         title = "Eliza Cloud fallback",
         summary = "Uses encrypted Eliza Cloud routing; sensitive items stay strictly excluded.",
     ),
+    ;
+
+    companion object {
+        fun fromId(rawId: String?): NotificationSummaryMode =
+            entries.firstOrNull { it.id.equals(rawId?.trim(), ignoreCase = true) } ?: HYBRID
+    }
 }
+
+/** Discovered installed Android app passed from `PackageManager` into [NotificationPolicyEngine]. */
+data class InstalledAppDescriptor(
+    val packageName: String,
+    val appName: String,
+    val categoryLabel: String = "Installed app",
+)
 
 /** Per-app notification summarization toggle entry. */
 data class AppNotificationPolicy(
@@ -154,13 +178,15 @@ data class AppNotificationPolicy(
     val privacyReason: String? = null,
 )
 
-/** Notification Summaries (Zero GMS) subsystem state. */
+/** Notification Summaries (Zero GMS) subsystem state backed by real RAM, PackageManager, and Privacy Shield. */
 data class NotificationSummaryState(
     val shadeSummariesEnabled: Boolean = true,
     val smartBundlesEnabled: Boolean = true,
     val mode: NotificationSummaryMode = NotificationSummaryMode.HYBRID,
     val deviceRamGb: Double = 8.0,
     val meetsLocalModelRamGuardrail: Boolean = true,
+    val installedUserAppsCount: Int = 0,
+    val livePackagesDiscovered: Boolean = false,
     val privacyShieldBlockedCategories: List<String> = listOf(
         "OTP & 2FA codes",
         "Banking & payment alerts",
@@ -197,16 +223,21 @@ data class PlayComponentStep(
     val roleSummary: String,
     val status: PlayStepStatus,
     val installPath: String = "/data/app",
+    val liveDeviceStatus: String? = null,
 )
 
-/** Sandboxed Google Play (`GmsCompat`) subsystem state. */
+/** Sandboxed Google Play (`GmsCompat`) subsystem state backed by Phase 1's [AlphaPlayBridge]. */
 data class SandboxedPlayState(
     val phase: PlayInstallPhase = PlayInstallPhase.IDLE,
-    val gmsCompatPresent: Boolean = true,
-    val installerServiceReady: Boolean = true,
+    val gmsCompatPresent: Boolean = false,
+    val installerServiceReady: Boolean = false,
+    val usingStockRomPreview: Boolean = true,
+    val installerBinderDescriptor: String = AlphaPlayBridge.INSTALLER_BINDER_DESCRIPTOR,
     val steps: List<PlayComponentStep> = emptyList(),
     val installPartition: String = "/data/app",
     val privilegedGrantCount: Int = 0,
+    val systemInstalledGoogleCount: Int = 0,
+    val liveDeviceAuditSummary: String = "Inspecting PackageManager…",
     val officialGoogleSignerVerified: Boolean = true,
     val signerPinPrefix: String = "f0fd6c5b…60db83",
     val failureMessage: String? = null,
@@ -258,13 +289,16 @@ data class RroTargetStatus(
     val targetPackage: String,
     val overlayPackage: String,
     val activeOnSystem: Boolean,
+    val enabledInOverlayManager: Boolean = false,
 )
 
-/** Themes & Navigation subsystem state. */
+/** Themes & Navigation subsystem state backed by Phase 1's `AlphaThemeBridge` + durable SharedPreferences. */
 data class ThemesAndNavState(
     val activeThemeMode: AlphaThemeMode = AlphaThemeMode.MaterialYou,
     val activeNavMode: NavPolicyMode = NavPolicyMode.STOCK_RECENTS,
     val osOverlaysSupported: Boolean = false,
+    val activeSystemOverlayCount: Int = 0,
+    val persistedPrefsName: String = SettingsPreferenceStore.PREFS_NAME,
     val rroTargets: List<RroTargetStatus> = emptyList(),
 )
 
