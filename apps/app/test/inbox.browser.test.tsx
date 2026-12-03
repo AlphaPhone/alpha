@@ -81,7 +81,7 @@ it.each([{ format: "plain", formatted: false }, { format: "formatted", formatted
   expect(review.element().textContent).toContain(visible);
   expect([world.ask.said, world.ask.metadata]).toEqual([[], []]);
   await review.getByRole("button", { name: "Add to chat" }).click();
-  await expect.element(review).not.toBeVisible();
+  await expect.element(page.getByRole("button", { name: "Remove Mail", exact: true })).toBeVisible();
   expect(world.ask.said).toEqual([]);
   await page.getByRole("button", { name: "Send", exact: true }).click();
   await expect.element(page.getByRole("log").getByText(summary, { exact: true })).toBeVisible();
