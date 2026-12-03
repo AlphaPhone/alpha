@@ -101,6 +101,11 @@ describe("Curated OKLCH theme packs, WCAG contrast, and deterministic AOSP RRO o
     }
     const committedCss = readFileSync(path.join(REPO_ROOT, "packages/design-system/themes/packs.css"), "utf8");
     expect(committedCss).toBe(renderThemePacksCss(THEME_PACKS));
+    for (const pack of THEME_PACKS) {
+      expect(committedCss).toContain(`[data-alpha-theme="${pack.id}"],`);
+      expect(committedCss).toContain(`:root[data-alpha-theme="${pack.id}"],`);
+      expect(committedCss).toContain(`:root:not(.light)[data-alpha-theme="${pack.id}"] {`);
+    }
 
     const navPolicy = JSON.parse(
       readFileSync(path.join(REPO_ROOT, "apps/app/aosp/branding/nav-mode/nav-mode-policy.json"), "utf8"),
