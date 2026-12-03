@@ -342,7 +342,7 @@ schema SlackReviews { drafts: { id: string; channel: string; destination: string
 schema SlackPosted { phase: string }
 
 describe(`Ask about the Slack account I connected (spec/agent/index.md, "Slack questions use the owner's dated message history, and an exact Slack send waits for review")`, () => {
-  it.live("finds today's DM after it is read, recaps both directions, and sends hello to Camilla only after review", () => scoped(effect {
+  it.live("finds today's DM, recaps the requested range, and sends hello to Camilla only after review", () => scoped(effect {
     const run = try acquireRelease(promise(() => startRun()), (started) => promise(() => started.stop()))
     const slack = try acquireRelease(promise(() => startSlackProvider()), (provider) => promise(() => provider.stop()))
     const system = "You are the owner's Slack assistant."
@@ -391,7 +391,7 @@ describe(`Ask about the Slack account I connected (spec/agent/index.md, "Slack q
     const posts = () => tryPromise(() => said<{ requests: RecordedRequest[] }>(slack.origin + "/__control/requests?path=/api/chat.postMessage"))
 
     const todayQuery = "to:me on:" + today
-    const who = try ask("Did anyone send me any messages on Slack today?", [search(todayQuery, "to:me on:YYYY-MM-DD"), { kind: "text", parts: ["[answer] Maya Chen sent you a direct message today."] }])
+    const who = try ask("Did anyone send me any messages on Slack today?", [search("to:me on:today", "to:me on:YYYY-MM-DD"), { kind: "text", parts: ["[answer] Maya Chen sent you a direct message today."] }])
     const calls = try heard()
     const firstEvidence = JSON.stringify(calls)
     const examined = (try reads()).requests.map(({ body }) => body)
@@ -440,6 +440,26 @@ describe(`Ask about the Slack account I connected (spec/agent/index.md, "Slack q
     try Effect.try(() => expect({ sent: sent.phase, writes: afterReview }).toEqual({
       sent: "sent", writes: [expect.objectContaining({ channel: draft.channel, text: "hello" })],
     }))
+
+    try ask("Recap the Slack DMs in the saved October 27 window", [
+      {
+        kind: "tool", name: "SLACK_SEARCH_MESSAGES",
+        input: {
+          query: "on:yesterday to:me after:today on:2024-10-27",
+          startAt: "2024-10-27T03:39:00.000Z", endAt: "2024-10-27T03:40:00.000Z", limit: 20,
+        },
+        descriptionIncludes: "Describe the indexed search coverage",
+      },
+      { kind: "text", parts: ["[answer] Maya was grabbing coffee before joining."] },
+    ])
+    const windowSearch = (try reads()).requests.at(-1)?.body
+    const windowEvidence = JSON.stringify((try heard()).at(-1)?.filter(({ role }) => role === "tool") ?? [])
+    try Effect.try(() => {
+      expect(windowSearch).toMatchObject({ query: "to:me on:2024-10-27" })
+      expect(windowEvidence).toContain("Grabbing coffee and joining in 5.")
+      expect(windowEvidence).not.toContain("Let us align on the messaging rollout.")
+      expect(windowEvidence).toContain("indexed-search-page")
+    })
   }), 300_000)
 })
 

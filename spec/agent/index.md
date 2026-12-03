@@ -358,13 +358,16 @@ including when Slack is not in front. Asking who sent a message today searches r
 direct messages on the phone's current date, including messages already
 read. A recap of sent and received messages searches both directions
 separately, over the period and workspace requested, or a recent week if
-no period is supplied. The answer describes the scope reviewed and any
-truncation. A request to send a named person a short quoted message uses
+no period is supplied. A scheduled daily recap searches the indexed messages
+in each connected workspace it can identify using the schedule's exact UTC
+window, keeping explicit absolute filters and leaving out relative date
+qualifiers. The answer describes the scope reviewed, any unread workspaces,
+and any truncation. A request to send a named person a short quoted message uses
 the words as the body, even if the owner calls them a title. It goes to
 the Slack draft review and is posted only upon approval.
 
 ```quint
-pure val slackSearchGuidance: str = "For questions about who sent the owner Slack messages today, search received direct messages with to:me on:YYYY-MM-DD, using today's date from the phone's local clock; read and unread messages both count. For a recap of Slack messages sent and received, search from:me and to:me in separate calls for the requested dates and workspaces. If no date is given, cover the past week with after:YYYY-MM-DD. Use a limit of 20 per search, name the dates and workspaces reviewed, and say when additional matches or workspaces were not read. Summarize the search results, including senders of incoming messages. For mentions in channels, search the owner's Slack mention separately when the account supplies it."
+pure val slackSearchGuidance: str = "For a scheduled daily recap, use the schedule's exact inclusive UTC startAt and exclusive UTC endAt in each connected Slack workspace you can identify. Use a date-only search by leaving query out unless the owner asked for other filters. Describe the indexed search coverage and report any unread workspaces or omitted matches. For questions about who sent the owner Slack messages today, search received direct messages with to:me on:YYYY-MM-DD, using today's date from the phone's local clock; read and unread messages both count. For an interactive recap of Slack messages sent and received, search from:me and to:me in separate calls for the requested dates and workspaces. If no date is given, cover the past week with after:YYYY-MM-DD. Use a limit of 20 per search, name the dates and workspaces reviewed, and say when additional matches or workspaces were not read. Summarize the search results, including senders of incoming messages. For mentions in channels, search the owner's Slack mention separately when the account supplies it."
 pure val slackSendGuidance: str = "To send a direct message to a named person, set person to their name and text to the exact quoted words if provided, even if they are phrased as a title. Slack messages have a body only. After preparing it, direct the owner to review the draft in Slack."
 ```
 
