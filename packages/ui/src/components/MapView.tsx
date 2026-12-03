@@ -40,8 +40,8 @@ export type MapStyle =
       maxZoom: number;
       coarseMaxZoom: number;
       coarsestMaxZoom: number;
-      /** How many frames ahead a moving map asks for the tiles it is about to show, and at most how many new ones a frame; none when absent. */
-      ahead?: { readonly frames: number; readonly limit: number; readonly tile: (z: number, x: number, y: number) => void };
+      /** How many frames ahead a moving map asks for the tiles it is about to show, at most how many new ones a frame, and how many tiles deep a ring around a resting map; none when absent. */
+      ahead?: { readonly frames: number; readonly limit: number; readonly ring: number; readonly tile: (z: number, x: number, y: number) => void };
       tile: (z: number, x: number, y: number, signal: AbortSignal) => Promise<Uint8Array>;
     };
 
@@ -120,22 +120,23 @@ interface MercatorView {
 }
 
 /**
- * The sharp tiles of the view `now` will reach after moving `frames` more times as it moved from `before`, which `now`
- * does not already show: a drag or fling shifts it, a zoom out widens it. Nearest the view first.
+ * The sharp tiles of the view `now` will reach after moving `frames` more times as it moved from `before`, grown by a
+ * ring `ring` tiles deep, which `now` does not already show: a drag or fling shifts it, a zoom out widens it, and a
+ * resting view, `before` being `now`, asks only its ring. Nearest the view first.
  */
-function tilesAhead(before: MercatorView, now: MercatorView, frames: number, raster: { readonly tileSize: number; readonly minZoom: number; readonly maxZoom: number }): Array<{ z: number; x: number; y: number }> {
+function tilesAhead(before: MercatorView, now: MercatorView, frames: number, ring: number, raster: { readonly tileSize: number; readonly minZoom: number; readonly maxZoom: number }): Array<{ z: number; x: number; y: number }> {
   const dx = ((now.west + now.east) / 2 - (before.west + before.east) / 2) * frames;
   const dy = ((now.north + now.south) / 2 - (before.north + before.south) / 2) * frames;
   const dz = Math.min(0, (now.zoom - before.zoom) * frames);
-  if (dx === 0 && dy === 0 && dz === 0) return [];
+  if (dx === 0 && dy === 0 && dz === 0 && ring === 0) return [];
   const zoom = Math.max(raster.minZoom, Math.min(raster.maxZoom, now.zoom + dz));
   const grow = 2 ** Math.max(0, now.zoom - zoom);
-  const halfWide = Math.min(0.5, ((now.east - now.west) / 2) * grow);
-  const halfTall = ((now.south - now.north) / 2) * grow;
-  const centreX = (now.west + now.east) / 2 + dx;
-  const centreY = (now.north + now.south) / 2 + dy;
   const z = Math.max(0, raster.minZoom, Math.min(raster.maxZoom, Math.round(zoom + Math.log2(512 / raster.tileSize))));
   const n = 2 ** z;
+  const halfWide = Math.min(0.5, ((now.east - now.west) / 2) * grow + ring / n);
+  const halfTall = ((now.south - now.north) / 2) * grow + ring / n;
+  const centreX = (now.west + now.east) / 2 + dx;
+  const centreY = (now.north + now.south) / 2 + dy;
   const shown = (x: number, y: number) => z === Math.max(0, raster.minZoom, Math.min(raster.maxZoom, Math.round(now.zoom + Math.log2(512 / raster.tileSize))))
     && (x + 1) / n > now.west && x / n < now.east && (y + 1) / n > now.north && y / n < now.south;
   const found: Array<{ z: number; x: number; y: number; far: number }> = [];
@@ -454,22 +455,31 @@ export const MapView = memo(function MapView(props: MapViewProps) {
     instance.on("dragstart", () => latestRef.current.onDragged?.());
     let lastView: MercatorView | undefined;
     const askedAhead = new Set<string>();
-    instance.on("move", () => {
-      const current = latestRef.current.style;
-      if (current.kind !== "raster" || current.ahead === undefined) return;
+    const viewNow = (): MercatorView => {
       const bounds = instance.getBounds();
       const northWest = maplibregl.MercatorCoordinate.fromLngLat(bounds.getNorthWest());
       const southEast = maplibregl.MercatorCoordinate.fromLngLat(bounds.getSouthEast());
-      const now = { west: northWest.x, east: southEast.x, north: northWest.y, south: southEast.y, zoom: instance.getZoom() };
-      const before = lastView;
-      lastView = now;
+      return { west: northWest.x, east: southEast.x, north: northWest.y, south: southEast.y, zoom: instance.getZoom() };
+    };
+    const askAhead = (moving: boolean) => {
+      const current = latestRef.current.style;
+      if (current.kind !== "raster" || current.ahead === undefined) return;
+      const now = viewNow();
+      const before = moving ? lastView : now;
+      lastView = moving ? now : undefined;
       if (before === undefined) return;
-      const fresh = tilesAhead(before, now, current.ahead.frames, current).filter(({ z, x, y }) => !askedAhead.has(`${z}/${x}/${y}`));
-      for (const { z, x, y } of fresh.slice(0, current.ahead.limit)) {
-        askedAhead.add(`${z}/${x}/${y}`);
+      let room = moving ? current.ahead.limit : Infinity;
+      for (const { z, x, y } of tilesAhead(before, now, moving ? current.ahead.frames : 0, moving ? 0 : current.ahead.ring, current)) {
+        const key = `${z}/${x}/${y}`;
+        if (room === 0) return;
+        if (askedAhead.has(key)) continue;
+        askedAhead.add(key);
+        room -= 1;
         current.ahead.tile(z, x, y);
       }
-    });
+    };
+    instance.on("move", () => askAhead(true));
+    instance.on("idle", () => askAhead(false));
     instance.on("moveend", () => {
       lastView = undefined;
       const bounds = instance.getBounds();

@@ -106,8 +106,8 @@ describe('Pan (spec/app/maps/credits.md, "Under the provider\'s map lies the sam
   });
 });
 
-describe('Moving map (spec/app/maps/credits.md, "By the owner\'s choice, a moving map asks ahead for the tiles it is about to show")', () => {
-  it("asks ahead east while it moves east", async ({ annotate }) => {
+describe('Moving map (spec/app/maps/credits.md, "By the owner\'s choice, the map asks ahead for the tiles it is about to show")', () => {
+  it("asks a ring around the resting map, then ahead east while it moves east", async ({ annotate }) => {
     const asked: Array<{ z: number; x: number; y: number }> = [];
     let settledZoom = 4;
     const answer = solidTile(channels[5] ?? [0, 0, 255]);
@@ -124,18 +124,23 @@ describe('Moving map (spec/app/maps/credits.md, "By the owner\'s choice, a movin
       opening: { at: { lat: 0, lng: 0 }, zoom: 4 },
       style: {
         kind: "raster", tileSize: 256, minZoom: 0, maxZoom: 10, coarseMaxZoom: 9, coarsestMaxZoom: 8, tile: () => answer,
-        ahead: { frames: 20, limit: 8, tile: (z, x, y) => { asked.push({ z, x, y }); } },
+        ahead: { frames: 20, limit: 8, ring: 1, tile: (z, x, y) => { asked.push({ z, x, y }); } },
       },
       onReady: () => undefined, onTrouble: () => undefined, onPin: () => undefined, onPress: () => undefined, onPressMove: () => undefined,
       onPressEnd: () => undefined, onSettled: ({ zoom }) => { settledZoom = zoom; },
     });
     act(() => { root.render(createElement(MapView, props({ kind: "keep" }))); });
     await expect.poll(async () => (await shares(host)).sharp, { timeout: 10_000 }).toBeGreaterThan(0.95);
+    await expect.poll(() => asked.length, { timeout: 10_000 }).toBeGreaterThan(0);
+    const ring = asked.splice(0);
+    const columns = (tiles: ReadonlyArray<{ x: number }>) => [...new Set(tiles.map((one) => one.x))].sort((a, b) => a - b);
+    const startColumn = 2 ** sharpZoom / 2;
     act(() => { root.render(createElement(MapView, props({ kind: "follow", key: "east", at: { lat: 0, lng: 20 } }))); });
     await expect.poll(() => asked.length, { timeout: 10_000 }).toBeGreaterThan(0);
-    const startColumn = 2 ** sharpZoom / 2;
-    await annotate(`asked ahead while moving east: ${asked.length} tiles, columns ${[...new Set(asked.map((one) => one.x))].sort((a, b) => a - b).join(",")} (the view began around column ${startColumn})`);
-    expect([asked.every((one) => one.z >= sharpZoom - 1 && one.x >= startColumn), new Set(asked.map((one) => `${one.z}/${one.x}/${one.y}`)).size === asked.length]).toEqual([true, true]);
+    const moving = asked.slice();
+    await annotate(`asked around the resting map: ${ring.length} tiles, columns ${columns(ring).join(",")}; asked ahead while moving east: ${moving.length} tiles, columns ${columns(moving).join(",")} (the view began around column ${startColumn})`);
+    const keys = [...ring, ...moving].map((one) => `${one.z}/${one.x}/${one.y}`);
+    expect([ring.some((one) => one.x < startColumn - 1), ring.some((one) => one.x > startColumn), moving.every((one) => one.z >= sharpZoom - 1 && one.x >= startColumn), new Set(keys).size === keys.length]).toEqual([true, true, true, true]);
 
     await expect.poll(() => settledZoom, { timeout: 10_000 }).toBeGreaterThan(4);
     const beforeZoomOut = settledZoom;

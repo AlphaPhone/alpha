@@ -13,7 +13,7 @@ import { followsThePhone, googleShown, mode, panPixels, saysOutsideCoverage } fr
 import type { CopyNotice, GuideNotice, Maps as State, SavedNotice, Sheet } from "../../gen/app__maps.ts";
 import type { Machine as ScreenMachine } from "../../gen/app__maps.effect.vibe";
 import { useMachine as useCredits } from "../../gen/app__maps__credits.react.ts";
-import { aheadLimit, breaksThePlane, cameraAim, coarserMaxZoom, coarsestMaxZoom, compassShown, framesAhead, fitPadding, followZoom, northUpAfterGuidance, placeZoom, resultsMaxZoom, routeMaxZoom } from "../../gen/app__maps__credits.ts";
+import { aheadLimit, breaksThePlane, cameraAim, coarserMaxZoom, coarsestMaxZoom, compassShown, framesAhead, fitPadding, followZoom, northUpAfterGuidance, placeZoom, resultsMaxZoom, ringAhead, routeMaxZoom } from "../../gen/app__maps__credits.ts";
 import type { Machine as CreditsMachine } from "../../gen/app__maps__credits.effect.vibe";
 import { badgeOnly, holding, needsSettings } from "../../gen/app__maps__connection.ts";
 import { offers } from "../../gen/app__maps__navigation.ts";
@@ -284,7 +284,7 @@ function pinsOf(store: AtlasStore, seen: Seen, searching: boolean, results: numb
 
 type MapsRuntime = Shown<ScreenMachine | CreditsMachine | Atlas | Resident>["runtime"];
 
-// spec/app/maps/credits.md, "Under the provider's map lies the same map one zoom coarser, so a part still loading shows coarser instead of blank"; spec/app/maps/credits.md, "Under both lies the map two zooms coarser, reaching further past the view for a long drag or a zoom out"; spec/app/maps/credits.md, "By the owner's choice, a moving map asks ahead for the tiles it is about to show"
+// spec/app/maps/credits.md, "Under the provider's map lies the same map one zoom coarser, so a part still loading shows coarser instead of blank"; spec/app/maps/credits.md, "Under both lies the map two zooms coarser, reaching further past the view for a long drag or a zoom out"; spec/app/maps/credits.md, "By the owner's choice, the map asks ahead for the tiles it is about to show"
 /** What Maps hands its map, each kept the same value while Maps renders for anything else, such as a key typed into Search. */
 function useMapInputs(runtime: MapsRuntime, { state, can, send }: Screen, store: AtlasStore, seen: Seen) {
   const searching = state !== undefined && mode(state) === "Search";
@@ -296,7 +296,7 @@ function useMapInputs(runtime: MapsRuntime, { state, can, send }: Screen, store:
   const style = useMemo<MapStyle>(
     () => basemap === "Cloud" && tiles !== undefined
       ? { kind: "raster", tileSize: tiles.tileSize, minZoom: tiles.minZoom, maxZoom: tiles.maxZoom, coarseMaxZoom: coarserMaxZoom(tiles.minZoom, tiles.maxZoom), coarsestMaxZoom: coarsestMaxZoom(tiles.minZoom, tiles.maxZoom), tile: (z, x, y, signal) => runtime.runPromise(tile(z, x, y, signal)),
-          ahead: { frames: framesAhead, limit: aheadLimit, tile: (z, x, y) => void runtime.runPromise(tileAhead(z, x, y)) } }
+          ahead: { frames: framesAhead, limit: aheadLimit, ring: ringAhead, tile: (z, x, y) => void runtime.runPromise(tileAhead(z, x, y)) } }
       : worldMap,
     [basemap, tiles, runtime],
   );
