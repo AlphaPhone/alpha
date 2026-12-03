@@ -178,9 +178,14 @@ fun SandboxedPlayScreen(
                             PlayStepStatus.INSTALLED -> Icons.Rounded.CheckCircle
                             else -> Icons.Rounded.RadioButtonUnchecked
                         }
+                        val stepSummary = buildString {
+                            append(step.packageName)
+                            append(" · ")
+                            append(step.liveDeviceStatus ?: step.roleSummary)
+                        }
                         SettingsActionRow(
                             title = "${step.stepIndex}. ${step.displayName}",
-                            summary = "${step.packageName} · ${step.roleSummary}",
+                            summary = stepSummary,
                             leadingIcon = leadingIcon,
                             trailingContent = {
                                 if (step.status == PlayStepStatus.IN_PROGRESS) {
@@ -206,8 +211,21 @@ fun SandboxedPlayScreen(
             SettingsCardGroup {
                 item {
                     SettingsActionRow(
+                        title = "Live PackageManager audit",
+                        summary = state.liveDeviceAuditSummary,
+                        leadingIcon = Icons.Rounded.VerifiedUser,
+                        trailingContent = {
+                            StatusPill(
+                                label = if (state.gmsCompatPresent) "Alpha ROM" else "Stock ROM",
+                                tone = if (state.gmsCompatPresent) StatusTone.Ok else StatusTone.Active,
+                            )
+                        },
+                    )
+                }
+                item {
+                    SettingsActionRow(
                         title = "Install partition",
-                        summary = "Unprivileged user application storage only",
+                        summary = "Unprivileged user application storage only (FLAG_SYSTEM=0)",
                         leadingIcon = Icons.Rounded.Folder,
                         trailingContent = {
                             StatusPill(
@@ -220,7 +238,7 @@ fun SandboxedPlayScreen(
                 item {
                     SettingsActionRow(
                         title = "Privileged grants",
-                        summary = "Zero /system/priv-app permissions or platform certificates",
+                        summary = "Zero /system/priv-app permissions · ${state.installerBinderDescriptor}",
                         leadingIcon = Icons.Rounded.Lock,
                         trailingContent = {
                             StatusPill(

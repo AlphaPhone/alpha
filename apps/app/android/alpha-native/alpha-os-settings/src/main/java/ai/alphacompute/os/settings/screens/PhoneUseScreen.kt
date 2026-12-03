@@ -60,6 +60,13 @@ fun PhoneUseScreen(
         ReversibleProfileController.SettingKey.SCREEN_TIMEOUT_SECONDS,
         state.currentSettingValues[ReversibleProfileController.SettingKey.SCREEN_TIMEOUT_SECONDS],
     )
+    val volumeRaw = state.currentSettingValues[ReversibleProfileController.SettingKey.MEDIA_VOLUME]
+    val liveSettingsSummary = buildString {
+        append("Do Not Disturb: $dndLive · Screen timeout: $timeoutLive")
+        if (!volumeRaw.isNullOrBlank()) {
+            append(" · Media vol: $volumeRaw")
+        }
+    }
 
     AndroidSettingsScaffold(
         title = "Phone Use",
@@ -124,7 +131,7 @@ fun PhoneUseScreen(
                 item {
                     SettingsActionRow(
                         title = "Live device settings",
-                        summary = "Do Not Disturb: $dndLive · Screen timeout: $timeoutLive",
+                        summary = liveSettingsSummary,
                         leadingIcon = Icons.Rounded.Tune,
                         trailingContent = {
                             val active = state.activeProfile

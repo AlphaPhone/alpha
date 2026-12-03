@@ -146,7 +146,11 @@ fun ThemesScreen(
                                 color = MaterialTheme.colorScheme.onSurface,
                             )
                             StatusPill(
-                                label = if (state.osOverlaysSupported) "RRO live" else "App live",
+                                label = if (state.osOverlaysSupported) {
+                                    "RRO ${state.activeSystemOverlayCount}/4"
+                                } else {
+                                    "Saved locally"
+                                },
                                 tone = if (state.osOverlaysSupported) StatusTone.Ok else StatusTone.Active,
                             )
                         }

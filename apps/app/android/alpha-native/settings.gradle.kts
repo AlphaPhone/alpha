@@ -30,3 +30,9 @@ project(":alpha-control").projectDir = file("../alpha-control")
 
 include(":alpha-notifications")
 project(":alpha-notifications").projectDir = file("../alpha-notifications")
+
+include(":alpha-play-bridge")
+project(":alpha-play-bridge").projectDir = file("bridge-play")
+
+include(":alpha-theme-bridge")
+project(":alpha-theme-bridge").projectDir = file("bridge-theme")
