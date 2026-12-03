@@ -1362,13 +1362,14 @@ it(`Connect Gmail opens Google's consent at once under the phone's device key, w
   await afterDraw(() => expect(consent.opened).toEqual([consent.authUrl]));
   expect([confirmations, document.querySelector("[role=dialog]"), told().includes("Gmail authorization could not be opened")]).toEqual([[], null, false]);
 
-  // spec/cloud/index.md, "Each return is on the environment's web origin, at the paths Alpha's App Links open, and a Google connection returns to Alpha's own connect return"; spec/app/inbox/index.md, "The answer names the connected accounts, their credentials and grants; the account chosen stays selected while it is connected, else the one account that may be read, else none and the owner chooses": the phone asks Google's answer back to Alpha's connect return; Google grants the mail, the return brings Alpha to the front on Inbox, and the list is read with no further tap.
+  // spec/cloud/index.md, "Each return is on the environment's web origin, at the paths Alpha's App Links open, and a Google connection returns to Alpha's own connect return"; spec/app/inbox/index.md, "The answer names the connected accounts, their credentials and grants; the account chosen stays selected while it is connected, else the one account that may be read, else none and the owner chooses": the phone asks Google's answer back to Alpha's connect return; Google grants the mail, the return brings Alpha to the front on Inbox, and a single transient network failure on return retries automatically so the list loads with no further tap.
   expect(consent.returns).toEqual([expect.stringMatching(/^https:\/\/cloud\.alphaphone\.dev\/alphaphone\/connect\/return\?state=[A-Za-z0-9_-]{43}$/)]);
   world.inbox.google = { email: "owner@gmail.test", connection: "grant-3", capabilities: ["google.basic_identity", "google.gmail.triage", "google.gmail.send", "google.gmail.manage"] };
+  world.inbox.failFirstPageOnce = true;
   await seen(false);
   await seen(true);
   await until(alpha, runtime, List, (s) => s.list.status === "Loaded" && s.pages >= 1);
-  expect(rows().length).toBeGreaterThan(0);
+  expect([rows().length > 0, world.inbox.pageReads.length]).toEqual([true, 2]);
 });
 
 it(`Delivers draft HandOver, Ended, and Cleanup transitions in FIFO order without cancelling earlier queued events (spec/app/inbox/drafts.md, "The draft an operation is confirmed for is handed to it, and the hand-over is written to the phone before the operation goes out"; spec/app/inbox/drafts.md, "Once its send is confirmed, a draft unchanged since the revision sent is forgotten; one edited after it, or whose write is in flight, is kept and marked as sent"; spec/app/inbox/drafts.md, "Every other end of the operation a draft was handed to: an unknown send is remembered with its revision; a save lands or leaves the draft unsure of Gmail's copy; a deletion forgets the draft; anything refused or stopped leaves it as it was")`, async () => {

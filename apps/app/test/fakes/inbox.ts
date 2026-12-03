@@ -43,6 +43,8 @@ export interface InboxScene {
   history: number;
   /** Every request is lost on the way, as when the phone is offline. */
   offline: boolean;
+  /** Fails the next first-page Gmail search as a transient network error, then clears itself. */
+  failFirstPageOnce?: boolean;
   /** Google refuses every Gmail request: the owner withdrew access. */
   revoked: boolean;
   /** A reply the journey holds at the Gmail search boundary. */
@@ -271,6 +273,10 @@ export function inboxRoutes(scene: InboxScene): Route[] {
       const cursor = url.searchParams.get("pageToken");
       const query = url.searchParams.get("query") ?? "";
       scene.pageReads.push({ query, cursor });
+      if (cursor === null && scene.failFirstPageOnce) {
+        scene.failFirstPageOnce = false;
+        return lost();
+      }
       const from = Number((cursor ?? "p0").slice(1));
       const found = scene.mail.filter((stored) => matches(stored, query));
       const page: MailSearch = {

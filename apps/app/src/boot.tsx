@@ -28,6 +28,7 @@ import { resident } from "./resident.vibe";
 import type { Alpha, Area } from "./runtime/area.tsx";
 import { Contained } from "./runtime/contained.tsx";
 import { rooted } from "./runtime/root.vibe";
+import { untimed } from "./runtime/index.vibe";
 import { AppBack } from "./shell/AppBack.tsx";
 import { screenStopped } from "./startup/recovery.vibe";
 import { accessCover, startupAccessLifecycle } from "./startup/settingsAccess.vibe";
@@ -372,6 +373,10 @@ export function boot(platform: Layer.Layer<Platform>, mounts: readonly Mount[] =
     if (!current()) return false;
     const permissions = yield* Access.Machine;
     const access = yield* permissions.get();
+    if (Access.canLeave(access, "Owner") && !Access.completed(access)) {
+      const left = yield* Effect.exit(permissions.send({ type: "leave", now: untimed }, From.owner, current));
+      return left._tag === "Success";
+    }
     if (Access.canDone(access, "Owner")) {
       const done = yield* Effect.exit(permissions.send({ type: "done" }, From.owner, current));
       return done._tag === "Success";

@@ -8,6 +8,7 @@ import * as KeyValueStore from "effect/persistence/KeyValueStore"
 import { filterLabel } from "@elizaos/plugin-files-client"
 import { PHONE_WORKFLOW_CALENDAR_ANCHOR_PROTOCOL, type PhoneDeviceTarget, type WorkflowDeviceBinding, parseWorkflowBinding } from "@elizaos/plugin-workflow-client"
 import { Machine as Conversation } from "../../gen/app__assistant.effect.vibe"
+import { pageReviewChoice } from "../../gen/app__assistant__cards.effect.vibe"
 import { Machine as Chats } from "../../gen/app__assistant__chats.effect.vibe"
 import { Machine as Messages } from "../../gen/app__messages.effect.vibe"
 import { Machine as Shell, type Detent, type View, agentOpenView, canAgentOpenFilesFrom, showing } from "../../gen/app__shell.effect.vibe"
@@ -35,6 +36,7 @@ import { nativeReadingAvailable } from "../platform/index.vibe"
 import { ownerAt } from "../platform/index.vibe"
 import { Telephony, telephony as callTelephony } from "../platform/index.vibe"
 import { Talk, keepUpTo } from "./talk.vibe"
+import { sameBrowserPage } from "./words.ts"
 import { navigateFilesForReply, opensAtOnce } from "./views.vibe"
 import { isScreenOperation, sameInboxScreenDraft, screenPlace, screenRunNow, screenSpotNow, screenWords, type InboxScreenDraft } from "./screen-control.vibe"
 
@@ -323,7 +325,7 @@ function reviewFromReply(proposal: Proposal, opened: Session, actions: ReadonlyM
   return proposal.payload.requestMessageId === undefined && actions.get(proposal.id) === "Review" && fromThisEnrollment(proposal, opened)
 }
 
-/** Whether `operation` opens at once as the owner asked: a page, non-destructive Browser/system/screen control while `atOnce`, the owner's preferences letting Alpha act without asking, and always the keypad, a person's conversation, the new-contact form and the new-event form the owner finishes. */
+/** Whether `operation` opens at once as the owner asked: a page or non-destructive Browser control while `atOnce`, the owner's preferences letting Alpha act on the web without asking, and always the keypad, a person's conversation, the new-contact form, the new-event form the owner finishes, the phone's volume, appearance and text size, and a screen control that needs no review. */
 function opensAtOnceAsAsked(operation: DeviceOperation | undefined, atOnce: boolean): boolean {
   switch (operation?.type) {
     case "browser_navigate":
@@ -333,13 +335,11 @@ function opensAtOnceAsAsked(operation: DeviceOperation | undefined, atOnce: bool
     case "browser_tabs_show":
     case "browser_find":
     case "browser_history":
-    case "system_volume":
-    case "system_appearance":
-    case "system_text_size":
       return atOnce
     case "phone_keypad": case "contact_create": case "calendar_create_local": return true
+    case "system_volume": case "system_appearance": case "system_text_size": return true
     case "sms_compose": return composeOpensOnly(operation)
-    case "screen_press": case "screen_fill": return atOnce && screenRunNow(operation, false) === "ControlRunsNow"
+    case "screen_press": case "screen_fill": return screenRunNow(operation, false) === "ControlRunsNow"
     default: return false
   }
 }
@@ -545,6 +545,8 @@ export interface MediaCard {
   /** Where the screen control a press or fill card names stood as the card showed it. */
   readonly screen?: string
   readonly inboxDraft?: InboxScreenDraft
+  /** The owner asked for this same page again while its review card was already waiting for a tap on Open. */
+  readonly reasked?: boolean
 }
 
 /** The reply that offered a review card, and whether offering that one review was all the reply did. */
@@ -1419,7 +1421,7 @@ function pendingProposals(context: PendingReviewContext): MediaReview.Shape["pen
         ...(voicemail === undefined ? {} : { voicemail }),
         ...(sms === undefined ? {} : { sms }),
         ...(line === undefined ? {} : { composeLine: line }),
-        ...(spoken !== undefined || request === undefined || origin !== undefined || filesOperation || phone !== undefined || contactWrite || op.type === "sms_compose" || op.type === "sms_send" || deletion || isScreenOperation(op) || systemOperation(op) || op.type.startsWith("browser_") ? { reviewRequest: reply.clientMessageId } : {}),
+        ...(spoken !== undefined || (request === undefined && op.type !== "browser_navigate") || origin !== undefined || filesOperation || phone !== undefined || contactWrite || op.type === "sms_compose" || op.type === "sms_send" || deletion || isScreenOperation(op) || systemOperation(op) || (op.type.startsWith("browser_") && op.type !== "browser_navigate") ? { reviewRequest: reply.clientMessageId } : {}),
         ...(spoken === undefined ? {} : { spoken }),
         ...(origin === undefined ? {} : { read: { origin, pageTicket: reply.pageTicket } }),
         ...(phone === undefined ? {} : { phone }),
@@ -1434,7 +1436,19 @@ function pendingProposals(context: PendingReviewContext): MediaReview.Shape["pen
     }, { concurrency: 4 })
     if (spoken !== undefined && (!(try enrollmentIsCurrent(opened)) || !isLatest(opened) ||
       !(try spoken.current) || !(try reviewContext(revision, view)))) return []
-    const visible = visibleCards(cards, currentReview && isLatest(opened) && (try reviewContext(revision, view)))
+    const rawVisible = visibleCards(cards, currentReview && isLatest(opened) && (try reviewContext(revision, view)))
+    // spec/app/assistant/cards.md, "At most one pending open-page review waits in a conversation, and asking for the same page again keeps its card"
+    const visible = rawVisible.reduce<MediaCard[]>((kept, card) => {
+      if (card.operation.type !== "browser_navigate") return [...kept, card]
+      const pageUrl = card.operation.url
+      const earlier = kept.find((one) => one.decision !== "Deciding" && one.operation.type === "browser_navigate")
+      if (earlier !== undefined && earlier.operation.type === "browser_navigate") {
+        const choice = pageReviewChoice(true, false, sameBrowserPage(earlier.operation.url, pageUrl))
+        if (choice === "ReusePageCard") return kept
+        return [...kept.filter((one) => one !== earlier), card]
+      }
+      return [...kept, card]
+    }, [])
     const owner = spoken === undefined ? reply.directFiles : undefined
     if (owner === undefined || !(try owner.current)) return visible
     const directs = visible.filter((card) => answer.some((proposal) =>

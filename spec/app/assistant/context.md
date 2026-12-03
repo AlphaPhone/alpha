@@ -415,6 +415,36 @@ pure def lawATypedAndASpokenTurnTakeTheSameDocument(doc: OpenDocumentTurn): bool
   sendsOpenDocument(Typed, doc) == sendsOpenDocument(Spoken, doc)
 ```
 
+### An open Account panel reports its fixed section and tab name, and never while signing in
+
+While the Account layer is open over Settings or Inbox and the owner is
+not in the sign-in flow, Ask Alpha reports the Account section and active
+tab (`settings-account-overview`, `settings-account-billing`,
+`settings-account-ai`, `settings-account-google`, or `settings-account`
+before a tab reports) as a Settings selection, with no email address,
+account identifier, billing amount, or key. While Account sign-in is open,
+the screen is sensitive and carries no selection.
+
+```quint
+type AccountTab = OverviewTab | BillingTab | AiTab | GoogleTab | UnknownTab
+
+pure def accountSelection(open: bool, signingIn: bool, tab: AccountTab): str =
+  if (not(open) or signingIn) ""
+  else match tab {
+    | OverviewTab => "settings-account-overview"
+    | BillingTab => "settings-account-billing"
+    | AiTab => "settings-account-ai"
+    | GoogleTab => "settings-account-google"
+    | UnknownTab => "settings-account"
+  }
+
+pure def lawClosedOrSigningInAccountSendsNoSelection(open: bool, signingIn: bool, tab: AccountTab): bool =
+  (not(open) or signingIn) implies accountSelection(open, signingIn, tab) == ""
+
+pure def lawOpenAccountOutsideSignInNamesItsSection(tab: AccountTab): bool =
+  accountSelection(true, false, tab) != ""
+```
+
 ## Story: Let my agent read the page I have open in Browser
 
 > As the owner, when I ask about the page I have open in Browser, I want my

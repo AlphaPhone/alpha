@@ -156,8 +156,8 @@ describe("Approvals mode, Legible text consequence, compound reviews, and Voice 
     expect((await alpha.runtime.runPromise(Effect.flatMap(Prefs.Machine, (m) => m.get()))).keptLegible).toBe(false);
   });
 
-  // spec/app/settings/preferences.md, "Ask before Alpha acts covers the agent's actions on the web, with the camera, in Photos and Files, its reading of the latest texter's number and its text drafts"
-  it("keeps direct system_appearance and screen_press behind review cards when Ask before Alpha acts is on", async () => {
+  // spec/app/settings/preferences.md, "Ask before Alpha acts covers the agent's actions on the web, with the camera, in Photos and Files, its reading of the latest texter's number and its text drafts"; spec/app/settings/preferences.md, "Asked to change the appearance, the agent chooses it as the owner would, and never the legible text"
+  it("runs direct system_appearance and a plain screen_press at once while Ask before Alpha acts is on", async () => {
     const world = { ...scene(), phone: true, image: true, signedIn: false };
     const review = textReview(world.notes.owner, "ask-dark", { type: "system_appearance", theme: "dark" });
     review.extraCapabilities.push("system.controls.v1", "screen.control.v1");
@@ -168,28 +168,16 @@ describe("Approvals mode, Legible text consequence, compound reviews, and Voice 
     world.ask.nextActions = () => bindDirect(world, review);
     await sendTyped(alpha, area, "Switch to dark mode");
 
-    await drawn(() => vi.waitFor(() => expect(approveButtons()).toHaveLength(1)));
-    await later(alpha, 300);
-    expect([review.claims, review.receipts]).toEqual([[], []]);
-    expect(document.documentElement.classList.contains("dark")).toBe(false);
-
-    await drawn(() => approveButtons()[0]?.click());
     await drawn(() => vi.waitFor(() => expect(review.receipts).toEqual([expect.objectContaining({ outcome: "applied", operationId: "ask-dark" })]), { timeout: 10_000 }));
-    expect(document.documentElement.classList.contains("dark")).toBe(true);
+    expect([approveButtons(), document.documentElement.classList.contains("dark")]).toEqual([[], true]);
 
     nextProposal(review, "ask-notes", { type: "screen_press", label: "Notes" });
     world.ask.nextReplyChunks = ["Opening Notes."];
     world.ask.nextActions = () => bindDirect(world, review);
     await sendTyped(alpha, area, "Press Notes");
 
-    await drawn(() => vi.waitFor(() => expect(document.body.textContent).toContain("Press “Notes”")));
-    await later(alpha, 300);
-    expect(review.claims).not.toContain("ask-notes");
-    expect(Shell.showing(await alpha.runtime.runPromise(Effect.flatMap(Shell.Machine, (m) => m.get())), "Notes")).toBe(false);
-
-    await drawn(() => declineButtons()[0]?.click());
-    await drawn(() => vi.waitFor(() => expect(review.proposal.state).toBe("rejected")));
-    expect(Shell.showing(await alpha.runtime.runPromise(Effect.flatMap(Shell.Machine, (m) => m.get())), "Notes")).toBe(false);
+    await drawn(() => vi.waitFor(() => expect(review.claims).toContain("ask-notes"), { timeout: 10_000 }));
+    expect(approveButtons()).toEqual([]);
   });
 
   // spec/app/phone/index.md, "The agent reads the newest calls of the window the owner asked about, and only missed ones when asked"
@@ -325,7 +313,7 @@ describe("Approvals mode, Legible text consequence, compound reviews, and Voice 
   });
 
   // spec/app/voice/index.md, "A reply that needs the owner's review in chat keeps voice listening with the microphone open"; spec/app/settings/preferences.md, "Ask before Alpha acts covers the agent's actions on the web, with the camera, in Photos and Files, its reading of the latest texter's number and its text drafts"
-  it("in Voice with Ask before Alpha acts on, raises review cards for direct calls_read_recent and system_appearance without executing unapproved", async () => {
+  it("in Voice with Ask before Alpha acts on, raises a review card for a direct calls_read_recent and still turns on dark mode at once", async () => {
     const world = { ...scene(), phone: true, image: true, signedIn: false };
     world.telephony.calls.push({ id: 1, number: "+14155550100", name: "Maya Chen", date: Date.now() - 60_000, type: "missed", seconds: 0 });
     const review = textReview(world.notes.owner, "voice-ask-calls", { type: "calls_read_recent", window: "today" });
@@ -352,9 +340,7 @@ describe("Approvals mode, Legible text consequence, compound reviews, and Voice 
     world.ask.nextReplyChunks = ["Turning on dark mode."];
     world.ask.nextActions = () => bindDirect(world, review);
     await drawn(() => speak(world, "Turn on dark mode"));
-    await until(alpha, area, Voice.Machine, (s) => s.sent === 2 && s.reviewPending && s.phase === "Listening" && s.mic === "On");
-    await until(alpha, alpha.runtime, Shell.Machine, (s) => s.assistant === "Sheet");
-    await drawn(() => vi.waitFor(() => expect(approveButtons()).toHaveLength(1)));
-    expect([review.claims, document.documentElement.classList.contains("dark")]).toEqual([[], false]);
+    await drawn(() => vi.waitFor(() => expect(review.receipts).toContainEqual(expect.objectContaining({ outcome: "applied", operationId: "voice-ask-dark" })), { timeout: 10_000 }));
+    expect([approveButtons(), document.documentElement.classList.contains("dark")]).toEqual([[], true]);
   });
 });

@@ -611,7 +611,7 @@ export function Assistant({ runtime, messageActions, speech, canReadAloud = fals
           ) : undefined}
         attachmentNotice={onComms ? undefined : seen.attachmentNotice}
         transcript={<LiveTranscript runtime={runtime} messageActions={messageActions} calendarReview={calendarReview} canReadAloud={canReadAloud}
-          onPreview={canPreview ? preview : undefined} open={open} interim={interim} retry={retryLastSent} briefing={briefing} draftCard={!onComms} />}
+          onPreview={canPreview ? preview : undefined} open={open} visible={open || (live && !leaving && !onComms)} interim={interim} retry={retryLastSent} briefing={briefing} draftCard={!onComms} />}
         composer={{
           ...speechProps,
           className: compact ? "[&>div]:pointer-events-auto [&>section]:pointer-events-auto" : undefined,
