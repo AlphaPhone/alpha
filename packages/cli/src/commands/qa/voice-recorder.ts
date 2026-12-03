@@ -135,8 +135,8 @@ export async function clockOffset(page: Page, rounds = 5): Promise<number> {
   return trips.reduce((best, one) => (one.rtt < best.rtt ? one : best)).offset;
 }
 
-/** Installs the recording hook in Alpha's page; the caller restarts Talk afterwards so its listeners are named. */
-export async function startRecorder(page: Page): Promise<VoiceRecorder> {
+/** Installs the recording hook in Alpha's page; the caller restarts Talk afterwards so its listeners are named. A wait for a record ends when `signal` aborts. */
+export async function startRecorder(page: Page, signal?: AbortSignal): Promise<VoiceRecorder> {
   const records: VoiceRecord[] = [];
   const unbind = await page.bind(BINDING, (payload) => {
     const one = recordOf(payload);
@@ -157,7 +157,7 @@ export async function startRecorder(page: Page): Promise<VoiceRecorder> {
         if (found !== undefined) return found;
         checked = records.length;
         if (performance.now() >= end || !page.open()) return undefined;
-        await scheduler.wait(POLL_MS);
+        await scheduler.wait(POLL_MS, { signal });
       }
     },
     close: async () => {

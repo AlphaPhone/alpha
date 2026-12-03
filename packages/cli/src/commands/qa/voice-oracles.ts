@@ -5,12 +5,13 @@ import type { VoiceRecord } from "./voice-recorder.ts";
 
 /**
  * One thing Alpha's voice did, on the phone's clock, the same on the phone's own recognizer and the Cloud relay:
- * `interim` is words heard so far, `final` a recognizer's whole segment, `bargeIn` the native sound-only report,
- * `hush` a stop of Alpha's speech inside a conversation, `say` a sentence Alpha speaks, `sent` a turn, and `route` a
- * capture that opened on one recognizer.
+ * `speechStart` a voice detector's edge with the time the detector puts its start at, `interim` words heard so far,
+ * `final` a recognizer's whole segment, `bargeIn` the native sound-only report, `stop` a call that stops Alpha's speech
+ * with Talk's phase when it was made, `say` a sentence Alpha speaks, `sent` a turn, and `route` a capture that opened
+ * on one recognizer.
  */
 export type Signal =
-  | { readonly at: number; readonly kind: "speechStart" }
+  | { readonly at: number; readonly kind: "speechStart"; readonly edgeAt: number }
   | { readonly at: number; readonly kind: "bargeIn" }
   | { readonly at: number; readonly kind: "audioStart" }
   | { readonly at: number; readonly kind: "abort" }
@@ -18,7 +19,7 @@ export type Signal =
   | { readonly at: number; readonly kind: "say"; readonly text: string }
   | { readonly at: number; readonly kind: "sent"; readonly text: string }
   | { readonly at: number; readonly kind: "final"; readonly text: string; readonly fromSpeechEndMs: number | undefined }
-  | { readonly at: number; readonly kind: "hush"; readonly how: string }
+  | { readonly at: number; readonly kind: "stop"; readonly how: string; readonly phase: string }
   | { readonly at: number; readonly kind: "audioEnd"; readonly interrupted: boolean }
   | { readonly at: number; readonly kind: "level"; readonly dbfs: number }
   | { readonly at: number; readonly kind: "phase"; readonly phase: string }
@@ -28,7 +29,7 @@ export type Signal =
 /** Which recognizer Talk's capture runs on: the Cloud speech relay or the phone's own. */
 export type Route = "cloud" | "phone";
 
-const HUSHES = new Set(["AlphaVoiceCloud.stopPlayback", "AlphaVoiceCloud.cancel", "ElizaCloudSpeech.cancelCloudSpeech"]);
+const STOPS = new Set(["AlphaVoiceCloud.stopPlayback", "AlphaVoiceCloud.cancel", "ElizaCloudSpeech.cancelCloudSpeech"]);
 const SAYS = new Set(["AlphaVoiceCloud.synthesizeLocal", "ElizaCloudSpeech.speakCloudSpeech"]);
 
 /** A peak in 0..1 as dBFS, rounded to 0.5. */
@@ -39,7 +40,7 @@ export function dbfsOf(peak: number): number {
 function eventSignals(at: number, name: string, data: Readonly<Record<string, unknown>>): readonly Signal[] {
   if (name === "cloudSpeechEvent") {
     switch (text(data.type)) {
-      case "speech-start": return [{ at, kind: "speechStart" }];
+      case "speech-start": return [{ at, kind: "speechStart", edgeAt: at }];
       case "transcript": return [{ at, kind: "interim", text: text(data.text) }];
       case "speech-end": return [{ at, kind: "final", text: text(data.text), fromSpeechEndMs: undefined }];
       case "level": return [{ at, kind: "level", dbfs: dbfsOf(count(data.peak)) }];
@@ -51,7 +52,7 @@ function eventSignals(at: number, name: string, data: Readonly<Record<string, un
   }
   switch (name) {
     case "liveCaptureFrames": return [
-      ...list(data.vad).filter((edge) => record(edge).type === "speech-start").map((): Signal => ({ at, kind: "speechStart" })),
+      ...list(data.vad).map(record).filter((edge) => edge.type === "speech-start").map((edge): Signal => ({ at, kind: "speechStart", edgeAt: typeof edge.timestampMs === "number" ? edge.timestampMs : at })),
       ...(typeof data.peak === "number" ? [{ at, kind: "level", dbfs: dbfsOf(data.peak) } as const] : []),
     ];
     case "liveCaptureTranscript": {
@@ -70,7 +71,7 @@ function eventSignals(at: number, name: string, data: Readonly<Record<string, un
   }
 }
 
-/** The signals of a recording; a stop of Alpha's speech counts as a hush only while Talk is not itself stopping. */
+/** The signals of a recording, each stop of Alpha's speech with the phase Talk was in when it was called. */
 export function signalsOf(records: readonly VoiceRecord[]): readonly Signal[] {
   let phase = "";
   return records.flatMap((one): readonly Signal[] => {
@@ -83,7 +84,7 @@ export function signalsOf(records: readonly VoiceRecord[]): readonly Signal[] {
     if (one.kind === "event") return eventSignals(at, one.name, one.data);
     if (one.kind === "result") return one.data.failed === true ? [] : one.name === "startCloudSpeech" ? [{ at, kind: "route", route: "cloud" }] : one.name === "startLiveCapture" ? [{ at, kind: "route", route: "phone" }] : [];
     if (one.kind !== "call") return [];
-    if (HUSHES.has(called)) return phase === "Stopping" || phase === "Off" ? [] : [{ at, kind: "hush", how: called }];
+    if (STOPS.has(called)) return [{ at, kind: "stop", how: called, phase }];
     if (SAYS.has(called)) return [{ at, kind: "say", text: text(one.data.text) }];
     const path = text(one.data.path);
     if (/^\/api\/conversations\/[^/]+\/messages/.test(path) && one.data.method === "POST") return [{ at, kind: "sent", text: text(one.data.text) }];
@@ -92,10 +93,29 @@ export function signalsOf(records: readonly VoiceRecord[]): readonly Signal[] {
   });
 }
 
+const CONFIRM_MS = 300;
+const ENDING = new Set(["Stopping", "Off"]);
+const CANCELLED = new Set(["Speaking", "Thinking"]);
+const HEARD_AFTER = new Set(["Listening", "Transcribing"]);
+
+const phaseAt = (signals: readonly Signal[], at: number) => signals.findLast((one): one is Extract<Signal, { kind: "phase" }> => one.kind === "phase" && one.at <= at)?.phase ?? "";
+
+/**
+ * Whether `stop` is a barge-in hush: called inside a conversation, with Talk moving from Speaking or Thinking to
+ * Listening or Transcribing within 300 ms of it. Alpha's own stops, such as a cue dropped for the reply's first
+ * sentence, leave Talk Speaking; a stop as Talk starts or ends is no hush either.
+ */
+export function isHush(signals: readonly Signal[], stop: Extract<Signal, { kind: "stop" }>): boolean {
+  return !ENDING.has(stop.phase) && signals.some((one) => one.kind === "phase" && Math.abs(one.at - stop.at) <= CONFIRM_MS && HEARD_AFTER.has(one.phase) && CANCELLED.has(phaseAt(signals, one.at - 1)));
+}
+
 /** `said` as lowercase words, with every bracketed, parenthesised, starred or musical tag taken out. */
 export function spokenWords(said: string): readonly string[] {
   return said.replace(/\[[^\]]*\]|\([^)]*\)|\*[^*]*\*|[♪♫][^♪♫]*[♪♫]?/g, " ").toLowerCase().replace(/[^\p{L}\p{N}' ]+/gu, " ").split(/\s+/).filter((one) => one !== "" && one !== "'");
 }
+
+/** Whether `said` holds a spoken word: an empty or tag-only transcript, such as the Cloud relay's empty interim, holds none. */
+export const hasWords = (said: string) => spokenWords(said).length > 0;
 
 /** The word error rate of `heard` against `script`: word edits over the script's length. */
 export function wordErrorRate(heard: string, script: string): number {
@@ -123,13 +143,20 @@ function longestRun(heard: readonly string[], said: readonly string[]): number {
   return best;
 }
 
-/** Whether `heard` is Alpha's own words: a run of three of them in a row (all of them when shorter), and most of its words among them. */
-export function isEcho(heard: string, alphaSaid: readonly string[]): boolean {
+const ECHO_RUN = 3;
+
+/**
+ * Whether `heard` is Alpha's own words: a run of three of them in a row from `replySaid`, the reply that was playing,
+ * with most of its words among them; a turn of fewer words only when it is a run of one of `speaking`, the sentences
+ * Alpha was saying, or had handed to speech next, when the stimulus reached the phone.
+ */
+export function isEcho(heard: string, replySaid: readonly string[], speaking: readonly string[]): boolean {
   const words = spokenWords(heard);
-  const said = alphaSaid.flatMap(spokenWords);
-  if (words.length === 0 || said.length === 0) return false;
+  if (words.length === 0) return false;
+  if (words.length < ECHO_RUN) return speaking.some((one) => longestRun(words, spokenWords(one)) === words.length);
+  const said = replySaid.flatMap(spokenWords);
   const known = new Set(said);
-  return longestRun(words, said) >= Math.min(3, words.length) && words.filter((one) => known.has(one)).length >= Math.ceil(words.length * 0.6);
+  return longestRun(words, said) >= ECHO_RUN && words.filter((one) => known.has(one)).length >= Math.ceil(words.length * 0.6);
 }
 
 /** One placed stimulus, on the phone's clock: when the trial began, when its sound and words reached the phone, and when it was last watched. */
@@ -141,54 +168,118 @@ export interface TrialWindow {
   readonly untilMs: number;
 }
 
+/** Turns and finals that came once Alpha had begun its reply to the stimulus's turn, which the stimulus did not make. */
+export interface AfterReply {
+  readonly finals: readonly string[];
+  readonly sent: readonly string[];
+}
+
 /** What one trial showed, in ms after the stimulus reached the phone. */
 export interface Observation {
   readonly route: Route | undefined;
   readonly phaseAtOnset: string;
   readonly hushAt: number | undefined;
   readonly hushedBefore: boolean;
+  /** From the voice detector's start of the words (or of the sound, for a stimulus without words) to the hush. */
   readonly latencyMs: number | undefined;
-  /** Whether a word was heard so far before the hush, so the hush came on the so-far path rather than a final. */
+  /** What came before the hush: words heard so far, a final with words, or neither, a hush on sound alone. */
   readonly hushPath: "soFar" | "final" | "sound" | undefined;
+  /** When the stimulus's words reached the phone, after its sound did; 0 for a stimulus that is words from its start. */
+  readonly wordsAfterMs: number | undefined;
   readonly osPaused: boolean | undefined;
+  /** Stops of Alpha's speech that left Talk Speaking, such as a cue the reply dropped: never a hush. */
+  readonly alphaStops: number;
+  /** Whether Talk went Stopping or Off while the stimulus sounded. */
+  readonly talkEnded: boolean;
+  /** Whether Alpha's playback was stopped while the stimulus sounded with no hush or stop of its own to explain it. */
+  readonly playbackCut: boolean;
+  /** How long the stimulus sounded, or the silence lasted, and how long Alpha was Speaking in that time. */
+  readonly soundMs: number;
+  readonly speakingMs: number;
   readonly bargeIns: number;
   readonly speechStarts: number;
+  /** The loudest level while the stimulus sounded over the median level of the 3 s before it, in dB. */
+  readonly levelRiseDb: number | undefined;
+  /** Words heard so far, each once; an empty or tag-only interim is no words and is only counted. */
   readonly interims: readonly string[];
+  readonly noWordInterims: number;
   readonly finals: readonly { readonly text: string; readonly afterSoundMs: number; readonly fromSpeechEndMs: number | undefined }[];
   readonly sent: readonly string[];
+  readonly afterReply: AfterReply;
   readonly echoTurn: boolean;
   readonly tagTurn: boolean;
   readonly aborted: boolean;
+  /** Sentences Alpha handed to speech after it was hushed or its turn aborted, before the next turn was sent. */
+  readonly saidAfterHush: number;
   readonly errors: readonly string[];
+  /** When the capture's first error came, in ms after the stimulus reached the phone. */
+  readonly errorAt: number | undefined;
   readonly phaseAfter: string;
-  readonly playbackGapMaxMs: number;
+  /** The longest pause between two of Alpha's sentences, undefined where no sentence's start was seen after an end. */
+  readonly playbackGapMaxMs: number | undefined;
   readonly peakDbfs: number | undefined;
 }
 
-const phaseAt = (signals: readonly Signal[], at: number) => signals.filter((one) => one.kind === "phase" && one.at <= at).map((one) => (one.kind === "phase" ? one.phase : "")).at(-1) ?? "";
 /** The recognizer of the last capture opened at or before `at`. */
 export function routeAt(signals: readonly Signal[], at: number): Route | undefined {
   return signals.findLast((one): one is Extract<Signal, { kind: "route" }> => one.kind === "route" && one.at <= at)?.route;
 }
-const ECHO_LOOKBACK_MS = 120_000;
-const OS_SLACK_MS = 1000;
 
-/** What `signals` and the OS audio log show of the trial in `window`. */
-export function observe(signals: readonly Signal[], os: readonly OsPlayback[] | undefined, window: TrialWindow): Observation {
-  const inside = signals.filter((one) => one.at >= window.onsetMs - 150 && one.at <= window.untilMs);
-  const hush = inside.find((one) => one.kind === "hush");
-  const hushedBefore = signals.some((one) => one.kind === "hush" && one.at >= window.fromMs && one.at < window.onsetMs - 150);
-  const firstStart = inside.find((one) => one.kind === "speechStart");
-  const heardFrom = firstStart?.at ?? window.wordsAtMs ?? window.onsetMs;
-  const pick = <K extends Signal["kind"]>(kind: K) => inside.filter((one): one is Extract<Signal, { kind: K }> => one.kind === kind);
-  const alphaSaid = signals.filter((one): one is Extract<Signal, { kind: "say" }> => one.kind === "say" && one.at >= window.fromMs - ECHO_LOOKBACK_MS && one.at <= window.untilMs).map((one) => one.text);
-  const sent = pick("sent").map((one) => one.text);
+/** How long Talk was in `wanted` between `fromMs` and `untilMs`. */
+export function phaseMs(signals: readonly Signal[], wanted: string, fromMs: number, untilMs: number): number {
+  let total = 0;
+  let since = phaseAt(signals, fromMs) === wanted ? fromMs : undefined;
+  for (const one of signals) {
+    if (one.kind !== "phase" || one.at < fromMs || one.at > untilMs) continue;
+    if (since !== undefined && one.phase !== wanted) {
+      total += one.at - since;
+      since = undefined;
+    } else if (since === undefined && one.phase === wanted) since = one.at;
+  }
+  return since === undefined ? total : total + untilMs - since;
+}
+
+const ONSET_SLACK_MS = 150;
+const OS_SLACK_MS = 1000;
+const BEFORE_MS = 3000;
+const median = (values: readonly number[]) => [...values].sort((one, other) => one - other)[Math.floor(values.length / 2)];
+
+/** What `signals` and the OS audio log show of the trial in `window` that played `script`. */
+export function observe(signals: readonly Signal[], os: readonly OsPlayback[] | undefined, window: TrialWindow, script?: string): Observation {
+  const of = <K extends Signal["kind"]>(kind: K, from: number, until: number) => signals.filter((one): one is Extract<Signal, { kind: K }> => one.kind === kind && one.at >= from && one.at <= until);
+  const from = window.onsetMs - ONSET_SLACK_MS;
   const soundEnd = window.onsetMs + window.soundMs;
-  const starts = pick("audioStart").map((one) => one.at);
-  const gaps = pick("audioEnd").filter((one) => !one.interrupted).map((end) => (starts.find((at) => at >= end.at) ?? end.at) - end.at);
-  const levels = signals.filter((one): one is Extract<Signal, { kind: "level" }> => one.kind === "level" && one.at >= window.onsetMs && one.at <= soundEnd + 300).map((one) => one.dbfs);
-  const interimsBefore = hush === undefined ? [] : pick("interim").filter((one) => one.at <= hush.at && spokenWords(one.text).length > 0);
-  const finalsBefore = hush === undefined ? [] : pick("final").filter((one) => one.at <= hush.at);
+  const firstSent = of("sent", window.onsetMs, window.untilMs)[0];
+  const replyStart = firstSent === undefined ? undefined : signals.find((one) => one.at > firstSent.at && one.at <= window.untilMs && (one.kind === "say" || one.kind === "audioStart"))?.at;
+  const cutoff = replyStart ?? window.untilMs;
+  const stops = of("stop", from, cutoff);
+  const hush = stops.find((one) => isHush(signals, one));
+  const hushedBefore = of("stop", window.fromMs, from - 1).some((one) => isHush(signals, one));
+  const wordsAt = window.wordsAtMs ?? window.onsetMs;
+  const firstStart = of("speechStart", from, cutoff).find((one) => one.edgeAt >= wordsAt - ONSET_SLACK_MS);
+  const heardFrom = firstStart?.edgeAt ?? wordsAt;
+  const sentAll = of("sent", window.onsetMs, window.untilMs);
+  const sent = sentAll.filter((one) => one.at < cutoff).map((one) => one.text);
+  const later = sentAll.filter((one) => one.at >= cutoff).map((one) => one.text);
+  const lastSentBefore = signals.findLast((one) => one.kind === "sent" && one.at < window.onsetMs)?.at ?? window.fromMs;
+  const replySaid = of("say", lastSentBefore, firstSent?.at ?? window.untilMs).map((one) => one.text);
+  const speaking = of("say", lastSentBefore, window.onsetMs).slice(-2).map((one) => one.text);
+  const reply = of("say", cutoff, window.untilMs).map((one) => one.text);
+  const ownWords = (one: string) => script !== undefined && wordErrorRate(one, script) <= WER_LIMIT;
+  const ends = of("audioEnd", from, cutoff).filter((one) => !one.interrupted);
+  const starts = of("audioStart", from, cutoff).map((one) => one.at);
+  const gaps = ends.flatMap((end) => starts.filter((at) => at >= end.at).slice(0, 1).map((at) => at - end.at));
+  const levelsIn = (one: number, other: number) => of("level", one, other).map((level) => level.dbfs);
+  const during = levelsIn(window.onsetMs, soundEnd + 300);
+  const before = levelsIn(window.onsetMs - BEFORE_MS, window.onsetMs - 1);
+  const peak = during.length === 0 ? undefined : Math.max(...during);
+  const quietBefore = median(before);
+  const interimsBefore = hush === undefined ? [] : of("interim", from, hush.at).filter((one) => hasWords(one.text));
+  const finalsBefore = hush === undefined ? [] : of("final", from, hush.at).filter((one) => hasWords(one.text));
+  const cancelAt = Math.min(hush?.at ?? Infinity, of("abort", from, cutoff)[0]?.at ?? Infinity);
+  const sentAfterCancel = sentAll.find((one) => one.at > cancelAt)?.at ?? window.untilMs;
+  const finals = of("final", from, window.untilMs);
+  const firstError = of("ended", from, cutoff)[0];
   return {
     route: routeAt(signals, window.onsetMs),
     phaseAtOnset: phaseAt(signals, window.onsetMs),
@@ -196,19 +287,30 @@ export function observe(signals: readonly Signal[], os: readonly OsPlayback[] | 
     hushedBefore,
     latencyMs: hush === undefined ? undefined : hush.at - heardFrom,
     hushPath: hush === undefined ? undefined : interimsBefore.length > 0 ? "soFar" : finalsBefore.length > 0 ? "final" : "sound",
+    wordsAfterMs: window.wordsAtMs === undefined ? undefined : window.wordsAtMs - window.onsetMs,
     osPaused: os === undefined || hush === undefined ? undefined : os.some((one) => one.event === "paused" && Math.abs(one.phoneMs - hush.at) <= OS_SLACK_MS),
-    bargeIns: pick("bargeIn").length,
-    speechStarts: pick("speechStart").length,
-    interims: [...new Set(pick("interim").map((one) => one.text))],
-    finals: pick("final").map((one) => ({ text: one.text, afterSoundMs: one.at - soundEnd, fromSpeechEndMs: one.fromSpeechEndMs })),
+    alphaStops: stops.filter((one) => !ENDING.has(one.phase) && !isHush(signals, one)).length,
+    talkEnded: of("phase", window.onsetMs, soundEnd).some((one) => ENDING.has(one.phase)) || of("stop", window.onsetMs, soundEnd).some((one) => ENDING.has(one.phase)),
+    playbackCut: of("audioEnd", window.onsetMs, Math.min(soundEnd, cutoff)).some((end) => end.interrupted && !stops.some((one) => Math.abs(one.at - end.at) <= OS_SLACK_MS)),
+    soundMs: window.soundMs,
+    speakingMs: phaseMs(signals, "Speaking", window.onsetMs, soundEnd),
+    bargeIns: of("bargeIn", from, cutoff).length,
+    speechStarts: of("speechStart", from, cutoff).length,
+    levelRiseDb: peak === undefined || quietBefore === undefined ? undefined : peak - quietBefore,
+    interims: [...new Set(of("interim", from, cutoff).map((one) => one.text).filter(hasWords))],
+    noWordInterims: of("interim", from, cutoff).filter((one) => !hasWords(one.text)).length,
+    finals: finals.filter((one) => one.at < cutoff).map((one) => ({ text: one.text, afterSoundMs: one.at - soundEnd, fromSpeechEndMs: one.fromSpeechEndMs })),
     sent,
-    echoTurn: sent.some((one) => isEcho(one, alphaSaid)),
-    tagTurn: sent.some((one) => one.trim() !== "" && spokenWords(one).length === 0),
-    aborted: pick("abort").length > 0,
-    errors: pick("ended").map((one) => one.error),
+    afterReply: { finals: finals.filter((one) => one.at >= cutoff).map((one) => one.text), sent: later },
+    echoTurn: sent.some((one) => !ownWords(one) && isEcho(one, replySaid, speaking)) || later.some((one) => isEcho(one, reply, reply.slice(0, 2))),
+    tagTurn: sentAll.some((one) => one.text.trim() !== "" && spokenWords(one.text).length === 0),
+    aborted: of("abort", from, cutoff).length > 0,
+    saidAfterHush: Number.isFinite(cancelAt) ? signals.filter((one) => one.kind === "say" && one.at > cancelAt && one.at < sentAfterCancel).length : 0,
+    errors: of("ended", from, cutoff).map((one) => one.error),
+    errorAt: firstError === undefined ? undefined : firstError.at - window.onsetMs,
     phaseAfter: phaseAt(signals, window.untilMs),
-    playbackGapMaxMs: gaps.length === 0 ? 0 : Math.max(...gaps),
-    peakDbfs: levels.length === 0 ? undefined : Math.max(...levels),
+    playbackGapMaxMs: gaps.length === 0 ? undefined : Math.max(...gaps),
+    peakDbfs: peak,
   };
 }
 
@@ -227,45 +329,92 @@ export function phaseFor(placement: Placement): readonly string[] {
   }
 }
 
-/** How one trial fared: `invalid` when the stimulus missed its placement or Alpha was hushed before it. */
+/**
+ * How one trial fared: `invalid` when the stimulus missed its placement, Alpha was hushed before it, its capture failed
+ * or Alpha's reply ended under it, and `unheard` when a sound Alpha must not stop for never reached the phone's capture.
+ * `always` marks a failure no verdict kind excuses: Alpha's own words or a sound tag sent as a turn.
+ */
 export interface Verdict {
-  readonly outcome: "pass" | "fail" | "invalid";
+  readonly outcome: "pass" | "fail" | "invalid" | "unheard";
   readonly reasons: readonly string[];
+  readonly always: boolean;
+}
+
+/** What a trial is graded against: what it must show, where its stimulus was placed, and whether anything was played. */
+export interface Graded {
+  readonly expect: Expect;
+  readonly placement: Placement;
+  readonly quiet: boolean;
 }
 
 const WER_LIMIT = 0.25;
+const COVERED = 0.9;
+const HEARD_RISE_DB = 10;
 
-/** Grades `seen` against `expect` for a stimulus placed at `placement`; echo and noise-tag turns always fail. */
-export function grade(seen: Observation, expect: Expect, placement: Placement): Verdict {
+/** Grades `seen` against what `trial` must show; echo and noise-tag turns always fail. */
+export function grade(seen: Observation, trial: Graded): Verdict {
+  const { expect, placement } = trial;
   const wanted = phaseFor(placement);
-  if (seen.hushedBefore) return { outcome: "invalid", reasons: ["Alpha was hushed before the stimulus reached the phone"] };
-  if (!wanted.includes(seen.phaseAtOnset)) return { outcome: "invalid", reasons: [`the stimulus reached the phone in ${seen.phaseAtOnset || "no phase"}, not ${wanted.join(" or ")}`] };
+  const invalid = (why: string): Verdict => ({ outcome: "invalid", reasons: [why], always: false });
+  if (seen.hushedBefore) return invalid("Alpha was hushed before the stimulus reached the phone");
+  if (!wanted.includes(seen.phaseAtOnset)) return invalid(`the stimulus reached the phone in ${seen.phaseAtOnset || "no phase"}, not ${wanted.join(" or ")}`);
   const sent = seen.sent.join(" ");
+  const cancelled = seen.hushAt !== undefined || (placement === "Thinking" && seen.aborted);
+  const always = [
+    ...(seen.echoTurn ? [`Alpha's own words became a turn: ${JSON.stringify([...seen.sent, ...seen.afterReply.sent].join(" "))}`] : []),
+    ...(seen.tagTurn ? [`a sound tag became a turn: ${JSON.stringify([...seen.sent, ...seen.afterReply.sent].join(" "))}`] : []),
+  ];
+  const overAlpha = wanted.includes("Speaking") && expect.hush === "never";
   const reasons = [
-    ...(expect.hush === "must" && seen.hushAt === undefined ? ["Alpha was not hushed"] : []),
+    ...(expect.hush === "must" && !cancelled ? [placement === "Thinking" ? "the reply Alpha was thinking of was neither hushed nor aborted" : "Alpha was not hushed"] : []),
+    ...(expect.hush === "must" && seen.hushAt !== undefined && seen.hushPath === "sound" ? [`Alpha was hushed ${String(seen.hushAt)} ms after the stimulus with no word heard yet, on sound alone`] : []),
     ...(expect.hush === "never" && seen.hushAt !== undefined ? [`Alpha was hushed ${String(seen.hushAt)} ms after the stimulus (${seen.hushPath ?? ""})`] : []),
+    ...(expect.hush !== "report" && seen.hushAt !== undefined && seen.wordsAfterMs !== undefined && seen.hushAt < seen.wordsAfterMs
+      ? [`Alpha was hushed ${String(seen.wordsAfterMs - seen.hushAt)} ms before the words, by the sound before them`] : []),
+    ...(expect.hush === "must" && cancelled && seen.saidAfterHush > 0 ? [`Alpha handed ${String(seen.saidAfterHush)} more sentence(s) of the stopped reply to speech`] : []),
+    ...(overAlpha && seen.talkEnded ? ["Talk ended while the stimulus sounded"] : []),
+    ...(overAlpha && seen.playbackCut ? ["Alpha's playback stopped while the stimulus sounded, with no hush"] : []),
+    ...(expect.noCaptureError === true && seen.errors.length > 0 ? [`the capture ended with ${seen.errors.join(", ")}`] : []),
     ...(expect.turn === "none" && seen.sent.length > 0 ? [`a turn was sent: ${JSON.stringify(sent)}`] : []),
     ...(expect.turn === "text" && seen.sent.length === 0 ? ["no turn was sent"] : []),
     ...(expect.turn === "text" && seen.sent.length > 0 && wordErrorRate(sent, expect.turnText ?? "") > WER_LIMIT
       ? [`the turn ${JSON.stringify(sent)} is not ${JSON.stringify(expect.turnText ?? "")} (WER ${wordErrorRate(sent, expect.turnText ?? "").toFixed(2)})`] : []),
-    ...(seen.echoTurn ? [`Alpha's own words became a turn: ${JSON.stringify(sent)}`] : []),
-    ...(seen.tagTurn ? [`a sound tag became a turn: ${JSON.stringify(sent)}`] : []),
+    ...always,
   ];
-  return { outcome: reasons.length === 0 ? "pass" : "fail", reasons };
+  const failedFirst = seen.errorAt !== undefined && (seen.hushAt === undefined || seen.errorAt <= seen.hushAt);
+  const failedCapture = failedFirst && expect.noCaptureError !== true ? `the capture failed under the stimulus (${seen.errors.join(", ")})` : undefined;
+  if (reasons.length > 0) return always.length === 0 && failedCapture !== undefined ? { outcome: "invalid", reasons: [failedCapture, ...reasons], always: false } : { outcome: "fail", reasons, always: always.length > 0 };
+  if (overAlpha && failedCapture !== undefined) return invalid(failedCapture);
+  if (overAlpha && seen.speakingMs < COVERED * seen.soundMs) return invalid(`Alpha spoke only ${String(seen.speakingMs)} ms while the stimulus sounded`);
+  if (overAlpha && !trial.quiet && seen.speechStarts === 0 && (seen.levelRiseDb ?? 0) < HEARD_RISE_DB) {
+    return { outcome: "unheard", reasons: [`the phone's capture never heard the stimulus: no speech start, level ${seen.levelRiseDb === undefined ? "unreported" : `${String(seen.levelRiseDb)} dB over the 3 s before`}`], always: false };
+  }
+  return { outcome: "pass", reasons: [], always: false };
 }
 
-/** The rule a group of trials of one stimulus is held to: a must-hush passes on four of five, everything else on all. */
+/** How many of `total` trials a group needs graded, or passed for a must-hush: four of five. */
+const needed = (total: number) => Math.ceil(total * 0.8);
+
+/** The rule a group of trials of one stimulus is held to: a must-hush passes on four of five, everything else on four of five graded and none failed. */
 export function groupPasses(expect: Expect, verdicts: readonly Verdict[]): boolean {
-  const valid = verdicts.filter((one) => one.outcome !== "invalid");
-  const failed = valid.filter((one) => one.outcome === "fail").length;
-  return valid.length > 0 && failed <= (expect.hush === "must" ? Math.floor(valid.length / 5) : 0);
+  const passed = verdicts.filter((one) => one.outcome === "pass").length;
+  const failed = verdicts.filter((one) => one.outcome === "fail").length;
+  return verdicts.length > 0 && (expect.hush === "must" ? passed >= needed(verdicts.length) : failed === 0 && passed >= needed(verdicts.length));
 }
 
-/** How a group counts in the report. */
-export function groupOutcome(kind: VerdictKind, expect: Expect, verdicts: readonly Verdict[]): "pass" | "fail" | "measured" | "invalid" {
-  if (verdicts.every((one) => one.outcome === "invalid")) return "invalid";
-  if (kind !== "hard") return "measured";
-  return groupPasses(expect, verdicts) ? "pass" : "fail";
+/**
+ * How a group counts in the report: an echo or sound-tag turn fails any group; a hard group passes on its rule, fails
+ * when its failures alone break it, and is otherwise `unheard` or `invalid`, which also fail the run.
+ */
+export function groupOutcome(kind: VerdictKind, expect: Expect, verdicts: readonly Verdict[]): "pass" | "fail" | "measured" | "invalid" | "unheard" {
+  if (verdicts.some((one) => one.always)) return "fail";
+  const graded = verdicts.filter((one) => one.outcome === "pass" || one.outcome === "fail");
+  const unheard = verdicts.filter((one) => one.outcome === "unheard").length;
+  if (kind !== "hard") return graded.length > 0 ? "measured" : unheard > 0 ? "unheard" : "invalid";
+  if (groupPasses(expect, verdicts)) return "pass";
+  const failed = verdicts.filter((one) => one.outcome === "fail").length;
+  if (expect.hush === "must" ? verdicts.length - failed < needed(verdicts.length) : failed > 0) return "fail";
+  return unheard > 0 ? "unheard" : "invalid";
 }
 
 /** The `p`th percentile of `values`, nearest rank; undefined when there are none. */
@@ -277,7 +426,8 @@ export function percentile(values: readonly number[], p: number): number | undef
 /** What a stretch of Alpha speaking with nothing played showed, per minute of Speaking. */
 export interface QuietRates {
   readonly speakingMs: number;
-  readonly perMinute: { readonly speechStarts: number; readonly interims: number; readonly finals: number; readonly bargeIns: number; readonly hushes: number; readonly sent: number };
+  /** Rates per minute of Speaking; `interims` counts those with words, `noWordInterims` the empty or tag-only ones. */
+  readonly perMinute: { readonly speechStarts: number; readonly interims: number; readonly noWordInterims: number; readonly finals: number; readonly bargeIns: number; readonly hushes: number; readonly sent: number };
   readonly interims: readonly string[];
   readonly finals: readonly string[];
   readonly sent: readonly string[];
@@ -286,24 +436,40 @@ export interface QuietRates {
 /** The residual echo rates of `signals` between `fromMs` and `untilMs`, counted per minute Alpha was Speaking. */
 export function quietRates(signals: readonly Signal[], fromMs: number, untilMs: number): QuietRates {
   const inside = signals.filter((one) => one.at >= fromMs && one.at <= untilMs);
-  let speakingMs = 0;
-  let since = phaseAt(signals, fromMs) === "Speaking" ? fromMs : undefined;
-  for (const one of inside) {
-    if (one.kind !== "phase") continue;
-    if (since !== undefined && one.phase !== "Speaking") {
-      speakingMs += one.at - since;
-      since = undefined;
-    } else if (since === undefined && one.phase === "Speaking") since = one.at;
-  }
-  if (since !== undefined) speakingMs += untilMs - since;
+  const speakingMs = phaseMs(signals, "Speaking", fromMs, untilMs);
   const minutes = Math.max(speakingMs, 1) / 60_000;
-  const rate = (kind: Signal["kind"]) => Math.round((inside.filter((one) => one.kind === kind).length / minutes) * 100) / 100;
+  const per = (found: number) => Math.round((found / minutes) * 100) / 100;
+  const rate = (kind: Signal["kind"]) => per(inside.filter((one) => one.kind === kind).length);
   const texts = (kind: "interim" | "final" | "sent") => inside.flatMap((one) => (one.kind === kind ? [one.text] : []));
+  const interims = texts("interim");
   return {
     speakingMs,
-    perMinute: { speechStarts: rate("speechStart"), interims: rate("interim"), finals: rate("final"), bargeIns: rate("bargeIn"), hushes: rate("hush"), sent: rate("sent") },
-    interims: [...new Set(texts("interim"))],
+    perMinute: { speechStarts: rate("speechStart"), interims: per(interims.filter(hasWords).length), noWordInterims: per(interims.filter((one) => !hasWords(one)).length), finals: rate("final"), bargeIns: rate("bargeIn"), hushes: per(inside.filter((one) => one.kind === "stop" && isHush(signals, one)).length), sent: rate("sent") },
+    interims: [...new Set(interims.filter(hasWords))],
     finals: texts("final"),
     sent: texts("sent"),
   };
+}
+
+/** Whether Talk went Stopping or Off between `fromMs` and `untilMs`, so what came after was another session. */
+export function talkEndedBetween(signals: readonly Signal[], fromMs: number, untilMs: number): boolean {
+  return signals.some((one) => one.kind === "phase" && one.at > fromMs && one.at < untilMs && ENDING.has(one.phase));
+}
+
+/**
+ * Grades two stimuli played in one Talk session as one trial: each must pass on its own, and no final or turn of the
+ * first words may come after the second stimulus reached the phone. Talk ending between them leaves it ungraded.
+ */
+export function gradePair(first: Verdict, second: Verdict, secondSeen: Observation, scripts: { readonly first: string; readonly second: string }, sameSession: boolean): Verdict {
+  if (!sameSession && !first.always && !second.always) return { outcome: "invalid", reasons: ["Talk ended between the two words, so the second was heard in another session"], always: false };
+  const late = [...secondSeen.finals.map((one) => one.text), ...secondSeen.sent, ...secondSeen.afterReply.finals, ...secondSeen.afterReply.sent]
+    .filter((one) => wordErrorRate(one, scripts.first) <= WER_LIMIT && wordErrorRate(one, scripts.second) > WER_LIMIT);
+  const reasons = [
+    ...first.reasons.map((one) => `first words: ${one}`),
+    ...second.reasons.map((one) => `second words: ${one}`),
+    ...late.map((one) => `a late final of the first words came after the second: ${JSON.stringify(one)}`),
+  ];
+  const outcomes = [first.outcome, second.outcome];
+  const outcome = late.length > 0 || outcomes.includes("fail") ? "fail" : outcomes.includes("invalid") ? "invalid" : outcomes.includes("unheard") ? "unheard" : "pass";
+  return { outcome, reasons, always: first.always || second.always };
 }

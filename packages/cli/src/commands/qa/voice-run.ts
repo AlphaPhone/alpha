@@ -4,11 +4,11 @@ import { scheduler } from "node:timers/promises";
 import { type Adb, ALPHA_PACKAGE, versionCode } from "./device-adb.ts";
 import type { Page } from "./device-page.ts";
 import { endTalk, startTalk, type Talker } from "./device-talk.ts";
-import type { Expect, Placement, PromptKind, VerdictKind, VoiceCase, VoiceTrial } from "./voice-cases.ts";
+import type { Expect, Placement, PromptKind, ThenStimulus, VerdictKind, VoiceCase, VoiceTrial } from "./voice-cases.ts";
 import { PROMPTS } from "./voice-cases.ts";
 import { type PhoneZone, readPlayback } from "./voice-dumpsys.ts";
 import { type HeardOnHost, heardOnHost, type HostAudio } from "./voice-host-audio.ts";
-import { grade, type Observation, observe, phaseFor, type Signal, signalsOf, type TrialWindow, type Verdict } from "./voice-oracles.ts";
+import { grade, gradePair, type Observation, observe, phaseFor, type Signal, signalsOf, talkEndedBetween, type TrialWindow, type Verdict } from "./voice-oracles.ts";
 import type { VoiceRecord, VoiceRecorder } from "./voice-recorder.ts";
 import { makeStimulus, type Stimulus, type StimulusPlaces } from "./voice-stimuli.ts";
 
@@ -26,6 +26,8 @@ export interface VoiceSession {
   readonly log: (line: string) => void;
   readonly pid: string;
   readonly alphaVersion: string;
+  /** Aborted when the owner interrupts the run, so every wait of it ends and the run's cleanup can end Talk. */
+  readonly signal: AbortSignal;
 }
 
 /** The run stopped because the phone, its app or its page is no longer the one the run began with. */
@@ -45,6 +47,8 @@ export interface TrialResult {
   readonly heard: HeardOnHost | undefined;
   readonly observation: Observation | undefined;
   readonly verdict: Verdict;
+  /** The second stimulus of a paired trial, played in the same session; `verdict` above grades both. */
+  readonly then?: { readonly stimulus: string; readonly script?: string; readonly window: TrialWindow; readonly heard: HeardOnHost | undefined; readonly observation: Observation; readonly verdict: Verdict };
 }
 
 /** A seeded generator of numbers in 0..1 (mulberry32), so a run's jitter can be replayed. */
@@ -64,6 +68,7 @@ const REPLY_WAIT_MS = 45_000;
 const DEFAULT_DELAY_MS = 60;
 const ESCAPE_TALK_MS = 20_000;
 
+const pause = (session: VoiceSession, ms: number) => scheduler.wait(ms, { signal: session.signal });
 const talker = (session: VoiceSession): Talker => ({ adb: session.adb, look: () => session.page.look("", []) });
 const signals = (session: VoiceSession): readonly Signal[] => signalsOf(session.recorder.records());
 
@@ -90,31 +95,38 @@ export async function checkPhone(session: VoiceSession): Promise<void> {
 export async function restartTalk(session: VoiceSession): Promise<void> {
   let why = "";
   for (let attempt = 0; attempt < 3; attempt += 1) {
+    session.signal.throwIfAborted();
     if (phaseNow(session.recorder) !== "Off") await endTalk(talker(session));
+    session.signal.throwIfAborted();
     const state = await startTalk(talker(session)).catch((error: unknown) => (error instanceof Error ? error.message : String(error)));
     if (typeof state !== "string" && state.voice === "Listening") {
-      await scheduler.wait(1200);
+      await pause(session, 1200);
       return;
     }
     why = typeof state === "string" ? state : `Talk shows ${state.voice || "nothing"}`;
     session.log(`[voice] Talk did not start listening: ${why}`);
-    await scheduler.wait(4000);
+    await pause(session, 4000);
   }
   throw new VoiceRunStopped(`Talk did not start listening three times: ${why}`);
 }
 
-/** Plays `stimulus` from this machine's speakers while recording its microphone; the phone time its sound and words began. */
+/** Plays `stimulus` from this machine's speakers while recording its microphone, a recording kept only with --keep-audio; the phone time its sound and words began. */
 async function play(session: VoiceSession, stimulus: Stimulus, label: string): Promise<{ readonly onsetMs: number; readonly wordsAtMs: number | undefined; readonly heard: HeardOnHost | undefined }> {
   fs.mkdirSync(path.join(session.outDir, "audio"), { recursive: true });
   const recording = session.host.record(path.join(session.outDir, "audio", `${label}.wav`));
-  await scheduler.wait(150);
-  const played = await session.host.play(stimulus.file);
-  await scheduler.wait(300);
-  await recording.stop();
-  const heard = heardOnHost(stimulus.file, recording, played);
-  if (!session.keepAudio) fs.rmSync(recording.file, { force: true });
-  const startedOnPhone = played.startedAtMs + session.recorder.offsetMs + (heard?.delayMs ?? DEFAULT_DELAY_MS);
-  return { onsetMs: startedOnPhone + stimulus.soundAtMs, wordsAtMs: stimulus.wordsAtMs === undefined ? undefined : startedOnPhone + stimulus.wordsAtMs, heard };
+  try {
+    const played = await (async () => {
+      await pause(session, 150);
+      const playing = await session.host.play(stimulus.file, session.signal);
+      await pause(session, 300);
+      return playing;
+    })().finally(() => recording.stop());
+    const heard = heardOnHost(stimulus.file, recording, played);
+    const startedOnPhone = played.startedAtMs + session.recorder.offsetMs + (heard?.delayMs ?? DEFAULT_DELAY_MS);
+    return { onsetMs: startedOnPhone + stimulus.soundAtMs, wordsAtMs: stimulus.wordsAtMs === undefined ? undefined : startedOnPhone + stimulus.wordsAtMs, heard };
+  } finally {
+    if (!session.keepAudio) fs.rmSync(recording.file, { force: true });
+  }
 }
 
 /** Says a prompt from this machine while Talk listens; the phone time the turn was sent, retried once after restarting Talk. */
@@ -147,7 +159,7 @@ async function speakingSentence(session: VoiceSession, kind: PromptKind): Promis
 
 /** Waits from the start of a sentence to `delayMs` into it; false when the sentence ended first. */
 async function intoSentence(session: VoiceSession, startedAt: number, delayMs: number): Promise<boolean> {
-  const ended = await session.recorder.next((one) => isSignal("audioEnd")(one) || isSignal("hush")(one) || isPhase(["Listening", "Off", "Stopping"])(one), startedAt, delayMs);
+  const ended = await session.recorder.next((one) => isSignal("audioEnd")(one) || isSignal("stop")(one) || isPhase(["Listening", "Off", "Stopping"])(one), startedAt, delayMs);
   return ended === undefined;
 }
 
@@ -160,12 +172,12 @@ async function anchor(session: VoiceSession, placement: Placement, kind: PromptK
   switch (placement) {
     case "Listening": {
       if (phaseNow(session.recorder) !== "Listening") await restartTalk(session);
-      await scheduler.wait(1000);
+      await pause(session, 1000);
       return session.recorder.phoneNow();
     }
     case "Thinking": {
       await prompt(session, kind);
-      await scheduler.wait(jitter);
+      await pause(session, jitter);
       return session.recorder.phoneNow();
     }
     case "FirstAudio":
@@ -174,7 +186,7 @@ async function anchor(session: VoiceSession, placement: Placement, kind: PromptK
       const from = await prompt(session, kind);
       const started = await session.recorder.next(isSentenceStart, from, REPLY_WAIT_MS);
       if (started === undefined) return undefined;
-      await scheduler.wait(placement === "Cue" ? 80 : jitter);
+      await pause(session, placement === "Cue" ? 80 : jitter);
       return session.recorder.phoneNow();
     }
     case "MidSentence":
@@ -196,7 +208,7 @@ async function anchor(session: VoiceSession, placement: Placement, kind: PromptK
       if (spoke === undefined) return undefined;
       const done = await session.recorder.next(isPhase(["Listening"]), spoke.phoneMs, 90_000);
       if (done === undefined) return undefined;
-      await scheduler.wait(jitter);
+      await pause(session, jitter);
       return session.recorder.phoneNow();
     }
   }
@@ -218,6 +230,21 @@ async function trialStimulus(session: VoiceSession, trial: VoiceTrial): Promise<
 
 const needsFreshReply = (trial: VoiceTrial) => trial.expect.turn === "text" || ("kind" in trial.stimulus && (trial.stimulus.kind === "Words" || trial.stimulus.kind === "Mixed")) || "said" in trial.stimulus;
 
+/** How long a trial watches after its stimulus: long enough for a turn's final and send. */
+const settleMs = (expect: Expect, placement: Placement) => (expect.turn === "text" || placement === "Listening" ? SETTLE_TURN_MS : SETTLE_QUIET_MS);
+
+/** Plays the second stimulus of a paired trial mid-sentence in the reply to the first's turn, in the same Talk session; undefined when that turn or reply never came. */
+async function playThen(session: VoiceSession, qa: VoiceCase, then: ThenStimulus, firstOnsetMs: number, label: string) {
+  const sent = await session.recorder.next(isSignal("sent"), firstOnsetMs, SETTLE_TURN_MS + REPLY_WAIT_MS);
+  if (sent === undefined) return undefined;
+  const anchoredAt = await anchor(session, "MidSentence", qa.prompt, false, qa.jitterMs);
+  if (anchoredAt === undefined) return undefined;
+  const stimulus = await makeStimulus(then.stimulus, session.places);
+  const placed = await play(session, stimulus, `${label}-then`);
+  await pause(session, settleMs(then.expect, qa.placement));
+  return { anchoredAt, stimulus, placed, untilMs: session.recorder.phoneNow() };
+}
+
 /** Runs one trial of `qa` and grades it. */
 export async function runTrial(session: VoiceSession, qa: VoiceCase, trial: VoiceTrial, rep: number, at: number): Promise<TrialResult> {
   await checkPhone(session);
@@ -226,20 +253,32 @@ export async function runTrial(session: VoiceSession, qa: VoiceCase, trial: Voic
   const fromMs = session.recorder.phoneNow();
   const fresh = needsFreshReply(trial) || at === 0;
   const anchored = await anchor(session, qa.placement, qa.prompt, fresh, qa.jitterMs);
-  if (anchored === undefined) return { ...base, window: undefined, heard: undefined, observation: undefined, verdict: { outcome: "invalid", reasons: [`the ${qa.placement} anchor was never reached`] } };
+  if (anchored === undefined) return { ...base, window: undefined, heard: undefined, observation: undefined, verdict: { outcome: "invalid", reasons: [`the ${qa.placement} anchor was never reached`], always: false } };
   const stimulus = await trialStimulus(session, trial);
   const script = stimulus?.script ?? ("script" in trial.stimulus ? trial.stimulus.script : undefined);
   const placed = stimulus === undefined ? { onsetMs: anchored, wordsAtMs: undefined, heard: undefined } : await play(session, stimulus, label);
   const soundMs = stimulus?.soundMs ?? qa.quietMs ?? 0;
-  if (stimulus === undefined) await scheduler.wait(soundMs);
-  await scheduler.wait(trial.expect.turn === "text" || qa.placement === "Listening" ? SETTLE_TURN_MS : SETTLE_QUIET_MS);
-  const window: TrialWindow = { fromMs, onsetMs: placed.onsetMs, wordsAtMs: placed.wordsAtMs, soundMs, untilMs: session.recorder.phoneNow() };
+  if (stimulus === undefined) await pause(session, soundMs);
+  const then = trial.then === undefined ? undefined : await playThen(session, qa, trial.then, placed.onsetMs, label);
+  if (trial.then === undefined) await pause(session, settleMs(trial.expect, qa.placement));
+  const window: TrialWindow = { fromMs, onsetMs: placed.onsetMs, wordsAtMs: placed.wordsAtMs, soundMs, untilMs: then?.anchoredAt ?? session.recorder.phoneNow() };
   const os = await readPlayback(session.adb, session.zone).catch(() => undefined);
-  const observation = observe(signals(session), os, window);
-  const verdict = grade(observation, trial.expect, qa.placement);
+  const seen = signals(session);
+  const observation = observe(seen, os, window, script);
+  const graded = (expect: Expect) => ({ expect, placement: qa.placement, quiet: stimulus === undefined });
+  const firstVerdict = grade(observation, graded(trial.expect));
+  const second = trial.then === undefined || then === undefined ? undefined : (() => {
+    const thenWindow: TrialWindow = { fromMs: then.anchoredAt, onsetMs: then.placed.onsetMs, wordsAtMs: then.placed.wordsAtMs, soundMs: then.stimulus.soundMs, untilMs: then.untilMs };
+    const thenSeen = observe(seen, os, thenWindow, then.stimulus.script);
+    return { stimulus: then.stimulus.id, ...(then.stimulus.script === undefined ? {} : { script: then.stimulus.script }), window: thenWindow, heard: then.placed.heard, observation: thenSeen, verdict: grade(thenSeen, { ...graded(trial.then.expect), placement: "MidSentence" }) };
+  })();
+  const verdict = trial.then === undefined ? firstVerdict
+    : second === undefined ? { outcome: "fail" as const, reasons: [...firstVerdict.reasons.map((one) => `first words: ${one}`), "the first words' turn or the reply to it never came, so the second words were not played"], always: firstVerdict.always }
+    : gradePair(firstVerdict, second.verdict, second.observation, { first: script ?? "", second: second.script ?? "" }, !talkEndedBetween(seen, placed.onsetMs, second.window.onsetMs));
   session.log(`[voice] ${qa.id} rep ${String(rep)} ${trial.stimulus.id}: ${verdict.outcome}${verdict.reasons.length > 0 ? ` (${verdict.reasons.join("; ")})` : ""}; hush ${observation.hushAt === undefined ? "none" : `${String(observation.hushAt)} ms`}, heard ${JSON.stringify(observation.finals.map((one) => one.text))}, sent ${JSON.stringify(observation.sent)}`);
-  if (!phaseFor(qa.placement).includes("Speaking") || observation.sent.length > 0) {
-    if (phaseNow(session.recorder) !== "Listening" || observation.sent.length > 0) await restartTalk(session);
+  const anySent = observation.sent.length > 0 || (second?.observation.sent.length ?? 0) > 0;
+  if (!phaseFor(qa.placement).includes("Speaking") || anySent) {
+    if (phaseNow(session.recorder) !== "Listening" || anySent) await restartTalk(session);
   }
-  return { ...base, ...(script === undefined ? {} : { script }), window, heard: placed.heard, observation, verdict };
+  return { ...base, ...(script === undefined ? {} : { script }), window, heard: placed.heard, observation, verdict, ...(second === undefined ? {} : { then: second }) };
 }

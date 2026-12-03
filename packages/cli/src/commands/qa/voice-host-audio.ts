@@ -33,7 +33,8 @@ export interface Recording {
 /** The host audio the lever took: it plays and records, and puts the owner's settings back. */
 export interface HostAudio {
   readonly saved: HostAudioState;
-  readonly play: (file: string) => Promise<Played>;
+  /** Plays `file` to its end, or until `signal` aborts, which stops the player. */
+  readonly play: (file: string, signal?: AbortSignal) => Promise<Played>;
   readonly record: (file: string) => Recording;
   /** Puts back the owner's microphone mute and speaker volume, synchronously so that a signal handler can call it; what it found after. */
   readonly restore: () => HostAudioState;
@@ -58,9 +59,9 @@ export function takeHostAudio(volumePercent = 100): HostAudio {
   const recorders = new Set<ChildProcess>();
   return {
     saved,
-    play: async (file) => {
+    play: async (file, signal) => {
       const startedAtMs = Date.now();
-      await run("pw-play", ["--target", HOST_SINK, "--latency", "20ms", file]);
+      await run("pw-play", ["--target", HOST_SINK, "--latency", "20ms", file], { signal });
       return { startedAtMs, endedAtMs: Date.now() };
     },
     record: (file) => {

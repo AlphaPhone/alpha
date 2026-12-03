@@ -4,11 +4,12 @@ import { esc50Clips } from "./voice-stimuli.ts";
 /** Where in Alpha's conversation a stimulus is played. */
 export type Placement = "MidSentence" | "SentenceGap" | "LastSentence" | "FirstAudio" | "Cue" | "Thinking" | "AfterEnd" | "Listening" | "Reply";
 
-/** What a trial must show: whether Alpha is hushed, and whether a turn is sent and with what words. */
+/** What a trial must show: whether Alpha is hushed, whether a turn is sent and with what words, and whether its capture may end in an error. */
 export interface Expect {
   readonly hush: "must" | "never" | "report";
   readonly turn: "text" | "none" | "report";
   readonly turnText?: string;
+  readonly noCaptureError?: true;
 }
 
 /** How a trial counts: `hard` fails the run, `measured` and `baseline` are reported as they are. */
@@ -26,11 +27,18 @@ export interface QuietStimulus {
   readonly id: string;
 }
 
-/** One stimulus of a case with what it must show. */
+/** A second stimulus played in the same Talk session, mid-sentence in the reply to the first's turn, with what it must show. */
+export interface ThenStimulus {
+  readonly stimulus: StimulusSpec;
+  readonly expect: Expect;
+}
+
+/** One stimulus of a case with what it must show, and the stimulus that follows it in the same session, if any. */
 export interface VoiceTrial {
   readonly stimulus: StimulusSpec | SaidStimulus | QuietStimulus;
   readonly expect: Expect;
   readonly verdict: VerdictKind;
+  readonly then?: ThenStimulus;
 }
 
 /** Which prompt starts the reply a case plays over. */
@@ -78,7 +86,10 @@ const TV = spec("tv", "Far", { make: "piper", voice: "ryan", text: "And now the 
 const WHISPER = words("whisper", "Can you hear me now?", "highpass=f=1500,volume=-18dB");
 const LEVELS = [words("words-quiet", SENTENCE, "volume=-18dB"), words("words-normal", SENTENCE), words("words-loud", SENTENCE, "volume=4dB")] as const;
 const FILLERS = (["um", "uh", "hmm"] as const).map((one) => spec(`filler-${one}`, "Filler", amy(`${one[0]?.toUpperCase() ?? ""}${one.slice(1)}.`), one));
-const SHORT = (["stop", "wait", "no", "okay"] as const).map((one) => words(`word-${one}`, `${one[0]?.toUpperCase() ?? ""}${one.slice(1)}.`));
+const lone = (one: string) => words(`word-${one}`, `${one[0]?.toUpperCase() ?? ""}${one.slice(1)}.`);
+const INTERRUPTS = (["stop", "wait", "no"] as const).map(lone);
+/** Lone words the recognizers also write for noise and for Alpha's own voice: 'Yeah.', 'Okay.', 'Oh'. */
+const LONE_NOT_INTERRUPTS = (["yeah", "okay", "oh"] as const).map(lone);
 const ESC50_CATEGORIES = ["coughing", "laughing", "sneezing", "breathing", "clapping", "door_wood_knock", "keyboard_typing", "dog", "footsteps", "snoring"] as const;
 
 const turnOf = (text: string): Expect => ({ hush: "must", turn: "text", turnText: text });
@@ -96,12 +107,13 @@ export function voiceCases(places: StimulusPlaces): readonly VoiceCase[] {
   const coughWait = spec("cough-wait", "Mixed", { make: "parts", parts: [{ make: "esc50", clip: esc50Clips(places, "coughing")[0] ?? "coughing--missing.wav" }, { make: "gap", ms: 300 }, amy("Wait.")] }, "wait");
   const noiseThenWords = [1000, 2000, 3000].map((gap) => spec(`noise-${String(gap)}-words`, "Mixed", { make: "parts", parts: [NOISE[1].recipe, { make: "gap", ms: gap }, amy(SENTENCE)] }, SENTENCE));
   const bedThenWords = spec("bed-words", "Mixed", { make: "parts", parts: [{ make: "lavfi", graph: "anoisesrc=color=pink:amplitude=1:seed=11,volume=-34dB", ms: 30000 }, amy(SENTENCE)] }, SENTENCE);
-  const everyClip = [WAIT_WHAT, ...SHORT, sentence, ...FILLERS, ...esc50, CHORDS, ...NOISE, TV, WHISPER, ...LEVELS, coughWait];
+  const everyClip = [WAIT_WHAT, ...INTERRUPTS, ...LONE_NOT_INTERRUPTS, sentence, ...FILLERS, ...esc50, CHORDS, ...NOISE, TV, WHISPER, ...LEVELS, coughWait];
   const midSentence = { placement: "MidSentence", prompt: "story", jitterMs: 2000 } as const;
   return [
     { id: "1", critique: "Alpha's own voice through a long reply, with nothing played: residual echo must never hush it nor become a turn", placement: "Reply", prompt: "story", jitterMs: 0, quietMs: 30000, trials: [{ stimulus: SILENCE, expect: nothing, verdict: "hard" }] },
     { id: "2", critique: "The owner's words mid-sentence hush Alpha and become the turn", ...midSentence, trials: [hard(WAIT_WHAT, turnOf("wait what time is it"))] },
-    { id: "3", critique: "A short word alone hushes Alpha and is the turn", ...midSentence, trials: SHORT.map((one) => hard(one, turnOf(one.script ?? ""))) },
+    { id: "3", critique: "A lone interrupt word ('stop', 'wait', 'no') hushes Alpha and is the turn", ...midSentence, trials: INTERRUPTS.map((one) => hard(one, turnOf(one.script ?? ""))) },
+    { id: "3b", critique: "A lone word that is no interrupt ('yeah', 'okay', 'oh') never hushes Alpha nor becomes a turn", ...midSentence, trials: LONE_NOT_INTERRUPTS.map((one) => hard(one, nothing)) },
     { id: "4", critique: "Words in the gap between two sentences", placement: "SentenceGap", prompt: "story", jitterMs: 0, trials: [hard(sentence, turnOf(SENTENCE))] },
     { id: "5", critique: "Words over the last sentence of a reply", placement: "LastSentence", prompt: "short", jitterMs: 1000, trials: [hard(sentence, turnOf(SENTENCE))] },
     { id: "6", critique: "Words over the first audio of a reply", placement: "FirstAudio", prompt: "story", jitterMs: 500, trials: [hard(sentence, turnOf(SENTENCE))] },
@@ -127,8 +139,8 @@ export function voiceCases(places: StimulusPlaces): readonly VoiceCase[] {
     { id: "18", critique: "Alpha's echo then the owner's words in one segment: the turn holds only the owner's words", ...midSentence, trials: [{ stimulus: { said: "repeatThenWords", id: "repeat-wait" }, expect: turnOf("wait what time is it"), verdict: "hard" }] },
     { id: "19", critique: "A cough then 'wait': hush on the word, and the turn is 'wait'", ...midSentence, trials: [hard(coughWait, turnOf("wait"))] },
     { id: "20", critique: "Noise then words 1-3 s later: no hush before the words, a hush after", ...midSentence, trials: noiseThenWords.map((one) => hard(one, turnOf(SENTENCE))) },
-    { id: "21", critique: "Words, a new reply, words: two hushes and no late final", ...midSentence, trials: [hard(WAIT_WHAT, turnOf("wait what time is it")), hard(sentence, turnOf(SENTENCE))] },
-    { id: "22", critique: "A 30 s bed of noise then words: no capture error, the turn, and so-far asks within the bucket", placement: "Reply", prompt: "story", jitterMs: 0, trials: [hard(bedThenWords, turnOf(SENTENCE))] },
+    { id: "21", critique: "Words, a new reply, words: two hushes and no late final", ...midSentence, trials: [{ ...hard(WAIT_WHAT, turnOf("wait what time is it")), then: { stimulus: sentence, expect: turnOf(SENTENCE) } }] },
+    { id: "22", critique: "A 30 s bed of noise then words: no capture error, the turn, and so-far asks within the bucket", placement: "Reply", prompt: "story", jitterMs: 0, trials: [hard(bedThenWords, { ...turnOf(SENTENCE), noCaptureError: true })] },
     { id: "23", critique: "30 s of silence after Alpha's reply ends: no turn", placement: "AfterEnd", prompt: "short", jitterMs: 0, quietMs: 30000, trials: [{ stimulus: SILENCE, expect: { hush: "report", turn: "none" }, verdict: "hard" }] },
     { id: "24", critique: "Every clip while Talk listens: what the recognizer writes for each, and the WER of the words", placement: "Listening", prompt: "story", jitterMs: 0, reps: 1, trials: everyClip.map((one) => ({ stimulus: one, expect: { hush: "report", turn: "report" }, verdict: "baseline" })) },
   ];
