@@ -370,6 +370,26 @@ pure val waitingValues = Set(0, 1, 2)
 pure def lawATileStillWaitedOnIsReadOn(waiting: int): bool = waiting >= 1 implies not(tileReadStops(waiting))
 ```
 
+### A tile Cloud cannot answer yet is asked again once, when the short wait it names ends
+
+Cloud answers a tile "unavailable" while it prepares the account's tiles
+after a quiet spell, naming when to ask again, about a second on. The tile is
+asked again once, when that wait ends, if the wait is at most three seconds;
+a longer wait, or a second refusal, fails the tile, which the map asks for
+again when it is next in view.
+
+```quint
+pure val tileRetryLimitMs: int = 3000
+
+pure def tileRetryInMs(until: int, now: int): int =
+  if (until <= now) 0 else if (until - now > tileRetryLimitMs) -1 else until - now
+
+pure val untilValues = Set(0, 1000, 5000)
+
+pure def lawATileIsAskedAgainWithinThreeSeconds(until: int, now: int): bool =
+  tileRetryInMs(until, now) >= -1 and tileRetryInMs(until, now) <= tileRetryLimitMs
+```
+
 ### The map can be broken
 
 ```quint

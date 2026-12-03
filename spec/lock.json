@@ -4238,7 +4238,7 @@
         "0d9a7e494f97"
       ],
       "Story: Tell my agent what my screen shows, and nothing more / A turn carries what the phone reads of itself as it is sent: the battery, the volumes, the appearance, the text size and the account signed in": [
-        "c429b1efb97c",
+        "0d05afc93322",
         "348b4008d75c",
         "e74ec73b2f8e"
       ],
@@ -4276,14 +4276,14 @@
         "e1b8a82e361b"
       ],
       "Story: Let my agent see the screen in front and work its controls / A turn describes the view in front by its labeled controls and visible text, never a sensitive or withheld view, a secret field, the assistant's own chat or a review card": [
-        "b84e7fcf519f",
-        "f902ce19f350",
+        "d869e80856fb",
+        "0f521049b52a",
         "e74ec73b2f8e"
       ],
       "Story: Let my agent see the screen in front and work its controls / A screen press or fill reaches one control of the view in front through the handlers the owner's own tap and typing reach, and a consequential one only after its review": [
-        "405fa134c047",
-        "98d9eb1de56d",
-        "d54a5e3fb44a"
+        "51333ae51434",
+        "431690944116",
+        "ac00b0552619"
       ],
       "## Story: Keep reviewed email and voice-note context out of my request words": [
         "0e14bcc1cc84"
@@ -4611,7 +4611,7 @@
         "8bb451be0333"
       ],
       "Story: Find a setting and come back / A notice or Ask Alpha may open a section directly, at its top, and Back from it goes to its parent": [
-        "dd5a19f0f1e3",
+        "6d26baf32a26",
         "155f8c9a7f9c",
         "8bb451be0333"
       ],
@@ -5011,7 +5011,7 @@
         "56f9f6f37b0c"
       ],
       "Story: Let Alpha open what it is talking about / A complete reply may open one view, once, while the screen it was asked from still shows": [
-        "6fc329a416d3",
+        "da3b8639301f",
         "406c28bac6bd",
         "2c976a2414ef"
       ],
@@ -5842,26 +5842,26 @@
         "ef7401082ad2"
       ],
       "## Story: Ask Alpha about the page": [
-        "7f84baeb0cb2"
+        "354385fed854"
       ],
       "Story: Ask Alpha about the page / A question asked while Browser is the open screen reads the tab in front once, only when it is a normal tab whose HTTPS page has committed and Browser page for Alpha is on": [
         "84fe97fd1bfb",
         "04c8b51e9257"
       ],
-      "Story: Ask Alpha about the page / The read hands over the text the owner can see, at most 6,000 characters, with the page's address and title, or its address and title alone where this phone cannot read the page": [
-        "f651a9121962",
-        "9737dfc305c6",
+      "Story: Ask Alpha about the page / A read shares up to 6,000 characters with the address and title, labels text reported by page scripts as unverified, and shares only the address and title when unreadable": [
+        "b8aa6ffddbf7",
+        "c97d4e064824",
         "55ef341c7d53"
       ],
       "Story: Ask Alpha about the page / A page that may hold a password, a payment or a code hands over nothing, nor does a read that failed or came too late": [
         "dc0c32c6152e",
         "36425422e0fa",
-        "39055bfc42bf"
+        "e9a9de5d0548"
       ],
       "Story: Ask Alpha about the page / Only the committed page of a normal tab in front, while Browser is the open screen and Browser page for Alpha is on, is ever handed over": [
         "e3b0c44298fc",
         "f2e579fa4bd0",
-        "39055bfc42bf"
+        "e9a9de5d0548"
       ],
       "## Story: Review an excerpt to ask about": [
         "987d6c34ea8b"
@@ -5879,7 +5879,7 @@
       "Story: Review an excerpt to ask about / The latest reading gives the page's excerpt to review, or finds the page may be sensitive and refuses it, or fails": [
         "4add3d3fd454",
         "26ea56be3cea",
-        "2bec6f57bbfd"
+        "652c5eb7544d"
       ],
       "Story: Review an excerpt to ask about / An edit shows the changed question or excerpt in the same review": [
         "e3b0c44298fc",
@@ -5952,8 +5952,8 @@
         "c81db4fa4796"
       ],
       "Story: Co-pilot Safari with privacy controls and owner-approved actions / Active-tab analysis runs one at a time on a non-sensitive active tab and ignores stale replies": [
-        "e3b0c44298fc",
-        "fc449f5f3ef2",
+        "b4ef033b27fd",
+        "be7baa2820f8",
         "c81db4fa4796"
       ],
       "Story: Co-pilot Safari with privacy controls and owner-approved actions / A Safari action is proposed without executing, and executes only after explicit owner approval on a non-sensitive tab": [
@@ -7275,7 +7275,7 @@
       ],
       "Story: Hear what is on my days, and change the event I pointed at, without a card / A change the owner asked for opens the one event they pointed at in its form, and otherwise says why not": [
         "d49f56a5bf55",
-        "38f1eb0dfadc"
+        "e70b714427db"
       ],
       "## Story: Be told plainly what the agent was shown of an event I named": [
         "9e9cd7e0d455"
@@ -11021,7 +11021,7 @@
         "5e57d0627d34"
       ],
       "Story: Open my day from a card / A card opens its app: the agenda Calendar, Messages and Phone their own, mail Inbox, Telegram and Slack their own, the brief and Workflows Workflows; the agenda asks its calendar again if the last read did not succeed": [
-        "c7817c55f96b",
+        "e9c1522b2a9b",
         "fff7775feb3f",
         "5e71a0de9b18"
       ],
@@ -11231,7 +11231,7 @@
     },
     "spec/app/home/index.md": {
       "@document": [
-        "b304ff96820e"
+        "e1748759801b"
       ],
       "## Story: Start Home": [
         "939e9958e6e5"
@@ -11335,10 +11335,10 @@
         "0d81f3ab88a8"
       ],
       "## Story: Find an installed app in Apps": [
-        "bddf81cb0634"
+        "af559a6a8793"
       ],
       "Story: Find an installed app in Apps / The Apps tile and Apps drawer are suppressed on Home": [
-        "235831af5489",
+        "a29c5a3e614d",
         "f0267b2a3f9e",
         "6564d74872b1"
       ],
@@ -11533,10 +11533,10 @@
         "31d861f9dab2"
       ],
       "## Story: What Alpha's agent may do on Home": [
-        "6fca4964f92b"
+        "a421ca19984b"
       ],
-      "Story: What Alpha's agent may do on Home / The agent is refused every touch on Home: opening an app, the shade, and adding, removing or moving a tile": [
-        "e3b0c44298fc",
+      "Story: What Alpha's agent may do on Home / The agent cannot choose an app, open the shade, or rearrange Home on its own": [
+        "c517cc117441",
         "2ee3379283d2",
         "c280a72677cb"
       ]
@@ -13672,6 +13672,10 @@
         "55e3806b96f3",
         "15515189cd83"
       ],
+      "Story: See the map / A tile Cloud cannot answer yet is asked again once, when the short wait it names ends": [
+        "8b36b3bfe84e",
+        "9fa5d44b6f62"
+      ],
       "Story: See the map / The map can be broken": [
         "e3b0c44298fc",
         "3fcaaed4d1e5",
@@ -15013,7 +15017,7 @@
         "7ff93e25c415"
       ],
       "Story: Ask Alpha about my texts / The agent reads only the recent texts the owner asked about, and changes nothing": [
-        "416ee1a24162",
+        "42b10883874e",
         "a0cebc041b39"
       ]
     },
@@ -18247,8 +18251,8 @@
         "b253512b0e83"
       ],
       "Story: Let the agent answer about my calls / The agent reads the newest calls of the window the owner asked about, and only missed ones when asked": [
-        "36f7c7144ad9",
-        "64d0366a2326"
+        "09221ac6c4e6",
+        "697d88db4a13"
       ],
       "## Story: Give Alpha the call log": [
         "703b42121351"
@@ -19202,8 +19206,8 @@
         "a18994218714"
       ],
       "Story: Index screenshots on device for Photo Graph / On-device memory questions run one at a time and ignore stale answers": [
-        "e3b0c44298fc",
-        "3f10fd2b45fa",
+        "352f3ce7d54d",
+        "05ca6ceb665f",
         "a18994218714"
       ],
       "Story: Index screenshots on device for Photo Graph / Geofences never exceed twenty, counts stay non-negative, and scans and questions require availability": [
@@ -20902,7 +20906,7 @@
         "f8b84777a932"
       ],
       "Story: Choose how Alpha looks / The owner changes a preference, the agent only the appearance and the text size, and the phone none": [
-        "384f4605e49e",
+        "b3586f6dfb3d",
         "b15a24e7d57d",
         "58727f7cc501"
       ],
@@ -20965,7 +20969,7 @@
         "fbbdef7af8b4"
       ],
       "Story: Make the text larger or smaller / The size shown is the one the phone says it applied; when it cannot say, Alpha says so and reads the size again": [
-        "7e8432e0eb03",
+        "c7dad2f95c8a",
         "b13114c4b9eb",
         "9100308394e9"
       ],

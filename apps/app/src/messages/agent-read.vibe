@@ -4,9 +4,8 @@ import { type DeviceOperation, type OperationResultOf, readResult } from "@eliza
 import type { MessageCursor, MessageRow, PhoneNumber, ThreadCursor, ThreadRow } from "@elizaos/os-bridges"
 import { Device } from "../platform/index.vibe"
 import { type Telephony, namesOf, telephony } from "../platform/index.vibe"
-import { namedNumber } from "./agent.vibe"
 import { titleOf } from "./messages.vibe"
-import { localMinute } from "../comms/index.vibe"
+import { localMinute, soleContactNumber } from "../comms/index.vibe"
 import { askedTexts, askedThreads, maxSharedConversations, maxSharedTexts, sharedParticipant, soleNumber, windowStart } from "./recent-texts.ts"
 
 type RecentTexts = Extract<DeviceOperation, { type: "messages_read_recent" }>
@@ -58,10 +57,10 @@ export effect function readRecentTexts(operation: RecentTexts, current: () => Pr
   if (status?.permissions.sms !== "granted") return refused
   let only: PhoneNumber | undefined
   if (operation.person !== undefined) {
-    const found = try namedNumber(operation.person.trim())
+    const found = try soleContactNumber(operation.person.trim(), live)
     if (!(try live)) return refused
-    if ("status" in found) return answered(operation, { kind: "messages-recent", status: found.status })
-    only = found.number
+    if (typeof found !== "string") return answered(operation, { kind: "messages-recent", status: found.status })
+    only = found
   }
   const person = only
   const now = try Clock.currentTimeMillis

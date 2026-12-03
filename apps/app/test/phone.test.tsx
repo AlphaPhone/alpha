@@ -139,6 +139,34 @@ const confirm = (name: string) => drawn(() => {
 });
 
 describe("Phone on an Alpha image", () => {
+  it('Answers about yesterday’s calls while the request is current (spec/app/phone/index.md, "Story: Let the agent answer about my calls")', async () => {
+    const world = image();
+    world.now = new Date(2026, 2, 9, 12).getTime();
+    const precedingNight = new Date(2026, 2, 7, 23, 30).getTime();
+    const earlyYesterday = new Date(2026, 2, 8, 0, 30).getTime();
+    world.telephony.calls = [
+      { id: 2, date: earlyYesterday, number: "", name: "Cached caller", type: "missed" },
+      { id: 1, date: precedingNight, number: "+14155550111", name: null, type: "missed" },
+    ];
+    const alpha = await mountedImage(world);
+    const operation = { type: "calls_read_recent", window: "yesterday", missedOnly: true } as const;
+    const read = (active: () => Promise<boolean>) => alpha.runtime.runPromise(shareRecentCalls(operation, active));
+    expect(await read(() => Promise.resolve(true))).toMatchObject({
+      kind: "applied",
+      result: { status: "read", calls: [{ date: earlyYesterday, direction: "missed", name: null, number: null }] },
+    });
+
+    const visit = new AbortController();
+    const started = Promise.withResolvers<void>();
+    const previous = read(() => {
+      started.resolve();
+      return Promise.resolve(!visit.signal.aborted);
+    });
+    await started.promise;
+    visit.abort();
+    expect(await previous).toMatchObject({ kind: "refused" });
+  });
+
   it("See my recent calls, and call a number (spec/app/phone/index.md, \"Story: See my recent calls\"; spec/app/phone/index.md, \"Story: Call a number\")", async () => {
     const world = image();
     const alpha = await mountedImage(world);

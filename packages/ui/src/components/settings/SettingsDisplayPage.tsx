@@ -49,7 +49,7 @@ export function SettingsDisplayPage({ onPhone = true, theme, keeping, onChooseTh
         <SettingsAndroidRow target="brightness" title="Brightness" aria-label="Manage brightness in Android" icon={<SlidersHorizontal />} starting={starting} onAndroid={onAndroid} />
       </ListGroup> : null}
       <SettingsTextSizePicker size={size} busy={sizing} onChoose={onChooseSize} />
-      <ListGroup>
+      <ListGroup data-screen-withheld="">
         <SettingsSwitchRow title="Legible text" icon={<Type />} checked={legible} saving={keeping} onCheckedChange={onLegibleChange} consequence="outward" />
       </ListGroup>
       {onPhone ? <ListGroup>

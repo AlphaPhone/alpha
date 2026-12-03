@@ -71,6 +71,7 @@ smaller text, the agent changes it as the owner's own tap in Display would:
 the same choice, kept or applied by the phone the same way, and taken back
 the same way when the phone does not keep it. Legible text, what Alpha asks
 before it acts, what it loads and what it shares stay the owner's alone.
+Display leaves the Legible text switch out of Ask Alpha's screen controls.
 
 ```quint
 pure def chooses(by: Sender): bool = by == Owner
@@ -237,8 +238,9 @@ pure def sizeReported(s: Preferences, sizeAsk: int, percent: int, by: Sender): P
 
 ### The size shown is the one the phone says it applied; when it cannot say, Alpha says so and reads the size again
 
-After a change the phone did not confirm, Alpha no longer knows the size on
-screen, so it reads it.
+After a change the phone did not confirm, Alpha reads the size again.
+Ask Alpha reports the requested size as applied only when the phone
+confirms that size or the subsequent read finds it.
 
 ```quint
 pure def canSizeApplied(s: Preferences, sizeAsk: int, result: SizeOutcome, percent: int, at: int, by: Sender): bool =

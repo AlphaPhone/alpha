@@ -66,6 +66,8 @@ export interface MapsScene {
   tileMaxAge: number;
   /** How many times the page read the coverage. */
   coverageReads: number;
+  /** Tiles answer 503, naming a wait of a second, this many more times, as Cloud does while it prepares an account's tiles. */
+  tilesUnavailable: number;
   /** The tiles the page fetched, as `z/x/y`. */
   readonly tiles: string[];
 }
@@ -99,6 +101,7 @@ export function mapsScene(): MapsScene {
     tilesLimited: undefined,
     tileMaxAge: 60,
     coverageReads: 0,
+    tilesUnavailable: 0,
     tiles: [],
   };
 }
@@ -173,6 +176,10 @@ export function mapsRoutes(scene: MapsScene, now: () => number): Route[] {
       scene.tiles.push(`${tile[1]}/${tile[2]}/${tile[3]}`);
       if (scene.tilesInsufficientCredits) {
         return Response.json({ error: "insufficient_credits", errorDescription: "Insufficient credits.", retryable: false }, { status: 402 });
+      }
+      if (scene.tilesUnavailable > 0) {
+        scene.tilesUnavailable -= 1;
+        return Response.json({ error: "service_unavailable", retryAt: now() + 1000 }, { status: 503, headers: { "retry-after": new Date(now() + 1000).toUTCString() } });
       }
       if (scene.tilesLimited !== undefined) {
         const wait = scene.tilesLimited;
