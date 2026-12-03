@@ -229,12 +229,12 @@ type EditForm = FormOpened | NoEventMatches | SeveralEventsMatch | EventReadOnly
 pure def editForm(access: bool, draftKept: bool, matches: int, editable: bool): EditForm =
   if (not(access)) CalendarNeedsAccess
   else if (draftKept) DraftInTheWay
-  else if (matches == 0) NoEventMatches
+  else if (matches <= 0) NoEventMatches
   else if (matches > 1) SeveralEventsMatch
   else if (not(editable)) EventReadOnly
   else FormOpened
 
-pure val matchesValues = Set(0, 1, 2)
+pure val matchesValues = Set(-1, 0, 1, 2)
 
 pure def lawOnlyOneChangeableMatchOpensItsForm(access: bool, draftKept: bool, matches: int, editable: bool): bool =
   (editForm(access, draftKept, matches, editable) == FormOpened) iff (access and not(draftKept) and matches == 1 and editable)

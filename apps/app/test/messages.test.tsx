@@ -754,8 +754,9 @@ describe("Messages on an Alpha image", () => {
       { id: 3, thread: 2, address: "+14155550122", box: "sent", date: now, body: "Sure\u202e", read: true },
     );
     const alpha = await readyImageWithIdlePhone(world);
+    const visit = new AbortController();
     const read = (asked: { window: "today" | "week" | "all"; unreadOnly?: boolean; person?: string }, approved = true) => executeMedia(alpha,
-      { type: "messages_read_recent", ...asked }, { proposalId: "recent-texts", operationId: "recent-texts", attemptId: 1 }, { current: () => Promise.resolve(approved) });
+      { type: "messages_read_recent", ...asked }, { proposalId: "recent-texts", operationId: "recent-texts", attemptId: 1 }, { current: () => Promise.resolve(approved && !visit.signal.aborted) });
     const shared = (answer: unknown) => {
       const { kind, result } = answer as { kind: string; result?: { status: string; since: string | null; more: boolean; conversations?: ReadonlyArray<{ participant: string; more: boolean; texts: ReadonlyArray<{ direction: string; unread: boolean; body: string }> }> } };
       return { kind, status: result?.status, since: result?.since?.slice(0, 10), more: result?.more,
@@ -774,8 +775,17 @@ describe("Messages on an Alpha image", () => {
       { kind: "applied", status: "not-found", since: undefined, more: undefined, conversations: undefined },
       [false, false, true], [],
     ]);
+    world.telephony.people = world.telephony.people.map((contact) => contact.displayName === "Ben Ortiz"
+      ? { ...contact, phoneNumbers: [...contact.phoneNumbers, { number: "+14155550144", type: "work" }] }
+      : contact);
+    expect(await read({ window: "all", person: "Ben" })).toEqual({ kind: "applied", result: { kind: "messages-recent", status: "ambiguous" } });
+    world.telephony.threadNames = { "+14155550122": "Thread alias" };
+    expect(await read({ window: "all", person: "Thread alias" })).toEqual({ kind: "applied", result: { kind: "messages-recent", status: "not-found" } });
     world.telephony.sms = "denied";
     expect(await read({ window: "all" })).toEqual(refusal);
+    world.telephony.sms = "granted";
+    world.telephony.readContacts = async () => { visit.abort(); };
+    expect(await read({ window: "all", person: "Nobody" })).toEqual(refusal);
   });
 
   it(`Drafts in the exact Android thread from a reviewed sender, even when another thread has the same number (spec/app/messages/composer.md, "The agent's draft goes into the open conversation's draft only while it is empty, and never sends")`, async () => {

@@ -4,9 +4,8 @@ import { type DeviceOperation, type OperationResultOf, readResult } from "@eliza
 import type { PhoneNumber } from "@elizaos/os-bridges"
 import { Device } from "../platform/index.vibe"
 import { type Telephony, namesOf, telephony } from "../platform/index.vibe"
-import { namedNumber } from "./agent.vibe"
 import { titleOf } from "./messages.vibe"
-import { localMinute } from "../comms/index.vibe"
+import { localMinute, soleContactNumber } from "../comms/index.vibe"
 import { askedTexts, askedThreads, sharedParticipant, soleNumber, windowStart } from "./recent-texts.ts"
 
 type RecentTexts = Extract<DeviceOperation, { type: "messages_read_recent" }>
@@ -27,12 +26,13 @@ export effect function readRecentTexts(operation: RecentTexts, current: () => Pr
   const live = effect { return (tryPromise(current) catch () => false) && (try device.showing()) }
   if (!(try device.capabilities()).image || !(try live)) return refused
   const status = telephony("recent texts permission", (client) => client.messages.status()) catch () => undefined
-  if (status?.permissions.sms !== "granted") return refused
+  if (status?.permissions.sms !== "granted" || !(try live)) return refused
   let only: PhoneNumber | undefined
   if (operation.person !== undefined) {
-    const found = try namedNumber(operation.person.trim())
-    if ("status" in found) return answered(operation, { kind: "messages-recent", status: found.status })
-    only = found.number
+    const found = try soleContactNumber(operation.person.trim(), live)
+    if (!(try live)) return refused
+    if (typeof found !== "string") return answered(operation, { kind: "messages-recent", status: found.status })
+    only = found
   }
   const person = only
   const now = try Clock.currentTimeMillis
@@ -47,6 +47,7 @@ export effect function readRecentTexts(operation: RecentTexts, current: () => Pr
   let more = asked.more
   let remaining = maxWireBytes
   for (const thread of asked.threads) {
+    if (!(try live)) return refused
     const read = telephony("recent texts", (client) => client.messages.messagePage(thread.id)) catch () => undefined
     if (read === undefined) return refused
     const found = askedTexts(read.rows, read.next !== null, since, unreadOnly, remaining)

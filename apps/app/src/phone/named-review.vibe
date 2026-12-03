@@ -107,7 +107,7 @@ effect function threadPhoneChoices(query: string): { readonly options: readonly 
 }
 
 /** Read Contacts locally for a proposal, paging past email-only rows and optionally falling back to existing 1-on-1 SMS threads. Even one number remains a choice. */
-export effect function phoneContactChoices(query: string, includeThreads = false): NamedPhoneReview!!Telephony {
+export effect function phoneContactChoices(query: string, includeThreads = false, current: boolean!! = succeed(true)): NamedPhoneReview!!Telephony {
   if (query === "") return unavailable("No contact name was provided.", "not-found")
   const access = telephony("open", (c) => c.contacts.open()) catch () => undefined
   if (access?.available !== true || !access.readable) return unavailable("Contacts could not be read on this phone.", "unavailable")
@@ -117,6 +117,7 @@ export effect function phoneContactChoices(query: string, includeThreads = false
   let cursor: ContactCursor | undefined
   let more = false
   for (let pages = 0; pages < maxChoicePages; pages += 1) {
+    if (!(try current)) return unavailable("The request ended.", "unavailable")
     const position = cursor
     const page = telephony("list", (c) => c.contacts.list({
       query,
@@ -138,8 +139,8 @@ export effect function phoneContactChoices(query: string, includeThreads = false
       }
     }
     cursor = advanceCursor(seenCursors, page.next)
-    more = cursor !== undefined
-    if (!more) break
+    more = page.next != null
+    if (cursor === undefined) break
   }
   if (includeThreads && choices.length === 0 && !more) {
     const fromThreads = try threadPhoneChoices(query)
@@ -156,6 +157,20 @@ export effect function phoneContactChoices(query: string, includeThreads = false
 function hasNumber(row: ContactDetail | undefined, choice: Extract<PhoneChoice, { readonly source?: "contact" }>): row is ContactDetail {
   return row !== undefined && row.id === choice.contact && row.lookup === choice.lookup && row.displayName === choice.name
     && row.phoneNumbers.some(({ number }) => normalizePhoneNumber(number) === choice.number)
+}
+
+// spec/app/messages/index.md, "The agent reads only the recent texts the owner asked about, and changes nothing"
+/** Resolve a named text read to one current contact with one number. */
+export effect function soleContactNumber(query: string, current: boolean!!): (PhoneNumber | { readonly status: UnavailablePhoneReason })!!Telephony {
+  const found = try phoneContactChoices(query, false, current)
+  if (!(try current)) return { status: "unavailable" }
+  if (found.tag !== "Choices") return { status: found.tag === "Unavailable" ? found.status ?? "unavailable" : "unavailable" }
+  const [choice] = found.options
+  if (found.more || found.options.length !== 1 || choice === undefined || choice.source === "thread") return { status: "ambiguous" }
+  const row = telephony("get", (c) => c.contacts.get(choice.contact, "ExplicitRead")) catch () => undefined
+  if (!hasNumber(row, choice)) return { status: "unavailable" }
+  const numbers = new Set(row.phoneNumbers.map(({ number }) => normalizePhoneNumber(number)).filter((number) => number !== null))
+  return numbers.size === 1 ? choice.number : { status: "ambiguous" }
 }
 
 /** Verify a thread-backed choice still points to the same 1-on-1 thread and PhoneLookup name. */
