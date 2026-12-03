@@ -142,7 +142,7 @@ const names = Layer.provide(updateNames, Layer.effect(KeyValueStore.KeyValueStor
   return KeyValueStore.prefix(try KeyValueStore.KeyValueStore, "alpha/update/")
 }))
 
-// spec/app/update/index.md, "Between restarts the installed version never goes down, the signing root never changes, and a phone past its first 30 seconds is never starting again"
+// spec/app/update/index.md, "Between restarts the installed version never goes down, the signing root never changes, and a reported required or supported install permission remains settled"
 const phone = started(effect {
   const updates = try Updates.Machine
   const time = try Time

@@ -183,7 +183,7 @@ pure def applies(s: Updates): bool =
   saved(s.offer) and s.installed > 0 and s.offer.release.signer == s.signer and s.offer.release.version > s.installed
 ```
 
-### Between restarts the installed version never goes down, the signing root never changes, and a phone past its first 30 seconds is never starting again
+### Between restarts the installed version never goes down, the signing root never changes, and a reported required or supported install permission remains settled
 
 A running Alpha is one installed package, so while it runs a report of a
 lower version or another root is refused. A page lives within one boot, so

@@ -277,8 +277,9 @@ Slack's module registers `SLACK_LIST_CONVERSATIONS`, `SLACK_READ_MESSAGES`,
 while the owner is signed in to a workspace; a send waits for the owner's
 approval of the exact text before it is posted. Telegram's account module
 registers `TELEGRAM_LIST_CHATS`, `TELEGRAM_READ_MESSAGES`,
-`TELEGRAM_SEARCH_MESSAGES`, `TELEGRAM_SEND_MESSAGE` and `TELEGRAM_READ_DAY`,
-which reads bounded text excerpts of one saved local day for a scheduled
+`TELEGRAM_SEARCH_MESSAGES`, `TELEGRAM_SEND_MESSAGE`,
+`TELEGRAM_MESSAGES_TODAY` and `TELEGRAM_READ_DAY`. The last reads bounded
+text excerpts of one saved local day for a scheduled
 communications recap and changes nothing. The owner can ask
 in a general Ask Alpha conversation or while looking at Telegram. A
 signed-out request says how to sign in when the phone supports sign-in;
@@ -680,8 +681,9 @@ deletes and reacts to the owner's own messages, searches messages, reads
 the agent's drafts and revises, approves or declines one, and asks what
 changed since the last event it saw. Telegram (`apps/app/src/telegram/desk.vibe`)
 reads the account's status and takes each sign-in step, signs out, lists
-chats by filter, folder and search, reads a chat's history and a current
-account or chat photo, searches messages, sends, edits, deletes, reacts,
+chats by filter, folder and search, reads a chat's history, a current
+account or chat photo, and media from a named message in its chat, searches
+messages, sends, edits, deletes, reacts,
 marks read, mutes, says which chat
 is in front, finds a person by name, and reads and approves or declines
 the agent's proposals. Before an account write reaches Telegram's module,
@@ -886,6 +888,7 @@ pure val pageRoutesTelegram: List[Route] = List(
   { method: Post, path: "/api/telegram/account/sign-out", stream: false },
   { method: Get, path: "/api/telegram/account/chats", stream: false },
   { method: Get, path: "/api/telegram/account/photo", stream: false },
+  { method: Get, path: "/api/telegram/account/media", stream: false },
   { method: Get, path: "/api/telegram/account/history", stream: false },
   { method: Get, path: "/api/telegram/account/search", stream: false },
   { method: Post, path: "/api/telegram/account/send", stream: false },
@@ -1148,6 +1151,9 @@ pure val pageQueries: List[RequestQuery] = List(
   { method: Get, path: "/api/telegram/account/chats", key: "limit", kind: AnyQuery, value: "", example: "50" },
   { method: Get, path: "/api/telegram/account/photo", key: "chat", kind: PatternQuery, value: "(?:user|chat|channel):[1-9][0-9]{0,15}", example: "user:2" },
   { method: Get, path: "/api/telegram/account/photo", key: "revision", kind: PatternQuery, value: "-?[1-9][0-9]{0,19}", example: "-911" },
+  { method: Get, path: "/api/telegram/account/media", key: "chat", kind: PatternQuery, value: "(?:user|chat|channel):[1-9][0-9]{0,15}", example: "channel:9" },
+  { method: Get, path: "/api/telegram/account/media", key: "message", kind: PatternQuery, value: "[1-9][0-9]{0,9}", example: "101" },
+  { method: Get, path: "/api/telegram/account/media", key: "id", kind: PatternQuery, value: "-?[1-9][0-9]{0,19}", example: "-911" },
   { method: Get, path: "/api/telegram/account/history", key: "chat", kind: AnyQuery, value: "", example: "user:2" },
   { method: Get, path: "/api/telegram/account/history", key: "cursor", kind: AnyQuery, value: "", example: "120" },
   { method: Get, path: "/api/telegram/account/history", key: "limit", kind: AnyQuery, value: "", example: "50" },
