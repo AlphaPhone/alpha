@@ -280,12 +280,12 @@
         "674ebee931f9"
       ],
       "Story: Run Alpha's agent on the phone / Slack questions use the owner's dated message history, and an exact Slack send waits for review": [
-        "69dd292e2c65",
-        "4f9f1117bb69"
+        "d7bbddc4bae2",
+        "e5e29e7a1f11"
       ],
       "Story: Run Alpha's agent on the phone / Inbox reads today's incoming mail or important reply candidates through the connected account": [
-        "e2357dc0a9c2",
-        "529f934c4809"
+        "bcbc59b30393",
+        "b73d11092628"
       ],
       "Story: Run Alpha's agent on the phone / A reminder with a due time keeps one scheduled task, and the task follows what the owner does to the reminder": [
         "ccf6f2849544",
@@ -2285,6 +2285,11 @@
         "3ad47d173c7f",
         "723b852db9d7",
         "8bf53b81e050"
+      ],
+      "Story: Choose how to sign in / The code leaves the page only for the phone to verify it": [
+        "cbc3d472e256",
+        "2a09e1db2cd3",
+        "552ee2f29217"
       ],
       "Story: Choose how to sign in / Opening sign-in shows the choice and asks the phone which ways work, from Account or from the assistant's card, never by the agent": [
         "e3b0c44298fc",
@@ -7136,43 +7141,43 @@
         "31b0003217ff"
       ],
       "Story: Link a Google calendar I can write to, and be told it is synced only when it is / Setup holds the owner it runs for, what the account read last said of Google, the grant it started from, the control revision it wrote and the one it reviewed, the writes it planned and made, and how it ended": [
-        "5884e4be9ed6",
-        "168beb8d716d"
+        "742a79840e51",
+        "9707918bbbb5"
       ],
       "Story: Link a Google calendar I can write to, and be told it is synced only when it is / Setup starts only from a write grant, for the owner signed in; a read-only grant goes on to consent for more access, and a missing one sends nothing": [
         "4f4ca13abe8a",
         "02f0a2485e51",
-        "7d72ff4f71b5"
+        "42fc80888cca"
       ],
       "Story: Link a Google calendar I can write to, and be told it is synced only when it is / The account area's read says what Google allows now; a grant that no longer writes stops a setup under way": [
         "e3b0c44298fc",
         "95bb64819910",
-        "7d72ff4f71b5"
+        "42fc80888cca"
       ],
       "Story: Link a Google calendar I can write to, and be told it is synced only when it is / Setup waits while Calendar reads or writes, and makes at most three control reviews, two writes and one link read": [
         "2a29dd2f974b",
         "02b6508b8c94",
-        "6119cc4a84c7"
+        "00561b1597a2"
       ],
       "Story: Link a Google calendar I can write to, and be told it is synced only when it is / Each control review is checked against the revision this setup wrote, and its destination against the owner's writable calendars": [
         "c7b31f73a55d",
         "72c4c0b6cf04",
-        "7d72ff4f71b5"
+        "42fc80888cca"
       ],
       "Story: Link a Google calendar I can write to, and be told it is synced only when it is / A write is sent only while the owner and the reviewed revision still hold, and its answer starts another review": [
         "9d886671febd",
         "43c5a449cde6",
-        "7d72ff4f71b5"
+        "42fc80888cca"
       ],
       "Story: Link a Google calendar I can write to, and be told it is synced only when it is / Synced needs a clean read back of the linked events; held or many conflicts are named": [
         "e3b0c44298fc",
         "12a77ba2ae55",
-        "6119cc4a84c7"
+        "00561b1597a2"
       ],
       "Story: Link a Google calendar I can write to, and be told it is synced only when it is / The owner can cancel setup, and an answer still out then links nothing": [
         "e3b0c44298fc",
         "e9e80a63aa59",
-        "7d72ff4f71b5"
+        "42fc80888cca"
       ],
       "## Story: See whether my agent's Calendar reaches Google": [
         "644187a26323"
@@ -7180,12 +7185,12 @@
       "Story: See whether my agent's Calendar reaches Google / The row says Connected, Finish setup, Not connected or Couldn't check from the account read alone": [
         "8e740f513b9a",
         "90b4ffa62e8e",
-        "6119cc4a84c7"
+        "00561b1597a2"
       ],
       "Story: See whether my agent's Calendar reaches Google / A result shows only for the owner it ran for; another owner signing in ends setup and refuses its late answers": [
         "e3b0c44298fc",
         "1204b4540b3d",
-        "e81592a14cbc"
+        "8fb991082191"
       ],
       "Story: See whether my agent's Calendar reaches Google / Cloud overload is unavailable and retryable, never a changed account": [
         "e3b0c44298fc",
@@ -7197,17 +7202,17 @@
       "Story: Disconnect Google from Calendar without leaving sync running / A linked, unpaused destination is paused first at the revision just reviewed; the revoke never waits on it": [
         "cbc8c23c70e9",
         "c3818f01d4d1",
-        "6119cc4a84c7"
+        "00561b1597a2"
       ],
       "Story: Disconnect Google from Calendar without leaving sync running / A pause is confirmed only when the control answered paused at a revision past the one reviewed": [
         "e3b0c44298fc",
         "fb637908a07a",
-        "6119cc4a84c7"
+        "00561b1597a2"
       ],
       "Story: Disconnect Google from Calendar without leaving sync running / While setup is running it has no ending or pause yet, its counters never go negative, and its reviewed revision starts at none": [
         "e3b0c44298fc",
         "5759e08b2a64",
-        "6119cc4a84c7"
+        "00561b1597a2"
       ]
     },
     "spec/app/calendar/reminderReopen.md": {
@@ -13670,7 +13675,7 @@
         "e77300cbc3f8"
       ],
       "Story: See the map / A tile is kept only in memory, only as long as Cloud's answer to it allows, and is forgotten with the account": [
-        "2f531599f952",
+        "456551dbd8c0",
         "9901fcb64b11"
       ],
       "Story: See the map / A tile is asked of Cloud once at a time: another drawing of it waits on the same answer, and the read stops only when nothing waits on it": [
@@ -13770,9 +13775,9 @@
         "e922c3f3abe6",
         "84dbb6d01da7"
       ],
-      "Story: See the map for what I am looking at / By the owner's choice, a moving map asks ahead for the tiles it is about to show": [
-        "cec30eb78e45",
-        "eafdade83229"
+      "Story: See the map for what I am looking at / By the owner's choice, the map asks ahead for the tiles it is about to show": [
+        "dbe471d6e7cf",
+        "cdfab4b80716"
       ],
       "Story: See the map for what I am looking at / A failed tile never breaks a surface whose style has loaded, and a cancelled tile breaks nothing": [
         "99713da4b4c7",
@@ -17952,6 +17957,11 @@
         "3ff059667304",
         "1f84488f256d"
       ],
+      "Story: Add, change and delete a password / A typed password leaves the vault only into its own masked field, and to the vault by Save": [
+        "96bd466667b1",
+        "f20e333bc249",
+        "f2605dab3d45"
+      ],
       "Story: Add, change and delete a password / The pages wait only on an unanswered change, during the visit that sent it, and no change is left recorded but unsent": [
         "e3b0c44298fc",
         "695fa0c55a97",
@@ -20804,6 +20814,11 @@
         "83305cbeb7e9",
         "ef4f0fc2f2ac"
       ],
+      "Story: Join a nearby network / The passphrase leaves the page only for Android to join the network": [
+        "082d3d4c117c",
+        "cbec2f59e3b7",
+        "6ee91d1eaaa4"
+      ],
       "Story: Join a nearby network / Opening the page scans and reads whether the phone is online, each unless already asked, with ten seconds to answer": [
         "e3b0c44298fc",
         "4f80edd2a70e",
@@ -20916,7 +20931,7 @@
         "58727f7cc501"
       ],
       "Story: Choose how Alpha looks / Alpha is light or dark as chosen, and follows the phone when the choice is System": [
-        "bd635c32e479",
+        "71e35117f456",
         "ec98cccc8246",
         "c145a9411151"
       ],
@@ -20988,7 +21003,7 @@
         "d68436b7c087",
         "58727f7cc501"
       ],
-      "Story: Make the text larger or smaller / The size is one of the five, or unavailable, and is unavailable while the phone is being asked": [
+      "Story: Make the text larger or smaller / The size is one of the five, or unavailable, and is unavailable while a read is pending": [
         "7d9209225198",
         "e2d2d41f06fb",
         "e81dd097a0ef"
@@ -21128,7 +21143,7 @@
         "55efeb92fd6d",
         "8b1e2e3ceecc"
       ],
-      "Story: Keep my preferences through a restart / The appearance kept changes only when the phone kept the owner's choice, or when Alpha starts with what it kept": [
+      "Story: Keep my preferences through a restart / The appearance kept changes only when the phone saves the requested choice, or when Alpha starts with what it kept": [
         "18e6c44ef8a2",
         "3046cb739a1c",
         "58727f7cc501"
@@ -22740,35 +22755,35 @@
       "Story: Read the update channel / A version name is shown only when it has 1 to 64 characters, and notes only when they have at most 500": [
         "b39eb3bb34fc",
         "6284b006e5a6",
-        "95dabe5fbb00"
+        "09159d8aa66b"
       ],
       "## Story: Keep the offer that fits this phone": [
         "c6cde5fbd8cd"
       ],
       "Story: Keep the offer that fits this phone / Alpha holds what the phone reports, the owner's activity, the check, the saved offer and whether an install is under way": [
         "badc5eb37aea",
-        "28fc27f73566",
+        "6977cf75242d",
         "a3adda06c221"
       ],
       "Story: Keep the offer that fits this phone / An offer applies only once the phone has reported, to the root it reports, while its version is above the installed one": [
         "e3b0c44298fc",
         "7f9835b68a70",
-        "95dabe5fbb00"
+        "09159d8aa66b"
       ],
       "Story: Keep the offer that fits this phone / Between restarts the installed version never goes down, the signing root never changes, and a reported required or supported install permission remains settled": [
         "2f5d53228035",
         "028f5a753f6f",
-        "95dabe5fbb00"
+        "09159d8aa66b"
       ],
       "Story: Keep the offer that fits this phone / The saved offer is always the launcher signed by this phone's root, or waits for the phone's first report after a restart": [
         "546097924ed5",
         "d5ec8f466cdd",
-        "95dabe5fbb00"
+        "09159d8aa66b"
       ],
       "Story: Keep the offer that fits this phone / An offer can apply": [
         "e3b0c44298fc",
         "b4de61f6d9f8",
-        "cb3c518f116c"
+        "50686ff59465"
       ],
       "## Story: Start again where Alpha left off": [
         "ca99703c596b"
@@ -22776,12 +22791,12 @@
       "Story: Start again where Alpha left off / A restart keeps the saved offer, the last check, the failed checks and the deferrals, reads the installed version, the signing root and the permission again, and forgets the owner's activity, a check or install under way, the note and what the channel offered other builds": [
         "88fd7db62fdb",
         "6d4a1e8db608",
-        "124fc3abff8a"
+        "df988ae1ce0d"
       ],
       "Story: Start again where Alpha left off / An offer kept across a restart can wait for a check": [
         "e3b0c44298fc",
         "b185f55cb798",
-        "0367ebb0ea82"
+        "edcf1f7b0d13"
       ],
       "## Story: Check for updates": [
         "cb5ef8e30a52"
@@ -22789,67 +22804,67 @@
       "Story: Check for updates / Alpha knows whether it is on screen and what the owner is doing": [
         "e3b0c44298fc",
         "8dd92f6f132b",
-        "95dabe5fbb00"
+        "09159d8aa66b"
       ],
       "Story: Check for updates / A check is due fifteen minutes after one that was answered, a minute after one that failed, and at once before the first or when the clock went back": [
         "653a8bebf74d",
-        "37773e643789",
-        "d998faf9aae8"
+        "100c6f564939",
+        "405d15ef8fe0"
       ],
       "Story: Check for updates / An answered check is not repeated within fifteen minutes": [
         "e3b0c44298fc",
         "14abd385c180",
-        "6a28baf56c9a"
+        "11a81d5d4bc2"
       ],
       "Story: Check for updates / A failed check is tried again after one minute, not before": [
         "e3b0c44298fc",
         "8da4f9dbd33f",
-        "6a28baf56c9a"
+        "11a81d5d4bc2"
       ],
       "Story: Check for updates / Checks that keep failing are tried again after a minute, then two, four and eight, and then every fifteen": [
         "e3b0c44298fc",
         "68eecc54ecb0",
-        "6a28baf56c9a"
+        "11a81d5d4bc2"
       ],
       "Story: Check for updates / A check can fail twice in a row": [
         "e3b0c44298fc",
         "659fba1bceb1",
-        "95dabe5fbb00"
+        "09159d8aa66b"
       ],
       "Story: Check for updates / Alpha checks on its own only while on screen, once the phone has reported its signing root, when a check is due, and never during another check or an install": [
         "4b698e471f62",
         "84ded8d7e400",
-        "232953543b19"
+        "8cde4f1824d9"
       ],
       "Story: Check for updates / Check for updates checks at once, unless a check or an install is under way": [
         "139fd91bcad9",
         "92e886fb89ae",
-        "0fad486840ee"
+        "dda4efcddfa6"
       ],
       "Story: Check for updates / Only one check is ever under way, and never during an install": [
         "e3b0c44298fc",
         "633971b539bd",
-        "0fad486840ee"
+        "dda4efcddfa6"
       ],
       "Story: Check for updates / Only the answer to the newest check is taken: a complete manifest replaces the offer, a withdrawn one removes it, and anything else keeps it": [
         "f32886a66260",
         "a6ecebcda409",
-        "6cf3b3d8bbe2"
+        "92a7470d25f5"
       ],
       "Story: Check for updates / A check that fails never replaces the saved offer": [
         "ccba1f27c2c8",
         "dee413b12c8d",
-        "95dabe5fbb00"
+        "09159d8aa66b"
       ],
       "Story: Check for updates / A failed check can leave the saved offer in place": [
         "e3b0c44298fc",
         "44cb45b5f675",
-        "95dabe5fbb00"
+        "09159d8aa66b"
       ],
       "Story: Check for updates / Settings can say that no compatible update was offered, that the newer one is signed for another build, or that the check failed": [
         "e3b0c44298fc",
         "c8d3e5210bf2",
-        "f716d6a27698"
+        "af6a04dcf056"
       ],
       "## Story: Install an update": [
         "0f85522e51d9"
@@ -22857,72 +22872,72 @@
       "Story: Install an update / The owner is idle only on Home with nothing open, not typing, no voice, no dialog and the connection not busy, and the phone is quiet only with Alpha in front, no call and normal audio": [
         "eaea28d6d500",
         "ff3e98385a68",
-        "95dabe5fbb00"
+        "09159d8aa66b"
       ],
       "Story: Install an update / A signed-out phone resting on its untouched sign-in card is idle; a card touched in any way is an open screen": [
         "485d578a334b",
         "9eecd76f8165",
-        "24bceee66927"
+        "f5b9b183370c"
       ],
       "Story: Install an update / Any one activity keeps an automatic update from starting": [
         "e3b0c44298fc",
         "1087a0fd41a8",
-        "24bceee66927"
+        "f5b9b183370c"
       ],
       "Story: Install an update / A page lets a hands-off update go ahead while the owner is idle with no call and normal audio, on screen or asleep": [
         "f11343ff749e",
         "bb71a02f929f",
-        "24bceee66927"
+        "f5b9b183370c"
       ],
       "Story: Install an update / Install update installs the offer that applies, unless Android's install permission is missing or Alpha is busy": [
         "e3b0c44298fc",
         "d0c2d8e2a473",
-        "6e6db1727a7c"
+        "df8d1db20c56"
       ],
       "Story: Install an update / An automatic update starts only on screen, with the owner idle, the phone quiet, Android's permission, and an offer from a check that succeeded": [
         "90e9b12a86e5",
         "407d9ab3c188",
-        "d06ee6faeed7"
+        "41cc3a696c84"
       ],
       "Story: Install an update / An install is only ever of the offer that applies, never while a check or another install is under way": [
         "e3b0c44298fc",
         "db242a3a18c1",
-        "6e6db1727a7c"
+        "df8d1db20c56"
       ],
       "Story: Install an update / An automatic install starts only while the owner is idle, the phone quiet and Android allows it": [
         "e3b0c44298fc",
         "66882fba6b05",
-        "77c1cb097716"
+        "d51bb8391621"
       ],
       "Story: Install an update / When the install ends, is put off, or finds its offer changed or withdrawn, Alpha is free again": [
         "e6cc9c842f60",
         "74f5c876038c",
-        "4b75f8a0e0f8"
+        "7385c1b0de8d"
       ],
       "Story: Install an update / An install Android took is not started again automatically before a new check": [
         "e3b0c44298fc",
         "13a6f604786e",
-        "1115d304bee9"
+        "dfb194790cfa"
       ],
       "Story: Install an update / After Install update, Settings says whether Android took the update, the offer is gone, Android's permission is missing, or it could not start": [
         "e3b0c44298fc",
         "a2e94306911e",
-        "04d516c7a010"
+        "c908a742be1b"
       ],
       "Story: Install an update / An install Android refused for its permission offers Allow automatic updates at once": [
         "e3b0c44298fc",
         "a3d8eb327d32",
-        "6d288be43311"
+        "6514fc215bf1"
       ],
       "Story: Install an update / An automatic update Android put off is tried again after a minute, then two, four and eight, and then every fifteen": [
         "38f9352af1ae",
         "d13cffd8a834",
-        "3af6bc22c11b"
+        "399173d62cf1"
       ],
       "Story: Install an update / An automatic update can wait to be tried again": [
         "e3b0c44298fc",
         "4880f06f3aa6",
-        "6cb6737efb98"
+        "55f1eb9d3a1d"
       ],
       "Story: Install an update / A background update commits only on Android 12 or newer after startup, while the phone is unlocked, asleep, quiet and silently updatable": [
         "442728b2f434",
@@ -22931,22 +22946,22 @@
       "Story: Install an update / Background updates skip a release after three install failures, while a manual install still tries it": [
         "acb7a6460898",
         "0b8675d24223",
-        "a187872527d9"
+        "605c537843d5"
       ],
       "Story: Install an update / Every check and every install ends, so Settings never waits on one for ever": [
         "b1a75d4a2173",
         "fffc0d2c9b6b",
-        "95dabe5fbb00"
+        "09159d8aa66b"
       ],
       "Story: Install an update / An automatic install can start": [
         "e3b0c44298fc",
         "f2866fcf0327",
-        "95dabe5fbb00"
+        "09159d8aa66b"
       ],
       "Story: Install an update / Install update can be under way": [
         "e3b0c44298fc",
         "821997846bd3",
-        "95dabe5fbb00"
+        "09159d8aa66b"
       ],
       "## Story: Allow automatic updates": [
         "89025b1a686e"
@@ -22954,22 +22969,22 @@
       "Story: Allow automatic updates / Android's install permission is unsupported, required, starting or supported": [
         "307d9b18fd7a",
         "b2ef1eadd10d",
-        "95dabe5fbb00"
+        "09159d8aa66b"
       ],
       "Story: Allow automatic updates / Allow automatic updates is offered only while the permission is required, and opens Android's setting": [
         "e3b0c44298fc",
         "a7db3c956b54",
-        "0fad486840ee"
+        "dda4efcddfa6"
       ],
       "Story: Allow automatic updates / Android's setting is opened only when the permission is required": [
         "e3b0c44298fc",
         "ebe83d869d39",
-        "0fad486840ee"
+        "dda4efcddfa6"
       ],
       "Story: Allow automatic updates / Allow automatic updates can be offered beside an update": [
         "e3b0c44298fc",
         "63af0a7c7b46",
-        "cb3c518f116c"
+        "50686ff59465"
       ],
       "## Story: Settings rows": [
         "7ae0254806f8"
@@ -22977,22 +22992,22 @@
       "Story: Settings rows / Settings shows Install update with the offered version while an offer applies, and its label says when it is downloading": [
         "e3b0c44298fc",
         "7953018e5d2b",
-        "cb3c518f116c"
+        "50686ff59465"
       ],
       "Story: Settings rows / Check for updates says when it is checking": [
         "8506e0ae5928",
         "6ad1e754722b",
-        "95dabe5fbb00"
+        "09159d8aa66b"
       ],
       "Story: Settings rows / After a check from Settings, the status row says what it found": [
         "cc2bf984c81d",
         "6956d8e3fd89",
-        "cb3c518f116c"
+        "50686ff59465"
       ],
       "Story: Settings rows / What the simulator tries": [
         "e3b0c44298fc",
         "7f3077a16e41",
-        "7338e8a786d8"
+        "41822b364183"
       ]
     },
     "spec/app/update/page.md": {
@@ -23834,6 +23849,87 @@
         "e3b0c44298fc",
         "323e770a2303",
         "023dab28a430"
+      ]
+    },
+    "spec/app/wallet/passes.md": {
+      "@document": [
+        "ba30f8347665"
+      ],
+      "## Story: Hold my passes, boarding passes, tickets, loyalty cards, and safe bank links": [
+        "44071bb8b1b8"
+      ],
+      "Story: Hold my passes, boarding passes, tickets, loyalty cards, and safe bank links / Wallet passes track the active tab, stored pass summaries, selection, brightness boost, NFC tap state, and last notice": [
+        "9a7afa184849",
+        "27ef6ff57609"
+      ],
+      "Story: Hold my passes, boarding passes, tickets, loyalty cards, and safe bank links / What the simulator tries": [
+        "e3b0c44298fc",
+        "21d952792d94",
+        "a64a16b7f53a"
+      ],
+      "Story: Hold my passes, boarding passes, tickets, loyalty cards, and safe bank links / Switching tabs closes open pass sheets and restores screen brightness and NFC": [
+        "e3b0c44298fc",
+        "86b2e2a90221",
+        "a64a16b7f53a"
+      ],
+      "Story: Hold my passes, boarding passes, tickets, loyalty cards, and safe bank links / Saved passes are hydrated only when every entry is valid and free of raw payment card data": [
+        "af34e94020b1",
+        "7b2391821824",
+        "a64a16b7f53a"
+      ],
+      "## Story: Add or import a pass while rejecting raw payment card numbers": [
+        "c86376cd316c"
+      ],
+      "Story: Add or import a pass while rejecting raw payment card numbers / The add sheet opens on the Passes tab when no pass detail is open": [
+        "e3b0c44298fc",
+        "d859e45d2355",
+        "a64a16b7f53a"
+      ],
+      "Story: Add or import a pass while rejecting raw payment card numbers / Valid passes with unique IDs and no raw payment card data are added and persisted; raw PAN entries are rejected without changing stored passes": [
+        "e3b0c44298fc",
+        "cbea6e6852f0",
+        "a64a16b7f53a"
+      ],
+      "Story: Add or import a pass while rejecting raw payment card numbers / Stored passes never contain raw payment card PAN data": [
+        "756a749fbe70",
+        "24185b79d9ba",
+        "36898137bff2"
+      ],
+      "## Story: Present a pass with scannable barcode, brightness boost, and NFC tap": [
+        "1ffcbc76a700"
+      ],
+      "Story: Present a pass with scannable barcode, brightness boost, and NFC tap / Opening a pass selects it, closes the add sheet, and boosts brightness when the pass has a barcode": [
+        "127b490e7d56",
+        "c6e6dda3f08f",
+        "a64a16b7f53a"
+      ],
+      "Story: Present a pass with scannable barcode, brightness boost, and NFC tap / NFC tap handoff starts only for a selected pass that carries an NFC payload": [
+        "e3b0c44298fc",
+        "09bf8a5e2669",
+        "a64a16b7f53a"
+      ],
+      "Story: Present a pass with scannable barcode, brightness boost, and NFC tap / Brightness boost and NFC tap stay active only while an existing pass is selected": [
+        "340dfe67e1cc",
+        "4c42dfbbccaa",
+        "a64a16b7f53a"
+      ],
+      "## Story: Pin, archive, delete passes, and open safe banking quick-links": [
+        "c582f0f53f05"
+      ],
+      "Story: Pin, archive, delete passes, and open safe banking quick-links / Pinning applies to active passes; archiving unpins the pass; deleting cleans up selection, brightness, and NFC": [
+        "e3b0c44298fc",
+        "aee346cc818e",
+        "a64a16b7f53a"
+      ],
+      "Story: Pin, archive, delete passes, and open safe banking quick-links / Safe banking quick-links open only for BankLink passes and report the handoff result": [
+        "e3b0c44298fc",
+        "ea0c638b994b",
+        "a64a16b7f53a"
+      ],
+      "Story: Pin, archive, delete passes, and open safe banking quick-links / Reachability of core pass lifecycle states": [
+        "e3b0c44298fc",
+        "2789b274a6c7",
+        "a64a16b7f53a"
       ]
     },
     "spec/app/wallet/transfer.md": {
@@ -24805,7 +24901,7 @@
         "ae2f23a552f4"
       ],
       "Story: Find a workflow / The list is read from the agent for the owner signed in, one reading at a time": [
-        "fcdc80e2856b",
+        "c7b85ee2ed69",
         "1ebf1f50f1a1",
         "885df43e13c8"
       ],
@@ -24877,48 +24973,48 @@
       ],
       "Story: Let a recap read my Phone Messages / The panel holds the owner, the recap in focus, the one review asked of the phone and what it answered": [
         "8f5f00013f55",
-        "f069b7bfa108",
+        "20d94313410a",
         "72bf5a04a492"
       ],
       "Story: Let a recap read my Phone Messages / The recap in focus is the Automations row as last read for the owner signed in": [
         "7cf89bad5434",
         "167c2f082a03",
-        "bc91ef22ab35"
+        "2be3cd301fb5"
       ],
       "Story: Let a recap read my Phone Messages / Allowing or stopping asks the phone once for its review of the recap shown, while no other review is open": [
-        "6326c9651ec2",
-        "f4e9e6636adb",
-        "f66c99eebcbe"
+        "d3f14f4d13c6",
+        "b0c7ae86ccf9",
+        "5c07902116a2"
       ],
       "Story: Let a recap read my Phone Messages / The phone's answer to the open review says what happened: allowed, stopped, changed since it was read, unavailable, dismissed, or unclear": [
         "0371a29b2eac",
         "691e3a608dc5",
-        "f36d942cfab0"
+        "ea7341fbeddc"
       ],
       "Story: Let a recap read my Phone Messages / When another owner signs in, the recap is forgotten and a review still open is unclear": [
         "a6f32bab4010",
         "b0ec6bc0e023",
-        "7958918e1395"
+        "3b44b021671e"
       ],
       "Story: Let a recap read my Phone Messages / What is shown names only what the phone answered": [
         "72bbc25d64e3",
         "3aad438f270f",
-        "bc91ef22ab35"
+        "2be3cd301fb5"
       ],
       "Story: Let a recap read my Phone Messages / Each review comes from one tap, names the recap shown, and an approval lasts 30 days": [
-        "e3b0c44298fc",
-        "416b8ecdb4ea",
-        "7958918e1395"
+        "5000bcd276be",
+        "06ce4c29e7a5",
+        "3b44b021671e"
       ],
       "Story: Let a recap read my Phone Messages / An open review ends": [
         "e3b0c44298fc",
         "8215f006a836",
-        "7958918e1395"
+        "3b44b021671e"
       ],
       "Story: Let a recap read my Phone Messages / A recap can be allowed and stopped, the phone can answer that it changed or is unavailable, and a review can be dismissed or left unclear": [
         "e3b0c44298fc",
         "744a63ae13be",
-        "bc91ef22ab35"
+        "2be3cd301fb5"
       ]
     },
     "spec/app/workflows/runs.md": {
