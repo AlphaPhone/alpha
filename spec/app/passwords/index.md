@@ -359,7 +359,7 @@ hands it to the phone's vault. Apart from these, the only thing read from
 it is whether it is empty ([Password entry](./entry.md)).
 
 ```quint
-pure def declassifyIntoField(p: E::SecretPassword): str = p
+pure def declassifyToField(p: E::SecretPassword): str = p
 
 pure def declassifyToVault(p: E::SecretPassword): str = p
 ```

@@ -100,7 +100,7 @@ the device. This branch rebuilds it on the stack below.
   to build and maintain an interactive HTML prototype in `prototype/` in sync
   with stories and specs, apply any feedback in `prototype/.notes.json` to both
   the prototype and specs (clearing addressed entries), and show it to the user
-  in Vibe Studio.
+  in Vibestack Studio.
 - **Just do it.** Use any available MCP tool within its permissions. Reversible
   work and authorized external actions (team chat, ticket updates, kicking off
   evals) proceed without asking for confirmation.
@@ -119,7 +119,7 @@ the device. This branch rebuilds it on the stack below.
   merge and at the end of a session run `pnpm exec vibestack clean` and
   report what it can reclaim
   ([`worktrees` skill](.agents/skills/worktrees/SKILL.md)).
-- **Vibe Studio and review links** → during development in a project with a
+- **Vibestack Studio and review links** → during development in a project with a
   `spec/` tree, check `.studio/serving.json` (`curl -sf <url>`). At the start
   of a chat (skip for pure read-only questions or headless/remote environments
   without a browser) and after finishing a request, if Studio is not answering,
@@ -146,7 +146,11 @@ debugging one.
 - **Setup** is the user's to run; propose it, since `add boat` opens a browser login.
   Once per machine: `pnpm exec vibestack remote setup` installs `vibestack-remote` and
   the `pnpm`, `npx`, `pnpx` and `vsr` shims in `~/.local/bin`, which must come first on
-  PATH; then `vibestack-remote add boat` or `vibestack-remote add ssh <host>`. Once per
+  PATH, writes a marked block into `~/.zshenv` and `~/.bash_profile` (or `~/.profile`)
+  that keeps them ahead of nvm, and tells Claude Code, Codex and Gemini/Antigravity how
+  to use the boxes in their global instructions (`~/.claude/CLAUDE.md`,
+  `~/.codex/AGENTS.md`, `~/.gemini/GEMINI.md`); then `vibestack-remote add boat` or
+  `vibestack-remote add ssh <host>`. Once per
   repository: `vibestack-remote enable` covers every worktree and branch of it;
   `vibestack-remote doctor` checks it end to end and `disable` undoes it.
 - **What the project needs** goes in `vibestack.json` `remote`, never where it runs:
@@ -157,12 +161,18 @@ debugging one.
   Unknown keys are ignored when commands run, so run `vibestack-remote doctor` after
   editing the block; it checks it only in an enabled repository.
 - **An agent that itself runs in a cloud container** (Codex cloud, Claude Code on the
-  web, a devcontainer) has no shims, and a fresh container lacks what `pnpm check`
-  needs. Install Node 26 and pnpm 10, run `pnpm install`, then
-  `pnpm exec vibestack doctor --install-dafny` (Dafny and Z3, x86_64 only),
-  `pnpm exec playwright install --with-deps chromium` when the lockfile has
-  Playwright, and a Java runtime for `quint verify`; `pnpm exec vibestack doctor`
-  confirms the rest (the [`remote` skill](.agents/skills/remote/SKILL.md#agents-running-in-a-cloud-container)).
+  web, a devcontainer) has no shims: the container is its box. Its setup belongs in the
+  environment's setup script, which has network access, before the agent starts:
+  Node 26 and pnpm 10, `pnpm install` (which links `CLAUDE.md`, the skills and the
+  hooks), `pnpm exec vibestack doctor --install` (Dafny and Z3 on x86_64, Quint's
+  evaluator, Chromium and its libraries, as root or with sudo, or the `sudo` command
+  doctor names when sudo asks for a password with no terminal), and what the project's `remote.setup`,
+  `provision`, `start` and `env` give a box, as a box is provisioned
+  (`defaultProvision` in `vibestack/remote/client.ts`) and as CI does
+  (`.github/actions/setup/action.yml`). There, run `pnpm exec vibestack doctor`
+  (a `!` on `quint` or `chromium` is a missing tool), then `pnpm check`, cold the first
+  time; offer no Studio link, and deliver a pushed branch or pull request
+  ([`remote` skill](.agents/skills/remote/SKILL.md#agents-running-in-a-cloud-container)).
 
 In an enabled repository, use `pnpm`, `npx` and `pnpx` exactly as usual:
 
@@ -640,7 +650,7 @@ How `pnpm check` runs them, in its `tests` stage:
   and each new kind of `✗` has its row in the sync skill.
 - Any open feedback in `prototype/.notes.json` has been applied to the
   prototype and matching `spec/**/*.md` rules (with addressed entries cleared),
-  and your final reply includes Vibe Studio's review link
+  and your final reply includes Vibestack Studio's review link
   (`<studioUrl>&view=prototypes` when prototypes exist or changed).
 - What you wrote has had its passes under "Writing code".
 - Your summary follows "When you stop" in the sync skill.
