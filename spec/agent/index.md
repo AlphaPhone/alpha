@@ -278,7 +278,9 @@ while the owner is signed in to a workspace; a send waits for the owner's
 approval of the exact text before it is posted. Telegram's account module
 registers `TELEGRAM_LIST_CHATS`, `TELEGRAM_READ_MESSAGES`,
 `TELEGRAM_SEARCH_MESSAGES`, `TELEGRAM_SEND_MESSAGE` and `TELEGRAM_READ_DAY`.
-The day read gathers incoming and outgoing text excerpts over the saved
+Alpha also registers `TELEGRAM_MESSAGES_TODAY` for questions about who sent
+messages during the current local day.
+The scheduled day read gathers incoming and outgoing text excerpts over the saved
 local-day window for a scheduled communications recap. It makes no
 changes, returns results only to the owner, and reports partial coverage.
 The owner can ask
