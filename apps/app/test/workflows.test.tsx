@@ -1,4 +1,5 @@
 // @vitest-environment happy-dom
+import type { ScheduledMessagesReviewOutcome, ScheduledMessagesReviewSelection } from "@elizaos/os-bridges";
 import { workflowSha } from "@elizaos/plugin-workflow-client";
 import { Effect } from "effect";
 import * as KeyValueStore from "effect/persistence/KeyValueStore";
@@ -262,8 +263,8 @@ describe("Workflows", () => {
     const world = scene();
     world.phone = true;
     world.workflows.prompts.set(recap.id, recap);
-    const calls: unknown[] = [];
-    let native = Promise.withResolvers<unknown>();
+    const calls: ScheduledMessagesReviewSelection[] = [];
+    let native = Promise.withResolvers<ScheduledMessagesReviewOutcome>();
     world.workflows.nativeMessagesReview = (selection) => {
       calls.push(selection);
       return native.promise;
@@ -286,17 +287,17 @@ describe("Workflows", () => {
       triggerId: recap.id, revision: recap.revision, conversationId: recap.deliveryConversationId,
       decision: "authorize", grantExpiresAt: world.now + 30 * 24 * 60 * 60 * 1000,
     }]));
-    native.resolve({ status: "dismissed" });
+    native.resolve({ kind: "dismissed" });
     await until(alpha, area, Automations, (state) => state.messagesReply === "MessagesDismissed");
 
-    native = Promise.withResolvers<unknown>();
+    native = Promise.withResolvers<ScheduledMessagesReviewOutcome>();
     await automationMenu();
     await press("Review Phone Messages access");
-    native.resolve({ status: "authorized" });
+    native.resolve({ kind: "authorized" });
     await until(alpha, area, Automations, (state) => state.messagesReply === "MessagesAllowed");
     expect(calls).toHaveLength(2);
 
-    native = Promise.withResolvers<unknown>();
+    native = Promise.withResolvers<ScheduledMessagesReviewOutcome>();
     await automationMenu();
     await press("Remove Phone Messages access");
     await vi.waitFor(() => expect(calls[2]).toEqual({
@@ -305,7 +306,7 @@ describe("Workflows", () => {
     }));
     await drawn(() => alpha.back());
     await until(alpha, area, Listing, (state) => state.place.tag === "ListingRows");
-    native.resolve({ status: "revoked" });
+    native.resolve({ kind: "revoked" });
     await choose("Desk check");
     await until(alpha, area, Automations, (state) => state.row !== pending.row && state.present && state.list.status === "Loaded");
     const result = await area.runPromise(Automations.use((machine) => machine.get()));

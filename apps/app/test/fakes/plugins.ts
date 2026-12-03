@@ -26,7 +26,7 @@ import { alphaHostedDigests, workflowNoticesHost } from "./workflows.ts";
  */
 export function plugins(world: Scene, services: { readonly agent: Answering; readonly cloud: Answering }): Record<string, Faked> {
   return {
-    ElizaAgent: elizaAgent(services.agent, world.platform, world.settings.recovery),
+    ElizaAgent: elizaAgent(services.agent, world.platform, world.settings.recovery, world.workflows.nativeMessagesReview),
     ElizaCloud: elizaCloud(services.cloud, () => world.signedIn, world.mailLease, () => world.voice.credentialId, (url) => {
       if (world.inbox.consent) world.inbox.consent.opened.push(url);
       else world.checkout?.opened.push(url);
@@ -52,7 +52,6 @@ export function plugins(world: Scene, services: { readonly agent: Answering; rea
     ...(world.image ? telephonyPlugins(world.telephony, () => world.now) : {}),
     AlphaDevice: (emit, onUnplug) => ({ ...alphaDevice(world.update, () => world.now)(emit, onUnplug), ...settingsHost(world.settings), ...alphaAgentConsent(world.settings), ...cameraKeys(world.camera),
       ...windows(world.launcher, emit),
-      ...(world.workflows.nativeMessagesReview === undefined ? {} : { presentScheduledMessagesReview: world.workflows.nativeMessagesReview }),
       takeBillingReturn: () => {
       const session = world.checkout?.returned ?? null;
       if (world.checkout) world.checkout.returned = null;

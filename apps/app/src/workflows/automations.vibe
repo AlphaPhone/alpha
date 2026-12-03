@@ -188,7 +188,7 @@ const HeldAutomationChange = Schema.fromJsonString(Schema.Struct({
 
 const automationChangeKey = (owner: string) => `alpha/workflows/automation-change/${encodeURIComponent(owner)}`
 
-type Needs = Agent | WorkflowsApi | Rows | Listing.Machine | Model.Machine | AutomationWords | KeyValueStore.KeyValueStore | Time
+type Needs = Agent | Device | WorkflowsApi | Rows | Listing.Machine | Model.Machine | AutomationWords | KeyValueStore.KeyValueStore | Time
 
 effect function read(ticket: number, owner: number): Event!!Needs {
   const failed: Extract<Event, { type: "automationsRead" }> = {

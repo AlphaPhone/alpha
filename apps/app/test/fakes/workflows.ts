@@ -1,4 +1,4 @@
-import type { NotificationsNativePlugin, PendingNoticeTap } from "@elizaos/os-bridges";
+import type { ElizaAgentPlugin, NotificationsNativePlugin, PendingNoticeTap } from "@elizaos/os-bridges";
 import { Effect } from "effect";
 import { type DigestResult, type WorkflowPhoneReview, workflowSha } from "@elizaos/plugin-workflow-client";
 import type { NativeDigestSnapshot } from "../../src/platform/hosted-digests.vibe";
@@ -220,7 +220,7 @@ export interface WorkflowsScene {
   hosted?: { entries: DigestResult[]; reads: number; acknowledgements: string[] };
   nativeDigests?: NativeDigestScene;
   nativeNotices?: NativeApprovalNotices;
-  nativeMessagesReview?: (selection: unknown) => Promise<unknown>;
+  nativeMessagesReview?: ElizaAgentPlugin["reviewScheduledMessages"];
 }
 
 export const workflowsScene = (): WorkflowsScene => ({

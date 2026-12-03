@@ -1,5 +1,4 @@
 // spec/app/shell/index.md, "Phone and Messages exist only on an Alpha image, and Contacts only where that image admits it"; spec/app/platform/index.md, "Alpha hears it came back to the front once for each return, and a screen that has gone hears nothing more"; spec/app/platform/index.md, "Story: Reach the phone's native capabilities"; spec/app/platform/index.md, "Mocks, fixtures and developer surfaces exist only when the build allows test mocks"
-// spec/app/workflows/automations.md, "A saved communications recap offers Phone Messages review only for the current owner and automation"
 import * as KeyValueStore from "effect/persistence/KeyValueStore"
 import { fixturesAllowed, news, reachable, variantOf } from "../../gen/app__platform.effect.vibe"
 import { allowsTestMocks } from "./build.ts"
@@ -7,14 +6,6 @@ import { allowsTestMocks } from "./build.ts"
 module web {
   import { Capacitor } from "@capacitor/core"
   import { plugin as capacitorPlugin } from "./capacitor.ts"
-
-  export interface ScheduledMessagesReviewSelection {
-    readonly triggerId: string
-    readonly revision: number
-    readonly conversationId: string
-    readonly decision: "authorize" | "revoke"
-    readonly grantExpiresAt: number
-  }
 
   /** Alpha's own Android plugin: Android's touch feedback and its accessibility timeout. */
   interface AlphaDevice {
@@ -28,7 +19,6 @@ module web {
     copyText(options: { text: string }): Promise<void>
     takeBillingReturn(): Promise<unknown>
     shareText(options: { readonly title: string; readonly text: string }): Promise<{ readonly status: string }>
-    presentScheduledMessagesReview(selection: ScheduledMessagesReviewSelection): Promise<unknown>
   }
   /** @throws {never} */
   export function alpha(): AlphaDevice {
@@ -95,7 +85,7 @@ module web {
     await navigator.clipboard.writeText(text)
   }
 }
-import { alpha, copyToBrowser, iosOnDeviceEngine, isAndroidNative, isIOS, marked, native, page, pages, registered, shareWords, showing, zoom, type ScheduledMessagesReviewSelection } from web
+import { alpha, copyToBrowser, iosOnDeviceEngine, isAndroidNative, isIOS, marked, native, page, pages, registered, shareWords, showing, zoom } from web
 
 /** A native signal stays subscribed for the lifetime of its consumer. */
 export function pluginChanges(subscribe: (notify: () => void) => Promise<{ remove(): Promise<void> }>): Stream.Stream<void> {
@@ -114,24 +104,6 @@ export function openedThrough<E>(
 export { iosOnDeviceEngine, isAndroidNative, isIOS, native, registered }
 
 const CheckoutReturn = Schema.Struct({ session: Schema.NullOr(Schema.String.check(Schema.isPattern(/^cs_[A-Za-z0-9_]{1,250}$/))) })
-
-const ScheduledMessagesReviewReply = Schema.Struct({
-  status: Schema.Literals(["authorized", "revoked", "stale", "unavailable", "dismissed"]),
-})
-export type { ScheduledMessagesReviewSelection } from web
-
-/** Whether this Android surface has the core's foreground native review. */
-export function canPresentScheduledMessagesReview(): boolean {
-  return isAndroidNative() && registered("AlphaDevice", "presentScheduledMessagesReview")
-}
-
-/** Show a saved recap in the native authorization dialog, returning only its outcome. */
-export effect function presentScheduledMessagesReview(selection: ScheduledMessagesReviewSelection): (typeof ScheduledMessagesReviewReply.Type.status)!! {
-  if (!canPresentScheduledMessagesReview() || !showing()) return "unavailable"
-  const raw = tryPromise(() => alpha().presentScheduledMessagesReview(selection)) catch () => undefined
-  const decoded = Schema.decodeUnknownOption(ScheduledMessagesReviewReply)(raw)
-  return Option.isSome(decoded) ? decoded.value.status : "unavailable"
-}
 
 /** A browser return is a hint about a checkout Alpha already opened. */
 export effect function takeBillingReturn(): (string | null)!! {
