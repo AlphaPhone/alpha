@@ -991,11 +991,7 @@ effect function postVoiceTurn(post: VoicePost): (VoiceCompletion | undefined)!!(
     }
   }
   // spec/app/browser/index.md, "A page the owner's whole message asked for opens at once, typed or spoken, and any other page waits for the owner's Open"
-  const { pageOpened, readRan, readReport } = try runSpokenDirects({
-    review, opener: output.usedDirect ? direct : enrolled, canRead: !output.usedDirect || files === undefined,
-    streamed, result, recordId: record.id, conversation: lease.conversation, chat, chats,
-    pageTicket: chatPage?.page.ticket, atSource, stillTalking,
-  })
+  const { pageOpened, readRan, readReport } = try runSpokenDirects({ review, opener: output.usedDirect ? direct : enrolled, canRead: !output.usedDirect || files === undefined, streamed, result, recordId: record.id, conversation: lease.conversation, chat, chats, pageTicket: chatPage?.page.ticket, atSource, stillTalking })
   if (!Voice.canSentence(try voice.get(), session, turn)) return undefined
   let smsShown = false
   if (smsText !== undefined && smsReview !== undefined && chat !== undefined && streamed && result?.kind === "Replied"

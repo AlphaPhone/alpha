@@ -75,11 +75,15 @@ function contents(element: Element): boolean {
 }
 
 function rendered(element: Element): boolean {
-  if (typeof element.checkVisibility === "function") return element.checkVisibility({ checkVisibilityCSS: true }) || contents(element);
+  if (typeof element.checkVisibility === "function") {
+    if (element.checkVisibility({ checkVisibilityCSS: true })) return true;
+    if (!contents(element)) return false;
+  }
   const view = element.ownerDocument.defaultView;
   for (let at: Element | null = element; at !== null; at = at.parentElement) {
     const style = view?.getComputedStyle(at);
-    if (style?.display === "none" || (at === element && style?.visibility === "hidden")) return false;
+    if (style?.display === "none" || (style?.display !== "contents" && style?.contentVisibility === "hidden")) return false;
+    if (at === element && (style?.visibility === "hidden" || style?.visibility === "collapse")) return false;
   }
   return true;
 }
@@ -155,7 +159,7 @@ function roleOf(element: Element): Role | undefined {
 }
 
 function labelled(element: HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement | HTMLButtonElement): string {
-  return plain(Array.from(element.labels ?? [], (label) => wordsIn(label)).join(" "));
+  return plain(Array.from(new Set(element.labels ?? []), (label) => wordsIn(label)).join(" "));
 }
 
 function labelOf(element: Element, role: Role): string {

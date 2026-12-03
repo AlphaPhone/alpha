@@ -1207,7 +1207,11 @@ function askedOpens(context: AskedOpenContext): MediaReview.Shape["openAsked"] {
     const allowed = try atOnce
     const steps = answer === undefined ? [] : directOpenSteps(answer, opened, message, actions, at, allowed)
     if (steps.length === 0) return false
-    const place = steps.length > 1 ? screenPlace() : undefined
+    const screenSteps = steps.every((offer) => {
+      const op = readOperation(offer.payload.operation)?.operation
+      return op !== undefined && isScreenOperation(op)
+    })
+    const place = screenSteps ? screenPlace() : undefined
     return try lock.withPermits(1)(effect {
       for (const offer of steps) {
         const exact = readOperation(offer.payload.operation)

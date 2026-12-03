@@ -38,6 +38,13 @@ const ResidentConversation = Schema.Struct({ conversation: Schema.Struct({ id: S
 const ResidentAnswer = Schema.Struct({
   actionResults: Schema.Array(Schema.Struct({ action: Schema.String, data: Schema.Unknown })),
 });
+const readWorkflowList = Schema.decodeUnknownSync(Schema.Struct({
+  automations: Schema.Array(Schema.Struct({ id: Schema.String, name: Schema.String, on: Schema.Boolean })),
+  scheduled: Schema.Struct({
+    date: Schema.String,
+    items: Schema.Array(Schema.Struct({ name: Schema.String, times: Schema.Array(Schema.String), kind: Schema.String })),
+  }),
+}));
 const ResidentTasks = Schema.Struct({
   tasks: Schema.Array(Schema.Struct({
     taskId: Schema.String, promptInstructions: Schema.String, trigger: Schema.Unknown,
@@ -107,12 +114,14 @@ it("Lists, runs, and schedules workflows from an owner conversation with the res
     await elizaHandle.agentSays<unknown>(`${task}/complete`, {});
     await elizaHandle.agentSays<unknown>(`${task}/reopen`, {});
   }
-  const listed = await workflow("Which workflows do I have?", { action: "list" });
-  expect(listed).toMatchObject({ automations: expect.arrayContaining([expect.objectContaining({ id: before.taskId, name: "Morning check-in", on: true })]) });
+  const listed = readWorkflowList(await workflow("Which workflows do I have?", { action: "list" }));
+  expect(listed.automations).toContainEqual({ id: before.taskId, name: "Morning check-in", on: true });
   const today = new Intl.DateTimeFormat("en-CA", { timeZone, year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date());
-  const morningSchedule = { name: "Morning check-in", times: [new Intl.DateTimeFormat("en-US", { timeZone, hour: "numeric", minute: "2-digit" }).format(new Date(`${today}T08:00:00Z`)).replace(/\s+/gu, " ")] };
-  const schedule = await workflow("Which workflows are scheduled today?", { action: "list" });
-  expect(schedule).toMatchObject({ scheduled: { date: today, items: expect.arrayContaining([{ ...morningSchedule, kind: "scheduled task" }]) } });
+  const morningSchedule = { name: "Morning check-in", kind: "scheduled task", times: [new Intl.DateTimeFormat("en-US", { timeZone, hour: "numeric", minute: "2-digit" }).format(new Date(`${today}T08:00:00Z`)).replace(/\s+/gu, " ")] };
+  const scheduledToday = async () => readWorkflowList(await workflow("Which workflows are scheduled today?", { action: "list" })).scheduled;
+  const schedule = await scheduledToday();
+  expect(schedule.date).toBe(today);
+  expect(schedule.items).toContainEqual(morningSchedule);
 
   const requestedAt = Date.now();
   const run = await workflow("Run the morning check in workflow", { action: "run", workflowName: "the morning check in workflow" });
@@ -133,11 +142,11 @@ it("Lists, runs, and schedules workflows from an owner conversation with the res
   expect(matching).toEqual([{ id: digest.id, displayName: name, instructions: instruction, cronExpression: cron, timezone: timeZone, enabled: true }]);
   expect(created).toMatchObject({ automation: { id: digest.id, name, on: true, cron, timeZone, instructions: instruction } });
 
-  const refreshed = await workflow("Which workflows are scheduled today?", { action: "list" });
-  expect(refreshed).toMatchObject({
-    scheduled: { date: today, items: expect.arrayContaining([{ ...morningSchedule, kind: "scheduled task" }, { name, times: ["10:00 PM"], kind: "scheduled prompt" }]) },
-  });
+  const refreshed = await scheduledToday();
+  expect(refreshed.date).toBe(today);
+  expect(refreshed.items).toEqual(expect.arrayContaining([morningSchedule, { name, times: ["10:00 PM"], kind: "scheduled prompt" }]));
 
+  const { conversation: later } = Schema.decodeUnknownSync(ResidentConversation)(await elizaHandle.agentSays<unknown>("/api/conversations", { title: "A different conversation" }));
   const fired = `Scheduled trigger "${name}" fired. Do this now: ${instruction}`;
   const summary = "Phone text messages require the phone to be in the foreground.";
   await elizaHandle.script({ kind: "tool", name: "PROPOSE_DEVICE_ACTION", input: { operation: { type: "messages_read_recent", window: "today" } } }, fired);
@@ -148,4 +157,6 @@ it("Lists, runs, and schedules workflows from an owner conversation with the res
   expect(deviceReply?.content).toContain('"executionStatus":"not_started"');
   const history = Schema.decodeUnknownSync(ResidentMessages)(await elizaHandle.agentSays<unknown>(messages));
   expect(history.messages).toContainEqual({ role: "assistant", text: summary });
+  const otherHistory = Schema.decodeUnknownSync(ResidentMessages)(await elizaHandle.agentSays<unknown>(`/api/conversations/${encodeURIComponent(later.id)}/messages`));
+  expect(otherHistory.messages).toEqual([]);
 }, 300_000);

@@ -14,7 +14,7 @@ import { openBillingOffers } from "./machines.vibe";
 import { GoogleView } from "./GoogleView.tsx";
 import type { Profile } from "./profile.vibe";
 import { type AccountSection, shownSection } from "./sections.vibe";
-import { ProviderView, useIosLiveAiSummary } from "./ProviderView.tsx";
+import { ProviderView, formatLocalModelName, useIosLiveAiSummary } from "./ProviderView.tsx";
 import { RecordsView } from "./RecordsView.tsx";
 import { SignInView } from "./SignInView.tsx";
 import { type AccountRuntime, useAccountShelf, useAccountTime } from "./useAccount.ts";
@@ -211,7 +211,7 @@ export function AccountPanel({
             <Card className="overflow-hidden p-0">
               <ListRow
                 title="Language model"
-                detail={shelf.aiMode === "local" ? (onIOS ? (iosAiSummary?.shortLabel ?? iosOnDeviceEngine()) : shelf.localModel) : undefined}
+                detail={shelf.aiMode === "local" ? (onIOS ? (iosAiSummary?.shortLabel ?? iosOnDeviceEngine()) : (formatLocalModelName(shelf.localModel) || undefined)) : undefined}
                 leading={<Cpu />}
                 trailing={shelf.aiMode === "cloud" && known && !signedIn ? "Sign in needed" : modelRunsOn[shelf.aiMode]}
                 onClick={() => { chooseTab("provider"); }}

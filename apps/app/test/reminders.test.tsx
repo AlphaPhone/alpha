@@ -834,15 +834,19 @@ describe("Reminders full journeys", () => {
   });
 
   it('opens a blank standalone reminder form, preserves a saved draft and releases Saving on a vanished item (spec/app/reminders/editor.md, "Story: Create and edit a reminder safely")', async () => {
-    const replies: { readonly claimId: string; readonly switched: boolean; readonly result: string }[] = [];
-    onTestFinished(plugIn({ AlphaContext: () => ({
-      publish: () => ({ published: true }),
-      clear: () => ({ cleared: true }),
-      replyAction: (receipt: (typeof replies)[number]) => {
-        replies.push(receipt);
-        return { delivered: true };
-      },
-    }) }));
+    type OverlayReply = { readonly claimId: string; readonly switched: boolean; readonly result: string };
+    const replies: OverlayReply[] = [];
+    const recordReply = (receipt: OverlayReply) => {
+      replies.push(receipt);
+      return { delivered: true };
+    };
+    onTestFinished(plugIn({
+      AlphaContext: () => ({
+        replyAction: recordReply,
+        clear: () => ({ cleared: true }),
+        publish: () => ({ published: true }),
+      }),
+    }));
     const createFromOverlay = (claimId: string) => drawn(() => window.dispatchEvent(new CustomEvent("alpha-intent", { detail: {
       uri: "alpha://reminders/", claimId, payload: JSON.stringify({ view: "Reminders", reminderForm: "new" }),
     } })));

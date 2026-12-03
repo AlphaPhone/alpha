@@ -1,8 +1,10 @@
 // spec/agent/index.md, "Story: Run Alpha's agent on the phone"
 import type { ReminderItemRecord, ReminderSubtaskRecord } from "@repo/launcher-records";
 import { randomUUID } from "node:crypto";
-import { reminderDueToday, taskSteps } from "../../gen/agent.ts";
+import { reminderDueToday, statedReminderMinute, taskSteps } from "../../gen/agent.ts";
 import { type ScheduledTasksApi, type VerbRequest, readTurnContext, scheduledTasksServiceType, showsApp } from "@elizaos/agent-host";
+import { extractUserText, incomingMessagePersistenceSnapshot, unwrapUserMessageText, type Memory } from "@elizaos/core";
+import { windowWordsOf, wordsGiveAClock, zoneNamedIn } from "@elizaos/plugin-calendar-client";
 import {
   type AlphaAppsStore, DEFAULT_LIST_ID, addCivilDays, civilToEpochMs, normalizeListColor,
   normalizeListIcon, normalizePriority, normalizeRecurrence, parseCivilDate, parseListColor,
@@ -259,6 +261,17 @@ function parseDueMinuteParam(params: Record<string, unknown>, timeZone?: string)
   return undefined;
 }
 
+function groundedDueMinute(message: Memory, title: string, proposed: number | null | undefined): number | null | undefined {
+  if (typeof proposed !== "number" || wordsGiveAClock(title)) return proposed;
+  const stored = incomingMessagePersistenceSnapshot(message);
+  const words = stored === undefined ? extractUserText(unwrapUserMessageText(message)) : unwrapUserMessageText(stored);
+  if (zoneNamedIn(words).kind !== "none") return proposed;
+  const timing = windowWordsOf(words);
+  const [statement] = timing.starts;
+  const clock = timing.read && timing.starts.length === 1 && timing.ends.length === 0 && statement?.clocks.length === 1 ? statement.clocks[0] : undefined;
+  return statedReminderMinute(proposed, clock === undefined ? { tag: "NoReminderClock" } : { tag: "ExactReminderClock", hour: clock.hour, minute: clock.minute });
+}
+
 function availableListNames(store: AlphaAppsStore): string {
   return store.getReminders().lists.map((list) => `"${list.name}"`).join(", ");
 }
@@ -472,7 +485,7 @@ function withReceipt<R extends { readonly success: boolean; readonly data?: unkn
 
 async function handleRemindersManage(
   store: AlphaAppsStore, runtime: AgentRuntimeLike | undefined, timeZone: string,
-  params: Record<string, unknown>,
+  params: Record<string, unknown>, message: Memory,
 ) {
   await reconcileScheduledTasks(store, runtime, timeZone);
   const op = (readString(params, "op") ?? readString(params, "action") ?? "list").toLowerCase();
@@ -501,7 +514,7 @@ async function handleRemindersManage(
     }
     const unread = unreadDueDate(params, store.now(), timeZone);
     if (unread !== undefined) return unreadDate(unread);
-    const dueMinute = parseDueMinuteParam(params, timeZone);
+    const dueMinute = groundedDueMinute(message, title, parseDueMinuteParam(params, timeZone));
     const dueDate = parseDueDateParam(params, store.now(), timeZone) ?? (typeof dueMinute === "number" ? nextDayAt(dueMinute, store.now(), timeZone) : null);
     const dueError = validateDueParams(params, dueDate, dueMinute, dueDate);
     if (dueError !== undefined) return { success: false, text: dueError };
@@ -668,7 +681,7 @@ export function remindersAction(store: AlphaAppsStore, timeZone: string): AgentA
       { name: "newTitle", description: "New title (update).", required: false, schema: { type: "string" } },
       { name: "notes", description: "Notes.", required: false, schema: { type: "string" } },
       { name: "dueDate", description: "Due day, owner zone: YYYY-MM-DD, today, tomorrow, a weekday name (thursday), or month and day (december 10).", required: false, schema: { type: "string" } },
-      { name: "dueMinute", description: "Min past midnight, owner zone (18:00=1080). Given with no dueDate, the next time it comes.", required: false, schema: { type: "integer", minimum: 0, maximum: 1439 } },
+      { name: "dueMinute", description: "The owner's exact local clock time as (24-hour clock hour × 60) + minute. Without dueDate, use the next occurrence.", required: false, schema: { type: "integer", minimum: 0, maximum: 1439 } },
       { name: "alertMinutes", description: "Minutes before due to alert (0=at due, default 0 for dated; null=no alert).", required: false, schema: { anyOf: [{ type: "integer", minimum: 0, maximum: 1440 }, { type: "null" }] } },
       { name: "recurrence", description: "Repeat.", required: false, schema: { type: "string", enum: ["none", "daily", "weekdays", "weekends", "weekly", "biweekly", "monthly", "quarterly", "halfyearly", "yearly"] } },
       { name: "priority", description: "Priority.", required: false, schema: { type: "string", enum: ["none", "low", "medium", "high"] } },
@@ -685,9 +698,9 @@ export function remindersAction(store: AlphaAppsStore, timeZone: string): AgentA
       { name: "subtaskId", description: "Subtask ID (toggle_subtask).", required: false, schema: { type: "string" } },
     ],
     validate: () => Promise.resolve(true),
-    handler: async (runtime, _message, _state, options) => {
+    handler: async (runtime, message, _state, options) => {
       const params = asRecord(asRecord(options).parameters ?? asRecord(options));
-      return withReceipt(await handleRemindersManage(store, runtime, timeZone, params), store.now());
+      return withReceipt(await handleRemindersManage(store, runtime, timeZone, params, message), store.now());
     },
   };
   showsApp(action, "reminders");
