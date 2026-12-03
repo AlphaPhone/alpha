@@ -5,7 +5,7 @@ import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { Machine as Shell } from "../gen/app__shell.effect.vibe";
 import { createShelf } from "../src/runtime/index.vibe";
-import { TelegramDesk, type TelegramPhotos, type TelegramShown } from "../src/telegram/desk.vibe";
+import { TelegramDesk, type TelegramMedia, type TelegramPhotos, type TelegramShown } from "../src/telegram/desk.vibe";
 import { TelegramScreen } from "../src/telegram/Telegram.tsx";
 import { button, choose, closeAll, drawn, fill, later, only, open, press, shownText, underAct } from "./alpha.tsx";
 import { scene } from "./fakes/scene.ts";
@@ -150,7 +150,9 @@ describe('Telegram signed-in UI cleanup (spec/app/telegram/index.md, "Story: Use
     const desk: TelegramDesk.Shape = {
       shown: shelf,
       photos: createShelf<TelegramPhotos>(new Map()),
+      media: createShelf<TelegramMedia>(new Map()),
       readPhotos: () => Effect.void,
+      readMedia: () => Effect.void,
       listCan: () => true,
       list: (event) => Effect.sync(() => {
         if (event.type === "chooseFilter") {
