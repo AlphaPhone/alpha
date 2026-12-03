@@ -563,7 +563,7 @@ public final class AlphaPlayBridge {
                 return null;
             }
             try {
-                String raw = Files.readString(manifestPath, StandardCharsets.UTF_8);
+                String raw = new String(Files.readAllBytes(manifestPath), StandardCharsets.UTF_8);
                 return parseManifest(new JSONObject(raw));
             } catch (IOException | JSONException unreadable) {
                 return null;
