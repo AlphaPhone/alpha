@@ -91,7 +91,7 @@ async function fromRecents(run: Run, act: (centre: ScreenPoint) => Promise<void>
 }
 
 function ask(prompt: string, startView: string): QaCase {
-  return { id: `tasks-${startView.toLowerCase()}`, area: "tasks", prompt, startView, fixture: "", setup: {}, outward: false, expect: {} };
+  return { id: `tasks-${startView.toLowerCase()}`, area: "tasks", prompt, startView, fixture: "", setup: {}, outward: false, expect: {}, device: { expect: {} } };
 }
 
 async function ownTasks(run: Run): Promise<TaskCheck> {
