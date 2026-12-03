@@ -47,6 +47,5 @@ export function servicesAt(file: string) {
     ...told,
     agent: (options?: { readonly gmail?: boolean }) => said<StartedAgent>(`${told.control}/agents`, { token: told.token, body: options ?? {} }),
     stop: (id: string) => said<unknown>(`${told.control}/agents/${id}`, { token: told.token, method: "DELETE" }),
-    mailLease: (gmail: boolean) => said<{ readonly access: string }>(`${told.control}/mail-lease?gmail=${gmail}`, { token: told.token }).then(({ access }) => access),
   };
 }

@@ -23,8 +23,6 @@ export interface QaServices {
   readonly token: string;
   readonly cloud: { readonly api: string; readonly caFile: string; readonly keyFile: string; readonly local: string; readonly model: string };
   readonly key: DeviceKey;
-  /** The device key of the second owner, whose Gmail is connected over the fake mailbox `qaMail`: a conversation that asks for Gmail runs as this owner. */
-  readonly mailKey: DeviceKey;
   /** `scripted`, or the real model `ALPHA_DEV_MODEL` named when the services started. */
   readonly model: string;
   /** Where each model call of the run is logged, one JSON line each, when the model is a real one. */
@@ -54,7 +52,7 @@ async function body(incoming: IncomingMessage): Promise<Record<string, unknown>>
 
 /**
  * Serve the QA services until stopped or idle: one local cloud with two signed-in, funded owners, the second with Gmail
- * connected over the fake mailbox `qaMail`, whose model is the real one `ALPHA_DEV_MODEL` names or the scripted one,
+ * connected over the seeded test mailbox, whose model is the real one `ALPHA_DEV_MODEL` names or the scripted one,
  * and an agent of the built pack for whoever asks, as the owner with Gmail where it asks for `gmail`, each over
  * fresh state in the owner's time zone, started in a few seconds and gone when its asker stops it. A start clears only
  * what the services keep in the state directory, so the lever's run records and rebuild logs beside them stay.
@@ -99,7 +97,6 @@ export async function serveQa(): Promise<void> {
   };
   const stopAll = async () => {
     await Promise.allSettled([...agents].map(([id, agent]) => retire(id, agent)));
-    await Promise.allSettled([phones.owner.broker.stop(), phones.mail.broker.stop()]);
     await cloud.stop();
     fs.rmSync(path.join(state, "services.json"), { force: true });
   };
@@ -109,7 +106,6 @@ export async function serveQa(): Promise<void> {
     lastAsked = Date.now();
     const url = new URL(incoming.url ?? "/", "http://qa");
     if (incoming.method === "GET" && url.pathname === "/health") return json(outgoing, 200, { agents: agents.size });
-    if (incoming.method === "GET" && url.pathname === "/mail-lease") return json(outgoing, 200, { access: await phoneOf(url.searchParams.get("gmail") === "true").lease.access() });
     if (incoming.method === "POST" && url.pathname === "/agents") {
       const asked = await body(incoming);
       return json(outgoing, 200, await started(typeof asked.cloudApi === "string" ? asked.cloudApi : undefined, asked.gmail === true));
@@ -135,7 +131,6 @@ export async function serveQa(): Promise<void> {
     token,
     cloud: { api: cloud.api, caFile: cloud.caFile, keyFile: path.join(path.dirname(cloud.caFile), "leaf.key"), local: cloud.local, model: cloud.model },
     key,
-    mailKey,
     model: real === undefined ? "scripted" : process.env.ALPHA_DEV_MODEL ?? "",
     modelLog,
     built: process.env.ALPHA_QA_BUILT ?? "",
