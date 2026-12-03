@@ -2054,16 +2054,30 @@ const reached = started(effect {
   const attachments = try Attachments.Machine
   const search = try Search.Machine
   const mail = try MailQuestions
+  const time = try Time
   let ownerNumber = (try composer.get()).binding.owner
+  const authorityRetryDelaysMs = [250, 750, 2000] as const
+  const waitForAuthority = effect {
+    for (const delayMs of authorityRetryDelaysMs) {
+      try time.until((try time.now()) + delayMs)
+      const latest = life.status() catch () => undefined
+      if (latest?.available !== true || latest.state !== "running") return undefined
+      const retry = try attachmentAuthority()
+      if (retry !== undefined) return { current: latest, next: retry }
+    }
+    return undefined
+  }
   const reported = Stream.catch(life.changes, () => Stream.empty)
   const seen = Stream.merge(Stream.as(refresh, undefined), reported)
-  const status = Stream.switchMap(seen, (said) => Stream.fromEffect(said === undefined ? effect {
-    return life.status() catch () => undefined
-  } : succeed(said)))
+  const status = Stream.switchMap(seen, (said) => Stream.unwrap(effect {
+    const current = said === undefined ? (life.status() catch () => undefined) : said
+    const immediate = current?.available === true && current.state === "running" ? try attachmentAuthority() : undefined
+    const first = Stream.succeed({ current, next: immediate })
+    if (immediate !== undefined || current?.available !== true || current.state !== "running") return first
+    return Stream.concat(first, Stream.filter(Stream.fromEffect(waitForAuthority), (found): found is NonNullable<typeof found> => found !== undefined))
+  }))
   const reach = (ready: boolean) => contained(conversation.send({ type: "reach", ready }, (state) => Conversation.enabled(state, { type: "reach", ready })), "telling Ask Alpha whether the agent is ready")
-  try Stream.runForEach(status, effect (current) => {
-    const running = current?.available === true && current.state === "running"
-    const next = running ? try attachmentAuthority() : undefined
+  try Stream.runForEach(status, effect ({ next }) => {
     const before = board.draftSeat?.authority
     const same = before !== undefined && next !== undefined && Attachments.sameArchiveAuthority(before, next)
     if (!same && (before !== undefined || next !== undefined || (try composer.get()).binding.owner !== 0)) {

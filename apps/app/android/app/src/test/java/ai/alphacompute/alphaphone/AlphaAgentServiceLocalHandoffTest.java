@@ -105,15 +105,22 @@ public final class AlphaAgentServiceLocalHandoffTest {
         runner.start(Map.of("ALPHA_LLM_MODE", "local"), null);
         assertTrue(runner.isActive());
         assertNotEquals("stopped", runner.statusJson().optString("state"));
+        long firstEpoch = runner.statusJson().optLong("epoch", 0L);
+        assertTrue("Local runner must report a positive epoch while starting", firstEpoch > 0L);
 
         runner.stop();
         assertFalse(runner.isActive());
+        assertEquals("stopped", runner.statusJson().optString("state"));
+        assertEquals(0L, runner.statusJson().optLong("epoch", -1L));
 
         runner.start(Map.of("ALPHA_LLM_MODE", "local"), null);
         assertTrue("start() immediately after stop() must remain active", runner.isActive());
+        long secondEpoch = runner.statusJson().optLong("epoch", 0L);
+        assertTrue("Each local launch must advance epoch monotonically", secondEpoch > firstEpoch);
 
         runner.stop();
         assertFalse(runner.isActive());
+        assertEquals("stopped", runner.statusJson().optString("state"));
     }
 
     @Test
