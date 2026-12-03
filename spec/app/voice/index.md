@@ -777,7 +777,9 @@ rows appear under the identities the agent confirms, on the latest page
 of that conversation. Opening older history keeps its place. An explicit
 voice mode command uses that same posting place and the active
 owner. Its phone-handled answer is spoken and appears with the utterance
-on the latest page of the selected conversation on this phone.
+on the latest page of the selected conversation on this phone. A command
+that changes the voice ends Talk, and its answer is read once Talk has
+stopped, while that conversation still shows.
 
 ```quint
 pure def alwaysSentTurnsBelongToASession(v: Voice): bool =
