@@ -360,16 +360,26 @@ it('Let my agent see the screen in front and work its controls: a press my messa
   await until(alpha, alpha.runtime, Prefs.Machine, (s) => s.document.read.status === "Loaded");
   await until(alpha, alpha.runtime, Shell, (s) => s.image);
   world.ask.metadata = [];
-  world.ask.nextReplyChunks = ["Opening Notes."];
-  world.ask.nextActions = () => {
+  const proposeNotes = () => {
     review.proposal.payload.requestMessageId = `m${world.ask.said.length}u`;
     return [{ action: "PROPOSE_DEVICE_ACTION", data: { proposalId: review.proposal.id, state: "pending", executed: false, approvalRequired: false, awaitingDeviceExecution: true, directRequest: true } }];
   };
-  write("Press Notes");
-  await until(alpha, runtime, Composer, (s) => s.draft.sync === "Kept");
+  world.ask.nextActions = proposeNotes;
+  write("What is on Home?");
+  await until(alpha, runtime, Composer, (s) => s.draft.sync === "Kept" && s.editor.text);
   await press("Send");
-  // spec/app/assistant/context.md, "A turn describes the view in front by its labeled controls and visible text, never a sensitive or withheld view, a secret field, the assistant's own chat or a review card": the turn named the tile the reply then pressed.
-  await vi.waitFor(() => expect((world.ask.metadata?.[0] as { screen?: { controls: ReadonlyArray<{ label: string }> } } | undefined)?.screen?.controls.map(({ label }) => label)).toContain("Notes"));
+  await until(alpha, runtime, Conversation, (s) => s.turn.send.id === 1 && s.turn.reply === "Complete");
+  await vi.waitFor(() => expect(review.pendingReads).toBeGreaterThan(0));
+  expect(review.receipts).toEqual([]);
+  expect((await alpha.runtime.runPromise(Effect.flatMap(Shell, (machine) => machine.get()))).trail).toEqual([]);
+  await until(alpha, runtime, Composer, (s) => s.slot === "Open" && s.away === "Free");
+  world.ask.nextReplyChunks = ["Opening Notes."];
+  world.ask.nextActions = proposeNotes;
+  write("Press Notes");
+  await until(alpha, runtime, Composer, (s) => s.draft.sync === "Kept" && s.editor.text);
+  await press("Send");
+  // spec/app/assistant/context.md, "A turn describes the view in front by its labeled controls and visible text, never a sensitive or withheld view, a secret field, the assistant's own chat or a review card": both turns saw Notes, only its explicitly named press opened it.
+  await vi.waitFor(() => expect(world.ask.metadata?.map((entry) => (entry as { screen?: { controls: ReadonlyArray<{ label: string }> } }).screen?.controls.map(({ label }) => label))).toEqual([expect.arrayContaining(["Notes"]), expect.arrayContaining(["Notes"])]));
   // spec/app/assistant/context.md, "A screen press or fill reaches one control of the view in front through the handlers the owner's own tap and typing reach, and a consequential one only after its review"
   await until(alpha, alpha.runtime, Shell, (s) => showing(s, "Notes"));
   await later(alpha, 150);

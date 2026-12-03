@@ -14,9 +14,9 @@ hold a password, a payment or a code is never read.
 
 > As the owner, I want each question I ask Alpha while a page is open in
 > Browser to take that page with it, so that one ask about "this page" is
-> answered from what the page says, not only its title; and never a private
-> tab, a page still loading, a page with a password, a payment or a code, or
-> text I cannot see.
+> answered from what the page says. Where the phone can only ask the page’s
+> own scripts, I want Alpha to label their text as unverified. A private tab,
+> a page still loading, or a page with a password, a payment or a code stays private.
 
 ### A question asked while Browser is the open screen reads the tab in front once, only when it is a normal tab whose HTTPS page has committed and Browser page for Alpha is on
 
@@ -35,26 +35,24 @@ pure def readsForQuestion(onBrowser: bool, allowed: bool, front: Front): bool =
   onBrowser and allowed and front == Committed
 ```
 
-### The read hands over the text the owner can see, at most 6,000 characters, with the page's address and title, or its address and title alone where this phone cannot read the page
+### A read shares up to 6,000 characters with the address and title, labels text reported by page scripts as unverified, and shares only the address and title when unreadable
 
-Only what the owner can see is read: text hidden by `display: none`,
-`visibility`, an opacity of zero, `aria-hidden`, the `hidden` attribute or
-a box collapsed to nothing is left out, and so are field values, editable
-regions, frames, navigation and forms. Runs of six to eight digits are
-replaced, and a longer text keeps its head and its tail, marked where it was
-cut. The read runs in a world of its own where the WebView offers one, and
-otherwise in the page's own, which the phone's system WebView leaves as the
-only way to see the text; what it hands over is untrusted web content either
-way. In the page's own world the page can fake what is visible and add text
-it never shows, so that read is marked as read through the page's scripts,
-and the agent gives its text as what the page says, never as what the owner
-saw, and presses, fills, opens or proposes nothing because of it. A page whose text cannot be read, such as a document that is not HTML or
-text, goes with its address and title only, marked unreadable, so that the
-agent says it cannot see the text instead of guessing.
+The phone’s reader leaves out hidden, transparent or collapsed elements,
+field values, editable regions, frames, navigation and forms. It redacts
+runs of six to eight digits and marks the cut when it keeps only the start
+and end of a long page.
+
+In an isolated reading world the phone can observe the visible text,
+selection and links. On a WebView that lacks isolation, the page can
+report text it never displayed. The phone labels that text as unverified
+in ordinary questions and in a page explicitly attached from Browser.
+The agent attributes it to the page. A reported selection or link cannot
+supply a target for a device action. If the phone cannot read any text
+through that fallback, only the address and title go with the question.
 
 ```quint
-type Found = Visible | Unreadable | Sensitive | Failed | Late
-type Handed = NoPage | WithText | TitleOnly
+type Found = Visible | PageReported | Unreadable | Sensitive | Failed | Late
+type Handed = NoPage | WithText | WithUnverifiedText | TitleOnly
 
 pure val textMax = 6000
 
@@ -62,9 +60,14 @@ pure def handed(onBrowser: bool, allowed: bool, front: Front, found: Found): Han
   if (not(readsForQuestion(onBrowser, allowed, front))) NoPage
   else match found {
     | Visible => WithText
+    | PageReported => WithUnverifiedText
     | Unreadable => TitleOnly
     | _ => NoPage
   }
+
+pure def lawPageReportedTextIsAlwaysLabeled(onBrowser: bool, allowed: bool, front: Front, found: Found): bool =
+  (handed(onBrowser, allowed, front, found) == WithUnverifiedText) iff
+    (readsForQuestion(onBrowser, allowed, front) and found == PageReported)
 
 pure def keptText(seen: int): int = if (seen > textMax) textMax else seen
 

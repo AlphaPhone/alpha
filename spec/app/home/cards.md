@@ -579,7 +579,9 @@ pure def lawATimerIsTheFirstCard(cards: Cards, now: int, others: Others): bool =
 ### A card opens its app: the agenda Calendar, Messages and Phone their own, mail Inbox, Telegram and Slack their own, the brief and Workflows Workflows; the agenda asks its calendar again if the last read did not succeed
 
 The shell opens the app. The timer and alarm cards are Clock's to open,
-so Home opens neither.
+so Home opens neither. Tapping the agenda retries the phone calendar
+after an error, an unreachable calendar or a timeout. Access turned off
+and a missing account wait for the next ordinary Home refresh.
 
 ```quint
 pure def opens(kind: Kind): S::View =

@@ -4,7 +4,7 @@ Home is the phone's launcher: the tiles the owner keeps on it, and the way
 out to Android for an installed app and the notification shade. The
 [shell](../shell/) says whether Home or an app is showing, and Home asks it
 to open one of Alpha's own apps; startup says how Alpha is presented.
-Alpha's agent does nothing on Home.
+Alpha's agent can press a visible Home control when the owner explicitly asks for that control by name.
 
 - [The phone's apps](./apps.md): what is installed, read again when it changes
 - [Tiles](./tiles.md): the tiles kept on Home, read when Alpha starts and saved after each change
@@ -280,13 +280,14 @@ pure def stepReadingsAreTicketed(before: Home, via: str, after: Home, out: List[
 
 ## Story: Find an installed app in Apps
 
-> As the owner, I want to open Apps on my phone, see the current launcher
-> catalog, and try again if it could not be read.
+> As the owner, I want Home to use the current launcher catalog for my
+> installed apps while keeping the Apps tile and drawer off Home.
 
 ### The Apps tile and Apps drawer are suppressed on Home
 
-The launcher does not show an Apps tile or render the Apps drawer UI, while
-keeping the underlying catalog-retry rule intact.
+Home keeps the installed-app catalog for saved tiles. The catalog rules
+below describe what the drawer can do when open. This launcher hides the
+Apps tile and drawer, so it offers no drawer controls on Home.
 
 ```quint
 pure def offersDrawer(h: Home): bool = false
@@ -814,10 +815,17 @@ pure def lawANoticeIsShownOnlyWhereTheOwnerIs(home: Home, shell: S::Shell, besid
 
 ## Story: What Alpha's agent may do on Home
 
-> As the owner, I want Home to change only at my touch: the agent may not
-> open an installed app, ask Android for anything, or change my tiles.
+> As the owner, I want Home controls to respond to my touch or to my
+> explicit request to press a named control. The agent cannot choose a
+> Home action on its own.
 
-### The agent is refused every touch on Home: opening an app, the shade, and adding, removing or moving a tile
+### The agent cannot choose an app, open the shade, or rearrange Home on its own
+
+Home refuses these machine events from the agent. When the owner types
+or says “Press Notes”, the [screen-control rule](../assistant/context.md)
+may press that exact visible control on the owner's behalf. The owner's
+request and Home visit must still be current. An unrequested action,
+a different control or a generic fill has no such authority.
 
 ```quint
 pure def lawTheAgentChangesNothingOnHome(home: Home, shell: S::Shell, drawer: D::Drawer, app: str, tile: T::Tile, onto: T::Tile, view: S::View, landscapePhone: bool): bool =
