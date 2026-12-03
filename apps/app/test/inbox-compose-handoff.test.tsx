@@ -225,7 +225,15 @@ describe("Ask Alpha inline email draft card", () => {
         await vi.waitFor(() => expect(document.body.textContent).toContain(step.value), { timeout: 10_000 });
         const words = await alpha.runtime.runPromise(Effect.map(Letters, (letters) => letters.words(draftId)));
         expect({ text: words.text, decisions: step.review.decisions, claims: step.review.claims }).toEqual({ text: step.stale ? rewritten : body, decisions: [], claims: [] });
-        if (step.stale) await fill("Message", ownerUpdate);
+        if (step.stale) {
+          const revision = (await currentDraft()).letter.revision;
+          await fill("Message", ownerUpdate);
+          await vi.waitFor(async () => {
+            const draft = await currentDraft();
+            expect(draft.letter.revision).toBeGreaterThan(revision);
+            expect(document.querySelector("[data-alpha-draft-revision]")?.getAttribute("data-alpha-draft-revision")).toBe(String(draft.letter.revision));
+          }, { timeout: 10_000 });
+        }
         await press("Approve");
       }
       if (step.stale) {
