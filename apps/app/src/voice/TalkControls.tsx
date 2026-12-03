@@ -7,7 +7,7 @@ import type { Machine as Shell } from "../../gen/app__shell.effect.vibe";
 import { useMachine as useShell } from "../../gen/app__shell.react.ts";
 import type { Machine } from "../../gen/app__voice.effect.vibe";
 import { useMachine } from "../../gen/app__voice.react.ts";
-import { micHeld, type Phase } from "../../gen/app__voice.ts";
+import { micHeld, opened, type Phase } from "../../gen/app__voice.ts";
 import { untimed } from "../runtime/index.vibe";
 import { VoiceStopIcon } from "./VoiceStopIcon.tsx";
 import { VoiceWaveform } from "./VoiceWaveform.tsx";
@@ -52,12 +52,17 @@ export function TalkControls({ runtime, trailing, compact = false }: TalkControl
   const connecting = state.phase === "Starting";
   const phase = state.muted ? "Muted" : state.phase;
   const canMute = can(mute);
-  const unconfirmed = connecting || state.phase === "Stopping";
+  const micUnconfirmed = connecting || state.phase === "Stopping" || (state.ending && state.mic === "Closing");
   const speakerMuted = state.speaker === "SpeakerOff" || state.speaker === "SpeakerUnmuting";
   const speakerConfirmed = speakerMuted || state.speaker === "SpeakerOn" || state.speaker === "SpeakerMuting";
   const speakerWaits = !speakerConfirmed && (connecting || state.speaker === "SpeakerChecking");
-  const off = state.muted || state.ending;
-  const held = !unconfirmed && !off && micHeld(state);
+  const off = state.muted || (state.ending && state.mic === "Off");
+  const held = !micUnconfirmed && !off && micHeld(state);
+  const micLabel = micUnconfirmed ? "Microphone status unconfirmed"
+    : canMute ? (state.muted ? "Unmute microphone" : "Mute microphone")
+    : state.ending && opened(state.mic) ? "Microphone listening until you finish speaking"
+    : off ? "Microphone off"
+    : held ? "Microphone paused while Alpha responds" : "Microphone control unavailable";
   const setSpeaker = { type: "setSpeakerMuted", muted: !speakerMuted } as const;
   const spinner = <span aria-hidden="true" className="size-4.5 shrink-0 rounded-full border-2 border-border border-t-alpha motion-safe:animate-spin" style={{ animationDuration: "900ms" }} />;
   const activity = <VoiceWaveform phase={phase} compact={compact} />;
@@ -87,10 +92,8 @@ export function TalkControls({ runtime, trailing, compact = false }: TalkControl
           aria-label={speakerMuted ? "Unmute speaker" : "Mute speaker"} onClick={() => void send(setSpeaker)}>
           {speakerMuted ? <VolumeX /> : <Volume2 />}
         </Button>}
-        <Button variant="ghost" size="icon" className="disabled:opacity-35" disabled={!canMute} aria-pressed={unconfirmed ? "mixed" : off || held}
-          aria-label={unconfirmed ? "Microphone status unconfirmed" : canMute ? (state.muted ? "Unmute microphone" : "Mute microphone") : off ? "Microphone off"
-            : held ? "Microphone paused while Alpha responds" : "Microphone control unavailable"}
-          onClick={() => void send(mute)}>
+        <Button variant="ghost" size="icon" className="disabled:opacity-35" disabled={!canMute} aria-pressed={micUnconfirmed ? "mixed" : off || held}
+          aria-label={micLabel} onClick={() => void send(mute)}>
           {off || held ? <MicOff /> : <Mic />}
         </Button>
         <Button size="icon" className="bg-alpha text-alpha-foreground hover:bg-alpha/90" disabled={!can(stop)} aria-label="Stop voice conversation" onClick={() => void send(stop)}>

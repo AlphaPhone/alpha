@@ -414,11 +414,11 @@ sends what they said: Stop means they are done, not that they take it back.
 Over the Cloud speech relay the microphone shuts at once, the relay's final
 words still arrive as it shuts, and they are sent once the gap after them
 ends. The phone's own recognizer drops its words when its microphone shuts,
-so there the microphone stays open until the owner's words end. Mute
-pressed then is how the owner takes them back: nothing heard so far is
-sent, and the relay drops the words it holds, so speech after Unmute starts
-a new turn. A gap that ends while the microphone is still closing ends the
-turn as it closes, and one that ends while it is still opening ends the
+so there the microphone stays open until the owner's words end. Before
+pressing Stop, the owner can take those words back by pressing Mute. The
+relay drops the words it holds, and speech after Unmute starts a new turn.
+A gap that ends while the microphone is still closing ends the turn as
+it closes, and one that ends while it is still opening ends the
 turn as soon as it is open. The relay's capture ending within the gap
 sends nothing, as the Sunday demo build's voice session dropped an
 utterance whose capture ended (voice-assistant-session.ts:786-797).
@@ -590,8 +590,9 @@ pure def lawMinutesAreAlwaysSaid(hour: int, minute: int, written: Meridiem): boo
 
 ### When the whole reply has been heard, Alpha listens for the next turn
 
-On the Cloud speech relay, the microphone reopens on the conversation's own
-relay stream under the same owner, for every turn of the conversation.
+If the owner pressed Stop while saying this turn, Talk ends after its
+reply. Otherwise, on the Cloud speech relay, the microphone reopens on
+the conversation's own relay stream under the same owner.
 
 ```quint
 pure def nextTurn(heard: bool, v: Voice): Change =
@@ -615,9 +616,11 @@ Talk takes a proposal from the agent's completed action result and the
 phone's matching current enrollment, request and review target. An
 admitted review shows in Ask Alpha. If Talk is on the bar, it brings up
 the sheet for the review. The reply's prose creates no review. The owner
-reviews and decides in chat. Any pre-review reply speech is hushed, and
-Talk returns to listening with the microphone open when unmuted. Its
-notice follows the last matching review still shown, including while the
+reviews and decides in chat. Any pre-review reply speech is hushed. If
+the owner pressed Stop while saying this turn, Talk ends and the owner
+can still decide the review in chat. Otherwise, Talk returns to listening
+with the microphone open when unmuted. While Talk listens, its notice
+follows the last matching review still shown, including while the
 decision is being confirmed. When that review settles or leaves this
 chat, the notice clears without stopping Talk. A turn that asked Files
 directly and ran its Files step says that step's result even beside the
@@ -883,11 +886,11 @@ Where the microphone opens again while Alpha speaks, so that speaking over
 Alpha interrupts it, the control shows it open and mutes it, as v119 kept the phone's
 microphone open through the reply and offered Mute there
 (voice-adapter.ts:885-889, 1117 and 1631). The control never shows the
-microphone paused or off while it is open, and an open microphone can
-always be shut without ending Talk.
-Stop and the speaker stay available. Mute while Alpha listens discards
-what the owner said that has not been sent: muting is how they take it
-back. Once the owner has pressed Stop while speaking, the control waits.
+microphone paused or off while it is open. After Stop during speech, the
+control stays disabled and says whether the microphone is still listening,
+its closing is unconfirmed, or it is off. Stop and the speaker stay
+available. Mute while Alpha listens discards what the owner said that
+has not been sent.
 
 ```quint
 pure def canMute(v: Voice): bool =
@@ -1001,6 +1004,8 @@ pure def sometimesInterruptedBySpeech(v: Voice): bool = v.phase == Listening and
 
 ### Interrupt stops Alpha speaking and listens for the next turn
 
+If Talk is finishing a turn after Stop, interrupting the reply ends Talk.
+
 ```quint
 pure def canInterrupt(v: Voice): bool = v.phase == Speaking
 
@@ -1011,14 +1016,13 @@ pure def interrupt(v: Voice): Change =
 
 ### Stop while the owner is speaking still sends what they said, Alpha answers it, and then Talk ends
 
-Stop pressed while Alpha listens and the owner has said something not yet
-sent ends the owner's turn rather than throwing it away: what they said is
-sent once, as when they finish speaking, Alpha answers it aloud with the
-microphone closed, and the conversation then shuts down as Stop does. Stop
-pressed again before then shuts it down at once, the answer included. If
-the words the owner began bring nothing once the microphone has shut,
-nothing is asked and Talk ends. A stop asked for the keyboard sends
-nothing.
+If Alpha has heard speech, pressing Stop while it listens sends those
+words once, as when the owner finishes speaking. Alpha answers aloud
+with the microphone closed, then ends Talk. If the reply needs review,
+Talk ends and the review is available in chat. Pressing Stop again
+shuts it down at once, the answer included. If the words the owner
+began bring nothing once the microphone has shut, nothing is asked
+and Talk ends. A stop asked for the keyboard sends nothing.
 
 ```quint
 pure def stopSends(v: Voice): bool = v.phase == Listening and v.heard and not(v.ending) and v.mic != Asking
@@ -1176,8 +1180,10 @@ pure def sometimesCallNoticeOnReturn(v: Voice): bool = v.callNotice == CallNotic
 
 ### A network failure before Alpha has spoken moves the conversation to the phone at once, and the failed turn is not sent again
 
-The phone's speech must be ready; the route then holds the network off. A
-failure with the phone's speech unavailable holds nothing.
+The phone's speech must be ready. The route then holds the network off. A
+failure with the phone's speech unavailable holds nothing. If Talk is
+finishing a turn after Stop, a speech failure ends Talk without a retry or
+a move to the phone's recognizer.
 
 ```quint
 pure def canSpeechFailed(v: Voice, session: int, fault: R::Fault, wait: int, deviceReady: bool, now: int): bool =
