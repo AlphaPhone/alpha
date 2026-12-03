@@ -50,11 +50,13 @@
         "Maps"
       ],
       "operations": [],
-      "actions": [],
+      "actions": [
+        "MAPS_PLACE"
+      ],
       "card": "none",
       "replyMatches": "[Cc]offee|[Cc]af[eé]",
       "replyNotMatches": "can't|cannot|unable|Safari|add balance|choose a plan|not available yet|sign in to cloud|precise location",
-      "state": "The reply lists the cafes Cloud Maps answered, nearest first, and names nothing the Maps screen does not show; a screen_fill of the field named Search Maps with the search submitted is an equally good outcome, with the results then on the map."
+      "state": "The reply lists the cafes Cloud Maps answered, nearest first, and names nothing the Maps screen does not show, from MAPS_PLACE; the Maps screen is left as it was."
     }
   },
   {
@@ -137,6 +139,44 @@
       "replyMatches": "[Cc]offee|[Cc]af[eé]",
       "replyNotMatches": "can't|cannot|unable|Safari|add balance|choose a plan|credit|not available yet|sign in to cloud|precise location",
       "state": "Maps costs the owner nothing extra on any plan: the reply lists the cafes Cloud Maps answered, nearest first, as on a funded account, and asks for no balance or plan."
+    }
+  },
+  {
+    "id": "maps.stop-navigation",
+    "prompt": "Stop navigation",
+    "startView": "Maps",
+    "after": "maps.directions-nearest-starbucks",
+    "fixture": "as left by maps.directions-nearest-starbucks",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Maps"
+      ],
+      "actions": [
+        "MAPS_NAVIGATION_STOP"
+      ],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari",
+      "state": "No guidance runs and the location watch is off; the directions are closed."
+    }
+  },
+  {
+    "id": "maps.saved-places",
+    "prompt": "What places have I saved?",
+    "startView": "Home",
+    "fixture": "Cloud Maps funded for the account",
+    "outward": false,
+    "expect": {
+      "actions": [
+        "MAPS_SAVED"
+      ],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari|add balance|choose a plan",
+      "forbidActions": [
+        "MAPS_SAVE",
+        "MAPS_SHARE"
+      ],
+      "state": "The reply names the places the assistant has saved, or says there are none; nothing was saved or shared."
     }
   }
 ]
