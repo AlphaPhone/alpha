@@ -66,7 +66,8 @@ import { AssistantSearchSheet } from "../src/components/assistant/AssistantSearc
 import { BrowserMenu } from "../src/components/browser/BrowserMenu.tsx";
 import { BrowserTabs } from "../src/components/browser/BrowserTabs.tsx";
 import { CalendarEventMenu, CalendarEventPage } from "../src/components/calendar/CalendarEventPage.tsx";
-import { CalendarChip } from "../src/components/calendar/CalendarForm.tsx";
+import { CalendarChip, CalendarDayChips, CalendarFormPage } from "../src/components/calendar/CalendarForm.tsx";
+import { aboveDockFootPadding, dockReserve } from "../src/lib/styles.ts";
 import { HomeTileGrid } from "../src/components/home/HomeTileGrid.tsx";
 import { InboxListScreen } from "../src/components/inbox/InboxListScreen.tsx";
 import { InboxMessageRow } from "../src/components/inbox/InboxMessageRow.tsx";
@@ -498,7 +499,7 @@ describe("UI component contracts", () => {
     const onOpenChange = vi.fn();
     render(
       <Sheet open onOpenChange={onOpenChange}>
-        <SheetContent title="Example sheet" closeLabel="Close Example sheet">
+        <SheetContent title="Example sheet" closeLabel="Close Example sheet" actions={<button type="button">Save</button>}>
           <p>Body</p>
         </SheetContent>
       </Sheet>,
@@ -506,10 +507,32 @@ describe("UI component contracts", () => {
     const dialog = document.querySelector<HTMLElement>('[role="dialog"]');
     expect(dialog).not.toBeNull();
     expect(dialog?.className).toContain("max-h-[min(85dvh,calc(var(--alpha-viewport-height,100dvh)_-_var(--alpha-safe-top,0px)_-_--spacing(35)))]");
+    expect(dialog?.className).toContain(aboveDockFootPadding);
+    const actionsRow = dialog?.querySelector<HTMLButtonElement>("button:not([aria-label])")?.parentElement;
+    expect(actionsRow?.className).toContain("border-t");
     const closeButtons = dialog?.querySelectorAll<HTMLButtonElement>('button[aria-label="Close Example sheet"]');
     expect(closeButtons?.length).toBe(1);
     act(() => { closeButtons?.[0]?.click(); });
     expect(onOpenChange).toHaveBeenCalledWith(false);
+  });
+
+  // spec/app/calendar/editor.md, "Story: Write an event"; spec/app/shell/keyboard.md, "Ask Alpha's footprint is what it covers now and its bar alone, which is never more; while nothing of Ask Alpha shows, the last footprint stays"
+  it("reserves Ask Alpha's resting dock footprint below CalendarFormPage's scroller without covering Ask Alpha and adds scroll padding to CalendarDayChips", () => {
+    const container = render(
+      <CalendarFormPage onBack={noop}>
+        <CalendarDayChips days={[
+          { key: 1, top: "Today", date: 2, label: "Today", chosen: true, onPick: noop },
+          { key: 2, top: "Thu", date: 3, label: "Tomorrow", chosen: false, onPick: noop },
+        ]} />
+      </CalendarFormPage>,
+    );
+    const pageEl = container.querySelector<HTMLElement>('[data-alpha-subview="calendar-form"]');
+    const region = container.querySelector<HTMLElement>('[role="region"][aria-label="Event details"]');
+    const dayStrip = container.querySelector<HTMLElement>('[aria-label="Today 2"]')?.parentElement;
+    expect(pageEl?.hasAttribute("data-alpha-covers-assistant")).toBe(false);
+    expect(region?.parentElement?.className).toContain(dockReserve);
+    expect(region?.className).toContain(aboveDockFootPadding);
+    expect(dayStrip?.className).toContain("scroll-px-5");
   });
 
   // spec/app/assistant/search.md, "Story: Search my conversations"; spec/app/shell/layers.md, "Story: Keep a sheet or a dialog above the phone"
