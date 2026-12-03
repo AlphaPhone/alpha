@@ -188,13 +188,16 @@ pure def renderAccepted(problems: List[RenderProblem], namesElizaCloud: bool): b
 
 ### The rendered Alpha Cloud profile includes Maps with every valid plan
 
-Before it bundles and pins the profile, the renderer gives each hosted
-environment's Maps provider Eliza's included funding: a configured provider
-renders with its funding included, whatever funding the operator's saved
-profile holds, including a profile saved before this policy; an environment
-with no Maps provider renders with no Maps funding. What included funding
-means is Eliza's: Alpha Cloud pays the provider costs for Maps on the free
-plan and on paid plans, and Maps use draws no account credits or allowance.
+A hosted environment's rendered Maps funding depends only on whether a Maps
+provider is configured there: a configured provider renders with Eliza's
+included funding, whatever funding the operator's saved profile holds,
+including a profile saved before this policy, and an environment with no
+Maps provider renders unfunded. The plan and the environment are not inputs,
+so the answer is the same on the free plan and on paid plans, in staging and
+production. The renderer's shell applies it to each profile before it bundles
+and pins it. What included funding means is Eliza's: Alpha Cloud pays the
+provider costs for Maps, and Maps use draws no account credits or allowance;
+credits and allowance are not modelled here.
 
 ```quint
 type MapsFunding = Unfunded | Included

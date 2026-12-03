@@ -85,8 +85,9 @@ pure def answers(by: Sender): bool = by == Phone
 
 ### Alpha is light or dark as chosen, and follows the phone when the choice is System
 
-The page starts light, whatever the phone's look, and turns dark only once
-the appearance kept, or the phone under System, says so.
+The page starts light, whatever the phone's look. After that it shows the
+appearance chosen, before the phone keeps it: dark for Dark, light for
+Light, and the phone's own look for System.
 
 ```quint
 pure def shown(s: Preferences): Look =
@@ -243,7 +244,9 @@ pure def sizeReported(s: Preferences, sizeAsk: int, percent: int, by: Sender): P
 ### The size shown is the one the phone says it applied; when it cannot say, Alpha says so and reads the size again
 
 After a change the phone did not confirm, Alpha no longer knows the size on
-screen, so it reads it.
+screen, so it says so and reads it. When the phone says it has no text
+size, Alpha shows the size as unavailable and says so, and does not read
+it again.
 
 ```quint
 pure def canSizeApplied(s: Preferences, sizeAsk: int, result: SizeOutcome, percent: int, at: int, by: Sender): bool =
@@ -274,6 +277,10 @@ pure val fair_giveUpOnSize = "weak"
 ```
 
 ### The size is one of the five, or unavailable, and is unavailable while the phone is being asked
+
+While the phone is asked to read the size, the size is unavailable. While
+it is asked to change it, the size it last applied or reported still
+shows until it answers.
 
 ```quint
 pure def alwaysTheSizeIsOneOfTheFiveOrUnavailable(s: Preferences): bool =
@@ -333,7 +340,7 @@ pure def governed(act: Act): bool =
   act == WebAction or act == CameraAction or act == PhotosAction or act == FilesAction or act == TexterNumberRead or act == TextDraft
 ```
 
-### The device preferences are read when Alpha starts, when Settings opens, when Alpha comes back while Settings shows, and after a change the phone did not answer in time, with ten seconds to answer, never while a change or a recovery is in flight
+### The device preferences are read when Alpha starts, when Settings opens, when Alpha comes back while Settings shows, after a change the phone did not answer in time and when that recovery ends, with ten seconds to answer, never while a change or a recovery is in flight
 
 They hold Ask before Alpha acts, Load images in Inbox, and what Alpha may
 share or change without asking. On a phone updated from the previous
@@ -342,7 +349,8 @@ document, once, while it has none of Alpha's: the choices made there stay,
 and a choice it lacks starts as on a new phone. Alpha never writes the
 previous document. A change the phone did not answer in time may still
 have been kept, so the phone reads them again once it has finished with
-that change, and Settings shows what it kept.
+that change, and Settings shows what it kept. When a recovery ends,
+answered or given up, the phone reads them again as well.
 
 ```quint
 pure def readAgain(at: int, s: Preferences): Changed =

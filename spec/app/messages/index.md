@@ -207,9 +207,10 @@ pure def retryThreads(s: Messages): Moved = askThreads(false, s)
 ### Asking Alpha from the bar drops the search it typed and reads the whole list at once
 
 The bar searches the list as it is typed, but what is sent from it goes to
-Alpha as a question, not a search: sending it drops the search at once, so
-the list is read again at once without it, under the filter chip it had,
-and no chip is left naming the question.
+Alpha as a question, not a search: sending it while a search is in force
+drops that search at once, so the list is read again at once without it,
+under the filter chip still picked (every conversation, or only the unread
+ones), and no chip is left naming the question.
 
 ```quint
 pure def canSearchAsked(s: Messages): bool = canSearch(s, false) and s.sought
@@ -224,8 +225,11 @@ pure def stepAskingAlphaLeavesNoSearch(before: Messages, via: str, after: Messag
 
 As in Sunday's v119, Search opens a search field in place of the list's
 title, and Back, Android's or the field's own where one is drawn, closes
-the field first and drops what it typed, so the whole list shows again. Only
-the next Back leaves Messages. While Alpha is the phone's launcher the field
+the field first. While SMS can be read, it also drops what it typed and
+reads the list again at once, under the filter chip still picked. If SMS
+access went while the field was open, Back only closes it: nothing is read,
+and the search stays, to narrow the list when access returns. Only the next
+Back leaves Messages. While Alpha is the phone's launcher the field
 draws no Back of its own and runs the full width. As on the live v119
 phone, the field opens empty, dropping a search the list still held, and a
 conversation opened from its results leaves the field open under it, so

@@ -37,8 +37,9 @@ Photo or Video mode, the back or front lens, the flash off, auto or on, a
 browser camera's light, and zoom in tenths: from half to ten times on the back
 lens, one time on the front, which has no flash. A preview is off, starting,
 ready or failed. Ask Alpha covering Camera keeps the preview for ten seconds.
-A banner tells the owner of a photo not taken, a video not saved or a light
-the camera would not change. When Camera fails the agent's request it names
+A banner tells the owner of a photo not taken, a video that recorded nothing,
+a video not saved, or a light the camera would not change. When Camera fails
+the agent's request it names
 the cause.
 
 ```quint
@@ -243,8 +244,10 @@ pure def microphoneIs(s: Camera, grant: P::Grant, by: Actor): Camera = { ...s, m
 ### What the phone reports about camera access replaces what Camera believed
 
 Access granted, here or in Settings while Alpha was away, starts the
-preview. Access taken away retires it at once and fails the agent's request;
-a recording under way is stopped and finished first.
+preview. Access taken away retires it at once. A photo the owner is taking
+is dropped without a banner. The agent's request fails because access was
+denied or, if its shutter already fired, is uncertain and keeps no photo. A
+recording under way is stopped and finished first.
 
 ```quint
 pure def retiring(now: int, out: List[Effect], c: Camera): Done =
@@ -510,9 +513,11 @@ pure def chooseFlash(s: Camera, flash: FlashSetting, by: Actor): Done =
 
 ### The browser torch changes only when its current back camera confirms the new setting
 
-A browser camera that offers continuous light lets the owner switch it on
-or off in Photo or Video, by the same two controls, "off" and "on". Only one light change waits on the camera at a
-time. A refusal leaves the last confirmed setting and tells the owner.
+A browser camera that offers continuous light lets the owner switch it in
+Photo or Video. Each press asks for the opposite of the last setting the
+camera confirmed; the model does not tie a press to a setting of its own.
+Only one light change waits on the camera at a time. A confirmed change
+flips the light. A refusal leaves the last confirmed setting and tells the owner.
 The light lasts with its preview, including a change between Photo and Video.
 
 ```quint
@@ -547,8 +552,11 @@ pure val eval_witness_sometimesTorchIsLit = (
 Alpha presses the same light, lens or mode control the owner presses.
 A lens switch is confirmed by its new preview, and a native light or mode
 change by the phone's answer to its write. On the web, light is confirmed by
-its own torch answer. A press whose setting was refused, or whose viewfinder
-changed before the answer, is not reported as applied.
+its own torch answer; either answer reaches the rule as whether the press
+was applied. A press is reported as applied only when Camera is still ready
+as the answer comes: showing, with access, its preview ready and not covered
+by Ask Alpha. A press whose setting was refused, or whose viewfinder changed
+before the answer, is not reported as applied.
 
 ```quint
 pure def confirmsControl(s: Camera, visit: int, ticket: int, applied: bool): bool =
@@ -566,6 +574,10 @@ pure def zoomTo(s: Camera, level: int, by: Actor): Done = emit(List(SetZoom({ le
 ```
 
 ### The front lens has no flash and no zoom, and zoom stays within its range
+
+Zoom stays between its lowest and highest level. On the front lens the flash
+is never on and zoom stays at one time. This rule does not hold the automatic
+flash off on the front lens; switching lenses clears it.
 
 ```quint
 pure def alwaysLensSettingsValid(s: Camera): bool =
@@ -1018,7 +1030,13 @@ pure def alwaysTheRequestWaitsOnTheCamera(s: Camera): bool =
 
 ### A request fails only for a cause Camera names: left, no access, a failed preview, a busy camera or a protected screen
 
-Camera answers Busy when it cannot fire the shutter on the reviewed viewfinder.
+Each cause is still true when the request fails. Left means Camera is no
+longer showing, no access means the permission no longer allows the camera,
+and a failed preview means the preview has failed. A protected screen is the
+one cause the phone reports, as the shutter is about to fire. Camera itself
+names Busy at the shutter when it cannot fire on the reviewed viewfinder: the
+viewfinder is not ready, a photo or recording is under way, or the preview is
+not on the lens the agent asked for.
 
 ```quint
 pure def stepTheAgentFailsOnlyForCause(before: Camera, via: str, after: Camera): bool =

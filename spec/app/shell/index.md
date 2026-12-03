@@ -488,18 +488,20 @@ pure def sometimesContactsShowing(s: Shell): bool = showing(s, Contacts)
 
 On a launcher built to open each app in its own task, one page draws Home
 and every app, and the window in front holds it: Home's own, or the task
-of the app on top of the trail. An app the shell opens brings its own task
-forward, and going Home brings Home forward; the page draws the app of the
-window it is in, so a window it leaves keeps showing what it showed. When
-Android brings a window forward itself, from Recents, the Home gesture or a
-fling that closed the one in front, the page goes to that window and draws
+of the app on top of the trail. The shell brings an app it opens forward
+in its own task, and Home forward when going Home, outside the rules; the
+page draws the app of the window it is in, so a window it leaves keeps
+showing what it showed. When Android brings a window forward itself, from
+Recents, the Home gesture or a fling that closed the one in front, the page
+goes to that window and draws
 what it holds. Ask Alpha, voice and every app's state are the same
 wherever the page is. An app the phone has installed on its own, as the
 standalone Clock is, opens in that app in place of a task of Alpha's, as
 it does on the one-page launcher, and Alpha stays where it was behind it.
 A launcher built to show every app in its one page opens no app in a task of its own: Home,
-Ask Alpha and every app stay on that one page, and an app's task an
-earlier build left in Recents opens Home instead.
+Ask Alpha and every app stay on that one page, and the shell opens Home
+for an app's task an earlier build left in Recents; the rules do not tell
+the two launchers apart.
 
 ### Android bringing an app's window forward shows that app, with Ask Alpha where it was
 
@@ -534,7 +536,9 @@ pure def stepAWindowInFrontKeepsAskAlpha(before: Shell, via: str, after: Shell):
 ### The app drawn is the one whose window is in front
 
 Once Android brings an app's window forward, that app is on top of the
-trail and its window is the one in front.
+trail and its window is the one recorded in front. That record changes
+only when Android reports a window in front or Alpha reopens to Home:
+opening an app, Back or Home inside the page leave it as it was.
 
 ```quint
 pure def lawTheAppInFrontIsOnTop(s: Shell, view: View): bool =

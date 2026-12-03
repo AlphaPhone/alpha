@@ -277,7 +277,9 @@ Slack's module registers `SLACK_LIST_CONVERSATIONS`, `SLACK_READ_MESSAGES`,
 while the owner is signed in to a workspace; a send waits for the owner's
 approval of the exact text before it is posted. Telegram's account module
 registers `TELEGRAM_LIST_CHATS`, `TELEGRAM_READ_MESSAGES`,
-`TELEGRAM_SEARCH_MESSAGES` and `TELEGRAM_SEND_MESSAGE`. The owner can ask
+`TELEGRAM_SEARCH_MESSAGES`, `TELEGRAM_SEND_MESSAGE` and
+`TELEGRAM_MESSAGES_TODAY`, which answers who messaged the owner today as
+the next rule says. The owner can ask
 in a general Ask Alpha conversation or while looking at Telegram. A
 signed-out request says how to sign in when the phone supports sign-in;
 only a signed-in account can read or propose a send for the owner to
@@ -330,8 +332,8 @@ pure def policyAdmitted(allowed: List[str], refused: List[str], loaded: List[str
 
 The owner's signed-in Telegram module answers who messaged them today
 from the phone's local day, including already-read messages and archived
-chats. The read checks up to fifty chats in each list and up to fifty
-messages in each of twelve chats that need their history, and says when
+chats. The read checks up to fifty chats in each list and reads a bounded
+page of history in each of up to twelve chats that need it, and says when
 those bounds or an unavailable page leave some of the day unread. Only
 incoming messages in that day contribute sender names. The agent reads
 the original account and credential revision again before reporting any
@@ -644,15 +646,23 @@ streamed and asks the agent to stop a turn by its room; the assistant
 also asks the agent to warm its model before the owner's first turn. The assistant
 (`apps/app/src/assistant/assistant.vibe`) lists conversations, reads a
 conversation's messages, forks one, searches messages, asks the agent's
-health and which device steps it takes, and claims and reports assistant view
-interactions (`apps/app/src/assistant/views.vibe`). Voice warms the cloud
+health and status and which device steps it takes, and claims and reports assistant view
+interactions (`apps/app/src/assistant/views.vibe`). The phone registers
+and revokes itself as a client device, reads its device context, lists the
+agent's device proposals, and decides, claims, sends the receipt for and
+reconciles one. Voice warms the cloud
 connection (`apps/app/src/platform/voice.vibe`) and Messages requests reply
-drafts (`apps/app/src/messages/composer.vibe`). Home and Calendar
+drafts (`apps/app/src/messages/composer.vibe`). The page reads the agent's
+notifications and marks one read. Home and Calendar
 (`apps/app/src/home/cards.vibe`, `apps/app/src/calendar/agent.vibe`,
 `apps/app/src/calendar/link.vibe`) read the
 calendar feed and the calendars, create, change, answer and delete
 events, and read and update linked calendar sync control, destinations and
-event links through the calendar plugin. Workflows reads the owner identity,
+event links through the calendar plugin. Clock reads and replaces its
+state, creates, changes and deletes alarms and timers, snoozes and
+dismisses alarms, and adds and deletes world clocks. Reminders reads its
+state, creates, changes and deletes lists, and creates, changes, deletes,
+completes, reopens, snoozes and restores items. Workflows reads the owner identity,
 active and removed workflows, prompts, scheduled tasks, definitions,
 execution and approval receipts. It sends the owner's exact-version
 approval, lifecycle and run decisions and reads back their outcomes.
@@ -665,14 +675,18 @@ one query key, `clientId`, with the pinned provider's identifier pattern
 a page. Workflows sends reviewed schedule changes and acknowledges a
 retained page after storing it, using the final result's cursor and run ID.
 Notes reads the same owner identity and calls the Notes module to
-read and edit notes, erase Trash and finish recording cleanup. The scanner
+read and edit notes, erase Trash and finish recording cleanup, and the
+local browser asks for a note's transcription as the next rule says. The scanner
 hands the owner’s reviewed scan text to Notes through that module. The approvals area lists the agent's proposals and resolves one
 through the approvals module. Ask Alpha completes a reviewed Messages read only
 for the exact owner turn after the agent acknowledges its device receipt.
 Wallet reads the wallet module's status, holdings, waiting requests and
 activity, makes and switches the wallet, asks for a transfer, and opens and
-decides its review. Settings reads and updates Alpha's on-device local LLM
+decides its review. Device control's overlay reads the control state, and
+takes and stops a control lease. Settings reads and updates Alpha's on-device local LLM
 status, pinned model catalog, AI routing mode, active model, and model removal.
+Memory searches the owner's memory, stores records and reports a Safari
+action.
 Slack (`apps/app/src/slack/desk.vibe`) reads the owner's workspaces and
 whether sign-in is offered, starts a sign-in and hands back what the
 phone's consent hop returned, signs a workspace out, lists a section's
@@ -687,8 +701,16 @@ chats by filter, folder and search, reads a chat's history and a current
 account or chat photo, searches messages, sends, edits, deletes, reacts,
 marks read, mutes, says which chat
 is in front, finds a person by name, and reads and approves or declines
-the agent's proposals. Before an account write reaches Telegram's module,
-the phone applies the module's request body limit in bytes. A route an area
+the agent's proposals. The phone applies a request body limit in bytes
+before each of these writes reaches the agent:
+- control lease: 4096
+- control stop: 1024
+- each local-LLM mode, activate and delete request: 1024
+- memory records: 65536
+- Safari action: 4096
+- each Telegram account write: the Telegram module's own limit
+
+A route an area
 fakes for want of an agent plugin is not listed: none does today. Each line
 of `apps/agent/host/routes.jsonl` is one route; the pack is refused unless
 that list is this one, and eliza's route gate admits each of its routes.
@@ -924,9 +946,11 @@ pure def routeListAdmitted(listed: List[Route]): bool =
 
 ### The local browser can request a private transcription of a reviewed note
 
-A browser on the local machine can send a window of the reviewed recording to
-a local transcription model. The agent does not offer the route when it is
-running Alpha's native speech engine. A response contains only the recognized
+The page's route list carries the transcription route for GET and POST,
+and neither streams. A browser on the local machine can send a window of the
+reviewed recording to a local transcription model. It is offered only for a
+window that is not empty and is at most 1,100,000 bytes. The agent does not
+offer the route when it is running Alpha's native speech engine. A response contains only the recognized
 text for that window. Nothing is published as a live voice event.
 
 ```quint
