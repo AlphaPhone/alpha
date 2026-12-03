@@ -246,7 +246,8 @@ export function Compose({ runtime, list }: ComposeProps) {
       ? () => void ops.send(sendingAgain, From.owner)
       : undefined;
   return (
-    <>
+    <div data-alpha-subview="inbox-composing" data-alpha-draft={`${state.session}/${letter.account}/${draft}`}
+      data-alpha-draft-revision={letter.revision} className="min-h-0 min-w-0 flex-1">
       <InboxComposer
         kind={titles[letter.kind]}
         accounts={accounts}
@@ -316,7 +317,7 @@ export function Compose({ runtime, list }: ComposeProps) {
         onDiscard={() => { if (can(discardDraft, "Owner")) void send(discardDraft, From.owner); }}
         onKeep={() => { if (can(keepDraft, "Owner")) void send(keepDraft, From.owner); }}
       />
-    </>
+    </div>
   );
 }
 

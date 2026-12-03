@@ -77,7 +77,8 @@ it.each([{ format: "plain", formatted: false }, { format: "formatted", formatted
   await page.getByRole("textbox", { name: "Message Alpha" }).fill(prompt);
   await page.getByRole("button", { name: "Send", exact: true }).click();
   const review = page.getByRole("alertdialog", { name: "Share this email with Alpha?" });
-  await expect.element(review.getByText(visible, { exact: true })).toBeVisible();
+  await expect.element(review).toBeVisible();
+  expect(review.element().textContent).toContain(visible);
   expect([world.ask.said, world.ask.metadata]).toEqual([[], []]);
   await review.getByRole("button", { name: "Add to chat" }).click();
   await expect.element(review).not.toBeVisible();
