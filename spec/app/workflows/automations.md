@@ -23,7 +23,9 @@ the result. Who is signed in is a fact of the account area, passed in with
 
 The list is read from every source the agent keeps automations in; a list
 is complete only when every source answered. The row in focus says whether
-it still exists, whether it is on, its status and whether it has an issue.
+it still exists, whether it is on, its status, its kind and whether it has
+an issue. The panel keeps whether a change needs a fresh read once the
+current read answers.
 
 ```quint
 import read as R from "../../kit/read"
@@ -42,7 +44,7 @@ type Effect =
   | AskAgent({ id: int, change: Change, kind: Kind, when: S::When, text: int, target: int, minutes: int })
   | ReadChangeRecord({ ticket: int, id: int })
 type Automations = {
-  owner: int, row: int, list: R::Read, complete: bool, count: int, issues: int,
+  owner: int, row: int, list: R::Read, refreshOwed: bool, complete: bool, count: int, issues: int,
   present: bool, on: bool, status: Status, issue: bool, rowKind: Kind,
   editing: bool, kind: Kind, when: S::When, timingEditable: bool, text: int, target: int,
   review: V::Review, proposed: Change, minutes: int,
@@ -55,7 +57,7 @@ pure val maxSnooze = 1440
 pure val nothingAsked: Asked = { kind: PromptTask, when: S::daily(0), text: 0, target: 0, minutes: 0 }
 
 pure val initial: Automations = {
-  owner: 0, row: 0, list: R::unread, complete: false, count: 0, issues: 0,
+  owner: 0, row: 0, list: R::unread, refreshOwed: false, complete: false, count: 0, issues: 0,
   present: false, on: false, status: Scheduled, issue: false, rowKind: PromptTask,
   editing: false, kind: PromptTask, when: S::daily(0), timingEditable: true, text: 0, target: 0,
   review: V::unreviewed, proposed: Create, minutes: 10,
@@ -85,20 +87,24 @@ pure val rowValues = Set(0, 1, 2)
 pure def canFocusRow(a: Automations, row: int): bool = a.owner >= 1 and row >= 0 and row != a.row and Q::canFile(a.change)
 
 pure def focusRow(a: Automations, row: int): Automations = {
-  ...a, row: row, list: { ...a.list, status: R::Idle }, present: false, on: false, issue: false,
+  ...a, row: row, list: R::drop(a.list), refreshOwed: false, present: false, on: false, issue: false,
   editing: false, review: V::dismiss(V::revise(a.review)),
 }
 ```
 
 ### The list is read for the owner signed in, once at a time, and only its newest answer is taken
 
+If a change answers during a read, the panel waits for that read to finish,
+sets its old answer aside, and asks once more. The read belongs to the
+current owner and focused row.
+
 ```quint
 pure def canReadAutomations(a: Automations): bool = a.list.status != R::Loading and a.owner >= 1
 
 pure def readAutomations(a: Automations): Moved =
   val asked = R::ask(a.list)
-  val review = if (a.review.showing and powerChange(a.proposed)) V::dismiss(V::revise(a.review)) else a.review
-  { state: { ...a, list: asked, review: review }, out: List(ReadAutomations({ ticket: asked.ticket, owner: a.owner })) }
+  { state: { ...a, list: asked, refreshOwed: false, review: V::dismiss(a.review) },
+    out: List(ReadAutomations({ ticket: asked.ticket, owner: a.owner })) }
 
 pure def canAutomationsRead(a: Automations, ticket: int, count: int, issues: int): bool =
   R::canAnswer(a.list, ticket) and count >= 0 and issues >= 0 and issues <= count
@@ -106,9 +112,9 @@ pure def canAutomationsRead(a: Automations, ticket: int, count: int, issues: int
 
 ### A row that changed under an open review voids it, and a complete list settles a change whose answer is lost when it shows what was asked
 
-A list read while the answer is still awaited settles nothing, a list
-missing a source settles nothing, and a list never settles a run, a
-creation or an edit.
+A new read closes the open review before it can rely on an old row. A list
+read while the answer is still awaited settles nothing, a list missing a
+source settles nothing, and a list never settles a run, a creation or an edit.
 
 ```quint
 pure def proves(a: Automations, present: bool, on: bool, status: Status): bool =
@@ -122,17 +128,16 @@ pure def proves(a: Automations, present: bool, on: bool, status: Status): bool =
   else false
 
 pure def automationsRead(a: Automations, ticket: int, ok: bool, complete: bool, count: int, issues: int,
-                         present: bool, on: bool, status: Status, issue: bool, kind: Kind): Automations =
+                         present: bool, on: bool, status: Status, issue: bool, kind: Kind): Moved =
   val settles = complete and Q::unsettled(a.change) and proves(a, present, on, status)
-  val shifted = present != a.present or (present and (on != a.on or status != a.status))
-  if (not(ok)) { ...a, list: R::answer(a.list, false) }
-  else {
+  if (a.refreshOwed) readAutomations(a)
+  else if (not(ok)) { state: { ...a, list: R::answer(a.list, false) }, out: List() }
+  else { state: {
     ...a, list: R::answer(a.list, true), complete: complete, count: count, issues: issues,
     present: present, on: present and on, status: status, issue: present and issue, rowKind: kind,
-    review: if (shifted) V::dismiss(V::revise(a.review)) else a.review,
     change: if (settles) Q::recover(a.change, true, false) else a.change,
     recovering: a.recovering and not(settles),
-  }
+  }, out: List() }
 ```
 
 ### A change is settled by the list only when the list is complete, the answer lost, and the list shows it
@@ -160,7 +165,7 @@ pure val eval_witness_sometimesAPartialListKeepsAChangeLocked = (
   ("reviewChange", Remove),
   "confirmChange",
   "sendChange",
-  "changeUnanswered",
+  ("changeUnanswered", 1),
   "readAutomations",
   ("automationsRead", 2, true, false, 0, 0, false, false, Scheduled, false, PromptTask),
 )
@@ -177,9 +182,13 @@ pure def sometimesARowHasAnIssue(a: Automations): bool = a.list.status == R::Loa
 
 ### Nothing is changed until the whole list was read, nor while another change is kept
 
+Every confirmation requires the current list to be complete.
+
 ```quint
+pure def wholeList(a: Automations): bool = a.list.status == R::Loaded and a.complete
+
 pure def free(a: Automations): bool =
-  a.list.status == R::Loaded and a.complete and Q::canFile(a.change) and not(a.review.showing) and not(a.editing)
+  wholeList(a) and Q::canFile(a.change) and not(a.review.showing) and not(a.editing)
 ```
 
 ### A row that ended (done, dismissed, skipped, expired or failed) offers only Reopen; a scheduled row offers every other control
@@ -228,8 +237,8 @@ pure def canCancelReview(a: Automations): bool = a.review.showing
 pure def cancelReview(a: Automations): Automations = { ...a, review: V::dismiss(a.review) }
 
 pure def canConfirmChange(a: Automations): bool =
-  V::canConfirm(a.review) and Q::canFile(a.change) and (a.proposed == Create or a.proposed == Edit or offers(a, a.proposed))
-    and (powerChange(a.proposed) implies (a.list.status == R::Loaded and a.complete))
+  wholeList(a) and V::canConfirm(a.review) and Q::canFile(a.change)
+    and (a.proposed == Create or a.proposed == Edit or offers(a, a.proposed))
 
 pure def confirmChange(a: Automations): Automations =
   val content = if (a.proposed == Create or a.proposed == Edit) { kind: a.kind, when: a.when, text: a.text, target: a.target, minutes: 0 }
@@ -260,20 +269,31 @@ pure def canChangeAnswered(a: Automations, id: int, applied: bool, fired: Fired)
   Q::canAnswer(a.change, id) and (if (a.changing == Fire) fired != NotFired and applied == taken(fired) else fired == NotFired)
 
 pure def changeAnswered(a: Automations, id: int, applied: bool, fired: Fired): Moved =
-  val asked = R::ask(a.list)
-  { state: { ...a, change: Q::answer(a.change, applied), fired: fired, list: asked },
-    out: List(ReadAutomations({ ticket: asked.ticket, owner: a.owner })) }
+  val settled = { ...a, change: Q::answer(a.change, applied), fired: fired }
+  if (a.list.status == R::Loading) { state: { ...settled, refreshOwed: true }, out: List() }
+  else readAutomations(settled)
+
+pure def sometimesARefreshWaitsForARead(a: Automations): bool = a.refreshOwed
+
+pure val eval_witness_sometimesARefreshWaitsForARead = (
+  ("ownerChanged", 1), "readAutomations",
+  ("automationsRead", 1, true, true, 1, 0, true, true, Scheduled, false, PromptTask),
+  ("reviewChange", Fire), "confirmChange", "sendChange", "readAutomations",
+  ("changeAnswered", 1, true, Dispatched),
+)
 ```
 
 ### A change with no answer stays kept, locks the panel's changes, and is settled by the agent's record or let go by the owner once it was checked
 
 Found, it was applied. Not found, it is offered to be sent again under its
 own number. Let go, it is never sent again and its outcome stays unknown.
+Only losing the answer to the current numbered change can leave it waiting
+for recovery.
 
 ```quint
-pure def canChangeUnanswered(a: Automations): bool = a.change.live
+pure def canChangeUnanswered(a: Automations, id: int): bool = Q::canAnswer(a.change, id)
 
-pure def changeUnanswered(a: Automations): Automations = { ...a, change: Q::lose(a.change) }
+pure def changeUnanswered(a: Automations, id: int): Automations = { ...a, change: Q::lose(a.change) }
 
 pure def canCheckChange(a: Automations): bool = Q::canCheck(a.change)
 
@@ -297,7 +317,7 @@ pure val eval_witness_canResendChange = (
   ("reviewChange", Fire),
   "confirmChange",
   "sendChange",
-  "changeUnanswered",
+  ("changeUnanswered", 1),
   "checkChange",
   ("changeChecked", 1, true, false),
   "resendChange",
@@ -308,7 +328,7 @@ pure def canLetGo(a: Automations): bool = Q::canRelease(a.change)
 pure val eval_witness_canLetGo = (
   ("ownerChanged", 1), "readAutomations",
   ("automationsRead", 1, true, true, 1, 0, true, true, Scheduled, false, PromptTask),
-  ("reviewChange", Fire), "confirmChange", "sendChange", "changeUnanswered",
+  ("reviewChange", Fire), "confirmChange", "sendChange", ("changeUnanswered", 1),
   "checkChange", ("changeChecked", 1, false, false), "letGo")
 
 pure def letGo(a: Automations): Automations = { ...a, change: Q::release(a.change), recovering: false }
@@ -317,7 +337,8 @@ pure def letGo(a: Automations): Automations = { ...a, change: Q::release(a.chang
 ### One change is kept at a time, kept honestly, and a row holds only what the list said
 
 Discovered by the proof: a loaded list, open review or open editor belongs to
-the signed-in owner.
+the signed-in owner. An open review holds a complete list, and a deferred
+refresh waits for a read that is still loading.
 
 ```quint
 pure def alwaysOneChangeIsKeptHonestly(a: Automations): bool = and {
@@ -328,7 +349,8 @@ pure def alwaysOneChangeIsKeptHonestly(a: Automations): bool = and {
   Q::kept(a.change) implies a.owner >= 1,
   a.list.status != R::Idle implies a.owner >= 1,
   a.editing implies a.owner >= 1,
-  a.review.showing implies a.owner >= 1,
+  a.review.showing implies (a.owner >= 1 and wholeList(a)),
+  a.refreshOwed implies a.list.status == R::Loading,
 }
 ```
 
@@ -338,7 +360,7 @@ pure def alwaysOneChangeIsKeptHonestly(a: Automations): bool = and {
 pure def stepOnlyTheOwnerRecordsAChange(before: Automations, via: str, after: Automations): bool =
   after.change.attempt.id != before.change.attempt.id implies and {
     after.change.attempt.id == before.change.attempt.id + 1,
-    if (via == "confirmChange") V::canConfirm(before.review) and after.changing == before.proposed
+    if (via == "confirmChange") wholeList(before) and V::canConfirm(before.review) and after.changing == before.proposed
       and ((after.changing == Create or after.changing == Edit) implies
         (S::same(after.asked.when, before.when) and after.asked.text == before.text and after.asked.kind == before.kind and after.asked.target == before.target))
     else via == "act" and oneTap(after.changing),
@@ -354,7 +376,8 @@ pure def stepTheAgentIsAskedForTheRecordedChange(before: Automations, via: str, 
         and S::same(g.when, after.asked.when) and g.text == after.asked.text and g.target == after.asked.target
         and g.minutes == after.asked.minutes and g.kind == after.asked.kind
         and ((via == "sendChange" and before.change.attempt.outcome == A::Recorded) or (via == "resendChange" and before.change.offered))
-    | ReadAutomations(r) => r.ticket == after.list.ticket and r.owner == after.owner
+    | ReadAutomations(r) => r.ticket == after.list.ticket and r.ticket == before.list.ticket + 1 and r.owner == after.owner
+        and (before.list.status == R::Loading implies (via == "automationsRead" and before.refreshOwed))
     | ReadChangeRecord(r) => r.ticket == after.change.record.ticket and r.id == after.change.attempt.id
   })
 ```
@@ -372,7 +395,7 @@ pure val eval_witness_sometimesARemovalIsSettledByTheList = (
   ("reviewChange", Remove),
   "confirmChange",
   "sendChange",
-  "changeUnanswered",
+  ("changeUnanswered", 1),
   "readAutomations",
   ("automationsRead", 2, true, true, 0, 0, false, false, Scheduled, false, PromptTask),
 )
@@ -402,7 +425,7 @@ pure val eval_witness_sometimesALostRunIsLetGo = (
   ("reviewChange", Fire),
   "confirmChange",
   "sendChange",
-  "changeUnanswered",
+  ("changeUnanswered", 1),
   "checkChange",
   ("changeChecked", 1, false, false),
   "letGo",
@@ -494,7 +517,8 @@ zone differs.
 
 ```quint
 pure def canReviewCreate(a: Automations): bool =
-  a.editing and a.text >= 1 and (a.kind == WorkflowTask implies a.target >= 1) and Q::canFile(a.change) and not(a.review.showing)
+  wholeList(a) and a.editing and a.text >= 1 and (a.kind == WorkflowTask implies a.target >= 1)
+    and Q::canFile(a.change) and not(a.review.showing)
 
 pure def reviewCreate(a: Automations): Automations = { ...a, review: V::present(a.review) }
 ```
@@ -544,7 +568,7 @@ pure def sometimesTheZoneIsNoted(a: Automations): bool = a.review.showing and S:
 
 ```quint
 pure def restart(a: Automations): Automations = {
-  ...a, list: { ...a.list, status: R::Idle }, complete: false, editing: false, review: V::dismiss(a.review),
+  ...a, list: R::drop(a.list), refreshOwed: false, complete: false, editing: false, review: V::dismiss(a.review),
   change: Q::restart(a.change), recovering: a.change.attempt.outcome == A::Sent,
 }
 
@@ -560,12 +584,22 @@ pure def dismissRecovery(a: Automations): Automations = { ...a, recovering: fals
 
 ### When another owner signs in, the previous owner's list is gone and their change let go
 
+The next owner sees none of the previous owner's results. The panel keeps
+only the counters it needs to recognize and ignore old answers.
+
 ```quint
 pure def canOwnerChanged(a: Automations, owner: int): bool = owner != a.owner and owner >= 0
 
 pure def ownerChanged(a: Automations, owner: int): Automations =
-  { ...initial, owner: owner, list: { ...a.list, status: R::Idle }, change: Q::abandon(a.change), changing: a.changing,
-    asked: a.asked, fired: a.fired }
+  val clean = Q::numbered(a.change.attempt.id)
+  { ...initial, owner: owner, list: R::drop(a.list), change: { ...clean, record: R::drop(a.change.record) } }
+
+pure def stepOwnerChangeDropsOldResults(before: Automations, via: str, after: Automations): bool =
+  via == "ownerChanged" implies and {
+    after.row == 0, after.list.status == R::Idle, after.fired == NotFired,
+    after.change.attempt.outcome == A::Planned, after.change.attempt.id == before.change.attempt.id,
+    after.list.ticket == before.list.ticket, after.change.record.ticket == before.change.record.ticket,
+  }
 ```
 
 ### A kept change is let go only by the agent's answer, its record, a complete list, the owner, or its owner signing out

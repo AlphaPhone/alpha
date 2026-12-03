@@ -4,6 +4,7 @@ lemma toggleDay_ensures(a: Automations, day: int)
   ensures (inv(a) ==> canToggleDay(a, day) ==> stepOnlyACompleteListSettles(a, "toggleDay", toggleDay(a, day)))
   ensures (inv(a) ==> canToggleDay(a, day) ==> stepOnlyTheOwnerRecordsAChange(a, "toggleDay", toggleDay(a, day)))
   ensures (inv(a) ==> canToggleDay(a, day) ==> stepTheAgentIsAskedForTheRecordedChange(a, "toggleDay", toggleDay(a, day), []))
+  ensures (inv(a) ==> canToggleDay(a, day) ==> stepOwnerChangeDropsOldResults(a, "toggleDay", toggleDay(a, day)))
   ensures (inv(a) ==> canToggleDay(a, day) ==> stepAKeptChangeIsLetGoOnlyWhenSettled(a, "toggleDay", toggleDay(a, day)))
 {
   if inv(a) && canToggleDay(a, day) {
