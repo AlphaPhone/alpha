@@ -113,6 +113,7 @@ from its name and signature:
 | `const hash: (str) => int` | an opaque function: a type and no body. The laws in its rule are assumed of it | see [Opaque functions](#opaque-functions) |
 | `type NoteId = str` | a name for a string or an integer | `type NoteId`, which a bare string is and gives, and which no other named string is: in what an event carries, a `SessionId` is not sent for a `NoteId` |
 | `pure def isOpen(p: Phase): bool = p == Draft or p == Open` | a predicate on one plain sum | `isOpen`; and, where it holds of some variants and not of others, the type of those, `OpenPhase` (the predicate's name without `is`, then the sum's). In the Effect adapter `isOpen(p)` narrows `p` to it |
+| `pure def validGeometry(g: Geometry): bool` | a check: a predicate named `valid…` on one value of a type that is not a plain sum | `validGeometry`, a type guard to `ValidGeometry`, the values it holds of, which no other value passes for ([Checked values](#checked-values)) |
 | `pure val holdRoute: Endpoint = { …, machine: reflected }` | an instance of a kind the spec imports | a constant of `gen/<name>.ts`, once it meets every rule of its kind ([Kinds and instances](#kinds-and-instances)) |
 | `type SecretCard = str` | a secret: a type named `Secret…` | `type SecretCard`, a brand the program can hold but not read; `check` keeps its values out of every other place ([Secrets](#secrets)) |
 | `pure def declassifyLast4(c: SecretCard): str` | the one way out for a secret | a function that takes the brand and returns a public value; review names it |
@@ -182,7 +183,7 @@ with the generated TypeScript, and the proof checks each such step rule.
 
 Refused, each with a message saying why: the generated and harness names
 (`init`, `step`, `inv`, `enabled`, `parseEvent`, `parseState`, `Event`,
-`Secret`, `Plain`, `current`, `event`, `state`, …) and `ProofLib`; JavaScript globals and
+`Secret`, `Plain`, `Checked`, `current`, `event`, `state`, …) and `ProofLib`; JavaScript globals and
 keywords (`Number`, `delete`, …); Quint built-ins (`to`, `next`, `all`,
 `size`, …); a parameter named like a variant; a variant field called `tag`;
 two record types with the same fields; a field `__proto__`; names beginning
@@ -348,6 +349,42 @@ there the compiler refuses only what it refuses everywhere, and a secret in
 a template or beside a `+` is the shell's to keep out. Anything else that takes
 `unknown`, such as `JSON.stringify`, takes a secret as its text: keep the
 state that holds one where it belongs.
+
+### Checked values
+
+A predicate named `valid<Name>` that takes one value and returns a `bool`,
+where the value's type cannot be listed as a plain sum's can (a record, a
+number, a string, a list, a sum whose variants carry data), names the values
+it holds of. `validGeometry(g: Geometry)` names `ValidGeometry`, a brand in
+`gen/<name>.ts`: `Checked<"<module>.validGeometry", Geometry>` of
+`gen/_machine.ts`. It is still a `Geometry` to code that wants one, and
+read-only (a list apart), but no `Geometry` passes for it. Two things alone
+make one: the generated `validGeometry`, a type guard (`g is
+ValidGeometry`), and `Schemas.ValidGeometry` of the adapter, which decodes a
+fresh `Geometry` and refuses one the predicate does not hold of. Code that
+must not take an unchecked value asks for the brand, as a service whose
+terminal must not be resized beyond what it shows asks for a
+`ValidGeometry`, and then cannot skip the spec's own predicate:
+
+```ts
+declare function resize(session: string, to: ValidGeometry): void
+if (validGeometry(wanted)) resize(session, wanted) // resize(session, wanted) alone does not compile
+```
+
+On a plain sum the predicate's subset says the same in variants (`isOpen`
+above). A spec that already names something `Valid<Name>` is refused, as is
+a type named `Checked`. The lint (`machine/casts`) refuses an `as`, or a type
+guard, that names such a type outside `gen/`, as a generated module or the
+runtime exports it or by another name the file gives it; where the file has
+the program's types, it also refuses one to a type that holds a check in a
+field. The predicate is checked when it runs, never proved of the program:
+what the brand adds is that no path to it skips the predicate, but for `any`
+and a merge TypeScript types as an intersection: `Object.assign({}, g, { cols: 0 })`,
+or a generic `<A, B>(a: A, b: B) => ({ ...a, ...b })`, keeps the brand of
+what it copied, as it keeps a proof's, and neither the compiler nor the lint
+sees it. The values a predicate rarely holds of are seldom drawn at random,
+so the generated property tests draw none for its Schema, which is the
+type's own tested Schema and the predicate.
 
 ### Kinds and instances
 
@@ -703,8 +740,9 @@ package imports no other package for it and publishes it with its `gen/`:
   `vibestack/eslint`, or `machineRules(files)` in a config written by hand,
   refuses an import of `prove` outside `gen/`
   (`machine/proofs`), an import of `authenticated` outside a `*.auth.*` module
-  (`machine/senders`), an `as` to a proof, a receipt, a sender or a secret
-  (`machine/casts`, which also holds secrets to [Secrets](#secrets)), and `parseSender` or `decodeSender` on what a request
+  (`machine/senders`), an `as` to a proof, a receipt, a sender, a secret or a check
+  (`machine/casts`, which also holds secrets to [Secrets](#secrets) and
+  checks to [Checked values](#checked-values)), and `parseSender` or `decodeSender` on what a request
   carried, read by the names `request`, `req`, `body`, `payload`, `params`,
   `query`, `headers`, `form` and `input` and by `.json()`, `.formData()` and
   `.text()` (`machine/requests`).

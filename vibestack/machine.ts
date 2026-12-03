@@ -1,5 +1,6 @@
 // What the generated machines of a package share when its program runs: proof that an event was accepted, the
-// receipts filed from one, who sent an event, and the brand of a secret the program holds but cannot read. Generation
+// receipts filed from one, who sent an event, the brand of a secret the program holds but cannot read, and that of a
+// value a spec predicate held of. Generation
 // copies it into each package's gen/ as _machine.ts (units.ts), which the package's adapters and its own code import
 // from that gen/ alone, so a proof or a sender belongs to the package that made it. Each is a type with a member, private or protected, of a class this module declares and
 // exports as a type at most, so no other module can write one down, and a copy by a spread does not have it (a proof's
@@ -26,6 +27,16 @@ export type { Secret };
 
 /** What generated code reads a secret as: what it holds. Any other type is itself. */
 export type Plain<T> = T extends Secret<string, infer P> ? P : T;
+
+/** That the spec's predicate `Predicate` (`<module>.valid<Name>`) held of a value. */
+declare class Holds<Predicate extends string> { protected readonly holds: Predicate }
+
+/**
+ * A value of `T` that the spec's predicate `valid<Name>` held of, as `Valid<Name>` of the generated module declares
+ * it: still a `T` to code that wants one, and read-only, a list apart, so that what was checked stays as it was. No
+ * value becomes one but where the generated predicate, a type guard, says yes, or its Schema decoded it.
+ */
+export type Checked<Predicate extends string, T> = (T extends readonly unknown[] ? T : Readonly<T>) & Holds<Predicate>;
 
 /** An event of a machine: a transition's name and what it carries. */
 interface Sent { readonly type: string }
