@@ -192,7 +192,7 @@ export function qaSurface(rootDir: string, matrixDir: string): CommandResult<Sur
     ...section("creates no delete follows", found.uncleaned.length, cases(found.uncleaned)),
     ...section("creates of a resource with no delete", found.uncleanable.length, cases(found.uncleanable)),
     ...section("mounted areas with no capability", found.unaccountedAreas.length, found.unaccountedAreas.map((area) => `  ${area}`)),
-    ...section("matrix cases no capability claims", found.unclaimed.length, found.unclaimed.map((id) => `  ${id}`)),
+    ...section(`matrix cases no capability claims: add each to the cases of a capability in ${SOURCES.surface}`, found.unclaimed.length, found.unclaimed.map((id) => `  ${id}`)),
     ...section("stale", found.stale.length, found.stale.map((problem) => `  ${problem}`)),
   ];
   return found.stale.length + found.unclaimed.length === 0 ? { ok: true, data: found, lines } : { ok: false, message: lines.join("\n"), data: found };
