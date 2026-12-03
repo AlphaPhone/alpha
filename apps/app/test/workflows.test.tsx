@@ -22,6 +22,7 @@ import { ownerAt } from "../src/platform/owner.vibe";
 import { Time } from "../src/runtime/index.vibe";
 import { AlarmLabel } from "../src/workflows/clock.vibe";
 import { DraftWords } from "../src/workflows/authoring.vibe";
+import { refresh } from "../src/workflows/list.vibe";
 import assistant from "../src/assistant/index.tsx";
 import workflows from "../src/workflows/index.tsx";
 import type { Alpha } from "../src/runtime/area.tsx";
@@ -711,7 +712,7 @@ const openStepsBuilder = async (alpha: Awaited<ReturnType<typeof open>>["alpha"]
     await until(alpha, area, Automations, (state) => state.change.attempt.outcome !== "Planned" || state.change.live);
     const afterAct = await area.runPromise(Automations.use((machine) => machine.get()));
     if (afterAct.change.live) {
-      await area.runPromise(Automations.use((machine) => machine.send({ type: "changeUnanswered" })));
+      await area.runPromise(Automations.use((machine) => machine.send({ type: "changeUnanswered", id: afterAct.change.attempt.id })));
     }
     const current = await area.runPromise(Automations.use((machine) => machine.get()));
     if (current.change.attempt.outcome === "Unknown" && current.change.record.status !== "Loaded") {
@@ -843,12 +844,12 @@ const openStepsBuilder = async (alpha: Awaited<ReturnType<typeof open>>["alpha"]
     await choose("Desk check");
     await until(alpha, area, Automations, (state) => state.present && state.list.status === "Loaded");
 
-    await area.runPromise(Effect.flatMap(Automations, (m) => Effect.all([
-      m.send({ type: "reviewChange", wanted: "Fire" }),
-      m.send({ type: "confirmChange" }),
-      m.send({ type: "sendChange" }),
-      m.send({ type: "changeUnanswered" }),
-    ])));
+    await area.runPromise(Automations.use((machine) => Effect.gen(function* () {
+      yield* machine.send({ type: "reviewChange", wanted: "Fire" });
+      yield* machine.send({ type: "confirmChange" });
+      const { state } = yield* machine.send({ type: "sendChange" });
+      yield* machine.send({ type: "changeUnanswered", id: state.change.attempt.id });
+    })));
     await unlockChange(Automations);
 
     await drawn(() => alpha.back());
@@ -931,7 +932,7 @@ const openStepsBuilder = async (alpha: Awaited<ReturnType<typeof open>>["alpha"]
     expect(world.platform.earlier.has(slot)).toBe(true);
   });
 
-  it('Surfaces a failed Morning check-in reason, reopens it in one tap, and runs it once ready (spec/app/workflows/automations.md, "Story: Act on an automation"; spec/app/workflows/automations.md, "A row that ended (done, dismissed, skipped, expired or failed) offers only Reopen; a scheduled row offers every other control")', async () => {
+  it('Surfaces a failed Morning check-in reason, reopens it in one tap, and runs it once ready (spec/app/workflows/automations.md, "Story: Act on an automation"; spec/app/workflows/automations.md, "A row that ended (done, dismissed, skipped, expired or failed) offers only Reopen; a scheduled row offers every other control"; spec/app/workflows/automations.md, "Nothing is changed until the whole list was read, nor while another change is kept"; spec/app/workflows/automations.md, "Story: Keep automations through a restart and to their owner")', async () => {
     const world = scene();
     world.ask.canRespond = false;
     world.ask.lastCloudFailure = { kind: "insufficient_credits", at: 1_795_784_479_518 };
@@ -974,6 +975,30 @@ const openStepsBuilder = async (alpha: Awaited<ReturnType<typeof open>>["alpha"]
     await press("Reopen");
     await until(alpha, area, Automations, (state) => state.list.status === "Loaded" && state.status === "Scheduled");
     await press("Run now");
+    expect(button("Confirm Run now")).toBeDefined();
+    const entered = Promise.withResolvers<void>();
+    const answer = Promise.withResolvers<void>();
+    world.workflows.failingPrompts = true;
+    world.workflows.beforeTaskRead = () => {
+      entered.resolve();
+      return answer.promise;
+    };
+    try {
+      await drawn(() => area.runPromise(refresh()));
+      await entered.promise;
+      await until(alpha, area, Automations, (state) => state.list.status === "Loading");
+      expect(button("Confirm Run now")).toBeUndefined();
+    } finally {
+      delete world.workflows.beforeTaskRead;
+      await drawn(() => answer.resolve());
+    }
+    await until(alpha, area, Automations, (state) => state.list.status === "Loaded" && !state.complete && state.present);
+    expect(button("Confirm Run now")).toBeUndefined();
+    expect(button("Run now")).toBeUndefined();
+    world.workflows.failingPrompts = false;
+    await drawn(() => area.runPromise(refresh()));
+    await until(alpha, area, Automations, (state) => state.list.status === "Loaded" && state.complete);
+    await press("Run now");
     await press("Confirm Run now");
     await until(alpha, area, Automations, (state) => state.list.status === "Loaded" && state.fired === "Dispatched" && state.change.attempt.outcome === "Confirmed");
     expect(world.workflows.taskActions).toEqual([
@@ -985,6 +1010,16 @@ const openStepsBuilder = async (alpha: Awaited<ReturnType<typeof open>>["alpha"]
     expect(document.querySelector('[aria-label="Automation controls"] [role="alert"]')).toBeNull();
     expect(document.querySelector('[aria-label="Automation controls"] [role="status"]')?.textContent).toContain("The agent ran it.");
     expect(world.workflows.tasks.find((task) => task.taskId === "morning-checkin")?.state.status).toBe("fired");
+
+    const previous = await area.runPromise(Automations.use((machine) => machine.get()));
+    world.notes.ownerIdentity = "another-workflows-owner";
+    await seen(false);
+    await seen(true);
+    await until(alpha, area, Listing, (state) => state.owner > previous.owner && state.place.tag === "ListingRows" && state.list.status === "Loaded");
+    await press("Add to Workflows");
+    await until(alpha, area, Listing, (state) => state.place.tag === "ListingAdd");
+    await vi.waitFor(() => expect(button("Automation")).toBeDefined());
+    expect(document.querySelector('section[aria-label="Automation"] [role="status"]')).toBeNull();
   });
 
   it(`Drops a raced workflow approval notice when DropNotice follows WantNotice immediately (spec/app/workflows/approvals.md, "Story: Answer a run's approval on the phone")`, async () => {

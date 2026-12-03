@@ -199,6 +199,7 @@ export interface WorkflowsScene {
   readonly prompts: Map<string, Prompt>;
   readonly tasks: ScheduledTask[];
   readonly taskActions: Array<{ taskId: string; verb: string }>;
+  beforeTaskRead?: () => Promise<void>;
   failTaskFire?: string;
   readonly promptEdits: Record<string, unknown>[];
   readonly admissions: Array<{ submission: string; version: string }>;
@@ -285,7 +286,10 @@ export function workflowRoutes(world: WorkflowsScene): Route[] {
       const runs = /^\/api\/triggers\/([^/]+)\/runs$/.exec(url.pathname);
       if (runs && world.prompts.has(decodeURIComponent(runs[1] ?? ""))) return Response.json({ runs: [] });
       const task = world.tasks.find((one) => url.pathname === `/api/scheduled-tasks/${one.taskId}`);
-      if (task !== undefined) return Response.json({ task });
+      if (task !== undefined) {
+        const reply = Response.json({ task });
+        return world.beforeTaskRead?.().then(() => reply) ?? reply;
+      }
       const prompt = url.pathname.startsWith("/api/triggers/") ? world.prompts.get(decodeURIComponent(url.pathname.slice("/api/triggers/".length))) : undefined;
       if (prompt !== undefined) return Response.json({ trigger: prompt });
       switch (url.pathname) {
