@@ -40,6 +40,8 @@ export type MapStyle =
       maxZoom: number;
       coarseMaxZoom: number;
       coarsestMaxZoom: number;
+      /** How many frames ahead a moving map asks for the tiles it is about to show, and at most how many new ones a frame; none when absent. */
+      ahead?: { readonly frames: number; readonly limit: number; readonly tile: (z: number, x: number, y: number) => void };
       tile: (z: number, x: number, y: number, signal: AbortSignal) => Promise<Uint8Array>;
     };
 
@@ -107,6 +109,44 @@ export interface MapViewProps {
 }
 
 let protocols = 0;
+
+/** A view in Web Mercator units (0 to 1 across the world), at a fractional zoom. */
+interface MercatorView {
+  readonly west: number;
+  readonly east: number;
+  readonly north: number;
+  readonly south: number;
+  readonly zoom: number;
+}
+
+/**
+ * The sharp tiles of the view `now` will reach after moving `frames` more times as it moved from `before`, which `now`
+ * does not already show: a drag or fling shifts it, a zoom out widens it. Nearest the view first.
+ */
+export function tilesAhead(before: MercatorView, now: MercatorView, frames: number, raster: { readonly tileSize: number; readonly minZoom: number; readonly maxZoom: number }): Array<{ z: number; x: number; y: number }> {
+  const dx = ((now.west + now.east) / 2 - (before.west + before.east) / 2) * frames;
+  const dy = ((now.north + now.south) / 2 - (before.north + before.south) / 2) * frames;
+  const dz = Math.min(0, (now.zoom - before.zoom) * frames);
+  if (dx === 0 && dy === 0 && dz === 0) return [];
+  const grow = 2 ** -dz;
+  const halfWide = ((now.east - now.west) / 2) * grow;
+  const halfTall = ((now.south - now.north) / 2) * grow;
+  const centreX = (now.west + now.east) / 2 + dx;
+  const centreY = (now.north + now.south) / 2 + dy;
+  const zoom = Math.max(raster.minZoom, Math.min(raster.maxZoom, now.zoom + dz));
+  const z = Math.max(0, raster.minZoom, Math.min(raster.maxZoom, Math.round(zoom + Math.log2(512 / raster.tileSize))));
+  const n = 2 ** z;
+  const shown = (x: number, y: number) => z === Math.max(0, raster.minZoom, Math.min(raster.maxZoom, Math.round(now.zoom + Math.log2(512 / raster.tileSize))))
+    && (x + 1) / n > now.west && x / n < now.east && (y + 1) / n > now.north && y / n < now.south;
+  const found: Array<{ z: number; x: number; y: number; far: number }> = [];
+  for (let y = Math.max(0, Math.floor((centreY - halfTall) * n)); y <= Math.min(n - 1, Math.floor((centreY + halfTall) * n)); y++) {
+    for (let column = Math.floor((centreX - halfWide) * n); column <= Math.floor((centreX + halfWide) * n); column++) {
+      if (shown(column, y)) continue;
+      found.push({ z, x: ((column % n) + n) % n, y, far: Math.hypot((column + 0.5) / n - (now.west + now.east) / 2, (y + 0.5) / n - (now.north + now.south) / 2) });
+    }
+  }
+  return found.sort((a, b) => a.far - b.far).map(({ z: tz, x, y }) => ({ z: tz, x, y }));
+}
 
 /** How long a sharp tile takes to show over the coarser one beneath it, in milliseconds. */
 const sharpFade = 100;
@@ -410,7 +450,26 @@ export const MapView = memo(function MapView(props: MapViewProps) {
     });
     window.addEventListener("mouseup", end);
     instance.on("dragstart", () => latestRef.current.onDragged?.());
+    let lastView: MercatorView | undefined;
+    const askedAhead = new Set<string>();
+    instance.on("move", () => {
+      const current = latestRef.current.style;
+      if (current.kind !== "raster" || current.ahead === undefined) return;
+      const bounds = instance.getBounds();
+      const northWest = maplibregl.MercatorCoordinate.fromLngLat(bounds.getNorthWest());
+      const southEast = maplibregl.MercatorCoordinate.fromLngLat(bounds.getSouthEast());
+      const now = { west: northWest.x, east: southEast.x, north: northWest.y, south: southEast.y, zoom: instance.getZoom() };
+      const before = lastView;
+      lastView = now;
+      if (before === undefined) return;
+      const fresh = tilesAhead(before, now, current.ahead.frames, current).filter(({ z, x, y }) => !askedAhead.has(`${z}/${x}/${y}`));
+      for (const { z, x, y } of fresh.slice(0, current.ahead.limit)) {
+        askedAhead.add(`${z}/${x}/${y}`);
+        current.ahead.tile(z, x, y);
+      }
+    });
     instance.on("moveend", () => {
+      lastView = undefined;
       const bounds = instance.getBounds();
       const centre = instance.getCenter().wrap();
       latestRef.current.onSettled({ north: bounds.getNorth(), south: bounds.getSouth(), east: bounds.getEast(), west: bounds.getWest(), centre: { lat: centre.lat, lng: centre.lng }, zoom: Math.round(instance.getZoom()) });

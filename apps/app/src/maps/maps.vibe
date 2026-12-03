@@ -606,6 +606,20 @@ export effect function tile(z: number, x: number, y: number, signal: AbortSignal
   return found.bytes
 }
 
+// spec/app/maps/credits.md, "By the owner's choice, a moving map asks ahead for the tiles it is about to show"
+/** Asks Cloud ahead of the map for the tile at `z/x/y`, unless one is held or Cloud asks Alpha to wait, and keeps the answer for the map. */
+export effect function tileAhead(z: number, x: number, y: number): void!!(Cloud | Time | Screen.Machine | Atlas) {
+  const store = try Atlas
+  const key = `${z}/${x}/${y}`
+  if (store.holdsTile(key, try (try Time).now())) return
+  const { link } = try (try Screen.Machine).get()
+  if (!Credits.asksAhead(true, false, holding(link))) return
+  const { client } = try Cloud
+  const asked: TileAnswer!Unanswered = tryPromise({ try: () => store.askTileAhead(key, (own) => client.mapsTile({ z, x, y }, { signal: own })), catch: (cause) => new Unanswered({ cause }) })
+  const found = try Effect.option(asked)
+  if (Option.isSome(found)) store.putTile(key, found.value.bytes, found.value.maxAgeSeconds, try (try Time).now())
+}
+
 // spec/app/maps/connection.md, "Signing in, out or to another account retires the provider and reads the new account's coverage"; spec/app/maps/index.md, "Another account hides every route, place and search of the last one, and ends its guidance"
 /** Reads who is signed in, from the answer read ahead while it is fresh, else from Cloud; says whether it was read ahead. */
 effect function accountRead(): boolean!!(Cloud | Time | Screen.Machine | Atlas) {
