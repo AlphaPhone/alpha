@@ -179,7 +179,11 @@ public final class AlphaUiControlExecutor implements AlphaAccessibilityService.C
             : new VirtualDisplaySessionManager(VirtualDisplaySessionManager.fromClient(this.bridgeClient), null);
         this.profileController = customProfileController != null
             ? customProfileController
-            : new ReversibleProfileController(new ReversibleProfileController.InMemorySettingStore(null));
+            : new ReversibleProfileController(
+                this.appContext != null
+                    ? new ReversibleProfileController.AndroidSettingStore(this.appContext)
+                    : new ReversibleProfileController.InMemorySettingStore(null)
+            );
         this.dispatcher = customDispatcher != null ? customDispatcher : this::executeOperation;
         this.observationPusher = customObservationPusher != null ? customObservationPusher : this::pushObservation;
         this.accessibilityLiveSupplier = accessibilityLiveSupplier != null
@@ -898,6 +902,7 @@ public final class AlphaUiControlExecutor implements AlphaAccessibilityService.C
             case "ui_global_action":
             case "app_open_url":
             case "app_launch_package":
+            case "app_function_execute":
                 return true;
             default:
                 return false;

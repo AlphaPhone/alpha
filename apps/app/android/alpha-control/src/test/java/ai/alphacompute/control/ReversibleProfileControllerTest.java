@@ -1,6 +1,8 @@
 // spec/app/control/profile.md, "Story: Apply and restore reversible OS profiles while preserving manual edits"
 package ai.alphacompute.control;
 
+import android.app.NotificationManager;
+import android.provider.Settings;
 import java.nio.charset.StandardCharsets;
 import java.util.EnumMap;
 import java.util.List;
@@ -124,5 +126,53 @@ public final class ReversibleProfileControllerTest {
         check(restored.result.getJSONArray("restoredKeys").length() == 1, "restored DND only");
         check(restored.result.getJSONArray("preservedManualEdits").length() == 1, "preserved manual notification silence edit");
         check("custom_vip_only".equals(store.read(ReversibleProfileController.SettingKey.NOTIFICATION_SILENCE)), "manual edit intact");
+    }
+
+    @Test
+    public void testAndroidSettingStoreMappingHelpersAndFailClosedValidation() {
+        boolean rejectedNullContext = false;
+        try {
+            new ReversibleProfileController.AndroidSettingStore(null);
+        } catch (IllegalArgumentException expected) {
+            rejectedNullContext = true;
+        }
+        check(rejectedNullContext, "AndroidSettingStore rejects null Context");
+
+        check("off".equals(ReversibleProfileController.AndroidSettingStore.interruptionFilterToWire(NotificationManager.INTERRUPTION_FILTER_ALL)), "ALL -> off");
+        check("priority".equals(ReversibleProfileController.AndroidSettingStore.interruptionFilterToWire(NotificationManager.INTERRUPTION_FILTER_PRIORITY)), "PRIORITY -> priority");
+        check("alarms_only".equals(ReversibleProfileController.AndroidSettingStore.interruptionFilterToWire(NotificationManager.INTERRUPTION_FILTER_ALARMS)), "ALARMS -> alarms_only");
+        check("total_silence".equals(ReversibleProfileController.AndroidSettingStore.interruptionFilterToWire(NotificationManager.INTERRUPTION_FILTER_NONE)), "NONE -> total_silence");
+        check(ReversibleProfileController.AndroidSettingStore.interruptionFilterToWire(NotificationManager.INTERRUPTION_FILTER_UNKNOWN) == null, "UNKNOWN -> null");
+
+        check(ReversibleProfileController.AndroidSettingStore.wireToInterruptionFilter("off") == NotificationManager.INTERRUPTION_FILTER_ALL, "off -> ALL");
+        check(ReversibleProfileController.AndroidSettingStore.wireToInterruptionFilter("priority") == NotificationManager.INTERRUPTION_FILTER_PRIORITY, "priority -> PRIORITY");
+        check(ReversibleProfileController.AndroidSettingStore.wireToInterruptionFilter("alarms_only") == NotificationManager.INTERRUPTION_FILTER_ALARMS, "alarms_only -> ALARMS");
+        check(ReversibleProfileController.AndroidSettingStore.wireToInterruptionFilter("total_silence") == NotificationManager.INTERRUPTION_FILTER_NONE, "total_silence -> NONE");
+        check(ReversibleProfileController.AndroidSettingStore.wireToInterruptionFilter("bogus") == -1, "invalid DND fails closed");
+        check(ReversibleProfileController.AndroidSettingStore.wireToInterruptionFilter(null) == -1, "null DND fails closed");
+
+        check("7".equals(ReversibleProfileController.AndroidSettingStore.volumeIndexToWire(7, 15)), "valid volume index -> wire");
+        check(ReversibleProfileController.AndroidSettingStore.volumeIndexToWire(-1, 15) == null, "negative volume -> null");
+        check(ReversibleProfileController.AndroidSettingStore.volumeIndexToWire(16, 15) == null, "above-max volume -> null");
+        check(ReversibleProfileController.AndroidSettingStore.wireToVolumeIndex("0", 15) == 0, "0 volume parses");
+        check(ReversibleProfileController.AndroidSettingStore.wireToVolumeIndex("15", 15) == 15, "max volume parses");
+        check(ReversibleProfileController.AndroidSettingStore.wireToVolumeIndex("16", 15) == -1, "out-of-range volume fails closed");
+        check(ReversibleProfileController.AndroidSettingStore.wireToVolumeIndex("-2", 15) == -1, "negative wire volume fails closed");
+        check(ReversibleProfileController.AndroidSettingStore.wireToVolumeIndex("loud", 15) == -1, "non-numeric volume fails closed");
+
+        check("60".equals(ReversibleProfileController.AndroidSettingStore.timeoutMsToSecondsWire(60_000)), "60000ms -> 60s");
+        check("600".equals(ReversibleProfileController.AndroidSettingStore.timeoutMsToSecondsWire(600_000)), "600000ms -> 600s");
+        check(ReversibleProfileController.AndroidSettingStore.timeoutMsToSecondsWire(0) == null, "0ms -> null");
+        check(ReversibleProfileController.AndroidSettingStore.secondsWireToTimeoutMs("600") == 600_000, "600s -> 600000ms");
+        check(ReversibleProfileController.AndroidSettingStore.secondsWireToTimeoutMs("14") == -1, "below-min timeout fails closed");
+        check(ReversibleProfileController.AndroidSettingStore.secondsWireToTimeoutMs("9999") == -1, "above-max timeout fails closed");
+        check(ReversibleProfileController.AndroidSettingStore.secondsWireToTimeoutMs(null) == -1, "null timeout fails closed");
+
+        check("enabled".equals(ReversibleProfileController.AndroidSettingStore.brightnessModeToWire(Settings.System.SCREEN_BRIGHTNESS_MODE_AUTOMATIC)), "AUTOMATIC -> enabled");
+        check("disabled".equals(ReversibleProfileController.AndroidSettingStore.brightnessModeToWire(Settings.System.SCREEN_BRIGHTNESS_MODE_MANUAL)), "MANUAL -> disabled");
+        check(ReversibleProfileController.AndroidSettingStore.brightnessModeToWire(99) == null, "unknown brightness mode -> null");
+        check(ReversibleProfileController.AndroidSettingStore.wireToBrightnessMode("enabled") == Settings.System.SCREEN_BRIGHTNESS_MODE_AUTOMATIC, "enabled -> AUTOMATIC");
+        check(ReversibleProfileController.AndroidSettingStore.wireToBrightnessMode("disabled") == Settings.System.SCREEN_BRIGHTNESS_MODE_MANUAL, "disabled -> MANUAL");
+        check(ReversibleProfileController.AndroidSettingStore.wireToBrightnessMode("bright") == -1, "invalid brightness mode fails closed");
     }
 }

@@ -1,11 +1,17 @@
 // spec/app/control/profile.md, "Story: Apply and restore reversible OS profiles while preserving manual edits"
 package ai.alphacompute.control;
 
+import android.app.NotificationManager;
+import android.content.Context;
+import android.content.SharedPreferences;
+import android.media.AudioManager;
+import android.provider.Settings;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.EnumMap;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
@@ -86,6 +92,305 @@ public final class ReversibleProfileController {
         /** Return a copy of all stored values. */
         public synchronized Map<SettingKey, String> snapshot() {
             return new EnumMap<>(values);
+        }
+    }
+
+    /**
+     * Production Android OS setting store backed by system managers and Alpha-owned preferences.
+     *
+     * <p>Every privileged or system-level write fails closed ({@code false}) when the required
+     * Android permission ({@code isNotificationPolicyAccessGranted()} or {@code Settings.System.canWrite()})
+     * is absent or when a value is out of bounds.
+     */
+    public static final class AndroidSettingStore implements SettingStore {
+        public static final String PREFS_NAME = "alpha_reversible_profiles";
+        static final int MIN_TIMEOUT_SECONDS = 15;
+        static final int MAX_TIMEOUT_SECONDS = 3600;
+
+        private final Context context;
+
+        public AndroidSettingStore(Context context) {
+            if (context == null) {
+                throw new IllegalArgumentException("Context is required");
+            }
+            Context app = context.getApplicationContext();
+            this.context = app != null ? app : context;
+        }
+
+        @Override
+        public String read(SettingKey key) {
+            if (key == null) return null;
+            switch (key) {
+                case DO_NOT_DISTURB:
+                    return readDoNotDisturb();
+                case MEDIA_VOLUME:
+                    return readMediaVolume();
+                case SCREEN_TIMEOUT_SECONDS:
+                    return readScreenTimeoutSeconds();
+                case AUTO_BRIGHTNESS:
+                    return readAutoBrightness();
+                case NOTIFICATION_SILENCE:
+                case HOME_SHORTCUTS:
+                    return readAlphaPref(key);
+                default:
+                    return null;
+            }
+        }
+
+        @Override
+        public boolean write(SettingKey key, String value) {
+            if (key == null) return false;
+            switch (key) {
+                case DO_NOT_DISTURB:
+                    return writeDoNotDisturb(value);
+                case MEDIA_VOLUME:
+                    return writeMediaVolume(value);
+                case SCREEN_TIMEOUT_SECONDS:
+                    return writeScreenTimeoutSeconds(value);
+                case AUTO_BRIGHTNESS:
+                    return writeAutoBrightness(value);
+                case NOTIFICATION_SILENCE:
+                case HOME_SHORTCUTS:
+                    return writeAlphaPref(key, value);
+                default:
+                    return false;
+            }
+        }
+
+        private String readDoNotDisturb() {
+            try {
+                NotificationManager nm = context.getSystemService(NotificationManager.class);
+                if (nm == null) return null;
+                return interruptionFilterToWire(nm.getCurrentInterruptionFilter());
+            } catch (RuntimeException failed) {
+                return null;
+            }
+        }
+
+        private boolean writeDoNotDisturb(String value) {
+            int filter = wireToInterruptionFilter(value);
+            if (filter < 0) return false;
+            try {
+                NotificationManager nm = context.getSystemService(NotificationManager.class);
+                if (nm == null || !nm.isNotificationPolicyAccessGranted()) return false;
+                nm.setInterruptionFilter(filter);
+                return true;
+            } catch (SecurityException denied) {
+                return false;
+            } catch (RuntimeException failed) {
+                return false;
+            }
+        }
+
+        private String readMediaVolume() {
+            try {
+                AudioManager am = context.getSystemService(AudioManager.class);
+                if (am == null) return null;
+                int maxIndex = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC);
+                int index = am.getStreamVolume(AudioManager.STREAM_MUSIC);
+                return volumeIndexToWire(index, maxIndex);
+            } catch (RuntimeException failed) {
+                return null;
+            }
+        }
+
+        private boolean writeMediaVolume(String value) {
+            try {
+                AudioManager am = context.getSystemService(AudioManager.class);
+                if (am == null) return false;
+                int maxIndex = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC);
+                int target = wireToVolumeIndex(value, maxIndex);
+                if (target < 0) return false;
+                am.setStreamVolume(AudioManager.STREAM_MUSIC, target, 0);
+                return true;
+            } catch (SecurityException denied) {
+                return false;
+            } catch (RuntimeException failed) {
+                return false;
+            }
+        }
+
+        private String readScreenTimeoutSeconds() {
+            try {
+                int timeoutMs = Settings.System.getInt(
+                    context.getContentResolver(),
+                    Settings.System.SCREEN_OFF_TIMEOUT,
+                    -1
+                );
+                return timeoutMsToSecondsWire(timeoutMs);
+            } catch (RuntimeException failed) {
+                return null;
+            }
+        }
+
+        private boolean writeScreenTimeoutSeconds(String value) {
+            int timeoutMs = secondsWireToTimeoutMs(value);
+            if (timeoutMs <= 0) return false;
+            try {
+                if (!Settings.System.canWrite(context)) return false;
+                return Settings.System.putInt(
+                    context.getContentResolver(),
+                    Settings.System.SCREEN_OFF_TIMEOUT,
+                    timeoutMs
+                );
+            } catch (SecurityException denied) {
+                return false;
+            } catch (RuntimeException failed) {
+                return false;
+            }
+        }
+
+        private String readAutoBrightness() {
+            try {
+                int mode = Settings.System.getInt(
+                    context.getContentResolver(),
+                    Settings.System.SCREEN_BRIGHTNESS_MODE,
+                    -1
+                );
+                return brightnessModeToWire(mode);
+            } catch (RuntimeException failed) {
+                return null;
+            }
+        }
+
+        private boolean writeAutoBrightness(String value) {
+            int mode = wireToBrightnessMode(value);
+            if (mode < 0) return false;
+            try {
+                if (!Settings.System.canWrite(context)) return false;
+                return Settings.System.putInt(
+                    context.getContentResolver(),
+                    Settings.System.SCREEN_BRIGHTNESS_MODE,
+                    mode
+                );
+            } catch (SecurityException denied) {
+                return false;
+            } catch (RuntimeException failed) {
+                return false;
+            }
+        }
+
+        private String readAlphaPref(SettingKey key) {
+            try {
+                SharedPreferences prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+                return prefs == null ? null : prefs.getString(key.wireName, null);
+            } catch (RuntimeException failed) {
+                return null;
+            }
+        }
+
+        private boolean writeAlphaPref(SettingKey key, String value) {
+            try {
+                SharedPreferences prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+                if (prefs == null) return false;
+                SharedPreferences.Editor editor = prefs.edit();
+                if (value == null) {
+                    editor.remove(key.wireName);
+                } else {
+                    editor.putString(key.wireName, value);
+                }
+                return editor.commit();
+            } catch (RuntimeException failed) {
+                return false;
+            }
+        }
+
+        /** Convert Android {@link NotificationManager} interruption filter constant to wire string. */
+        static String interruptionFilterToWire(int filter) {
+            switch (filter) {
+                case NotificationManager.INTERRUPTION_FILTER_ALL:
+                    return "off";
+                case NotificationManager.INTERRUPTION_FILTER_PRIORITY:
+                    return "priority";
+                case NotificationManager.INTERRUPTION_FILTER_NONE:
+                    return "total_silence";
+                case NotificationManager.INTERRUPTION_FILTER_ALARMS:
+                    return "alarms_only";
+                default:
+                    return null;
+            }
+        }
+
+        /** Convert wire string to Android {@link NotificationManager} interruption filter, or -1 if invalid. */
+        static int wireToInterruptionFilter(String value) {
+            if (value == null) return -1;
+            switch (value.trim().toLowerCase(Locale.ROOT)) {
+                case "off":
+                case "all":
+                    return NotificationManager.INTERRUPTION_FILTER_ALL;
+                case "priority":
+                    return NotificationManager.INTERRUPTION_FILTER_PRIORITY;
+                case "total_silence":
+                case "none":
+                    return NotificationManager.INTERRUPTION_FILTER_NONE;
+                case "alarms_only":
+                case "alarms":
+                    return NotificationManager.INTERRUPTION_FILTER_ALARMS;
+                default:
+                    return -1;
+            }
+        }
+
+        /** Convert stream music volume index to exact wire integer string, or null if out of range. */
+        static String volumeIndexToWire(int index, int maxIndex) {
+            if (index < 0 || maxIndex < 0 || index > maxIndex) return null;
+            return String.valueOf(index);
+        }
+
+        /** Parse wire volume string into a bounded Android stream music index, or -1 if invalid. */
+        static int wireToVolumeIndex(String value, int maxIndex) {
+            if (value == null || maxIndex < 0) return -1;
+            try {
+                int parsed = Integer.parseInt(value.trim());
+                return (parsed >= 0 && parsed <= maxIndex) ? parsed : -1;
+            } catch (NumberFormatException bad) {
+                return -1;
+            }
+        }
+
+        /** Convert {@link Settings.System#SCREEN_OFF_TIMEOUT} milliseconds to wire seconds string. */
+        static String timeoutMsToSecondsWire(int timeoutMs) {
+            if (timeoutMs <= 0) return null;
+            int seconds = Math.max(1, Math.round(timeoutMs / 1000.0f));
+            return String.valueOf(seconds);
+        }
+
+        /** Parse wire seconds string to bounded {@link Settings.System#SCREEN_OFF_TIMEOUT} milliseconds, or -1. */
+        static int secondsWireToTimeoutMs(String value) {
+            if (value == null) return -1;
+            try {
+                int seconds = Integer.parseInt(value.trim());
+                if (seconds < MIN_TIMEOUT_SECONDS || seconds > MAX_TIMEOUT_SECONDS) return -1;
+                return seconds * 1000;
+            } catch (NumberFormatException bad) {
+                return -1;
+            }
+        }
+
+        /** Convert {@link Settings.System#SCREEN_BRIGHTNESS_MODE} constant to wire string. */
+        static String brightnessModeToWire(int mode) {
+            if (mode == Settings.System.SCREEN_BRIGHTNESS_MODE_AUTOMATIC) return "enabled";
+            if (mode == Settings.System.SCREEN_BRIGHTNESS_MODE_MANUAL) return "disabled";
+            return null;
+        }
+
+        /** Convert wire string to {@link Settings.System#SCREEN_BRIGHTNESS_MODE}, or -1 if invalid. */
+        static int wireToBrightnessMode(String value) {
+            if (value == null) return -1;
+            switch (value.trim().toLowerCase(Locale.ROOT)) {
+                case "enabled":
+                case "auto":
+                case "true":
+                case "on":
+                    return Settings.System.SCREEN_BRIGHTNESS_MODE_AUTOMATIC;
+                case "disabled":
+                case "manual":
+                case "false":
+                case "off":
+                    return Settings.System.SCREEN_BRIGHTNESS_MODE_MANUAL;
+                default:
+                    return -1;
+            }
         }
     }
 

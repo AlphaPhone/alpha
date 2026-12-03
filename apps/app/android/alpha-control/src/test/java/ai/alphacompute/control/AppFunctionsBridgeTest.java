@@ -198,4 +198,82 @@ public final class AppFunctionsBridgeTest {
         JSONArray fns = discovered.result.getJSONArray("functions");
         check(fns.length() == 1 && "browser.openTab".equals(fns.getJSONObject(0).getString("functionId")), "executor returns real discovered functions");
     }
+
+    @Test
+    public void testAppFunctionExecuteTriggersPostActuationReadbackReceipt() throws Exception {
+        check(
+            AlphaUiControlExecutor.shouldRefreshPostActuation("app_function_execute"),
+            "app_function_execute must trigger post-actuation readback refresh so receipts include postSnapshotId"
+        );
+        check(
+            !AlphaUiControlExecutor.shouldRefreshPostActuation("app_functions_discover"),
+            "read-only app_functions_discover does not require post-actuation refresh"
+        );
+
+        FakeBackend backend = new FakeBackend();
+        backend.apiLevel = 36;
+        backend.nextOutcome = AppFunctionsBridge.ExecutionOutcome.success(
+            new JSONObject(Map.of("ok", true, "tabId", "t-99"))
+        );
+        AppFunctionsBridge bridge = new AppFunctionsBridge(backend, 2_000L);
+
+        JSONObject pendingEnvelope = new JSONObject()
+            .put("op", new JSONObject()
+                .put("opId", 7)
+                .put("boundSnapId", 3)
+                .put("expectedPackage", "org.mozilla.firefox")
+                .put("op", new JSONObject()
+                    .put("type", "app_function_execute")
+                    .put("functionId", "browser.openTab")
+                    .put("parameters", new JSONObject().put("url", "https://example.org"))));
+
+        java.util.concurrent.atomic.AtomicReference<JSONObject> postedReceipt = new java.util.concurrent.atomic.AtomicReference<>();
+        AlphaUiControlExecutor executor = new AlphaUiControlExecutor(
+            null,
+            (method, path, body) -> {
+                if ("GET".equals(method) && "/api/alpha-control/next".equals(path)) {
+                    return CompletableFuture.completedFuture(
+                        new AlphaUiControlExecutor.TransportResponse(
+                            200,
+                            pendingEnvelope.toString().getBytes(StandardCharsets.UTF_8)
+                        )
+                    );
+                }
+                if ("POST".equals(method) && "/api/alpha-control/receipt".equals(path) && body != null) {
+                    try {
+                        postedReceipt.set(new JSONObject(new String(body, StandardCharsets.UTF_8)));
+                    } catch (Exception ignored) {
+                        postedReceipt.set(null);
+                    }
+                }
+                return CompletableFuture.completedFuture(
+                    new AlphaUiControlExecutor.TransportResponse(200, "{}".getBytes(StandardCharsets.UTF_8))
+                );
+            },
+            (op, boundSnapId, expectedPackage) -> {
+                AppFunctionsBridge.ExecutionOutcome out = bridge.execute(
+                    expectedPackage,
+                    op.optString("functionId", ""),
+                    op.optJSONObject("parameters")
+                );
+                return out.ok
+                    ? new AlphaUiControlExecutor.StepOutcome("done", null, out.result)
+                    : new AlphaUiControlExecutor.StepOutcome("refused", out.refusalCode, null);
+            },
+            (includeNonInteractive, maxNodes, shot) -> 4,
+            () -> true,
+            0L,
+            bridge,
+            null,
+            null
+        );
+
+        executor.pollOnce();
+        JSONObject receipt = postedReceipt.get();
+        check(receipt != null, "pollOnce submitted receipt for app_function_execute");
+        check(receipt.getInt("opId") == 7, "receipt carries matching opId");
+        check("done".equals(receipt.getString("outcome")), "receipt outcome is done");
+        check(receipt.getInt("postSnapshotId") == 4, "receipt carries post-actuation postSnapshotId > boundSnapId");
+        check("t-99".equals(receipt.getJSONObject("result").getString("tabId")), "receipt preserves AppFunction structured result");
+    }
 }
