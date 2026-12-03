@@ -292,9 +292,9 @@ pure def canChangeAnswered(a: Automations, id: int, applied: bool, fired: Fired)
   Q::canAnswer(a.change, id) and (if (a.changing == Fire) fired != NotFired and applied == taken(fired) else fired == NotFired)
 
 pure def changeAnswered(a: Automations, id: int, applied: bool, fired: Fired): Moved =
-  val settled = { ...a, change: Q::answer(a.change, applied), fired: fired }
-  if (a.list.status == R::Loading) { state: { ...settled, refreshOwed: true }, out: List() }
-  else readAutomations(settled)
+  val withAnswer = { ...a, change: Q::answer(a.change, applied), fired: fired }
+  if (a.list.status == R::Loading) { state: { ...withAnswer, refreshOwed: true }, out: List() }
+  else readAutomations(withAnswer)
 
 pure def sometimesARefreshWaitsForARead(a: Automations): bool = a.refreshOwed
 
