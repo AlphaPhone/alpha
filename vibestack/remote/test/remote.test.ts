@@ -1300,7 +1300,7 @@ describe("run links", () => {
     const startCli = (args: readonly string[], env: NodeJS.ProcessEnv = {}, cwd = dir) => {
       const child = spawn(process.execPath, [path.join(import.meta.dirname, "..", "cli.ts"), ...args], {
         cwd, stdio: ["ignore", "pipe", "pipe"],
-        env: { ...process.env, HOME: laptop, XDG_CONFIG_HOME: "", XDG_CACHE_HOME: "", VIBESTACK_REMOTE: "", PATH: `${path.join(laptop, "bin")}:${process.env.PATH}`, ...env },
+        env: { ...process.env, HOME: laptop, XDG_CONFIG_HOME: "", XDG_CACHE_HOME: "", VIBESTACK_REMOTE: "", VIBESTACK_REMOTE_SIDE: "", PATH: `${path.join(laptop, "bin")}:${process.env.PATH}`, ...env },
       });
       const said = { out: "", err: "" };
       child.stdout.on("data", (chunk: Buffer) => { said.out += chunk.toString(); });
