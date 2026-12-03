@@ -271,11 +271,13 @@ describe("Workflows", () => {
     const before = await clock();
     await press("Allow Phone Messages");
     await until(alpha, area, Recap, (state) => state.outcome === "Allowed");
-    expect(document.querySelector('[aria-label="Phone Messages"] [role="status"]')?.textContent).toBe("This recap reads Phone Messages for 30 days");
     const [allowed] = world.platform.messagesReview.asked;
     expect(allowed).toMatchObject({ triggerId: "evening-recap", revision: 2, conversationId: "conversation-1", decision: "authorize" });
     expect(allowed?.grantExpiresAt).toBeGreaterThanOrEqual(before + 30 * 86_400_000);
     expect(allowed?.grantExpiresAt).toBeLessThanOrEqual(await clock() + 30 * 86_400_000);
+    const ends = new Intl.DateTimeFormat(undefined, { dateStyle: "medium" }).format(allowed?.grantExpiresAt);
+    expect(document.querySelector('[aria-label="Phone Messages"] [role="status"]')?.textContent).toBe(`This recap reads Phone Messages until ${ends}`);
+    expect([button("Allow Phone Messages"), button("Stop Phone Messages")].map(Boolean)).toEqual([false, true]);
 
     world.platform.messagesReview.answer = "revoked";
     await press("Stop Phone Messages");
@@ -283,9 +285,9 @@ describe("Workflows", () => {
     expect(world.platform.messagesReview.asked.at(-1)).toEqual({
       triggerId: "evening-recap", revision: 2, conversationId: "conversation-1", decision: "revoke", grantExpiresAt: 0,
     });
+    expect([button("Allow Phone Messages"), button("Stop Phone Messages")].map(Boolean)).toEqual([true, false]);
 
-    world.platform.messagesReview.answer = "authorized";
-    await press("Stop Phone Messages");
+    await press("Allow Phone Messages");
     await until(alpha, area, Recap, (state) => state.outcome === "Unclear");
     expect(document.querySelector('[aria-label="Phone Messages"] [role="status"]')?.textContent).toBe("Couldn’t tell whether Phone Messages changed");
   });
