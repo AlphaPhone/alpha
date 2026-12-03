@@ -1,6 +1,7 @@
 // spec/app/voice/index.md, "Story: Hold a spoken conversation"; spec/app/voice/index.md, "The speech pipeline warms on startup, foreground return and account readiness without opening the microphone"; spec/app/voice/index.md, "Starting asks for the microphone the first time, opens it once it is allowed, and holds the speech engine while talking"
 import { parseVoiceTranscriptEnvelope } from "@elizaos/agent"
 import { type CloudStreamPort, type CloudStreamingSpeech, createCloudStreamingSpeech, type CredentialId, type EnvironmentName } from "@elizaos/os-bridges"
+import { type Heard, heardOf } from "../../gen/app__voice.effect.vibe"
 import { fresh } from "../runtime/index.vibe"
 import { Agent } from "./agent.vibe"
 import { registered } from "./device.vibe"
@@ -16,7 +17,7 @@ export type VoiceFault = "Brief" | "AccountRefused" | "RateLimited" | "SignInNee
 export type VoiceEvent =
   | { readonly kind: "speechStart"; readonly session: number }
   | { readonly kind: "speechEnd"; readonly session: number; readonly text: string }
-  | { readonly kind: "bargeIn"; readonly session: number; readonly echo: boolean }
+  | { readonly kind: "bargeIn"; readonly session: number; readonly heard: Heard }
   | { readonly kind: "ended"; readonly session: number; readonly reason: string; readonly fault?: VoiceFault; readonly waitMs?: number; readonly cause?: unknown }
   | { readonly kind: "recordingStopped"; readonly ticket: number; readonly recorded: boolean }
 
@@ -47,8 +48,9 @@ interface LiveCapture {
   requested: boolean
   openingStop: Promise<{ captureId: string; serverClosed: boolean }> | undefined
   echoCancelled: boolean
-  heardOverAlpha: boolean
   nearAlpha: boolean
+  /** The recognizer's turn whose words have interrupted Alpha: what it hears of that segment is the owner's. */
+  claimed: string | undefined
 }
 
 interface DictationClip extends RecordedClip {
@@ -66,6 +68,19 @@ const recordingStop = Schema.Union([
   Schema.Struct({ recordingId: Schema.NonEmptyString, status: Schema.Literal("failed") }),
 ])
 type RecordingStop = typeof recordingStop.Type
+
+const heardWords = {
+  turnId: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(128)),
+  text: Schema.String.check(Schema.isMaxLength(65_536)),
+}
+/** What the phone's recognizer heard of a segment: the words so far over a playing reply, or the segment's final words, each with the level it measured where it did. */
+const heardText = Schema.Union([
+  Schema.Struct({ soFar: Schema.Struct({ ...heardWords, heardMs: Schema.Number, levelDbfs: Schema.Number }) }),
+  Schema.Struct({ final: Schema.Struct({ ...heardWords, levelDbfs: Schema.optionalKey(Schema.Number) }) }),
+])
+
+/** How long a segment must sound over a playing reply before the phone asks its recognizer what has been heard so far: nine voice windows. */
+const BARGE_IN_MS = 288
 
 module capacitor {
   import { registerPlugin } from "@capacitor/core"
@@ -86,7 +101,7 @@ module capacitor {
     holdSpeechEngine(options: Record<string, never>): Promise<{ held?: boolean }>
     releaseSpeechEngineHold(options: Record<string, never>): Promise<unknown>
     liveCaptureStatus(options: Record<string, never>): Promise<{ available?: boolean; nativeTransport?: boolean }>
-    startLiveCapture(options: { captureId: string; nativeAsr: boolean; echoCancel: boolean; bargeIn: boolean; reopen: boolean }): Promise<{ captureId: string; nativeAsr: boolean; echoCancelled: boolean }>
+    startLiveCapture(options: { captureId: string; nativeAsr: boolean; echoCancel: boolean; bargeIn: boolean; bargeInMs: number; reopen: boolean }): Promise<{ captureId: string; nativeAsr: boolean; echoCancelled: boolean }>
     stopLiveCapture(options: { captureId: string; discard: boolean }): Promise<{ captureId: string; serverClosed: boolean }>
     synthesizeLocal(options: { requestId: string; text: string; append?: boolean; replace?: boolean }): Promise<{ playbackId?: string; appended?: boolean }>
     synthesizeLocalBrowserReading(options: NativePageSpeech & { readonly requestId: string; readonly replace: false }): Promise<{ playbackId?: string; execution?: string }>
@@ -452,21 +467,28 @@ function makeNativeEvents(
               retireNativePreview(live)
               return [{ kind: "ended", session, reason: failure, fault: "NotTheNetwork", waitMs: 0 }]
             }
-            const text = asString(asRecord(data.final)?.text).trim()
-            // spec/app/voice/index.md, "The owner speaking over Alpha interrupts it and starts the next turn, but Alpha's own voice never does"
-            const nearAlpha = live.heardOverAlpha || live.nearAlpha || reference.nearFinal(nowMs())
-            live.heardOverAlpha = false
+            const decoded = Schema.decodeUnknownOption(heardText)(data)
+            if (Option.isNone(decoded)) return []
+            // spec/app/voice/index.md, "Only the owner's words interrupt Alpha, thinking or speaking; a sound without words, a voice far from the phone, or Alpha's own voice never does"
+            const soFar = "soFar" in decoded.value
+            const heard = "soFar" in decoded.value ? decoded.value.soFar : decoded.value.final
+            const owners = live.claimed !== undefined && live.claimed === heard.turnId
+            const text = (owners && !soFar ? reference.ownerPart(heard.text) : heard.text).trim()
+            const overAlpha = !owners && (soFar || live.nearAlpha || reference.nearFinal(nowMs()))
+            const kind = heardOf(reference.hearing(text, { overAlpha, partial: soFar, levelDb: heard.levelDbfs }))
+            const interrupting: VoiceEvent = { kind: "bargeIn", session, heard: kind }
+            if (soFar) {
+              if (kind === "Words" || kind === "Filler") live.claimed = heard.turnId
+              return [interrupting]
+            }
             live.nearAlpha = false
-            if (text === "" || (nearAlpha && reference.echoes(text))) {
+            live.claimed = undefined
+            if (kind !== "Words") {
               live.preview?.clear()
-              return []
+              return kind === "Filler" ? [interrupting] : []
             }
             retireNativePreview(live)
-            return [{ kind: "speechStart", session }, { kind: "speechEnd", session, text }]
-          }),
-          register("liveCaptureBargeIn", (_data, live) => {
-            live.heardOverAlpha = true
-            return [{ kind: "bargeIn", session: live.session, echo: !live.echoCancelled }]
+            return [interrupting, { kind: "speechStart", session }, { kind: "speechEnd", session, text }]
           }),
           register("liveCaptureEnded", (data, live) => {
             retireNativePreview(live)
@@ -868,7 +890,7 @@ interface CloudVoiceSession {
   duplex: boolean
   /** Whether the utterance being heard began while Alpha spoke or a moment after, so its words are compared with Alpha's. */
   nearAlpha: boolean
-  /** Whether the owner's words of the utterance being heard have been told: its start, and over Alpha an interruption. */
+  /** Whether the start of the owner's speech in the utterance being heard has been told. */
   told: boolean
 }
 
@@ -993,8 +1015,9 @@ function cloudMicController(config: CloudMicConfig) {
         credentialId,
         assertCurrent: makeSessionGuard(config.currentSession, session),
         onInterim: (text) => {
-          if (config.currentSession() !== session || echoOfAlpha(owner, text, true)) return
-          tellOwnerWords(owner)
+          if (config.currentSession() !== session) return
+          const heard = tellOwnerWords(owner, text, true)
+          if (heard !== "Words" && heard !== "Filler") return
           const current = config.getPreview()
           if (current?.session !== session) return
           current.outlet?.show(owner.gap?.joined(text) ?? text)
@@ -1031,17 +1054,17 @@ function cloudMicController(config: CloudMicConfig) {
             gap.speechStarted()
             owner.nearAlpha = config.reference.near(nowMs())
             owner.told = false
-            if (!owner.nearAlpha) tellOwnerWords(owner)
+            if (!owner.nearAlpha) tellSpeech(owner)
           },
           onSpeechEnd: () => undefined,
           onSegment: (text) => {
-            if (text !== null && echoOfAlpha(owner, text)) {
+            const heard = text === null ? "NoWords" : tellOwnerWords(owner, text, false)
+            if (heard === "Echo") {
               gap.segment(null)
               owner.nearAlpha = config.reference.near(nowMs())
               return
             }
-            if (text !== null && text.trim() !== "") tellOwnerWords(owner)
-            gap.segment(text)
+            gap.segment(heard === "Words" ? text : null)
             if (config.getPreview() !== previewOwner) return
             if (gap.held === "") preview?.clear()
             else preview?.show(gap.held)
@@ -1085,13 +1108,18 @@ function cloudMicController(config: CloudMicConfig) {
     owner.duplex = capture.fullDuplex
     return capture.fullDuplex
   }
-  // spec/app/voice/index.md, "The owner speaking over Alpha interrupts it and starts the next turn, but Alpha's own voice never does": words that began while Alpha spoke, or a moment after, and are mostly Alpha's own are its echo.
-  const echoOfAlpha = (owner: CloudVoiceSession, text: string, partial = false): boolean => owner.nearAlpha && config.reference.echoes(text, partial)
-  const tellOwnerWords = (owner: CloudVoiceSession): void => {
+  const tellSpeech = (owner: CloudVoiceSession): void => {
     if (owner.told || config.currentSession() !== owner.session) return
     owner.told = true
     config.publish({ kind: "speechStart", session: owner.session })
-    if (owner.nearAlpha || config.reference.speaking) config.publish({ kind: "bargeIn", session: owner.session, echo: !owner.duplex })
+  }
+  // spec/app/voice/index.md, "Only the owner's words interrupt Alpha, thinking or speaking; a sound without words, a voice far from the phone, or Alpha's own voice never does": words that began while Alpha spoke, or a moment after, and are mostly Alpha's own are its echo; the relay reports no loudness, so its words count as near.
+  const tellOwnerWords = (owner: CloudVoiceSession, text: string, partial: boolean): Heard => {
+    const heard = heardOf(config.reference.hearing(text, { overAlpha: owner.nearAlpha, partial, levelDb: undefined }))
+    if (config.currentSession() !== owner.session || (heard !== "Words" && heard !== "Filler")) return heard
+    config.publish({ kind: "bargeIn", session: owner.session, heard })
+    if (heard === "Words") tellSpeech(owner)
+    return heard
   }
   return { clearPreview, listen }
 }
@@ -1407,7 +1435,7 @@ function phoneNativeCapture(
     if (nativeCapture !== undefined) retireNativePreview(nativeCapture)
     const capture: LiveCapture = {
       session, captureId: fresh(), preview, stopPreview: undefined, phase: "Opening",
-      requested: false, openingStop: undefined, echoCancelled: false, heardOverAlpha: false, nearAlpha: false,
+      requested: false, openingStop: undefined, echoCancelled: false, nearAlpha: false, claimed: undefined,
     }
     nativeCapture = capture
     const start = effect {
@@ -1419,7 +1447,7 @@ function phoneNativeCapture(
       return try tryPromise({
         try: () => {
           const requested = localPlugin().startLiveCapture({
-            captureId: capture.captureId, nativeAsr: true, echoCancel: true, bargeIn: true, reopen,
+            captureId: capture.captureId, nativeAsr: true, echoCancel: true, bargeIn: true, bargeInMs: BARGE_IN_MS, reopen,
           })
           capture.requested = true
           return requested

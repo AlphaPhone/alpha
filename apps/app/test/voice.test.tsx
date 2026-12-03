@@ -529,7 +529,7 @@ describe("Voice Bug 1 & Bug 3 journeys", () => {
     return { world, runtime, relay, playing, hushed: world.voice.hushCalls };
   }
 
-  // spec/app/voice/index.md, "The owner speaking over Alpha interrupts it and starts the next turn, but Alpha's own voice never does"; spec/app/voice/index.md, "Alpha's reply is spoken a sentence at a time, sentences streamed before the reply is complete included, and only for the current turn"
+  // spec/app/voice/index.md, "Only the owner's words interrupt Alpha, thinking or speaking; a sound without words, a voice far from the phone, or Alpha's own voice never does"; spec/app/voice/index.md, "Alpha's reply is spoken a sentence at a time, sentences streamed before the reply is complete included, and only for the current turn"
   it("over the Cloud relay, hushes Alpha once the owner's words are heard over its reply and sends them as the next turn, and never takes Alpha's own words for the owner's", async () => {
     const { world, runtime, relay, playing, hushed } = await beginCloudSpeaking("Tell me a story", "Once there was a lighthouse. What I know is that it stood on a quiet shore.");
 
@@ -552,7 +552,7 @@ describe("Voice Bug 1 & Bug 3 journeys", () => {
     expect(world.ask.said).toEqual(["Tell me a story", "Wait, what time is it"]);
   });
 
-  // spec/app/voice/index.md, "The owner speaking over Alpha interrupts it and starts the next turn, but Alpha's own voice never does"
+  // spec/app/voice/index.md, "Only the owner's words interrupt Alpha, thinking or speaking; a sound without words, a voice far from the phone, or Alpha's own voice never does"
   it.each([
     {
       prompt: "Message Shaw",
@@ -591,7 +591,7 @@ describe("Voice Bug 1 & Bug 3 journeys", () => {
     expect(world.ask.said).toEqual([prompt, answer]);
   });
 
-  // spec/app/voice/index.md, "The owner speaking over Alpha interrupts it and starts the next turn, but Alpha's own voice never does"; spec/app/voice/index.md, "When the whole reply has been heard, Alpha listens for the next turn"
+  // spec/app/voice/index.md, "Only the owner's words interrupt Alpha, thinking or speaking; a sound without words, a voice far from the phone, or Alpha's own voice never does"; spec/app/voice/index.md, "When the whole reply has been heard, Alpha listens for the next turn"
   it("on the phone's own recognizer, stays in Speaking until local playback ends, refuses leaked transcripts while speaking, and drops near-matching phonetic echoes like 'Top account.' for 'tap Accounts'", async () => {
     const world = { ...scene(), phone: true, signedIn: false };
     const runtime = await startListening(world);
@@ -604,7 +604,7 @@ describe("Voice Bug 1 & Bug 3 journeys", () => {
     for (let i = 0; i < 20; i += 1) await runtime.runPromise(Effect.yieldNow);
     expect((await getVoice(runtime)).phase).toBe("Speaking");
 
-    speakUtterance(world, "Nothing");
+    speakUtterance(world, "open Settings, tap Accounts");
     for (let i = 0; i < 20; i += 1) await runtime.runPromise(Effect.yieldNow);
     expect([(await getVoice(runtime)).phase, world.ask.said]).toEqual(["Speaking", ["How do I connect email?"]]);
 
@@ -614,7 +614,7 @@ describe("Voice Bug 1 & Bug 3 journeys", () => {
       vad: [{ type: "speech-start", timestampMs: Date.now() }],
       peak: 0.4,
     });
-    world.voice.emitLocal?.("liveCaptureBargeIn", { captureId: world.voice.activeMicSession });
+    world.voice.hearSoFar?.("wait");
     await until(runtime, Voice.Machine, (s) => s.phase === "Listening" && s.mic === "On" && s.heard);
     playing.resolve();
     world.voice.playbackHold = undefined;
@@ -819,7 +819,7 @@ describe("Voice Bug 1 & Bug 3 journeys", () => {
     await until(runtime, Voice.Machine, (s) => s.phase === "Idle");
     const ended = await getVoice(runtime);
     expect([ended.phase, ended.mic, ended.failure, ended.engineHeld, ended.sent, world.voice.engineHeld, world.voice.activeMicSession, world.voice.startLiveCaptureCalls, world.voice.spoken]).toEqual([
-      "Idle", "Off", "NoFailure", false, 4, false, undefined, 4, [],
+      "Idle", "Off", "NoFailure", false, 4, false, undefined, 5, [],
     ]);
     for (let i = 0; i < 30; i += 1) await runtime.runPromise(Effect.yieldNow);
     const toasts = await getToasts(runtime);
@@ -1009,7 +1009,7 @@ async function interruptStory(world: Scene, alpha: Alpha, area: ReturnType<typeo
   world.ask.nextReplyChunks = ["Once there was a lighthouse."];
   speakUtterance(world, "Tell me a story");
   await drawnUntil(alpha, area, Voice.Machine, (state) => state.phase === "Speaking" && state.mic === "On" && state.queued > 0);
-  world.voice.emitLocal?.("liveCaptureBargeIn", { captureId: world.voice.activeMicSession });
+  world.voice.hearSoFar?.("wait");
   await drawnUntil(alpha, area, Voice.Machine, (state) => listening(state) && state.heard);
   world.ask.acknowledgment = undefined;
 }
@@ -1365,7 +1365,7 @@ describe("Talk from Ask Alpha's composer (spec/app/voice/index.md, \"Story: Hold
     expect([world.ask.said, world.voice.spoken.slice(spokenBefore).map(({ text }) => text)]).toEqual([["Take your time", "Are you there"], ["You said, Are you there"]]);
   });
 
-  // spec/app/voice/index.md, "A heard turn waits for the send in hand, is sent once after it, and is given up quietly only after 30 s"; spec/app/voice/index.md, "The owner speaking over Alpha interrupts it and starts the next turn, but Alpha's own voice never does"
+  // spec/app/voice/index.md, "A heard turn waits for the send in hand, is sent once after it, and is given up quietly only after 30 s"; spec/app/voice/index.md, "Only the owner's words interrupt Alpha, thinking or speaking; a sound without words, a voice far from the phone, or Alpha's own voice never does"
   it("sends a turn the owner says over Alpha once, after the turn it interrupted has let go of the agent", async () => {
     const world = { ...scene(), phone: true, signedIn: false };
     const { alpha, area } = await talkingOnComposer(world);
@@ -3137,7 +3137,8 @@ describe("Talk from Ask Alpha's composer (spec/app/voice/index.md, \"Story: Hold
     await drawnUntil(alpha, area, Voice.Machine, (s) => s.phase === "Speaking" && s.mic === "On");
     expect(world.ask.turns.size).toBe(1);
 
-    world.voice.emitLocal?.("liveCaptureTranscript", { captureId: world.voice.activeMicSession, final: { text: "STALE SPEAKING ECHO" } });
+    await drawn(() => vi.waitFor(() => expect(world.voice.played.map((one) => one.text)).toContain("Checking.")));
+    world.voice.emitLocal?.("liveCaptureTranscript", { captureId: world.voice.activeMicSession, final: { turnId: "stale", text: "Checking." } });
     for (let turn = 0; turn < 15; turn += 1) await drawn(() => alpha.runtime.runPromise(Effect.yieldNow));
     const { memory } = area.runSync(VoiceWords);
     expect(memory.heardText).toBeUndefined();

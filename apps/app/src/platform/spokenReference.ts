@@ -1,4 +1,6 @@
-// spec/app/voice/index.md, "The owner speaking over Alpha interrupts it and starts the next turn, but Alpha's own voice never does"
+// spec/app/voice/index.md, "Only the owner's words interrupt Alpha, thinking or speaking; a sound without words, a voice far from the phone, or Alpha's own voice never does"
+import type { Hearing } from "../../gen/app__voice.ts"
+import { isFillerWord, spokenWordsOf } from "./elizaWords.ts"
 
 /** Speech that starts this long after Alpha's last audio ended is the owner's, whatever it says: a room's echo of the speaker has died away by then. */
 export const ECHO_TAIL_MS = 600
@@ -11,6 +13,9 @@ export const ECHO_RUN = 3
 
 /** One heard word is Alpha's echo when it is among this many words that open what Alpha is saying: the phone's echo canceller is still adapting as Alpha starts, so its first words leak into the microphone. */
 export const ECHO_OPENING = 3
+
+/** Alpha's words open a segment the owner took over only as a run of at least this many, as two words are echo only when Alpha said them together. */
+export const ECHO_PAIR = 2
 
 /** A recognizer's final arrives up to this long after the words it holds ended: its end-of-speech silence and its decoding. */
 export const FINAL_LAG_MS = 2000
@@ -142,12 +147,6 @@ export class SpokenReference {
     this.#quietAt = Math.max(this.#quietAt, at)
   }
 
-  /** Alpha says `text` on a player that does not report its end, from `at` for about `lastsMs`. @throws {never} */
-  spoken(text: string, at: number, lastsMs: number): void {
-    this.#current = [...this.#current, ...spokenWords(text)].slice(-REFERENCE_WORDS)
-    this.#quietAt = Math.max(this.#quietAt, at) + lastsMs
-  }
-
   /** Clear remembered words and quiet window once a Talk session's audio is confirmed quiet. @throws {never} */
   clear(): void {
     this.#turn = 0
@@ -180,5 +179,30 @@ export class SpokenReference {
     if (words.length === 2) return containsPhrase(words, this.#current, true) || containsPhrase(words, this.#previous, true)
     const said = [...this.#previous, ...this.#current]
     return longestRun(words, said) >= ECHO_RUN && inOrder(words, said) >= Math.ceil(words.length * ECHO_SHARE)
+  }
+
+  /** What `heard` holds for the spec's `heardOf` to class: its words and fillers, without sound tags, whether they are Alpha's echo, and how loud they were. @throws {never} */
+  hearing(heard: string, at: { readonly overAlpha: boolean; readonly partial: boolean; readonly levelDb: number | undefined }): Hearing {
+    const words = spokenWordsOf(heard)
+    const fillers = words.filter(isFillerWord).length
+    return {
+      words: words.length - fillers,
+      fillers,
+      echo: at.overAlpha && this.echoes(words.join(" "), at.partial),
+      overAlpha: at.overAlpha,
+      levelDb: Math.round(at.levelDb ?? 0),
+    }
+  }
+
+  /** `heard` without its leading run of Alpha's words in Alpha's order: the echo that opened a segment the owner then took over. @throws {never} */
+  ownerPart(heard: string): string {
+    const found = [...heard.matchAll(/[\p{L}\p{N}]+/gu)]
+    const words = found.map((match) => match[0].toLowerCase())
+    const said = [...this.#previous, ...this.#current]
+    let echoed = 0
+    while (echoed < words.length && containsPhrase(words.slice(0, echoed + 1), said, true)) echoed += 1
+    const last = found[echoed - 1]
+    if (echoed < ECHO_PAIR || last === undefined) return heard
+    return heard.slice(last.index + last[0].length).replace(/^[^\p{L}\p{N}]+/u, "")
   }
 }

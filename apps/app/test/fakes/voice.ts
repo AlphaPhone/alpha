@@ -9,6 +9,12 @@ export interface SpokenSentence {
   readonly channel: "local" | "cloud";
 }
 
+/** Which segment of the recognizer the words belong to, and how loud they were in dBFS. */
+export interface HeardAt {
+  readonly turnId?: string;
+  readonly levelDbfs?: number;
+}
+
 type NoteWindow = { readonly requestId: string; readonly recordingId: string; readonly noteId: string; readonly offsetMs: number; readonly durationMs: number };
 
 export interface VoiceScene {
@@ -38,8 +44,8 @@ export interface VoiceScene {
   releaseEngineHoldCalls: number;
   engineHeld: boolean;
   startLiveCaptureCalls: number;
-  /** Whether each live capture asked the phone's recognizer to hear the owner over Alpha's own voice. */
-  readonly liveCaptureBargeIn: boolean[];
+  /** What each live capture asked of the phone's recognizer over Alpha's own voice: whether to ask for the words heard so far, and after how much voice. */
+  readonly liveCaptureBargeIn: { readonly bargeIn: boolean; readonly bargeInMs: number | undefined }[];
   stopLiveCaptureCalls: number;
   /** Whether the agent acknowledges closing a live capture's speech session, as it cannot once the phone lost its connection. */
   agentClosesLiveCapture: boolean;
@@ -89,6 +95,10 @@ export interface VoiceScene {
   holdPagePlayback?: boolean;
   activeMicSession: string | undefined;
   emitLocal?: (event: string, data: unknown) => void;
+  /** The phone's recognizer answering what it has heard so far of the open segment, as `LiveSegmentPipe.java` reports a `soFar` on `liveCaptureTranscript`. */
+  hearSoFar?: (text: string, at?: HeardAt) => void;
+  /** The phone's recognizer ending a segment with its final words, as `LiveSegmentPipe.java` reports a `final` on `liveCaptureTranscript`. */
+  hearFinal?: (text: string, at?: HeardAt) => void;
   emitCloud?: (event: CloudStreamEvent) => void;
   startupSignIn?: Partial<Pick<ElizaSignInPlugin, "startEmail" | "startPhone" | "startGoogle" | "reauthenticate" | "verify" | "resend" | "cancel" | "sendFactorCode" | "status">>;
   /** The phone's sign-in settling on the account whose key is `credentialId` now, as `ElizaSignInPlugin.java` tells it. */
@@ -150,6 +160,10 @@ export function voiceScene(): VoiceScene {
 export function alphaVoiceCloud(voice: VoiceScene): Faked {
   return (emit) => {
     voice.emitLocal = emit;
+    voice.hearSoFar = (text, { turnId = "so-far", levelDbfs = -20 } = {}) =>
+      emit("liveCaptureTranscript", { captureId: voice.activeMicSession, soFar: { turnId, text, heardMs: 300 + text.length * 60, levelDbfs } });
+    voice.hearFinal = (text, { turnId = "test-turn", levelDbfs = -20 } = {}) =>
+      emit("liveCaptureTranscript", { captureId: voice.activeMicSession, final: { turnId, text, mode: "device", levelDbfs } });
     let playbackSeq = 0;
     let pagePlaybackId: string | undefined;
     const texts = new Map<string, string>();
@@ -196,10 +210,10 @@ export function alphaVoiceCloud(voice: VoiceScene): Faked {
         if (voice.probeGate !== undefined) await voice.probeGate();
         return { available: voice.liveCaptureAvailable, nativeTransport: voice.nativeTransport };
       },
-      startLiveCapture: ({ captureId, nativeAsr, bargeIn }: { captureId: string; nativeAsr: boolean; bargeIn?: boolean }) => {
+      startLiveCapture: ({ captureId, nativeAsr, bargeIn, bargeInMs }: { captureId: string; nativeAsr: boolean; bargeIn?: boolean; bargeInMs?: number }) => {
         voice.startLiveCaptureCalls += 1;
         if (voice.activeMicSession !== undefined && voice.liveCaptureReleaseFails) return Promise.reject(rejection("Microphone release is unconfirmed", "capture"));
-        voice.liveCaptureBargeIn.push(bargeIn === true);
+        voice.liveCaptureBargeIn.push({ bargeIn: bargeIn === true, bargeInMs });
         voice.activeMicSession = captureId;
         if (nativeAsr) agentSessions.add(captureId);
         return Promise.resolve({ captureId, nativeAsr, echoCancelled: true });
