@@ -125,11 +125,39 @@ export service Mail {
   savedBodiesVersion(): number
   /** Forget every account, message and list of the session before. */
   forget(): number!!
+  /** Forget one disconnected Google account's cached mail, bodies and cursors without dropping other accounts. */
+  forgetAccount(grantId: string, email: string): boolean!!
 }
 
 type ReadPage = { readonly found: number; readonly unread: number; readonly following: number; readonly shifted: boolean }
 export type SearchPage = Omit<MailSearch, "messages"> & { readonly messages: ReadonlyArray<MailCard & { readonly draftId?: string }> }
 type Page = Kept & { readonly ticket: number; readonly credential: number; readonly history: string; readonly names: ReadonlyMap<number, string> }
+
+function matchingAccountsFor(
+  ledger: Ledger,
+  grants: ReadonlyMap<number, { readonly id: string; readonly consent: Linked["grant"] }>,
+  grantId: string,
+  email: string,
+): Set<number> {
+  const normalized = email.trim().toLowerCase()
+  const targets = new Set<number>()
+  if (grantId !== "") {
+    const byGrant = ledger.accounts[`grant:${grantId}`]
+    if (byGrant !== undefined) targets.add(byGrant)
+    for (const [account, held] of grants) {
+      if (held.id === grantId) targets.add(account)
+    }
+  }
+  if (normalized !== "") {
+    for (const [key, label] of Object.entries(ledger.labels ?? {})) {
+      if (label.trim().toLowerCase() === normalized) {
+        const num = Number(key)
+        if (Number.isInteger(num) && num > 0) targets.add(num)
+      }
+    }
+  }
+  return targets
+}
 
 const sameSelection = (a: Selection, b: Selection): boolean => a.account === b.account && a.folder === b.folder && a.query === b.query
 
@@ -188,6 +216,28 @@ function dropAccountFromMap(account: number, ledger: Ledger, messages: Map<numbe
   for (const [ticket, page] of staged) {
     if (page.selection.account === account) staged.delete(ticket)
   }
+}
+
+function commitAcceptedPage(ledger: Ledger, messages: Map<number, string>, page: Page): Ledger {
+  for (const [message, name] of page.names) {
+    messages.set(message, name)
+    ledger.messages[name] = message
+  }
+  for (const { message, card } of page.letters) {
+    delete ledger.cards[String(message)]
+    ledger.cards[String(message)] = card
+  }
+  const keptPage: Kept = { selection: page.selection, letters: page.letters, credential: page.credential }
+  const incomingKept = page.selection.folder === "Incoming" && page.selection.query === "" ? keptPage : ledger.incomingKept
+  return { ...ledger, kept: keptPage, incomingKept }
+}
+
+function incomingLetters(state: Mailbox, credential: number | undefined, current: Page | undefined, ledger: Ledger): ReadonlyArray<Letter> {
+  if (credential === undefined) return []
+  const found = [current, ledger.kept, ledger.incomingKept].find((page) =>
+    page !== undefined && page.credential === credential && page.selection.account === state.selected.account &&
+    page.selection.folder === "Incoming" && page.selection.query === "")
+  return found === undefined ? [] : found.letters.slice(0, pageSize)
 }
 
 export const mail = Layer.effect(Mail, effect {
@@ -326,17 +376,7 @@ export const mail = Layer.effect(Mail, effect {
         staged.delete(page.ticket)
         if (sameSelection(page.selection, state.selected) && page.credential === credentialOf(state)) {
           current = page
-          for (const [message, name] of page.names) {
-            messages.set(message, name)
-            ledger.messages[name] = message
-          }
-          for (const { message, card } of page.letters) {
-            delete ledger.cards[String(message)]
-            ledger.cards[String(message)] = card
-          }
-          const keptPage: Kept = { selection: page.selection, letters: page.letters, credential: page.credential }
-          const incomingKept = page.selection.folder === "Incoming" && page.selection.query === "" ? keptPage : ledger.incomingKept
-          ledger = { ...ledger, kept: keptPage, incomingKept }
+          ledger = commitAcceptedPage(ledger, messages, page)
           try keep()
           return
         }
@@ -383,15 +423,7 @@ export const mail = Layer.effect(Mail, effect {
       const live = currentPage(state)
       return live !== undefined && sameSelection(live.selection, state.selected) && live.credential === credentialOf(state) ? live.letters : []
     },
-    incoming(state: Mailbox) {
-      const credential = credentialOf(state)
-      if (credential === undefined) return []
-      const candidates = [currentPage(state), ledger.kept, ledger.incomingKept]
-      const found = candidates.find((page) =>
-        page !== undefined && page.credential === credential && page.selection.account === state.selected.account &&
-        page.selection.folder === "Incoming" && page.selection.query === "")
-      return found === undefined ? [] : found.letters.slice(0, pageSize)
-    },
+    incoming: (state: Mailbox) => incomingLetters(state, credentialOf(state), currentPage(state), ledger),
     read(ticket: number, body: MailMessage, authoritative = true) {
       bodies.set(ticket, { body, authoritative })
       if (bodies.size > 8) {
@@ -433,6 +465,22 @@ export const mail = Layer.effect(Mail, effect {
       try saved.clear()
       try keep()
       return retired
+    },
+    effect forgetAccount(grantId: string, email: string) {
+      const targets = matchingAccountsFor(ledger, grants, grantId, email)
+      if (targets.size === 0) return false
+      const nextLabels = { ...ledger.labels }
+      for (const account of targets) {
+        accountGenerations.set(account, ++sequence)
+        grants.delete(account)
+        drop(account)
+        if (ledger.incomingKept?.selection.account === account) ledger = { ...ledger, incomingKept: undefined }
+        delete nextLabels[String(account)]
+        try saved.revoke(account)
+      }
+      ledger = { ...ledger, labels: nextLabels }
+      try keep()
+      return true
     },
   }
 })
