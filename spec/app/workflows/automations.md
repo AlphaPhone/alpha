@@ -250,11 +250,13 @@ pure def confirmChange(a: Automations): Automations =
 
 ### A saved communications recap offers Phone Messages review only for the current owner and automation
 
-Only the enabled recurring communications recap returned by the agent
-with its original conversation offers this action. Alpha passes the exact
-saved ID, revision and original conversation to its foreground Android
+The machine admits a review request for the current owner's enabled
+prompt on the selected row of a complete list. The shell offers and opens
+the review only while that exact list answer identifies an enabled
+recurring communications recap and its original conversation. It passes
+the saved ID, revision and original conversation to the foreground Android
 review. Allowing access proposes 30 days and the native dialog shows the
-expiry. The schedule itself remains enabled after Messages access expires.
+expiry. The schedule stays enabled after Messages access expires.
 The native dialog alone authorizes or revokes access. On a surface without
 this dialog, Alpha tells the owner where to review the same automation.
 A result can be shown only while the selected owner and row still hold
