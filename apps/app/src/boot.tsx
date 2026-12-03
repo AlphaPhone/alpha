@@ -1,3 +1,4 @@
+import type { DeviceNavigationOperation } from "@elizaos/plugin-maps-client";
 import { AppHeader, Skeleton } from "@repo/ui";
 import { Context, Effect, Layer, Stream } from "effect";
 import { type ComponentType, type ReactElement, Suspense, useSyncExternalStore } from "react";
@@ -215,15 +216,15 @@ function crossAreaLayers(getAlpha: () => Alpha) {
     }),
   });
   const filesPlaces = Layer.succeed(FilesPlaces, {
-    show: (place) => Effect.tryPromise(async () => {
+    show: (place, current) => Effect.tryPromise(async (signal) => {
       const [{ default: files }, { showPlace }] = await Promise.all([import("./files/index.tsx"), import("./files/files.vibe")]);
-      return files.runtime(getAlpha()).runPromise(showPlace(place));
+      return files.runtime(getAlpha()).runPromise(showPlace(place, current), { signal });
     }).pipe(Effect.orElseSucceed(() => false)),
   });
   const photosTabs = Layer.succeed(PhotosTabs, {
-    show: (tab) => Effect.tryPromise(async () => {
+    show: (tab, current) => Effect.tryPromise(async (signal) => {
       const [{ default: photos }, { showTab }] = await Promise.all([import("./photos/index.tsx"), import("./photos/tabs.vibe")]);
-      return photos.runtime(getAlpha()).runPromise(showTab(tab));
+      return photos.runtime(getAlpha()).runPromise(showTab(tab, current), { signal });
     }).pipe(Effect.orElseSucceed(() => false)),
   });
   const accountSections = Layer.succeed(AccountSections, {
@@ -241,7 +242,7 @@ function crossAreaLayers(getAlpha: () => Alpha) {
           url: page.operation.url,
           atOnce: page.atOnce,
         });
-        return openAppViaOverlay("alpha://browser/open", undefined, payload);
+        return Effect.flatMap(current, (latest) => latest ? openAppViaOverlay("alpha://browser/open", undefined, payload) : Effect.succeed(false));
       }
       return Effect.tryPromise(async () => {
         const [{ default: browser }, { openAgentPage }] = await Promise.all([import("./browser/index.tsx"), import("./browser/agent.vibe")]);
@@ -275,9 +276,9 @@ function crossAreaLayers(getAlpha: () => Alpha) {
       const [{ default: maps }, { mapsSelected }] = await Promise.all([import("./maps/index.tsx"), import("./maps/agent.vibe")]);
       return maps.runtime(getAlpha()).runPromise(mapsSelected(), { signal });
     }).pipe(Effect.orElseSucceed(() => undefined)),
-    navigate: (operation) => Effect.tryPromise(async (signal) => {
+    navigate: (operation: DeviceNavigationOperation, onlyWhileShown?: true) => Effect.tryPromise(async (signal) => {
       const [{ default: maps }, { navigated }] = await Promise.all([import("./maps/index.tsx"), import("./maps/relay.vibe")]);
-      return maps.runtime(getAlpha()).runPromise(navigated(operation), { signal });
+      return maps.runtime(getAlpha()).runPromise(navigated(operation, onlyWhileShown), { signal });
     }).pipe(Effect.orElseSucceed(() => ({ failed: { code: "MAPS_DEVICE_UNAVAILABLE" as const, message: "Maps could not be opened on the phone." } }))),
   });
   const inboxCard = Layer.succeed(InboxCardEntry, {

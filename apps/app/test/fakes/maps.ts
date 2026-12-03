@@ -44,6 +44,8 @@ export interface MapsScene {
   here: { latitude: number; longitude: number; accuracy: number } | undefined;
   /** Where the network says the phone is when GPS is absent. */
   network?: { latitude: number; longitude: number; accuracy: number };
+  /** When set, a network location read waits for this answer. */
+  networkAnswer?: Promise<void>;
   /** Whether Android currently grants Alpha location permission. */
   allowed: "granted" | "denied" | "prompt";
   /** When set, Android's location prompt stays open until it settles. */
@@ -192,9 +194,12 @@ export function elizaLocation(scene: MapsScene, now: () => number): Faked {
         if (scene.allowed === "prompt") scene.allowed = "granted";
         return { location: scene.allowed, accuracy: scene.precision };
       },
-      getCurrentPosition: (options) => {
-        const found = options?.accuracy === "low" ? scene.network : scene.here;
-        return found && scene.allowed === "granted" ? Promise.resolve({ coords: { ...found, timestamp: now() }, cached: false }) : Promise.reject(rejection("TIMEOUT"));
+      getCurrentPosition: async (options) => {
+        const rough = options?.accuracy === "low";
+        if (rough && scene.networkAnswer !== undefined) await scene.networkAnswer;
+        const found = rough ? scene.network : scene.here;
+        if (!found || scene.allowed !== "granted") throw rejection("TIMEOUT");
+        return { coords: { ...found, timestamp: now() }, cached: false };
       },
       watchPosition: () => {
         if (scene.allowed !== "granted") return Promise.reject(rejection("PERMISSION_DENIED"));

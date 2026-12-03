@@ -2,17 +2,20 @@
 import fs from "node:fs";
 import path from "node:path";
 import { Effect } from "effect";
-import { afterAll, expect, it, vi } from "vitest";
+import { afterAll, beforeAll, expect, it, vi } from "vitest";
 import { Machine as Conversation } from "../../gen/app__assistant.effect.vibe";
 import { Machine as Chats } from "../../gen/app__assistant__chats.effect.vibe";
 import { Machine as Composer } from "../../gen/app__assistant__composer.effect.vibe";
+import { Machine as Tabs } from "../../gen/app__browser.effect.vibe";
 import { Machine as Shell, parseEvent } from "../../gen/app__shell.effect.vibe";
 import { mounts } from "../../src/areas.ts";
 import assistant from "../../src/assistant/index.tsx";
-import { type MediaCard, MediaReview } from "../../src/assistant/media-review.vibe";
+import { type MediaCard, MediaReview, repliedDeviceActions } from "../../src/assistant/media-review.vibe";
 import { Talk } from "../../src/assistant/talk.vibe";
+import { idOf } from "../../src/browser/browser.vibe";
+import browser from "../../src/browser/index.tsx";
 import type { Alpha } from "../../src/runtime/area.tsx";
-import { button, closeAll, drawn, heard as named, openOver, press, typeInto, underAct, until } from "../alpha.tsx";
+import { button, closeAll, drawn, heard as named, layOutNativePage, openOver, press, typeInto, underAct, until } from "../alpha.tsx";
 import type { Scene } from "../fakes/scene.ts";
 import { type Exchange, forward } from "./forward.ts";
 import { seed, seededWorld, unmetOf } from "./qa/fixture.ts";
@@ -50,6 +53,10 @@ underAct();
 const plan = JSON.parse(fs.readFileSync(process.env.ALPHA_QA_PLAN ?? "", "utf8")) as Plan;
 const services = servicesAt(plan.services);
 const started: StartedAgent[] = [];
+
+beforeAll(async () => {
+  await Promise.allSettled(mounts.map((mount) => mount.load()));
+}, 600_000);
 
 afterAll(async () => {
   await Promise.allSettled(started.map((agent) => services.stop(agent.id)));
@@ -156,13 +163,16 @@ async function startOn(alpha: Alpha, startView: string): Promise<string[]> {
   return unmet;
 }
 
-/** The composer's field the owner can type in: shown, not the inert copy under the pill. */
-const composerField = () => [...document.querySelectorAll<HTMLTextAreaElement>("textarea[data-alpha-composer]")].find(shown);
+/** Whether the owner can reach `element`: not hidden and not inert, as the copy under the pill is, though a dialog may keep it from assistive technology. */
+const reachable = (element: Element) => element.closest("[inert], [hidden]") === null;
+
+/** The composer's field the owner can type in. */
+const composerField = () => [...document.querySelectorAll<HTMLTextAreaElement>("textarea[data-alpha-composer]")].find(reachable);
 
 /** Type `text` in Ask Alpha as the owner does: where it rests as the pill, press Type to open the field first. */
 async function write(text: string) {
   if (composerField() === undefined) {
-    const type = [...document.querySelectorAll<HTMLButtonElement>("[data-alpha-pill] button")].find((found) => shown(found) && named(found) === "Type");
+    const type = [...document.querySelectorAll<HTMLButtonElement>("[data-alpha-pill] button")].find((found) => reachable(found) && named(found) === "Type");
     if (type === undefined) throw new Error("neither the composer's field nor Type is shown");
     await drawn(() => type.click());
   }
@@ -188,6 +198,17 @@ async function latestPhoneReply(chat: Chat, prompt: string) {
 }
 
 interface Page { readonly alpha: Alpha; readonly chat: Chat; readonly world: Scene; readonly agent: StartedAgent; readonly heard: Exchange[]; readonly cloudHeard: Exchange[] }
+
+/** The owner-visible Browser tab count and committed addresses, including which address is in front. */
+async function browserOf({ alpha, world }: Page) {
+  const { open, selected } = await browser.runtime(alpha).runPromise(Effect.flatMap(Tabs, (tabs) => tabs.get()));
+  const committed = (tab: number) => {
+    const native = world.browser.tabs.get(idOf(tab));
+    return native?.committed ? native.history[native.at] ?? null : null;
+  };
+  const pages = open.map(committed);
+  return { tabs: open.length, front: committed(selected), pages };
+}
 
 /** Say `one` to Ask Alpha as a typed turn on `page`, approve what it leaves for review, and record what was seen. */
 async function say(page: Page, one: Planned, unmet: string[]) {
@@ -244,6 +265,17 @@ async function say(page: Page, one: Planned, unmet: string[]) {
       }
       await quiet(heard, 15_000);
     }
+    const receipts = [...repliedDeviceActions(turn?.actions ?? [])].flatMap(([id, action]) =>
+      action === "Direct" ? [`/api/client-devices/proposals/${id}/receipt`] : []);
+    if (receipts.length > 0) {
+      await vi.waitFor(async () => {
+        await drawn(() => undefined);
+        const finished = new Set(heard.slice(mark).filter((exchange) =>
+          exchange.method === "POST" && exchange.ended && exchange.status >= 200 && exchange.status < 300).map((exchange) => exchange.path));
+        expect(receipts.filter((route) => !finished.has(route)), "Direct actions still waiting for their phone receipts").toEqual([]);
+      }, { timeout: 30_000, interval: 250 });
+      await quiet(heard, 15_000);
+    }
   } catch (cause) {
     error = cause instanceof Error ? cause.message.split("\n")[0] : String(cause);
   }
@@ -255,6 +287,7 @@ async function say(page: Page, one: Planned, unmet: string[]) {
   const proposed = exchanges.filter((exchange) => exchange.path.startsWith("/api/client-devices/proposals")).flatMap((exchange) => operationTypes(answeredJson(exchange)));
   const after = { phone: phoneOf(world), agent: await agentOf(agent) };
   const front = shell.trail.at(-1) ?? "Home";
+  const browserState = front === "Browser" && one.id.startsWith("browser.") ? await browserOf(page) : undefined;
   const observed = {
     views: [...new Set([front, ...drawnNow.tabs, ...drawnNow.headings])],
     operations: [...new Set([...operationTypes(turn?.actions ?? []), ...proposed, ...operations])],
@@ -267,6 +300,7 @@ async function say(page: Page, one: Planned, unmet: string[]) {
     unapproved,
     state: {
       screen: { view: front, trail: shell.trail, assistant: shell.assistant, ...drawnNow },
+      ...(browserState === undefined ? {} : { browser: browserState }),
       phone: changes(before.phone, after.phone),
       agent: changes(before.agent, after.agent),
     },
@@ -282,6 +316,8 @@ async function say(page: Page, one: Planned, unmet: string[]) {
       prompt: one.prompt, tools: turn?.tools ?? [], actions: turn?.actions ?? [], sent: posted === undefined ? undefined : answeredOr(posted.asked),
       sentHeaders: posted?.headers, exchanges: exchanges.map(brief), cloud: cloudHeard.slice(cloudMark).map(brief),
       proposals: exchanges.filter((exchange) => exchange.path.startsWith("/api/client-devices/proposals")).map((exchange) => ({ path: exchange.path, asked: answeredOr(exchange.asked), answered: answeredJson(exchange) })),
+      mapsRelay: exchanges.filter((exchange) => exchange.path === "/api/client-devices/maps-navigation").map((exchange) => ({ at: exchange.at, ms: exchange.ms, asked: answeredOr(exchange.asked), answered: answeredJson(exchange) })),
+      streamTail: posted?.answered.slice(-4000),
       emailDrafts: plainOf(board.emailDrafts), mediaNotes: plainOf(board.mediaNotes), transcript: document.querySelector("[role=log]")?.textContent?.slice(-3000),
       agentAfter: after.agent,
     },
@@ -320,6 +356,7 @@ for (const cases of plan.conversations) {
   const [first] = cases;
   if (first === undefined) continue;
   it(cases.map((one) => one.id).join(" > "), async () => {
+    if (cases.some((one) => one.id.startsWith("browser."))) layOutNativePage(new DOMRect(0, 64, 412, 700));
     const world = seededWorld();
     const heard: Exchange[] = [];
     const cloudHeard: Exchange[] = [];

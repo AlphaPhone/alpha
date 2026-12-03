@@ -46,6 +46,10 @@ pure val timerIdValues = Set(0, 1, 2)
 
 ### Switching tabs happens when no sheet is open
 
+A completed Ask Alpha view for a Clock tab selects it under this rule.
+When the Android system overlay opens the standalone Clock, the signed
+handoff names the tab and Clock acknowledges opening it after selecting it.
+
 ```quint
 pure def canSelectTab(s: ClockView, tab: Tab): bool = s.sheet == NoSheet and tab != s.tab
 

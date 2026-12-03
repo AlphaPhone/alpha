@@ -164,6 +164,7 @@ function createInitialState() {
     cameraPermission: "granted",
     cameraCapturedCount: 12,
     cameraAgentPrompt: false,
+    photosTab: "Library",
 
     clockTab: "Alarms",
     clockAlarmEditor: false,

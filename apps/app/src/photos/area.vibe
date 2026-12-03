@@ -46,5 +46,6 @@ export const back = effect {
     : state.selecting ? { type: "endSelect" }
     : state.album !== 0 ? { type: "closeAlbum" }
     : { type: "showTab", tab: "Library" }
+  if (event.type === "showTab" && state.tab === "Library") return false
   return Exit.isSuccess(try exit(controller.send(event, From.owner)))
 }

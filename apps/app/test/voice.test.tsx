@@ -23,16 +23,19 @@ import { Machine as Speaker } from "../gen/app__voice__output.effect.vibe";
 import { Machine as Locator } from "../gen/app__assistant__context.effect.vibe";
 import { Machine as Files } from "../gen/app__files.effect.vibe";
 import { Machine as FilePreview } from "../gen/app__files__preview.effect.vibe";
+import { Machine as Maps } from "../gen/app__maps.effect.vibe";
 import { Machine as Preferences } from "../gen/app__settings__preferences.effect.vibe";
 import * as Timers from "../gen/app__clock__timers.effect.vibe";
 import type { Mount } from "../src/areas.ts";
 import { dictate } from "../src/assistant/dictation.vibe";
 import assistant from "../src/assistant/index.tsx";
 import files from "../src/files/index.tsx";
+import maps from "../src/maps/index.tsx";
 import type { Alpha } from "../src/runtime/area.tsx";
 import { button, chatAction, closeAll, drawn, fill, later, only, open, press, seen, shownWords, underAct, until as drawnUntil } from "./alpha.tsx";
 import { untoldStep } from "./fakes/ask.ts";
 import { memoryIndexedDB } from "./fakes/indexeddb.ts";
+import { cloudRoute } from "./fakes/maps.ts";
 import { publish } from "./fakes/platform.ts";
 import { rejection } from "./fakes/phone.ts";
 import { scene, type Scene } from "./fakes/scene.ts";
@@ -151,12 +154,14 @@ describe("Voice Bug 1 & Bug 3 journeys", () => {
       ...Voice.initial,
       recorder: { stage: "Ready", field: "ComposerField", ticket: 4, clip: false, failure: "NoFailure", words: false, filled: 0 },
       permission: { grant: "Granted", asked: true },
-      route: { ...Voice.initial.route, consent: true },
+      route: { ...Voice.initial.route, account: "OwnKey", key: 7, limited: true, consent: true, holdKey: 7, holdUntil: 600000 },
     });
     const runtime = bootVoice(world, previous);
     await until(runtime, Voice.Machine, (state) => state.warmed);
     const state = await getVoice(runtime);
-    expect([state.recorder.stage, state.permission.asked, state.route.consent]).toEqual(["Closed", true, true]);
+    expect(state.recorder.stage).toBe("Closed");
+    expect(state.permission.asked).toBe(true);
+    expect(state.route).toEqual({ ...Voice.initial.route, account: "OwnKey", key: 7, consent: true });
     expect(localStorage.getItem("alpha/app/voice/index@2")).toBe(previous);
   });
 
@@ -777,7 +782,7 @@ describe("Voice Bug 1 & Bug 3 journeys", () => {
   it("keeps voice and mic open across agent navigation to an app, to Home, and to Home again, keeping a raised Sheet where the view is in sight and lowering it or Full where they would hide it, while owner navigation stops voice", async () => {
     const world = { ...scene(), phone: true, signedIn: false };
     const runtime = await startListening(world);
-    // spec/app/assistant/context.md, "A spoken turn carries what a typed turn sent at that moment would, the view claim included"; spec/app/assistant/index.md, "A screen that changed takes a new revision and stops the turn in flight; an unchanged one is ignored": the turn is sent once this screen is told to an agent that takes it; raising the sheet tells nothing new, so its prepared view opens on that same screen.
+    // spec/app/assistant/context.md, "A spoken turn carries what a typed turn sent at that moment would, the view claim included"; spec/app/assistant/index.md, "A screen that changed takes a new revision and stops the turn in flight, unless the turn's own request brought it forward; an unchanged one is ignored": the turn is sent once this screen is told to an agent that takes it; raising the sheet tells nothing new, so its prepared view opens on that same screen.
     await until(runtime, Conversation, (s) => s.observing && !s.context.sensitive && s.context.revision > 0 && s.context.showing.tag === "Home");
     await sendShell(runtime, { type: "raise", detent: "Sheet" });
     const shows = (viewId: string) => (metadata: unknown) => [prepared(String((metadata as { viewClientId?: unknown }).viewClientId), viewId, false)];
@@ -1973,9 +1978,8 @@ describe("Talk from Ask Alpha's composer (spec/app/voice/index.md, \"Story: Hold
     await drawnUntil(alpha, area, Voice.Machine, (s) => s.phase === "Idle");
   });
 
-  const openPhoneTalk = async (talking: boolean) => {
-    const world = { ...scene(), phone: true, signedIn: false };
-    const { alpha, area } = await onComposer(world);
+  const openPhoneTalk = async (talking: boolean, world = { ...scene(), phone: true, signedIn: false }, ...mounts: Mount[]) => {
+    const { alpha, area } = await onComposer(world, ...mounts);
     await drawnUntil(alpha, area, Conversation, (s) => s.ready && s.observing);
     await drawnUntil(alpha, area, Voice.Machine, (s) => s.warmed);
     if (talking) {
@@ -3028,23 +3032,51 @@ describe("Talk from Ask Alpha's composer (spec/app/voice/index.md, \"Story: Hold
     expect(world.ask.said).toEqual([]);
   });
 
-  // spec/app/assistant/context.md, "A spoken turn carries what a typed turn sent at that moment would, the view claim included"; spec/app/voice/index.md, "An active voice conversation may ask the shell to open Home or any admitted screen"; spec/app/voice/index.md, "Voice keeps talking after a navigation only when it is the one the conversation asked for; any other ends it"
-  it("opens a spoken reply's prepared view through voice without ending the active conversation", async () => {
-    const { world, alpha, area } = await openPhoneTalk(true);
+  // spec/app/assistant/context.md, "A spoken turn carries what a typed turn sent at that moment would, the view claim included"; spec/app/voice/index.md, "An active voice conversation may ask the shell to open Home or any admitted screen"; spec/app/voice/index.md, "Voice keeps talking after a navigation only when it is the one the conversation asked for; any other ends it"; spec/app/maps/index.md, "Story: Let the agent help with Maps"
+  it.each(["Calendar", "Maps"] as const)("opens a spoken reply's prepared %s view through voice without ending the active conversation", async (view) => {
+    const directions = view === "Maps";
+    const world = { ...scene(), phone: true, signedIn: directions };
+    const from = { latitude: 43.73, longitude: 7.42 };
+    const to = { latitude: 43.731, longitude: 7.421 };
+    if (directions) world.maps.routes = [cloudRoute("spoken-starbucks", from, to, 140, 3)];
+    const { alpha, area } = await openPhoneTalk(true, world, ...(directions ? only("view:Maps") : []));
 
-    world.ask.nextReplyChunks = ["Opening Calendar."];
-    world.ask.nextActions = (metadata) => {
-      const clientId = typeof metadata === "object" && metadata !== null && "viewClientId" in metadata && typeof metadata.viewClientId === "string"
-        ? metadata.viewClientId : "";
-      return [{ action: "VIEWS", data: { values: { navigationBinding: { requestId: "req-cal", clientId, viewId: "Calendar", viewType: "gui", installationId: "inst-1" } } } }];
-    };
-    speakUtterance(world, "Open Calendar");
-    await drawnUntil(alpha, alpha.runtime, Shell.Machine, (s) => s.trail.at(-1) === "Calendar");
-    for (let turn = 0; turn < 40; turn += 1) await drawn(() => alpha.runtime.runPromise(Effect.yieldNow));
-
-    const after = await area.runPromise(Effect.flatMap(Voice.Machine, (m) => m.get()));
-    expect([after.phase, after.followed]).toEqual(["Listening", placeOf("Calendar")]);
-    expect(world.notes.views.some((entry) => entry.path === "result" && entry.body.success === true)).toBe(true);
+    if (directions) {
+      world.ask.nextReplyChunks = ["Here are directions to Starbucks. Press Start in Maps."];
+      world.ask.nextActions = () => [{
+        action: "MAPS_NAVIGATION_START",
+        data: { state: "handoff", travelMode: "drive", destination: { name: "Starbucks", provider: "eliza-cloud", providerPlaceId: "test:near-star", coordinates: to } },
+      }];
+    } else {
+      world.ask.nextReplyChunks = ["Opening Calendar."];
+      world.ask.nextActions = (metadata) => {
+        const clientId = typeof metadata === "object" && metadata !== null && "viewClientId" in metadata && typeof metadata.viewClientId === "string"
+          ? metadata.viewClientId : "";
+        return [{ action: "VIEWS", data: { values: { navigationBinding: { requestId: "req-cal", clientId, viewId: view, viewType: "gui", installationId: "inst-1" } } } }];
+      };
+    }
+    const request = directions ? "Give me directions to the nearest starbucks" : "Open Calendar";
+    if (directions) {
+      const sessionId = world.voice.activeMicSession;
+      expect([world.voice.startCloudSpeechCalls, sessionId !== undefined]).toEqual([1, true]);
+      await drawn(() => {
+        world.voice.emitCloud?.({ type: "speech-start", sessionId });
+        world.voice.emitCloud?.({ type: "speech-end", sessionId, text: request });
+      });
+      await later(alpha, CLOUD_TURN_GAP_MS);
+      await drawn(() => vi.waitFor(() => expect(world.ask.said).toEqual([request])));
+    } else {
+      speakUtterance(world, request);
+    }
+    await drawnUntil(alpha, alpha.runtime, Shell.Machine, (s) => s.trail.at(-1) === view);
+    await drawnUntil(alpha, area, Voice.Machine, (s) => s.phase === "Listening" && s.mic === "On" && s.followed === placeOf(view));
+    if (directions) {
+      await drawnUntil(alpha, maps.runtime(alpha), Maps, (s) => s.directions && s.trip.route !== 0);
+      expect(world.maps.asked.filter(({ path }) => path === "/api/v1/maps/routes").map(({ body }) => body)).toEqual([{ from, to, mode: "drive" }]);
+      expect([button("Start")?.disabled, world.maps.guidance.session]).toEqual([false, undefined]);
+    } else {
+      expect(world.notes.views.some((entry) => entry.path === "result" && entry.body.success === true)).toBe(true);
+    }
   });
 
   // spec/app/voice/index.md, "When the owner finishes speaking, the microphone closes, and only then is the turn sent, once and automatically"; spec/app/voice/index.md, "Alpha is speaking exactly while sentences of the current turn are queued"; spec/app/voice/index.md, "Interrupt stops Alpha speaking and listens for the next turn"

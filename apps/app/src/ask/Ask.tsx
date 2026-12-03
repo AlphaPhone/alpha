@@ -28,7 +28,7 @@ export function Ask({ runtime }: AskProps) {
   const say = { type: "say", text: draft.trim() } as const;
   const { outcome } = state.turn;
   return (
-    <section aria-label="Ask Alpha" className="mt-auto flex flex-col gap-3 p-4">
+    <section aria-label="Ask Alpha" data-screen-withheld="" className="mt-auto flex flex-col gap-3 p-4">
       {state.opening.outcome === "Sent" && <Spinner label="Connecting" />}
       {state.conversation === "" && can({ type: "begin" }) && (
         <>

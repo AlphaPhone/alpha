@@ -11,6 +11,8 @@ export interface CameraScene {
   startGate: Promise<unknown>;
   recordingGate?: Promise<void>;
   photoGate?: Promise<void>;
+  flashGate?: Promise<void>;
+  refuseMode?: boolean;
   galleryVolume?: string;
   volumeShutter: boolean;
   readonly photos: PhotoCaptureOptions[];
@@ -94,6 +96,7 @@ export function elizaCamera(world: CameraScene): Faked {
       return Promise.resolve(preview(options));
     },
     setCaptureMode: ({ mode }) => {
+      if (world.refuseMode) return Promise.reject(rejection("Mode unavailable", "CAPTURE_MODE_ERROR"));
       world.modes.push(mode);
       return Promise.resolve();
     },
@@ -126,10 +129,10 @@ export function elizaCamera(world: CameraScene): Faked {
     },
     getRecordingState: () => Promise.resolve({ isRecording: recording, duration: recording ? 1 : 0, fileSize: recording ? 10_000 : 0 }),
     getSettings: () => Promise.resolve({ settings }),
-    setSettings: ({ settings: update }) => {
+    async setSettings({ settings: update }) {
+      if (update.flash !== undefined && world.flashGate !== undefined) await world.flashGate;
       Object.assign(settings, update);
       if (update.flash !== undefined) world.flashes.push(update.flash);
-      return Promise.resolve();
     },
     setZoom: ({ zoom }) => {
       settings.zoom = zoom;

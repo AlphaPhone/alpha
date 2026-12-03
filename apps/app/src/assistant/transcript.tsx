@@ -13,7 +13,7 @@ import { useMachine as useConversation } from "../../gen/app__assistant.react.ts
 import { loading as pageLoading, sendResumesFollowing } from "../../gen/app__assistant__chats.ts";
 import { useMachine as useChats } from "../../gen/app__assistant__chats.react.ts";
 import { useMachine as useCards } from "../../gen/app__assistant__cards.react.ts";
-import { offerShown } from "../../gen/app__assistant__cards.ts";
+import { offerShown, reviewShown } from "../../gen/app__assistant__cards.ts";
 import { type Composer as Writing, type Event as ComposerEvent, Machine as ComposerMachine } from "../../gen/app__assistant__composer.effect.vibe";
 import { enabled as composerAllows, textLimit } from "../../gen/app__assistant__composer.ts";
 import { useMachine as useComposer } from "../../gen/app__assistant__composer.react.ts";
@@ -66,7 +66,8 @@ function turnOf(talking: Talking, label: string, writing: boolean, live: boolean
 }
 
 /** A phone step Alpha asks the owner to review, drawn again only when the card changes. */
-const DeviceReview = memo(function DeviceReview({ runtime, card }: { runtime: AssistantProps["runtime"]; card: MediaCard }) {
+const DeviceReview = memo(function DeviceReview({ runtime, card, withdrawn }: { runtime: AssistantProps["runtime"]; card: MediaCard; withdrawn: boolean }) {
+  if (withdrawn) return <AssistantCard settled card={{ kind: "decision", variant: "proposal", title: card.title, detail: `${card.detail.replace(/\.$/u, "")}. Withdrawn because the screen changed. Ask again from this screen.` }} />;
   const decide = (approve: boolean, confirmation?: "Tap") => void runtime.runPromise(Effect.flatMap(MediaReview, (review) => review.decide(card, approve, confirmation)));
   const deciding = card.decision === "Deciding";
   const unavailable = card.decision === "Unconfirmed";
@@ -294,11 +295,14 @@ export const LiveTranscript = memo(function LiveTranscript({ runtime, messageAct
   const mapsAction = shell.can(maps) ? maps : (mapsShowing && shell.state?.assistant !== "Bar" && shell.can(back)) ? back : undefined;
   // spec/app/maps/index.md, "A map card in the conversation opens its place on the phone's map once Maps is on screen, never over navigation": a search card hands Maps its search; spec/app/assistant/chats.md, "A map card opens Maps once for the message it is in"
   const onOpenMaps = useCallback((card: MapsCard, message: number) => {
-    void sendChats({ type: "openedMaps", message }).then((opened) => {
+    void sendChats({ type: "openedMaps", message }).then(async (opened) => {
       if (opened._tag !== "Success") return;
-      handToMaps(mapsCardQuery(card));
-      if (mapsAction) void runtime.runPromiseExit(Effect.flatMap(ShellMachine, (machine) => machine.send(mapsAction)));
-      void runtime.runPromiseExit(cardPlaceShown(card));
+      if (mapsAction) {
+        const shown = await runtime.runPromiseExit(Effect.flatMap(ShellMachine, (machine) => machine.send(mapsAction)));
+        if (shown._tag !== "Success") return;
+      }
+      const handled = await runtime.runPromiseExit(cardPlaceShown(card));
+      if (handled._tag === "Success" && !handled.value) handToMaps(mapsCardQuery(card));
     });
   }, [mapsAction, runtime, sendChats]);
   // spec/app/maps/index.md, "Story: Let the agent help with Maps"; spec/app/assistant/chats.md, "A question of Alpha's is answered once, and again only when its answer could not be sent"
@@ -347,9 +351,13 @@ export const LiveTranscript = memo(function LiveTranscript({ runtime, messageAct
   const told = turnOf(talking, seen.label, replyWords !== "", writingNow);
   const status = writing.unsettled && (told === "checking" || told === "lookLater") ? undefined : told;
   // spec/app/assistant/reply.md, "A failed reply offers the fix the agent named, and a limit reached shows its live wait, never sending the message again"; spec/app/assistant/reply.md, "Out of funds is refused before any output, is never spoken, and offers only Manage plan"
-  const mediaCards = seen.media.filter((card) => !talking.context.sensitive && card.asked !== true && card.conversation === shown.chosen && card.revision === talking.context.revision).map((card) => ({
-    id: `media ${card.id}`, author: "alpha" as const, text: "", children: <DeviceReview runtime={runtime} card={card} />,
-  }));
+  // spec/app/assistant/cards.md, "A phone step's review is live only on the screen its reply was asked from, and once that screen changes an undecided one says it was withdrawn"
+  const mediaCards = seen.media.flatMap((card) => {
+    const how = reviewShown(card.revision, talking.context.revision, card.notice !== undefined, card.decision !== undefined);
+    return talking.context.sensitive || card.asked === true || card.conversation !== shown.chosen || how === "ReviewHeld" ? [] : [{
+      id: `media ${card.id}`, author: "alpha" as const, text: "", children: <DeviceReview runtime={runtime} card={card} withdrawn={how === "ReviewWithdrawn"} />,
+    }];
+  });
   // spec/app/calendar/agent.md, "The card shows in Ask Alpha too, under the reply that filed its request, typed or spoken"
   const bound = boundIn(calendar, shown.chosen);
   const latestFiled = calendar.filed.some((one) => one.conversation === shown.chosen && one.message === lines.at(-1)?.id);

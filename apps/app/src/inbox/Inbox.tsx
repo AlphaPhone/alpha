@@ -448,10 +448,12 @@ function Opened({ runtime, list, onRefresh, onBegin }: { runtime: Runtime; list:
         onReplyAll={loaded && new Set([...(card?.to ?? []), ...(card?.cc ?? [])].map((one) => one.toLowerCase())).size > 1 ? onBegin({ kind: "ReplyAll", account: state.account, message: answered }) : undefined}
         onForward={loaded ? onBegin({ kind: "Forward", account: state.account, message: answered }) : undefined}
       >
-        {state.fromPhone ? <p className="whitespace-pre-wrap wrap-anywhere">{mail.savedBody(list, state.message) ?? "Not saved offline"}</p> : null}
-        {loaded && contents ? (
-          <Body text={read.bodyText} contents={contents} images={imagesLoad(state)} onReview={reviewLink} />
-        ) : null}
+        <div data-screen-withheld="" className="contents">
+          {state.fromPhone ? <p className="whitespace-pre-wrap wrap-anywhere">{mail.savedBody(list, state.message) ?? "Not saved offline"}</p> : null}
+          {loaded && contents ? (
+            <Body text={read.bodyText} contents={contents} images={imagesLoad(state)} onReview={reviewLink} />
+          ) : null}
+        </div>
       </InboxMessageScreen>
       <InboxLinkReview open={link !== undefined} destination={link?.url ?? ""} claimed={state.warning ? link?.label : undefined}
         onOpen={() => { if (can({ type: "openLink" })) void send({ type: "openLink" }); }}

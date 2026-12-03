@@ -4703,7 +4703,7 @@ SOFTWARE.
 
 ==============================================================================
 elizaOS (@elizaos/agent, @elizaos/os, @elizaos/cloud)
-Version: edb473d12fb28154960bcbd18c19f5452b94018e
+Version: 2ef118e2af0976a92cf7d858c5e62d9a1aa08b0b
 License: MIT
 Source: https://github.com/elizaOS/eliza.git (develop)
 

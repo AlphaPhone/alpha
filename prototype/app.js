@@ -640,10 +640,7 @@ function bootPrototype(config = {}) {
         return;
       }
       case "browser-new-tab": {
-        const tid = `t${Date.now()}`;
-        S.browserTabs.push({ id: tid, title: "New Tab", url: "https://alphacompute.ai", secure: true, sensitive: false, excerpt: "Search or enter an address to browse." });
-        S.browserActiveTab = tid;
-        S.browserTabsOpen = false;
+        addBrowserTab({ title: "New Tab", url: "", excerpt: "Search or enter an address to browse." });
         render();
         return;
       }
@@ -759,17 +756,15 @@ function bootPrototype(config = {}) {
         render();
         return;
       case "cam-mode":
-        S.cameraMode = target.dataset.mode;
-        S.cameraRecording = false;
-        S.cameraRecordSec = 0;
+        if (S.cameraRecording || S.cameraPermission === "denied") return;
+        setCameraSetting("cameraMode", target.dataset.mode);
         render();
         return;
-      case "cam-flash": {
-        const f = ["Off", "Auto", "On"];
-        S.cameraFlash = f[(f.indexOf(S.cameraFlash) + 1) % f.length];
+      case "cam-flash":
+        if (S.cameraRecording || S.cameraPermission === "denied" || S.cameraLens === "Front") return;
+        setCameraSetting("cameraFlash", target.dataset.setting);
         render();
         return;
-      }
       case "cam-timer": {
         const t = ["Off", "3s", "10s"];
         S.cameraTimer = t[(t.indexOf(S.cameraTimer) + 1) % t.length];
@@ -777,7 +772,12 @@ function bootPrototype(config = {}) {
         return;
       }
       case "cam-lens":
-        S.cameraLens = S.cameraLens === "Back" ? "Front" : "Back";
+        if (S.cameraRecording || S.cameraPermission === "denied") return;
+        setCameraSetting("cameraLens", S.cameraLens === "Back" ? "Front" : "Back");
+        render();
+        return;
+      case "photos-tab":
+        S.photosTab = target.dataset.tab;
         render();
         return;
       case "cam-focus": {
@@ -1113,6 +1113,77 @@ function bootPrototype(config = {}) {
     }
   });
 
+  function setCameraSetting(key, value) {
+    if (S[key] === value) return;
+    S[key] = value;
+    if (key !== "cameraFlash") S.cameraFlash = "Off";
+    if (key === "cameraLens") S.cameraZoom = "1×";
+  }
+
+  function addBrowserTab(page) {
+    const id = `t${Date.now()}`;
+    S.browserTabs.push({ id, secure: page.url.startsWith("https:"), sensitive: false, ...page });
+    S.browserActiveTab = id;
+    S.browserTabsOpen = false;
+  }
+
+  function previewReply(text) {
+    const request = text.toLowerCase().replace(/[?.!]+$/u, "");
+    const app = /^(?:open(?: the)? )(browser|camera|photos)$/u.exec(request)?.[1];
+    if (app) {
+      const view = app[0].toUpperCase() + app.slice(1);
+      navTo(view);
+      return `Opening ${view}.`;
+    }
+    const section = /^show (?:the )?photo (albums|library)$/u.exec(request)?.[1];
+    if (section) {
+      S.photosTab = section === "albums" ? "Albums" : "Library";
+      navTo("Photos");
+      return `Showing ${S.photosTab}.`;
+    }
+    if (S.view === "Camera") {
+      const commands = [
+        [/^turn (on|off) the flash$/u, "cameraFlash", { on: "On", off: "Off" }],
+        [/^swap the camera to (front|back) view$/u, "cameraLens", { front: "Front", back: "Back" }],
+        [/^switch to (video|photo) mode$/u, "cameraMode", { video: "Video", photo: "Photo" }],
+      ];
+      for (const [pattern, key, values] of commands) {
+        const option = pattern.exec(request)?.[1];
+        if (!option) continue;
+        if (S.cameraPermission === "denied") return "Camera access is needed first.";
+        if (S.cameraRecording) return "Finish recording before changing this setting.";
+        if (key === "cameraFlash" && S.cameraLens === "Front") return "The front lens has no flash.";
+        setCameraSetting(key, values[option]);
+        const name = key === "cameraFlash" ? "Flash" : key === "cameraLens" ? "Lens" : "Mode";
+        return `${name} set to ${S[key].toLowerCase()}.`;
+      }
+    }
+    if (S.view !== "Browser") return undefined;
+    const active = S.browserTabs.find((tab) => tab.id === S.browserActiveTab);
+    if (/^go to (?:https?:\/\/)?(?:www\.)?wikipedia\.com\/? and search for felines$/u.test(request)) {
+      addBrowserTab({ title: "Feline – Wikipedia", url: "https://en.wikipedia.org/wiki/Felines", excerpt: "Felinae is a subfamily of cats that includes domestic cats and many smaller wild cats." });
+      return "Searching Wikipedia for felines.";
+    }
+    if (/^make a new tab and go to (?:https?:\/\/)?(?:www\.)?google\.com\/?$/u.test(request)) {
+      addBrowserTab({ title: "Google", url: "https://google.com/", excerpt: "Search the web" });
+      return "Opening Google in a new tab.";
+    }
+    if (/^(?:can you )?switch back to the wikipedia tab$/u.test(request)) {
+      const tab = S.browserTabs.find((candidate) => URL.parse(candidate.url)?.hostname.endsWith(".wikipedia.org"));
+      if (!tab) return "There’s no Wikipedia tab open.";
+      S.browserActiveTab = tab.id;
+      S.browserTabsOpen = false;
+      return "Back on Wikipedia.";
+    }
+    if (/^(?:can you )?summarize(?: the page| .+)$/u.test(request)) {
+      return S.browserPrivate || active?.sensitive ? "This page is private." : active?.excerpt || "There’s no page text to summarize.";
+    }
+    if (/^what (?:on|do) you see on screen$/u.test(request)) {
+      return active?.title === "Google" ? "Browser shows Google with a search field." : `Browser shows ${active?.title ?? "an empty tab"}.`;
+    }
+    return undefined;
+  }
+
   function settingsReply(text) {
     const command = text.toLowerCase().replace(/[.!?]+$/, "");
     const section = /^go to my (account|billing|ai|google) settings$/.exec(command)?.[1];
@@ -1206,11 +1277,11 @@ function bootPrototype(config = {}) {
     if (replyTimer) clearTimeout(replyTimer);
     replyTimer = setTimeout(() => {
       S.assistantStreaming = false;
+      const reply = canUseCommands ? settingsReply(text) ?? workflowReply(text) ?? previewReply(text) : undefined;
       S.messages.push({
         id: `a${Date.now()}`,
         role: "assistant",
-        text: (canUseCommands ? settingsReply(text) ?? workflowReply(text) : undefined)
-          ?? "Done — I drafted that update and queued it for your review. Nothing is sent or changed without your confirmation.",
+        text: reply ?? "Done — I drafted that update and queued it for your review. Nothing is sent or changed without your confirmation.",
       });
       render();
     }, 900);

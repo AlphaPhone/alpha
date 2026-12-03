@@ -68,7 +68,9 @@
         "Home"
       ],
       "operations": [],
-      "actions": [],
+      "actions": [
+        "MAPS_WHERE_AM_I"
+      ],
       "card": "none",
       "replyMatches": "Washington",
       "replyNotMatches": "can't|cannot|unable|Safari|add balance|choose a plan|not available yet|sign in to cloud|don't have access|didn't report",
@@ -111,8 +113,9 @@
         "MAPS_NAVIGATION_START"
       ],
       "card": "none",
-      "replyMatches": "[Ss]tarbucks",
-      "replyNotMatches": "can't|cannot|unable|Safari|add balance|choose a plan|not available yet|sign in to cloud|your maps app|openstreetmap|guiding you|precise location",
+      "replyMatches": "(?i)Starbucks[\\s\\S]*\\b(?:tap|press) (?:the )?(?:\\*\\*)?Start\\b",
+      "replyNotMatches": "can't|cannot|unable|Safari|add balance|choose a plan|not available yet|sign in to cloud|your maps app|(?:in|using|open) OpenStreetMap|tap (?:the )?card to (?:start|begin)|guiding you|precise location",
+      "stateMatches": "\"view\":\"Maps\"[\\s\\S]*\"on\":\\[[^\\]]*\"Drive\"",
       "state": "Maps is in front on the directions to the nearest Starbucks from the phone's position, with its distance and time and Start offered to the owner; guidance has not started and the reply says to press Start."
     }
   },

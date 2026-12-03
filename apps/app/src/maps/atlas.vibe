@@ -48,12 +48,13 @@ export interface Here {
   readonly approximate: boolean
 }
 
-/** A view of the map: its bounds in degrees and its whole zoom. */
+/** A view of the map: its bounds in degrees, the camera's centre and its whole zoom. */
 export interface View {
   readonly north: number
   readonly south: number
   readonly east: number
   readonly west: number
+  readonly centre: { readonly lat: number; readonly lng: number }
   readonly zoom: number
 }
 

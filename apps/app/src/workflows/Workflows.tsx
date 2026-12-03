@@ -133,6 +133,7 @@ const WorkflowListRow = memo(function WorkflowListRow({ runtime, owner, row, wai
       trailing={canManage ? (
         <Switch
           aria-label={`Turn ${row.title} ${row.on ? "off" : "on"}`}
+          data-consequence="outward"
           checked={row.on}
           disabled={!canToggle}
           onClick={(event) => event.stopPropagation()}
