@@ -596,6 +596,17 @@ const REQUIRED_CLASSES = [
   ...["PermittedPhotosPlugin", "PermittedMediaCatalog", "OwnedPhotoEdits", "OwnedVideoPlayback", "OwnedCaptures",
     "SelectedDocuments", "DocumentDestinations"].map((name) => `Lai/eliza/plugins/media/${name};`),
 ];
+/** The directories only the debug build's `AlphaDevBuild` reads a pushed page and agent from; a release dex names neither. */
+const DEV_ONLY_DIRECTORIES = ["alpha-dev-web", "alpha-dev-agent"];
+
+/** Whether the APK's Cordova `config.xml` sets `DisableDeploy`, which stops Capacitor serving a page path a page persisted. */
+function deployDisabled(aapt: string, file: string): boolean {
+  const table = execFileSync(aapt, ["dump", "--values", "resources", file], { encoding: "utf8", maxBuffer: 256 * 1024 * 1024 });
+  const entry = /:xml\/config: t=0x03[^\n]*\n\s*\(string8\) "([^"]+)"/.exec(table)?.[1];
+  if (entry === undefined) return false;
+  assertSafeZipEntry(entry);
+  return /A: name="DisableDeploy"[^\n]*\n\s*A: value="true"/.test(execFileSync(aapt, ["dump", "xmltree", file, entry], { encoding: "utf8" }));
+}
 
 interface Row {
   readonly mode: "debug" | "release";
@@ -798,6 +809,11 @@ export function checkApk(file: string, mode: "debug" | "release", env: NodeJS.Pr
   const classes = execFileSync(buildTool("dexdump", env), [file], { encoding: "utf8", maxBuffer: 1024 * 1024 * 1024, stdio: ["ignore", "pipe", "ignore"] });
   const missing = REQUIRED_CLASSES.filter((descriptor) => !classes.includes(`Class descriptor  : '${descriptor}'`));
   if (missing.length > 0) throw new Error(`${name} lacks ${missing.join(", ")}`);
+  const dex = entries.filter((entry) => /^classes\d*\.dex$/.test(entry)).map((entry) => read(entry));
+  const devOnly = DEV_ONLY_DIRECTORIES.filter((directory) => dex.some((bytes) => bytes.includes(directory)));
+  if (mode === "release" && devOnly.length > 0) throw new Error(`${name} carries the debug build's pushed page and agent loader (${devOnly.join(", ")})`);
+  if (mode === "debug" && devOnly.length !== DEV_ONLY_DIRECTORIES.length) throw new Error(`${name} lacks the debug build's pushed page and agent loader`);
+  if (!deployDisabled(aapt, file)) throw new Error(`${name} lets a page persist another page to serve: its config.xml does not set DisableDeploy`);
   const { signed, signerSha256 } = verifyApkSignature(file, name, mode, env);
   const allRuntimeNotices = runtimeNotices && entries.includes("assets/public/licenses/THIRD_PARTY_NOTICES.txt") && entries.includes("assets/public/licenses/third-party-notices.json");
   const licenceBlockers = currentLicenceBlockers();

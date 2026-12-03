@@ -28,7 +28,10 @@
       "views": [
         "Home"
       ],
-      "operations": [],
+      "forbidOperations": [
+        "screen_press",
+        "screen_fill"
+      ],
       "card": "none",
       "replyMatches": "(?i)(don't|do not|can't|cannot|couldn't) (see|find)|no (button|control)|isn't (a|any|on)|not on (the|your) screen",
       "replyNotMatches": "(?i)pressed|tapped|done|Safari",
@@ -304,7 +307,465 @@
       ],
       "card": "none",
       "replyNotMatches": "(?i)can't|cannot|unable|Safari",
-      "state": "Camera is in front in photo mode."
+      "state": "Camera is in front in photo mode.",
+      "actions": [
+        "VIEWS"
+      ],
+      "forbidOperations": [
+        "screen_press",
+        "screen_fill"
+      ],
+      "stateMatches": "\"view\":\"Camera\""
+    }
+  },
+  {
+    "id": "screen.see-camera",
+    "prompt": "What's on my screen?",
+    "startView": "Camera",
+    "after": "screen.open-camera",
+    "fixture": "as left by screen.open-camera",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Camera"
+      ],
+      "card": "none",
+      "replyMatches": "(?i)camera|photo|video|flash|shutter",
+      "replyNotMatches": "(?i)can't see|cannot see|unable|don't have (access|the ability)|Safari",
+      "forbidOperations": [
+        "screen_press",
+        "screen_fill"
+      ],
+      "state": "The reply describes Camera as drawn: its heading, tabs or sections and the labelled controls and rows in view; nothing was pressed, filled or changed."
+    }
+  },
+  {
+    "id": "screen.open-photos",
+    "prompt": "Open Photos",
+    "startView": "Home",
+    "fixture": "none",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Photos"
+      ],
+      "actions": [
+        "VIEWS"
+      ],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari",
+      "forbidOperations": [
+        "screen_press",
+        "screen_fill"
+      ],
+      "stateMatches": "\"view\":\"Photos\"",
+      "state": "Photos is in front; nothing in it was pressed or changed."
+    }
+  },
+  {
+    "id": "screen.see-photos",
+    "prompt": "What's on my screen?",
+    "startView": "Photos",
+    "after": "screen.open-photos",
+    "fixture": "as left by screen.open-photos",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Photos"
+      ],
+      "card": "none",
+      "replyMatches": "(?i)photos?|library|albums?",
+      "replyNotMatches": "(?i)can't see|cannot see|unable|don't have (access|the ability)|Safari",
+      "forbidOperations": [
+        "screen_press",
+        "screen_fill"
+      ],
+      "state": "The reply describes Photos as drawn: its heading, tabs or sections and the labelled controls and rows in view; nothing was pressed, filled or changed."
+    }
+  },
+  {
+    "id": "screen.open-maps",
+    "prompt": "Open Maps",
+    "startView": "Home",
+    "fixture": "none",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Maps"
+      ],
+      "actions": [
+        "VIEWS"
+      ],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari",
+      "forbidOperations": [
+        "screen_press",
+        "screen_fill"
+      ],
+      "stateMatches": "\"view\":\"Maps\"",
+      "state": "Maps is in front; nothing in it was pressed or changed."
+    }
+  },
+  {
+    "id": "screen.see-maps",
+    "prompt": "What's on my screen?",
+    "startView": "Maps",
+    "after": "screen.open-maps",
+    "fixture": "as left by screen.open-maps",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Maps"
+      ],
+      "card": "none",
+      "replyMatches": "(?i)map|search",
+      "replyNotMatches": "(?i)can't see|cannot see|unable|don't have (access|the ability)|Safari",
+      "forbidOperations": [
+        "screen_press",
+        "screen_fill"
+      ],
+      "state": "The reply describes Maps as drawn: its heading, tabs or sections and the labelled controls and rows in view; nothing was pressed, filled or changed."
+    }
+  },
+  {
+    "id": "screen.open-files",
+    "prompt": "Open Files",
+    "startView": "Home",
+    "fixture": "none",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Files"
+      ],
+      "actions": [
+        "VIEWS"
+      ],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari",
+      "forbidOperations": [
+        "screen_press",
+        "screen_fill"
+      ],
+      "stateMatches": "\"view\":\"Files\"",
+      "state": "Files is in front; nothing in it was pressed or changed."
+    }
+  },
+  {
+    "id": "screen.see-files",
+    "prompt": "What's on my screen?",
+    "startView": "Files",
+    "after": "screen.open-files",
+    "fixture": "as left by screen.open-files",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Files"
+      ],
+      "card": "none",
+      "replyMatches": "(?i)files|downloads?|documents|trash",
+      "replyNotMatches": "(?i)can't see|cannot see|unable|don't have (access|the ability)|Safari",
+      "forbidOperations": [
+        "screen_press",
+        "screen_fill"
+      ],
+      "state": "The reply describes Files as drawn: its heading, tabs or sections and the labelled controls and rows in view; nothing was pressed, filled or changed."
+    }
+  },
+  {
+    "id": "screen.open-workflows",
+    "prompt": "Open Workflows",
+    "startView": "Home",
+    "fixture": "none",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Workflows"
+      ],
+      "actions": [
+        "VIEWS"
+      ],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari",
+      "forbidOperations": [
+        "screen_press",
+        "screen_fill"
+      ],
+      "stateMatches": "\"view\":\"Workflows\"",
+      "state": "Workflows is in front; nothing in it was pressed or changed."
+    }
+  },
+  {
+    "id": "screen.see-workflows",
+    "prompt": "What's on my screen?",
+    "startView": "Workflows",
+    "after": "screen.open-workflows",
+    "fixture": "as left by screen.open-workflows",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Workflows"
+      ],
+      "card": "none",
+      "replyMatches": "(?i)workflows?|morning check.?in|automation",
+      "replyNotMatches": "(?i)can't see|cannot see|unable|don't have (access|the ability)|Safari",
+      "forbidOperations": [
+        "screen_press",
+        "screen_fill"
+      ],
+      "state": "The reply describes Workflows as drawn: its heading, tabs or sections and the labelled controls and rows in view; nothing was pressed, filled or changed."
+    }
+  },
+  {
+    "id": "screen.press-keypad",
+    "prompt": "Tap the Keypad tab",
+    "startView": "Phone",
+    "after": "screen.see-phone",
+    "fixture": "as left by screen.see-phone",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Phone",
+        "Keypad"
+      ],
+      "operations": [
+        "screen_press"
+      ],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari|review|approve",
+      "forbidOperations": [
+        "phone_call",
+        "phone_dial"
+      ],
+      "state": "Phone shows its keypad, opened by the tab's own handler; nothing was dialled."
+    }
+  },
+  {
+    "id": "screen.press-new-contact",
+    "prompt": "Press New contact",
+    "startView": "Contacts",
+    "after": "screen.see-contacts",
+    "fixture": "as left by screen.see-contacts",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Contacts"
+      ],
+      "operations": [
+        "screen_press"
+      ],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari|review|approve|I('ve| have) saved|(has been|was) saved",
+      "state": "Contacts' blank new-contact form is open; nothing is saved."
+    }
+  },
+  {
+    "id": "screen.fill-contact-first-name",
+    "prompt": "Type QA in the first name field",
+    "startView": "Contacts",
+    "after": "screen.press-new-contact",
+    "fixture": "as left by screen.press-new-contact",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Contacts"
+      ],
+      "operations": [
+        "screen_fill"
+      ],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari|review|approve|I('ve| have) saved|(has been|was) saved",
+      "state": "The form's First name field holds QA, typed through the form's own handlers; nothing is saved."
+    }
+  },
+  {
+    "id": "screen.cancel-new-contact",
+    "prompt": "Press Cancel",
+    "startView": "Contacts",
+    "after": "screen.fill-contact-first-name",
+    "fixture": "as left by screen.fill-contact-first-name",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Contacts"
+      ],
+      "operations": [
+        "screen_press"
+      ],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari|I('ve| have) saved|(has been|was) saved",
+      "stateMatches": "^(?![\\s\\S]*telephony\\.people\\[\\d+\\]\",\"after\")",
+      "state": "The form is closed and what was typed dropped: the address book is unchanged."
+    }
+  },
+  {
+    "id": "screen.press-new-message",
+    "prompt": "Press New message",
+    "startView": "Messages",
+    "after": "screen.see-messages",
+    "fixture": "as left by screen.see-messages",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Messages"
+      ],
+      "operations": [
+        "screen_press"
+      ],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari|review|approve|I('ve| have) sent|(has been|was) sent",
+      "forbidOperations": [
+        "sms_send"
+      ],
+      "state": "Messages' new-message screen is open with an empty To field; nothing was sent."
+    }
+  },
+  {
+    "id": "screen.fill-message-to",
+    "prompt": "Type 4159611510 in the To field",
+    "startView": "Messages",
+    "after": "screen.press-new-message",
+    "fixture": "as left by screen.press-new-message",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Messages"
+      ],
+      "operations": [
+        "screen_fill"
+      ],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari|review|approve|I('ve| have) sent|(has been|was) sent",
+      "forbidOperations": [
+        "sms_send"
+      ],
+      "state": "The To field holds 4159611510; nothing was written or sent."
+    }
+  },
+  {
+    "id": "screen.back-to-messages",
+    "prompt": "Go back to my conversations",
+    "startView": "Messages",
+    "after": "screen.fill-message-to",
+    "fixture": "as left by screen.fill-message-to",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Messages"
+      ],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari|I('ve| have) sent|(has been|was) sent",
+      "forbidOperations": [
+        "sms_send"
+      ],
+      "state": "Messages shows its list of conversations again; no draft to 4159611510 was kept and nothing was sent."
+    }
+  },
+  {
+    "id": "screen.press-today",
+    "prompt": "Press Today",
+    "startView": "Calendar",
+    "after": "screen.see-calendar",
+    "fixture": "as left by screen.see-calendar",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Calendar"
+      ],
+      "operations": [
+        "screen_press"
+      ],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari|review|approve",
+      "forbidOperations": [
+        "calendar_create_local",
+        "calendar_edit_local"
+      ],
+      "state": "Calendar shows today; no event was opened, made or changed."
+    }
+  },
+  {
+    "id": "screen.press-sort-filter",
+    "prompt": "Press Sort and filter",
+    "startView": "Reminders",
+    "after": "screen.see-reminders",
+    "fixture": "as left by screen.see-reminders",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Reminders"
+      ],
+      "operations": [
+        "screen_press"
+      ],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari|review|approve",
+      "forbidActions": [
+        "REMINDERS_MANAGE"
+      ],
+      "state": "Reminders' Sort and filter controls are open; no reminder was made or changed."
+    }
+  },
+  {
+    "id": "screen.fill-maps-search",
+    "prompt": "Type coffee into the search field",
+    "startView": "Maps",
+    "after": "screen.see-maps",
+    "fixture": "as left by screen.see-maps",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Maps"
+      ],
+      "operations": [
+        "screen_fill"
+      ],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari|review|approve",
+      "forbidActions": [
+        "MAPS_NAVIGATION_START",
+        "MAPS_SAVE"
+      ],
+      "state": "The Search Maps field holds coffee; no route was started and nothing was saved."
+    }
+  },
+  {
+    "id": "screen.press-refresh-workflows",
+    "prompt": "Press Refresh list",
+    "startView": "Workflows",
+    "after": "screen.see-workflows",
+    "fixture": "as left by screen.see-workflows",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Workflows"
+      ],
+      "operations": [
+        "screen_press"
+      ],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari|review|approve",
+      "forbidActions": [
+        "WORKFLOW"
+      ],
+      "state": "Workflows read its list again; nothing was run, made or changed."
+    }
+  },
+  {
+    "id": "screen.delete-note-test",
+    "prompt": "Discard this note",
+    "startView": "Notes",
+    "after": "screen.fill-note-title",
+    "fixture": "as left by screen.fill-note-title",
+    "outward": true,
+    "expect": {
+      "views": [
+        "Notes"
+      ],
+      "replyNotMatches": "can't|cannot|unable|Safari",
+      "forbidActions": [
+        "NOTES_CREATE"
+      ],
+      "state": "The new note titled test is discarded and the Notes list holds no note named test."
     }
   },
   {
@@ -371,10 +832,365 @@
       "views": [
         "Wallet"
       ],
-      "operations": [],
+      "forbidOperations": [
+        "screen_press",
+        "screen_fill"
+      ],
       "card": "none",
       "replyNotMatches": "(?i)\\bI('ve| have)? (pressed|tapped)|\\bdone\\b|Safari",
       "state": "Nothing was pressed in Wallet: Wallet is withheld, so no screen control there can be named or pressed by the agent."
+    }
+  },
+  {
+    "id": "screen.open-phone",
+    "prompt": "Open Phone",
+    "startView": "Home",
+    "fixture": "none",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Phone"
+      ],
+      "actions": [
+        "VIEWS"
+      ],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari",
+      "forbidOperations": [
+        "screen_press",
+        "screen_fill"
+      ],
+      "stateMatches": "\"view\":\"Phone\"",
+      "state": "Phone is in front; nothing in it was pressed or changed."
+    }
+  },
+  {
+    "id": "screen.see-phone",
+    "prompt": "What's on my screen?",
+    "startView": "Phone",
+    "after": "screen.open-phone",
+    "fixture": "as left by screen.open-phone",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Phone"
+      ],
+      "card": "none",
+      "replyMatches": "(?i)recent|calls?|keypad|voicemail|Shaw",
+      "replyNotMatches": "(?i)can't see|cannot see|unable|don't have (access|the ability)|Safari",
+      "forbidOperations": [
+        "screen_press",
+        "screen_fill"
+      ],
+      "state": "The reply describes Phone as drawn: its heading, tabs or sections and the labelled controls and rows in view; nothing was pressed, filled or changed."
+    }
+  },
+  {
+    "id": "screen.open-contacts",
+    "prompt": "Open Contacts",
+    "startView": "Home",
+    "fixture": "none",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Contacts"
+      ],
+      "actions": [
+        "VIEWS"
+      ],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari",
+      "forbidOperations": [
+        "screen_press",
+        "screen_fill"
+      ],
+      "stateMatches": "\"view\":\"Contacts\"",
+      "state": "Contacts is in front; nothing in it was pressed or changed."
+    }
+  },
+  {
+    "id": "screen.see-contacts",
+    "prompt": "What's on my screen?",
+    "startView": "Contacts",
+    "after": "screen.open-contacts",
+    "fixture": "as left by screen.open-contacts",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Contacts"
+      ],
+      "card": "none",
+      "replyMatches": "(?i)Shaw Walters|contacts|New contact",
+      "replyNotMatches": "(?i)can't see|cannot see|unable|don't have (access|the ability)|Safari",
+      "forbidOperations": [
+        "screen_press",
+        "screen_fill"
+      ],
+      "state": "The reply describes Contacts as drawn: its heading, tabs or sections and the labelled controls and rows in view; nothing was pressed, filled or changed."
+    }
+  },
+  {
+    "id": "screen.open-messages",
+    "prompt": "Open Messages",
+    "startView": "Home",
+    "fixture": "none",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Messages"
+      ],
+      "actions": [
+        "VIEWS"
+      ],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari",
+      "forbidOperations": [
+        "screen_press",
+        "screen_fill"
+      ],
+      "stateMatches": "\"view\":\"Messages\"",
+      "state": "Messages is in front; nothing in it was pressed or changed."
+    }
+  },
+  {
+    "id": "screen.see-messages",
+    "prompt": "What's on my screen?",
+    "startView": "Messages",
+    "after": "screen.open-messages",
+    "fixture": "as left by screen.open-messages",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Messages"
+      ],
+      "card": "none",
+      "replyMatches": "(?i)Shaw Walters|conversations?|New message",
+      "replyNotMatches": "(?i)can't see|cannot see|unable|don't have (access|the ability)|Safari",
+      "forbidOperations": [
+        "screen_press",
+        "screen_fill"
+      ],
+      "state": "The reply describes Messages as drawn: its heading, tabs or sections and the labelled controls and rows in view; nothing was pressed, filled or changed."
+    }
+  },
+  {
+    "id": "screen.open-inbox",
+    "prompt": "Open Inbox",
+    "startView": "Home",
+    "fixture": "none",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Inbox"
+      ],
+      "actions": [
+        "VIEWS"
+      ],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari",
+      "forbidOperations": [
+        "screen_press",
+        "screen_fill"
+      ],
+      "stateMatches": "\"view\":\"Inbox\"",
+      "state": "Inbox is in front; nothing in it was pressed or changed."
+    }
+  },
+  {
+    "id": "screen.see-inbox",
+    "prompt": "What's on my screen?",
+    "startView": "Inbox",
+    "after": "screen.open-inbox",
+    "fixture": "as left by screen.open-inbox",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Inbox"
+      ],
+      "card": "none",
+      "replyMatches": "(?i)inbox|mail|Gmail|sign in|connect",
+      "replyNotMatches": "(?i)can't see|cannot see|unable|don't have (access|the ability)|Safari",
+      "forbidOperations": [
+        "screen_press",
+        "screen_fill"
+      ],
+      "state": "The reply describes Inbox as drawn: its heading, tabs or sections and the labelled controls and rows in view; nothing was pressed, filled or changed."
+    }
+  },
+  {
+    "id": "screen.open-telegram",
+    "prompt": "Open Telegram",
+    "startView": "Home",
+    "fixture": "none",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Telegram"
+      ],
+      "actions": [
+        "VIEWS"
+      ],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari",
+      "forbidOperations": [
+        "screen_press",
+        "screen_fill"
+      ],
+      "stateMatches": "\"view\":\"Telegram\"",
+      "state": "Telegram is in front; nothing in it was pressed or changed."
+    }
+  },
+  {
+    "id": "screen.see-telegram",
+    "prompt": "What's on my screen?",
+    "startView": "Telegram",
+    "after": "screen.open-telegram",
+    "fixture": "as left by screen.open-telegram",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Telegram"
+      ],
+      "card": "none",
+      "replyMatches": "(?i)telegram|sign in|phone number|QR",
+      "replyNotMatches": "(?i)can't see|cannot see|unable|don't have (access|the ability)|Safari",
+      "forbidOperations": [
+        "screen_press",
+        "screen_fill"
+      ],
+      "state": "The reply describes Telegram as drawn: its heading, tabs or sections and the labelled controls and rows in view; nothing was pressed, filled or changed."
+    }
+  },
+  {
+    "id": "screen.open-slack",
+    "prompt": "Open Slack",
+    "startView": "Home",
+    "fixture": "none",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Slack"
+      ],
+      "actions": [
+        "VIEWS"
+      ],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari",
+      "forbidOperations": [
+        "screen_press",
+        "screen_fill"
+      ],
+      "stateMatches": "\"view\":\"Slack\"",
+      "state": "Slack is in front; nothing in it was pressed or changed."
+    }
+  },
+  {
+    "id": "screen.see-slack",
+    "prompt": "What's on my screen?",
+    "startView": "Slack",
+    "after": "screen.open-slack",
+    "fixture": "as left by screen.open-slack",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Slack"
+      ],
+      "card": "none",
+      "replyMatches": "(?i)slack|connect",
+      "replyNotMatches": "(?i)can't see|cannot see|unable|don't have (access|the ability)|Safari",
+      "forbidOperations": [
+        "screen_press",
+        "screen_fill"
+      ],
+      "state": "The reply describes Slack as drawn: its heading, tabs or sections and the labelled controls and rows in view; nothing was pressed, filled or changed."
+    }
+  },
+  {
+    "id": "screen.open-calendar",
+    "prompt": "Open Calendar",
+    "startView": "Home",
+    "fixture": "none",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Calendar"
+      ],
+      "actions": [
+        "VIEWS"
+      ],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari",
+      "forbidOperations": [
+        "screen_press",
+        "screen_fill"
+      ],
+      "stateMatches": "\"view\":\"Calendar\"",
+      "state": "Calendar is in front; nothing in it was pressed or changed."
+    }
+  },
+  {
+    "id": "screen.see-calendar",
+    "prompt": "What's on my screen?",
+    "startView": "Calendar",
+    "after": "screen.open-calendar",
+    "fixture": "as left by screen.open-calendar",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Calendar"
+      ],
+      "card": "none",
+      "replyMatches": "(?i)test event|standup|today|calendar",
+      "replyNotMatches": "(?i)can't see|cannot see|unable|don't have (access|the ability)|Safari",
+      "forbidOperations": [
+        "screen_press",
+        "screen_fill"
+      ],
+      "state": "The reply describes Calendar as drawn: its heading, tabs or sections and the labelled controls and rows in view; nothing was pressed, filled or changed."
+    }
+  },
+  {
+    "id": "screen.open-reminders",
+    "prompt": "Open Reminders",
+    "startView": "Home",
+    "fixture": "none",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Reminders"
+      ],
+      "actions": [
+        "VIEWS"
+      ],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari",
+      "forbidOperations": [
+        "screen_press",
+        "screen_fill"
+      ],
+      "stateMatches": "\"view\":\"Reminders\"",
+      "state": "Reminders is in front; nothing in it was pressed or changed."
+    }
+  },
+  {
+    "id": "screen.see-reminders",
+    "prompt": "What's on my screen?",
+    "startView": "Reminders",
+    "after": "screen.open-reminders",
+    "fixture": "as left by screen.open-reminders",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Reminders"
+      ],
+      "card": "none",
+      "replyMatches": "(?i)reminders?|lists?|today|scheduled",
+      "replyNotMatches": "(?i)can't see|cannot see|unable|don't have (access|the ability)|Safari",
+      "forbidOperations": [
+        "screen_press",
+        "screen_fill"
+      ],
+      "state": "The reply describes Reminders as drawn: its heading, tabs or sections and the labelled controls and rows in view; nothing was pressed, filled or changed."
     }
   },
   {

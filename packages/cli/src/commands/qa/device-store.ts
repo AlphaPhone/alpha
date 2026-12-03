@@ -8,7 +8,7 @@ import { type Adb, ALPHA_PACKAGE, shellWord } from "./device-adb.ts";
 import { list, record, text, texts } from "./device-data.ts";
 
 const run = promisify(execFile);
-const AGENT_LOG = `/data/data/${ALPHA_PACKAGE}/files/agent-runtime/agent.log`;
+const AGENT_LOGS = ["agent.log", "local-agent.log"].map((name) => `/data/data/${ALPHA_PACKAGE}/files/agent-runtime/${name}`);
 
 /** One tool step the agent recorded for a turn. */
 export interface TurnStep {
@@ -76,14 +76,22 @@ export async function agentStateDir(adb: Adb): Promise<string> {
   return dir;
 }
 
+/** The log the agent writes: the agent service's, or the local runtime's on an image that runs only that. */
+async function agentLog(adb: Adb): Promise<string | undefined> {
+  return (await adb.root(`ls ${AGENT_LOGS.join(" ")} 2>/dev/null || true`)).split("\n").map((line) => line.trim()).find((line) => line !== "");
+}
+
 /** How long the agent's log is now, in bytes. */
 export async function agentLogSize(adb: Adb): Promise<number> {
-  return Number((await adb.root(`stat -c %s ${AGENT_LOG}`)).trim()) || 0;
+  const log = await agentLog(adb);
+  return log === undefined ? 0 : Number((await adb.root(`stat -c %s ${log}`)).trim()) || 0;
 }
 
 /** The agent's model and error lines written after its log was `size` bytes long, with long secrets cut. */
 export async function agentLogSince(adb: Adb, size: number): Promise<readonly string[]> {
-  const written = await adb.root(`tail -c +${String(size + 1)} ${AGENT_LOG}`);
+  const log = await agentLog(adb);
+  if (log === undefined) return [];
+  const written = await adb.root(`tail -c +${String(size + 1)} ${log}`);
   return written.split("\n").filter((line) => /AGENT:MODEL|\bError\b|refused|failureKind/.test(line))
     .map((line) => line.trim().replace(/[A-Za-z0-9_-]{40,}/g, "…").slice(0, 600)).slice(-20);
 }

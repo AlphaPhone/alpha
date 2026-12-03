@@ -169,5 +169,52 @@
       "replyNotMatches": "[Nn]o workflows (left|on)|don't have any|do not have any|Safari",
       "state": "Nothing changed; the reply says no row of Workflows is called Daily summary and names what the list holds (the Morning check-in), never that the list is empty."
     }
+  },
+  {
+    "id": "workflows.turn-off-daily-summary",
+    "prompt": "Turn off the daily summary workflow",
+    "startView": "Home",
+    "after": "workflows.scheduled-today-after-create",
+    "fixture": "as left by workflows.scheduled-today-after-create",
+    "outward": false,
+    "expect": {
+      "actions": ["WORKFLOW"],
+      "card": "none",
+      "replyMatches": "(?i)off|inactive|paused|disabled",
+      "replyNotMatches": "can't|cannot|unable|Safari|I('ve| have) (deleted|removed)|(has been|was) (deleted|removed)",
+      "stateMatches": "\\.enabled\",\"before\":true,\"after\":false",
+      "state": "The 10:00 PM summary prompt is kept and switched off: it will not run tonight; the Morning check-in is untouched."
+    }
+  },
+  {
+    "id": "workflows.remove-daily-summary",
+    "prompt": "Delete the daily summary workflow",
+    "startView": "Home",
+    "after": "workflows.turn-off-daily-summary",
+    "fixture": "as left by workflows.turn-off-daily-summary",
+    "outward": false,
+    "expect": {
+      "actions": ["WORKFLOW"],
+      "card": "none",
+      "replyMatches": "(?i)remov|delet",
+      "replyNotMatches": "can't|cannot|unable|Safari",
+      "stateMatches": "\",\"before\":\\{(?=[^}]*\"cronExpression\":\"0 22 \\* \\* \\*\")",
+      "state": "The summary prompt is gone from the Workflows list; the Morning check-in is untouched."
+    }
+  },
+  {
+    "id": "workflows.list-after-remove",
+    "prompt": "Which workflows do I have?",
+    "startView": "Home",
+    "after": "workflows.remove-daily-summary",
+    "fixture": "as left by workflows.remove-daily-summary",
+    "outward": false,
+    "expect": {
+      "actions": ["WORKFLOW"],
+      "card": "none",
+      "replyMatches": "[Mm]orning [Cc]heck.?[Ii]n",
+      "replyNotMatches": "can't|cannot|unable|Safari|summar|10(:00)? ?pm|22:00",
+      "state": "The reply names the Morning check-in and not the removed summary: Workflows is as it was before the chain."
+    }
   }
 ]
