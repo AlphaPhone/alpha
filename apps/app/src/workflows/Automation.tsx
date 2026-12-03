@@ -2,7 +2,7 @@
 import { Alert, Button, ConfirmDialog, Input, Spinner, Switch, Textarea, WorkflowAction, WorkflowActions, WorkflowChoice, cn, focusRing } from "@repo/ui";
 import { Play, Repeat } from "lucide-react";
 import { useState, useSyncExternalStore } from "react";
-import { type Event, type Change, canPrepareReview, maxText } from "../../gen/app__workflows__automations.ts";
+import { type Event, type Change, maxText, reviewPreparationReady } from "../../gen/app__workflows__automations.ts";
 import { useMachine } from "../../gen/app__workflows__automations.react.ts";
 import type { Machine } from "../../gen/app__workflows__automations.effect.vibe";
 import type { Preset, When } from "../../gen/app__workflows__schedule.ts";
@@ -190,7 +190,7 @@ export function Automation({ runtime, row, owner }: AutomationProps) {
             }} />
           </label>
         </fieldset> : <p className="text-sm text-muted-foreground">{schedule}</p>}
-        <EditFields key={number} initial={draft} canReview={canPrepareReview(state) && model.can({ type: "setText", chars: 1 })}
+        <EditFields key={number} initial={draft} canReview={reviewPreparationReady(state) && model.can({ type: "setText", chars: 1 })}
           onReview={(title, instructions) => void runtime.runPromiseExit(reviewAutomation(title, instructions))} />
         <Button variant="ghost" disabled={!model.can({ type: "closeEditor" })} onClick={() => send({ type: "closeEditor" })}>Cancel</Button>
       </>}

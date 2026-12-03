@@ -540,11 +540,11 @@ The review says when it runs, in which zone, and notes when the phone's
 zone differs. An existing row still has to offer the same kind of edit.
 
 ```quint
-pure def canPrepareReview(a: Automations): bool =
+pure def reviewPreparationReady(a: Automations): bool =
   wholeList(a) and a.editing and Q::canFile(a.change) and not(a.review.showing) and reviewOffered(a)
 
 pure def canReviewCreate(a: Automations): bool =
-  canPrepareReview(a) and a.text >= 1 and (a.kind == WorkflowTask implies a.target >= 1)
+  reviewPreparationReady(a) and a.text >= 1 and (a.kind == WorkflowTask implies a.target >= 1)
 
 pure def reviewCreate(a: Automations): Automations = { ...a, review: V::present(a.review) }
 ```

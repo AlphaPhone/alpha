@@ -521,7 +521,7 @@ export effect function editAutomation(owner: number, row: number): void!!(Model.
 export effect function reviewAutomation(title: string, text: string): void!!(Model.Machine | AutomationWords) {
   const machine = try Model.Machine
   const state = try machine.get()
-  if (!Model.canPrepareReview(state)) return
+  if (!Model.reviewPreparationReady(state)) return
   const box = try AutomationWords
   const draft = try box.view()
   if (draft.owner !== state.owner || draft.row !== state.row || title.trim() === "" || text.trim() === "" || !Model.canSetText(state, text.trim().length)) return
