@@ -81,7 +81,11 @@ nothing. The prompt also grounds Alpha in its actual on-screen setup paths
 and capability boundaries: exact labels for connecting Gmail (`Inbox >
 Connect Gmail` or `Settings > Account > Google > Connect Google`, not a phone
 settings change or nonexistent providers), Calendar, Slack, Telegram,
-Voice/Listening, and Permissions; using the open Settings or Account section
+Voice/Listening, and Permissions; Home editing, which the agent cannot do
+itself and answers without opening any view; saving a password; clearing
+Browser history; and Contacts access, which Contacts asks for and App
+Permissions does not hold (without these paths the model gave a generic
+Android launcher's, Chrome's or a made-up one); using the open Settings or Account section
 identifier instead of repeating already-open steps or guessing unseen screen
 contents; explaining plainly when Contacts, Phone, or Messages are
 unavailable because they belong only to the Alpha phone system image (not
