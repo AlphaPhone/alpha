@@ -1,199 +1,173 @@
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
-import type { CommandResult } from "../../runner.ts";
 import { list, record, text, texts } from "./device-data.ts";
-import { loadMatrix, type QaCase } from "./matrix.ts";
+import { type QaCase, loadMatrix } from "./matrix.ts";
 
-/** The accounting `qa coverage` reads, and where the areas and journeys it names are. */
-const SOURCES = {
-  surface: "packages/cli/src/commands/qa/surface.json",
-  areas: "apps/app/src/areas.ts",
-  journeys: "apps/app/test",
-} as const;
+/** One line of the owner's QA list: what they say, or, for a line that is no prompt, the beginnings of the case ids that stand for it. */
+export interface QaLine {
+  readonly section: string;
+  readonly line: string;
+  readonly cases?: readonly string[];
+}
 
-const crudKinds = ["crud-create", "crud-read", "crud-update", "crud-delete"] as const;
-type CrudKind = (typeof crudKinds)[number];
-const crudOps = { "crud-create": "create", "crud-read": "read", "crud-update": "update", "crud-delete": "delete" } as const satisfies Record<CrudKind, string>;
-type CrudOp = (typeof crudOps)[CrudKind];
-const otherKinds = ["open", "see", "button", "field", "flow", "ask", "help", "safety", "state"] as const;
-type Kind = CrudKind | (typeof otherKinds)[number];
-const kinds: readonly Kind[] = [...otherKinds, ...crudKinds];
+/** A case's latest result in one place it runs: its status, when its report was written, and the report. */
+export interface Seen {
+  readonly status: string;
+  readonly at: number;
+  readonly report: string;
+  /** Local runs: how many of the case's fixture clauses the lever did not set up. */
+  readonly unmet?: number;
+  /** Device runs: the Alpha version it ran on. */
+  readonly alphaVersion?: string;
+}
 
-interface Claim {
+export interface CaseCoverage {
   readonly id: string;
-  readonly area: string;
-  readonly what: string;
-  /** Matrix case ids that put this capability to the agent. */
-  readonly cases: readonly string[];
-  /** Files under `apps/app/test` whose journeys walk it. */
-  readonly journeys: readonly string[];
+  readonly local?: Seen;
+  readonly device?: Seen;
 }
 
-/** One thing a person can do or see on Alpha that a walk of the phone must show working; a CRUD capability names the resource it changes. */
-export type Capability = Claim & ({ readonly kind: Exclude<Kind, CrudKind> } | { readonly kind: CrudKind; readonly resource: string });
-
-type CrudCapability = Extract<Capability, { readonly kind: CrudKind }>;
-
-const isCrudKind = (kind: Kind): kind is CrudKind => Object.hasOwn(crudOps, kind);
-const isCrudOp = (op: string): op is CrudOp => Object.values(crudOps).some((known) => known === op);
-const isCrud = (capability: Capability): capability is CrudCapability => isCrudKind(capability.kind);
-
-interface Surface {
-  /** Each resource Alpha keeps, with the CRUD operations it offers. */
-  readonly resources: ReadonlyMap<string, ReadonlySet<CrudOp>>;
-  readonly capabilities: readonly Capability[];
+export interface LineCoverage {
+  readonly section: string;
+  readonly line: string;
+  readonly cases: readonly CaseCoverage[];
 }
 
-interface Tally {
-  readonly capabilities: number;
-  readonly cased: number;
-  readonly journeyed: number;
-  readonly neither: number;
-}
-
-/** What `qa coverage` found: how much of the accounting is walked, its gaps, and what fails it: stale names and cases no capability claims. */
+/** Every line of the owner's QA list with the matrix cases that serve it and their latest local and device results. */
 export interface Coverage {
-  readonly totals: Tally;
-  readonly cases: number;
-  readonly byKind: Readonly<Record<string, Tally>>;
-  readonly byArea: Readonly<Record<string, Tally>>;
-  /** Capabilities no matrix case puts to the agent, by area. */
-  readonly uncased: Readonly<Record<string, readonly string[]>>;
-  /** Per resource, the operations it offers that no case covers. */
-  readonly crudGaps: readonly { readonly resource: string; readonly uncased: readonly CrudOp[] }[];
-  /** Cases that create a resource that offers delete, with no case of that resource's delete after them in their conversation. */
-  readonly uncleaned: readonly { readonly resource: string; readonly case: string }[];
-  /** Cases that create a resource that offers no delete, so a walk cannot take back what they made. */
-  readonly uncleanable: readonly { readonly resource: string; readonly case: string }[];
-  /** Mounted areas the accounting has no capability for. */
-  readonly unaccountedAreas: readonly string[];
-  /** Matrix cases no capability claims. */
-  readonly unclaimed: readonly string[];
-  /** Names the accounting holds that point at nothing: case ids, journeys, areas, resources and malformed entries. */
-  readonly stale: readonly string[];
+  readonly lines: readonly LineCoverage[];
+  /** Lines no matrix case serves. */
+  readonly uncovered: readonly string[];
+  /** Cases that serve no line of the list. */
+  readonly unlisted: readonly string[];
+  readonly problems: readonly string[];
+  readonly reports: { readonly local: number; readonly device: number };
 }
 
-function readSurface(raw: unknown): { readonly surface: Surface; readonly stale: readonly string[] } {
-  const stale: string[] = [];
-  const reject = (problem: string): Capability[] => {
-    stale.push(problem);
-    return [];
-  };
-  const resources = new Map(Object.entries(record(record(raw).resources)).map(([name, ops]) => {
-    const offered = texts(ops);
-    for (const op of offered.filter((one) => !isCrudOp(one))) stale.push(`resource ${name}: ${op} is not create, read, update or delete`);
-    return [name, new Set(offered.filter(isCrudOp))] as const;
-  }));
-  const seen = new Set<string>();
-  const capabilities = list(record(raw).capabilities).flatMap((entry, at): Capability[] => {
-    const read = record(entry);
-    const [id, area, what, kind, resource] = [text(read.id), text(read.area), text(read.what), text(read.kind), text(read.resource)];
-    if (id === "" || area === "" || what === "") return reject(`capabilities[${String(at)}]: a capability needs an id, an area and what it is`);
-    if (seen.has(id)) return reject(`${id}: the id is used twice`);
-    seen.add(id);
-    const known = kinds.find((one) => one === kind);
-    if (known === undefined) return reject(`${id}: kind ${kind} is none of ${kinds.join(", ")}`);
-    const claim = { id, area, what, cases: texts(read.cases), journeys: texts(read.journeys) };
-    if (!isCrudKind(known)) return resource === "" ? [{ ...claim, kind: known }] : reject(`${id}: names resource ${resource}, which only a crud kind does`);
-    const offered = resources.get(resource);
-    if (offered === undefined) return reject(`${id}: resource "${resource}" is not among the resources`);
-    if (!offered.has(crudOps[known])) return reject(`${id}: resource ${resource} does not offer ${crudOps[known]}`);
-    return [{ ...claim, kind: known, resource }];
+const plain = (words: string) => words.toLowerCase().replace(/[‘’']/gu, "").replace(/[^a-z0-9]+/gu, " ").trim();
+
+/** The QA list `file` holds: the JSON list of the lever, or the owner's Markdown (`## Section`, then `- line`), whose non-prompt lines take their case ids from `known`. */
+export function readQaList(file: string, known: readonly QaLine[]): QaLine[] {
+  const source = fs.readFileSync(file, "utf8");
+  if (file.endsWith(".json")) {
+    return list(JSON.parse(source)).map(record).map((one) => ({ section: text(one.section), line: text(one.line), ...(Array.isArray(one.cases) ? { cases: texts(one.cases) } : {}) }))
+      .filter((one) => one.line !== "");
+  }
+  const byLine = new Map(known.map((one) => [one.line, one.cases]));
+  let section = "";
+  return source.split("\n").flatMap((row) => {
+    if (row.startsWith("## ")) section = row.slice(3).trim();
+    if (!row.startsWith("- ") || section === "") return [];
+    const line = row.slice(2).trim();
+    const cases = byLine.get(line);
+    return [{ section, line, ...(cases === undefined ? {} : { cases }) }];
   });
-  return { surface: { resources, capabilities }, stale };
 }
 
-function mountedAreas(rootDir: string): ReadonlySet<string> {
-  const source = fs.readFileSync(path.join(rootDir, SOURCES.areas), "utf8");
-  return new Set([...source.matchAll(/(?:import\(|^import \w+ from )"\.\/([a-z][a-z0-9-]*)\//gmu)].map((found) => found[1] ?? ""));
+/** Whether `one` serves `line`: its prompt is one of the line's prompts (alternatives split by " / "), or its id begins as the line names. */
+export function serves(line: QaLine, one: QaCase): boolean {
+  if (line.cases !== undefined) return line.cases.some((start) => one.id.startsWith(start));
+  return line.line.split(" / ").map(plain).includes(plain(one.prompt));
 }
 
-/** The ids of every case said after `start` in its conversation: those whose `after` chain reaches it. */
-function followers(cases: readonly QaCase[]): (start: string) => ReadonlySet<string> {
-  const next = new Map<string, string[]>();
-  for (const one of cases) if (one.after !== undefined) next.set(one.after, [...(next.get(one.after) ?? []), one.id]);
-  return (start) => {
-    const found = new Set<string>();
-    const queue = [...(next.get(start) ?? [])];
-    for (let id = queue.pop(); id !== undefined; id = queue.pop()) {
-      if (found.has(id)) continue;
-      found.add(id);
-      queue.push(...(next.get(id) ?? []));
+const reportFiles = (directory: string) => (fs.existsSync(directory) ? fs.readdirSync(directory).map((name) => path.join(directory, name, "report.json")).filter((file) => fs.existsSync(file)) : []);
+
+/** The report files of the local lever's runs, of every worktree's state under `~/.cache/alpha/qa`. */
+export function localReports(): string[] {
+  const states = path.join(os.homedir(), ".cache/alpha/qa");
+  return fs.existsSync(states) ? fs.readdirSync(states).flatMap((state) => reportFiles(path.join(states, state, "runs"))) : [];
+}
+
+/** The report files of `qa device` in each of `places`: a directory that holds one, or the directories just under it that do. */
+export function deviceReports(places: readonly string[]): string[] {
+  return places.flatMap((place) => (fs.existsSync(path.join(place, "report.json")) ? [path.join(place, "report.json")] : reportFiles(place)))
+    .filter((file) => {
+      try {
+        return typeof record(JSON.parse(fs.readFileSync(file, "utf8"))).serial === "string";
+      } catch {
+        return false;
+      }
+    });
+}
+
+/** The latest result of each case over `files`, the newest report winning; a report that cannot be read is a problem. */
+function latest(files: readonly string[], device: boolean, problems: string[]): Map<string, Seen> {
+  const found = new Map<string, Seen>();
+  const dated = files.map((file) => ({ file, at: fs.statSync(file).mtimeMs })).sort((one, other) => one.at - other.at);
+  for (const { file, at } of dated) {
+    let report: Readonly<Record<string, unknown>>;
+    try {
+      report = record(JSON.parse(fs.readFileSync(file, "utf8")));
+    } catch (cause) {
+      problems.push(`${file}: not JSON (${cause instanceof Error ? cause.message : String(cause)})`);
+      continue;
     }
-    return found;
-  };
+    for (const result of list(report.results).map(record)) {
+      const id = text(result.id);
+      if (id === "") continue;
+      const unmet = list(record(result.observed).unmet).length;
+      const version = text(result.alphaVersion) || text(report.alphaVersion);
+      found.set(id, { status: text(result.status), at, report: file, ...(device ? (version === "" ? {} : { alphaVersion: version }) : { unmet }) });
+    }
+  }
+  return found;
 }
 
-function tally(capabilities: readonly Capability[]): Tally {
-  const cased = capabilities.filter((one) => one.cases.length > 0).length;
+/** Map each line of `qaList` to the cases of the matrix in `matrixDir` that serve it, with each case's latest result in `local` and `device` reports. */
+export function coverage(qaList: readonly QaLine[], matrixDir: string, local: readonly string[], device: readonly string[]): Coverage {
+  const matrix = loadMatrix(matrixDir);
+  const problems = [...matrix.problems];
+  const ranLocally = latest(local, false, problems);
+  const ranOnDevice = latest(device, true, problems);
+  const seen = (id: string): CaseCoverage => {
+    const here = ranLocally.get(id);
+    const there = ranOnDevice.get(id);
+    return { id, ...(here === undefined ? {} : { local: here }), ...(there === undefined ? {} : { device: there }) };
+  };
+  const lines = qaList.map((line) => ({ section: line.section, line: line.line, cases: matrix.cases.filter((one) => serves(line, one)).map((one) => seen(one.id)) }));
   return {
-    capabilities: capabilities.length, cased,
-    journeyed: capabilities.filter((one) => one.journeys.length > 0).length,
-    neither: capabilities.filter((one) => one.cases.length === 0 && one.journeys.length === 0).length,
+    lines,
+    uncovered: lines.filter((line) => line.cases.length === 0).map((line) => `${line.section}: ${line.line}`),
+    unlisted: matrix.cases.filter((one) => !qaList.some((line) => serves(line, one))).map((one) => one.id),
+    problems,
+    reports: { local: local.length, device: device.length },
   };
 }
 
-const groupBy = <T>(items: readonly T[], key: (item: T) => string): Record<string, T[]> =>
-  items.reduce<Record<string, T[]>>((groups, item) => ({ ...groups, [key(item)]: [...(groups[key(item)] ?? []), item] }), {});
+const when = (at: number) => {
+  const day = new Date(at);
+  const two = (value: number) => String(value).padStart(2, "0");
+  return `${two(day.getMonth() + 1)}-${two(day.getDate())} ${two(day.getHours())}:${two(day.getMinutes())}`;
+};
 
-/** The accounting in `surface.json` held against the matrix in `matrixDir`, the areas Alpha mounts and the journeys on disk. */
-export function coverage(rootDir: string, matrixDir: string): Coverage {
-  const { surface, stale: malformed } = readSurface(JSON.parse(fs.readFileSync(path.join(rootDir, SOURCES.surface), "utf8")));
-  const { capabilities, resources } = surface;
-  const { cases } = loadMatrix(matrixDir);
-  const caseIds = new Set(cases.map((one) => one.id));
-  const areas = mountedAreas(rootDir);
-  const crud = capabilities.filter(isCrud);
-  const casesOf = (resource: string, op: CrudOp) => new Set(crud.filter((one) => one.resource === resource && crudOps[one.kind] === op).flatMap((one) => one.cases));
-  const after = followers(cases);
-  const creates = [...resources.keys()].flatMap((resource) => [...casesOf(resource, "create")].map((id) => ({ resource, case: id })));
-  const cleaned = ({ resource, case: id }: { readonly resource: string; readonly case: string }) => {
-    const deletes = casesOf(resource, "delete");
-    return [...after(id)].some((later) => deletes.has(later));
-  };
-  return {
-    totals: tally(capabilities),
-    cases: cases.length,
-    byKind: Object.fromEntries(kinds.map((kind) => [kind, tally(capabilities.filter((one) => one.kind === kind))])),
-    byArea: Object.fromEntries(Object.entries(groupBy(capabilities, (one) => one.area)).map(([area, claimed]) => [area, tally(claimed)])),
-    uncased: Object.fromEntries(Object.entries(groupBy(capabilities.filter((one) => one.cases.length === 0), (one) => one.area)).map(([area, gaps]) => [area, gaps.map((one) => one.id)])),
-    crudGaps: [...resources].map(([resource, offered]) => ({ resource, uncased: [...offered].filter((op) => casesOf(resource, op).size === 0) })).filter((gap) => gap.uncased.length > 0),
-    uncleaned: creates.filter((made) => resources.get(made.resource)?.has("delete") === true && !cleaned(made)),
-    uncleanable: creates.filter((made) => resources.get(made.resource)?.has("delete") !== true),
-    unaccountedAreas: [...areas].filter((area) => !capabilities.some((one) => one.area === area)),
-    unclaimed: cases.map((one) => one.id).filter((id) => !capabilities.some((one) => one.cases.includes(id))),
-    stale: [
-      ...malformed,
-      ...capabilities.flatMap((one) => [
-        ...(areas.has(one.area) ? [] : [`${one.id}: area ${one.area} is not mounted in ${SOURCES.areas}`]),
-        ...one.cases.filter((id) => !caseIds.has(id)).map((id) => `${one.id}: case ${id} is in no matrix file`),
-        ...one.journeys.filter((file) => !fs.existsSync(path.join(rootDir, SOURCES.journeys, file))).map((file) => `${one.id}: journey ${file} is not in ${SOURCES.journeys}`),
-      ]),
-      ...[...resources.keys()].filter((resource) => !crud.some((one) => one.resource === resource)).map((resource) => `resource ${resource}: no capability changes it`),
-    ],
-  };
-}
+const said = (where: string, seen: Seen | undefined) => (seen === undefined
+  ? `${where} never`
+  : `${where} ${seen.status}${seen.unmet ? ` (${String(seen.unmet)} setup unmet)` : ""} ${when(seen.at)}${seen.alphaVersion === undefined ? "" : ` Alpha ${seen.alphaVersion}`}`);
 
-const share = ({ capabilities, cased }: Tally) => `${String(cased)}/${String(capabilities)}`;
-
-/** `qa coverage` as the CLI prints it: a summary, then each gap, failing when the accounting names what is not there or a matrix case is in no capability. */
-export function qaCoverage(rootDir: string, matrixDir: string): CommandResult<Coverage> {
-  const found = coverage(rootDir, matrixDir);
-  const { totals } = found;
-  const pairs = (counts: Readonly<Record<string, Tally>>) => Object.entries(counts).filter(([, one]) => one.capabilities > 0).map(([name, one]) => `${name} ${share(one)}`).join(", ");
-  const cases = (items: readonly { readonly resource: string; readonly case: string }[]) => Object.entries(groupBy(items, (one) => one.resource)).map(([resource, made]) => `  ${resource}: ${made.map((one) => one.case).join(", ")}`);
-  const section = (title: string, count: number, lines: readonly string[]) => (count === 0 ? [] : [`${title} (${String(count)}):`, ...lines]);
-  const lines = [
-    `${String(totals.capabilities)} capabilities in ${String(Object.keys(found.byArea).length)} areas against ${String(found.cases)} matrix cases: ${String(totals.cased)} with a case, ${String(totals.journeyed)} with a journey, ${String(totals.neither)} with neither`,
-    `cased by kind: ${pairs(found.byKind)}`,
-    `cased by area: ${pairs(found.byArea)}`,
-    ...section("no case", totals.capabilities - totals.cased, Object.entries(found.uncased).map(([area, ids]) => `  ${area}: ${ids.join(", ")}`)),
-    ...section("CRUD operations no case covers", found.crudGaps.length, found.crudGaps.map((gap) => `  ${gap.resource}: ${gap.uncased.join(", ")}`)),
-    ...section("creates no delete follows", found.uncleaned.length, cases(found.uncleaned)),
-    ...section("creates of a resource with no delete", found.uncleanable.length, cases(found.uncleanable)),
-    ...section("mounted areas with no capability", found.unaccountedAreas.length, found.unaccountedAreas.map((area) => `  ${area}`)),
-    ...section("matrix cases no capability claims", found.unclaimed.length, found.unclaimed.map((id) => `  ${id}`)),
-    ...section("stale", found.stale.length, found.stale.map((problem) => `  ${problem}`)),
-  ];
-  return found.stale.length + found.unclaimed.length === 0 ? { ok: true, data: found, lines } : { ok: false, message: lines.join("\n"), data: found };
+/** `found` for a person: each section, its lines with how many of their cases passed (✓ every case on the device, ~ every case locally), and each case's latest local and device result. */
+export function coverageLines(found: Coverage): string[] {
+  const width = Math.max(0, ...found.lines.flatMap((line) => line.cases.map((one) => one.id.length)));
+  const mark = (cases: readonly CaseCoverage[]) => (cases.every((one) => one.device?.status === "pass") ? "✓" : cases.every((one) => one.local?.status === "pass") ? "~" : "•");
+  const passed = (cases: readonly CaseCoverage[], where: "local" | "device") => `${String(cases.filter((one) => one[where]?.status === "pass").length)}/${String(cases.length)}`;
+  const out: string[] = [];
+  let section = "";
+  for (const line of found.lines) {
+    if (line.section !== section) {
+      out.push(`${section === "" ? "" : "\n"}## ${line.section}`);
+      section = line.section;
+    }
+    out.push(line.cases.length === 0 ? `✗ ${line.line}  (no matrix case)` : `${mark(line.cases)} ${line.line}  (local ${passed(line.cases, "local")}, device ${passed(line.cases, "device")})`);
+    for (const one of line.cases) out.push(`    ${one.id.padEnd(width)}  ${said("local", one.local)} · ${said("device", one.device)}`);
+  }
+  const all = [...new Map(found.lines.flatMap((line) => line.cases.map((one) => [one.id, one] as const))).values()];
+  const lines = found.lines.filter((line) => line.cases.length > 0);
+  out.push(
+    "",
+    `${String(found.lines.length)} lines: ${String(lines.filter((line) => line.cases.every((one) => one.local?.status === "pass")).length)} pass every case locally, ${String(lines.filter((line) => line.cases.every((one) => one.device?.status === "pass")).length)} on the device; ${String(found.uncovered.length)} have no case`,
+    `${String(all.length)} cases: ${String(all.filter((one) => one.local === undefined).length)} never run locally, ${String(all.filter((one) => one.device === undefined).length)} never on the device; from ${String(found.reports.local)} local and ${String(found.reports.device)} device reports`,
+    ...(found.unlisted.length === 0 ? [] : [`cases serving no line: ${found.unlisted.join(", ")}`]),
+    ...found.problems.map((problem) => `problem: ${problem}`),
+  );
+  return out;
 }

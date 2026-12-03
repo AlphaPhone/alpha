@@ -214,7 +214,7 @@ describe("project CLI", () => {
     expect((parseJson(lint.out()) as { data: { problems: readonly string[] } }).data.problems).toEqual([]);
 
     const accounting = createRecorder();
-    expect(await runCli({ argv: ["qa", "coverage", "--json"], commands, rootDir: templateRoot, cwd: templateRoot, io: accounting.io })).toBe(0);
+    expect(await runCli({ argv: ["qa", "surface", "--json"], commands, rootDir: templateRoot, cwd: templateRoot, io: accounting.io })).toBe(0);
     expect((parseJson(accounting.out()) as { data: { stale: readonly string[]; unclaimed: readonly string[] } }).data).toMatchObject({ stale: [], unclaimed: [] });
   });
 

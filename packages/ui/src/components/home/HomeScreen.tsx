@@ -92,7 +92,7 @@ export function HomeScreen({
           {held ? null : <h1 className="sr-only">Home</h1>}
         </div>
         {editing ? <HomeEditBar onShowHidden={onShowHidden} onDone={onDone} notice={notice} className="pb-3" /> : null}
-        {cards.length > 0 ? <CardRow ref={startAtFirstCard} inert={cardsInert || undefined}>{cards}</CardRow> : null}
+        {cards.length > 0 ? <CardRow ref={startAtFirstCard} inert={cardsInert || undefined} data-screen-shown={cardsInert ? "" : undefined}>{cards}</CardRow> : null}
         <div aria-hidden className="h-[calc(var(--alpha-home-spacing)*6)] shrink-0" />
         {tiles ? (
           <div className="contents" onPointerDownCapture={onPressTile ? (event) => {

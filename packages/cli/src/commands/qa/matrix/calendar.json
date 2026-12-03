@@ -85,6 +85,22 @@
     }
   },
   {
+    "id": "calendar.create-draft-held",
+    "prompt": "Create a new event for 6pm on December 16 \"second test event\"",
+    "startView": "Calendar",
+    "after": "calendar.create-date",
+    "fixture": "calendar access granted; the new-event form of calendar.create-date is still open and unsaved in Calendar",
+    "outward": false,
+    "expect": {
+      "operations": ["calendar_create_local"],
+      "actions": ["PROPOSE_DEVICE_ACTION"],
+      "card": "none",
+      "replyMatches": "Save or discard",
+      "replyNotMatches": "can't|cannot|unable|Safari|created|added|scheduled|set up|booked|is open in Calendar",
+      "state": "Under the owner's message the reply promises the new event, and the answer after it says Calendar still holds another unfinished event to save or discard first; the open form still holds 'new test event' and no second form opened."
+    }
+  },
+  {
     "id": "calendar.date",
     "prompt": "Whats on my calendar for December 15?",
     "startView": "Home",

@@ -142,7 +142,8 @@ pnpm cli qa run [--area A | --only ID]   # the QA matrix over the real agent and
 pnpm cli qa device [--area A | --only ID] # the same cases on the real phone, typed into Ask Alpha; every card is declined
 pnpm cli qa tasks                        # walk the launcher that opens each app in its own task on the phone
 pnpm cli qa lint                         # check the matrix against the operations, actions and keys a run can see
-pnpm cli qa coverage                     # hold the matrix against surface.json, the accounting of what a walk must show
+pnpm cli qa coverage                     # each line of the owner's QA list, its cases and their latest local and device results
+pnpm cli qa surface                      # hold the matrix against surface.json, the accounting of what a walk must show
 ```
 
 The matrix is `packages/cli/src/commands/qa/matrix/*.json`, one file per area. A case names a prompt,
@@ -151,7 +152,7 @@ the card, the reply and the state. A chain that creates something ends in the ca
 so a run leaves the phone as it found it. `qa device` never approves a card, so on the phone a chain
 stops at its first reviewed step. `packages/cli/src/commands/qa/surface.json` lists every button,
 field, flow, state, question and CRUD operation of each area, with the cases and journeys that walk
-it. `qa coverage` prints what has no case, the CRUD operations no case covers and the creates no
+it. `qa surface` prints what has no case, the CRUD operations no case covers and the creates no
 delete follows, and fails on a name that points at nothing or a case that no capability claims.
 
 ### Native JVM unit tests (Robolectric Android 35)
