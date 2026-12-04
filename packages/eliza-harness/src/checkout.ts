@@ -222,7 +222,9 @@ async function build(at: Checkout) {
   const packages = missingPackages(at, before);
   if (before.commit !== at.commit) await buildBase(at);
   else if (packages.length === 0) return;
-  for (const { name } of packages) await run(at.root, "pnpm", "--filter", name, "build");
+  if (packages.length > 0) {
+    await run(at.root, "pnpm", "-r", ...packages.flatMap(({ name }) => ["--filter", name]), "run", "build");
+  }
   fs.writeFileSync(stamp(at), JSON.stringify({ commit: at.commit, clients: preparedPackages.map(({ name }) => name) }));
 }
 
@@ -243,7 +245,7 @@ async function buildBase(at: Checkout) {
     fs.mkdirSync(path.dirname(at.root), { recursive: true });
     const seed = lastBuilt(at);
     if (seed === undefined) {
-      await run(path.dirname(at.root), "git", "clone", "-q", ...(fs.existsSync(source) ? ["--local"] : ["--branch", lock.branch]), source, at.root);
+      await run(path.dirname(at.root), "git", "clone", "-q", ...(fs.existsSync(source) ? ["--local"] : ["--filter=blob:none", "--branch", lock.branch]), source, at.root);
     } else {
       await run(path.dirname(at.root), "git", "clone", "-q", "--local", "--no-checkout", seed, at.root);
       await run(at.root, "git", "remote", "set-url", "origin", source);
@@ -257,8 +259,11 @@ async function buildBase(at: Checkout) {
     }
   }
   await run(at.root, "git", "checkout", "-q", "--detach", at.commit);
-  await run(at.root, "pnpm", "install", "--frozen-lockfile", "--prefer-offline");
-  for (const name of ["core", "core-node", "cloud", "agent", "os-bridges", "os", "agent-host", "cloud-worker"]) await run(at.root, "pnpm", "--filter", `@elizaos/${name}`, "build");
+  await run(at.root, "pnpm", "install", "--frozen-lockfile", "--prefer-offline", "--ignore-scripts");
+  await run(at.root, "pnpm", "rebuild", "esbuild");
+  await run(at.root, "node", "vibestack/spec.ts", "gen");
+  const basePackages = ["core", "core-node", "cloud", "agent", "os-bridges", "os", "agent-host", "cloud-worker"];
+  await run(at.root, "pnpm", "-r", ...basePackages.flatMap((name) => ["--filter", `@elizaos/${name}...`]), "run", "build");
   fs.rmSync(at.bundle, { recursive: true, force: true });
   const started = Date.now();
   const { buildAgentBundle } = await import(pathToFileURL(path.join(at.root, "packages/agent-host/dist/src/bundle/build.js")).href) as {
