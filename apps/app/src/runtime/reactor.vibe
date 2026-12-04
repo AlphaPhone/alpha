@@ -123,6 +123,24 @@ export effect function receipted<Ev, R>(answered: Ev!!R, happened: (answer: Ev) 
   return said
 }
 
+/** Whether an answer affirms that the item it answers happened: its `ok` or its `confirmed` is true. */
+export function affirmed(answer: unknown): boolean {
+  const fields = fieldsOf(answer)
+  return fields?.ok === true || fields?.confirmed === true
+}
+
+/** `answers`, filing the receipt of the item they carry out with `filed` at the first answer `happened` says is that the item happened. */
+export function receiptedStream<Ev, R>(answers: Stream.Stream<Ev, never, R>, happened: (answer: Ev) => boolean, filed: () => unknown): Stream.Stream<Ev, never, R> {
+  let done = false
+  return Stream.map(answers, (said) => {
+    if (!done && happened(said)) {
+      done = true
+      filed()
+    }
+    return said
+  })
+}
+
 /** Every answer of `answers`, a stream that has already turned its failure into a last event; `lost` where it is cut short. */
 export function stream<Ev, R, By extends ReadonlyArray<unknown>>(key: string, answers: Stream.Stream<Ev, never, R>, lost: Ev, ...by: By): Job<Ev, Exclude<R, Attempts>, By> {
   return Job.Run({ key, answers: answers as Stream.Stream<Ev, never, Exclude<R, Attempts>>, lost: Option.some(lost), by, allowEmpty: false })
