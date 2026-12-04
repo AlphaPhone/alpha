@@ -33,6 +33,8 @@ export type ChatTimelineMessage = {
   media?: ReactNode;
   /** Marks the message as edited after sending. */
   edited: boolean;
+  /** Marks the message as pinned in the conversation. */
+  pinned?: boolean;
   /** Author of the quoted message this one replies to. */
   quoteSender?: string | undefined;
   /** Excerpt of the quoted message this one replies to. */
@@ -53,6 +55,10 @@ export type ChatTimelineMessage = {
   canReply: boolean;
   /** Offers copying this message's text. */
   canCopy?: boolean;
+  /** Offers forwarding this message to another chat. */
+  canForward?: boolean;
+  /** Offers pinning or unpinning this message. */
+  canPin?: boolean;
   /** Optional short plain-text preview shown at the top of the message action sheet. */
   excerpt?: string | undefined;
   /** Offers the quick reactions and lets reaction chips toggle. */
@@ -69,6 +75,10 @@ type ChatTimelineHandlers = {
   onReply: (id: number) => void;
   /** Copies the message text to the clipboard. */
   onCopy?: ((id: number) => void) | undefined;
+  /** Opens a forward picker for message `id`. */
+  onForward?: ((id: number) => void) | undefined;
+  /** Pins or unpins message `id` in the active conversation. */
+  onPin?: ((id: number, unpin: boolean) => void) | undefined;
   /** Adds (`add`) or removes the current user's reaction, named by its `value` when it has one and its emoji otherwise. */
   onReact: (id: number, emoji: string, add: boolean) => void;
   /** Starts editing the message. */
@@ -140,6 +150,7 @@ const ChatTimelineItem = memo(function ChatTimelineItem({
   body,
   media,
   edited,
+  pinned,
   quoteSender,
   quoteExcerpt,
   quoteId,
@@ -150,12 +161,16 @@ const ChatTimelineItem = memo(function ChatTimelineItem({
   canOpenSender,
   canReply,
   canCopy,
+  canForward,
+  canPin,
   excerpt,
   canReact,
   canEdit,
   canRemove,
   onReply,
   onCopy,
+  onForward,
+  onPin,
   onReact,
   onEdit,
   onDelete,
@@ -184,6 +199,7 @@ const ChatTimelineItem = memo(function ChatTimelineItem({
       body={body}
       media={media}
       edited={edited}
+      pinned={pinned ?? false}
       highlighted={highlighted ?? false}
       replyTo={quoteSender === undefined ? undefined : {
         sender: quoteSender,
@@ -197,6 +213,8 @@ const ChatTimelineItem = memo(function ChatTimelineItem({
       onActionsOpenChange={setMenuOpen}
       onReply={canReply ? () => { onReply(id); } : undefined}
       onCopy={canCopy && onCopy ? () => { onCopy(id); } : undefined}
+      onForward={canForward && onForward ? () => { onForward(id); } : undefined}
+      onPin={canPin && onPin ? () => { onPin(id, pinned === true); } : undefined}
       onReact={canReact ? react : undefined}
       onEdit={canEdit ? () => { onEdit(id); } : undefined}
       onDelete={canRemove ? () => { onDelete(id); } : undefined}
@@ -226,6 +244,8 @@ export const ChatTimeline = memo(function ChatTimeline({
   messages,
   onReply,
   onCopy,
+  onForward,
+  onPin,
   onReact,
   onEdit,
   onDelete,
@@ -256,6 +276,8 @@ export const ChatTimeline = memo(function ChatTimeline({
               replyLabel={replyLabel}
               onReply={onReply}
               onCopy={onCopy}
+              onForward={onForward}
+              onPin={onPin}
               onReact={onReact}
               onEdit={onEdit}
               onDelete={onDelete}

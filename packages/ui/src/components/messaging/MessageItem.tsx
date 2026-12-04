@@ -1,5 +1,5 @@
 import { type ComponentProps, Fragment, type KeyboardEvent, type MouseEvent, type ReactNode, useState } from "react";
-import { AlertCircle, Check, CheckCheck, Copy, CornerUpLeft, Ellipsis, MessageSquare, Pencil, Trash2 } from "lucide-react";
+import { AlertCircle, Check, CheckCheck, Copy, CornerUpLeft, Ellipsis, Forward, MessageSquare, Pencil, Pin, PinOff, Trash2 } from "lucide-react";
 import { cn, focusRing } from "../../lib/cn.ts";
 import { Avatar } from "../Avatar.tsx";
 import { Button } from "../Button.tsx";
@@ -82,6 +82,8 @@ export type MessageItemProps = Omit<ComponentProps<"article">, "children" | "onC
   replyTo?: MessageReplyQuote;
   /** Marks the message as edited after sending. */
   edited?: boolean;
+  /** Marks the message as pinned in the conversation. */
+  pinned?: boolean;
   /** Delivery status for outgoing messages. */
   status?: MessageDeliveryStatus;
   /** Optional short failure explanation when `status` is `"failed"`. */
@@ -98,6 +100,10 @@ export type MessageItemProps = Omit<ComponentProps<"article">, "children" | "onC
   replyLabel?: string;
   /** Copies this message's text to the clipboard. */
   onCopy?: () => void;
+  /** Opens a forward picker for this message. */
+  onForward?: () => void;
+  /** Pins or unpins this message in the conversation. */
+  onPin?: () => void;
   /** Opens edit mode for this message. */
   onEdit?: () => void;
   /** Requests deletion of this message. */
@@ -363,12 +369,15 @@ function MessageActionSheet({
   onOpenChange,
   triggerClassName,
   replyLabel,
+  pinned,
   onReply,
   onCopy,
+  onForward,
+  onPin,
   onReact,
   onEdit,
   onDelete,
-}: Pick<MessageItemProps, "onReply" | "onCopy" | "onReact" | "onEdit" | "onDelete"> & {
+}: Pick<MessageItemProps, "pinned" | "onReply" | "onCopy" | "onForward" | "onPin" | "onReact" | "onEdit" | "onDelete"> & {
   sender: string;
   excerpt: string | undefined;
   open: boolean;
@@ -443,6 +452,18 @@ function MessageActionSheet({
                   <span>Copy</span>
                 </button>
               ) : null}
+              {onForward ? (
+                <button type="button" role="menuitem" onClick={chooseAction(onForward)} className={actionSheetRowClass}>
+                  <Forward aria-hidden className="size-4.5 shrink-0 text-muted-foreground" />
+                  <span>Forward</span>
+                </button>
+              ) : null}
+              {onPin ? (
+                <button type="button" role="menuitem" onClick={chooseAction(onPin)} className={actionSheetRowClass}>
+                  {pinned ? <PinOff aria-hidden className="size-4.5 shrink-0 text-muted-foreground" /> : <Pin aria-hidden className="size-4.5 shrink-0 text-muted-foreground" />}
+                  <span>{pinned ? "Unpin" : "Pin"}</span>
+                </button>
+              ) : null}
               {onEdit ? (
                 <button type="button" role="menuitem" onClick={chooseAction(onEdit)} className={actionSheetRowClass}>
                   <Pencil aria-hidden className="size-4.5 shrink-0 text-muted-foreground" />
@@ -477,12 +498,15 @@ function MessageActions({
   onOpenChange,
   triggerClassName,
   replyLabel,
+  pinned,
   onReply,
   onCopy,
+  onForward,
+  onPin,
   onReact,
   onEdit,
   onDelete,
-}: Pick<MessageItemProps, "onReply" | "onCopy" | "onReact" | "onEdit" | "onDelete"> & {
+}: Pick<MessageItemProps, "pinned" | "onReply" | "onCopy" | "onForward" | "onPin" | "onReact" | "onEdit" | "onDelete"> & {
   presentation: "menu" | "sheet";
   sender: string;
   excerpt: string | undefined;
@@ -492,7 +516,7 @@ function MessageActions({
   triggerClassName: string;
   replyLabel: string;
 }) {
-  if (!onReact && !onReply && !onCopy && !onEdit && !onDelete) return null;
+  if (!onReact && !onReply && !onCopy && !onForward && !onPin && !onEdit && !onDelete) return null;
   if (presentation === "sheet") {
     return (
       <MessageActionSheet
@@ -502,8 +526,11 @@ function MessageActions({
         onOpenChange={onOpenChange}
         triggerClassName={triggerClassName}
         replyLabel={replyLabel}
+        pinned={pinned}
         onReply={onReply}
         onCopy={onCopy}
+        onForward={onForward}
+        onPin={onPin}
         onReact={onReact}
         onEdit={onEdit}
         onDelete={onDelete}
@@ -550,6 +577,18 @@ function MessageActions({
           <MenuItem onSelect={onCopy}>
             <Copy aria-hidden />
             <span>Copy</span>
+          </MenuItem>
+        ) : null}
+        {onForward ? (
+          <MenuItem onSelect={onForward}>
+            <Forward aria-hidden />
+            <span>Forward</span>
+          </MenuItem>
+        ) : null}
+        {onPin ? (
+          <MenuItem onSelect={onPin}>
+            {pinned ? <PinOff aria-hidden /> : <Pin aria-hidden />}
+            <span>{pinned ? "Unpin" : "Pin"}</span>
           </MenuItem>
         ) : null}
         {onEdit ? (
@@ -652,6 +691,7 @@ export function MessageItem({
   media,
   replyTo,
   edited = false,
+  pinned = false,
   status,
   errorText,
   onRetry,
@@ -660,6 +700,8 @@ export function MessageItem({
   onReply,
   replyLabel = "Reply",
   onCopy,
+  onForward,
+  onPin,
   onEdit,
   onDelete,
   onReact,
@@ -680,7 +722,7 @@ export function MessageItem({
     if (!controlled) setUncontrolledOpen(next);
     onActionsOpenChange?.(next);
   };
-  const hasActions = Boolean(onReact || onReply || onCopy || onEdit || onDelete);
+  const hasActions = Boolean(onReact || onReply || onCopy || onForward || onPin || onEdit || onDelete);
   const failed = status === "failed";
   const hasBody = typeof body === "string" ? body !== "" : body.length > 0;
   const inverted = layout === "bubble" && own;
@@ -690,6 +732,7 @@ export function MessageItem({
 
   const meta = (
     <span className={cn("inline-flex items-center gap-1 whitespace-nowrap tabular-nums select-none", inverted ? "text-2xs text-primary-foreground/80" : "text-2xs text-muted-foreground")}>
+      {pinned ? <Pin role="img" aria-label="Pinned" className={cn("size-3 shrink-0", inverted ? "text-primary-foreground/85" : "text-primary")} /> : null}
       {edited ? <span>edited</span> : null}
       <span>{time}</span>
       <DeliveryMark status={status} inverted={inverted} />
@@ -764,8 +807,11 @@ export function MessageItem({
           onOpenChange={setMenuOpen}
           triggerClassName="absolute top-1 right-2 opacity-0 group-hover/msg:opacity-100"
           replyLabel={replyLabel}
+          pinned={pinned}
           onReply={onReply}
           onCopy={onCopy}
+          onForward={onForward}
+          onPin={onPin}
           onReact={onReact}
           onEdit={onEdit}
           onDelete={onDelete}
@@ -857,8 +903,11 @@ export function MessageItem({
               own ? "-left-2" : "-right-2",
             )}
             replyLabel={replyLabel}
+            pinned={pinned}
             onReply={onReply}
             onCopy={onCopy}
+            onForward={onForward}
+            onPin={onPin}
             onReact={onReact}
             onEdit={onEdit}
             onDelete={onDelete}

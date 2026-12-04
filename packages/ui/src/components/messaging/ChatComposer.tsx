@@ -1,5 +1,5 @@
 import { type ComponentProps, type Ref, useId, useRef } from "react";
-import { ArrowUp, CornerUpLeft, MessageSquare, Mic, Pencil, X } from "lucide-react";
+import { ArrowUp, CornerUpLeft, MessageSquare, Mic, Pencil, Plus, X } from "lucide-react";
 import { cn, focusRing } from "../../lib/cn.ts";
 import { pageMark } from "../../lib/pageMark.ts";
 import { Avatar } from "../Avatar.tsx";
@@ -85,6 +85,10 @@ export type ChatComposerProps = Omit<ComponentProps<"div">, "children" | "onChan
   sendLabel?: string;
   /** Sends the current message; offered only when sending is allowed. */
   onSend?: () => void;
+  /** Opens an attachment picker inside the single composer bar; shown only when provided. */
+  onAttach?: () => void;
+  /** Accessible label for the attachment button; defaults to `"Attach"`. */
+  attachLabel?: string;
   /** Starts voice dictation when the field is empty. */
   onTalk?: () => void;
   /** Called when the text field takes focus. */
@@ -124,6 +128,8 @@ export function ChatComposer({
   sending = false,
   sendLabel = "Send",
   onSend,
+  onAttach,
+  attachLabel = "Attach",
   onTalk,
   onFocusField,
   fieldRef,
@@ -236,6 +242,18 @@ export function ChatComposer({
               )}
             </button>
           )
+        ) : null}
+        {onAttach ? (
+          <Button
+            variant="ghost"
+            size="icon"
+            aria-label={attachLabel}
+            disabled={disabled || sending}
+            className="size-10 shrink-0 rounded-full text-muted-foreground hover:text-foreground"
+            onClick={onAttach}
+          >
+            <Plus aria-hidden />
+          </Button>
         ) : null}
         <Textarea
           ref={fieldRef}

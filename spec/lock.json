@@ -323,48 +323,48 @@
         "cb7c14b8762e"
       ],
       "Story: Run Alpha's agent on the phone / The page reaches exactly the routes its platform services call, and nothing else": [
-        "4a9e03fe76a6",
-        "4fb92368f119"
+        "da5afc13ad8e",
+        "ff79023f3517"
       ],
       "Story: Run Alpha's agent on the phone / The local browser can request a private transcription of a reviewed note": [
         "db92a6bc67d0",
         "ff98bb9d4aff",
-        "596fc986051a"
+        "1b31908af204"
       ],
       "Story: Run Alpha's agent on the phone / Only Android's native speech transport can call the resident recognizer": [
         "dbec7b4f08a1",
         "ab70a2c6afa7",
-        "596fc986051a"
+        "1b31908af204"
       ],
       "Story: Run Alpha's agent on the phone / Android's digest inbox verifies the launch before admitting results": [
         "9d632bdbf825",
         "c468c6340334",
-        "596fc986051a"
+        "1b31908af204"
       ],
       "Story: Run Alpha's agent on the phone / A browser can confirm only its own recording cleanup": [
         "3585f69a5637",
         "8e2d0eb2311d",
-        "596fc986051a"
+        "1b31908af204"
       ],
       "Story: Run Alpha's agent on the phone / Only the phone's native channel can verify that a reviewed recording was erased": [
         "429cf7e30424",
         "a4c446b61f97",
-        "d92830b11c6b"
+        "8ff5d2522814"
       ],
       "Story: Run Alpha's agent on the phone / Only Android's native control executor can post UI observations, poll queued operations, submit receipts, or fire native interrupts": [
         "a0e6594c1123",
         "bcd1b83a0537",
-        "32b917c3cd37"
+        "1b87ae3ef985"
       ],
       "Story: Run Alpha's agent on the phone / Only the phone's own review of a recap's Phone Messages can prepare or record it": [
         "a5e5b6d3d0f8",
         "0304fb76fcd3",
-        "4afaaf93581c"
+        "49b038f1b45a"
       ],
       "Story: Run Alpha's agent on the phone / The page names the query values each gated route can receive": [
-        "0653eb1d903b",
-        "31ce68bba116",
-        "596fc986051a"
+        "d3cf61f5beca",
+        "9a14113aaf17",
+        "1b31908af204"
       ],
       "Story: Run Alpha's agent on the phone / The agent keeps its memory across restarts, without embeddings": [
         "7e7151f98cf5",
@@ -393,7 +393,7 @@
         "4138702c0e00"
       ],
       "Story: Run Alpha's agent on the phone / In local mode a text turn is answered on the phone or not at all": [
-        "7ad98d90f26a",
+        "bc37e7733908",
         "1ea531bfa754"
       ],
       "## Story: Build the pack only from the pinned eliza": [
