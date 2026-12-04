@@ -666,3 +666,32 @@ pure def lawAFixtureNeverActsForReal(fixture: bool): bool = fixture implies acti
 
 pure def lawSimulationNeedsTestMocks(testMocks: bool): bool = (actingOf(fixturesAllowed(testMocks)) == Simulated) implies testMocks
 ```
+
+## Story: See my saved change on the page I have open
+
+> As a developer of Alpha, I want a change I save to Alpha's code to reach
+> the page the development server shows without reloading it, still on the
+> screen I was on, with what I typed and where I was there, and with
+> machines built from the code I saved.
+
+### Only the newest save's Alpha is drawn, once it is ready, and the one it replaces is let go after it
+
+After each save the development server sends the page the new code, and the
+page boots Alpha again beside the Alpha it shows, opening each screen that
+Alpha had opened. The new Alpha is drawn in place of the one shown only
+once its shell holds a state, its page has decided whether it mounts its
+editors and those screens are open, and only if no later save has booted
+another meanwhile; an Alpha a later save overtakes is let go without being
+drawn. The Alpha it replaces is let go once the new one is drawn. The page
+is never reloaded for a save, so a screen drawn by both keeps what it
+holds, and every machine is the new code's, its kept state read back as a
+restart reads it.
+
+```quint
+pure def drawnWhenReady(shown: int, newest: int, ready: int): int = if (ready == newest) ready else shown
+
+pure def lawAnOvertakenAlphaIsNeverDrawn(shown: int, newest: int, ready: int): bool =
+  ready != newest implies drawnWhenReady(shown, newest, ready) == shown
+
+pure def lawTheNewestSaveIsDrawnOnceReady(shown: int, newest: int): bool = drawnWhenReady(shown, newest, newest) == newest
+```

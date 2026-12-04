@@ -118,14 +118,14 @@ async function bootAccount(overrides: Partial<AccountScene> = {}, options: { rea
     requiresSignIn: false,
     dispose: root.dispose,
   };
-  const OverlayScreen = accountPanelOverlay.open(alpha, "overlay");
+  const overlay = accountPanelOverlay.open(alpha, "overlay");
   const container = document.body.appendChild(document.createElement("div"));
   const reactRoot = createRoot(container);
   await drawn(async () => {
     reactRoot.render(
       <>
         <div data-testid="settings-status"><AccountStatus alpha={alpha} /></div>
-        <OverlayScreen />
+        {overlay}
       </>,
     );
     await root.runtime.runPromise(Effect.void);

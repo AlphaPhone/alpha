@@ -3,7 +3,7 @@ import { AuthMark, Button, cn, Dialog, DialogContent, DialogTitle, Input, Sheet,
 import { ChevronDown, RotateCw, Ticket } from "lucide-react";
 import { normalizeSubscriptionCode, type SnapshotSubscription } from "@elizaos/cloud";
 import { Effect, Exit, Layer } from "effect";
-import { type ComponentType, type ReactNode, useCallback, useRef, useState, useSyncExternalStore } from "react";
+import { type ReactNode, useCallback, useRef, useState, useSyncExternalStore } from "react";
 import type * as Billing from "../../gen/app__account__billing.effect.vibe";
 import { useMachine as useCodes } from "../../gen/app__account__codes.react.ts";
 import { useMachine as useBilling } from "../../gen/app__account__billing.react.ts";
@@ -449,17 +449,18 @@ function AccountSheet({ runtime, alpha, commerce, panel }: Shown<Resident> & { c
   return <AccountSheetBody runtime={runtime} alpha={alpha} commerce={commerce} panel={panel} open={open} onClose={() => { if (can(close)) void send(close); }} />;
 }
 
-const sheetAccount = area(sheetMachines, ({ alpha, runtime }) => <AccountSheet alpha={alpha} runtime={runtime} commerce={runtime} />);
+/** Account over Settings, whose checkout is the sheet's own. */
+function SheetAccount({ alpha, runtime }: Shown<Layer.Success<typeof sheetMachines> | Resident>) {
+  return <AccountSheet alpha={alpha} runtime={runtime} commerce={runtime} />;
+}
+
+const sheetAccount = area(sheetMachines, SheetAccount);
 
 const profileAccount = area(Layer.unwrap(Effect.map(profileShelf, (shelf) => profileLive(shelf))), AccountSheet);
 
 /** Account over Inbox, whose signed-out owner signs in on the full panel, its runtime made with the sheet's. */
-function profileAccountOpen(alpha: Alpha): ComponentType {
-  const runtime = profileAccount.runtime(alpha);
-  const panel = accountAreaFor(alpha).runtime(alpha);
-  return function AccountOverInbox() {
-    return <AccountSheet runtime={runtime} alpha={alpha} panel={panel} />;
-  };
+function profileAccountOpen(alpha: Alpha) {
+  return <AccountSheet runtime={profileAccount.runtime(alpha)} alpha={alpha} panel={accountArea.runtime(alpha)} />;
 }
 
 function hasSheetCommerce(alpha: Alpha) {
@@ -479,46 +480,31 @@ function ShelvedPanel({ runtime, shelf }: { runtime: AccountRuntime; shelf: Prof
   return <AccountPanel runtime={runtime} profile={profile} />;
 }
 
-const accountAreaMap = new WeakMap<Alpha, ReturnType<typeof area<Layer.Success<typeof accountMachines>, never>>>();
-
-function accountAreaFor(alpha: Alpha) {
-  let held = accountAreaMap.get(alpha);
-  if (!held) {
-    const profile = profileStoreFor(alpha);
-    held = area(accountMachines, ({ runtime }) => {
-      const { state: open, can, send } = useMachine(runtime, accountAt);
-      if (open === undefined) return null;
-      const close = { type: "closeLayer", id: accountLayer } as const;
-      return (
-        <AccountSheetFrame open={open} onClose={() => { if (can(close)) void send(close); }}>
-          <ShelvedPanel runtime={runtime} shelf={profile} />
-        </AccountSheetFrame>
-      );
-    });
-    accountAreaMap.set(alpha, held);
-  }
-  return held;
+/** The full Account panel in its sheet, over the profile Alpha's store holds. */
+function AccountOverlay({ alpha, runtime }: Shown<Layer.Success<typeof accountMachines> | Resident>) {
+  const { state: open, can, send } = useMachine(runtime, accountAt);
+  if (open === undefined) return null;
+  const close = { type: "closeLayer", id: accountLayer } as const;
+  return (
+    <AccountSheetFrame open={open} onClose={() => { if (can(close)) void send(close); }}>
+      <ShelvedPanel runtime={runtime} shelf={profileStoreFor(alpha)} />
+    </AccountSheetFrame>
+  );
 }
+
+const accountArea = area(accountMachines, AccountOverlay);
 
 /** Exposes the account area's managed runtime for tests and Settings embedding. */
 export function accountRuntime(alpha: Alpha) {
-  return hasSheetCommerce(alpha) ? sheetAccount.runtime(alpha) : accountAreaFor(alpha).runtime(alpha);
+  return hasSheetCommerce(alpha) ? sheetAccount.runtime(alpha) : accountArea.runtime(alpha);
 }
 
 /** Overlay Account area rendering the full Account panel inside a sheet. */
-export const accountPanelOverlay: Area = {
-  open(alpha, place) {
-    return accountAreaFor(alpha).open(alpha, place);
-  },
-};
+export const accountPanelOverlay: Area = accountArea;
 
 /** Settings-embedded Account area rendered at the `settings/account` slot. */
 export const accountSettingsArea: Area = {
   open(alpha) {
-    const profile = profileStoreFor(alpha);
-    const runtime = accountRuntime(alpha);
-    return function AccountEmbedded() {
-      return <ShelvedPanel runtime={runtime} shelf={profile} />;
-    };
+    return <ShelvedPanel runtime={accountRuntime(alpha)} shelf={profileStoreFor(alpha)} />;
   },
 };
