@@ -30,7 +30,7 @@ runs:
   using: composite
   steps:
     - name: Install Alpha NEXT CLI verification tools
-      if: runner.os == 'Linux' && inputs.verification == 'true' && (inputs.job == 'verify' || inputs.job == 'promotion')
+      if: runner.os == 'Linux' && inputs.verification == 'true' && (inputs.job == 'verify' || inputs.job == 'verify-check' || inputs.job == 'verify-test' || inputs.job == 'promotion')
       shell: bash
       run: |
         sudo apt-get update -qq
@@ -92,7 +92,7 @@ runs:
         fi
         "$dafny_dir/dafny" --version
         echo "$dafny_dir" >> "$GITHUB_PATH"
-    - if: inputs.verification == 'true' && inputs.job == 'verify' && steps.restore-dafny.outputs.cache-hit != 'true'
+    - if: inputs.verification == 'true' && (inputs.job == 'verify' || inputs.job == 'verify-check') && steps.restore-dafny.outputs.cache-hit != 'true'
       continue-on-error: true
       uses: actions/cache/save@v6
       with:
@@ -133,7 +133,7 @@ runs:
       env:
         JOB: ${{ inputs.job }}
       run: |
-        [[ $JOB != simulate-* ]] || JOB=verify
+        [[ $JOB != simulate-* && $JOB != verify-check && $JOB != verify-test && $JOB != verify-browser && $JOB != verify-lint ]] || JOB=verify
         lock='${{ hashFiles('.nvmrc', 'pnpm-lock.yaml') }}'
         named="spec-${{ runner.os }}-${{ runner.arch }}-${JOB}-"
         prefix="${named}${lock}-"
@@ -180,7 +180,10 @@ runs:
       run: |
         prefix="turbo-$RUNNER_OS-$RUNNER_ARCH-$JOB-"
         scope=${FIXTURE_PR:+"${prefix}pr-${FIXTURE_PR}-"}
+        fallback=
+        if [[ $JOB == verify-* ]]; then fallback="turbo-$RUNNER_OS-$RUNNER_ARCH-verify-"; fi
         echo "fixture-prefix=$scope" >> "$GITHUB_OUTPUT"
+        echo "verify-fallback=$fallback" >> "$GITHUB_OUTPUT"
         echo "key=${scope:-$prefix}$GITHUB_SHA-$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
     - id: restore-turbo-cache
       if: steps.turbo-cache.outputs.key != ''
@@ -191,6 +194,7 @@ runs:
         restore-keys: |
           ${{ steps.turbo-cache.outputs.fixture-prefix }}
           turbo-${{ runner.os }}-${{ runner.arch }}-${{ inputs.job }}-
+          ${{ steps.turbo-cache.outputs.verify-fallback }}
     - id: fixture-turbo-inventory
       if: steps.turbo-cache.outputs.fixture-prefix != '' && startsWith(steps.restore-turbo-cache.outputs.cache-matched-key, steps.turbo-cache.outputs.fixture-prefix)
       shell: bash
@@ -204,7 +208,7 @@ runs:
         fi
     - id: gen-seed
       if: >-
-        inputs.job == 'verify' && inputs.cache-verification == 'true' &&
+        (inputs.job == 'verify' || inputs.job == 'verify-check') && inputs.cache-verification == 'true' &&
         env.TURBO_CACHE == 'local:rw' && steps.turbo-cache.outputs.key != ''
       shell: bash
       run: printf 'prefix=turbo-gen-v2-%s-%s-verify-\n' "$RUNNER_OS" "$RUNNER_ARCH" >> "$GITHUB_OUTPUT"
@@ -334,7 +338,7 @@ runs:
         key: ${{ steps.publish-gen-seed.outputs.key }}
     - id: lookup-pnpm-store
       if: >-
-        inputs.job == 'verify' && inputs.verification == 'true' && inputs.cache-verification == 'true' &&
+        (inputs.job == 'verify' || inputs.job == 'verify-check') && inputs.verification == 'true' && inputs.cache-verification == 'true' &&
         github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) &&
         steps.pnpm-store.outputs.key != '' && steps.restore-pnpm-store.outputs.cache-hit != 'true'
       continue-on-error: true
@@ -384,15 +388,15 @@ runs:
         fi
         "$evaluator_dir/quint_evaluator" --help
       shell: bash
-    - if: inputs.job == 'verify' && steps.quint-cache.outputs.cache-primary-key != '' && steps.quint-cache.outputs.cache-hit != 'true'
+    - if: (inputs.job == 'verify' || inputs.job == 'verify-check') && steps.quint-cache.outputs.cache-primary-key != '' && steps.quint-cache.outputs.cache-hit != 'true'
       uses: actions/cache/save@v6
       with:
         path: ~/.quint/rust-evaluator-${{ steps.quint-evaluator.outputs.version }}
         key: ${{ steps.quint-cache.outputs.cache-primary-key }}
     - name: Install Chromium
-      if: inputs.verification == 'true' && inputs.job != 'selftest-b' && inputs.job != 'selftest-c' && inputs.job != 'selftest-rest' && !startsWith(inputs.job, 'simulate-')
+      if: inputs.verification == 'true' && inputs.job != 'verify-lint' && inputs.job != 'selftest-b' && inputs.job != 'selftest-c' && inputs.job != 'selftest-rest' && !startsWith(inputs.job, 'simulate-')
       run: |
-        node --input-type=module - "${{ inputs.job == 'selftest-a' }}" "${{ inputs.job == 'verify' }}" "${{ inputs.cache-verification == 'true' }}" <<'JS'
+        node --input-type=module - "${{ inputs.job == 'selftest-a' }}" "${{ inputs.job == 'verify' || inputs.job == 'verify-check' || inputs.job == 'verify-test' || inputs.job == 'verify-browser' || inputs.job == 'verify-examples' }}" "${{ inputs.cache-verification == 'true' }}" <<'JS'
         import { installChromium, prepareChromiumShell } from "./vibestack/chromium.ts";
         import { hostedCachedFixture } from "./vibestack/selftests/install.ts";
         const [fullOnly, verify, cacheVerification] = process.argv.slice(2);

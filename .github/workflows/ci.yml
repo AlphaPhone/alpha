@@ -5,12 +5,13 @@ name: ci
 on:
   pull_request:
     branches: [main, develop]
+    types: [opened, synchronize, reopened, ready_for_review]
   push:
     branches: [main, develop]
 
 concurrency:
   group: ci-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.run_attempt == '1' && github.ref || github.run_id }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref != format('refs/heads/{0}', github.event.repository.default_branch)) }}
 
 env:
   TURBO_TELEMETRY_DISABLED: "1"
@@ -20,6 +21,7 @@ permissions:
 
 jobs:
   verify:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     name: ${{ matrix.name }}
     permissions:
       actions: read
@@ -29,8 +31,21 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - name: verify
-            tasks: //#no-bun build typecheck test test:browser check //#lint:js //#lint:css //#analyze //#selftest:docs //#selftest:examples:assistant //#selftest:examples:dashboard //#selftest:examples:fullstack //#selftest:examples:order
+          - name: verify-check
+            tasks: check
+            eliza: true
+          - name: verify-test
+            tasks: build typecheck test
+            eliza: true
+          - name: verify-browser
+            tasks: test:browser
+            eliza: true
+          - name: verify-lint
+            tasks: //#no-bun //#lint:js //#lint:css //#analyze
+            eliza: true
+          - name: verify-examples
+            tasks: //#selftest:docs //#selftest:examples:assistant //#selftest:examples:dashboard //#selftest:examples:fullstack //#selftest:examples:order
+            eliza: false
     environment: &cache-environment ${{ github.event_name == 'push' && 'turbo-cache-publish' || 'turbo-cache-read' }}
     env: &cache-env
       TURBO_TOKEN: ${{ secrets.TURBO_TOKEN }}
@@ -41,8 +56,32 @@ jobs:
         uses: ./.github/actions/setup
         with:
           job: ${{ matrix.name }}
-      - if: matrix.name == 'verify'
+      - id: eliza-cache-key
+        if: matrix.eliza == true
+        shell: bash
+        run: |
+          commit=$(node -p 'JSON.parse(require("node:fs").readFileSync("eliza.lock.json", "utf8")).commit')
+          [[ $commit =~ ^[0-9a-f]{40}$ ]] || exit 0
+          short=${commit:0:12}
+          node_ver=$(tr -d '[:space:]' < .nvmrc)
+          cache_base=$(node -p '(process.env.XDG_CACHE_HOME ?? "").trim() || require("node:path").join(require("node:os").homedir(), ".cache")')
+          printf 'dir=%s/alpha/eliza-vibestack/%s\nkey=eliza-checkout-v1-%s-%s-%s-%s\n' \
+            "$cache_base" "$short" "$RUNNER_OS" "$RUNNER_ARCH" "$node_ver" "$commit" >> "$GITHUB_OUTPUT"
+      - id: restore-eliza-checkout
+        if: steps.eliza-cache-key.outputs.key != ''
+        continue-on-error: true
+        uses: actions/cache/restore@v6
+        with:
+          path: ${{ steps.eliza-cache-key.outputs.dir }}
+          key: ${{ steps.eliza-cache-key.outputs.key }}
+      - if: matrix.eliza == true
         run: pnpm eliza
+      - if: matrix.name == 'verify-check' && steps.eliza-cache-key.outputs.key != '' && steps.restore-eliza-checkout.outputs.cache-hit != 'true'
+        continue-on-error: true
+        uses: actions/cache/save@v6
+        with:
+          path: ${{ steps.eliza-cache-key.outputs.dir }}
+          key: ${{ steps.eliza-cache-key.outputs.key }}
       - id: tool-selftest-cache
         if: startsWith(matrix.name, 'selftest-') && (env.TURBO_CACHE == 'local:rw' || github.event_name == 'push')
         continue-on-error: true
@@ -89,11 +128,11 @@ jobs:
           rm -f ".turbo/cache/$HASH-manifest.json"
           mv "$archive" "$meta" .turbo/cache/
       - name: Materialize UI stories before tests
-        if: github.repository == 'lalalune/vibestack' && matrix.name == 'verify'
+        if: github.repository == 'lalalune/vibestack' && (matrix.name == 'verify' || matrix.name == 'verify-check')
         continue-on-error: true
         run: node vibestack/spec.ts tasks '@repo/ui#gen'
       - id: simulation-shards
-        if: matrix.name == 'verify' && github.repository != 'lalalune/vibestack'
+        if: (matrix.name == 'verify' || matrix.name == 'verify-check') && github.repository != 'lalalune/vibestack'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -107,7 +146,7 @@ jobs:
             sleep 60
           done
       - id: simulations
-        if: matrix.name == 'verify' && github.repository != 'lalalune/vibestack'
+        if: (matrix.name == 'verify' || matrix.name == 'verify-check') && github.repository != 'lalalune/vibestack'
         continue-on-error: true
         uses: actions/download-artifact@v8
         with:
@@ -150,8 +189,8 @@ jobs:
         run: |
           read -ra tasks <<< "$TASKS"
           options=()
-          if [[ $JOB == verify ]]; then
-            options+=(--log-order=stream --concurrency=4)
+          if [[ $JOB == verify || $JOB == verify-* ]]; then
+            options+=(--log-order=stream --concurrency=2)
             config=.cache/verify-turbo.json
             if [[ $GITHUB_REPOSITORY == lalalune/vibestack && -z ${TURBO_ROOT_TURBO_JSON+x} && ! -e turbo.jsonc && ! -L turbo.jsonc &&
               -d spec/app && -f apps/app/package.json && ! -e apps/app/spec && ! -e apps/app/turbo.json && ! -e apps/app/turbo.jsonc ]] &&
@@ -238,7 +277,7 @@ jobs:
           echo 'Skipping the spec cache upload after a full fixture replay.'
       - id: superseded-spec-cache
         if: >-
-          cancelled() && matrix.name == 'verify' &&
+          cancelled() && (matrix.name == 'verify' || matrix.name == 'verify-check') &&
           (steps.simulation-shards.conclusion == 'cancelled' ||
             steps.verify-tasks.conclusion == 'cancelled') &&
           steps.setup.outputs.spec-cache-key != '' &&
@@ -271,6 +310,7 @@ jobs:
           echo "Skipping verification cache uploads for closed PR #$number."
       - if: >-
           always() && steps.setup.outputs.spec-cache-key != '' &&
+          matrix.name != 'verify-test' && matrix.name != 'verify-browser' && matrix.name != 'verify-lint' &&
           steps.superseded-spec-cache.outputs.skip != 'true' && steps.task-timings.outputs.skip-spec-cache != 'true' &&
           steps.closed-pr-cache.outputs.skip != 'true'
         uses: actions/cache/save@v6
@@ -346,7 +386,7 @@ jobs:
           include-hidden-files: true
 
   vibestack-precompute-simulations:
-    if: github.repository != 'lalalune/vibestack'
+    if: github.repository != 'lalalune/vibestack' && (github.event_name != 'pull_request' || !github.event.pull_request.draft)
     name: simulate-${{ matrix.shard }}
     permissions:
       actions: read
@@ -547,6 +587,7 @@ jobs:
           retention-days: 1
 
   changes:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     runs-on: ubuntu-latest
     outputs:
       selftests: ${{ steps.selftests.outputs.run }}
@@ -575,7 +616,7 @@ jobs:
   vibestack-fixture-selftests:
     name: ${{ matrix.name }}
     needs: changes
-    if: ${{ !cancelled() && needs.changes.outputs.selftests != 'false' }}
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || !github.event.pull_request.draft) && needs.changes.outputs.selftests != 'false' }}
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -593,8 +634,25 @@ jobs:
     env: *cache-env
     steps: *verification-steps
 
-  queue-launcher-release:
+  verify-gate:
+    name: verify
     needs: [verify, vibestack-precompute-simulations, vibestack-fixture-selftests]
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require every verification shard to succeed
+        env:
+          VERIFY_RESULT: ${{ needs.verify.result }}
+          SIMULATE_RESULT: ${{ needs.vibestack-precompute-simulations.result }}
+          SELFTEST_RESULT: ${{ needs.vibestack-fixture-selftests.result }}
+        run: |
+          echo "verify=$VERIFY_RESULT simulate=$SIMULATE_RESULT selftests=$SELFTEST_RESULT"
+          [[ $VERIFY_RESULT == success ]] || exit 1
+          [[ $SIMULATE_RESULT == success || $SIMULATE_RESULT == skipped ]] || exit 1
+          [[ $SELFTEST_RESULT == success || $SELFTEST_RESULT == skipped ]] || exit 1
+
+  queue-launcher-release:
+    needs: [verify-gate, verify, vibestack-precompute-simulations, vibestack-fixture-selftests]
     if: success() && github.event_name == 'push' && github.repository_id == '1396333361' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     permissions:

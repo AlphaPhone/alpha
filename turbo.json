@@ -92,10 +92,7 @@
     },
     "check": {
       "dependsOn": [
-        "build",
-        "typecheck",
-        "test",
-        "test:browser"
+        "build"
       ],
       "cache": false
     },
@@ -562,20 +559,16 @@
         "//#test",
         "@repo/app#build",
         "@repo/app#typecheck",
-        "@repo/app#test",
-        "@repo/app#test:browser",
         "@repo/eliza-harness#build",
         "@repo/eliza-harness#typecheck",
         "@repo/eliza-harness#test",
         "@repo/agent#build",
         "@repo/agent#typecheck",
-        "@repo/agent#test",
         "@repo/deployment#build",
         "@repo/deployment#typecheck",
         "@repo/deployment#test",
         "@repo/cloud#build",
         "@repo/cloud#typecheck",
-        "@repo/cloud#test",
         "@repo/site#build",
         "@repo/site#typecheck",
         "@repo/site#test"

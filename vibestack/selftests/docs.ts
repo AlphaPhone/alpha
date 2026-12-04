@@ -141,9 +141,23 @@ describe("the documents name what exists", () => {
     assert.deepEqual(toolTitles.map((title) => [title, ranBy(toolSource, title)]),
       toolTitles.map((title) => [title, [inShards[title] ?? "selftest:tools:rest"]]));
     const ci = read(".github/workflows/ci.yml");
+    const ciDoc = parseDocument(ci);
     const jobs = [...ci.matchAll(/^ +tasks: (.+)$/gm)].flatMap(([, tasks]) => tasks.split(" "));
     assert.deepEqual(jobs.sort(), listed("verify").sort(), "CI's jobs run the tasks of pnpm verify between them, each once");
-    assert.match(ci, /- if: matrix\.name == 'verify'\n +run: pnpm eliza\n[\s\S]+?- id: verify-tasks\b/);
+    assert.match(ci, /- if: matrix\.eliza == true\n +run: pnpm eliza\n[\s\S]+?- id: verify-tasks\b/);
+    const verifyMatrix = ciDoc.getIn(["jobs", "verify", "strategy", "matrix", "include"]);
+    assert.ok(isSeq(verifyMatrix) && verifyMatrix.items.length > 0, "CI declares verify matrix shards");
+    const elizaTasks = new Set(["build", "typecheck", "test", "test:browser", "check", "//#lint:js", "//#analyze"]);
+    for (const entry of verifyMatrix.toJSON() as { name: string; tasks: string; eliza?: boolean }[]) {
+      if (entry.tasks.split(" ").some((task) => elizaTasks.has(task))) {
+        assert.equal(entry.eliza, true, `CI shard ${entry.name} prepares Eliza before running ${entry.tasks}`);
+      }
+    }
+    const prTypes = ciDoc.getIn(["on", "pull_request", "types"]);
+    assert.ok(isSeq(prTypes) && (prTypes.toJSON() as string[]).includes("ready_for_review"), "CI triggers when a draft PR becomes ready for review");
+    assert.equal(ciDoc.getIn(["jobs", "verify-gate", "name"]), "verify", "CI preserves a single aggregate verify gate job name");
+    const gateNeeds = ciDoc.getIn(["jobs", "verify-gate", "needs"]);
+    assert.ok(isSeq(gateNeeds) && (gateNeeds.toJSON() as string[]).includes("verify"), "verify gate requires all verify shards");
     const release = read(".github/workflows/release.yml");
     assert.match(scripts.prepare, /^node vibestack\/spec\.ts gen --install --skip-gen-on-pack \/\/#build(?: |$)/);
     if (/^ +- run: pnpm selftest --only --concurrency=1$/m.test(release)) {
