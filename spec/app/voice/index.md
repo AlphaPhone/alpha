@@ -1038,9 +1038,9 @@ relay, what the relay has heard so far is weighed the same way. A sound
 with no recognized words, a recognizer's sound tag such as [Music] or
 (coughs), an empty transcript, and identified echo cannot interrupt or
 become a turn. Interim previews show only speech eligible to become a
-turn. A filler such as um or hmm can hush Alpha while it speaks. It leaves
-the interim preview unchanged and never starts a turn or gives up a reply
-Alpha is still thinking about. The owner's words while Alpha
+turn. A filler such as um or hmm can hush Alpha while it speaks. An interim
+filler leaves the preview unchanged. A filler never starts a turn or gives
+up a reply Alpha is still thinking about. The owner's words while Alpha
 thinks give up that reply and are the next turn. One word, fillers aside,
 heard over Alpha's voice or within a moment of it, and two words that
 began while Alpha's voice was sounding, interrupt Alpha only when one of
