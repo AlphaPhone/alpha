@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<permissions>
+    <privapp-permissions package="ai.alphacompute.os.settings">
+        <permission name="android.permission.CHANGE_OVERLAY_PACKAGES" />
+    </privapp-permissions>
+    <privapp-permissions package="ai.alphacompute.os.overlay">
+        <permission name="android.permission.START_ACTIVITIES_FROM_BACKGROUND" />
+    </privapp-permissions>
+</permissions>

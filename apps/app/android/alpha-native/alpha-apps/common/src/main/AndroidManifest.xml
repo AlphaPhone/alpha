@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <queries>
+        <package android:name="ai.alphacompute.alphaphone" />
+        <package android:name="ai.alphacompute.os.settings" />
+        <package android:name="ai.alphacompute.os.overlay" />
+        <intent>
+            <action android:name="ai.alphacompute.ipc.ACTION_AGENT_BROKER" />
+        </intent>
+    </queries>
+</manifest>
