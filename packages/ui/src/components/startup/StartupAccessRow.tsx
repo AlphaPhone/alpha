@@ -82,9 +82,7 @@ export function StartupAccessRow({ access, word, current = false, upcoming = fal
         "shrink-0 text-right text-sm",
         current && status === "ok"
           ? "font-medium text-foreground"
-          : upcoming
-            ? "text-muted-foreground/75"
-            : "text-muted-foreground/97 dark:text-muted-foreground",
+          : "text-muted-foreground/97 dark:text-muted-foreground",
       )}
     >
       {status === "busy" ? <Spinner size="sm" label={label} /> : <SettingsReading reading={{ word: "reported", value: label, status }} />}
