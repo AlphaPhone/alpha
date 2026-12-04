@@ -40,3 +40,4 @@ test/__traces__/
 infra/pixel-release/.terraform/
 infra/pixel-release/*.tfstate*
 infra/pixel-release/*.tfplan
+captures/

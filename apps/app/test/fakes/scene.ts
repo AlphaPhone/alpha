@@ -5,6 +5,7 @@ import { type CalendarScene, calendarRoutes, calendarScene } from "./calendar.ts
 import { type ClockScene, clockRoutes, clockScene } from "./clock.ts";
 import { type MapsScene, mapsRoutes, mapsScene } from "./maps.ts";
 import { type NotesScene, notesRoutes, notesScene } from "./notes.ts";
+import type { PlanOffer } from "@elizaos/cloud";
 import { type CheckoutScene, type RedemptionScene, cloudRoutes } from "./cloud.ts";
 import { type InboxScene, inboxRoutes, inboxScene } from "./inbox.ts";
 import { type PlatformScene, platformRoutes, platformScene } from "./platform.ts";
@@ -32,6 +33,8 @@ export interface Scene {
   signedIn: boolean;
   checkout?: CheckoutScene;
   redemption?: RedemptionScene;
+  /** The plans the cloud sells, in place of the journeys' own. */
+  plans?: readonly PlanOffer[];
   /** The phone's device lease for mail and calendar: a phone signed in before mail leases existed holds none. */
   readonly mailLease: MailLeaseScene;
   residentAvailable: boolean;
@@ -124,7 +127,7 @@ export function services(world: Scene) {
       ...telegramRoutes(world.telegram, () => world.now),
     ]),
     cloud: answering([
-      ...cloudRoutes(() => world.signedIn, () => world.now, world.checkout, world.redemption),
+      ...cloudRoutes(() => world.signedIn, () => world.now, world.checkout, world.redemption, world.plans),
       ...inboxRoutes(world.inbox),
       ...mapsRoutes(world.maps, () => world.now),
     ]),

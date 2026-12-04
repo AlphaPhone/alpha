@@ -16,6 +16,7 @@
 //   apps/app findmnt                        the system's own, run by apps/app/scripts/release.ts for a directory's mount options
 //   apps/app project scripts/release.ts, scripts/pixel-archive.ts  the release script and the archive check it imports, the one user of yauzl
 //   apps/app entry test/eliza/qa.run.tsx    run by packages/cli/src/commands/qa/run.ts via vitest --config test/eliza/qa.config.ts
+//   apps/app ffmpeg, test/capture/run.ts    the system's own, which joins the capture's videos; the capture is run by `pnpm cli capture`, and loads its flows through Vite
 //   apps @capacitor/android                 native Android Gradle/Capacitor sync dependency
 //   apps tesseract.js, tesseract.js-core, @tesseract.js-data/eng  native/OCR runtime dependencies
 //   tailwindcss (ui, design-system, studio, apps)  resolved by @tailwindcss/vite and the lint plugin from CSS
@@ -187,9 +188,9 @@ export default {
     "apps/*": app,
     "apps/app": {
       ...app,
-      entry: [...app.entry, "src/slack-browser.tsx", "src/slack-return.tsx", "test/eliza/qa.run.tsx", "scripts/release.ts"],
+      entry: [...app.entry, "src/slack-browser.tsx", "src/slack-return.tsx", "test/eliza/qa.run.tsx", "scripts/release.ts", "test/capture/run.ts", "test/capture/flows/index.ts"],
       project: [...app.project, "scripts/release.ts", "scripts/pixel-archive.ts"],
-      ignoreBinaries: [...app.ignoreBinaries, "findmnt"],
+      ignoreBinaries: [...app.ignoreBinaries, "findmnt", "ffmpeg"],
       ignoreDependencies: [...app.ignoreDependencies, "@capacitor/android", "@tesseract.js-data/eng", "tesseract.js", "tesseract.js-core"]
     }
   }

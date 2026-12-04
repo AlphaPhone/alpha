@@ -77,10 +77,80 @@ export interface MapsScene {
   tilesUnavailable: number;
   /** The tiles the page fetched, as `z/x/y`. */
   readonly tiles: string[];
+  /** The deployment describes and serves what eliza's own does (`cloud-worker` providers/maps.vibe, `describeMaps`), Google's or the open data's by its provider; a Google one draws its map when `coverage` has tiles. */
+  credited?: boolean;
 }
 
+const operator = "Alpha Cloud";
+/** What eliza's cloud names for each of its providers (`cloud-worker` providers/maps.vibe and maps-osm.vibe). */
+const credits = {
+  google: { attribution: "Google Maps", sources: { data: "Google Maps", search: "Google Places API", routing: "Google Routes API" }, by: "Google" },
+  osm: { attribution: "© OpenStreetMap contributors (ODbL). Search: Nominatim. Routing: GraphHopper.", sources: { data: "OpenStreetMap", search: "Nominatim", routing: "GraphHopper" }, by: operator },
+} as const;
+
+/** What each of eliza's providers covers, whatever the deployment calls it. */
+const world: [number, number, number, number] = [-180, -85.0511, 180, 85.0511];
+
+/** The bus every transit route of Google's rides, whatever its ends, and what it says of it, as `transitOf` and `stepsOf` put Google's own answer. */
+const bus = { line: "1", vehicle: "bus", headsign: "Saint Roman", departureStop: "Place d'Armes", arrivalStop: "Casino" } as const;
+const ride = `Take the ${bus.vehicle} ${bus.line} toward ${bus.headsign} from ${bus.departureStop} to ${bus.arrivalStop}.`;
+
+const onGoogle = ({ coverage }: MapsScene) => coverage.available && coverage.providerId.endsWith("google");
+const servedBy = ({ coverage }: MapsScene) => (coverage.available ? coverage.providerId : "test-open");
+const isTravel = (asked: unknown): asked is CloudRoute["mode"] => asked === "drive" || asked === "walk" || asked === "bicycle" || asked === "transit";
+/** Whether the deployment draws a map of its own: of eliza's providers, Google's alone does. */
+const drawsMap = (scene: MapsScene) => scene.credited !== true || onGoogle(scene);
+/** A refusal of eliza's cloud (`cloud-worker` http/refusal.vibe) that no wait mends. */
+const refusal = (status: number, error: string, errorDescription: string) => Response.json({ error, errorDescription, retryable: false }, { status });
+const creditOf = (scene: MapsScene) => (scene.credited === true ? credits[onGoogle(scene) ? "google" : "osm"].attribution : attribution);
+
+/** The coverage as eliza's cloud describes it: transit, its timetables, live traffic and, where `credited`, a map and place lookup come with Google alone. */
+function described(scene: MapsScene): Capabilities {
+  const { coverage, credited } = scene;
+  if (!coverage.available) return coverage;
+  const google = onGoogle(scene);
+  const { sources, by } = credits[google ? "google" : "osm"];
+  const { tiles, ...untiled } = coverage;
+  const capabilities = google ? { ...coverage.capabilities, modes: ["drive", "walk", "bicycle", "transit"] as const, traffic: "live" as const, transit: "scheduled" as const } : coverage.capabilities;
+  return {
+    ...(credited === true ? untiled : coverage),
+    capabilities: credited === true ? { ...capabilities, map: google && tiles !== undefined, placeLookup: google, distanceRank: true } : capabilities,
+    ...(credited === true ? {
+      ...(google && tiles !== undefined ? { tiles: { ...tiles, maxZoom: 22, attribution: "Map data © Google" } } : {}),
+      attribution: creditOf(scene), sources, regions: [{ ...coverage.regions[0], bounds: world }],
+      disclosure: {
+        recipients: [{ role: "gateway", name: "Cloud maps", operator }, { role: "search", name: sources.search, operator: by }, { role: "routing", name: sources.routing, operator: by }],
+        cloudRecords: "operation-and-result-code",
+      },
+    } : {}),
+  };
+}
+
+/** The steps of `route` as Google's routes end in every way of travel: the whole way, then the arrival itself. */
+function googleSteps(route: CloudRoute): CloudRoute["steps"] {
+  const way = route.steps.slice(0, -1);
+  const travelled = route.mode === "transit"
+    ? [{ instruction: ride, coordinate: route.from, distanceMeters: route.distanceMeters, transit: bus }]
+    : way.map((step) => ({ ...step, distanceMeters: Math.round(route.distanceMeters / way.length) }));
+  return [...travelled, { instruction: "Arrive at your destination.", coordinate: route.to, distanceMeters: 0, maneuver: "arrive" }];
+}
+
+/** `route` planned in the way asked, as eliza's cloud answers it: Google times a drive by live traffic. */
+function plannedRoute(scene: MapsScene, route: CloudRoute, mode: CloudRoute["mode"]): CloudRoute {
+  const live = onGoogle(scene) && mode === "drive";
+  const planned = { ...route, mode };
+  return {
+    ...planned, providerId: servedBy(scene), attribution: creditOf(scene), traffic: live ? "live" : "none", ...(live ? { staticDurationSeconds: route.durationSeconds } : {}),
+    ...(onGoogle(scene) ? { steps: googleSteps(planned) } : {}),
+  };
+}
+
+const weekdays = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
+/** The cafe's hours as each provider gives them: OpenStreetMap's own tag, or Google's line for each day, joined (`placeOf`). */
+const hours = { osm: "Mo-Su 07:30-19:00", google: weekdays.map((day) => `${day}: 7:30 AM – 7:00 PM`).join("; ") };
+
 export const harbour = cloudPlace("test:harbour", "Harbour Cafe", 43.7312, 7.4211, "+377 93 15 00 00",
-  { address: "6 Quai Antoine 1er, Monaco", openingHours: "Closed · opens 7:30 AM", website: "https://harbour-cafe.example/" });
+  { address: "6 Quai Antoine 1er, Monaco", openingHours: hours.osm, website: "https://harbour-cafe.example/" });
 export const gallery = cloudPlace("test:gallery", "Harbour Gallery", 43.7333, 7.4167, undefined, { address: "11 Rue Grimaldi, Monaco" });
 
 export function mapsScene(): MapsScene {
@@ -92,7 +162,7 @@ export function mapsScene(): MapsScene {
       regions: [{ id: "mc", name: "Monaco", bounds: [7.40, 43.70, 7.45, 43.76] }],
       capabilities: {
         map: false, search: true, placeDetails: true, geocode: true, reverseGeocode: true, placeLookup: true,
-        modes: ["drive", "walk"], alternatives: true, traffic: "none", transit: "none", offline: { map: false, search: false, routing: false },
+        modes: ["drive", "walk", "bicycle"], alternatives: true, traffic: "none", transit: "none", offline: { map: false, search: false, routing: false },
       },
     },
     places: [harbour, gallery],
@@ -136,7 +206,7 @@ async function asked(scene: MapsScene, request: Request, url: URL): Promise<unkn
   return body;
 }
 
-/** Cloud Maps as eliza's cloud answers it, raw JSON in eliza's own shapes. */
+/** Cloud Maps as eliza's cloud answers it, raw JSON in eliza's own shapes: a place's phone, website and hours come with its details alone. */
 export function mapsRoutes(scene: MapsScene, now: () => number): Route[] {
   const rateLimited = (wait: number) => Response.json(
     { error: "rate_limited", ...(wait > 0 ? { retryAt: now() + wait * 1000 } : {}) },
@@ -146,7 +216,7 @@ export function mapsRoutes(scene: MapsScene, now: () => number): Route[] {
     (request, url) => {
       if (request.method !== "GET" || url.pathname !== "/api/v1/maps/capabilities") return;
       scene.coverageReads += 1;
-      return scene.coverageAnswer?.then(() => Response.json(scene.coverage)) ?? Response.json(scene.coverage);
+      return scene.coverageAnswer?.then(() => Response.json(described(scene))) ?? Response.json(described(scene));
     },
     (request, url) => {
       if (request.method !== "POST" || url.pathname !== "/api/v1/maps/places/search") return;
@@ -157,29 +227,35 @@ export function mapsRoutes(scene: MapsScene, now: () => number): Route[] {
           return rateLimited(wait);
         }
         const query = typeof body === "object" && body !== null && "query" in body ? String(body.query).toLowerCase() : "";
-        const providerId = scene.coverage.available ? scene.coverage.providerId : "test-open";
-        return Response.json({ providerId, attribution, places: scene.places.filter((place) => place.name.toLowerCase().includes(query)).map((place) => ({ ...place, providerId })) });
+        const providerId = servedBy(scene);
+        return Response.json({ providerId, attribution: creditOf(scene), places: scene.places.filter((place) => place.name.toLowerCase().includes(query))
+          .map(({ phone: _phone, website: _website, openingHours: _hours, ...place }) => ({ ...place, attribution: creditOf(scene), providerId })) });
       });
     },
     (request, url) => {
       if (request.method !== "POST" || url.pathname !== "/api/v1/maps/places/details") return;
       return asked(scene, request, url).then((body) => {
         const id = typeof body === "object" && body !== null && "id" in body ? String(body.id) : "";
-        const providerId = scene.coverage.available ? scene.coverage.providerId : "test-open";
+        const providerId = servedBy(scene);
         const found = scene.places.find((place) => place.id === id);
-        return Response.json({ providerId, attribution, place: found ? { ...found, providerId } : null });
+        const openingHours = onGoogle(scene) && found?.openingHours === hours.osm ? hours.google : found?.openingHours;
+        return Response.json({ providerId, attribution: creditOf(scene), place: found ? { ...found, openingHours, attribution: creditOf(scene), providerId } : null });
       });
     },
     (request, url) => {
       if (request.method !== "POST" || url.pathname !== "/api/v1/maps/routes") return;
-      return asked(scene, request, url).then(() =>
-        scene.routes.length === 0
+      return asked(scene, request, url).then((body) => {
+        const mode = typeof body === "object" && body !== null && "mode" in body && isTravel(body.mode) ? body.mode : undefined;
+        if (mode === "transit" && !onGoogle(scene)) return refusal(422, "unsupported_mode", "Unsupported mode.");
+        return scene.routes.length === 0
           ? Response.json({ error: { code: "NoRoute", message: "no route" } }, { status: 422 })
-          : Response.json({ providerId: "test-open", attribution, routes: scene.routes }));
+          : Response.json({ providerId: servedBy(scene), attribution: creditOf(scene), routes: scene.routes.map((route) => plannedRoute(scene, route, mode ?? route.mode)) });
+      });
     },
     (request, url) => {
       const tile = /^\/api\/v1\/maps\/tiles\/(\d+)\/(\d+)\/(\d+)$/.exec(url.pathname);
       if (request.method !== "GET" || tile === null) return;
+      if (!drawsMap(scene)) return refusal(404, "capability_unavailable", "Capability unavailable.");
       scene.tiles.push(`${tile[1]}/${tile[2]}/${tile[3]}`);
       if (scene.tilesAllowanceUntil !== undefined && scene.tilesAllowanceUntil > now()) {
         return Response.json({ error: "allowance_exhausted", resetsAt: scene.tilesAllowanceUntil }, { status: 402 });
@@ -202,7 +278,9 @@ export function mapsRoutes(scene: MapsScene, now: () => number): Route[] {
     },
     (request, url) => {
       if (request.method !== "POST" || url.pathname !== "/api/v1/maps/tiles/viewport") return;
-      return asked(scene, request, url).then(() => Response.json({ providerId: "test-open", copyright: "Map data ©2026 Test" }));
+      return asked(scene, request, url).then(() => drawsMap(scene)
+        ? Response.json({ providerId: servedBy(scene), copyright: scene.credited === true ? "Map data ©2026 Google" : "Map data ©2026 Test" })
+        : refusal(404, "capability_unavailable", "Capability unavailable."));
     },
   ];
 }

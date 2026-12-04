@@ -41,6 +41,7 @@ export interface BrowserScene {
   beforeSave?: (saved: BrowserSavedState) => Promise<void>;
   reviewQuestion?: (page: BrowserPageGuard) => Promise<{ text: string }>;
   reviewReading?: BrowserTabHostPlugin["reviewReading"];
+  /** What the host answers of the page in front for one chat turn, in place of the page's own words. */
   pageContext?: (page: BrowserPageGuard) => Promise<Record<string, unknown>>;
   pages?: ReadonlyMap<string, { readonly title: string; readonly markup: string }>;
   /** The address a page's own search field opens for the words, or none where the page at `url` has no search field; every page has one where this is not set. */
@@ -64,6 +65,14 @@ export interface BrowserScene {
   emitReadingOverlay?: (event: Record<string, unknown>) => void;
   respondReading?: (options: { readonly session: string; readonly requestId: string; readonly approved: boolean }) => Promise<void>;
   navigateFromPage?: (id: string, url: string) => void;
+  /** A page of tab `opener` opening `url` in a new tab `id`, as a link with a target does. */
+  openFromPage?: (opener: string, id: string, url: string) => void;
+  /** The committed page of tab `id` replacing its own address, as a single-page site does. */
+  readdressFromPage?: (id: string, url: string) => void;
+  /** A load commits only once this settles: while it waits, the page is loading. */
+  hold?: Promise<unknown>;
+  /** Methods the tab host rejects outright. */
+  refusing?: string[];
   /** Hosts whose pages fail: `unreachable` as the network fails, `insecure` as a site with no HTTPS connection. */
   readonly failing: Map<string, "unreachable" | "insecure">;
   /** The addresses `openFailedPage` opened in another browser. */
@@ -202,6 +211,35 @@ export function browserScene(): BrowserScene {
 
 const surface = "data-fake-browser-page";
 
+/** `AlphaBrowserPlugin.fail`'s reason for each failure, and the sentence `AlphaBrowserCopy.pageError` draws in the tab's frame for it. */
+const failures = {
+  insecure: { reason: "This site has no secure (HTTPS) connection.", drawn: "This site has no secure (HTTPS) connection, so it can’t be opened." },
+  unreachable: { reason: "Page could not load. Check the address and connection, then reload.", drawn: "The page didn’t load. Check the address and connection, then reload." },
+};
+/** The reason a page stopped before it committed, which `AlphaBrowserCopy.pageError` draws as it is. */
+const stopped = "Loading stopped. Reload from the menu to try again.";
+/** `AlphaBrowserCopy.OPEN_ELSEWHERE`, the failed page's own native button. */
+const openElsewhere = "Open in another browser";
+const failureDrawn = (reason: string) => Object.values(failures).find((one) => one.reason === reason)?.drawn ?? (reason === stopped ? stopped : "The page didn’t load. Reload to try again.");
+
+/** `AlphaBrowserCopy.LOADING`, what the tab's frame reads until its page commits. */
+const loadingDrawn = "Loading page…";
+
+/** The tab's frame as `AlphaBrowserPlugin.showStatus` draws it: the sentence, and a failure's own button where another browser may reach the page. The button is Android's, so the page's accessibility tree holds no part of it. */
+function statusView(tab: Held): HTMLElement {
+  const view = document.createElement("div");
+  view.setAttribute("style", style({ "box-sizing": "border-box", height: "100%", padding: "9px", background: "#fafafa", color: "#222", font: "14px sans-serif" }));
+  view.append(Object.assign(document.createElement("div"), { textContent: tab.error === "" ? loadingDrawn : failureDrawn(tab.error) }));
+  if (tab.elsewhere !== "") {
+    const button = document.createElement("div");
+    button.textContent = openElsewhere;
+    button.setAttribute("aria-hidden", "true");
+    button.setAttribute("style", style({ display: "inline-flex", "align-items": "center", "box-sizing": "border-box", "min-height": "36px", margin: "6px 4px", padding: "0 8px", "border-radius": "2px", background: "#d6d7d7", color: "#000" }));
+    view.append(button);
+  }
+  return view;
+}
+
 /**
  * `AlphaBrowserPlugin.java`, the `AlphaBrowser` tab host: native tabs in one session, each a web view that loads,
  * commits and moves through its history, emitting `stateChanged` as it goes. `present` draws the shown tab's page
@@ -253,11 +291,14 @@ export function alphaBrowser(world: BrowserScene): Faked {
       const shown = world.shown;
       const tab = shown === undefined ? undefined : world.tabs.get(shown.id);
       const url = tab?.history[tab.at];
-      if (shown === undefined || tab === undefined || url === undefined || !tab.committed) return;
+      if (shown === undefined || tab === undefined || url === undefined) return;
       const page = document.createElement("div");
       page.setAttribute(surface, tab.id);
-      page.setAttribute("style", style({ position: "fixed", left: `${shown.x}px`, top: `${shown.y}px`, width: `${shown.width}px`, height: `${shown.height}px`, "overflow-y": "auto", "z-index": "1", background: "var(--background)", color: "var(--foreground)", "font-family": "var(--font-sans)", "line-height": "normal" }));
-      page.innerHTML = markupOf(url);
+      const holes = world.layer === "below-host" ? world.hostRects.map((one) => `M${one.x - shown.x} ${one.y - shown.y}h${one.width}v${one.height}h${-one.width}Z`) : [];
+      page.setAttribute("style", style({ position: "fixed", left: `${shown.x}px`, top: `${shown.y}px`, width: `${shown.width}px`, height: `${shown.height}px`, "overflow-y": "auto", "z-index": "1", background: "var(--background)", color: "var(--foreground)", "font-family": "var(--font-sans)", "line-height": "normal",
+        ...(holes.length === 0 ? {} : { "clip-path": `path(evenodd, '${[`M0 0H${shown.width}V${shown.height}H0Z`, ...holes].join(" ")}')` }) }));
+      if (tab.committed) page.innerHTML = markupOf(url);
+      else page.append(statusView(tab));
       page.addEventListener("click", (event) => {
         const anchor = (event.target as Element | null)?.closest("a");
         if (anchor === null || anchor === undefined) return;
@@ -274,21 +315,24 @@ export function alphaBrowser(world: BrowserScene): Faked {
       delete world.emitFindResult;
       if (typeof document !== "undefined") document.querySelector(`[${surface}]`)?.remove();
     });
-    const commit = (tab: Held, navigation: number) => void Promise.resolve().then(() => {
-      if (!active || tab.navigation !== navigation || !world.tabs.has(tab.id)) return;
+    const refuses = (method: string) => world.refusing?.includes(method) === true;
+    const commit = (tab: Held, navigation: number) => void (world.hold ?? Promise.resolve()).then(() => {
+      if (!active || tab.navigation !== navigation || !tab.loading || !world.tabs.has(tab.id)) return;
       const url = tab.history[tab.at] ?? "";
       tab.loading = false;
       const failing = world.failing.get(URL.parse(url)?.host ?? "");
       if (failing !== undefined) {
-        tab.error = failing === "insecure" ? "This site has no secure (HTTPS) connection." : "Page could not load.";
+        tab.error = failures[failing].reason;
         tab.elsewhere = failing === "unreachable" && !tab.private && url.startsWith("https://") ? url : "";
         told(tab);
+        draw();
         return;
       }
       tab.committed = true;
       told(tab);
       draw();
     });
+    /** Start a load of the tab's address: the frame reads that it loads in place of the page or the failure it showed. */
     const beginLoad = (tab: Held) => {
       tab.navigation += 1;
       tab.loading = true;
@@ -298,6 +342,7 @@ export function alphaBrowser(world: BrowserScene): Faked {
       tab.findTicket = undefined;
       tab.findNavigation = undefined;
       told(tab);
+      draw();
       commit(tab, tab.navigation);
     };
     const go = (tab: Held, url: string) => {
@@ -308,6 +353,18 @@ export function alphaBrowser(world: BrowserScene): Faked {
     world.navigateFromPage = (id, url) => {
       const tab = world.tabs.get(id);
       if (tab) go(tab, url);
+    };
+    world.readdressFromPage = (id, url) => {
+      const tab = world.tabs.get(id);
+      if (tab === undefined) return;
+      tab.history[tab.at] = url;
+      told(tab);
+    };
+    world.openFromPage = (opener, id, url) => {
+      const tab: Held = { id, private: world.tabs.get(opener)?.private === true, history: [], at: -1, sequence: 0, navigation: 0, loading: false, committed: false, matches: 0, match: 0, findTicket: undefined, findNavigation: undefined, desktop: false, error: "", elsewhere: "" };
+      world.tabs.set(id, tab);
+      emit("tabOpened", { session, id, opener, private: tab.private });
+      go(tab, url);
     };
     const held = (options: { session: string; id: string }) => {
       world.calls.push("tab");
@@ -325,6 +382,7 @@ export function alphaBrowser(world: BrowserScene): Faked {
     return {
       create: ({ session: asked, id, private: privateTab }) => {
         world.calls.push("create");
+        if (refuses("create")) return Promise.reject(rejection("Could not create the tab"));
         session = asked;
         const tab: Held = { id, private: privateTab === true, history: [], at: -1, sequence: 0, navigation: 0, loading: false, committed: false, matches: 0, match: 0, findTicket: undefined, findNavigation: undefined, desktop: false, error: "", elsewhere: "" };
         world.tabs.set(id, tab);
@@ -337,7 +395,12 @@ export function alphaBrowser(world: BrowserScene): Faked {
       },
       command: (options) => {
         const tab = held(options);
-        if (options.command === "stop") { tab.loading = false; told(tab); return Promise.resolve(stateOf(tab)); }
+        if (options.command === "stop") {
+          Object.assign(tab, { loading: false }, tab.committed ? {} : { error: stopped, elsewhere: "" });
+          told(tab);
+          draw();
+          return Promise.resolve(stateOf(tab));
+        }
         if (tab.history.length === 0) return Promise.resolve(stateOf(tab));
         const step = options.command === "back" ? -1 : options.command === "forward" ? 1 : 0;
         tab.at = Math.max(0, Math.min(tab.history.length - 1, tab.at + step));
@@ -397,14 +460,16 @@ export function alphaBrowser(world: BrowserScene): Faked {
         emit("findResult", { session, id: tab.id, navigation: String(tab.navigation), cleared: true });
         return Promise.resolve(stateOf(tab));
       },
-      bookmarks: () => Promise.resolve(listed()),
+      bookmarks: () => refuses("bookmarks:damaged") ? Promise.reject(rejection("Bookmark list damaged")) : refuses("bookmarks") ? Promise.reject(rejection("Could not read bookmarks")) : Promise.resolve(listed()),
       setBookmark: ({ url, saved, title }) => {
+        if (refuses("setBookmark")) return Promise.reject(rejection("Could not save bookmarks"));
         world.bookmarks = saved ? [{ url, ...(title === undefined ? {} : { title }) }, ...world.bookmarks.filter((one) => one.url !== url)] : world.bookmarks.filter((one) => one.url !== url);
         return Promise.resolve(listed());
       },
       browsingState: ({ session: asked }) => {
         world.calls.push("browsingState");
         session = asked;
+        if (refuses("browsingState")) return Promise.reject(rejection("Could not read the session"));
         return Promise.resolve(world.saved);
       },
       saveBrowsingState: async ({ session: asked, ...saved }) => {
@@ -429,7 +494,7 @@ export function alphaBrowser(world: BrowserScene): Faked {
           return Promise.reject(rejection("The reviewed page changed"));
         }
         const parsed = URL.parse(options.url);
-        if (parsed === null) return Promise.reject(rejection("Invalid site address"));
+        if (parsed === null || refuses("clearSiteData")) return Promise.reject(rejection("Invalid site address"));
         world.calls.push("clearSiteData");
         return Promise.resolve({ site: parsed.host });
       },
@@ -449,7 +514,7 @@ export function alphaBrowser(world: BrowserScene): Faked {
       },
       share: (options) => {
         const tab = guardedPage(options);
-        if (tab === undefined) return Promise.reject(rejection("The Browser page changed"));
+        if (tab === undefined || refuses("share")) return Promise.reject(rejection("The Browser page changed"));
         world.shared.push(options);
         return Promise.resolve(tab);
       },
@@ -476,7 +541,7 @@ export function alphaBrowser(world: BrowserScene): Faked {
       openExternalBrowser: (request) => {
         const tab = held(request);
         if (world.shown?.id !== tab.id || !tab.committed || tab.loading || request.navigation !== String(tab.navigation) ||
-            request.url !== tab.history[tab.at] || (tab.private && !request.privateConfirmed)) {
+            request.url !== tab.history[tab.at] || (tab.private && !request.privateConfirmed) || refuses("openExternalBrowser")) {
           return Promise.reject(rejection("The page changed"));
         }
         world.handedOff.push(request);
@@ -484,7 +549,8 @@ export function alphaBrowser(world: BrowserScene): Faked {
       },
       openFailedPage: (options) => {
         const tab = held(options);
-        if (tab.elsewhere === "" || tab.elsewhere !== options.url || String(tab.navigation) !== options.navigation) return Promise.reject(rejection("The page changed. Try again from the page."));
+        if (refuses("openFailedPage:none")) return Promise.reject(rejection("No other installed browser can open this page."));
+        if (tab.elsewhere === "" || tab.elsewhere !== options.url || String(tab.navigation) !== options.navigation || refuses("openFailedPage")) return Promise.reject(rejection("The page changed. Try again from the page."));
         world.elsewhere.push(options.url);
         return Promise.resolve();
       },
