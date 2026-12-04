@@ -412,9 +412,10 @@ pure def sometimesEndedByCloud(s: Session): bool = s.account == 0 and s.notice =
 ## Story: Use Alpha before signing in
 
 > As the owner, I want Alpha usable without a sign-in when I bring my
-> own key or keep the AI on the phone, and never to be sent to the
-> sign-in page just because the phone is offline or its store could not
-> be read.
+> own key or keep the AI on the phone, never to be sent to the sign-in
+> page just because the phone is offline or its store could not be read,
+> and once I sign in to an account whose plan includes AI, Alpha Cloud to
+> answer and speak unless I chose this phone.
 
 ### Alpha asks for a sign-in only when the phone has said none is saved and neither the owner's own key nor on-device AI is in use
 
@@ -431,6 +432,45 @@ pure def signInRequired(s: Session, accountOptional: bool): bool =
 pure def lawASavedSignInIsNeverAskedFor(accountOptional: bool): bool =
   not(signInRequired({ ...initial, account: 1, signIn: 1 }, accountOptional)) and (signInRequired(initial, accountOptional) iff not(accountOptional))
     and not(signInRequired({ ...initial, known: false }, accountOptional))
+```
+
+### Signed in to an account whose plan allows AI, a language model or voice the owner never chose runs on Alpha Cloud, and one the owner chose stays where they put it
+
+The language model and the voice each run where they were last put: on
+this phone, on Alpha Cloud, or, for the language model, with the owner's
+own key. Continuing without an account, an earlier build, or a tool that
+prepares the phone can leave either on the phone without the owner choosing
+it. Once the phone has said an account is signed in and its [plan](./plan.md)
+allows AI, Alpha moves each one the owner never chose from the phone to
+Alpha Cloud, wherever the sign-in was made: at startup, in Account, outside
+Alpha, or before this build was installed. A choice made in Account's AI
+settings, or with the assistant's voice mode command, stays where the owner
+put it, signed in or not, including a choice of On-Device made while it
+already ran on the phone and one an earlier build stored from those
+settings. A place stored by a tool that prepared the phone, or by
+continuing without an account, is never the owner's choice, even after one
+they made before. The owner's own key is never replaced. Signing
+out moves nothing.
+
+```quint
+type AiPlace = OnPhone | InCloud | WithKey
+
+pure val aiPlaces = Set(OnPhone, InCloud, WithKey)
+
+pure def cloudOpen(s: Session, aiOn: bool): bool =
+  currentSignIn(s) > 0 and s.store.status != R::Loading and aiOn
+
+pure def followsAccount(stored: AiPlace, chosen: bool, open: bool): AiPlace =
+  if (open and not(chosen) and stored == OnPhone) InCloud else stored
+
+pure def lawSignedInRunsInCloudUnlessTheOwnerChose(stored: AiPlace, chosen: bool, open: bool): bool =
+  val runs = followsAccount(stored, chosen, open)
+  ((open and not(chosen)) implies runs != OnPhone)
+    and ((chosen or not(open)) implies runs == stored)
+    and ((runs == WithKey) iff (stored == WithKey))
+
+pure def lawFollowingTheAccountAgainChangesNothing(stored: AiPlace, chosen: bool, open: bool): bool =
+  followsAccount(followsAccount(stored, chosen, open), chosen, open) == followsAccount(stored, chosen, open)
 ```
 
 ## Story: Keep my sign-in across a restart

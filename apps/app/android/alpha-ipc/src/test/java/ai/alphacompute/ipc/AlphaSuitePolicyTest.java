@@ -165,6 +165,12 @@ public final class AlphaSuitePolicyTest {
         assertFalse(policy.isSharedPreferenceWriteAllowed("ai.alphacompute.notes", AlphaIpcContract.KEY_AI_MODE));
         assertFalse(policy.isSharedPreferenceWriteAllowed("ai.alphacompute.notes", AlphaIpcContract.KEY_LLM_MODE));
         assertFalse(policy.isSharedPreferenceWriteAllowed("ai.alphacompute.notes", AlphaIpcContract.KEY_VOICE_MODE));
+        for (String chosen : new String[] { AlphaIpcContract.KEY_LLM_MODE_CHOSEN, AlphaIpcContract.KEY_VOICE_MODE_CHOSEN }) {
+            assertTrue(policy.isSharedPreferenceWriteAllowed("ai.alphacompute.settings", chosen));
+            assertTrue(policy.isSharedPreferenceWriteAllowed(AlphaIpcContract.CORE_PACKAGE, chosen));
+            assertFalse(policy.isSharedPreferenceWriteAllowed("ai.alphacompute.notes", chosen));
+            assertTrue(AlphaIpcContract.isReadablePreferenceKey(chosen));
+        }
     }
 
     @Test public void parsesSuiteRegistryJsonMatchingDefaults() throws Exception {
