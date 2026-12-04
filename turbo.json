@@ -1,6 +1,6 @@
 {
   "$schema": "https://turborepo.dev/schema.json",
-  "globalPassThroughEnv": ["ALPHA_ELIZA_DIR", "QUINT_HOME"],
+  "globalPassThroughEnv": ["ALPHA_ELIZA_DIR", "PLAYWRIGHT_BROWSERS_PATH", "QUINT_HOME"],
   "globalDependencies": [
     ".nvmrc",
     "pnpm-workspace.yaml",
@@ -94,6 +94,7 @@
         "test",
         "test:browser"
       ],
+      "passThroughEnv": ["CHROME"],
       "cache": false
     },
     "vibestack-studio#check": {
@@ -104,6 +105,7 @@
         "test:browser",
         "//#build"
       ],
+      "passThroughEnv": ["CHROME"],
       "cache": false
     },
     "//#gen": {
@@ -215,6 +217,7 @@
       ],
       "outputs": [],
       "env": [
+        "CHROME",
         "VIBESTACK_QUINT_EVALUATOR"
       ]
     },
@@ -244,6 +247,7 @@
       ],
       "outputs": [],
       "env": [
+        "CHROME",
         "VIBESTACK_QUINT_EVALUATOR"
       ]
     },
@@ -273,6 +277,7 @@
       ],
       "outputs": [],
       "env": [
+        "CHROME",
         "VIBESTACK_QUINT_EVALUATOR"
       ]
     },
@@ -313,6 +318,7 @@
       ],
       "outputs": [],
       "env": [
+        "CHROME",
         "VIBESTACK_QUINT_EVALUATOR"
       ]
     },
@@ -386,6 +392,7 @@
         "vibestack/examples/fullstack/.spec-cache/tests-*.json.{gz,zst}"
       ],
       "env": [
+        "CHROME",
         "VIBESTACK_QUINT_EVALUATOR"
       ]
     },
@@ -577,6 +584,7 @@
         "@repo/site#typecheck",
         "@repo/site#test"
       ],
+      "passThroughEnv": ["CHROME"],
       "cache": false
     },
     "//#lint:js": {
