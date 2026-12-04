@@ -1,12 +1,13 @@
 // spec/app/wallet/transfer.md, "Story: Send"; spec/app/wallet/transfer.md, "Story: Decide what my agent asked"
 import * as Transfer from "../../gen/app__wallet__transfer.effect.vibe"
 import type { Effect as Out, Event, Terms } from "../../gen/app__wallet__transfer.effect.vibe"
+import { type Accepted, fileReceipt } from "../../gen/_machine.ts"
 import { Machine as Wallet } from "../../gen/app__wallet.effect.vibe"
 import type { Event as WalletEvent } from "../../gen/app__wallet.effect.vibe"
 import { Agent } from "../platform/index.vibe"
 import { ask, attemptedWith } from "../platform/index.vibe"
 import type { Attempts } from "../runtime/index.vibe"
-import { type Job, answer, due, following, reacting, together, untimed } from "../runtime/index.vibe"
+import { type Job, affirmed, answer, due, following, reacting, receipted, together, untimed } from "../runtime/index.vibe"
 import { familyNames, familyOf, whole } from "./wallet.vibe"
 import { type WalletAsk, WalletDecided, type WalletDecision, WalletRequestRow, WalletReview, walletPaths } from "@elizaos/plugin-wallet-client"
 
@@ -53,14 +54,15 @@ effect function decided(id: number, request: number, decision: WalletDecision): 
 /** A decision whose job was cut short: nothing is known of it. */
 const lost = (id: number): Event => ({ type: "decided", id, confirmed: false, known: false, resolved: false, reason: "" })
 
-function carry(fx: Out): Job<Event, Agent, []> {
+function carry(fx: Out, proof: Accepted<"app__wallet__transfer", Event>): Job<Event, Agent, []> {
+  const filed = () => fileReceipt("app__wallet__transfer", fx.tag, proof)
   return match (fx) {
-    when { tag: "Ask" }: answer(`ask ${fx.attempt}`, asked(fx), { type: "asked", id: fx.attempt, confirmed: false, known: false, request: 0, reason: "" });
-    when { tag: "Review", let ticket, let request }: answer("review", reviewOpened(ticket, request), { type: "reviewOpened", ticket, ok: false, terms: noTerms, reason: "" });
+    when { tag: "Ask" }: answer(`ask ${fx.attempt}`, receipted(asked(fx), affirmed, filed), { type: "asked", id: fx.attempt, confirmed: false, known: false, request: 0, reason: "" });
+    when { tag: "Review", let ticket, let request }: answer("review", receipted(reviewOpened(ticket, request), affirmed, filed), { type: "reviewOpened", ticket, ok: false, terms: noTerms, reason: "" });
     when { tag: "Approve", let attempt, let request, let intent, let commitment }:
-      answer(`decide ${attempt}`, decided(attempt, request, { decision: "approve", intentId: intent, commitment }), lost(attempt));
+      answer(`decide ${attempt}`, receipted(decided(attempt, request, { decision: "approve", intentId: intent, commitment }), affirmed, filed), lost(attempt));
     when { tag: "Decline", let attempt, let request }:
-      answer(`decide ${attempt}`, decided(attempt, request, { decision: "decline" }), lost(attempt));
+      answer(`decide ${attempt}`, receipted(decided(attempt, request, { decision: "decline" }), affirmed, filed), lost(attempt));
   }
 }
 

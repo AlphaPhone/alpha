@@ -1,6 +1,7 @@
 // spec/app/maps/index.md, "While Maps is in front the agent is told what it shows, a place, a route or a search, by a handle that names it on this phone only"; spec/app/maps/index.md, "The agent may ask to read the place on the card, which is put to the owner once its last read has ended"; spec/app/maps/index.md, "Approving hands the agent the place shown, as a read sent once under its question's number, or starts guidance on the route shown"; spec/app/maps/index.md, "The agent is told how its read ended: delivered, refused, or unknown when no answer can be trusted"
 import { NOT_DISPATCHED, type DeviceOperation, type OperationResultOf, readResult } from "@elizaos/agent"
 import * as Screen from "../../gen/app__maps.effect.vibe"
+import { fileReceipt } from "../../gen/_machine.ts"
 import type { Maps as State } from "../../gen/app__maps.effect.vibe"
 import { Machine as Shell, showing } from "../../gen/app__shell.effect.vibe"
 import { Device } from "../platform/index.vibe"
@@ -85,6 +86,7 @@ export effect function readSelected(operation: ReadSelected, current: () => Prom
       return refused
     }
     const read = readOf(approved.state, operation, told, atlas)
+    if (read !== undefined) fileReceipt("app__maps", "TellAgent", approved)
     try Effect.ignore(screen.send({ type: "answerTell", ticket: told.ticket, confirmed: read !== undefined, known: true }))
     return read === undefined ? refused : { kind: "applied", result: read }
   }, sync(() => { readsHeld.delete(ticket) }))
