@@ -71,6 +71,7 @@ import { CalendarEventMenu, CalendarEventPage } from "../src/components/calendar
 import { CalendarChip, CalendarDayChips, CalendarFormPage } from "../src/components/calendar/CalendarForm.tsx";
 import { aboveDockFootPadding, dockReserve } from "../src/lib/styles.ts";
 import { HomeTileGrid } from "../src/components/home/HomeTileGrid.tsx";
+import { InboxAccountList } from "../src/components/inbox/InboxAccountList.tsx";
 import { InboxListScreen } from "../src/components/inbox/InboxListScreen.tsx";
 import { InboxMessageRow } from "../src/components/inbox/InboxMessageRow.tsx";
 import { MapView } from "../src/components/MapView.tsx";
@@ -725,6 +726,57 @@ describe("UI component contracts", () => {
     expect(composeButton?.disabled).toBe(false);
     act(() => { composeButton?.click(); });
     expect(onCompose).toHaveBeenCalledTimes(1);
+  });
+
+  // spec/app/inbox/index.md, "The owner can be signed out, have no account connected, have several to choose from, lack read access, be asked to reconnect Gmail, and a check can be asked again before the last answers"
+  it("highlights the active Google account chip and renders the multi-account chooser inside main without duplicating top account chips", () => {
+    const onChooseAccount = vi.fn();
+    const onAddAccount = vi.fn();
+    const accounts = [
+      { id: "1", email: "personal@alpha.test", grant: { read: true, send: true, modify: true } },
+      { id: "2", email: "work@alpha.test", grant: { read: true, send: true, modify: true } },
+    ];
+
+    const chooserHost = render(
+      <InboxListScreen
+        folder="incoming"
+        rows={[]}
+        search=""
+        onSearchChange={noop}
+        accounts={accounts}
+        onChooseAccount={onChooseAccount}
+        onAddAccount={onAddAccount}
+        chooser={<InboxAccountList surface="card" accounts={accounts} onChoose={onChooseAccount} onAddAccount={onAddAccount} />}
+      />,
+    );
+    expect(chooserHost.querySelector('[role="group"][aria-label="Mail actions"]')).toBeNull();
+    const main = chooserHost.querySelector("main");
+    expect(main).not.toBeNull();
+    expect(main?.textContent).toContain("personal@alpha.test");
+    expect(main?.textContent).toContain("Add another Google account");
+    const workRow = [...(main?.querySelectorAll<HTMLButtonElement>("button") ?? [])].find((el) => el.textContent?.includes("work@alpha.test"));
+    expect(workRow).toBeDefined();
+    act(() => { workRow?.click(); });
+    expect(onChooseAccount).toHaveBeenCalledWith("2");
+
+    const activeHost = render(
+      <InboxListScreen
+        account="work@alpha.test"
+        folder="incoming"
+        rows={[]}
+        search=""
+        onSearchChange={noop}
+        accounts={accounts}
+        onChooseAccount={onChooseAccount}
+        onAddAccount={onAddAccount}
+      />,
+    );
+    const personalChip = activeHost.querySelector<HTMLButtonElement>('button[aria-label="personal@alpha.test"]');
+    const workChip = activeHost.querySelector<HTMLButtonElement>('button[aria-label="work@alpha.test"]');
+    expect(personalChip?.getAttribute("aria-pressed")).toBe("false");
+    expect(workChip?.getAttribute("aria-pressed")).toBe("true");
+    expect(workChip?.className).toContain("aria-pressed:bg-foreground");
+    expect(workChip?.className).toContain("aria-pressed:text-background");
   });
 
   // spec/app/telegram/index.md, "Story: Use my Telegram account on my phone"; spec/app/slack/index.md, "Story: See what changed in Slack while it is open"
