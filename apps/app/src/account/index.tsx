@@ -508,5 +508,3 @@ export const accountSettingsArea: Area = {
     return <ShelvedPanel runtime={accountRuntime(alpha)} shelf={profileStoreFor(alpha)} />;
   },
 };
-  },
-};
