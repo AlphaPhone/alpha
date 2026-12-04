@@ -2021,7 +2021,7 @@ export const mediaReview = Layer.effect(MediaReview, effect {
         const approvedText = sendsReviewedText
           ? { digest: card.digest, expiresAt: card.expiresAt, ...(textAskTicket === 0 ? {} : { textAskTicket }) } : undefined
         const resolvedContactMode = card.operation.type === "contact_create"
-          ? contactCreateMode ?? (card.contactWritable === false ? "edit" : "save")
+          ? contactCreateMode ?? "edit"
           : undefined
         scopes.set(card.id, { active: current(held, true), ...(card.voicemail === undefined ? {} : { voicemail: card.voicemail }), reportFiles: (outcome) => { filesOutcome = outcome }, ...(card.operation.type === "sms_compose" ? { continueDraft: continueDraft(held) } : {}), ...(card.target === undefined ? {} : { target: card.target }), ...(card.files === undefined ? {} : { files: card.files }),
           ...(voicemailDeletion === undefined ? {} : { voicemailDeletion }),

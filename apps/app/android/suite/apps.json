@@ -10,7 +10,10 @@
       "applicationId": "ai.alphacompute.alphaphone",
       "label": "Alpha",
       "defaultRoles": [
+        "ROLE_HOME",
         "ROLE_ASSISTANT",
+        "ROLE_DIALER",
+        "ROLE_SMS",
         "ROLE_CREDENTIAL_MANAGER"
       ],
       "intentFilters": [
@@ -49,7 +52,7 @@
       "surface": "app",
       "applicationId": "ai.alphacompute.phone",
       "label": "Phone",
-      "defaultRoles": ["ROLE_DIALER"],
+      "defaultRoles": [],
       "intentFilters": [
         { "action": "android.intent.action.DIAL", "category": "android.intent.category.DEFAULT" },
         { "action": "android.intent.action.DIAL", "category": "android.intent.category.DEFAULT", "scheme": "tel" }
@@ -85,7 +88,7 @@
       "surface": "app",
       "applicationId": "ai.alphacompute.messages",
       "label": "Messages",
-      "defaultRoles": ["ROLE_SMS"],
+      "defaultRoles": [],
       "intentFilters": [
         { "action": "android.intent.action.SENDTO", "category": "android.intent.category.DEFAULT", "scheme": "sms" },
         { "action": "android.intent.action.SENDTO", "category": "android.intent.category.DEFAULT", "scheme": "smsto" },

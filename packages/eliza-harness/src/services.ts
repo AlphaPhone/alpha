@@ -7,6 +7,7 @@ import { type AddressInfo, createServer } from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { pipeline } from "node:stream";
+import { scheduler } from "node:timers/promises";
 import { Effect, Schema } from "effect";
 import { prepared } from "./checkout.ts";
 import { builtPack } from "./pack.ts";
@@ -341,8 +342,14 @@ function noted(log: string, input: Record<string, unknown>, startedAt: number, a
   };
 }
 
-/** Send the cloud's call on to `real`, which the cloud already asks for by its own id, under its key, and its answer back as it comes, a stream included. */
-function forwarded(real: RealModel, input: Record<string, unknown>, outgoing: ServerResponse) {
+/**
+ * Send the cloud's call on to `real`, which the cloud already asks for by its own id, under its key, and its answer back
+ * as it comes, a stream included. A 429, the provider's rate limit, is held once for its retry-after (at most 45 seconds,
+ * under the agent's minute of model-stream silence) and the call sent again: every page of a run shares the one key, so
+ * the limit is the run's, not the agent's. A second 429 reaches the agent as its limit, and the run marks that case to
+ * run again. Each 429 is still logged.
+ */
+function forwarded(real: RealModel, input: Record<string, unknown>, outgoing: ServerResponse, attempt = 0) {
   const startedAt = Date.now();
   const tools = input.tools as readonly Tool[] | undefined;
   const url = new URL(`${real.baseUrl}/chat/completions`);
@@ -352,6 +359,16 @@ function forwarded(real: RealModel, input: Record<string, unknown>, outgoing: Se
   }
   const upstream = (url.protocol === "https:" ? https : http).request(url, { method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${real.key}` } }, (answer) => {
     const wait = answer.headers["retry-after"];
+    if (answer.statusCode === 429 && attempt === 0 && !outgoing.destroyed) {
+      const timing = process.env.ALPHA_MODEL_TIMING_LOG;
+      if (timing) answer.on("data", noted(timing, input, startedAt, answer));
+      answer.resume();
+      const seconds = Number(wait);
+      void scheduler.wait(Math.min(Number.isFinite(seconds) && seconds > 0 ? seconds * 1000 : 30_000, 45_000)).then(() => {
+        if (!outgoing.destroyed) forwarded(real, input, outgoing, attempt + 1);
+      });
+      return;
+    }
     outgoing.writeHead(answer.statusCode ?? 502, { "content-type": answer.headers["content-type"] ?? "application/json", "cache-control": "no-store", ...(wait === undefined ? {} : { "retry-after": wait }) }).flushHeaders();
     const timing = process.env.ALPHA_MODEL_TIMING_LOG;
     if (timing) answer.on("data", noted(timing, input, startedAt, answer));

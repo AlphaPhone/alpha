@@ -137,6 +137,7 @@ export * from "./components/files/FilesCard.tsx";
 export * from "./components/files/FilesRow.tsx";
 export * from "./components/files/FilesSelectionBar.tsx";
 export * from "./components/messaging/AssistantMessageDraftCard.tsx";
+export * from "./components/messaging/AttachMediaSheet.tsx";
 export * from "./components/messaging/AuthStepFrame.tsx";
 export * from "./components/messaging/ChatComposer.tsx";
 export * from "./components/messaging/ChatList.tsx";

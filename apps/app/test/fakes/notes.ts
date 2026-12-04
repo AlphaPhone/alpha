@@ -28,6 +28,8 @@ export interface NotesScene {
   /** Android's Notes recorder: the tape it holds across restarts of Alpha, and each start or command it was given, in order. */
   tape: Tape;
   readonly told: string[];
+  /** Each text Android's note documents picker wrote to the file the owner picked, in order. */
+  readonly saved: { readonly handle: string; readonly text: string }[];
   /** Reports the tape as it is now, as Android's recorder does when it changes by itself. */
   tapeChanged: () => void;
   /** The owner presses Pause or Resume in the recording's notification, which Android carries out without Alpha. */
@@ -93,6 +95,7 @@ export function notesScene(now = Date.now()): NotesScene {
     audio: new Map(),
     tape: { state: "idle", durationMs: 0, segments: [] },
     told: [],
+    saved: [],
     tapeChanged: () => {},
     notification: () => {},
     rollover: () => {},
@@ -132,6 +135,18 @@ export function notesScene(now = Date.now()): NotesScene {
       note("landlord", "Radiator", "Call the landlord Friday. Bedroom radiator clanks all night.", september),
     ],
   };
+}
+
+/** Android's note documents picker (`AlphaNoteDocumentsPlugin.java`): the owner picks a new file at once, and `write` keeps the text and answers exported. */
+export function alphaNoteDocuments(scene: NotesScene): Faked {
+  return () => ({
+    pick: ({ importing, title }: { importing: boolean; title: string }) =>
+      Promise.resolve(importing ? { status: "cancelled" } : { status: "picked", handle: `content://documents/${encodeURIComponent(title)}.txt` }),
+    write: ({ handle, text }: { handle: string; text: string }) => {
+      scene.saved.push({ handle, text });
+      return Promise.resolve({ status: "exported" });
+    },
+  });
 }
 
 /**

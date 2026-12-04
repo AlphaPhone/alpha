@@ -545,7 +545,7 @@ const ListedNotes = memo(function ListedNotes({ runtime, collection, covered, hi
     if (note === undefined) return null;
     const open = { type: "openRow", id: entry.id, covered } as const;
     const toggle = { type: "toggleSelection", id: entry.id } as const;
-    return <NoteRow key={entry.id} className="[contain-intrinsic-size:auto_4rem] [content-visibility:auto]" title={titleOf(note)}
+    return <NoteRow key={entry.id} data-consequence="none" className="[contain-intrinsic-size:auto_4rem] [content-visibility:auto]" title={titleOf(note)}
       aria-label={`${selecting ? "Select" : "Open"} ${titleOf(note)}`}
       aria-pressed={selecting ? state.selected.includes(entry.id) : undefined}
       date={dated(note, collection.readAt)} preview={preview(note)} voice={entry.kind === "Voice"}

@@ -87,18 +87,23 @@ Browser history; and Contacts access, which Contacts asks for and App
 Permissions does not hold (without these paths the model gave a generic
 Android launcher's, Chrome's or a made-up one); using the open Settings or Account section
 identifier instead of repeating already-open steps or guessing unseen screen
-contents; explaining plainly when Contacts, Phone, or Messages are
-unavailable because they belong only to the Alpha phone system image (not
-the installed Alpha app on stock Android) while using them normally when
-offered; changing the volume, the appearance and the text size itself when
-asked, and explaining plainly that Alpha cannot change other Android system
-settings (such as brightness, Wi-Fi, Bluetooth, battery saver, or Do Not
-Disturb) directly, opening the matching Settings section instead; and calling
-`DECIDE_PENDING_REVIEW` with the exact `reviewId` from `PENDING_REVIEWS`
-when the owner confirms, declines, or picks an option on a waiting review
-card rather than re-proposing, while keeping Wallet transfers tap-only. The model still decides what a
-request means; nothing matches the owner's words, and nothing is taken out
-of a reply. The words are in `apps/agent/host/character.json`.
+contents; pressing a control the screen description lists when the owner
+asks to tap, press, open, show, select, switch to or turn it on, a tab
+included, rather than telling them to tap it, a consequential one reaching
+them as a review card; reading a listed toggle's value, so a toggle listed
+off is not on; using the Contacts, Phone and Messages operations whenever
+they are offered, and only when a request needs one that is not offered
+explaining plainly that it comes with the Alpha phone system image (not the
+installed Alpha app on stock Android); changing the volume, the appearance and
+the text size itself when asked, and explaining plainly that Alpha cannot
+change other Android system settings (such as brightness, Wi-Fi, Bluetooth,
+battery saver, or Do Not Disturb) directly, opening the matching Settings
+section instead; and calling `DECIDE_PENDING_REVIEW` with the exact
+`reviewId` from `PENDING_REVIEWS` when the owner confirms, declines, or
+picks an option on a waiting review card rather than re-proposing, while
+keeping Wallet transfers tap-only. The model still decides what a request
+means; nothing matches the owner's words, and nothing is taken out of a
+reply. The words are in `apps/agent/host/character.json`.
 
 The model searches from the phone's current location for nearby places,
 chooses the first matching result in distance order for a nearest place,
@@ -726,6 +731,7 @@ before each of these writes reaches the agent:
 - control stop: 1024
 - each local-LLM mode, activate and delete request: 1024
 - each Telegram account write: the Telegram module's own limit
+- each Slack file upload: the Slack module's own limit
 
 A route an area
 fakes for want of an agent plugin is not listed: none does today. Each line
@@ -903,6 +909,7 @@ pure val pageRoutesMessaging: List[Route] = List(
   { method: Post, path: "/api/slack/accounts/{accountId}/messages/edit", stream: false },
   { method: Post, path: "/api/slack/accounts/{accountId}/messages/delete", stream: false },
   { method: Post, path: "/api/slack/accounts/{accountId}/reactions", stream: false },
+  { method: Post, path: "/api/slack/accounts/{accountId}/channels/{channelId}/files", stream: false },
   { method: Get, path: "/api/slack/accounts/{accountId}/search", stream: false },
   { method: Get, path: "/api/slack/drafts", stream: false },
   { method: Post, path: "/api/slack/drafts/{draftId}/revise", stream: false },
@@ -942,7 +949,7 @@ pure val pageRoutesTelegram: List[Route] = List(
   { method: Post, path: "/api/telegram/account/proposals/decline", stream: false },
 )
 type RequestBodyLimit = { path: str, bytes: int }
-pure val telegramPageBodyLimits: List[RequestBodyLimit] = List(
+pure val pageBodyLimits: List[RequestBodyLimit] = List(
   { path: "/api/telegram/account/sign-in/phone", bytes: 1024 },
   { path: "/api/telegram/account/sign-in/resend", bytes: 1024 },
   { path: "/api/telegram/account/sign-in/code", bytes: 1024 },
@@ -962,7 +969,8 @@ pure val telegramPageBodyLimits: List[RequestBodyLimit] = List(
   { path: "/api/telegram/account/me/profile", bytes: 6291456 },
   { path: "/api/telegram/account/front", bytes: 256 },
   { path: "/api/telegram/account/proposals/approve", bytes: 256 },
-  { path: "/api/telegram/account/proposals/decline", bytes: 256 }
+  { path: "/api/telegram/account/proposals/decline", bytes: 256 },
+  { path: "/api/slack/accounts/{accountId}/channels/{channelId}/files", bytes: 6291456 }
 )
 pure def concatRoutes(a: List[Route], b: List[Route]): List[Route] = a.concat(b)
 pure val pageRoutes: List[Route] = concatRoutes(concatRoutes(concatRoutes(pageRoutesCore, pageRoutesApps), concatRoutes(pageRoutesWorkflows, pageRoutesTasksWallet)), concatRoutes(pageRoutesMessaging, pageRoutesTelegram))

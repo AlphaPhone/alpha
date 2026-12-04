@@ -167,16 +167,18 @@ async function keeping(dist: string, build: () => Promise<Ran>): Promise<Ran> {
 
 /**
  * The spec owners of `root` whose generated code is behind their spec: an owner is a directory of `spec/`, behind when a
- * file of it is newer than the mark `stamps` holds for it, or, with no mark yet, when Git shows it edited. `whole` says a
- * spec outside every owner's directory changed, which every owner may read.
+ * file of it is newer than the mark `stamps` holds for it. With no mark yet, `unmarked` says which: "edited" where only
+ * an edit Git shows can put it behind (the pinned eliza, generated whole by `pnpm eliza`), "stale" where a merge or pull
+ * can bring a spec its generated code predates (Alpha's tree). `whole` says a spec outside every owner's directory
+ * changed, which every owner may read.
  */
-function behind(root: string, stamps: string): { readonly owners: readonly string[]; readonly whole: boolean } {
+function behind(root: string, stamps: string, unmarked: "edited" | "stale"): { readonly owners: readonly string[]; readonly whole: boolean } {
   const editedFiles = execFileSync("git", ["status", "--porcelain", "--", "spec"], { cwd: root, encoding: "utf8" }).split("\n").flatMap((line) => line.length > 3 ? [line.slice(3).trim()] : []);
   const editedOwners = new Set(editedFiles.map((file) => file.split("/")[1] ?? ""));
   const marked = (name: string) => fs.statSync(path.join(stamps, `${name}.stamp`), { throwIfNoEntry: false })?.mtimeMs;
   const stale = (name: string, target: string) => {
     const mark = marked(name);
-    return mark === undefined ? editedOwners.has(name) : newestUnder([target]).at > mark;
+    return mark === undefined ? unmarked === "stale" || editedOwners.has(name) : newestUnder([target]).at > mark;
   };
   const entries = fs.readdirSync(path.join(root, "spec"), { withFileTypes: true }).filter((entry) => entry.name !== "lock.json");
   return {
@@ -238,8 +240,8 @@ export async function rebuild(root: string, dry: boolean, waitForGen: boolean, p
    * agents' gen lock, or all of it where a spec every owner may read changed or an owner cannot be generated alone. An
    * owner is marked as of when its generation began, so a spec edited meanwhile is behind again.
    */
-  const generated = async (label: string, tree: string, stamps: string): Promise<boolean> => {
-    const stale = behind(tree, stamps);
+  const generated = async (label: string, tree: string, stamps: string, unmarked: "edited" | "stale"): Promise<boolean> => {
+    const stale = behind(tree, stamps, unmarked);
     if (stale.owners.length === 0 && !stale.whole) return true;
     const gen = (heard: (line: string) => void, ...more: string[]) => ran(tree, "node", ["vibestack/spec.ts", "gen", ...more], heard);
     const all = async () => {
@@ -306,8 +308,8 @@ export async function rebuild(root: string, dry: boolean, waitForGen: boolean, p
     return ok && !failed;
   };
   const work = async () => {
-    const elizaGenerated = await generated("eliza", eliza, path.join(eliza, ".alpha/qa-gen"));
-    const alphaGenerated = await generated("alpha", root, path.join(root, ".cache/qa-gen"));
+    const elizaGenerated = await generated("eliza", eliza, path.join(eliza, ".alpha/qa-gen"), "edited");
+    const alphaGenerated = await generated("alpha", root, path.join(root, ".cache/qa-gen"), "stale");
     const allBuilt = await (dry ? built() : inHeavySlot(said, built));
     return elizaGenerated && alphaGenerated && allBuilt;
   };
