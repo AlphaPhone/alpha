@@ -9,6 +9,7 @@ interface TabEvents {
   findResult: { session: string; id: string; navigation?: string; ticket?: number; cleared?: boolean; index?: number; count?: number; done?: boolean };
   showDownloads: { session: string };
   openWebLink: { url: string };
+  readingOverlay: Record<string, unknown>;
 }
 
 /** One native tab of the fake tab host: its web view's history and what it shows. */
@@ -60,6 +61,8 @@ export interface BrowserScene {
   readonly handedOff: (BrowserPageGuard & { readonly privateConfirmed?: boolean })[];
   showInFiles: (() => void) | undefined;
   openWebLink?: (url: string) => void;
+  emitReadingOverlay?: (event: Record<string, unknown>) => void;
+  respondReading?: (options: { readonly session: string; readonly requestId: string; readonly approved: boolean }) => Promise<void>;
   navigateFromPage?: (id: string, url: string) => void;
   /** Hosts whose pages fail: `unreachable` as the network fails, `insecure` as a site with no HTTPS connection. */
   readonly failing: Map<string, "unreachable" | "insecure">;
@@ -210,6 +213,7 @@ export function alphaBrowser(world: BrowserScene): Faked {
     pageContext(options: BrowserPageGuard): Promise<Record<string, unknown>>;
     searchSite(options: BrowserPageGuard & { readonly query: string }): Promise<{ readonly submitted: boolean; readonly ready: boolean }>;
     setDesktopSite(options: { readonly session: string; readonly id: string; readonly enabled: boolean }): Promise<BrowserTabState>;
+    respondReading(options: { readonly session: string; readonly requestId: string; readonly approved: boolean }): Promise<void>;
   }, TabEvents>((emit, onUnplug) => {
     let session = "";
     let active = true;
@@ -217,6 +221,7 @@ export function alphaBrowser(world: BrowserScene): Faked {
     const documentTitle = (url: string) => world.pages?.get(url)?.title ?? titleOf(url);
     world.openWebLink = (url) => emit("openWebLink", { url });
     world.emitFindResult = (event) => emit("findResult", event);
+    world.emitReadingOverlay = (event) => emit("readingOverlay", { session, ...event });
     const stateOf = (tab: Held): BrowserTabState => {
       const url = tab.history[tab.at];
       return {
@@ -438,6 +443,10 @@ export function alphaBrowser(world: BrowserScene): Faked {
         return world.reviewReading?.(page) ?? Promise.reject(rejection("Reading unavailable"));
       },
       cancelReading: () => { world.calls.push("cancelReading"); return Promise.resolve(); },
+      respondReading: (options: { readonly session: string; readonly requestId: string; readonly approved: boolean }) => {
+        world.calls.push(`respondReading:${options.requestId}:${options.approved ? "approve" : "cancel"}`);
+        return world.respondReading?.(options) ?? Promise.resolve();
+      },
       share: (options) => {
         const tab = guardedPage(options);
         if (tab === undefined) return Promise.reject(rejection("The Browser page changed"));

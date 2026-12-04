@@ -352,7 +352,7 @@ export const LiveTranscript = memo(function LiveTranscript({ runtime, messageAct
   const onOpenLink = messageActions?.openLink;
   // spec/app/assistant/reply.md, "Each step the agent marked untold draws Alpha's step notice under its reply, live and read again, and a reply with no text that marks one is answered, never declined"
   const writingReply = useMemo(() => replyWords !== "" || seen.replyUntold.length > 0 ? [{
-    id: "reply", author: "alpha", text: replyWords, onOpenLink,
+    id: "reply", author: "alpha", text: replyWords, streaming: true, onOpenLink,
     ...(seen.replyUntold.length === 0 ? {} : { children: <UntoldSteps untold={seen.replyUntold} /> }),
   } as const] : [], [onOpenLink, replyWords, seen.replyUntold]);
   const standing = useMemo(() => draftCard ? <DraftCard runtime={runtime} board={board} /> : undefined, [board, draftCard, runtime]);

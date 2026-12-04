@@ -89,7 +89,7 @@ export const phoneLocation = Layer.sync(Location, () => {
       )
       const watchId = try acquireRelease(
         effect {
-          const started = try tryPromise({ try: () => native.watchPosition({ accuracy: "high", minInterval: 1000 }), catch: (cause) => new Unavailable({ cause }) })
+          const started = try tryPromise({ try: () => native.watchPosition({ accuracy: "high", minInterval: 1000, maxAge: 30_000 }), catch: (cause) => new Unavailable({ cause }) })
           watches.add(started.watchId)
           return started.watchId
         },
@@ -105,13 +105,13 @@ export const phoneLocation = Layer.sync(Location, () => {
       }
       return confirmed
     },
-    rough: () => native === undefined ? succeed(Option.none<Sighting>()) : tryPromise(() => native.getCurrentPosition({ accuracy: "low", timeout: 10_000, maxAge: 30_000 }))
+    rough: () => native === undefined ? succeed(Option.none<Sighting>()) : tryPromise(() => native.getCurrentPosition({ accuracy: "low", timeout: 5_000, maxAge: 300_000 }))
       |> Effect.map(%, (read) => (read.kind === "fix"
         ? Option.some<Sighting>({ lat: Math.round(read.coords.latitude * 1e6), lng: Math.round(read.coords.longitude * 1e6), accuracy: Math.round(read.coords.accuracy), precise: false, taken: read.coords.timestamp })
         : Option.none<Sighting>()))
       |> Effect.orElseSucceed(%, () => Option.none<Sighting>()),
     openSettings: () => tryPromise(() => phoneSystem().then((sys) => sys.openSettingsPage({ page: "location" }))) |> Effect.as(%, true) |> Effect.orElseSucceed(%, () => false),
-    fix: () => native === undefined ? succeed(Option.none<Sighting>()) : tryPromise(() => native.getCurrentPosition({ accuracy: "medium", maxAge: 300000 }))
+    fix: () => native === undefined ? succeed(Option.none<Sighting>()) : tryPromise(() => native.getCurrentPosition({ accuracy: "medium", timeout: 3_000, maxAge: 300_000 }))
       |> Effect.map(%, (reading) => (reading.kind === "fix" ? Option.some(sightingOf(reading)) : Option.none<Sighting>()))
       |> Effect.orElseSucceed(%, () => Option.none<Sighting>()),
   }

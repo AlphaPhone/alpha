@@ -677,6 +677,7 @@ describe("Notes", () => {
     await until(alpha, ask, Composer, (state) => state.slot === "Open");
     await control("Ask Alpha about this transcript");
     await press("Ask Alpha about this transcript");
+    await until(alpha, runtime, Shell, (state) => state.assistant === "Sheet");
     await until(alpha, ask, Conversation, (state) => state.ready && state.context.selected);
     world.ask.nextReplyChunks = ["The door closes at dusk."];
     const before = world.notes.notes.find((one) => one.id === noteId);

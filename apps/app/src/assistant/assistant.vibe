@@ -50,7 +50,7 @@ import { WorkflowsApi } from "../workflows/api.vibe"
 import { Rows as WorkflowRows, syncWorkflowsNow } from "../workflows/list.vibe"
 import { Agent, type ActiveForegroundContext, attachOverlayEvents, dismissOverlayHost, getActiveForegroundContext, isCloudFundsRefusal, openAppViaOverlay, parseActiveForegroundContext } from "../platform/index.vibe"
 import { Device, native } from "../platform/index.vibe"
-import { Location } from "../platform/index.vibe"
+import { Location, type NetworkLocation, roughPosition } from "../platform/index.vibe"
 import { type PageInFront, SafariExtension, type TabHost, isSensitiveSafariUrl, pageInFront } from "../platform/index.vibe"
 import type { VoiceBridge } from "../platform/index.vibe"
 import { Refused, ask, outcomeOf } from "../platform/index.vibe"
@@ -386,7 +386,9 @@ function observed(
     ...(carriesEmail && email !== undefined ? { reviewedEmail: email } : {}),
     ...(carriesTranscript ? { useSelectedVoiceNoteTranscript: true } : {}),
   }, { optionalFields: told })
-  return sendMessaging && bounded !== undefined ? { ...encoded, messagingContext: bounded } : encoded
+  const askBeforeActing = Prefs.asksBeforeActing(prefs, "WebAction")
+  const withMessaging = sendMessaging && bounded !== undefined ? { ...encoded, messagingContext: bounded } : encoded
+  return askBeforeActing ? { ...withMessaging, askBeforeActing: true } : withMessaging
 }
 
 // spec/app/assistant/context.md, "A turn carries the location only while the owner allows it, from a screen that is not sensitive, to a peer that declares it, and only a GPS fix at most thirty minutes old or a network answer that still stands"; spec/app/assistant/context.md, "The day and the location go only to a peer that takes them, and a sensitive screen sends no optional field"; spec/app/settings/preferences.md, "Alpha shares the phone's location, the Browser page open, or Telegram or Slack screen context with a chat turn, and changes Gmail or Calendar, only when the phone read that the owner allowed it"
@@ -480,7 +482,7 @@ function attachedFrontOf(attachedPage: BrowserPageOffer | undefined, now: number
 type ScreenContext = Locator.Machine | Prefs.Machine | MessagingBridge | Location | Time | Talk | NotesSelection | NoteStore | SmsSelectionContext | Telephony | TabHost | SafariExtension | Shell | Layers | Dock.Machine | OverlayScreen
 
 interface ScreenTold {
-  readonly metadata: (TurnContext & { readonly clientDevice?: { readonly calendarAgendaSource: AgendaSource }; readonly notesFolders?: readonly NoteFolder[]; readonly phoneStatus?: PhoneStatus }) | undefined
+  readonly metadata: (TurnContext & { readonly askBeforeActing?: boolean; readonly clientDevice?: { readonly calendarAgendaSource: AgendaSource }; readonly notesFolders?: readonly NoteFolder[]; readonly phoneStatus?: PhoneStatus }) | undefined
   readonly sms: MessageSmsRequest | undefined
   readonly attachment: Attached | undefined
 }
@@ -1563,10 +1565,10 @@ effect function readFix(ticket: number): void!!(Locator.Machine | Location | Tim
 
 // spec/app/assistant/context.md, "The network is looked up only when GPS has nothing current, and its answer is reused before it is asked again"
 /** The phone's network position, the same answer Maps reads, kept on the board only if the locator accepts its ticket and it still stands. */
-effect function lookedAt(ticket: number): void!!(Locator.Machine | Location | Time | Talk) {
+effect function lookedAt(ticket: number): void!!(Locator.Machine | Location | NetworkLocation | Time | Talk) {
   const locator = try Locator.Machine
   const { board } = try Talk
-  const found = try (try Location).rough()
+  const found = try roughPosition()
   const now = try (try Time).now()
   const taken = Option.isSome(found) ? Math.min(now, Math.trunc(found.value.taken)) : now
   if (Option.isNone(found) || taken < 0 || now - taken > Locator.networkUnchangedMs) {
@@ -1578,7 +1580,7 @@ effect function lookedAt(ticket: number): void!!(Locator.Machine | Location | Ti
   if (!accepted || (try locator.get()).networkAt < 0) board.forgetNetwork()
 }
 
-function carryLocator(fx: Locator.Effect): Job<Locator.Event, Locator.Machine | Location | Time | Talk, []> {
+function carryLocator(fx: Locator.Effect): Job<Locator.Event, Locator.Machine | Location | NetworkLocation | Time | Talk, []> {
   return match (fx) {
     when { tag: "ReadFix", let ticket }: run("fix", readFix(ticket));
     when { tag: "LookUp", let ticket }: run("lookup", lookedAt(ticket));
@@ -2095,16 +2097,30 @@ const reached = started(effect {
   const attachments = try Attachments.Machine
   const search = try Search.Machine
   const mail = try MailQuestions
+  const time = try Time
   let ownerNumber = (try composer.get()).binding.owner
+  const authorityRetryDelaysMs = [250, 750, 2000] as const
+  const waitForAuthority = effect {
+    for (const delayMs of authorityRetryDelaysMs) {
+      try time.until((try time.now()) + delayMs)
+      const latest = life.status() catch () => undefined
+      if (latest?.available !== true || latest.state !== "running") return undefined
+      const retry = try attachmentAuthority()
+      if (retry !== undefined) return { current: latest, next: retry }
+    }
+    return undefined
+  }
   const reported = Stream.catch(life.changes, () => Stream.empty)
   const seen = Stream.merge(Stream.as(refresh, undefined), reported)
-  const status = Stream.switchMap(seen, (said) => Stream.fromEffect(said === undefined ? effect {
-    return life.status() catch () => undefined
-  } : succeed(said)))
+  const status = Stream.switchMap(seen, (said) => Stream.unwrap(effect {
+    const current = said === undefined ? (life.status() catch () => undefined) : said
+    const immediate = current?.available === true && current.state === "running" ? try attachmentAuthority() : undefined
+    const first = Stream.succeed({ current, next: immediate })
+    if (immediate !== undefined || current?.available !== true || current.state !== "running") return first
+    return Stream.concat(first, Stream.filter(Stream.fromEffect(waitForAuthority), (found): found is NonNullable<typeof found> => found !== undefined))
+  }))
   const reach = (ready: boolean) => contained(conversation.send({ type: "reach", ready }, (state) => Conversation.enabled(state, { type: "reach", ready })), "telling Ask Alpha whether the agent is ready")
-  try Stream.runForEach(status, effect (current) => {
-    const running = current?.available === true && current.state === "running"
-    const next = running ? try attachmentAuthority() : undefined
+  try Stream.runForEach(status, effect ({ next }) => {
     const before = board.draftSeat?.authority
     const same = before !== undefined && next !== undefined && Attachments.sameArchiveAuthority(before, next)
     if (!same && (before !== undefined || next !== undefined || (try composer.get()).binding.owner !== 0)) {

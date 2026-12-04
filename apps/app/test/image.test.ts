@@ -12,7 +12,7 @@ import { alphaPrivileged, firstBootGrants } from "../gen/app__image.ts";
 import * as Channel from "../gen/release.ts";
 import { aosp, otaArguments, place, reviewedPixelEnrollment, reviewedPixelQualification, stageCameraSource, writeTelephonyDefaults } from "../scripts/aosp.ts";
 import { inventory, licences } from "../scripts/licences.ts";
-import { pixelSourceRequest } from "../scripts/pixel-source.ts";
+import { pixelImagePatches, pixelSourceRequest } from "../scripts/pixel-source.ts";
 import {
   type Adb, type ChannelPort, type Offer, type OsManifestWire, type ToolsPin, ReleaseRefused, admitPixelTargetFiles, apkUrl, avbMetadata, checkOsChannelStatus, compareUrl, compared, createGithubChannel, custodyProof, kept, launcherLedger, ledger, manifestUrl, osArchiveUrl, osBuildOf,
   osKept, osManifestFacts, osManifestUrl, osPlanOf, osSignedOf, pilotUpdate, publishOsRelease, publishRelease, reconcilePublication, readBack, release, withPixelSigningKeys,
@@ -93,8 +93,19 @@ describe("Stage Alpha into an image (spec/app/image/index.md, \"Story: Stage Alp
     const manifestFile = write(directory, "alarm.json", { schema: 1, project: module, revision,
       baselineLockSha256: inventorySha256, patch: "alarm.patch", patchSha256: digestOf(patch),
       files: [{ path: audioPath, beforeSha256: stockAudio.sha256, afterSha256: patchedAudio.sha256 }] });
+    const policyPath = "services/core/java/com/android/server/pm/permission/AlphaSharedStoragePolicy.java";
+    const addedPolicy = put(sourceRoot, `${module}/${policyPath}`, "final class AlphaSharedStoragePolicy {}\n");
+    const policyPatch = Buffer.from(`--- /dev/null\n+++ b/${policyPath}\n@@ -0,0 +1 @@\n+final class AlphaSharedStoragePolicy {}\n`, "utf8");
+    const policyPatchFile = join(directory, "shared-storage.patch");
+    writeFileSync(policyPatchFile, policyPatch);
+    const policyManifestFile = write(directory, "shared-storage.json", { schema: 1, project: module, revision,
+      baselineLockSha256: inventorySha256, patch: "shared-storage.patch", patchSha256: digestOf(policyPatch),
+      files: [{ path: policyPath, beforeSha256: null, afterSha256: addedPolicy.sha256 }] });
     const inputs = { sourceRoot, factory: join(directory, factory.path),
-      patches: [{ name: "alarm", manifestFile, manifestSha256: digestOf(readFileSync(manifestFile)), patchFile }] };
+      patches: [
+        { name: "alarm", manifestFile, manifestSha256: digestOf(readFileSync(manifestFile)), patchFile },
+        { name: "shared-storage", manifestFile: policyManifestFile, manifestSha256: digestOf(readFileSync(policyManifestFile)), patchFile: policyPatchFile },
+      ] };
     const request = pixelSourceRequest(inputs, review);
     const checked = await Effect.runPromise(verifyDeviceSource(request));
     expect([checked.reference.sha256, checked.state.lock.digest, checked.state.verdict, checked.problems]).toEqual([review.catalogSha256, inventorySha256, "Match", []]);
@@ -102,11 +113,15 @@ describe("Stage Alpha into an image (spec/app/image/index.md, \"Story: Stage Alp
     const admittedCamera = await camera();
     expect(admittedCamera.source.tag).toBe("CameraSourceVerified");
     expect(admittedCamera.reviewedOverrides).toContainEqual(patchedAudio);
+    expect(admittedCamera.reviewedOverrides).toContainEqual(addedPolicy);
     const protectedContract = write(directory, "camera-with-pinned-audio.json", { schemaVersion: 1, modules: [
       { path: module, commit: revision, files: { "core/Camera.java": cameraFile.sha256, [audioPath]: stockAudio.sha256 } },
     ] });
     await expect(Effect.runPromise(stageCameraSource(request, { inventory, contract: protectedContract }).pipe(Effect.provide(NodeServices.layer))))
       .rejects.toThrow(/source bytes .* differ/);
+    put(sourceRoot, addedPolicy.path, "tampered policy\n");
+    await expect(camera()).rejects.toThrow(/image source differs/);
+    put(sourceRoot, addedPolicy.path, "final class AlphaSharedStoragePolicy {}\n");
     put(sourceRoot, stockAudio.path, "unreviewed alarm volume\n");
     await expect(camera()).rejects.toThrow(/image source differs/);
     put(sourceRoot, stockAudio.path, "reviewed alarm volume\n");
@@ -124,7 +139,58 @@ describe("Stage Alpha into an image (spec/app/image/index.md, \"Story: Stage Alp
     expect((await Effect.runPromise(verifyDeviceSource(request))).problems).toEqual(expect.arrayContaining(["BoardApiDiffers", "VintfApiDiffers"]));
     const production = await run("source-request", "--aosp-source", sourceRoot, "--factory-image", inputs.factory);
     expect(production).toMatchObject({ ok: true, value: { profile: { name: "pixel10a", file: place("@elizaos/os/aosp/aosp.lock.json") },
-      boardConfiguration: board, vendorManifest: vendor, patches: [{ name: "soong-app-native" }, { name: "alpha-alarm-volume" }] } });
+      boardConfiguration: board, vendorManifest: vendor, patches: [{ name: "soong-app-native" }, { name: "alpha-alarm-volume" }, { name: "alpha-shared-storage" }] } });
+  });
+
+  it("pins alpha-shared-storage cleanly for Pixel images without overlapping secure camera or other reviewed patches", () => {
+    const patches = pixelImagePatches();
+    const shared = patches.find((entry) => entry.name === "alpha-shared-storage");
+    expect(shared).toBeDefined();
+    if (shared === undefined) return;
+    const releasePin = JSON.parse(readFileSync(place("aosp/pixel10a-release.json"), "utf8")) as { sourceLock: { sha256: string } };
+    const cameraContract = JSON.parse(readFileSync(place("@elizaos/os/aosp/sources/secure-camera.json"), "utf8")) as {
+      modules: { path: string; files: Record<string, string> }[];
+    };
+    const protectedCameraFiles = new Set(cameraContract.modules.flatMap((entry) => Object.keys(entry.files).map((file) => `${entry.path}/${file}`)));
+    const seenPaths = new Set<string>();
+    for (const entry of patches) {
+      const manifestBytes = readFileSync(entry.manifestFile);
+      expect(digestOf(manifestBytes)).toBe(entry.manifestSha256);
+      const manifest = JSON.parse(manifestBytes.toString("utf8")) as {
+        project: string; baselineLockSha256: string; patch: string; patchSha256: string;
+        files: { path: string; beforeSha256: string | null; afterSha256: string }[];
+      };
+      expect(basename(entry.patchFile)).toBe(manifest.patch);
+      expect(digestOf(readFileSync(entry.patchFile))).toBe(manifest.patchSha256);
+      for (const file of manifest.files) {
+        const scoped = `${manifest.project}/${file.path}`;
+        expect(seenPaths.has(scoped)).toBe(false);
+        expect(protectedCameraFiles.has(scoped)).toBe(false);
+        seenPaths.add(scoped);
+      }
+    }
+    const manifest = JSON.parse(readFileSync(shared.manifestFile, "utf8")) as {
+      project: string; revision: string; baselineLockSha256: string;
+      files: { path: string; beforeSha256: string | null; afterSha256: string }[];
+    };
+    expect(manifest.project).toBe("frameworks/base");
+    expect(manifest.baselineLockSha256).toBe(releasePin.sourceLock.sha256);
+    expect(manifest.files.map((row) => ({ path: row.path, isNew: row.beforeSha256 === null }))).toEqual([
+      { path: "services/core/java/com/android/server/pm/permission/AlphaSharedStoragePolicy.java", isNew: true },
+      { path: "services/core/java/com/android/server/pm/permission/DefaultPermissionGrantPolicy.java", isNew: false },
+    ]);
+    const patchText = readFileSync(shared.patchFile, "utf8");
+    expect(patchText).toContain('static final String PACKAGE = "ai.alphacompute.alphaphone";');
+    expect(patchText).toContain('static final String GRANTED_SETTING = "alpha_shared_storage_default_granted";');
+    expect(patchText).toContain("AppOpsManager.OPSTR_MANAGE_EXTERNAL_STORAGE");
+    expect(patchText).toContain("AppOpsManager.MODE_ALLOWED");
+    expect(patchText).toContain("mode != android.app.AppOpsManager.MODE_DEFAULT");
+    expect(patchText).toContain("policy.getDeviceOwnerComponentOnAnyUser() != null");
+    expect(patchText).toContain("policy.isOrganizationOwnedDeviceWithManagedProfile()");
+    expect(patchText).toContain("Intent.ACTION_BOOT_COMPLETED");
+    expect(patchText).not.toContain("MANAGE_APP_OPS_MODES");
+    const provisionScript = readFileSync(resolve(place("."), "../../infra/pixel-release/image/provision.sh"), "utf8");
+    expect(provisionScript).toContain("row[key] === null ? !existsSync(file)");
   });
 
   it("refuses an unreviewed or half-configured stage, naming every problem, before it reads any APK or source", async () => {

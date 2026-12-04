@@ -320,7 +320,7 @@ function reviewFromReply(proposal: Proposal, opened: Session, actions: ReadonlyM
   return proposal.payload.requestMessageId === undefined && actions.get(proposal.id) === "Review" && fromThisEnrollment(proposal, opened)
 }
 
-/** Whether `operation` opens at once as asked. `atOnce` governs opening a Browser page or a non-destructive Browser control. An eligible screen press or fill, keypad, conversation, new-contact or new-event form, volume, appearance and text size can open directly. */
+/** Whether `operation` opens at once as asked. `atOnce` (off when Ask before Alpha acts is on) governs Browser, keypad, conversation, new-contact, new-event, volume and field-fill operations. Appearance, text size and a plain navigation press still run directly. */
 function opensAtOnceAsAsked(operation: DeviceOperation | undefined, atOnce: boolean, visit: ScreenVisit | undefined): boolean {
   switch (operation?.type) {
     case "browser_navigate":
@@ -330,12 +330,22 @@ function opensAtOnceAsAsked(operation: DeviceOperation | undefined, atOnce: bool
     case "browser_tabs_show":
     case "browser_find":
     case "browser_history":
+    case "phone_keypad":
+    case "contact_create":
+    case "calendar_create_local":
+    case "system_volume":
       return atOnce
-    case "phone_keypad": case "contact_create": case "calendar_create_local": return true
-    case "system_volume": case "system_appearance": case "system_text_size": return true
-    case "sms_compose": return composeOpensOnly(operation)
-    case "screen_press": case "screen_fill": return screenRunNow(operation, false, visit) === "ControlRunsNow"
-    default: return false
+    case "system_appearance":
+    case "system_text_size":
+      return true
+    case "sms_compose":
+      return atOnce && composeOpensOnly(operation)
+    case "screen_press":
+      return screenRunNow(operation, false, visit) === "ControlRunsNow"
+    case "screen_fill":
+      return atOnce && screenRunNow(operation, false, visit) === "ControlRunsNow"
+    default:
+      return false
   }
 }
 
