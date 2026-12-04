@@ -30,9 +30,18 @@ export const repository =(function rootOf(directory: string): string {
 
 const lock = JSON.parse(fs.readFileSync(path.join(repository, "eliza.lock.json"), "utf8")) as Lock;
 
+/** Resolve a cache directory from `overrideEnv` when non-blank, else `$XDG_CACHE_HOME/alpha/<segments>` (falling back to `~/.cache/alpha/<segments>` when `XDG_CACHE_HOME` is unset, blank, or relative). @throws {never} */
+export function alphaCacheDir(overrideEnv: string, ...segments: readonly string[]): string {
+  const override = process.env[overrideEnv]?.trim();
+  if (override !== undefined && override.length > 0) return override;
+  const xdg = process.env.XDG_CACHE_HOME?.trim();
+  const base = xdg !== undefined && xdg.length > 0 && path.isAbsolute(xdg) ? xdg : path.join(os.homedir(), ".cache");
+  return path.join(base, "alpha", ...segments);
+}
+
 /** @throws {never} */
 export function checkout(): Checkout {
-  const root = process.env.ALPHA_ELIZA_DIR ?? path.join(os.homedir(), ".cache/alpha/eliza-vibestack", lock.commit.slice(0, 12));
+  const root = alphaCacheDir("ALPHA_ELIZA_DIR", "eliza-vibestack", lock.commit.slice(0, 12));
   return { commit: lock.commit, root, bundle: path.join(root, ".alpha/agent"), cloud: path.join(root, "packages/cloud-worker") };
 }
 
