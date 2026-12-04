@@ -2,8 +2,7 @@ import type { DeviceNavigationOperation } from "@elizaos/plugin-maps-client";
 import { AppHeader, Skeleton } from "@repo/ui";
 import { Context, Effect, Layer, Stream } from "effect";
 import { type ReactElement, Suspense } from "react";
-import { captureReviewedDraft, MediaHandoff, stageAttachment, stageBrowserPage, stageTranscript } from "./assistant/attachments.vibe";
-import { readPage, stopPage } from "./assistant/read-aloud.vibe";
+import { MediaHandoff } from "./assistant/handoff.vibe";
 import { executeMedia } from "./assistant/media-executors.ts";
 import { FileContext } from "./assistant/file-context.vibe";
 import { MapsContext } from "./assistant/maps-context.vibe";
@@ -157,7 +156,7 @@ function crossAreaLayers(getAlpha: () => Alpha) {
         return openAlphaOverlay("media-handoff", suggestion, false);
       }
       return Effect.promise(async () => {
-        const { default: assistant } = await import("./assistant/index.tsx");
+        const [{ default: assistant }, { stageAttachment }] = await Promise.all([import("./assistant/index.tsx"), import("./assistant/attachments.vibe")]);
         return assistant.runtime(getAlpha()).runPromise(stageAttachment(file, current, suggestion));
       }).pipe(Effect.catchCause(() => Effect.succeed(false)));
     }),
@@ -166,7 +165,7 @@ function crossAreaLayers(getAlpha: () => Alpha) {
         return openAlphaOverlay("transcript-handoff", `Summarize "${transcript.title}"`, false);
       }
       return Effect.promise(async () => {
-        const { default: assistant } = await import("./assistant/index.tsx");
+        const [{ default: assistant }, { stageTranscript }] = await Promise.all([import("./assistant/index.tsx"), import("./assistant/attachments.vibe")]);
         return assistant.runtime(getAlpha()).runPromise(stageTranscript(transcript));
       }).pipe(Effect.catchCause(() => Effect.succeed(false)));
     }),
@@ -175,20 +174,20 @@ function crossAreaLayers(getAlpha: () => Alpha) {
         return openAlphaOverlay("browser-page-handoff", undefined, false);
       }
       return Effect.promise(async () => {
-        const { default: assistant } = await import("./assistant/index.tsx");
+        const [{ default: assistant }, { stageBrowserPage }] = await Promise.all([import("./assistant/index.tsx"), import("./assistant/attachments.vibe")]);
         return assistant.runtime(getAlpha()).runPromise(stageBrowserPage(page));
       }).pipe(Effect.catchCause(() => Effect.succeed(false)));
     }),
     reviewedDraft: () => Effect.promise(async () => {
-      const { default: assistant } = await import("./assistant/index.tsx");
+      const [{ default: assistant }, { captureReviewedDraft }] = await Promise.all([import("./assistant/index.tsx"), import("./assistant/attachments.vibe")]);
       return assistant.runtime(getAlpha()).runPromise(captureReviewedDraft());
     }).pipe(Effect.catchCause(() => Effect.succeed(undefined))),
     offerPageSpeech: (speech) => Effect.promise(async () => {
-      const { default: assistant } = await import("./assistant/index.tsx");
+      const [{ default: assistant }, { readPage }] = await Promise.all([import("./assistant/index.tsx"), import("./assistant/read-aloud.vibe")]);
       return assistant.runtime(getAlpha()).runPromise(readPage(speech));
     }).pipe(Effect.catchCause(() => Effect.succeed(false))),
     stopPageSpeech: (item, source) => Effect.promise(async () => {
-      const { default: assistant } = await import("./assistant/index.tsx");
+      const [{ default: assistant }, { stopPage }] = await Promise.all([import("./assistant/index.tsx"), import("./assistant/read-aloud.vibe")]);
       return assistant.runtime(getAlpha()).runPromise(stopPage(item, source));
     }).pipe(Effect.ignoreCause),
   });

@@ -22,7 +22,7 @@ export class TurnGap {
 
   /** @throws {never} */
   constructor(
-    private readonly send: (text: string) => void,
+    private readonly finish: (text: string) => void,
     private readonly clock: TurnClock,
     private readonly gapMs: number = CLOUD_TURN_GAP_MS,
   ) {}
@@ -44,7 +44,7 @@ export class TurnGap {
     this.#stopTimer();
   }
 
-  /** A final from the relay: its words join the utterance, and the gap starts again from now. @throws {never} */
+  /** A final joins the utterance and restarts the gap, or reports an empty utterance when it holds no words. @throws {never} */
   segment(text: string | null): void {
     if (this.#done) return;
     this.#speaking = false;
@@ -53,6 +53,7 @@ export class TurnGap {
     this.#stopTimer();
     if (this.#held === "") {
       if (this.#closed) this.#end("");
+      else this.finish("");
       return;
     }
     this.#timer = this.clock.set(() => {
@@ -67,7 +68,7 @@ export class TurnGap {
     if (this.#done || this.#held === "") return;
     const text = this.#held;
     this.#held = "";
-    this.send(text);
+    this.finish(text);
   }
 
   /** The capture closed and the turn is kept: what is held is still sent after the gap, and an utterance left with no words ends the turn empty. @throws {never} */
@@ -82,7 +83,7 @@ export class TurnGap {
     this.#held = "";
     this.#speaking = false;
     this.#done = true;
-    this.send(text);
+    this.finish(text);
   }
 
   /** Drop what is held and send nothing more. @throws {never} */

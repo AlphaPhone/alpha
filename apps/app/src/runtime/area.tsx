@@ -3,7 +3,7 @@ import type { StartupSignIn } from "../startup/signIn.vibe";
 import type { Effect, Layer, ManagedRuntime } from "effect";
 import { type ComponentType, type ReactElement, type ReactNode, useSyncExternalStore } from "react";
 import type { Place } from "../areas.ts";
-import type { MediaHandoff } from "../assistant/attachments.vibe";
+import type { MediaHandoff } from "../assistant/handoff.vibe";
 import type { CalendarReviews } from "../calendar/reviews.vibe";
 import type { ScanExports } from "../files/scanEntry.vibe";
 import type { InboxCardEntry } from "../home/cards.vibe";

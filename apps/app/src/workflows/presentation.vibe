@@ -1,6 +1,6 @@
 // spec/app/workflows/approvals.md, "Story: Confirm exactly what this workflow does on my phone"
 import { NOT_DISPATCHED } from "@elizaos/agent"
-import { MediaHandoff } from "../assistant/attachments.vibe"
+import { MediaHandoff } from "../assistant/handoff.vibe"
 import type { ReviewAuthority } from "../assistant/media-review.vibe"
 import * as Shell from "../../gen/app__shell.effect.vibe"
 import * as Layers from "../../gen/app__shell__layers.effect.vibe"

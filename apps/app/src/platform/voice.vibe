@@ -71,14 +71,12 @@ const recordingStop = Schema.Union([
 ])
 type RecordingStop = typeof recordingStop.Type
 
-const heardWords = {
-  turnId: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(128)),
-  text: Schema.String.check(Schema.isMaxLength(65_536)),
-}
+const recognitionTurn = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(128))
+const recognitionText = Schema.String.check(Schema.isMaxLength(65_536))
 /** What the phone's recognizer heard of a segment: the words so far over a playing reply, or the segment's final words, each with the level it measured where it did. */
 const heardText = Schema.Union([
-  Schema.Struct({ soFar: Schema.Struct({ ...heardWords, heardMs: Schema.Number, levelDbfs: Schema.Number }) }),
-  Schema.Struct({ final: Schema.Struct({ ...heardWords, levelDbfs: Schema.optionalKey(Schema.Number) }) }),
+  Schema.Struct({ soFar: Schema.Struct({ turnId: recognitionTurn, text: recognitionText, heardMs: Schema.Number, levelDbfs: Schema.Number }) }),
+  Schema.Struct({ final: Schema.Struct({ turnId: Schema.optionalKey(recognitionTurn), text: recognitionText, levelDbfs: Schema.optionalKey(Schema.Number) }) }),
 ])
 
 /** How long a segment must sound over a playing reply before the phone asks its recognizer what has been heard so far: nine voice windows. */
@@ -463,6 +461,7 @@ function makeNativeEvents(
             if (Array.isArray(data.vad) && data.vad.some((edge) => asRecord(edge)?.type === "speech-start")) {
               live.nearAlpha = reference.near(nowMs())
               live.duringAlpha = reference.speaking
+              if (!live.nearAlpha) return [{ kind: "speechStart", session: live.session }]
             }
             return []
           }),
@@ -479,7 +478,7 @@ function makeNativeEvents(
             const soFar = "soFar" in decoded.value
             if (soFar) live.duringAlpha = true
             const heard = "soFar" in decoded.value ? decoded.value.soFar : decoded.value.final
-            const owners = live.claimed === heard.turnId
+            const owners = heard.turnId !== undefined && live.claimed === heard.turnId
             const text = (owners && !soFar ? reference.ownerPart(heard.text) : heard.text).trim()
             const overAlpha = soFar || live.nearAlpha || reference.nearFinal(nowMs())
             const kind = heardOf(reference.hearing(text, { overAlpha, duringAlpha: live.duringAlpha, claimed: owners, partial: soFar, levelDb: heard.levelDbfs }))
@@ -493,7 +492,8 @@ function makeNativeEvents(
             live.claimed = undefined
             if (!makesATurn(kind) || (kind === "Distant" && reference.speaking)) {
               live.preview?.clear()
-              return kind === "Filler" ? [interrupting] : []
+              const empty: VoiceEvent = { kind: "speechEnd", session, text: "" }
+              return kind === "Filler" ? [interrupting, empty] : [empty]
             }
             retireNativePreview(live)
             return [interrupting, { kind: "speechStart", session }, { kind: "speechEnd", session, text }]
