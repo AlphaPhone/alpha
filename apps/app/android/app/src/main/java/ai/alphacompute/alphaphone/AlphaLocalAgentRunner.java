@@ -185,7 +185,7 @@ public final class AlphaLocalAgentRunner {
 
   private long beginLaunch(boolean handoff) {
     var policy = AgentService.channel().policy();
-    handoffEpoch = handoff ? policy.servingEpoch() : 0L;
+    if (handoff) handoffEpoch = policy.servingEpoch();
     long epoch = nextEpoch.updateAndGet(current -> policy.firstOpenable(current + 1L));
     status = Status.starting(epoch);
     notifyObservers();
@@ -235,6 +235,7 @@ public final class AlphaLocalAgentRunner {
     long serving;
     synchronized (lifecycleLock) {
       serving = childEpoch;
+      handoffEpoch = 0L;
       status = STOPPED;
       notifyObservers();
       serial.execute(() -> {
@@ -411,6 +412,7 @@ public final class AlphaLocalAgentRunner {
       long serving = channel.policy().servingEpoch();
       if (serving > 0L && serving == handoffEpoch) channel.retire(serving);
       if (channel.open(epoch, token, socketPath)) {
+        handoffEpoch = 0L;
         status = new Status(Phase.RUNNING, epoch, null, null);
       } else {
         failLocked(epoch, "channel", "Could not open local agent channel for epoch " + epoch);
