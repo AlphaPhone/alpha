@@ -277,16 +277,16 @@ const shownSeen = (seen: Seen) => ({
 });
 
 // spec/app/assistant/cards.md, "A pending phone-step review card stays anchored to the turn that offered it"
-function mediaAnchor(card: MediaCard, drawn: ReadonlyArray<{ readonly id: string; readonly author: "owner" | "alpha" }>): string | undefined {
-  const offerReply = card.offeredBy?.reply;
+/** The drawn row a review card stands under: the reply that offered it, the reply to the request that asked for it, or that request; none sends it to the foot. */
+function cardAnchor(offerReply: string | undefined, request: string, drawn: ReadonlyArray<{ readonly id: string; readonly author: "owner" | "alpha" }>): string | undefined {
   const offerReplyDrawn = offerReply !== undefined && drawn.some((row) => row.id === offerReply);
-  const askedAt = drawn.findIndex((row) => row.id === card.message);
+  const askedAt = drawn.findIndex((row) => row.id === request);
   const next = askedAt >= 0 ? drawn[askedAt + 1] : undefined;
   const requestReplyDrawn = next !== undefined && next.author === "alpha";
   switch (reviewCardAnchor(offerReplyDrawn, askedAt >= 0, requestReplyDrawn)) {
     case "OfferReply": return offerReply;
     case "RequestReply": return next?.id;
-    case "RequestMessage": return card.message;
+    case "RequestMessage": return request;
     case "TranscriptFoot": return undefined;
   }
 }
@@ -438,7 +438,7 @@ export const LiveTranscript = memo(function LiveTranscript({ runtime, messageAct
   const filer = calendar.shown === "ChangeEnded" ? filedBy(calendar, shown.chosen) : undefined;
   const drawn = [...rows.messages, ...(rows.messagesAfterLater ?? [])];
   const endedUnder = filer !== undefined && drawn.some((row) => row.id === filer) ? filer : undefined;
-  const mediaAnchors = new Map(activeMedia.map(({ card }) => [card.id, mediaAnchor(card, drawn)]));
+  const mediaAnchors = new Map(activeMedia.map(({ card }) => [card.id, cardAnchor(card.offeredBy?.reply, card.message, drawn)]));
   // spec/app/assistant/cards.md, "A phone step's result chip stands under the reply that offered it, and a reply that only offered the review gives way to it"
   const notes = talking.context.sensitive ? [] : seen.mediaNotes.filter((note) => note.conversation === shown.chosen);
   const currentConversationId = board.known(shown.chosen)?.record.id;
@@ -450,19 +450,18 @@ export const LiveTranscript = memo(function LiveTranscript({ runtime, messageAct
     text: "",
     children: <EmailDraftReview runtime={runtime} board={board} offer={item} />,
   });
-  const emailDrawn = (item: EmailDraftOffer) => drawn.some((row) => row.id === item.message);
+  const emailAnchors = new Map(emailOffers.map((item) => [item.id, cardAnchor(item.message, item.id, drawn)]));
   const offerDrawn = (note: MediaNote) => note.offer !== undefined && drawn.some((row) => row.id === note.offer?.reply);
   const receipt = (note: MediaNote) => ({ id: `media result ${note.offer?.card ?? "latest"}`, author: "alpha" as const, text: "", children: <AssistantDeviceReceipt text={note.text} /> });
   const under = (placed: typeof rows.messages) => activeMedia.length === 0 && notes.length === 0 && emailOffers.length === 0 && endedUnder === undefined ? placed : placed.flatMap((row) => {
     const anchoredMedia = activeMedia.filter(({ card }) => mediaAnchors.get(card.id) === row.id).map(mediaRow);
     const chips = notes.filter((note) => offerDrawn(note) && note.offer?.reply === row.id);
-    const emailCards = emailOffers.filter((item) => emailDrawn(item) && item.message === row.id).map(emailRow);
+    const emailCards = emailOffers.filter((item) => emailAnchors.get(item.id) === row.id).map(emailRow);
     const offer = chips.every((note) => note.offer === undefined || offerShown(note.offer.only, seen.media.some((card) => card.id === note.offer?.card), true));
     return [...(offer ? [row] : []), ...anchoredMedia, ...chips.map(receipt), ...emailCards, ...(row.id === endedUnder ? calendarCard : [])];
   });
   const unplacedMediaCards = activeMedia.filter(({ card }) => mediaAnchors.get(card.id) === undefined).map(mediaRow);
-  const newestReply = newest ? lines.findLast((line) => !line.mine)?.id : undefined;
-  const unplacedEmailDrafts = emailOffers.filter((item) => !emailDrawn(item) && item.message === newestReply).map(emailRow);
+  const unplacedEmailDrafts = emailOffers.filter((item) => emailAnchors.get(item.id) === undefined && item.status === "pending").map(emailRow);
   const offer = seen.recordingSummary;
   const recordingSummary = offer !== undefined && !talking.context.sensitive && offer.conversation === shown.chosen
     && lines.some((line) => !line.mine && line.id === offer.message)
