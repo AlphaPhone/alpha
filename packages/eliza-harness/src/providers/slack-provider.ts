@@ -2,15 +2,11 @@ import type { ServerResponse } from "node:http";
 import {
   type FaultRule,
   type ParsedRequest,
-  type ProviderContext,
-  type ProviderOptions,
-  type RunningProvider,
   asBoolean,
   asNumber,
   asString,
   asStringArray,
   bearerToken,
-  createProviderServer,
   escapeHtml,
   ownGet,
   paginateSlice,
@@ -20,6 +16,12 @@ import {
   sendJson,
   sendRedirect,
   verifyPkceS256,
+} from "vibestack/emulate";
+import {
+  type ProviderContext,
+  type ProviderOptions,
+  type RunningProvider,
+  createProviderServer,
 } from "./shared.ts";
 
 /** Slack workspace user profile record. */
@@ -1476,7 +1478,7 @@ function handleSlackApi(req: ParsedRequest, res: ServerResponse, ctx: ProviderCo
 
 function defaultSlackFaultBody(fault: FaultRule): unknown {
   if (fault.status === 429) return { ok: false, error: "ratelimited" };
-  return { ok: false, error: `http_${fault.status}` };
+  return { ok: false, error: `http_${fault.status ?? 503}` };
 }
 
 /** Start a stateful, wire-faithful Slack OAuth2 v2 User Token (`xoxp-`) + Web API + SSE provider server. */

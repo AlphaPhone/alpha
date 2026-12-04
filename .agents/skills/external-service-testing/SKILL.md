@@ -81,10 +81,10 @@ Never block offline development on live credentials, and never pretend an unveri
 
 ## 5. Wire into shell, tests, `workerd`, and CI
 
-- **Inject at the service boundary:** Read each external service's base URL from a single typed config/env binding (`*_BASE_URL`) in the VibeLang shell ([shell skill](../shell/SKILL.md)). Point Vitest, Playwright, and local `workerd` (`pnpm dev:cf`, `pnpm test:deploy`) at loopback `127.0.0.1:<port>` emulator origins via env bindings — testing real HTTP serialization, headers, status handling, and retries without touching application code.
-- **Keep production bundles clean:** Never import `vibestack/emulate`, `emulate`, or emulator fixtures from production app or Worker entrypoints ([alchemy skill](../alchemy/SKILL.md)).
+- **Inject at the service boundary:** Read each external service's base URL from a single typed config/env binding (`*_BASE_URL`) in the VibeLang shell ([shell skill](../shell/SKILL.md)). Point Vitest, Playwright, and local `workerd` (`dev:cf` and the deploy test `test:deploy`, where a package defines them) at loopback `127.0.0.1:<port>` emulator origins via env bindings — testing real HTTP serialization, headers, status handling, and retries without touching application code.
+- **Keep production bundles clean:** Never import `vibestack/emulate`, `emulate`, or emulator fixtures from production app or Worker entrypoints.
 - **Isolate parallel tests:** Pass a per-test `x-vibestack-namespace` header (or `vibestack-ns` cookie) or call `POST /__control/reset` between journeys so concurrent tests never collide.
-- **Verify offline in CI:** Confirm `pnpm test`, `pnpm check`, and `pnpm test:deploy` (when applicable) pass with zero external API keys set.
+- **Verify offline in CI:** Confirm `pnpm test`, `pnpm check`, and the deploy test (`test:deploy`, where a package defines one) pass with zero external API keys set.
 
 ## Report
 

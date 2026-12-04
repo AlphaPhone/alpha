@@ -80,7 +80,7 @@ pnpm exec vibestack qa run --changed --json
 
 Automated checks alone miss subtle UX breaks, visual clutter, and edge-state gaps ([principle-prove-it-works](../principle-prove-it-works/SKILL.md)). For every `stale`, `new`, `failed`, or `uncovered` user-facing story:
 
-1. **Drive the real built app** with its stateful emulators running (`pnpm dev`, `pnpm dev:cf`, or built preview) using Playwright, `attachQaProbes` from `vibestack/qa` (with `OVERFLOW_CHECK_SCRIPT` and `emulatorOrigins` so `/__control/requests` are captured automatically), Bombadil (`explore`), or a live browser.
+1. **Drive the real built app** with its stateful emulators running (`pnpm dev`, a package's local `workerd` server (`dev:cf`, where a package defines one), or built preview) using Playwright, `attachQaProbes` from `vibestack/qa` (with `OVERFLOW_CHECK_SCRIPT` and `emulatorOrigins` so `/__control/requests` are captured automatically), Bombadil (`explore`), or a live browser.
 2. **Walk every affected story end-to-end** across desktop and mobile viewports and light/dark themes.
 3. **Actively hunt for defects across six dimensions:**
    - **Functional bugs & spec drift:** wrong transitions, stale state after reload/reset, swallowed errors, or actions allowed when `can(...)` should gate them.

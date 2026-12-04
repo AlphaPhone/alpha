@@ -2,12 +2,8 @@ export { checkout, link, prepare, prepared, required } from "./checkout.ts";
 export { owned } from "./owned.ts";
 export { isAlphaPackManifest, packCheckout, packWorkerDir, packagedWorkflowWorker } from "./pack.ts";
 export { NotBuilt, PackNotPrepared, pinnedCheckout, pinnedPack } from "./pinned.vibe";
-export {
-  type FaultRule,
-  type ProviderOptions,
-  type RecordedRequest,
-  type RunningProvider,
-} from "./providers/shared.ts";
+export { type FaultRule, type RecordedRequest } from "vibestack/emulate";
+export { type ProviderOptions, type RunningProvider } from "./providers/shared.ts";
 export {
   type SlackChannel,
   type SlackMessage,

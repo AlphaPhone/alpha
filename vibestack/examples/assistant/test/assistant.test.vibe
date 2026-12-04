@@ -340,7 +340,7 @@ it.effect("emulates model and biller over loopback HTTP with strict canned rules
     const modelRequests = wireRequests.filter((r) => r.path === "/v1/model/choose")
     const billRequests = wireRequests.filter((r) => r.path === "/v1/world/bill")
     const performRequests = wireRequests.filter((r) => r.path === "/v1/world/perform")
-    const state = emulator.getState(namespace)
+    const state = try Effect.try(() => emulator.getState(namespace))
     try Effect.try(() => {
       assert.notInclude(JSON.stringify(modelRequests), "4242")
       assert.deepStrictEqual(
