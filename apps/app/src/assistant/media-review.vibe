@@ -608,11 +608,12 @@ function filesDetail(operation: DeviceOperation, files: FileReview, words: strin
 }
 
 function visibleCards(entries: readonly ({ card: MediaCard; fromTerminal: boolean } | undefined)[], terminalCurrent: boolean): readonly MediaCard[] {
-  const firstRead = entries.find((entry) => entry !== undefined && reviewedRead(entry.card.operation))?.card
+  const reviewsRead = (card: MediaCard) => reviewedRead(card.operation) && card.asked !== true
+  const firstRead = entries.find((entry) => entry !== undefined && reviewsRead(entry.card))?.card
   const visible: MediaCard[] = []
   for (const entry of entries) {
     if (entry === undefined || (entry.fromTerminal && !terminalCurrent)) continue
-    if (!reviewedRead(entry.card.operation) || entry.card === firstRead) visible.push(entry.card)
+    if (!reviewsRead(entry.card) || entry.card === firstRead) visible.push(entry.card)
   }
   return visible
 }

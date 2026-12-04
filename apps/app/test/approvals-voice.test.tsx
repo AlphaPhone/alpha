@@ -175,11 +175,13 @@ describe("Approvals mode, Legible text consequence, compound reviews, and Voice 
     expect(approveButtons()).toEqual([]);
   });
 
-  // spec/app/phone/index.md, "The agent reads the newest calls of the window the owner asked about, and only missed ones when asked"
-  it("keeps direct calls_read_recent behind a review card when Ask before Alpha acts is on, then completes on Approve", async () => {
+  // spec/app/phone/index.md, "The agent reads the newest calls of the window the owner asked about, and only missed ones when asked"; spec/app/messages/index.md, "The agent reads only the recent texts the owner asked about, and changes nothing"
+  it("keeps direct calls_read_recent behind a review card when Ask before Alpha acts is on, then completes on Approve, and with it off runs both reads one typed message asks for", async () => {
     const world = { ...scene(), phone: true, image: true, signedIn: false };
     world.telephony.calls.push({ id: 1, number: "+14155550100", name: "Maya Chen", date: Date.now() - 60_000, type: "missed", seconds: 0 });
+    world.telephony.texts.push({ id: 2, thread: 2, address: "+14155550122", box: "inbox", date: Date.now() - 60_000, body: "Lunch at noon?", read: false });
     const review = textReview(world.notes.owner, "ask-calls", { type: "calls_read_recent", window: "today", missedOnly: true });
+    review.extraCapabilities.push("messages.recent-read.v1");
     world.telephony.textReview = review;
     const { alpha, area } = await bootApp(world, true);
 
@@ -194,6 +196,19 @@ describe("Approvals mode, Legible text consequence, compound reviews, and Voice 
     await drawn(() => approveButtons()[0]?.click());
     await drawn(() => vi.waitFor(() => expect(review.completions).toHaveLength(1), { timeout: 10_000 }));
     await drawn(() => vi.waitFor(() => expect(document.body.textContent).toContain("The reviewed read answered the original request.")));
+
+    await setAskFirst(alpha, false);
+    nextProposal(review, "typed-calls", { type: "calls_read_recent", window: "today" });
+    alsoPending(review, "typed-texts", { type: "messages_read_recent", window: "today" });
+    world.ask.nextReplyChunks = ["Checking your calls and texts."];
+    world.ask.nextActions = () => {
+      const read = bindDirectRead(world, review);
+      review.others.forEach((other) => { other.payload.requestMessageId = review.proposal.payload.requestMessageId; });
+      return [...read, directProposal("typed-texts")];
+    };
+    await sendTyped(alpha, area, "Who called and texted me today?");
+    await drawn(() => vi.waitFor(() => expect(review.completions).toHaveLength(3), { timeout: 10_000 }));
+    expect(review.claims.slice(-2).toSorted()).toEqual(["typed-calls", "typed-texts"]);
   });
 
   // spec/app/settings/preferences.md, "Asked to change the appearance, the agent chooses it as the owner would, and never the legible text"
