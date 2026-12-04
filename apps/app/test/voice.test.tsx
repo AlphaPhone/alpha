@@ -2421,7 +2421,7 @@ describe("Talk from Ask Alpha's composer (spec/app/voice/index.md, \"Story: Hold
     { answer: "Yep, go ahead and send the message to +1 (415) 555-0100.", by: "voice", again: true, outcome: "shown" },
     { answer: "No, don't send it.", by: "voice", again: false, outcome: "withdrawn" },
     { answer: "Send this text", by: "touch", again: false, outcome: "send" },
-    { answer: "Decline Keep things as they are.", by: "touch", again: false, outcome: "decline" },
+    { answer: "Decline", by: "touch", again: false, outcome: "decline" },
   ] as const)("decides the displayed text review only by touch, never by matching what I say: $by $answer", async ({ answer, by, again, outcome }) => {
     const { world, operation, review, alpha, area, room } = await talkOnMessages();
     world.ask.nextReplyChunks = ["Review the text on your phone."];
@@ -2614,7 +2614,8 @@ describe("Talk from Ask Alpha's composer (spec/app/voice/index.md, \"Story: Hold
     const { world, review, alpha } = await openAskFirstPageCard(url);
     const row = decline();
     expect(row).toHaveLength(1);
-    expect(row[0]?.parentElement?.textContent).toBe("Keep things as they are.Decline");
+    expect(row[0]?.parentElement?.textContent).toBe("DeclineOpen");
+    expect(document.body.textContent).not.toContain("Keep things as they are.");
     const from = world.voice.spoken.length;
     await drawn(() => row[0]?.click());
     await drawn(() => vi.waitFor(() => expect(review.proposal.state).toBe("rejected")));
