@@ -53,7 +53,7 @@ export interface Booted extends Alpha {
 }
 
 /** The page has decided whether it mounts its editors: mounted, or holding for an update. */
-const decided = Page.use((page) => Stream.runHead(Stream.filter(page.changes, (state) => editorsMounted(state) || dialogShown(state))));
+const decided = Effect.flatMap(Page, (page) => Stream.runHead(Stream.filter(page.changes, (state) => editorsMounted(state) || dialogShown(state))));
 
 /** How long an idle moment may wait before a screen's chunk is fetched anyway, in milliseconds. */
 const idleWait = 2000;
