@@ -1,0 +1,199 @@
+package ai.alphacompute.nativeapp.common.ipc
+
+import ai.alphacompute.nativeapp.common.ui.computeMonogramInitials
+import kotlinx.coroutines.test.runTest
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class AlphaAgentTransportTest {
+
+    private class FakeBinderProbe(
+        private val bindSucceeds: Boolean,
+        private val statusJson: String? = null,
+        private val handler: ((BrokerRequestFrame) -> BrokerResponseFrame?)? = null,
+    ) : BinderBrokerProbe {
+        var unbindCalls = 0
+        val capturedRequests = mutableListOf<BrokerRequestFrame>()
+        private var disconnectCallback: (() -> Unit)? = null
+
+        override val isConnected: Boolean
+            get() = bindSucceeds
+
+        override fun tryBind(onConnected: (statusJson: String?) -> Unit, onDisconnected: () -> Unit): Boolean {
+            disconnectCallback = onDisconnected
+            if (bindSucceeds) {
+                onConnected(statusJson)
+            }
+            return bindSucceeds
+        }
+
+        override fun unbind() {
+            unbindCalls += 1
+        }
+
+        override suspend fun request(frame: BrokerRequestFrame, timeoutMs: Long): BrokerResponseFrame? {
+            capturedRequests += frame
+            return handler?.invoke(frame)
+        }
+
+        fun simulateDisconnect() {
+            disconnectCallback?.invoke()
+        }
+    }
+
+    @Test
+    fun fallsBackToLocalRuntimeWhenBinderServiceUnavailable() = runTest {
+        val probe = FakeBinderProbe(bindSucceeds = false)
+        val transport = ResilientAlphaAgentTransport(probe)
+
+        transport.connect()
+        assertEquals(TransportMode.LOCAL_FALLBACK, transport.connectionState.value.mode)
+        assertEquals(AlphaBinderContract.DEFAULT_LOCAL_MODEL, transport.connectionState.value.modelLabel)
+
+        val reply = transport.sendAssistantPrompt("Move my 3pm design sync with Maya to 4:30")
+        assertFalse(AntiSlopGuard.containsCannedAck(reply.text))
+        assertEquals(1, reply.receipts.size)
+        assertEquals(ToolReceiptCategory.CALENDAR, reply.receipts.first().category)
+        assertTrue(reply.receipts.first().verified)
+    }
+
+    @Test
+    fun binderLiveDispatchesRealChatControlNotificationsAndNotesRequests() = runTest {
+        val probe = FakeBinderProbe(
+            bindSucceeds = true,
+            statusJson = """{"ready":true,"localModel":"Gemma 4 E2B (Q4)"}""",
+            handler = { frame ->
+                when (frame.path) {
+                    AlphaBinderContract.PATH_CHAT -> BrokerResponseFrame(
+                        callId = frame.callId,
+                        status = 200,
+                        bodyJson = """{"reply":"Moved sync to 4:30 PM on system calendar.","toolTitle":"Calendar · Event moved","toolSummary":"Design Sync -> 4:30 PM","executionTier":"AppFunctions"}""",
+                    )
+                    AlphaBinderContract.PATH_CONTROL_STATE -> BrokerResponseFrame(
+                        callId = frame.callId,
+                        status = 200,
+                        bodyJson = """{"mode":"VirtualDisplay ready"}""",
+                    )
+                    AlphaBinderContract.PATH_NOTIFICATIONS_STATUS -> BrokerResponseFrame(
+                        callId = frame.callId,
+                        status = 200,
+                        bodyJson = """{"status":"Zero-GMS local summarizer active"}""",
+                    )
+                    AlphaBinderContract.PATH_NOTES_ASK -> BrokerResponseFrame(
+                        callId = frame.callId,
+                        status = 200,
+                        bodyJson = """{"summary":"2 packing items left before boarding.","actionItems":["Pack 65W charger","Charge earbuds"]}""",
+                    )
+                    else -> null
+                }
+            },
+        )
+        val transport = ResilientAlphaAgentTransport(probe)
+        transport.connect()
+        assertEquals(TransportMode.BINDER_LIVE, transport.connectionState.value.mode)
+        assertEquals("Gemma 4 E2B (Q4)", transport.connectionState.value.modelLabel)
+
+        transport.refreshRuntimeStatus()
+        assertEquals("VirtualDisplay ready", transport.connectionState.value.controlBridgeStatus)
+        assertEquals("Zero-GMS local summarizer active", transport.connectionState.value.notificationsStatus)
+
+        val chatReply = transport.sendAssistantPrompt("Move design sync", threadId = "thread-today")
+        assertEquals("Moved sync to 4:30 PM on system calendar.", chatReply.text)
+        assertEquals(1, chatReply.receipts.size)
+        assertEquals(ToolReceiptCategory.CALENDAR, chatReply.receipts.first().category)
+        assertTrue(probe.capturedRequests.any { it.method == "POST" && it.path == AlphaBinderContract.PATH_CHAT && it.bodyJson!!.contains("thread-today") })
+
+        val noteAnalysis = transport.analyzeNote("Packing", "", listOf("65W charger", "Earbuds"))
+        assertEquals("2 packing items left before boarding.", noteAnalysis.summary)
+        assertEquals(listOf("Pack 65W charger", "Charge earbuds"), noteAnalysis.actionItems)
+
+        probe.simulateDisconnect()
+        assertEquals(TransportMode.LOCAL_FALLBACK, transport.connectionState.value.mode)
+        transport.disconnect()
+        assertEquals(1, probe.unbindCalls)
+    }
+
+    @Test
+    fun binderRequestFallsBackGracefullyOnErrorOrCannedAck() = runTest {
+        val probe = FakeBinderProbe(
+            bindSucceeds = true,
+            statusJson = """{"model":"Gemma 4 E2B"}""",
+            handler = { frame ->
+                BrokerResponseFrame(
+                    callId = frame.callId,
+                    status = 200,
+                    bodyJson = """{"reply":"On it. Checking right now!"}""",
+                )
+            },
+        )
+        val transport = ResilientAlphaAgentTransport(probe)
+        transport.connect()
+
+        val reply = transport.sendAssistantPrompt("Check my calendar")
+        assertFalse("Canned ack from remote must fall back to grounded reply", AntiSlopGuard.containsCannedAck(reply.text))
+        assertEquals(ToolReceiptCategory.CALENDAR, reply.receipts.first().category)
+    }
+
+    @Test
+    fun jsonCodecEscapesAndExtractsNestedStringsSafely() {
+        val body = BinderJsonCodec.buildChatRequestBody("Quote \"test\"\nLine 2", "t-1")
+        assertEquals("Quote \"test\"\nLine 2", BinderJsonCodec.extractStringField(body, "message"))
+        assertEquals("t-1", BinderJsonCodec.extractStringField(body, "threadId"))
+
+        val noteReq = BinderJsonCodec.buildNoteAskRequestBody("List", "Line1", listOf("Buy \"milk\"", "Eggs"))
+        assertEquals(listOf("Buy \"milk\"", "Eggs"), BinderJsonCodec.extractStringArrayField(noteReq, "uncheckedItems"))
+    }
+
+    @Test
+    fun localBackendNeverProducesCannedAcksAcrossCategories() = runTest {
+        val transport = ResilientAlphaAgentTransport(FakeBinderProbe(bindSucceeds = false))
+        val prompts = listOf(
+            "Check my calendar for tomorrow",
+            "Text Maya I am five minutes away",
+            "Track my package from Keychron",
+            "Add oat milk to my grocery note",
+            "Summarize my voicemail from Dr. Priya Nair",
+            "What is the weather in San Francisco?",
+        )
+
+        for (prompt in prompts) {
+            val reply = transport.sendAssistantPrompt(prompt)
+            assertTrue("Reply should be non-blank for: $prompt", reply.text.isNotBlank())
+            assertFalse("Reply must not start with canned ack: ${reply.text}", AntiSlopGuard.containsCannedAck(reply.text))
+        }
+    }
+
+    @Test
+    fun callerLookupAndNoteAnalysisReturnGroundedResults() = runTest {
+        val transport = ResilientAlphaAgentTransport(FakeBinderProbe(bindSucceeds = false))
+
+        val businessInsight = transport.lookupCallerOrVoicemail("(415) 890-2410", null)
+        assertNotNull(businessInsight)
+        assertEquals("Blue Bottle Roasters", businessInsight!!.label)
+        assertFalse(businessInsight.isVoicemailSummary)
+
+        val voicemailInsight = transport.lookupCallerOrVoicemail("(415) 555-0194", "Dr. Priya Nair")
+        assertNotNull(voicemailInsight)
+        assertTrue(voicemailInsight!!.isVoicemailSummary)
+
+        val noteAnalysis = transport.analyzeNote(
+            title = "Weekend Packing",
+            body = "",
+            uncheckedItems = listOf("USB-C PD charger", "Passport"),
+        )
+        assertTrue(noteAnalysis.summary.contains("2 open checklist item"))
+        assertEquals(2, noteAnalysis.actionItems.size)
+        assertFalse(AntiSlopGuard.containsCannedAck(noteAnalysis.summary))
+    }
+
+    @Test
+    fun computesCleanMonogramInitials() {
+        assertEquals("ML", computeMonogramInitials("Maya Lin"))
+        assertEquals("DN", computeMonogramInitials("Dr. Priya Nair"))
+        assertEquals("S", computeMonogramInitials("Sam"))
+        assertEquals("#", computeMonogramInitials("   "))
+    }
+}

@@ -12,6 +12,7 @@ interface ElizaPackage {
   readonly dir: string;
   readonly builds: boolean;
   readonly needs: readonly string[];
+  readonly imports: readonly string[];
 }
 
 /** Why a package of the eliza tree is rebuilt, or is not. */
@@ -56,8 +57,9 @@ function workspace(eliza: string): Map<string, ElizaPackage> {
     if (!entry.isDirectory() || !fs.existsSync(path.join(dir, "package.json"))) continue;
     const manifest = readJson(path.join(dir, "package.json"));
     if (typeof manifest.name !== "string") continue;
-    const needs = Object.entries({ ...record(manifest.devDependencies), ...record(manifest.dependencies) }).flatMap(([name, range]) => typeof range === "string" && range.startsWith("workspace:") ? [name] : []);
-    found.set(manifest.name, { name: manifest.name, dir, builds: typeof record(manifest.scripts).build === "string", needs });
+    const inWorkspace = (named: unknown) => Object.entries(record(named)).flatMap(([name, range]) => typeof range === "string" && range.startsWith("workspace:") ? [name] : []);
+    const imports = inWorkspace(manifest.dependencies);
+    found.set(manifest.name, { name: manifest.name, dir, builds: typeof record(manifest.scripts).build === "string", needs: [...inWorkspace(manifest.devDependencies), ...imports], imports });
   }
   return found;
 }
@@ -83,6 +85,18 @@ function ordered(roots: readonly string[], names: ReadonlyMap<string, ElizaPacka
   };
   for (const root of roots) place(root);
   return [...placed.values()];
+}
+
+/** `roots` and every workspace package they import at run time, directly or through another. */
+function imported(roots: readonly string[], names: ReadonlyMap<string, ElizaPackage>): ReadonlySet<string> {
+  const reached = new Set<string>();
+  const reach = (name: string) => {
+    if (reached.has(name)) return;
+    reached.add(name);
+    for (const next of names.get(name)?.imports ?? []) reach(next);
+  };
+  for (const root of roots) reach(root);
+  return reached;
 }
 
 /** The newest file under `targets`, files or directories, with its time. */
@@ -112,7 +126,7 @@ const edited = (eliza: string, dir: string) => execFileSync("git", ["status", "-
 /**
  * Whether `found` must be built: it has no build, it was built from the pinned source by the pack's own clone and is
  * unedited here, so that build is taken, or a file a build reads is newer than its last build. A package that neither
- * tree has built, that is unedited and that nothing names by itself is read by no one, and is left alone.
+ * tree has built, that is unedited and that no root imports, directly or through another, is read by no one, and is left alone.
  */
 function staleness(eliza: string, clone: string, found: ElizaPackage, named: boolean): Staleness {
   const built = builtAt(found.dir);
@@ -273,9 +287,10 @@ export async function rebuild(root: string, dry: boolean, waitForGen: boolean, p
   };
   const built = async () => {
     let failed = false;
+    const read = imported(roots, names);
     for (const found of ordered(roots, names)) {
       if (!found.builds) continue;
-      const state = staleness(eliza, clone, found, roots.includes(found.name));
+      const state = staleness(eliza, clone, found, read.has(found.name));
       if (state.kind === "fresh") continue;
       if (state.kind === "seeded") {
         if (!dry) {

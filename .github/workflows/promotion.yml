@@ -1,8 +1,9 @@
 name: Promotion checks
 
 # Full uncached verification gate for promoting the default branch (or a promote/* branch) to main,
-# and on demand: runs Node 26 + pnpm verify without cached verification receipts, verifies third-party
-# notices, checks zero Bun usage, and confirms the pinned Eliza commit is reachable upstream.
+# and on demand: runs Node 26 + fresh verification sharded across parallel runners without cached
+# verification receipts, verifies third-party notices, checks zero Bun usage, and confirms the pinned
+# Eliza commit is reachable upstream.
 on:
   pull_request:
     branches: [main]
@@ -52,11 +53,187 @@ jobs:
           compression-level: 0
           retention-days: 1
 
+  build-and-unit-fresh:
+    name: Fresh build, typecheck, and non-app tests
+    if: >-
+      github.event_name == 'workflow_dispatch' || github.head_ref == github.event.repository.default_branch ||
+      startsWith(github.head_ref, 'promote/')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+        with:
+          job: promotion-unit
+          verification: "false"
+          cache-verification: "false"
+          eliza: "true"
+          playwright: "true"
+      - name: Verify zero Bun, Eliza upstream reachability, and signer record
+        run: |
+          pnpm no-bun
+          pnpm eliza
+          pnpm --filter @repo/app android pin
+          python3 scripts/ci/app_update_producer.py signer-record apps/app/aosp/signing/release-signer.json
+      - name: Run fresh build, typecheck, and non-app unit tests
+        run: >-
+          node vibestack/spec.ts tasks build typecheck //#test @repo/agent#test @repo/cloud#test @repo/deployment#test
+          @repo/eliza-harness#test @repo/site#test @repo/cli#test @repo/ui#test @repo/ui#test:browser vibestack-studio#test vibestack-studio#test:browser
+          --force --concurrency=4 --continue=dependencies-successful --log-order=stream
+      - name: Run image, release, and AOSP conformance tests
+        run: |
+          pnpm --filter @repo/app exec vitest run test/image.test.ts
+          python3 apps/app/aosp/branding/provision/test_fresh_presets.py
+      - name: Upload fresh unit test receipts and built workspace outputs
+        if: success()
+        uses: actions/upload-artifact@v7
+        with:
+          name: promotion-receipts-unit
+          path: |
+            .cache/test-result-*.json
+            apps/*/.cache/test-result-*.json
+            packages/*/.cache/test-result-*.json
+            vibestack/studio/.cache/test-result-*.json
+            apps/*/dist
+            packages/*/dist
+            packages/design-system/generated
+            packages/ui/generated
+          if-no-files-found: ignore
+          include-hidden-files: true
+          retention-days: 1
+
+  app-test-fresh:
+    name: Fresh app tests ${{ matrix.shard }}/8
+    if: >-
+      github.event_name == 'workflow_dispatch' || github.head_ref == github.event.repository.default_branch ||
+      startsWith(github.head_ref, 'promote/')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4, 5, 6, 7, 8]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+        with:
+          job: promotion-app-test-${{ matrix.shard }}
+          verification: "false"
+          cache-verification: "false"
+          eliza: "true"
+      - run: pnpm eliza
+      - name: Build @repo/app test dependencies
+        run: node vibestack/spec.ts tasks //#gen @repo/agent#build @repo/deployment#build @repo/design-system#build @repo/eliza-harness#build @repo/cloud#build --concurrency=4 --log-order=stream
+      - name: Run fresh @repo/app node test shard ${{ matrix.shard }}/8
+        run: pnpm --filter @repo/app exec vitest run --project node --shard=${{ matrix.shard }}/8
+      - name: Upload fresh shard receipt
+        if: success()
+        uses: actions/upload-artifact@v7
+        with:
+          name: promotion-receipts-app-${{ matrix.shard }}
+          path: apps/app/.cache/test-result-normal-shard-${{ matrix.shard }}-of-8.json
+          if-no-files-found: warn
+          include-hidden-files: true
+          retention-days: 1
+
+  app-test-browser-fresh:
+    name: Fresh app browser tests ${{ matrix.shard }}/4
+    if: >-
+      github.event_name == 'workflow_dispatch' || github.head_ref == github.event.repository.default_branch ||
+      startsWith(github.head_ref, 'promote/')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+        with:
+          job: promotion
+          verification: "false"
+          cache-verification: "false"
+          eliza: "true"
+          playwright: "true"
+          chromium-mode: shell
+      - run: pnpm eliza
+      - name: Build @repo/app browser test dependencies
+        run: node vibestack/spec.ts tasks //#gen @repo/deployment#build @repo/design-system#build @repo/eliza-harness#build @repo/ui#gen --concurrency=4 --log-order=stream
+      - name: Run fresh @repo/app browser test shard ${{ matrix.shard }}/4
+        run: pnpm --filter @repo/app exec vitest run --project browser --shard=${{ matrix.shard }}/4
+
+  lint-analyze-fresh:
+    name: Fresh lint, analyze, and docs
+    if: >-
+      github.event_name == 'workflow_dispatch' || github.head_ref == github.event.repository.default_branch ||
+      startsWith(github.head_ref, 'promote/')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+        with:
+          job: promotion-lint
+          verification: "false"
+          cache-verification: "false"
+          eliza: "true"
+      - run: pnpm eliza
+      - name: Run fresh lint, analyze, and docs selftest
+        run: node vibestack/spec.ts tasks //#lint:js //#lint:css //#analyze //#selftest:docs --force --concurrency=4 --continue=dependencies-successful --log-order=stream
+
+  selftests-fresh:
+    name: Fresh ${{ matrix.name }}
+    if: >-
+      github.event_name == 'workflow_dispatch' || github.head_ref == github.event.repository.default_branch ||
+      startsWith(github.head_ref, 'promote/')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: selftest-a
+            task: //#selftest:tools:a
+          - name: selftest-b
+            task: //#selftest:tools:b
+          - name: selftest-c
+            task: //#selftest:tools:c
+          - name: selftest-rest
+            task: //#selftest:tools:rest
+          - name: examples-assistant
+            task: //#selftest:examples:assistant
+          - name: examples-dashboard
+            task: //#selftest:examples:dashboard
+          - name: examples-fullstack
+            task: //#selftest:examples:fullstack
+          - name: examples-order
+            task: //#selftest:examples:order
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+        with:
+          job: ${{ matrix.name }}
+          verification: "true"
+          cache-verification: "false"
+      - name: Run fresh ${{ matrix.task }}
+        run: node vibestack/spec.ts tasks "${{ matrix.task }}" --force --concurrency=2 --log-order=stream
+
   verify-fresh:
     name: Fresh verification, specs, browser tests and notices
-    needs: simulate
+    needs: [simulate, build-and-unit-fresh, app-test-fresh, app-test-browser-fresh, lint-analyze-fresh, selftests-fresh]
     runs-on: ubuntu-24.04
-    timeout-minutes: 240
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v7
         with:
@@ -66,24 +243,27 @@ jobs:
           job: promotion
           verification: "true"
           cache-verification: "false"
-      - name: Verify zero Bun
-        run: pnpm no-bun
-      - name: Prepare pinned Eliza checkout and verify upstream reachability
-        run: |
-          pnpm eliza
-          pnpm --filter @repo/app android pin
-      - name: Verify the release signer record
-        run: |
-          python3 scripts/ci/app_update_producer.py signer-record apps/app/aosp/signing/release-signer.json
-      - name: Collect simulations from this promotion
+          eliza: "true"
+          chromium-mode: both
+      - run: pnpm eliza
+      - name: Collect fresh simulations from this promotion
         uses: actions/download-artifact@v8
         with:
           pattern: promotion-simulations-*
           path: .spec-cache
           merge-multiple: true
-      - name: Run full uncached verification suite
-        run: pnpm verify --concurrency=4 --continue=dependencies-successful --log-order=stream
-      - name: Run image, release, and AOSP conformance tests
-        run: |
-          pnpm --filter @repo/app exec vitest run test/image.test.ts
-          python3 apps/app/aosp/branding/provision/test_fresh_presets.py
+      - name: Collect fresh unit test receipts from this promotion
+        continue-on-error: true
+        uses: actions/download-artifact@v8
+        with:
+          name: promotion-receipts-unit
+          path: .
+      - name: Collect fresh @repo/app shard receipts from this promotion
+        continue-on-error: true
+        uses: actions/download-artifact@v8
+        with:
+          pattern: promotion-receipts-app-*
+          path: apps/app/.cache
+          merge-multiple: true
+      - name: Run fresh spec checks (proofs, traces, explore)
+        run: node vibestack/spec.ts tasks check --only --concurrency=4 --continue=dependencies-successful --log-order=stream

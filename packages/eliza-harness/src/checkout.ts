@@ -30,9 +30,18 @@ export const repository =(function rootOf(directory: string): string {
 
 const lock = JSON.parse(fs.readFileSync(path.join(repository, "eliza.lock.json"), "utf8")) as Lock;
 
+/** Resolve a cache directory from `overrideEnv` when non-blank, else `$XDG_CACHE_HOME/alpha/<segments>` (falling back to `~/.cache/alpha/<segments>` when `XDG_CACHE_HOME` is unset, blank, or relative). @throws {never} */
+export function alphaCacheDir(overrideEnv: string, ...segments: readonly string[]): string {
+  const override = process.env[overrideEnv]?.trim();
+  if (override !== undefined && override.length > 0) return override;
+  const xdg = process.env.XDG_CACHE_HOME?.trim();
+  const base = xdg !== undefined && xdg.length > 0 && path.isAbsolute(xdg) ? xdg : path.join(os.homedir(), ".cache");
+  return path.join(base, "alpha", ...segments);
+}
+
 /** @throws {never} */
 export function checkout(): Checkout {
-  const root = process.env.ALPHA_ELIZA_DIR ?? path.join(os.homedir(), ".cache/alpha/eliza-vibestack", lock.commit.slice(0, 12));
+  const root = alphaCacheDir("ALPHA_ELIZA_DIR", "eliza-vibestack", lock.commit.slice(0, 12));
   return { commit: lock.commit, root, bundle: path.join(root, ".alpha/agent"), cloud: path.join(root, "packages/cloud-worker") };
 }
 
@@ -222,7 +231,9 @@ async function build(at: Checkout) {
   const packages = missingPackages(at, before);
   if (before.commit !== at.commit) await buildBase(at);
   else if (packages.length === 0) return;
-  for (const { name } of packages) await run(at.root, "pnpm", "--filter", name, "build");
+  if (packages.length > 0) {
+    await run(at.root, "pnpm", "-r", ...packages.flatMap(({ name }) => ["--filter", name]), "run", "build");
+  }
   fs.writeFileSync(stamp(at), JSON.stringify({ commit: at.commit, clients: preparedPackages.map(({ name }) => name) }));
 }
 
@@ -243,7 +254,7 @@ async function buildBase(at: Checkout) {
     fs.mkdirSync(path.dirname(at.root), { recursive: true });
     const seed = lastBuilt(at);
     if (seed === undefined) {
-      await run(path.dirname(at.root), "git", "clone", "-q", ...(fs.existsSync(source) ? ["--local"] : ["--branch", lock.branch]), source, at.root);
+      await run(path.dirname(at.root), "git", "clone", "-q", ...(fs.existsSync(source) ? ["--local"] : ["--filter=blob:none", "--branch", lock.branch]), source, at.root);
     } else {
       await run(path.dirname(at.root), "git", "clone", "-q", "--local", "--no-checkout", seed, at.root);
       await run(at.root, "git", "remote", "set-url", "origin", source);
@@ -258,7 +269,8 @@ async function buildBase(at: Checkout) {
   }
   await run(at.root, "git", "checkout", "-q", "--detach", at.commit);
   await run(at.root, "pnpm", "install", "--frozen-lockfile", "--prefer-offline");
-  for (const name of ["core", "core-node", "cloud", "agent", "os-bridges", "os", "agent-host", "cloud-worker"]) await run(at.root, "pnpm", "--filter", `@elizaos/${name}`, "build");
+  const basePackages = ["core", "core-node", "cloud", "agent", "os-bridges", "os", "agent-host", "cloud-worker"];
+  await run(at.root, "pnpm", "-r", ...basePackages.flatMap((name) => ["--filter", `@elizaos/${name}`]), "run", "build");
   fs.rmSync(at.bundle, { recursive: true, force: true });
   const started = Date.now();
   const { buildAgentBundle } = await import(pathToFileURL(path.join(at.root, "packages/agent-host/dist/src/bundle/build.js")).href) as {

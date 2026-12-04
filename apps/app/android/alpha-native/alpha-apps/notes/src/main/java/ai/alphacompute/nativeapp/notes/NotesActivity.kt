@@ -1,0 +1,111 @@
+package ai.alphacompute.nativeapp.notes
+
+import ai.alphacompute.nativeapp.common.ipc.AlphaAgentTransport
+import ai.alphacompute.nativeapp.common.ipc.AlphaAgentTransportFactory
+import ai.alphacompute.nativeapp.common.theme.AlphaAppTheme
+import ai.alphacompute.nativeapp.common.theme.enableAlphaEdgeToEdge
+import android.content.Intent
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.setContent
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.launch
+
+class NotesActivity : ComponentActivity() {
+    private lateinit var transport: AlphaAgentTransport
+    private lateinit var database: AlphaNotesDatabase
+    private lateinit var store: NotesStore
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableAlphaEdgeToEdge()
+
+        transport = AlphaAgentTransportFactory.create(applicationContext)
+        database = AlphaNotesDatabase(applicationContext)
+        store = NotesStore(
+            transport = transport,
+            persistence = SqliteNotesPersistence(database),
+        )
+        handleIncomingIntent(intent)
+
+        setContent {
+            AlphaAppTheme {
+                val uiState by store.uiState.collectAsState()
+
+                BackHandler(enabled = uiState.editingNoteId != null) {
+                    store.closeEditor()
+                }
+
+                NotesScreen(
+                    uiState = uiState,
+                    onSearchChange = store::updateSearch,
+                    onToggleLayoutMode = store::toggleLayoutMode,
+                    onOpenNote = store::openNote,
+                    onCreateNote = { store.createNote() },
+                    onCloseEditor = store::closeEditor,
+                    onUpdateTitle = store::updateNoteTitle,
+                    onUpdateBody = store::updateNoteBody,
+                    onTogglePin = store::togglePin,
+                    onSetTint = store::setNoteTint,
+                    onToggleChecklistItem = store::toggleChecklistItem,
+                    onAddChecklistItem = { noteId -> store.addChecklistItem(noteId) },
+                    onUpdateChecklistItemText = store::updateChecklistItemText,
+                    onRemoveChecklistItem = store::removeChecklistItem,
+                    onConvertBodyToChecklist = store::convertBodyToChecklist,
+                    onDeleteNote = store::deleteNote,
+                    onAskAlpha = { noteId ->
+                        lifecycleScope.launch { store.askAlphaAboutNote(noteId) }
+                    },
+                    onDismissAlphaAnalysis = store::dismissAlphaAnalysis,
+                    onAppendAlphaAnalysis = store::appendAnalysisToNote,
+                )
+            }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleIncomingIntent(intent)
+    }
+
+    override fun onStart() {
+        super.onStart()
+        transport.connect()
+    }
+
+    override fun onStop() {
+        transport.disconnect()
+        super.onStop()
+    }
+
+    override fun onDestroy() {
+        database.close()
+        super.onDestroy()
+    }
+
+    private fun handleIncomingIntent(intent: Intent?) {
+        if (intent == null) return
+        if (intent.action == Intent.ACTION_SEND && intent.type == "text/plain") {
+            val sharedText = intent.getStringExtra(Intent.EXTRA_TEXT).orEmpty().trim()
+            val sharedSubject = intent.getStringExtra(Intent.EXTRA_SUBJECT).orEmpty().trim()
+            if (sharedText.isNotEmpty() || sharedSubject.isNotEmpty()) {
+                store.createNote(initialTitle = sharedSubject, initialBody = sharedText, openInEditor = true)
+            }
+            return
+        }
+        val createTitle = intent.getStringExtra(EXTRA_CREATE_TITLE)?.trim().orEmpty()
+        val createBody = intent.getStringExtra(EXTRA_CREATE_BODY)?.trim().orEmpty()
+        if (createTitle.isNotEmpty() || createBody.isNotEmpty()) {
+            store.createNote(initialTitle = createTitle, initialBody = createBody, openInEditor = false)
+        }
+    }
+
+    companion object {
+        const val EXTRA_CREATE_TITLE = "create_title"
+        const val EXTRA_CREATE_BODY = "create_body"
+    }
+}
