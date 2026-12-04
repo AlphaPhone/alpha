@@ -776,6 +776,9 @@ describe("UI component contracts", () => {
     const onReact = vi.fn();
     const onReply = vi.fn();
     const onCopy = vi.fn();
+    const onForward = vi.fn();
+    const onPin = vi.fn();
+    const onAttach = vi.fn();
     const rowHost = render(<ConversationRow title="#design" kind="channel-public" density="compact" unreadCount={2} />);
     const rowBtn = rowHost.querySelector("button")!;
     expect(rowBtn.querySelector(".sr-only")?.textContent).toBe("#design");
@@ -798,9 +801,12 @@ describe("UI component contracts", () => {
             time: "18:00",
             body: "Old message",
             edited: false,
+            pinned: true,
             reactions: [{ emoji: "👍", count: 1, reacted: false }],
             canReply: true,
             canCopy: true,
+            canForward: true,
+            canPin: true,
             canReact: true,
             canEdit: false,
             canRemove: false,
@@ -817,6 +823,8 @@ describe("UI component contracts", () => {
             reactions: [],
             canReply: true,
             canCopy: true,
+            canForward: true,
+            canPin: true,
             canReact: true,
             canEdit: true,
             canRemove: true,
@@ -824,6 +832,8 @@ describe("UI component contracts", () => {
         ]}
         onReply={onReply}
         onCopy={onCopy}
+        onForward={onForward}
+        onPin={onPin}
         onReact={onReact}
         onEdit={noop}
         onDelete={noop}
@@ -833,20 +843,37 @@ describe("UI component contracts", () => {
     expect(separators.map((el) => el.textContent)).toEqual(["Yesterday", "Today"]);
     const firstArticle = timelineHost.querySelector('[data-message-id="1"]')!;
     expect(firstArticle.querySelector('[role="img"][aria-label="Alex"]')).toBeNull();
+    expect(firstArticle.querySelector('[role="img"][aria-label="Pinned"]')).not.toBeNull();
     expect(firstArticle.querySelector('button[aria-label="Add reaction"]')).not.toBeNull();
     act(() => { firstArticle.querySelector<HTMLElement>('[data-alpha-bubble="incoming"]')!.click(); });
     const menuItems = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')];
     expect(menuItems.some((el) => el.textContent === "Reply in thread")).toBe(true);
+    expect(menuItems.some((el) => el.textContent === "Forward")).toBe(true);
+    expect(menuItems.some((el) => el.textContent === "Unpin")).toBe(true);
     const copyItem = menuItems.find((el) => el.textContent === "Copy");
     expect(copyItem).toBeDefined();
     act(() => { copyItem!.click(); });
     expect(onCopy).toHaveBeenCalledWith(1);
+    act(() => { firstArticle.querySelector<HTMLElement>('[data-alpha-bubble="incoming"]')!.click(); });
+    const forwardItem = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((el) => el.textContent === "Forward");
+    act(() => { forwardItem!.click(); });
+    expect(onForward).toHaveBeenCalledWith(1);
+    act(() => { firstArticle.querySelector<HTMLElement>('[data-alpha-bubble="incoming"]')!.click(); });
+    const unpinItem = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((el) => el.textContent === "Unpin");
+    act(() => { unpinItem!.click(); });
+    expect(onPin).toHaveBeenCalledWith(1, true);
     const ownBubble = timelineHost.querySelector('[data-message-id="2"] [data-alpha-bubble="own"]')!;
     expect(ownBubble.className).toContain("bg-primary");
     expect(ownBubble.className).toContain("text-primary-foreground");
 
-    render(<ChatComposer unified value="" placeholder="Message" onValueChange={noop} onSwapTarget={noop} />);
+    const composerHost = render(
+      <ChatComposer unified value="" placeholder="Message" onValueChange={noop} onSwapTarget={noop} onAttach={onAttach} attachLabel="Attach media" />,
+    );
     expect(document.documentElement.hasAttribute("data-alpha-covers-dock")).toBe(true);
+    const attachBtn = composerHost.querySelector<HTMLButtonElement>('button[aria-label="Attach media"]');
+    expect(attachBtn).not.toBeNull();
+    act(() => { attachBtn!.click(); });
+    expect(onAttach).toHaveBeenCalledTimes(1);
     render(<div />);
     expect(document.documentElement.hasAttribute("data-alpha-covers-dock")).toBe(false);
   });

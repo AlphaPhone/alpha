@@ -715,9 +715,10 @@ the agent's drafts and revises, approves or declines one, and asks what
 changed since the last event it saw. Telegram (`apps/app/src/telegram/desk.vibe`)
 reads the account's status and takes each sign-in step, signs out, lists
 chats by filter, folder and search, reads a chat's history, a current
-account or chat photo, and media from a named message in its chat, searches
-messages, sends, edits, deletes, reacts,
-marks read, mutes, says which chat
+account or chat photo, media from a named message in its chat, and a peer's
+profile and group members, updates the owner's profile and photo, searches
+messages, sends text or media, edits, deletes, reacts, forwards, pins or
+unpins, marks read, mutes, says which chat
 is in front, finds a person by name, and reads and approves or declines
 the agent's proposals. The phone applies a request body limit in bytes
 before each of these writes reaches the agent:
@@ -924,11 +925,16 @@ pure val pageRoutesTelegram: List[Route] = List(
   { method: Get, path: "/api/telegram/account/history", stream: false },
   { method: Get, path: "/api/telegram/account/search", stream: false },
   { method: Post, path: "/api/telegram/account/send", stream: false },
+  { method: Post, path: "/api/telegram/account/send-media", stream: false },
   { method: Post, path: "/api/telegram/account/edit", stream: false },
   { method: Post, path: "/api/telegram/account/delete", stream: false },
   { method: Post, path: "/api/telegram/account/react", stream: false },
+  { method: Post, path: "/api/telegram/account/forward", stream: false },
+  { method: Post, path: "/api/telegram/account/pin", stream: false },
   { method: Post, path: "/api/telegram/account/read", stream: false },
   { method: Post, path: "/api/telegram/account/mute", stream: false },
+  { method: Get, path: "/api/telegram/account/profile", stream: false },
+  { method: Post, path: "/api/telegram/account/me/profile", stream: false },
   { method: Get, path: "/api/telegram/account/resolve", stream: false },
   { method: Post, path: "/api/telegram/account/front", stream: false },
   { method: Get, path: "/api/telegram/account/proposals", stream: false },
@@ -945,11 +951,15 @@ pure val telegramPageBodyLimits: List[RequestBodyLimit] = List(
   { path: "/api/telegram/account/sign-in/back", bytes: 1024 },
   { path: "/api/telegram/account/sign-out", bytes: 64 },
   { path: "/api/telegram/account/send", bytes: 16384 },
+  { path: "/api/telegram/account/send-media", bytes: 6291456 },
   { path: "/api/telegram/account/edit", bytes: 16384 },
   { path: "/api/telegram/account/delete", bytes: 4096 },
   { path: "/api/telegram/account/react", bytes: 1024 },
+  { path: "/api/telegram/account/forward", bytes: 4096 },
+  { path: "/api/telegram/account/pin", bytes: 1024 },
   { path: "/api/telegram/account/read", bytes: 1024 },
   { path: "/api/telegram/account/mute", bytes: 1024 },
+  { path: "/api/telegram/account/me/profile", bytes: 6291456 },
   { path: "/api/telegram/account/front", bytes: 256 },
   { path: "/api/telegram/account/proposals/approve", bytes: 256 },
   { path: "/api/telegram/account/proposals/decline", bytes: 256 }
@@ -1158,7 +1168,8 @@ and limit. History takes the chat, cursor and limit. A photo read names a
 user, chat or channel key and the signed decimal revision Telegram supplied.
 A media read names the chat by its user, chat or channel key, the message
 by its positive decimal number, and the signed decimal media id Telegram
-supplied.
+supplied. A profile read names the peer by its user, chat or channel key,
+a nonnegative decimal member offset, and a page limit from 1 to 999.
 Message search takes the words, a cursor and a limit, and can name a chat. Resolving a peer takes
 its name. The phone's native digest inbox reads a result page for its
 client by the same `clientId` pattern.
@@ -1228,6 +1239,9 @@ pure val pageQueries: List[RequestQuery] = List(
   { method: Get, path: "/api/telegram/account/search", key: "chat", kind: AnyQuery, value: "", example: "user:2" },
   { method: Get, path: "/api/telegram/account/search", key: "cursor", kind: AnyQuery, value: "", example: "120" },
   { method: Get, path: "/api/telegram/account/search", key: "limit", kind: AnyQuery, value: "", example: "20" },
+  { method: Get, path: "/api/telegram/account/profile", key: "chat", kind: PatternQuery, value: "(?:user|chat|channel):[1-9][0-9]{0,15}", example: "chat:20" },
+  { method: Get, path: "/api/telegram/account/profile", key: "offset", kind: PatternQuery, value: "0|[1-9][0-9]{0,6}", example: "0" },
+  { method: Get, path: "/api/telegram/account/profile", key: "limit", kind: PatternQuery, value: "[1-9][0-9]{0,2}", example: "50" },
   { method: Get, path: "/api/telegram/account/resolve", key: "name", kind: AnyQuery, value: "", example: "@sam" },
 )
 pure val nativeDigestQueries: List[RequestQuery] = List(
