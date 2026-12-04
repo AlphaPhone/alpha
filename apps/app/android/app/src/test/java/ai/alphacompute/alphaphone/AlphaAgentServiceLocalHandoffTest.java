@@ -8,15 +8,22 @@ import static org.junit.Assert.assertTrue;
 
 import ai.alphacompute.alphaphone.ipc.AlphaPreferencesProvider;
 import ai.alphacompute.ipc.AlphaIpcContract;
+import ai.eliza.os.agent.AgentChannel;
 import ai.eliza.os.agent.AgentConfig;
 import ai.eliza.os.agent.AgentService;
 import android.app.Application;
 import android.app.Service;
 import android.content.Context;
+import android.content.ContextWrapper;
+import android.content.res.AssetManager;
+import android.content.res.Resources;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import java.nio.file.Path;
 import java.util.Map;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Future;
+import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
@@ -32,6 +39,7 @@ import org.robolectric.RobolectricTestRunner;
 import org.robolectric.RuntimeEnvironment;
 import org.robolectric.android.controller.ServiceController;
 import org.robolectric.annotation.Config;
+import org.robolectric.util.ReflectionHelpers;
 
 /**
  * Verifies zero-cloud local runner handoff in {@link AlphaAgentService} and {@link AlphaLocalAgentRunner}:
@@ -105,7 +113,7 @@ public final class AlphaAgentServiceLocalHandoffTest {
     }
 
     @Test
-    public void localRunnerLifecycleTransitionsAreSynchronousAndRaceFree() {
+    public void localRunnerLifecycleTransitionsAreSynchronousAndRaceFree() throws Exception {
         AlphaLocalAgentRunner runner = AlphaLocalAgentRunner.shared(app);
         assertFalse(runner.isActive());
 
@@ -128,6 +136,81 @@ public final class AlphaAgentServiceLocalHandoffTest {
         runner.stop();
         assertFalse(runner.isActive());
         assertEquals("stopped", runner.statusJson().optString("state"));
+        assertObsoletePayloadCannotPublish(false);
+        assertObsoletePayloadCannotPublish(true);
+        assertRetryClaimsOnlyItsOriginalChannel(false);
+        assertRetryClaimsOnlyItsOriginalChannel(true);
+    }
+
+    private void assertRetryClaimsOnlyItsOriginalChannel(boolean interveningCloudLaunch) throws Exception {
+        AlphaLocalAgentRunner runner = ReflectionHelpers.callConstructor(AlphaLocalAgentRunner.class,
+            ReflectionHelpers.ClassParameter.from(Context.class, app));
+        AgentChannel channel = AgentService.channel();
+        Path socket = app.getCacheDir().toPath().resolve("handoff.sock");
+        long cloud = channel.policy().firstOpenable(1L);
+        assertTrue(channel.open(cloud, "cloud", socket));
+        long serving = cloud;
+        try {
+            long first = ReflectionHelpers.callInstanceMethod(runner, "beginLaunch",
+                ReflectionHelpers.ClassParameter.from(boolean.class, true));
+            long retry = ReflectionHelpers.callInstanceMethod(runner, "beginLaunch",
+                ReflectionHelpers.ClassParameter.from(boolean.class, false));
+            assertTrue(retry > first);
+            if (interveningCloudLaunch) {
+                assertTrue(channel.retire(cloud));
+                serving = retry + 1L;
+                assertTrue(channel.open(serving, "replacement", socket));
+            }
+            boolean ready = ReflectionHelpers.callInstanceMethod(runner, "publishReadyChannel",
+                ReflectionHelpers.ClassParameter.from(long.class, retry),
+                ReflectionHelpers.ClassParameter.from(Path.class, socket),
+                ReflectionHelpers.ClassParameter.from(String.class, "local"));
+            assertEquals(!interveningCloudLaunch, ready);
+            if (ready) serving = retry;
+            assertEquals(serving, channel.policy().servingEpoch());
+            assertEquals(ready ? "running" : "failed", runner.statusJson().getString("state"));
+        } finally {
+            channel.retire(serving);
+        }
+    }
+
+    private void assertObsoletePayloadCannotPublish(boolean startAgain) throws Exception {
+        CountDownLatch reading = new CountDownLatch(1);
+        CountDownLatch unavailable = new CountDownLatch(1);
+        Context packages = new ContextWrapper(app) {
+            @Override public Context getApplicationContext() { return this; }
+            @Override public AssetManager getAssets() {
+                reading.countDown();
+                try {
+                    if (!unavailable.await(10, TimeUnit.SECONDS)) throw new AssertionError("The asset read was not released");
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                    throw new AssertionError(interrupted);
+                }
+                return Resources.getSystem().getAssets();
+            }
+        };
+        AlphaLocalAgentRunner runner = ReflectionHelpers.callConstructor(AlphaLocalAgentRunner.class,
+            ReflectionHelpers.ClassParameter.from(Context.class, packages));
+        ScheduledThreadPoolExecutor launches = ReflectionHelpers.getField(runner, "serial");
+        try {
+            runner.start(Map.of(), null);
+            assertTrue("Local launch reached Android assets", reading.await(10, TimeUnit.SECONDS));
+            Future<JSONObject> afterRead = launches.submit(runner::statusJson);
+            runner.stop();
+            if (startAgain) runner.start(Map.of(), null);
+            JSONObject afterCommand = runner.statusJson();
+            unavailable.countDown();
+            JSONObject afterOldLaunch = afterRead.get(10, TimeUnit.SECONDS);
+            assertEquals(startAgain ? "starting" : "stopped", afterOldLaunch.getString("state"));
+            assertEquals(afterCommand.getLong("epoch"), afterOldLaunch.getLong("epoch"));
+            assertFalse(afterOldLaunch.has("failure"));
+        } finally {
+            unavailable.countDown();
+            runner.stop();
+            launches.shutdown();
+            assertTrue(launches.awaitTermination(10, TimeUnit.SECONDS));
+        }
     }
 
     @Test
