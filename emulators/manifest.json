@@ -88,8 +88,8 @@
         "packages/eliza-harness/src/providers/google-gmail.ts"
       ],
       "status": "unverified",
-      "contractHash": "c1c4a60423aca8493082aaeae2c1fe37e184814085c6ae161430246f89352fdf",
-      "notes": "Stateful OAuth2 PKCE + Gmail REST API emulator. Unverified against live Gmail API because no live user OAuth refresh token with gmail.readonly scope is provisioned locally."
+      "contractHash": "eebd9ee47ff96103cd9798e890261df962624ef1bcc478649cde6dd39944747a",
+      "notes": "Stateful multi-account Google OAuth2 PKCE, Gmail (read, drafts, send), Calendar v3 (calendarList, events CRUD, freeBusy), and FaultArmory emulator. Unverified against live Google APIs because no live user OAuth refresh token is provisioned locally."
     },
     {
       "service": "google-maps",
@@ -174,8 +174,8 @@
         "packages/eliza-harness/src/providers/shared.ts"
       ],
       "status": "unverified",
-      "contractHash": "d4c8af5b255213407ca61a1421abe03d7af0bfd80fc6cc2cc1edd910695bf1ae",
-      "notes": "Stateful Slack user-account HTTP+SSE emulator built on vibestack/emulate. Unverified against live Slack API because no live xoxp- user token is provisioned locally."
+      "contractHash": "65442a24681962bc402cf36e192eecff5b6f0c8c469c55ee0b00c20f7b125a64",
+      "notes": "Stateful Slack user-account HTTP+SSE emulator with V2 external file uploads built on vibestack/emulate. Unverified against live Slack API because no live xoxp- user token is provisioned locally."
     },
     {
       "service": "stripe",

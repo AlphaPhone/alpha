@@ -1,7 +1,7 @@
 import type { ServerResponse } from "node:http";
 import {
   type EmulatorOptions,
-  type FaultArmory,
+  FaultArmory,
   type FaultRule,
   type ParsedRequest,
   type RecordedRequest,
@@ -9,6 +9,7 @@ import {
   type SseHub,
   asBoolean,
   asNumber,
+  asRecord,
   asString,
   asStringArray,
   bearerToken,
@@ -18,6 +19,7 @@ import {
   paginateSlice,
   pruneRecordCap,
   randomToken,
+  sendBytes,
   sendHtml,
   sendJson,
   sendRedirect,
@@ -25,11 +27,13 @@ import {
 } from "vibestack/emulate";
 
 export {
+  FaultArmory,
   type FaultRule,
   type ParsedRequest,
   type RecordedRequest,
   asBoolean,
   asNumber,
+  asRecord,
   asString,
   asStringArray,
   bearerToken,
@@ -38,6 +42,7 @@ export {
   paginateSlice,
   pruneRecordCap,
   randomToken,
+  sendBytes,
   sendHtml,
   sendJson,
   sendRedirect,
@@ -45,7 +50,7 @@ export {
 };
 
 /** Startup configuration shared by standalone HTTP provider servers. */
-export type ProviderOptions = Pick<EmulatorOptions, "port" | "stateFile">;
+export type ProviderOptions = Pick<EmulatorOptions, "port" | "stateFile" | "maxBodyBytes">;
 
 /** Running loopback HTTP+SSE provider server handle. */
 export interface RunningProvider {

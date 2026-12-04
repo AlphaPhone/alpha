@@ -10,10 +10,14 @@ import {
 } from "vibestack/emulate";
 import {
   DEFAULT_CARTESIA_VOICE_ID,
+  type GmailSeed,
   type RunningCartesiaVoiceProvider,
   type RunningProvider,
+  type SlackFile,
+  type SlackMessage,
   scratch,
   startCartesiaVoiceProvider,
+  startGoogleProvider,
   startSlackProvider,
 } from "../src/index.ts";
 import { googleGmailFake, qaGmail } from "../src/providers/google-gmail.ts";
@@ -492,6 +496,162 @@ describe("Slack user-account HTTP+SSE provider", () => {
     );
     expect(yesterdaySearch.json.messages.matches.map((item) => item.text)).not.toContain("Today direct ping from Maya");
   });
+
+  it("supports Stage 2 V2 external file uploads into channels, threads, history, SSE, and binary downloads", async () => {
+    const alphaAuth = { authorization: "Bearer xoxp-alpha-team-owner-initial" };
+    const designAuth = { authorization: "Bearer xoxp-design-guild-owner-initial" };
+    const sse = await openSse(`${slack.origin}/alpha/slack/events`, alphaAuth);
+
+    try {
+      const badArgs = await postJson<{ ok: boolean; error?: string }>(
+        `${slack.origin}/api/files.getUploadURLExternal`,
+        { filename: "", length: 0 },
+        alphaAuth,
+      );
+      expect(badArgs.json).toEqual({ ok: false, error: "invalid_arguments" });
+
+      const noteBytes = Buffer.from("quarterly launch report bytes");
+      const getUrlRes = await fetch(`${slack.origin}/api/files.getUploadURLExternal`, {
+        method: "POST",
+        headers: { ...alphaAuth, "content-type": "application/x-www-form-urlencoded" },
+        body: new URLSearchParams({ filename: "launch-report.txt", length: String(noteBytes.byteLength) }).toString(),
+      });
+      const uploadMeta = (await getUrlRes.json()) as { ok: boolean; upload_url: string; file_id: string };
+      expect(uploadMeta.ok).toBe(true);
+      expect(uploadMeta.file_id).toMatch(/^F01/);
+      expect(uploadMeta.upload_url).toBe(`${slack.origin}/__upload/${uploadMeta.file_id}`);
+
+      const premature = await postJson<{ ok: boolean; error?: string }>(
+        `${slack.origin}/api/files.completeUploadExternal`,
+        { files: [{ id: uploadMeta.file_id }], channel_id: "C01GENERAL" },
+        alphaAuth,
+      );
+      expect(premature.json).toEqual({ ok: false, error: "file_not_uploaded" });
+
+      const emptyUpload = await fetch(uploadMeta.upload_url, {
+        method: "POST",
+        headers: { "content-type": "application/octet-stream" },
+        body: Buffer.alloc(0),
+      });
+      expect(emptyUpload.status).toBe(400);
+
+      const uploadRes = await fetch(uploadMeta.upload_url, {
+        method: "POST",
+        headers: { "content-type": "text/plain" },
+        body: noteBytes,
+      });
+      expect(uploadRes.status).toBe(200);
+      expect(await uploadRes.text()).toBe(`OK - ${noteBytes.byteLength}`);
+
+      const crossWorkspaceComplete = await postJson<{ ok: boolean; error?: string }>(
+        `${slack.origin}/api/files.completeUploadExternal`,
+        { files: [{ id: uploadMeta.file_id }], channel_id: "C11CRITIQUE" },
+        designAuth,
+      );
+      expect(crossWorkspaceComplete.json).toEqual({ ok: false, error: "file_not_found" });
+
+      const completeFormRes = await fetch(`${slack.origin}/api/files.completeUploadExternal`, {
+        method: "POST",
+        headers: { ...alphaAuth, "content-type": "application/x-www-form-urlencoded" },
+        body: new URLSearchParams({
+          files: JSON.stringify([{ id: uploadMeta.file_id, title: "Launch Report" }]),
+          channel_id: "C01GENERAL",
+          initial_comment: "Attached the report.",
+        }).toString(),
+      });
+      const completed = (await completeFormRes.json()) as { ok: boolean; files: SlackFile[] };
+      expect(completed.ok).toBe(true);
+      expect(completed.files).toHaveLength(1);
+      expect(completed.files[0]).toMatchObject({
+        id: uploadMeta.file_id,
+        name: "launch-report.txt",
+        title: "Launch Report",
+        mimetype: "text/plain",
+        filetype: "txt",
+        size: noteBytes.byteLength,
+        channels: ["C01GENERAL"],
+      });
+
+      const dupComplete = await postJson<{ ok: boolean; error?: string }>(
+        `${slack.origin}/api/files.completeUploadExternal`,
+        { files: [{ id: uploadMeta.file_id }], channel_id: "C01GENERAL" },
+        alphaAuth,
+      );
+      expect(dupComplete.json).toEqual({ ok: false, error: "file_already_completed" });
+
+      const event = await sse.nextEvent();
+      const envelope = event.data as { event: { type: string; text: string; files?: SlackFile[] } };
+      expect(envelope.event.type).toBe("message");
+      expect(envelope.event.text).toBe("Attached the report.");
+      expect(envelope.event.files?.[0]?.id).toBe(uploadMeta.file_id);
+
+      const history = await postJson<{ ok: boolean; messages: SlackMessage[] }>(
+        `${slack.origin}/api/conversations.history`,
+        { channel: "C01GENERAL", limit: 5 },
+        alphaAuth,
+      );
+      expect(history.json.ok).toBe(true);
+      expect(history.json.messages[0]?.files?.[0]?.id).toBe(uploadMeta.file_id);
+
+      const downloadOk = await fetch(completed.files[0].url_private, { headers: alphaAuth });
+      expect(downloadOk.status).toBe(200);
+      expect(downloadOk.headers.get("content-type")).toBe("text/plain");
+      expect(Buffer.from(await downloadOk.arrayBuffer()).equals(noteBytes)).toBe(true);
+
+      const downloadDenied = await fetch(completed.files[0].url_private, { headers: designAuth });
+      expect(downloadDenied.status).toBe(404);
+
+      const pngBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x01]);
+      const threadMeta = await postJson<{ ok: boolean; upload_url: string; file_id: string }>(
+        `${slack.origin}/api/files.getUploadURLExternal`,
+        { filename: "diagram.png", length: pngBytes.byteLength },
+        alphaAuth,
+      );
+      expect(threadMeta.json.ok).toBe(true);
+
+      const boundary = "alphaBoundary42";
+      const multipartBody = Buffer.concat([
+        Buffer.from(`--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="diagram.png"\r\nContent-Type: image/png\r\n\r\n`, "utf8"),
+        pngBytes,
+        Buffer.from(`\r\n--${boundary}--\r\n`, "utf8"),
+      ]);
+      const threadUpload = await fetch(threadMeta.json.upload_url, {
+        method: "POST",
+        headers: { "content-type": `multipart/form-data; boundary=${boundary}` },
+        body: multipartBody,
+      });
+      expect(threadUpload.status).toBe(200);
+
+      const threadComplete = await postJson<{ ok: boolean; files: SlackFile[] }>(
+        `${slack.origin}/api/files.completeUploadExternal`,
+        {
+          files: [{ id: threadMeta.json.file_id, title: "Latency Diagram" }],
+          channel_id: "C01GENERAL",
+          thread_ts: "1730000100.000100",
+          initial_comment: "Added diagram in thread.",
+        },
+        alphaAuth,
+      );
+      expect(threadComplete.json.ok).toBe(true);
+      expect(threadComplete.json.files[0]).toMatchObject({ mimetype: "image/png", filetype: "png", size: pngBytes.byteLength });
+
+      const replies = await postJson<{ ok: boolean; messages: SlackMessage[] }>(
+        `${slack.origin}/api/conversations.replies`,
+        { channel: "C01GENERAL", ts: "1730000100.000100" },
+        alphaAuth,
+      );
+      expect(replies.json.ok).toBe(true);
+      const lastReply = replies.json.messages[replies.json.messages.length - 1];
+      expect(lastReply?.text).toBe("Added diagram in thread.");
+      expect(lastReply?.files?.[0]?.id).toBe(threadMeta.json.file_id);
+
+      const pngDownload = await fetch(threadComplete.json.files[0].url_private, { headers: alphaAuth });
+      expect(pngDownload.status).toBe(200);
+      expect(Buffer.from(await pngDownload.arrayBuffer()).equals(pngBytes)).toBe(true);
+    } finally {
+      sse.close();
+    }
+  });
 });
 
 describe("Provider persistence", () => {
@@ -623,7 +783,305 @@ describe("Google OAuth + Gmail QA fake", () => {
     }).toString());
     expect(refreshedRes?.status).toBe(200);
   });
+
+  it("isolates multi-account Gmail mailboxes, drafts, and sends over HTTP", async () => {
+    await withMultiGoogle(async ({ origin, personalAuth, workAuth }) => {
+      const personalInfo = (await (await fetch(`${origin}/oauth2/v2/userinfo`, { headers: personalAuth })).json()) as { id: string; email: string };
+      const workInfo = (await (await fetch(`${origin}/oauth2/v2/userinfo`, { headers: workAuth })).json()) as { id: string; email: string };
+      expect(personalInfo).toMatchObject({ id: "sub-personal", email: "personal@alpha.test" });
+      expect(workInfo).toMatchObject({ id: "sub-work", email: "work@alpha.test" });
+
+      const workMsgs = (await (await fetch(`${origin}/gmail/v1/users/me/messages`, { headers: workAuth })).json()) as { messages: { id: string }[] };
+      expect(workMsgs.messages.map((m) => m.id)).toEqual(["work-msg-1"]);
+      expect((await fetch(`${origin}/gmail/v1/users/me/messages/qa-msg-contract`, { headers: workAuth })).status).toBe(404);
+      expect((await fetch(`${origin}/gmail/v1/users/me/messages/work-msg-1`, { headers: personalAuth })).status).toBe(404);
+
+      const rawDraft = Buffer.from(
+        "To: lena@ruiz.example\r\nSubject: Signed contract\r\nMessage-ID: <draft-1@alpha.test>\r\n\r\nAttached is the signed PDF.",
+        "utf8",
+      ).toString("base64url");
+      const createdDraft = await postJson<{ id: string; message: { id: string } }>(
+        `${origin}/gmail/v1/users/me/drafts`,
+        { message: { raw: rawDraft } },
+        personalAuth,
+      );
+      expect(createdDraft.status).toBe(200);
+
+      const personalDrafts = (await (await fetch(`${origin}/gmail/v1/users/me/drafts`, { headers: personalAuth })).json()) as { drafts: { id: string }[] };
+      const workDrafts = (await (await fetch(`${origin}/gmail/v1/users/me/drafts`, { headers: workAuth })).json()) as { drafts: { id: string }[] };
+      expect(personalDrafts.drafts.map((d) => d.id)).toEqual([createdDraft.json.id]);
+      expect(workDrafts.drafts).toEqual([]);
+
+      const rawDraftRead = (await (await fetch(`${origin}/gmail/v1/users/me/drafts/${createdDraft.json.id}?format=raw`, { headers: personalAuth })).json()) as {
+        id: string;
+        message: { raw: string };
+      };
+      expect(rawDraftRead.message.raw).toBe(rawDraft);
+
+      const sentDraft = await postJson<{ id: string; labelIds: string[] }>(
+        `${origin}/gmail/v1/users/me/drafts/send`,
+        { id: createdDraft.json.id },
+        personalAuth,
+      );
+      expect(sentDraft.status).toBe(200);
+      expect(sentDraft.json.labelIds).toEqual(["SENT"]);
+      expect((await fetch(`${origin}/gmail/v1/users/me/drafts/${createdDraft.json.id}`, { headers: personalAuth })).status).toBe(404);
+
+      const directMime = Buffer.from("To: team@work.example\r\nSubject: Ship note\r\n\r\nRelease is live.", "utf8").toString("base64url");
+      const directSent = await postJson<{ id: string; labelIds: string[] }>(
+        `${origin}/gmail/v1/users/me/messages/send`,
+        { raw: directMime },
+        workAuth,
+      );
+      expect(directSent.status).toBe(200);
+      const workSentList = (await (await fetch(`${origin}/gmail/v1/users/me/messages?q=in:sent`, { headers: workAuth })).json()) as { messages: { id: string }[] };
+      expect(workSentList.messages.map((m) => m.id)).toEqual([directSent.json.id]);
+      const personalSentList = (await (await fetch(`${origin}/gmail/v1/users/me/messages?q=in:sent`, { headers: personalAuth })).json()) as { messages: { id: string }[] };
+      expect(personalSentList.messages.map((m) => m.id)).toEqual([sentDraft.json.id]);
+    });
+  });
+
+  it("supports stateful Google Calendar v3 CRUD, freeBusy, ETag checks, and FaultArmory 401/429 injection", async () => {
+    await withMultiGoogle(async ({ origin, secret, workTokens, personalAuth, workAuth }) => {
+      const workCalList = (await (await fetch(`${origin}/calendar/v3/users/me/calendarList`, { headers: workAuth })).json()) as { items: { id: string }[] };
+      expect(workCalList.items.map((c) => c.id)).toEqual(["work@alpha.test", "team-oncall@work.example"]);
+
+      const insertedEvent = await postJson<{ id: string; etag: string; summary: string }>(
+        `${origin}/calendar/v3/calendars/primary/events`,
+        {
+          id: "work-evt-deploy",
+          summary: "Deploy Window",
+          location: "War Room",
+          start: { dateTime: "2026-12-04T20:00:00.000Z" },
+          end: { dateTime: "2026-12-04T21:00:00.000Z" },
+        },
+        workAuth,
+      );
+      expect(insertedEvent.status).toBe(200);
+      expect(insertedEvent.json.id).toBe("work-evt-deploy");
+      expect(insertedEvent.json.etag).toBe('"1"');
+
+      const dupEvent = await postJson(
+        `${origin}/calendar/v3/calendars/primary/events`,
+        {
+          id: "work-evt-deploy",
+          summary: "Duplicate",
+          start: { dateTime: "2026-12-04T20:00:00.000Z" },
+          end: { dateTime: "2026-12-04T21:00:00.000Z" },
+        },
+        workAuth,
+      );
+      expect(dupEvent.status).toBe(409);
+
+      const personalEvents = (await (await fetch(`${origin}/calendar/v3/calendars/primary/events`, { headers: personalAuth })).json()) as { items: { id: string }[] };
+      expect(personalEvents.items.some((ev) => ev.id === "work-evt-deploy")).toBe(false);
+
+      const stalePatch = await fetch(`${origin}/calendar/v3/calendars/primary/events/work-evt-deploy`, {
+        method: "PATCH",
+        headers: { ...workAuth, "content-type": "application/json", "if-match": '"999"' },
+        body: JSON.stringify({ summary: "Stale Update" }),
+      });
+      expect(stalePatch.status).toBe(412);
+
+      const patchedRes = await fetch(`${origin}/calendar/v3/calendars/primary/events/work-evt-deploy`, {
+        method: "PATCH",
+        headers: { ...workAuth, "content-type": "application/json", "if-match": insertedEvent.json.etag },
+        body: JSON.stringify({ summary: "Deploy Window Updated" }),
+      });
+      expect(patchedRes.status).toBe(200);
+      const patched = (await patchedRes.json()) as { summary: string; etag: string };
+      expect(patched.summary).toBe("Deploy Window Updated");
+      expect(patched.etag).toBe('"2"');
+
+      const freeBusy = await postJson<{
+        calendars: Record<string, { busy: { start: string; end: string }[]; errors?: { reason: string }[] }>;
+      }>(
+        `${origin}/calendar/v3/freeBusy`,
+        {
+          timeMin: "2026-12-04T17:00:00.000Z",
+          timeMax: "2026-12-04T22:00:00.000Z",
+          items: [{ id: "primary" }, { id: "missing@work.example" }],
+        },
+        workAuth,
+      );
+      expect(freeBusy.status).toBe(200);
+      expect(freeBusy.json.calendars["primary"]?.busy).toEqual([
+        { start: "2026-12-04T18:00:00.000Z", end: "2026-12-04T19:00:00.000Z" },
+        { start: "2026-12-04T20:00:00.000Z", end: "2026-12-04T21:00:00.000Z" },
+      ]);
+      expect(freeBusy.json.calendars["missing@work.example"]?.errors?.[0]?.reason).toBe("notFound");
+
+      const deleted = await fetch(`${origin}/calendar/v3/calendars/primary/events/work-evt-deploy`, {
+        method: "DELETE",
+        headers: { ...workAuth, "if-match": patched.etag },
+      });
+      expect(deleted.status).toBe(204);
+      expect((await fetch(`${origin}/calendar/v3/calendars/primary/events/work-evt-deploy`, { headers: workAuth })).status).toBe(404);
+      const withDeleted = (await (await fetch(`${origin}/calendar/v3/calendars/primary/events?showDeleted=true`, { headers: workAuth })).json()) as {
+        items: { id: string; status: string }[];
+      };
+      expect(withDeleted.items.find((ev) => ev.id === "work-evt-deploy")?.status).toBe("cancelled");
+
+      await postJson(`${origin}/__control/fault`, {
+        method: "GET",
+        path: "/calendar/v3/calendars/primary/events",
+        status: 429,
+        retryAfter: 3,
+        remaining: 1,
+      });
+      const rateLimited = await fetch(`${origin}/calendar/v3/calendars/primary/events`, { headers: workAuth });
+      expect(rateLimited.status).toBe(429);
+      expect(rateLimited.headers.get("retry-after")).toBe("3");
+      const recovered = await fetch(`${origin}/calendar/v3/calendars/primary/events`, { headers: workAuth });
+      expect(recovered.status).toBe(200);
+
+      await postJson(`${origin}/__control/fault`, {
+        method: "POST",
+        path: "/token",
+        status: 401,
+        remaining: 1,
+      });
+      const expiredRefresh = await fetch(`${origin}/token`, {
+        method: "POST",
+        headers: { "content-type": "application/x-www-form-urlencoded" },
+        body: new URLSearchParams({
+          grant_type: "refresh_token",
+          refresh_token: workTokens.refresh_token,
+          client_id: "qa-google-client",
+          client_secret: secret,
+        }).toString(),
+      });
+      expect(expiredRefresh.status).toBe(401);
+      expect((await expiredRefresh.json()) as { error: string }).toMatchObject({ error: "invalid_grant" });
+
+      const revoked = await postJson<{ ok: boolean; revoked: number }>(
+        `${origin}/__control/revoke`,
+        { email: "work@alpha.test" },
+      );
+      expect(revoked.json.ok).toBe(true);
+      expect(revoked.json.revoked).toBeGreaterThanOrEqual(2);
+      expect((await fetch(`${origin}/gmail/v1/users/me/profile`, { headers: workAuth })).status).toBe(401);
+      expect((await fetch(`${origin}/gmail/v1/users/me/profile`, { headers: personalAuth })).status).toBe(200);
+    });
+  });
 });
+
+interface MultiGoogleFixture {
+  readonly origin: string;
+  readonly secret: string;
+  readonly personalTokens: { readonly access_token: string; readonly refresh_token: string };
+  readonly workTokens: { readonly access_token: string; readonly refresh_token: string };
+  readonly personalAuth: Readonly<Record<string, string>>;
+  readonly workAuth: Readonly<Record<string, string>>;
+}
+
+async function withMultiGoogle(run: (fixture: MultiGoogleFixture) => Promise<void>): Promise<void> {
+  const now = Date.parse("2026-12-04T15:00:00.000Z");
+  const secret = "qa-multi-google-secret";
+  const google = await startGoogleProvider({ seed: buildMultiGoogleSeed(now), clientSecret: secret });
+  try {
+    const personalTokens = await completeGoogleOAuth(google.origin, secret, "personal@alpha.test", false);
+    const workTokens = await completeGoogleOAuth(google.origin, secret, "work@alpha.test", true);
+    await run({
+      origin: google.origin,
+      secret,
+      personalTokens,
+      workTokens,
+      personalAuth: { authorization: `Bearer ${personalTokens.access_token}` },
+      workAuth: { authorization: `Bearer ${workTokens.access_token}` },
+    });
+  } finally {
+    await google.stop();
+  }
+}
+
+function buildMultiGoogleSeed(now: number): GmailSeed {
+  return {
+    ...qaGmail(now, "personal@alpha.test"),
+    subject: "sub-personal",
+    name: "Personal Owner",
+    accounts: {
+      "work@alpha.test": {
+        email: "work@alpha.test",
+        subject: "sub-work",
+        name: "Work Owner",
+        messages: [
+          {
+            id: "work-msg-1",
+            threadId: "work-thread-1",
+            from: "VP Eng <vp@work.example>",
+            to: ["work@alpha.test"],
+            subject: "Q4 Architecture Review",
+            snippet: "Please review the Q4 roadmap before Thursday.",
+            bodyText: "Please review the Q4 roadmap before Thursday.",
+            labels: ["INBOX", "UNREAD"],
+            receivedAt: now - 60_000,
+          },
+        ],
+        calendars: [
+          {
+            id: "work@alpha.test",
+            summary: "Work Primary",
+            timeZone: "America/Los_Angeles",
+            primary: true,
+            accessRole: "owner",
+          },
+          {
+            id: "team-oncall@work.example",
+            summary: "Team Oncall",
+            timeZone: "UTC",
+            accessRole: "reader",
+          },
+        ],
+        events: [
+          {
+            id: "work-evt-1",
+            calendarId: "work@alpha.test",
+            summary: "Q4 Planning",
+            start: { dateTime: "2026-12-04T18:00:00.000Z" },
+            end: { dateTime: "2026-12-04T19:00:00.000Z" },
+          },
+        ],
+      },
+    },
+  };
+}
+
+async function completeGoogleOAuth(origin: string, secret: string, email: string, viaLoginHint: boolean) {
+  const verifier = `pkce-verifier-${email.replace(/[^a-z0-9]/gi, "")}-0123456789`;
+  const challenge = createHash("sha256").update(verifier, "ascii").digest("base64url");
+  const params = new URLSearchParams({
+    client_id: "qa-google-client",
+    redirect_uri: "http://127.0.0.1/oauth/google/callback",
+    response_type: "code",
+    state: `st-${email}`,
+    code_challenge: challenge,
+    code_challenge_method: "S256",
+    scope: "https://www.googleapis.com/auth/gmail.modify https://www.googleapis.com/auth/calendar",
+    access_type: "offline",
+    ...(viaLoginHint ? { login_hint: email } : {}),
+  });
+  const authz = await fetch(`${origin}/accounts?${params}`, {
+    redirect: "manual",
+    headers: viaLoginHint ? {} : { "x-qa-google-email": email },
+  });
+  expect(authz.status).toBe(302);
+  const code = new URL(authz.headers.get("location")!).searchParams.get("code")!;
+  const tokenRes = await fetch(`${origin}/token`, {
+    method: "POST",
+    headers: { "content-type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({
+      grant_type: "authorization_code",
+      code,
+      client_id: "qa-google-client",
+      client_secret: secret,
+      redirect_uri: "http://127.0.0.1/oauth/google/callback",
+      code_verifier: verifier,
+    }).toString(),
+  });
+  expect(tokenRes.status).toBe(200);
+  return (await tokenRes.json()) as { access_token: string; refresh_token: string };
+}
 
 describe("Cartesia stateful HTTP+WebSocket voice emulator", () => {
   let cartesia: RunningCartesiaVoiceProvider;
