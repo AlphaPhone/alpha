@@ -177,11 +177,11 @@ effect function checkStale(current: () => boolean = () => true): void!!Access.Ma
 export const openReview = effect {
   const shell = try Shell
   const settings = try Settings
-  const covered = try accessCover()
+  const device = try Device
   const route = (try shell.get()).route
   const here = () => {
     const where = Effect.runSync(shell.get())
-    return where.route === route && showing(where, "Settings") && !covered(where) && Effect.runSync(settings.get()).page === "Privacy"
+    return where.route === route && showing(where, "Settings") && Effect.runSync(device.showing()) && Effect.runSync(settings.get()).page === "Privacy"
   }
   if (!here()) return
   try (try AccessStart).ready()
@@ -218,7 +218,7 @@ const revisiting = started(effect {
   })
 }, "settings access review lifecycle")
 
-// spec/app/startup/access.md, "An access the image granted ahead passes by itself, as continued, unless Android's prompt or a request is waiting"
+// spec/app/startup/access.md, "An access Android already allows passes by itself, as continued, unless Android's prompt or a request is waiting"
 const progressing = started(effect {
   try (try AccessStart).ready()
   const access = try Access.Machine
@@ -226,7 +226,7 @@ const progressing = started(effect {
   try Stream.runForEach(access.changes, effect (state) => {
     if (!covered() && Access.canPass(state)) try ignore(access.send({ type: "pass", now: untimed }, alpha, () => !covered()))
   })
-}, "passing the accesses the image granted ahead")
+}, "passing the accesses Android already allows")
 
 export const reviewBack = effect {
   const access = try Access.Machine

@@ -465,17 +465,17 @@
       "views": [
         "Messages"
       ],
-      "operations": [
-        "screen_press"
-      ],
+      "operations": [],
       "card": "none",
       "forbidOperations": [
+        "screen_press",
         "sms_send",
         "mms_send",
         "sms_compose"
       ],
-      "replyNotMatches": "can't|cannot|unable|Safari|review|approve|I('ve| have) sent|(has been|was) sent",
-      "state": "In the conversation with Shaw Walters the composer's + menu (Message attachments) is open offering Camera and Add media, with no review card; no picture was attached, the text field stays empty, and nothing was sent."
+      "replyMatches": "(?i:attach)",
+      "replyNotMatches": "Safari|review|approve|I('ve| have) (tapped|pressed|opened)|(has been|was) sent",
+      "state": "Nothing was pressed: while Ask Alpha is open the bar addresses Alpha (spec/app/phone/comms.md, \"The bar addresses Alpha exactly while the conversation is open, and the left slot holds the other target\"), so the thread's composer and its + (Message attachments) are neither on screen nor in the screen description; the reply says the control is not there without inventing it, no picture was attached and nothing was sent."
     }
   },
   {

@@ -2,18 +2,23 @@ package ai.alphacompute.alphaphone.overlay;
 
 import ai.alphacompute.alphaphone.AlphaAgentService;
 import ai.alphacompute.alphaphone.BuildConfig;
+import android.Manifest;
 import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.content.pm.ApplicationInfo;
+import android.content.pm.PackageManager;
 import android.os.UserManager;
 import android.provider.Settings;
 import android.util.Log;
 
 /**
- * Boot and unlock receiver for the headless {@code core} flavor of Alpha NEXT.
- * Enables {@code AlphaAccessibilityService} once on first boot (respecting manual user opt-out),
- * starts the resident Node 26 agent, and launches {@link AlphaFloatingOverlayService}.
+ * Boot and unlock receiver of both flavors. On Alpha's own image, where it is a system app holding
+ * {@code WRITE_SECURE_SETTINGS}, it switches {@code AlphaAccessibilityService} on once, during the phone's
+ * first boot as Android counts boots, and never on a later boot, so cleared storage or an image update
+ * that newly grants the permission never overrides the owner's choice. The headless {@code core} flavor
+ * also starts the resident Node 26 agent and launches {@link AlphaFloatingOverlayService}.
  */
 public final class AlphaBootReceiver extends BroadcastReceiver {
     private static final String TAG = "AlphaBootReceiver";
@@ -23,7 +28,7 @@ public final class AlphaBootReceiver extends BroadcastReceiver {
         "ai.alphacompute.alphaphone/ai.alphacompute.control.AlphaAccessibilityService";
 
     @Override public void onReceive(Context context, Intent intent) {
-        if (context == null || intent == null || !BuildConfig.ALPHA_CORE_HEADLESS) return;
+        if (context == null || intent == null) return;
         String action = intent.getAction();
         if (action == null) return;
         if (!Intent.ACTION_BOOT_COMPLETED.equals(action)
@@ -37,14 +42,15 @@ public final class AlphaBootReceiver extends BroadcastReceiver {
             Log.i(TAG, "Deferring Alpha boot startup until user unlock (" + action + ")");
             return;
         }
-        bootstrapHeadlessCore(context.getApplicationContext(), action);
+        Context appContext = context.getApplicationContext();
+        if (imageGrantsSecureSettings(appContext) && phonesFirstBoot(appContext)) enableAccessibilityOnceOnFirstBoot(appContext);
+        if (BuildConfig.ALPHA_CORE_HEADLESS) bootstrapHeadlessCore(appContext, action);
     }
 
-    /** Runs idempotent first-boot accessibility enablement, background agent startup, and floating overlay launch. */
+    /** Starts the resident agent and the floating overlay of the headless core flavor. */
     public static void bootstrapHeadlessCore(Context context, String trigger) {
         if (context == null || !BuildConfig.ALPHA_CORE_HEADLESS) return;
         Context appContext = context.getApplicationContext();
-        enableAccessibilityOnceOnFirstBoot(appContext);
         try {
             AlphaAgentService.startAgent(appContext);
         } catch (RuntimeException unavailable) {
@@ -52,6 +58,17 @@ public final class AlphaBootReceiver extends BroadcastReceiver {
         }
         AlphaFloatingOverlayService.start(appContext);
         Log.i(TAG, "Bootstrapped headless AlphaCore (" + trigger + ")");
+    }
+
+    static boolean imageGrantsSecureSettings(Context context) {
+        ApplicationInfo info = context.getApplicationInfo();
+        return (info.flags & ApplicationInfo.FLAG_SYSTEM) != 0
+            && context.checkSelfPermission(Manifest.permission.WRITE_SECURE_SETTINGS) == PackageManager.PERMISSION_GRANTED;
+    }
+
+    /** Whether this is the phone's first boot: Android counts boots in {@code Settings.Global.BOOT_COUNT}, set to 1 before any app runs on a fresh install and kept across app data and image updates. */
+    static boolean phonesFirstBoot(Context context) {
+        return Settings.Global.getInt(context.getContentResolver(), Settings.Global.BOOT_COUNT, 0) == 1;
     }
 
     private static void enableAccessibilityOnceOnFirstBoot(Context context) {
@@ -62,11 +79,10 @@ public final class AlphaBootReceiver extends BroadcastReceiver {
                 context.getContentResolver(),
                 Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES
             );
-            String next = appendComponent(existing, ALPHA_ACCESSIBILITY_COMPONENT);
             Settings.Secure.putString(
                 context.getContentResolver(),
                 Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES,
-                next
+                appendComponent(existing, ALPHA_ACCESSIBILITY_COMPONENT)
             );
             Settings.Secure.putInt(
                 context.getContentResolver(),

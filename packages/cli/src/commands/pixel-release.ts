@@ -435,6 +435,8 @@ async function build(guest: Guest, run: Run, delivery: StoredArtifact, work: str
   const targets = (await readdir(dist)).filter((entry) => /^alpha_stallion_phone-target_files-.+\.zip$/.test(entry));
   if (targets.length !== 1 || targets[0] === undefined) throw new Error("Expected one Pixel production target-files archive");
   const targetFiles = path.join(dist, targets[0]);
+  runCommand("pnpm", ["--filter", "@repo/app", "aosp", "launcher-check", "--staged", staged, "--apk", apk, "--aosp-source", aospRoot,
+    "--out", path.join(aospRoot, "out/target/product/stallion"), "--aapt2", path.join(aospRoot, "out/host/linux-x86/bin/aapt2")], guest.root);
   await verifyUpdaterEnrollment(targetFiles, work, guest, run);
   const mapping = pixelReleaseMapping(targetFiles);
   const body: BuildReceipt = {

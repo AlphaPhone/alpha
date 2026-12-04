@@ -633,7 +633,7 @@ describe("Reminders full journeys", () => {
     await later(alpha, 10 * 60_000 + 1_000);
     await until(alpha, runtime, AlertsMachine.Machine, (s) => s.bannerId > 0);
     await press("Complete");
-    await until(alpha, runtime, AlertsMachine.Machine, (s) => s.bannerId === 0);
+    await until(alpha, runtime, AlertsMachine.Machine, (s) => s.bannerId === 0 && s.entries.every((entry) => entry.attempt.outcome !== "Sent"));
     expect(storeView().snapshot.items.find((i) => i.id === item!.id)?.completed).toBe(true);
     expect(recorder.calls.some((c) => c.method === "POST" && c.path.endsWith("/complete") && c.body.item !== undefined)).toBe(true);
 

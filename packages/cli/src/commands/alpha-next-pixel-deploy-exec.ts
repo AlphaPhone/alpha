@@ -20,7 +20,6 @@ import {
   LOCAL_MODELS_DEVICE_ROOT,
   SELF_TEST_RECEIVER_COMPONENT,
   SELF_TEST_REPORT_DEVICE_PATH,
-  SHARED_PREFS_DEVICE_PATH,
   SYSTEM_UPDATER_PACKAGE,
   VOICE_INTERACTION_SERVICE_COMPONENT,
   inspectLocalSelfTestLog,
@@ -29,7 +28,6 @@ import {
   preparePixelDeployPlan,
   renderInstalledModelsManifest,
   renderLocalModelStateJson,
-  renderSharedPrefsXml,
   resolveBackupPaths,
   type DiscoveredLocalModel,
   type LocalSelfTestResult,
@@ -233,7 +231,7 @@ function resolveCoreUid(adbPath: string, serial: string): number | null {
   return extractPackageUid(dump);
 }
 
-function stageModelsAndPreferences(
+function stageLocalModels(
   adbPath: string,
   serial: string,
   models: readonly DiscoveredLocalModel[],
@@ -265,20 +263,17 @@ function stageModelsAndPreferences(
   try {
     const stateFile = path.join(tmpDir, "state.json");
     const manifestFile = path.join(tmpDir, "installed-models.json");
-    const prefsFile = path.join(tmpDir, "alpha-shared-preferences.xml");
     fs.writeFileSync(stateFile, renderLocalModelStateJson(DEFAULT_LOCAL_MODEL_ID), "utf8");
     fs.writeFileSync(manifestFile, renderInstalledModelsManifest(models), "utf8");
-    fs.writeFileSync(prefsFile, renderSharedPrefsXml(DEFAULT_LOCAL_MODEL_ID), "utf8");
 
     adbShell(adbPath, serial, `am force-stop ${CORE_PACKAGE}`);
-    adbShell(adbPath, serial, `mkdir -p "${LOCAL_MODELS_DEVICE_ROOT}" "${path.posix.dirname(SHARED_PREFS_DEVICE_PATH)}"`);
+    adbShell(adbPath, serial, `mkdir -p "${LOCAL_MODELS_DEVICE_ROOT}"`);
     adbRun(adbPath, serial, ["push", stateFile, `${LOCAL_MODELS_DEVICE_ROOT}/state.json`], 30_000);
     adbRun(adbPath, serial, ["push", manifestFile, `${LOCAL_MODELS_DEVICE_ROOT}/installed-models.json`], 30_000);
-    adbRun(adbPath, serial, ["push", prefsFile, SHARED_PREFS_DEVICE_PATH], 30_000);
     adbShell(
       adbPath,
       serial,
-      `chown -R ${String(coreUid)}:${String(coreUid)} "${LOCAL_MODELS_DEVICE_ROOT}" "${path.posix.dirname(SHARED_PREFS_DEVICE_PATH)}" && chmod 0660 "${SHARED_PREFS_DEVICE_PATH}" && restorecon -R "${LOCAL_MODELS_DEVICE_ROOT}" "${path.posix.dirname(SHARED_PREFS_DEVICE_PATH)}"`,
+      `chown -R ${String(coreUid)}:${String(coreUid)} "${LOCAL_MODELS_DEVICE_ROOT}" && restorecon -R "${LOCAL_MODELS_DEVICE_ROOT}"`,
     );
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
@@ -289,17 +284,17 @@ function stageModelsAndPreferences(
     stage: {
       stage: "stage-local-models",
       status: "passed",
-      detail: `models=${String(models.length)} pushed=${String(pushedCount)} reused=${String(reusedCount)} uid=${String(coreUid)} mode=local activeModel=${DEFAULT_LOCAL_MODEL_ID}`,
+      detail: `models=${String(models.length)} pushed=${String(pushedCount)} reused=${String(reusedCount)} uid=${String(coreUid)} activeModel=${DEFAULT_LOCAL_MODEL_ID}`,
     },
   };
 }
 
 function configureRolesAndAccessibility(adbPath: string, serial: string): PixelDeployStageResult {
   const roleTargets = [
-    ["android.app.role.HOME", "com.android.launcher3"],
+    ["android.app.role.HOME", CORE_PACKAGE],
     ["android.app.role.ASSISTANT", CORE_PACKAGE],
-    ["android.app.role.DIALER", "ai.alphacompute.phone"],
-    ["android.app.role.SMS", "ai.alphacompute.messages"],
+    ["android.app.role.DIALER", CORE_PACKAGE],
+    ["android.app.role.SMS", CORE_PACKAGE],
     ["android.app.role.BROWSER", "ai.alphacompute.browser"],
   ] as const;
   adbShell(adbPath, serial, "cmd role set-bypassing-role-qualification true || true");
@@ -314,13 +309,11 @@ function configureRolesAndAccessibility(adbPath: string, serial: string): PixelD
   adbShell(adbPath, serial, `settings put secure assistant ${VOICE_INTERACTION_SERVICE_COMPONENT}`);
   adbShell(adbPath, serial, `settings put secure enabled_accessibility_services ${ACCESSIBILITY_SERVICE_COMPONENT}`);
   adbShell(adbPath, serial, "settings put secure accessibility_enabled 1");
-  const homeHolder = adbShell(adbPath, serial, "cmd role get-role-holders --user 0 android.app.role.HOME || true").trim();
-  const assistantHolder = adbShell(adbPath, serial, "cmd role get-role-holders --user 0 android.app.role.ASSISTANT || true").trim();
-  const rolesOk = homeHolder.includes("com.android.launcher3") && assistantHolder.includes(CORE_PACKAGE);
+  const holders = roleTargets.map(([role, pkg]) => ({ role, pkg, holder: adbShell(adbPath, serial, `cmd role get-role-holders --user 0 ${role} || true`).trim() }));
   return {
     stage: "configure-roles",
-    status: rolesOk ? "passed" : "failed",
-    detail: `HOME=${homeHolder || "none"} ASSISTANT=${assistantHolder || "none"} DIALER=ai.alphacompute.phone SMS=ai.alphacompute.messages BROWSER=ai.alphacompute.browser`,
+    status: holders.every(({ pkg, holder }) => holder.split(/\s+/).includes(pkg)) ? "passed" : "failed",
+    detail: holders.map(({ role, holder }) => `${role.replace("android.app.role.", "")}=${holder || "none"}`).join(" "),
   };
 }
 
@@ -480,11 +473,11 @@ async function verifyControlAndCaptureScreenshots(
   const shots: string[] = [];
   adbShell(adbPath, serial, "wm dismiss-keyguard && input keyevent KEYCODE_HOME");
   await timersPromises.scheduler.wait(1500);
-  shots.push(captureDevicePng(adbPath, serial, path.join(screenshotDir, "launcher3-home.png")));
+  shots.push(captureDevicePng(adbPath, serial, path.join(screenshotDir, "home.png")));
 
   adbShell(adbPath, serial, "input swipe 540 1900 540 400 300");
   await timersPromises.scheduler.wait(1200);
-  shots.push(captureDevicePng(adbPath, serial, path.join(screenshotDir, "launcher3-drawer.png")));
+  shots.push(captureDevicePng(adbPath, serial, path.join(screenshotDir, "home-swipe.png")));
   adbShell(adbPath, serial, "input keyevent KEYCODE_HOME");
 
   adbShell(adbPath, serial, "am start -W -n ai.alphacompute.notes/ai.alphacompute.thinapp.ThinAppActivity || true");
@@ -607,7 +600,7 @@ export async function executePixelDeploy(options: {
       detail: `Installed ${String(localApks.thinApkPaths.length)} standalone thin APKs`,
     });
 
-    const modelOut = stageModelsAndPreferences(adbPath, serial, discoveredModels);
+    const modelOut = stageLocalModels(adbPath, serial, discoveredModels);
     stages.push(modelOut.stage);
     if (modelOut.stage.status !== "passed" || modelOut.coreUid === null) {
       return { ok: false, stages, selfTest, thinAppsCheck, controlCheck, screenshots, backupPath: backupPaths.apkPath };

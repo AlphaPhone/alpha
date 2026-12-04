@@ -11,9 +11,13 @@ stopped first and lets it go after; the assistant says whether a turn is
 in flight.
 
 The phone's own model, local mode, is the agent's choice and not this
-page's: it needs no sign-in, signing in or out never changes it, and while
-it is chosen no text turn reaches Cloud ([agent](../../agent/index.md), "In
-local mode a text turn is answered on the phone or not at all"). Only the
+page's: it needs no sign-in, and while it is chosen no text turn reaches
+Cloud ([agent](../../agent/index.md), "In local mode a text turn is answered
+on the phone or not at all"). Signing in to an account whose plan allows AI
+moves a local mode the owner never chose to Cloud and keeps one they chose
+([session](./session.md), "Signed in to an account whose plan allows AI, a
+language model or voice the owner never chose runs on Alpha Cloud, and one
+the owner chose stays where they put it"). Only the
 language model is pinned: signed in, a photo the owner shares is still
 described by Alpha Cloud, so Account and startup say where the language
 model runs, never that all of the AI stays on the phone. Account says it

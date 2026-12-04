@@ -387,6 +387,36 @@ describe("Ask Alpha inline email draft card", () => {
     }, { timeout: 10_000 });
   });
 
+  it("keeps a draft whose reply drew no words with the request that asked for it, above the owner's later messages (spec/app/assistant/cards.md, \"A pending phone-step review card stays anchored to the turn that offered it\")", async () => {
+    const world = scene();
+    await askForEmailDraft(
+      world,
+      true,
+      "Email lena@ruiz.example about Friday tacos",
+      "",
+      { to: ["lena@ruiz.example"], subject: "Friday tacos", body: "Count me in!" },
+      holdADraftOpen,
+    );
+    await vi.waitFor(() => expect(document.querySelector("[data-alpha-email-review='pending']")).not.toBeNull(), { timeout: 10_000 });
+    await press("Decline email draft");
+    await vi.waitFor(() => expect(document.querySelector("[data-alpha-email-review='dismissed']")).not.toBeNull(), { timeout: 10_000 });
+
+    world.ask.nextActions = () => [];
+    world.ask.nextReplyChunks = ["It is noon."];
+    act(() => {
+      const box = document.querySelector<HTMLTextAreaElement>("textarea[aria-label='Message Alpha']");
+      if (!box) throw new Error("no composer");
+      typeInto(box, "What time is it");
+    });
+    await press("Send");
+    await vi.waitFor(() => expect(document.body.textContent).toContain("It is noon."), { timeout: 10_000 });
+
+    const card = document.querySelector("[data-alpha-email-review='dismissed']");
+    const later = [...document.querySelectorAll("*")].findLast((element) => element.textContent === "It is noon.");
+    expect([card === null, later === undefined]).toEqual([false, false]);
+    expect((card?.compareDocumentPosition(later as Node) ?? 0) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
   it.each([
     {
       label: "Gmail is disconnected",

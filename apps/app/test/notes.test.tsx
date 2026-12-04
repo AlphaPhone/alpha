@@ -18,6 +18,7 @@ import { Machine as Talk } from "../gen/app__voice.effect.vibe";
 import { Machine as UpdatePage } from "../gen/app__update__page.effect.vibe";
 import { Machine as Shell, showing } from "../gen/app__shell.effect.vibe";
 import assistant from "../src/assistant/index.tsx";
+import { seeScreen } from "../src/assistant/screen-dom.ts";
 import { Views } from "../src/assistant/views.vibe";
 import calendar from "../src/calendar/index.tsx";
 import { kept } from "../src/calendar/editor.vibe";
@@ -118,10 +119,11 @@ async function selectingNotes(world: Scene) {
 
 /** Copy the shared note's text after the notes changed under the share: it is refused, and `copy` was not called again. */
 async function copyAfterChange(world: Scene, copy: MockInstance) {
+  const copied = copy.mock.calls.length;
   world.notes.revision++;
   await pressOnTop("Copy text");
   await rendered(() => expect(document.body.textContent).toContain("Sharing unavailable"));
-  expect(copy).toHaveBeenCalledTimes(1);
+  expect(copy).toHaveBeenCalledTimes(copied);
 }
 
 async function openNotesFromHome(world: Scene) {
@@ -228,8 +230,9 @@ describe("Notes", () => {
   it("Reviews a deleted note in a sheet and recovers it (spec/app/notes/trash.md, \"Story: Delete a note and get it back\")", async () => {
     const world = scene();
     world.now = Date.now();
-    const deleted = world.notes.notes.pop();
-    if (deleted === undefined) throw new Error("The fixture needs a note to recover");
+    const last = world.notes.notes.pop();
+    if (last === undefined) throw new Error("The fixture needs a note to recover");
+    const deleted = { ...last, title: "Erase old receipts" };
     world.notes.trash.push({ note: deleted, deletedAt: new Date(world.now - 60_000).toISOString() });
 
     const { alpha } = await open(world, only("view:Notes"));
@@ -244,6 +247,9 @@ describe("Notes", () => {
     expect(row?.closest("ul")?.getAttribute("aria-label")).toBe("Recently deleted notes");
     expect(row?.getAttribute("aria-description")).toMatch(/^Deleted /);
     expect(button("Recover")).toBeUndefined();
+    // spec/app/assistant/context.md, "A turn describes the view in front by its labeled controls and visible text, never a sensitive or withheld view, a secret field, the assistant's own chat or a review card": a row named by the owner's title is not consequential, the view's own Empty still is
+    const consequences = new Map(seeScreen(document)?.controls.map(({ control }) => [control.label, control.consequence]));
+    expect([consequences.has(deleted.title), consequences.get(deleted.title), consequences.get("Empty Recently deleted")]).toEqual([true, undefined, "destructive"]);
 
     await press(deleted.title);
     await until(alpha, runtime, Trash, (state) => state.opened !== 0);
@@ -461,7 +467,7 @@ describe("Notes", () => {
     } finally { copy.mockRestore(); }
   });
 
-  it('Reviews the saved editor note before handing its text off (spec/app/notes/actions.md, "Share reviews the saved note before an explicit destination receives its text")', async () => {
+  it('Reviews the saved editor note before handing its text off, also under Ask Alpha\'s sheet (spec/app/notes/actions.md, "Share reviews the saved note before an explicit destination receives its text"; spec/app/assistant/context.md, "A screen press or fill reaches one control of the view in front through the handlers the owner\'s own tap and typing reach, and a consequential one only after its review")', async () => {
     const world = scene();
     const { alpha, runtime } = await openNotesFromHome(world);
     await until(alpha, runtime, List, (state) => state.read.status === "Loaded");
@@ -489,7 +495,13 @@ describe("Notes", () => {
         expect(document.body.textContent).toContain("Note text copied.");
         expect(options().map((item) => item.textContent?.trim())).toEqual(["Share", "Unpin", "Delete"]);
       });
+      await drawn(() => alpha.runtime.runPromise(Effect.flatMap(Shell, (shell) => shell.send({ type: "raise", detent: "Sheet" }))));
+      await drawn(() => options()[0]?.click());
+      await pressOnTop("Copy text");
+      await rendered(() => expect(copy).toHaveBeenCalledTimes(2));
       await hardware("back");
+      await hardware("back");
+      await until(alpha, alpha.runtime, Shell, (where) => where.assistant === "Bar");
       await rendered(() => expect(menu()).toBeNull());
       await press("Done");
       await until(alpha, runtime, Editor, (state) => !state.showing);
