@@ -89,9 +89,8 @@ function ChatActionsSheet({
         footerHint={footerHint}
         onEscapeKeyDown={() => { pointerRef.current = false; }}
         onCloseAutoFocus={(event) => {
-          if (!pointerRef.current) return;
           event.preventDefault();
-          triggerRef.current?.focus({ preventScroll: true, focusVisible: false });
+          triggerRef.current?.focus(pointerRef.current ? { preventScroll: true, focusVisible: false } : { preventScroll: true });
         }}
       />
     </>
