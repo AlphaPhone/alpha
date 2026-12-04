@@ -907,6 +907,7 @@ pure val pageRoutesMessaging: List[Route] = List(
   { method: Post, path: "/api/slack/accounts/{accountId}/messages/edit", stream: false },
   { method: Post, path: "/api/slack/accounts/{accountId}/messages/delete", stream: false },
   { method: Post, path: "/api/slack/accounts/{accountId}/reactions", stream: false },
+  { method: Post, path: "/api/slack/accounts/{accountId}/channels/{channelId}/files", stream: false },
   { method: Get, path: "/api/slack/accounts/{accountId}/search", stream: false },
   { method: Get, path: "/api/slack/drafts", stream: false },
   { method: Post, path: "/api/slack/drafts/{draftId}/revise", stream: false },

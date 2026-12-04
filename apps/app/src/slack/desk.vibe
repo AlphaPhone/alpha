@@ -8,7 +8,7 @@ import { Machine as Shell, showing } from "../../gen/app__shell.effect.vibe"
 import { retiredSlackSignIn, slackAskedAfter, slackAsksDirectory, slackHandsBack, slackNoticeOpens, slackSearchGoesOut, slackSearchWait, slackSeenThrough } from "../../gen/app__slack.effect.vibe"
 import { waiting } from "../home/waiting.vibe"
 import { MessagingBridge, type MessagingContextSnapshot, type MessagingHomeCardSnapshot, contextTeller } from "../messaging/bridge.vibe"
-import { Agent, Device, type MessagingSlot, type NoticeLinkFor, Vault, agentHttp, agentOrigin, authorizeSlack, cancelSlackAuthorization } from "../platform/index.vibe"
+import { Agent, Device, type MessagingSlot, type NoticeLinkFor, type Reached, Refused, Vault, agentHttp, agentOrigin, authorizeSlack, cancelSlackAuthorization } from "../platform/index.vibe"
 import { type Shelf, Time, createShelf, shelfChanges, started, together } from "../runtime/index.vibe"
 import { followAgentNotices } from "../shell/index.vibe"
 import { builtSurface } from "../surface.ts"
@@ -16,6 +16,20 @@ import { formatSlackTitle, slackMentionedMembers } from "./format.ts"
 
 /** What the agent's directory of a workspace answered about one member: the person it found, or that it does not know them. */
 export type SlackPerson = { readonly kind: "found"; readonly user: SlackUserView } | { readonly kind: "unknown" }
+
+/** Payload sent when uploading a photo or file to the active Slack channel or thread. */
+export interface SlackUploadFileInput {
+  readonly base64: string
+  readonly fileName: string
+  readonly mimeType: string
+  readonly comment?: string | undefined
+}
+
+/** Result of uploading a photo or file to Slack through the resident agent. */
+export type SlackUploadOutcome =
+  | { readonly outcome: "uploaded" }
+  | { readonly outcome: "unconfirmed" }
+  | { readonly outcome: "failed"; readonly reason: string }
 
 /** What the Slack screen shows: eliza's screen machine, and what the agent answered for it. */
 export interface SlackShown {
@@ -98,6 +112,7 @@ export service SlackDesk {
   loadMore(): void!!
   loadOlder(): void!!
   write(text: string, broadcast: boolean): void!!
+  uploadFile(input: SlackUploadFileInput): SlackUploadOutcome!!
   edit(ts: string, text: string): void!!
   remove(ts: string): void!!
   react(ts: string, name: string, add: boolean): void!!
@@ -426,10 +441,45 @@ effect function openSlackNotice(
   for (const step of steps) if (desk.can(step)) try desk.act(step)
 }
 
+/** Upload a staged photo or file to the active Slack channel or thread via the resident agent. */
+effect function uploadSlackFile(
+  agent: Reached,
+  account: SlackAccountView | undefined,
+  channel: string | undefined,
+  thread: string | undefined,
+  input: SlackUploadFileInput,
+  reread: () => void!!,
+): SlackUploadOutcome!! {
+  if (account === undefined || channel === undefined) {
+    return { outcome: "failed" as const, reason: "Open a Slack conversation before sending an attachment." }
+  }
+  const comment = input.comment?.trim() ?? ""
+  const payload = {
+    base64: input.base64,
+    fileName: input.fileName,
+    mimeType: input.mimeType,
+    ...(comment === "" ? {} : { comment }),
+    ...(thread === undefined ? {} : { threadTs: thread }),
+  }
+  const path = `/api/slack/accounts/${encodeURIComponent(account.accountId)}/channels/${encodeURIComponent(channel)}/files`
+  const outcome: SlackUploadOutcome = effect {
+    try agent.call(HttpClientRequest.bodyJsonUnsafe(HttpClientRequest.post(path), payload))
+    return { outcome: "uploaded" as const }
+  } catch (failure) => match (failure) {
+    when Refused: failure.status >= 500
+      ? { outcome: "unconfirmed" as const }
+      : { outcome: "failed" as const, reason: failure.reason !== undefined && failure.reason.trim() !== "" ? failure.reason : "Could not upload attachment to Slack." };
+    default: { outcome: "unconfirmed" as const };
+  }
+  if (outcome.outcome === "uploaded") try reread()
+  return outcome
+}
+
 const made = effect {
   const time = try Time
   const screen = try SlackScreenMachine
-  const http = Layer.provide(agentHttp, Layer.succeed(Agent, try Agent))
+  const agent = try Agent
+  const http = Layer.provide(agentHttp, Layer.succeed(Agent, agent))
   const client: SlackAgent = slackAgent({ base: agentOrigin }, http)
   const shown = createShelf<SlackShown>(nothingShown, { reset: () => nothingShown })
   const numbers: Numberings = { workspace: numbering(), channel: numbering(), thread: numbering() }
@@ -582,6 +632,7 @@ const made = effect {
       if (text.trim() === "") return
       try carry(try sent({ type: "send" }), text, broadcast)
     },
+    uploadFile: (input) => uploadSlackFile(agent, shownAccount(), openChannel(), shown.get().screen.thread > 0 ? threads.id(shown.get().screen.thread) : undefined, input, reread),
     edit: (ts, text) => afterChange(effect {
       const account = shownAccount()
       const channel = openChannel()

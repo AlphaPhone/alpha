@@ -60,6 +60,7 @@ vi.mock("maplibre-gl", () => {
   };
 });
 
+import { AssistantChatActions, MessageAttachmentsMenu } from "../src/components/assistant/AssistantChatActions.tsx";
 import { AssistantDeviceReceipt } from "../src/components/assistant/AssistantDeviceReceipt.tsx";
 import { AssistantGrabber, type AssistantRelease } from "../src/components/assistant/AssistantGrabber.tsx";
 import { AssistantMessage } from "../src/components/assistant/AssistantMessage.tsx";
@@ -74,6 +75,7 @@ import { InboxListScreen } from "../src/components/inbox/InboxListScreen.tsx";
 import { InboxMessageRow } from "../src/components/inbox/InboxMessageRow.tsx";
 import { MapView } from "../src/components/MapView.tsx";
 import { Avatar } from "../src/components/Avatar.tsx";
+import { AttachMediaSheet } from "../src/components/messaging/AttachMediaSheet.tsx";
 import { AuthStepFrame } from "../src/components/messaging/AuthStepFrame.tsx";
 import { ChatComposer } from "../src/components/messaging/ChatComposer.tsx";
 import { ChatTimeline } from "../src/components/messaging/ChatTimeline.tsx";
@@ -876,5 +878,68 @@ describe("UI component contracts", () => {
     expect(onAttach).toHaveBeenCalledTimes(1);
     render(<div />);
     expect(document.documentElement.hasAttribute("data-alpha-covers-dock")).toBe(false);
+  });
+
+  // spec/app/assistant/chats.md, "The list of conversations is read whenever it is shown"; spec/app/messages/composer.md, "Story: Let Alpha suggest a draft"
+  it("renders unified bottom AttachMediaSheet for Messages, Ask Alpha, and Slack inline composer attach triggers", () => {
+    const onAttach = vi.fn();
+    const onSearch = vi.fn();
+    const askHost = render(<AssistantChatActions placement="sheet" onAttach={onAttach} onSearch={onSearch} />);
+    const askTrigger = askHost.querySelector<HTMLButtonElement>('button[aria-label="Chat actions"]')!;
+    act(() => {
+      askTrigger.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    });
+    expect(document.querySelector('[data-alpha-attach-sheet="assistant"]')).not.toBeNull();
+    const askItems = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')];
+    expect(askItems.map((el) => el.textContent)).toEqual(["Attach media", "Search chat"]);
+    act(() => { askItems[0].click(); });
+    expect(onAttach).toHaveBeenCalledTimes(1);
+    expect(document.querySelector('[data-alpha-attach-sheet="assistant"]')).toBeNull();
+
+    const onCamera = vi.fn();
+    const onFiles = vi.fn();
+    const msgHost = render(<MessageAttachmentsMenu media={{ camera: onCamera, files: onFiles }} />);
+    const msgTrigger = msgHost.querySelector<HTMLButtonElement>('button[aria-label="Message attachments"]')!;
+    act(() => { msgTrigger.click(); });
+    expect(document.querySelector('[data-alpha-attach-sheet="messages"]')).not.toBeNull();
+    const msgItems = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')];
+    expect(msgItems.map((el) => el.textContent)).toEqual(["Add media", "Camera"]);
+    act(() => { msgItems[0].click(); });
+    expect(onFiles).toHaveBeenCalledTimes(1);
+    const emptyMsgHost = render(<MessageAttachmentsMenu />);
+    expect(emptyMsgHost.querySelector('button[aria-label="Message attachments"]')).toBeNull();
+
+    const onComposerAttach = vi.fn();
+    const composerHost = render(
+      <ChatComposer unified value="" placeholder="Message" onValueChange={noop} onSwapTarget={noop} onAttach={onComposerAttach} attachLabel="Attach media" />,
+    );
+    const attachButton = composerHost.querySelector<HTMLButtonElement>('button[aria-label="Attach media"]')!;
+    expect(attachButton).not.toBeNull();
+    act(() => { attachButton.click(); });
+    expect(onComposerAttach).toHaveBeenCalledTimes(1);
+
+    const onSubmit = vi.fn();
+    render(
+      <AttachMediaSheet
+        open
+        onOpenChange={noop}
+        title="Send to #design"
+        tiles={[]}
+        staged={{
+          fileName: "spec.pdf",
+          detail: "2.1 MB · application/pdf",
+          icon: <Bell aria-hidden />,
+          caption: "Draft",
+          onCaptionChange: noop,
+          onClear: noop,
+          submitLabel: "Send file",
+          onSubmit,
+        }}
+      />,
+    );
+    const submitBtn = [...document.querySelectorAll<HTMLButtonElement>("button")].find((btn) => btn.textContent === "Send file");
+    expect(submitBtn).toBeDefined();
+    act(() => { submitBtn!.click(); });
+    expect(onSubmit).toHaveBeenCalledTimes(1);
   });
 });
