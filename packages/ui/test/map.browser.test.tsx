@@ -1,7 +1,7 @@
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it } from "vitest";
-import { page, userEvent } from "vitest/browser";
+import { cdp, page, userEvent } from "vitest/browser";
 import { type MapCamera, MapView, type MapViewProps } from "../src/index.ts";
 import "../styles.css";
 
@@ -114,7 +114,7 @@ describe('Pan (spec/app/maps/credits.md, "Under the provider\'s map lies the sam
 });
 
 describe('Moving map (spec/app/maps/credits.md, "By the owner\'s choice, the map asks ahead for the tiles it is about to show")', () => {
-  it("asks around the map at rest, moving east and turned", async ({ annotate }) => {
+  it("asks around the map at rest, moving east on long frames and turned", async ({ annotate }) => {
     const asked: Array<{ z: number; x: number; y: number }> = [];
     let settledZoom = 4;
     const answer = solidTile(channels[5] ?? [0, 0, 255]);
@@ -132,10 +132,12 @@ describe('Moving map (spec/app/maps/credits.md, "By the owner\'s choice, the map
     const ring = asked.splice(0);
     const columns = (tiles: ReadonlyArray<{ x: number }>) => [...new Set(tiles.map((one) => one.x))].sort((a, b) => a - b);
     const startColumn = 2 ** sharpZoom / 2;
+    await cdp().send("Emulation.setCPUThrottlingRate", { rate: 20 });
     show({ kind: "follow", key: "east", at: { lat: 0, lng: 20 } });
-    await expect.poll(() => asked.length, { timeout: 10_000 }).toBeGreaterThan(0);
+    await expect.poll(() => asked.length, { timeout: 20_000 }).toBeGreaterThan(0);
     const moving = asked.slice();
-    await annotate(`asked around the resting map: ${ring.length} tiles, columns ${columns(ring).join(",")}; asked ahead while moving east: ${moving.length} tiles, columns ${columns(moving).join(",")} (the view began around column ${startColumn})`);
+    await cdp().send("Emulation.setCPUThrottlingRate", { rate: 1 });
+    await annotate(`asked around the resting map: ${ring.length} tiles, columns ${columns(ring).join(",")}; asked ahead while moving east: ${moving.length} tiles, ${moving.map((one) => `${one.z}/${one.x}`).join(" ")} on a CPU twenty times slower (the view began around column ${startColumn} at zoom ${sharpZoom})`);
     const keys = [...ring, ...moving].map((one) => `${one.z}/${one.x}/${one.y}`);
     expect([ring.some((one) => one.x < startColumn - 1), ring.some((one) => one.x > startColumn), moving.every((one) => (one.x + 0.5) / 2 ** one.z > 0.5), new Set(keys).size === keys.length]).toEqual([true, true, true, true]);
 
