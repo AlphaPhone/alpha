@@ -18,7 +18,23 @@ export {
   type RunningProvider,
 } from "./providers/shared.ts";
 export {
+  type GmailAnswer,
+  type GmailSeed,
+  type GoogleAccountSeed,
+  type GoogleProviderOptions,
+  type SeededCalendar,
+  type SeededCalendarAttendee,
+  type SeededCalendarEvent,
+  type SeededCalendarEventTime,
+  type SeededDraft,
+  type SeededMail,
+  googleGmailFake,
+  qaGmail,
+  startGoogleProvider,
+} from "./providers/google-gmail.ts";
+export {
   type SlackChannel,
+  type SlackFile,
   type SlackMessage,
   type SlackReaction,
   type SlackUser,
