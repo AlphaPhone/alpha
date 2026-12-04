@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { Effect } from "effect";
 import * as Shell from "../gen/app__shell.effect.vibe";
 import * as Voice from "../gen/app__voice.effect.vibe";
-import assistant from "../src/assistant/index.tsx";
+import type assistant from "../src/assistant/index.tsx";
 import {
   applyPendingReviewDecisions,
   capturePendingReviews,
@@ -16,7 +16,7 @@ import { Talk } from "../src/assistant/talk.vibe";
 import { CalendarReviews } from "../src/calendar/reviews.vibe";
 import { SlackDesk } from "../src/slack/desk.vibe";
 import { TelegramDesk } from "../src/telegram/desk.vibe";
-import { closeAll, drawn, later, only, open, underAct, until } from "./alpha.tsx";
+import { closeAll, drawn, later, only, type open, underAct, until } from "./alpha.tsx";
 import { scene, type Scene } from "./fakes/scene.ts";
 import { textReview, type TextReviewScene } from "./fakes/text-review.ts";
 import { openAssistant, reviewProposal, speak, startVoice } from "./review-support.tsx";
