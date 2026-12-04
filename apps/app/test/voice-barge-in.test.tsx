@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-// spec/app/voice/index.md, "Only the owner's words interrupt Alpha, thinking or speaking; a sound without words, a voice far from the phone, or Alpha's own voice never does"
+// spec/app/voice/index.md, "Only the owner's words interrupt Alpha, thinking or speaking; a sound without words or Alpha's own voice never does"
 import { Effect } from "effect";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { Machine as Conversation } from "../gen/app__assistant.effect.vibe";
@@ -102,7 +102,7 @@ describe("Talk on the phone's own recognizer (spec/app/voice/index.md, \"Story: 
     await until(alpha, area, Voice.Machine, (s) => s.phase === "Speaking" && s.mic === "On" && s.queued > 0);
     const hushed = world.voice.hushCalls;
 
-    // spec/app/voice/index.md, "Only the owner's words interrupt Alpha, thinking or speaking; a sound without words, a voice far from the phone, or Alpha's own voice never does": the recognizer hears the owner's words over Alpha (45f6bed30 prototype/voice-adapter.ts:885-889), and Alpha stops speaking at once.
+    // spec/app/voice/index.md, "Only the owner's words interrupt Alpha, thinking or speaking; a sound without words or Alpha's own voice never does": the recognizer hears the owner's words over Alpha (45f6bed30 prototype/voice-adapter.ts:885-889), and Alpha stops speaking at once.
     hear.soFar("wait");
     await until(alpha, area, Voice.Machine, (s) => s.phase === "Listening" && s.mic === "On" && s.heard);
     expect(world.voice.hushCalls).toBeGreaterThan(hushed);
@@ -114,7 +114,7 @@ describe("Talk on the phone's own recognizer (spec/app/voice/index.md, \"Story: 
   });
 });
 
-describe("Only the owner's words interrupt Alpha (spec/app/voice/index.md, \"Only the owner's words interrupt Alpha, thinking or speaking; a sound without words, a voice far from the phone, or Alpha's own voice never does\")", () => {
+describe("Only the owner's words interrupt Alpha (spec/app/voice/index.md, \"Only the owner's words interrupt Alpha, thinking or speaking; a sound without words or Alpha's own voice never does\")", () => {
   it("never stops Alpha for a sound without words or one or two stray words, and the reply ends by itself", async () => {
     const talk = await speaking();
     const { hear } = talk;
@@ -201,11 +201,8 @@ describe("Only the owner's words interrupt Alpha (spec/app/voice/index.md, \"Onl
     expect([world.ask.said, world.voice.spoken.map((one) => one.text)]).toEqual([["Tell me a story", "Actually, what time is it"], ["It is noon."]]);
   });
 
-  it("does not stop Alpha for words heard far from the phone", async () => {
-    const { world, hear, settle, voice, hushed } = await speaking();
-    hear.soFar("and now the weather", { turnId: "television", levelDbfs: -55 });
-    hear.final("And now the weather.", { turnId: "television", levelDbfs: -55 });
-    await settle();
-    expect([(await voice()).phase, world.voice.hushCalls - hushed, world.ask.said]).toEqual(["Speaking", 0, ["Tell me a story"]]);
+  it("stops Alpha for the owner's words over it however quietly the phone hears them, as the Pixel heard \"Wait, what time is it?\" at -46 dBFS", async () => {
+    const talk = await speaking();
+    await expectInterruptedAndSent(talk, "wait what time", "Wait, what time is it?", "Wait, what time is it?", { turnId: "owner", levelDbfs: -46 });
   });
 });

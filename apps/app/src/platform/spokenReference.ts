@@ -1,4 +1,4 @@
-// spec/app/voice/index.md, "Only the owner's words interrupt Alpha, thinking or speaking; a sound without words, a voice far from the phone, or Alpha's own voice never does"
+// spec/app/voice/index.md, "Only the owner's words interrupt Alpha, thinking or speaking; a sound without words or Alpha's own voice never does"
 import { type Hearing, interruptWords } from "../../gen/app__voice.ts"
 import { isFillerWord, spokenWordsOf } from "@elizaos/agent"
 
@@ -183,10 +183,10 @@ export class SpokenReference {
 
   /**
    * What `heard` holds for the spec's `heardOf` to class: its words and fillers, without sound tags, its first two words
-   * besides fillers, whether they are Alpha's echo, and how loud they were. In a segment the owner's words have claimed,
+   * besides fillers, and whether they are Alpha's echo. In a segment the owner's words have claimed,
    * nothing is weighed as echo, but it is still heard near Alpha's voice. @throws {never}
    */
-  hearing(heard: string, at: { readonly overAlpha: boolean; readonly duringAlpha: boolean; readonly claimed: boolean; readonly partial: boolean; readonly levelDb: number | undefined }): Hearing {
+  hearing(heard: string, at: { readonly overAlpha: boolean; readonly duringAlpha: boolean; readonly claimed: boolean; readonly partial: boolean }): Hearing {
     const words = spokenWordsOf(heard)
     const said = words.filter((word) => !isFillerWord(word))
     return {
@@ -197,7 +197,6 @@ export class SpokenReference {
       echo: at.overAlpha && !at.claimed && this.echoes(words.join(" "), at.partial),
       overAlpha: at.overAlpha,
       duringAlpha: at.duringAlpha,
-      levelDb: Math.round(at.levelDb ?? 0),
     }
   }
 
