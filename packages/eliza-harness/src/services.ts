@@ -591,17 +591,24 @@ async function signIn(local: string, email: string, signInReturn: string): Promi
   };
 }
 
-/** Complete the managed Google browser OAuth handshake against the local cloud and fake Google provider for `email`. */
-async function connectGoogle(local: string, token: string, email: string): Promise<void> {
+/**
+ * Complete the managed Google browser OAuth handshake against the local cloud and fake Google provider for `email`, as the
+ * phone does: on a mail lease's access token, which the cloud asks of mail routes in place of the device key. Returns
+ * the key with the lease's rotated refresh.
+ */
+async function connectGoogle(local: string, key: DeviceKey, email: string): Promise<DeviceKey> {
+  if (key.leaseRefresh === undefined) throw new Error(`the cloud offered ${email} no mail lease, which connecting Google needs`);
+  const lease = await said<{ access: string; refresh: string }>(`${local}/api/v1/app-auth/mobile/lease`, { method: "POST", headers: { authorization: `Bearer ${key.leaseRefresh}` } });
   const initiated = await said<{ authUrl: string }>(`${local}/api/v1/eliza/google/connect/initiate`, {
     body: { capabilities: ["google.gmail.triage", "google.gmail.send", "google.gmail.manage", "google.gmail.drafts"] },
-    headers: { authorization: `Bearer ${token}` },
+    headers: { authorization: `Bearer ${lease.access}` },
   });
   const consent = await exchange(initiated.authUrl, { headers: { "x-qa-google-email": email } });
   if (consent.status !== 302 || consent.location === undefined) throw new Error(`fake Google consent for ${email} answered ${consent.status} ${consent.text}`);
   const callback = new URL(consent.location);
   const finished = await exchange(`${local}${callback.pathname}${callback.search}`);
   if (finished.status < 200 || finished.status >= 300) throw new Error(`Google OAuth callback for ${email} answered ${finished.status} ${finished.text}`);
+  return { ...key, leaseRefresh: lease.refresh };
 }
 
 interface LeaseState {
@@ -771,20 +778,8 @@ export async function startCloud(
     const first = await served(secrets, [...at, "--seed", file("seed.json", JSON.stringify(seed))], local, keys);
     try {
       for (const email of emails) {
-        let key = await signIn(local, email, signInReturn);
-        if (gmail !== undefined && (gmailEmails === undefined || gmailEmails.includes(email))) {
-          let authToken = key.token;
-          if (key.leaseRefresh !== undefined) {
-            const rotated = await said<{ access: string; refresh: string }>(`${local}/api/v1/app-auth/mobile/lease`, {
-              method: "POST",
-              headers: { authorization: `Bearer ${key.leaseRefresh}` },
-            });
-            key = { ...key, leaseRefresh: rotated.refresh };
-            authToken = rotated.access;
-          }
-          await connectGoogle(local, authToken, email);
-        }
-        owners.set(email, key);
+        const signed = await signIn(local, email, signInReturn);
+        owners.set(email, gmail !== undefined && (gmailEmails === undefined || gmailEmails.includes(email)) ? await connectGoogle(local, signed, email) : signed);
       }
     } finally {
       await ended(first);
