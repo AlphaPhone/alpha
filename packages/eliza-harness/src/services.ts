@@ -771,11 +771,20 @@ export async function startCloud(
     const first = await served(secrets, [...at, "--seed", file("seed.json", JSON.stringify(seed))], local, keys);
     try {
       for (const email of emails) {
-        const key = await signIn(local, email, signInReturn);
-        owners.set(email, key);
+        let key = await signIn(local, email, signInReturn);
         if (gmail !== undefined && (gmailEmails === undefined || gmailEmails.includes(email))) {
-          await connectGoogle(local, key.token, email);
+          let authToken = key.token;
+          if (key.leaseRefresh !== undefined) {
+            const rotated = await said<{ access: string; refresh: string }>(`${local}/api/v1/app-auth/mobile/lease`, {
+              method: "POST",
+              headers: { authorization: `Bearer ${key.leaseRefresh}` },
+            });
+            key = { ...key, leaseRefresh: rotated.refresh };
+            authToken = rotated.access;
+          }
+          await connectGoogle(local, authToken, email);
         }
+        owners.set(email, key);
       }
     } finally {
       await ended(first);
