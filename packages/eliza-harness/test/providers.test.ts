@@ -2,9 +2,23 @@ import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "@effect/vitest";
-import { type RunningProvider, scratch, startSlackProvider } from "../src/index.ts";
+import {
+  type CapturedExchange,
+  assertNoSecrets,
+  createVoiceTranscriptMap,
+  verifyEmulatorParity,
+} from "vibestack/emulate";
+import {
+  DEFAULT_CARTESIA_VOICE_ID,
+  type RunningCartesiaVoiceProvider,
+  type RunningProvider,
+  scratch,
+  startCartesiaVoiceProvider,
+  startSlackProvider,
+} from "../src/index.ts";
 import { googleGmailFake, qaGmail } from "../src/providers/google-gmail.ts";
 import { googleMapsFake, qaHere, qaMaps } from "../src/providers/google-maps.ts";
+import { paymentKey, startProvider } from "../src/providers/provider-routes.ts";
 
 interface SseEvent {
   readonly id?: string;
@@ -525,6 +539,14 @@ describe("Google Maps QA fake", () => {
     expect(partial?.status).toBe(200);
     const partialParsed = JSON.parse(Buffer.from(partial!.body).toString("utf8")) as { places: { id: string }[] };
     expect(partialParsed.places.map((one) => one.id)).toContain("qa-farragut-coffee");
+
+    const tile = fake("GET", new URL("https://local.test/tile.googleapis.com/v1/2dtiles/14/4685/6266?session=qa-tile-session&key=qa-maps-key"), {}, "");
+    expect(tile?.status).toBe(200);
+    expect(tile?.type).toBe("image/png");
+    const pngBytes = Buffer.from(tile!.body);
+    expect(pngBytes.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))).toBe(true);
+    expect(pngBytes.readUInt32BE(16)).toBe(256);
+    expect(pngBytes.readUInt32BE(20)).toBe(256);
   });
 });
 
@@ -600,5 +622,437 @@ describe("Google OAuth + Gmail QA fake", () => {
       client_secret: secret,
     }).toString());
     expect(refreshedRes?.status).toBe(200);
+  });
+});
+
+describe("Cartesia stateful HTTP+WebSocket voice emulator", () => {
+  let cartesia: RunningCartesiaVoiceProvider;
+
+  beforeAll(async () => {
+    cartesia = await startCartesiaVoiceProvider({
+      defaultTranscripts: ["Check my calendar for tomorrow."],
+    });
+  });
+
+  afterAll(async () => {
+    await cartesia.stop();
+  });
+
+  beforeEach(async () => {
+    const reset = await postJson<{ ok: boolean }>(`${cartesia.origin}/__control/reset`);
+    expect(reset.json.ok).toBe(true);
+  });
+
+  it("serves voices, deterministic RIFF/WAVE TTS bytes, NDJSON timestamps, STT, auth rejection, and fault injection", async () => {
+    const auth = { "x-api-key": cartesia.apiKey, "cartesia-version": "2025-04-16" };
+
+    const denied = await fetch(`${cartesia.origin}/voices`);
+    expect(denied.status).toBe(401);
+
+    const voicesRes = await fetch(`${cartesia.origin}/voices`, { headers: auth });
+    expect(voicesRes.status).toBe(200);
+    const voices = (await voicesRes.json()) as { data: { id: string; name: string }[]; has_more: boolean; next_page: string };
+    expect(voices.has_more).toBe(false);
+    expect(voices.data.some((voice) => voice.id === DEFAULT_CARTESIA_VOICE_ID)).toBe(true);
+
+    const ttsRes = await fetch(`${cartesia.origin}/tts/bytes`, {
+      method: "POST",
+      headers: { ...auth, "content-type": "application/json" },
+      body: JSON.stringify({
+        model_id: "sonic-3.5",
+        transcript: "Hello Alpha",
+        voice: { mode: "id", id: DEFAULT_CARTESIA_VOICE_ID },
+        output_format: { container: "wav", encoding: "pcm_s16le", sample_rate: 44100 },
+      }),
+    });
+    expect(ttsRes.status).toBe(200);
+    expect(ttsRes.headers.get("content-type")).toBe("audio/wav");
+    const wav = Buffer.from(await ttsRes.arrayBuffer());
+    expect(wav.subarray(0, 4).toString("ascii")).toBe("RIFF");
+    expect(wav.subarray(8, 12).toString("ascii")).toBe("WAVE");
+    expect(wav.byteLength).toBeGreaterThan(44);
+
+    const timedRes = await fetch(`${cartesia.origin}/tts/timestamps`, {
+      method: "POST",
+      headers: { ...auth, "content-type": "application/json" },
+      body: JSON.stringify({
+        model_id: "sonic-3.5",
+        transcript: "Hi",
+        voice: { mode: "id", id: DEFAULT_CARTESIA_VOICE_ID },
+      }),
+    });
+    expect(timedRes.status).toBe(200);
+    const lines = (await timedRes.text()).trim().split("\n");
+    expect(lines.length).toBe(1);
+    const frame = JSON.parse(lines[0]) as {
+      audio_base64: string;
+      alignment: { characters: string[]; character_start_times_seconds: number[]; character_end_times_seconds: number[] };
+    };
+    expect(Buffer.from(frame.audio_base64, "base64").subarray(0, 4).toString("ascii")).toBe("RIFF");
+    expect(frame.alignment.characters).toEqual(["H", "i"]);
+
+    await postJson(`${cartesia.origin}/__control/transcript`, { transcript: "Set an alarm for seven AM." });
+    const sttRes = await fetch(`${cartesia.origin}/stt`, {
+      method: "POST",
+      headers: { ...auth, "content-type": "audio/wav" },
+      body: wav,
+    });
+    expect(sttRes.status).toBe(200);
+    const stt = (await sttRes.json()) as { text: string; duration: number; words: { word: string }[] };
+    expect(stt.text).toBe("Set an alarm for seven AM.");
+    expect(stt.duration).toBeGreaterThan(0);
+    expect(stt.words.length).toBeGreaterThanOrEqual(5);
+
+    await postJson(`${cartesia.origin}/__control/fault`, {
+      method: "POST",
+      path: "/tts/bytes",
+      status: 429,
+      retryAfter: 2,
+      remaining: 1,
+    });
+    const throttled = await fetch(`${cartesia.origin}/tts/bytes`, {
+      method: "POST",
+      headers: { ...auth, "content-type": "application/json" },
+      body: JSON.stringify({ transcript: "retry me" }),
+    });
+    expect(throttled.status).toBe(429);
+    expect(throttled.headers.get("retry-after")).toBe("2");
+
+    const stateRes = await fetch(`${cartesia.origin}/__control/state`);
+    const snapshot = (await stateRes.json()) as { ok: boolean; state: { syntheses: unknown[]; transcriptions: unknown[] } };
+    expect(snapshot.ok).toBe(true);
+    expect(snapshot.state.syntheses.length).toBe(2);
+    expect(snapshot.state.transcriptions.length).toBe(1);
+  });
+
+  it("streams deterministic PCM chunks over /tts/websocket and turn events over /stt/turns/websocket", async () => {
+    const ttsEvents: Record<string, unknown>[] = [];
+    await new Promise<void>((resolve, reject) => {
+      const ws = new WebSocket(`${cartesia.wsOrigin}/tts/websocket?api_key=${encodeURIComponent(cartesia.apiKey)}`);
+      ws.addEventListener("error", () => reject(new Error("tts websocket error")));
+      ws.addEventListener("open", () => {
+        ws.send(JSON.stringify({
+          model_id: "sonic-3.5",
+          transcript: "Good morning",
+          voice: { mode: "id", id: DEFAULT_CARTESIA_VOICE_ID },
+          context_id: "ctx-1",
+          continue: true,
+          flush: true,
+        }));
+        ws.send(JSON.stringify({
+          model_id: "sonic-3.5",
+          transcript: "",
+          voice: { mode: "id", id: DEFAULT_CARTESIA_VOICE_ID },
+          context_id: "ctx-1",
+          continue: false,
+          flush: false,
+        }));
+      });
+      ws.addEventListener("message", (event) => {
+        const parsed = JSON.parse(String(event.data)) as Record<string, unknown>;
+        ttsEvents.push(parsed);
+        if (parsed.type === "done") {
+          ws.close(1000);
+          resolve();
+        }
+      });
+    });
+
+    expect(ttsEvents.map((event) => event.type)).toEqual(["chunk", "flush_done", "done"]);
+    const pcm = Buffer.from(String(ttsEvents[0].data), "base64");
+    expect(pcm.byteLength).toBeGreaterThan(0);
+    expect(pcm.byteLength % 2).toBe(0);
+
+    await postJson(`${cartesia.origin}/__control/transcript`, { transcript: "Turn off the lights." });
+    const sttEvents: Record<string, unknown>[] = [];
+    await new Promise<void>((resolve, reject) => {
+      const ws = new WebSocket(`${cartesia.wsOrigin}/stt/turns/websocket?api_key=${encodeURIComponent(cartesia.apiKey)}`);
+      ws.addEventListener("error", () => reject(new Error("stt websocket error")));
+      ws.addEventListener("message", (event) => {
+        const parsed = JSON.parse(String(event.data)) as Record<string, unknown>;
+        sttEvents.push(parsed);
+        if (parsed.type === "connected") {
+          ws.send(new Uint8Array(640).fill(7));
+          ws.send(new Uint8Array(640).fill(9));
+          ws.send(JSON.stringify({ type: "finalize" }));
+        } else if (parsed.type === "turn.end") {
+          ws.send(JSON.stringify({ type: "close" }));
+        }
+      });
+      ws.addEventListener("close", (event) => {
+        expect(event.code).toBe(1000);
+        resolve();
+      });
+    });
+
+    expect(sttEvents.map((event) => event.type)).toEqual(["connected", "turn.start", "turn.update", "turn.end"]);
+    expect(sttEvents[3].transcript).toBe("Turn off the lights.");
+    const stateAfterStt = (await (await fetch(`${cartesia.origin}/__control/state`)).json()) as {
+      state: { transcriptions: { bytes: number; transcript: string }[] };
+    };
+    expect(stateAfterStt.state.transcriptions).toHaveLength(1);
+    expect(stateAfterStt.state.transcriptions[0]).toMatchObject({ bytes: 1280, transcript: "Turn off the lights." });
+  });
+
+  it("preserves binary POST /stt hashes, honors TTS sample_rate and raw format, ignores cancelled contexts, and enforces WS faults and reset teardown", async () => {
+    const auth = { "x-api-key": cartesia.apiKey, "cartesia-version": "2025-04-16" };
+    const voiceMap = createVoiceTranscriptMap(["Check my calendar for tomorrow."]);
+    const registeredWav = voiceMap.synthesize("Check my calendar for tomorrow.");
+    const sttRes = await fetch(`${cartesia.origin}/stt`, {
+      method: "POST",
+      headers: { ...auth, "content-type": "audio/wav" },
+      body: new Uint8Array(registeredWav),
+    });
+    expect(sttRes.status).toBe(200);
+    const sttBody = (await sttRes.json()) as { text: string; bytes?: number };
+    expect(sttBody.text).toBe("Check my calendar for tomorrow.");
+
+    const wav24Res = await fetch(`${cartesia.origin}/tts/bytes`, {
+      method: "POST",
+      headers: { ...auth, "content-type": "application/json" },
+      body: JSON.stringify({
+        model_id: "sonic-3.5",
+        transcript: "Sample rate check",
+        voice: { mode: "id", id: DEFAULT_CARTESIA_VOICE_ID },
+        output_format: { container: "wav", encoding: "pcm_s16le", sample_rate: 24_000 },
+      }),
+    });
+    expect(wav24Res.status).toBe(200);
+    const wav24 = Buffer.from(await wav24Res.arrayBuffer());
+    expect(wav24.subarray(0, 4).toString("ascii")).toBe("RIFF");
+    expect(wav24.readUInt32LE(24)).toBe(24_000);
+
+    const rawRes = await fetch(`${cartesia.origin}/tts/bytes`, {
+      method: "POST",
+      headers: { ...auth, "content-type": "application/json" },
+      body: JSON.stringify({
+        model_id: "sonic-3.5",
+        transcript: "Raw PCM check",
+        voice: { mode: "id", id: DEFAULT_CARTESIA_VOICE_ID },
+        output_format: { container: "raw", encoding: "pcm_s16le", sample_rate: 16_000 },
+      }),
+    });
+    expect(rawRes.status).toBe(200);
+    expect(rawRes.headers.get("content-type")).toBe("application/octet-stream");
+    const rawPcm = Buffer.from(await rawRes.arrayBuffer());
+    expect(rawPcm.subarray(0, 4).toString("ascii")).not.toBe("RIFF");
+    expect(rawPcm.byteLength).toBeGreaterThan(0);
+    expect(rawPcm.byteLength % 2).toBe(0);
+
+    const cancelEvents: Record<string, unknown>[] = [];
+    await new Promise<void>((resolve, reject) => {
+      const ws = new WebSocket(`${cartesia.wsOrigin}/tts/websocket?api_key=${encodeURIComponent(cartesia.apiKey)}`);
+      ws.addEventListener("error", () => reject(new Error("tts cancel websocket error")));
+      ws.addEventListener("open", () => {
+        ws.send(JSON.stringify({ context_id: "ctx-cancel", cancel: true }));
+        ws.send(JSON.stringify({
+          context_id: "ctx-cancel",
+          transcript: "Must not synthesize",
+          output_format: { container: "raw", sample_rate: 24_000 },
+          flush: true,
+          continue: false,
+        }));
+        ws.send(JSON.stringify({
+          context_id: "ctx-live",
+          transcript: "Keep going",
+          output_format: { container: "raw", sample_rate: 24_000 },
+          continue: false,
+        }));
+      });
+      ws.addEventListener("message", (event) => {
+        const parsed = JSON.parse(String(event.data)) as Record<string, unknown>;
+        cancelEvents.push(parsed);
+        if (parsed.context_id === "ctx-live" && parsed.type === "done") {
+          ws.close(1000);
+          resolve();
+        }
+      });
+    });
+    expect(cancelEvents.filter((event) => event.context_id === "ctx-cancel")).toEqual([
+      { type: "done", context_id: "ctx-cancel" },
+    ]);
+    const liveChunk = cancelEvents.find((event) => event.context_id === "ctx-live" && event.type === "chunk");
+    expect(Buffer.from(String(liveChunk?.data), "base64").byteLength).toBe(Math.round((24_000 * 120) / 1000) * 2);
+
+    await postJson(`${cartesia.origin}/__control/fault`, {
+      method: "GET",
+      path: "/tts/websocket",
+      status: 503,
+      remaining: 1,
+    });
+    const armedList = (await (await fetch(`${cartesia.origin}/__control/fault`)).json()) as { armed: unknown[] };
+    expect(armedList.armed).toHaveLength(1);
+    const upgradeFailed = await new Promise<boolean>((resolve) => {
+      const ws = new WebSocket(`${cartesia.wsOrigin}/tts/websocket?api_key=${encodeURIComponent(cartesia.apiKey)}`);
+      ws.addEventListener("open", () => {
+        ws.close();
+        resolve(false);
+      });
+      ws.addEventListener("error", () => resolve(true));
+    });
+    expect(upgradeFailed).toBe(true);
+    const wsReqLog = (await (await fetch(`${cartesia.origin}/__control/requests?path=/tts/websocket`)).json()) as {
+      requests: { method: string; path: string }[];
+    };
+    expect(wsReqLog.requests.some((entry) => entry.method === "GET" && entry.path === "/tts/websocket")).toBe(true);
+    const clearedFaults = (await (await fetch(`${cartesia.origin}/__control/fault`, { method: "DELETE" })).json()) as {
+      ok: boolean;
+      cleared: boolean;
+    };
+    expect(clearedFaults).toMatchObject({ ok: true, cleared: true });
+
+    const resetClosedCode = await new Promise<number>((resolve, reject) => {
+      const ws = new WebSocket(`${cartesia.wsOrigin}/stt/turns/websocket?api_key=${encodeURIComponent(cartesia.apiKey)}`);
+      ws.addEventListener("error", () => reject(new Error("stt reset websocket error")));
+      ws.addEventListener("message", (event) => {
+        const parsed = JSON.parse(String(event.data)) as Record<string, unknown>;
+        if (parsed.type === "connected") {
+          void postJson(`${cartesia.origin}/__control/reset`);
+        }
+      });
+      ws.addEventListener("close", (event) => resolve(event.code));
+    });
+    expect(resetClosedCode).toBe(1000);
+  });
+
+  it("matches all 8 committed redacted captures via verifyEmulatorParity and enforces zero secrets across emulators/captures", async () => {
+    const repoRoot = path.resolve(import.meta.dirname, "../../..");
+    const loadCapture = (rel: string): CapturedExchange =>
+      JSON.parse(fs.readFileSync(path.join(repoRoot, "emulators/captures", rel), "utf8")) as CapturedExchange;
+
+    const providerKey = "cerebras-parity-key";
+    const mapsKey = "maps-parity-key";
+    const provider = await startProvider(providerKey, undefined, googleMapsFake(qaMaps, mapsKey), undefined);
+    try {
+      const checks: readonly {
+        readonly name: string;
+        readonly result: Awaited<ReturnType<typeof verifyEmulatorParity>>;
+      }[] = [
+        {
+          name: "cartesia/voices.json",
+          result: await verifyEmulatorParity({
+            realCapture: loadCapture("cartesia/voices.json"),
+            emulatorOrigin: cartesia.origin,
+            path: "/voices?limit=1",
+            headers: { "x-api-key": cartesia.apiKey, "cartesia-version": "2025-04-16" },
+          }),
+        },
+        {
+          name: "cartesia/tts-bytes.json",
+          result: await verifyEmulatorParity({
+            realCapture: loadCapture("cartesia/tts-bytes.json"),
+            emulatorOrigin: cartesia.origin,
+            path: "/tts/bytes",
+            headers: { "x-api-key": cartesia.apiKey, "cartesia-version": "2025-04-16" },
+          }),
+        },
+        {
+          name: "cerebras/models.json",
+          result: await verifyEmulatorParity({
+            realCapture: loadCapture("cerebras/models.json"),
+            emulatorOrigin: provider.origin,
+            path: "/v1/models",
+            headers: { authorization: `Bearer ${providerKey}` },
+          }),
+        },
+        {
+          name: "cerebras/chat-completions.json",
+          result: await verifyEmulatorParity({
+            realCapture: loadCapture("cerebras/chat-completions.json"),
+            emulatorOrigin: provider.origin,
+            path: "/v1/chat/completions",
+            headers: { authorization: `Bearer ${providerKey}` },
+            diffOptions: {
+              ignoreKeys: [
+                "reasoning",
+                "system_fingerprint",
+                "time_info",
+                "completion_tokens_details",
+                "prompt_tokens_details",
+              ],
+            },
+          }),
+        },
+        {
+          name: "google-maps/geocode.json",
+          result: await verifyEmulatorParity({
+            realCapture: loadCapture("google-maps/geocode.json"),
+            emulatorOrigin: provider.origin,
+            path: `/maps/maps.googleapis.com/maps/api/geocode/json?latlng=38.9072,-77.0369&key=${mapsKey}`,
+          }),
+        },
+        {
+          name: "google-maps/places-search-text.json",
+          result: await verifyEmulatorParity({
+            realCapture: loadCapture("google-maps/places-search-text.json"),
+            emulatorOrigin: provider.origin,
+            path: "/maps/places.googleapis.com/v1/places:searchText",
+            headers: {
+              "x-goog-api-key": mapsKey,
+              "x-goog-fieldmask": "places.id,places.displayName,places.formattedAddress,places.location",
+            },
+          }),
+        },
+        {
+          name: "stripe/products-list.json",
+          result: await verifyEmulatorParity({
+            realCapture: loadCapture("stripe/products-list.json"),
+            emulatorOrigin: provider.origin,
+            path: "/stripe/v1/products?limit=1",
+            headers: { authorization: `Bearer ${paymentKey}` },
+          }),
+        },
+        {
+          name: "stripe/prices-list.json",
+          result: await verifyEmulatorParity({
+            realCapture: loadCapture("stripe/prices-list.json"),
+            emulatorOrigin: provider.origin,
+            path: "/stripe/v1/prices?limit=1",
+            headers: { authorization: `Bearer ${paymentKey}` },
+          }),
+        },
+      ];
+
+      for (const check of checks) {
+        expect(check.result.issues, check.name).toEqual([]);
+        expect(check.result.ok, check.name).toBe(true);
+      }
+
+      expect((await fetch(`${provider.origin}/operator/model`)).status).toBe(405);
+      expect((await fetch(`${provider.origin}/operator/asked`, { method: "POST" })).status).toBe(405);
+      expect((await fetch(`${provider.origin}/stripe/v1/products`, { method: "POST" })).status).toBe(405);
+      expect((await fetch(`${provider.origin}/v1/models`, { method: "POST" })).status).toBe(405);
+      expect((await fetch(`${provider.origin}/v1/chat/completions`)).status).toBe(405);
+    } finally {
+      await provider.stop();
+    }
+
+    const boundedProvider = await startProvider(providerKey, undefined, undefined, undefined, 64);
+    try {
+      const tooLarge = await fetch(`${boundedProvider.origin}/v1/chat/completions`, {
+        method: "POST",
+        headers: { authorization: `Bearer ${providerKey}`, "content-type": "application/json" },
+        body: JSON.stringify({ model: "alpha-chat", messages: [{ role: "user", content: "x".repeat(200) }] }),
+      });
+      expect(tooLarge.status).toBe(413);
+      const badJson = await fetch(`${boundedProvider.origin}/v1/chat/completions`, {
+        method: "POST",
+        headers: { authorization: `Bearer ${providerKey}`, "content-type": "application/json" },
+        body: "{not-json",
+      });
+      expect(badJson.status).toBe(400);
+    } finally {
+      await boundedProvider.stop();
+    }
+
+    const capturesRoot = path.join(repoRoot, "emulators/captures");
+    const captureFiles = fs
+      .readdirSync(capturesRoot, { recursive: true, withFileTypes: true })
+      .filter((entry) => entry.isFile() && entry.name.endsWith(".json"))
+      .map((entry) => path.join(entry.parentPath, entry.name));
+    expect(captureFiles.length).toBeGreaterThanOrEqual(8);
+    for (const file of captureFiles) {
+      assertNoSecrets(JSON.parse(fs.readFileSync(file, "utf8")) as unknown, file);
+    }
   });
 });

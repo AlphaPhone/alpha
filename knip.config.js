@@ -55,6 +55,8 @@ export default {
       "entry": [
         "vibestack/design/cli.ts",
         "vibestack/stories/cli.ts",
+        "vibestack/emulate/cli.ts",
+        "vibestack/qa/cli.ts",
         "vibestack/remote-cache.ts",
         "vibestack/alchemy.ts",
         "vibestack/vite.ts",

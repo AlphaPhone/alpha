@@ -21,7 +21,7 @@ export interface QaServices {
   readonly pid: number;
   readonly control: string;
   readonly token: string;
-  readonly cloud: { readonly api: string; readonly caFile: string; readonly keyFile: string; readonly local: string; readonly model: string };
+  readonly cloud: { readonly api: string; readonly caFile: string; readonly keyFile: string; readonly local: string; readonly model: string; readonly speech?: string };
   readonly key: DeviceKey;
   /** The device key of the second owner, whose Gmail is connected over the fake mailbox `qaMail`: a conversation that asks for Gmail runs as this owner. */
   readonly mailKey: DeviceKey;
@@ -72,7 +72,7 @@ export async function serveQa(): Promise<void> {
     [owner.email, gmailOwner.email],
     owner.credits,
     real,
-    undefined,
+    { emulated: true },
     qaMaps,
     qaGmail(Date.now(), gmailOwner.email),
     [gmailOwner.email],
@@ -132,7 +132,14 @@ export async function serveQa(): Promise<void> {
     pid: process.pid,
     control: `http://127.0.0.1:${(server.address() as AddressInfo).port}`,
     token,
-    cloud: { api: cloud.api, caFile: cloud.caFile, keyFile: path.join(path.dirname(cloud.caFile), "leaf.key"), local: cloud.local, model: cloud.model },
+    cloud: {
+      api: cloud.api,
+      caFile: cloud.caFile,
+      keyFile: path.join(path.dirname(cloud.caFile), "leaf.key"),
+      local: cloud.local,
+      model: cloud.model,
+      ...(cloud.speech === undefined ? {} : { speech: cloud.speech }),
+    },
     key,
     mailKey: gmailKey,
     model: real === undefined ? "scripted" : process.env.ALPHA_DEV_MODEL ?? "",

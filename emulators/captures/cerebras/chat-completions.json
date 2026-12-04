@@ -1,0 +1,198 @@
+{
+  "version": 1,
+  "capturedAt": "2026-12-03T23:48:30.646Z",
+  "request": {
+    "method": "POST",
+    "url": "https://api.cerebras.ai/v1/chat/completions",
+    "headers": {
+      "authorization": "[REDACTED]",
+      "content-type": "application/json"
+    },
+    "body": {
+      "model": "qwen-3.8-27b",
+      "messages": [
+        {
+          "role": "user",
+          "content": "Reply with the single word ok."
+        }
+      ],
+      "max_tokens": 256,
+      "stream": false
+    }
+  },
+  "response": {
+    "status": 200,
+    "contentType": "application/json",
+    "headers": {
+      "alt-svc": "h3=\":443\"; ma=86400",
+      "cf-cache-status": "DYNAMIC",
+      "cf-ray": "a646766aac812f6b-IAD",
+      "content-encoding": "br",
+      "content-type": "application/json",
+      "date": "Thu, 03 Dec 2026 23:48:30 GMT",
+      "inference-id": "chatcmpl-706d20e5-64f0-4b02-85d8-dc3e8d7c984c",
+      "referrer-policy": "strict-origin-when-cross-origin",
+      "server": "cloudflare",
+      "set-cookie": "[REDACTED]",
+      "strict-transport-security": "max-age=15552000; includeSubDomains; preload",
+      "x-content-type-options": "nosniff",
+      "x-ratelimit-limit-requests-day": "648000",
+      "x-ratelimit-limit-requests-hour": "27000",
+      "x-ratelimit-limit-requests-minute": "450",
+      "x-ratelimit-limit-tokens-day": "[REDACTED]",
+      "x-ratelimit-limit-tokens-hour": "[REDACTED]",
+      "x-ratelimit-limit-tokens-minute": "[REDACTED]",
+      "x-ratelimit-remaining-requests-day": "647999",
+      "x-ratelimit-remaining-requests-hour": "26999",
+      "x-ratelimit-remaining-requests-minute": "449",
+      "x-ratelimit-remaining-tokens-day": "[REDACTED]",
+      "x-ratelimit-remaining-tokens-hour": "[REDACTED]",
+      "x-ratelimit-remaining-tokens-minute": "[REDACTED]",
+      "x-request-id": "a646766aac812f6b-IAD"
+    },
+    "body": {
+      "id": "chatcmpl-706d20e5-64f0-4b02-85d8-dc3e8d7c984c",
+      "choices": [
+        {
+          "finish_reason": "stop",
+          "index": 0,
+          "message": {
+            "content": "\n\nok",
+            "reasoning": "We need to respond to user: \"Reply with the single word ok.\" Must reply single word ok. Final just ok.\n",
+            "role": "assistant"
+          }
+        }
+      ],
+      "created": 1796341710,
+      "model": "qwen-3.8-27b",
+      "system_fingerprint": "fp_ff5ec369fa997e38c79b",
+      "object": "chat.completion",
+      "usage": {
+        "total_tokens": 89,
+        "completion_tokens": 30,
+        "completion_tokens_details": {
+          "reasoning_tokens": 27
+        },
+        "prompt_tokens": 59,
+        "prompt_tokens_details": {
+          "cached_tokens": 0,
+          "image_tokens": 0
+        }
+      },
+      "time_info": {
+        "created": 1796341710.5637488,
+        "queue_time": 0.006455062999999999,
+        "prompt_time": 0.001594344,
+        "completion_time": 0.012112757,
+        "total_time": 0.021884679794311523
+      }
+    }
+  },
+  "shape": {
+    "status": 200,
+    "contentType": "application/json",
+    "body": {
+      "kind": "object",
+      "fields": {
+        "choices": {
+          "kind": "array",
+          "item": {
+            "kind": "object",
+            "fields": {
+              "finish_reason": {
+                "kind": "string"
+              },
+              "index": {
+                "kind": "number"
+              },
+              "message": {
+                "kind": "object",
+                "fields": {
+                  "content": {
+                    "kind": "string"
+                  },
+                  "reasoning": {
+                    "kind": "string"
+                  },
+                  "role": {
+                    "kind": "string"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "created": {
+          "kind": "number",
+          "volatile": "unix-timestamp"
+        },
+        "id": {
+          "kind": "string",
+          "volatile": "request-id"
+        },
+        "model": {
+          "kind": "string"
+        },
+        "object": {
+          "kind": "string"
+        },
+        "system_fingerprint": {
+          "kind": "string"
+        },
+        "time_info": {
+          "kind": "object",
+          "fields": {
+            "completion_time": {
+              "kind": "number"
+            },
+            "created": {
+              "kind": "number"
+            },
+            "prompt_time": {
+              "kind": "number"
+            },
+            "queue_time": {
+              "kind": "number"
+            },
+            "total_time": {
+              "kind": "number"
+            }
+          }
+        },
+        "usage": {
+          "kind": "object",
+          "fields": {
+            "completion_tokens": {
+              "kind": "number"
+            },
+            "completion_tokens_details": {
+              "kind": "object",
+              "fields": {
+                "reasoning_tokens": {
+                  "kind": "number"
+                }
+              }
+            },
+            "prompt_tokens": {
+              "kind": "number"
+            },
+            "prompt_tokens_details": {
+              "kind": "object",
+              "fields": {
+                "cached_tokens": {
+                  "kind": "number"
+                },
+                "image_tokens": {
+                  "kind": "number"
+                }
+              }
+            },
+            "total_tokens": {
+              "kind": "number"
+            }
+          }
+        }
+      }
+    }
+  }
+}

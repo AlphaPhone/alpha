@@ -3,6 +3,15 @@ export { owned } from "./owned.ts";
 export { isAlphaPackManifest, packCheckout, packWorkerDir, packagedWorkflowWorker } from "./pack.ts";
 export { NotBuilt, PackNotPrepared, pinnedCheckout, pinnedPack } from "./pinned.vibe";
 export {
+  DEFAULT_CARTESIA_VOICE_ID,
+  type CartesiaVoice,
+  type CartesiaVoiceOptions,
+  type RecordedSynthesis,
+  type RecordedTranscription,
+  type RunningCartesiaVoiceProvider,
+  startCartesiaVoiceProvider,
+} from "./providers/cartesia-voice.ts";
+export {
   type FaultRule,
   type ProviderOptions,
   type RecordedRequest,
@@ -21,7 +30,10 @@ export {
   type Agent,
   type Cloud,
   type DeviceKey,
+  type EmulatedSpeech,
+  type RealSpeech,
   type Reply,
+  type SpeechConfig,
   characterOf,
   said,
   scratch,

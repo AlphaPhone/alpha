@@ -1,0 +1,77 @@
+{
+  "version": 1,
+  "capturedAt": "2026-12-03T23:47:17.091Z",
+  "request": {
+    "method": "GET",
+    "url": "https://api.cerebras.ai/v1/models",
+    "headers": {
+      "authorization": "[REDACTED]"
+    }
+  },
+  "response": {
+    "status": 200,
+    "contentType": "application/json",
+    "headers": {
+      "alt-svc": "h3=\":443\"; ma=86400",
+      "cf-cache-status": "DYNAMIC",
+      "cf-ray": "a646749f981b4a0b-IAD",
+      "content-encoding": "br",
+      "content-type": "application/json",
+      "date": "Thu, 03 Dec 2026 23:47:17 GMT",
+      "referrer-policy": "strict-origin-when-cross-origin",
+      "server": "cloudflare",
+      "set-cookie": "[REDACTED]",
+      "strict-transport-security": "max-age=15552000; includeSubDomains; preload",
+      "x-content-type-options": "nosniff"
+    },
+    "body": {
+      "object": "list",
+      "data": [
+        {
+          "id": "qwen-3.8-27b",
+          "object": "model",
+          "created": 0,
+          "owned_by": "Cerebras"
+        },
+        {
+          "id": "gpt-oss-120b",
+          "object": "model",
+          "created": 0,
+          "owned_by": "Cerebras"
+        }
+      ]
+    }
+  },
+  "shape": {
+    "status": 200,
+    "contentType": "application/json",
+    "body": {
+      "kind": "object",
+      "fields": {
+        "data": {
+          "kind": "array",
+          "item": {
+            "kind": "object",
+            "fields": {
+              "created": {
+                "kind": "number"
+              },
+              "id": {
+                "kind": "string"
+              },
+              "object": {
+                "kind": "string"
+              },
+              "owned_by": {
+                "kind": "string"
+              }
+            }
+          }
+        },
+        "object": {
+          "kind": "string"
+        }
+      }
+    }
+  }
+}
