@@ -64,11 +64,13 @@ describe("Android host profile manifest placeholders and flavors (spec/app/image
     expect(launcherManifest).toContain("android.intent.category.HOME");
     expect(coreManifest).not.toContain("android.intent.category.LAUNCHER");
     expect(coreManifest).not.toContain("android.intent.category.HOME");
-    expect(coreManifest).toContain("android.permission.SYSTEM_ALERT_WINDOW");
     expect(coreManifest).toContain("android.permission.FOREGROUND_SERVICE_SPECIAL_USE");
-    expect(coreManifest).toContain("android.permission.WRITE_SECURE_SETTINGS");
-    expect(coreManifest).toContain(".overlay.AlphaBootReceiver");
     expect(coreManifest).toContain(".overlay.AlphaFloatingOverlayService");
+    // spec/app/image/index.md, "On an image the launcher holds exactly three privileged permissions: its phone's own identifiers, the install of its own updates and the secure settings it switches on for itself": both flavors ask for the secure settings and switch accessibility on from their boot receiver; drawing over apps comes with the assistant role.
+    for (const shared of ["android.permission.SYSTEM_ALERT_WINDOW", "android.permission.WRITE_SECURE_SETTINGS", "android.permission.USE_EXACT_ALARM", ".overlay.AlphaBootReceiver"]) {
+      expect([mainManifest.includes(shared), coreManifest.includes(shared), launcherManifest.includes(shared)]).toEqual([true, false, false]);
+    }
+    expect(mainManifest).toContain('<uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" android:maxSdkVersion="32" />');
 
     const cleanEnv = environment({
       ELIZA_DEV_ALLOW_TEST_MOCKS: "1",

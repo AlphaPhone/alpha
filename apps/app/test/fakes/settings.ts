@@ -42,7 +42,7 @@ export interface SettingsScene {
   version: string;
   /** Whether Android's clock is set to 24 hours. */
   hour24: boolean;
-  hostFacts: { androidRelease: string; startupPermissionDefaults?: boolean; systemUpdaterAvailable?: boolean; permissions: { Camera?: boolean; Microphone?: boolean; Calendar?: boolean } };
+  hostFacts: { androidRelease: string; systemUpdaterAvailable?: boolean; permissions: { Camera?: boolean; Microphone?: boolean; Calendar?: boolean } };
   /** Reads of the phone's facts wait for this before they answer. */
   gate: Promise<unknown>;
   /** Android takes the Home role for Alpha when its dialog closes. */

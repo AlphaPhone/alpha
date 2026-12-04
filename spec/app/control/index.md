@@ -6,8 +6,11 @@ The owner grants a bounded lease for one target app at a time; at most one
 operation runs at once; every UI operation binds the live observation
 snapshot and foreground app; protected screens and blocked security packages
 are always refused; and the kill-switch halts actuation and revokes the
-lease immediately. The resident agent keeps this state; the
-[overlay](./overlay.md) shows it to the owner as the agent has it.
+lease immediately. On Alpha's own image the accessibility service that
+backs the accessibility tier is switched on once at first boot, as
+[Image](../image/index.md) sets out, and the owner can turn it off; every
+lease is still the owner's to grant. The resident agent keeps this state;
+the [overlay](./overlay.md) shows it to the owner as the agent has it.
 
 ## Story: Control a third-party app within an owner-approved lease
 
