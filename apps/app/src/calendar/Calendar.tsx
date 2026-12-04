@@ -9,7 +9,7 @@ import {
 } from "@repo/ui";
 import { Effect, type ManagedRuntime } from "effect";
 import {
-  Bell, Calendar as CalendarIcon, CalendarDays, ChevronRight, MapPin, Plus, Repeat, Search, Settings, TextAlignStart, Trash2, Undo2, UserRound, Video, X,
+  Bell, Calendar as CalendarIcon, CalendarDays, ChevronRight, Layers, MapPin, Plus, Repeat, Search, Settings, TextAlignStart, Trash2, Undo2, UserRound, Video, X,
 } from "lucide-react";
 import { type ReactNode, memo, useCallback, useDeferredValue, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import * as View from "../../gen/app__calendar.ts";
@@ -434,6 +434,9 @@ export function Calendar({ runtime, alpha }: CalendarProps) {
           {!month && s.wide && (searching || view.can({ type: "openSearch" })) ? (
             <CalendarHeaderAction aria-label="Search events" onClick={() => { setSearchRound(searchRound + 1); if (!searching) void view.send({ type: "openSearch" }); }}><Search aria-hidden /></CalendarHeaderAction>
           ) : null}
+          {!month && !s.wide && (s.owner > 0 || allows(s.access)) && (s.overlay === "CalendarsSheet" || view.can({ type: "openCalendars" })) ? (
+            <CalendarHeaderAction aria-label="Calendars" onClick={() => { if (s.overlay !== "CalendarsSheet") void view.send({ type: "openCalendars" }); }}><Layers aria-hidden /></CalendarHeaderAction>
+          ) : null}
           {!month && editor?.starts ? <CalendarHeaderAction aria-label="New event" onClick={() => void runtime.runPromise(startForm({ type: "newEvent", day: s.anchor }, s.anchor))}><Plus aria-hidden /></CalendarHeaderAction> : null}
         </CalendarHeader>
       </div>
@@ -759,11 +762,13 @@ function CalendarSwitches({ runtime }: CalendarProps) {
   return (
     <>
       {primaryRow !== undefined || hasElizaListed ? (
-        <Label key={0} className="flex items-center justify-between">
-          {calendarName(shown.listedName(primaryCalendarId))}
-          <Switch checked={rowShown(0, s.hidden)} disabled={!view.can({ type: "toggleCalendar", calendar: 0 })}
-            onCheckedChange={() => void view.send({ type: "toggleCalendar", calendar: 0 })} />
-        </Label>
+        <ListGroup key={0}>
+          <Label className="flex items-center justify-between px-4 py-2">
+            {calendarName(shown.listedName(primaryCalendarId))}
+            <Switch checked={rowShown(0, s.hidden)} disabled={!view.can({ type: "toggleCalendar", calendar: 0 })}
+              onCheckedChange={() => void view.send({ type: "toggleCalendar", calendar: 0 })} />
+          </Label>
+        </ListGroup>
       ) : null}
       {[...googleGroups.entries()].map(([email, items]) => (
         <ListGroup key={`google:${email}`} heading={email}>
@@ -776,13 +781,17 @@ function CalendarSwitches({ runtime }: CalendarProps) {
           ))}
         </ListGroup>
       ))}
-      {phoneRows.map((row) => (
-        <Label key={row.calendar} className="flex items-center justify-between">
-          {`Phone calendar ${row.calendarId}`}
-          <Switch checked={rowShown(row.calendar, s.hidden)} disabled={!view.can({ type: "toggleCalendar", calendar: row.calendar })}
-            onCheckedChange={() => void view.send({ type: "toggleCalendar", calendar: row.calendar })} />
-        </Label>
-      ))}
+      {phoneRows.length > 0 ? (
+        <ListGroup key="phone">
+          {phoneRows.map((row) => (
+            <Label key={row.calendar} className="flex items-center justify-between px-4 py-2">
+              {`Phone calendar ${row.calendarId}`}
+              <Switch checked={rowShown(row.calendar, s.hidden)} disabled={!view.can({ type: "toggleCalendar", calendar: row.calendar })}
+                onCheckedChange={() => void view.send({ type: "toggleCalendar", calendar: row.calendar })} />
+            </Label>
+          ))}
+        </ListGroup>
+      ) : null}
     </>
   );
 }
@@ -1601,7 +1610,7 @@ function GoogleRow({ runtime }: CalendarProps) {
               ...(candidate.grantId ? { grantId: candidate.grantId } : {}),
             };
             return (
-              <Button key={key} size="sm" variant="secondary" onClick={() => void runtime.runPromise(chooseAndLink(destination))}>
+              <Button key={key} size="sm" variant="outline" onClick={() => void runtime.runPromise(chooseAndLink(destination))}>
                 {email !== "" && !title.toLowerCase().includes(email.toLowerCase()) ? `Link ${title} (${email})` : `Link ${title}`}
               </Button>
             );
