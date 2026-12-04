@@ -145,7 +145,9 @@ function ghostOf(section: HTMLElement, composer: boolean) {
 }
 
 /** Ends a sheet's motions where they stand. */
-function stop(motions: readonly Animation[]) {
+function stop(owner: RefObject<Animation[]>) {
+  const motions = owner.current;
+  owner.current = [];
   for (const motion of motions) {
     motion.finished.catch(() => undefined);
     motion.cancel();
@@ -327,14 +329,24 @@ export function useSheetFollow({ send, kept, canvas, detent, pill, comms, voice,
       if (!held) return;
       const first = !held.drag.moved;
       if (first && voice) return;
+      const opening = first && held.drag.open && motionsRef.current.length > 0 ? sectionRef.current : null;
+      if (opening) {
+        const transform = getComputedStyle(opening).transform;
+        const offset = transform === "none" ? 0 : new DOMMatrixReadOnly(transform).m42;
+        held.drag.start = opening.getBoundingClientRect().height - offset;
+      }
       if (!moveDrag(held.drag, y - held.y)) return;
+      if (opening) stop(motionsRef);
       if (first) void send({ type: "drag" });
       const drawn = held.form === "open" || held.drag.height > 0;
       const hold = comms || !animates() ? undefined : Math.max(held.drag.full, held.drag.floor);
       if (first || drawn !== live?.drawn) {
         unhold(sectionRef.current);
         // eslint-disable-next-line @eslint-react/dom-no-flush-sync -- v119 drew the sheet for the first move before the next frame (chat-overlay-motion-adapter.ts:836), so the bar never shows under the finger's first paint
-        flushSync(() => setLive({ form: held.form, start: held.start, drawn, painted: dragPaint(held.drag), hold }));
+        flushSync(() => {
+          if (opening) setSeen((s) => ({ ...s, growing: undefined }));
+          setLive({ form: held.form, start: held.start, drawn, painted: dragPaint(held.drag), hold });
+        });
         held.painting = undefined;
         if (drawn && hold !== undefined) sectionRef.current?.setAttribute("data-alpha-sliding", "");
       }
@@ -398,7 +410,7 @@ export function useSheetFollow({ send, kept, canvas, detent, pill, comms, voice,
   const animate = useCallback((element: HTMLElement | null) => {
     sectionRef.current = element;
     if (!element || !animates()) return;
-    stop(motionsRef.current.splice(0));
+    stop(motionsRef);
     element.removeAttribute("data-alpha-sliding");
     const drawnHeight = element.getBoundingClientRect().height;
     if (!growing && !handing) {
@@ -422,10 +434,9 @@ export function useSheetFollow({ send, kept, canvas, detent, pill, comms, voice,
       const motions = [grow, ...rest, ...(header ? [header.animate(revealFrames(from, drawnHeight, fit), { duration: resize.duration, easing: "linear" })] : [])];
       motionsRef.current = motions;
       const settled = () => {
-        if (motionsRef.current === motions) {
-          stop(motionsRef.current.splice(0));
-          element.removeAttribute("data-alpha-sliding");
-        }
+        if (motionsRef.current !== motions) return;
+        stop(motionsRef);
+        element.removeAttribute("data-alpha-sliding");
         finish();
       };
       grow?.finished.then(settled, settled);
