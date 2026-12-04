@@ -88,12 +88,13 @@ Permissions does not hold (without these paths the model gave a generic
 Android launcher's, Chrome's or a made-up one); using the open Settings or Account section
 identifier instead of repeating already-open steps or guessing unseen screen
 contents; pressing a control the screen description lists when the owner
-asks to tap, press or turn it on, rather than telling them to tap it, a
-consequential one reaching them as a review card; reading a listed toggle's
-value, so a toggle listed off is not on; explaining plainly when Contacts,
-Phone, or Messages are unavailable because they belong only to the Alpha
-phone system image (not the installed Alpha app on stock Android) while
-using them normally when offered; changing the volume, the appearance and
+asks to tap, press, open, show, select, switch to or turn it on, a tab
+included, rather than telling them to tap it, a consequential one reaching
+them as a review card; reading a listed toggle's value, so a toggle listed
+off is not on; using the Contacts, Phone and Messages operations whenever
+they are offered, and only when a request needs one that is not offered
+explaining plainly that it comes with the Alpha phone system image (not the
+installed Alpha app on stock Android); changing the volume, the appearance and
 the text size itself when asked, and explaining plainly that Alpha cannot
 change other Android system settings (such as brightness, Wi-Fi, Bluetooth,
 battery saver, or Do Not Disturb) directly, opening the matching Settings

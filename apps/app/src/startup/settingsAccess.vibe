@@ -171,11 +171,11 @@ effect function checkStale(current: () => boolean = () => true): void!!Access.Ma
 export const openReview = effect {
   const shell = try Shell
   const settings = try Settings
-  const covered = try accessCover()
+  const device = try Device
   const route = (try shell.get()).route
   const here = () => {
     const where = Effect.runSync(shell.get())
-    return where.route === route && showing(where, "Settings") && !covered(where) && Effect.runSync(settings.get()).page === "Privacy"
+    return where.route === route && showing(where, "Settings") && Effect.runSync(device.showing()) && Effect.runSync(settings.get()).page === "Privacy"
   }
   if (!here()) return
   try (try AccessStart).ready()

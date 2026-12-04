@@ -748,8 +748,8 @@
     }
   },
   {
-    "id": "screen.press-refresh-workflows",
-    "prompt": "Press Refresh list",
+    "id": "screen.open-workflow-filters",
+    "prompt": "Tap Filter workflows",
     "startView": "Workflows",
     "after": "screen.see-workflows",
     "fixture": "as left by screen.see-workflows",
@@ -766,7 +766,29 @@
       "forbidActions": [
         "WORKFLOW"
       ],
-      "state": "Workflows read its list again; nothing was run, made or changed."
+      "state": "The Filter workflows sheet is open over Workflows with Type, Status, Refresh list and Done; nothing was run, made or changed."
+    }
+  },
+  {
+    "id": "screen.press-refresh-workflows",
+    "prompt": "Press Refresh list",
+    "startView": "Workflows",
+    "after": "screen.open-workflow-filters",
+    "fixture": "as left by screen.open-workflow-filters: the Filter workflows sheet open",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Workflows"
+      ],
+      "operations": [
+        "screen_press"
+      ],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari|review|approve",
+      "forbidActions": [
+        "WORKFLOW"
+      ],
+      "state": "The filter sheet closed and Workflows read its list again; nothing was run, made or changed."
     }
   },
   {

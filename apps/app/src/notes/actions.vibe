@@ -73,7 +73,7 @@ function sameSavedEditor(editor: EditorState, shown: { readonly owner: number; r
 effect function currentText(fx: TextShare, route: number): boolean!!(Actions.Machine | Editor | Shell | Layers | Device) {
   const where = try (try Shell).get()
   const editor = try (try Editor).get()
-  return where.route === route && showing(where, "Notes") && !where.drawer && where.assistant !== "Sheet" && where.assistant !== "Full"
+  return where.route === route && showing(where, "Notes") && !where.drawer && where.assistant !== "Full"
     && (try (try Device).showing()) && !pageInert(try (try Layers).get())
     && Actions.canTextShared(try (try Actions.Machine).get(), fx.ticket, "ShareUnavailable", phone)
     && sameSavedEditor(editor, fx) && editor.link.tie === "NoLink"

@@ -93,7 +93,7 @@ function screen() {
 /** The fake phone as a record: what its plugins hold and what they were asked to do. */
 const phoneOf = (world: Scene) => plainOf({
   telephony: world.telephony, calendar: world.calendar, camera: world.camera, files: world.files, photos: world.photos, maps: world.maps, settings: world.settings,
-  launcher: world.launcher, browser: world.browser, reminders: world.reminders, notes: { views: world.notes.views, told: world.notes.told }, voice: world.voice, platform: world.platform,
+  launcher: world.launcher, browser: world.browser, reminders: world.reminders, notes: { views: world.notes.views, told: world.notes.told, saved: world.notes.saved }, voice: world.voice, platform: world.platform,
 });
 
 const agentStores = ["/api/alpha/clock", "/api/alpha/reminders", "/api/notes/state", "/api/triggers", "/api/scheduled-tasks?ownerVisibleOnly=1", "/api/approvals"];
@@ -293,6 +293,7 @@ async function say(page: Page, one: Planned, unmet: string[]) {
   const cloudMark = cloudHeard.length;
   try {
     unmet.push(...await startOn(alpha, one));
+    if (world.notes.tape.state === "recording") world.notes.rollover(5_000);
     await within(30_000, "the composer opening", until(alpha, chat, Composer, (state) => state.slot === "Open" && state.away === "Free"));
     const previousPhoneReply = one.replySource === "phone" ? await latestPhoneReply(chat, one.prompt) : undefined;
     await write(one.prompt);
@@ -391,7 +392,7 @@ async function say(page: Page, one: Planned, unmet: string[]) {
     },
   });
   if (one.judged) finished(one.id, `${one.id}.json`);
-  return error === undefined;
+  return error === undefined && observed.failureKind === undefined;
 }
 
 /** What the agent said after the phone answered a read it asked for: each read's own reply, in the order the page heard them. */
