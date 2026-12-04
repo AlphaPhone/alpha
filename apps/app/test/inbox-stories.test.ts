@@ -1,256 +1,527 @@
-import { describe, expect, it } from "vitest";
-import * as Mailbox from "../gen/app__inbox.ts";
+// @vitest-environment happy-dom
+import { inboxOperationKey } from "@elizaos/plugin-inbox-client";
+import { type Context, Effect, type ManagedRuntime, type Stream } from "effect";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import * as Mailbox from "../gen/app__inbox.effect.vibe";
 import * as Access from "../gen/app__inbox__access.ts";
-import * as Drafts from "../gen/app__inbox__drafts.ts";
+import * as Drafts from "../gen/app__inbox__drafts.effect.vibe";
 import * as Letter from "../gen/app__inbox__letter.ts";
-import * as Sending from "../gen/app__inbox__sending.ts";
+import * as Sending from "../gen/app__inbox__sending.effect.vibe";
 import * as Shelf from "../gen/app__inbox__shelf.ts";
+import { waiting } from "../src/home/waiting.vibe";
+import { Letters, backFromDraft, begin, keepOpenDraft, nothing } from "../src/inbox/composer.vibe";
+import { Mail } from "../src/inbox/gmail.vibe";
+import inbox from "../src/inbox/index.tsx";
+import { grantOf } from "../src/inbox/notices.vibe";
+import { From, untimed } from "../src/runtime/index.vibe";
+import { closeAll, drawn, later, only, open, openOver, underAct, until } from "./alpha.tsx";
+import { account as fakeAccount } from "./fakes/cloud.ts";
+import { type Scene, scene, services } from "./fakes/scene.ts";
+import { fakeWorld } from "./fakes/world.vibe";
 
-const FULL_GRANT: Access.Grant = { read: true, send: true, modify: true };
-const READ_ONLY_GRANT: Access.Grant = { read: true, send: false, modify: false };
-const ACCOUNT_ONE: Access.Access = { account: 1, grant: FULL_GRANT };
-const DEFAULT_POLICY: Letter.Policy = { files: 5, mib: 25 };
+underAct();
+afterEach(async () => {
+  await closeAll();
+  waiting.reset();
+  localStorage.clear();
+  sessionStorage.clear();
+});
+
+const FULL_CAPS = [
+  "google.basic_identity",
+  "google.gmail.triage",
+  "google.gmail.manage",
+  "google.gmail.send",
+] as const;
+
+const READ_ONLY_CAPS = [
+  "google.basic_identity",
+  "google.gmail.triage",
+] as const;
+
+async function openInboxRuntime(world: Scene) {
+  const mounted = await open(world, only("view:Inbox", "notice"));
+  const runtime = inbox.runtime(mounted.alpha);
+  const wait = async <I, S>(
+    key: Context.Key<I, { readonly get: () => Effect.Effect<S>; readonly changes: Stream.Stream<S> }>,
+    matches: (state: S) => boolean,
+  ): Promise<S> => {
+    await until(mounted.alpha, runtime as ManagedRuntime.ManagedRuntime<I, unknown>, key, matches);
+    return (runtime as ManagedRuntime.ManagedRuntime<I, unknown>).runPromise(Effect.flatMap(key, (machine) => machine.get()));
+  };
+  return { ...mounted, runtime, wait };
+}
+
+/** Let resident zipLatest watchers (such as operations.told) drain prior draft changes before opening a review. */
+async function syncDraftWatchers<R>(runtime: ManagedRuntime.ManagedRuntime<R, unknown>) {
+  await drawn(() => runtime.runPromise(Effect.repeat(Effect.yieldNow, { times: 20 })));
+}
+
+async function openLoadedInbox(customize?: (world: Scene) => void) {
+  const world = scene();
+  customize?.(world);
+  const opened = await openInboxRuntime(world);
+  const loaded = await opened.wait(Mailbox.Machine, (s) => s.list.status === "Loaded");
+  const accountId = loaded.selected.account;
+  return { ...opened, world, loaded, accountId, access: Mailbox.accessOf(loaded, accountId) };
+}
+
+type Capability = (typeof FULL_CAPS)[number];
+
+async function openTwoAccounts(
+  first: { readonly email: string; readonly connection: string; readonly capabilities: readonly Capability[] },
+  second: { readonly email: string; readonly connection: string; readonly capabilities: readonly Capability[] },
+) {
+  const world = scene();
+  world.inbox.googleAccounts = [
+    { email: first.email, connection: first.connection, capabilities: [...first.capabilities] },
+    { email: second.email, connection: second.connection, capabilities: [...second.capabilities] },
+  ];
+  const opened = await openInboxRuntime(world);
+  const loaded = await opened.wait(Mailbox.Machine, (s) => s.accounts.status === "Loaded" && s.connected.length === 2);
+  return { ...opened, world, loaded };
+}
+
+async function composeAndKeepFreshDraft(
+  runtime: ReturnType<typeof inbox.runtime>,
+  accountId: number,
+  draftId: number,
+  fields: { readonly to: readonly string[]; readonly subject: string; readonly text: string },
+) {
+  expect(await runtime.runPromise(begin({ kind: "Fresh", account: accountId }))).toBe(true);
+  await runtime.runPromise(
+    Letters.use((letters) =>
+      Effect.sync(() => {
+        letters.set(draftId, { ...nothing, to: [...fields.to], subject: fields.subject, text: fields.text });
+      }),
+    ),
+  );
+  await runtime.runPromise(
+    Drafts.Machine.use((m) => m.send({ type: "addRecipient", now: untimed, draft: draftId, valid: true }, From.owner)),
+  );
+  const kept = await runtime.runPromise(keepOpenDraft(await runtime.runPromise(Drafts.Machine.use((m) => m.get()))));
+  if (!kept) throw new Error("expected fresh draft to be kept on phone");
+  await syncDraftWatchers(runtime);
+  return kept;
+}
 
 describe("Inbox story specifications", () => {
-  it('enforces read prerequisite, separate send and change consents, and account scoping (spec/app/inbox/access.md, "Story: Do only what the grant allows")', () => {
-    const deeds: readonly Access.Deed[] = ["Reading", "Sending", "Changing"];
-    const grants: readonly Access.Grant[] = [
-      Access.noAccess,
-      READ_ONLY_GRANT,
-      { read: false, send: true, modify: true },
-      { read: true, send: true, modify: false },
-      { read: true, send: false, modify: true },
-      FULL_GRANT,
-    ];
-    for (const deed of deeds) {
-      expect(Access.lawNoAccessAllowsNothing(deed)).toBe(true);
-      for (const grant of grants) {
-        expect(Access.lawEveryDeedNeedsReading(grant, deed)).toBe(true);
-        expect(Access.lawSendingAndChangingAreSeparate(grant)).toBe(true);
-        expect(Access.lawAGrantIsNotLentToAnotherAccount({ account: 1, grant }, 2, deed)).toBe(true);
-      }
-    }
+  it('enforces read prerequisite, separate send and change consents, and account scoping (spec/app/inbox/access.md, "Story: Do only what the grant allows")', async () => {
+    const { runtime, wait, loaded } = await openTwoAccounts(
+      { email: "reader@example.test", connection: "conn-ro", capabilities: READ_ONLY_CAPS },
+      { email: "sender@example.test", connection: "conn-full", capabilities: FULL_CAPS },
+    );
+
+    const roLink = loaded.connected[0];
+    const fullLink = loaded.connected[1];
+    const roAccess = Mailbox.accessOf(loaded, roLink.account);
+    const fullAccess = Mailbox.accessOf(loaded, fullLink.account);
+
+    expect(Access.allowsFor(roAccess, roLink.account, "Reading")).toBe(true);
+    expect(Access.allowsFor(roAccess, roLink.account, "Sending")).toBe(false);
+    expect(Access.allowsFor(roAccess, roLink.account, "Changing")).toBe(false);
+    expect(Access.allowsFor(fullAccess, roLink.account, "Reading")).toBe(false);
+    expect(Access.allowsFor(fullAccess, fullLink.account, "Sending")).toBe(true);
     expect(Access.allows({ read: false, send: true, modify: true }, "Sending")).toBe(false);
-    expect(Access.allowsFor({ account: 1, grant: READ_ONLY_GRANT }, 1, "Reading")).toBe(true);
-    expect(Access.allowsFor({ account: 1, grant: READ_ONLY_GRANT }, 1, "Sending")).toBe(false);
-    expect(Access.allowsFor(ACCOUNT_ONE, 2, "Reading")).toBe(false);
+
+    const ledger = runtime.runSync(Mail);
+    expect(ledger.canOperate(roLink.account, "send")).toBe(false);
+    expect(ledger.canOperate(fullLink.account, "send")).toBe(true);
+
+    await runtime.runPromise(Mailbox.Machine.use((m) => m.send({ type: "chooseAccount", account: roLink.account })));
+    const selectedRo = await wait(Mailbox.Machine, (s) => s.selected.account === roLink.account);
+    expect(grantOf(selectedRo, ledger)).toBe("conn-ro");
+
+    const started = await runtime.runPromise(begin({ kind: "Fresh", account: roLink.account }));
+    expect(started).toBe(true);
+    await runtime.runPromise(
+      Drafts.Machine.use((m) => m.send({ type: "addRecipient", now: untimed, draft: 1, valid: true }, From.owner)),
+    );
+    const draftState = await runtime.runPromise(Drafts.Machine.use((m) => m.get()));
+    const sendingState = await runtime.runPromise(Sending.Machine.use((m) => m.get()));
+    expect(Sending.canPrepare(sendingState, "Send", roAccess, draftState.letter, true, false, "Owner")).toBe(false);
+    expect(Sending.canPrepare(sendingState, "Send", fullAccess, draftState.letter, true, false, "Owner")).toBe(false);
   });
 
-  it('distinguishes Owner, Agent, and World actors on inbox operation guards (spec/app/inbox/access.md, "Story: Tell who acts")', () => {
-    const readyLetter: Letter.Letter = {
-      ...Letter.blank,
-      id: 1,
-      account: 1,
-      recipients: 1,
-      revision: 1,
-    };
-    const proposed = Sending.prepare(Sending.initial, "Send", ACCOUNT_ONE, readyLetter, true, false, "Agent");
-    expect(Sending.canConfirm(proposed, 1, ACCOUNT_ONE, 1_000, "Agent")).toBe(false);
-    expect(Sending.canConfirm(proposed, 1, ACCOUNT_ONE, 1_000, "World")).toBe(false);
-    expect(Sending.canConfirm(proposed, 1, ACCOUNT_ONE, 1_000, "Owner")).toBe(true);
+  it('distinguishes Owner, Agent, and World actors on inbox operation guards (spec/app/inbox/access.md, "Story: Tell who acts")', async () => {
+    const { runtime, wait, accountId, access } = await openLoadedInbox((world) => {
+      world.inbox.loseSendReply = true;
+    });
+    const ready = await composeAndKeepFreshDraft(runtime, accountId, 1, {
+      to: ["sam@example.test"],
+      subject: "Actor check",
+      text: "Hello",
+    });
+    const initialSending = await runtime.runPromise(Sending.Machine.use((m) => m.get()));
+    expect(Sending.canPrepare(initialSending, "Send", access, ready.letter, true, false, "Agent")).toBe(false);
+    expect(Sending.canPrepare(initialSending, "Send", access, ready.letter, true, false, "World")).toBe(false);
+    expect(Sending.canPrepare(initialSending, "Send", access, ready.letter, true, false, "Owner")).toBe(true);
 
-    const recorded = Sending.confirm(proposed, 1, ACCOUNT_ONE, 1_000, "Owner").state;
-    const dispatched = Sending.dispatchNow(recorded, ACCOUNT_ONE, 1, true, 1_500).state;
-    const unknownOutcome = Sending.replyLost(dispatched, dispatched.attempt.id).state;
-    expect(Sending.canReconciledDraft(unknownOutcome, "Send", 1, unknownOutcome.attempt.id, "Owner")).toBe(false);
-    expect(Sending.canReconciledDraft(unknownOutcome, "Send", 1, unknownOutcome.attempt.id, "Agent")).toBe(false);
-    expect(Sending.canReconciledDraft(unknownOutcome, "Send", 1, unknownOutcome.attempt.id, "World")).toBe(true);
+    const prepared = await runtime.runPromise(
+      Sending.Machine.use((m) => m.send({ type: "prepare", kind: "Send", access, letter: ready.letter, kept: true, again: false }, From.owner)),
+    );
+    expect(Sending.canConfirm(prepared.state, ready.letter.revision, access, 1_000, "Agent")).toBe(false);
+    expect(Sending.canConfirm(prepared.state, ready.letter.revision, access, 1_000, "World")).toBe(false);
+    expect(Sending.canConfirm(prepared.state, ready.letter.revision, access, 1_000, "Owner")).toBe(true);
+
+    await runtime.runPromise(
+      Sending.Machine.use((m) => m.send({ type: "confirm", revision: ready.letter.revision, access, now: untimed }, From.owner)),
+    );
+    const unknownOutcome = await wait(Sending.Machine, (s) => s.attempt.outcome === "Unknown");
+    expect(Sending.canReconciledDraft(unknownOutcome, "Send", ready.letter.id, unknownOutcome.attempt.id, "Owner")).toBe(false);
+    expect(Sending.canReconciledDraft(unknownOutcome, "Send", ready.letter.id, unknownOutcome.attempt.id, "Agent")).toBe(false);
+    expect(Sending.canReconciledDraft(unknownOutcome, "Send", ready.letter.id, unknownOutcome.attempt.id, "World")).toBe(true);
   });
 
-  it('checks an unknown send receipt once and updates or clears the draft based on receipt outcome (spec/app/inbox/drafts.md, "Story: Find out whether a send went")', () => {
-    const composed = Drafts.compose(Drafts.initial, "Fresh", 1, 0, false, true, 0, 0, true, DEFAULT_POLICY);
-    const withRecipient = Drafts.addRecipient(composed, 1_000, composed.letter.id, true);
-    const handed = Drafts.handedOver(withRecipient, withRecipient.letter.id, 1, "ToSend").state;
-    const flushedHand = Drafts.written(handed, handed.write.ticket, true, false).state;
-    const doubted = Drafts.ended(flushedHand, flushedHand.letter.id, 1, "Unknown", flushedHand.letter.revision, 0).state;
-    const settledDoubt = Drafts.written(doubted, doubted.write.ticket, true, false).state;
-    expect(settledDoubt.letter.doubt).toEqual({ attempt: 1, revision: flushedHand.letter.revision });
+  it('checks an unknown send receipt once and updates or clears the draft based on receipt outcome (spec/app/inbox/drafts.md, "Story: Find out whether a send went")', async () => {
+    const { world, runtime, wait, accountId, access } = await openLoadedInbox((w) => {
+      w.inbox.loseSendReply = "rejected";
+    });
+    const beforeSend = await composeAndKeepFreshDraft(runtime, accountId, 1, {
+      to: ["alex@example.test"],
+      subject: "Check rejected",
+      text: "Body",
+    });
+    await runtime.runPromise(
+      Sending.Machine.use((m) => m.send({ type: "prepare", kind: "Send", access, letter: beforeSend.letter, kept: true, again: false }, From.owner)),
+    );
+    await runtime.runPromise(
+      Sending.Machine.use((m) => m.send({ type: "confirm", revision: beforeSend.letter.revision, access, now: untimed }, From.owner)),
+    );
+    const doubted = await wait(Drafts.Machine, (s) => s.letter.doubt.attempt > 0 && s.write.status !== "Loading");
+    expect(Drafts.canCheckSent(doubted, doubted.letter.id, { account: accountId + 1, grant: access.grant })).toBe(false);
 
-    expect(Drafts.canCheckSent(settledDoubt, settledDoubt.letter.id, { account: 2, grant: FULL_GRANT })).toBe(false);
-    expect(Drafts.canCheckSent(settledDoubt, settledDoubt.letter.id, { account: 1, grant: READ_ONLY_GRANT })).toBe(true);
+    const readOnlyAccess: Access.Access = { account: accountId, grant: { read: true, send: false, modify: false } };
+    expect(Drafts.canCheckSent(doubted, doubted.letter.id, readOnlyAccess)).toBe(true);
+    await runtime.runPromise(
+      Drafts.Machine.use((m) => m.send({ type: "checkSent", draft: doubted.letter.id, access: readOnlyAccess }, From.owner)),
+    );
+    const clearedDoubt = await wait(Drafts.Machine, (s) => s.check.status === "Loaded" && s.letter.doubt.attempt === 0);
+    expect(clearedDoubt.open).toBe(true);
+    expect(Drafts.canCheckSent(clearedDoubt, clearedDoubt.letter.id, access)).toBe(false);
 
-    const checking = Drafts.checkSent(settledDoubt, settledDoubt.letter.id, { account: 1, grant: READ_ONLY_GRANT });
-    expect(checking.out).toEqual([{
-      tag: "ReadSent",
-      ticket: checking.state.check.ticket,
-      draft: settledDoubt.letter.id,
-      account: 1,
-      attempt: 1,
-    }]);
-    expect(Drafts.canCheckSent(checking.state, settledDoubt.letter.id, ACCOUNT_ONE)).toBe(false);
-
-    const rejected = Drafts.checkedSent(checking.state, checking.state.check.ticket, true, false).state;
-    expect(rejected.letter.doubt).toEqual(Letter.noDoubt);
-    expect(Drafts.canCheckSent(rejected, settledDoubt.letter.id, ACCOUNT_ONE)).toBe(false);
-
-    const confirmed = Drafts.checkedSent(checking.state, checking.state.check.ticket, true, true).state;
-    expect(confirmed.open).toBe(false);
-    expect(Drafts.inv(confirmed)).toBe(true);
+    world.inbox.loseSendReply = true;
+    const flushedAgain = await runtime.runPromise(keepOpenDraft(clearedDoubt));
+    expect(flushedAgain).toBeDefined();
+    await syncDraftWatchers(runtime);
+    await runtime.runPromise(
+      Sending.Machine.use((m) => m.send({ type: "prepare", kind: "Send", access, letter: flushedAgain!.letter, kept: true, again: false }, From.owner)),
+    );
+    await runtime.runPromise(
+      Sending.Machine.use((m) => m.send({ type: "confirm", revision: flushedAgain!.letter.revision, access, now: untimed }, From.owner)),
+    );
+    const doubtedSucceeded = await wait(Drafts.Machine, (s) => s.letter.doubt.attempt > 0 && s.write.status !== "Loading");
+    await runtime.runPromise(
+      Drafts.Machine.use((m) => m.send({ type: "checkSent", draft: doubtedSucceeded.letter.id, access: readOnlyAccess }, From.owner)),
+    );
+    const forgotten = await wait(Drafts.Machine, (s) => !s.open);
+    expect(forgotten.open).toBe(false);
+    expect(world.inbox.receiptReads.length).toBeGreaterThanOrEqual(2);
   });
 
-  it('adopts earlier Alpha drafts onto the shelf and preserves send-status safety for unsettled records (spec/app/inbox/drafts.md, "Story: Keep the drafts the earlier Alpha kept")', () => {
-    expect(Drafts.lawWhatMayHaveLeftIsNeverCalledUnsent("Dispatching", "OutcomeUnknown", true)).toBe(true);
-    expect(Drafts.lawAnUnsettledRecordStaysUntilItsDraftCarriesIt("Dispatching", "OutcomeUnknown", true)).toBe(true);
-    expect(Drafts.beforeOf("Reviewing", "Prepared", false)).toBe("NotSent");
-    expect(Drafts.beforeOf("Observed", "Succeeded", true)).toBe("SentAsIs");
-    expect(Drafts.beforeOf("Observed", "Succeeded", false)).toBe("SentEarlier");
-    expect(Drafts.beforeOf("Dispatching", "OutcomeUnknown", true)).toBe("MaybeSent");
-    expect(Drafts.recordCleared("Dispatching", "OutcomeUnknown", true, false)).toBe(false);
-    expect(Drafts.recordCleared("Dispatching", "OutcomeUnknown", true, true)).toBe(true);
+  it('adopts earlier Alpha drafts onto the shelf and preserves send-status safety for unsettled records (spec/app/inbox/drafts.md, "Story: Keep the drafts the earlier Alpha kept")', async () => {
+    const world = { ...scene(), phone: true };
+    const grantId = world.inbox.google!.connection;
+    const owner = JSON.stringify(["production", fakeAccount.id, fakeAccount.organization_id]);
+    const draftOwner = JSON.stringify(["production", fakeAccount.id, fakeAccount.organization_id, grantId]);
+    const opKey = await Effect.runPromise(inboxOperationKey(owner, grantId));
 
-    expect(Drafts.canAdopt(Drafts.initial, 1, "Fresh", 1, 0, 0, 0, false, 7, "MaybeSent")).toBe(true);
-    const adopted = Drafts.adopt(Drafts.initial, 1, "Fresh", 1, 0, 0, 0, false, 7, "MaybeSent");
-    expect(adopted.state.shelf.shelved).toHaveLength(1);
-    const draftId = adopted.state.shelf.shelved[0];
-    const keptLetter = Shelf.held(adopted.state.shelf, draftId);
+    world.platform.earlier.set(opKey, JSON.stringify({
+      version: 1,
+      owner,
+      grantId,
+      requestId: "req-earlier-1",
+      proposal: {
+        kind: "send",
+        to: ["pat@example.test"],
+        subject: "Earlier draft",
+        bodyText: "Sent before update",
+      },
+      phase: "dispatching",
+      receipt: { state: "outcome-unknown" },
+      source: { draftId: "legacy-draft-1" },
+    }));
+    world.platform.earlier.set(`inbox-drafts:v1:${draftOwner}`, JSON.stringify({
+      version: 1,
+      id: "legacy-draft-1",
+      owner: draftOwner,
+      to: ["pat@example.test"],
+      subject: "Earlier draft",
+      body: "Sent before update",
+      mode: "compose",
+    }));
+
+    const { runtime, wait } = await openInboxRuntime(world);
+    const adopted = await wait(Drafts.Machine, (s) => s.shelf.shelved.length === 1);
+    const draftId = adopted.shelf.shelved[0];
+    const keptLetter = Shelf.held(adopted.shelf, draftId);
     expect(Letter.mayHaveGone(keptLetter)).toBe(true);
-    expect(Drafts.inv(adopted.state)).toBe(true);
+    expect(world.platform.earlier.has(`inbox-drafts:v1:${draftOwner}`)).toBe(false);
+
+    const words = runtime.runSync(Letters).words(draftId);
+    expect(words.subject).toBe("Earlier draft");
+    expect(words.to).toEqual(["pat@example.test"]);
   });
 
-  it('advances selection revisions on choose, unchoose, and select-all only against a fresh list (spec/app/inbox/index.md, "Story: Choose messages")', () => {
-    const signedIn = Mailbox.sessionChanged(Mailbox.initial, true).state;
-    const connected = Mailbox.accountsAnswered(signedIn, signedIn.accounts.ticket, true, [
-      { account: 1, credential: 10, grant: FULL_GRANT },
-    ]).state;
-    const listed = Mailbox.listed(connected, connected.list.ticket, true, "Fine", 2, 0, false, false, 2, 5_000).state;
+  it('advances selection revisions on choose, unchoose, and select-all only against a fresh list (spec/app/inbox/index.md, "Story: Choose messages")', async () => {
+    const { runtime, wait } = await openInboxRuntime(scene());
+    const listed = await wait(Mailbox.Machine, (s) => s.list.status === "Loaded" && s.total >= 2);
+    const ids = runtime.runSync(Mail).incoming(listed).map((entry) => entry.message);
+    expect(ids.length).toBeGreaterThanOrEqual(2);
+    const [first, second] = [ids[0], ids[1]];
 
-    expect(Mailbox.canChoose(listed, 101)).toBe(true);
-    const oneChosen = Mailbox.choose(listed, 101);
-    expect(oneChosen.chosen).toContain(101);
-    expect(oneChosen.revision).toBe(listed.revision + 1);
+    expect(Mailbox.canChoose(listed, first)).toBe(true);
+    const oneChosen = await runtime.runPromise(Mailbox.Machine.use((m) => m.send({ type: "choose", message: first })));
+    expect(oneChosen.state.chosen).toContain(first);
+    expect(oneChosen.state.revision).toBe(listed.revision + 1);
 
-    expect(Mailbox.canChooseAll(oneChosen, [101])).toBe(false);
-    expect(Mailbox.canChooseAll(oneChosen, [101, 102])).toBe(true);
-    const allChosen = Mailbox.chooseAll(oneChosen, [101, 102]);
-    expect(allChosen.chosen).toEqual([101, 102]);
-    expect(allChosen.revision).toBe(oneChosen.revision + 1);
+    expect(Mailbox.canChooseAll(oneChosen.state, [first])).toBe(false);
+    expect(Mailbox.canChooseAll(oneChosen.state, [first, second])).toBe(true);
+    const allChosen = await runtime.runPromise(
+      Mailbox.Machine.use((m) => m.send({ type: "chooseAll", shown: [first, second] })),
+    );
+    expect(allChosen.state.chosen).toEqual([first, second]);
+    expect(allChosen.state.revision).toBe(oneChosen.state.revision + 1);
 
-    const unchecked = Mailbox.unchoose(allChosen, 101);
-    expect(unchecked.chosen).toEqual([102]);
-    expect(unchecked.revision).toBe(allChosen.revision + 1);
-    expect(Mailbox.inv(unchecked)).toBe(true);
+    const unchecked = await runtime.runPromise(Mailbox.Machine.use((m) => m.send({ type: "unchoose", message: first })));
+    expect(unchecked.state.chosen).toEqual([second]);
+    expect(unchecked.state.revision).toBe(allChosen.state.revision + 1);
   });
 
-  it('reports accurate Home attention across signed-out, unconnected, fresh, stale, and unavailable states (spec/app/inbox/index.md, "Story: Tell Home what needs attention")', () => {
-    expect(Mailbox.attention(Mailbox.initial)).toEqual({ standing: "SignedOut", unread: 0, more: false, at: 0 });
+  it('reports accurate Home attention across signed-out, unconnected, fresh, stale, and unavailable states (spec/app/inbox/index.md, "Story: Tell Home what needs attention")', async () => {
+    const signedOutRun = await openInboxRuntime({ ...scene(), signedIn: false });
+    const signedOutState = await signedOutRun.runtime.runPromise(Mailbox.Machine.use((m) => m.get()));
+    expect(Mailbox.attention(signedOutState).standing).toBe("SignedOut");
+    expect(waiting.snapshot().get("Inbox")).toBeUndefined();
+    await closeAll();
+    localStorage.clear();
 
-    const signedIn = Mailbox.sessionChanged(Mailbox.initial, true).state;
-    expect(Mailbox.attention(signedIn).standing).toBe("Checking");
+    const unconnectedWorld = scene();
+    unconnectedWorld.inbox.google = undefined;
+    const unconnectedRun = await openInboxRuntime(unconnectedWorld);
+    const unconnected = await unconnectedRun.wait(Mailbox.Machine, (s) => s.accounts.status === "Loaded");
+    expect(Mailbox.attention(unconnected).standing).toBe("NotConnected");
+    expect(waiting.snapshot().get("Inbox")).toBeUndefined();
+    await closeAll();
+    localStorage.clear();
 
-    const noAccounts = Mailbox.accountsAnswered(signedIn, signedIn.accounts.ticket, true, []).state;
-    expect(Mailbox.attention(noAccounts).standing).toBe("NotConnected");
+    const unavailableWorld = scene();
+    unavailableWorld.inbox.revoked = true;
+    const unavailableRun = await openInboxRuntime(unavailableWorld);
+    const unavailable = await unavailableRun.wait(Mailbox.Machine, (s) => s.list.status === "Failed");
+    expect(Mailbox.attention(unavailable).standing).toBe("Unavailable");
+    await closeAll();
+    localStorage.clear();
+    sessionStorage.clear();
 
-    const withAccount = Mailbox.accountsAnswered(signedIn, signedIn.accounts.ticket, true, [
-      { account: 1, credential: 1, grant: FULL_GRANT },
-    ]).state;
-    const freshList = Mailbox.listed(withAccount, withAccount.list.ticket, true, "Fine", 5, 1, false, false, 3, 9_000).state;
-    expect(Mailbox.attention(freshList)).toEqual({ standing: "Ready", unread: 3, more: true, at: 9_000 });
+    const liveWorld = scene();
+    const liveRun = await openInboxRuntime(liveWorld);
+    const freshList = await liveRun.wait(Mailbox.Machine, (s) => s.list.status === "Loaded" && s.count.unread > 0);
+    const freshAttention = Mailbox.attention(freshList);
+    expect(freshAttention.standing).toBe("Ready");
+    expect(freshAttention.unread).toBe(freshList.count.unread);
+    await vi.waitFor(() => {
+      expect(waiting.snapshot().get("Inbox")).toContain(`${freshList.count.unread}`);
+    });
 
-    const failedRefresh = Mailbox.listed(
-      Mailbox.refresh(freshList).state,
-      freshList.list.ticket + 1,
-      false,
-      "Offline",
-      0,
-      0,
-      false,
-      false,
-      0,
-      10_000,
-    ).state;
-    expect(Mailbox.attention(failedRefresh)).toEqual({ standing: "Stale", unread: 3, more: true, at: 9_000 });
-
-    const firstFailed = Mailbox.listed(withAccount, withAccount.list.ticket, false, "Unreachable", 0, 0, false, false, 0, 9_000).state;
-    expect(Mailbox.attention(firstFailed).standing).toBe("Unavailable");
-    expect(Mailbox.inv(failedRefresh)).toBe(true);
+    liveWorld.inbox.offline = true;
+    await liveRun.runtime.runPromise(Mailbox.Machine.use((m) => m.send({ type: "refresh" })));
+    const staleList = await liveRun.wait(Mailbox.Machine, (s) => s.list.status === "Failed");
+    expect(Mailbox.attention(staleList)).toEqual({
+      standing: "Stale",
+      unread: freshAttention.unread,
+      more: freshAttention.more,
+      at: freshAttention.at,
+    });
   });
 
-  it('increments revision on every draft edit without altering attachments and restricts From-account moves to fresh unsynced drafts (spec/app/inbox/letter.md, "Story: Change a draft")', () => {
-    expect(Letter.lawEveryEditIsANewRevision(1, 0)).toBe(true);
-    expect(Letter.lawTextAddsNoAttachment(2, 4)).toBe(true);
-    expect(Letter.lawRepliesForwardsAndGmailDraftsKeepTheirAccount("Reply", 0)).toBe(true);
-    expect(Letter.lawRepliesForwardsAndGmailDraftsKeepTheirAccount("Forward", 0)).toBe(true);
-    expect(Letter.lawRepliesForwardsAndGmailDraftsKeepTheirAccount("Fresh", 9)).toBe(true);
+  it('increments revision on every draft edit without altering attachments and restricts From-account moves to fresh unsynced drafts (spec/app/inbox/letter.md, "Story: Change a draft")', async () => {
+    const { runtime, wait, loaded } = await openTwoAccounts(
+      { email: "first@example.test", connection: "conn-1", capabilities: FULL_CAPS },
+      { email: "second@example.test", connection: "conn-2", capabilities: FULL_CAPS },
+    );
+    const firstAccount = loaded.connected[0].account;
+    const secondAccount = loaded.connected[1].account;
+    const secondAccess = Mailbox.accessOf(loaded, secondAccount);
 
-    const fresh = Letter.begin(1, 1, "Fresh", 1, 0, false, 0, 0, true, DEFAULT_POLICY);
-    expect(Letter.canMove(fresh)).toBe(true);
-    const moved = Letter.movedTo(fresh, 2);
-    expect(moved.account).toBe(2);
-    expect(moved.revision).toBe(fresh.revision + 1);
+    expect(await runtime.runPromise(begin({ kind: "Fresh", account: firstAccount }))).toBe(true);
+    const fresh = await runtime.runPromise(Drafts.Machine.use((m) => m.get()));
+    expect(Letter.canMove(fresh.letter)).toBe(true);
 
-    const edited = Letter.edited(moved);
-    expect(edited.revision).toBe(moved.revision + 1);
-    expect(edited.attachments).toBe(moved.attachments);
+    const moved = await runtime.runPromise(
+      Drafts.Machine.use((m) => m.send({ type: "changeFrom", access: secondAccess, account: secondAccount, typing: false }, From.owner)),
+    );
+    expect(moved.state.letter.account).toBe(secondAccount);
+    expect(moved.state.letter.revision).toBe(fresh.letter.revision + 1);
+
+    const edited = await runtime.runPromise(
+      Drafts.Machine.use((m) => m.send({ type: "write", now: untimed }, From.owner)),
+    );
+    expect(edited.state.letter.revision).toBe(moved.state.letter.revision + 1);
+    expect(edited.state.letter.attachments).toBe(moved.state.letter.attachments);
+
+    await wait(Drafts.Machine, (s) => s.write.status !== "Loading");
+    await runtime.runPromise(Drafts.Machine.use((m) => m.send({ type: "askDiscard" }, From.owner)));
+    await runtime.runPromise(Drafts.Machine.use((m) => m.send({ type: "discard" }, From.owner)));
+    expect(await runtime.runPromise(begin({
+      kind: "Reply",
+      account: firstAccount,
+      message: { id: "g1", from: "sender@example.test", others: [], subject: "Hello", body: "Hi", historyId: "1", files: [] },
+    }))).toBe(true);
+    const replyState = await runtime.runPromise(Drafts.Machine.use((m) => m.get()));
+    expect(Letter.canMove(replyState.letter)).toBe(false);
   });
 
-  it('keeps edited sent drafts marked rather than forgetting them and resolves send doubts cleanly (spec/app/inbox/letter.md, "Story: Know what was sent")', () => {
-    expect(Letter.lawAnEditedDraftIsNotForgotten(2)).toBe(true);
-    expect(Letter.lawAFoundSendChangesTheDraft(3, 1)).toBe(true);
-    expect(Letter.lawOnlyAnEarlierDraftKnownUnsentIsFreeToSend("Fresh", 0, "NotSent")).toBe(true);
-    expect(Letter.lawOnlyAnEarlierDraftKnownUnsentIsFreeToSend("Fresh", 0, "MaybeSent")).toBe(true);
+  it('keeps edited sent drafts marked rather than forgetting them and resolves send doubts cleanly (spec/app/inbox/letter.md, "Story: Know what was sent")', async () => {
+    const { runtime, wait, accountId, access } = await openLoadedInbox();
+    const unedited = await composeAndKeepFreshDraft(runtime, accountId, 1, {
+      to: ["clean@example.test"],
+      subject: "Unedited send",
+      text: "Done",
+    });
+    await runtime.runPromise(
+      Sending.Machine.use((m) => m.send({ type: "prepare", kind: "Send", access, letter: unedited.letter, kept: true, again: false }, From.owner)),
+    );
+    await runtime.runPromise(
+      Sending.Machine.use((m) => m.send({ type: "confirm", revision: unedited.letter.revision, access, now: untimed }, From.owner)),
+    );
+    const forgotten = await wait(Drafts.Machine, (s) => !s.open);
+    expect(forgotten.open).toBe(false);
 
-    const draft: Letter.Letter = { ...Letter.blank, id: 1, account: 1, revision: 2 };
-    expect(Letter.forgettable(draft, 2)).toBe(true);
-    const editedAfterSend = Letter.edited(draft);
-    expect(Letter.forgettable(editedAfterSend, 2)).toBe(false);
+    expect(await runtime.runPromise(begin({ kind: "Fresh", account: accountId }))).toBe(true);
+    const second = await runtime.runPromise(Drafts.Machine.use((m) => m.get()));
+    const secondId = second.letter.id;
+    await runtime.runPromise(
+      Drafts.Machine.use((m) => m.send({ type: "addRecipient", now: untimed, draft: secondId, valid: true }, From.owner)),
+    );
+    const handed = await runtime.runPromise(
+      Drafts.Machine.use((m) => m.send({ type: "handedOver", draft: secondId, attempt: 9, use: "ToSend" }, From.world)),
+    );
+    const sentRevision = handed.state.letter.revision;
+    const editedAfter = await runtime.runPromise(
+      Drafts.Machine.use((m) => m.send({ type: "write", now: untimed }, From.owner)),
+    );
+    expect(Letter.forgettable(editedAfter.state.letter, sentRevision)).toBe(false);
 
-    const sent = Letter.markedSent(editedAfterSend, 2);
-    expect(sent.sent).toBe(2);
-    expect(Letter.mayHaveGone(sent)).toBe(true);
-
-    const inDoubt = Letter.doubted(draft, 5, 2);
-    expect(Letter.mayHaveGone(inDoubt)).toBe(true);
-    const clearedUnsent = Letter.notSent(inDoubt);
-    expect(Letter.mayHaveGone(clearedUnsent)).toBe(false);
-    const confirmedFound = Letter.foundSent(inDoubt);
-    expect(confirmedFound.sent).toBe(2);
-    expect(confirmedFound.revision).toBe(3);
+    const marked = await runtime.runPromise(
+      Drafts.Machine.use((m) => m.send({ type: "sentAway", draft: secondId, attempt: 9, revision: sentRevision }, From.world)),
+    );
+    expect(marked.state.open).toBe(true);
+    expect(marked.state.letter.sent).toBe(sentRevision);
+    expect(Letter.mayHaveGone(marked.state.letter)).toBe(true);
   });
 
-  it('forgets reviews and marks in-flight sends unknown on restart while withdrawing recorded sends on session change (spec/app/inbox/sending.md, "Story: Start over")', () => {
-    const letter: Letter.Letter = { ...Letter.blank, id: 1, account: 1, recipients: 1, revision: 1 };
-    const prepared = Sending.prepare(Sending.initial, "Send", ACCOUNT_ONE, letter, true, false, "Owner");
-    const confirmed = Sending.confirm(prepared, 1, ACCOUNT_ONE, 1_000, "Owner").state;
-    expect(confirmed.attempt.outcome).toBe("Recorded");
+  it('forgets reviews and marks in-flight sends unknown on restart while withdrawing recorded sends on session change (spec/app/inbox/sending.md, "Story: Start over")', async () => {
+    const { runtime, wait, loaded, accountId, access } = await openLoadedInbox();
+    const msgId = runtime.runSync(Mail).incoming(loaded)[0].message;
 
-    const switchedWhileRecorded = Sending.sessionChanged(confirmed);
-    expect(switchedWhileRecorded.session).toBe(confirmed.session + 1);
-    expect(switchedWhileRecorded.withdrawn).toBe(true);
-    expect(switchedWhileRecorded.review.showing).toBe(false);
-    expect(Sending.inv(switchedWhileRecorded)).toBe(true);
+    const prepared = await runtime.runPromise(
+      Sending.Machine.use((m) => m.send({
+        type: "prepareChange",
+        kind: "Archive",
+        access,
+        account: accountId,
+        messages: [msgId],
+        revision: loaded.revision,
+        history: 1,
+        fresh: true,
+      }, From.owner)),
+    );
+    const confirmed = await runtime.runPromise(
+      Sending.Machine.use((m) => m.send({ type: "confirm", revision: loaded.revision, access, now: untimed }, From.owner)),
+    );
+    expect(confirmed.state.attempt.outcome).toBe("Recorded");
+    const sessionBefore = confirmed.state.session;
 
-    const dispatched = Sending.dispatchNow(confirmed, ACCOUNT_ONE, 1, true, 1_500).state;
-    expect(dispatched.attempt.outcome).toBe("Sent");
-    const restarted = Sending.restart(dispatched);
-    expect(restarted.state.review.showing).toBe(false);
-    expect(restarted.state.attempt.outcome).toBe("Unknown");
-    expect(Sending.inv(restarted.state)).toBe(true);
+    await runtime.runPromise(Mailbox.Machine.use((m) => m.send({ type: "sessionChanged", signedIn: false })));
+    const switched = await wait(Sending.Machine, (s) => s.session === sessionBefore + 1);
+    expect(switched.withdrawn).toBe(true);
+    expect(switched.review.showing).toBe(false);
+    expect(prepared.state.review.showing).toBe(true);
+
+    const secondWorld = scene();
+    await closeAll();
+    localStorage.clear();
+    sessionStorage.clear();
+    let releaseDispatch!: () => void;
+    const holdDispatch = new Promise<void>((resolve) => {
+      releaseDispatch = resolve;
+    });
+    onTestFinished(() => releaseDispatch());
+    const baseServices = services(secondWorld);
+    const secondMounted = await openOver(
+      fakeWorld(secondWorld, {
+        cloud: async (request) => {
+          if (request.method === "POST" && new URL(request.url).pathname.endsWith("/dispatch")) {
+            await Promise.race([
+              holdDispatch,
+              new Promise<void>((resolve) => request.signal.addEventListener("abort", () => resolve(), { once: true })),
+            ]);
+          }
+          return baseServices.cloud(request);
+        },
+      }),
+      only("view:Inbox", "notice"),
+      secondWorld,
+    );
+    const secondRuntime = inbox.runtime(secondMounted.alpha);
+    try {
+      await until(secondMounted.alpha, secondRuntime, Mailbox.Machine, (s) => s.list.status === "Loaded");
+      const ready = await secondRuntime.runPromise(Mailbox.Machine.use((m) => m.get()));
+      const readyAccess = Mailbox.accessOf(ready, ready.selected.account);
+      const readyMsgId = secondRuntime.runSync(Mail).incoming(ready)[0].message;
+      await secondRuntime.runPromise(
+        Sending.Machine.use((m) => m.send({
+          type: "prepareChange",
+          kind: "Archive",
+          access: readyAccess,
+          account: ready.selected.account,
+          messages: [readyMsgId],
+          revision: ready.revision,
+          history: 1,
+          fresh: true,
+        }, From.owner)),
+      );
+      const confirmedAgain = await secondRuntime.runPromise(
+        Sending.Machine.use((m) => m.send({ type: "confirm", revision: ready.revision, access: readyAccess, now: untimed }, From.owner)),
+      );
+      expect(confirmedAgain.state.attempt.outcome).toBe("Recorded");
+      await later(secondMounted.alpha, Sending.window);
+      await until(secondMounted.alpha, secondRuntime, Sending.Machine, (s) => s.attempt.outcome === "Sent");
+      const dispatched = await secondRuntime.runPromise(Sending.Machine.use((m) => m.get()));
+      expect(dispatched.attempt.outcome).toBe("Sent");
+      const restarted = await secondRuntime.runPromise(
+        Sending.Machine.use((m) => m.send({ type: "restart" }, From.world)),
+      );
+      expect(restarted.state.review.showing).toBe(false);
+      expect(restarted.state.attempt.outcome).toBe("Unknown");
+    } finally {
+      releaseDispatch();
+    }
   });
 
-  it('preserves whole shelved drafts by id up to the shelf capacity and clears them on session change (spec/app/inbox/shelf.md, "Story: Keep drafts set aside")', () => {
-    expect(Shelf.lawADraftComesBackAsSetAside(2)).toBe(true);
+  it('preserves whole shelved drafts by id up to the shelf capacity and clears them on session change (spec/app/inbox/shelf.md, "Story: Keep drafts set aside")', async () => {
+    const { runtime, wait, accountId } = await openLoadedInbox();
 
-    const first: Letter.Letter = { ...Letter.blank, id: 1, account: 1, recipients: 1, revision: 2 };
-    const second: Letter.Letter = { ...Letter.blank, id: 2, account: 2, recipients: 2, invalid: 1, revision: 1 };
-    expect(Shelf.whole(first)).toBe(true);
-    expect(Shelf.whole({ ...first, id: 0 })).toBe(false);
-    expect(Shelf.whole({ ...first, invalid: 2 })).toBe(false);
+    await composeAndKeepFreshDraft(runtime, accountId, 1, { to: ["one@example.test"], subject: "First aside", text: "One" });
+    expect(await runtime.runPromise(backFromDraft)).toBe(true);
 
-    const placedOne = Shelf.place(Shelf.initial, first);
-    const placedTwo = Shelf.place(placedOne, second);
-    expect(placedTwo.shelved).toEqual([1, 2]);
-    expect(Shelf.held(placedTwo, 1)).toEqual(first);
+    await composeAndKeepFreshDraft(runtime, accountId, 2, { to: ["two@example.test"], subject: "Second aside", text: "Two" });
+    expect(await runtime.runPromise(backFromDraft)).toBe(true);
 
-    const amended = Shelf.amend(placedTwo, { ...first, sent: 2 });
-    expect(Shelf.held(amended, 1).sent).toBe(2);
-
-    const taken = Shelf.take(amended, 1);
-    expect(taken.shelved).toEqual([2]);
-
-    const nextSession = Shelf.sessionChanged(taken);
-    expect(nextSession.shelved).toEqual([]);
-    expect(nextSession.letters).toEqual({});
+    const shelved = await wait(Drafts.Machine, (s) => s.shelf.shelved.length === 2);
+    expect(shelved.shelf.shelved).toEqual([1, 2]);
+    expect(Shelf.whole(Shelf.held(shelved.shelf, 1))).toBe(true);
     expect(Shelf.room).toBe(50);
-    expect(Shelf.inv(nextSession)).toBe(true);
+
+    await runtime.runPromise(Drafts.Machine.use((m) => m.send({ type: "resume", draft: 1 }, From.owner)));
+    const resumed = await wait(Drafts.Machine, (s) => s.open && s.letter.id === 1);
+    expect(resumed.shelf.shelved).toEqual([2]);
+    expect(runtime.runSync(Letters).words(1).subject).toBe("First aside");
+
+    await runtime.runPromise(Mailbox.Machine.use((m) => m.send({ type: "sessionChanged", signedIn: false })));
+    const cleared = await wait(Drafts.Machine, (s) => !s.open && s.shelf.shelved.length === 0);
+    expect(cleared.shelf.letters).toEqual({});
+    expect(runtime.runSync(Letters).words(2)).toEqual(nothing);
   });
 });
