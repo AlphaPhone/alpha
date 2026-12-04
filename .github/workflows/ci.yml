@@ -10,6 +10,7 @@ name: ci
 #   (never top-level pull_request.paths, keeping required checks safe).
 on:
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
     branches: [main, develop]
   push:
     branches: [main, develop]
@@ -26,6 +27,7 @@ permissions:
 
 jobs:
   changes:
+    if: (github.event_name != 'pull_request' || !github.event.pull_request.draft)
     runs-on: ubuntu-latest
     outputs:
       selftests: ${{ steps.selftests.outputs.run }}
@@ -64,7 +66,7 @@ jobs:
           echo "vibestack=$vibestack" >> "$GITHUB_OUTPUT"
 
   vibestack-precompute-simulations:
-    if: github.repository != 'lalalune/vibestack'
+    if: github.repository != 'lalalune/vibestack' && (github.event_name != 'pull_request' || !github.event.pull_request.draft)
     name: simulate-${{ matrix.shard }}
     permissions:
       actions: read
@@ -287,6 +289,7 @@ jobs:
           retention-days: 1
 
   prepare-eliza:
+    if: (github.event_name != 'pull_request' || !github.event.pull_request.draft)
     name: prepare-eliza
     runs-on: ubuntu-latest
     environment: &cache-environment ${{ github.event_name == 'push' && 'turbo-cache-publish' || 'turbo-cache-read' }}
@@ -739,7 +742,7 @@ jobs:
   vibestack-fixture-selftests:
     name: ${{ matrix.name }}
     needs: changes
-    if: ${{ !cancelled() && needs.changes.outputs.selftests != 'false' }}
+    if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.selftests != 'false' }}
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -760,7 +763,7 @@ jobs:
   vibestack-example-selftests:
     name: ${{ matrix.name }}
     needs: changes
-    if: ${{ !cancelled() && needs.changes.outputs.vibestack != 'false' }}
+    if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.vibestack != 'false' }}
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
