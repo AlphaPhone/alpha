@@ -304,7 +304,6 @@ describe("Account", () => {
     localStorage.setItem(storeKey(SignIn.Machine.key, 1), JSON.stringify({
       ...SignIn.initial, step: "Second", factor: "Passkey", ticket: 41, attempt: 23,
     }));
-    localStorage.setItem(LLM_MODE_KEY, "local");
     localStorage.setItem(AI_MODE_KEY, "local");
     onTestFinished(() => { for (const key of [LLM_MODE_KEY, AI_MODE_KEY, VOICE_MODE_KEY]) localStorage.removeItem(key); });
     const { alpha, scene, runtime, advance } = await bootAccount({ signedIn: false });
@@ -823,6 +822,8 @@ describe("Account", () => {
         keys: Effect.sync(() => [...storeMap.keys()]),
       }),
     );
+    for (const key of [LLM_MODE_KEY, VOICE_MODE_KEY]) storeMap.set(key, "cloud");
+    for (const key of [LLM_MODE_CHOSEN_KEY, VOICE_MODE_CHOSEN_KEY]) storeMap.set(key, "true");
     const scene = accountScene({ signedIn: false });
     const platform = Layer.mergeAll(accountPlatform(scene), persistedStore);
     const { startupRoot, startupAlpha, container, reactRoot } = await bootStartupSignIn(platform);
@@ -853,8 +854,8 @@ describe("Account", () => {
     expect(storeMap.get(LLM_MODE_KEY)).toBe("local");
     expect(storeMap.get(VOICE_MODE_KEY)).toBe("local");
     expect(storeMap.get(LOCAL_MODEL_KEY)).toBe(DEFAULT_LOCAL_MODEL_ID);
-    // spec/app/account/session.md, "Signed in to an account whose plan allows AI, a language model or voice the owner never chose runs on Alpha Cloud, and one the owner chose stays where they put it": continuing without an account is not the owner's choice of the phone, so a later sign-in moves both to Alpha Cloud.
-    expect([storeMap.get(LLM_MODE_CHOSEN_KEY), storeMap.get(VOICE_MODE_CHOSEN_KEY)]).toEqual([undefined, undefined]);
+    // spec/app/account/session.md, "Signed in to an account whose plan allows AI, a language model or voice the owner never chose runs on Alpha Cloud, and one the owner chose stays where they put it": continuing without an account is not the owner's choice of the phone, even over Cloud they chose before signing out, so a later sign-in moves both to Alpha Cloud.
+    expect([storeMap.get(LLM_MODE_CHOSEN_KEY), storeMap.get(VOICE_MODE_CHOSEN_KEY)]).toEqual(["false", "false"]);
 
     const { startupRoot: restartedRoot } = await bootStartupSignIn(platform);
     const restartedRead = await restartedRoot.runtime.runPromise(Effect.map(signInShelf, (s) => s.snapshot()));
@@ -2160,7 +2161,7 @@ describe("Account", () => {
     // spec/app/account/session.md, "Signed in to an account whose plan allows AI, a language model or voice the owner never chose runs on Alpha Cloud, and one the owner chose stays where they put it": signed out, the owner puts the language model on the phone in AI settings and leaves the voice to follow it.
     await selectAccountTab("AI");
     await press("On-Device (Gemma 4)");
-    await vi.waitFor(() => expect(modes.map((key) => localStorage.getItem(key))).toEqual(["true", null, "local", "local", null]));
+    await vi.waitFor(() => expect(modes.map((key) => localStorage.getItem(key))).toEqual(["true", "false", "local", "local", null]));
 
     await press("Close Account");
     await waitFor(alpha.runtime, Layers.Machine, (l) => !Layers.listed(l, accountLayer));
@@ -2174,7 +2175,7 @@ describe("Account", () => {
     // spec/app/account/session.md, "Signed in to an account whose plan allows AI, a language model or voice the owner never chose runs on Alpha Cloud, and one the owner chose stays where they put it": signed in again, the voice the owner never chose moves to Alpha Cloud and the language model they put on the phone stays there.
     await vi.waitFor(() => expect(localStorage.getItem(VOICE_MODE_KEY)).toBe("cloud"));
     expect([...modes.map((key) => localStorage.getItem(key)), runtime.runSync(AccountShelf.use((s) => Effect.succeed(s.snapshot()))).aiMode])
-      .toEqual(["true", null, "local", "local", "cloud", "local"]);
+      .toEqual(["true", "false", "local", "local", "cloud", "local"]);
 
     await press("Close Account");
     await waitFor(alpha.runtime, Layers.Machine, (l) => !Layers.listed(l, accountLayer));

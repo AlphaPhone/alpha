@@ -445,8 +445,12 @@ allows AI, Alpha moves each one the owner never chose from the phone to
 Alpha Cloud, wherever the sign-in was made: at startup, in Account, outside
 Alpha, or before this build was installed. A choice made in Account's AI
 settings, or with the assistant's voice mode command, stays where the owner
-put it, signed in or not. The owner's own key is never replaced. Signing out
-moves nothing.
+put it, signed in or not, including a choice of On-Device made while it
+already ran on the phone and one an earlier build stored from those
+settings. A place stored by a tool that prepared the phone, or by
+continuing without an account, is never the owner's choice, even after one
+they made before. The owner's own key is never replaced. Signing
+out moves nothing.
 
 ```quint
 type AiPlace = OnPhone | InCloud | WithKey

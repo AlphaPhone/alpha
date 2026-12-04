@@ -547,7 +547,6 @@ it(`Open and close Cloud sign-in without leaving Inbox, with the AI on the phone
   const world = scene();
   world.signedIn = false;
   const modes = ["alpha.llmMode", "alpha.aiMode", "alpha.voiceMode"];
-  localStorage.setItem("alpha.llmMode", "local");
   localStorage.setItem("alpha.aiMode", "local");
   onTestFinished(() => { for (const key of modes) localStorage.removeItem(key); });
   const { alpha } = await open(world, inboxAccountMounts);

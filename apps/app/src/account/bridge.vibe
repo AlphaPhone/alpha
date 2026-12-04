@@ -40,12 +40,14 @@ import {
   cloudPlugin,
   parseAiMode,
   parseVoiceMode,
+  readModeChosen,
   readStoredVoiceMode,
   registered,
   setLocalLlmMode,
   setVoiceMode,
   signInAccounts,
   subscribeSharedPreferences,
+  writeModeChosen,
 } from "../platform/index.vibe"
 import { accountIdNumber, toMillis } from "./clock.vibe"
 
@@ -218,8 +220,6 @@ schema StoredProviderSchema {
 
 const defaultProviderMeta: StoredProvider = { mode: "Undecided", text: false, voice: false, revision: 0 }
 
-const chosenByOwner = "true"
-
 function placeOf(mode: AiMode | undefined): SessionGen.AiPlace {
   if (mode === "local") return "OnPhone"
   return mode === "own-key" ? "WithKey" : "InCloud"
@@ -296,17 +296,22 @@ export const accountShelfLive = Layer.effect(AccountShelf, effect {
     return { ...meta, mode: meta.mode === "OwnKey" ? "Undecided" : meta.mode, text: false, voice: false }
   }
 
-  effect function markChosen(key: string): boolean!! {
-    return effect {
-      try store.set(key, chosenByOwner)
-      return true
-    } catch () => false
+  /** Records once whether a phone kept from an earlier build had a mode under `modeKey`, which Account's AI settings wrote and a tool preparing the phone never did, writing `alpha.aiMode` alone. */
+  effect function keepEarlierChoice(chosenKey: string, modeKey: string): void!! {
+    if ((store.get(chosenKey) catch () => undefined) !== undefined) return
+    const pickedEarlier = (store.get(modeKey) catch () => undefined) !== undefined
+    provide KeyValueStore.KeyValueStore = store {
+      try ignore(writeModeChosen(chosenKey, pickedEarlier))
+    }
   }
+
+  try keepEarlierChoice(LLM_MODE_CHOSEN_KEY, LLM_MODE_KEY)
+  try keepEarlierChoice(VOICE_MODE_CHOSEN_KEY, VOICE_MODE_KEY)
 
   effect function setAiMode(mode: AiMode, localModel?: string): boolean!! {
     const selectedModel = localModel !== undefined && localModel.trim() !== "" ? localModel.trim() : current.localModel
-    if (!(try markChosen(LLM_MODE_CHOSEN_KEY))) return false
     provide KeyValueStore.KeyValueStore = store, Agent = agent {
+      if (!(try writeModeChosen(LLM_MODE_CHOSEN_KEY, true))) return false
       const ok = try setLocalLlmMode(mode, selectedModel)
       if (ok) {
         mutate((now) => ({ ...now, aiMode: mode, localModel: selectedModel }))
@@ -316,8 +321,8 @@ export const accountShelfLive = Layer.effect(AccountShelf, effect {
   }
 
   effect function setVoicePreference(mode: VoiceMode): boolean!! {
-    if (!(try markChosen(VOICE_MODE_CHOSEN_KEY))) return false
     provide KeyValueStore.KeyValueStore = store {
+      if (!(try writeModeChosen(VOICE_MODE_CHOSEN_KEY, true))) return false
       const ok = try setVoiceMode(mode)
       if (ok) {
         mutate((now) => ({ ...now, voiceMode: mode }))
@@ -329,8 +334,8 @@ export const accountShelfLive = Layer.effect(AccountShelf, effect {
   /** Moves a language model or voice the owner never chose from the phone to Alpha Cloud while `open`, writing nothing when neither moves. */
   effect function followAccount(open: boolean): void!! {
     provide KeyValueStore.KeyValueStore = store, Agent = agent {
-      const llmChosen = (store.get(LLM_MODE_CHOSEN_KEY) catch () => undefined) === chosenByOwner
-      const voiceChosen = (store.get(VOICE_MODE_CHOSEN_KEY) catch () => undefined) === chosenByOwner
+      const llmChosen = try readModeChosen(LLM_MODE_CHOSEN_KEY)
+      const voiceChosen = try readModeChosen(VOICE_MODE_CHOSEN_KEY)
       const llm = placeOf(parseAiMode(store.get(LLM_MODE_KEY) catch () => undefined) ?? parseAiMode(store.get(AI_MODE_KEY) catch () => undefined))
       const voice = placeOf(try readStoredVoiceMode())
       const llmMoves = Session.followsAccount(llm, llmChosen, open) !== llm
