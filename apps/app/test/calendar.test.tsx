@@ -1912,7 +1912,9 @@ describe("on a phone", () => {
     await vi.waitFor(() => expect(askedCard()).toContain("camera setup"));
     expect(["Eliza Calendar", "Family", "Agent Calendar"].map((text) => askedCard().includes(text))).toEqual([true, false, false]);
     await press("Decline");
+    await until(alpha, agent, Changes, (a) => a.result === "Declined");
     await file("approval-google", "lens check", 11, "owner@alpha.test");
+    await until(alpha, agent, Changes, (a) => a.stage === "Awaiting" && a.result === "NoResult");
     await vi.waitFor(() => expect(askedCard()).toContain("lens check"));
     expect(["Family", "Eliza Calendar"].map((text) => askedCard().includes(text))).toEqual([true, false]);
     expect([Boolean(button("Approve")), world.calendar.writes]).toEqual([true, ["reject approval-resident"]]);

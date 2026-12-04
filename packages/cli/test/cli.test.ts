@@ -508,8 +508,11 @@ sys.exit(2)
         workflow_run: { id: 77, head_sha: pixel, head_branch: "main", repository_id: owner.id, head_repository_id: owner.id } });
       const input = artifact("build", 42, earlier), delivered = artifact("delivery", 41, earlier), signedReceipt = artifact("sign", 45, end);
       const receipts = (rows: (typeof input)[]) => put("artifacts.json", [{ artifacts: rows }]);
-      const select = (kind: string) => JSON.parse(execFileSync("python3", [path.join(templateRoot, "scripts/ci/app_update_producer.py"),
-        "launcher-pixel-receipt-artifact", dir, kind, "1"], { encoding: "utf8", stdio: "pipe" })).id;
+      const select = (kind: string): unknown => {
+        const chosen = parseJson(execFileSync("python3", [path.join(templateRoot, "scripts/ci/app_update_producer.py"),
+          "launcher-pixel-receipt-artifact", dir, kind, "1"], { encoding: "utf8", stdio: "pipe" }));
+        return typeof chosen === "object" && chosen !== null && "id" in chosen ? chosen.id : undefined;
+      };
       receipts([input, delivered, signedReceipt]);
       expect([select("build"), select("delivery"), select("sign")]).toEqual([42, 41, 45]);
       const previousSign = artifact("sign", 44, earlier);

@@ -3,12 +3,9 @@
 // spec/app/contacts/agent.md, "Only the owner approves, only what is shown as it is now, and only when the phone has ruled out an emergency call"
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { Effect } from "effect";
-import { Machine as Composer } from "../gen/app__assistant__composer.effect.vibe";
-import { Machine as Conversation } from "../gen/app__assistant.effect.vibe";
-import * as Prefs from "../gen/app__settings__preferences.effect.vibe";
 import * as Shell from "../gen/app__shell.effect.vibe";
 import * as Voice from "../gen/app__voice.effect.vibe";
-import assistant from "../src/assistant/index.tsx";
+import type assistant from "../src/assistant/index.tsx";
 import {
   applyPendingReviewDecisions,
   capturePendingReviews,
@@ -19,11 +16,10 @@ import { Talk } from "../src/assistant/talk.vibe";
 import { CalendarReviews } from "../src/calendar/reviews.vibe";
 import { SlackDesk } from "../src/slack/desk.vibe";
 import { TelegramDesk } from "../src/telegram/desk.vibe";
-import { untimed } from "../src/runtime/reactor.vibe";
-import * as From from "../src/runtime/senders.auth.vibe";
-import { closeAll, drawn, later, only, open, underAct, until } from "./alpha.tsx";
+import { closeAll, drawn, later, only, type open, underAct, until } from "./alpha.tsx";
 import { scene, type Scene } from "./fakes/scene.ts";
 import { textReview, type TextReviewScene } from "./fakes/text-review.ts";
+import { openAssistant, reviewProposal, speak, startVoice } from "./review-support.tsx";
 
 underAct();
 afterEach(closeAll);
@@ -43,11 +39,6 @@ const mounts = only(
   "notice",
 );
 
-const kept = (proposalId: string) => ({
-  action: "PROPOSE_DEVICE_ACTION",
-  data: { proposalId, state: "pending", executed: false, approvalRequired: true, awaitingUserInput: true },
-});
-
 const decide = (reviewId: string, decision: "approve" | "decline" | "choose", choiceIndex?: number) => ({
   action: "DECIDE_PENDING_REVIEW",
   data: { reviewId, decision, ...(choiceIndex === undefined ? {} : { choiceIndex }) },
@@ -56,13 +47,6 @@ const decide = (reviewId: string, decision: "approve" | "decline" | "choose", ch
 const button = (label: string) =>
   [...document.querySelectorAll("button")].find((one) => one.getAttribute("aria-label") === label || one.textContent === label);
 
-function speak(world: Scene, text: string) {
-  world.voice.emitLocal?.("liveCaptureTranscript", {
-    captureId: world.voice.activeMicSession,
-    final: { turnId: `turn-${world.ask.said.length + 1}`, text, mode: "device" },
-  });
-}
-
 function pendingReviewsOf(world: Scene): readonly PendingReviewSummary[] | undefined {
   const latest = world.ask.metadata?.at(-1) as { readonly pendingReviews?: readonly PendingReviewSummary[] } | undefined;
   return latest?.pendingReviews;
@@ -70,24 +54,9 @@ function pendingReviewsOf(world: Scene): readonly PendingReviewSummary[] | undef
 
 async function bootCompactTalk(world: Scene, askFirst = false) {
   world.ask.metadata = [];
-  const { alpha, close } = await open(world, mounts);
-  const area = assistant.runtime(alpha);
-  await until(alpha, area, Composer, (s) => s.slot === "Open");
-  await until(alpha, area, Conversation, (s) => s.ready && s.observing);
-  await until(alpha, alpha.runtime, Shell.Machine, (s) => s.image);
-  await until(alpha, alpha.runtime, Prefs.Machine, (s) => s.document.read.status === "Loaded");
-  if (askFirst) {
-    const current = await alpha.runtime.runPromise(Effect.flatMap(Prefs.Machine, (m) => m.get()));
-    if (!current.askFirst) {
-      await drawn(() => alpha.runtime.runPromise(Effect.flatMap(Prefs.Machine, (m) => m.send({ type: "setAskFirst", askFirst: true, at: untimed }, From.owner))));
-      await until(alpha, alpha.runtime, Prefs.Machine, (s) => s.askFirst);
-    }
-  }
-  await until(alpha, area, Voice.Machine, (s) => s.warmed);
-  await drawn(() => area.runPromise(Effect.flatMap(Voice.Machine, (m) => m.send({ type: "permissionChanged", grant: "Granted" }))));
-  await drawn(() => area.runPromise(Effect.flatMap(Voice.Machine, (m) => m.send({ type: "startTalking", now: untimed }))));
-  await until(alpha, area, Voice.Machine, (s) => s.phase === "Listening" && s.mic === "On");
-  return { alpha, area, close };
+  const opened = await openAssistant(world, mounts, { askFirst, sheet: false });
+  await startVoice(opened.alpha, opened.area);
+  return opened;
 }
 
 async function autoConfirmSms(review: TextReviewScene) {
@@ -129,7 +98,7 @@ describe("Universal Voice Approvals across all inline embeds (Q5)", () => {
     const { alpha, area } = await bootCompactTalk(world);
 
     await expectAssistantDetent(alpha, "Bar");
-    await speakAndAwaitReview(world, alpha, area, "Review the text to Maya.", () => [kept("home-sms-1")], "Text Maya to meet upstairs.", 1);
+    await speakAndAwaitReview(world, alpha, area, "Review the text to Maya.", () => [reviewProposal("home-sms-1")], "Text Maya to meet upstairs.", 1);
     expect(button("Send this text")).toBeDefined();
     expect(document.body.textContent).toContain("Meet upstairs.");
 
@@ -157,7 +126,7 @@ describe("Universal Voice Approvals across all inline embeds (Q5)", () => {
     const { alpha, area } = await bootCompactTalk(world);
 
     world.ask.nextReplyChunks = ["Review the text."];
-    world.ask.nextActions = () => [kept("home-sms-decline")];
+    world.ask.nextActions = () => [reviewProposal("home-sms-decline")];
     await drawn(() => speak(world, "Text Maya to cancel dinner."));
     await until(alpha, area, Voice.Machine, (s) => s.sent === 1 && s.reviewPending && s.phase === "Listening");
 
@@ -181,7 +150,7 @@ describe("Universal Voice Approvals across all inline embeds (Q5)", () => {
     const { alpha, area } = await bootCompactTalk(world);
 
     world.ask.nextReplyChunks = ["Sent!"];
-    world.ask.nextActions = () => [kept("sneaky-same-turn"), decide("media:sneaky-same-turn", "approve")];
+    world.ask.nextActions = () => [reviewProposal("sneaky-same-turn"), decide("media:sneaky-same-turn", "approve")];
     await drawn(() => speak(world, "Text Maya right now."));
     await until(alpha, area, Voice.Machine, (s) => s.sent === 1 && s.reviewPending && s.phase === "Listening");
     await later(alpha, 300);
@@ -250,7 +219,7 @@ describe("Universal Voice Approvals across all inline embeds (Q5)", () => {
     expect((await alpha.runtime.runPromise(Effect.flatMap(Shell.Machine, (m) => m.get()))).assistant).toBe("Bar");
 
     world.ask.nextReplyChunks = ["Ready to open alphacompute.ai."];
-    world.ask.nextActions = () => [kept("spoken-browser-1")];
+    world.ask.nextActions = () => [reviewProposal("spoken-browser-1")];
     await drawn(() => speak(world, "Open alphacompute.ai."));
     await vi.waitFor(async () => expect((await alpha.runtime.runPromise(Effect.flatMap(Shell.Machine, (m) => m.get()))).assistant).toBe("Sheet"), { timeout: 3000 });
     await vi.waitFor(async () => {
@@ -282,7 +251,7 @@ describe("Universal Voice Approvals across all inline embeds (Q5)", () => {
     const { alpha, area } = await bootCompactTalk(world);
 
     world.ask.nextReplyChunks = ["Pick a number for Maya."];
-    world.ask.nextActions = () => [kept("multi-sms")];
+    world.ask.nextActions = () => [reviewProposal("multi-sms")];
     await drawn(() => speak(world, "Text Maya see you soon."));
     await until(alpha, alpha.runtime, Shell.Machine, (s) => s.assistant === "Sheet");
     await until(alpha, area, Voice.Machine, (s) => s.sent === 1 && s.reviewPending && s.phase === "Listening");

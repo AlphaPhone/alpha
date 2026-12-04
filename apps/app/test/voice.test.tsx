@@ -1993,35 +1993,31 @@ describe("Talk from Ask Alpha's composer (spec/app/voice/index.md, \"Story: Hold
     await drawnUntil(alpha, area, Voice.Machine, (s) => s.phase === "Idle");
   }
 
-  async function expectAnsweredThenEnded(
-    alpha: Awaited<ReturnType<typeof startCloudTalk>>["alpha"],
-    area: Awaited<ReturnType<typeof startCloudTalk>>["area"],
-    world: Awaited<ReturnType<typeof startCloudTalk>>["world"],
-    state: Awaited<ReturnType<typeof startCloudTalk>>["state"],
-    asked: string,
-  ) {
-    expect([(await state()).ending, (await state()).sent, world.ask.said]).toEqual([true, 0, []]);
-    expect(button("Microphone off")?.getAttribute("aria-pressed")).toBe("true");
-    await later(alpha, CLOUD_TURN_GAP_MS);
-    await drawnUntil(alpha, area, Voice.Machine, (s) => s.phase === "Idle");
-    const ended = await state();
-    expect([ended.sent, ended.ending, ended.mic, world.ask.said]).toEqual([1, false, "Off", [asked]]);
+  async function answeredThenEnded(talk: Awaited<ReturnType<typeof startCloudTalk>>, asked: string) {
+    await later(talk.alpha, CLOUD_TURN_GAP_MS);
+    await drawnUntil(talk.alpha, talk.area, Voice.Machine, (s) => s.phase === "Idle");
+    const ended = await talk.state();
+    expect([ended.sent, ended.ending, ended.mic, talk.world.ask.said]).toEqual([1, false, "Off", [asked]]);
   }
 
   // spec/app/voice/index.md, "When the owner finishes speaking, the microphone closes, and only then is the turn sent, once and automatically"; spec/app/voice/index.md, "Stop while the owner is speaking still sends what they said, Alpha answers it, and then Talk ends"
   it("over the Cloud relay, Stop within the gap still sends the finished sentence, Alpha answers it, and Talk then ends", async () => {
-    const { world, alpha, area, state, heard } = await startCloudTalk();
+    const talk = await startCloudTalk();
+    const { world, alpha, area, state, heard } = talk;
     const asked = "What is on my calendar tomorrow?";
     await heard(asked);
     await later(alpha, 200);
     await press("Stop voice conversation");
     await drawnUntil(alpha, area, Voice.Machine, (s) => s.ending && s.mic === "Off" && s.phase === "Listening");
-    await expectAnsweredThenEnded(alpha, area, world, state, asked);
+    expect([(await state()).ending, (await state()).sent, world.ask.said]).toEqual([true, 0, []]);
+    expect(button("Microphone off")?.getAttribute("aria-pressed")).toBe("true");
+    await answeredThenEnded(talk, asked);
   });
 
   // spec/app/voice/index.md, "When the owner finishes speaking, the microphone closes, and only then is the turn sent, once and automatically"; spec/app/voice/index.md, "Stop while the owner is speaking still sends what they said, Alpha answers it, and then Talk ends"
   it("over the Cloud relay, Stop pressed while the owner is still speaking sends what they said once the relay's final arrives, and Talk then ends", async () => {
-    const { world, alpha, area, sessionId, state } = await startCloudTalk();
+    const talk = await startCloudTalk();
+    const { world, alpha, area, sessionId, state } = talk;
     const asked = "What is on my calendar tomorrow?";
     await drawn(() => world.voice.emitCloud?.({ type: "speech-start", sessionId }));
     await drawnUntil(alpha, area, Voice.Machine, (s) => s.heard);
@@ -2034,10 +2030,7 @@ describe("Talk from Ask Alpha's composer (spec/app/voice/index.md, \"Story: Hold
     await drawnUntil(alpha, area, Voice.Machine, (s) => s.ending && s.mic === "Closing");
     expect([button("Microphone status unconfirmed")?.getAttribute("aria-pressed"), world.ask.said]).toEqual(["mixed", []]);
     await drawn(() => world.voice.emitCloud?.({ type: "speech-end", sessionId, text: asked }));
-    await later(alpha, CLOUD_TURN_GAP_MS);
-    await drawnUntil(alpha, area, Voice.Machine, (s) => s.phase === "Idle");
-    const ended = await state();
-    expect([ended.sent, ended.ending, ended.mic, world.ask.said]).toEqual([1, false, "Off", [asked]]);
+    await answeredThenEnded(talk, asked);
   });
 
   // spec/app/voice/index.md, "Stop while the owner is speaking still sends what they said, Alpha answers it, and then Talk ends"

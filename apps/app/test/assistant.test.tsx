@@ -1556,7 +1556,7 @@ it("A Maps request keeps going when the phone's position has not arrived yet (sp
   });
 });
 
-it("Carries AlphaNetworkLocation indoors on a near-me turn when GPS is absent (spec/app/assistant/context.md, \"The network is looked up only when GPS has nothing current, and its answer is reused before it is asked again\")", async () => {
+it('Carries AlphaNetworkLocation indoors on a near-me turn when GPS is absent (spec/app/assistant/context.md, "The network is looked up only when GPS has nothing current, and its answer is reused before it is asked again")', async () => {
   const world = { ...scene(), phone: true };
   world.maps.here = undefined;
   world.platform.network.lat = 37.329;

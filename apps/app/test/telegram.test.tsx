@@ -617,7 +617,7 @@ describe('Telegram (spec/app/telegram/index.md, "Story: Use my Telegram account 
     await vi.waitFor(() => expect(shownText()).toContain("Replying to Maya Lin"));
 
     await press("Attach media");
-    await vi.waitFor(() => expect(document.querySelector("[data-alpha-telegram-attach-sheet]")).not.toBeNull());
+    await vi.waitFor(() => expect(document.querySelector('[data-alpha-attach-sheet="telegram"]')).not.toBeNull());
     expect(shownText()).toContain("Replying to Maya Lin");
 
     const photoInput = document.querySelector<HTMLInputElement>('input[aria-label="Choose photo"]')!;
@@ -644,7 +644,7 @@ describe('Telegram (spec/app/telegram/index.md, "Story: Use my Telegram account 
     await vi.waitFor(() => expect(shownText()).toContain("Updated layout shot"));
 
     await press("Attach media");
-    await vi.waitFor(() => expect(document.querySelector("[data-alpha-telegram-attach-sheet]")).not.toBeNull());
+    await vi.waitFor(() => expect(document.querySelector('[data-alpha-attach-sheet="telegram"]')).not.toBeNull());
     await pressOnTop("Voice note");
     await vi.waitFor(() => expect(shownText()).toContain("Choose an audio file instead."));
     const voiceInput = document.querySelector<HTMLInputElement>('input[aria-label="Choose voice note file"]')!;
