@@ -251,7 +251,7 @@
         "b2923051a890"
       ],
       "Story: Run Alpha's agent on the phone / The agent is Alpha, made by Alpha Compute, with a system prompt": [
-        "9ffe355e76fb",
+        "f2246b3506e8",
         "d112cecddc0f"
       ],
       "Story: Run Alpha's agent on the phone / The pack carries the plugins the old phone's agent loaded, under the pinned eliza's names, and the launch loads them with the agent's own modules the old agent had": [
@@ -271,8 +271,8 @@
         "2f0d9257d8d7"
       ],
       "Story: Run Alpha's agent on the phone / The agent may run the actions the old phone's agent ran plus Alpha's Clock, Reminders and Device Control actions, the wallet's action and the owner's Slack and Telegram actions, and every other action the bundle registers is listed as refused": [
-        "085a245dd2b0",
-        "46dbb3f1565c",
+        "91f4ded9b2ad",
+        "e46fbaaa8b4d",
         "5c5599d3bc0d"
       ],
       "Story: Run Alpha's agent on the phone / Ask Alpha reports Telegram senders from the current local day and says when the read is partial": [
@@ -402,12 +402,12 @@
       "Story: Build the pack only from the pinned eliza / A pack is admitted only when its manifest names the pinned commit, Node 26, the local speech module, the plugins it carries, the Alpha product plugin, a pinned workflow worker and every allowed action": [
         "379d0278aaf7",
         "9663462a5dd2",
-        "d07d9c2adaef"
+        "dea6f6446bca"
       ],
       "Story: Build the pack only from the pinned eliza / Every package the bundle carries is the pinned eliza's, except the pack's entry and Alpha's product plugin": [
         "1184ef8f65bc",
         "dafeeb185755",
-        "d07d9c2adaef"
+        "dea6f6446bca"
       ],
       "Story: Build the pack only from the pinned eliza / The launch names the pack's pinned workflow worker, and the agent refuses any other with its configuration code": [
         "a8f3daf1f3eb",
@@ -8395,7 +8395,7 @@
         "36b20e17230c"
       ],
       "Story: Approve what the agent asked / Only the owner approves, only what is shown as it is now, and only when the phone has ruled out an emergency call": [
-        "d0e4654380b4",
+        "b35c50ee875b",
         "afb1a0a749b9",
         "829e80487d81"
       ],
@@ -23395,7 +23395,7 @@
         "09d8b3df7df6"
       ],
       "Story: Hold a spoken conversation / A reply that needs the owner's review in chat keeps voice listening with the microphone open": [
-        "a65a05b6b6db",
+        "e220883a62ea",
         "035c2c11f951",
         "34458926a7ba"
       ],

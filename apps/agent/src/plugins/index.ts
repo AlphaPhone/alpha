@@ -7,6 +7,7 @@ import { AlphaControlCoordinator, controlActions, controlProvider, controlRoutes
 import { type CloudAccount, importLegacyStoreForRuntime, type LegacyStoreOpener, parseEarlierOwner } from "./legacy-import.ts";
 import { AlphaLocalLlmController, localLlmRoutes, registerLocalLlmModels } from "./local-llm.ts";
 import { AlphaMemoryGraphCoordinator, memoryGraphActions, memoryGraphProvider, memoryGraphRoutes } from "./memory-graph.ts";
+import { decidePendingReviewAction, pendingReviewsProvider } from "./pending-reviews.ts";
 import { remindersAction, remindersProvider, remindersRoutes } from "./reminders.ts";
 import { AlphaAppsStore } from "./store.ts";
 import type { AgentRuntimeLike } from "./types.ts";
@@ -81,12 +82,14 @@ export function createAlphaAppsPlugin(options: {
       remindersAction(store, timeZone, askFirst),
       ...controlActions(control, () => Date.now(), options.controlWaitTimeoutMs),
       ...memoryGraphActions(memoryGraph),
+      decidePendingReviewAction(),
     ],
     providers: [
       clockProvider(store, timeZone),
       remindersProvider(store, timeZone),
       controlProvider(control),
       memoryGraphProvider(memoryGraph),
+      pendingReviewsProvider(),
     ],
     routes: [
       ...clockRoutes(store, timeZone),
