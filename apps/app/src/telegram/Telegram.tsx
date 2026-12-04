@@ -49,7 +49,7 @@ import {
 import { blobOf, decodeBase64 } from "@elizaos/plugin-files-client";
 import { ConversationMachine, telegramMediaMaxBytes, type ChatKind, type Person, type Status, type TelegramChat, type TelegramMessage, type TelegramMessageMedia } from "@elizaos/plugin-telegram-client";
 import { Effect, type ManagedRuntime } from "effect";
-import { Bell, BellOff, Ellipsis, FileText, Image, LogOut, MessageSquare, Search, SquarePen, UserPen, X } from "lucide-react";
+import { Bell, BellOff, Ellipsis, FileText, Image, LogOut, MessageSquare, Search, SquarePen, Terminal, UserPen, X } from "lucide-react";
 import { type ReactNode, memo, useCallback, useMemo, useState } from "react";
 import { telegramShowsChats } from "../../gen/app__telegram.ts";
 import { sized } from "../files/entries.vibe";
@@ -58,6 +58,9 @@ import { JumpToLatestButton, useChatScroll, useReplyJump } from "../messaging/ti
 import { saveBrowserCopy } from "../platform/index.vibe";
 import { useStore } from "../runtime/ui.tsx";
 import { launcherTop } from "../shell/ui.tsx";
+import { BotCommandMenu, BotInlineKeyboard, BotReplyKeyboardTray } from "./BotMarkup.tsx";
+import { MiniAppSheet, type MiniAppSession } from "./MiniAppSheet.tsx";
+import { RichText, type RichTextHandlers, hasRichTextContent } from "./RichText.tsx";
 import {
   AttachMediaSheet,
   EditOwnProfileSheet,
@@ -68,6 +71,7 @@ import {
   type TelegramProfileTarget,
   cleanHandle,
 } from "./Stage2Sheets.tsx";
+import { WebPageEmbed } from "./WebPageEmbed.tsx";
 import {
   TelegramDesk,
   type TelegramMedia,
@@ -89,6 +93,13 @@ import {
   normalizeTelegramPhone,
   stripCountryPrefix,
 } from "./phone.ts";
+import {
+  type ActiveBotComposerMarkup,
+  type TelegramBotCommand,
+  activeBotComposerMarkup,
+  parseSafeHttpUrl,
+  stage3ExtrasFor,
+} from "./stage3.ts";
 
 /** The runtime the Telegram screen reads: the Telegram desk Alpha keeps from launch. */
 export type TelegramRuntime = ManagedRuntime.ManagedRuntime<TelegramDesk, unknown>;
@@ -843,7 +854,7 @@ function InChatSearchBar({
 
 /** A chat's messages, as the conversation's `state` allows acting on them; typing in the composer draws none of it again. */
 const Timeline = memo(function Timeline({
-  runtime, desk, shown, state, messages, photos, media, title, highlightedId, pinnedId, onCopy, onForward, onPin, onEdit, onJump, onOpenPhoto, onOpenDocument, onOpenSender,
+  runtime, desk, shown, state, messages, photos, media, title, highlightedId, pinnedId, richTextHandlers, pendingBotButtonKey, onBotCallback, onOpenWebApp, onSwitchInline, onCopy, onForward, onPin, onEdit, onJump, onOpenPhoto, onOpenDocument, onOpenSender,
 }: {
   runtime: TelegramRuntime;
   desk: Desk;
@@ -855,6 +866,11 @@ const Timeline = memo(function Timeline({
   title: string;
   highlightedId: number | undefined;
   pinnedId: number | undefined;
+  richTextHandlers: RichTextHandlers;
+  pendingBotButtonKey: string | undefined;
+  onBotCallback: (messageId: number, data: string, buttonKey: string) => void;
+  onOpenWebApp: (title: string, url: string) => void;
+  onSwitchInline: (query: string, samePeer: boolean) => void;
   onCopy: (message: TelegramMessage) => void;
   onForward: (message: TelegramMessage) => void;
   onPin: (message: TelegramMessage, unpin: boolean) => void;
@@ -872,6 +888,41 @@ const Timeline = memo(function Timeline({
   const rows = messages.map((message, index): ChatTimelineMessage => {
     const quoted = message.replyTo === undefined ? undefined : byId.get(message.replyTo);
     const attachment = message.media;
+    const extras = stage3ExtrasFor(message, shown.stage3ByMessage);
+    const inlineRows = extras?.replyMarkup?.kind === "inline" ? extras.replyMarkup.rows : undefined;
+    const hasStage3 = hasRichTextContent(message.text, extras?.entities) || extras?.webPage !== undefined || (inlineRows !== undefined && inlineRows.length > 0);
+    const mediaEntry = media.get(mediaKey(state.chat, message.id));
+    const mediaNode = attachment === undefined ? undefined : (
+      <MessageMediaView
+        media={attachment}
+        entry={mediaEntry}
+        onRetry={() => run(runtime, (d) => d.readMedia(state.chat, message.id, attachment.id))}
+        onOpenPhoto={onOpenPhoto}
+        onOpenDocument={() => onOpenDocument(message)}
+      />
+    );
+    const renderedMedia = hasStage3 ? (
+      <div className="flex min-w-0 flex-col gap-1">
+        {mediaNode}
+        {message.text !== "" ? (
+          <RichText text={message.text} entities={extras?.entities} inverted={message.out} handlers={richTextHandlers} />
+        ) : null}
+        {extras?.webPage !== undefined ? (
+          <WebPageEmbed webPage={extras.webPage} thumbnailEntry={mediaEntry} inverted={message.out} />
+        ) : null}
+        {inlineRows !== undefined && inlineRows.length > 0 ? (
+          <BotInlineKeyboard
+            messageId={message.id}
+            rows={inlineRows}
+            pendingButtonKey={pendingBotButtonKey}
+            inverted={message.out}
+            onCallback={onBotCallback}
+            onOpenWebApp={onOpenWebApp}
+            onSwitchInline={onSwitchInline}
+          />
+        ) : null}
+      </div>
+    ) : mediaNode;
     const dateLabel = dateLabels[index] ?? "";
     const previous = index > 0 ? messages[index - 1] : undefined;
     const next = index + 1 < messages.length ? messages[index + 1] : undefined;
@@ -893,16 +944,8 @@ const Timeline = memo(function Timeline({
       own: message.out,
       status: message.out ? "sent" : undefined,
       time: timeOf(message.date),
-      body: message.text,
-      media: attachment === undefined ? undefined : (
-        <MessageMediaView
-          media={attachment}
-          entry={media.get(mediaKey(state.chat, message.id))}
-          onRetry={() => run(runtime, (d) => d.readMedia(state.chat, message.id, attachment.id))}
-          onOpenPhoto={onOpenPhoto}
-          onOpenDocument={() => onOpenDocument(message)}
-        />
-      ),
+      body: hasStage3 ? "" : message.text,
+      media: renderedMedia,
       edited: message.editDate !== undefined,
       pinned: pinnedId === message.id,
       quoteSender: quoted === undefined ? undefined : sender(quoted),
@@ -1105,6 +1148,16 @@ function ChatFooter({
   draft,
   editing,
   replying,
+  botCommands,
+  activeBotMarkup,
+  commandsOpen,
+  botKeyboardCollapsed,
+  onToggleCommands,
+  onSelectCommand,
+  onCloseCommands,
+  onToggleBotKeyboard,
+  onDismissBotMarkup,
+  onPressBotKey,
   onDraftChange,
   onClearEdit,
   onOpenAlpha,
@@ -1121,6 +1174,16 @@ function ChatFooter({
   draft: string;
   editing: { readonly id: number; readonly text: string } | undefined;
   replying: TelegramMessage | undefined;
+  botCommands: readonly TelegramBotCommand[];
+  activeBotMarkup: ActiveBotComposerMarkup | undefined;
+  commandsOpen: boolean;
+  botKeyboardCollapsed: boolean;
+  onToggleCommands: () => void;
+  onSelectCommand: (command: TelegramBotCommand) => void;
+  onCloseCommands: () => void;
+  onToggleBotKeyboard: () => void;
+  onDismissBotMarkup: () => void;
+  onPressBotKey: (text: string) => void;
   onDraftChange: (value: string) => void;
   onClearEdit: () => void;
   onOpenAlpha: () => void;
@@ -1138,31 +1201,69 @@ function ChatFooter({
   }
   const text = draft.trim();
   const sending = editing !== undefined ? { type: "edit", msg: editing.id, text } as const : { type: "send", text } as const;
+  const slashPrefix = draft.startsWith("/") && !draft.includes(" ") ? draft : "";
+  const showCommandsPopover = botCommands.length > 0 && (commandsOpen || slashPrefix !== "");
+  const composerPlaceholder = editing ? "Edit message" : (activeBotMarkup?.placeholder ?? "Message");
   return (
-    <ChatComposer
-      unified
-      onSwapTarget={onOpenAlpha}
-      onAttach={onOpenAttach}
-      attachLabel="Attach media"
-      targetAvatar={{ name: title, src: avatarSrc }}
-      value={draft}
-      onValueChange={onDraftChange}
-      placeholder={editing ? "Edit message" : "Message"}
-      label={editing ? "Edit message" : "Message"}
-      context={editing
-        ? { kind: "edit", excerpt: editing.text }
-        : replying ? { kind: "reply", sender: replying.out ? "You" : replying.fromName ?? title, excerpt: messagePreview(replying, "") ?? "" } : undefined}
-      onCancelContext={editing
-        ? () => { onClearEdit(); onDraftChange(""); }
-        : desk.chatCan({ type: "clearReply" }) ? () => run(runtime, (d) => d.chat({ type: "clearReply" })) : undefined}
-      sending={state.op.outcome === "Sent"}
-      sendLabel={editing ? "Save edit" : "Send"}
-      onSend={desk.chatCan(sending) ? () => {
-        onDraftChange("");
-        onClearEdit();
-        run(runtime, (d) => d.chat(sending));
-      } : undefined}
-    />
+    <>
+      <BotCommandMenu
+        commands={botCommands}
+        open={showCommandsPopover}
+        filterQuery={slashPrefix}
+        onSelect={onSelectCommand}
+        onClose={onCloseCommands}
+      />
+      {botCommands.length > 0 ? (
+        <div className="mx-auto flex w-full max-w-(--breakpoint-md) shrink-0 items-center justify-between px-3 pt-1">
+          <button
+            type="button"
+            aria-expanded={showCommandsPopover}
+            onClick={onToggleCommands}
+            className={cn(
+              focusRing,
+              "inline-flex items-center gap-1.5 rounded-full border border-border/70 bg-secondary/70 px-2.5 py-1 text-xs font-medium text-foreground transition-colors duration-fast ease-standard hover:bg-accent",
+            )}
+          >
+            <Terminal aria-hidden className="size-3.5 text-primary" />
+            <span>/ Commands</span>
+          </button>
+        </div>
+      ) : null}
+      {activeBotMarkup !== undefined ? (
+        <BotReplyKeyboardTray
+          markup={activeBotMarkup}
+          collapsed={botKeyboardCollapsed}
+          sending={state.op.outcome === "Sent"}
+          onToggleCollapse={onToggleBotKeyboard}
+          onDismiss={onDismissBotMarkup}
+          onPressKey={onPressBotKey}
+        />
+      ) : null}
+      <ChatComposer
+        unified
+        onSwapTarget={onOpenAlpha}
+        onAttach={onOpenAttach}
+        attachLabel="Attach media"
+        targetAvatar={{ name: title, src: avatarSrc }}
+        value={draft}
+        onValueChange={onDraftChange}
+        placeholder={composerPlaceholder}
+        label={editing ? "Edit message" : "Message"}
+        context={editing
+          ? { kind: "edit", excerpt: editing.text }
+          : replying ? { kind: "reply", sender: replying.out ? "You" : replying.fromName ?? title, excerpt: messagePreview(replying, "") ?? "" } : undefined}
+        onCancelContext={editing
+          ? () => { onClearEdit(); onDraftChange(""); }
+          : desk.chatCan({ type: "clearReply" }) ? () => run(runtime, (d) => d.chat({ type: "clearReply" })) : undefined}
+        sending={state.op.outcome === "Sent"}
+        sendLabel={editing ? "Save edit" : "Send"}
+        onSend={desk.chatCan(sending) ? () => {
+          onDraftChange("");
+          onClearEdit();
+          run(runtime, (d) => d.chat(sending));
+        } : undefined}
+      />
+    </>
   );
 }
 
@@ -1185,6 +1286,8 @@ function ChatOverlays({
   toast,
   photoPreview,
   openedDocument,
+  miniApp,
+  callbackAlert,
   onCloseProfile,
   onOpenPeerDm,
   onCopyHandle,
@@ -1194,6 +1297,8 @@ function ChatOverlays({
   onCloseAttach,
   onClosePhotoPreview,
   onCloseDocument,
+  onCloseMiniApp,
+  onCloseCallbackAlert,
 }: {
   runtime: TelegramRuntime;
   desk: Desk;
@@ -1213,6 +1318,8 @@ function ChatOverlays({
   toast: string | undefined;
   photoPreview: { readonly src: string; readonly name: string } | undefined;
   openedDocument: { readonly chat: string; readonly messageId: number; readonly media: TelegramMessageMedia } | undefined;
+  miniApp: MiniAppSession | undefined;
+  callbackAlert: string | undefined;
   onCloseProfile: () => void;
   onOpenPeerDm: (peer: string, peerHandle?: string) => void;
   onCopyHandle: (value: string) => void;
@@ -1222,6 +1329,8 @@ function ChatOverlays({
   onCloseAttach: () => void;
   onClosePhotoPreview: () => void;
   onCloseDocument: () => void;
+  onCloseMiniApp: () => void;
+  onCloseCallbackAlert: () => void;
 }) {
   const { conversation, list } = shown;
   const { state } = conversation;
@@ -1278,6 +1387,21 @@ function ChatOverlays({
         }}
         onClose={onCloseDocument}
       />
+      <MiniAppSheet session={miniApp} onClose={onCloseMiniApp} />
+      <Sheet open={callbackAlert !== undefined} onOpenChange={(open) => { if (!open) onCloseCallbackAlert(); }}>
+        <SheetContent
+          title={title}
+          closeLabel="Close bot alert"
+          className="bottom-0"
+          actions={<Button variant="primary" onClick={onCloseCallbackAlert}>OK</Button>}
+        >
+          {callbackAlert !== undefined ? (
+            <p data-alpha-telegram-bot-alert="" className="text-sm leading-relaxed wrap-anywhere whitespace-pre-line text-foreground">
+              {callbackAlert}
+            </p>
+          ) : null}
+        </SheetContent>
+      </Sheet>
       <ConfirmDialog
         open={state.deleteReview.showing}
         title="Delete message?"
@@ -1367,6 +1491,167 @@ function useChatStage2Actions({
   return { pinBusy, pinNotice, openPeerDm, handlePinMessage, handleForwardTo, handleSendMedia };
 }
 
+function useChatStage3Actions({
+  runtime,
+  desk,
+  shown,
+  photos,
+  chatId,
+  selfUserId,
+  botHandle,
+  composable,
+  activeBotMarkup,
+  setDraft,
+  setSearchingInChat,
+  setChatQuery,
+  openProfileTarget,
+  notify,
+  copy,
+}: {
+  runtime: TelegramRuntime;
+  desk: Desk;
+  shown: TelegramShown;
+  photos: TelegramPhotos;
+  chatId: string;
+  selfUserId: number | undefined;
+  botHandle: string | undefined;
+  composable: boolean;
+  activeBotMarkup: ActiveBotComposerMarkup | undefined;
+  setDraft: (value: string) => void;
+  setSearchingInChat: (open: boolean) => void;
+  setChatQuery: (query: string) => void;
+  openProfileTarget: (target: TelegramProfileTarget) => void;
+  notify: (message: string) => void;
+  copy: (text: string, label?: string) => void;
+}) {
+  const [pendingBotButtonKey, setPendingBotButtonKey] = useState<string | undefined>(undefined);
+  const [callbackAlert, setCallbackAlert] = useState<string | undefined>(undefined);
+  const [miniApp, setMiniApp] = useState<MiniAppSession | undefined>(undefined);
+  const [commandsOpen, setCommandsOpen] = useState(false);
+  const [dismissedMarkupId, setDismissedMarkupId] = useState<number | undefined>(undefined);
+  const [botKeyboardCollapsed, setBotKeyboardCollapsed] = useState(false);
+
+  const visibleBotMarkup = activeBotMarkup !== undefined && dismissedMarkupId !== activeBotMarkup.messageId
+    ? activeBotMarkup
+    : undefined;
+
+  const handleBotCallback = useCallback((messageId: number, data: string, buttonKey: string) => {
+    if (pendingBotButtonKey !== undefined) return;
+    setPendingBotButtonKey(buttonKey);
+    void runtime.runPromise(desk.pressBotCallback(chatId, messageId, data)).then((outcome) => {
+      setPendingBotButtonKey(undefined);
+      if (!outcome.ok) {
+        notify(outcome.message);
+        return;
+      }
+      if (outcome.answer.alert && outcome.answer.message) {
+        setCallbackAlert(outcome.answer.message);
+      } else if (outcome.answer.message) {
+        notify(outcome.answer.message);
+      }
+      if (outcome.answer.url) {
+        const safeUrl = parseSafeHttpUrl(outcome.answer.url);
+        if (safeUrl !== undefined) window.open(safeUrl, "_blank", "noopener,noreferrer");
+      }
+    });
+  }, [chatId, desk, notify, pendingBotButtonKey, runtime]);
+
+  const handleOpenWebApp = useCallback((appTitle: string, url: string) => {
+    setMiniApp({ title: appTitle, loading: true });
+    void runtime.runPromise(desk.requestWebApp({ chat: chatId, url })).then((outcome) => {
+      setMiniApp(outcome.ok
+        ? { title: appTitle, url: outcome.url }
+        : { title: appTitle, error: outcome.message });
+    });
+  }, [chatId, desk, runtime]);
+
+  const handleSwitchInline = useCallback((query: string) => {
+    const prefix = botHandle ? `${botHandle} ` : "";
+    setDraft(`${prefix}${query}`.trimStart());
+    notify("Inserted inline query");
+  }, [botHandle, notify, setDraft]);
+
+  const handleCommandAction = useCallback((command: string) => {
+    const normalized = command.startsWith("/") ? command : `/${command}`;
+    setCommandsOpen(false);
+    if (composable && desk.chatCan({ type: "send", text: normalized })) {
+      setDraft("");
+      run(runtime, (d) => d.chat({ type: "send", text: normalized }));
+      return;
+    }
+    setDraft(normalized);
+  }, [composable, desk, runtime, setDraft]);
+
+  const handlePressBotKey = useCallback((text: string) => {
+    if (!composable || !desk.chatCan({ type: "send", text })) return;
+    if (visibleBotMarkup?.singleUse) setDismissedMarkupId(visibleBotMarkup.messageId);
+    run(runtime, (d) => d.chat({ type: "send", text }));
+  }, [composable, desk, runtime, visibleBotMarkup]);
+
+  const richTextHandlers = useMemo<RichTextHandlers>(() => ({
+    onMentionClick: (mentionHandle) => {
+      const bare = mentionHandle.replace(/^@+/u, "").toLowerCase();
+      const known = shown.list.chats.find((one) => one.username?.toLowerCase() === bare)
+        ?? shown.found?.chats.find((one) => one.username?.toLowerCase() === bare);
+      if (known !== undefined) {
+        const isSelf = isSavedMessages(known.chat, selfUserId);
+        openProfileTarget({
+          kind: known.chat === chatId ? "chat" : "sender",
+          peer: known.chat,
+          name: chatTitle(known, known.chat, selfUserId),
+          handle: chatHandle(known, selfUserId) ?? cleanHandle(bare),
+          avatarSrc: isSelf ? undefined : photoSrc(photos, known.chat, photoVersionOf(shown, known.chat)),
+          saved: isSelf,
+          subtitle: known.chat.startsWith("user:") ? "Telegram user" : "Telegram peer",
+        });
+        return;
+      }
+      run(runtime, (d) => d.findPerson(mentionHandle));
+    },
+    onMentionUserClick: (userId, label) => {
+      const peer = `user:${userId}`;
+      const known = shown.list.chats.find((one) => one.chat === peer) ?? shown.found?.chats.find((one) => one.chat === peer);
+      const isSelf = isSavedMessages(peer, selfUserId);
+      openProfileTarget({
+        kind: peer === chatId ? "chat" : "sender",
+        peer,
+        name: isSelf ? "Saved Messages" : (known?.title ?? (label || peer)),
+        handle: chatHandle(known, selfUserId),
+        avatarSrc: isSelf ? undefined : photoSrc(photos, peer, photoVersionOf(shown, peer)),
+        saved: isSelf,
+        subtitle: isSelf ? "Saved messages" : "Telegram user",
+      });
+    },
+    onCommandClick: handleCommandAction,
+    onHashtagClick: (tag) => {
+      setSearchingInChat(true);
+      setChatQuery(tag);
+      run(runtime, (d) => d.searchChat(chatId, tag));
+    },
+    onCopyCode: (code) => copy(code, "Copied code"),
+  }), [chatId, copy, handleCommandAction, openProfileTarget, photos, runtime, selfUserId, setChatQuery, setSearchingInChat, shown]);
+
+  return {
+    pendingBotButtonKey,
+    callbackAlert,
+    miniApp,
+    commandsOpen,
+    botKeyboardCollapsed,
+    visibleBotMarkup,
+    richTextHandlers,
+    setCallbackAlert,
+    setMiniApp,
+    setCommandsOpen,
+    setDismissedMarkupId,
+    setBotKeyboardCollapsed,
+    handleBotCallback,
+    handleOpenWebApp,
+    handleSwitchInline,
+    handleCommandAction,
+    handlePressBotKey,
+  };
+}
+
 function Chat({ runtime, desk, shown, photos, media }: { runtime: TelegramRuntime; desk: Desk; shown: TelegramShown; photos: TelegramPhotos; media: TelegramMedia }) {
   const [draft, setDraft] = useState("");
   const [editing, setEditing] = useState<{ readonly id: number; readonly text: string } | undefined>(undefined);
@@ -1423,6 +1708,12 @@ function Chat({ runtime, desk, shown, photos, media }: { runtime: TelegramRuntim
     setProfile(undefined);
     run(runtime, (d) => d.clearProfile());
   }, [runtime]);
+  const botCommands = shown.botCommandsByChat[state.chat] ?? [];
+  const activeBotMarkup = useMemo(() => activeBotComposerMarkup(messages, shown.stage3ByMessage), [messages, shown.stage3ByMessage]);
+  const stage3 = useChatStage3Actions({
+    runtime, desk, shown, photos, chatId: state.chat, selfUserId, botHandle: handle, composable, activeBotMarkup,
+    setDraft, setSearchingInChat, setChatQuery, openProfileTarget, notify, copy,
+  });
   const openChatProfile = useCallback(() => {
     openProfileTarget({
       kind: "chat",
@@ -1538,74 +1829,45 @@ function Chat({ runtime, desk, shown, photos, media }: { runtime: TelegramRuntim
           {told?.outcome === "unknown" ? <Banner variant="warn" className="mx-2.5">Telegram didn’t confirm. Check the chat before trying again.</Banner> : null}
           {pinNotice ? <Banner variant="warn" className="mx-2.5">{pinNotice}</Banner> : null}
           <Timeline
-            runtime={runtime}
-            desk={desk}
-            shown={shown}
-            state={state}
-            messages={messages}
-            photos={photos}
-            media={media}
-            title={title}
-            highlightedId={highlightedId}
-            pinnedId={pinnedId}
-            onCopy={copyMessage}
-            onForward={setForwarding}
-            onPin={handlePinMessage}
-            onEdit={startEdit}
-            onJump={jumpTo}
-            onOpenPhoto={openPhoto}
-            onOpenDocument={openDocument}
-            onOpenSender={openSenderProfile}
+            runtime={runtime} desk={desk} shown={shown} state={state} messages={messages} photos={photos} media={media} title={title}
+            highlightedId={highlightedId} pinnedId={pinnedId}
+            richTextHandlers={stage3.richTextHandlers} pendingBotButtonKey={stage3.pendingBotButtonKey}
+            onBotCallback={stage3.handleBotCallback} onOpenWebApp={stage3.handleOpenWebApp} onSwitchInline={stage3.handleSwitchInline}
+            onCopy={copyMessage} onForward={setForwarding} onPin={handlePinMessage} onEdit={startEdit}
+            onJump={jumpTo} onOpenPhoto={openPhoto} onOpenDocument={openDocument} onOpenSender={openSenderProfile}
           />
           <div data-alpha-scroll-sentinel="" aria-hidden className="h-0 w-0 shrink-0" />
         </div>
         {messages.length > 0 ? <JumpToLatestButton onClick={jumpToBottom} onBlur={handleJumpBlur} /> : null}
       </div>
       <ChatFooter
-        runtime={runtime}
-        desk={desk}
-        state={state}
-        title={title}
-        avatarSrc={avatarSrc}
-        composable={composable}
-        muted={muted}
-        muting={muting}
-        draft={draft}
-        editing={editing}
-        replying={replying}
-        onDraftChange={setDraft}
-        onClearEdit={() => setEditing(undefined)}
-        onOpenAlpha={openAlpha}
-        onOpenAttach={() => setAttaching(true)}
+        runtime={runtime} desk={desk} state={state} title={title} avatarSrc={avatarSrc} composable={composable}
+        muted={muted} muting={muting} draft={draft} editing={editing} replying={replying}
+        botCommands={botCommands} activeBotMarkup={stage3.visibleBotMarkup} commandsOpen={stage3.commandsOpen}
+        botKeyboardCollapsed={stage3.botKeyboardCollapsed}
+        onToggleCommands={() => stage3.setCommandsOpen((open) => !open)}
+        onSelectCommand={(item) => stage3.handleCommandAction(`/${item.command}`)}
+        onCloseCommands={() => {
+          stage3.setCommandsOpen(false);
+          if (draft.startsWith("/") && !draft.includes(" ")) setDraft("");
+        }}
+        onToggleBotKeyboard={() => stage3.setBotKeyboardCollapsed((collapsed) => !collapsed)}
+        onDismissBotMarkup={() => {
+          if (stage3.visibleBotMarkup !== undefined) stage3.setDismissedMarkupId(stage3.visibleBotMarkup.messageId);
+        }}
+        onPressBotKey={stage3.handlePressBotKey}
+        onDraftChange={setDraft} onClearEdit={() => setEditing(undefined)} onOpenAlpha={openAlpha} onOpenAttach={() => setAttaching(true)}
       />
       <ChatOverlays
-        runtime={runtime}
-        desk={desk}
-        shown={shown}
-        photos={photos}
-        media={media}
-        title={title}
-        selfUserId={selfUserId}
-        ownerPeer={ownerPeer}
-        muted={muted}
-        muting={muting}
-        profile={profile}
-        canMessageProfile={canMessageProfile}
-        forwarding={forwarding}
-        attaching={attaching}
-        replying={replying}
-        toast={toast}
-        photoPreview={photoPreview}
-        openedDocument={openedDocument}
-        onCloseProfile={closeProfile}
-        onOpenPeerDm={openPeerDm}
-        onCopyHandle={copyHandle}
-        onForward={handleForwardTo}
-        onCloseForward={() => setForwarding(undefined)}
-        onSendMedia={handleSendMedia}
-        onCloseAttach={() => setAttaching(false)}
-        onClosePhotoPreview={() => setPhotoPreview(undefined)}
-        onCloseDocument={() => setOpenedDocument(undefined)}
+        runtime={runtime} desk={desk} shown={shown} photos={photos} media={media} title={title}
+        selfUserId={selfUserId} ownerPeer={ownerPeer} muted={muted} muting={muting}
+        profile={profile} canMessageProfile={canMessageProfile} forwarding={forwarding} attaching={attaching}
+        replying={replying} toast={toast} photoPreview={photoPreview} openedDocument={openedDocument}
+        miniApp={stage3.miniApp} callbackAlert={stage3.callbackAlert}
+        onCloseProfile={closeProfile} onOpenPeerDm={openPeerDm} onCopyHandle={copyHandle} onForward={handleForwardTo}
+        onCloseForward={() => setForwarding(undefined)} onSendMedia={handleSendMedia} onCloseAttach={() => setAttaching(false)}
+        onClosePhotoPreview={() => setPhotoPreview(undefined)} onCloseDocument={() => setOpenedDocument(undefined)}
+        onCloseMiniApp={() => stage3.setMiniApp(undefined)} onCloseCallbackAlert={() => stage3.setCallbackAlert(undefined)}
       />
     </div>
   );

@@ -5,6 +5,7 @@ import type {
 import type {
   Person, Proposal, Status, TelegramChat, TelegramChatPhoto, TelegramMediaData, TelegramMessage, TelegramPeerProfile, UpdateMeProfileInput,
 } from "@elizaos/plugin-telegram-client";
+import type { TelegramBotCallbackAnswer, TelegramBotCommand, TelegramStage3Extras } from "../../src/telegram/stage3.ts";
 import { type Faked, plugin } from "./phone.ts";
 import { type Route, readJsonBody } from "./routes.ts";
 
@@ -373,6 +374,14 @@ export interface TelegramScene {
   readonly forwarded: Array<{ readonly fromChat: string; readonly toChat: string; readonly messages: readonly number[]; readonly dropAuthor: boolean }>;
   readonly pins: Array<{ readonly chat: string; readonly message: number; readonly unpin: boolean }>;
   readonly sentMedia: Array<{ readonly chat: string; readonly kind: string; readonly mime: string; readonly fileName?: string; readonly caption?: string; readonly replyTo?: number; readonly duration?: number; readonly base64: string }>;
+  /** Optional Stage 3A extras (`entities`, `webPage`, `replyMarkup`) keyed by `${chat}:${messageId}`. */
+  readonly stage3: Map<string, TelegramStage3Extras>;
+  readonly botCommands: Map<string, readonly TelegramBotCommand[]>;
+  readonly botCommandReads: string[];
+  readonly botCallbacks: Array<{ readonly chat: string; readonly message: number; readonly data: string }>;
+  botCallbackReply?: (input: { readonly chat: string; readonly message: number; readonly data: string }) => TelegramBotCallbackAnswer | Promise<TelegramBotCallbackAnswer>;
+  readonly webAppRequests: Array<{ readonly chat: string; readonly bot?: string; readonly url?: string; readonly simple?: boolean }>;
+  webAppReply?: (input: { readonly chat: string; readonly bot?: string; readonly url?: string; readonly simple?: boolean }) => string | Promise<string>;
   /** Each chat's messages, newest first. */
   readonly messages: Map<string, TelegramMessage[]>;
   readonly people: Person[];
@@ -392,6 +401,7 @@ export function telegramScene(): TelegramScene {
     served: true, configured: true, status: { configured: true, auth: auth("SignedOut"), now: 1 }, code: "12345", password: undefined,
     me: { id: 7, firstName: "Owner" }, chats: [], photos: new Map(), photoReads: [], media: new Map(), mediaReads: [],
     profiles: new Map(), profileReads: [], meProfileUpdates: [], forwarded: [], pins: [], sentMedia: [],
+    stage3: new Map(), botCommands: new Map(), botCommandReads: [], botCallbacks: [], webAppRequests: [],
     messages: new Map(), people: [], proposal: undefined, sent: [], read: [], searched: [],
   };
 }
@@ -458,7 +468,47 @@ export function telegramRoutes(scene: TelegramScene, now: () => number): Route[]
             const query = (url.searchParams.get("query") ?? "").toLowerCase();
             return Response.json(page(scene.chats.filter((one) => (filter === "unread" ? one.unread > 0 : filter === "archived" ? one.archived : !one.archived) && one.title.toLowerCase().includes(query))));
           }
-          case "history": return Response.json({ messages: shown, cursor: "", unread: scene.chats.find((one) => one.chat === chat)?.unread ?? 0, readUpTo: 0 });
+          case "history": {
+            const enriched = shown.map((one) => {
+              const extras = scene.stage3.get(`${one.chat}:${one.id}`);
+              return extras === undefined ? one : { ...one, ...extras };
+            });
+            return Response.json({ messages: enriched, cursor: "", unread: scene.chats.find((one) => one.chat === chat)?.unread ?? 0, readUpTo: 0 });
+          }
+          case "bot-commands": {
+            scene.botCommandReads.push(chat);
+            return Response.json({ commands: scene.botCommands.get(chat) ?? [] });
+          }
+          case "bot-callback": {
+            const messageId = Number(body.message ?? 0);
+            const data = typeof body.data === "string" ? body.data : "";
+            const input = { chat, message: messageId, data };
+            scene.botCallbacks.push(input);
+            const answer = scene.botCallbackReply === undefined
+              ? { alert: false, message: "Done" }
+              : await scene.botCallbackReply(input);
+            return Response.json(answer);
+          }
+          case "web-app": {
+            const bot = typeof body.bot === "string" ? body.bot : undefined;
+            const requestedUrl = typeof body.url === "string" ? body.url : undefined;
+            const simple = body.simple === true ? true : undefined;
+            const input = {
+              chat,
+              ...(bot === undefined ? {} : { bot }),
+              ...(requestedUrl === undefined ? {} : { url: requestedUrl }),
+              ...(simple === undefined ? {} : { simple }),
+            };
+            scene.webAppRequests.push(input);
+            const resolvedUrl = scene.webAppReply === undefined
+              ? (requestedUrl ?? "https://miniapp.example.com/launch")
+              : await scene.webAppReply(input);
+            const parsed = URL.parse(resolvedUrl);
+            if (!parsed || parsed.protocol !== "https:") {
+              return Response.json({ error: { code: "TELEGRAM_INVALID_REQUEST", message: "Only https:// URLs are allowed." } }, { status: 400 });
+            }
+            return Response.json({ url: parsed.href });
+          }
           case "search": {
             const query = (url.searchParams.get("query") ?? "").toLowerCase();
             scene.searched.push(query);
