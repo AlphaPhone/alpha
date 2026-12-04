@@ -127,8 +127,7 @@ function carry(fx: Out, proof: Accepted<"app__update", Event>): Job<Event, Launc
     when { tag: "StartInstall", let version, let digest, let signer, let manifest, let automatic }:
       answer("install", receipted(installing({ version, digest, signer, manifest, automatic }), (said) => said.type === "endInstall" && said.ending === "Finished", filed), { type: "endInstall", ending: "Deferred", now: untimed });
     when { tag: "OpenInstallSettings" }: run("allow", effect {
-      try (try LauncherUpdates).allowAutomatic()
-      filed()
+      if (try (try LauncherUpdates).allowAutomatic()) filed()
     });
   }
 }

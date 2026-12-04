@@ -238,12 +238,15 @@ effect function writeFlash(ticket: number, setting: Flash): void!!(CameraPort | 
   try SubscriptionRef.set(assets.flashWrites, { ticket, setting, applied })
 }
 
+/** Whether Android answered an ask for access: a grant it gave or refused, never the one a failed ask leaves. */
+const answeredAsk = (said: Camera.Event): boolean => (said.type === "accessIs" || said.type === "microphoneIs") && said.grant !== "Unasked"
+
 function carry(fx: Camera.Effect, proof: Accepted<"app__camera", Camera.Event>): CameraJob {
   const filed = () => fileReceipt("app__camera", fx.tag, proof)
   const filedIf = (happened: boolean) => happened ? filed() : undefined
   switch (fx.tag) {
-    case "AskAccess": return answer("camera permission", receipted(permission("camera"), () => true, filed), { type: "accessIs", grant: "Unasked", now: untimed }, From.phone)
-    case "AskMicrophone": return answer("mic permission", receipted(permission("microphone"), () => true, filed), { type: "microphoneIs", grant: "Unasked" }, From.phone)
+    case "AskAccess": return answer("camera permission", receipted(permission("camera"), answeredAsk, filed), { type: "accessIs", grant: "Unasked", now: untimed }, From.phone)
+    case "AskMicrophone": return answer("mic permission", receipted(permission("microphone"), answeredAsk, filed), { type: "microphoneIs", grant: "Unasked" }, From.phone)
     case "OpenSettings": return run("camera settings", effect {
       const opened = try (try SystemSettings).open("AppPermissions", "")
       filedIf(opened !== "NotAtAll")
@@ -280,10 +283,7 @@ function carry(fx: Camera.Effect, proof: Accepted<"app__camera", Camera.Event>):
       filedIf(ok)
       return { type: "recordingVerified", ok, now: untimed } as const
     }, { type: "recordingVerified", ok: false, now: untimed }, From.phone)
-    case "OpenLast": return run("open last capture", effect {
-      try openLast(fx.photo)
-      filed()
-    }, From.phone)
+    case "OpenLast": return run("open last capture", map(openLast(fx.photo), filedIf), From.phone)
     case "Uncover": return run("uncover Camera", map(uncover(), filedIf), From.phone)
     case "Answer": return run(`answered request ${fx.request}`, Effect.void, From.phone)
   }
@@ -451,7 +451,8 @@ const videoThumbnail = started(effect {
   })))
 }, "saved camera video thumbnail")
 
-effect function openLast(photo: number): void!!(CameraAssets | PhotosPort | Shell.Machine) {
+/** Hand capture `photo` to Photos and open it: whether Photos opened. */
+effect function openLast(photo: number): boolean!!(CameraAssets | PhotosPort | Shell.Machine) {
   const media = try (try CameraAssets).read(photo)
   if (media !== undefined) {
     const ownedId = ownedCaptureId(media.path, media.mime.startsWith("video/"))
@@ -459,7 +460,7 @@ effect function openLast(photo: number): void!!(CameraAssets | PhotosPort | Shel
       try (try PhotosPort).handoff({ libraryId: media.libraryId, ownedId })
     }
   }
-  try openView("Photos")
+  return try openView("Photos")
 }
 
 module bytes {
