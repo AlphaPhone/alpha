@@ -296,10 +296,10 @@ function stageModelsAndPreferences(
 
 function configureRolesAndAccessibility(adbPath: string, serial: string): PixelDeployStageResult {
   const roleTargets = [
-    ["android.app.role.HOME", "com.android.launcher3"],
+    ["android.app.role.HOME", CORE_PACKAGE],
     ["android.app.role.ASSISTANT", CORE_PACKAGE],
-    ["android.app.role.DIALER", "ai.alphacompute.phone"],
-    ["android.app.role.SMS", "ai.alphacompute.messages"],
+    ["android.app.role.DIALER", CORE_PACKAGE],
+    ["android.app.role.SMS", CORE_PACKAGE],
     ["android.app.role.BROWSER", "ai.alphacompute.browser"],
   ] as const;
   adbShell(adbPath, serial, "cmd role set-bypassing-role-qualification true || true");
@@ -314,13 +314,11 @@ function configureRolesAndAccessibility(adbPath: string, serial: string): PixelD
   adbShell(adbPath, serial, `settings put secure assistant ${VOICE_INTERACTION_SERVICE_COMPONENT}`);
   adbShell(adbPath, serial, `settings put secure enabled_accessibility_services ${ACCESSIBILITY_SERVICE_COMPONENT}`);
   adbShell(adbPath, serial, "settings put secure accessibility_enabled 1");
-  const homeHolder = adbShell(adbPath, serial, "cmd role get-role-holders --user 0 android.app.role.HOME || true").trim();
-  const assistantHolder = adbShell(adbPath, serial, "cmd role get-role-holders --user 0 android.app.role.ASSISTANT || true").trim();
-  const rolesOk = homeHolder.includes("com.android.launcher3") && assistantHolder.includes(CORE_PACKAGE);
+  const holders = roleTargets.map(([role, pkg]) => ({ role, pkg, holder: adbShell(adbPath, serial, `cmd role get-role-holders --user 0 ${role} || true`).trim() }));
   return {
     stage: "configure-roles",
-    status: rolesOk ? "passed" : "failed",
-    detail: `HOME=${homeHolder || "none"} ASSISTANT=${assistantHolder || "none"} DIALER=ai.alphacompute.phone SMS=ai.alphacompute.messages BROWSER=ai.alphacompute.browser`,
+    status: holders.every(({ pkg, holder }) => holder.split(/\s+/).includes(pkg)) ? "passed" : "failed",
+    detail: holders.map(({ role, holder }) => `${role.replace("android.app.role.", "")}=${holder || "none"}`).join(" "),
   };
 }
 
@@ -480,11 +478,11 @@ async function verifyControlAndCaptureScreenshots(
   const shots: string[] = [];
   adbShell(adbPath, serial, "wm dismiss-keyguard && input keyevent KEYCODE_HOME");
   await timersPromises.scheduler.wait(1500);
-  shots.push(captureDevicePng(adbPath, serial, path.join(screenshotDir, "launcher3-home.png")));
+  shots.push(captureDevicePng(adbPath, serial, path.join(screenshotDir, "home.png")));
 
   adbShell(adbPath, serial, "input swipe 540 1900 540 400 300");
   await timersPromises.scheduler.wait(1200);
-  shots.push(captureDevicePng(adbPath, serial, path.join(screenshotDir, "launcher3-drawer.png")));
+  shots.push(captureDevicePng(adbPath, serial, path.join(screenshotDir, "home-swipe.png")));
   adbShell(adbPath, serial, "input keyevent KEYCODE_HOME");
 
   adbShell(adbPath, serial, "am start -W -n ai.alphacompute.notes/ai.alphacompute.thinapp.ThinAppActivity || true");

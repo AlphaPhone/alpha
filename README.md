@@ -379,8 +379,10 @@ phone or publishes an update.
   distributable release APK; `--development` stages the owner's own build.
   Every stage gives the launcher, at first boot, every permission, role and
   access it uses (`spec/app/image/`), and `pnpm aosp launcher-check` (run by
-  both staging commands and by `pnpm cli pixel-release build`) refuses a
-  launcher that is not a product priv-app or would still have to ask. A
+  both staging commands and by `pnpm cli pixel-release build`), eliza's
+  launcher check with Alpha's policy, refuses a launcher that is not a
+  product priv-app or would still have to ask; with `--out` it reads the
+  built product's defaults after every overlay Android applies. A
   Pixel build host that applied the `soong-memory` patch names it with
   `--patch soong-memory`. A Sense listener image is Pixel 10a only, staged
   with `--listener-apk`, `--listener-descriptor` and its

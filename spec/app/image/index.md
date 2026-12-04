@@ -5,8 +5,10 @@ AOSP product, the Cuttlefish x86_64 phone for validation or the Pixel 10a
 (stallion) for the hardware; what the image grants the launcher; the image
 carried to a Pixel by cable, with a way back; and the licences of what
 ships. Every image gives the launcher, at first boot, every permission, role
-and access it uses, each one the owner can still revoke, so that a fresh
-phone asks for nothing; the owner decided this on 2026-12-03. How a release
+and access it uses, so that a fresh phone asks for nothing; the owner decided
+this on 2026-12-03. The owner can take back each runtime permission, role and
+access in Android's Settings, but not the three privileged permissions or
+the power-save exemption, which only another image changes. How a release
 is built, signed and published, and the OS image's own update channel, are
 [Release](../../release/); this area is what Alpha's
 `pnpm aosp` (`apps/app/scripts/aosp.ts`) checks on top of eliza's image
@@ -131,7 +133,10 @@ preferred-activity entry; the assistant, dialer, SMS and Autofill are
 Android's own defaults, the assistant held through Alpha's voice
 interaction service; notification and Do Not Disturb access are Android's
 defaults for them; and the power-save exemption, which also exempts the
-launcher's exact alarms, is a sysconfig entry. The role overrides enable
+launcher's exact alarms, is a sysconfig entry. That entry puts Alpha on
+Android's system allow-list, which Settings shows as not changeable, as it
+already shows the battery use of the default dialer and SMS app, so the
+exemption lasts until another image. The role overrides enable
 Alpha's call and message handlers at package scan, so Android still finds
 Alpha eligible for the dialer and SMS roles after an image update, and the
 image feature tells Alpha it runs on its own image. Android gives a role
@@ -139,13 +144,14 @@ default only to a role that no app holds, so a freshly flashed phone starts
 with Alpha in every one, and an update never moves a role from the app the
 owner gave it to. Holding the assistant role also lets the launcher draw
 over other apps. The accessibility service has no image default: Alpha
-switches it on itself once, at its first boot as a system app, and never
-again after the owner turns it off.
+switches it on itself once, during the phone's first boot, and never on a
+later boot, so neither cleared storage nor an image update turns it back on
+after the owner turned it off.
 
 ```quint
-type Access = HomeRole | AssistantRole | DialerRole | SmsRole | AutofillService | NotificationAccess | DoNotDisturbAccess | PowerSaveExemption | ImageFeature
+type Access = HomeHeld | AssistantHeld | DialerHeld | SmsHeld | AutofillHeld | ListenerAccessHeld | DndAccessHeld | PowerSaveHeld | ImageFeatureHeld
 
-pure val launcherAccess: List[Access] = List(HomeRole, AssistantRole, DialerRole, SmsRole, AutofillService, NotificationAccess, DoNotDisturbAccess, PowerSaveExemption, ImageFeature)
+pure val launcherAccess: List[Access] = List(HomeHeld, AssistantHeld, DialerHeld, SmsHeld, AutofillHeld, ListenerAccessHeld, DndAccessHeld, PowerSaveHeld, ImageFeatureHeld)
 ```
 
 ## Story: Let a handed-over phone update its launcher on its own
@@ -161,7 +167,9 @@ Android grants a privileged permission only to a system app the image
 allow-lists, and grants it to an update only when the image's own launcher
 holds it; so the image decides, not an update. The launcher is always a
 privileged app on the product partition. With the secure settings Alpha
-switches on its own accessibility service once.
+switches on its own accessibility service once, during the phone's first
+boot. The owner cannot revoke a privileged permission; only another image
+changes them.
 
 ```quint
 pure val alphaPrivileged: List[str] = List("android.permission.READ_PRIVILEGED_PHONE_STATE", "android.permission.INSTALL_SELF_UPDATES", "android.permission.WRITE_SECURE_SETTINGS")
@@ -179,8 +187,8 @@ pure def lawNoOtherPrivilegeIsAdmitted(named: List[str]): bool =
 
 > As the owner, I want Alpha on a freshly flashed phone of our own image to
 > already hold every permission and access it uses, so that its first start
-> asks me for nothing, while I can still take any of them back in Android's
-> Settings.
+> asks me for nothing, while I can still take back in Android's Settings
+> each one a person can.
 
 ### The launcher holds at first boot every runtime permission it asks for, each revocable
 
@@ -245,69 +253,42 @@ pure def lawEveryWalkthroughAccessIsGranted(key: Steps::Key): bool = Steps::ever
 ### Both staging commands stage the same launcher policy, and refuse a launcher that is not a product priv-app or misses a grant
 
 `pnpm aosp stage` and `pnpm aosp suite stage` write the launcher and its
-policy through the same steps, and check the result against the launcher
-APK: each permission it asks for is classed by the protection Android's own
-manifest gives it, in the source the image is built from. Android grants a
-normal permission at install. A privileged one must be one of Alpha's three,
-and the dangerous ones exactly the first-boot grants. One that Android
-gates behind an app-op must have the way the image allows it: the
-preinstalled grant for all-files access, the assistant role for drawing
-over other apps, Android's own default for full-screen intents and special
-foreground services, or the owner's own choice. The policy itself must hold
-every access above. A refusal names every problem.
+policy through the same steps, and check the result with eliza's launcher
+check (eliza's `spec/os/image/provisioning.md`, "Story: Check that my
+launcher holds everything it asks for"). It classes each permission the
+launcher asks for by the protection Android's own manifest gives it, in the
+source the image is built from, and holds it only when it is a privileged
+product app with a way to hold each one and every access it is told to
+require. Alpha requires every access above and names installing other apps
+the owner's choice. Beyond that check the allow-list is exactly Alpha's
+three privileged permissions and the grants exactly the first-boot grants.
+A refusal names every problem.
 
 ```quint
-type Protection = NormalPermission | DangerousPermission | PrivilegedPermission | AppOpPermission | OtherPermission
-type Requested = { name: str, protection: Protection }
-type AppOpWay = ByPreinstall | ByAssistantRole | ByDefault | OwnersChoice | NoWay
-type StagedLauncher = { productPrivApp: bool, allowList: List[str], grants: List[str], access: List[Access], requested: List[Requested] }
-type LauncherProblem = NotAProductPrivApp | AllowListNotAlphas | PrivilegeUnlisted | DangerousNotGranted | GrantNotRequested | AppOpWithoutAWay | AccessMissing
-
-pure def appOpWay(permission: str): AppOpWay =
-  if (permission == allFilesAccess) ByPreinstall
-  else if (permission == "android.permission.SYSTEM_ALERT_WINDOW") ByAssistantRole
-  else if (permission == "android.permission.USE_FULL_SCREEN_INTENT" or permission == "android.permission.FOREGROUND_SERVICE_SPECIAL_USE") ByDefault
-  else if (permission == "android.permission.REQUEST_INSTALL_PACKAGES") OwnersChoice
-  else NoWay
-
-pure def requestedOf(l: StagedLauncher, protection: Protection): List[str] = l.requested.select(r => r.protection == protection).listMap(r => r.name)
+type StagedLauncher = { held: bool, allowList: List[str], grants: List[str] }
+type LauncherProblem = HoldingRefused | AllowListNotAlphas | GrantsNotAlphas
 
 pure def launcherProblemIf(found: bool, problem: LauncherProblem): List[LauncherProblem] = if (found) List(problem) else List()
 
 pure def launcherProblems(l: StagedLauncher): List[LauncherProblem] =
-  launcherProblemIf(not(l.productPrivApp), NotAProductPrivApp)
+  launcherProblemIf(not(l.held), HoldingRefused)
     .concat(launcherProblemIf(not(privilegedAdmitted(l.allowList)), AllowListNotAlphas))
-    .concat(launcherProblemIf(requestedOf(l, PrivilegedPermission).some(p => not(l.allowList.includes(p))), PrivilegeUnlisted))
-    .concat(launcherProblemIf(not(grantsAdmitted(l.grants)) or requestedOf(l, DangerousPermission).some(p => not(l.grants.includes(p))), DangerousNotGranted))
-    .concat(launcherProblemIf(l.grants.some(p => not(requestedOf(l, DangerousPermission).includes(p))), GrantNotRequested))
-    .concat(launcherProblemIf(requestedOf(l, AppOpPermission).some(p => appOpWay(p) == NoWay), AppOpWithoutAWay))
-    .concat(launcherProblemIf(launcherAccess.some(a => not(l.access.includes(a))), AccessMissing))
+    .concat(launcherProblemIf(not(grantsAdmitted(l.grants)), GrantsNotAlphas))
 
-pure def launcherAdmitted(l: StagedLauncher): bool = launcherProblems(l).length() == 0
+pure val heldLauncher: StagedLauncher = { held: true, allowList: alphaPrivileged, grants: firstBootGrants }
 
-pure val heldLauncher: StagedLauncher = { productPrivApp: true, allowList: alphaPrivileged, grants: firstBootGrants, access: launcherAccess,
-  requested: firstBootGrants.listMap(p => { name: p, protection: DangerousPermission }).concat(alphaPrivileged.listMap(p => { name: p, protection: PrivilegedPermission }))
-    .concat(List({ name: allFilesAccess, protection: AppOpPermission }, { name: "android.permission.INTERNET", protection: NormalPermission })) }
+pure val lValues = Set(heldLauncher, { ...heldLauncher, held: false }, { ...heldLauncher, allowList: List() },
+  { ...heldLauncher, grants: firstBootGrants.select(p => p != "android.permission.CALL_PHONE") })
 
-pure val lValues = Set(heldLauncher, { ...heldLauncher, productPrivApp: false }, { ...heldLauncher, allowList: List() },
-  { ...heldLauncher, requested: heldLauncher.requested.append({ name: "android.permission.SCHEDULE_EXACT_ALARM", protection: PrivilegedPermission }) },
-  { ...heldLauncher, requested: heldLauncher.requested.append({ name: "android.permission.BODY_SENSORS", protection: DangerousPermission }) },
-  { ...heldLauncher, requested: heldLauncher.requested.append({ name: "android.permission.PACKAGE_USAGE_STATS", protection: AppOpPermission }) },
-  { ...heldLauncher, requested: heldLauncher.requested.select(r => r.name != "android.permission.CALL_PHONE") },
-  { ...heldLauncher, access: launcherAccess.select(a => a != NotificationAccess) })
-
-pure def lawAnAdmittedLauncherHoldsEverythingItAsksFor(l: StagedLauncher): bool =
-  launcherAdmitted(l) implies (l.productPrivApp and l.allowList == alphaPrivileged and l.grants == firstBootGrants and launcherAccess.every(a => l.access.includes(a))
-    and l.requested.every(r => (r.protection == PrivilegedPermission implies l.allowList.includes(r.name))
-      and (r.protection == DangerousPermission implies l.grants.includes(r.name))
-      and (r.protection == AppOpPermission implies appOpWay(r.name) != NoWay)))
+pure def lawAnAdmittedLauncherHoldsAlphasPolicy(l: StagedLauncher): bool =
+  launcherProblems(l).length() == 0 implies (l.held and l.allowList == alphaPrivileged and l.grants == firstBootGrants)
 ```
 
-### The owner keeps two choices: installing other apps, and Sense listening while the screen is off
+### The owner keeps the choice of installing other apps
 
-Alpha installs its own updates without asking, so the permission to install
-other apps is asked for only when the owner installs one; whether Sense
-keeps listening is the owner's choice in Alpha, never the image's.
+Alpha installs its own updates without asking, so the image never grants
+the permission to install other apps; Android asks the owner for it only
+when the owner installs one.
 
 ```quint
 pure val ownersChoices: List[str] = List("android.permission.REQUEST_INSTALL_PACKAGES")
@@ -315,7 +296,7 @@ pure val ownersChoices: List[str] = List("android.permission.REQUEST_INSTALL_PAC
 pure val permissionValues = Set("android.permission.REQUEST_INSTALL_PACKAGES", "android.permission.CAMERA", "android.permission.SYSTEM_ALERT_WINDOW")
 
 pure def lawTheOwnersChoicesAreNeverGranted(permission: str): bool =
-  ownersChoices.includes(permission) implies (not(firstBootGrants.includes(permission)) and appOpWay(permission) == OwnersChoice)
+  ownersChoices.includes(permission) implies not(firstBootGrants.includes(permission))
 ```
 
 ## Story: Update an Alpha Pixel by cable, and get back

@@ -8,7 +8,7 @@ import { verifyDeviceSource } from "@elizaos/os";
 import { Cause, Clock, Effect, Exit, Fiber, Schema } from "effect";
 import { TestClock } from "effect/testing";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { alphaPrivileged, firstBootGrants } from "../gen/app__image.ts";
+import { alphaPrivileged, firstBootGrants, launcherAccess } from "../gen/app__image.ts";
 import * as Channel from "../gen/release.ts";
 import { aosp, otaArguments, place, reviewedPixelEnrollment, reviewedPixelQualification, stageCameraSource, writeTelephonyDefaults } from "../scripts/aosp.ts";
 import { inventory, licences } from "../scripts/licences.ts";
@@ -301,8 +301,8 @@ describe("Start a fresh phone with nothing to allow (spec/app/image/index.md, \"
   it('admits a staged launcher only when it is a product priv-app holding every permission and access it asks for (spec/app/image/index.md, "Both staging commands stage the same launcher policy, and refuse a launcher that is not a product priv-app or misses a grant")', async () => {
     const held = staged(scratch());
     const admitted = await check(held);
-    expect(admitted).toMatchObject({ ok: true, value: { productPrivApp: true, allowList: alphaPrivileged, grants: firstBootGrants, access: ["HomeRole", "AssistantRole", "DialerRole", "SmsRole", "AutofillService", "NotificationAccess", "DoNotDisturbAccess", "PowerSaveExemption", "ImageFeature"], problems: [] } });
-    const mechanisms = Object.fromEntries((admitted.ok ? admitted.value.requested as { name: string; mechanism: string }[] : []).map(({ name, mechanism }) => [name, mechanism]));
+    expect(admitted).toMatchObject({ ok: true, value: { productPrivApp: true, allowList: alphaPrivileged, grants: firstBootGrants, access: launcherAccess, problems: [] } });
+    const mechanisms = Object.fromEntries((admitted.ok ? admitted.value.requested as { name: string; way: string }[] : []).map(({ name, way }) => [name, way]));
     // spec/app/image/index.md, "Every access the startup walkthrough offers is one the image grants": all-files access is the preinstalled grant, drawing over apps comes with the assistant role, and messages and calls are first-boot grants
     expect(mechanisms).toMatchObject({
       "android.permission.MANAGE_EXTERNAL_STORAGE": "ByPreinstall", "android.permission.SYSTEM_ALERT_WINDOW": "ByAssistantRole", "android.permission.READ_SMS": "FirstBootGrant",
@@ -315,7 +315,7 @@ describe("Start a fresh phone with nothing to allow (spec/app/image/index.md, \"
       return answer.ok ? [] : answer.problems;
     };
     expect(await refused({ privileged: false })).toEqual(["NotAProductPrivApp"]);
-    expect(await refused({ allowList: [] })).toEqual(["AllowListNotAlphas", "PrivilegeUnlisted"]);
+    expect(await refused({ allowList: [] })).toEqual(["PrivilegeUnlisted", "AllowListNotAlphas"]);
     expect(await refused({ requests: [...launcherRequests, "android.permission.SCHEDULE_EXACT_ALARM"] })).toEqual(["PrivilegeUnlisted"]);
     expect(await refused({ requests: [...launcherRequests, "android.permission.BODY_SENSORS"] })).toEqual(["DangerousNotGranted"]);
     expect(await refused({ requests: launcherRequests.filter((name) => name !== "android.permission.CALL_PHONE") })).toEqual(["GrantNotRequested"]);
@@ -325,6 +325,35 @@ describe("Start a fresh phone with nothing to allow (spec/app/image/index.md, \"
     // spec/app/image/index.md, "On an image the launcher holds exactly three privileged permissions: its phone's own identifiers, the install of its own updates and the secure settings it switches on for itself": a built product without the staged launcher in /product/priv-app, as the Nov 14 Pixel image was, is refused
     const built = await check(held, "--out", join(scratch(), "out"));
     expect(built.ok ? [] : built.problems).toContain("the built product has not the staged launcher at /product/priv-app/AlphaPhone");
+  });
+
+  it.skipIf(sdkTools === undefined)('reads a built product\'s role and access defaults after every overlay, so a product that builds Alpha\'s overlays into its own runtime overlay passes and a device overlay that takes one back is refused (spec/app/image/index.md, "Both staging commands stage the same launcher policy, and refuse a launcher that is not a product priv-app or misses a grant"; spec/app/image/index.md, "Every image gives the launcher Home, the assistant, dialer, SMS, Autofill, notification and Do Not Disturb access, and the power-save exemption")', async () => {
+    const tools = sdkTools;
+    if (tools === undefined) return;
+    const directory = scratch();
+    const held = staged(directory);
+    const out = join(directory, "out");
+    const resourceApk = (to: string, manifest: string, values: Readonly<Record<string, string>>) => {
+      const work = mkdtempSync(join(directory, "resources-"));
+      mkdirSync(join(work, "res/values"), { recursive: true });
+      writeFileSync(join(work, "AndroidManifest.xml"), manifest);
+      writeFileSync(join(work, "res/values/values.xml"), `<?xml version="1.0" encoding="utf-8"?>\n<resources>\n${Object.entries(values).map(([key, value]) => key.startsWith("integer/") ? `    <integer name="${key.slice(8)}">${value}</integer>\n` : `    <string name="${key}">${value}</string>\n`).join("")}</resources>\n`);
+      execFileSync(tools.aapt2, ["compile", "--dir", join(work, "res"), "-o", join(work, "res.zip")], { stdio: "pipe" });
+      mkdirSync(dirname(join(out, to)), { recursive: true });
+      execFileSync(tools.aapt2, ["link", "--manifest", join(work, "AndroidManifest.xml"), "-I", tools.androidJar, "-o", join(out, to), join(work, "res.zip")], { stdio: "pipe" });
+    };
+    const overlay = (name: string, target: string, priority: number) => `<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="example.${name}">\n    <overlay android:targetPackage="${target}" android:isStatic="true" android:priority="${priority}" />\n</manifest>\n`;
+    const alpha = { config_defaultAssistant: ALPHA, config_defaultDialer: ALPHA, config_defaultSms: ALPHA, config_defaultAutofillService: `${ALPHA}/ai.eliza.plugins.passwords.ElizaPasswordAutofillService`, config_defaultListenerAccessPackages: ALPHA, config_defaultDndAccessPackages: `com.android.camera2:${ALPHA}` };
+    resourceApk("system/framework/framework-res.apk", `<manifest package="example.framework" />\n`, { config_defaultAssistant: "", config_defaultDialer: "com.android.dialer", config_defaultSms: "com.android.messaging", config_defaultAutofillService: "", config_defaultListenerAccessPackages: "", config_defaultDndAccessPackages: "com.android.camera2" });
+    resourceApk("system/priv-app/SettingsProvider/SettingsProvider.apk", `<manifest package="example.settings" />\n`, { "integer/def_location_mode": "0" });
+    resourceApk("product/overlay/framework-res__stallion__auto_generated_rro_product.apk", overlay("framework", "android", 1), alpha);
+    resourceApk("product/overlay/SettingsProvider__stallion__auto_generated_rro_product.apk", overlay("settings", "com.android.providers.settings", 1), { "integer/def_location_mode": "3" });
+    mkdirSync(join(out, "product/priv-app/AlphaPhone"), { recursive: true });
+    copyFileSync(held.apk, join(out, "product/priv-app/AlphaPhone/AlphaPhone.apk"));
+    const built = () => check(held, "--out", out, "--aapt2", tools.aapt2);
+    expect(await built()).toMatchObject({ ok: true, value: { built: true, problems: [] } });
+    resourceApk("product/overlay/PixelConfigOverlayCommon.apk", overlay("pixel", "android", 8), { config_defaultDialer: "com.google.android.dialer" });
+    expect(await built()).toMatchObject({ ok: false, problems: [`the built product's string/config_defaultDialer is "com.google.android.dialer" from /product/overlay/PixelConfigOverlayCommon.apk, not Alpha`] });
   });
 });
 
@@ -1917,6 +1946,10 @@ ${component("activity", ".MainActivity", 'android:exported="true"', filter("andr
     const checked = await run("launcher-check", "--staged", output, "--apk", join(apksDir, "launcher-debug.apk"), "--aosp-source", source, "--aapt", tools.aapt);
     expect(checked).toMatchObject({ ok: true, value: { problems: [] } });
     expect(checked.ok && result.ok ? checked.value.access : []).toEqual((result.value as { launcher?: { access?: unknown } } | undefined)?.launcher?.access);
+    const stagedRoles = (JSON.parse(readFileSync(join(output, "suite-stage-manifest.json"), "utf8")) as { apps: { id: string; defaultRoles: string[] }[] }).apps.filter(({ defaultRoles }) => defaultRoles.length > 0);
+    expect(Object.fromEntries(stagedRoles.map(({ id, defaultRoles }) => [id, defaultRoles]))).toEqual({
+      core: ["ROLE_HOME", "ROLE_ASSISTANT", "ROLE_DIALER", "ROLE_SMS", "ROLE_CREDENTIAL_MANAGER"], browser: ["ROLE_BROWSER"], notes: ["ROLE_NOTES"],
+    });
     const androidProducts = readFileSync(join(output, "AndroidProducts.mk"), "utf8");
     const productMk = readFileSync(join(output, "alpha_cf_x86_64_phone.mk"), "utf8");
     const suiteMk = readFileSync(join(output, "alpha-suite.mk"), "utf8");

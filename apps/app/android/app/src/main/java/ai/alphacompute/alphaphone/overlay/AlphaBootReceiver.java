@@ -15,9 +15,10 @@ import android.util.Log;
 
 /**
  * Boot and unlock receiver of both flavors. On Alpha's own image, where it is a system app holding
- * {@code WRITE_SECURE_SETTINGS}, it switches {@code AlphaAccessibilityService} on once at first boot, and
- * never again once that has run, so the owner's later choice stands. The headless {@code core} flavor also
- * starts the resident Node 26 agent and launches {@link AlphaFloatingOverlayService}.
+ * {@code WRITE_SECURE_SETTINGS}, it switches {@code AlphaAccessibilityService} on once, during the phone's
+ * first boot as Android counts boots, and never on a later boot, so cleared storage or an image update
+ * that newly grants the permission never overrides the owner's choice. The headless {@code core} flavor
+ * also starts the resident Node 26 agent and launches {@link AlphaFloatingOverlayService}.
  */
 public final class AlphaBootReceiver extends BroadcastReceiver {
     private static final String TAG = "AlphaBootReceiver";
@@ -42,7 +43,7 @@ public final class AlphaBootReceiver extends BroadcastReceiver {
             return;
         }
         Context appContext = context.getApplicationContext();
-        if (imageGrantsSecureSettings(appContext)) enableAccessibilityOnceOnFirstBoot(appContext);
+        if (imageGrantsSecureSettings(appContext) && phonesFirstBoot(appContext)) enableAccessibilityOnceOnFirstBoot(appContext);
         if (BuildConfig.ALPHA_CORE_HEADLESS) bootstrapHeadlessCore(appContext, action);
     }
 
@@ -63,6 +64,11 @@ public final class AlphaBootReceiver extends BroadcastReceiver {
         ApplicationInfo info = context.getApplicationInfo();
         return (info.flags & ApplicationInfo.FLAG_SYSTEM) != 0
             && context.checkSelfPermission(Manifest.permission.WRITE_SECURE_SETTINGS) == PackageManager.PERMISSION_GRANTED;
+    }
+
+    /** Whether this is the phone's first boot: Android counts boots in {@code Settings.Global.BOOT_COUNT}, set to 1 before any app runs on a fresh install and kept across app data and image updates. */
+    static boolean phonesFirstBoot(Context context) {
+        return Settings.Global.getInt(context.getContentResolver(), Settings.Global.BOOT_COUNT, 0) == 1;
     }
 
     private static void enableAccessibilityOnceOnFirstBoot(Context context) {

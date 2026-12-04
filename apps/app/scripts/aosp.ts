@@ -2,21 +2,20 @@
 // spec/app/image/index.md, "Story: Stage Alpha into an image"; spec/app/image/index.md, "Story: Keep the phone and messages on Alpha's phone"; spec/app/image/index.md, "Story: Let a handed-over phone update its launcher on its own"; spec/app/image/index.md, "Story: Update an Alpha Pixel by cable, and get back"; spec/app/image/index.md, "Story: Sign Alpha's releases with one key"; spec/release/os.md, "Story: Enrol the image's updater"; spec/release/os.md, "Story: Update an image by hand"; spec/release/os.md, "Story: Recover an image"; spec/release/os.md, "Story: Run the drills"; spec/release/os.md, "Enrolment is staged only with exactly the pinned profile, and staged disabled"; spec/release/os.md, "A production release enrols its updater only after a qualification that enabled it with every gate and drill passed, kept a known-good release of the pinned product and keys that wipes nothing, and applied a newer published release"; spec/release/os.md, "A drill's result is recorded by the release owner only once that drill has been run, and a failed drill takes back physical recovery and turns the updater off"
 // spec/release/os.md, "A private Pixel qualification image requires every disabled-device drill and an applied published release"
 import { createHash } from "node:crypto";
-import { execFileSync } from "node:child_process";
 import { appendFileSync, copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { crc32 } from "node:zlib";
 import {
-  aaptManifestTree, composeProduct, createDevelopmentLauncherDescriptor, decrypt, enrollUpdater, generate, otaMain, parseArgs, prepareProductContribution,
-  requireClockProduct, signRelease, signReleaseRequest, stageLauncher, stageListener, validateDescriptor, verifyDeviceSource, verifyImage, verifySecureCameraSource,
+  aaptManifestTree, appliedResources, builtLauncher, composeProduct, createDevelopmentLauncherDescriptor, decrypt, enrollUpdater, generate, launcherHoldings, otaMain, parseArgs,
+  prepareProductContribution, requireClockProduct, signRelease, signReleaseRequest, stageLauncher, stageListener, validateDescriptor, verifyDeviceSource, verifyImage, verifySecureCameraSource,
   verifySource, writeImageCapability, writeImageProvisioningOverlay, writeLauncherAccess, writeReleaseRecord, writeSecureCameraOverlay,
 } from "@elizaos/os";
 import { Data, Effect, Schema } from "effect";
 import {
-  alphaChannel, alphaPrivileged, appOpWay, channelIsAlphas, firstBootGrants, grantsAdmitted, launcherProblems, listenerImage, privilegedAdmitted, readsChannel,
-  readsSourceLock, signerRecordAdmitted, stageProblems, type Access, type OtaCommand, type Patch, type Protection, type Stage, type StagedLauncher, type Target,
+  alphaChannel, alphaPrivileged, channelIsAlphas, firstBootGrants, grantsAdmitted, launcherAccess, launcherProblems, listenerImage, ownersChoices, privilegedAdmitted, readsChannel,
+  readsSourceLock, signerRecordAdmitted, stageProblems, type OtaCommand, type Patch, type Stage, type Target,
 } from "../gen/app__image.ts";
 import * as Os from "../gen/release__os.ts";
 import { pixelCameraOverrides, pixelImagePatches, pixelSourceRequest, soongNativePatch } from "./pixel-source.ts";
@@ -358,108 +357,39 @@ const writeLauncherPolicy = (features: string, packageName: string, tree: string
 });
 
 const IMAGE_SDK = 36;
-const FRAMEWORK_MANIFEST = "frameworks/base/core/res/AndroidManifest.xml";
-const ROLE_DEFAULTS = ["config_defaultAssistant", "config_defaultDialer", "config_defaultSms", "config_defaultAutofillService", "config_defaultListenerAccessPackages", "config_defaultDndAccessPackages"] as const;
-const escapeRegExp = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+const SETTINGS_PROVIDER = "system/priv-app/SettingsProvider/SettingsProvider.apk";
+const LOCATION_MODE = "integer/def_location_mode";
 
-/** Each framework permission's protection, as the frameworks manifest of the image's source declares it. */
-export function frameworkProtections(manifestXml: string): ReadonlyMap<string, Protection> {
-  const protections = new Map<string, Protection>();
-  for (const [, attributes = ""] of manifestXml.replace(/<!--[\s\S]*?-->/g, "").matchAll(/<permission\s([^>]*?)\/?>/g)) {
-    const name = /android:name="([^"]+)"/.exec(attributes)?.[1];
-    if (name === undefined) continue;
-    const [base = "normal", ...marks] = (/android:protectionLevel="([^"]+)"/.exec(attributes)?.[1] ?? "normal").split("|");
-    protections.set(name, base === "dangerous" ? "DangerousPermission"
-      : base === "signatureOrSystem" || marks.includes("privileged") ? "PrivilegedPermission"
-      : marks.includes("appop") ? "AppOpPermission"
-      : base === "normal" ? "NormalPermission" : "OtherPermission");
-  }
-  return protections;
-}
+/** Eliza's check of a staged launcher with Alpha's policy, every access an Alpha image gives and installing other apps left to the owner, and Alpha's own allow-list and first-boot grants (spec/app/image/index.md). */
+const alphaLauncherHoldings = (options: { readonly staged: string; readonly apk: string; readonly aospSource: string; readonly aapt: string; readonly packageName: string }) => Effect.gen(function* () {
+  const holdings = yield* launcherHoldings({ ...options, imageSdk: IMAGE_SDK, policy: { ownersChoices: [...ownersChoices], required: [...launcherAccess] } });
+  const alphas = launcherProblems({ held: holdings.problems.length === 0, allowList: [...holdings.allowList], grants: [...holdings.grants] }).filter((problem) => problem !== "HoldingRefused");
+  return { ...holdings, problems: [...holdings.problems, ...alphas] };
+});
 
-/** The permissions an APK's badging asks for on the image's SDK. */
-export function requestedPermissions(badging: string): readonly string[] {
-  return [...badging.matchAll(/^uses-permission(?:-sdk-23)?: name='([^']+)'(?: maxSdkVersion='(\d+)')?/gm)]
-    .filter(([, , maxSdk]) => maxSdk === undefined || Number(maxSdk) >= IMAGE_SDK).map(([, name = ""]) => name);
-}
-
-/** The launcher's allow-list, first-boot grants and accesses as a staged directory writes them, and whether it is a privileged product module of exactly the APK. */
-export function stagedLauncherPolicy(staged: string, apk: string, packageName: string) {
-  const files = walkFiles(staged);
-  const xml = files.filter((file) => file.endsWith(".xml")).map((file) => readFileSync(file, "utf8"));
-  const pkg = escapeRegExp(packageName);
-  const listed = (element: string) => xml.flatMap((text) => [...text.matchAll(new RegExp(`<${element} package="${pkg}">([\\s\\S]*?)</${element}>`, "g"))]
-    .flatMap(([, body = ""]) => [...body.matchAll(/<permission name="([^"]+)"/g)].map(([, name = ""]) => name)));
-  const values = (key: string) => xml.flatMap((text) => [...text.matchAll(new RegExp(`<string name="${key}"[^>]*>([^<]*)</string>`, "g"))].map(([, value = ""]) => value.trim()));
-  const named = (key: string, fits: (value: string) => boolean) => values(key).length > 0 && values(key).every(fits);
-  const isPackage = (value: string) => value === packageName;
-  const listsPackage = (value: string) => value.split(":").includes(packageName);
-  const held: Readonly<Record<Access, boolean>> = {
-    HomeRole: xml.some((text) => text.includes("<preferred-activities>") && new RegExp(`<item name="${pkg}/[^"]+"`).test(text) && text.includes("android.intent.category.HOME")),
-    AssistantRole: named("config_defaultAssistant", isPackage),
-    DialerRole: named("config_defaultDialer", isPackage),
-    SmsRole: named("config_defaultSms", isPackage),
-    AutofillService: named("config_defaultAutofillService", (value) => value.startsWith(`${packageName}/`)),
-    NotificationAccess: named("config_defaultListenerAccessPackages", listsPackage),
-    DoNotDisturbAccess: named("config_defaultDndAccessPackages", listsPackage),
-    PowerSaveExemption: xml.some((text) => text.includes(`<allow-in-power-save package="${packageName}" />`)),
-    ImageFeature: xml.some((text) => text.includes(`<feature name="${packageName}.aosp_image"`)),
+/** What the built product gives Alpha: eliza's check of the launcher's install and framework defaults after every overlay, and location on by default. */
+const builtLauncherProblems = (options: { readonly out: string; readonly apk: string; readonly aapt2: string; readonly launcher: Launcher }) => Effect.gen(function* () {
+  const { out, apk, aapt2, launcher } = options;
+  const built = yield* builtLauncher({ out, apk, aapt2, moduleName: launcher.moduleName, packageName: launcher.packageName, required: [...launcherAccess] });
+  const settings = yield* appliedResources({ out, aapt2, target: "com.android.providers.settings", base: SETTINGS_PROVIDER, resources: [LOCATION_MODE] });
+  const location = settings.applied[LOCATION_MODE];
+  const mode = location?.layers.at(-1)?.value ?? location?.base;
+  const said = (problem: (typeof built.problems)[number]) => {
+    switch (problem.tag) {
+      case "LauncherNotInstalled": return `the built product has not the staged launcher at /product/priv-app/${launcher.moduleName}`;
+      case "OverlayOrderUnread": return `the built product orders its overlays by ${built.unread.join(", ")}, which the check does not read`;
+      case "DefaultLost": {
+        const lost = built.defaults.find((entry) => entry.held === problem.held);
+        return `the built product's ${lost?.resource ?? problem.held} is "${lost?.value ?? ""}" from ${lost?.from ?? "nowhere"}, not Alpha`;
+      }
+    }
   };
-  const rules = files.filter((file) => /\/Android\.(bp|mk)$/.test(file)).map((file) => ({ file, text: readFileSync(file, "utf8") }));
-  const productPrivApp = rules.some(({ file, text }) => {
-    const copy = join(dirname(file), "Launcher.apk");
-    const same = existsSync(copy) && sha256File(copy) === sha256File(apk);
-    return same && (file.endsWith(".bp")
-      ? [...text.matchAll(/android_app_import \{([\s\S]*?)\n\}/g)].some(([, body = ""]) => body.includes('apk: "Launcher.apk"') && body.includes("privileged: true,") && body.includes("product_specific: true,"))
-      : text.includes("LOCAL_SRC_FILES := Launcher.apk") && text.includes("LOCAL_PRIVILEGED_MODULE := true") && text.includes("LOCAL_PRODUCT_MODULE := true"));
-  });
-  return { productPrivApp, allowList: listed("privapp-permissions"), grants: listed("exception"), access: (Object.keys(held) as Access[]).filter((key) => held[key]) };
-}
-
-/** Classes each permission the launcher asks for, reads the staged policy and names every way it would leave the launcher asking (spec/app/image/index.md). */
-export function launcherPolicy(options: { readonly staged: string; readonly apk: string; readonly aospSource: string; readonly aapt: string; readonly packageName: string }) {
-  const protections = frameworkProtections(readFileSync(join(options.aospSource, FRAMEWORK_MANIFEST), "utf8"));
-  const requested = requestedPermissions(execFileSync(options.aapt, ["dump", "badging", options.apk], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 }))
-    .map((name) => ({ name, protection: protections.get(name) ?? "OtherPermission" }) satisfies StagedLauncher["requested"][number]);
-  const policy = stagedLauncherPolicy(options.staged, options.apk, options.packageName);
-  const launcher: StagedLauncher = { ...policy, requested };
-  return {
-    packageName: options.packageName, ...policy,
-    requested: requested.map((permission) => ({ ...permission, mechanism: mechanismOf(permission) })),
-    problems: [...launcherProblems(launcher)],
-  };
-}
-
-/** How the image lets the launcher hold a permission it asks for, by the protection Android gives it. */
-const mechanismOf = ({ name, protection }: StagedLauncher["requested"][number]) => {
-  switch (protection) {
-    case "NormalPermission": return "InstallTime";
-    case "DangerousPermission": return "FirstBootGrant";
-    case "PrivilegedPermission": return "PrivappAllowList";
-    case "AppOpPermission": return appOpWay(name);
-    case "OtherPermission": return "NotAndroids";
-  }
-};
-
-/** What the built product carries: the staged launcher at /product/priv-app, and framework defaults and location that still name it after every device overlay. */
-export function builtLauncherProblems(options: { readonly out: string; readonly apk: string; readonly aapt2: string; readonly launcher: Launcher }): readonly string[] {
-  const problems: string[] = [];
-  const installed = join(options.out, "product/priv-app", options.launcher.moduleName, `${options.launcher.moduleName}.apk`);
-  if (!existsSync(installed) || sha256File(installed) !== sha256File(options.apk)) problems.push(`the built product has not the staged launcher at /product/priv-app/${options.launcher.moduleName}`);
-  const resources = (apk: string) => existsSync(apk) ? execFileSync(options.aapt2, ["dump", "resources", apk], { encoding: "utf8", maxBuffer: 256 * 1024 * 1024 }) : "";
-  const framework = resources(join(options.out, "system/framework/framework-res.apk"));
-  for (const key of ROLE_DEFAULTS) {
-    const value = new RegExp(`string/${key}\\s*\\n\\s*\\([^)]*\\)\\s*"([^"]*)"`).exec(framework)?.[1] ?? "";
-    if (!value.split(/[:/]/).includes(options.launcher.packageName)) problems.push(`framework-res ${key} is "${value}", not Alpha`);
-  }
-  const location = /integer\/def_location_mode\s*\n\s*\([^)]*\)\s*(\d+)/.exec(resources(join(options.out, "system/priv-app/SettingsProvider/SettingsProvider.apk")))?.[1];
-  if (location !== "3") problems.push(`SettingsProvider def_location_mode is ${location ?? "unread"}, not 3 (on)`);
-  return problems;
-}
+  return [...built.problems.map(said), ...(mode === "3" ? [] : [`SettingsProvider def_location_mode is ${mode ?? "unread"}, not 3 (on)`])];
+});
 
 /** Refuses a stage whose launcher would not be a privileged product app holding everything it asks for. */
 const refuseUnheldLauncher = (staged: string, apk: string, aospSource: string, aapt: string, packageName: string) => Effect.gen(function* () {
-  const report = yield* attempt(() => launcherPolicy({ staged, apk, aospSource, aapt, packageName }));
+  const report = yield* alphaLauncherHoldings({ staged, apk, aospSource, aapt, packageName });
   if (report.problems.length) return yield* new StageRefused({ problems: report.problems, message: `Refusing the staged launcher: ${report.problems.join(", ")}` });
   return report;
 });
@@ -468,9 +398,9 @@ const launcherCheck = (argv: readonly string[]) => Effect.gen(function* () {
   const found = yield* attempt(() => flags(argv, { valued: ["staged", "apk", "aosp-source", "out", "aapt", "aapt2"] }));
   const [staged = "", apk = "", aospSource = ""] = yield* attempt(() => required(found, "staged", "apk", "aosp-source"));
   const launcher = yield* launcherOf("Pixel10a");
-  const report = yield* attempt(() => launcherPolicy({ staged, apk, aospSource, aapt: found.values.aapt ?? "aapt", packageName: launcher.packageName }));
+  const report = yield* alphaLauncherHoldings({ staged, apk, aospSource, aapt: found.values.aapt ?? "aapt", packageName: launcher.packageName });
   const out = found.values.out;
-  const built = out === undefined ? [] : yield* attempt(() => builtLauncherProblems({ out, apk, aapt2: found.values.aapt2 ?? "aapt2", launcher }));
+  const built = out === undefined ? [] : yield* builtLauncherProblems({ out, apk, aapt2: found.values.aapt2 ?? "aapt2", launcher });
   const problems = [...report.problems, ...built];
   if (problems.length) return yield* new StageRefused({ problems, message: `The launcher would not hold everything it asks for: ${problems.join("; ")}` });
   return { ...report, built: out !== undefined, claims: "staging and build-tree evidence only: not a boot, roles granted on a device or acceptance" };
