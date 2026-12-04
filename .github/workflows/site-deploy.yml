@@ -45,8 +45,14 @@ jobs:
         with:
           job: ""
           verification: "false"
+          skip-prepare: "true"
       - name: Build the site
-        run: pnpm all @repo/site#build
+        run: |
+          node vibestack/spec.ts gen --owner site
+          pnpm --filter @repo/design-system build
+          pnpm --filter @repo/ui gen
+          pnpm --filter @repo/deployment build
+          pnpm --filter @repo/site build
       - name: Deploy to Cloudflare Pages
         working-directory: apps/site
         env:
