@@ -549,7 +549,9 @@ const connections: Record<ActivityGen.Connection, SettingsActivityPageProps["con
 
 /** Agent activity as reported by the resident host, with the conversation controls owned by Ask Alpha. */
 function Activity({ runtime, alpha, common }: PageProps) {
-  const { state, can, send } = useTimed(runtime, useActivity);
+  const { state, can: allows, send: sends } = useTimed(runtime, useActivity);
+  const can = (event: ActivityGen.Event) => allows(event, "Owner");
+  const send = (event: ActivityGen.Event) => sends(event, From.owner);
   const records = useRecords(runtime);
   const held = useLayersValue(runtime, heldUnder);
   if (!state || !records.state || held === undefined) return null;
