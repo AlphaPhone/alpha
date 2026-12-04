@@ -243,11 +243,10 @@ public final class AlphaAgentServiceLocalHandoffTest {
             runner.stop();
             assertStoppedSnapshot(runner);
 
-            assertTrue("Expected queued stop teardown notification", stopNotified.await(5, TimeUnit.SECONDS));
+            assertTrue("Expected stop status notification", stopNotified.await(5, TimeUnit.SECONDS));
         }
 
-        // Queue a second stop and wait for its observer callback as a FIFO barrier on serial + notices.
-        CountDownLatch drained = new CountDownLatch(1);
+        CountDownLatch notified = new CountDownLatch(1);
         try (AutoCloseable ignored = AlphaLocalAgentRunner.observe(() -> {
             if (!runner.isActive()) {
                 JSONObject status = runner.statusJson();
@@ -256,11 +255,12 @@ public final class AlphaAgentServiceLocalHandoffTest {
                 if (!"stopped".equals(state) || epoch != 0L || status.has("failure") || status.has("error")) {
                     violation.compareAndSet(null, "Observed non-stopped snapshot while draining: " + status);
                 }
-                drained.countDown();
+                notified.countDown();
             }
         })) {
             runner.stop();
-            assertTrue("Expected serial drain barrier", drained.await(5, TimeUnit.SECONDS));
+            assertTrue("Expected stop status notification", notified.await(5, TimeUnit.SECONDS));
+            assertStoppedAfterLaunches(runner);
         }
 
         assertEquals(null, violation.get());
@@ -329,7 +329,7 @@ public final class AlphaAgentServiceLocalHandoffTest {
             }
         }
 
-        CountDownLatch drained = new CountDownLatch(1);
+        CountDownLatch notified = new CountDownLatch(1);
         try (AutoCloseable ignored = AlphaLocalAgentRunner.observe(() -> {
             if (!runner.isActive()) {
                 JSONObject status = runner.statusJson();
@@ -339,15 +339,21 @@ public final class AlphaAgentServiceLocalHandoffTest {
                         || status.has("error")) {
                     violation.compareAndSet(null, "Observed stale state after final drain: " + status);
                 }
-                drained.countDown();
+                notified.countDown();
             }
         })) {
             runner.stop();
-            assertTrue("Expected final drain barrier", drained.await(5, TimeUnit.SECONDS));
+            assertTrue("Expected stop status notification", notified.await(5, TimeUnit.SECONDS));
+            assertStoppedAfterLaunches(runner);
         }
 
         assertEquals(null, violation.get());
         assertStoppedSnapshot(runner);
+    }
+
+    private static void assertStoppedAfterLaunches(AlphaLocalAgentRunner runner) throws Exception {
+        ScheduledThreadPoolExecutor launches = ReflectionHelpers.getField(runner, "serial");
+        launches.submit(() -> assertStoppedSnapshot(runner)).get(5, TimeUnit.SECONDS);
     }
 
     private static void assertStoppedSnapshot(AlphaLocalAgentRunner runner) {
