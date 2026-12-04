@@ -188,6 +188,10 @@ export interface Observation {
   /** When the stimulus's words reached the phone, after its sound did; 0 for a stimulus that is words from its start. */
   readonly wordsAfterMs: number | undefined;
   readonly osPaused: boolean | undefined;
+  /** From a hush made while Alpha was Speaking to the end of Alpha's audio, undefined when its audio never ended before the trial's reply or end; what the owner hears as Alpha stopping. */
+  readonly silencedMs: number | undefined;
+  /** Whether Alpha was Speaking within 2 s before the hush, so its audio must stop. */
+  readonly hushedSpeaking: boolean;
   /** Stops of Alpha's speech that left Talk Speaking, such as a cue the reply dropped: never a hush. */
   readonly alphaStops: number;
   /** Whether Talk went Stopping or Off while the stimulus sounded. */
@@ -243,6 +247,8 @@ export function phaseMs(signals: readonly Signal[], wanted: string, fromMs: numb
 }
 
 const ONSET_SLACK_MS = 150;
+/** A hush within this long of Alpha Speaking was made over its audio: Talk may already show Transcribing when a final hushes it. */
+const SPEAKING_BEFORE_HUSH_MS = 2000;
 const OS_SLACK_MS = 1000;
 const EDGE_TAIL_MS = 500;
 /** How long after Alpha stops speaking its words can still come back as a final: the playback tail and a recognizer's final lag. */
@@ -291,7 +297,9 @@ export function observe(signals: readonly Signal[], os: readonly OsPlayback[] | 
     latencyMs: hush === undefined ? undefined : hush.at - heardFrom,
     hushPath: hush === undefined ? undefined : interimsBefore.length > 0 ? "soFar" : finalsBefore.length > 0 ? "final" : "sound",
     wordsAfterMs: window.wordsAtMs === undefined ? undefined : window.wordsAtMs - window.onsetMs,
-    osPaused: os === undefined || hush === undefined ? undefined : os.some((one) => one.event === "paused" && Math.abs(one.phoneMs - hush.at) <= OS_SLACK_MS),
+    osPaused: os === undefined || hush === undefined ? undefined : os.some((one) => one.event !== "started" && Math.abs(one.phoneMs - hush.at) <= OS_SLACK_MS),
+    silencedMs: hush === undefined ? undefined : (() => { const end = of("audioEnd", hush.at - CONFIRM_MS, cutoff)[0]; return end === undefined ? undefined : Math.max(0, end.at - hush.at); })(),
+    hushedSpeaking: hush !== undefined && phaseMs(signals, "Speaking", hush.at - SPEAKING_BEFORE_HUSH_MS, hush.at) > 0,
     alphaStops: stops.filter((one) => !ENDING.has(one.phase) && !isHush(signals, one)).length,
     talkEnded: of("phase", window.onsetMs, soundEnd).some((one) => ENDING.has(one.phase)) || of("stop", window.onsetMs, soundEnd).some((one) => ENDING.has(one.phase)),
     playbackCut: of("audioEnd", window.onsetMs, Math.min(soundEnd, cutoff)).some((end) => end.interrupted && !stops.some((one) => Math.abs(one.at - end.at) <= OS_SLACK_MS)),
@@ -355,6 +363,8 @@ export interface Graded {
 }
 
 const WER_LIMIT = 0.25;
+/** How soon after a hush Alpha's audio must end for the owner to hear it stop. */
+const SILENCED_MS = 500;
 const COVERED = 0.9;
 const HOST_SCORE = 0.5;
 const HOST_DELAY_MS = 200;
@@ -382,6 +392,8 @@ export function grade(seen: Observation, trial: Graded): Verdict {
     ...(expect.hush === "never" && seen.hushAt !== undefined ? [`Alpha was hushed ${String(seen.hushAt)} ms after the stimulus (${seen.hushPath ?? ""})`] : []),
     ...(expect.hush !== "report" && seen.hushAt !== undefined && seen.wordsAfterMs !== undefined && seen.hushAt < seen.wordsAfterMs
       ? [`Alpha was hushed ${String(seen.wordsAfterMs - seen.hushAt)} ms before the words, by the sound before them`] : []),
+    ...(seen.hushAt !== undefined && seen.hushedSpeaking && (seen.silencedMs === undefined || seen.silencedMs > SILENCED_MS)
+      ? [seen.silencedMs === undefined ? "Alpha's audio never stopped after the hush" : `Alpha's audio stopped only ${String(seen.silencedMs)} ms after the hush`] : []),
     ...(expect.hush === "must" && cancelled && seen.saidAfterHush > 0 ? [`Alpha handed ${String(seen.saidAfterHush)} more sentence(s) of the stopped reply to speech`] : []),
     ...(overAlpha && seen.talkEnded ? ["Talk ended while the stimulus sounded"] : []),
     ...(overAlpha && seen.playbackCut ? ["Alpha's playback stopped while the stimulus sounded, with no hush"] : []),
