@@ -137,6 +137,8 @@
   },
   "exports": {
     "./alchemy": "./vibestack/alchemy.ts",
+    "./emulate": "./vibestack/emulate/index.ts",
+    "./qa": "./vibestack/qa/index.ts",
     "./formal": "./vibestack/formal.ts",
     "./testing": "./vibestack/testing/index.ts",
     "./testing/vitest": "./vibestack/testing/vitest.ts",
@@ -155,6 +157,8 @@
   "publishConfig": {
     "exports": {
       "./alchemy": "./dist/alchemy.js",
+      "./emulate": "./dist/emulate/index.js",
+      "./qa": "./dist/qa/index.js",
       "./formal": "./dist/formal.js",
       "./testing": "./dist/testing/index.js",
       "./testing/vitest": "./dist/testing/vitest.js",

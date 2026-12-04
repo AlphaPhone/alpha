@@ -9,6 +9,10 @@ type CloudPlace = Awaited<ReturnType<CloudClient["mapsPlacesSearch"]>>["places"]
 type CloudRoute = Awaited<ReturnType<CloudClient["mapsRoutes"]>>["routes"][number];
 
 const attribution = "Map data from the test provider";
+const tilePng = Uint8Array.from(
+  atob("iVBORw0KGgoAAAANSUhEUgAAAQAAAAEACAYAAABccqhmAAACYUlEQVR42u3UIQEAAAjAMPpnRSDwUIAGTKzAxSOrB/gpRAADAAwAMADAAAADAAwAMADAAAADAAwAMADAAAADAAwAMADAAAADAAwAMADAAAADAAwAMADAAAADAAwAMADAAAADAAwAMADAAAADAAwAMADAAMAARAADAAwAMADAAAADAAwAMADAAAADAAwAMADAAAADAAwAMADAAAADAAwAMADAAAADAAwAMADAAAADAAwAMADAAAADAAwAMADAAAADAAwAMADAAMAARAADAAwAMADAAAADAAwAMADAAAADAAwAMADAAAADAAwAMADAAAADAAwAMADAAAADAAwAMADAAAADAAwAMADAAAADAAwAMADAAAADAAwAMADAAMAAhAADAAwAMADAAAADAAwAMADAAAADAAwAMADAAAADAAwAMADAAAADAAwAMADAAAADAAwAMADAAAADAAwAMADAAAADAAwAMADAAAADAAwAMADAAMAAAAMADAAwAMAAAAMADAAwAMAAAAMADAAwAMAAAAMADAAwAMAAAAMADAAwAMAAAAMADAAwAMAAAAMADAAwAMAAAAMADAAwAMAAAAMADAAwAMAAwAAAAwAMADAAwAAAAwAMADAAwAAAAwAMADAAwAAAAwAMADAAwAAAAwAMADAAwAAAAwAMADAAwAAAAwAMADAAwAAAAwAMADAAwAAAAwAMADAAwADAAAADAAwAMADAAAADAAwAMADAAAADAAwAMADAAAADAAwAMADAAAADAAwAMADAAAADAAwAMADAAAADAAwAMADAAAADAAwAMADAAAADAAwAMADAAIDLAsPWOSLCWR+EAAAAAElFTkSuQmCC"),
+  (char) => char.charCodeAt(0),
+);
 
 /** A place as the fake Cloud Maps answers it, typed by eliza's own schema. */
 export function cloudPlace(id: string, name: string, latitude: number, longitude: number, phone?: string, more: Pick<CloudPlace, "address" | "openingHours" | "website"> = {}): CloudPlace {
@@ -193,7 +197,7 @@ export function mapsRoutes(scene: MapsScene, now: () => number): Route[] {
         return rateLimited(wait);
       }
       const cacheControl = scene.tileMaxAge > 0 ? `private, max-age=${scene.tileMaxAge}` : "no-store";
-      const answer = new Response(new Uint8Array([137, 80, 78, 71]), { headers: { "content-type": "image/png", "cache-control": cacheControl } });
+      const answer = new Response(tilePng, { headers: { "content-type": "image/png", "cache-control": cacheControl } });
       return scene.tileAnswer?.then(() => answer) ?? answer;
     },
     (request, url) => {

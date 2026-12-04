@@ -1,5 +1,6 @@
-import { createHash, randomBytes } from "node:crypto";
+import { createHash } from "node:crypto";
 import type { IncomingHttpHeaders } from "node:http";
+import { randomToken, verifyPkceS256 } from "vibestack/emulate";
 
 /** One seeded Gmail message the fake returns over Google's Gmail REST API. */
 export interface SeededMail {
@@ -124,7 +125,6 @@ interface Grant {
   readonly clientId: string;
 }
 
-const s256 = (verifier: string) => createHash("sha256").update(verifier, "ascii").digest("base64url");
 const encodePart = (text: string) => Buffer.from(text, "utf8").toString("base64url");
 
 function json(status: number, body: unknown): GmailAnswer {
@@ -316,7 +316,7 @@ export function googleGmailFake(seed: GmailSeed, clientSecret: string) {
     if (method === "GET" && url.pathname === "/accounts" && url.searchParams.get("access_type") === "offline") {
       const redirectUri = url.searchParams.get("redirect_uri") ?? "";
       const state = url.searchParams.get("state") ?? "";
-      const code = randomBytes(16).toString("base64url");
+      const code = randomToken("", 16);
       const scopes = (url.searchParams.get("scope") ?? "").split(/\s+/).filter(Boolean);
       const emailHeader = typeof headers["x-qa-google-email"] === "string" ? headers["x-qa-google-email"].trim() : "";
       const email = emailHeader === "" ? seed.email : emailHeader;
@@ -343,12 +343,12 @@ export function googleGmailFake(seed: GmailSeed, clientSecret: string) {
         if (consent === undefined) return json(400, { error: "invalid_grant" });
         consents.delete(code);
         if (form.get("client_id") !== consent.clientId) return json(401, { error: "invalid_client" });
-        if (form.get("redirect_uri") !== consent.redirectUri || s256(form.get("code_verifier") ?? "") !== consent.challenge) {
+        if (form.get("redirect_uri") !== consent.redirectUri || !verifyPkceS256(form.get("code_verifier") ?? "", consent.challenge)) {
           return json(400, { error: "invalid_grant" });
         }
         const grant: Grant = { email: consent.email, subject: consent.subject, scopes: consent.scopes, clientId: consent.clientId };
-        const accessToken = `qa_goog_at_${randomBytes(18).toString("base64url")}`;
-        const refreshToken = `qa_goog_rt_${randomBytes(18).toString("base64url")}`;
+        const accessToken = randomToken("qa_goog_at_", 18);
+        const refreshToken = randomToken("qa_goog_rt_", 18);
         accessTokens.set(accessToken, grant);
         refreshTokens.set(refreshToken, grant);
         return json(200, {
@@ -363,7 +363,7 @@ export function googleGmailFake(seed: GmailSeed, clientSecret: string) {
         const refreshToken = form.get("refresh_token") ?? "";
         const grant = refreshTokens.get(refreshToken);
         if (grant === undefined || form.get("client_id") !== grant.clientId) return json(400, { error: "invalid_grant" });
-        const accessToken = `qa_goog_at_${randomBytes(18).toString("base64url")}`;
+        const accessToken = randomToken("qa_goog_at_", 18);
         accessTokens.set(accessToken, grant);
         return json(200, {
           access_token: accessToken,
