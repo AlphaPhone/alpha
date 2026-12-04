@@ -1,5 +1,6 @@
 // spec/app/inbox/drafts.md, "Story: Write a message"; spec/app/inbox/sending.md, "Story: Send a draft I reviewed"
 import { Effect, Exit, type ManagedRuntime } from "effect";
+import { Mail as MailIcon } from "lucide-react";
 import { memo, useMemo, useState } from "react";
 import type { Machine as InboxMachine } from "../../gen/app__inbox.effect.vibe";
 import { useMachine as useInbox } from "../../gen/app__inbox.react.ts";
@@ -20,9 +21,9 @@ export interface EmailDraftReviewProps {
   offer: EmailDraftOffer;
 }
 
-function availabilityNote(status: EmailDraftAvailability): string {
+function availabilityNote(status: EmailDraftAvailability): string | undefined {
   switch (status) {
-    case "ready": return "Opens in Inbox to review and send. Nothing is sent yet.";
+    case "ready": return undefined;
     case "draft-open": return "Finish or close the current draft in Inbox first.";
     case "signed-out": return "Sign in to Alpha Cloud in Inbox to open and send this email.";
     case "not-connected": return "Connect Gmail in Inbox to open and send this email.";
@@ -76,10 +77,13 @@ export const EmailDraftReview = memo(function EmailDraftReview({ runtime, board,
   if (offer.status === "opened" || offer.status === "dismissed") {
     const statusText = offer.status === "opened" ? "Opened in Inbox." : "Not sent.";
     return (
-      <section aria-label={title} data-alpha-email-review={offer.status}
+      <section aria-label={title} data-screen-withheld="" data-alpha-email-review={offer.status}
         className="overflow-hidden rounded-tile bg-secondary px-4 py-3 text-foreground">
         <div className="flex items-center justify-between gap-2">
-          <div className="text-sm font-semibold text-muted-foreground">Email draft</div>
+          <div className="flex items-center gap-2">
+            <MailIcon aria-hidden className="size-4 shrink-0 text-muted-foreground" />
+            <div className="text-sm font-semibold text-muted-foreground">Email draft</div>
+          </div>
           <small role="status" className="text-meta font-medium text-muted-foreground">{statusText}</small>
         </div>
         {from !== "" ? <small className="mt-1 block text-meta text-muted-foreground wrap-anywhere">From: {from}</small> : null}
@@ -115,43 +119,35 @@ export const EmailDraftReview = memo(function EmailDraftReview({ runtime, board,
     });
   };
 
-  const row = "relative flex min-h-14 w-full items-center gap-3 border-b border-border px-4 py-3 text-left last:border-b-0";
+  const note = availabilityNote(availability);
   const actionClass = "inline-flex min-h-9 shrink-0 items-center rounded-action px-4 text-sm font-semibold focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring disabled:cursor-default disabled:opacity-50";
 
   return (
-    <section aria-label={title} data-alpha-email-review="pending"
+    <section aria-label={title} data-screen-withheld="" data-alpha-email-review="pending"
       className="overflow-hidden rounded-tile bg-secondary text-foreground">
-      <div className={row}>
-        <div className="min-w-0 grow">
+      <div className="px-4 pt-3.5 pb-3 text-left">
+        <div className="flex items-center gap-2">
+          <MailIcon aria-hidden className="size-4 shrink-0 text-alpha" />
           <div className="text-sm font-semibold">Review email</div>
-          {from !== "" ? <small className="mt-1 block text-meta text-muted-foreground wrap-anywhere">From: {from}</small> : null}
-          <Recipients addresses={addressed} />
-          {subject !== "" ? (
-            <small className="mt-0.5 block text-meta text-muted-foreground wrap-anywhere">Subject: {subject}</small>
-          ) : null}
-          {body !== "" ? (
-            <span data-alpha-email-review-body=""
-              className="my-1.5 block max-h-48 overflow-y-auto rounded-sm bg-background px-3 py-2.5 text-base leading-details font-medium whitespace-pre-wrap text-foreground wrap-anywhere ring-1 ring-border ring-inset">
-              {body}
-            </span>
-          ) : null}
-          <small role="status" className="block text-meta text-muted-foreground wrap-anywhere">
-            {availabilityNote(availability)}
-          </small>
         </div>
-        <button
-          type="button"
-          aria-label={ready ? "Open email draft" : "Open Inbox"}
-          data-alpha-email-open={ready ? "draft" : "inbox"}
-          disabled={opening}
-          className={`${actionClass} bg-alpha text-alpha-foreground`}
-          onClick={handleOpen}
-        >
-          {ready ? "Open draft" : "Open Inbox"}
-        </button>
+        {from !== "" ? <small className="mt-1 block text-meta text-muted-foreground wrap-anywhere">From: {from}</small> : null}
+        <Recipients addresses={addressed} />
+        {subject !== "" ? (
+          <small className="mt-0.5 block text-meta text-muted-foreground wrap-anywhere">Subject: {subject}</small>
+        ) : null}
+        {body !== "" ? (
+          <span data-alpha-email-review-body=""
+            className="mt-2 block max-h-48 overflow-y-auto rounded-sm bg-background px-3 py-2.5 text-base leading-details font-medium whitespace-pre-wrap text-foreground wrap-anywhere ring-1 ring-border ring-inset">
+            {body}
+          </span>
+        ) : null}
+        {note !== undefined ? (
+          <small role="status" className="mt-1.5 block text-meta text-muted-foreground wrap-anywhere">
+            {note}
+          </small>
+        ) : null}
       </div>
-      <div className={row}>
-        <div className="min-w-0 grow text-meta leading-details text-muted-foreground">Keep things as they are.</div>
+      <div className="flex items-center justify-end gap-2 border-t border-border/60 px-4 py-2.5">
         <button
           type="button"
           aria-label="Decline email draft"
@@ -161,6 +157,16 @@ export const EmailDraftReview = memo(function EmailDraftReview({ runtime, board,
           onClick={() => settle("dismissed", from)}
         >
           Decline
+        </button>
+        <button
+          type="button"
+          aria-label={ready ? "Open email draft" : "Open Inbox"}
+          data-alpha-email-open={ready ? "draft" : "inbox"}
+          disabled={opening}
+          className={`${actionClass} bg-alpha text-alpha-foreground`}
+          onClick={handleOpen}
+        >
+          {ready ? "Open draft" : "Open Inbox"}
         </button>
       </div>
     </section>

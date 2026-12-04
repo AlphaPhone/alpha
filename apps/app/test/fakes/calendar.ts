@@ -38,6 +38,9 @@ export interface FakeEvent {
   recurrence?: string[] | null;
   syncedAt: string;
   updatedAt: string;
+  grantId?: string;
+  accountEmail?: string;
+  calendarSummary?: string;
 }
 
 /** What the fake agent and phone hold for Calendar, and how they behave; a journey changes it between steps. */
@@ -110,8 +113,14 @@ export interface CalendarScene {
   review: "applied" | "cancelled" | "conflict" | "queued" | "unknown";
   /** The agent's approvals list: each Calendar request it filed (`.eliza/packages/agent-host/src/approvals/routes.vibe`), and how it was resolved. */
   readonly approvals: FakeApproval[];
-  /** The agent's linked sync control: its revision, whether it is paused, the Google calendar it writes to, and the state of each linked event. */
-  readonly control: { revision: number; paused: boolean; destination: { connectorAccountId: string; providerCalendarId: string } | null; links: string[] };
+  /** The agent's linked sync control: its revision, whether it is paused, the Google calendar it writes to, optional destination candidates, and the state of each linked event. */
+  readonly control: {
+    revision: number;
+    paused: boolean;
+    destination: { connectorAccountId: string; providerCalendarId: string; grantId?: string } | null;
+    candidates?: Array<{ connectorAccountId: string; providerCalendarId: string; grantId?: string; primary: boolean; accountEmail: string | null; summary?: string }>;
+    links: string[];
+  };
 }
 
 export function calendarScene(): CalendarScene {
@@ -131,6 +140,8 @@ export interface FakeCalendarSummary {
   calendarId: string;
   summary: string;
   primary: boolean;
+  grantId?: string;
+  accountEmail?: string | null;
 }
 
 /** One request of the agent's approvals list, as `GET /api/approvals` answers it. */
@@ -233,12 +244,13 @@ export function calendarRoutes(scene: CalendarScene): Route[] {
     (request, url) => (request.method === "GET" && url.pathname === `${base}/sync-control` ? Response.json(controlView()) : undefined),
     (request, url) => {
       if (request.method !== "GET" || url.pathname !== `${base}/sync-control/destinations`) return;
-      const choice = scene.control.destination === null ? "SelectPrimary" : "ResumeDestination";
-      return Response.json({ revision: scene.control.revision, choice, destination: scene.control.destination ?? primary, candidates: [{ ...primary, side: "owner", accessRole: "owner", primary: true, accountEmail: "owner@alpha.test" }] });
+      const candidates = scene.control.candidates ?? [{ ...primary, side: "owner", accessRole: "owner", primary: true, accountEmail: "owner@alpha.test" }];
+      const choice = scene.control.destination !== null ? "ResumeDestination" : candidates.filter((candidate) => candidate.primary).length === 1 ? "SelectPrimary" : "ChooseDestination";
+      return Response.json({ revision: scene.control.revision, choice, destination: scene.control.destination ?? (choice === "SelectPrimary" ? primary : null), candidates });
     },
     (request, url) => {
       if (request.method !== "POST" || url.pathname !== `${base}/sync-control`) return;
-      return request.json().then((body: { expectedRevision: number; operation: string; destination?: { connectorAccountId: string; providerCalendarId: string } | null }) => {
+      return request.json().then((body: { expectedRevision: number; operation: string; destination?: { connectorAccountId: string; providerCalendarId: string; grantId?: string } | null }) => {
         if (body.expectedRevision !== scene.control.revision) return Response.json({ error: "stale_revision" }, { status: 409 });
         if (body.operation === "select") scene.control.destination = body.destination ?? null;
         scene.control.paused = body.operation === "pause";
@@ -247,7 +259,7 @@ export function calendarRoutes(scene: CalendarScene): Route[] {
         return Response.json({ ...controlView(), receipt: { id: `r${scene.control.revision}`, operationKey: body.operation, committedAt: "", revision: scene.control.revision, replayed: false } });
       });
     },
-    (request, url) => (request.method === "GET" && url.pathname === `${base}/links` ? Response.json({ links: scene.control.links.map((state, at) => ({ linkId: `l${at}`, localEventId: `e${at}`, destination: primary, providerEventId: null, handoffKey: "", localOnly: false, staged: false, state })) }) : undefined),
+    (request, url) => (request.method === "GET" && url.pathname === `${base}/links` ? Response.json({ links: scene.control.links.map((state, at) => ({ linkId: `l${at}`, localEventId: `e${at}`, destination: scene.control.destination ?? primary, providerEventId: null, handoffKey: "", localOnly: false, staged: false, state })) }) : undefined),
     (request, url) => {
       if (request.method !== "GET" || url.pathname !== `${base}/feed`) return;
       if (scene.silent) return never();

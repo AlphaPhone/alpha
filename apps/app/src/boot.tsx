@@ -328,6 +328,14 @@ function crossAreaLayers(getAlpha: () => Alpha) {
       const [{ default: calendar }, { syncCalendarNow }] = await Promise.all([import("./calendar/index.tsx"), import("./calendar/calendar.vibe")]);
       await calendar.runtime(getAlpha()).runPromise(syncCalendarNow());
     }).pipe(Effect.orElseSucceed(() => undefined)),
+    pending: (requestId) => Effect.tryPromise(async () => {
+      const [{ default: calendar }, { pendingCalendarReview }] = await Promise.all([import("./calendar/index.tsx"), import("./calendar/agent.vibe")]);
+      return await calendar.runtime(getAlpha()).runPromise(pendingCalendarReview(requestId));
+    }).pipe(Effect.orElseSucceed(() => undefined)),
+    decide: (requestId, approve) => Effect.tryPromise(async () => {
+      const [{ default: calendar }, { decideCalendarReview }] = await Promise.all([import("./calendar/index.tsx"), import("./calendar/agent.vibe")]);
+      return await calendar.runtime(getAlpha()).runPromise(decideCalendarReview(requestId, approve));
+    }).pipe(Effect.orElseSucceed(() => ({ settled: false as const, note: "Could not reach Calendar right now." }))),
   });
   return Layer.mergeAll(media, executors, fileContext, mapsContext, downloads, filesPlaces, photosTabs, accountSections, agentPages, inboxLinks, inboxCard, scans, calendarReviews);
 }

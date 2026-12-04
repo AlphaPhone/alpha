@@ -5,6 +5,7 @@ import { type StopwatchCommand, stopwatchElapsed } from "../../gen/agent.ts";
 import {
   type AlphaAppsStore, addCivilDays, AlphaStoreCapacityError, DEFAULT_SNOOZE_MINUTES, isValidTimeZone, normalizeSound, parseClockSyncPayload, parseSound, stopwatchOf, todayCivilDate,
 } from "./store.ts";
+import { DestructiveActionGate, askFirstConfirmedParam } from "./ask-first.ts";
 import {
   type AgentAction, type AgentProvider, type AgentRoute, asRecord, readBoolean, readNumber, readRawString, readString,
 } from "./types.ts";
@@ -317,7 +318,13 @@ function nextRing(alarm: ClockAlarmRecord, timeZone: string): string {
   return alarm.enabled && alarm.fireAtMs !== null ? `, next rings ${formatClockTime(alarm.fireAtMs, timeZone)}` : "";
 }
 
-function handleClockAlarm(store: AlphaAppsStore, timeZone: string, params: Record<string, unknown>) {
+function handleClockAlarm(
+  store: AlphaAppsStore,
+  timeZone: string,
+  params: Record<string, unknown>,
+  message: ClockMessage,
+  gate: DestructiveActionGate,
+) {
   const op = inferAlarmOp(params);
   const snapshot = store.getClock();
   if (op === "list") {
@@ -326,13 +333,42 @@ function handleClockAlarm(store: AlphaAppsStore, timeZone: string, params: Recor
     return { success: true, text: lines.length === 0 ? "No alarms set." : `${now}\nAlarms:\n${lines.join("\n")}`, data: { op, alarms: snapshot.alarms, readOnlyOperation: true } };
   }
   if (op === "delete_all") {
+    if (snapshot.alarms.length > 0) {
+      const targetIds = snapshot.alarms.map((alarm) => alarm.id).sort();
+      const blocked = gate.requireConfirmation({
+        message,
+        params,
+        action: "CLOCK_ALARM",
+        op,
+        targetKey: `delete_all:${targetIds.join(",")}`,
+        summary: `deleting all ${snapshot.alarms.length} alarm${snapshot.alarms.length === 1 ? "" : "s"}`,
+        nowMs: store.now(),
+        targets: targetIds,
+      });
+      if (blocked !== undefined) return blocked;
+    }
     const removed = snapshot.alarms.flatMap((alarm) => store.deleteAlarm(alarm.id) ?? []);
     const left = store.getClock().alarms.length;
     const told = removed.length === 0 ? "There were no alarms to delete." : `Deleted ${removed.length} alarm${removed.length === 1 ? "" : "s"}: ${removed.map((alarm) => formatHourMinute(alarm.hour, alarm.minute)).join(", ")}.`;
     return { success: left === 0, text: left === 0 ? told : `${told} ${left} could not be deleted.`, data: { op, alarms: removed } };
   }
   if (op === "disable_all") {
-    const turnedOff = snapshot.alarms.filter((alarm) => alarm.enabled).flatMap((alarm) => store.updateAlarm(alarm.id, { enabled: false, timeZone }) ?? []);
+    const enabledAlarms = snapshot.alarms.filter((alarm) => alarm.enabled);
+    if (enabledAlarms.length > 0) {
+      const targetIds = enabledAlarms.map((alarm) => alarm.id).sort();
+      const blocked = gate.requireConfirmation({
+        message,
+        params,
+        action: "CLOCK_ALARM",
+        op,
+        targetKey: `disable_all:${targetIds.join(",")}`,
+        summary: `turning off all ${enabledAlarms.length} enabled alarm${enabledAlarms.length === 1 ? "" : "s"}`,
+        nowMs: store.now(),
+        targets: targetIds,
+      });
+      if (blocked !== undefined) return blocked;
+    }
+    const turnedOff = enabledAlarms.flatMap((alarm) => store.updateAlarm(alarm.id, { enabled: false, timeZone }) ?? []);
     const left = store.getClock().alarms.filter((alarm) => alarm.enabled).length;
     const told = turnedOff.length === 0 ? "Every alarm was already off." : `Turned off ${turnedOff.length} alarm${turnedOff.length === 1 ? "" : "s"}: ${turnedOff.map((alarm) => formatHourMinute(alarm.hour, alarm.minute)).join(", ")}. They are kept, to turn on again.`;
     return { success: left === 0, text: left === 0 ? told : `${told} ${left} could not be turned off.`, data: { op, alarms: turnedOff } };
@@ -383,6 +419,17 @@ function handleClockAlarm(store: AlphaAppsStore, timeZone: string, params: Recor
     return { success: true, text: `Dismissed ${formatHourMinute(target.hour, target.minute)} alarm.`, data: { op, alarm: updated } };
   }
   if (op === "delete") {
+    const blocked = gate.requireConfirmation({
+      message,
+      params,
+      action: "CLOCK_ALARM",
+      op,
+      targetKey: `delete:${target.id}`,
+      summary: `deleting the ${formatHourMinute(target.hour, target.minute)}${target.label ? ` "${target.label}"` : ""} alarm`,
+      nowMs: store.now(),
+      targets: [target.id],
+    });
+    if (blocked !== undefined) return blocked;
     const removed = store.deleteAlarm(target.id);
     return { success: true, text: `Deleted ${formatHourMinute(target.hour, target.minute)} alarm.`, data: { op, alarm: removed } };
   }
@@ -409,7 +456,12 @@ function handleClockAlarm(store: AlphaAppsStore, timeZone: string, params: Recor
   return { success: true, text: `Updated alarm ${formatHourMinute(updated?.hour ?? target.hour, updated?.minute ?? target.minute)}${updated === undefined ? "" : `${repeating(updated)}${nextRing(updated, timeZone)}`}.`, data: { op: "update", alarm: updated } };
 }
 
-function handleClockTimer(store: AlphaAppsStore, params: Record<string, unknown>) {
+function handleClockTimer(
+  store: AlphaAppsStore,
+  params: Record<string, unknown>,
+  message: ClockMessage,
+  gate: DestructiveActionGate,
+) {
   const op = inferTimerOp(params);
   const snapshot = store.getClock();
   if (op === "list") {
@@ -417,6 +469,20 @@ function handleClockTimer(store: AlphaAppsStore, params: Record<string, unknown>
     return { success: true, text: lines.length === 0 ? "No timers active." : `Timers:\n${lines.join("\n")}`, data: { op, timers: snapshot.timers, readOnlyOperation: true } };
   }
   if (op === "cancel_all") {
+    if (snapshot.timers.length > 0) {
+      const targetIds = snapshot.timers.map((timer) => timer.id).sort();
+      const blocked = gate.requireConfirmation({
+        message,
+        params,
+        action: "CLOCK_TIMER",
+        op,
+        targetKey: `cancel_all:${targetIds.join(",")}`,
+        summary: `cancelling all ${snapshot.timers.length} timer${snapshot.timers.length === 1 ? "" : "s"}`,
+        nowMs: store.now(),
+        targets: targetIds,
+      });
+      if (blocked !== undefined) return blocked;
+    }
     const removed = snapshot.timers.flatMap((timer) => store.deleteTimer(timer.id) ?? []);
     const left = store.getClock().timers.length;
     const told = removed.length === 0 ? "There were no timers to cancel." : `Cancelled ${removed.length} timer${removed.length === 1 ? "" : "s"}.`;
@@ -441,6 +507,17 @@ function handleClockTimer(store: AlphaAppsStore, params: Record<string, unknown>
   const target = findTimerTarget(snapshot.timers, params, op);
   if (target === undefined) return { success: false, text: "No single timer matches: name it by its id from the Clock context." };
   if (op === "cancel" || op === "delete") {
+    const blocked = gate.requireConfirmation({
+      message,
+      params,
+      action: "CLOCK_TIMER",
+      op: "cancel",
+      targetKey: `cancel:${target.id}`,
+      summary: `cancelling the ${target.label ? `"${target.label}" ` : ""}timer`,
+      nowMs: store.now(),
+      targets: [target.id],
+    });
+    if (blocked !== undefined) return blocked;
     const removed = store.deleteTimer(target.id);
     return { success: true, text: `Cancelled timer${target.label ? ` (${target.label})` : ""}.`, data: { op: "cancel", timer: removed } };
   }
@@ -593,7 +670,7 @@ function makeClockAction(
 }
 
 /** Alpha Clock actions (`CLOCK_ALARM`, `CLOCK_TIMER`, `CLOCK_STOPWATCH`, `CLOCK_WORLD`) bound to the shared store. */
-export function clockActions(store: AlphaAppsStore, launchZone: string): AgentAction[] {
+export function clockActions(store: AlphaAppsStore, launchZone: string, gate: DestructiveActionGate = new DestructiveActionGate()): AgentAction[] {
   return [
     makeClockAction(
       "CLOCK_ALARM",
@@ -608,8 +685,9 @@ export function clockActions(store: AlphaAppsStore, launchZone: string): AgentAc
         { name: "enabled", description: "On/off.", required: false, schema: { type: "boolean" } },
         { name: "snoozeMinutes", description: "Snooze min.", required: false, schema: { type: "integer", minimum: 1 } },
         idParameter(),
+        askFirstConfirmedParam(),
       ],
-      (params, message) => handleClockAlarm(store, clockTimeZone(message, launchZone), params),
+      (params, message) => handleClockAlarm(store, clockTimeZone(message, launchZone), params, message, gate),
     ),
     makeClockAction(
       "CLOCK_TIMER",
@@ -620,8 +698,9 @@ export function clockActions(store: AlphaAppsStore, launchZone: string): AgentAc
         { name: "durationSeconds", description: "Sec (start/add_time).", required: false, schema: { type: "integer", minimum: 1 } },
         labelParameter(),
         idParameter(),
+        askFirstConfirmedParam(),
       ],
-      (params) => handleClockTimer(store, params),
+      (params, message) => handleClockTimer(store, params, message, gate),
     ),
     makeClockAction(
       "CLOCK_STOPWATCH",

@@ -37,6 +37,8 @@ export const meta: ComponentMeta<StartupAccessPanelProps> = {
       onContinue.mockClear();
       const sheet = await screen.findByRole("dialog", { name: "Access" });
       await waitFor(() => expect(within(sheet).getByText("Step 3 of 7")).toBeVisible());
+      await expect(sheet.querySelector('[aria-current="step"]')?.textContent).toContain("Camera");
+      await expect(sheet.querySelectorAll("[data-alpha-access-progress] > span").length).toBe(7);
       await userEvent.click(within(sheet).getByRole("button", { name: "Allow" }));
       await userEvent.click(within(sheet).getByRole("button", { name: "Continue" }));
       await expect([onAct.mock.calls, onContinue.mock.calls.length]).toEqual([[["Camera"]], 1]);

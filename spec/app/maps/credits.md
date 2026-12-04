@@ -110,7 +110,7 @@ Tiles draw as they arrive. Once the style has loaded, a tile the provider
 refused or could not send leaves the rest of the map in place and is asked
 again when it is next in view. A drawing stops waiting when its tile leaves
 view, and the request stops when no drawing waits. Only an error before the
-style loaded, or one that is not a tile's, breaks the plane and offers Retry.
+style loaded, or one that is not a tile's, breaks a plane not yet drawn and offers Retry.
 The plane never zooms outside the provider's least and greatest zoom, so it
 never asks for a tile the provider does not serve.
 

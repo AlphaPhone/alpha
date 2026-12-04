@@ -2201,4 +2201,94 @@ describe("Account", () => {
     await openAccountSheet(alpha);
     await vi.waitFor(() => expect(document.querySelector('[role="tab"][aria-selected="true"]')?.textContent).toBe("Overview"));
   });
+
+  it("recovers Resident and Binding across Cloud sign-out and sign-in without a credential retry storm, and joins when the phone reports running (spec/app/account/index.md, \"Story: Change what the agent runs on\"; spec/app/account/index.md, \"A down agent that failed or could not start joins immediately when the phone reports it running\")", async () => {
+    const { alpha, scene, runtime, advance } = await bootAccount({
+      signedIn: true,
+      requireCredentialForAgent: true,
+    });
+    await waitFor(runtime, Session.Machine, (s) => s.account > 0 && s.known && s.work === "Resting");
+    await waitFor(runtime, Resident.Machine, (r) => r.phase === "Up");
+    await waitFor(runtime, Binding.Machine, (b) => b.status === "Bound" && b.cloud);
+
+    await openAccountSheet(alpha);
+    await confirmPanelSignOut();
+    await waitFor(runtime, Session.Machine, (s) => s.account === 0 && s.notice === "SignedOut" && s.work === "Resting");
+    await waitFor(runtime, Resident.Machine, (r) => r.phase === "Down" && r.why === "CannotStart" && !r.forSignIn);
+    await waitFor(runtime, Binding.Machine, (b) => b.status === "Unbound" && !b.cloud);
+
+    const startsWhileSignedOut = scene.agentStartCalls;
+    await advance(120_000);
+    expect(scene.agentStartCalls).toBe(startsWhileSignedOut);
+
+    const stopsBeforeSignIn = scene.agentStopCalls;
+    await completeEmailOtpSignIn(runtime, "owner@alpha.test", "123456");
+    await waitFor(runtime, Session.Machine, (s) => s.account > 0 && s.known && s.work === "Resting");
+    await waitFor(runtime, Resident.Machine, (r) => r.phase === "Up" && !r.forSignIn);
+    await waitFor(runtime, Binding.Machine, (b) => b.status === "Bound" && b.cloud);
+    expect(scene.agentStopCalls).toBe(stopsBeforeSignIn);
+
+    scene.agentStartFailuresLeft = Resident.maxTries;
+    scene.agentState = "failed";
+    scene.agentFailure = undefined;
+    scene.emitAgentStatus?.({ available: true, epoch: 50, requestBodyLimit: 1_048_576, state: "failed", failure: "runtime" });
+    await waitFor(runtime, Resident.Machine, (r) => r.phase === "Down" && r.why === "FoundDead");
+    for (const attempt of [0, 1, 2, 3]) {
+      await advance(Resident.wait(attempt));
+      const expectedTries = attempt + 1;
+      await waitFor(runtime, Resident.Machine, (r) => r.phase === "Down" && r.why === "StartFailed" && r.tries === expectedTries);
+    }
+    const exhausted = await runtime.runPromise(Resident.Machine.use((m) => m.get()));
+    expect(Resident.ownerIsAsked(exhausted)).toBe(true);
+
+    scene.agentState = "running";
+    scene.emitAgentStatus?.({ available: true, epoch: 99, requestBodyLimit: 1_048_576, state: "running" });
+    await waitFor(runtime, Resident.Machine, (r) => r.phase === "Up" && r.tries === 0);
+    await waitFor(runtime, Binding.Machine, (b) => b.status === "Bound" && b.cloud);
+  });
+
+  it("resets native Google agent consent on sign-out and isolates per-account switches across Account A and Account B (spec/app/account/access.md, \"Story: Keep the switches to their sign-in, across a restart and an erase\")", async () => {
+    const { alpha, scene, runtime } = await bootAccount({
+      signedIn: true,
+      userId: "user-a",
+      email: "a@alpha.test",
+      credentialId: "cred-a",
+    });
+    await waitFor(runtime, Session.Machine, (s) => s.account > 0 && s.known && s.work === "Resting");
+    await waitFor(runtime, Access.Machine, (a) => a.read.status === "Loaded");
+
+    await runtime.runPromise(Access.Machine.use((m) => m.send({ type: "setAccess", which: "MailChanges", on: true, origin: "ByOwner" })));
+    await waitFor(runtime, Access.Machine, (a) => Access.shown(a).mail && !a.saving);
+    await runtime.runPromise(Access.Machine.use((m) => m.send({ type: "setAccess", which: "CalendarEdits", on: true, origin: "ByOwner" })));
+    await waitFor(runtime, Access.Machine, (a) => Access.shown(a).mail && Access.shown(a).calendar && !a.saving);
+
+    scene.agentConsentCalls.length = 0;
+    await openAccountSheet(alpha);
+    await confirmPanelSignOut();
+    await waitFor(runtime, Session.Machine, (s) => s.account === 0 && s.work === "Resting");
+    expect(scene.agentConsentCalls).toContainEqual({ gmailChanges: false, calendarEdits: false });
+
+    scene.agentConsentCalls.length = 0;
+    scene.userId = "user-b";
+    scene.email = "b@alpha.test";
+    scene.credentialId = "cred-b";
+    await completeEmailOtpSignIn(runtime, "b@alpha.test", "123456");
+    await waitFor(runtime, Session.Machine, (s) => s.account > 0 && s.known && s.work === "Resting");
+    await waitFor(runtime, Access.Machine, (a) => a.read.status === "Loaded");
+    const accountBAccess = await runtime.runPromise(Access.Machine.use((m) => m.get()));
+    expect(Access.shown(accountBAccess)).toEqual({ mail: false, calendar: false });
+    expect(scene.agentConsentCalls.some((call) => call.gmailChanges || call.calendarEdits)).toBe(false);
+
+    await confirmPanelSignOut();
+    await waitFor(runtime, Session.Machine, (s) => s.account === 0 && s.work === "Resting");
+
+    scene.agentConsentCalls.length = 0;
+    scene.userId = "user-a";
+    scene.email = "a@alpha.test";
+    scene.credentialId = "cred-a-2";
+    await completeEmailOtpSignIn(runtime, "a@alpha.test", "123456");
+    await waitFor(runtime, Session.Machine, (s) => s.account > 0 && s.known && s.work === "Resting");
+    await waitFor(runtime, Access.Machine, (a) => a.read.status === "Loaded" && Access.shown(a).mail && Access.shown(a).calendar);
+    expect(scene.agentConsentCalls).toContainEqual({ gmailChanges: true, calendarEdits: true });
+  });
 });

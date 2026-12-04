@@ -20,6 +20,7 @@ interface VisibleSim {
 
 /** One selection belongs to the exact visible Messages read. Only observation crosses to the agent. */
 export interface SmsSelection extends VisibleSim {
+  readonly multiple: boolean
   readonly observation: { readonly kind: "sms-subscription"; readonly id: string; readonly revision: string }
 }
 
@@ -86,6 +87,10 @@ export effect function captureSmsSelection(): (SmsSelection | undefined)!!(SmsSe
   const sole = status.subscriptions?.length === 1 ? status.subscriptions[0] : undefined
   const selected = now.pane === "Threads" && sole !== undefined ? { scope: now, subscription: sole, picked: undefined } : chosen
   if (selected === undefined || (now.pane === "Conversation" && !sameSelection(selected, try selectedSim(now)))) return undefined
-  const selection: SmsSelection = { ...selected, observation: { kind: "sms-subscription", id: String(selected.subscription.id), revision: fresh() } }
+  const selection: SmsSelection = {
+    ...selected,
+    multiple: (status.subscriptions?.length ?? 0) > 1,
+    observation: { kind: "sms-subscription", id: String(selected.subscription.id), revision: fresh() },
+  }
   return activeSmsSelection(selection, status.subscriptions) ? selection : undefined
 }
