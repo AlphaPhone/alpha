@@ -363,10 +363,12 @@ export interface TelegramScene {
   me: Person;
   meAbout?: string;
   chats: TelegramChat[];
+  chatsPageSize?: number;
   readonly photos: Map<string, TelegramChatPhoto | Promise<TelegramChatPhoto | undefined>>;
   readonly photoReads: string[];
   readonly media: Map<string, TelegramMediaData | Promise<TelegramMediaData | undefined>>;
   readonly mediaReads: string[];
+  mediaResponder?: (key: string, attempt: number) => Promise<Response | undefined> | Response | undefined;
   readonly profiles: Map<string, TelegramPeerProfile>;
   readonly profileReads: string[];
   readonly meProfileUpdates: UpdateMeProfileInput[];
@@ -450,13 +452,23 @@ export function telegramRoutes(scene: TelegramScene, now: () => number): Route[]
           case "media": {
             const key = `${chat}:${url.searchParams.get("message") ?? ""}@${url.searchParams.get("id") ?? ""}`;
             scene.mediaReads.push(key);
+            const attempt = scene.mediaReads.filter((seen) => seen === key).length;
+            const custom = await scene.mediaResponder?.(key, attempt);
+            if (custom !== undefined) return custom;
             const media = await scene.media.get(key);
             return Response.json(media === undefined ? {} : { media });
           }
           case "chats": {
             const filter = url.searchParams.get("filter") ?? "all";
             const query = (url.searchParams.get("query") ?? "").toLowerCase();
-            return Response.json(page(scene.chats.filter((one) => (filter === "unread" ? one.unread > 0 : filter === "archived" ? one.archived : !one.archived) && one.title.toLowerCase().includes(query))));
+            const filtered = scene.chats.filter((one) => (filter === "unread" ? one.unread > 0 : filter === "archived" ? one.archived : !one.archived) && one.title.toLowerCase().includes(query));
+            const size = scene.chatsPageSize;
+            if (size === undefined || size <= 0) return Response.json(page(filtered));
+            const rawOffset = Number(url.searchParams.get("cursor") ?? "0");
+            const offset = Number.isInteger(rawOffset) && rawOffset >= 0 ? rawOffset : 0;
+            const slice = filtered.slice(offset, offset + size);
+            const nextCursor = offset + size < filtered.length ? String(offset + size) : "";
+            return Response.json({ ...page(slice), cursor: nextCursor });
           }
           case "history": return Response.json({ messages: shown, cursor: "", unread: scene.chats.find((one) => one.chat === chat)?.unread ?? 0, readUpTo: 0 });
           case "search": {

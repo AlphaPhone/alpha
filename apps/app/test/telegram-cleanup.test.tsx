@@ -143,6 +143,7 @@ describe('Telegram signed-in UI cleanup (spec/app/telegram/index.md, "Story: Use
         profileError: undefined,
         meAbout: undefined,
         pinnedByChat: {},
+        knownChats: {},
       };
     };
     const shelf = createShelf<TelegramShown>(baseShown("AllChats", 0));
