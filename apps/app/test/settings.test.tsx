@@ -28,6 +28,7 @@ import { systemOperation } from "../src/settings/agent.vibe";
 import type { Place } from "../src/areas.ts";
 import settings from "../src/settings/index.tsx";
 import { Found } from "../src/settings/phone.vibe";
+import { From } from "../src/runtime/index.vibe";
 import { button, closeAll, drawn, fill, hardware, later, only, open as openAlpha, openOver, press, seen, underAct, until } from "./alpha.tsx";
 import { account, checkoutSession, checkoutUrl, type CheckoutScene, type RedemptionScene } from "./fakes/cloud.ts";
 import { type ListenerScene, notices } from "./fakes/settings.ts";
@@ -1237,7 +1238,7 @@ describe("Settings", () => {
     await until(alpha, alpha.runtime, Prefs.Machine, (s) => s.saving.read.status === "Loaded" && !Prefs.allows(s, "GmailChanges"));
     await until(alpha, runtime, Access.Machine, (a) => a.read.status === "Loaded" && !Access.shown(a).mail && Access.shown(a).calendar);
 
-    await runtime.runPromise(Access.Machine.use((m) => m.send({ type: "setAccess", which: "MailChanges", on: true, origin: "ByOwner" })));
+    await runtime.runPromise(Access.Machine.use((m) => m.send({ type: "setAccess", which: "MailChanges", on: true }, From.owner)));
     await until(alpha, runtime, Access.Machine, (a) => a.read.status === "Loaded" && Access.shown(a).mail && !a.saving);
     await until(alpha, alpha.runtime, Prefs.Machine, (s) => s.document.read.status === "Loaded" && Prefs.allows(s, "GmailChanges"));
   });

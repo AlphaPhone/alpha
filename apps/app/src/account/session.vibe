@@ -145,7 +145,7 @@ effect function notifyNewSignIn(signIn: number): void!!(Device | KeyValueStore.K
   }
   try syncAgentConsentForSignIn(signIn, session.account)
   try contained(google.send({ type: "reset", signIn }), "google reset")
-  try contained(access.send({ type: "reset", signIn }), "access reset")
+  try contained(access.send({ type: "reset", signIn }, From.phone), "access reset")
   try refreshProfileIfPresent()
 }
 
