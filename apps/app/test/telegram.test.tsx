@@ -662,8 +662,8 @@ describe('Telegram (spec/app/telegram/index.md, "Story: Use my Telegram account 
     });
   });
 
-  // spec/app/telegram/index.md, "Story: Use my Telegram account on my phone"; spec/app/telegram/index.md, "A Telegram photo belongs to the current sign-in and photo version"
-  it("retains the real channel title and handle across 5s chat-list refreshes when opened from page 2 or search", async () => {
+  // spec/app/telegram/index.md, "Story: Use my Telegram account on my phone"
+  it("keeps the open channel's title and handle when a chat-list refresh drops the page it was opened from", async () => {
     const world = signedInWorld(1_700_000_800_000);
     world.telegram.chatsPageSize = 1;
     world.telegram.chats = [
