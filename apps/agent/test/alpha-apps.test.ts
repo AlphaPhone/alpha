@@ -825,6 +825,7 @@ function createRemindersTestHarness(nowMs: number, initialTasks: Parameters<type
       { method: "POST" as const, target: "/api/telegram/account/forward" },
       { method: "POST" as const, target: "/api/telegram/account/pin" },
       { method: "POST" as const, target: "/api/telegram/account/send-media" },
+      { method: "POST" as const, target: "/api/slack/accounts/T1/channels/C1/files" },
     ];
     for (const check of required) {
       const admission = gate.admit({ method: check.method, target: check.target, streamed: false, body: undefined });
