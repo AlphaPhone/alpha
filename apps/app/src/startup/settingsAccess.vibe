@@ -212,7 +212,7 @@ const revisiting = started(effect {
   })
 }, "settings access review lifecycle")
 
-// spec/app/startup/access.md, "An access the image granted ahead passes by itself, as continued, unless Android's prompt or a request is waiting"
+// spec/app/startup/access.md, "An access Android already allows passes by itself, as continued, unless Android's prompt or a request is waiting"
 const progressing = started(effect {
   try (try AccessStart).ready()
   const access = try Access.Machine
@@ -220,7 +220,7 @@ const progressing = started(effect {
   try Stream.runForEach(access.changes, effect (state) => {
     if (!covered() && Access.canPass(state)) try ignore(access.send({ type: "pass", now: untimed }, alpha, () => !covered()))
   })
-}, "passing the accesses the image granted ahead")
+}, "passing the accesses Android already allows")
 
 export const reviewBack = effect {
   const access = try Access.Machine

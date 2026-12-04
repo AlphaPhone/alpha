@@ -25,7 +25,8 @@ A step is passed by allowing it, continuing past an access already
 allowed, or skipping it. What survives a restart is the choices last
 saved and which accesses Alpha has asked Android for; what Android reports
 is read again. Startup says which accesses this walkthrough offers and
-whether the phone's image grants them ahead.
+whether it passes by itself what Android already allows, as it does on
+every phone.
 
 ```quint
 import permission as P from "../../kit/permission"
@@ -128,7 +129,8 @@ pure def restart(s: Access): Access =
 ### Alpha starts, or starts again, with the choices last saved and every asking Android showed, and reads every access again
 
 Startup begins the walkthrough once each time Alpha starts, and says which
-accesses are offered and whether the image grants them ahead. Every
+accesses are offered and whether what Android already allows passes by
+itself. Every
 reading in flight is dropped, since no answer can cross a restart, and so
 is an asking whose save had not landed. Only once this restart is kept can
 Alpha set up or review access. The account area says again whether the
@@ -233,7 +235,7 @@ A step stalls when a reading or a request is unanswered twenty seconds
 after the step was shown or the owner acted, by the shell's clock, whether
 or not the step is
 showing; otherwise one Android never answers would hold the walkthrough,
-or a review, for ever. A step the image granted ahead that is still being
+or a review, for ever. A step that would pass by itself but is still being
 read stalls too, and then shows.
 
 ```quint
@@ -250,7 +252,7 @@ pure def canSkip(s: Access, by: A::Actor): bool =
 pure def skip(s: Access, by: A::Actor, now: int): Moved = advanced(Skipped, true, s, now)
 ```
 
-### A step still being read twenty seconds after it was shown stalls, even one the image granted ahead
+### A step still being read twenty seconds after it was shown stalls, even one that would pass by itself
 
 ```quint
 pure def alwaysAStepStillReadStalls(s: Access): bool =
@@ -288,7 +290,7 @@ pure def stepTheWalkthroughNeverGoesBack(before: Access, via: str, after: Access
         (via == "carriedOver" or (key == nextKey(before) and unpassed(before, key)))))
 ```
 
-### Only the owner, an access the image granted ahead, or an earlier version's walkthrough moves the walkthrough; Android's answers never do
+### Only the owner, an access Android already allows, or an earlier version's walkthrough moves the walkthrough; Android's answers never do
 
 A reading at start or on coming back, an answer to the owner's own tap and
 a late answer to an earlier one only say what Android allows; they never
@@ -630,8 +632,9 @@ pure def context(s: Access, covered: bool, now: int): Access =
 
 ### The walkthrough shows only for an owner who is set up, with nothing over it, until its last step
 
-An Alpha image that grants accesses ahead passes those without showing
-them, and shows the walkthrough at the first one it did not, at one that
+On a phone, an access Android already allows passes without showing, so
+our own image, which grants them all at first boot, shows none; the
+walkthrough shows at the first access Android does not allow, at one that
 has stalled, or once a review or the end is reached.
 
 ```quint
@@ -649,7 +652,7 @@ pure def panel(s: Access): Panel =
   else Hidden
 ```
 
-### An access the image granted ahead passes by itself, as continued, unless Android's prompt or a request is waiting
+### An access Android already allows passes by itself, as continued, unless Android's prompt or a request is waiting
 
 A step still being checked never passes by itself, and the walkthrough
 does not go Home when the last one passes so.
@@ -664,7 +667,7 @@ pure def pass(s: Access, now: int): Moved =
   { ...result, state: { ...result.state, ahead: s.ahead + 1 } }
 ```
 
-### A step the image granted ahead passes, unless the owner looks away first
+### A step Android already allows passes, unless the owner looks away first
 
 It passes unless sign-in or a panel covers it, the owner signs out, or a
 review opens.
@@ -678,7 +681,8 @@ pure val fair_pass = "weak"
 
 ### A walkthrough that is set up and uncovered shows a step or ends
 
-A step the image granted ahead that Android never reads stalls and shows.
+A step that would pass by itself but that Android never reads stalls and
+shows.
 
 ```quint
 pure def leadsToTheWalkthroughShowsAStepOrEnds(s: Access, later: Access): bool =
@@ -711,20 +715,20 @@ pure def alwaysNothingWaitsForAnOwnerNotSetUp(s: Access): bool =
   not(setUp(s)) implies not(s.look != NotLooking or s.finish.allSet or s.finish.silent or s.prompting or s.acted.size() > 0)
 ```
 
-### An image can pass the accesses it granted
+### A phone can pass the accesses Android already allows
 
 ```quint
 pure def sometimesAnImagePassesItsGrants(s: Access): bool = s.ahead >= 2
 ```
 
-### An image stops at an access it did not grant
+### A phone stops at an access Android does not allow
 
 ```quint
 pure def sometimesAnImageStopsAtAMissingAccess(s: Access): bool =
   s.pregrants and panel(s) == Walkthrough and flow(s, shownKey(s)) != S::Ready and flow(s, shownKey(s)) != S::Checking
 ```
 
-### An image step Android never answers is shown, with Skip
+### A phone step Android never answers is shown, with Skip
 
 ```quint
 pure def sometimesAnImageStepAndroidNeverAnswersIsShownWithSkip(s: Access): bool =
