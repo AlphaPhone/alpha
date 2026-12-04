@@ -380,7 +380,9 @@ function observed(
     ...(carriesEmail && email !== undefined ? { reviewedEmail: email } : {}),
     ...(carriesTranscript ? { useSelectedVoiceNoteTranscript: true } : {}),
   }, { optionalFields: told })
-  return sendMessaging && bounded !== undefined ? { ...encoded, messagingContext: bounded } : encoded
+  const askBeforeActing = Prefs.asksBeforeActing(prefs, "WebAction")
+  const withMessaging = sendMessaging && bounded !== undefined ? { ...encoded, messagingContext: bounded } : encoded
+  return askBeforeActing ? { ...withMessaging, askBeforeActing: true } : withMessaging
 }
 
 // spec/app/assistant/context.md, "A turn carries the location only while the owner allows it, from a screen that is not sensitive, to a peer that declares it, and only a GPS fix at most thirty minutes old or a network answer that still stands"; spec/app/assistant/context.md, "The day and the location go only to a peer that takes them, and a sensitive screen sends no optional field"; spec/app/settings/preferences.md, "Alpha shares the phone's location, the Browser page open, or Telegram or Slack screen context with a chat turn, and changes Gmail or Calendar, only when the phone read that the owner allowed it"
@@ -474,7 +476,7 @@ function attachedFrontOf(attachedPage: BrowserPageOffer | undefined, now: number
 type ScreenContext = Locator.Machine | Prefs.Machine | MessagingBridge | Location | Time | Talk | NotesSelection | NoteStore | SmsSelectionContext | Telephony | TabHost | SafariExtension | Shell | Layers | Dock.Machine | OverlayScreen
 
 interface ScreenTold {
-  readonly metadata: (TurnContext & { readonly clientDevice?: { readonly calendarAgendaSource: AgendaSource }; readonly notesFolders?: readonly NoteFolder[]; readonly phoneStatus?: PhoneStatus }) | undefined
+  readonly metadata: (TurnContext & { readonly askBeforeActing?: boolean; readonly clientDevice?: { readonly calendarAgendaSource: AgendaSource }; readonly notesFolders?: readonly NoteFolder[]; readonly phoneStatus?: PhoneStatus }) | undefined
   readonly sms: MessageSmsRequest | undefined
   readonly attachment: Attached | undefined
 }
