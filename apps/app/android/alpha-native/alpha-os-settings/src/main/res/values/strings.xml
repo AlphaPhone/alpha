@@ -1,0 +1,5 @@
+<resources>
+    <string name="app_name">Alpha Settings</string>
+    <string name="ia_settings_title">Alpha OS</string>
+    <string name="ia_settings_summary">Agent, Phone Use, Notification summaries, Play</string>
+</resources>

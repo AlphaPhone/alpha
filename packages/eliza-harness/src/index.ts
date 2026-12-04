@@ -3,6 +3,17 @@ export { owned } from "./owned.ts";
 export { isAlphaPackManifest, packCheckout, packWorkerDir, packagedWorkflowWorker } from "./pack.ts";
 export { NotBuilt, PackNotPrepared, pinnedCheckout, pinnedPack } from "./pinned.vibe";
 export {
+  DEFAULT_ANTHROPIC_MODELS,
+  DEFAULT_ANTHROPIC_VERSION,
+  type AnthropicContentBlock,
+  type AnthropicModel,
+  type AnthropicProviderOptions,
+  type AnthropicScriptedReply,
+  type RecordedAnthropicMessage,
+  type RunningAnthropicProvider,
+  startAnthropicProvider,
+} from "./providers/anthropic-provider.ts";
+export {
   DEFAULT_CARTESIA_VOICE_ID,
   type CartesiaVoice,
   type CartesiaVoiceOptions,

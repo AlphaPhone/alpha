@@ -4,10 +4,12 @@ import type { ReadableStream as NodeStream } from "node:stream/web";
 import type { Plugin, ViteDevServer } from "vite";
 import type { Answering } from "./routes.ts";
 import { seedReferenceWeek } from "./calendar.ts";
+import { soldPlans } from "./cloud.ts";
 import { developedRecording } from "./notes.ts";
 import { type Scene, scene, services } from "./scene.ts";
 
-async function relay(answer: Answering, incoming: IncomingMessage, outgoing: ServerResponse) {
+/** One request of the dev server answered by `answer`, streamed back as it comes. */
+export async function relay(answer: Answering, incoming: IncomingMessage, outgoing: ServerResponse) {
   const abort = new AbortController();
   incoming.on("close", () => { if (!incoming.complete) abort.abort(); });
   outgoing.on("close", () => { if (!outgoing.writableEnded) abort.abort(); });
@@ -29,18 +31,24 @@ async function relay(answer: Answering, incoming: IncomingMessage, outgoing: Ser
 /**
  * What the dev server shows beyond the journeys' empty world, as develop's browser fixture does: the agent's calendar
  * holds develop's reference week, "Design review" at 3:00 PM today among it, "Design sync" keeps its recording, as
- * the fake phone's dev page holds it (`developedRecording`), so it plays as v119's did, and its clock reads wall time instead of epoch 0.
+ * the fake phone's dev page holds it (`developedRecording`), so it plays as v119's did, its cloud sells eliza's plans, and its clock reads wall time instead of epoch 0.
+ * Where a journey still holds a fake's default to another answer, it answers as eliza's agent and cloud do.
  */
-function developed(world: Scene): Scene {
+export function developed(world: Scene): Scene {
   Object.defineProperty(world, "now", {
     get: () => Date.now(),
     set: () => {},
     enumerable: true,
     configurable: true,
   });
+  world.plans = soldPlans;
+  world.calendar.managedGoogle = true;
+  world.maps.credited = true;
+  world.ask.forksBefore = true;
   seedReferenceWeek(world.calendar, Date.now());
   const sync = world.notes.notes.find((note) => note.id === developedRecording.noteId);
-  if (sync?.format?.kind === "voice") sync.format = { ...sync.format, data: { ...sync.format.data, audioId: developedRecording.audioId } };
+  const { audioId, durationMs } = developedRecording;
+  if (sync?.format?.kind === "voice") sync.format = { ...sync.format, data: { ...sync.format.data, recordingId: audioId, audio: { audioId, durationMs } } };
   return world;
 }
 

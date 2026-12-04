@@ -157,8 +157,10 @@ export function pixelBundleInputs(input: { run: string; attempt: string; signAtt
   if (manifest.schema !== 1 || manifest.device !== "stallion" || manifest.product !== "alpha_stallion_phone" ||
       !fingerprint.endsWith("/" + buildNumber + ":user/release-keys") || manifest.buildFingerprint !== fingerprint ||
       manifest.sizeBytes !== ota.bytes || ota.bytes >= githubLimit) throw new Error("Signed OTA differs from the published manifest");
-  const url = string(manifest.url, /^https:\/\/github\.com\/AlphaPhone\/alpha\/releases\/download\/os-pilot\/[A-Za-z0-9][A-Za-z0-9._-]{0,127}\.zip$/, "canonical OTA URL");
-  return { id, attempt, buildAttempt, signAttempt: expectedSignAttempt, source, version, buildNumber, fingerprint, apk, image, avb, ota: { ...ota, url } };
+  const url = string(manifest.url, /^https:\/\/github\.com\/AlphaPhone\/alpha\/releases\/download\/(os-[A-Za-z0-9][A-Za-z0-9._-]{0,124})\/[A-Za-z0-9][A-Za-z0-9._-]{0,127}\.zip$/, "canonical OTA URL");
+  const otaTag = /^https:\/\/github\.com\/AlphaPhone\/alpha\/releases\/download\/(os-[A-Za-z0-9][A-Za-z0-9._-]{0,124})\//.exec(url)?.[1];
+  if (!otaTag) throw new Error("Invalid canonical OTA URL");
+  return { id, attempt, buildAttempt, signAttempt: expectedSignAttempt, source, version, buildNumber, fingerprint, apk, image, avb, ota: { ...ota, tag: otaTag, url } };
 }
 
 async function transfer(from: AsyncIterable<Uint8Array>, size: number, dest?: string): Promise<string> {
@@ -295,7 +297,7 @@ async function finalize(dir: string, receipts: string, root: string, manifest: J
     }
   }
   if (checkOnly) return { version, source, osCI, tag: release.tag, signedOta: ota.sha256 };
-  await anonymous("os-pilot", { name: path.posix.basename(ota.url), bytes: ota.bytes, sha256: ota.sha256 });
+  await anonymous(ota.tag, { name: path.posix.basename(ota.url), bytes: ota.bytes, sha256: ota.sha256 });
   const space = await statfs(dir, { bigint: true });
   const needed = BigInt(apk.bytes + image.bytes + avb.bytes + Math.min(image.bytes, partBytes));
   if (space.bavail * space.bsize < needed) throw new Error("Insufficient space for the signed downloads");

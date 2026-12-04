@@ -243,6 +243,10 @@ export async function openPage(adb: Adb): Promise<Page> {
     waiting.clear();
   });
   const call = (method: string, params: Readonly<Record<string, unknown>>) => new Promise<Readonly<Record<string, unknown>>>((resolve, reject) => {
+    if (socket.readyState !== WebSocket.OPEN) {
+      reject(new Error("The WebView debugging socket closed."));
+      return;
+    }
     sent += 1;
     waiting.set(sent, { resolve, reject });
     socket.send(JSON.stringify({ id: sent, method, params }));

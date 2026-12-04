@@ -1,0 +1,88 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <!-- Guarded at runtime before initializing SpeechRecognizer; graceful fallback if ungranted -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+
+    <!-- Android 11+ package visibility for resident Alpha agent broker and system speech recognition -->
+    <queries>
+        <intent>
+            <action android:name="ai.alphacompute.ipc.ACTION_AGENT_BROKER" />
+        </intent>
+        <intent>
+            <action android:name="android.speech.RecognitionService" />
+        </intent>
+    </queries>
+
+    <application
+        android:allowBackup="false"
+        android:icon="@mipmap/ic_launcher"
+        android:label="@string/app_name"
+        android:roundIcon="@mipmap/ic_launcher_round"
+        android:supportsRtl="true"
+        android:theme="@style/Theme.AlphaOverlay.TranslucentSheet">
+
+        <!-- Pure native Android 16 Ask Alpha System Bottom Sheet -->
+        <activity
+            android:name=".AlphaAssistSheetActivity"
+            android:excludeFromRecents="true"
+            android:exported="true"
+            android:label="@string/ask_alpha_label"
+            android:launchMode="singleTop"
+            android:theme="@style/Theme.AlphaOverlay.TranslucentSheet"
+            android:windowSoftInputMode="adjustResize">
+
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+
+            <intent-filter>
+                <action android:name="android.intent.action.ASSIST" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+
+            <intent-filter>
+                <action android:name="ai.alphacompute.alphaphone.TEXT_ASK" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+        </activity>
+
+        <!-- Pure native Android 16 Phone Use Live HUD, Human Takeover & Notification Digest Overlay -->
+        <activity
+            android:name=".AlphaPhoneUseHudActivity"
+            android:excludeFromRecents="true"
+            android:exported="true"
+            android:label="@string/phone_use_hud_label"
+            android:launchMode="singleTop"
+            android:theme="@style/Theme.AlphaOverlay.TranslucentOverlay"
+            android:windowSoftInputMode="adjustResize">
+
+            <intent-filter>
+                <action android:name="ai.alphacompute.os.overlay.PHONE_USE_HUD" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+        </activity>
+
+        <!-- Real Android Quick Settings Tile launching Ask Alpha directly from the QS shade -->
+        <service
+            android:name=".AlphaQuickSettingsTileService"
+            android:exported="true"
+            android:icon="@drawable/ic_qs_ask_alpha"
+            android:label="@string/ask_alpha_label"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+
+            <meta-data
+                android:name="android.service.quicksettings.ACTIVE_TILE"
+                android:value="false" />
+            <meta-data
+                android:name="android.service.quicksettings.TOGGLEABLE_TILE"
+                android:value="false" />
+        </service>
+
+    </application>
+</manifest>
