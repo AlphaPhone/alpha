@@ -325,6 +325,19 @@ public final class Driver {
   var ret = retireBarrier.begin(bt, true);
   retireBarrier.retire(bt);
   System.out.println("retire " + ret.preparation().ready.get(200, TimeUnit.MILLISECONDS));
+  retireBarrier.register(bt);
+  var previousDocument = retireBarrier.begin(null, true).preparation();
+  retireBarrier.documentChanged(bt);
+  var currentDocument = retireBarrier.begin(null, true).preparation();
+  System.out.println("navigation " + previousDocument.ready.get(200, TimeUnit.MILLISECONDS) + " "
+   + retireBarrier.acknowledge(bt, previousDocument.id, bt.bridgeId(), true, true) + " "
+   + retireBarrier.acknowledge(bt, currentDocument.id, bt.bridgeId(), true, true) + " "
+   + currentDocument.ready.get(200, TimeUnit.MILLISECONDS));
+  retireBarrier.documentChanged(bt);
+  boolean sealAfterNavigation = false;
+  try { retireBarrier.seal(currentDocument); sealAfterNavigation = true; }
+  catch (IOException expected) {}
+  System.out.println("sealAfterNavigation " + sealAfterNavigation);
  }
 }
 `;
@@ -554,6 +567,8 @@ describe("Native launcher OTA policy, staging, quarantine, barrier and durable p
       "multi 2 false true false true true true 2 bridge-1",
       "refuse false",
       "retire false",
+      "navigation false false true true",
+      "sealAfterNavigation false",
     ]);
   });
 
