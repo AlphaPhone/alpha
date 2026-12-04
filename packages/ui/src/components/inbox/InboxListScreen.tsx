@@ -180,7 +180,7 @@ export function InboxListScreen({
             <button key={id} type="button" aria-label={email} aria-pressed={email === account} disabled={!onChooseAccount} onClick={() => onChooseAccount?.(id)} className={actionChip}>{email}</button>
           )) : null}
           {accounts.length > 1 && onAddAccount ? (
-            <button key="add-account" type="button" aria-label="Add another Google account" onClick={onAddAccount} className={actionChip}>Add account</button>
+            <button key="add-account" type="button" onClick={onAddAccount} className={actionChip}>Add another Google account</button>
           ) : null}
         </div>
       ) : null}

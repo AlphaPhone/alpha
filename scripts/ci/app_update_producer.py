@@ -32,6 +32,8 @@ HOSTED_DISPATCH = "github-dispatch"
 MAX_ARCHIVE_BYTES = 1_500_000_000
 LEGACY_APK_MEMBER_BYTES = 400_000_000
 PRIVATE_APK_BUCKET = "alpha-aosp-lab-20261024-private-apks"
+RELEASE_DELIVERY_ARTIFACT = r"release-delivery-([1-9]\d*)-([1-9]\d*)"
+RELEASE_LEDGER_ARTIFACT = "release-ledger"
 PIXEL_BOARD = "apps/app/aosp/pixel10a.json"
 PIXEL_INPUTS = ("eliza.lock.json", "apps/app/aosp/pixel10a-release.json", "apps/app/aosp/pixel10a-ota-channel.json",
                 "apps/app/aosp/pixel10a-enrollment.json", "apps/app/aosp/pilot-system-update-enrollment.json",
@@ -860,8 +862,8 @@ def publication_inputs(run_id, attempt, directory):
     statuses = gh_json(f"repos/{REPOSITORY}/deployments/{deployment}/statuses?per_page=100")
     released = [s["state"] for s in reversed(statuses) if s["log_url"] == job_url]
     require("in_progress" in released, "The release environment never ran this publication attempt")
-    delivery_id, delivery_attempt, artifact_id, digest = published_artifact_record(job, "download", r"release-delivery-([1-9]\d*)-([1-9]\d*)")
-    ledger_id, = published_artifact_record(job, "upload", "release-ledger")
+    delivery_id, delivery_attempt, artifact_id, digest = published_artifact_record(job, "download", RELEASE_DELIVERY_ARTIFACT)
+    ledger_id, = published_artifact_record(job, "upload", RELEASE_LEDGER_ARTIFACT)
     delivery = launcher_run(delivery_id, delivery_attempt, "workflow_dispatch", "failure" if delivery_id == run_id else "success")
     release_job(delivery, "deliver", "success")
     release_ancestor(delivery["head_sha"], original["head_sha"])

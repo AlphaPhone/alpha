@@ -745,10 +745,10 @@ export function MessageItem({
     ) : onOpenSender ? (
       <button
         type="button"
-        aria-label={`Open ${sender} profile`}
         onClick={onOpenSender}
         className={cn(focusRing, "mt-0.5 shrink-0 rounded-md")}
       >
+        <span className="sr-only">{`Open ${sender} profile`}</span>
         <Avatar size="sm" shape="rounded" name={sender} src={avatarSrc} aria-hidden />
       </button>
     ) : (
@@ -842,10 +842,10 @@ export function MessageItem({
             onOpenSender ? (
               <button
                 type="button"
-                aria-label={`Open ${sender} profile`}
                 onClick={onOpenSender}
                 className={cn(focusRing, "shrink-0 rounded-full")}
               >
+                <span className="sr-only">{`Open ${sender} profile`}</span>
                 <Avatar size="sm" name={sender} src={avatarSrc} aria-hidden />
               </button>
             ) : (

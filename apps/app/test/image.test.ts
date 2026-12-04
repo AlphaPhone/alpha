@@ -523,28 +523,28 @@ logs = {prefix + "6/logs": downloaded, prefix + "11/logs": ledger}
 def github(args, **options):
     return subprocess.CompletedProcess(args, 0, stdout=logs[args[-1]].encode("utf-8-sig"))
 with patch("subprocess.run", side_effect=github):
-    assert producer.published_artifact_record(job, "download") == ("42", "2", "70", digest)
-    assert producer.published_artifact_record(job, "upload") == ("71",)
+    assert producer.published_artifact_record(job, "download", producer.RELEASE_DELIVERY_ARTIFACT) == ("42", "2", "70", digest)
+    assert producer.published_artifact_record(job, "upload", producer.RELEASE_LEDGER_ARTIFACT) == ("71",)
     for bad_upload in (delivery, ledger + "\r\n" + ledger):
         logs[prefix + "11/logs"] = bad_upload
-        try: producer.published_artifact_record(job, "upload")
+        try: producer.published_artifact_record(job, "upload", producer.RELEASE_LEDGER_ARTIFACT)
         except ValueError: pass
         else: raise AssertionError("Invalid original publication ledger admitted")
     for bad_download in (delivery, downloaded[:-1] + "b", downloaded + "\r\n" + measured):
         logs[prefix + "6/logs"] = bad_download
-        try: producer.published_artifact_record(job, "download")
+        try: producer.published_artifact_record(job, "download", producer.RELEASE_DELIVERY_ARTIFACT)
         except ValueError: pass
         else: raise AssertionError("Unverified original publication delivery admitted")
     siblings = {**job, "steps": [*job["steps"], step(15, "download", "success")]}
     for first, second in ((delivery, measured), (delivery, downloaded), (downloaded, downloaded)):
         logs[prefix + "6/logs"] = first
         logs[prefix + "15/logs"] = second
-        try: producer.published_artifact_record(siblings, "download")
+        try: producer.published_artifact_record(siblings, "download", producer.RELEASE_DELIVERY_ARTIFACT)
         except ValueError: pass
         else: raise AssertionError("Split or competing download evidence admitted")
     logs[prefix + "6/logs"] = downloaded
     logs[prefix + "15/logs"] = stamp + "- unrelated (ID: 72, Size: 1)" + "\r\n" + measured[:-1] + "b"
-    assert producer.published_artifact_record(siblings, "download") == ("42", "2", "70", digest)
+    assert producer.published_artifact_record(siblings, "download", producer.RELEASE_DELIVERY_ARTIFACT) == ("42", "2", "70", digest)
 `], { cwd: place("../..") });
     const delayed = delivered(141);
     const previous = channel.assets["alpha-update-stable.json"];
