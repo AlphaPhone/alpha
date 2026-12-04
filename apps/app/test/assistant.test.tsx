@@ -635,6 +635,7 @@ describe.each([["a browser", false], ["a phone", true]])("in %s", (_where, phone
       expect(locationIn(world.ask.metadata?.at(-1))).toBe(undefined);
 
       // spec/app/assistant/context.md, "A turn carries the location only while the owner allows it, from a screen that is not sensitive, to a peer that declares it, and only a GPS fix at most thirty minutes old or a network answer that still stands": a fix older than thirty minutes is never sent.
+      world.platform.network.failing = true;
       await alpha.runtime.runPromise(Effect.flatMap(Prefs.Machine, (prefs) => prefs.send({ type: "setShare", share: "AgentLocation", on: true, at: untimed }, From.owner)));
       await until(alpha, alpha.runtime, Prefs.Machine, (s) => Prefs.allows(s, "AgentLocation"));
       await until(alpha, runtime, Locator, (s) => s.enabled);
@@ -657,32 +658,32 @@ describe.each([["a browser", false], ["a phone", true]])("in %s", (_where, phone
     await press("Send");
     await until(alpha, runtime, Conversation, (s) => s.turn.send.id === (phone ? 9 : 6) && s.turn.reply === "Complete");
     expect(lines().slice(-2)).toEqual([written, "You said: Open Maps"]);
-    // spec/app/assistant/reply.md, "Prose is shown as the model wrote it, line for line; only a bare https address is a link, and HTML reads as text"
+    // spec/app/assistant/reply.md, "Prose is drawn with its Markdown: bold, italics, code, headings, lists and quotes; a link is a link only to an https address, and HTML reads as text"
     const marked = "**Limes** tonight?\n> Ask [Ana](https://ana.example/) <b>now</b>\n- [one](javascript:alert(1))";
     write(marked);
     await press("Send");
     await until(alpha, runtime, Reply, (s) => s.status === "Settled" && s.final === `You said: ${marked}`.length);
-    await vi.waitFor(() => expect([...document.querySelectorAll("[role=log] article")].at(-1)?.querySelector("a")).toBeTruthy());
+    await vi.waitFor(() => expect([...document.querySelectorAll("[role=log] article")].at(-1)?.querySelector("strong")).toBeTruthy());
     const reply = [...document.querySelectorAll("[role=log] article")].at(-1);
-    expect([reply?.querySelector("strong, em, blockquote, ul, ol, li, hr, b"), [...(reply?.querySelectorAll("a") ?? [])].map((one) => [one.getAttribute("href"), one.textContent]), lines().at(-1)])
-      .toEqual([null, [["https://ana.example/", "https://ana.example/"]], `You said: ${marked}`]);
-    // spec/app/assistant/reply.md, "Prose is shown as the model wrote it, line for line; only a bare https address is a link, and HTML reads as text": Enter on the link is the link's own, and the message's press still opens its actions.
+    expect([reply?.querySelector("strong")?.textContent, reply?.querySelector("blockquote a")?.getAttribute("href"), reply?.querySelectorAll("a").length, reply?.querySelector("b"), reply?.querySelector("li")?.textContent, lines().at(-1)])
+      .toEqual(["Limes", "https://ana.example/", 1, null, "one", "You said: Limes tonight?Ask Ana <b>now</b>one"]);
+    // spec/app/assistant/reply.md, "Prose is drawn with its Markdown: bold, italics, code, headings, lists and quotes; a link is a link only to an https address, and HTML reads as text": Enter on the link is the link's own, and the message's press still opens its actions.
     const link = reply?.querySelector("a");
     act(() => { link?.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })); });
     expect([link?.closest("button"), document.querySelector("[role=menu]")]).toEqual([null, null]);
     const messagePress = reply?.querySelector<HTMLButtonElement>("button[aria-haspopup=menu]");
-    expect([messagePress?.getAttribute("aria-label"), messagePress?.textContent, messagePress?.hasAttribute("aria-labelledby"), messagePress?.nextElementSibling?.textContent]).toEqual(["Message actions", "", false, `You said: ${marked}`]);
+    expect([messagePress?.getAttribute("aria-label"), messagePress?.textContent, messagePress?.hasAttribute("aria-labelledby"), messagePress?.nextElementSibling?.textContent]).toEqual(["Message actions", "", false, "You said: Limes tonight?Ask Ana <b>now</b>one"]);
     act(() => { messagePress?.click(); });
     expect(document.querySelector("[role=menu]")?.getAttribute("aria-label")).toBe("Message actions");
     act(() => { reply?.querySelector<HTMLButtonElement>("button[aria-haspopup=menu]")?.click(); });
     // spec/app/assistant/reply.md, "Copy, quote, read aloud, use in email and Talk take the reply's plain words, without its marks"
     if (phone) {
-      await vi.waitFor(() => onMessage(`You said: ${marked}`, "Copy"));
+      await vi.waitFor(() => onMessage("You said: Limes tonight?Ask Ana <b>now</b>one", "Copy"));
       await vi.waitFor(() => expect(world.settings.copied.at(-1)).toBe("You said: Limes tonight?\n\nAsk Ana (https://ana.example/) <b>now</b>\n\n• one"));
     }
 
     // spec/app/assistant/reply.md, "The agent's turn tag is never drawn, copied, quoted, emailed or spoken, and a reply still being written holds back what may become one": the owner's own words keep it, and a link's words stay.
-    const tagged = [[["Sure.\n[answer] Paris"], "Sure.\nParis", "Sure.\nParis"], [["Paris. [answer]"], "Paris.", "Paris."], [["<promise> One sec."], "One sec.", "One sec."], [["[ans", "wer] Paris"], "Paris", "Paris"], [["[answer", "](https://example.com)"], "[answer](https://example.com)", "answer (https://example.com/)"]] as const;
+    const tagged = [[["Sure.\n[answer] Paris"], "Sure.Paris", "Sure.\nParis"], [["Paris. [answer]"], "Paris.", "Paris."], [["<promise> One sec."], "One sec.", "One sec."], [["[ans", "wer] Paris"], "Paris", "Paris"], [["[answer", "](https://example.com)"], "answer", "answer (https://example.com/)"]] as const;
     for (const [said, drawn, plain] of tagged) {
       const { turn } = await runtime.runPromise(Effect.flatMap(Conversation, (machine) => machine.get()));
       world.ask.nextReplyChunks = said;
@@ -1273,7 +1274,7 @@ describe.each([["a browser", false], ["a phone", true]])("in %s", (_where, phone
     await press("Send");
     await until(alpha, runtime, Conversation, (s) => s.turn.reply === "Streaming");
     expect(button("Send")).toBe(undefined);
-    // spec/app/assistant/reply.md, "Prose is shown as the model wrote it, line for line; only a bare https address is a link, and HTML reads as text": the reply still being written prints its marks as written, and its address opens through the phone's link path.
+    // spec/app/assistant/reply.md, "Prose is drawn with its Markdown: bold, italics, code, headings, lists and quotes; a link is a link only to an https address, and HTML reads as text": the reply still being written holds back its open mark, and its link opens through the phone's link path.
     // spec/app/assistant/reply.md, "The agent's turn tag is never drawn, copied, quoted, emailed or spoken, and a reply still being written holds back what may become one": the "[ans" it ends in is held back too.
     const writing = await vi.waitFor(() => {
       const found = document.querySelector("[data-alpha-message-id='reply'] a");
@@ -1282,7 +1283,7 @@ describe.each([["a browser", false], ["a phone", true]])("in %s", (_where, phone
     });
     const tap = new MouseEvent("click", { bubbles: true, cancelable: true });
     act(() => { writing.dispatchEvent(tap); });
-    expect([writing.getAttribute("href"), writing.closest("[data-alpha-message-id]")?.textContent, tap.defaultPrevented]).toEqual(["https://en.wikipedia.org/wiki/Octopus", "Read [Octopus](https://en.wikipedia.org/wiki/Octopus) and **Lim", phone]);
+    expect([writing.getAttribute("href"), writing.closest("[data-alpha-message-id]")?.textContent, tap.defaultPrevented]).toEqual(["https://en.wikipedia.org/wiki/Octopus", "Read Octopus and Lim", phone]);
     await press("Stop reply");
     // spec/app/assistant/index.md, "The agent's answer to the abort starts the one read of the conversation"; spec/app/assistant/index.md, "The read says the reply finished anyway, was stopped for sure, was never recorded, or to look later"
     await until(alpha, runtime, Conversation, (s) => s.turn.reply === "Stopped" && s.check !== "Aborting" && s.recheck.status !== "Loading");
@@ -1532,6 +1533,7 @@ it("Maps knows where I am on the first request after the warm-up (spec/app/assis
 it("A Maps request keeps going when the phone's position has not arrived yet (spec/app/assistant/context.md, \"Story: Let my agent know where I am when I allow it\")", async () => {
   const world = { ...scene(), phone: true };
   world.maps.here = undefined;
+  world.platform.network.failing = true;
   world.maps.network = { latitude: 43.7311, longitude: 7.4222, accuracy: 900 };
   const network = Promise.withResolvers<void>();
   world.maps.networkAnswer = network.promise;
@@ -1551,6 +1553,23 @@ it("A Maps request keeps going when the phone's position has not arrived yet (sp
   await until(alpha, runtime, Conversation, (s) => s.turn.send.id === 2 && s.turn.reply === "Complete");
   expect(world.ask.metadata.at(-1)).toMatchObject({
     observation: { location: { latitude: 43.7311, longitude: 7.4222, accuracyMeters: 900 } },
+  });
+});
+
+it("Carries AlphaNetworkLocation indoors on a near-me turn when GPS is absent (spec/app/assistant/context.md, \"The network is looked up only when GPS has nothing current, and its answer is reused before it is asked again\")", async () => {
+  const world = { ...scene(), phone: true };
+  world.maps.here = undefined;
+  world.platform.network.lat = 37.329;
+  world.platform.network.lng = -121.889;
+  world.platform.network.accuracy = 45;
+  world.ask.metadata = [];
+  const { alpha, runtime } = await openAssistant(world);
+  write("Find coffee shops near me");
+  await press("Send");
+  await until(alpha, runtime, Conversation, (s) => s.turn.send.id === 1 && s.turn.reply === "Complete");
+  expect(world.platform.network.asked).toEqual([undefined]);
+  expect(world.ask.metadata.at(-1)).toMatchObject({
+    observation: { location: { latitude: 37.329, longitude: -121.889, accuracyMeters: 45 } },
   });
 });
 

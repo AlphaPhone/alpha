@@ -21,6 +21,7 @@ const refused = { kind: "refused", code: NOT_DISPATCHED } as const
 export interface ComposeLine {
   readonly subscription: TelephonySubscription
   readonly fromMessages: boolean
+  readonly multiple: boolean
 }
 
 export effect function composeLine(fromMessages: boolean, selection: SmsSelection | undefined): (ComposeLine | undefined)!!Telephony {
@@ -31,7 +32,7 @@ export effect function composeLine(fromMessages: boolean, selection: SmsSelectio
   if (selection !== undefined && !activeSmsSelection(selection, sims)) return undefined
   const id = selection?.subscription.id ?? textingDefault(sims)
   const subscription = sims.find((sim) => sim.id === id)
-  return subscription === undefined ? undefined : { subscription, fromMessages }
+  return subscription === undefined ? undefined : { subscription, fromMessages, multiple: sims.length > 1 }
 }
 
 function binding(op: Sms, call: ExecutorCall) {

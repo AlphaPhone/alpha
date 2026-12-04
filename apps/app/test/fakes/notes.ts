@@ -37,6 +37,8 @@ export interface NotesScene {
   playing?: { readonly audioId: string; readonly noteId: string; readonly offsetMs: number };
   /** Whether a read of the store fails, as an agent without its notes answers. */
   failing: boolean;
+  /** Number of initial /api/auth/me probes to fail with 503 before answering. */
+  authMeFailures?: number;
   /** Whether a write to the store fails while reads still answer, as an agent that cannot change its notes answers. */
   refusing: boolean;
   deleteAtRevision?: boolean;
@@ -319,6 +321,10 @@ export function notesRoutes(scene: NotesScene, now: () => number): Route[] {
   return [
     (request, url) => {
       if (request.method === "GET" && url.pathname === "/api/auth/me") {
+        if ((scene.authMeFailures ?? 0) > 0) {
+          scene.authMeFailures = (scene.authMeFailures ?? 0) - 1;
+          return refused(503);
+        }
         return Response.json({ identity: { kind: "owner", id: scene.owner }, access: { role: "OWNER", mode: "local" } });
       }
       if (request.method === "GET" && url.pathname === "/api/client-devices/capabilities") {

@@ -106,7 +106,7 @@ it('Approve the resident agent\'s exact text once and read its recorded outcome 
   const review = button("Send this text")?.closest("[data-alpha-sms-review]");
   expect(review?.textContent).toContain(operation.body);
   expect(review?.textContent).toContain("(415) 555-0100");
-  expect(review?.textContent).toContain("SIM 1");
+  expect(review?.textContent).not.toContain("SIM 1");
   const proposals = await readProposals();
   const pending = proposals.find((one) => typeof one === "object" && one !== null && "id" in one && one.id === review?.getAttribute("data-alpha-review"));
   expect(pending).toMatchObject({ state: "pending", payload: { operation } });

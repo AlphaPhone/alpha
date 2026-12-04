@@ -8,7 +8,7 @@ const key = "a".repeat(64);
 const attemptId = "device-attempt-1";
 
 type Sms = Extract<DeviceOperation, { type: "sms_send" }>;
-type ReviewOperation = Extract<DeviceOperation, { type: "sms_send" | "sms_compose" | "sms_reply_selected" | "sms_latest_sender" | "messages_read_selected" | "messages_read_recent" | "calls_read_recent" | "voicemail_read_selected" | "voicemail_delete_selected" | "files_filter" | "files_open" | "files_move" | "files_share" | "files_trash" | "files_folder_create" | "browser_navigate" | "browser_search" | "browser_tab_new" | "browser_tab_switch" | "browser_tab_close" | "browser_tabs_show" | "browser_find" | "browser_history" | "photos_share" | "photos_album_create" | "camera_capture_photo" | "calendar_availability" | "calendar_read_day" | "calendar_edit_local" | "create_note" | "post_notification" | "speak_text" | "screen_press" | "screen_fill" | "system_volume" | "system_appearance" | "system_text_size" }>;
+type ReviewOperation = Extract<DeviceOperation, { type: "contact_create" | "sms_send" | "sms_compose" | "sms_reply_selected" | "sms_latest_sender" | "messages_read_selected" | "messages_read_recent" | "calls_read_recent" | "voicemail_read_selected" | "voicemail_delete_selected" | "files_filter" | "files_open" | "files_move" | "files_share" | "files_trash" | "files_folder_create" | "browser_navigate" | "browser_search" | "browser_tab_new" | "browser_tab_switch" | "browser_tab_close" | "browser_tabs_show" | "browser_find" | "browser_history" | "photos_share" | "photos_album_create" | "camera_capture_photo" | "calendar_availability" | "calendar_read_day" | "calendar_edit_local" | "create_note" | "post_notification" | "speak_text" | "screen_press" | "screen_fill" | "system_volume" | "system_appearance" | "system_text_size" }>;
 interface ReadOrigin { readonly version: 1; readonly requestId: string; readonly conversationId: string; readonly inReplyTo: string }
 
 type Confirmation = Pick<Sms, "recipients" | "body" | "subscriptionId"> & { operationId: string; confirm(): void };
@@ -74,6 +74,7 @@ export function textReviewRoute(review: TextReviewScene, subjectUserId: string):
   const operation = proposal.payload.operation;
   const files = ["files.browser.v1", "files.shown-target.v1"];
   const baseCapabilities = {
+    contact_create: ["contacts.draft.v1"],
     sms_send: ["sms.send.v1"],
     sms_compose: ["sms.compose.v1", "sms.compose.v2"],
     sms_reply_selected: ["sms.compose.v1"],

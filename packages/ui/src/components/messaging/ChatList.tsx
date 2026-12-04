@@ -5,7 +5,7 @@ import { ConversationRow, type ConversationRowProps } from "./ConversationRow.ts
 /** One conversation of a chat list, already projected from its app's wire shape. */
 export type ChatListEntry = Pick<
   ConversationRowProps,
-  "title" | "kind" | "avatarSrc" | "online" | "time" | "preview" | "previewSender" | "muted" | "pinned" | "unreadCount" | "mentionCount"
+  "title" | "kind" | "avatarSrc" | "avatar" | "density" | "online" | "time" | "preview" | "previewSender" | "muted" | "pinned" | "unreadCount" | "mentionCount"
 > & {
   /** Key naming the conversation; `onSelect` is called with it. */
   id: string;
@@ -18,6 +18,8 @@ export type ChatListProps = Omit<ComponentProps<"ul">, "children" | "onSelect"> 
   entries: ReadonlyArray<ChatListEntry>;
   /** Opens the conversation `id`. Pass a stable function so unchanged rows are not drawn again. */
   onSelect: (id: string) => void;
+  /** Draws subtle hairlines between consecutive conversation rows. */
+  dividers?: boolean;
 };
 
 const entryContainment = "[contain-intrinsic-size:auto_4.5rem] [content-visibility:auto] focus-within:[content-visibility:visible]";
@@ -27,9 +29,9 @@ const ChatListItem = memo(function ChatListItem({ id, selectable, onSelect, ...e
 });
 
 /** A list of `ConversationRow`s whose rows are drawn again only when what they show changes, and skip layout and paint off screen. */
-export const ChatList = memo(function ChatList({ entries, onSelect, className, ...props }: ChatListProps) {
+export const ChatList = memo(function ChatList({ entries, onSelect, dividers = false, className, ...props }: ChatListProps) {
   return (
-    <ul className={cn("flex flex-col gap-1", className)} {...props}>
+    <ul className={cn("flex flex-col", dividers ? "divide-y divide-border/50" : "gap-1", className)} {...props}>
       {entries.map((entry) => (
         <li key={entry.id} className={entryContainment}>
           <ChatListItem {...entry} onSelect={onSelect} />

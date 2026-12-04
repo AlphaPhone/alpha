@@ -81,7 +81,11 @@ nothing. The prompt also grounds Alpha in its actual on-screen setup paths
 and capability boundaries: exact labels for connecting Gmail (`Inbox >
 Connect Gmail` or `Settings > Account > Google > Connect Google`, not a phone
 settings change or nonexistent providers), Calendar, Slack, Telegram,
-Voice/Listening, and Permissions; using the open Settings or Account section
+Voice/Listening, and Permissions; Home editing, which the agent cannot do
+itself and answers without opening any view; saving a password; clearing
+Browser history; and Contacts access, which Contacts asks for and App
+Permissions does not hold (without these paths the model gave a generic
+Android launcher's, Chrome's or a made-up one); using the open Settings or Account section
 identifier instead of repeating already-open steps or guessing unseen screen
 contents; explaining plainly when Contacts, Phone, or Messages are
 unavailable because they belong only to the Alpha phone system image (not
@@ -89,9 +93,10 @@ the installed Alpha app on stock Android) while using them normally when
 offered; changing the volume, the appearance and the text size itself when
 asked, and explaining plainly that Alpha cannot change other Android system
 settings (such as brightness, Wi-Fi, Bluetooth, battery saver, or Do Not
-Disturb) directly, opening the matching Settings section instead; and
-telling the owner to tap Open or Approve on an existing approval card rather
-than re-proposing when they confirm in chat. The model still decides what a
+Disturb) directly, opening the matching Settings section instead; and calling
+`DECIDE_PENDING_REVIEW` with the exact `reviewId` from `PENDING_REVIEWS`
+when the owner confirms, declines, or picks an option on a waiting review
+card rather than re-proposing, while keeping Wallet transfers tap-only. The model still decides what a
 request means; nothing matches the owner's words, and nothing is taken out
 of a reply. The words are in `apps/agent/host/character.json`.
 
@@ -237,7 +242,7 @@ The old agent had no allowlist: every action its plugins registered could
 run. The pack's plugins register those same actions under the pinned
 eliza's names, and Alpha's `alpha-apps` product plugin registers
 `CLOCK_ALARM`, `CLOCK_TIMER`, `CLOCK_STOPWATCH`, `CLOCK_WORLD`,
-`REMINDERS_MANAGE`, `DEVICE_CONTROL`, `MEMORY_GRAPH` and `SAFARI_COPILOT`.
+`REMINDERS_MANAGE`, `DEVICE_CONTROL`, `DECIDE_PENDING_REVIEW`, `MEMORY_GRAPH` and `SAFARI_COPILOT`.
 `CLOCK_ALARM` tells the model that an alarm rings at a clock time, that
 being woken up is an alarm, and that a reminder never stands in for one,
 as the old phone's agent was told; which tool a request needs stays the
@@ -306,7 +311,7 @@ Safari.
 ```quint
 pure val productPluginName: str = "alpha-apps"
 pure val coreActions: List[str] = List("REPLY", "IGNORE", "NONE")
-pure val alphaAppActions: List[str] = List("CLOCK_ALARM", "CLOCK_TIMER", "CLOCK_STOPWATCH", "CLOCK_WORLD", "REMINDERS_MANAGE", "DEVICE_CONTROL", "MEMORY_GRAPH", "SAFARI_COPILOT")
+pure val alphaAppActions: List[str] = List("CLOCK_ALARM", "CLOCK_TIMER", "CLOCK_STOPWATCH", "CLOCK_WORLD", "REMINDERS_MANAGE", "DEVICE_CONTROL", "DECIDE_PENDING_REVIEW", "MEMORY_GRAPH", "SAFARI_COPILOT")
 pure def concatNames(a: List[str], b: List[str]): List[str] = a.concat(b)
 pure val allowedActions: List[str] = concatNames(coreActions, List(
   "OWNER_REMINDERS", "OWNER_GOALS", "TODO", "OWNER_ROUTINES", "BRIEF",
@@ -318,7 +323,7 @@ pure val allowedActions: List[str] = concatNames(coreActions, List(
   "BROWSER", "BROWSER_BACK", "BROWSER_FORWARD", "BROWSER_RELOAD", "BROWSER_OPEN",
   "NOTES_LIST", "NOTES_GET", "NOTES_CREATE", "NOTES_UPDATE", "NOTES_DELETE", "NOTES_RESTORE", "NOTES_MOVE",
   "PROPOSE_DEVICE_ACTION", "VIEWS",
-  "CLOCK_ALARM", "CLOCK_TIMER", "CLOCK_STOPWATCH", "CLOCK_WORLD", "REMINDERS_MANAGE", "DEVICE_CONTROL",
+  "CLOCK_ALARM", "CLOCK_TIMER", "CLOCK_STOPWATCH", "CLOCK_WORLD", "REMINDERS_MANAGE", "DEVICE_CONTROL", "DECIDE_PENDING_REVIEW",
   "WALLET",
   "SLACK_LIST_CONVERSATIONS", "SLACK_READ_MESSAGES", "SLACK_SEARCH_MESSAGES", "SLACK_SEND_MESSAGE",
   "TELEGRAM_LIST_CHATS", "TELEGRAM_READ_MESSAGES", "TELEGRAM_SEARCH_MESSAGES", "TELEGRAM_SEND_MESSAGE", "TELEGRAM_MESSAGES_TODAY", "TELEGRAM_READ_DAY"

@@ -2,9 +2,22 @@
 
 import type { AskedStore } from "./asked.ts"
 
-/** Calendar's own machines, reached from Ask Alpha before Calendar was ever opened: they read the requests a reply filed and refresh after direct Calendar writes. */
+export interface CalendarPendingReview {
+  readonly id: string
+  readonly title: string
+  readonly detail: string
+  readonly approvable: boolean
+}
+
+export type CalendarDecisionOutcome =
+  | { readonly settled: true; readonly approved: boolean; readonly note: string }
+  | { readonly settled: false; readonly note: string }
+
+/** Calendar's own machines, reached from Ask Alpha before Calendar was ever opened: they read the requests a reply filed, summarize pending ones, decide them through Changes, and refresh after direct Calendar writes. */
 export service CalendarReviews {
   readonly asked: AskedStore
   relist(): void!!
   syncNow(): void!!
+  pending(requestId: string): (CalendarPendingReview | undefined)!!
+  decide(requestId: string, approve: boolean): CalendarDecisionOutcome!!
 }

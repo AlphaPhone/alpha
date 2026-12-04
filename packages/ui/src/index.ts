@@ -142,6 +142,7 @@ export * from "./components/messaging/ChatComposer.tsx";
 export * from "./components/messaging/ChatList.tsx";
 export * from "./components/messaging/ChatTimeline.tsx";
 export * from "./components/messaging/ConversationRow.tsx";
+export * from "./components/messaging/formatTime.ts";
 export * from "./components/messaging/MessageItem.tsx";
 export * from "./components/messaging/MessagePictureChip.tsx";
 export * from "./components/messaging/ReactionBar.tsx";

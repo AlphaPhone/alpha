@@ -1,0 +1,21 @@
+{
+  "schema": 1,
+  "project": "frameworks/base",
+  "revision": "94b4c163b7dfe5ce3607f7bb8456f9573f7de57d",
+  "baselineLockSha256": "b7041cce4faf186f5c6e410694b52d8ee4ef2edab8edbef58119e943089d2ce3",
+  "patch": "alpha-shared-storage.patch",
+  "patchSha256": "74a9651d4c3c82e0c685127c816759c26dd849a96a6f71aae0ba457763c99570",
+  "purpose": "Pre-grant revocable OPSTR_MANAGE_EXTERNAL_STORAGE once for preinstalled Alpha on primary user 0 so Startup Access Step 7 (Files) passes cleanly on fresh Alpha OS images.",
+  "files": [
+    {
+      "path": "services/core/java/com/android/server/pm/permission/AlphaSharedStoragePolicy.java",
+      "beforeSha256": null,
+      "afterSha256": "7c2fecbe565aa81f241a40bbf171d0de3e4e140c0f9b8820051fa67710572930"
+    },
+    {
+      "path": "services/core/java/com/android/server/pm/permission/DefaultPermissionGrantPolicy.java",
+      "beforeSha256": "5678cf02ef133d61585e5be1b59d5a6b74f6e4768d50f2480432fb78cc973ff8",
+      "afterSha256": "a18b5046dc1c67ebaa5e655c8c0e1edbef35747ea9ff5a5946088a4526f16aab"
+    }
+  ]
+}
