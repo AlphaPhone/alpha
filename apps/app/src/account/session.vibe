@@ -1,5 +1,6 @@
 // spec/app/account/session.md, "Story: Hold the account signed in"; spec/app/account/session.md, "Story: Store a new sign-in"; spec/app/account/session.md, "Story: Sign out"; spec/app/account/signIn.md, "Story: Choose how to sign in"; spec/app/account/signIn.md, "Story: Sign in with a code"; spec/app/account/signIn.md, "Story: Sign in with Google"; spec/app/account/signIn.md, "Story: Change my mind"
 import { SignInRefused, type SignInAttempt, type SignInReceipt } from "@elizaos/os-bridges"
+import type * as KeyValueStore from "effect/persistence/KeyValueStore"
 import * as Resident from "../../gen/app__account.effect.vibe"
 import * as Access from "../../gen/app__account__access.effect.vibe"
 import type * as Billing from "../../gen/app__account__billing.effect.vibe"
@@ -14,6 +15,7 @@ import { type Job, Time, answer, contained, due, filledStore, reacting, run, sta
 import { type AccountIdentity, AccountShelf, type NativeVerdict, identityFromSignInAccount, productionEnvironment, readSignInReadiness, readSignInStatus, signInBridge, verdictFromNative } from "./bridge.vibe"
 import { resetBillingFor } from "./billing.vibe"
 import { AccountClock, nowMillis } from "./clock.vibe"
+import { syncAgentConsentForSignIn } from "./google.vibe"
 import { normalizePhoneNumber } from "./phone.ts"
 import { refreshProfileIfPresent } from "./profile.vibe"
 import { verifyOnPhone } from "./verifier.egress.vibe"
@@ -23,7 +25,7 @@ SignIn.opaque.international = normalizePhoneNumber
 
 const signInChanger = From.signInChange
 
-type SessionPorts = Cloud | AccountShelf | Time | Resident.Machine | Plan.Machine | Billing.Machine | Change.Machine | Codes.Machine | Google.Machine | Access.Machine
+type SessionPorts = Cloud | Device | KeyValueStore.KeyValueStore | AccountShelf | Time | Resident.Machine | Plan.Machine | Billing.Machine | Change.Machine | Codes.Machine | Google.Machine | Access.Machine
 
 effect function holdForSignIn(): void!!Resident.Machine {
   const resident = try Resident.Machine
@@ -124,8 +126,9 @@ effect function removeStoredSignIn(ticket: number): Session.Event!!(Cloud | Acco
 }
 
 // spec/app/account/codes.md, "Redemption belongs to one native credential, including between restarts"
-effect function notifyNewSignIn(signIn: number): void!!(AccountShelf | Plan.Machine | Billing.Machine | Change.Machine | Codes.Machine | Google.Machine | Access.Machine) {
+effect function notifyNewSignIn(signIn: number): void!!(Device | KeyValueStore.KeyValueStore | AccountShelf | Session.Machine | Plan.Machine | Billing.Machine | Change.Machine | Codes.Machine | Google.Machine | Access.Machine) {
   const shelf = try AccountShelf
+  const session = try (try Session.Machine).get()
   const plan = try Plan.Machine
   const change = try Change.Machine
   const codes = try Codes.Machine
@@ -140,6 +143,7 @@ effect function notifyNewSignIn(signIn: number): void!!(AccountShelf | Plan.Mach
   } else {
     try contained(codes.send({ type: "reset", signIn }), "codes reset")
   }
+  try syncAgentConsentForSignIn(signIn, session.account)
   try contained(google.send({ type: "reset", signIn }), "google reset")
   try contained(access.send({ type: "reset", signIn }), "access reset")
   try refreshProfileIfPresent()

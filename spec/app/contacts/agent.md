@@ -323,13 +323,15 @@ pure def showAgain(r: Request, request: int, by: Actor): Request = { ...r, revie
 ### Only the owner approves, only what is shown as it is now, and only when the phone has ruled out an emergency call
 
 `clear` is Phone's fact that no call which may be an emergency call is
-live. The tap names the request ticket and the revision of the card it
+live. The approval names the request ticket and the revision of the card it
 was drawn on, so a previous card cannot approve a later request. Approving
-acts once, under the next number. The owner approves by
-touch on the shown review, also during Talk. When several numbers or more match
-a contact, the owner picks the exact number on the phone by touch, and approves
-sending by touch. Nothing is approved by voice, and the
-owner's words are never matched against a phrase to approve.
+acts once, under the next number. The owner approves by touch on the shown
+review or during Talk via a structured `DECIDE_PENDING_REVIEW` decision
+against a review already pending before the turn; the owner's words are
+never matched against a phrase regex, and a proposal created in the same
+turn can never self-approve. When several numbers or more match a contact,
+the owner picks the exact number from the phone's verified contact list
+before sending.
 
 ```quint
 pure def canApprove(r: Request, request: int, shown: int, clear: bool, by: Actor): bool =
