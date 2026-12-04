@@ -78,9 +78,6 @@ function ConversationActions({ runtime }: AssistantProps) {
 /** The owner starts a conversation, or restores a saved one, from the Agent activity page. */
 export default {
   open(alpha) {
-    const runtime = assistant.runtime(alpha);
-    return function ActivityConversations() {
-      return <ConversationActions runtime={runtime} />;
-    };
+    return <ConversationActions runtime={assistant.runtime(alpha)} />;
   },
 } satisfies Area;

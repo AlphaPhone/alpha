@@ -1,7 +1,10 @@
+// spec/app/platform/index.md, "Only the newest save's Alpha is drawn, once it is ready, and the one it replaces is let go after it"
 import { Capacitor } from "@capacitor/core";
 import { Alert, StartupFailureScreen, StartupMark } from "@repo/ui";
 import { StrictMode } from "react";
+import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
+import type { Booted } from "./boot.tsx";
 import { single, whenFree } from "./runtime/single.ts";
 import "./main.css";
 
@@ -32,12 +35,42 @@ const root = createRoot(document.getElementById("root")!);
 
 /** Alpha's code, fetched once the mark is drawn: what the page loads before anything else shows is only the mark. */
 const opening = () => Promise.all([import("./App.tsx"), import("./boot.tsx"), import("./platform/device.vibe"), import("./platform/platform.vibe")]);
+type Code = Awaited<ReturnType<typeof opening>>;
+
+let code: Code | undefined;
+let latest: Booted | undefined;
+let showing: Booted | undefined;
+
+/**
+ * Alpha booted over this page's platform and drawn. After a hot update of its code it is booted again over the Alpha
+ * showing, drawn in its place once ready, and the one it replaced is disposed: the page does not reload, each screen
+ * keeps what it holds, and its machines come from the new code.
+ */
+async function show([{ App }, { boot }, { native }, { browserPlatform, phonePlatform }]: Code) {
+  const previous = showing;
+  const alpha = boot(native() ? phonePlatform() : browserPlatform(location.origin), undefined, native(), previous);
+  latest = alpha;
+  if (previous) await alpha.ready();
+  if (alpha !== latest) return alpha.dispose();
+  // eslint-disable-next-line @eslint-react/dom-no-flush-sync -- the replaced Alpha is disposed only once no mounted screen holds it
+  flushSync(() => root.render(<StrictMode><App alpha={alpha} /></StrictMode>));
+  showing = alpha;
+  return previous?.dispose();
+}
+
+import.meta.hot?.accept(["./App.tsx", "./boot.tsx", "./platform/device.vibe", "./platform/platform.vibe"], (saved) => {
+  if (code === undefined) return;
+  const next = code.map((module, at) => saved[at] ?? module) as Code;
+  if (typeof next[0].App !== "function" || typeof next[1].boot !== "function") return import.meta.hot!.invalidate("App.tsx or boot.tsx no longer exports App or boot");
+  code = next;
+  void show(next);
+});
 
 root.render(<StrictMode><StartupMark className="fixed inset-0 z-sheet" /></StrictMode>);
 if (await single()) {
   try {
-    const [{ App }, { boot }, { native }, { browserPlatform, phonePlatform }] = await opening();
-    root.render(<StrictMode><App alpha={boot(native() ? phonePlatform() : browserPlatform(location.origin), undefined, native())} /></StrictMode>);
+    code = await opening();
+    await show(code);
   } catch {
     root.render(
       <StrictMode>

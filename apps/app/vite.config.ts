@@ -4,6 +4,7 @@ import { fileURLToPath } from "node:url";
 import tailwindcss from "@tailwindcss/vite";
 import react from "@vitejs/plugin-react";
 import vibelang from "vibelang-vite";
+import { vibestackVite } from "vibestack/vite";
 import { type Plugin, defineConfig } from "vite";
 import { eliza } from "@repo/eliza-harness";
 import { fakePhone, fakes } from "./test/fakes/serve.ts";
@@ -123,7 +124,7 @@ export default defineConfig(({ mode }) => ({
       output: { codeSplitting: { groups: shared } },
     },
   },
-  plugins: [vibelang(), react(), tailwindcss(), guarded, localOcr(buildSurface), pruneSurfaceMounts(buildSurface), ...(faked ? [fakes(process.env.ALPHA_AGENT, process.env.ALPHA_FAKES === "phone")] : mode === "android" ? [] : [eliza(), ...(phoned ? [fakePhone()] : [])])],
+  plugins: [vibelang(), react(), tailwindcss(), ...vibestackVite(), guarded, localOcr(buildSurface), pruneSurfaceMounts(buildSurface), ...(faked ? [fakes(process.env.ALPHA_AGENT, process.env.ALPHA_FAKES === "phone")] : mode === "android" ? [] : [eliza(), ...(phoned ? [fakePhone()] : [])])],
   /** eliza's clients are linked from their own checkout, whose Effect and Capacitor are this one's versions: one copy of each in the page. */
   resolve: { dedupe: ["effect", "vibelang-runtime", "@capacitor/core"] },
   // spec/app/platform/index.md, "Mocks, fixtures and developer surfaces exist only when the build allows test mocks": the page reads the build's allowance as `import.meta.env.ELIZA_DEV_ALLOW_TEST_MOCKS`.
