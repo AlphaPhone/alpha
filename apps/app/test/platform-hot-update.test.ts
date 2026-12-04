@@ -33,7 +33,7 @@ test("A saved .vibe reaches the open page as a hot update that boots Alpha again
     const requests: string[] = [];
     page.on("request", (request) => requests.push(request.url().slice(origin.length)));
     await page.goto(origin);
-    await page.getByRole("button", { name: "Notes", exact: true }).click();
+    await page.locator("[data-home-tile='view:Notes']").click();
     const heading = await page.getByRole("heading", { level: 1, name: "Notes" }).elementHandle();
     const back = await page.getByRole("button", { name: "Back" }).first().elementHandle();
     await back?.focus();
@@ -58,7 +58,7 @@ test("A saved .vibe reaches the open page as a hot update that boots Alpha again
     }).toEqual({ reloads: [], kept: { notReloaded: true, heading: true, focus: true } });
 
     await back?.click();
-    await page.getByRole("button", { name: "Notes", exact: true }).waitFor();
+    await page.locator("[data-home-tile='view:Notes']").waitFor();
     expect(problems).toEqual([]);
     hmr.close();
   } finally {
