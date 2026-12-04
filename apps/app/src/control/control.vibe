@@ -1,8 +1,9 @@
 // spec/app/control/overlay.md, "Story: Approve and stop Alpha in another app"
 import * as Overlay from "../../gen/app__control__overlay.effect.vibe"
 import type { Effect as Out, Event, Overlay as State, Shown } from "../../gen/app__control__overlay.effect.vibe"
+import { type Accepted, fileReceipt } from "../../gen/_machine.ts"
 import { Agent, ask, attemptedWith } from "../platform/index.vibe"
-import { type Job, answer, due, reacting, untimed } from "../runtime/index.vibe"
+import { type Job, answer, due, reacting, receipted, untimed } from "../runtime/index.vibe"
 
 schema LeaseWire {
   packageName: string
@@ -54,13 +55,14 @@ effect function concluded<Type extends "granted" | "halted">(type: Type, id: num
   return { type, id, confirmed, known }
 }
 
-function carry(fx: Out): Job<Event, Agent, []> {
+function carry(fx: Out, proof: Accepted<"app__control__overlay", Event>): Job<Event, Agent, []> {
+  const filed = () => fileReceipt("app__control__overlay", fx.tag, proof)
   return match (fx) {
     when { tag: "Grant", let id, let app, let askedAt, let maxOps, let durationMs }:
-      answer(`grant ${id}`, concluded("granted", id, "/api/alpha/control/lease", { packageName: app, requestedAt: askedAt, maxOps, durationMs }), { type: "granted", id, confirmed: false, known: false });
+      answer(`grant ${id}`, receipted(concluded("granted", id, "/api/alpha/control/lease", { packageName: app, requestedAt: askedAt, maxOps, durationMs }), (said) => said.confirmed, filed), { type: "granted", id, confirmed: false, known: false });
     when { tag: "Halt", let id }:
-      answer(`halt ${id}`, concluded("halted", id, "/api/alpha/control/stop", { reason: "kill_switch" }), { type: "halted", id, confirmed: false, known: false });
-    when { tag: "Fetch", let ticket }: answer("fetch", fetched(ticket), { type: "failed", ticket });
+      answer(`halt ${id}`, receipted(concluded("halted", id, "/api/alpha/control/stop", { reason: "kill_switch" }), (said) => said.confirmed, filed), { type: "halted", id, confirmed: false, known: false });
+    when { tag: "Fetch", let ticket }: answer("fetch", receipted(fetched(ticket), (said) => said.type === "loaded", filed), { type: "failed", ticket });
   }
 }
 

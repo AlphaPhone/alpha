@@ -2,6 +2,7 @@
 import type { AndroidCalendarList } from "@elizaos/os-bridges"
 import * as Cards from "../../gen/app__home__cards.effect.vibe"
 import type { CardVisit, ClockNote, Effect as Out, Event, Flows, Item, Kind, Mail, Origin, Row } from "../../gen/app__home__cards.effect.vibe"
+import { type Accepted, fileReceipt } from "../../gen/_machine.ts"
 import * as Home from "../../gen/app__home.effect.vibe"
 import * as Shell from "../../gen/app__shell.effect.vibe"
 import type { Machine as Canvas } from "../../gen/app__shell__keyboard.effect.vibe"
@@ -11,7 +12,7 @@ import { Agent } from "../platform/index.vibe"
 import { Device, native, registered } from "../platform/index.vibe"
 import { ask } from "../platform/index.vibe"
 import { civilDay, dayStart, localDate } from "../calendar/time.ts"
-import { type Job, answer, contained, due, filledStore, following, hearing, reacting, run, started, untimed, together, withFields } from "../runtime/index.vibe"
+import { type Job, answer, contained, due, filledStore, following, hearing, reacting, receipted, run, started, untimed, together, withFields } from "../runtime/index.vibe"
 import { createShelf } from "../runtime/index.vibe"
 import { Time } from "../runtime/index.vibe"
 import { homeInput } from "./home.vibe"
@@ -261,30 +262,30 @@ export effect function openRoutedCard(kind: Kind, route: number, beside: boolean
 }
 
 // spec/app/home/cards.md, "A card opens its app: the agenda Calendar, Messages and Phone their own, mail Inbox, Telegram and Slack their own, the brief and Workflows Workflows; the agenda asks its calendar again if the last read did not succeed"
+/** Open `view` from a card as `visit` admits: whether it opened. */
 effect function go(view: View, visit: CardVisit) {
   const shell = try Shell.Machine
   const event = { type: "openView", view } as const
-  if (visit.tag === "BareCard") {
-    try contained(shell.send(event), "opening an app from a card")
-    return
-  }
+  if (visit.tag === "BareCard") return try contained(shell.send(event), "opening an app from a card")
   const cards = try Cards.Machine
   const mail = visit.tag === "MailCardVisit"
   const admits = try cardVisit(mail ? "MailCard" : visit.kind, visit.route, mail ? visit.beside : true)
   const current = (where: Shell.Shell) => admits(Effect.runSync(cards.get()), where) !== undefined
-  if (!current(try shell.get())) return
+  if (!current(try shell.get())) return false
   const enter = mail ? (try (try InboxCardEntry).prepare()) : undefined
-  if (mail && enter === undefined) return
-  if (try contained(shell.send(event, current), "opening an app from a Home card")) {
-    if (enter !== undefined) try enter(visit.route + 1)
-  }
+  if (mail && enter === undefined) return false
+  if (!(try contained(shell.send(event, current), "opening an app from a Home card"))) return false
+  if (enter !== undefined) try enter(visit.route + 1)
+  return true
 }
 
-function carry(fx: Out, state: () => Cards.Cards!!Cards.Machine): Job<Event, Agent | Cards.Machine | Shell.Machine | Home.Machine | Device | Canvas | Layers | InboxCardEntry, []> {
+function carry(fx: Out, state: () => Cards.Cards!!Cards.Machine, proof: Accepted<"app__home__cards", Event>): Job<Event, Agent | Cards.Machine | Shell.Machine | Home.Machine | Device | Canvas | Layers | InboxCardEntry, []> {
+  const filed = () => fileReceipt("app__home__cards", fx.tag, proof)
+  const ready = (said: Event) => (said.type === "calendarRead" || said.type === "agentRead") && said.source === "Ready"
   return match (fx) {
-    when { tag: "ReadCalendar", let ticket }: answer("calendar", flatMap(state(), (c) => readPhone(ticket, c.calendar.asked)), { type: "calendarRead", ticket, source: "Broken", items: [] });
-    when { tag: "ReadAgentCalendar", let ticket }: answer("agent", flatMap(state(), (c) => readAgent(ticket, c.agent.asked)), { type: "agentRead", ticket, source: "Broken", events: [] });
-    when { tag: "Go", let view, let visit }: run("go", go(view, visit));
+    when { tag: "ReadCalendar", let ticket }: answer("calendar", receipted(flatMap(state(), (c) => readPhone(ticket, c.calendar.asked)), ready, filed), { type: "calendarRead", ticket, source: "Broken", items: [] });
+    when { tag: "ReadAgentCalendar", let ticket }: answer("agent", receipted(flatMap(state(), (c) => readAgent(ticket, c.agent.asked)), ready, filed), { type: "agentRead", ticket, source: "Broken", events: [] });
+    when { tag: "Go", let view, let visit }: run("go", map(go(view, visit), (opened) => opened ? filed() : undefined));
   }
 }
 
@@ -338,7 +339,7 @@ export const cards = together(
   reacting({ ...Cards, stored: storedCards }, {
     keep: 1,
     open: Effect.map(restarted(), (event) => [event] as const),
-    carry: (fx) => carry(fx, current),
+    carry: (fx, proof) => carry(fx, current, proof),
     timers: (c) => [
       due("day", dayStart(c.today + 1), { type: "dayBegins", now: untimed, day: c.today + 1 } as const),
       ...(Cards.loading(c.calendar) ? [due(`calendar ${c.calendar.read.ticket}`, c.calendar.since + Cards.patience, { type: "ranOut", now: untimed } as const)] : []),

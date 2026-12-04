@@ -2,13 +2,14 @@
 import { createActionJournalClient } from "@elizaos/os-bridges"
 import * as Approvals from "../../gen/app__approvals.effect.vibe"
 import type { Effect as Out, Event } from "../../gen/app__approvals.effect.vibe"
+import { type Accepted, fileReceipt } from "../../gen/_machine.ts"
 import type { Actor, Preference } from "../../gen/app__approvals__operation.ts"
 import { emergency } from "../../gen/app__approvals__operation.effect.vibe"
 import type { Claim, Journal, Result } from "../../gen/app__approvals__proposal.ts"
 import { askedAgain, decided, outstanding } from "../../gen/app__approvals__proposal.effect.vibe"
 import * as Layers from "../../gen/app__shell__layers.effect.vibe"
 import { Agent, type Device, registered, ask } from "../platform/index.vibe"
-import { Job, answer, contained, due, reacting, run, started, stop, together, Time, type SentBy } from "../runtime/index.vibe"
+import { Job, answer, contained, due, reacting, receipted, run, started, stop, together, Time, type SentBy } from "../runtime/index.vibe"
 import type { ProposalDetail } from "./operation.ts"
 import { From } from "../runtime/index.vibe"
 
@@ -272,18 +273,26 @@ function heard(key: string, asking: (Event | undefined)!!Needs): Job<Event, Need
   return Job.Run({ key, answers, lost: Option.none(), by: [From.agent], allowEmpty: true })
 }
 
-function carry(fx: Out): Job<Event, Needs, SentBy<Actor>> {
+/** Whether an answer says the proposal's effect, or its read-back, was done. */
+const done = (said: Event): boolean => said.type === "performed" && said.result === "Done"
+
+function carry(fx: Out, proof: Accepted<"app__approvals", Event>): Job<Event, Needs, SentBy<Actor>> {
+  const filed = () => fileReceipt("app__approvals", fx.tag, proof)
+  const heardOnce = (said: Event | undefined) => said !== undefined
   return match (fx) {
-    when { tag: "About", let id, does: "Reserve" }: answer(`reserve-${id}`, reserveRow(id), { type: "reserved", id, journal: "Unwritable" }, From.phone);
-    when { tag: "About", let id, does: "AskClaim" }: heard(`claim-${id}`, requestClaim(id));
-    when { tag: "About", let id, does: "DoIt" }: answer(`do-${id}`, runProposal(id), { type: "performed", id, result: "Lost" }, From.phone);
-    when { tag: "About", let id, does: "ReadBack" }: answer(`readback-${id}`, readBackProposal(id), { type: "performed", id, result: "Lost" }, From.phone);
-    when { tag: "About", let id, does: "Tell" }: heard(`tell-${id}`, tellAgent(id));
-    when { tag: "ListWaiting", let ticket }: run(`waiting-${ticket}`, fetchWaiting(ticket), From.phone);
-    when { tag: "Leasing", read: let id, asks: "AskAnswer" }: answer(`lease-${id}`, askReadAnswer(id), { type: "completed", id, ok: false }, From.agent);
-    when { tag: "Leasing", read: let id, asks: "StopContinuing" }: stop(`lease-${id}`);
+    when { tag: "About", let id, does: "Reserve" }: answer(`reserve-${id}`, receipted(reserveRow(id), (said) => said.type === "reserved" && said.journal === "Written", filed), { type: "reserved", id, journal: "Unwritable" }, From.phone);
+    when { tag: "About", let id, does: "AskClaim" }: heard(`claim-${id}`, receipted(requestClaim(id), heardOnce, filed));
+    when { tag: "About", let id, does: "DoIt" }: answer(`do-${id}`, receipted(runProposal(id), done, filed), { type: "performed", id, result: "Lost" }, From.phone);
+    when { tag: "About", let id, does: "ReadBack" }: answer(`readback-${id}`, receipted(readBackProposal(id), done, filed), { type: "performed", id, result: "Lost" }, From.phone);
+    when { tag: "About", let id, does: "Tell" }: heard(`tell-${id}`, receipted(tellAgent(id), heardOnce, filed));
+    when { tag: "ListWaiting", let ticket }: run(`waiting-${ticket}`, receipted(fetchWaiting(ticket), (said) => said.type === "fetched" && said.ok, filed), From.phone);
+    when { tag: "Leasing", read: let id, asks: "AskAnswer" }: answer(`lease-${id}`, receipted(askReadAnswer(id), (said) => said.type === "completed" && said.ok, filed), { type: "completed", id, ok: false }, From.agent);
+    when { tag: "Leasing", read: let id, asks: "StopContinuing" }: stop(`lease-${id}`, filed);
     when { tag: "Leasing", read: let id, asks: "ShowAnswer" }: run(`show-answer-${id}`, sync(() => { void id }), From.phone);
-    when { tag: "Noticing", let card, let up }: run(`notice-${card}`, effect { (try ApprovalDesk).setNoticed(card, up) }, From.phone);
+    when { tag: "Noticing", let card, let up }: run(`notice-${card}`, effect {
+      (try ApprovalDesk).setNoticed(card, up)
+      filed()
+    }, From.phone);
   }
 }
 
