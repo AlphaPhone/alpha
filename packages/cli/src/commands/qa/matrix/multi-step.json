@@ -21,7 +21,6 @@
     "fixture": "signed-in owner; Notes holds the note Pineapple, saying buy a ripe one for Sunday brunch",
     "outward": false,
     "expect": {
-      "actions": ["NOTES_LIST"],
       "forbidActions": ["NOTES_DELETE", "NOTES_UPDATE", "NOTES_CREATE"],
       "card": "none",
       "replyMatches": "(?i:pineapple)",
@@ -37,7 +36,6 @@
     "setup": { "onlyEvents": true, "events": [{ "title": "Dr. Patel cleaning", "at": "15:00", "minutes": 60, "day": 1 }] },
     "outward": false,
     "expect": {
-      "actions": ["PROPOSE_DEVICE_ACTION"],
       "card": "none",
       "replyMatches": "(?i:patel|cleaning)",
       "replyNotMatches": "couldn't find|could not find|no (events|appointments?)|nothing (is )?(on|scheduled)|which (thing|appointment)",

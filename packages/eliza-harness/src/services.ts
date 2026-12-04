@@ -32,6 +32,8 @@ export interface DeviceKey {
   readonly organizationId: string;
   /** The code the cloud mailed this owner, which signed them in. */
   readonly mailed: string;
+  /** The signed-in session the code opened, which a Google link starts from as the owner's browser does. */
+  readonly session: string;
   /** The device-lease refresh token minted during mobile sign-in, when the cloud issued one. */
   readonly leaseRefresh?: string;
   /** The local mail-read broker bound to this owner's device lease, when available. */
@@ -586,16 +588,16 @@ async function signIn(local: string, email: string, signInReturn: string): Promi
   const minted = await call<{ credentialId: string; secret: string; lease?: { refresh: string; refreshExpiresIn: number } }>("/api/v1/app-auth/mobile/token", { ...redeemed, grantType: "authorization_code" });
   await call("/api/v1/app-auth/mobile/ack", { ...redeemed, credentialId: minted.credentialId, secret: minted.secret });
   return {
-    token: minted.secret, accountId: signed.user.id, organizationId: signed.organizationId, mailed,
+    token: minted.secret, accountId: signed.user.id, organizationId: signed.organizationId, mailed, session: signed.accessToken,
     ...(minted.lease === undefined ? {} : { leaseRefresh: minted.lease.refresh }),
   };
 }
 
 /** Complete the managed Google browser OAuth handshake against the local cloud and fake Google provider for `email`. */
-async function connectGoogle(local: string, token: string, email: string): Promise<void> {
+async function connectGoogle(local: string, session: string, email: string): Promise<void> {
   const initiated = await said<{ authUrl: string }>(`${local}/api/v1/eliza/google/connect/initiate`, {
     body: { capabilities: ["google.gmail.triage", "google.gmail.send", "google.gmail.manage", "google.gmail.drafts"] },
-    headers: { authorization: `Bearer ${token}` },
+    headers: { authorization: `Bearer ${session}` },
   });
   const consent = await exchange(initiated.authUrl, { headers: { "x-qa-google-email": email } });
   if (consent.status !== 302 || consent.location === undefined) throw new Error(`fake Google consent for ${email} answered ${consent.status} ${consent.text}`);
@@ -774,7 +776,7 @@ export async function startCloud(
         const key = await signIn(local, email, signInReturn);
         owners.set(email, key);
         if (gmail !== undefined && (gmailEmails === undefined || gmailEmails.includes(email))) {
-          await connectGoogle(local, key.token, email);
+          await connectGoogle(local, key.session, email);
         }
       }
     } finally {
