@@ -1,4 +1,4 @@
-// spec/app/voice/index.md, "Only the owner's words interrupt Alpha, thinking or speaking; a sound without words, a voice far from the phone, or Alpha's own voice never does"
+// spec/app/voice/index.md, "Only admitted speech interrupts Alpha's thinking or spoken reply"
 
 /** Floor in dBFS for silence or non-finite linear levels. */
 export const LEVEL_FLOOR_DBFS = -120

@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-// spec/app/voice/index.md, "Only the owner's words interrupt Alpha, thinking or speaking; a sound without words, a voice far from the phone, or Alpha's own voice never does"
+// spec/app/voice/index.md, "Only admitted speech interrupts Alpha's thinking or spoken reply"
 import { Effect } from "effect";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { Machine as Conversation } from "../gen/app__assistant.effect.vibe";
@@ -102,7 +102,7 @@ describe("Talk on the phone's own recognizer (spec/app/voice/index.md, \"Story: 
     await until(alpha, area, Voice.Machine, (s) => s.phase === "Speaking" && s.mic === "On" && s.queued > 0);
     const hushed = world.voice.hushCalls;
 
-    // spec/app/voice/index.md, "Only the owner's words interrupt Alpha, thinking or speaking; a sound without words, a voice far from the phone, or Alpha's own voice never does": the recognizer hears the owner's words over Alpha (45f6bed30 prototype/voice-adapter.ts:885-889), and Alpha stops speaking at once.
+    // spec/app/voice/index.md, "Only admitted speech interrupts Alpha's thinking or spoken reply": the recognizer hears the owner's words over Alpha (45f6bed30 prototype/voice-adapter.ts:885-889), and Alpha stops speaking at once.
     hear.soFar("wait");
     await until(alpha, area, Voice.Machine, (s) => s.phase === "Listening" && s.mic === "On" && s.heard);
     expect(world.voice.hushCalls).toBeGreaterThan(hushed);
@@ -114,7 +114,7 @@ describe("Talk on the phone's own recognizer (spec/app/voice/index.md, \"Story: 
   });
 });
 
-describe("Only the owner's words interrupt Alpha (spec/app/voice/index.md, \"Only the owner's words interrupt Alpha, thinking or speaking; a sound without words, a voice far from the phone, or Alpha's own voice never does\")", () => {
+describe("Interrupting Alpha with admitted speech (spec/app/voice/index.md, \"Only admitted speech interrupts Alpha's thinking or spoken reply\")", () => {
   it("never stops Alpha for a sound without words or one or two stray words, and the reply ends by itself", async () => {
     const talk = await speaking();
     const { hear } = talk;
