@@ -405,20 +405,24 @@ public final class AlphaLocalAgentRunner {
     }
   }
 
-  private void markReadyLocked(Process process, long epoch, Path socketPath, String token) {
+  private boolean publishReadyChannel(long epoch, Path socketPath, String token) {
     synchronized (lifecycleLock) {
-      if (childProcess != process || status.epoch() != epoch) return;
+      if (status.epoch() != epoch || status.phase() != Phase.STARTING) return false;
       AgentChannel channel = AgentService.channel();
-      long serving = channel.policy().servingEpoch();
-      if (serving > 0L && serving == handoffEpoch) channel.retire(serving);
-      if (channel.open(epoch, token, socketPath)) {
-        handoffEpoch = 0L;
-        status = new Status(Phase.RUNNING, epoch, null, null);
-      } else {
+      if (handoffEpoch > 0L) channel.retire(handoffEpoch);
+      if (!channel.open(epoch, token, socketPath)) {
         failLocked(epoch, "channel", "Could not open local agent channel for epoch " + epoch);
+        return false;
       }
+      handoffEpoch = 0L;
+      status = new Status(Phase.RUNNING, epoch, null, null);
+      return true;
     }
-    if (status.phase() != Phase.RUNNING || status.epoch() != epoch) {
+  }
+
+  private void markReadyLocked(Process process, long epoch, Path socketPath, String token) {
+    if (childProcess != process) return;
+    if (!publishReadyChannel(epoch, socketPath, token)) {
       teardownChildLocked();
       return;
     }
