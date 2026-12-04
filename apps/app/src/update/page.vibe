@@ -45,9 +45,12 @@ effect function reconnected(filed: () => unknown): void!!Agent {
 }
 
 // spec/app/update/page.md, "The refusal is explained only for a manual update this page itself refused"
-effect function told(): void!!(Page.Machine | Toasts.Machine | Said) {
+/** Say why the update was refused, where the page has a reason to give: whether it said one. */
+effect function told(): boolean!!(Page.Machine | Toasts.Machine | Said) {
   const text = Page.noticeText(try (try Page.Machine).get())
-  if (text !== "") try say(text, true)
+  if (text === "") return false
+  try say(text, true)
+  return true
 }
 
 function carry(fx: Out, proof: Accepted<"app__update__page", Event>): Job<Event, LauncherUpdates | LauncherActivations | Updates.Machine | Engagements | Agent | Page.Machine | Toasts.Machine | Said, []> {
@@ -57,10 +60,7 @@ function carry(fx: Out, proof: Accepted<"app__update__page", Event>): Job<Event,
     when { tag: "Flush", let activation }: answer("flush", receipted(flushed(activation), (said) => said.type === "flushed" && said.saved, filed), { type: "flushed", activation, saved: false, engaged: Page.calm });
     when { tag: "Continue", let activation }: answer("continue", continued(activation, filed), { type: "continued" });
     when { tag: "Reconnect", let activation }: run(`reconnect ${activation}`, reconnected(filed));
-    when { tag: "Toast" }: run("toast", effect {
-      try told()
-      filed()
-    });
+    when { tag: "Toast" }: run("toast", effect { if (try told()) filed() });
   }
 }
 
