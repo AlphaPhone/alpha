@@ -85,7 +85,7 @@ const LOOK = String.raw`(prompt, known) => {
     return r.width > 0 && r.height > 0 && r.bottom > 0 && r.top < innerHeight && r.right > 0 && r.left < innerWidth;
   };
   const name = (el) => ((el.getAttribute("aria-label") || el.innerText || "").trim().split("\n")[0] || "").trim();
-  const control = (el) => { const r = el.getBoundingClientRect(); return { label: name(el), x: (r.x + r.width / 2) * devicePixelRatio, y: (r.y + r.height / 2) * devicePixelRatio }; };
+  const control = (el) => { const r = el.getBoundingClientRect(); return { label: name(el), x: (r.x + r.width / 2 - visualViewport.offsetLeft) * visualViewport.scale * devicePixelRatio, y: (r.y + r.height / 2 - visualViewport.offsetTop) * visualViewport.scale * devicePixelRatio }; };
   const first = (...selectors) => selectors.map((selector) => [...document.querySelectorAll(selector)].find(seen)).find(Boolean);
   const sheet = document.querySelector('section[aria-label="Ask Alpha"]');
   const field = [...document.querySelectorAll('section[aria-label="Ask Alpha"] textarea[data-alpha-composer]')].find((el) => seen(el) && !el.disabled && !el.closest("[data-alpha-messages-composer]"));
@@ -154,7 +154,7 @@ const LOCATE = String.raw`(words) => {
   }).sort((a, b) => a.innerText.length - b.innerText.length)[0];
   if (!found) return null;
   const r = found.getBoundingClientRect();
-  return { label: found.innerText.trim().split("\n")[0], x: (r.x + r.width / 2) * devicePixelRatio, y: (r.y + r.height / 2) * devicePixelRatio };
+  return { label: found.innerText.trim().split("\n")[0], x: (r.x + r.width / 2 - visualViewport.offsetLeft) * visualViewport.scale * devicePixelRatio, y: (r.y + r.height / 2 - visualViewport.offsetTop) * visualViewport.scale * devicePixelRatio };
 }`;
 
 function controlOf(value: unknown): PageControl | undefined {
