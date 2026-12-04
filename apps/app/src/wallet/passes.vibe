@@ -2,8 +2,9 @@
 import * as KeyValueStore from "effect/persistence/KeyValueStore"
 import * as Passes from "../../gen/app__wallet__passes.effect.vibe"
 import type { BarcodeFormat, Effect as Out, Event, PassKind } from "../../gen/app__wallet__passes.effect.vibe"
+import { type Accepted, fileReceipt } from "../../gen/_machine.ts"
 import { InboxBrowserLinks, native, plugin, registered, systemOf } from "../platform/index.vibe"
-import { type Job, type Shelf, answer, createShelf, reacting, run, started, together } from "../runtime/index.vibe"
+import { type Job, type Shelf, affirmed, answer, createShelf, reacting, receipted, run, started, together } from "../runtime/index.vibe"
 import { type PassField, type PassRecord, decodePassRecords, parsePkpass, summaryOf, validateBankLinkUrl } from "./pkpass.ts"
 
 const STORE_KEY = "wallet-passes:v1"
@@ -246,7 +247,7 @@ export effect function saveBankQuickLink(name: string, rawUrl: string, accent = 
   return try commitPassRecord(record, false)
 }
 
-effect function persistPasses(): void!!(Passes.Machine | PassRecords | KeyValueStore.KeyValueStore) {
+effect function persistPasses(): boolean!!(Passes.Machine | PassRecords | KeyValueStore.KeyValueStore) {
   const state = try (try Passes.Machine).get()
   const store = try PassRecords
   const held = try store.get()
@@ -259,15 +260,15 @@ effect function persistPasses(): void!!(Passes.Machine | PassRecords | KeyValueS
   }
   try store.replaceAll(synced)
   const encoded = try Effect.orDie(Effect.try({ try: () => JSON.stringify(synced), catch: (cause) => cause }))
-  try ignore((try KeyValueStore.KeyValueStore).set(STORE_KEY, encoded))
+  return Exit.isSuccess(try exit((try KeyValueStore.KeyValueStore).set(STORE_KEY, encoded)))
 }
 
-effect function requestBrightness(boosted: boolean): void!! {
-  if (!native()) return
-  try ignore(tryPromise(async () => {
+effect function requestBrightness(boosted: boolean): boolean!! {
+  if (!native()) return false
+  return Exit.isSuccess(try exit(tryPromise(async () => {
     const system = await systemOf()
     await applyBrightness(boosted, system)
-  }))
+  })))
 }
 
 effect function performNfcTap(id: string): Event!!PassRecords {
@@ -289,13 +290,15 @@ effect function performBankLink(id: string): Event!!(PassRecords | InboxBrowserL
   return { type: "bankLinkResult", ok: openWebUrl(checked.url) }
 }
 
-function carry(fx: Out): Job<Event, Passes.Machine | PassRecords | KeyValueStore.KeyValueStore | InboxBrowserLinks, []> {
+function carry(fx: Out, proof: Accepted<"app__wallet__passes", Event>): Job<Event, Passes.Machine | PassRecords | KeyValueStore.KeyValueStore | InboxBrowserLinks, []> {
+  const filed = () => fileReceipt("app__wallet__passes", fx.tag, proof)
+  const filedIf = (happened: boolean) => happened ? filed() : undefined
   return match (fx) {
-    when { tag: "PersistPasses" }: run("persistPasses", persistPasses());
-    when { tag: "RequestBrightness", let boosted }: run("brightness", requestBrightness(boosted));
-    when { tag: "StartNfcTap", let id }: answer("nfc", performNfcTap(id), { type: "nfcSettled", available: false });
-    when { tag: "StopNfcTap" }: run("stopNfc", ignore(tryPromise(() => stopNfc(registered("AlphaNfc") ? plugin<AlphaNfcPlugin>("AlphaNfc") : undefined))));
-    when { tag: "OpenBankLink", let id }: answer("bankLink", performBankLink(id), { type: "bankLinkResult", ok: false });
+    when { tag: "PersistPasses" }: run("persistPasses", map(persistPasses(), filedIf));
+    when { tag: "RequestBrightness", let boosted }: run("brightness", map(requestBrightness(boosted), filedIf));
+    when { tag: "StartNfcTap", let id }: answer("nfc", receipted(performNfcTap(id), (said) => said.type === "nfcSettled" && said.available, filed), { type: "nfcSettled", available: false });
+    when { tag: "StopNfcTap" }: run("stopNfc", map(exit(tryPromise(() => stopNfc(registered("AlphaNfc") ? plugin<AlphaNfcPlugin>("AlphaNfc") : undefined))), (stopped) => filedIf(Exit.isSuccess(stopped))));
+    when { tag: "OpenBankLink", let id }: answer("bankLink", receipted(performBankLink(id), affirmed, filed), { type: "bankLinkResult", ok: false });
   }
 }
 
