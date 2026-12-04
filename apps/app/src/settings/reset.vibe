@@ -1,7 +1,7 @@
 // spec/app/settings/reset.md, "Story: Erase all data"
 import * as Reset from "../../gen/app__settings__reset.effect.vibe"
-import type { Effect as Out, Event } from "../../gen/app__settings__reset.effect.vibe"
-import { type Job, answer, due, fieldsOf, filledStore, reacting, untimed, withoutFields } from "../runtime/index.vibe"
+import type { Effect as Out, Event, Sender } from "../../gen/app__settings__reset.effect.vibe"
+import { type Job, type SentBy, From, answer, due, fieldsOf, filledStore, reacting, untimed, withoutFields } from "../runtime/index.vibe"
 
 module held {
   import { resetPlugin, reviewDataReset } from "@elizaos/os-bridges"
@@ -20,21 +20,22 @@ effect function reviewOf(ticket: number): Event!! {
   return { type: "reviewed", review: ticket, reply }
 }
 
-function carry(fx: Out): Job<Event, never, []> {
+function carry(fx: Out): Job<Event, never, SentBy<Sender>> {
   return match (fx) {
-    when { tag: "ReviewReset", let review }: answer("review", reviewOf(review), { type: "giveUpOnReview", now: untimed });
+    when { tag: "ReviewReset", let review }: answer("review", reviewOf(review), { type: "giveUpOnReview", now: untimed }, From.phone);
   }
 }
 
 // spec/app/settings/reset.md, "Every review ends"
 function timers(state: Reset.Reset) {
   return state.review.read.status === "Loading"
-    ? [due<Event, []>("review", state.review.due, { type: "giveUpOnReview", now: untimed })]
+    ? [due<Event, SentBy<Sender>>("review", state.review.due, { type: "giveUpOnReview", now: untimed }, From.phone)]
     : []
 }
 
 // spec/app/settings/reset.md, "Alpha starting again retires any review left in flight"
-const launching = succeed<readonly [Event]>([{ type: "launch" }] as const)
+const launch: Event = { type: "launch" }
+const launching = succeed([launch, From.phone] as const)
 
 // spec/app/settings/reset.md, "A reset holds the phone's review in flight and what Alpha said when nothing was reset"
 /** What a reset kept before it held only its review and what was said. */

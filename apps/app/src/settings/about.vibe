@@ -4,7 +4,7 @@ import * as Licences from "../../gen/app__settings__licences.effect.vibe"
 import * as Prefs from "../../gen/app__settings__preferences.effect.vibe"
 import * as Pages from "../../gen/app__settings.effect.vibe"
 import { appVersion, Device, isIOS, native, type PhoneReport, type Problem, SystemSettings, VoiceBridge } from "../platform/index.vibe"
-import { type Job, answer, due, following, reacting, run, stop, together, untimed, type Shelf, createShelf, Time } from "../runtime/index.vibe"
+import { type Job, type SentBy, answer, due, following, reacting, run, stop, together, untimed, type Shelf, createShelf, Time } from "../runtime/index.vibe"
 import { development } from "./build.ts"
 import { From } from "../runtime/index.vibe"
 
@@ -205,12 +205,12 @@ const recoverPreferences = effect {
   try ignore((try Prefs.Machine).send({ type: "recover", at: untimed }, From.owner))
 }
 
-function carryDeveloper(fx: Developer.Effect): Job<Developer.Event, SystemSettings | Device | Time | VoiceBridge | Prefs.Machine | Developer.Machine, []> {
+function carryDeveloper(fx: Developer.Effect): Job<Developer.Event, SystemSettings | Device | Time | VoiceBridge | Prefs.Machine | Developer.Machine, SentBy<Developer.Sender>> {
   return match (fx) {
-    when { tag: "ReadLog", let reading }: answer("log", logRead(reading), { type: "logRead", reading, ok: false, problems: 0, needs: [] });
-    when { tag: "ClearLog", let clearing }: answer("clear", logCleared(clearing), { type: "logCleared", clearing, ok: false, at: untimed });
-    when { tag: "ExportDiagnostics", let exporting }: answer("export", exported(exporting), { type: "exported", exporting, ok: false });
-    when { tag: "RecoverStore", let store }: store === "DevicePreferences" ? run("recover", recoverPreferences) : stop("recover");
+    when { tag: "ReadLog", let reading }: answer("log", logRead(reading), { type: "logRead", reading, ok: false, problems: 0, needs: [] }, From.phone);
+    when { tag: "ClearLog", let clearing }: answer("clear", logCleared(clearing), { type: "logCleared", clearing, ok: false, at: untimed }, From.phone);
+    when { tag: "ExportDiagnostics", let exporting }: answer("export", exported(exporting), { type: "exported", exporting, ok: false }, From.phone);
+    when { tag: "RecoverStore", let store }: store === "DevicePreferences" ? run("recover", recoverPreferences, From.phone) : stop("recover");
   }
 }
 
@@ -220,13 +220,13 @@ function developerTimers(state: Developer.Developer) {
     [state.clearing.read.status === "Loading", "clear", state.clearing.due, { type: "giveUpOnClearing", now: untimed }],
     [state.exporting.read.status === "Loading", "export", state.exporting.due, { type: "giveUpOnExport", now: untimed }],
   ]
-  return waits.flatMap(([busy, key, at, event]) => (busy ? [due<Developer.Event, []>(key, at, event)] : []))
+  return waits.flatMap(([busy, key, at, event]) => (busy ? [due<Developer.Event, SentBy<Developer.Sender>>(key, at, event, From.phone)] : []))
 }
 
 const developerMachine = reacting(Developer, { carry: carryDeveloper, timers: developerTimers })
 
 // spec/app/settings/developer.md, "The log is read when the Problem log opens, on Retry, and after it was cleared, one read at a time, with ten seconds to answer"; spec/app/settings/developer.md, "Leaving the Problem log retires its read, and an answer that comes later is never shown"
-const logShown = following(Pages.Machine, (state) => state.page === "Problems", Developer.Machine, (shown): Developer.Event => (shown ? { type: "openLog", at: untimed } : { type: "leaveLog" }))
+const logShown = following(Pages.Machine, (state) => state.page === "Problems", Developer.Machine, (shown): Developer.Event => (shown ? { type: "openLog", at: untimed } : { type: "leaveLog" }), From.phone)
 
 /** About's licences and the Developer page's problem log, which Settings loads when their page opens. */
 export const about = together(Layer.provideMerge(licencesMachine, notices), licencesOpened, developerMachine, logShown)
