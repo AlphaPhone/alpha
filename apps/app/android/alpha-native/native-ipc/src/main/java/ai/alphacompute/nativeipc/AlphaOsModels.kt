@@ -1,0 +1,312 @@
+package ai.alphacompute.nativeipc
+
+import ai.alphacompute.control.ReversibleProfileController
+import ai.alphacompute.nativeui.theme.AlphaThemeMode
+import ai.alphacompute.playbridge.AlphaPlayBridge
+
+/** Resident agent runtime summary surfaced on the Alpha OS Settings Hub. */
+data class AgentRuntimeStatus(
+    val connectedViaBinder: Boolean = false,
+    val modelLabel: String = "Gemma 4 E2B",
+    val routingLabel: String = "Local + Eliza Cloud",
+    val runtimeStatusLabel: String = "Ready",
+    val deviceRamGb: Double = 8.0,
+    val meetsLocalRamGuardrail: Boolean = true,
+) {
+    val summaryLine: String
+        get() = "$modelLabel · $routingLabel"
+}
+
+/** Control execution target: foreground display or isolated background VirtualDisplay sandbox. */
+enum class PhoneUseExecutionMode(
+    val id: String,
+    val label: String,
+    val summary: String,
+) {
+    FOREGROUND(
+        id = "foreground",
+        label = "Foreground display",
+        summary = "Runs directly on the visible screen with live status HUD.",
+    ),
+    VIRTUAL_DISPLAY(
+        id = "virtual_display",
+        label = "Background VirtualDisplay",
+        summary = "Isolated headless sandbox via AlphaControlBridge v2 without interrupting you.",
+    ),
+    ;
+
+    companion object {
+        fun fromId(rawId: String?): PhoneUseExecutionMode =
+            entries.firstOrNull { it.id.equals(rawId?.trim(), ignoreCase = true) } ?: VIRTUAL_DISPLAY
+    }
+}
+
+/** Discovered Android 16/17 AppFunction schema entry. */
+data class DiscoveredAppFunction(
+    val functionId: String,
+    val packageName: String,
+    val appLabel: String,
+    val displayName: String,
+    val description: String,
+    val parameters: List<String>,
+    val enabled: Boolean = true,
+)
+
+/** Mandatory human-takeover boundary that pauses automation unconditionally. */
+data class TakeoverGuardItem(
+    val id: String,
+    val title: String,
+    val summary: String,
+    val mandatory: Boolean = true,
+)
+
+/** Single setting diff row for reversible OS profile preview. */
+data class ProfileDiffRow(
+    val key: ReversibleProfileController.SettingKey,
+    val label: String,
+    val beforeValue: String,
+    val targetValue: String,
+)
+
+/** Dry-run preview of a reversible OS profile before applying any changes. */
+data class ProfilePreviewState(
+    val profileId: String,
+    val displayName: String,
+    val changes: List<ProfileDiffRow>,
+    val unchangedLabels: List<String>,
+)
+
+/** Active applied reversible profile receipt snapshot. */
+data class ActiveProfileState(
+    val receiptId: String,
+    val profileId: String,
+    val displayName: String,
+    val appliedKeyCount: Int,
+    val manualEditSimulatedKey: ReversibleProfileController.SettingKey? = null,
+    val manualEditSummary: String? = null,
+)
+
+/** Summary of the most recent profile restoration showing restored vs preserved edits. */
+data class ProfileRestoreSummary(
+    val profileId: String,
+    val restoredLabels: List<String>,
+    val preservedEditDescriptions: List<String>,
+)
+
+/** Phone Use & APK Control subsystem state backed by Phase 1 control bridges & Android OS stores. */
+data class PhoneUseState(
+    val appFunctionsAvailable: Boolean = true,
+    val accessibilityActive: Boolean = true,
+    val controlBridgeV2Connected: Boolean = false,
+    val virtualDisplaySupported: Boolean = false,
+    val virtualDisplaySessionState: String = "Idle",
+    val liveOsSettingsBacked: Boolean = false,
+    val liveOsWritePermissionsGranted: Boolean = false,
+    val controlTierLabel: String = "AppFunctions + Accessibility · Bridge v2 standby",
+    val executionMode: PhoneUseExecutionMode = PhoneUseExecutionMode.VIRTUAL_DISPLAY,
+    val discoveredFunctions: List<DiscoveredAppFunction> = emptyList(),
+    val takeoverGuards: List<TakeoverGuardItem> = defaultTakeoverGuards(),
+    val currentSettingValues: Map<ReversibleProfileController.SettingKey, String> = emptyMap(),
+    val previewingProfile: ProfilePreviewState? = null,
+    val activeProfile: ActiveProfileState? = null,
+    val lastRestoreSummary: ProfileRestoreSummary? = null,
+) {
+    companion object {
+        fun defaultTakeoverGuards(): List<TakeoverGuardItem> = listOf(
+            TakeoverGuardItem(
+                id = "sign-in",
+                title = "Sign-in & authentication",
+                summary = "Pauses on passkeys, passwords, OAuth prompts, and 2FA screens.",
+            ),
+            TakeoverGuardItem(
+                id = "payments",
+                title = "Payments & billing",
+                summary = "Blocks checkout, wallet confirmations, and Play billing flows.",
+            ),
+            TakeoverGuardItem(
+                id = "permissions",
+                title = "System permissions",
+                summary = "Hard-blocked from PermissionController, PackageInstaller, and Settings.",
+            ),
+        )
+    }
+}
+
+/** Hybrid summarization inference mode for zero-GMS Notification Summaries. */
+enum class NotificationSummaryMode(
+    val id: String,
+    val title: String,
+    val summary: String,
+) {
+    HYBRID(
+        id = "hybrid",
+        title = "Local Gemma + Eliza Cloud",
+        summary = "Summarizes on-device with Gemma 4 E2B; falls back to Eliza Cloud for long threads.",
+    ),
+    LOCAL_ONLY(
+        id = "local_only",
+        title = "On-device Gemma only",
+        summary = "All summaries stay strictly on-device with zero network traffic.",
+    ),
+    CLOUD_ONLY(
+        id = "cloud_only",
+        title = "Eliza Cloud fallback",
+        summary = "Uses encrypted Eliza Cloud routing; sensitive items stay strictly excluded.",
+    ),
+    ;
+
+    companion object {
+        fun fromId(rawId: String?): NotificationSummaryMode =
+            entries.firstOrNull { it.id.equals(rawId?.trim(), ignoreCase = true) } ?: HYBRID
+    }
+}
+
+/** Discovered installed Android app passed from `PackageManager` into [NotificationPolicyEngine]. */
+data class InstalledAppDescriptor(
+    val packageName: String,
+    val appName: String,
+    val categoryLabel: String = "Installed app",
+)
+
+/** Per-app notification summarization toggle entry. */
+data class AppNotificationPolicy(
+    val packageName: String,
+    val appName: String,
+    val categoryLabel: String,
+    val summarizeEnabled: Boolean,
+    val lockedByPrivacyShield: Boolean = false,
+    val privacyReason: String? = null,
+)
+
+/** Notification Summaries (Zero GMS) subsystem state backed by real RAM, PackageManager, and Privacy Shield. */
+data class NotificationSummaryState(
+    val shadeSummariesEnabled: Boolean = true,
+    val smartBundlesEnabled: Boolean = true,
+    val mode: NotificationSummaryMode = NotificationSummaryMode.HYBRID,
+    val deviceRamGb: Double = 8.0,
+    val meetsLocalModelRamGuardrail: Boolean = true,
+    val installedUserAppsCount: Int = 0,
+    val livePackagesDiscovered: Boolean = false,
+    val privacyShieldBlockedCategories: List<String> = listOf(
+        "OTP & 2FA codes",
+        "Banking & payment alerts",
+        "Password managers & passkeys",
+        "Lockscreen private notifications",
+    ),
+    val appPolicies: List<AppNotificationPolicy> = emptyList(),
+)
+
+/** Lifecycle phase for Sandboxed Google Play installation. */
+enum class PlayInstallPhase {
+    IDLE,
+    INSTALLING_GSF,
+    INSTALLING_GMS,
+    INSTALLING_STORE,
+    INSTALLED,
+    UNINSTALLING,
+    FAILED,
+}
+
+/** Individual step status in the strict GSF -> GMS -> Play Store sequence. */
+enum class PlayStepStatus {
+    PENDING,
+    IN_PROGRESS,
+    INSTALLED,
+    FAILED,
+}
+
+/** One component in the strict 3-step Sandboxed Google Play dependency order. */
+data class PlayComponentStep(
+    val stepIndex: Int,
+    val packageName: String,
+    val displayName: String,
+    val roleSummary: String,
+    val status: PlayStepStatus,
+    val installPath: String = "/data/app",
+    val liveDeviceStatus: String? = null,
+)
+
+/** Sandboxed Google Play (`GmsCompat`) subsystem state backed by Phase 1's [AlphaPlayBridge]. */
+data class SandboxedPlayState(
+    val phase: PlayInstallPhase = PlayInstallPhase.IDLE,
+    val gmsCompatPresent: Boolean = false,
+    val installerServiceReady: Boolean = false,
+    val usingStockRomPreview: Boolean = true,
+    val installerBinderDescriptor: String = AlphaPlayBridge.INSTALLER_BINDER_DESCRIPTOR,
+    val steps: List<PlayComponentStep> = emptyList(),
+    val installPartition: String = "/data/app",
+    val privilegedGrantCount: Int = 0,
+    val systemInstalledGoogleCount: Int = 0,
+    val liveDeviceAuditSummary: String = "Inspecting PackageManager…",
+    val officialGoogleSignerVerified: Boolean = true,
+    val signerPinPrefix: String = "f0fd6c5b…60db83",
+    val failureMessage: String? = null,
+) {
+    val isBusy: Boolean
+        get() = phase == PlayInstallPhase.INSTALLING_GSF ||
+            phase == PlayInstallPhase.INSTALLING_GMS ||
+            phase == PlayInstallPhase.INSTALLING_STORE ||
+            phase == PlayInstallPhase.UNINSTALLING
+
+    val isFullyInstalled: Boolean
+        get() = phase == PlayInstallPhase.INSTALLED
+}
+
+/** Toggleable AOSP Launcher3 navigation policy modes matching `AlphaThemeCatalog`. */
+enum class NavPolicyMode(
+    val id: String,
+    val title: String,
+    val summary: String,
+    val overlayPackage: String,
+    val homeBackOnly: Boolean,
+) {
+    STOCK_RECENTS(
+        id = "stock-recents",
+        title = "Stock Android gestures",
+        summary = "Home, Back, Recents overview, and quick app switching.",
+        overlayPackage = "ai.alphacompute.alpha.navmode.stockrecents",
+        homeBackOnly = false,
+    ),
+    FOCUSED_HOME_BACK(
+        id = "focused-home-back",
+        title = "Focused Home & Back",
+        summary = "Direct Home and Back gestures with Recents overview disabled.",
+        overlayPackage = "ai.alphacompute.alpha.navmode.focusedhomeback",
+        homeBackOnly = true,
+    ),
+    ;
+
+    companion object {
+        fun fromId(rawId: String?): NavPolicyMode =
+            entries.firstOrNull { it.id.equals(rawId?.trim(), ignoreCase = true) } ?: STOCK_RECENTS
+    }
+}
+
+/** One AOSP RRO overlay target tracked by Themes & Navigation. */
+data class RroTargetStatus(
+    val targetKey: String,
+    val displayName: String,
+    val targetPackage: String,
+    val overlayPackage: String,
+    val activeOnSystem: Boolean,
+    val enabledInOverlayManager: Boolean = false,
+)
+
+/** Themes & Navigation subsystem state backed by Phase 1's `AlphaThemeBridge` + durable SharedPreferences. */
+data class ThemesAndNavState(
+    val activeThemeMode: AlphaThemeMode = AlphaThemeMode.MaterialYou,
+    val activeNavMode: NavPolicyMode = NavPolicyMode.STOCK_RECENTS,
+    val osOverlaysSupported: Boolean = false,
+    val activeSystemOverlayCount: Int = 0,
+    val persistedPrefsName: String = SettingsPreferenceStore.PREFS_NAME,
+    val rroTargets: List<RroTargetStatus> = emptyList(),
+)
+
+/** Top-level immutable state snapshot exposed by [AlphaOsClient]. */
+data class AlphaOsUiState(
+    val agent: AgentRuntimeStatus = AgentRuntimeStatus(),
+    val phoneUse: PhoneUseState = PhoneUseState(),
+    val notifications: NotificationSummaryState = NotificationSummaryState(),
+    val sandboxedPlay: SandboxedPlayState = SandboxedPlayState(),
+    val themes: ThemesAndNavState = ThemesAndNavState(),
+)
