@@ -1,6 +1,7 @@
 // spec/app/platform/index.md, "Story: Know roughly where my phone is without GPS"; spec/app/platform/index.md, "A network position is asked only when one is needed now, reused for fifteen minutes, and kept for an hour while the same networks are seen"; spec/app/platform/index.md, "With too few networks seen, the plugin asks for the position of the phone's address alone, and that answer is never confirmed unchanged"; spec/app/platform/index.md, "A network position is taken only where it lies on the globe, has an accuracy, and is neither from the future nor over an hour old"
 import { confirmedUnchanged, lookupOf, positionTaken, retryAfter, stands } from "../../gen/app__platform.effect.vibe"
 import { Time } from "../runtime/index.vibe"
+import { Location, type Sighting } from "./location.vibe"
 
 module held {
   import { Capacitor, registerPlugin } from "@capacitor/core"
@@ -38,6 +39,8 @@ export interface NetworkFix {
 export service NetworkLocation {
   /** A position now, where one stands: the last one while it may be reused, else one lookup, shared with any lookup already under way. */
   locate(): Option.Option<NetworkFix>!!
+  /** The standing position already held in memory, if any, without starting a lookup. */
+  peek(): Option.Option<NetworkFix>!!
   /** Forget every position, and the answer of any lookup under way. */
   clear(): void!!
 }
@@ -99,9 +102,22 @@ export function networkLocationOver(native: NetworkLocationPlugin | undefined, t
       if (memory.pending === shared) memory = { ...memory, pending: undefined }
       return found
     },
+    peek: () => effect { return standing(try time.now()) },
     clear: () => sync(() => { memory = forgotten(memory.generation + 1) }),
   }
   return service
+}
+
+/** A standing network fix shaped as a coarse sighting. */
+export function networkSighting(fix: NetworkFix): Sighting {
+  return { lat: fix.lat, lng: fix.lng, accuracy: fix.accuracy, precise: false, taken: fix.found }
+}
+
+/** The phone's rough position from Alpha's network lookup, falling back to Android's coarse location where it answered nothing. */
+export effect function roughPosition(): Option.Option<Sighting>!!(NetworkLocation | Location) {
+  const fromNetwork = try (try NetworkLocation).locate()
+  if (Option.isSome(fromNetwork)) return Option.some(networkSighting(fromNetwork.value))
+  return try (try Location).rough()
 }
 
 /** On the phone: Alpha's `AlphaNetworkLocation` plugin, where its host registered it. */
@@ -112,5 +128,6 @@ export const phoneNetworkLocation = Layer.effect(NetworkLocation, effect {
 /** In a browser: no network position is looked up. */
 export const browserNetworkLocation = Layer.succeed(NetworkLocation, {
   locate: () => succeed(Option.none<NetworkFix>()),
+  peek: () => succeed(Option.none<NetworkFix>()),
   clear: () => Effect.void,
 })

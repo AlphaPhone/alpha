@@ -50,7 +50,7 @@ import { WorkflowsApi } from "../workflows/api.vibe"
 import { Rows as WorkflowRows, syncWorkflowsNow } from "../workflows/list.vibe"
 import { Agent, type ActiveForegroundContext, attachOverlayEvents, dismissOverlayHost, getActiveForegroundContext, isCloudFundsRefusal, openAppViaOverlay, parseActiveForegroundContext } from "../platform/index.vibe"
 import { Device, native } from "../platform/index.vibe"
-import { Location } from "../platform/index.vibe"
+import { Location, type NetworkLocation, roughPosition } from "../platform/index.vibe"
 import { type PageInFront, SafariExtension, type TabHost, isSensitiveSafariUrl, pageInFront } from "../platform/index.vibe"
 import type { VoiceBridge } from "../platform/index.vibe"
 import { Refused, ask, outcomeOf } from "../platform/index.vibe"
@@ -1522,10 +1522,10 @@ effect function readFix(ticket: number): void!!(Locator.Machine | Location | Tim
 
 // spec/app/assistant/context.md, "The network is looked up only when GPS has nothing current, and its answer is reused before it is asked again"
 /** The phone's network position, the same answer Maps reads, kept on the board only if the locator accepts its ticket and it still stands. */
-effect function lookedAt(ticket: number): void!!(Locator.Machine | Location | Time | Talk) {
+effect function lookedAt(ticket: number): void!!(Locator.Machine | Location | NetworkLocation | Time | Talk) {
   const locator = try Locator.Machine
   const { board } = try Talk
-  const found = try (try Location).rough()
+  const found = try roughPosition()
   const now = try (try Time).now()
   const taken = Option.isSome(found) ? Math.min(now, Math.trunc(found.value.taken)) : now
   if (Option.isNone(found) || taken < 0 || now - taken > Locator.networkUnchangedMs) {
@@ -1537,7 +1537,7 @@ effect function lookedAt(ticket: number): void!!(Locator.Machine | Location | Ti
   if (!accepted || (try locator.get()).networkAt < 0) board.forgetNetwork()
 }
 
-function carryLocator(fx: Locator.Effect): Job<Locator.Event, Locator.Machine | Location | Time | Talk, []> {
+function carryLocator(fx: Locator.Effect): Job<Locator.Event, Locator.Machine | Location | NetworkLocation | Time | Talk, []> {
   return match (fx) {
     when { tag: "ReadFix", let ticket }: run("fix", readFix(ticket));
     when { tag: "LookUp", let ticket }: run("lookup", lookedAt(ticket));
