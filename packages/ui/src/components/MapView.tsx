@@ -177,13 +177,17 @@ function nearestFirst(cells: Iterable<{ column: number; row: number }>, z: numbe
 
 /**
  * The sharp tiles of the view `now` will reach after moving `frames` more times as it moved from `before`, which `now`
- * does not already show: a drag or fling shifts it, a zoom out widens it. Nearest the view first.
+ * does not already show: a drag or fling shifts it, by at most its own width and height so it meets the view, and a zoom out widens it. Nearest the view first.
  */
 function tilesAhead(before: MercatorView, now: MercatorView, frames: number, raster: RasterZooms): Tile[] {
   const from = centreOf(before.outline);
   const centre = centreOf(now.outline);
-  const dx = (centre.x - from.x) * frames;
-  const dy = (centre.y - from.y) * frames;
+  const xs = now.outline.map((point) => point.x);
+  const ys = now.outline.map((point) => point.y);
+  const travel = { x: (centre.x - from.x) * frames, y: (centre.y - from.y) * frames };
+  const reach = Math.min(1, (Math.max(...xs) - Math.min(...xs)) / Math.abs(travel.x || 1), (Math.max(...ys) - Math.min(...ys)) / Math.abs(travel.y || 1));
+  const dx = travel.x * reach;
+  const dy = travel.y * reach;
   const dz = Math.min(0, (now.zoom - before.zoom) * frames);
   if (dx === 0 && dy === 0 && dz === 0) return [];
   const zoom = Math.max(raster.minZoom, Math.min(raster.maxZoom, now.zoom + dz));

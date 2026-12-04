@@ -82,7 +82,9 @@ pure def lawTheCoarsestLayerStaysWithinTheProvidersZooms(minZoom: int, maxZoom: 
 
 Dragged, flung or zoomed out, the map asks for the sharp tiles of the view
 it will reach in about `framesAhead` frames at its present speed, beyond
-those it already shows: at most `aheadLimit` new tiles a frame. Come to
+those it already shows: at most `aheadLimit` new tiles a frame. That view
+lies at most its own width and height beyond the one shown, so the ground
+asked ahead always meets the ground shown, however long a frame took. Come to
 rest, it asks for the sharp tiles of a ring `ringAhead` tiles deep around
 the tiles the view shows, north up, turned or tilted, so the next drag,
 whichever way it goes, starts over ground already asked for. Each tile is asked once while the surface lives, and
