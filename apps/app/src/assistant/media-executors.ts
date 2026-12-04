@@ -24,6 +24,10 @@ export async function executeMedia(alpha: Alpha, operation: DeviceOperation, cal
     const { draftContact } = await import("../contacts/contacts.vibe");
     return alpha.runtime.runPromise(draftContact(operation, authority.current));
   }
+  if (operation.type === "contact_show") {
+    const { showReviewedContact } = await import("../contacts/reads.vibe");
+    return alpha.runtime.runPromise(showReviewedContact(operation, authority.current));
+  }
   if (operation.type === "contact_update" || operation.type === "contact_delete") {
     const { contactAction } = await import("../contacts/requests.vibe");
     return alpha.runtime.runPromise(contactAction(operation, authority.current));
