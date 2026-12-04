@@ -464,6 +464,49 @@ describe("UI component contracts", () => {
     expect(container.querySelector("[role=menu]")).toBeNull();
   });
 
+  // spec/app/assistant/reply.md, "Prose is drawn with its Markdown: bold, italics, code, headings, lists and quotes; a link is a link only to an https address, and HTML reads as text"
+  it("renders Alpha Markdown safely without HTML injection, holds back unclosed streaming marks, and keeps owner messages literal", () => {
+    const opened: string[] = [];
+    const reply = [
+      "The photo shows a **red circle** and *soft* light using `alpha status`.",
+      "",
+      "- **Check Alpha Phone** at https://example.com/status",
+      "- Read [Example Domain](https://example.com/) or [blocked](javascript:alert(1))",
+      "",
+      "Keep 2 * 3 = 6 and **unclosed and <script>alert(1)</script> literal.",
+    ].join("\n");
+    const container = render(
+      <>
+        <AssistantMessage author="alpha" text={reply} onOpenLink={(href) => { opened.push(href); }} />
+        <AssistantMessage author="alpha" text="Checking **Examp" streaming />
+        <AssistantMessage author="owner" text="Keep **owner** text literal" />
+      </>,
+    );
+    const [alphaReply, streamingReply, ownerReply] = [...container.querySelectorAll("article")];
+    expect([...(alphaReply?.querySelectorAll("strong") ?? [])].map((el) => el.textContent)).toEqual(["red circle", "Check Alpha Phone"]);
+    expect([
+      alphaReply?.querySelector("em")?.textContent,
+      alphaReply?.querySelector("code")?.textContent,
+      alphaReply?.querySelectorAll("ul > li").length,
+      alphaReply?.querySelector("script"),
+      [...(alphaReply?.querySelectorAll("a") ?? [])].map((el) => [el.getAttribute("href"), el.textContent]),
+    ]).toEqual([
+      "soft",
+      "alpha status",
+      2,
+      null,
+      [["https://example.com/status", "https://example.com/status"], ["https://example.com/", "Example Domain"]],
+    ]);
+    expect(alphaReply?.textContent).toContain("2 * 3 = 6 and **unclosed and <script>alert(1)</script> literal.");
+    expect(alphaReply?.textContent).not.toContain("**red circle**");
+
+    act(() => { alphaReply?.querySelectorAll("a")[1]?.click(); });
+    expect(opened).toEqual(["https://example.com/"]);
+
+    expect(streamingReply?.textContent).toBe("Checking Examp");
+    expect([ownerReply?.querySelector("strong"), ownerReply?.textContent]).toEqual([null, "Keep **owner** text literal"]);
+  });
+
   // spec/app/maps/credits.md, "The camera goes to what the owner picked, on every map"
   it("applies clamped asymmetric bottom padding to fitBounds when fitting map points above a bottom sheet", () => {
     mapState.containerHeight = 915;

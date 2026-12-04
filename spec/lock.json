@@ -5141,11 +5141,11 @@
         "35c19762ac41"
       ],
       "## Story: Read a reply as it was written": [
-        "4451f8429ccd"
+        "b50b917d1eb1"
       ],
-      "Story: Read a reply as it was written / Prose is shown as the model wrote it, line for line; only a bare https address is a link, and HTML reads as text": [
-        "45932b7835d4",
-        "f34633acdde8"
+      "Story: Read a reply as it was written / Prose is drawn with its Markdown: bold, italics, code, headings, lists and quotes; a link is a link only to an https address, and HTML reads as text": [
+        "79a88d8575ee",
+        "2e98a7b02177"
       ],
       "Story: Read a reply as it was written / Copy, quote, read aloud, use in email and Talk take the reply's plain words, without its marks": [
         "8a1c07a7acf9",
