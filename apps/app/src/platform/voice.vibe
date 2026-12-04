@@ -1048,7 +1048,7 @@ function cloudMicController(config: CloudMicConfig) {
           if (config.currentSession() !== session) return
           const overAlpha = owner.nearAlpha || config.reference.near(nowMs())
           const heard = tellOwnerWords(owner, text, true)
-          if (heard !== "Words" && heard !== "Filler" && !(heard === "Distant" && !overAlpha)) return
+          if (!makesATurn(heard) || (heard === "Distant" && overAlpha)) return
           const current = config.getPreview()
           if (current?.session !== session) return
           current.outlet?.show(owner.gap?.joined(text) ?? text)

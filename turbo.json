@@ -1,6 +1,6 @@
 {
   "$schema": "https://turborepo.dev/schema.json",
-  "globalPassThroughEnv": ["ALPHA_ELIZA_DIR", "QUINT_HOME"],
+  "globalPassThroughEnv": ["ALPHA_ELIZA_DIR", "QUINT_HOME", "XDG_CACHE_HOME"],
   "globalDependencies": [
     ".nvmrc",
     "pnpm-workspace.yaml",

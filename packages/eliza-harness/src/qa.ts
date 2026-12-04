@@ -3,9 +3,9 @@ import { randomBytes } from "node:crypto";
 import fs from "node:fs";
 import http, { type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
-import os from "node:os";
 import path from "node:path";
 import { Effect } from "effect";
+import { alphaCacheDir } from "./checkout.ts";
 import { builtPack } from "./pack.ts";
 import { qaGmail } from "./providers/google-gmail.ts";
 import { qaMaps } from "./providers/google-maps.ts";
@@ -38,7 +38,7 @@ export interface QaServices {
 export interface QaAgent { readonly id: string; readonly origin: string; readonly token: string; readonly key: DeviceKey }
 
 /** The state directory of the QA services, outside the repository: `ALPHA_QA_STATE`, as the lever names it for its worktree. */
-export const qaState = () => process.env.ALPHA_QA_STATE ?? path.join(os.homedir(), ".cache/alpha/qa/default");
+export const qaState = () => alphaCacheDir("ALPHA_QA_STATE", "qa", "default");
 
 const owner = { email: "owner@alpha.test", credits: 2_000_000_000 };
 const gmailOwner = { email: "gmail@alpha.test", credits: 2_000_000_000 };

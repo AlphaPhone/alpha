@@ -4,15 +4,15 @@
     {
       "service": "anthropic",
       "kind": "llm",
-      "provider": "canned-fixture",
+      "provider": "vibestack-custom",
       "baseUrlEnv": "ANTHROPIC_BASE_URL",
       "docsUrl": "https://docs.anthropic.com/en/api/messages",
       "files": [
-        "apps/app/src/account/ProviderView.tsx"
+        "packages/eliza-harness/src/providers/anthropic-provider.ts"
       ],
       "status": "unverified",
-      "contractHash": "ac3f751f4181f206683562384fbadad7c26a856ab0c1f49cd06482eb139a7006",
-      "notes": "BYOK Anthropic Messages API preset configured in ProviderView. Unverified against live Anthropic API; no dedicated /v1/messages emulator verified live yet."
+      "contractHash": "f57335e903d8eb417bbdefa557368a7db629eb5a2f7cd924d7426a9b74fcd13a",
+      "notes": "Stateful loopback Anthropic Messages API emulator built on vibestack/emulate (/v1/messages JSON + SSE streaming, tool_use, /v1/messages/count_tokens, /v1/models, x-vibestack-namespace isolation, FaultArmory 429/529, /__control/script). Pending live Anthropic parity capture."
     },
     {
       "service": "cartesia",
