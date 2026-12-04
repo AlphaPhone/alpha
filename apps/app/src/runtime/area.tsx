@@ -1,9 +1,9 @@
 import type { Machine as SignInMachine } from "../../gen/app__account__signIn.effect.vibe";
 import type { StartupSignIn } from "../startup/signIn.vibe";
-import { Effect, type Layer, type ManagedRuntime } from "effect";
+import type { Effect, Layer, ManagedRuntime } from "effect";
 import type { ComponentType, ReactNode } from "react";
 import type { Place } from "../areas.ts";
-import type { MediaHandoff } from "../assistant/attachments.vibe";
+import type { MediaHandoff } from "../assistant/handoff.vibe";
 import type { CalendarReviews } from "../calendar/reviews.vibe";
 import type { ScanExports } from "../files/scanEntry.vibe";
 import type { InboxCardEntry } from "../home/cards.vibe";
@@ -52,7 +52,7 @@ export interface Area {
  * such as from a thread to its list: it says whether it took one. With `warm`, Alpha starts the machines once the
  * area's code is read in an idle moment, before the screen is first drawn.
  */
-export function area<I, E>(layer: Layer.Layer<I, E, Resident | NoInfer<I> | Whole>, Screen: ComponentType<Shown<NoInfer<I> | Resident>>, options: { back?: Effect.Effect<boolean, never, NoInfer<I> | Resident>; warm?: true } = {}) {
+export function area<I, E>(layer: Layer.Layer<I, E, Resident | NoInfer<I> | Whole>, Screen: ComponentType<Shown<NoInfer<I> | Resident>>, options: { back?: Effect.Effect<boolean, never, NoInfer<I> | Resident>; warm?: Effect.Effect<void, never, NoInfer<I> | Resident> } = {}) {
   const opened = new WeakMap<Alpha, ManagedRuntime.ManagedRuntime<I | Resident, unknown>>();
   function runtime(alpha: Alpha) {
     const known = opened.get(alpha);
@@ -61,9 +61,10 @@ export function area<I, E>(layer: Layer.Layer<I, E, Resident | NoInfer<I> | Whol
     opened.set(alpha, made);
     return made;
   }
+  const { warm } = options;
   return {
     runtime,
-    ...(options.warm ? { warm: (alpha: Alpha) => void runtime(alpha).runPromiseExit(Effect.void) } : {}),
+    ...(warm ? { warm: (alpha: Alpha) => void runtime(alpha).runPromiseExit(warm) } : {}),
     open(alpha: Alpha, place: Place): ComponentType {
       const shown = runtime(alpha);
       const { back } = options;

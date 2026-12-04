@@ -2,7 +2,7 @@
 import { assert, it } from "@effect/vitest"
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { type Client, machine, view } from "../gen/client.effect.vibe"
-import { type Event, Machine, initial } from "../gen/server.effect.vibe"
+import { type Event, Machine, initial, snapshotRoute } from "../gen/server.effect.vibe"
 import type { Op } from "../gen/todo.ts"
 import { NotAStateFile } from "../src/server.vibe"
 import { type SyncOptions, type Tab, newId, open } from "../src/web/sync.vibe"
@@ -63,7 +63,7 @@ it.live("change the list over HTTP, and keep it across a restart", () => effect 
         const notSentAsJson = try send(JSON.stringify(request("zed", 1, { tag: "Remove", id: "eve-1" })), "text/plain")
         const after = (try store.get()).version
 
-        const s = (try (try HttpClient.get("/api/snapshot")).json) as { version: number; todos: unknown[] }
+        const s = (try (try HttpClient.get(snapshotRoute.instance.path)).json) as { version: number; todos: unknown[] }
 
         // The page names the script Vite built for it; nothing outside the build is served.
         const index = try (try HttpClient.get("/")).text

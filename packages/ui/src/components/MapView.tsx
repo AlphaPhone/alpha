@@ -40,8 +40,8 @@ export type MapStyle =
       maxZoom: number;
       coarseMaxZoom: number;
       coarsestMaxZoom: number;
-      /** How many frames ahead a moving map asks for the tiles it is about to show, and at most how many new ones a frame; none when absent. */
-      ahead?: { readonly frames: number; readonly limit: number; readonly tile: (z: number, x: number, y: number) => void };
+      /** How many frames ahead a moving map asks for the tiles it is about to show, at most how many new ones a frame, and how many tiles deep a ring around a resting map; none when absent. */
+      ahead?: { readonly frames: number; readonly limit: number; readonly ring: number; readonly tile: (z: number, x: number, y: number) => void };
       tile: (z: number, x: number, y: number, signal: AbortSignal) => Promise<Uint8Array>;
     };
 
@@ -110,42 +110,108 @@ export interface MapViewProps {
 
 let protocols = 0;
 
-/** A view in Web Mercator units (0 to 1 across the world), at a fractional zoom. */
+/** A point in Web Mercator units (0 to 1 across the world). */
+interface MercatorPoint {
+  readonly x: number;
+  readonly y: number;
+}
+
+/** What the map shows: the ground under its four screen corners, a convex outline however it is turned or tilted, at a fractional zoom. */
 interface MercatorView {
-  readonly west: number;
-  readonly east: number;
-  readonly north: number;
-  readonly south: number;
+  readonly outline: readonly MercatorPoint[];
   readonly zoom: number;
+}
+
+type RasterZooms = { readonly tileSize: number; readonly minZoom: number; readonly maxZoom: number };
+
+type Tile = { readonly z: number; readonly x: number; readonly y: number };
+
+function sharpZoomOf(zoom: number, raster: RasterZooms): number {
+  return Math.max(0, raster.minZoom, Math.min(raster.maxZoom, Math.round(zoom + Math.log2(512 / raster.tileSize))));
+}
+
+function centreOf(outline: readonly MercatorPoint[]): MercatorPoint {
+  return { x: outline.reduce((sum, point) => sum + point.x, 0) / outline.length, y: outline.reduce((sum, point) => sum + point.y, 0) / outline.length };
+}
+
+/** Whether the square cell `column`, `row` of a grid `n` cells across the world overlaps the convex `outline`. */
+function cellMeets(outline: readonly MercatorPoint[], column: number, row: number, n: number): boolean {
+  const cell = [{ x: column / n, y: row / n }, { x: (column + 1) / n, y: row / n }, { x: (column + 1) / n, y: (row + 1) / n }, { x: column / n, y: (row + 1) / n }];
+  const edges = outline.map((point, at) => {
+    const next = outline[(at + 1) % outline.length] ?? point;
+    return { x: point.y - next.y, y: next.x - point.x };
+  });
+  return [{ x: 1, y: 0 }, { x: 0, y: 1 }, ...edges].every((axis) => {
+    const along = (points: readonly MercatorPoint[]) => points.map((point) => point.x * axis.x + point.y * axis.y);
+    const a = along(outline);
+    const b = along(cell);
+    return Math.max(...a) >= Math.min(...b) && Math.max(...b) >= Math.min(...a);
+  });
+}
+
+/** The cells of a grid `n` across the world that the convex `outline` overlaps, keyed by unwrapped column and row, at most one world wide. */
+function cellsUnder(outline: readonly MercatorPoint[], n: number): Map<string, { column: number; row: number }> {
+  const xs = outline.map((point) => point.x);
+  const ys = outline.map((point) => point.y);
+  const cells = new Map<string, { column: number; row: number }>();
+  const firstColumn = Math.floor(Math.min(...xs) * n);
+  const lastColumn = Math.min(firstColumn + n - 1, Math.floor(Math.max(...xs) * n));
+  for (let row = Math.max(0, Math.floor(Math.min(...ys) * n)); row <= Math.min(n - 1, Math.floor(Math.max(...ys) * n)); row++) {
+    for (let column = firstColumn; column <= lastColumn; column++) if (cellMeets(outline, column, row, n)) cells.set(`${column}/${row}`, { column, row });
+  }
+  return cells;
+}
+
+/** The tiles of `z` at `cells`, wrapped around the world, each once, nearest `centre` first. */
+function nearestFirst(cells: Iterable<{ column: number; row: number }>, z: number, centre: MercatorPoint): Tile[] {
+  const n = 2 ** z;
+  const found = new Map<string, Tile & { far: number }>();
+  for (const { column, row } of cells) {
+    const x = ((column % n) + n) % n;
+    const far = Math.hypot((column + 0.5) / n - centre.x, (row + 0.5) / n - centre.y);
+    const known = found.get(`${x}/${row}`);
+    if (known === undefined || far < known.far) found.set(`${x}/${row}`, { z, x, y: row, far });
+  }
+  return [...found.values()].sort((a, b) => a.far - b.far).map(({ z: tz, x, y }) => ({ z: tz, x, y }));
 }
 
 /**
  * The sharp tiles of the view `now` will reach after moving `frames` more times as it moved from `before`, which `now`
  * does not already show: a drag or fling shifts it, a zoom out widens it. Nearest the view first.
  */
-export function tilesAhead(before: MercatorView, now: MercatorView, frames: number, raster: { readonly tileSize: number; readonly minZoom: number; readonly maxZoom: number }): Array<{ z: number; x: number; y: number }> {
-  const dx = ((now.west + now.east) / 2 - (before.west + before.east) / 2) * frames;
-  const dy = ((now.north + now.south) / 2 - (before.north + before.south) / 2) * frames;
+function tilesAhead(before: MercatorView, now: MercatorView, frames: number, raster: RasterZooms): Tile[] {
+  const from = centreOf(before.outline);
+  const centre = centreOf(now.outline);
+  const dx = (centre.x - from.x) * frames;
+  const dy = (centre.y - from.y) * frames;
   const dz = Math.min(0, (now.zoom - before.zoom) * frames);
   if (dx === 0 && dy === 0 && dz === 0) return [];
-  const grow = 2 ** -dz;
-  const halfWide = ((now.east - now.west) / 2) * grow;
-  const halfTall = ((now.south - now.north) / 2) * grow;
-  const centreX = (now.west + now.east) / 2 + dx;
-  const centreY = (now.north + now.south) / 2 + dy;
   const zoom = Math.max(raster.minZoom, Math.min(raster.maxZoom, now.zoom + dz));
-  const z = Math.max(0, raster.minZoom, Math.min(raster.maxZoom, Math.round(zoom + Math.log2(512 / raster.tileSize))));
+  const grow = 2 ** Math.max(0, now.zoom - zoom);
+  const ahead = now.outline.map((point) => ({ x: centre.x + (point.x - centre.x) * grow + dx, y: centre.y + (point.y - centre.y) * grow + dy }));
+  const z = sharpZoomOf(zoom, raster);
   const n = 2 ** z;
-  const shown = (x: number, y: number) => z === Math.max(0, raster.minZoom, Math.min(raster.maxZoom, Math.round(now.zoom + Math.log2(512 / raster.tileSize))))
-    && (x + 1) / n > now.west && x / n < now.east && (y + 1) / n > now.north && y / n < now.south;
-  const found: Array<{ z: number; x: number; y: number; far: number }> = [];
-  for (let y = Math.max(0, Math.floor((centreY - halfTall) * n)); y <= Math.min(n - 1, Math.floor((centreY + halfTall) * n)); y++) {
-    for (let column = Math.floor((centreX - halfWide) * n); column <= Math.floor((centreX + halfWide) * n); column++) {
-      if (shown(column, y)) continue;
-      found.push({ z, x: ((column % n) + n) % n, y, far: Math.hypot((column + 0.5) / n - (now.west + now.east) / 2, (y + 0.5) / n - (now.north + now.south) / 2) });
+  const shown = z === sharpZoomOf(now.zoom, raster) ? cellsUnder(now.outline, n) : new Map();
+  return nearestFirst([...cellsUnder(ahead, n)].filter(([key]) => !shown.has(key)).map(([, cell]) => cell), z, centre);
+}
+
+/**
+ * The sharp tiles `ring` tiles deep around those the view `now` shows, nearest the view first: the ground a drag from
+ * rest reaches first, whichever way it goes and however the view is turned or tilted.
+ */
+function ringAround(now: MercatorView, ring: number, raster: RasterZooms): Tile[] {
+  const z = sharpZoomOf(now.zoom, raster);
+  const n = 2 ** z;
+  const shown = cellsUnder(now.outline, n);
+  const around: Array<{ column: number; row: number }> = [];
+  for (const { column, row } of shown.values()) {
+    for (let dy = -ring; dy <= ring; dy++) {
+      for (let dx = -ring; dx <= ring; dx++) {
+        if (row + dy >= 0 && row + dy < n && !shown.has(`${column + dx}/${row + dy}`)) around.push({ column: column + dx, row: row + dy });
+      }
     }
   }
-  return found.sort((a, b) => a.far - b.far).map(({ z: tz, x, y }) => ({ z: tz, x, y }));
+  return nearestFirst(around, z, centreOf(now.outline));
 }
 
 /** How long a sharp tile takes to show over the coarser one beneath it, in milliseconds. */
@@ -452,22 +518,30 @@ export const MapView = memo(function MapView(props: MapViewProps) {
     instance.on("dragstart", () => latestRef.current.onDragged?.());
     let lastView: MercatorView | undefined;
     const askedAhead = new Set<string>();
-    instance.on("move", () => {
+    const viewNow = (): MercatorView => {
+      const container = instance.getContainer();
+      const corners: ReadonlyArray<[number, number]> = [[0, 0], [container.clientWidth, 0], [container.clientWidth, container.clientHeight], [0, container.clientHeight]];
+      return { outline: corners.map((corner) => maplibregl.MercatorCoordinate.fromLngLat(instance.unproject(corner))), zoom: instance.getZoom() };
+    };
+    const askAhead = (moving: boolean) => {
       const current = latestRef.current.style;
       if (current.kind !== "raster" || current.ahead === undefined) return;
-      const bounds = instance.getBounds();
-      const northWest = maplibregl.MercatorCoordinate.fromLngLat(bounds.getNorthWest());
-      const southEast = maplibregl.MercatorCoordinate.fromLngLat(bounds.getSouthEast());
-      const now = { west: northWest.x, east: southEast.x, north: northWest.y, south: southEast.y, zoom: instance.getZoom() };
+      const now = viewNow();
       const before = lastView;
-      lastView = now;
-      if (before === undefined) return;
-      const fresh = tilesAhead(before, now, current.ahead.frames, current).filter(({ z, x, y }) => !askedAhead.has(`${z}/${x}/${y}`));
-      for (const { z, x, y } of fresh.slice(0, current.ahead.limit)) {
-        askedAhead.add(`${z}/${x}/${y}`);
+      lastView = moving ? now : undefined;
+      const tiles = moving ? (before === undefined ? [] : tilesAhead(before, now, current.ahead.frames, current)) : ringAround(now, current.ahead.ring, current);
+      let room = moving ? current.ahead.limit : Infinity;
+      for (const { z, x, y } of tiles) {
+        const key = `${z}/${x}/${y}`;
+        if (room === 0) return;
+        if (askedAhead.has(key)) continue;
+        askedAhead.add(key);
+        room -= 1;
         current.ahead.tile(z, x, y);
       }
-    });
+    };
+    instance.on("move", () => askAhead(true));
+    instance.on("idle", () => askAhead(false));
     instance.on("moveend", () => {
       lastView = undefined;
       const bounds = instance.getBounds();

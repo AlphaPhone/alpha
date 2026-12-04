@@ -59,6 +59,7 @@ import { contactChatActionsId } from "./contact-chat-id.ts";
 import { acceptedFiles, acceptedPhotos, attachmentAuthority, pictureOf, previewFile, removeContactFile, removeFile, retireBrowserPage, retireTranscript, sameBinding } from "./attachments.vibe";
 import { chip, HistorySheets, type MessageActions, useSeen } from "./history.tsx";
 import { ChatScrim, DragStrip, useSheetFollow } from "./follow.tsx";
+import type { CalendarReviews } from "../calendar/reviews.vibe";
 import { type Attached, type Board, type Line, type Seen, Talk } from "./talk.vibe";
 import { back, LiveTranscript } from "./transcript.tsx";
 import { CommsTarget, type CommsTargetServices } from "../comms/ui.tsx";
@@ -69,7 +70,7 @@ import { From } from "../runtime/index.vibe";
 import { currentSurface, drawnView } from "../surface.ts";
 
 export interface AssistantProps {
-  runtime: ManagedRuntime.ManagedRuntime<ConversationMachine | AttachmentMachine | ChatsMachine | ComposerMachine | SearchMachine | ReplyMachine | DockMachine | ShellMachine | CanvasMachine | CommsMachine | ContactMachine | CommsTargetServices | CommsBriefing | Talk | MailQuestions | MessagingBridge | LayersMachine | MediaReview | Documents | AttachmentPicker | Agent | Device | KeyValueStore.KeyValueStore | NoteStore | NotesMachine | Backs | InboxMachine | DraftsMachine | Letters | Mail | Telephony, unknown>;
+  runtime: ManagedRuntime.ManagedRuntime<ConversationMachine | AttachmentMachine | ChatsMachine | ComposerMachine | SearchMachine | ReplyMachine | DockMachine | ShellMachine | CanvasMachine | CommsMachine | ContactMachine | CommsTargetServices | CommsBriefing | CalendarReviews | Talk | MailQuestions | MessagingBridge | LayersMachine | MediaReview | Documents | AttachmentPicker | Agent | Device | KeyValueStore.KeyValueStore | NoteStore | NotesMachine | Backs | InboxMachine | DraftsMachine | Letters | Mail | Telephony, unknown>;
   messageActions?: MessageActions;
   speech?: Pick<AssistantComposerProps, "onTalk" | "onDictate" | "showUnavailableTalk"> & {
     voicePanel?: (onKeyboard: DictationKeyboard) => ReactNode;
@@ -80,6 +81,12 @@ export interface AssistantProps {
   onBack?: () => void;
   /** Calendar's card for a change a reply filed (calendar/sheet.tsx). */
   calendarReview?: ReactNode;
+  /** Contacts' inline review card while Ask Alpha is open (contacts/assistantCard.tsx). */
+  contactReview?: ReactNode;
+  /** Calendar availability inline review card while Ask Alpha is open (calendar/availabilityInline.tsx). */
+  availabilityReview?: ReactNode;
+  /** Telegram and Slack inline send approval cards while Ask Alpha is open (assistant/MessagingDrafts.tsx). */
+  messagingDrafts?: ReactNode;
   reviewSelectedEmail?: (request: { route: number; text: string }) => boolean;
 }
 
@@ -420,7 +427,7 @@ function commsDraftText(runtime: AssistantProps["runtime"], subject: string): st
 }
 
 /** @model spec/app/assistant/index.md */
-export function Assistant({ runtime, messageActions, speech, canReadAloud = false, onBack, calendarReview, reviewSelectedEmail }: AssistantProps) {
+export function Assistant({ runtime, messageActions, speech, canReadAloud = false, onBack, calendarReview, contactReview, availabilityReview, messagingDrafts, reviewSelectedEmail }: AssistantProps) {
   const conversation = useConversation(runtime);
   const attachments = useAttachments(runtime, previewable);
   const chats = useChats(runtime);
@@ -610,7 +617,8 @@ export function Assistant({ runtime, messageActions, speech, canReadAloud = fals
             </div>
           ) : undefined}
         attachmentNotice={onComms ? undefined : seen.attachmentNotice}
-        transcript={<LiveTranscript runtime={runtime} messageActions={messageActions} calendarReview={calendarReview} canReadAloud={canReadAloud}
+        transcript={<LiveTranscript runtime={runtime} messageActions={messageActions} calendarReview={calendarReview}
+          contactReview={contactReview} availabilityReview={availabilityReview} messagingDrafts={messagingDrafts} canReadAloud={canReadAloud}
           onPreview={canPreview ? preview : undefined} open={open} visible={open || (live && !leaving && !onComms)} interim={interim} retry={retryLastSent} briefing={briefing} draftCard={!onComms} />}
         composer={{
           ...speechProps,

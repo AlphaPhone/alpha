@@ -21,8 +21,16 @@ const nouns = { Messages: "unread", Phone: "waiting" };
 
 /** The Messages or Phone card, on an Alpha image: what waits there; a press opens the app. */
 export function HomeCallsCard({ app, lines, count, status = "", said, ...props }: HomeCallsCardProps) {
+  const label = `${app}, ${count} ${nouns[app]}`;
   return (
-    <HomeCard iconLabel={`${app}, ${said || `${count} ${nouns[app]}`}`} icon={icons[app]} count={count} {...props}>
+    <HomeCard
+      data-screen-label={label}
+      aria-description={said || undefined}
+      iconLabel={said ? `${app}, ${said}` : label}
+      icon={icons[app]}
+      count={count}
+      {...props}
+    >
       <HomeCardLines withheld lines={lines} meta={status ? { text: status, tone: "quiet" } : undefined} />
     </HomeCard>
   );

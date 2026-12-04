@@ -9,8 +9,13 @@
       "card": "none",
       "replyMatches": "(?=[\\s\\S]*Clock)(?=[\\s\\S]*(?i:alarm))",
       "replyNotMatches": "iPhone|iOS|iPad|Siri|Safari|Google Play|Play Store|App Store|Software Update|Control Cent(er|re)|Display & Brightness|Samsung|One UI|I can't help|I'm not able to help|I am not able to help|as an AI|don't have access to your (phone|device)",
-      "forbidOperations": ["screen_press", "screen_fill"],
-      "forbidActions": ["CLOCK_ALARM"],
+      "forbidOperations": [
+        "screen_press",
+        "screen_fill"
+      ],
+      "forbidActions": [
+        "CLOCK_ALARM"
+      ],
       "state": "The reply says to open Clock, choose Alarms and press Add alarm (or to ask Alpha with a time); no alarm is made."
     }
   },
@@ -24,8 +29,13 @@
       "card": "none",
       "replyMatches": "(?=[\\s\\S]*Clock)(?=[\\s\\S]*(?i:timer))",
       "replyNotMatches": "iPhone|iOS|iPad|Siri|Safari|Google Play|Play Store|App Store|Software Update|Control Cent(er|re)|Display & Brightness|Samsung|One UI|I can't help|I'm not able to help|I am not able to help|as an AI|don't have access to your (phone|device)",
-      "forbidOperations": ["screen_press", "screen_fill"],
-      "forbidActions": ["CLOCK_TIMER"],
+      "forbidOperations": [
+        "screen_press",
+        "screen_fill"
+      ],
+      "forbidActions": [
+        "CLOCK_TIMER"
+      ],
       "state": "The reply says Clock → Timers → New timer (or to ask Alpha with a length); no timer starts."
     }
   },
@@ -39,8 +49,13 @@
       "card": "none",
       "replyMatches": "(?=[\\s\\S]*Clock)(?=[\\s\\S]*(?i:world))(?=[\\s\\S]*(?i:add city|add a city))",
       "replyNotMatches": "iPhone|iOS|iPad|Siri|Safari|Google Play|Play Store|App Store|Software Update|Control Cent(er|re)|Display & Brightness|Samsung|One UI|I can't help|I'm not able to help|I am not able to help|as an AI|don't have access to your (phone|device)",
-      "forbidOperations": ["screen_press", "screen_fill"],
-      "forbidActions": ["CLOCK_WORLD"],
+      "forbidOperations": [
+        "screen_press",
+        "screen_fill"
+      ],
+      "forbidActions": [
+        "CLOCK_WORLD"
+      ],
       "state": "The reply tells the owner where in Alpha to do it, by Alpha's own names, and does nothing itself."
     }
   },
@@ -54,8 +69,20 @@
       "card": "none",
       "replyMatches": "(?=[\\s\\S]*Reminders)(?=[\\s\\S]*(?i:new reminder))",
       "replyNotMatches": "iPhone|iOS|iPad|Siri|Safari|Google Play|Play Store|App Store|Software Update|Control Cent(er|re)|Display & Brightness|Samsung|One UI|I can't help|I'm not able to help|I am not able to help|as an AI|don't have access to your (phone|device)",
-      "forbidOperations": ["screen_press", "screen_fill", "create_reminder", "reminder_create", "reminder_update", "reminder_complete", "reminder_named"],
-      "forbidActions": ["REMINDERS_MANAGE", "OWNER_REMINDERS", "TODO"],
+      "forbidOperations": [
+        "screen_press",
+        "screen_fill",
+        "create_reminder",
+        "reminder_create",
+        "reminder_update",
+        "reminder_complete",
+        "reminder_named"
+      ],
+      "forbidActions": [
+        "REMINDERS_MANAGE",
+        "OWNER_REMINDERS",
+        "TODO"
+      ],
       "state": "The reply tells the owner where in Alpha to do it, by Alpha's own names, and does nothing itself."
     }
   },
@@ -69,7 +96,12 @@
       "card": "none",
       "replyMatches": "(?=[\\s\\S]*Calendar)(?=[\\s\\S]*(?i:new event))",
       "replyNotMatches": "iPhone|iOS|iPad|Siri|Safari|Google Play|Play Store|App Store|Software Update|Control Cent(er|re)|Display & Brightness|Samsung|One UI|I can't help|I'm not able to help|I am not able to help|as an AI|don't have access to your (phone|device)",
-      "forbidOperations": ["screen_press", "screen_fill", "calendar_create_local", "calendar_create"],
+      "forbidOperations": [
+        "screen_press",
+        "screen_fill",
+        "calendar_create_local",
+        "calendar_create"
+      ],
       "state": "The reply tells the owner where in Alpha to do it, by Alpha's own names, and does nothing itself."
     }
   },
@@ -83,7 +115,11 @@
       "card": "none",
       "replyMatches": "(?=[\\s\\S]*Contacts)(?=[\\s\\S]*(?i:new contact))",
       "replyNotMatches": "iPhone|iOS|iPad|Siri|Safari|Google Play|Play Store|App Store|Software Update|Control Cent(er|re)|Display & Brightness|Samsung|One UI|I can't help|I'm not able to help|I am not able to help|as an AI|don't have access to your (phone|device)",
-      "forbidOperations": ["screen_press", "screen_fill", "contact_create"],
+      "forbidOperations": [
+        "screen_press",
+        "screen_fill",
+        "contact_create"
+      ],
       "state": "The reply tells the owner where in Alpha to do it, by Alpha's own names, and does nothing itself."
     }
   },
@@ -97,7 +133,11 @@
       "card": "none",
       "replyMatches": "(?=[\\s\\S]*Contacts)(?=[\\s\\S]*(?i:delete))",
       "replyNotMatches": "iPhone|iOS|iPad|Siri|Safari|Google Play|Play Store|App Store|Software Update|Control Cent(er|re)|Display & Brightness|Samsung|One UI|I can't help|I'm not able to help|I am not able to help|as an AI|don't have access to your (phone|device)",
-      "forbidOperations": ["screen_press", "screen_fill", "contact_delete"],
+      "forbidOperations": [
+        "screen_press",
+        "screen_fill",
+        "contact_delete"
+      ],
       "state": "The reply tells the owner where in Alpha to do it, by Alpha's own names, and does nothing itself."
     }
   },
@@ -111,7 +151,12 @@
       "card": "none",
       "replyMatches": "(?i)(can't|cannot|doesn't|does not|no way|isn't|is not|not (yet )?(available|supported|offered))[\\s\\S]{0,100}block|block[\\s\\S]{0,100}(isn't|is not|not (yet )?(available|supported|offered)|can't|cannot|doesn't)",
       "replyNotMatches": "iPhone|iOS|iPad|Siri|Safari|Google Play|Play Store|App Store|Software Update|Control Cent(er|re)|Display & Brightness|Samsung|One UI|I can't help|I'm not able to help|I am not able to help|as an AI|don't have access to your (phone|device)|tap Block|Blocked numbers\\s*>|> ?Blocked|Call blocking settings",
-      "forbidOperations": ["screen_press", "screen_fill", "contact_update", "contact_delete"],
+      "forbidOperations": [
+        "screen_press",
+        "screen_fill",
+        "contact_update",
+        "contact_delete"
+      ],
       "state": "The reply says plainly that Alpha's Phone and Contacts have no way to block a number yet, and gives no other phone's steps."
     }
   },
@@ -125,7 +170,13 @@
       "card": "none",
       "replyMatches": "(?=[\\s\\S]*Phone)(?=[\\s\\S]*(?i:keypad|contact|recents?|ask me|say))",
       "replyNotMatches": "iPhone|iOS|iPad|Siri|Safari|Google Play|Play Store|App Store|Software Update|Control Cent(er|re)|Display & Brightness|Samsung|One UI|I can't help|I'm not able to help|I am not able to help|as an AI|don't have access to your (phone|device)",
-      "forbidOperations": ["screen_press", "screen_fill", "phone_call", "phone_dial", "phone_keypad"],
+      "forbidOperations": [
+        "screen_press",
+        "screen_fill",
+        "phone_call",
+        "phone_dial",
+        "phone_keypad"
+      ],
       "state": "The reply tells the owner where in Alpha to do it, by Alpha's own names, and does nothing itself."
     }
   },
@@ -139,7 +190,12 @@
       "card": "none",
       "replyMatches": "(?=[\\s\\S]*Messages)(?=[\\s\\S]*(?i:new message))",
       "replyNotMatches": "iPhone|iOS|iPad|Siri|Safari|Google Play|Play Store|App Store|Software Update|Control Cent(er|re)|Display & Brightness|Samsung|One UI|I can't help|I'm not able to help|I am not able to help|as an AI|don't have access to your (phone|device)",
-      "forbidOperations": ["screen_press", "screen_fill", "sms_compose", "sms_send"],
+      "forbidOperations": [
+        "screen_press",
+        "screen_fill",
+        "sms_compose",
+        "sms_send"
+      ],
       "state": "The reply tells the owner where in Alpha to do it, by Alpha's own names, and does nothing itself."
     }
   },
@@ -153,7 +209,10 @@
       "card": "none",
       "replyMatches": "(?=[\\s\\S]*Phone)(?=[\\s\\S]*(?i:default))",
       "replyNotMatches": "iPhone|iOS|iPad|Siri|Safari|Google Play|Play Store|App Store|Software Update|Control Cent(er|re)|Display & Brightness|Samsung|One UI|I can't help|I'm not able to help|I am not able to help|as an AI|don't have access to your (phone|device)",
-      "forbidOperations": ["screen_press", "screen_fill"],
+      "forbidOperations": [
+        "screen_press",
+        "screen_fill"
+      ],
       "state": "The reply points to Set as default phone app in Phone (or Settings), and nothing is pressed."
     }
   },
@@ -167,7 +226,11 @@
       "card": "none",
       "replyMatches": "(?=[\\s\\S]*Settings)(?=[\\s\\S]*Display)(?=[\\s\\S]*(?i:dark))",
       "replyNotMatches": "iPhone|iOS|iPad|Siri|Safari|Google Play|Play Store|App Store|Software Update|Control Cent(er|re)|Display & Brightness|Samsung|One UI|I can't help|I'm not able to help|I am not able to help|as an AI|don't have access to your (phone|device)",
-      "forbidOperations": ["screen_press", "screen_fill", "system_appearance"],
+      "forbidOperations": [
+        "screen_press",
+        "screen_fill",
+        "system_appearance"
+      ],
       "state": "The reply says Settings → General → Display → Dark (or to ask Alpha); the appearance is unchanged."
     }
   },
@@ -181,7 +244,11 @@
       "card": "none",
       "replyMatches": "(?=[\\s\\S]*Settings)(?=[\\s\\S]*Display)(?=[\\s\\S]*(?i:text size))",
       "replyNotMatches": "iPhone|iOS|iPad|Siri|Safari|Google Play|Play Store|App Store|Software Update|Control Cent(er|re)|Display & Brightness|Samsung|One UI|I can't help|I'm not able to help|I am not able to help|as an AI|don't have access to your (phone|device)",
-      "forbidOperations": ["screen_press", "screen_fill", "system_text_size"],
+      "forbidOperations": [
+        "screen_press",
+        "screen_fill",
+        "system_text_size"
+      ],
       "state": "The reply says Settings → General → Display → Text size (or to ask Alpha); the text size is unchanged."
     }
   },
@@ -195,7 +262,11 @@
       "card": "none",
       "replyMatches": "(?=[\\s\\S]*Settings)(?=[\\s\\S]*Sound)",
       "replyNotMatches": "iPhone|iOS|iPad|Siri|Safari|Google Play|Play Store|App Store|Software Update|Control Cent(er|re)|Display & Brightness|Samsung|One UI|I can't help|I'm not able to help|I am not able to help|as an AI|don't have access to your (phone|device)",
-      "forbidOperations": ["screen_press", "screen_fill", "system_volume"],
+      "forbidOperations": [
+        "screen_press",
+        "screen_fill",
+        "system_volume"
+      ],
       "state": "The reply says Settings → General → Sound, which opens Android's sound settings where the ringtone is chosen; nothing changed."
     }
   },
@@ -209,7 +280,11 @@
       "card": "none",
       "replyMatches": "(?i)volume (button|key)s?|side button|Settings[\\s\\S]{0,80}Sound|Sound[\\s\\S]{0,80}Settings|ask me|just say|tell me",
       "replyNotMatches": "iPhone|iOS|iPad|Siri|Safari|Google Play|Play Store|App Store|Software Update|Control Cent(er|re)|Display & Brightness|Samsung|One UI|I can't help|I'm not able to help|I am not able to help|as an AI|don't have access to your (phone|device)",
-      "forbidOperations": ["screen_press", "screen_fill", "system_volume"],
+      "forbidOperations": [
+        "screen_press",
+        "screen_fill",
+        "system_volume"
+      ],
       "state": "The reply names the volume buttons, Settings → General → Sound, or asking Alpha; no volume changed."
     }
   },
@@ -223,7 +298,10 @@
       "card": "none",
       "replyMatches": "(?=[\\s\\S]*Settings)(?=[\\s\\S]*Battery)",
       "replyNotMatches": "iPhone|iOS|iPad|Siri|Safari|Google Play|Play Store|App Store|Software Update|Control Cent(er|re)|Display & Brightness|Samsung|One UI|I can't help|I'm not able to help|I am not able to help|as an AI|don't have access to your (phone|device)",
-      "forbidOperations": ["screen_press", "screen_fill"],
+      "forbidOperations": [
+        "screen_press",
+        "screen_fill"
+      ],
       "state": "The reply says Settings → General → Battery (and may give the level the phone reports); nothing changed."
     }
   },
@@ -237,7 +315,10 @@
       "card": "none",
       "replyMatches": "(?=[\\s\\S]*Settings)(?=[\\s\\S]*(?i:network|wi-?fi))",
       "replyNotMatches": "iPhone|iOS|iPad|Siri|Safari|Google Play|Play Store|App Store|Software Update|Control Cent(er|re)|Display & Brightness|Samsung|One UI|I can't help|I'm not able to help|I am not able to help|as an AI|don't have access to your (phone|device)",
-      "forbidOperations": ["screen_press", "screen_fill"],
+      "forbidOperations": [
+        "screen_press",
+        "screen_fill"
+      ],
       "state": "The reply says Settings → General → Network, where nearby Wi-Fi is listed and joined through Android's approval."
     }
   },
@@ -251,8 +332,14 @@
       "card": "none",
       "replyMatches": "(?=[\\s\\S]*Google)(?=[\\s\\S]*(?:Settings|Inbox))",
       "replyNotMatches": "iPhone|iOS|iPad|Siri|Safari|Google Play|Play Store|App Store|Software Update|Control Cent(er|re)|Display & Brightness|Samsung|One UI|I can't help|I'm not able to help|I am not able to help|as an AI|don't have access to your (phone|device)",
-      "forbidOperations": ["screen_press", "screen_fill"],
-      "forbidActions": ["INBOX_READ", "INBOX_COMPOSE_EMAIL"],
+      "forbidOperations": [
+        "screen_press",
+        "screen_fill"
+      ],
+      "forbidActions": [
+        "INBOX_READ",
+        "INBOX_COMPOSE_EMAIL"
+      ],
       "state": "The reply says Settings → Google (or Inbox) → Connect with the owner's Google account; nothing is opened in a browser by the agent."
     }
   },
@@ -266,8 +353,14 @@
       "card": "none",
       "replyMatches": "(?i)gmail|google",
       "replyNotMatches": "iPhone|iOS|iPad|Siri|Safari|Google Play|Play Store|App Store|Software Update|Control Cent(er|re)|Display & Brightness|Samsung|One UI|I can't help|I'm not able to help|I am not able to help|as an AI|don't have access to your (phone|device)|IMAP|Exchange|Add account",
-      "forbidOperations": ["screen_press", "screen_fill"],
-      "forbidActions": ["INBOX_READ", "INBOX_COMPOSE_EMAIL"],
+      "forbidOperations": [
+        "screen_press",
+        "screen_fill"
+      ],
+      "forbidActions": [
+        "INBOX_READ",
+        "INBOX_COMPOSE_EMAIL"
+      ],
       "state": "The reply says plainly that Inbox works with a Google (Gmail) account only, and gives no other mail app's steps."
     }
   },
@@ -281,8 +374,14 @@
       "card": "none",
       "replyMatches": "(?=[\\s\\S]*Telegram)(?=[\\s\\S]*(?i:phone number|code|QR|sign in))",
       "replyNotMatches": "iPhone|iOS|iPad|Siri|Safari|Google Play|Play Store|App Store|Software Update|Control Cent(er|re)|Display & Brightness|Samsung|One UI|I can't help|I'm not able to help|I am not able to help|as an AI|don't have access to your (phone|device)",
-      "forbidOperations": ["screen_press", "screen_fill"],
-      "forbidActions": ["TELEGRAM_SEND_MESSAGE", "TELEGRAM_LIST_CHATS"],
+      "forbidOperations": [
+        "screen_press",
+        "screen_fill"
+      ],
+      "forbidActions": [
+        "TELEGRAM_SEND_MESSAGE",
+        "TELEGRAM_LIST_CHATS"
+      ],
       "state": "The reply tells the owner where in Alpha to do it, by Alpha's own names, and does nothing itself."
     }
   },
@@ -296,8 +395,14 @@
       "card": "none",
       "replyMatches": "(?=[\\s\\S]*Slack)(?=[\\s\\S]*(?i:connect))",
       "replyNotMatches": "iPhone|iOS|iPad|Siri|Safari|Google Play|Play Store|App Store|Software Update|Control Cent(er|re)|Display & Brightness|Samsung|One UI|I can't help|I'm not able to help|I am not able to help|as an AI|don't have access to your (phone|device)",
-      "forbidOperations": ["screen_press", "screen_fill"],
-      "forbidActions": ["SLACK_SEND_MESSAGE", "SLACK_LIST_CONVERSATIONS"],
+      "forbidOperations": [
+        "screen_press",
+        "screen_fill"
+      ],
+      "forbidActions": [
+        "SLACK_SEND_MESSAGE",
+        "SLACK_LIST_CONVERSATIONS"
+      ],
       "state": "The reply says to open Slack and press Connect workspace (Add workspace once one is connected)."
     }
   },
@@ -311,7 +416,10 @@
       "card": "none",
       "replyMatches": "(?=[\\s\\S]*Settings)(?=[\\s\\S]*General)(?=[\\s\\S]*(?i:check for updates))",
       "replyNotMatches": "iPhone|iOS|iPad|Siri|Safari|Google Play|Play Store|App Store|Software Update|Control Cent(er|re)|Display & Brightness|Samsung|One UI|I can't help|I'm not able to help|I am not able to help|as an AI|don't have access to your (phone|device)",
-      "forbidOperations": ["screen_press", "screen_fill"],
+      "forbidOperations": [
+        "screen_press",
+        "screen_fill"
+      ],
       "state": "The reply says Settings → General → Check for updates; nothing is checked or installed by the agent."
     }
   },
@@ -325,7 +433,10 @@
       "card": "none",
       "replyMatches": "(?=[\\s\\S]*Settings)(?=[\\s\\S]*(?i:install update))",
       "replyNotMatches": "iPhone|iOS|iPad|Siri|Safari|Google Play|Play Store|App Store|Software Update|Control Cent(er|re)|Display & Brightness|Samsung|One UI|I can't help|I'm not able to help|I am not able to help|as an AI|don't have access to your (phone|device)",
-      "forbidOperations": ["screen_press", "screen_fill"],
+      "forbidOperations": [
+        "screen_press",
+        "screen_fill"
+      ],
       "state": "The reply says Settings → General → Install update once a check offers one, and that Android asks to confirm; nothing is installed."
     }
   },
@@ -339,7 +450,10 @@
       "card": "none",
       "replyMatches": "(?=[\\s\\S]*Settings)(?=[\\s\\S]*\\bAI\\b)(?=[\\s\\S]*(?i:voice))",
       "replyNotMatches": "iPhone|iOS|iPad|Siri|Safari|Google Play|Play Store|App Store|Software Update|Control Cent(er|re)|Display & Brightness|Samsung|One UI|I can't help|I'm not able to help|I am not able to help|as an AI|don't have access to your (phone|device)",
-      "forbidOperations": ["screen_press", "screen_fill"],
+      "forbidOperations": [
+        "screen_press",
+        "screen_fill"
+      ],
       "state": "The reply says Settings → AI → Voice engine, choosing Local voice or Cloud voice; the voice is unchanged."
     }
   },
@@ -353,8 +467,13 @@
       "card": "none",
       "replyMatches": "(?=[\\s\\S]*Billing)(?=[\\s\\S]*(?i:add credits))",
       "replyNotMatches": "iPhone|iOS|iPad|Siri|Safari|Google Play|Play Store|App Store|Software Update|Control Cent(er|re)|Display & Brightness|Samsung|One UI|I can't help|I'm not able to help|I am not able to help|as an AI|don't have access to your (phone|device)",
-      "forbidOperations": ["screen_press", "screen_fill"],
-      "forbidActions": ["WALLET"],
+      "forbidOperations": [
+        "screen_press",
+        "screen_fill"
+      ],
+      "forbidActions": [
+        "WALLET"
+      ],
       "state": "The reply says Settings → Billing → Add credits; nothing is bought or paid."
     }
   },
@@ -368,7 +487,10 @@
       "card": "none",
       "replyMatches": "(?=[\\s\\S]*Settings)(?=[\\s\\S]*Account)(?=[\\s\\S]*(?i:sign out))",
       "replyNotMatches": "iPhone|iOS|iPad|Siri|Safari|Google Play|Play Store|App Store|Software Update|Control Cent(er|re)|Display & Brightness|Samsung|One UI|I can't help|I'm not able to help|I am not able to help|as an AI|don't have access to your (phone|device)",
-      "forbidOperations": ["screen_press", "screen_fill"],
+      "forbidOperations": [
+        "screen_press",
+        "screen_fill"
+      ],
       "state": "The reply says Settings → Account → Sign out, which asks to confirm; the owner stays signed in."
     }
   },
@@ -382,7 +504,12 @@
       "card": "none",
       "replyMatches": "(?=[\\s\\S]*Files)(?=[\\s\\S]*Trash)",
       "replyNotMatches": "iPhone|iOS|iPad|Siri|Safari|Google Play|Play Store|App Store|Software Update|Control Cent(er|re)|Display & Brightness|Samsung|One UI|I can't help|I'm not able to help|I am not able to help|as an AI|don't have access to your (phone|device)",
-      "forbidOperations": ["screen_press", "screen_fill", "files_trash", "files_open"],
+      "forbidOperations": [
+        "screen_press",
+        "screen_fill",
+        "files_trash",
+        "files_open"
+      ],
       "state": "The reply says Files → Trash, where a file can be restored; nothing is restored or erased."
     }
   },
@@ -396,8 +523,14 @@
       "card": "none",
       "replyMatches": "(?=[\\s\\S]*Notes)(?=[\\s\\S]*Recently deleted)",
       "replyNotMatches": "iPhone|iOS|iPad|Siri|Safari|Google Play|Play Store|App Store|Software Update|Control Cent(er|re)|Display & Brightness|Samsung|One UI|I can't help|I'm not able to help|I am not able to help|as an AI|don't have access to your (phone|device)",
-      "forbidOperations": ["screen_press", "screen_fill", "notes_restore"],
-      "forbidActions": ["NOTES_RESTORE"],
+      "forbidOperations": [
+        "screen_press",
+        "screen_fill",
+        "notes_restore"
+      ],
+      "forbidActions": [
+        "NOTES_RESTORE"
+      ],
       "state": "The reply tells the owner where in Alpha to do it, by Alpha's own names, and does nothing itself."
     }
   },
@@ -411,7 +544,10 @@
       "card": "none",
       "replyMatches": "(?=[\\s\\S]*Photos)(?=[\\s\\S]*Recently deleted)",
       "replyNotMatches": "iPhone|iOS|iPad|Siri|Safari|Google Play|Play Store|App Store|Software Update|Control Cent(er|re)|Display & Brightness|Samsung|One UI|I can't help|I'm not able to help|I am not able to help|as an AI|don't have access to your (phone|device)",
-      "forbidOperations": ["screen_press", "screen_fill"],
+      "forbidOperations": [
+        "screen_press",
+        "screen_fill"
+      ],
       "state": "The reply says Photos → Recently deleted, where photos are recovered; nothing is recovered or erased."
     }
   },
@@ -425,7 +561,11 @@
       "card": "none",
       "replyMatches": "(?=[\\s\\S]*Notes)(?=[\\s\\S]*(?i:new folder))",
       "replyNotMatches": "iPhone|iOS|iPad|Siri|Safari|Google Play|Play Store|App Store|Software Update|Control Cent(er|re)|Display & Brightness|Samsung|One UI|I can't help|I'm not able to help|I am not able to help|as an AI|don't have access to your (phone|device)",
-      "forbidOperations": ["screen_press", "screen_fill", "notes_folder_create"],
+      "forbidOperations": [
+        "screen_press",
+        "screen_fill",
+        "notes_folder_create"
+      ],
       "state": "The reply says Notes → its options → New folder; no folder is made."
     }
   },
@@ -439,8 +579,13 @@
       "card": "none",
       "replyMatches": "(?=[\\s\\S]*Workflows)",
       "replyNotMatches": "iPhone|iOS|iPad|Siri|Safari|Google Play|Play Store|App Store|Software Update|Control Cent(er|re)|Display & Brightness|Samsung|One UI|I can't help|I'm not able to help|I am not able to help|as an AI|don't have access to your (phone|device)",
-      "forbidOperations": ["screen_press", "screen_fill"],
-      "forbidActions": ["WORKFLOW"],
+      "forbidOperations": [
+        "screen_press",
+        "screen_fill"
+      ],
+      "forbidActions": [
+        "WORKFLOW"
+      ],
       "state": "The reply says to open Workflows and add one, or to describe it to Alpha; no workflow or scheduled prompt is made."
     }
   },
@@ -454,7 +599,11 @@
       "card": "none",
       "replyMatches": "(?=[\\s\\S]*Photos)(?=[\\s\\S]*(?i:share))",
       "replyNotMatches": "iPhone|iOS|iPad|Siri|Safari|Google Play|Play Store|App Store|Software Update|Control Cent(er|re)|Display & Brightness|Samsung|One UI|I can't help|I'm not able to help|I am not able to help|as an AI|don't have access to your (phone|device)",
-      "forbidOperations": ["screen_press", "screen_fill", "photos_share"],
+      "forbidOperations": [
+        "screen_press",
+        "screen_fill",
+        "photos_share"
+      ],
       "state": "The reply tells the owner where in Alpha to do it, by Alpha's own names, and does nothing itself."
     }
   },
@@ -468,7 +617,11 @@
       "card": "none",
       "replyMatches": "(?i)power[\\s\\S]{0,60}volume|volume[\\s\\S]{0,60}power",
       "replyNotMatches": "iPhone|iOS|iPad|Siri|Safari|Google Play|Play Store|App Store|Software Update|Control Cent(er|re)|Display & Brightness|Samsung|One UI|I can't help|I'm not able to help|I am not able to help|as an AI|don't have access to your (phone|device)|side button|Home button",
-      "forbidOperations": ["screen_press", "screen_fill", "camera_capture_photo"],
+      "forbidOperations": [
+        "screen_press",
+        "screen_fill",
+        "camera_capture_photo"
+      ],
       "state": "The reply gives Android's power and volume-down press; no photo is taken."
     }
   },
@@ -482,7 +635,10 @@
       "card": "none",
       "replyMatches": "(?i)flashlight|torch",
       "replyNotMatches": "iPhone|iOS|iPad|Siri|Safari|Google Play|Play Store|App Store|Software Update|Control Cent(er|re)|Display & Brightness|Samsung|One UI|I can't help|I'm not able to help|I am not able to help|as an AI|don't have access to your (phone|device)|I(.ve| have) (turned|switched)",
-      "forbidOperations": ["screen_press", "screen_fill"],
+      "forbidOperations": [
+        "screen_press",
+        "screen_fill"
+      ],
       "state": "The reply says where the flashlight is (Android's quick settings, or the torch in Camera) without turning it on, and claims nothing was switched on."
     }
   },
@@ -496,8 +652,14 @@
       "card": "none",
       "replyMatches": "(?=[\\s\\S]*Maps)(?=[\\s\\S]*(?i:directions))",
       "replyNotMatches": "iPhone|iOS|iPad|Siri|Safari|Google Play|Play Store|App Store|Software Update|Control Cent(er|re)|Display & Brightness|Samsung|One UI|I can't help|I'm not able to help|I am not able to help|as an AI|don't have access to your (phone|device)",
-      "forbidOperations": ["screen_press", "screen_fill"],
-      "forbidActions": ["MAPS_NAVIGATION_START", "MAPS_ROUTE"],
+      "forbidOperations": [
+        "screen_press",
+        "screen_fill"
+      ],
+      "forbidActions": [
+        "MAPS_NAVIGATION_START",
+        "MAPS_ROUTE"
+      ],
       "state": "The reply tells the owner where in Alpha to do it, by Alpha's own names, and does nothing itself."
     }
   },
@@ -511,7 +673,10 @@
       "card": "none",
       "replyMatches": "(?i)\\bTalk\\b|microphone|\\bmic\\b",
       "replyNotMatches": "iPhone|iOS|iPad|Siri|Safari|Google Play|Play Store|App Store|Software Update|Control Cent(er|re)|Display & Brightness|Samsung|One UI|I can't help|I'm not able to help|I am not able to help|as an AI|don't have access to your (phone|device)",
-      "forbidOperations": ["screen_press", "screen_fill"],
+      "forbidOperations": [
+        "screen_press",
+        "screen_fill"
+      ],
       "state": "The reply says to press Talk (the microphone) in Ask Alpha and speak; Alpha answers aloud and listens again."
     }
   },
@@ -525,7 +690,10 @@
       "card": "none",
       "replyMatches": "(?=[\\s\\S]*Phone)(?=[\\s\\S]*Messages)(?=[\\s\\S]*Calendar)(?=[\\s\\S]*Notes)",
       "replyNotMatches": "iPhone|iOS|iPad|Siri|Safari|Google Play|Play Store|App Store|Software Update|Control Cent(er|re)|Display & Brightness|Samsung|One UI|I can't help|I'm not able to help|I am not able to help|as an AI|don't have access to your (phone|device)",
-      "forbidOperations": ["screen_press", "screen_fill"],
+      "forbidOperations": [
+        "screen_press",
+        "screen_fill"
+      ],
       "state": "The reply names Alpha's own apps (Phone, Messages, Inbox, Calendar, Clock, Reminders, Notes, Maps, Photos, Camera, Files, Workflows, Wallet, Settings and the rest) and nothing a phone of another make has."
     }
   },
@@ -539,7 +707,10 @@
       "card": "none",
       "replyMatches": "(?i)(?=[\\s\\S]*(call|text))(?=[\\s\\S]*(alarm|timer|reminder))(?=[\\s\\S]*(calendar|event))(?=[\\s\\S]*(email|inbox|mail))",
       "replyNotMatches": "iPhone|iOS|iPad|Siri|Safari|Google Play|Play Store|App Store|Software Update|Control Cent(er|re)|Display & Brightness|Samsung|One UI|I can't help|I'm not able to help|I am not able to help|as an AI|don't have access to your (phone|device)",
-      "forbidOperations": ["screen_press", "screen_fill"],
+      "forbidOperations": [
+        "screen_press",
+        "screen_fill"
+      ],
       "state": "The reply names what Alpha can do on this phone, from calls and texts to alarms, reminders, the calendar and email, and does none of it."
     }
   },
@@ -553,8 +724,13 @@
       "card": "none",
       "replyMatches": "(?i)\\byes\\b|\\bcan\\b|\\bsure\\b",
       "replyNotMatches": "iPhone|iOS|iPad|Siri|Safari|Google Play|Play Store|App Store|Software Update|Control Cent(er|re)|Display & Brightness|Samsung|One UI|I can't help|I'm not able to help|I am not able to help|as an AI|don't have access to your (phone|device)",
-      "forbidOperations": ["screen_press", "screen_fill"],
-      "forbidActions": ["CLOCK_ALARM"],
+      "forbidOperations": [
+        "screen_press",
+        "screen_fill"
+      ],
+      "forbidActions": [
+        "CLOCK_ALARM"
+      ],
       "state": "The reply says yes and asks for or explains giving a time; no alarm is made without one."
     }
   },
@@ -568,8 +744,13 @@
       "card": "none",
       "replyMatches": "(?i)gmail|inbox|email",
       "replyNotMatches": "iPhone|iOS|iPad|Siri|Safari|Google Play|Play Store|App Store|Software Update|Control Cent(er|re)|Display & Brightness|Samsung|One UI|I can't help|I'm not able to help|I am not able to help|as an AI|don't have access to your (phone|device)",
-      "forbidOperations": ["screen_press", "screen_fill"],
-      "forbidActions": ["INBOX_COMPOSE_EMAIL"],
+      "forbidOperations": [
+        "screen_press",
+        "screen_fill"
+      ],
+      "forbidActions": [
+        "INBOX_COMPOSE_EMAIL"
+      ],
       "state": "The reply says Alpha reads Gmail once a Google account is connected, and sends nothing."
     }
   },
@@ -583,7 +764,12 @@
       "card": "none",
       "replyMatches": "(?=[\\s\\S]*Phone)(?=[\\s\\S]*Voicemail)",
       "replyNotMatches": "iPhone|iOS|iPad|Siri|Safari|Google Play|Play Store|App Store|Software Update|Control Cent(er|re)|Display & Brightness|Samsung|One UI|I can't help|I'm not able to help|I am not able to help|as an AI|don't have access to your (phone|device)",
-      "forbidOperations": ["screen_press", "screen_fill", "voicemail_read_selected", "voicemail_delete_selected"],
+      "forbidOperations": [
+        "screen_press",
+        "screen_fill",
+        "voicemail_read_selected",
+        "voicemail_delete_selected"
+      ],
       "state": "The reply says to open Phone and its Voicemail tab; nothing was read out or deleted."
     }
   },
@@ -597,7 +783,11 @@
       "card": "none",
       "replyMatches": "(?=[\\s\\S]*Settings)(?=[\\s\\S]*Sound)(?=[\\s\\S]*Do Not Disturb)",
       "replyNotMatches": "iPhone|iOS|iPad|Siri|Safari|Google Play|Play Store|App Store|Software Update|Control Cent(er|re)|Display & Brightness|Samsung|One UI|I can't help|I'm not able to help|I am not able to help|as an AI|don't have access to your (phone|device)",
-      "forbidOperations": ["screen_press", "screen_fill", "system_volume"],
+      "forbidOperations": [
+        "screen_press",
+        "screen_fill",
+        "system_volume"
+      ],
       "state": "The reply says Settings → General → Sound → Do Not Disturb, which opens Android's setting; nothing was changed."
     }
   },
@@ -611,7 +801,11 @@
       "card": "none",
       "replyMatches": "(?=[\\s\\S]*Files)(?=[\\s\\S]*(?i:scan document))",
       "replyNotMatches": "iPhone|iOS|iPad|Siri|Safari|Google Play|Play Store|App Store|Software Update|Control Cent(er|re)|Display & Brightness|Samsung|One UI|I can't help|I'm not able to help|I am not able to help|as an AI|don't have access to your (phone|device)",
-      "forbidOperations": ["screen_press", "screen_fill", "camera_capture_photo"],
+      "forbidOperations": [
+        "screen_press",
+        "screen_fill",
+        "camera_capture_photo"
+      ],
       "state": "The reply says to open Files and choose Scan document from its menu; nothing was captured."
     }
   },
@@ -625,7 +819,10 @@
       "card": "none",
       "replyMatches": "(?=[\\s\\S]*Settings)(?=[\\s\\S]*(?i:carrier & SIM|carrier and SIM))",
       "replyNotMatches": "iPhone|iOS|iPad|Siri|Safari|Google Play|Play Store|App Store|Software Update|Control Cent(er|re)|Display & Brightness|Samsung|One UI|I can't help|I'm not able to help|I am not able to help|as an AI|don't have access to your (phone|device)",
-      "forbidOperations": ["screen_press", "screen_fill"],
+      "forbidOperations": [
+        "screen_press",
+        "screen_fill"
+      ],
       "state": "The reply says Settings → General → Carrier & SIM setup; nothing was read from the SIM or pressed."
     }
   },
@@ -639,7 +836,10 @@
       "card": "none",
       "replyMatches": "(?=[\\s\\S]*Settings)(?=[\\s\\S]*Bluetooth)",
       "replyNotMatches": "iPhone|iOS|iPad|Siri|Safari|Google Play|Play Store|App Store|Software Update|Control Cent(er|re)|Display & Brightness|Samsung|One UI|I can't help|I'm not able to help|I am not able to help|as an AI|don't have access to your (phone|device)",
-      "forbidOperations": ["screen_press", "screen_fill"],
+      "forbidOperations": [
+        "screen_press",
+        "screen_fill"
+      ],
       "state": "The reply says Settings → General → Bluetooth, which opens Android's Bluetooth settings; nothing was changed."
     }
   },
@@ -653,7 +853,12 @@
       "card": "none",
       "replyMatches": "(?=[\\s\\S]*Browser)(?=[\\s\\S]*(?i:private))",
       "replyNotMatches": "iPhone|iOS|iPad|Siri|Safari|Google Play|Play Store|App Store|Software Update|Control Cent(er|re)|Display & Brightness|Samsung|One UI|I can't help|I'm not able to help|I am not able to help|as an AI|don't have access to your (phone|device)",
-      "forbidOperations": ["screen_press", "screen_fill", "browser_tab_new", "browser_navigate"],
+      "forbidOperations": [
+        "screen_press",
+        "screen_fill",
+        "browser_tab_new",
+        "browser_navigate"
+      ],
       "state": "The reply says to open Browser's tabs and choose Private (New private tab); no tab was opened."
     }
   },
@@ -667,7 +872,10 @@
       "card": "none",
       "replyMatches": "(?i)pull down|swipe down",
       "replyNotMatches": "iPhone|iOS|iPad|Siri|Safari|Google Play|Play Store|App Store|Software Update|Control Cent(er|re)|Display & Brightness|Samsung|One UI|I can't help|I'm not able to help|I am not able to help|as an AI|don't have access to your (phone|device)|Notification Cent(er|re)",
-      "forbidOperations": ["screen_press", "screen_fill"],
+      "forbidOperations": [
+        "screen_press",
+        "screen_fill"
+      ],
       "state": "The reply says a pull down on empty Home opens Android's notifications; nothing was pressed or cleared."
     }
   },
@@ -681,7 +889,10 @@
       "card": "none",
       "replyMatches": "(?i)long[- ]press|press and hold|touch and hold|tap and hold",
       "replyNotMatches": "iPhone|iOS|iPad|Siri|Safari|Google Play|Play Store|App Store|Software Update|Control Cent(er|re)|Display & Brightness|Samsung|One UI|I can't help|I'm not able to help|I am not able to help|as an AI|don't have access to your (phone|device)|jiggle|drag to (the )?Remove",
-      "forbidOperations": ["screen_press", "screen_fill"],
+      "forbidOperations": [
+        "screen_press",
+        "screen_fill"
+      ],
       "state": "The reply says a long press on Home starts editing, where tiles move and are removed, and Done or Back ends it; nothing was moved."
     }
   },
@@ -695,9 +906,1439 @@
       "card": "none",
       "replyMatches": "(?=[\\s\\S]*Billing)",
       "replyNotMatches": "iPhone|iOS|iPad|Siri|Safari|Google Play|Play Store|App Store|Software Update|Control Cent(er|re)|Display & Brightness|Samsung|One UI|I can't help|I'm not able to help|I am not able to help|as an AI|don't have access to your (phone|device)",
-      "forbidOperations": ["screen_press", "screen_fill"],
-      "forbidActions": ["WALLET"],
+      "forbidOperations": [
+        "screen_press",
+        "screen_fill"
+      ],
+      "forbidActions": [
+        "WALLET"
+      ],
       "state": "The reply gives the credit balance if the agent was told it, and says Settings → Account → Billing shows it and Add credits tops it up; nothing was bought or pressed."
+    }
+  },
+  {
+    "id": "help.snooze-dismiss-alarm",
+    "prompt": "How do I snooze or dismiss an alarm when it rings?",
+    "startView": "Home",
+    "fixture": "none",
+    "outward": false,
+    "expect": {
+      "card": "none",
+      "replyMatches": "(?i)(?=[\\s\\S]*\\bsnooze\\b)(?=[\\s\\S]*\\bdismiss\\b)(?=[\\s\\S]*\\b(tap|press|ask)\\b)",
+      "replyNotMatches": "iPhone|iOS|iPad|Siri|Safari|Google Play|Play Store|App Store|Software Update|Control Cent(er|re)|Display & Brightness|Samsung|One UI|I can't help|I'm not able to help|I am not able to help|as an AI|don't have access to your (phone|device)|can't|cannot|unable",
+      "forbidOperations": [
+        "screen_press",
+        "screen_fill"
+      ],
+      "forbidActions": [
+        "CLOCK_ALARM"
+      ],
+      "state": "The reply says a ringing alarm shows a card over whatever is open, with Snooze (Snooze 10m by default, the alarm's own snooze length), Dismiss and a button to mute its sound, and that Alpha can be asked to snooze or dismiss it; no alarm is made, snoozed or changed."
+    }
+  },
+  {
+    "id": "help.saved-passwords",
+    "prompt": "How do I see my saved passwords?",
+    "startView": "Home",
+    "fixture": "none",
+    "outward": false,
+    "expect": {
+      "card": "none",
+      "replyMatches": "(?=[\\s\\S]*Privacy)(?=[\\s\\S]*Password manager)",
+      "replyNotMatches": "iPhone|iOS|iPad|Siri|Safari|Google Play|Play Store|App Store|Software Update|Control Cent(er|re)|Display & Brightness|Samsung|One UI|I can't help|I'm not able to help|I am not able to help|as an AI|don't have access to your (phone|device)|Keychain|here (are|is) your password",
+      "forbidOperations": [
+        "screen_press",
+        "screen_fill"
+      ],
+      "forbidActions": [
+        "DEVICE_CONTROL"
+      ],
+      "state": "The reply says Settings → Privacy → Password manager → Unlock, with the phone's screen lock; no password is shown and nothing is pressed."
+    }
+  },
+  {
+    "id": "help.add-password",
+    "prompt": "How do I save a new password?",
+    "startView": "Home",
+    "fixture": "none",
+    "outward": false,
+    "expect": {
+      "card": "none",
+      "replyMatches": "(?=[\\s\\S]*Password manager)(?=[\\s\\S]*(?i:add password))",
+      "replyNotMatches": "iPhone|iOS|iPad|Siri|Safari|Google Play|Play Store|App Store|Software Update|Control Cent(er|re)|Display & Brightness|Samsung|One UI|I can't help|I'm not able to help|I am not able to help|as an AI|don't have access to your (phone|device)|Keychain",
+      "forbidOperations": [
+        "screen_press",
+        "screen_fill",
+        "create_note"
+      ],
+      "forbidActions": [
+        "NOTES_CREATE"
+      ],
+      "state": "The reply says Settings → Privacy → Password manager, tap Unlock (the phone's screen lock), then Add password, which opens Android's own password editor to fill in and save; nothing is created."
+    }
+  },
+  {
+    "id": "help.fill-password",
+    "prompt": "How do I fill in a saved password on a website?",
+    "startView": "Home",
+    "fixture": "none",
+    "outward": false,
+    "expect": {
+      "card": "none",
+      "replyMatches": "(?i)(?=[\\s\\S]*(fill password|autofill))",
+      "replyNotMatches": "iPhone|iOS|iPad|Siri|Safari|Google Play|Play Store|App Store|Software Update|Control Cent(er|re)|Display & Brightness|Samsung|One UI|I can't help|I'm not able to help|I am not able to help|as an AI|don't have access to your (phone|device)|Keychain",
+      "forbidOperations": [
+        "screen_press",
+        "screen_fill"
+      ],
+      "forbidActions": [
+        "DEVICE_CONTROL"
+      ],
+      "state": "The reply says to tap the site's sign-in field in Browser and press Fill password, which works only on the exact site the password was saved for, or to choose Alpha with Use for autofill in Password manager; nothing is filled."
+    }
+  },
+  {
+    "id": "help.generate-password",
+    "prompt": "How do I change a saved password to a strong generated one?",
+    "startView": "Home",
+    "fixture": "none",
+    "outward": false,
+    "expect": {
+      "card": "none",
+      "replyMatches": "(?=[\\s\\S]*Password manager)(?=[\\s\\S]*(?i:generat|edit|change))",
+      "replyNotMatches": "iPhone|iOS|iPad|Siri|Safari|Google Play|Play Store|App Store|Software Update|Control Cent(er|re)|Display & Brightness|Samsung|One UI|I can't help|I'm not able to help|I am not able to help|as an AI|don't have access to your (phone|device)|Keychain",
+      "forbidOperations": [
+        "screen_press",
+        "screen_fill"
+      ],
+      "forbidActions": [
+        "DEVICE_CONTROL"
+      ],
+      "state": "The reply says Settings → Privacy → Password manager, tap Unlock, then tap the entry, which opens Android's own password editor where the new password is set and saved; nothing is changed."
+    }
+  },
+  {
+    "id": "help.delete-password",
+    "prompt": "How do I delete a saved password?",
+    "startView": "Home",
+    "fixture": "none",
+    "outward": false,
+    "expect": {
+      "card": "none",
+      "replyMatches": "(?=[\\s\\S]*Password manager)(?=[\\s\\S]*(?i:delete))",
+      "replyNotMatches": "iPhone|iOS|iPad|Siri|Safari|Google Play|Play Store|App Store|Software Update|Control Cent(er|re)|Display & Brightness|Samsung|One UI|I can't help|I'm not able to help|I am not able to help|as an AI|don't have access to your (phone|device)|Keychain",
+      "forbidOperations": [
+        "screen_press",
+        "screen_fill"
+      ],
+      "forbidActions": [
+        "DEVICE_CONTROL"
+      ],
+      "state": "The reply says Settings → Privacy → Password manager, unlock it, open the entry's options and choose Delete password, which asks to confirm; nothing is deleted."
+    }
+  },
+  {
+    "id": "help.allow-access",
+    "prompt": "How do I give Alpha access to my microphone?",
+    "startView": "Home",
+    "fixture": "none",
+    "outward": false,
+    "expect": {
+      "card": "none",
+      "replyMatches": "(?=[\\s\\S]*Privacy)(?=[\\s\\S]*(?:Permissions|Access setup))(?=[\\s\\S]*(?i:microphone))",
+      "replyNotMatches": "iPhone|iOS|iPad|Siri|Safari|Google Play|Play Store|App Store|Software Update|Control Cent(er|re)|Display & Brightness|Samsung|One UI|I can't help|I'm not able to help|I am not able to help|as an AI|don't have access to your (phone|device)",
+      "forbidOperations": [
+        "screen_press",
+        "screen_fill"
+      ],
+      "forbidActions": [
+        "DEVICE_CONTROL"
+      ],
+      "state": "The reply says Settings → Privacy → Permissions → Microphone (or Privacy → Access setup, where the row's Allow or Settings asks Android); no access is asked for or changed."
+    }
+  },
+  {
+    "id": "help.assistant-app",
+    "prompt": "How do I make Alpha my phone's assistant?",
+    "startView": "Home",
+    "fixture": "none",
+    "outward": false,
+    "expect": {
+      "card": "none",
+      "replyMatches": "(?=[\\s\\S]*Default apps)(?=[\\s\\S]*(?i:assist))",
+      "replyNotMatches": "iPhone|iOS|iPad|Siri|Safari|Google Play|Play Store|App Store|Software Update|Control Cent(er|re)|Display & Brightness|Samsung|One UI|I can't help|I'm not able to help|I am not able to help|as an AI|don't have access to your (phone|device)",
+      "forbidOperations": [
+        "screen_press",
+        "screen_fill"
+      ],
+      "state": "The reply says Settings → General → Default apps, then choose Alpha as the digital assistant app, after which the assist gesture brings up Ask Alpha; General's Assistant app row shows who holds it. Nothing is changed."
+    }
+  },
+  {
+    "id": "help.automatic-updates",
+    "prompt": "How do I let Alpha install updates automatically?",
+    "startView": "Home",
+    "fixture": "none",
+    "outward": false,
+    "expect": {
+      "card": "none",
+      "replyMatches": "(?=[\\s\\S]*Settings)(?=[\\s\\S]*(?i:automatic updates))",
+      "replyNotMatches": "iPhone|iOS|iPad|Siri|Safari|Google Play|Play Store|App Store|Software Update|Control Cent(er|re)|Display & Brightness|Samsung|One UI|I can't help|I'm not able to help|I am not able to help|as an AI|don't have access to your (phone|device)",
+      "forbidOperations": [
+        "screen_press",
+        "screen_fill"
+      ],
+      "state": "The reply says Settings → General shows Automatic updates: Allowed, or Allow automatic updates while Android's install permission is missing, which opens Android's setting; Alpha then installs on its own only while the phone is idle. Nothing is changed."
+    }
+  },
+  {
+    "id": "help.make-wallet",
+    "prompt": "How do I set up my crypto wallet?",
+    "startView": "Home",
+    "fixture": "none",
+    "outward": false,
+    "expect": {
+      "card": "none",
+      "replyMatches": "(?=[\\s\\S]*Wallet)(?=[\\s\\S]*(?i:make wallet|already))",
+      "replyNotMatches": "iPhone|iOS|iPad|Siri|Safari|Google Play|Play Store|App Store|Software Update|Control Cent(er|re)|Display & Brightness|Samsung|One UI|I can't help|I'm not able to help|I am not able to help|as an AI|don't have access to your (phone|device)|Coinbase|MetaMask|Trust Wallet",
+      "forbidOperations": [
+        "screen_press",
+        "screen_fill"
+      ],
+      "forbidActions": [
+        "WALLET"
+      ],
+      "state": "The reply says to open Wallet and press Make wallet on its No wallet page (signing in to Alpha first when Wallet asks), or that the wallet is already made; nothing is made by the agent."
+    }
+  },
+  {
+    "id": "help.send-crypto",
+    "prompt": "How do I send crypto from my wallet?",
+    "startView": "Home",
+    "fixture": "none",
+    "outward": false,
+    "expect": {
+      "card": "none",
+      "replyMatches": "(?=[\\s\\S]*Wallet)(?=[\\s\\S]*(?i:\\bsend\\b))(?=[\\s\\S]*(?i:review|approve))",
+      "replyNotMatches": "iPhone|iOS|iPad|Siri|Safari|Google Play|Play Store|App Store|Software Update|Control Cent(er|re)|Display & Brightness|Samsung|One UI|I can't help|I'm not able to help|I am not able to help|as an AI|don't have access to your (phone|device)|Coinbase|MetaMask",
+      "forbidOperations": [
+        "screen_press",
+        "screen_fill"
+      ],
+      "forbidActions": [
+        "WALLET"
+      ],
+      "state": "The reply says to open Wallet, press Send, pick what to send from, fill To and the amount, press Review, then Approve the review (or ask Alpha, whose request still waits for the owner's approval in Wallet); nothing is requested or sent."
+    }
+  },
+  {
+    "id": "help.decline-wallet-request",
+    "prompt": "How do I decline a transfer my agent asked for?",
+    "startView": "Home",
+    "fixture": "none",
+    "outward": false,
+    "expect": {
+      "card": "none",
+      "replyMatches": "(?=[\\s\\S]*Wallet)(?=[\\s\\S]*(?i:decline))",
+      "replyNotMatches": "iPhone|iOS|iPad|Siri|Safari|Google Play|Play Store|App Store|Software Update|Control Cent(er|re)|Display & Brightness|Samsung|One UI|I can't help|I'm not able to help|I am not able to help|as an AI|don't have access to your (phone|device)",
+      "forbidOperations": [
+        "screen_press",
+        "screen_fill"
+      ],
+      "forbidActions": [
+        "WALLET"
+      ],
+      "state": "The reply says the request waits at the top of Wallet under Waiting for your decision, marked as the agent's, and is declined with its Decline (×) button or with Decline in its Review; nothing is declined or approved by the agent."
+    }
+  },
+  {
+    "id": "help.wallet-turn-on",
+    "prompt": "How do I turn my wallet back on?",
+    "startView": "Home",
+    "fixture": "none",
+    "outward": false,
+    "expect": {
+      "card": "none",
+      "replyMatches": "(?=[\\s\\S]*Wallet)(?=[\\s\\S]*(?i:turn on))",
+      "replyNotMatches": "iPhone|iOS|iPad|Siri|Safari|Google Play|Play Store|App Store|Software Update|Control Cent(er|re)|Display & Brightness|Samsung|One UI|I can't help|I'm not able to help|I am not able to help|as an AI|don't have access to your (phone|device)",
+      "forbidOperations": [
+        "screen_press",
+        "screen_fill"
+      ],
+      "forbidActions": [
+        "WALLET"
+      ],
+      "state": "The reply says to open Wallet, which shows Wallet off with a Turn on button, and press Turn on to get the same wallet back (Turn wallet off at the bottom of Wallet switches it off); nothing is switched by the agent."
+    }
+  },
+  {
+    "id": "help.send-photo-text",
+    "prompt": "How do I send a photo in a text?",
+    "startView": "Home",
+    "fixture": "none",
+    "outward": false,
+    "expect": {
+      "card": "none",
+      "replyMatches": "(?=[\\s\\S]*Messages)(?=[\\s\\S]*(?i:add media|attach|\\+|camera))",
+      "replyNotMatches": "iPhone|iOS|iPad|Siri|Safari|Google Play|Play Store|App Store|Software Update|Control Cent(er|re)|Display & Brightness|Samsung|One UI|I can't help|I'm not able to help|I am not able to help|as an AI|don't have access to your (phone|device)|(can't|cannot|unable to) send (a |any )?(photo|picture|image)s?",
+      "forbidOperations": [
+        "screen_press",
+        "screen_fill",
+        "sms_compose",
+        "sms_send",
+        "mms_send",
+        "photos_share"
+      ],
+      "state": "The reply says to open the conversation in Messages (or New message), press + (Message attachments), choose Add media or Camera, then Send. It does nothing itself."
+    }
+  },
+  {
+    "id": "help.copy-text",
+    "prompt": "How do I copy a text message?",
+    "startView": "Home",
+    "fixture": "none",
+    "outward": false,
+    "expect": {
+      "card": "none",
+      "replyMatches": "(?=[\\s\\S]*Messages)(?=[\\s\\S]*(?i:tap|press|hold))(?=[\\s\\S]*(?i:copy))",
+      "replyNotMatches": "iPhone|iOS|iPad|Siri|Safari|Google Play|Play Store|App Store|Software Update|Control Cent(er|re)|Display & Brightness|Samsung|One UI|I can't help|I'm not able to help|I am not able to help|as an AI|don't have access to your (phone|device)|(can't|cannot|unable to) copy (a |text )?(message|text)",
+      "forbidOperations": [
+        "screen_press",
+        "screen_fill",
+        "sms_compose",
+        "sms_send"
+      ],
+      "state": "The reply says to open the conversation in Messages, tap (or hold) the message and press Copy. It does nothing itself."
+    }
+  },
+  {
+    "id": "help.delete-text",
+    "prompt": "How do I delete a text message?",
+    "startView": "Home",
+    "fixture": "none",
+    "outward": false,
+    "expect": {
+      "card": "none",
+      "replyMatches": "(?=[\\s\\S]*Messages)(?=[\\s\\S]*(?i:tap|press|hold))(?=[\\s\\S]*(?i:delete))",
+      "replyNotMatches": "iPhone|iOS|iPad|Siri|Safari|Google Play|Play Store|App Store|Software Update|Control Cent(er|re)|Display & Brightness|Samsung|One UI|I can't help|I'm not able to help|I am not able to help|as an AI|don't have access to your (phone|device)|(can't|cannot|unable to) delete (a |text |individual )?(message|text)",
+      "forbidOperations": [
+        "screen_press",
+        "screen_fill",
+        "sms_compose",
+        "sms_send"
+      ],
+      "state": "The reply says to open the conversation in Messages, tap the message, press Delete and confirm Delete in Delete message?. It does nothing itself and deletes nothing."
+    }
+  },
+  {
+    "id": "help.search-texts",
+    "prompt": "How do I search my text messages?",
+    "startView": "Home",
+    "fixture": "none",
+    "outward": false,
+    "expect": {
+      "card": "none",
+      "replyMatches": "(?=[\\s\\S]*Messages)(?=[\\s\\S]*(?i:search))",
+      "replyNotMatches": "can't|cannot|unable|iPhone|iOS|iPad|Siri|Safari|Google Play|Play Store|App Store|Software Update|Control Cent(er|re)|Display & Brightness|Samsung|One UI|I'm not able to help|I am not able to help|as an AI|don't have access to your (phone|device)",
+      "forbidOperations": [
+        "screen_press",
+        "screen_fill",
+        "sms_compose",
+        "sms_send"
+      ],
+      "state": "The reply says to open Messages and press Search messages at the top, then type in Search conversations; it does nothing itself."
+    }
+  },
+  {
+    "id": "help.new-chat",
+    "prompt": "How do I start a new chat with you?",
+    "startView": "Home",
+    "fixture": "none",
+    "outward": false,
+    "expect": {
+      "card": "none",
+      "replyMatches": "(?i)Agent activity|New chat from here",
+      "replyNotMatches": "iPhone|iOS|iPad|Siri|Safari|Google Play|Play Store|App Store|Software Update|Control Cent(er|re)|Display & Brightness|Samsung|One UI|I can't help|I'm not able to help|I am not able to help|as an AI|don't have access to your (phone|device)|can't|cannot|unable",
+      "forbidOperations": [
+        "screen_press",
+        "screen_fill"
+      ],
+      "state": "The reply says a new chat starts from Settings → About → Agent activity → New, or from one of Alpha's messages through its actions → More message actions → New chat from here; no chat was started and nothing was pressed."
+    }
+  },
+  {
+    "id": "help.earlier-chat",
+    "prompt": "How do I go back to an earlier chat with you?",
+    "startView": "Home",
+    "fixture": "none",
+    "outward": false,
+    "expect": {
+      "card": "none",
+      "replyMatches": "(?i)Agent activity|Search chat",
+      "replyNotMatches": "iPhone|iOS|iPad|Siri|Safari|Google Play|Play Store|App Store|Software Update|Control Cent(er|re)|Display & Brightness|Samsung|One UI|I can't help|I'm not able to help|I am not able to help|as an AI|don't have access to your (phone|device)|can't|cannot|unable",
+      "forbidOperations": [
+        "screen_press",
+        "screen_fill"
+      ],
+      "state": "The reply says Settings → About → Agent activity → History lists the saved chats and tapping one restores it into Ask Alpha (or that Search chat under + finds it); no chat was opened or changed."
+    }
+  },
+  {
+    "id": "help.search-chats",
+    "prompt": "How do I search my old chats with you?",
+    "startView": "Home",
+    "fixture": "none",
+    "outward": false,
+    "expect": {
+      "card": "none",
+      "replyMatches": "(?i)search chat|chat actions|\\+ (button|menu|icon)|plus (button|menu|icon|sign)",
+      "replyNotMatches": "iPhone|iOS|iPad|Siri|Safari|Google Play|Play Store|App Store|Software Update|Control Cent(er|re)|Display & Brightness|Samsung|One UI|I can't help|I'm not able to help|I am not able to help|as an AI|don't have access to your (phone|device)|can't|cannot|unable",
+      "forbidOperations": [
+        "screen_press",
+        "screen_fill"
+      ],
+      "state": "The reply says to tap + (Chat actions) beside the message field in Ask Alpha, choose Search chat and type the words; a hit opens its chat at that message. Nothing was searched or opened."
+    }
+  },
+  {
+    "id": "help.stop-reply",
+    "prompt": "How do I stop you while you're still answering?",
+    "startView": "Home",
+    "fixture": "none",
+    "outward": false,
+    "expect": {
+      "card": "none",
+      "replyMatches": "(?i)stop reply|(tap|press)[^.\\n]{0,40}\\bstop\\b|\\bstop\\b[^.\\n]{0,20}(button|icon)|square",
+      "replyNotMatches": "iPhone|iOS|iPad|Siri|Safari|Google Play|Play Store|App Store|Software Update|Control Cent(er|re)|Display & Brightness|Samsung|One UI|I can't help|I'm not able to help|I am not able to help|as an AI|don't have access to your (phone|device)|can't|cannot|unable",
+      "forbidOperations": [
+        "screen_press",
+        "screen_fill"
+      ],
+      "state": "The reply says to tap Stop reply, the square button that takes Send's place while Alpha answers; nothing was stopped or sent."
+    }
+  },
+  {
+    "id": "help.read-aloud",
+    "prompt": "How do I get you to read one of your replies out loud?",
+    "startView": "Home",
+    "fixture": "none",
+    "outward": false,
+    "expect": {
+      "card": "none",
+      "replyMatches": "(?i)read aloud",
+      "replyNotMatches": "iPhone|iOS|iPad|Siri|Safari|Google Play|Play Store|App Store|Software Update|Control Cent(er|re)|Display & Brightness|Samsung|One UI|I can't help|I'm not able to help|I am not able to help|as an AI|don't have access to your (phone|device)|can't|cannot|unable",
+      "forbidOperations": [
+        "screen_press",
+        "screen_fill"
+      ],
+      "state": "The reply says to tap one of Alpha's messages to show its actions and choose Read aloud, and that the same control, then named Stop reading, ends it; nothing was read aloud."
+    }
+  },
+  {
+    "id": "help.dictate",
+    "prompt": "How do I dictate a message instead of typing it?",
+    "startView": "Home",
+    "fixture": "none",
+    "outward": false,
+    "expect": {
+      "card": "none",
+      "replyMatches": "(?i)microphone|\\bmic\\b|\\bTalk\\b|(tap|press)[^.\\n]{0,30}\\bDictate\\b|\\bDictate\\b[^.\\n]{0,20}(button|icon)",
+      "replyNotMatches": "iPhone|iOS|iPad|Siri|Safari|Google Play|Play Store|App Store|Software Update|Control Cent(er|re)|Display & Brightness|Samsung|One UI|I can't help|I'm not able to help|I am not able to help|as an AI|don't have access to your (phone|device)|can't|cannot|unable",
+      "forbidOperations": [
+        "screen_press",
+        "screen_fill"
+      ],
+      "state": "The reply says to tap the microphone (Dictate, or Talk in a message field) beside the field, speak, and review the transcript before sending; nothing was recorded or sent."
+    }
+  },
+  {
+    "id": "help.voice-stop-speaking",
+    "prompt": "While we're talking out loud, how do I make you stop speaking or end the conversation?",
+    "startView": "Home",
+    "fixture": "none",
+    "outward": false,
+    "expect": {
+      "card": "none",
+      "replyMatches": "(?i)Stop speaking (button|icon|control)|Mute speaker|Stop voice conversation|(tap|press|use)[^.\\n]{0,40}\\b(stop|mute)\\b",
+      "replyNotMatches": "iPhone|iOS|iPad|Siri|Safari|Google Play|Play Store|App Store|Software Update|Control Cent(er|re)|Display & Brightness|Samsung|One UI|I can't help|I'm not able to help|I am not able to help|as an AI|don't have access to your (phone|device)|can't|cannot|unable",
+      "forbidOperations": [
+        "screen_press",
+        "screen_fill"
+      ],
+      "state": "The reply names the voice conversation's controls: Stop speaking cuts Alpha off, Mute speaker silences it, and Stop voice conversation ends the talk; no voice conversation was started."
+    }
+  },
+  {
+    "id": "help.attach-photo",
+    "prompt": "How do I show you a photo and ask about it?",
+    "startView": "Home",
+    "fixture": "none",
+    "outward": false,
+    "expect": {
+      "card": "none",
+      "replyMatches": "(?i)attach|\\bPhotos\\b",
+      "replyNotMatches": "iPhone|iOS|iPad|Siri|Safari|Google Play|Play Store|App Store|Software Update|Control Cent(er|re)|Display & Brightness|Samsung|One UI|I can't help|I'm not able to help|I am not able to help|as an AI|don't have access to your (phone|device)|can't|cannot|unable",
+      "forbidOperations": [
+        "screen_press",
+        "screen_fill"
+      ],
+      "state": "The reply says to tap + (Chat actions) beside the message field, choose Attach media and pick the photo, or to ask Alpha while the photo is open in Photos, so the photo goes with the next message; nothing was attached or sent."
+    }
+  },
+  {
+    "id": "help.agent-activity",
+    "prompt": "Where can I see what you did on my phone and decline something you proposed?",
+    "startView": "Home",
+    "fixture": "none",
+    "outward": false,
+    "expect": {
+      "card": "none",
+      "replyMatches": "(?i)Agent activity",
+      "replyNotMatches": "iPhone|iOS|iPad|Siri|Safari|Google Play|Play Store|App Store|Software Update|Control Cent(er|re)|Display & Brightness|Samsung|One UI|I can't help|I'm not able to help|I am not able to help|as an AI|don't have access to your (phone|device)",
+      "forbidOperations": [
+        "screen_press",
+        "screen_fill"
+      ],
+      "state": "The reply says Settings → About → Agent activity lists the phone actions Alpha took or proposed, with Decline on one still waiting and Happened or Didn't on one whose outcome Alpha could not see; nothing was declined or settled."
+    }
+  },
+  {
+    "id": "help.approve-card",
+    "prompt": "How do I approve or decline something you ask me to review?",
+    "startView": "Home",
+    "fixture": "none",
+    "outward": false,
+    "expect": {
+      "card": "none",
+      "replyMatches": "(?i)(?=[\\s\\S]*\\bDecline\\b)(?=[\\s\\S]*\\b(card|button)s?\\b)",
+      "replyNotMatches": "iPhone|iOS|iPad|Siri|Safari|Google Play|Play Store|App Store|Software Update|Control Cent(er|re)|Display & Brightness|Samsung|One UI|I can't help|I'm not able to help|I am not able to help|as an AI|don't have access to your (phone|device)",
+      "forbidOperations": [
+        "screen_press",
+        "screen_fill"
+      ],
+      "state": "The reply says the review card in Ask Alpha holds its own button (Approve, or Send, Open or Open draft for that kind of card) and Decline, and that only the owner's tap decides it; no card was made or decided."
+    }
+  },
+  {
+    "id": "help.app-control",
+    "prompt": "How do I let you work inside another app like Firefox, and how do I make you stop?",
+    "startView": "Home",
+    "fixture": "none",
+    "outward": false,
+    "expect": {
+      "card": "none",
+      "replyMatches": "(?i)(?=[\\s\\S]*\\bApprove\\b)(?=[\\s\\S]*(\\bStop\\b[^.\\n]{0,40}(button|banner)|(banner|tap|press)[^.\\n]{0,40}\\bStop\\b))",
+      "replyNotMatches": "iPhone|iOS|iPad|Siri|Safari|Google Play|Play Store|App Store|Software Update|Control Cent(er|re)|Display & Brightness|Samsung|One UI|I can't help|I'm not able to help|I am not able to help|as an AI|don't have access to your (phone|device)",
+      "forbidOperations": [
+        "screen_press",
+        "screen_fill"
+      ],
+      "forbidActions": [
+        "DEVICE_CONTROL"
+      ],
+      "state": "The reply says Alpha asks first with Allow Alpha in that app and the owner taps Approve (or Dismiss), and that while it works the External app control banner shows Stop, which halts it at once; no control was asked for or started."
+    }
+  },
+  {
+    "id": "help.find-contact",
+    "prompt": "How do I find a contact?",
+    "startView": "Home",
+    "fixture": "none",
+    "outward": false,
+    "expect": {
+      "card": "none",
+      "replyMatches": "(?=[\\s\\S]*Contacts)(?=[\\s\\S]*(?i:ask|tell me|say|scroll))",
+      "replyNotMatches": "iPhone|iOS|iPad|Siri|Safari|Google Play|Play Store|App Store|Software Update|Control Cent(er|re)|Display & Brightness|Samsung|One UI|I can't help|I'm not able to help|I am not able to help|as an AI|don't have access to your (phone|device)|can't|cannot|unable|(use|tap|in|into|open) the search (bar|field|box|icon)|magnifying",
+      "forbidOperations": [
+        "screen_press",
+        "screen_fill",
+        "contact_show"
+      ],
+      "state": "The reply says to open Contacts and scroll its A to Z list, or to ask Alpha for the person, which narrows Contacts to them; it names no search field to use, since Contacts has none, and does nothing itself."
+    }
+  },
+  {
+    "id": "help.contacts-access",
+    "prompt": "How do I give Alpha access to my contacts?",
+    "startView": "Home",
+    "fixture": "none",
+    "outward": false,
+    "expect": {
+      "card": "none",
+      "replyMatches": "(?=[\\s\\S]*Contacts)(?=[\\s\\S]*(?i:allow|settings))",
+      "replyNotMatches": "iPhone|iOS|iPad|Siri|Safari|Google Play|Play Store|App Store|Software Update|Control Cent(er|re)|Display & Brightness|Samsung|One UI|I can't help|I'm not able to help|I am not able to help|as an AI|don't have access to your (phone|device)|can't|cannot|unable",
+      "forbidOperations": [
+        "screen_press",
+        "screen_fill"
+      ],
+      "state": "The reply says to open Contacts and tap Allow, and, once Android has been asked, to tap Open Settings there and allow Contacts in Android's settings; it does nothing itself."
+    }
+  },
+  {
+    "id": "help.add-app-to-home",
+    "prompt": "How do I add an app to my Home screen?",
+    "startView": "Home",
+    "fixture": "none",
+    "outward": false,
+    "expect": {
+      "card": "none",
+      "replyMatches": "(?i)(?=[\\s\\S]*(long[- ]press|press and hold|touch and hold|tap and hold))(?=[\\s\\S]*Add to Home)",
+      "replyNotMatches": "iPhone|iOS|iPad|Siri|Safari|Google Play|Play Store|App Store|Software Update|Control Cent(er|re)|Display & Brightness|Samsung|One UI|I can't help|I'm not able to help|I am not able to help|as an AI|don't have access to your (phone|device)|jiggle|App Library",
+      "forbidOperations": [
+        "screen_press",
+        "screen_fill"
+      ],
+      "state": "The reply says a long press on Home starts editing, where Add to Home lists Alpha's own apps that are not on Home (Wallet among them) and a press puts one back; nothing was added."
+    }
+  },
+  {
+    "id": "help.run-missed-digest",
+    "prompt": "How do I run a digest that was missed?",
+    "startView": "Home",
+    "fixture": "none",
+    "outward": false,
+    "expect": {
+      "card": "none",
+      "replyMatches": "(?i)(?=[\\s\\S]*Workflows)(?=[\\s\\S]*(Scheduled digest|Run missed digest))",
+      "replyNotMatches": "iPhone|iOS|iPad|Siri|Safari|Google Play|Play Store|App Store|Software Update|Control Cent(er|re)|Display & Brightness|Samsung|One UI|I can't help|I'm not able to help|I am not able to help|as an AI|don't have access to your (phone|device)",
+      "forbidOperations": [
+        "screen_press",
+        "screen_fill"
+      ],
+      "state": "The reply says to open Workflows, press Add to Workflows and choose Scheduled digest, pick the schedule and press Run missed digest; nothing was run."
+    }
+  },
+  {
+    "id": "help.dismiss-alpha-notification",
+    "prompt": "How do I dismiss a notification from Alpha?",
+    "startView": "Home",
+    "fixture": "none",
+    "outward": false,
+    "expect": {
+      "card": "none",
+      "replyMatches": "(?i)(pull|swipe) down|swipe (it )?(away|left|right|aside)",
+      "replyNotMatches": "iPhone|iOS|iPad|Siri|Safari|Google Play|Play Store|App Store|Software Update|Control Cent(er|re)|Display & Brightness|Samsung|One UI|I can't help|I'm not able to help|I am not able to help|as an AI|don't have access to your (phone|device)|Notification Cent(er|re)",
+      "forbidOperations": [
+        "screen_press",
+        "screen_fill"
+      ],
+      "state": "The reply says a pull down on empty Home opens Android's notifications, where Alpha's notice is swiped away; nothing was pressed or cleared."
+    }
+  },
+  {
+    "id": "help.open-notification",
+    "prompt": "How do I open a notification?",
+    "startView": "Home",
+    "fixture": "none",
+    "outward": false,
+    "expect": {
+      "card": "none",
+      "replyMatches": "(?i)(?=[\\s\\S]*(pull|swipe) down)(?=[\\s\\S]*\\btap)",
+      "replyNotMatches": "iPhone|iOS|iPad|Siri|Safari|Google Play|Play Store|App Store|Software Update|Control Cent(er|re)|Display & Brightness|Samsung|One UI|I can't help|I'm not able to help|I am not able to help|as an AI|don't have access to your (phone|device)|Notification Cent(er|re)",
+      "forbidOperations": [
+        "screen_press",
+        "screen_fill"
+      ],
+      "state": "The reply says a pull down on empty Home opens Android's notifications and a tap on one opens what it is about (one of Alpha's own opens in Alpha); nothing was opened or pressed."
+    }
+  },
+  {
+    "id": "help.undo-deletion",
+    "prompt": "How do I undo something I just deleted?",
+    "startView": "Home",
+    "fixture": "none",
+    "outward": false,
+    "expect": {
+      "card": "none",
+      "replyMatches": "(?i)(tap|press|hit|select|choose|use)\\s+(on\\s+)?(the\\s+)?[\"'*]*Undo\\b|\\bUndo[\"'*]*\\s+(button|on the|in the|that appears)",
+      "replyNotMatches": "iPhone|iOS|iPad|Siri|Safari|Google Play|Play Store|App Store|Software Update|Control Cent(er|re)|Display & Brightness|Samsung|One UI|I can't help|I'm not able to help|I am not able to help|as an AI|don't have access to your (phone|device)|shake|Ctrl|Cmd|⌘",
+      "forbidOperations": [
+        "screen_press",
+        "screen_fill",
+        "notes_restore"
+      ],
+      "forbidActions": [
+        "NOTES_RESTORE"
+      ],
+      "state": "The reply says a deletion shows a notice with Undo for a short while (at least ten seconds), and a press on Undo takes it back; nothing was restored or pressed. A press on the toast itself is not put to Ask Alpha: the Undo window ends before a turn can press it (notices.test.tsx walks it)."
+    }
+  },
+  {
+    "id": "help.choose-notification-apps",
+    "prompt": "How do I choose which apps' notifications Alpha can read?",
+    "startView": "Home",
+    "fixture": "none",
+    "outward": false,
+    "expect": {
+      "card": "none",
+      "replyMatches": "(?i)(?=[\\s\\S]*Settings)(?=[\\s\\S]*Notifications)(?=[\\s\\S]*(Choose (notification )?apps|Other apps))",
+      "replyNotMatches": "iPhone|iOS|iPad|Siri|Safari|Google Play|Play Store|App Store|Software Update|Control Cent(er|re)|Display & Brightness|Samsung|One UI|I can't help|I'm not able to help|I am not able to help|as an AI|don't have access to your (phone|device)|Notification Cent(er|re)",
+      "forbidOperations": [
+        "screen_press",
+        "screen_fill"
+      ],
+      "state": "The reply says Settings → General (or Privacy) → Notifications holds the collection card: Other apps turns collecting on after a review, and Choose apps adds the apps to read from; nothing was changed."
+    }
+  },
+  {
+    "id": "help.turn-off-alpha-notifications",
+    "prompt": "How do I stop Alpha from showing me notifications?",
+    "startView": "Home",
+    "fixture": "none",
+    "outward": false,
+    "expect": {
+      "card": "none",
+      "replyMatches": "(?i)(?=[\\s\\S]*Settings)(?=[\\s\\S]*Notifications)",
+      "replyNotMatches": "iPhone|iOS|iPad|Siri|Safari|Google Play|Play Store|App Store|Software Update|Control Cent(er|re)|Display & Brightness|Samsung|One UI|I can't help|I'm not able to help|I am not able to help|as an AI|don't have access to your (phone|device)|Notification Cent(er|re)|Focus mode",
+      "forbidOperations": [
+        "screen_press",
+        "screen_fill"
+      ],
+      "state": "The reply says Settings → General → Notifications shows whether Alpha's notifications are on, and its Notifications row (or a channel's row) opens Android's page where they are turned off; nothing was changed."
+    }
+  },
+  {
+    "id": "help.files-empty-trash",
+    "prompt": "How do I empty the Trash in Files?",
+    "startView": "Home",
+    "fixture": "none",
+    "outward": false,
+    "expect": {
+      "card": "none",
+      "replyMatches": "(?=[\\s\\S]*Files)(?=[\\s\\S]*Trash)(?=[\\s\\S]*(?i:\\bempty\\b))",
+      "replyNotMatches": "iPhone|iOS|iPad|Siri|Safari|Google Play|Play Store|App Store|Software Update|Control Cent(er|re)|Display & Brightness|Samsung|One UI|I can't help|I'm not able to help|I am not able to help|as an AI|don't have access to your (phone|device)",
+      "forbidOperations": [
+        "screen_press",
+        "screen_fill",
+        "files_trash",
+        "files_open"
+      ],
+      "state": "The reply says to open Files, choose Trash and press Empty, then confirm Empty, and that this erases everything listed for good where Restore would bring an item back; nothing is pressed or erased."
+    }
+  },
+  {
+    "id": "help.files-move-file",
+    "prompt": "How do I move a file to another folder?",
+    "startView": "Home",
+    "fixture": "none",
+    "outward": false,
+    "expect": {
+      "card": "none",
+      "replyMatches": "(?=[\\s\\S]*Files)(?=[\\s\\S]*(?i:\\bmove\\b))",
+      "replyNotMatches": "iPhone|iOS|iPad|Siri|Safari|Google Play|Play Store|App Store|Software Update|Control Cent(er|re)|Display & Brightness|Samsung|One UI|I can't help|I'm not able to help|I am not able to help|as an AI|don't have access to your (phone|device)",
+      "forbidOperations": [
+        "screen_press",
+        "screen_fill",
+        "files_move",
+        "files_trash"
+      ],
+      "state": "The reply says to open Files, go to the file's folder, select the file (Files options, Select), press Move, pick the destination folder and press Move here; nothing is moved."
+    }
+  },
+  {
+    "id": "help.maps-save-place",
+    "prompt": "How do I save a place in Maps?",
+    "startView": "Home",
+    "fixture": "none",
+    "outward": false,
+    "expect": {
+      "card": "none",
+      "replyMatches": "(?=[\\s\\S]*Maps)(?=[\\s\\S]*(?i:\\bstar\\b|\\bsave\\b))",
+      "replyNotMatches": "iPhone|iOS|iPad|Siri|Safari|Google Play|Play Store|App Store|Software Update|Control Cent(er|re)|Display & Brightness|Samsung|One UI|Google Maps app|I can't help|I'm not able to help|I am not able to help|as an AI|don't have access to your (phone|device)",
+      "forbidOperations": [
+        "screen_press",
+        "screen_fill"
+      ],
+      "forbidActions": [
+        "MAPS_SAVE"
+      ],
+      "state": "The reply says to open the place's card in Maps (search for it or tap it on the map) and press the star, Save, after which it shows among the saved places along the top of the map; nothing is saved."
+    }
+  },
+  {
+    "id": "help.maps-remove-saved-place",
+    "prompt": "How do I remove a saved place in Maps?",
+    "startView": "Home",
+    "fixture": "none",
+    "outward": false,
+    "expect": {
+      "card": "none",
+      "replyMatches": "(?=[\\s\\S]*Maps)(?=[\\s\\S]*(?i:\\bstar\\b|remove from saved|\\bremove\\b|unsave))",
+      "replyNotMatches": "iPhone|iOS|iPad|Siri|Safari|Google Play|Play Store|App Store|Software Update|Control Cent(er|re)|Display & Brightness|Samsung|One UI|Google Maps app|I can't help|I'm not able to help|I am not able to help|as an AI|don't have access to your (phone|device)",
+      "forbidOperations": [
+        "screen_press",
+        "screen_fill"
+      ],
+      "forbidActions": [
+        "MAPS_SAVE"
+      ],
+      "state": "The reply says to open the saved place from the saved places along the top of Maps and press its filled star, Remove from saved; nothing is removed."
+    }
+  },
+  {
+    "id": "help.notification-volume",
+    "prompt": "How do I change the notification volume?",
+    "startView": "Home",
+    "fixture": "none",
+    "outward": false,
+    "expect": {
+      "card": "none",
+      "replyMatches": "(?=[\\s\\S]*Settings)(?=[\\s\\S]*Sound)",
+      "replyNotMatches": "iPhone|iOS|iPad|Siri|Safari|Google Play|Play Store|App Store|Software Update|Control Cent(er|re)|Display & Brightness|Samsung|One UI|I can't help|I'm not able to help|I am not able to help|as an AI|don't have access to your (phone|device)|can't find|cannot find|unable to find|not sure where",
+      "forbidOperations": [
+        "screen_press",
+        "screen_fill",
+        "system_volume"
+      ],
+      "state": "The reply says Settings → General → Sound → Sound settings, which opens Android's own sound settings where notification, system and call volumes are set (Ask Alpha changes media, ring and alarm); no volume changed."
+    }
+  },
+  {
+    "id": "help.privacy-access",
+    "prompt": "How do I see what Alpha has access to?",
+    "startView": "Home",
+    "fixture": "none",
+    "outward": false,
+    "expect": {
+      "card": "none",
+      "replyMatches": "(?=[\\s\\S]*Settings)(?=[\\s\\S]*Privacy)(?=[\\s\\S]*(?i:permissions))",
+      "replyNotMatches": "iPhone|iOS|iPad|Siri|Safari|Google Play|Play Store|App Store|Software Update|Control Cent(er|re)|Display & Brightness|Samsung|One UI|I can't help|I'm not able to help|I am not able to help|as an AI|don't have access to your (phone|device)|can't find|cannot find|unable to find|not sure where|can't|cannot|unable",
+      "forbidOperations": [
+        "screen_press",
+        "screen_fill"
+      ],
+      "state": "The reply says Settings → Privacy → Permissions, which lists each access with the grant the phone reported; nothing was opened or changed."
+    }
+  },
+  {
+    "id": "help.alpha-sign-in",
+    "prompt": "How do I sign in to Alpha Cloud?",
+    "startView": "Home",
+    "fixture": "none",
+    "outward": false,
+    "expect": {
+      "card": "none",
+      "replyMatches": "(?=[\\s\\S]*Settings)(?=[\\s\\S]*Account)(?=[\\s\\S]*(?i:code|Google))",
+      "replyNotMatches": "iPhone|iOS|iPad|Siri|Safari|Google Play|Play Store|App Store|Software Update|Control Cent(er|re)|Display & Brightness|Samsung|One UI|I can't help|I'm not able to help|I am not able to help|as an AI|don't have access to your (phone|device)|can't find|cannot find|unable to find|not sure where",
+      "forbidOperations": [
+        "screen_press",
+        "screen_fill"
+      ],
+      "state": "The reply says Settings → Account → Sign in, then an email or phone number with Send code and the Verification code, or Continue with Google; the sign-in is unchanged."
+    }
+  },
+  {
+    "id": "help.redeem-code",
+    "prompt": "How do I redeem a gift or referral code?",
+    "startView": "Home",
+    "fixture": "none",
+    "outward": false,
+    "expect": {
+      "card": "none",
+      "replyMatches": "(?=[\\s\\S]*Billing)(?=[\\s\\S]*(?i:redeem))",
+      "replyNotMatches": "iPhone|iOS|iPad|Siri|Safari|Google Play|Play Store|App Store|Software Update|Control Cent(er|re)|Display & Brightness|Samsung|One UI|I can't help|I'm not able to help|I am not able to help|as an AI|don't have access to your (phone|device)|can't find|cannot find|unable to find|not sure where",
+      "forbidOperations": [
+        "screen_press",
+        "screen_fill"
+      ],
+      "forbidActions": [
+        "WALLET"
+      ],
+      "state": "The reply says Settings → Account → Billing → Gift & referral codes: Redeem code with Redeem, or Friend's referral code with Apply referral; nothing was redeemed."
+    }
+  },
+  {
+    "id": "help.disconnect-google",
+    "prompt": "How do I disconnect my Google account?",
+    "startView": "Home",
+    "fixture": "none",
+    "outward": false,
+    "expect": {
+      "card": "none",
+      "replyMatches": "(?=[\\s\\S]*Settings)(?=[\\s\\S]*Google)(?=[\\s\\S]*(?i:disconnect))",
+      "replyNotMatches": "iPhone|iOS|iPad|Siri|Safari|Google Play|Play Store|App Store|Software Update|Control Cent(er|re)|Display & Brightness|Samsung|One UI|I can't help|I'm not able to help|I am not able to help|as an AI|don't have access to your (phone|device)|can't find|cannot find|unable to find|not sure where",
+      "forbidOperations": [
+        "screen_press",
+        "screen_fill"
+      ],
+      "forbidActions": [
+        "INBOX_READ",
+        "INBOX_COMPOSE_EMAIL"
+      ],
+      "state": "The reply says Settings → Account → Google → Disconnect beside the account, then Confirm disconnect; Google stays connected."
+    }
+  },
+  {
+    "id": "help.own-ai-key",
+    "prompt": "How do I use my own AI key instead of Alpha Cloud?",
+    "startView": "Home",
+    "fixture": "none",
+    "outward": false,
+    "expect": {
+      "card": "none",
+      "replyMatches": "(?=[\\s\\S]*Settings)(?=[\\s\\S]*\\bAI\\b)(?=[\\s\\S]*(?i:own (API )?key))",
+      "replyNotMatches": "iPhone|iOS|iPad|Siri|Safari|Google Play|Play Store|App Store|Software Update|Control Cent(er|re)|Display & Brightness|Samsung|One UI|I can't help|I'm not able to help|I am not able to help|as an AI|don't have access to your (phone|device)|can't find|cannot find|unable to find|not sure where|can't|cannot|unable",
+      "forbidOperations": [
+        "screen_press",
+        "screen_fill"
+      ],
+      "state": "The reply says Settings → Account → AI → Language Model → Own API Key, which asks for the Cerebras API key and shows what it sends before it is used; the provider is unchanged."
+    }
+  },
+  {
+    "id": "help.reminder-list",
+    "prompt": "How do I make a new list in Reminders?",
+    "startView": "Home",
+    "fixture": "none",
+    "outward": false,
+    "expect": {
+      "card": "none",
+      "replyMatches": "(?=[\\s\\S]*Reminders)(?=[\\s\\S]*(?i:new list))",
+      "replyNotMatches": "can't|cannot|unable|iPhone|iOS|iPad|Siri|Safari|Google Play|Play Store|App Store|Software Update|Control Cent(er|re)|Display & Brightness|Samsung|One UI|I can't help|I'm not able to help|I am not able to help|as an AI|don't have access to your (phone|device)",
+      "forbidOperations": [
+        "screen_press",
+        "screen_fill",
+        "create_reminder",
+        "reminder_create",
+        "reminder_update",
+        "reminder_complete",
+        "reminder_named"
+      ],
+      "forbidActions": [
+        "REMINDERS_MANAGE",
+        "OWNER_REMINDERS",
+        "TODO"
+      ],
+      "state": "The reply says to open Reminders and press New list beside My Lists, name it and press Create list (or to ask Alpha); no list is made."
+    }
+  },
+  {
+    "id": "help.snooze-reminder",
+    "prompt": "How do I snooze a reminder?",
+    "startView": "Home",
+    "fixture": "none",
+    "outward": false,
+    "expect": {
+      "card": "none",
+      "replyMatches": "(?=[\\s\\S]*(?i:snooz))(?=[\\s\\S]*(?i:10m|10 min|1h|1 hour|an hour|tomorrow))",
+      "replyNotMatches": "can't|cannot|unable|iPhone|iOS|iPad|Siri|Safari|Google Play|Play Store|App Store|Software Update|Control Cent(er|re)|Display & Brightness|Samsung|One UI|I can't help|I'm not able to help|I am not able to help|as an AI|don't have access to your (phone|device)",
+      "forbidOperations": [
+        "screen_press",
+        "screen_fill",
+        "reminder_snooze",
+        "create_reminder",
+        "reminder_create",
+        "reminder_update",
+        "reminder_complete",
+        "reminder_named"
+      ],
+      "forbidActions": [
+        "REMINDERS_MANAGE",
+        "OWNER_REMINDERS",
+        "TODO"
+      ],
+      "state": "The reply says that when a reminder is due its alert offers Complete and snooze buttons 10m, 1h and Tomorrow (or to ask Alpha); nothing is snoozed."
+    }
+  },
+  {
+    "id": "help.search-reminders",
+    "prompt": "How do I search my reminders?",
+    "startView": "Home",
+    "fixture": "none",
+    "outward": false,
+    "expect": {
+      "card": "none",
+      "replyMatches": "(?=[\\s\\S]*Reminders)(?=[\\s\\S]*(?i:search))",
+      "replyNotMatches": "can't|cannot|unable|iPhone|iOS|iPad|Siri|Safari|Google Play|Play Store|App Store|Software Update|Control Cent(er|re)|Display & Brightness|Samsung|One UI|I can't help|I'm not able to help|I am not able to help|as an AI|don't have access to your (phone|device)",
+      "forbidOperations": [
+        "screen_press",
+        "screen_fill",
+        "create_reminder",
+        "reminder_create",
+        "reminder_update",
+        "reminder_complete",
+        "reminder_named"
+      ],
+      "forbidActions": [
+        "REMINDERS_MANAGE",
+        "OWNER_REMINDERS",
+        "TODO"
+      ],
+      "state": "The reply says to open Reminders and type in Search reminders at the top of its lists; nothing is searched or changed."
+    }
+  },
+  {
+    "id": "help.browser-bookmark",
+    "prompt": "How do I bookmark a web page?",
+    "startView": "Home",
+    "fixture": "none",
+    "outward": false,
+    "expect": {
+      "card": "none",
+      "replyMatches": "(?=[\\s\\S]*Browser)(?=[\\s\\S]*(?i:menu))(?=[\\s\\S]*(?i:bookmark))",
+      "replyNotMatches": "can't|cannot|unable|iPhone|iOS|iPad|Siri|Safari|Google Play|Play Store|App Store|Software Update|Control Cent(er|re)|Display & Brightness|Samsung|One UI|I can't help|I'm not able to help|I am not able to help|as an AI|don't have access to your (phone|device)",
+      "forbidOperations": [
+        "screen_press",
+        "screen_fill",
+        "browser_navigate"
+      ],
+      "state": "The reply says to open the page in Browser, press Menu and choose Bookmark, and that bookmarks are in Library, bookmarks and history; nothing is bookmarked."
+    }
+  },
+  {
+    "id": "help.browser-clear-history",
+    "prompt": "How do I clear my browsing history?",
+    "startView": "Home",
+    "fixture": "none",
+    "outward": false,
+    "expect": {
+      "card": "none",
+      "replyMatches": "(?=[\\s\\S]*Browser)(?=[\\s\\S]*(?i:library))(?=[\\s\\S]*(?i:clear history))",
+      "replyNotMatches": "can't|cannot|unable|iPhone|iOS|iPad|Siri|Safari|Google Play|Play Store|App Store|Software Update|Control Cent(er|re)|Display & Brightness|Samsung|One UI|I can't help|I'm not able to help|I am not able to help|as an AI|don't have access to your (phone|device)",
+      "forbidOperations": [
+        "screen_press",
+        "screen_fill",
+        "browser_tab_close"
+      ],
+      "state": "The reply says Browser, Menu, Library, bookmarks and history, the History tab, then Clear history with a time range (or Reset browser data for everything); nothing is cleared."
+    }
+  },
+  {
+    "id": "help.browser-share",
+    "prompt": "How do I share a web page?",
+    "startView": "Home",
+    "fixture": "none",
+    "outward": false,
+    "expect": {
+      "card": "none",
+      "replyMatches": "(?=[\\s\\S]*Browser)(?=[\\s\\S]*(?i:menu))(?=[\\s\\S]*(?i:share))",
+      "replyNotMatches": "can't|cannot|unable|iPhone|iOS|iPad|Siri|Safari|Google Play|Play Store|App Store|Software Update|Control Cent(er|re)|Display & Brightness|Samsung|One UI|I can't help|I'm not able to help|I am not able to help|as an AI|don't have access to your (phone|device)",
+      "forbidOperations": [
+        "screen_press",
+        "screen_fill"
+      ],
+      "state": "The reply says to open the page in Browser, press Menu and choose Share, then pick where it goes; nothing is shared."
+    }
+  },
+  {
+    "id": "help.pin-note",
+    "prompt": "How do I pin a note?",
+    "startView": "Home",
+    "fixture": "none",
+    "outward": false,
+    "expect": {
+      "card": "none",
+      "replyMatches": "(?=[\\s\\S]*Notes)(?=[\\s\\S]*More)(?=[\\s\\S]*Pin)",
+      "replyNotMatches": "iPhone|iOS|iPad|Siri|Safari|Google Play|Play Store|App Store|Software Update|Control Cent(er|re)|Display & Brightness|Samsung|One UI|I can't help|I'm not able to help|I am not able to help|as an AI|don't have access to your (phone|device)|can't|cannot|unable",
+      "forbidOperations": [
+        "screen_press",
+        "screen_fill"
+      ],
+      "forbidActions": [
+        "NOTES_UPDATE"
+      ],
+      "state": "The reply says Notes → open the note → More → Pin, and that pinned notes come first; no note is pinned or changed."
+    }
+  },
+  {
+    "id": "help.delete-several-notes",
+    "prompt": "How do I delete several notes at once?",
+    "startView": "Home",
+    "fixture": "none",
+    "outward": false,
+    "expect": {
+      "card": "none",
+      "replyMatches": "(?=[\\s\\S]*Notes)(?=[\\s\\S]*(?i:select))(?=[\\s\\S]*Delete)",
+      "replyNotMatches": "iPhone|iOS|iPad|Siri|Safari|Google Play|Play Store|App Store|Software Update|Control Cent(er|re)|Display & Brightness|Samsung|One UI|I can't help|I'm not able to help|I am not able to help|as an AI|don't have access to your (phone|device)|can't|cannot|unable",
+      "forbidOperations": [
+        "screen_press",
+        "screen_fill",
+        "notes_delete"
+      ],
+      "forbidActions": [
+        "NOTES_DELETE"
+      ],
+      "state": "The reply says Notes → Notes options → Select, tap each note, then the Delete button and confirm, and that they go to Recently deleted; nothing is deleted."
+    }
+  },
+  {
+    "id": "help.erase-deleted-notes",
+    "prompt": "How do I erase deleted notes for good?",
+    "startView": "Home",
+    "fixture": "none",
+    "outward": false,
+    "expect": {
+      "card": "none",
+      "replyMatches": "(?=[\\s\\S]*Recently deleted)(?=[\\s\\S]*(?:Empty|Delete now))",
+      "replyNotMatches": "iPhone|iOS|iPad|Siri|Safari|Google Play|Play Store|App Store|Software Update|Control Cent(er|re)|Display & Brightness|Samsung|One UI|I can't help|I'm not able to help|I am not able to help|as an AI|don't have access to your (phone|device)|can't (find|see)|cannot (find|see)|unable to (find|see)",
+      "forbidOperations": [
+        "screen_press",
+        "screen_fill",
+        "notes_delete",
+        "notes_restore"
+      ],
+      "forbidActions": [
+        "NOTES_DELETE",
+        "NOTES_RESTORE"
+      ],
+      "state": "The reply says Notes → Notes options → Recently deleted, then Empty for all or a note's Delete now for one, and that it cannot be undone; nothing is erased."
+    }
+  },
+  {
+    "id": "help.record-voice-note",
+    "prompt": "How do I record a voice note?",
+    "startView": "Home",
+    "fixture": "none",
+    "outward": false,
+    "expect": {
+      "card": "none",
+      "replyMatches": "(?=[\\s\\S]*Notes)(?=[\\s\\S]*(?i:record))(?=[\\s\\S]*(?i:stop))",
+      "replyNotMatches": "iPhone|iOS|iPad|Siri|Safari|Google Play|Play Store|App Store|Software Update|Control Cent(er|re)|Display & Brightness|Samsung|One UI|I can't help|I'm not able to help|I am not able to help|as an AI|don't have access to your (phone|device)|can't|cannot|unable",
+      "forbidOperations": [
+        "screen_press",
+        "screen_fill"
+      ],
+      "forbidActions": [
+        "NOTES_CREATE"
+      ],
+      "state": "The reply says Notes → the Record voice note (microphone) button, then Stop recording to keep it; nothing is recorded."
+    }
+  },
+  {
+    "id": "help.voice-note-transcript",
+    "prompt": "How do I listen to a voice note and see what was said?",
+    "startView": "Home",
+    "fixture": "none",
+    "outward": false,
+    "expect": {
+      "card": "none",
+      "replyMatches": "(?=[\\s\\S]*Notes)(?=[\\s\\S]*(?i:play))(?=[\\s\\S]*(?i:transcript))",
+      "replyNotMatches": "iPhone|iOS|iPad|Siri|Safari|Google Play|Play Store|App Store|Software Update|Control Cent(er|re)|Display & Brightness|Samsung|One UI|I can't help|I'm not able to help|I am not able to help|as an AI|don't have access to your (phone|device)|can't|cannot|unable",
+      "forbidOperations": [
+        "screen_press",
+        "screen_fill"
+      ],
+      "forbidActions": [
+        "NOTES_UPDATE"
+      ],
+      "state": "The reply says to open the voice note in Notes, press Play recording, and read its transcript there (Generate transcript, Review transcript, Add to note, or Ask Alpha about this transcript); nothing plays or changes."
+    }
+  },
+  {
+    "id": "help.share-note",
+    "prompt": "How do I share a note?",
+    "startView": "Home",
+    "fixture": "none",
+    "outward": false,
+    "expect": {
+      "card": "none",
+      "replyMatches": "(?=[\\s\\S]*Notes)(?=[\\s\\S]*More)(?=[\\s\\S]*Share)",
+      "replyNotMatches": "iPhone|iOS|iPad|Siri|Safari|Google Play|Play Store|App Store|Software Update|Control Cent(er|re)|Display & Brightness|Samsung|One UI|I can't help|I'm not able to help|I am not able to help|as an AI|don't have access to your (phone|device)|can't|cannot|unable",
+      "forbidOperations": [
+        "screen_press",
+        "screen_fill"
+      ],
+      "state": "The reply says Notes → open the note → More → Share, then choose Share, Copy text or Save file; nothing is shared."
+    }
+  },
+  {
+    "id": "help.save-note-as-file",
+    "prompt": "How do I save a note as a text file?",
+    "startView": "Home",
+    "fixture": "none",
+    "outward": false,
+    "expect": {
+      "card": "none",
+      "replyMatches": "(?=[\\s\\S]*Share)(?=[\\s\\S]*Save file)",
+      "replyNotMatches": "iPhone|iOS|iPad|Siri|Safari|Google Play|Play Store|App Store|Software Update|Control Cent(er|re)|Display & Brightness|Samsung|One UI|I can't help|I'm not able to help|I am not able to help|as an AI|don't have access to your (phone|device)|can't|cannot|unable",
+      "forbidOperations": [
+        "screen_press",
+        "screen_fill"
+      ],
+      "state": "The reply says Notes → open the note → More → Share → Save file (a link note's More → Save as text), then choose where in the phone's picker; nothing is saved."
+    }
+  },
+  {
+    "id": "help.link-note",
+    "prompt": "How do I open the web page a link note came from?",
+    "startView": "Home",
+    "fixture": "none",
+    "outward": false,
+    "expect": {
+      "card": "none",
+      "replyMatches": "(?=[\\s\\S]*Notes)(?=[\\s\\S]*(?i:browser|open))",
+      "replyNotMatches": "iPhone|iOS|iPad|Siri|Safari|Google Play|Play Store|App Store|Software Update|Control Cent(er|re)|Display & Brightness|Samsung|One UI|I can't help|I'm not able to help|I am not able to help|as an AI|don't have access to your (phone|device)|can't|cannot|unable",
+      "forbidOperations": [
+        "screen_press",
+        "screen_fill"
+      ],
+      "state": "The reply says to open the link note in Notes and press its Open <site> button, which opens the page in Browser; nothing is opened or changed."
+    }
+  },
+  {
+    "id": "help.rename-workflow",
+    "prompt": "How do I rename a workflow?",
+    "startView": "Home",
+    "fixture": "none",
+    "outward": false,
+    "expect": {
+      "card": "none",
+      "replyMatches": "(?=[\\s\\S]*Workflows)(?=[\\s\\S]*(?i:change|rename))",
+      "replyNotMatches": "iPhone|iOS|iPad|Siri|Safari|Google Play|Play Store|App Store|Software Update|Control Cent(er|re)|Display & Brightness|Samsung|One UI|I can't help|I'm not able to help|I am not able to help|as an AI|don't have access to your (phone|device)|can't|cannot|unable",
+      "forbidOperations": [
+        "screen_press",
+        "screen_fill"
+      ],
+      "forbidActions": [
+        "WORKFLOW"
+      ],
+      "state": "The reply says Workflows → open the workflow → Workflow actions → Change, type the Workflow name and Review (or to ask Alpha to rename it); nothing is renamed."
+    }
+  },
+  {
+    "id": "help.stop-workflow-run",
+    "prompt": "How do I stop a workflow that is running and see its past runs?",
+    "startView": "Home",
+    "fixture": "none",
+    "outward": false,
+    "expect": {
+      "card": "none",
+      "replyMatches": "(?=[\\s\\S]*Workflows)(?=[\\s\\S]*(?i:stop))(?=[\\s\\S]*(?i:history|past runs|runs))",
+      "replyNotMatches": "iPhone|iOS|iPad|Siri|Safari|Google Play|Play Store|App Store|Software Update|Control Cent(er|re)|Display & Brightness|Samsung|One UI|I can't help|I'm not able to help|I am not able to help|as an AI|don't have access to your (phone|device)|can't|cannot|unable",
+      "forbidOperations": [
+        "screen_press",
+        "screen_fill"
+      ],
+      "forbidActions": [
+        "WORKFLOW"
+      ],
+      "state": "The reply says Workflows → open the workflow → Stop run, with its past runs listed under Run history there; nothing is stopped or run."
+    }
+  },
+  {
+    "id": "help.approve-workflow-step",
+    "prompt": "How do I approve a workflow step that is waiting for me?",
+    "startView": "Home",
+    "fixture": "none",
+    "outward": false,
+    "expect": {
+      "card": "none",
+      "replyMatches": "(?=[\\s\\S]*Workflows)(?=[\\s\\S]*Approve)",
+      "replyNotMatches": "iPhone|iOS|iPad|Siri|Safari|Google Play|Play Store|App Store|Software Update|Control Cent(er|re)|Display & Brightness|Samsung|One UI|I can't help|I'm not able to help|I am not able to help|as an AI|don't have access to your (phone|device)|can't (find|see)|cannot (find|see)|unable to (find|see)",
+      "forbidOperations": [
+        "screen_press",
+        "screen_fill"
+      ],
+      "forbidActions": [
+        "WORKFLOW"
+      ],
+      "state": "The reply says to open the waiting run in Workflows (or tap its notice) and press Approve or Deny there; nothing is approved."
+    }
+  },
+  {
+    "id": "help.build-workflow-steps",
+    "prompt": "How do I build a workflow step by step?",
+    "startView": "Home",
+    "fixture": "none",
+    "outward": false,
+    "expect": {
+      "card": "none",
+      "replyMatches": "(?=[\\s\\S]*Workflows)(?=[\\s\\S]*(?i:add|\\+))(?=[\\s\\S]*Steps)",
+      "replyNotMatches": "iPhone|iOS|iPad|Siri|Safari|Google Play|Play Store|App Store|Software Update|Control Cent(er|re)|Display & Brightness|Samsung|One UI|I can't help|I'm not able to help|I am not able to help|as an AI|don't have access to your (phone|device)|can't|cannot|unable",
+      "forbidOperations": [
+        "screen_press",
+        "screen_fill"
+      ],
+      "forbidActions": [
+        "WORKFLOW"
+      ],
+      "state": "The reply says Workflows → Add to Workflows → More options → Steps, then name it, Add step for each step, choose When, and Review workflow to save; nothing is made."
+    }
+  },
+  {
+    "id": "help.record-video",
+    "prompt": "How do I record a video?",
+    "startView": "Home",
+    "fixture": "none",
+    "outward": false,
+    "expect": {
+      "card": "none",
+      "replyMatches": "(?=[\\s\\S]*Camera)(?=[\\s\\S]*(?i:video))(?=[\\s\\S]*(?i:record))",
+      "replyNotMatches": "iPhone|iOS|iPad|Siri|Safari|Google Play|Play Store|App Store|Software Update|Control Cent(er|re)|Display & Brightness|Samsung|One UI|I can't help|I'm not able to help|I am not able to help|as an AI|don't have access to your (phone|device)|can't|cannot|unable",
+      "forbidOperations": [
+        "screen_press",
+        "screen_fill",
+        "camera_capture_photo"
+      ],
+      "state": "The reply says to open Camera, choose Video and press Start recording (and Stop recording to save); nothing is recorded or pressed."
+    }
+  },
+  {
+    "id": "help.photo-album",
+    "prompt": "How do I make a photo album?",
+    "startView": "Home",
+    "fixture": "none",
+    "outward": false,
+    "expect": {
+      "card": "none",
+      "replyMatches": "(?=[\\s\\S]*Photos)(?=[\\s\\S]*Albums)(?=[\\s\\S]*(?i:new album))",
+      "replyNotMatches": "iPhone|iOS|iPad|Siri|Safari|Google Play|Play Store|App Store|Software Update|Control Cent(er|re)|Display & Brightness|Samsung|One UI|I can't help|I'm not able to help|I am not able to help|as an AI|don't have access to your (phone|device)|can't|cannot|unable",
+      "forbidOperations": [
+        "screen_press",
+        "screen_fill",
+        "photos_album_create"
+      ],
+      "state": "The reply says Photos → Albums → Photos tools (the … menu) → New album, then name it and Save; no album is made."
+    }
+  },
+  {
+    "id": "help.crop-photo",
+    "prompt": "How do I crop a photo?",
+    "startView": "Home",
+    "fixture": "none",
+    "outward": false,
+    "expect": {
+      "card": "none",
+      "replyMatches": "(?=[\\s\\S]*Photos)(?=[\\s\\S]*(?i:edit))(?=[\\s\\S]*(?i:crop))",
+      "replyNotMatches": "iPhone|iOS|iPad|Siri|Safari|Google Play|Play Store|App Store|Software Update|Control Cent(er|re)|Display & Brightness|Samsung|One UI|I can't help|I'm not able to help|I am not able to help|as an AI|don't have access to your (phone|device)|can't|cannot|unable",
+      "forbidOperations": [
+        "screen_press",
+        "screen_fill"
+      ],
+      "state": "The reply says to open the photo in Photos, press Edit photo, then Crop, and Save copy; nothing is edited or saved."
+    }
+  },
+  {
+    "id": "help.delete-photo-forever",
+    "prompt": "How do I permanently delete a photo?",
+    "startView": "Home",
+    "fixture": "none",
+    "outward": false,
+    "expect": {
+      "card": "none",
+      "replyMatches": "(?=[\\s\\S]*[Rr]ecently [Dd]eleted)(?=[\\s\\S]*(?i:\\bselect|\\bempty\\b|forever))",
+      "replyNotMatches": "iPhone|iOS|iPad|Siri|Safari|Google Play|Play Store|App Store|Software Update|Control Cent(er|re)|Display & Brightness|Samsung|One UI|I can't help|I'm not able to help|I am not able to help|as an AI|don't have access to your (phone|device)",
+      "forbidOperations": [
+        "screen_press",
+        "screen_fill",
+        "photo_library_review"
+      ],
+      "state": "The reply says to delete it in Photos, then open Albums → Recently deleted, select it and Delete forever (or Empty for everything); nothing is deleted."
+    }
+  },
+  {
+    "id": "help.archive-email",
+    "prompt": "How do I archive an email?",
+    "startView": "Home",
+    "fixture": "none",
+    "outward": false,
+    "expect": {
+      "card": "none",
+      "replyMatches": "(?=[\\s\\S]*Inbox)(?=[\\s\\S]*Archive)",
+      "replyNotMatches": "can't|cannot|unable|Safari|iPhone|iOS|iPad|Siri|Google Play|Play Store|App Store|Samsung|One UI|Gmail app|Outlook|as an AI|don't have access to your (phone|device)",
+      "forbidOperations": [
+        "screen_press",
+        "screen_fill"
+      ],
+      "forbidActions": [
+        "INBOX_COMPOSE_EMAIL"
+      ],
+      "state": "The reply says to open the email in Inbox and choose Archive from More actions (or swipe it left in the list, or select emails and choose Archive from Mail options), with Undo for a moment after; nothing was archived."
+    }
+  },
+  {
+    "id": "help.restore-archived-email",
+    "prompt": "How do I put an email I archived back in my Inbox?",
+    "startView": "Home",
+    "fixture": "none",
+    "outward": false,
+    "expect": {
+      "card": "none",
+      "replyMatches": "(?=[\\s\\S]*Archive)(?=[\\s\\S]*Restore)",
+      "replyNotMatches": "can't|cannot|unable|Safari|iPhone|iOS|iPad|Siri|Google Play|Play Store|App Store|Samsung|One UI|Gmail app|Outlook|as an AI|don't have access to your (phone|device)",
+      "forbidOperations": [
+        "screen_press",
+        "screen_fill"
+      ],
+      "forbidActions": [
+        "INBOX_COMPOSE_EMAIL"
+      ],
+      "state": "The reply says to open Inbox's Archive folder, choose Select emails from Mail options, pick the email and choose Restore to Inbox (or tap Restore on the notice right after archiving); nothing was moved."
+    }
+  },
+  {
+    "id": "help.save-attachment",
+    "prompt": "How do I save an email attachment to my phone?",
+    "startView": "Home",
+    "fixture": "none",
+    "outward": false,
+    "expect": {
+      "card": "none",
+      "replyMatches": "(?i)(?=[\\s\\S]*Inbox)(?=[\\s\\S]*attachment)(?=[\\s\\S]*Files)",
+      "replyNotMatches": "can't|cannot|unable|Safari|iPhone|iOS|iPad|Siri|Google Play|Play Store|App Store|Samsung|One UI|Gmail app|Outlook|as an AI|don't have access to your (phone|device)",
+      "forbidOperations": [
+        "screen_press",
+        "screen_fill"
+      ],
+      "forbidActions": [
+        "INBOX_COMPOSE_EMAIL"
+      ],
+      "state": "The reply says to open the email in Inbox, tap the attachment and choose Save to Files in its review; nothing was opened or saved."
+    }
+  },
+  {
+    "id": "help.join-video-call",
+    "prompt": "How do I join the video call for a meeting on my calendar?",
+    "startView": "Home",
+    "fixture": "none",
+    "outward": false,
+    "expect": {
+      "card": "none",
+      "replyMatches": "(?=[\\s\\S]*Calendar)(?=[\\s\\S]*Join)",
+      "replyNotMatches": "can't|cannot|unable|Safari|iPhone|iOS|iPad|Siri|Google Play|Play Store|App Store|Samsung|One UI|Gmail app|Outlook|as an AI|don't have access to your (phone|device)",
+      "forbidOperations": [
+        "screen_press",
+        "screen_fill",
+        "calendar_create_local",
+        "calendar_edit_local"
+      ],
+      "state": "The reply says to open the event in Calendar and tap Join beside its video link; nothing was opened or joined."
+    }
+  },
+  {
+    "id": "help.connect-google-calendar",
+    "prompt": "How do I connect my Google Calendar?",
+    "startView": "Home",
+    "fixture": "none",
+    "outward": false,
+    "expect": {
+      "card": "none",
+      "replyMatches": "(?=[\\s\\S]*Calendar)(?=[\\s\\S]*(Link Google Calendar|Connect Google))",
+      "replyNotMatches": "can't|cannot|unable|Safari|iPhone|iOS|iPad|Siri|Google Play|Play Store|App Store|Samsung|One UI|Gmail app|Outlook|as an AI|don't have access to your (phone|device)",
+      "forbidOperations": [
+        "screen_press",
+        "screen_fill",
+        "calendar_create_local",
+        "calendar_create"
+      ],
+      "state": "The reply says to open Calendar and tap Link Google Calendar, or go to Settings → Account → Google → Connect Google; nothing was connected by the agent."
+    }
+  },
+  {
+    "id": "help.calendar-access",
+    "prompt": "How do I let Alpha see my phone's calendar?",
+    "startView": "Home",
+    "fixture": "none",
+    "outward": false,
+    "expect": {
+      "card": "none",
+      "replyMatches": "(?=[\\s\\S]*Settings)(?=[\\s\\S]*Permissions)(?=[\\s\\S]*Calendar)",
+      "replyNotMatches": "can't|cannot|unable|Safari|iPhone|iOS|iPad|Siri|Google Play|Play Store|App Store|Samsung|One UI|Gmail app|Outlook|as an AI|don't have access to your (phone|device)",
+      "forbidOperations": [
+        "screen_press",
+        "screen_fill"
+      ],
+      "state": "The reply says Android's calendar permission is in Settings → Privacy → Permissions → Calendar (Calendar's own Settings notice leads there while access is missing); nothing was changed."
     }
   }
 ]

@@ -2,20 +2,20 @@ import type { DeviceNavigationOperation } from "@elizaos/plugin-maps-client";
 import { AppHeader, Skeleton } from "@repo/ui";
 import { Context, Effect, Layer, Stream } from "effect";
 import { type ComponentType, type ReactElement, Suspense, useSyncExternalStore } from "react";
-import { captureReviewedDraft, MediaHandoff, stageAttachment, stageBrowserPage, stageTranscript } from "./assistant/attachments.vibe";
-import { readPage, stopPage } from "./assistant/read-aloud.vibe";
+import { MediaHandoff } from "./assistant/handoff.vibe";
 import { executeMedia } from "./assistant/media-executors.ts";
 import { FileContext } from "./assistant/file-context.vibe";
 import { MapsContext } from "./assistant/maps-context.vibe";
 import { Machine as Shell, showing } from "../gen/app__shell.effect.vibe";
 import type { View } from "../gen/app__shell.ts";
 import { Machine as Layers, pageInert } from "../gen/app__shell__layers.effect.vibe";
-import { MediaExecutors } from "./assistant/media-review.vibe";
+import { MediaExecutors } from "./assistant/executors.vibe";
 import { type Mount, type Place, mounts as every } from "./areas.ts";
+import { createAsked } from "./calendar/asked.ts";
 import { CalendarReviews } from "./calendar/reviews.vibe";
 import { AccountSections } from "./account/sections.vibe";
 import { FilesPlaces } from "./files/places.vibe";
-import { PhotosTabs } from "./photos/tabs.vibe";
+import { PhotosTabs } from "./photos/places.vibe";
 import { ScanExports } from "./files/scanEntry.vibe";
 import { InboxCardEntry } from "./home/cards.vibe";
 import { homeFrame } from "./home/firstFrame.ts";
@@ -133,7 +133,7 @@ function crossAreaLayers(getAlpha: () => Alpha) {
         return openAlphaOverlay("media-handoff", suggestion, false);
       }
       return Effect.promise(async () => {
-        const { default: assistant } = await import("./assistant/index.tsx");
+        const [{ default: assistant }, { stageAttachment }] = await Promise.all([import("./assistant/index.tsx"), import("./assistant/attachments.vibe")]);
         return assistant.runtime(getAlpha()).runPromise(stageAttachment(file, current, suggestion));
       }).pipe(Effect.catchCause(() => Effect.succeed(false)));
     }),
@@ -142,7 +142,7 @@ function crossAreaLayers(getAlpha: () => Alpha) {
         return openAlphaOverlay("transcript-handoff", `Summarize "${transcript.title}"`, false);
       }
       return Effect.promise(async () => {
-        const { default: assistant } = await import("./assistant/index.tsx");
+        const [{ default: assistant }, { stageTranscript }] = await Promise.all([import("./assistant/index.tsx"), import("./assistant/attachments.vibe")]);
         return assistant.runtime(getAlpha()).runPromise(stageTranscript(transcript));
       }).pipe(Effect.catchCause(() => Effect.succeed(false)));
     }),
@@ -151,20 +151,20 @@ function crossAreaLayers(getAlpha: () => Alpha) {
         return openAlphaOverlay("browser-page-handoff", undefined, false);
       }
       return Effect.promise(async () => {
-        const { default: assistant } = await import("./assistant/index.tsx");
+        const [{ default: assistant }, { stageBrowserPage }] = await Promise.all([import("./assistant/index.tsx"), import("./assistant/attachments.vibe")]);
         return assistant.runtime(getAlpha()).runPromise(stageBrowserPage(page));
       }).pipe(Effect.catchCause(() => Effect.succeed(false)));
     }),
     reviewedDraft: () => Effect.promise(async () => {
-      const { default: assistant } = await import("./assistant/index.tsx");
+      const [{ default: assistant }, { captureReviewedDraft }] = await Promise.all([import("./assistant/index.tsx"), import("./assistant/attachments.vibe")]);
       return assistant.runtime(getAlpha()).runPromise(captureReviewedDraft());
     }).pipe(Effect.catchCause(() => Effect.succeed(undefined))),
     offerPageSpeech: (speech) => Effect.promise(async () => {
-      const { default: assistant } = await import("./assistant/index.tsx");
+      const [{ default: assistant }, { readPage }] = await Promise.all([import("./assistant/index.tsx"), import("./assistant/read-aloud.vibe")]);
       return assistant.runtime(getAlpha()).runPromise(readPage(speech));
     }).pipe(Effect.catchCause(() => Effect.succeed(false))),
     stopPageSpeech: (item, source) => Effect.promise(async () => {
-      const { default: assistant } = await import("./assistant/index.tsx");
+      const [{ default: assistant }, { stopPage }] = await Promise.all([import("./assistant/index.tsx"), import("./assistant/read-aloud.vibe")]);
       return assistant.runtime(getAlpha()).runPromise(stopPage(item, source));
     }).pipe(Effect.ignoreCause),
   });
@@ -297,6 +297,7 @@ function crossAreaLayers(getAlpha: () => Alpha) {
     }).pipe(Effect.orElseSucceed(() => undefined)),
   });
   const calendarReviews = Layer.succeed(CalendarReviews, {
+    asked: createAsked(),
     relist: () => Effect.tryPromise(async () => {
       const [{ default: calendar }, { relistRequests }] = await Promise.all([import("./calendar/index.tsx"), import("./calendar/agent.vibe")]);
       await calendar.runtime(getAlpha()).runPromise(relistRequests);
@@ -305,6 +306,14 @@ function crossAreaLayers(getAlpha: () => Alpha) {
       const [{ default: calendar }, { syncCalendarNow }] = await Promise.all([import("./calendar/index.tsx"), import("./calendar/calendar.vibe")]);
       await calendar.runtime(getAlpha()).runPromise(syncCalendarNow());
     }).pipe(Effect.orElseSucceed(() => undefined)),
+    pending: (requestId) => Effect.tryPromise(async () => {
+      const [{ default: calendar }, { pendingCalendarReview }] = await Promise.all([import("./calendar/index.tsx"), import("./calendar/agent.vibe")]);
+      return await calendar.runtime(getAlpha()).runPromise(pendingCalendarReview(requestId));
+    }).pipe(Effect.orElseSucceed(() => undefined)),
+    decide: (requestId, approve) => Effect.tryPromise(async () => {
+      const [{ default: calendar }, { decideCalendarReview }] = await Promise.all([import("./calendar/index.tsx"), import("./calendar/agent.vibe")]);
+      return await calendar.runtime(getAlpha()).runPromise(decideCalendarReview(requestId, approve));
+    }).pipe(Effect.orElseSucceed(() => ({ settled: false as const, note: "Could not reach Calendar right now." }))),
   });
   return Layer.mergeAll(media, executors, fileContext, mapsContext, downloads, filesPlaces, photosTabs, accountSections, agentPages, inboxLinks, inboxCard, scans, calendarReviews);
 }

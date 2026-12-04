@@ -236,7 +236,7 @@ call is marked seen. It shares at most the newest twenty calls of the
 window the agent named (today, yesterday, today and the six preceding local
 dates, or the newest from any day), newest first. The phone supplies each
 call’s local date and timestamp, so the whole date counts when the clocks
-change. Future calls are excluded. A missed-only read shares the calls the owner
+change. Future calls, and calls without a valid timestamp, are excluded. A missed-only read shares the calls the owner
 missed, rejected or had blocked. Each call is named as Recents names it, by the contact's name
 or else by its number, with its direction, local time and length; a call
 that hides its number names neither. The phone follows up to ten call-log

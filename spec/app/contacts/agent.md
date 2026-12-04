@@ -3,12 +3,15 @@
 What the agent may ask of the phone: a call, a text, or a contact changed
 or deleted. A new contact the agent asks for opens Contacts' own form
 instead, holding what the owner gave, for the owner to save there
-([Contacts](./)). The agent names a number or a contact by search text; the search
-runs on the phone and the agent never receives the address book. The owner
+([Contacts](./)). The agent names a contact by search text; the search runs
+on the phone and the agent never receives the address book. A call or a
+text may instead name a number the owner wrote in the request, and such a
+number is never searched for. The owner
 sees the exact number, or the contact before and after, on the phone and
-approves each request; nothing happens without that. A call or a text to a
-contact always lets the owner pick the exact number, even when only one was
-found. A call the owner
+approves each request; nothing happens without that. When a search for a call
+or a text finds exactly one number and no more matched, that number is shown
+for review at once; when several matched or more matched than are shown, the
+owner picks the exact number first. A call the owner
 approves is handed to the phone's dialer, as in [Phone](../phone/); a text is
 sent once, as in [Sending](../messages/sending.md); a contact change is
 written as in [Contacts](./). A text the agent only drafts is
@@ -28,8 +31,8 @@ type Actor = Owner | Agent | Device
 ### What a request holds
 
 One request at a time and its ticket: what was asked, how far it got, how many contacts
-or numbers the search found, whether more matched than are shown, whether a text names
-a number the owner wrote, whether the number is an emergency number, the
+or numbers the search found, whether more matched than are shown, whether a call or a text
+names a number the owner wrote rather than a contact, whether the number is an emergency number, the
 exact number, text and contact the request acts on, the search, the review
 shown to the owner, the action taken and how the request ended.
 
@@ -144,7 +147,9 @@ pure def asked(r: Request, ask: Ask, byName: bool, emergency: bool, written: boo
 The agent may name a number only when the owner wrote that number in the
 request; any other number, such as one taken from a message's body or
 written in place of a contact, ends the request at once, saying the number
-is not one the owner wrote. A number is never searched for.
+is not one the owner wrote. A call to an emergency number is refused as an
+emergency call first, whether or not the owner wrote it. A number is never
+searched for.
 
 ```quint
 pure def alwaysOnlyANumberIsRefusedAsNotWritten(r: Request): bool =
@@ -164,25 +169,32 @@ pure def sometimesPicturesUnavailable(r: Request): bool = r.stage == Ended and r
 ### Only the phone answers the newest search, and the request goes on by what it found
 
 For a call or a text, the search finds numbers: each number of each
-matching contact is one choice, and the owner always picks the exact
-number, even when only one was found. For a change or a deletion it finds
-contacts: none ends the request, one is shown and several are offered for
-the owner to choose. A change that would leave the one contact found as it
+matching contact is one choice. When none matched, the request ends as not
+found; when exactly one matched and no more matched, that number is shown for
+review at once (unless it is an emergency call, which is refused at once);
+when several matched or more matched than are shown, the owner picks the exact
+number first. For a change or a deletion it finds contacts: none ends the
+request, one (with no more matching) is shown, and several or more are offered
+for the owner to choose. A change that would leave the one contact found as it
 is ends at once, since it is never offered. A failed search ends the request as unavailable.
 
 ```quint
-pure def canFound(r: Request, ticket: int, matches: int, contact: str, by: Actor): bool =
+pure def canFound(r: Request, ticket: int, matches: int, more: bool, contact: str, number: str, by: Actor): bool =
   by == Device and r.stage == Looking and R::canAnswer(r.lookup, ticket) and matches >= 0
-    and ((matches == 1 and not(reachesANumber(r.ask))) implies contact != "")
+    and ((matches == 1 and not(more)) implies (contact != "" and (reachesANumber(r.ask) implies number != "")))
 
-pure def found(r: Request, ticket: int, ok: bool, matches: int, more: bool, unchanged: bool, contact: str, by: Actor): Moved =
+pure def found(r: Request, ticket: int, ok: bool, matches: int, more: bool, unchanged: bool, emergency: bool, contact: str, number: str, by: Actor): Moved =
+  val sole = ok and matches == 1 and not(more)
   val searched = {
     ...r, lookup: R::answer(r.lookup, ok), matches: matches, more: ok and more and matches >= 1,
-    contact: if (ok and matches == 1 and not(reachesANumber(r.ask))) contact else "",
+    contact: if (sole) contact else "",
+    number: if (sole and reachesANumber(r.ask)) number else "",
+    emergency: sole and r.ask == Dial and emergency,
   }
   if (not(ok)) finish(Unavailable, searched)
   else if (matches == 0) finish(NotFound, searched)
-  else if (reachesANumber(r.ask) or matches >= 2) { state: { ...searched, stage: Choosing }, out: List() }
+  else if (matches >= 2 or more) { state: { ...searched, stage: Choosing }, out: List() }
+  else if (searched.emergency) finish(EmergencyRefused, searched)
   else if (r.ask == ChangeContact and unchanged) finish(Unchanged, searched)
   else { state: { ...searched, stage: Shown, review: anew(r.review) }, out: List() }
 ```
@@ -218,8 +230,10 @@ short, that says in words what the change does to it: Remove, with the value
 struck through; Add, with the value in bold; or Keep. A deletion reads the
 contact first and shows each of its lines as Remove. A new name also shows
 "Rename from" with the old name. A new number that is already saved under
-another contact's name shows that contact's name beside it. A name is looked up in at most
-ten contacts, and the review says when more matched.
+another contact's name shows that contact's name beside it. The phone looks
+a name up in at most ten contacts; that limit is the phone's, not the
+model's. When a search that succeeded and found at least one reports that
+more matched, the review says so.
 
 ```quint
 type LineChange = RemoveLine | AddLine | KeepLine
@@ -267,12 +281,12 @@ pure def lawALongerTextNeverReadsAsFewerParts(units: int, gsm: bool): bool =
   likelyParts(units + 1, gsm) >= likelyParts(units, gsm)
 ```
 
-### A request is shown only for exactly one number or contact, and a choice is offered for several contacts or any of the numbers found
+### A request is shown only for exactly one number or contact, and a choice is offered only when several or more matched
 
 ```quint
 pure def alwaysOnlyOneIsShown(r: Request): bool =
   ((r.stage == Shown or r.stage == Acting or r.stage == Confirming) implies r.matches == 1)
-    and (r.stage == Choosing implies (r.matches >= 2 or (reachesANumber(r.ask) and r.matches >= 1)))
+    and (r.stage == Choosing implies (r.matches >= 2 or (r.matches == 1 and r.more)))
     and ((r.stage == Shown) == r.review.showing)
 ```
 
@@ -280,7 +294,8 @@ pure def alwaysOnlyOneIsShown(r: Request): bool =
 
 ```quint
 pure def sometimesChoosing(r: Request): bool = r.stage == Choosing and r.ask == ChangeContact
-pure def sometimesTheOnlyNumberIsPicked(r: Request): bool = r.stage == Choosing and r.ask == Text and r.matches == 1
+pure def sometimesTheOnlyNumberIsShown(r: Request): bool = r.stage == Shown and r.ask == Text and not(r.addressed) and r.matches == 1
+pure def sometimesMultipleNumbersAreChosen(r: Request): bool = r.stage == Choosing and r.ask == Text and r.matches >= 2
 pure def sometimesMoreMatched(r: Request): bool = r.stage == Choosing and r.more
 pure def sometimesUnchanged(r: Request): bool = r.ending == Unchanged
 pure def sometimesShownCall(r: Request): bool = r.stage == Shown and r.ask == Dial and r.lookup.status == R::Loaded
@@ -308,12 +323,15 @@ pure def showAgain(r: Request, request: int, by: Actor): Request = { ...r, revie
 ### Only the owner approves, only what is shown as it is now, and only when the phone has ruled out an emergency call
 
 `clear` is Phone's fact that no call which may be an emergency call is
-live. The tap names the request ticket and the revision of the card it
+live. The approval names the request ticket and the revision of the card it
 was drawn on, so a previous card cannot approve a later request. Approving
-acts once, under the next number. The owner approves by
-touch on the shown review, also during Talk. A text to a contact has its
-number picked on the phone, by touch. Nothing is approved by voice, and the
-owner's words are never matched against a phrase to approve.
+acts once, under the next number. The owner approves by touch on the shown
+review or during Talk via a structured `DECIDE_PENDING_REVIEW` decision
+against a review already pending before the turn; the owner's words are
+never matched against a phrase regex, and a proposal created in the same
+turn can never self-approve. When several numbers or more match a contact,
+the owner picks the exact number from the phone's verified contact list
+before sending.
 
 ```quint
 pure def canApprove(r: Request, request: int, shown: int, clear: bool, by: Actor): bool =
@@ -336,17 +354,15 @@ pure def canWithdraw(r: Request, request: int, by: Actor): bool = by == Device a
 pure def withdraw(r: Request, request: int, by: Actor): Moved = finish(Withdrawn, { ...r, review: V::dismiss(r.review) })
 ```
 
-### A text's review is two rows, and a tap anywhere on its first row approves the text while a tap on its second declines it
+### A text's review shows the recipient and body with separate Send and Decline controls
 
-A text is reviewed in one card of two rows, as Sunday's v119 drew it. The
-first row says Review SMS, who the text goes to, the text exactly as it
-will be sent and the SIM it goes from, and ends in Send; the second says
-"Keep things as they are." and ends in Decline. Each row is one control:
-the owner's tap anywhere on the first row is the approval by touch, held to
-every rule of an approval above, and a tap anywhere on the second row is
-the owner's decline. A row takes a tap only while its event is allowed, so
-while the decision is being made both rows stay shown and neither can be
-pressed.
+A text is reviewed in one compact card showing Review SMS, who the text
+goes to, the text exactly as it will be sent, and the SIM it goes from
+when the phone has more than one active SIM, with separate Decline and
+Send controls in its footer. Pressing Send approves by touch, held to
+every rule of an approval above, and pressing Decline declines. Each
+control takes a tap only while its event is allowed, so while the decision
+is being made both controls stay shown and neither can be pressed.
 
 ```quint
 type ReviewRow = TextRow | KeepRow
@@ -360,6 +376,10 @@ pure def lawOnlyTheTextRowApproves(row: ReviewRow): bool = rowApproves(row) iff 
 ```
 
 ### A direct call or text can show a number the owner wrote without a contact search
+
+A call to a number the owner wrote names it at once too; a call or a text
+to a contact names its sole unambiguous number at once for review, or only once
+the owner picks it when several or more matched.
 
 ```quint
 pure def alwaysAnAddressedRequestReachesANumber(r: Request): bool = r.addressed implies reachesANumber(r.ask)
@@ -431,9 +451,10 @@ exact change over whatever is in front, and the agent is answered as that
 request ended: saved or deleted when done; not found; unchanged, where the
 contact already held those details; cancelled, where the owner declined or
 left the review unanswered for two minutes, after which it is withdrawn;
-failed where the phone refused the write; and unavailable where the search
-failed. An unsure ending answers nothing, so the action stays unsettled in
-the agent's history and is never repeated.
+failed where the phone refused the write; unavailable where the search
+failed; and unsure where Alpha cannot tell. An unsure answer carries no
+outcome, so the action stays unsettled in the agent's history and is never
+repeated.
 
 ```quint
 pure def canActed(r: Request, id: int, by: Actor): bool = by == Device and r.stage == Acting and A::canConclude(r.attempt, id)

@@ -81,6 +81,8 @@ it("Allow Photos and browse the library (spec/app/photos/index.md, \"Story: Give
   await until(alpha, runtime, Library, (state) => state.library.status === "Loaded" && state.access.grant === "Granted");
   await press("Show more");
   await until(alpha, runtime, Library, (state) => state.library.status === "Loaded" && state.rows.length === 3);
+  // spec/app/photos/index.md, "The owner, or the agent, narrows the Library to favourites, videos, or a search, without changing it": Android shows the Library when its host has no Photo Graph.
+  expect(await runtime.runPromise(agentAsks({ type: "photos_filter" }))).toEqual({ kind: "photos_filter", shown: 3, more: false });
   // spec/app/photos/index.md, "Story: Browse the library": the Library is headed by day as v121 headed it, counted back from Alpha's time
   expect([...document.querySelectorAll("[data-alpha-app-scroll=photos] section h2")].map((heading) => heading.textContent)).toEqual(["Yesterday"]);
   // spec/app/photos/index.md, "Story: Browse the library": each heading with the number of items under it beside it, as v119's live camera adapter drew it
@@ -490,4 +492,60 @@ it('Show the Photos section requested from the Android assistant (spec/app/photo
   await drawn(() => expect(button("Park.jpg")).toBeDefined());
   expect(phone.__alphaPendingAppIntent).toBeUndefined();
   expect(world.photos.promptCount).toBe(0);
+});
+
+it('Only reports an agent filter or selection for the foreground Photos grid (spec/app/photos/index.md, "The owner, or the agent, narrows the Library to favourites, videos, or a search, without changing it"; spec/app/photos/index.md, "The agent can select items the owner is looking at, while no change runs")', async () => {
+  const host = globalThis as { Capacitor?: { __alphaIOS?: boolean } };
+  const capacitor = host.Capacitor ??= {};
+  const previous = capacitor.__alphaIOS;
+  capacitor.__alphaIOS = true;
+  onTestFinished(() => {
+    if (previous === undefined) delete capacitor.__alphaIOS;
+    else capacitor.__alphaIOS = previous;
+  });
+  const world = { ...scene(), phone: true };
+  world.photos.access = { scope: "full", images: "full", videos: "full" };
+  const park = world.photos.rows.find(({ name }) => name === "Park.jpg");
+  if (park === undefined) throw new Error("The scene has no Park.jpg");
+  const { alpha } = await openOver(fakeWorld(world, {
+    nativePlugins: {
+      ElizaPhotoGraph: () => ({
+        getStatus: () => ({ totalCount: 0, screenshotCount: 0, safariCount: 0, totalInLibrary: 0, remainingUnindexed: 0, isScanning: false, engine: "Fixture" }),
+        searchMemory: () => ({ records: [] }),
+        getSavedPlaces: () => ({ places: [] }),
+        getUpcomingDeadlines: () => ({ deadlines: [] }),
+      }),
+    },
+  }), only("home", "view:Photos", "notice"), world);
+  await press("Photos");
+  const runtime = photosArea.runtime(alpha);
+  const loaded = () => until(alpha, runtime, Library, (state) => state.visible && state.library.status === "Loaded");
+  const memory = () => document.querySelector('[aria-label="Search Photo Graph memories"]');
+  const filter = () => runtime.runPromise(agentAsks({ type: "photos_filter", text: "Park" }));
+  const select = () => runtime.runPromise(agentAsks({ type: "photo_library_select", ids: [park.id] }));
+  await loaded();
+  await drawn(() => vi.waitFor(() => expect(memory()).not.toBeNull()));
+  expect([await filter(), await select(), button("Park.jpg")]).toEqual([undefined, undefined, undefined]);
+
+  await press("Library");
+  await loaded();
+  const held = Promise.withResolvers<void>();
+  world.photos.listPermittedGate = (query) => query === "Park" ? held.promise : undefined;
+  const pending = filter();
+  try {
+    await until(alpha, runtime, Library, (state) => state.filter === "Matching" && state.library.status === "Loading");
+    await press("Memory");
+    await drawn(() => vi.waitFor(() => expect(memory()).not.toBeNull()));
+  } finally {
+    delete world.photos.listPermittedGate;
+    held.resolve();
+  }
+  expect(await pending).toBeUndefined();
+
+  await press("Library");
+  await loaded();
+  expect(await filter()).toEqual({ kind: "photos_filter", shown: 1, more: false });
+  await drawn(() => vi.waitFor(() => expect(Boolean(button("Park.jpg"))).toBe(true)));
+  expect(await select()).toEqual({ kind: "photo_library_select", selected: 1, missing: 0 });
+  await drawn(() => vi.waitFor(() => expect(document.body.textContent).toContain("1 selected")));
 });

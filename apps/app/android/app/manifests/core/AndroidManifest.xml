@@ -1,9 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android" xmlns:tools="http://schemas.android.com/tools">
- <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
  <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
  <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
- <uses-permission android:name="android.permission.WRITE_SECURE_SETTINGS" tools:ignore="ProtectedPermissions" />
  <uses-permission android:name="android.permission.READ_CONTACTS" />
  <uses-permission android:name="android.permission.WRITE_CONTACTS" />
  <uses-permission android:name="android.permission.READ_PHONE_STATE" />
@@ -26,14 +24,6 @@
  </queries>
  <application>
   <activity android:name=".MainActivity" android:exported="false" android:excludeFromRecents="true" tools:replace="android:exported" />
-  <receiver android:name=".overlay.AlphaBootReceiver" android:exported="true" android:directBootAware="true">
-   <intent-filter>
-    <action android:name="android.intent.action.LOCKED_BOOT_COMPLETED" />
-    <action android:name="android.intent.action.BOOT_COMPLETED" />
-    <action android:name="android.intent.action.USER_UNLOCKED" />
-    <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
-   </intent-filter>
-  </receiver>
   <service android:name=".overlay.AlphaFloatingOverlayService" android:exported="false" android:foregroundServiceType="specialUse">
    <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE" android:value="Always-on Ask Alpha floating assistant overlay" />
   </service>

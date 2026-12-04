@@ -53,6 +53,15 @@ pure val atValues = Set(0, 4000, 20000)
 pure val nowValues = Set(0, 4000, 20000, 40000, 80000)
 ```
 
+### The passphrase leaves the page only for Android to join the network
+
+What the person typed is given to Android's join of the network they chose,
+and to nothing else.
+
+```quint
+pure def declassifyToJoin(passphrase: SecretPassphrase): str = passphrase
+```
+
 ### Opening the page scans and reads whether the phone is online, each unless already asked, with ten seconds to answer
 
 ```quint

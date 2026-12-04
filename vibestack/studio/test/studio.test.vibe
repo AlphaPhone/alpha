@@ -126,11 +126,13 @@ describe.concurrent("Studio through its server, its files and a browser", () => 
     const refused = [
       (try post("check", {}, { origin: "https://untrusted.example" })).status,
       (try get("/api/project", { host: "untrusted.example" })).status,
+      (try get("/api/project", { host: "localhost.untrusted.example:4321" })).status,
       (try post("check", {}, { "content-type": "text/plain" })).status,
     ]
+    const forwarded = (try get("/api/project", { host: "localhost:51739" })).status
     try check(() => assert.deepStrictEqual(
-      { assets: [assets.some((a) => a.endsWith(".js")), assets.some((a) => a.endsWith(".css")), loaded.every((s) => s === 200)], hidden, refused },
-      { assets: [true, true, true], hidden: [404, 404, 404, 404, 404], refused: [403, 403, 415] },
+      { assets: [assets.some((a) => a.endsWith(".js")), assets.some((a) => a.endsWith(".css")), loaded.every((s) => s === 200)], hidden, refused, forwarded },
+      { assets: [true, true, true], hidden: [404, 404, 404, 404, 404], refused: [403, 403, 403, 415], forwarded: 200 },
     ))
 
     // spec/index.md, "A new session has nothing to do"; spec/outline.md, "A story and its rules"
@@ -667,7 +669,7 @@ describe.concurrent("Studio through its server, its files and a browser", () => 
     const invalid = try scratch({ "plain.txt": "not a project", "file-spec/spec": "not a directory" })
     for (const target of [invalid, path.join(invalid, "file-spec")]) failures.push(try Effect.flip(serve(repo, [target, "--port", "0"])))
     try check(() => assert.deepStrictEqual(failures.map((e) => (e as Error).message.replace(/^.*: /, "")),
-      ["not an existing project directory", "not an existing project directory", "no spec/ directory; run `spec init` in the project first", "no spec/ directory; run `spec init` in the project first"]))
+      ["not an existing project directory", "not an existing project directory", "no spec/ directory; run `pnpm exec vibestack init` in the project first", "no spec/ directory; run `pnpm exec vibestack init` in the project first"]))
 
     // `spec studio --open`, as `pnpm dev` starts it where its output is no terminal: the browser opens on the project,
     // and `.studio/serving.json` names the address while Studio serves, in place of one a stopped Studio left. A second

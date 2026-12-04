@@ -106,7 +106,7 @@ function visibleSurface(root: Element) {
   for (const label of root.querySelectorAll("label")) {
     if (label.control && privateField(label.control)) withheldLabels.add(label);
   }
-  for (const field of root.querySelectorAll("[aria-labelledby]")) {
+  for (const field of root.querySelectorAll("[aria-labelledby]:not([role='tabpanel'])")) {
     if (privateField(field)) {
       for (const id of field.getAttribute("aria-labelledby")?.split(/\s+/) ?? []) {
         const label = root.ownerDocument.getElementById(id);
@@ -200,7 +200,8 @@ function labelled(element: HTMLInputElement | HTMLTextAreaElement | HTMLSelectEl
 }
 
 function labelOf(element: Element, role: Role, surface: VisibleSurface): string {
-  const stated = surface.referenced(element) || plain(element.getAttribute("aria-label") ?? "");
+  const publicLabel = element instanceof HTMLButtonElement ? plain(element.dataset.screenLabel ?? "") : "";
+  const stated = publicLabel || surface.referenced(element) || plain(element.getAttribute("aria-label") ?? "");
   if (stated !== "") return cut(stated, labelUnits);
   if (element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement || element instanceof HTMLSelectElement) {
     const hint = "placeholder" in element ? plain(element.placeholder) : "";
@@ -239,6 +240,7 @@ function disabledOf(element: Element): boolean {
 }
 
 function consequenceOf(element: Element, role: Role, label: string): ScreenControl["consequence"] {
+  if (element.getAttribute("data-consequence") === "none") return undefined;
   const marked = element.closest("[data-consequence]")?.getAttribute("data-consequence");
   if (marked === "outward" || marked === "destructive") return marked;
   if (role !== "button" && role !== "link" && role !== "toggle") return undefined;

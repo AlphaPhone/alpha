@@ -61,7 +61,7 @@ locals {
   repository_id   = "1396333361"
   owner_id        = "361904485"
   workflow_ref    = "AlphaPhone/alpha/.github/workflows/release-pixel.yml@refs/heads/main"
-  signer_commit   = regex("uses: AlphaPhone/alpha/[.]github/workflows/pixel-sign[.]yml@([0-9a-f]{40})\\s", file("${path.module}/../../.github/workflows/release-pixel.yml"))[0]
+  signer_commit   = regex("uses: AlphaPhone/alpha/[.]github/workflows/pixel-sign[.]yml@([0-9a-f]{40})\\s", file("${path.module}/../../.github/workflows/pixel-compute.yml"))[0]
   dispatchers = {
     build = google_service_account.dispatch.member
     sign  = google_service_account.sign_dispatch.member

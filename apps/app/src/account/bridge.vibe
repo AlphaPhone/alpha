@@ -1,4 +1,4 @@
-// spec/app/account/session.md, "Story: Hold the account signed in"; spec/app/account/signIn.md, "Story: Choose how to sign in"; spec/app/account/provider.md, "Story: Use my own key"; spec/app/account/billing.md, "Story: Pay in the browser"; spec/app/account/google.md, "Story: See my Google accounts"
+// spec/app/account/session.md, "Story: Hold the account signed in"; spec/app/account/session.md, "Signed in to an account whose plan allows AI, a language model or voice the owner never chose runs on Alpha Cloud, and one the owner chose stays where they put it"; spec/app/account/signIn.md, "Story: Choose how to sign in"; spec/app/account/provider.md, "Story: Use my own key"; spec/app/account/billing.md, "Story: Pay in the browser"; spec/app/account/google.md, "Story: See my Google accounts"
 import type { BillingSnapshot, PlanChangeReview, PlanOffer, Referral, SubscriptionView } from "@elizaos/cloud"
 
 /** One billing invoice row returned by `GET /api/v1/billing/invoices`. */
@@ -21,6 +21,7 @@ export interface InvoicePage {
 import type { EnvironmentName, SignInAccount, SignInAttempt, SignInClient, SignInReceipt, SignInReadiness, SignInStatus } from "@elizaos/os-bridges"
 import * as KeyValueStore from "effect/persistence/KeyValueStore"
 import type * as ProviderGen from "../../gen/app__account__provider.ts"
+import * as Session from "../../gen/app__account__session.effect.vibe"
 import type * as SessionGen from "../../gen/app__account__session.ts"
 import type * as SignInGen from "../../gen/app__account__signIn.ts"
 import {
@@ -29,19 +30,24 @@ import {
   Agent,
   Cloud,
   DEFAULT_LOCAL_MODEL_ID,
+  LLM_MODE_CHOSEN_KEY,
   LLM_MODE_KEY,
   LOCAL_MODEL_KEY,
+  VOICE_MODE_CHOSEN_KEY,
   VOICE_MODE_KEY,
   type VoiceMode,
   WiFi,
   cloudPlugin,
   parseAiMode,
   parseVoiceMode,
+  readModeChosen,
+  readStoredVoiceMode,
   registered,
   setLocalLlmMode,
   setVoiceMode,
   signInAccounts,
   subscribeSharedPreferences,
+  writeModeChosen,
 } from "../platform/index.vibe"
 import { accountIdNumber, toMillis } from "./clock.vibe"
 
@@ -166,6 +172,25 @@ export const emptyAccountDetailsSnapshot: AccountDetailsSnapshot = {
 
 const emptySnapshot: AccountDetailsSnapshot = emptyAccountDetailsSnapshot
 
+const crossAreaShelfListeners = new Set<(snapshot: AccountDetailsSnapshot) => void>()
+let activeCrossAreaShelf: AccountDetailsSnapshot = emptySnapshot
+
+/** Subscribe to AccountShelf snapshot changes across areas (including when Account mounts after Calendar or Inbox). */
+function subscribeAccountShelf(listener: (snapshot: AccountDetailsSnapshot) => void): () => void {
+  crossAreaShelfListeners.add(listener)
+  return () => { crossAreaShelfListeners.delete(listener) }
+}
+
+/** Latest AccountShelf snapshot across areas. */
+export function accountShelfSnapshot(): AccountDetailsSnapshot {
+  return activeCrossAreaShelf
+}
+
+/** Reactive stream of AccountShelf snapshots across areas. */
+export const accountShelfUpdates: Stream.Stream<AccountDetailsSnapshot> = Stream.callback<AccountDetailsSnapshot>((queue) =>
+  acquireRelease(sync(() => subscribeAccountShelf((snap) => { Queue.offerUnsafe(queue, snap) })), (off) => sync(off)),
+)
+
 /** Internal provider record stored without putting secret key values into machine state. */
 export interface StoredProvider {
   readonly mode: ProviderGen.Mode
@@ -197,6 +222,7 @@ export service AccountShelf {
   writeProviderMeta(meta: StoredProvider): boolean!!
   setAiMode(mode: AiMode, localModel?: string): boolean!!
   setVoiceMode(mode: VoiceMode): boolean!!
+  followAccount(open: boolean): void!!
   signInEvent(): Stream.Stream<SignInReceipt>
   emitSignInSettled(receipt: SignInReceipt): void!!
   online(): boolean!!
@@ -213,6 +239,11 @@ schema StoredProviderSchema {
 
 const defaultProviderMeta: StoredProvider = { mode: "Undecided", text: false, voice: false, revision: 0 }
 
+function placeOf(mode: AiMode | undefined): SessionGen.AiPlace {
+  if (mode === "local") return "OnPhone"
+  return mode === "own-key" ? "WithKey" : "InCloud"
+}
+
 /** Live layer for AccountShelf backed by in-memory custody and KeyValueStore for non-secret metadata. */
 export const accountShelfLive = Layer.effect(AccountShelf, effect {
   const store = try KeyValueStore.KeyValueStore
@@ -228,6 +259,7 @@ export const accountShelfLive = Layer.effect(AccountShelf, effect {
     ? initialModelRaw.trim()
     : DEFAULT_LOCAL_MODEL_ID
   let current: AccountDetailsSnapshot = { ...emptySnapshot, aiMode: initialMode, voiceMode: initialVoiceMode, localModel: initialModel }
+  activeCrossAreaShelf = current
   const listeners = new Set<() => void>()
   let pending: PendingSignIn | undefined
   const attempts = new Map<number, SignInAttempt>()
@@ -239,7 +271,9 @@ export const accountShelfLive = Layer.effect(AccountShelf, effect {
   const receiptListeners = new Set<(receipt: SignInReceipt) => void>()
 
   function notify(): void {
+    activeCrossAreaShelf = current
     for (const listener of listeners) listener()
+    for (const listener of crossAreaShelfListeners) listener(current)
   }
 
   function mutate(fn: (now: AccountDetailsSnapshot) => AccountDetailsSnapshot): void {
@@ -259,7 +293,10 @@ export const accountShelfLive = Layer.effect(AccountShelf, effect {
       mutate((now) => ({ ...now, localModel: nextModel }))
     }
   })
-  try addFinalizer(() => sync(stopSharedPrefs))
+  try addFinalizer(() => sync(() => {
+    stopSharedPrefs()
+    activeCrossAreaShelf = emptySnapshot
+  }))
 
   effect function readProviderMeta(): StoredProvider!! {
     const storedLlm = parseAiMode(store.get(LLM_MODE_KEY) catch () => undefined)
@@ -284,9 +321,22 @@ export const accountShelfLive = Layer.effect(AccountShelf, effect {
     return { ...meta, mode: meta.mode === "OwnKey" ? "Undecided" : meta.mode, text: false, voice: false }
   }
 
+  /** Records once whether a phone kept from an earlier build had a mode under `modeKey`, which Account's AI settings wrote and a tool preparing the phone never did, writing `alpha.aiMode` alone. */
+  effect function keepEarlierChoice(chosenKey: string, modeKey: string): void!! {
+    if ((store.get(chosenKey) catch () => undefined) !== undefined) return
+    const pickedEarlier = (store.get(modeKey) catch () => undefined) !== undefined
+    provide KeyValueStore.KeyValueStore = store {
+      try ignore(writeModeChosen(chosenKey, pickedEarlier))
+    }
+  }
+
+  try keepEarlierChoice(LLM_MODE_CHOSEN_KEY, LLM_MODE_KEY)
+  try keepEarlierChoice(VOICE_MODE_CHOSEN_KEY, VOICE_MODE_KEY)
+
   effect function setAiMode(mode: AiMode, localModel?: string): boolean!! {
     const selectedModel = localModel !== undefined && localModel.trim() !== "" ? localModel.trim() : current.localModel
     provide KeyValueStore.KeyValueStore = store, Agent = agent {
+      if (!(try writeModeChosen(LLM_MODE_CHOSEN_KEY, true))) return false
       const ok = try setLocalLlmMode(mode, selectedModel)
       if (ok) {
         mutate((now) => ({ ...now, aiMode: mode, localModel: selectedModel }))
@@ -297,11 +347,26 @@ export const accountShelfLive = Layer.effect(AccountShelf, effect {
 
   effect function setVoicePreference(mode: VoiceMode): boolean!! {
     provide KeyValueStore.KeyValueStore = store {
+      if (!(try writeModeChosen(VOICE_MODE_CHOSEN_KEY, true))) return false
       const ok = try setVoiceMode(mode)
       if (ok) {
         mutate((now) => ({ ...now, voiceMode: mode }))
       }
       return ok
+    }
+  }
+
+  /** Moves a language model or voice the owner never chose from the phone to Alpha Cloud while `open`, writing nothing when neither moves. */
+  effect function followAccount(open: boolean): void!! {
+    provide KeyValueStore.KeyValueStore = store, Agent = agent {
+      const llmChosen = try readModeChosen(LLM_MODE_CHOSEN_KEY)
+      const voiceChosen = try readModeChosen(VOICE_MODE_CHOSEN_KEY)
+      const llm = placeOf(parseAiMode(store.get(LLM_MODE_KEY) catch () => undefined) ?? parseAiMode(store.get(AI_MODE_KEY) catch () => undefined))
+      const voice = placeOf(try readStoredVoiceMode())
+      const llmMoves = Session.followsAccount(llm, llmChosen, open) !== llm
+      const voiceMoves = Session.followsAccount(voice, voiceChosen, open) !== voice
+      if (llmMoves && (try setLocalLlmMode("cloud", current.localModel))) mutate((now) => ({ ...now, aiMode: "cloud" }))
+      if (voiceMoves && (try setVoiceMode("cloud"))) mutate((now) => ({ ...now, voiceMode: "cloud" }))
     }
   }
 
@@ -379,6 +444,7 @@ export const accountShelfLive = Layer.effect(AccountShelf, effect {
     writeProviderMeta,
     setAiMode,
     setVoiceMode: setVoicePreference,
+    followAccount,
     signInEvent: () => signInEvents,
     emitSignInSettled: (receipt: SignInReceipt) => sync(() => {
       for (const listener of receiptListeners) listener(receipt)

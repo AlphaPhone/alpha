@@ -11,9 +11,13 @@ stopped first and lets it go after; the assistant says whether a turn is
 in flight.
 
 The phone's own model, local mode, is the agent's choice and not this
-page's: it needs no sign-in, signing in or out never changes it, and while
-it is chosen no text turn reaches Cloud ([agent](../../agent/index.md), "In
-local mode a text turn is answered on the phone or not at all"). Only the
+page's: it needs no sign-in, and while it is chosen no text turn reaches
+Cloud ([agent](../../agent/index.md), "In local mode a text turn is answered
+on the phone or not at all"). Signing in to an account whose plan allows AI
+moves a local mode the owner never chose to Cloud and keeps one they chose
+([session](./session.md), "Signed in to an account whose plan allows AI, a
+language model or voice the owner never chose runs on Alpha Cloud, and one
+the owner chose stays where they put it"). Only the
 language model is pinned: signed in, a photo the owner shares is still
 described by Alpha Cloud, so Account and startup say where the language
 model runs, never that all of the AI stays on the phone. Account says it
@@ -317,10 +321,13 @@ pure def sometimesAKeyReplacedBesideCloud(s: Provider): bool = s.text and s.mode
 > seeing what each sends, and to remove a key without Alpha quietly
 > sending my requests elsewhere.
 
-A direct, whole request from the owner in Ask Alpha may choose local or
-Alpha Cloud voice. It uses the same independent voice preference as Account
-AI. Selecting Cloud reports the selection, and a signed-out owner still
-needs to sign in before Cloud voice can be used.
+From Account or from the assistant's card, the owner sees what a
+provider sends before choosing it, and only a choice the owner confirmed
+is carried out. This page models no choice between local and Cloud
+voice: it knows only whether the owner's voice key is saved. A request in
+Ask Alpha to use local or Cloud voice is the assistant's voice mode
+command ([assistant](../assistant/index.md), "An explicit voice mode
+command can answer on this phone"), and does not pass through this page.
 
 ### Choosing shows what that provider sends, from Account or from the assistant's card, and only a choice the owner confirmed for the provider as it is now is carried out
 

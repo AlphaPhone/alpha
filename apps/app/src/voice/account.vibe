@@ -1,4 +1,5 @@
 // spec/app/voice/index.md, "Signing in, out or to another account changes the route, invalidates warmup, and ends a running conversation"; spec/app/voice/route.md, "Story: Choose where speech is processed"
+import * as Session from "../../gen/app__account__session.effect.vibe"
 import * as Voice from "../../gen/app__voice.effect.vibe"
 import { Device, type CloudSignIn, VoiceBridge, subscribeSharedPreferences } from "../platform/index.vibe"
 import { contained, started } from "../runtime/index.vibe"
@@ -34,6 +35,14 @@ export const signedIn = started(effect {
     })),
     (off) => sync(off),
   ))
+  const ctx = try Effect.context<never>()
+  const session = Context.getOption(ctx, Session.Machine)
+  const sessionChanges = Option.isSome(session)
+    ? Stream.as(
+      Stream.changes(Stream.map(session.value.changes, (state) => `${state.account}:${state.authority}`)),
+      undefined,
+    )
+    : Stream.empty
   const read = effect {
     const event = changed(try voice.get(), try bridge.account())
     if (event === undefined) return
@@ -42,7 +51,12 @@ export const signedIn = started(effect {
   }
   try read
   try Stream.runForEach(
-    Stream.mergeAll([Stream.as(Stream.filter(device.visible, (shown) => shown), undefined), bridge.signIns, voiceModeChanges], { concurrency: "unbounded" }),
+    Stream.mergeAll([
+      Stream.as(Stream.filter(device.visible, (shown) => shown), undefined),
+      bridge.signIns,
+      voiceModeChanges,
+      sessionChanges,
+    ], { concurrency: "unbounded" }),
     () => read,
   )
 }, "voice following the account")

@@ -1,0 +1,10 @@
+// spec/app/passwords/index.md, "A typed password leaves the vault only into its own masked field, and to the vault by Save"
+import * as Passwords from "../../gen/app__passwords.effect.vibe"
+import type { Result } from "../../gen/app__passwords.effect.vibe"
+import type { SecretPassword } from "../../gen/app__passwords__entry.effect.vibe"
+import type { EntryDraft, PasswordsBackend } from "./passwords.vibe"
+
+/** Saves the entry with the password the person typed, which goes to the phone's vault and nowhere else: the vault's answer. */
+export function saveToVault(backend: PasswordsBackend, draft: EntryDraft, password: SecretPassword, generate: boolean, chars: number): Promise<Result> {
+  return backend.save(draft, Passwords.declassifyToVault(password), generate, chars)
+}

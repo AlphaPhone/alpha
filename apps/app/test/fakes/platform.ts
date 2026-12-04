@@ -1,4 +1,5 @@
 // spec/app/platform/index.md, "Story: Talk to the resident agent"; spec/app/platform/index.md, "Story: Be told when to try again"; spec/app/platform/feed.md, "Story: Follow what my agent does on my screen"
+import type { ScheduledMessagesReviewOutcome, ScheduledMessagesReviewSelection } from "@elizaos/os-bridges";
 import { type Faked, type UnavailableListener, rejection } from "./phone.ts";
 import { type Route, feed } from "./routes.ts";
 
@@ -26,11 +27,13 @@ export interface PlatformScene {
    * service answers from the address alone), the position the service gives, whether lookups fail, and what each
    * lookup asked.
    */
-  readonly network: { seen: string; lat: number; lng: number; accuracy: number; failing: boolean; readonly asked: Array<string | undefined> };
+  readonly network: { seen: string; lat: number; lng: number; accuracy: number; failing: boolean; answer?: Promise<void>; readonly asked: Array<string | undefined> };
+  /** What the phone's own review of a recap's Phone Messages answers, as the owner chose there, and each recap it was asked to review. */
+  readonly messagesReview: { answer: ScheduledMessagesReviewOutcome["kind"]; readonly asked: ScheduledMessagesReviewSelection[] };
 }
 
 export function platformScene(): PlatformScene {
-  return { listening: new Set(), earlier: new Map(), unreadable: new Set(), dripping: new Set(), hanging: new Set(), unlisted: new Set(), network: { seen: "cafe", lat: 51.5, lng: -0.12, accuracy: 40, failing: false, asked: [] } };
+  return { listening: new Set(), earlier: new Map(), unreadable: new Set(), dripping: new Set(), hanging: new Set(), unlisted: new Set(), network: { seen: "cafe", lat: 51.5, lng: -0.12, accuracy: 40, failing: false, asked: [] }, messagesReview: { answer: "unavailable", asked: [] } };
 }
 
 const digest = "[a-f0-9]{64}";
@@ -68,12 +71,13 @@ export function alphaConnection(scene: PlatformScene): Faked {
  */
 export function alphaNetworkLocation(scene: PlatformScene, now: () => number): Faked {
   return () => ({
-    locate({ unchangedFrom }: { unchangedFrom?: string }) {
+    async locate({ unchangedFrom }: { unchangedFrom?: string }) {
       const { network } = scene;
       network.asked.push(unchangedFrom);
-      if (network.failing) return Promise.reject(rejection("the lookup failed", "unavailable"));
-      if (network.seen !== "" && unchangedFrom === network.seen) return Promise.resolve({ unchanged: true, fingerprint: network.seen });
-      return Promise.resolve({ latitude: network.lat, longitude: network.lng, accuracy: network.accuracy, timestamp: now(), fingerprint: network.seen });
+      if (network.answer !== undefined) await network.answer;
+      if (network.failing) throw rejection("the lookup failed", "unavailable");
+      if (network.seen !== "" && unchangedFrom === network.seen) return { unchanged: true, fingerprint: network.seen };
+      return { latitude: network.lat, longitude: network.lng, accuracy: network.accuracy, timestamp: now(), fingerprint: network.seen };
     },
   });
 }

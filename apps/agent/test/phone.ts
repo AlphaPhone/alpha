@@ -103,9 +103,11 @@ export async function startInboxBroker(zone: string) {
     message("today", "Camilla <camilla@example.test>", "Review tomorrow", "Could you confirm the agenda by tomorrow?", start, ["INBOX", "IMPORTANT"]),
     message("previous", "Morgan <morgan@example.test>", "Yesterday's note", "Older mail", start - 1, ["INBOX"]),
     message("sent", email, "An outgoing email", "Sent by the owner", start, ["SENT"]),
+    message("draft", email, "A private draft", "Unsent", start, ["DRAFT"]),
   ];
   const incomingQuery = `-in:sent -in:drafts after:${start} before:${end}`;
   const importantQuery = "in:inbox is:important";
+  const recapQuery = `after:${start - 1} before:${start + 1} -in:drafts`;
   const server = createServer((request, response) => {
     const url = new URL(request.url ?? "/", "http://127.0.0.1");
     const google = "/__owner-gmail/api/v1/eliza/google";
@@ -124,8 +126,8 @@ export async function startInboxBroker(zone: string) {
     }
     const query = url.searchParams.get("query") ?? "";
     queries.push(query);
-    const messages = query === incomingQuery
-      ? mail.filter((item) => Date.parse(item.receivedAt) >= start * 1000 && Date.parse(item.receivedAt) < end * 1000 && !item.labels.includes("SENT"))
+    const messages = query === recapQuery ? mail : query === incomingQuery
+      ? mail.filter((item) => Date.parse(item.receivedAt) >= start * 1000 && Date.parse(item.receivedAt) < end * 1000 && !item.labels.includes("SENT") && !item.labels.includes("DRAFT"))
       : mail.filter((item) => query === importantQuery && item.labels.includes("IMPORTANT"));
     json(200, { messages, syncedAt: new Date().toISOString(), nextPageToken: null, mailboxHistoryId: "1", supportsSpamTrash: true });
   });
@@ -134,6 +136,7 @@ export async function startInboxBroker(zone: string) {
   if (address === null || typeof address === "string") throw new Error("Gmail test broker did not listen on a loopback port");
   return {
     date, queries, incomingQuery, importantQuery,
+    recap: { query: recapQuery, startAt: new Date(start * 1000).toISOString(), endAt: new Date(start * 1000 + 1).toISOString() },
     environment: { ELIZA_MANAGED_GMAIL_READ_BROKER: `http://127.0.0.1:${address.port}/__owner-gmail`, ELIZA_MANAGED_GMAIL_READ_BROKER_TOKEN: token },
     stop: () => new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve())),
   };
@@ -154,9 +157,10 @@ export function slackNetwork(origin: string): string {
 }
 
 /** The synthetic workspace owner's browser approves the agent's own OAuth request. */
-export async function consentToSlack(origin: string, authorizeUrl: string) {
+export async function consentToSlack(origin: string, authorizeUrl: string, team?: string) {
   const url = new URL(authorizeUrl);
   const consent = new URL(url.pathname + url.search, origin);
+  if (team !== undefined) consent.searchParams.set("team", team);
   const answer = await fetch(consent, { method: "POST", redirect: "manual" });
   const location = answer.headers.get("location");
   if (location === null) throw new Error(`Slack consent did not return: ${answer.status}`);

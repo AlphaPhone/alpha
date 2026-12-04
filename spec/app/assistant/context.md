@@ -275,19 +275,20 @@ appearance and text size Alpha holds, and whether an Alpha account is signed
 in, with that account's email address or, where it has none, its phone
 number. Each part goes only where the phone could read it: Android is given
 a moment to answer, and a part it did not answer in time is left out, never
-filled in. On an admissible turn it goes beside the observation as
-`phoneStatus` when the peer takes the screen. The phone withholds it
-when the screen is sensitive. The account's contact goes to the
+filled in. It goes beside the observation as `phoneStatus` when the peer
+takes the screen, and never from a sensitive screen. The account's contact goes to the
 provider the owner chose for the agent, as the message itself does
 (`spec/app/account/provider.md`).
 
 ```quint
-pure def sendsPhoneStatus(known: bool, peer: Peer): bool = known and peer.takes
+pure def sendsPhoneStatus(sensitive: bool, known: bool, peer: Peer): bool = not(sensitive) and known and peer.takes
 
-pure def lawNoPhoneStatusGoesToAPeerThatDoesNotTakeTheScreen(known: bool): bool =
-  not(sendsPhoneStatus(known, { takes: false, declaresLocation: true, declaresPage: true }))
+pure def lawNoPhoneStatusGoesToAPeerThatDoesNotTakeTheScreen(sensitive: bool, known: bool): bool =
+  not(sendsPhoneStatus(sensitive, known, { takes: false, declaresLocation: true, declaresPage: true }))
 
-pure def lawAPhoneStatusNotReadIsNeverSent(peer: Peer): bool = not(sendsPhoneStatus(false, peer))
+pure def lawAPhoneStatusNotReadIsNeverSent(sensitive: bool, peer: Peer): bool = not(sendsPhoneStatus(sensitive, false, peer))
+
+pure def lawASensitiveScreenSendsNoPhoneStatus(known: bool, peer: Peer): bool = not(sendsPhoneStatus(true, known, peer))
 ```
 
 ### A spoken turn carries what a typed turn sent at that moment would, the view claim included
@@ -484,11 +485,13 @@ pure def lawAPageBrowserWithheldIsNeverSent(peer: Peer): bool = not(sendsPage(tr
 
 ### A turn describes the view in front by its labeled controls and visible text, never a sensitive or withheld view, a secret field, the assistant's own chat or a review card
 
-Every told turn, typed or spoken, from Home and from every view, carries a
+Every told turn, typed or spoken, from Home and from every view, sent to an
+agent that said, on this connection, that it takes the screen, carries a
 description of what the view in front draws as the turn is sent, beside the
 observation and bound to its view and revision
 (eliza's turn context, `spec/agent/conversation/turnContext.md` there, has
-its form and bounds). Alpha reads it from the view's own accessibility tree, with no code
+its form and bounds); an agent that does not take the screen gets no
+description. Alpha reads it from the view's own accessibility tree, with no code
 of the view's own: each control a person could press or fill, by its role
 (button, field, toggle, tab, link or option) and its accessible name (its
 `aria-label`, the element that labels it, its `<label>`, its placeholder or
@@ -543,7 +546,9 @@ a collection on), and otherwise a button, link or toggle whose name begins
 with such a word (Send, Call, Answer, Accept, Join, Pay, Share, Delete,
 Remove, Clear, Deny, Decline, Unsubscribe, Sign out and their like) or holds
 Send, Call, Pay, Delete or Sign out anywhere, or a link that is not a web
-address of Alpha's own.
+address of Alpha's own. A control a view itself marks
+`data-consequence="none"` is not consequential whatever its name: a note's
+row, named by the title the owner wrote, only opens or selects that note.
 
 ```quint
 type ScreenView = OrdinaryView | HomeView | WithheldView
@@ -582,17 +587,16 @@ so the view's own handlers, and every guard of its machine, decide what
 happens.
 
 A press or fill of a control that is not consequential, proposed for the
-owner's own message whose words name it (for a fill, or hold what it
-types), runs right after the reply with no card while the owner's settled
-preferences have Ask before Alpha acts off; several of one reply run
-one after another in the reply's order, stopping at the first that does not
-run and once the view, layer, tab or heading in front has changed. Any
-other one, and a consequential control always, never runs that way: the
-reply shows a review card that names the control ("Press “Delete”") and
-where it stands (the layer, tab and heading in front, the group it sits in,
-and the fields of that group with what they hold), and the press happens
-only when the owner approves it, and only while the control stands where
-the card showed it.
+owner's own message whose words name it or supply the text to fill, runs
+right after the reply with no card. Ask before Alpha acts covers the
+actions named in Settings (`spec/app/settings/preferences.md`). Several
+controls of one reply run in order, stopping at the first that does not run
+or once the view, layer, tab or heading in front has changed. Every
+consequential control and every other press or fill requires a review card
+that names the control ("Press “Delete”") and where it stands (the layer,
+tab and heading in front, the group it sits in, and its fields and their
+contents). The control runs only after the owner approves and only while
+it stands where the card showed it.
 An Inbox draft field stays bound to the composer session, account and
 draft in front at the time of the request. An offered rewrite also stops
 if that draft's revision changes before approval.
@@ -600,6 +604,14 @@ Whether a control is consequential is decided on the phone when it runs,
 whatever the agent was told. A control inside a review or approval card is
 never described and never matched, so no press of the agent's can approve
 one.
+
+The model below holds only that no step runs on a sensitive screen, on a
+withheld view, or once the owner's request is no longer the current one,
+and that on Home a step runs only when the owner's request explicitly
+asked to press that control.
+The rest of this rule, the exact label, the disabled and read-only
+controls, the review card and its approval, is kept by the phone's shell
+when it runs the step, and the model does not check it.
 
 ```quint
 pure def screenStepAllowed(sensitive: bool, shown: ScreenView, stillAsked: bool, explicitHomePress: bool): bool =

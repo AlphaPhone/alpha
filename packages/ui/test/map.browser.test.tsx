@@ -1,7 +1,7 @@
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it } from "vitest";
-import { page } from "vitest/browser";
+import { page, userEvent } from "vitest/browser";
 import { type MapCamera, MapView, type MapViewProps } from "../src/index.ts";
 import "../styles.css";
 
@@ -51,10 +51,8 @@ async function shares(element: HTMLElement): Promise<{ bare: number; coarse: num
 let unmount: (() => void) | undefined;
 afterEach(() => unmount?.());
 
-const noop = () => undefined;
-
 /** A phone-sized map drawing tiles of `style`, kept until the test ends; `show` sets its camera. */
-function mounted(style: MapViewProps["style"]) {
+function mounted(style: MapViewProps["style"], onSettled: MapViewProps["onSettled"] = () => undefined) {
   const host = document.createElement("div");
   host.style.cssText = "width:412px;height:915px;position:relative";
   const sized = document.createElement("style");
@@ -67,8 +65,8 @@ function mounted(style: MapViewProps["style"]) {
     root.render(createElement(MapView, {
       label: "Map", surface: 1, pins: [], camera, compass: () => false, zoomControls: false, className: "h-full rounded-none",
       opening: { at: { lat: 0, lng: 0 }, zoom: 4 }, style,
-      onReady: noop, onTrouble: noop, onPin: noop, onPress: noop, onPressMove: noop,
-      onPressEnd: noop, onSettled: noop,
+      onReady: () => undefined, onTrouble: () => undefined, onPin: () => undefined, onPress: () => undefined, onPressMove: () => undefined,
+      onPressEnd: () => undefined, onSettled,
     }));
   });
   show({ kind: "keep" });
@@ -115,19 +113,51 @@ describe('Pan (spec/app/maps/credits.md, "Under the provider\'s map lies the sam
   });
 });
 
-describe('Moving map (spec/app/maps/credits.md, "By the owner\'s choice, a moving map asks ahead for the tiles it is about to show")', () => {
-  it("asks ahead east while it moves east", async ({ annotate }) => {
+describe('Moving map (spec/app/maps/credits.md, "By the owner\'s choice, the map asks ahead for the tiles it is about to show")', () => {
+  it("asks around the map at rest, moving east and turned", async ({ annotate }) => {
     const asked: Array<{ z: number; x: number; y: number }> = [];
+    let settledZoom = 4;
     const answer = solidTile(channels[5] ?? [0, 0, 255]);
     const { host, show } = mounted({
       kind: "raster", tileSize: 256, minZoom: 0, maxZoom: 10, coarseMaxZoom: 9, coarsestMaxZoom: 8, tile: () => answer,
-      ahead: { frames: 20, limit: 8, tile: (z, x, y) => { asked.push({ z, x, y }); } },
-    });
+      ahead: { frames: 20, limit: 8, ring: 1, tile: (z, x, y) => { asked.push({ z, x, y }); } },
+    }, ({ zoom }) => { settledZoom = zoom; });
     await expect.poll(async () => (await shares(host)).sharp, { timeout: 10_000 }).toBeGreaterThan(0.95);
+    let restingAsked = -1;
+    await expect.poll(() => {
+      const steady = asked.length > 0 && asked.length === restingAsked;
+      restingAsked = asked.length;
+      return steady;
+    }, { timeout: 10_000, interval: 250 }).toBe(true);
+    const ring = asked.splice(0);
+    const columns = (tiles: ReadonlyArray<{ x: number }>) => [...new Set(tiles.map((one) => one.x))].sort((a, b) => a - b);
+    const startColumn = 2 ** sharpZoom / 2;
     show({ kind: "follow", key: "east", at: { lat: 0, lng: 20 } });
     await expect.poll(() => asked.length, { timeout: 10_000 }).toBeGreaterThan(0);
-    const startColumn = 2 ** sharpZoom / 2;
-    await annotate(`asked ahead while moving east: ${asked.length} tiles, columns ${[...new Set(asked.map((one) => one.x))].sort((a, b) => a - b).join(",")} (the view began around column ${startColumn})`);
-    expect([asked.every((one) => one.z >= sharpZoom - 1 && one.x >= startColumn), new Set(asked.map((one) => `${one.z}/${one.x}/${one.y}`)).size === asked.length]).toEqual([true, true]);
+    const moving = asked.slice();
+    await annotate(`asked around the resting map: ${ring.length} tiles, columns ${columns(ring).join(",")}; asked ahead while moving east: ${moving.length} tiles, columns ${columns(moving).join(",")} (the view began around column ${startColumn})`);
+    const keys = [...ring, ...moving].map((one) => `${one.z}/${one.x}/${one.y}`);
+    expect([ring.some((one) => one.x < startColumn - 1), ring.some((one) => one.x > startColumn), moving.every((one) => (one.x + 0.5) / 2 ** one.z > 0.5), new Set(keys).size === keys.length]).toEqual([true, true, true, true]);
+
+    await expect.poll(() => settledZoom, { timeout: 10_000 }).toBeGreaterThan(4);
+    const beforeZoomOut = settledZoom;
+    const canvas = host.querySelector("canvas");
+    if (canvas === null) throw new Error("the map did not mount");
+    const bounds = canvas.getBoundingClientRect();
+    canvas.dispatchEvent(new WheelEvent("wheel", {
+      bubbles: true, cancelable: true, deltaY: 4_000,
+      clientX: bounds.left + bounds.width / 2, clientY: bounds.top + bounds.height / 2,
+    }));
+    await expect.poll(() => settledZoom, { timeout: 10_000 }).toBeLessThan(beforeZoomOut);
+
+    let seen = -1;
+    await expect.poll(() => { const still = seen === asked.length; seen = asked.length; return still; }, { timeout: 10_000, interval: 500 }).toBe(true);
+    const beforeTurn = asked.length;
+    canvas.focus();
+    await userEvent.keyboard("{Shift>}{ArrowRight}{ArrowRight}{ArrowRight}{/Shift}");
+    await expect.poll(() => asked.length, { timeout: 10_000 }).toBeGreaterThan(beforeTurn);
+    const turned = asked.slice(beforeTurn);
+    await annotate(`asked around the map turned 45 degrees at rest: ${turned.length} tiles`);
+    expect(new Set(asked.map((one) => `${one.z}/${one.x}/${one.y}`)).size).toBe(asked.length);
   });
 });

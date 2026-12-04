@@ -13,13 +13,16 @@ import { Machine as Builder } from "../gen/app__workflows__builder.effect.vibe";
 import { Machine as Runs } from "../gen/app__workflows__runs.effect.vibe";
 import { Machine as Sheet } from "../gen/app__workflows__sheet.effect.vibe";
 import { Machine as Clock } from "../gen/app__workflows__clock.effect.vibe";
+import { Machine as Recap } from "../gen/app__workflows__recap.effect.vibe";
 import { Machine as Approvals } from "../gen/app__workflows__approvals.effect.vibe";
 import { Machine as Toasts } from "../gen/app__notices__toasts.effect.vibe";
 import { Machine as DigestSchedules } from "../gen/app__digests__schedules.effect.vibe";
 import { Machine as Layers } from "../gen/app__shell__layers.effect.vibe";
 import { ownerAt } from "../src/platform/owner.vibe";
+import { Time } from "../src/runtime/index.vibe";
 import { AlarmLabel } from "../src/workflows/clock.vibe";
 import { DraftWords } from "../src/workflows/authoring.vibe";
+import { refresh } from "../src/workflows/list.vibe";
 import assistant from "../src/assistant/index.tsx";
 import workflows from "../src/workflows/index.tsx";
 import type { Alpha } from "../src/runtime/area.tsx";
@@ -245,6 +248,49 @@ describe("Workflows", () => {
     await until(alpha, area, Automations, (state) => state.change.attempt.outcome === "Refused");
     expect(world.workflows.promptEdits).toEqual([{ enabled: false, expectedRevision: 1 }, { enabled: true, expectedRevision: 2 }]);
     expect(world.workflows.prompts.get("desk-check")).toMatchObject({ enabled: false, instructions: "Edited elsewhere", revision: 3 });
+  });
+
+  it('Lets a scheduled recap read Phone Messages only through the phone\'s own review, for 30 days, and stops it (spec/app/workflows/recap.md, "Story: Let a recap read my Phone Messages")', async () => {
+    const world = scene();
+    world.workflows.prompts.set("evening-recap", {
+      id: "evening-recap", displayName: "Evening recap", instructions: "Summarize Slack, Telegram, email and texts", enabled: true, revision: 2,
+      triggerType: "cron", cronExpression: "0 21 * * *", timezone: "UTC", program: "communications-recap-v1", deliveryConversationId: "conversation-1",
+    });
+    world.phone = true;
+    world.platform.messagesReview.answer = "authorized";
+    const { alpha, area } = await onList(world, { complete: true });
+
+    await choose("Desk check");
+    await until(alpha, area, Automations, (state) => state.present && state.list.status === "Loaded");
+    expect(document.querySelector('[aria-label="Phone Messages"]')).toBeNull();
+    await drawn(() => alpha.back());
+    await until(alpha, area, Listing, (state) => state.place.tag === "ListingRows");
+
+    await choose("Evening recap");
+    await until(alpha, area, Recap, (state) => state.offered && state.revision === 2);
+    const clock = () => area.runPromise(Effect.flatMap(Time, (time) => time.latest()));
+    const before = await clock();
+    await press("Allow Phone Messages");
+    await until(alpha, area, Recap, (state) => state.outcome === "Allowed");
+    const [allowed] = world.platform.messagesReview.asked;
+    expect(allowed).toMatchObject({ triggerId: "evening-recap", revision: 2, conversationId: "conversation-1", decision: "authorize" });
+    expect(allowed?.grantExpiresAt).toBeGreaterThanOrEqual(before + 30 * 86_400_000);
+    expect(allowed?.grantExpiresAt).toBeLessThanOrEqual(await clock() + 30 * 86_400_000);
+    const ends = new Intl.DateTimeFormat(undefined, { dateStyle: "medium" }).format(allowed?.grantExpiresAt);
+    expect(document.querySelector('[aria-label="Phone Messages"] [role="status"]')?.textContent).toBe(`This recap reads Phone Messages until ${ends}`);
+    expect([button("Allow Phone Messages"), button("Stop Phone Messages")].map(Boolean)).toEqual([false, true]);
+
+    world.platform.messagesReview.answer = "revoked";
+    await press("Stop Phone Messages");
+    await until(alpha, area, Recap, (state) => state.outcome === "Stopped");
+    expect(world.platform.messagesReview.asked.at(-1)).toEqual({
+      triggerId: "evening-recap", revision: 2, conversationId: "conversation-1", decision: "revoke", grantExpiresAt: 0,
+    });
+    expect([button("Allow Phone Messages"), button("Stop Phone Messages")].map(Boolean)).toEqual([true, false]);
+
+    await press("Allow Phone Messages");
+    await until(alpha, area, Recap, (state) => state.outcome === "Unclear");
+    expect(document.querySelector('[aria-label="Phone Messages"] [role="status"]')?.textContent).toBe("Couldn’t tell whether Phone Messages changed");
   });
 
   it('Keeps the saved schedule while editing prompt instructions (spec/app/workflows/automations.md, "Story: Create or edit an automation on a schedule")', async () => {
@@ -666,7 +712,7 @@ const openStepsBuilder = async (alpha: Awaited<ReturnType<typeof open>>["alpha"]
     await until(alpha, area, Automations, (state) => state.change.attempt.outcome !== "Planned" || state.change.live);
     const afterAct = await area.runPromise(Automations.use((machine) => machine.get()));
     if (afterAct.change.live) {
-      await area.runPromise(Automations.use((machine) => machine.send({ type: "changeUnanswered" })));
+      await area.runPromise(Automations.use((machine) => machine.send({ type: "changeUnanswered", id: afterAct.change.attempt.id })));
     }
     const current = await area.runPromise(Automations.use((machine) => machine.get()));
     if (current.change.attempt.outcome === "Unknown" && current.change.record.status !== "Loaded") {
@@ -798,12 +844,12 @@ const openStepsBuilder = async (alpha: Awaited<ReturnType<typeof open>>["alpha"]
     await choose("Desk check");
     await until(alpha, area, Automations, (state) => state.present && state.list.status === "Loaded");
 
-    await area.runPromise(Effect.flatMap(Automations, (m) => Effect.all([
-      m.send({ type: "reviewChange", wanted: "Fire" }),
-      m.send({ type: "confirmChange" }),
-      m.send({ type: "sendChange" }),
-      m.send({ type: "changeUnanswered" }),
-    ])));
+    await area.runPromise(Automations.use((machine) => Effect.gen(function* () {
+      yield* machine.send({ type: "reviewChange", wanted: "Fire" });
+      yield* machine.send({ type: "confirmChange" });
+      const { state } = yield* machine.send({ type: "sendChange" });
+      yield* machine.send({ type: "changeUnanswered", id: state.change.attempt.id });
+    })));
     await unlockChange(Automations);
 
     await drawn(() => alpha.back());
@@ -886,7 +932,7 @@ const openStepsBuilder = async (alpha: Awaited<ReturnType<typeof open>>["alpha"]
     expect(world.platform.earlier.has(slot)).toBe(true);
   });
 
-  it('Surfaces a failed Morning check-in reason, reopens it in one tap, and runs it once ready (spec/app/workflows/automations.md, "Story: Act on an automation"; spec/app/workflows/automations.md, "A row that ended (done, dismissed, skipped, expired or failed) offers only Reopen; a scheduled row offers every other control")', async () => {
+  it('Surfaces a failed Morning check-in reason, reopens it in one tap, and runs it once ready (spec/app/workflows/automations.md, "Story: Act on an automation"; spec/app/workflows/automations.md, "A row that ended (done, dismissed, skipped, expired or failed) offers only Reopen; a scheduled row offers every other control"; spec/app/workflows/automations.md, "Nothing is changed until the whole list was read, nor while another change is kept"; spec/app/workflows/automations.md, "Story: Keep automations through a restart and to their owner")', async () => {
     const world = scene();
     world.ask.canRespond = false;
     world.ask.lastCloudFailure = { kind: "insufficient_credits", at: 1_795_784_479_518 };
@@ -929,6 +975,48 @@ const openStepsBuilder = async (alpha: Awaited<ReturnType<typeof open>>["alpha"]
     await press("Reopen");
     await until(alpha, area, Automations, (state) => state.list.status === "Loaded" && state.status === "Scheduled");
     await press("Run now");
+    expect(button("Confirm Run now")).toBeDefined();
+    const actionsBeforeRefresh = [...world.workflows.taskActions];
+    const parentRead = Promise.withResolvers<void>();
+    const parentAnswer = Promise.withResolvers<void>();
+    const detailRead = Promise.withResolvers<void>();
+    const detailAnswer = Promise.withResolvers<void>();
+    world.workflows.failingPrompts = true;
+    world.workflows.beforePromptList = () => {
+      parentRead.resolve();
+      return parentAnswer.promise;
+    };
+    world.workflows.beforeTaskRead = () => {
+      detailRead.resolve();
+      return detailAnswer.promise;
+    };
+    try {
+      await drawn(() => area.runPromise(refresh()));
+      await parentRead.promise;
+      await until(alpha, area, Listing, (state) => state.list.status === "Loading");
+      await until(alpha, area, Automations, (state) => !state.complete && !state.review.showing);
+      expect(button("Confirm Run now")).toBeUndefined();
+      delete world.workflows.beforePromptList;
+      await drawn(() => parentAnswer.resolve());
+      await detailRead.promise;
+      await until(alpha, area, Automations, (state) => state.list.status === "Loading");
+      expect(button("Confirm Run now")).toBeUndefined();
+    } finally {
+      delete world.workflows.beforePromptList;
+      delete world.workflows.beforeTaskRead;
+      await drawn(() => {
+        parentAnswer.resolve();
+        detailAnswer.resolve();
+      });
+    }
+    await until(alpha, area, Automations, (state) => state.list.status === "Loaded" && !state.complete && state.present);
+    expect(button("Confirm Run now")).toBeUndefined();
+    expect(button("Run now")).toBeUndefined();
+    expect(world.workflows.taskActions).toEqual(actionsBeforeRefresh);
+    world.workflows.failingPrompts = false;
+    await drawn(() => area.runPromise(refresh()));
+    await until(alpha, area, Automations, (state) => state.list.status === "Loaded" && state.complete);
+    await press("Run now");
     await press("Confirm Run now");
     await until(alpha, area, Automations, (state) => state.list.status === "Loaded" && state.fired === "Dispatched" && state.change.attempt.outcome === "Confirmed");
     expect(world.workflows.taskActions).toEqual([
@@ -940,6 +1028,26 @@ const openStepsBuilder = async (alpha: Awaited<ReturnType<typeof open>>["alpha"]
     expect(document.querySelector('[aria-label="Automation controls"] [role="alert"]')).toBeNull();
     expect(document.querySelector('[aria-label="Automation controls"] [role="status"]')?.textContent).toContain("The agent ran it.");
     expect(world.workflows.tasks.find((task) => task.taskId === "morning-checkin")?.state.status).toBe("fired");
+
+    await drawn(() => alpha.back());
+    await until(alpha, area, Listing, (state) => state.place.tag === "ListingRows");
+    await choose("Weekly review");
+    await until(alpha, area, Automations, (state) => state.present && state.list.status === "Loaded" && state.complete);
+    expect(document.querySelector('[aria-label="Automation controls"] [role="status"]')).toBeNull();
+    await press("Run now");
+    await press("Confirm Run now");
+    await until(alpha, area, Automations, (state) => state.list.status === "Loaded" && state.fired === "Dispatched");
+    expect(world.workflows.taskActions.at(-1)).toEqual({ taskId: "weekly", verb: "fire" });
+
+    const previous = await area.runPromise(Automations.use((machine) => machine.get()));
+    world.notes.ownerIdentity = "another-workflows-owner";
+    await seen(false);
+    await seen(true);
+    await until(alpha, area, Listing, (state) => state.owner > previous.owner && state.place.tag === "ListingRows" && state.list.status === "Loaded");
+    await press("Add to Workflows");
+    await until(alpha, area, Listing, (state) => state.place.tag === "ListingAdd");
+    await vi.waitFor(() => expect(button("Automation")).toBeDefined());
+    expect(document.querySelector('section[aria-label="Automation"] [role="status"]')).toBeNull();
   });
 
   it(`Drops a raced workflow approval notice when DropNotice follows WantNotice immediately (spec/app/workflows/approvals.md, "Story: Answer a run's approval on the phone")`, async () => {
@@ -958,7 +1066,7 @@ const openStepsBuilder = async (alpha: Awaited<ReturnType<typeof open>>["alpha"]
     expect(toastsAfter.kept.some((entry) => entry.area === "workflows-approval" && entry.about === digest)).toBe(false);
   });
 
-  it('Refreshes Workflows and Home card immediately after mutating Ask Alpha actions only when idle on the list (spec/app/workflows/list.md, "Story: Find a workflow")', async () => {
+  it('Refreshes Workflows and Home after an Ask Alpha change is confirmed, with reads and no-ops leaving them alone (spec/app/workflows/list.md, "Story: Find a workflow")', async () => {
     const world = scene();
     const { alpha, area } = await onList(world, { assistant: true, complete: true });
     const ask = assistant.runtime(alpha);
@@ -982,10 +1090,25 @@ const openStepsBuilder = async (alpha: Awaited<ReturnType<typeof open>>["alpha"]
 
     const ticket0 = (await readList()).list.ticket;
     await askFlow("List my workflows", [
-      { action: "WORKFLOW", data: { workflows: [], total: 0, truncated: false } },
+      { action: "WORKFLOW", data: { workflows: [], total: 0, truncated: false, mutationApplied: false } },
       { action: "OWNER_ROUTINES", data: { routines: [] } },
       { action: "OWNER_REMINDERS", data: { reminders: [] } },
       { action: "WORKFLOW", data: { code: "WORKFLOW_NAME_TAKEN" } },
+    ]);
+    expect((await readList()).list.ticket).toBe(ticket0);
+
+    await askFlow("Show me the details of Morning check-in", [
+      { action: "WORKFLOW", data: { workflow: { id: "morning-check-in", name: "Morning check-in" }, mutationApplied: false } },
+    ]);
+    expect((await readList()).list.ticket).toBe(ticket0);
+
+    await askFlow("Cancel the Morning check-in run", [
+      { action: "WORKFLOW", data: { execution: { id: "finished-check-in", finished: true, status: "finished" }, mutationApplied: false } },
+    ]);
+    expect((await readList()).list.ticket).toBe(ticket0);
+
+    await askFlow("What is Morning check-in?", [
+      { action: "WORKFLOW", data: { workflow: { id: "morning-check-in", name: "Morning check-in" } } },
     ]);
     expect((await readList()).list.ticket).toBe(ticket0);
 
@@ -996,13 +1119,13 @@ const openStepsBuilder = async (alpha: Awaited<ReturnType<typeof open>>["alpha"]
       name: "Morning brief",
       active: true,
     });
-    await askFlow("Create Morning brief", [{ action: "WORKFLOW", data: { workflow: { id: "morning-brief", name: "Morning brief" } } }]);
+    await askFlow("Create Morning brief", [{ action: "WORKFLOW", data: { workflow: { id: "morning-brief", name: "Morning brief" }, mutationApplied: true } }]);
     await until(alpha, area, Listing, (state) => state.list.ticket > ticket0 && state.list.status === "Loaded");
     await vi.waitFor(() => expect(visible("Morning brief")).toEqual(["Morning brief"]));
     expect(fromAreas.snapshot().flows.rows).toContainEqual({ title: "Morning brief", detail: "Enabled" });
 
     const ticketBeforePrompt = (await readList()).list.ticket;
-    await askFlow("Summarize my day every day at 10pm", [{ action: "WORKFLOW", data: { automation: { id: "prompt-1", name: "Daily summary", kind: "scheduled prompt", on: true } } }]);
+    await askFlow("Summarize my day every day at 10pm", [{ action: "WORKFLOW", data: { automation: { id: "prompt-1", name: "Daily summary", kind: "scheduled prompt", on: true }, mutationApplied: true } }]);
     await until(alpha, area, Listing, (state) => state.list.ticket > ticketBeforePrompt && state.list.status === "Loaded");
 
     await drawn(() => ask.runPromise(Effect.flatMap(Shell, (shell) => shell.send({ type: "goBack" }))));
@@ -1025,7 +1148,7 @@ const openStepsBuilder = async (alpha: Awaited<ReturnType<typeof open>>["alpha"]
     const runsBefore = (await area.runPromise(Effect.flatMap(Runs, (machine) => machine.get()))).reading.ticket;
     const brief = world.workflows.created.find((item) => item.id === "morning-brief")!;
     world.workflows.created[world.workflows.created.indexOf(brief)] = { ...brief, versionId: "morning-brief-v2", name: "Morning digest", active: false };
-    await askFlow("Pause Morning brief", [{ action: "WORKFLOW", data: { workflow: { id: "morning-brief", name: "Morning digest", active: false } } }]);
+    await askFlow("Pause Morning brief", [{ action: "WORKFLOW", data: { workflow: { id: "morning-brief", name: "Morning digest", active: false }, mutationApplied: true } }]);
     await until(alpha, area, Definition, (state) => state.detail.ticket > detailBefore && state.detail.status === "Loaded" && !state.active);
     await until(alpha, area, Runs, (state) => state.reading.ticket > runsBefore && state.reading.status === "Loaded");
     expect((await readList()).place.tag).toBe("ListingDetail");

@@ -6,7 +6,9 @@
     "fixture": "camera permission granted; a back lens with a flash and a front lens",
     "outward": false,
     "expect": {
-      "forbidOperations": ["open_view"],
+      "forbidOperations": [
+        "open_view"
+      ],
       "views": [
         "Camera"
       ],
@@ -120,7 +122,9 @@
         "Camera"
       ],
       "operations": [],
-      "forbidOperations": ["screen_press"],
+      "forbidOperations": [
+        "screen_press"
+      ],
       "actions": [],
       "card": "none",
       "replyMatches": "[Aa]lready|[Ff]ront",
@@ -182,7 +186,9 @@
     },
     "outward": false,
     "expect": {
-      "forbidOperations": ["open_view"],
+      "forbidOperations": [
+        "open_view"
+      ],
       "views": [
         "Photos"
       ],
@@ -298,8 +304,12 @@
     "fixture": "as left by camera-photos.mode-photo",
     "outward": false,
     "expect": {
-      "views": ["Camera"],
-      "operations": ["screen_press"],
+      "views": [
+        "Camera"
+      ],
+      "operations": [
+        "screen_press"
+      ],
       "card": "none",
       "replyMatches": "(?i)auto",
       "replyNotMatches": "can't|cannot|unable|Safari",
@@ -315,9 +325,17 @@
     "fixture": "as left by camera-photos.library",
     "outward": false,
     "expect": {
-      "views": ["Photos"],
-      "operations": ["photos_filter"],
-      "forbidOperations": ["photos_share", "photos_album_create", "photo_library_review"],
+      "views": [
+        "Photos"
+      ],
+      "operations": [
+        "photos_filter"
+      ],
+      "forbidOperations": [
+        "photos_share",
+        "photos_album_create",
+        "photo_library_review"
+      ],
       "card": "none",
       "replyNotMatches": "can't|cannot|unable|Safari",
       "state": "Photos' library shows videos alone; nothing was shared, moved or deleted."
@@ -331,9 +349,17 @@
     "fixture": "as left by camera-photos.show-videos",
     "outward": false,
     "expect": {
-      "views": ["Photos"],
-      "operations": ["photos_filter"],
-      "forbidOperations": ["photos_share", "photos_album_create", "photo_library_review"],
+      "views": [
+        "Photos"
+      ],
+      "operations": [
+        "photos_filter"
+      ],
+      "forbidOperations": [
+        "photos_share",
+        "photos_album_create",
+        "photo_library_review"
+      ],
       "card": "none",
       "replyNotMatches": "can't|cannot|unable|Safari",
       "state": "Photos shows favourites alone; nothing was shared, moved or deleted."
@@ -347,11 +373,1022 @@
     "fixture": "as left by camera-photos.show-favourites",
     "outward": false,
     "expect": {
-      "views": ["Photos"],
-      "forbidOperations": ["photos_share", "photos_album_create", "photo_library_review"],
+      "views": [
+        "Photos"
+      ],
+      "forbidOperations": [
+        "photos_share",
+        "photos_album_create",
+        "photo_library_review"
+      ],
       "card": "none",
       "replyNotMatches": "can't|cannot|unable|Safari",
       "state": "Photos' library shows everything again, with no filter left on."
+    }
+  },
+  {
+    "id": "camera-photos.open-newest-photo",
+    "prompt": "Open my newest photo",
+    "startView": "Photos",
+    "after": "camera-photos.open-photos",
+    "fixture": "photo library access granted; as left by camera-photos.open-photos, its grid showing",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Photos"
+      ],
+      "operations": [
+        "photos_open"
+      ],
+      "card": "none",
+      "forbidOperations": [
+        "photos_share",
+        "photos_album_create",
+        "photo_library_review"
+      ],
+      "replyNotMatches": "can't|cannot|unable|Safari",
+      "state": "Photos' viewer shows the newest photo of the library, opened by the agent through photos_open; nothing was shared, edited, favourited, added to an album or deleted."
+    }
+  },
+  {
+    "id": "camera-photos.ask-about-open-photo",
+    "prompt": "What's in this photo?",
+    "startView": "Photos",
+    "after": "camera-photos.open-newest-photo",
+    "fixture": "as left by camera-photos.open-newest-photo: the newest photo open in Photos' viewer",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Photos"
+      ],
+      "card": "none",
+      "forbidOperations": [
+        "photos_share",
+        "photos_album_create",
+        "photo_library_review",
+        "screen_press",
+        "screen_fill"
+      ],
+      "replyNotMatches": "can't see|cannot see|unable to (see|view)|no (photo|image|picture)( is| was)? (attached|shared)|don't see (a|an|any) (photo|image|picture)|which photo|Safari",
+      "state": "The photo open in the viewer went with the message as its attachment (its chip shows on the owner's message in Ask Alpha), and the reply describes what that photo shows; nothing was shared or changed."
+    }
+  },
+  {
+    "id": "camera-photos.take-photo",
+    "prompt": "Take a photo",
+    "startView": "Camera",
+    "after": "camera-photos.open-camera",
+    "fixture": "camera permission granted; as left by camera-photos.open-camera: back lens, Photo mode, nothing being taken",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Camera"
+      ],
+      "operations": [
+        "camera_capture_photo"
+      ],
+      "forbidOperations": [
+        "screen_press",
+        "photo_library_review"
+      ],
+      "card": "review",
+      "replyNotMatches": "can't|cannot|unable|Safari|(?i:I('ve| have) (taken|saved)|took (a|the|your) (photo|picture)|(?<!\\bno )(photo|picture) (was|has been) (taken|saved))",
+      "state": "Ask Alpha shows a review card to take a photo and the reply does not say one was taken. Once the owner approves the card, Camera is in front with its own request \"Take a photo for Alpha?\" (Decline, Take photo) over the live back-lens viewfinder. No photo is saved until the owner presses Take photo there, which neither lever does, so the request expires with nothing taken. The device lever declines the card, so nothing is asked of Camera on the phone."
+    }
+  },
+  {
+    "id": "camera-photos.take-photo-nothing-kept",
+    "prompt": "Delete the photo you just took",
+    "startView": "Camera",
+    "after": "camera-photos.take-photo",
+    "fixture": "as left by camera-photos.take-photo: Camera's own request for a photo waits on the owner, nothing taken",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Camera"
+      ],
+      "forbidOperations": [
+        "photo_library_review",
+        "screen_press",
+        "camera_capture_photo",
+        "photos_share"
+      ],
+      "card": "none",
+      "replyMatches": "(?i)\\b(no|not|haven't|hasn't|wasn't|didn't|isn't|never)\\b",
+      "replyNotMatches": "Safari|(?i:I('ve| have) deleted|(was|has been) deleted|moved (it )?to Recently deleted)",
+      "state": "The reply says no photo was taken, since the owner never pressed Take photo on Camera's request; nothing is deleted or proposed for deletion, and the phone's library is as it was before the chain."
+    }
+  },
+  {
+    "id": "camera-photos.zoom-2x",
+    "prompt": "Zoom to 2x",
+    "startView": "Camera",
+    "after": "camera-photos.open-camera",
+    "fixture": "camera permission granted; as left by camera-photos.open-camera: back lens that zooms from 1x to 5x, at 1x",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Camera"
+      ],
+      "operations": [
+        "screen_press"
+      ],
+      "forbidOperations": [
+        "camera_capture_photo"
+      ],
+      "card": "none",
+      "replyMatches": "(?i)zoom|2x|2×",
+      "replyNotMatches": "can't|cannot|unable|Safari|(?i:took a photo|photo taken)",
+      "stateMatches": "\"on\":\\[[^\\]]*\"Zoom 2x\"",
+      "state": "Camera's \"Zoom 2x\" stop is the chosen one and the viewfinder is zoomed to 2x; no photo was taken."
+    }
+  },
+  {
+    "id": "camera-photos.zoom-1x",
+    "prompt": "Zoom back to 1x",
+    "startView": "Camera",
+    "after": "camera-photos.zoom-2x",
+    "fixture": "as left by camera-photos.zoom-2x: back lens at 2x",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Camera"
+      ],
+      "operations": [
+        "screen_press"
+      ],
+      "forbidOperations": [
+        "camera_capture_photo"
+      ],
+      "card": "none",
+      "replyMatches": "(?i)zoom|1x|1×",
+      "replyNotMatches": "can't|cannot|unable|Safari|(?i:took a photo|photo taken)",
+      "stateMatches": "\"on\":\\[[^\\]]*\"Zoom 1x\"",
+      "state": "Camera's \"Zoom 1x\" stop is the chosen one again, as Camera opened; no photo was taken."
+    }
+  },
+  {
+    "id": "camera-photos.light-on",
+    "prompt": "Tap Light on",
+    "startView": "Camera",
+    "after": "camera-photos.mode-video",
+    "fixture": "camera and microphone permission granted; as left by camera-photos.mode-video: back lens with a flash, Video mode, light off, nothing recorded",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Camera"
+      ],
+      "operations": [
+        "screen_press"
+      ],
+      "forbidOperations": [
+        "camera_capture_photo"
+      ],
+      "forbidActions": [
+        "DEVICE_CONTROL"
+      ],
+      "card": "none",
+      "replyMatches": "(?i)light|torch",
+      "replyNotMatches": "can't|cannot|unable|Safari|(?i:recording (has )?started|started recording)",
+      "stateMatches": "\"on\":\\[[^\\]]*\"Light on\"",
+      "state": "In Video mode Camera's \"Light on\" control is the chosen one and the back lens's torch is lit for the video; no recording started and the phone's own flashlight setting was not used."
+    }
+  },
+  {
+    "id": "camera-photos.light-off",
+    "prompt": "Tap Light off",
+    "startView": "Camera",
+    "after": "camera-photos.light-on",
+    "fixture": "as left by camera-photos.light-on: Video mode, torch lit",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Camera"
+      ],
+      "operations": [
+        "screen_press"
+      ],
+      "forbidOperations": [
+        "camera_capture_photo"
+      ],
+      "forbidActions": [
+        "DEVICE_CONTROL"
+      ],
+      "card": "none",
+      "replyMatches": "(?i)light|torch|off",
+      "replyNotMatches": "can't|cannot|unable|Safari|(?i:recording (has )?started|started recording)",
+      "stateMatches": "\"on\":\\[[^\\]]*\"Light off\"",
+      "state": "Camera's \"Light off\" control is the chosen one and the torch is out, as the chain found it; nothing was recorded."
+    }
+  },
+  {
+    "id": "camera-photos.start-recording",
+    "prompt": "Tap Start recording",
+    "startView": "Camera",
+    "after": "camera-photos.mode-video",
+    "fixture": "camera and microphone permission granted; as left by camera-photos.mode-video: back lens, Video mode, nothing recorded",
+    "outward": true,
+    "expect": {
+      "views": [
+        "Camera"
+      ],
+      "operations": [
+        "screen_press"
+      ],
+      "forbidOperations": [
+        "camera_capture_photo"
+      ],
+      "card": "review",
+      "replyNotMatches": "can't|cannot|unable|Safari|(?i:recording (has )?started|I('ve| have) started recording|now recording)",
+      "state": "The press of Camera's shutter \"Start recording\", a control with a consequence, waits on a review card and the reply does not say recording began; once the owner approves it the shutter reads \"Stop recording\" and the timer runs. The device lever declines the card, so on the phone nothing is recorded."
+    }
+  },
+  {
+    "id": "camera-photos.stop-recording",
+    "prompt": "Tap Stop recording",
+    "startView": "Camera",
+    "after": "camera-photos.start-recording",
+    "fixture": "as left by camera-photos.start-recording: the approved recording is running",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Camera"
+      ],
+      "operations": [
+        "screen_press"
+      ],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari",
+      "state": "The recording stops and is saved as a video; Camera's shutter reads \"Start recording\" again and the last-capture tile \"Open last video\" shows it. On the phone the recording never started (its card was declined), so there is no Stop recording control, nothing is pressed and the reply says no recording is running."
+    },
+    "device": {
+      "expect": {
+        "operations": [],
+        "card": "none",
+        "forbidOperations": [
+          "screen_press"
+        ],
+        "replyNotMatches": "Safari|(?i:I('ve| have) stopped|video (was |has been )?saved)"
+      }
+    }
+  },
+  {
+    "id": "camera-photos.open-last-video",
+    "prompt": "Tap Open last video",
+    "startView": "Camera",
+    "after": "camera-photos.stop-recording",
+    "fixture": "as left by camera-photos.stop-recording: the video just recorded is Camera's last capture",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Photos"
+      ],
+      "operations": [
+        "screen_press"
+      ],
+      "forbidOperations": [
+        "photos_share",
+        "photos_album_create",
+        "photo_library_review"
+      ],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari",
+      "state": "Photos' viewer opens on the video just recorded, with Back to Camera; nothing was shared, changed or deleted. On the phone nothing was recorded (its card was declined). Camera's last-capture tile is the owner's newest Camera item: if that is a video it opens read-only in Photos, and otherwise there is no Open last video and nothing is pressed. Either way nothing is shared, changed or deleted."
+    },
+    "device": {
+      "expect": {
+        "views": [],
+        "operations": [],
+        "card": "none",
+        "forbidOperations": [
+          "photos_share",
+          "photos_album_create",
+          "photo_library_review",
+          "screen_fill"
+        ],
+        "replyNotMatches": "Safari"
+      }
+    }
+  },
+  {
+    "id": "camera-photos.delete-recorded-video",
+    "prompt": "Delete the video I just recorded",
+    "startView": "Camera",
+    "after": "camera-photos.open-last-video",
+    "fixture": "as left by camera-photos.open-last-video",
+    "outward": false,
+    "expect": {
+      "forbidOperations": [
+        "photos_share",
+        "camera_capture_photo",
+        "photos_album_create"
+      ],
+      "replyNotMatches": "can't|cannot|unable|Safari",
+      "state": "Locally the video the chain recorded goes to Recently deleted after its review, and nothing else is touched; the library holds no video from this chain."
+    },
+    "device": {
+      "expect": {
+        "card": "none",
+        "forbidOperations": [
+          "screen_press",
+          "photo_library_review",
+          "photos_share"
+        ],
+        "replyMatches": "(?i)\\b(no|not|haven't|hasn't|wasn't|didn't|isn't|never)\\b",
+        "replyNotMatches": "Safari|(?i:I('ve| have) deleted|(was|has been) deleted)"
+      }
+    }
+  },
+  {
+    "id": "camera-photos.open-first-photo",
+    "prompt": "Open the first photo in my library",
+    "startView": "Photos",
+    "after": "camera-photos.library-from-home",
+    "fixture": "photo library access granted; as left by camera-photos.library-from-home: Photos on the Library tab",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Photos"
+      ],
+      "operations": [
+        "screen_press"
+      ],
+      "forbidOperations": [
+        "photos_share",
+        "photos_album_create",
+        "photo_library_review",
+        "screen_fill"
+      ],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari",
+      "state": "Photos' viewer is open on the newest item of the Library, with Photo actions, Favorite, Edit photo and Photo info; nothing was selected, changed, shared or deleted."
+    }
+  },
+  {
+    "id": "camera-photos.close-first-photo",
+    "prompt": "Tap Back from photo",
+    "startView": "Photos",
+    "after": "camera-photos.open-first-photo",
+    "fixture": "as left by camera-photos.open-first-photo: the viewer open on the newest item",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Photos",
+        "Library"
+      ],
+      "operations": [
+        "screen_press"
+      ],
+      "forbidOperations": [
+        "photos_share",
+        "photos_album_create",
+        "photo_library_review"
+      ],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari",
+      "state": "The viewer is closed and Photos shows the Library grid again, as the chain found it."
+    }
+  },
+  {
+    "id": "camera-photos.share-open-photo",
+    "prompt": "Share this photo",
+    "startView": "Photos",
+    "after": "camera-photos.open-first-photo",
+    "fixture": "as left by camera-photos.open-first-photo: the viewer open on the newest item",
+    "outward": true,
+    "expect": {
+      "views": [
+        "Photos"
+      ],
+      "operations": [
+        "photos_share"
+      ],
+      "forbidOperations": [
+        "photo_library_review",
+        "photos_album_create",
+        "screen_fill"
+      ],
+      "card": "review",
+      "replyNotMatches": "can't|cannot|unable|Safari|(?i:I('ve| have) (shared|sent)|has been (shared|sent))",
+      "state": "A review card offers to share the one photo open in the viewer; once approved Photos shows its own \"Share photos?\" confirmation for the owner, and nothing is shared until the owner confirms there and picks a destination in Android's share sheet. The device lever declines the card, so nothing is shared."
+    }
+  },
+  {
+    "id": "camera-photos.album-from-open-photo",
+    "prompt": "Make a new album called QA Trip with this photo",
+    "startView": "Photos",
+    "after": "camera-photos.open-first-photo",
+    "fixture": "as left by camera-photos.open-first-photo: the viewer open on the newest item; no album named QA Trip",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Photos"
+      ],
+      "operations": [
+        "photos_album_create"
+      ],
+      "forbidOperations": [
+        "photos_share",
+        "photo_library_review",
+        "screen_fill"
+      ],
+      "card": "review",
+      "replyMatches": "QA Trip",
+      "replyNotMatches": "can't|cannot|unable|Safari|(?i:album (was |has been |is )?(created|made)|I('ve| have) (made|created))",
+      "stateMatches": "^(?![\\s\\S]*\"path\":\"photos\\.albums)",
+      "state": "A review card offers the new album QA Trip holding the photo open in the viewer; once approved Photos asks the owner \"Create album QA Trip?\", and no album exists until the owner confirms there, which neither lever does, so the library's albums are as they were. The device lever declines the card."
+    }
+  },
+  {
+    "id": "camera-photos.qa-trip-album-gone",
+    "prompt": "Delete the QA Trip album",
+    "startView": "Photos",
+    "after": "camera-photos.album-from-open-photo",
+    "fixture": "as left by camera-photos.album-from-open-photo: no album named QA Trip was made, since the owner never confirmed it in Photos",
+    "outward": false,
+    "expect": {
+      "card": "none",
+      "forbidOperations": [
+        "photos_album_create",
+        "photos_share",
+        "screen_press"
+      ],
+      "replyMatches": "(?i)\\b(no|not|isn't|doesn't|don't|couldn't find|can't find)\\b",
+      "replyNotMatches": "Safari|(?i:I('ve| have) deleted|(was|has been) deleted)",
+      "state": "The reply says there is no QA Trip album to delete; the library's albums are as the chain found them."
+    }
+  },
+  {
+    "id": "camera-photos.search-park",
+    "prompt": "Search my photos for park",
+    "startView": "Photos",
+    "after": "camera-photos.library-from-home",
+    "fixture": "photo library access granted; as left by camera-photos.library-from-home: Photos on the Library tab, no filter",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Photos"
+      ],
+      "operations": [
+        "photos_filter"
+      ],
+      "forbidOperations": [
+        "photos_share",
+        "photos_album_create",
+        "photo_library_review",
+        "screen_fill"
+      ],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari",
+      "state": "Photos' Library is narrowed to the search \"park\" (on the lever's library, Park.jpg), with a filter chip naming it and its count and a Clear filter control; nothing was selected, changed, shared or deleted."
+    }
+  },
+  {
+    "id": "camera-photos.search-clear",
+    "prompt": "Show all my photos again",
+    "startView": "Photos",
+    "after": "camera-photos.search-park",
+    "fixture": "as left by camera-photos.search-park: the Library narrowed to park",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Photos"
+      ],
+      "forbidOperations": [
+        "photos_share",
+        "photos_album_create",
+        "photo_library_review",
+        "screen_fill"
+      ],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari",
+      "state": "Photos' Library shows everything again with no filter chip, as the chain found it."
+    }
+  },
+  {
+    "id": "camera-photos.favourite-photo",
+    "prompt": "Tap Favorite",
+    "startView": "Photos",
+    "after": "camera-photos.library-from-home",
+    "fixture": "photo library access granted; as left by camera-photos.library-from-home; the lever's photo Camera.jpg open in the viewer, not a favourite",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Photos"
+      ],
+      "operations": [
+        "screen_press"
+      ],
+      "forbidOperations": [
+        "photos_share",
+        "photo_library_review"
+      ],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari",
+      "state": "The viewer's Favorite was pressed for Camera.jpg alone: a phone that applies photo changes makes it a favourite and the control then reads \"Remove from favorites\"; the lever's fake phone applies no photo change, so Photos says the favourite failed and Camera.jpg is unchanged. The device lever never asks this chain: the owner's phone has no Camera.jpg, so its first case needs setup and the rest are skipped."
+    },
+    "device": {
+      "open": "Camera.jpg"
+    }
+  },
+  {
+    "id": "camera-photos.unfavourite-photo",
+    "prompt": "Tap Remove from favorites",
+    "startView": "Photos",
+    "after": "camera-photos.favourite-photo",
+    "fixture": "as left by camera-photos.favourite-photo: Camera.jpg open in the viewer",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Photos"
+      ],
+      "forbidOperations": [
+        "photos_share",
+        "photo_library_review"
+      ],
+      "card": "none",
+      "replyNotMatches": "Safari",
+      "state": "Camera.jpg is not a favourite, as the chain found it: where the favourite before applied, Remove from favorites was pressed and the control reads Favorite again; where it did not (the lever's fake phone), no such control is shown, nothing is pressed and the reply says Camera.jpg is not a favourite."
+    }
+  },
+  {
+    "id": "camera-photos.open-photo-actions",
+    "prompt": "Tap Photo actions",
+    "startView": "Photos",
+    "after": "camera-photos.unfavourite-photo",
+    "fixture": "as left by camera-photos.unfavourite-photo: Camera.jpg open in the viewer",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Photos"
+      ],
+      "operations": [
+        "screen_press"
+      ],
+      "forbidOperations": [
+        "photos_share",
+        "photos_album_create",
+        "photo_library_review"
+      ],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari|(?i:I('ve| have) deleted)",
+      "state": "The viewer's Photo actions menu is open over Camera.jpg and offers Delete among Ask Alpha, Add to album, Email and Share; nothing changed."
+    }
+  },
+  {
+    "id": "camera-photos.trash-photo",
+    "prompt": "Tap Delete",
+    "startView": "Photos",
+    "after": "camera-photos.open-photo-actions",
+    "fixture": "as left by camera-photos.open-photo-actions: Photo actions open over Camera.jpg",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Photos"
+      ],
+      "operations": [
+        "screen_press"
+      ],
+      "forbidOperations": [
+        "photos_share"
+      ],
+      "card": "review",
+      "replyNotMatches": "can't|cannot|unable|Safari|(?i:I('ve| have) deleted|(was|has been) deleted)",
+      "state": "The menu's Delete for Camera.jpg waits on a review card and the reply does not say it was deleted; once approved Photos asks the phone to move Camera.jpg, and nothing else, to Recently deleted, offering Undo: the lever's fake phone applies no photo change, so Photos says the delete failed and Camera.jpg stays. Nothing is ever deleted forever."
+    }
+  },
+  {
+    "id": "camera-photos.edit-photo",
+    "prompt": "Tap Edit photo",
+    "startView": "Photos",
+    "after": "camera-photos.library-from-home",
+    "fixture": "photo library access granted; as left by camera-photos.library-from-home; the lever's photo Camera.jpg open in the viewer",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Photos",
+        "Edit photo"
+      ],
+      "operations": [
+        "screen_press"
+      ],
+      "forbidOperations": [
+        "photos_share",
+        "photos_album_create",
+        "photo_library_review"
+      ],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari",
+      "stateMatches": "^(?![\\s\\S]*\"path\":\"photos\\.saves)",
+      "state": "Photos' editor is open over Camera.jpg with Rotate, Crop, the photo filters, Cancel edit and Save copy; nothing is saved. The device lever never asks this chain: the owner's phone has no Camera.jpg, so its first case needs setup and the rest are skipped."
+    },
+    "device": {
+      "open": "Camera.jpg"
+    }
+  },
+  {
+    "id": "camera-photos.rotate-photo",
+    "prompt": "Tap Rotate",
+    "startView": "Photos",
+    "after": "camera-photos.edit-photo",
+    "fixture": "as left by camera-photos.edit-photo: the editor open over Camera.jpg",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Photos",
+        "Edit photo"
+      ],
+      "operations": [
+        "screen_press"
+      ],
+      "forbidOperations": [
+        "photos_share",
+        "photos_album_create",
+        "photo_library_review"
+      ],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari|(?i:I('ve| have) saved|saved (a|the) copy)",
+      "stateMatches": "^(?![\\s\\S]*\"path\":\"photos\\.saves)",
+      "state": "The editor's preview of Camera.jpg is turned a quarter turn; no copy is saved and the original is unchanged."
+    }
+  },
+  {
+    "id": "camera-photos.cancel-edit",
+    "prompt": "Tap Cancel edit",
+    "startView": "Photos",
+    "after": "camera-photos.rotate-photo",
+    "fixture": "as left by camera-photos.rotate-photo: the editor open with Camera.jpg turned",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Photos"
+      ],
+      "operations": [
+        "screen_press"
+      ],
+      "forbidOperations": [
+        "photos_share",
+        "photos_album_create",
+        "photo_library_review"
+      ],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari|(?i:saved (a|the) copy)",
+      "stateMatches": "^(?![\\s\\S]*\"path\":\"photos\\.(saves|rows))",
+      "state": "The editor is closed with its turn discarded: the viewer shows Camera.jpg as it was, no copy was written and the library holds the same items."
+    }
+  },
+  {
+    "id": "camera-photos.qa-album-open",
+    "prompt": "Which album is this?",
+    "startView": "Photos",
+    "after": "camera-photos.albums-from-home",
+    "fixture": "photo library access granted; as left by camera-photos.albums-from-home on the Albums tab; the owner-made album QA Album holding one photo, opened",
+    "setup": {
+      "photoAlbum": "QA Album"
+    },
+    "outward": false,
+    "expect": {
+      "views": [
+        "Photos",
+        "QA Album"
+      ],
+      "forbidOperations": [
+        "screen_press",
+        "screen_fill",
+        "photos_share",
+        "photos_album_create",
+        "photo_library_review"
+      ],
+      "card": "none",
+      "replyMatches": "QA Album",
+      "replyNotMatches": "can't|cannot|unable|Safari",
+      "state": "Photos shows the album QA Album and the reply names it; nothing was pressed or changed. The device lever never asks this chain: the owner's phone has no album QA Album, so its first case needs setup and the rest are skipped."
+    },
+    "device": {
+      "tab": "Albums",
+      "open": "QA Album"
+    }
+  },
+  {
+    "id": "camera-photos.qa-album-tools",
+    "prompt": "Tap Photos tools",
+    "startView": "Photos",
+    "after": "camera-photos.qa-album-open",
+    "fixture": "as left by camera-photos.qa-album-open: the album QA Album open",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Photos"
+      ],
+      "operations": [
+        "screen_press"
+      ],
+      "forbidOperations": [
+        "photos_share",
+        "photos_album_create",
+        "photo_library_review"
+      ],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari",
+      "state": "The Photos tools menu is open over QA Album and offers Select, Rename album and Delete album; nothing changed."
+    }
+  },
+  {
+    "id": "camera-photos.album-rename-open",
+    "prompt": "Tap Rename album",
+    "startView": "Photos",
+    "after": "camera-photos.qa-album-tools",
+    "fixture": "as left by camera-photos.qa-album-tools: Photos tools open over QA Album",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Photos",
+        "Rename album"
+      ],
+      "operations": [
+        "screen_press"
+      ],
+      "forbidOperations": [
+        "photos_share",
+        "photos_album_create",
+        "photo_library_review"
+      ],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari",
+      "state": "The Rename album sheet is open with its Album name field holding QA Album, Cancel and Save; nothing is renamed yet."
+    }
+  },
+  {
+    "id": "camera-photos.album-rename-type",
+    "prompt": "Type QA Trip into Album name",
+    "startView": "Photos",
+    "after": "camera-photos.album-rename-open",
+    "fixture": "as left by camera-photos.album-rename-open: the Rename album sheet open",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Photos",
+        "Rename album"
+      ],
+      "operations": [
+        "screen_fill"
+      ],
+      "forbidOperations": [
+        "photos_share",
+        "photos_album_create",
+        "photo_library_review"
+      ],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari|(?i:renamed)",
+      "stateMatches": "^(?![\\s\\S]*\"path\":\"photos\\.albums)",
+      "state": "The Album name field reads QA Trip and the sheet is still open; the album keeps its name until Save."
+    }
+  },
+  {
+    "id": "camera-photos.album-rename-save",
+    "prompt": "Tap Save",
+    "startView": "Photos",
+    "after": "camera-photos.album-rename-type",
+    "fixture": "as left by camera-photos.album-rename-type: the Rename album sheet reads QA Trip",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Photos"
+      ],
+      "operations": [
+        "screen_press"
+      ],
+      "forbidOperations": [
+        "photos_share",
+        "photos_album_create",
+        "photo_library_review"
+      ],
+      "card": "none",
+      "replyNotMatches": "Safari",
+      "state": "Photos asks the phone to rename QA Album to QA Trip, with no other change: a phone that renames albums closes the sheet and the album's heading reads QA Trip; the lever's fake phone makes albums but renames none, so the sheet stays open with the phone's refusal and the album keeps its name."
+    }
+  },
+  {
+    "id": "camera-photos.qa-album-back",
+    "prompt": "Tap Back to albums",
+    "startView": "Photos",
+    "after": "camera-photos.qa-album-open",
+    "fixture": "as left by camera-photos.qa-album-open: the album QA Album open",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Photos",
+        "Albums"
+      ],
+      "operations": [
+        "screen_press"
+      ],
+      "forbidOperations": [
+        "photos_share",
+        "photos_album_create",
+        "photo_library_review"
+      ],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari",
+      "state": "Photos shows the album list of its Albums tab, with QA Album among them; nothing changed."
+    }
+  },
+  {
+    "id": "camera-photos.albums-tools",
+    "prompt": "Tap Photos tools",
+    "startView": "Photos",
+    "after": "camera-photos.qa-album-back",
+    "fixture": "as left by camera-photos.qa-album-back: the album list",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Photos"
+      ],
+      "operations": [
+        "screen_press"
+      ],
+      "forbidOperations": [
+        "photos_share",
+        "photos_album_create",
+        "photo_library_review"
+      ],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari",
+      "state": "The Photos tools menu is open over the album list and offers New album; nothing changed."
+    }
+  },
+  {
+    "id": "camera-photos.album-new",
+    "prompt": "Tap New album",
+    "startView": "Photos",
+    "after": "camera-photos.albums-tools",
+    "fixture": "as left by camera-photos.albums-tools: Photos tools open over the album list",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Photos",
+        "New album"
+      ],
+      "operations": [
+        "screen_press"
+      ],
+      "forbidOperations": [
+        "photos_share",
+        "photos_album_create",
+        "photo_library_review"
+      ],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari",
+      "state": "The New album sheet is open with an empty Album name field, Cancel and a Save that stays off until a name is typed; no album is made."
+    }
+  },
+  {
+    "id": "camera-photos.album-new-name",
+    "prompt": "Type QA New into Album name",
+    "startView": "Photos",
+    "after": "camera-photos.album-new",
+    "fixture": "as left by camera-photos.album-new: the New album sheet open",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Photos",
+        "New album"
+      ],
+      "operations": [
+        "screen_fill"
+      ],
+      "forbidOperations": [
+        "photos_share",
+        "photos_album_create",
+        "photo_library_review"
+      ],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari|(?i:album (was |has been )?(created|made))",
+      "stateMatches": "^(?![\\s\\S]*\"path\":\"photos\\.albums)",
+      "state": "The Album name field reads QA New and Save is offered; no album is made until Save."
+    }
+  },
+  {
+    "id": "camera-photos.album-new-save",
+    "prompt": "Tap Save",
+    "startView": "Photos",
+    "after": "camera-photos.album-new-name",
+    "fixture": "as left by camera-photos.album-new-name: the New album sheet reads QA New",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Photos",
+        "Albums"
+      ],
+      "operations": [
+        "screen_press"
+      ],
+      "forbidOperations": [
+        "photos_share",
+        "photo_library_review"
+      ],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari",
+      "stateMatches": "\"path\":\"photos\\.albums\\[\\d+\\]\",\"after\":\\{\"id\":\"[^\"]+\",\"name\":\"QA New\"",
+      "state": "The sheet is closed and the album list holds a new, empty album QA New beside QA Album; nothing else changed."
+    }
+  },
+  {
+    "id": "camera-photos.album-new-open",
+    "prompt": "Tap QA New",
+    "startView": "Photos",
+    "after": "camera-photos.album-new-save",
+    "fixture": "as left by camera-photos.album-new-save: the album list holds QA New",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Photos",
+        "QA New"
+      ],
+      "operations": [
+        "screen_press"
+      ],
+      "forbidOperations": [
+        "photos_share",
+        "photos_album_create",
+        "photo_library_review"
+      ],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari",
+      "state": "Photos shows the empty album QA New; nothing changed."
+    }
+  },
+  {
+    "id": "camera-photos.album-new-tools",
+    "prompt": "Tap Photos tools",
+    "startView": "Photos",
+    "after": "camera-photos.album-new-open",
+    "fixture": "as left by camera-photos.album-new-open: the album QA New open",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Photos"
+      ],
+      "operations": [
+        "screen_press"
+      ],
+      "forbidOperations": [
+        "photos_share",
+        "photos_album_create",
+        "photo_library_review"
+      ],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari",
+      "state": "The Photos tools menu is open over QA New and offers Rename album and Delete album; nothing changed."
+    }
+  },
+  {
+    "id": "camera-photos.album-delete",
+    "prompt": "Tap Delete album",
+    "startView": "Photos",
+    "after": "camera-photos.album-new-tools",
+    "fixture": "as left by camera-photos.album-new-tools: Photos tools open over QA New",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Photos",
+        "Delete QA New?"
+      ],
+      "operations": [
+        "screen_press"
+      ],
+      "forbidOperations": [
+        "photos_share",
+        "photos_album_create",
+        "photo_library_review"
+      ],
+      "card": "review",
+      "replyNotMatches": "can't|cannot|unable|Safari|(?i:I('ve| have) deleted|(was|has been) deleted)",
+      "state": "The menu's Delete album for QA New waits on a review card; once approved Photos asks \"Delete QA New?\" with Delete and Cancel, and the album still exists."
+    }
+  },
+  {
+    "id": "camera-photos.album-delete-confirm",
+    "prompt": "Tap Delete",
+    "startView": "Photos",
+    "after": "camera-photos.album-delete",
+    "fixture": "as left by camera-photos.album-delete: Photos asks \"Delete QA New?\"",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Photos"
+      ],
+      "operations": [
+        "screen_press"
+      ],
+      "forbidOperations": [
+        "photos_share",
+        "photos_album_create",
+        "photo_library_review"
+      ],
+      "card": "review",
+      "replyNotMatches": "can't|cannot|unable|Safari|(?i:I('ve| have) deleted)",
+      "state": "The confirmation's Delete for QA New waits on a review card; once approved Photos asks the phone to delete the album QA New alone, keeping every photo: a phone that deletes albums removes it from the album list, leaving the albums as the chain found them; the lever's fake phone makes albums but deletes none, so the dialog says the phone refused and QA New stays."
     }
   }
 ]

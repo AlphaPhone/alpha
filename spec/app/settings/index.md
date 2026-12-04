@@ -194,7 +194,7 @@ pure def sometimesNotificationsOpenedFromPermissions(s: Settings): bool =
 ### A notice or Ask Alpha may open a section directly, at its top, and Back from it goes to its parent
 
 Opening Settings from Home shows the first page. A notice or Ask Alpha may
-open General, Display, Sound, Notifications, Battery, Privacy, Permissions,
+open the first page, General, Display, Sound, Notifications, Battery, Privacy, Permissions,
 the Inbox and Calendar pages, or About. Account, Billing, AI and Google
 open the corresponding tab owned by the account area. From Android's Ask
 Alpha overlay, Settings acknowledges the exact tab it opened before the

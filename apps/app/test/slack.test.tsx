@@ -258,6 +258,33 @@ describe('Slack (spec/app/slack/index.md, "Story: Connect a Slack workspace from
     await until(alpha, alpha.runtime, Shell, (state) => state.trail.at(-1) === "Slack");
   });
 
+  // spec/app/slack/index.md, "A Slack notice opens its conversation in its workspace, and its thread for a reply in one, while the agent holds that workspace; any other opens the list where the drafts wait"
+  it("opens a second workspace's thread from a cold-start notice while the first workspace's list is still loading", async () => {
+    vi.stubEnv("VITE_ALPHA_SURFACE", "monolith");
+    vi.stubEnv("VITE_ALPHA_VIEW", "");
+    const world = { ...scene(), phone: true };
+    const firstList = Promise.withResolvers<void>();
+    onTestFinished(() => firstList.resolve());
+    world.slack.holdConversations = new Map([["T1", firstList.promise]]);
+    world.slack.accounts = [
+      { accountId: "T1", teamId: "T1", teamName: "Acme", userId: "U1", userName: "owner" },
+      { accountId: "T2", teamId: "T2", teamName: "Beta", userId: "U9", userName: "owner" },
+    ];
+    world.slack.conversations.set("T1", [conversation("C1", { name: "design", title: "design" })]);
+    world.slack.conversations.set("T2", [conversation("C2", { name: "shipping", title: "shipping" })]);
+    world.slack.messages.set("T2/C2", [
+      message("1700000006.000100", "Beta thread reply", { threadTs: "1700000005.000100" }),
+      message("1700000005.000100", "Shipping checklist", { replyCount: 1, latestReply: "1700000006.000100" }),
+    ]);
+    tapNotice(world.noticeTaps, "alphaphone://slack/conversations/T2/C2/1700000005.000100");
+    const { alpha } = await open(world, only("home", "view:Slack"));
+    await until(alpha, alpha.runtime, Shell, (state) => state.trail.at(-1) === "Slack");
+    await vi.waitFor(() => expect({ thread: shownText().includes("Beta thread reply"), back: button("Back to channel") !== undefined, waiting: world.noticeTaps.pending }).toEqual({ thread: true, back: true, waiting: undefined }));
+    firstList.resolve();
+    await drawn(() => undefined);
+    expect(shownText()).toContain("Beta thread reply");
+  });
+
   it("connects from the standalone Slack app through its own native callback", async () => {
     vi.stubEnv("VITE_ALPHA_SURFACE", "app");
     vi.stubEnv("VITE_ALPHA_VIEW", "Slack");
@@ -514,5 +541,76 @@ describe('Slack (spec/app/slack/index.md, "Story: Connect a Slack workspace from
     const backSvg = document.querySelector<SVGElement>("header button[aria-label='Back'] svg");
     expect(backSvg?.classList.contains("lucide-chevron-left")).toBe(true);
     expect(backSvg?.classList.contains("lucide-arrow-left")).toBe(false);
+  });
+
+  // spec/app/slack/index.md, "Story: See what changed in Slack while it is open"; spec/app/slack/index.md, "Story: Know who a message mentions"
+  it("groups All into Channels and Direct messages, opens Workspaces and New message directly from the header, renders safe mrkdwn with cached avatars, and uses a unified bottom bar", async () => {
+    const sampleImg = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkmP+/HgAEtAI1xQ0x2QAAAABJRU5ErkJggg==";
+    const world = { ...scene(), phone: true };
+    world.slack.accounts = [
+      { accountId: "W1", teamId: "W1", teamName: "Alpha HQ", userId: "U1", userName: "nubs" },
+      { accountId: "W2", teamId: "W2", teamName: "Delta Lab", userId: "U9", userName: "nubs" },
+    ];
+    world.slack.conversations.set("W1", [
+      conversation("C1", { name: "design", title: "design", unread: 1 }),
+      conversation("D1", { kind: "direct", name: "nubs", title: "nubs (you)" }),
+    ]);
+    world.slack.conversations.set("W2", [conversation("C2", { name: "ops", title: "ops" })]);
+    world.slack.users.set("W1", [{ id: "U2", name: "ana", realName: "Ana Lima", image: sampleImg }]);
+    world.slack.messages.set("W1/C1", [
+      message("1700000004.000100", "Ship *bold*, _italic_, ~old~, `pnpm test`, &lt;script&gt;alert(1)&lt;/script&gt;\n&gt; quoted line\n```\nconst x = 1\n```", {
+        user: "U2",
+        userName: "Ana Lima",
+        reactions: [{ name: "fire", count: 1, mine: false }],
+      }),
+      message("1700000002.000100", "Ping <@U2> about snake_case_token", { user: "U2", userName: "Ana Lima" }),
+    ]);
+
+    await openSlackOnPhone(world, () => expect(shownText()).toContain("#design"));
+
+    expect(document.querySelector('ul[aria-label="Channels"]')).not.toBeNull();
+    expect(document.querySelector('ul[aria-label="Direct messages"]')).not.toBeNull();
+    expect(button(/^nubs \(you\)/)?.querySelector('[role="img"]')?.textContent).toBe("N");
+
+    await press("Switch workspace, Alpha HQ");
+    await vi.waitFor(() => expect(shownText()).toContain("Delta Lab"));
+    expect(button("Add workspace")).toBeDefined();
+    await pressOnTop("Close workspaces");
+
+    await press("New message");
+    await vi.waitFor(() => expect(input("Find a person")).not.toBeNull());
+    await pressOnTop("Close new message");
+
+    await press(/^#design/);
+    await vi.waitFor(() => expect(shownText()).toContain("snake_case_token"));
+
+    const log = document.querySelector<HTMLElement>('[role="log"][aria-label="Slack messages"]');
+    expect(log?.className).not.toContain("divide-y");
+    expect(document.querySelector('[data-alpha-date-divider]')).not.toBeNull();
+    expect(document.querySelector("article strong")?.textContent).toBe("bold");
+    expect(document.querySelector("article em")?.textContent).toBe("italic");
+    expect(document.querySelector("article del")?.textContent).toBe("old");
+    expect([...document.querySelectorAll("article code")].map((el) => el.textContent)).toEqual(["pnpm test", "const x = 1"]);
+    expect(shownText()).toContain("<script>alert(1)</script>");
+    expect(document.querySelector("article script")).toBeNull();
+    expect(document.querySelector("article em")?.textContent).not.toContain("case");
+
+    const composerField = document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message #design"]');
+    expect(composerField?.placeholder).toBe("Message");
+    expect(document.documentElement.hasAttribute("data-alpha-covers-dock")).toBe(true);
+    expect(document.querySelector('button[aria-label="Add reaction"]')).not.toBeNull();
+
+    await press("Open #design info");
+    await vi.waitFor(() => expect(shownText()).toContain("Public channel"));
+    expect(button("Mute conversation")).toBeDefined();
+    await pressOnTop("Close channel info");
+
+    await drawn(() => document.querySelector<HTMLElement>('article[aria-label^="Ana Lima at "]')?.click());
+    await vi.waitFor(() => expect([...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].some((one) => one.textContent === "Reply in thread")).toBe(true));
+    expect([...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].some((one) => one.textContent === "Copy")).toBe(true);
+    await drawn(() => [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((one) => one.textContent === "Reply in thread")?.click());
+    await vi.waitFor(() => expect(button("Back to channel")).toBeDefined());
+    expect(shownText()).toContain("Also send to #design");
+    expect(document.querySelector('[data-alpha-unified-composer]')).not.toBeNull();
   });
 });

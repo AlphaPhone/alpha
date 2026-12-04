@@ -32,6 +32,7 @@ type Run = {
   readonly commit: string;
   readonly run: string;
   readonly attempt: string;
+  readonly jobAttempt: string;
   readonly purpose: Purpose;
   readonly bucket: ArtifactBucket;
   readonly prefix: string;
@@ -62,6 +63,7 @@ type BuildReceipt = {
   readonly sdkCommit: string;
   readonly run: string;
   readonly attempt: string;
+  readonly buildAttempt: string;
   readonly buildNumber: string;
   readonly launcherSha256: string;
   readonly sourceLockSha256: string;
@@ -96,10 +98,21 @@ function byteCount(value: unknown, label: string): number {
   return value;
 }
 
+export function pixelObjectPrefix(purpose: Purpose, run: string, attempt: string, jobAttempt: string): string {
+  const root = purpose === "qualification" ? "pixel-qualification" : "pixel-builds";
+  return jobAttempt === attempt ? `${root}/${run}/${attempt}` : `${root}/${run}/${attempt}/${jobAttempt}`;
+}
+
+export function pixelOtaAttemptKey(run: string, attempt: string, signAttempt: string): string {
+  const scope = signAttempt === attempt ? `${run}:${attempt}` : `${run}:${attempt}:${signAttempt}`;
+  return createHash("sha256").update(scope).digest("hex").slice(0, 32);
+}
+
 function readRequest(flags: {
   readonly commit: string | undefined;
   readonly run: string | undefined;
   readonly attempt: string | undefined;
+  readonly "job-attempt": string | undefined;
   readonly purpose: string | undefined;
   readonly delivery: string | undefined;
   readonly build: string | undefined;
@@ -116,12 +129,14 @@ function readRequest(flags: {
   const commit = stringFrom(flags.commit, commitSha, "--commit");
   const run = stringFrom(flags.run, positiveId, "--run");
   const attempt = stringFrom(flags.attempt, positiveId, "--attempt");
+  const jobAttempt = stringFrom(flags["job-attempt"] ?? attempt, positiveId, "--job-attempt");
+  if (BigInt(jobAttempt) < BigInt(attempt)) throw new Error("--job-attempt cannot precede --attempt");
   const purpose = flags.purpose ?? "release";
   if (purpose !== "release" && purpose !== "qualification") throw new Error("--purpose must be release or qualification");
   const request = { receipt, run: {
-    commit, run, attempt, purpose,
+    commit, run, attempt, jobAttempt, purpose,
     bucket: purpose === "qualification" ? qualificationBucket : releaseBucket,
-    prefix: purpose === "qualification" ? `pixel-qualification/${run}/${attempt}` : `pixel-builds/${run}/${attempt}`,
+    prefix: pixelObjectPrefix(purpose, run, attempt, jobAttempt),
   } satisfies Run };
   if (action === "sign") return {
     ...request, action, signer: flags["signer-provenance"],
@@ -420,10 +435,13 @@ async function build(guest: Guest, run: Run, delivery: StoredArtifact, work: str
   const targets = (await readdir(dist)).filter((entry) => /^alpha_stallion_phone-target_files-.+\.zip$/.test(entry));
   if (targets.length !== 1 || targets[0] === undefined) throw new Error("Expected one Pixel production target-files archive");
   const targetFiles = path.join(dist, targets[0]);
+  runCommand("pnpm", ["--filter", "@repo/app", "aosp", "launcher-check", "--staged", staged, "--apk", apk, "--aosp-source", aospRoot,
+    "--out", path.join(aospRoot, "out/target/product/stallion"), "--aapt2", path.join(aospRoot, "out/host/linux-x86/bin/aapt2")], guest.root);
   await verifyUpdaterEnrollment(targetFiles, work, guest, run);
   const mapping = pixelReleaseMapping(targetFiles);
   const body: BuildReceipt = {
     schema: "alpha-pixel-build/v1", commit: run.commit, sdkCommit: guest.sdkCommit, run: run.run, attempt: run.attempt,
+    buildAttempt: run.jobAttempt,
     ...qualificationBinding(guest),
     buildNumber: number, sourceLockSha256: guest.sourceLockSha256, launcherSha256: delivery.sha256,
     mapping, mappingSha256: pixelReleaseMappingSha256(mapping),
@@ -454,6 +472,11 @@ async function readBuild(file: string, request: Extract<Request, { readonly acti
   const schema = "alpha-pixel-build/v1";
   if (raw.schema !== schema || raw.commit !== run.commit || raw.run !== run.run || raw.attempt !== run.attempt ||
       raw.buildNumber !== buildNumber(run)) throw new Error("Build receipt is not from this exact Pixel release attempt");
+  const buildAttempt = raw.buildAttempt === undefined ? run.attempt : stringFrom(raw.buildAttempt, positiveId, "build job attempt");
+  if (BigInt(buildAttempt) < BigInt(run.attempt) || BigInt(buildAttempt) > BigInt(run.jobAttempt)) {
+    throw new Error("Build receipt job attempt is outside this Pixel release attempt");
+  }
+  const buildPrefix = pixelObjectPrefix(run.purpose, run.run, run.attempt, buildAttempt);
   const expectedPurpose = run.purpose === "qualification" ? run.purpose : undefined;
   if (raw.purpose !== expectedPurpose || (expectedPurpose === undefined && raw.qualificationSha256 !== undefined)) {
     throw new Error("Build receipt purpose differs from this Pixel release attempt");
@@ -471,17 +494,17 @@ async function readBuild(file: string, request: Extract<Request, { readonly acti
     throw new Error("Qualification plan and enrollment digests in the build receipt differ");
   }
   return {
-    schema, commit: run.commit, run: run.run, attempt: run.attempt, buildNumber: buildNumber(run),
+    schema, commit: run.commit, run: run.run, attempt: run.attempt, buildAttempt, buildNumber: buildNumber(run),
     ...qualification,
     sdkCommit: stringFrom(raw.sdkCommit, commitSha, "SDK commit"),
     launcherSha256: request.launcherSha256,
     sourceLockSha256: stringFrom(raw.sourceLockSha256, sha256, "build source lock digest"),
-    targetFiles: artifact(objectFrom(raw.targetFiles, "target-files receipt"), run.bucket, `${run.prefix}/build/target-files.zip`),
-    product: artifact(objectFrom(raw.product, "product receipt"), run.bucket, `${run.prefix}/build/physical-product.json`),
+    targetFiles: artifact(objectFrom(raw.targetFiles, "target-files receipt"), run.bucket, `${buildPrefix}/build/target-files.zip`),
+    product: artifact(objectFrom(raw.product, "product receipt"), run.bucket, `${buildPrefix}/build/physical-product.json`),
     mapping, mappingSha256,
     ...(enrolled === undefined ? {} : { enrollment: {
       qualificationSha256: stringFrom(enrolled.qualificationSha256, sha256, "build enrollment approval SHA-256"),
-      receipt: artifact(objectFrom(enrolled.receipt, "applied enrollment receipt"), run.bucket, `${run.prefix}/build/enrollment.json`),
+      receipt: artifact(objectFrom(enrolled.receipt, "applied enrollment receipt"), run.bucket, `${buildPrefix}/build/enrollment.json`),
     } }),
   };
 }
@@ -555,7 +578,7 @@ async function sign(guest: Guest, run: Run, controllerCommit: string, built: Bui
   if (releaseBuild.incremental !== built.buildNumber) throw new Error("Signed OS build number differs from the build receipt");
   const signedImage = path.join(output, "fastboot-image.zip");
   runPixelArchiveTool(path.join(tools, "bin/img_from_target_files"), [signedFiles, signedImage], work);
-  const attemptKey = createHash("sha256").update(`${run.run}:${run.attempt}`).digest("hex").slice(0, 32);
+  const attemptKey = pixelOtaAttemptKey(run.run, run.attempt, run.jobAttempt);
   const ota = path.join(output, "ota.zip");
   const otaSha256 = await digest(ota);
   let qualificationManifestFile: string | undefined;
@@ -570,6 +593,7 @@ async function sign(guest: Guest, run: Run, controllerCommit: string, built: Bui
     schema: "alpha-pixel-signing/v1", commit: run.commit, controllerCommit, sdkCommit: built.sdkCommit,
     ...(signer && { signerCommit: signer.toolCommit, signerSdkCommit: guest.sdkCommit,
       builderImageId: signer.builderImageId, signerImageId: signer.signerImageId }), run: run.run, attempt: run.attempt,
+    buildAttempt: built.buildAttempt, signAttempt: run.jobAttempt,
     ...qualificationBinding(guest),
     buildNumber: built.buildNumber, fingerprint, launcherSha256,
     ...(built.enrollment === undefined ? {} : { enrollment: built.enrollment }),
@@ -589,7 +613,7 @@ async function sign(guest: Guest, run: Run, controllerCommit: string, built: Bui
 export const pixelReleaseCommand = defineCommand({
   name: "pixel-release",
   summary: "Build or sign a Pixel 10a image on its prepared release guest",
-  usage: "pixel-release build --delivery FILE | sign --build FILE --build-sha256 SHA --launcher-sha256 SHA [--controller-commit SHA], each with --commit SHA --run ID --attempt ID [--purpose release|qualification]",
+  usage: "pixel-release build --delivery FILE | sign --build FILE --build-sha256 SHA --launcher-sha256 SHA [--controller-commit SHA], each with --commit SHA --run ID --attempt ID [--job-attempt ID] [--purpose release|qualification]",
   flags: {
     delivery: { kind: "string", description: "Protected launcher delivery receipt" },
     build: { kind: "string", description: "Pixel build receipt from this release attempt" },
@@ -600,6 +624,7 @@ export const pixelReleaseCommand = defineCommand({
     "controller-commit": { kind: "string", description: "Protected signer checkout, defaults to the product commit" },
     run: { kind: "string", description: "GitHub workflow run ID" },
     attempt: { kind: "string", description: "GitHub workflow run attempt" },
+    "job-attempt": { kind: "string", description: "GitHub workflow run attempt for this build or sign job (defaults to --attempt)" },
     purpose: { kind: "string", description: "Release or private qualification output lane (default release)" },
   },
   run: async ({ flags, positionals }, ctx) => {

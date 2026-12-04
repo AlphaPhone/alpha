@@ -9,9 +9,10 @@ import { Agent, ask, attemptedWith } from "../platform/index.vibe"
 import { type Attempts, type Job, Time, answer, contained, following, reacting, run, started, together, type SentBy } from "../runtime/index.vibe"
 import * as View from "../../gen/app__calendar.effect.vibe"
 import { type AgentCalendar, readsRequestsAgain, refreshes } from "../../gen/app__calendar__agent.ts"
-import { asked } from "./asked.ts"
+import { CalendarReviews } from "./reviews.vibe"
 import { readFeed, versionOf } from "./calendar.vibe"
 import { Calendars } from "./owner.vibe"
+import type { CalendarDecisionOutcome, CalendarPendingReview } from "./reviews.vibe"
 import { type Request, complete, decodeRequest } from "./requests.ts"
 import type { Row } from "./shown.ts"
 import { Requests, Shown } from "./stores.vibe"
@@ -242,7 +243,8 @@ effect function listRequests(): void!!(Agent | Changes.Machine | KeyValueStore.K
 
 // spec/app/calendar/agent.md, "The card shows in Ask Alpha too, under the reply that filed its request, typed or spoken"
 /** Tell Ask Alpha what the card has to show there, a change under way or how one a reply filed ended, and the request it holds. */
-effect function tellAskAlpha(s: AgentCalendar): void!!Requests {
+effect function tellAskAlpha(s: AgentCalendar): void!!(CalendarReviews | Requests) {
+  const asked = (try CalendarReviews).asked
   const id = (try Requests).find(s.filing)?.id
   asked.show(Changes.inAskAlpha(s, id !== undefined && asked.snapshot().filed.some((one) => one.request === id)), id ?? "")
 }
@@ -251,6 +253,71 @@ effect function tellAskAlpha(s: AgentCalendar): void!!Requests {
 export const relistRequests = effect {
   try listRequests()
   try tellAskAlpha(try (try Changes.Machine).get())
+}
+
+/** Read a structured summary of the currently awaiting Calendar review if it matches `requestId`. */
+export effect function pendingCalendarReview(requestId: string): (CalendarPendingReview | undefined)!!(Changes.Machine | Requests) {
+  const s = try (try Changes.Machine).get()
+  if (s.stage !== "Awaiting") return undefined
+  const reqStore = try Requests
+  const req = reqStore.find(s.filing)
+  if (req === undefined || req.id !== requestId) return undefined
+  const expired = reqStore.isExpired(s.filing)
+  const fields = req.fields
+  const actionLabel = s.change === "Create" ? "Create calendar event"
+    : s.change === "Update" ? "Update calendar event"
+    : s.change === "Delete" ? "Delete calendar event"
+    : "Respond to calendar invite"
+  const title = fields?.title ? `${actionLabel}: ${fields.title}` : actionLabel
+  const detailParts = [
+    fields?.startAt ? `${fields.startAt}${fields.endAt ? ` to ${fields.endAt}` : ""}` : "",
+    fields?.location ? `Place: ${fields.location}` : "",
+    fields && fields.attendees.length > 0 ? `Guests: ${fields.attendees.join(", ")}` : "",
+    s.reply !== "NoReply" ? `Reply: ${s.reply}` : "",
+  ].filter((part) => part !== "")
+  return {
+    id: req.id,
+    title,
+    detail: detailParts.join("\n"),
+    approvable: !expired && Changes.enabled(s, { type: "approve", filing: s.filing }, "Owner"),
+  }
+}
+
+/** Decide the currently awaiting Calendar review matching `requestId` through the guarded Changes machine. */
+export effect function decideCalendarReview(requestId: string, approve: boolean): CalendarDecisionOutcome!!(Changes.Machine | Requests) {
+  const machine = try Changes.Machine
+  const reqStore = try Requests
+  const before = try machine.get()
+  if (before.stage !== "Awaiting") return { settled: false, note: "That calendar review is no longer active." }
+  const req = reqStore.find(before.filing)
+  if (req === undefined || req.id !== requestId) return { settled: false, note: "That calendar review is no longer active." }
+  if (approve && reqStore.isExpired(before.filing)) {
+    return { settled: false, note: "That calendar review expired. Ask again." }
+  }
+  const event: Event = approve ? { type: "approve", filing: before.filing } : { type: "decline", filing: before.filing }
+  if (!Changes.enabled(before, event, "Owner")) {
+    return { settled: false, note: approve ? "That calendar change cannot be approved as shown." : "That calendar review cannot be declined right now." }
+  }
+  const sent = try contained(machine.send(event, From.owner), approve ? "approving calendar change from review decision" : "declining calendar change from review decision")
+  if (!sent) return { settled: false, note: "That calendar review changed before your decision." }
+  if (!approve) return { settled: true, approved: false, note: "Declined. Nothing changed." }
+  const settled = try Effect.timeoutOption(
+    Stream.runHead(Stream.filter(machine.changes, (state) => state.filing !== before.filing || (state.stage !== "Sending" && state.stage !== "ReadingBack"))),
+    "10 seconds",
+  )
+  const after = Option.isSome(settled) && Option.isSome(settled.value) ? settled.value.value : try machine.get()
+  if (after.stage === "Awaiting" && after.filing === before.filing) {
+    return { settled: false, note: "That calendar event changed. Review the updated card before approving." }
+  }
+  if (after.stage === "Idle") {
+    const words = reportedWords[after.result]
+    return {
+      settled: true,
+      approved: after.result === "Done" || after.result === "DeletedByReceipt",
+      note: words?.message ?? "Calendar change finished.",
+    }
+  }
+  return { settled: true, approved: true, note: "Sending your calendar change." }
 }
 
 const toldAskAlpha = started(effect {

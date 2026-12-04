@@ -90,6 +90,8 @@ type Prompt = PromptTiming & {
   enabled: boolean;
   revision: number;
   timezone: string;
+  program?: "communications-recap-v1";
+  deliveryConversationId?: string;
 };
 
 type PostApprovalNotice = Parameters<NotificationsNativePlugin["postWorkflowApproval"]>[0];
@@ -197,6 +199,8 @@ export interface WorkflowsScene {
   readonly prompts: Map<string, Prompt>;
   readonly tasks: ScheduledTask[];
   readonly taskActions: Array<{ taskId: string; verb: string }>;
+  beforePromptList?: () => Promise<void>;
+  beforeTaskRead?: () => Promise<void>;
   failTaskFire?: string;
   readonly promptEdits: Record<string, unknown>[];
   readonly admissions: Array<{ submission: string; version: string }>;
@@ -283,7 +287,10 @@ export function workflowRoutes(world: WorkflowsScene): Route[] {
       const runs = /^\/api\/triggers\/([^/]+)\/runs$/.exec(url.pathname);
       if (runs && world.prompts.has(decodeURIComponent(runs[1] ?? ""))) return Response.json({ runs: [] });
       const task = world.tasks.find((one) => url.pathname === `/api/scheduled-tasks/${one.taskId}`);
-      if (task !== undefined) return Response.json({ task });
+      if (task !== undefined) {
+        const reply = Response.json({ task });
+        return world.beforeTaskRead?.().then(() => reply) ?? reply;
+      }
       const prompt = url.pathname.startsWith("/api/triggers/") ? world.prompts.get(decodeURIComponent(url.pathname.slice("/api/triggers/".length))) : undefined;
       if (prompt !== undefined) return Response.json({ trigger: prompt });
       switch (url.pathname) {
@@ -311,7 +318,10 @@ export function workflowRoutes(world: WorkflowsScene): Route[] {
           world.hosted.reads += 1;
           return Response.json({ entries: world.hosted.entries.filter((row) => !world.hosted?.acknowledgements.includes(row.runId)) });
         }
-        case "/api/triggers": return world.failingPrompts ? Response.json({}, { status: 503 }) : Response.json({ triggers: [...world.prompts.values()] });
+        case "/api/triggers": {
+          const reply = world.failingPrompts ? Response.json({}, { status: 503 }) : Response.json({ triggers: [...world.prompts.values()] });
+          return world.beforePromptList?.().then(() => reply) ?? reply;
+        }
         case "/api/scheduled-tasks": return Response.json({ tasks: world.tasks });
         case "/api/workflow/workflows": return Response.json({ workflows: [...world.statement.removed ? [] : [world.statement], ...world.created] });
         case "/api/workflow/phone/catalog": return Response.json(catalog);

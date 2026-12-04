@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { lstatSync, readFileSync, realpathSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { boardConfigurationPath, vendorManifestPath, type verifyDeviceSource } from "@elizaos/os";
 import { type Effect, Schema } from "effect";
@@ -10,7 +10,7 @@ import product from "../aosp/pixel10a.json" with { type: "json" };
 const asset = (file: string) => fileURLToPath(import.meta.resolve(`@elizaos/os/aosp/${file}`));
 const digest = (bytes: Buffer) => createHash("sha256").update(bytes).digest("hex");
 const selectedInventory = Schema.decodeUnknownSync(Schema.Struct({
-  profiles: Schema.Struct({ pixel10a: Schema.Struct({ sourceInventory: Schema.Struct({ sha256: Schema.String }) }) }),
+  profiles: Schema.Struct({ pixel10a: Schema.Struct({ sourceInventory: Schema.Struct({ path: Schema.String, sha256: Schema.String }) }) }),
 }));
 const cameraInventory = Schema.decodeUnknownSync(Schema.Struct({
   overrides: Schema.Array(Schema.Union([
@@ -29,14 +29,24 @@ export function soongNativePatch() {
     patchFile: asset("patches/soong-app-native/soong-app-native.patch") };
 }
 
+const brandingPatch = (name: string, directory: string, patchFileName: string) => {
+  const base = new URL(`../aosp/branding/${directory}/`, import.meta.url);
+  const manifestFile = fileURLToPath(new URL("manifest.json", base));
+  return {
+    name,
+    manifestFile,
+    manifestSha256: digest(readFileSync(manifestFile)),
+    patchFile: fileURLToPath(new URL(patchFileName, base)),
+  };
+};
+
 /** Source changes required in both Pixel image build and signing guests. */
 export function pixelImagePatches() {
-  const alarm = new URL("../aosp/branding/alarm-volume/", import.meta.url);
-  const manifestFile = fileURLToPath(new URL("manifest.json", alarm));
-  return [soongNativePatch(), {
-    name: "alpha-alarm-volume", manifestFile, manifestSha256: digest(readFileSync(manifestFile)),
-    patchFile: fileURLToPath(new URL("alpha-alarm-volume.patch", alarm)),
-  }];
+  return [
+    soongNativePatch(),
+    brandingPatch("alpha-alarm-volume", "alarm-volume", "alpha-alarm-volume.patch"),
+    brandingPatch("alpha-shared-storage", "shared-storage", "alpha-shared-storage.patch"),
+  ];
 }
 
 type SourceInputs = Pick<Parameters<typeof verifyDeviceSource>[0], "sourceRoot" | "patches"> & { readonly factory: string };
@@ -67,8 +77,9 @@ export function pixelCameraOverrides(
 /** Binds the SDK profile catalog and its selected physical inventory to Alpha's reviewed product. */
 export function pixelSourceRequest({ sourceRoot, factory, patches = pixelImagePatches() }: SourceInputs, review = reviewed) {
   const catalog = readFileSync(review.catalog);
-  if (digest(catalog) !== review.catalogSha256 ||
-    selectedInventory(JSON.parse(catalog.toString("utf8"))).profiles.pixel10a.sourceInventory.sha256 !== review.inventorySha256) {
+  const selected = digest(catalog) === review.catalogSha256 ? selectedInventory(JSON.parse(catalog.toString("utf8"))).profiles.pixel10a.sourceInventory : undefined;
+  const inventory = selected?.sha256 === review.inventorySha256 ? readFileSync(join(dirname(review.catalog), selected.path)) : undefined;
+  if (inventory === undefined || digest(inventory) !== review.inventorySha256) {
     throw new Error("The Pixel SDK catalog or its selected source inventory differs from Alpha's release pin");
   }
   const boardConfiguration = boardConfigurationPath(review.releaseConfig);

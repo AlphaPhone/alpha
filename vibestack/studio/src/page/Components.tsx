@@ -10,13 +10,12 @@ import { initial, type Event } from "../../gen/components.ts";
 import type { RuleMeta, RuleRole, SimResult, SpecModelGraph } from "../graph.ts";
 import type { Component, ComponentIndex, Prop, Story } from "../../../stories/emit.ts";
 import {
-  S, graphOf, isDarkTheme, openComponent, openStateFocus, reveal, select, useStudio,
+  S, clip, graphOf, isDarkTheme, openComponent, openStateFocus, reveal, select, useStudio,
 } from "./studio.ts";
 import {
   breadcrumbOf, buildHierarchy, buildStageArgs, descendantsOf, dispatchPreviewAction, getCatalog, isLayoutComponent,
   useModelSim, usePreviewHost, type Arg, type Hierarchy, type PreviewInfo,
 } from "./componentsModel.ts";
-import { clip } from "../markdown.ts";
 import { CollapsibleSection, Dot, Icon, IconButton, InlineMarkdown, InspectorToggle, Tooltip } from "./text.tsx";
 
 const STORYBOOK = "http://localhost:6006";
@@ -52,7 +51,7 @@ const isArg = (v: unknown): v is Arg => typeof v === "string" || typeof v === "n
 function formatStateValue(value: unknown): string {
   if (value === null || value === undefined) return String(value);
   if (typeof value === "boolean" || typeof value === "number") return String(value);
-  if (typeof value === "string") return clip(value, 24);
+  if (typeof value === "string") return clip(value, 25);
   if (Array.isArray(value)) return `${value.length} item${value.length === 1 ? "" : "s"}`;
   return "{…}";
 }

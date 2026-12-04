@@ -7,6 +7,7 @@ import { type Adb, adbFor, ALPHA_PACKAGE, isSerial, pressKey, readySerials, type
 import { openPage, type Page, type PageState } from "./device-page.ts";
 import { type DeviceSession, runDeviceCase, steady, until } from "./device-run.ts";
 import { agentStateDir } from "./device-store.ts";
+import { endTalk, home, startTalk } from "./device-talk.ts";
 import type { deviceFlags } from "./device.ts";
 import type { QaCase } from "./matrix.ts";
 
@@ -47,22 +48,33 @@ interface Run {
 }
 
 const HOME_ACTIVITY = `${ALPHA_PACKAGE}/.MainActivity`;
-const OPENED = ["Notes", "Calendar", "Settings"] as const;
+const APPS = ["Phone", "Messages", "Contacts", "Inbox", "Telegram", "Slack", "Calendar", "Clock", "Reminders", "Browser", "Camera", "Photos", "Maps", "Notes", "Files", "Workflows", "Wallet", "Settings"] as const;
+const STANDALONE_CLOCK = "ai.alphacompute.clock/";
 const TALK_STARTS = "Talk starts listening at Home";
 const TALK_MOVED = "Talk when the owner switches app from Recents";
 const CHAT_AT_HOME = "Ask Alpha in an app's task shows the chat begun at Home";
 const TOLD_FRONT = "The agent is told the app whose task is in front";
 const ANSWER_ELSEWHERE = "The agent's answer in another task";
 
-async function frontOf(adb: Adb): Promise<Front> {
-  const [, activity = "", task = ""] = /\s(\S+\/\S+)\s+t(\d+)\}/.exec(await adb.shell("dumpsys activity activities | grep -m1 topResumedActivity")) ?? [];
+/** The activity in front, read again after a dropped adb connection, which a phone reached over a network sees. */
+async function frontOf(adb: Adb, attempt = 0): Promise<Front> {
+  const read = await adb.shell("dumpsys activity activities | grep -m1 topResumedActivity").catch(async (dropped: unknown) => {
+    if (attempt === 2) throw dropped;
+    await scheduler.wait(1500);
+    return undefined;
+  });
+  if (read === undefined) return frontOf(adb, attempt + 1);
+  const [, activity = "", task = ""] = /\s(\S+\/\S+)\s+t(\d+)\}/.exec(read) ?? [];
   return { activity, task };
 }
+
+/** Clock opens the standalone Clock where the phone has it installed, on every launcher. */
+const handedOff = (view: string, front: Front) => view === "Clock" && front.activity.startsWith(STANDALONE_CLOCK);
 
 const appOf = (front: Front) => /\/\.views\.(\w+)$/.exec(front.activity)?.[1] ?? "";
 
 async function appTasks(adb: Adb): Promise<number> {
-  return (await adb.shell("dumpsys activity recents")).split("\n").filter((line) => line.includes(`type=standard A=`) && line.includes(`:${ALPHA_PACKAGE}`)).length;
+  return (await adb.shell("dumpsys activity recents")).split("\n").filter((line) => /^\s*\* Recent #\d+: Task\{.* type=standard A=\d+:/.test(line) && line.includes(`:${ALPHA_PACKAGE}`)).length;
 }
 
 async function settle(run: Run, done: (state: PageState) => boolean): Promise<{ readonly front: Front; readonly state: PageState }> {
@@ -74,23 +86,27 @@ function checked(name: string, held: boolean, reason: string, at: { readonly fro
   return { name, verdict: held ? "pass" : "fail", reason, front: at.front, view: at.state.drawn, voice: at.state.voice };
 }
 
-async function home(run: Run): Promise<void> {
-  await pressKey(run.adb, "HOME");
-  await settle(run, (state) => state.drawn === "Home");
-}
-
 async function openTile(run: Run, view: string): Promise<{ readonly front: Front; readonly state: PageState }> {
   await home(run);
   const tile = (state: PageState) => state.tiles.find((one) => one.label === view)?.at;
   const at = tile(await steady(run.look, tile));
   if (at === undefined) throw new Error(`Home shows no ${view} tile.`);
   await tap(run.adb, at);
-  return settle(run, (state) => state.drawn === view);
+  const drawn = await settle(run, (state) => state.drawn === view);
+  const end = performance.now() + 8000;
+  let front = drawn.front;
+  while (appOf(front) !== view && !handedOff(view, front) && performance.now() < end) {
+    await scheduler.wait(400);
+    front = await frontOf(run.adb);
+  }
+  return { front, state: drawn.state };
 }
 
 async function fromRecents(run: Run, act: (centre: ScreenPoint) => Promise<void>): Promise<void> {
   await pressKey(run.adb, "APP_SWITCH");
-  await scheduler.wait(2500);
+  const end = performance.now() + 8000;
+  while (!(await frontOf(run.adb)).activity.endsWith("RecentsActivity") && performance.now() < end) await scheduler.wait(400);
+  await scheduler.wait(1200);
   await act(run.centre);
   await scheduler.wait(2500);
 }
@@ -100,13 +116,19 @@ function ask(prompt: string, startView: string): QaCase {
 }
 
 async function ownTasks(run: Run): Promise<TaskCheck> {
+  await home(run);
+  const shown = new Set((await run.look()).tiles.map((tile) => tile.label));
+  const opened = APPS.filter((view) => shown.has(view));
   const seen: { readonly view: string; readonly front: Front; readonly state: PageState }[] = [];
-  for (const view of OPENED) seen.push({ view, ...(await openTile(run, view)) });
-  const wrong = seen.filter((one) => appOf(one.front) !== one.view || one.state.drawn !== one.view);
-  const tasks = new Set(seen.map((one) => one.front.task));
+  for (const view of opened) seen.push({ view, ...(await openTile(run, view)) });
+  const own = seen.filter((one) => !handedOff(one.view, one.front));
+  const wrong = own.filter((one) => appOf(one.front) !== one.view || one.state.drawn !== one.view);
+  const tasks = new Set(own.map((one) => one.front.task));
   const last = seen.at(-1) ?? { front: await frontOf(run.adb), state: await run.look() };
-  return checked("Each app opens in a task of its own", wrong.length === 0 && tasks.size === OPENED.length,
-    wrong.length > 0 ? `${wrong.map((one) => `${one.view} opened ${one.front.activity} drawing ${one.state.drawn || "nothing"}`).join("; ")}` : `${OPENED.join(", ")} in tasks ${[...tasks].join(", ")}`, last);
+  const handed = seen.filter((one) => handedOff(one.view, one.front)).map((one) => one.view);
+  return checked("Each app opens in a task of its own", opened.length > 0 && wrong.length === 0 && tasks.size === own.length,
+    wrong.length > 0 ? `${wrong.map((one) => `${one.view} opened ${one.front.activity} drawing ${one.state.drawn || "nothing"}`).join("; ")}`
+      : `${own.map((one) => one.view).join(", ")} in ${String(tasks.size)} tasks of their own${handed.length > 0 ? `; ${handed.join(", ")} opened the standalone app` : ""}`, last);
 }
 
 async function recentsSwitch(run: Run): Promise<TaskCheck> {
@@ -148,11 +170,7 @@ async function chatAcrossTasks(run: Run): Promise<readonly TaskCheck[]> {
 }
 
 async function talkThroughMoves(run: Run): Promise<readonly TaskCheck[]> {
-  await home(run);
-  const talk = (await steady(run.look, (state) => state.talk?.at)).talk;
-  if (talk === undefined) throw new Error("Ask Alpha shows no Talk button at Home.");
-  await tap(run.adb, talk.at);
-  const listening = await settle(run, (state) => state.voice === "Listening");
+  const listening = { state: await startTalk(run), front: await frontOf(run.adb) };
   const startedOk = checked(TALK_STARTS, listening.state.voice === "Listening", `Talk shows ${listening.state.voice || "nothing"}`, listening);
   await fromRecents(run, (centre) => tap(run.adb, centre));
   const moved = { front: await frontOf(run.adb), state: await run.look() };
@@ -162,15 +180,6 @@ async function talkThroughMoves(run: Run): Promise<readonly TaskCheck[]> {
     reason: `${moved.front.activity} drawing ${moved.state.drawn}; Talk shows ${moved.state.voice || "nothing"} (spec/app/voice/index.md: a move the conversation did not ask for ends Talk)${ended}`,
     front: moved.front, view: moved.state.drawn, voice: moved.state.voice,
   }];
-}
-
-async function endTalk(run: Run): Promise<string> {
-  const stop = (state: PageState) => state.endTalk?.at;
-  const control = (await run.look()).endTalk ?? (await home(run).then(() => steady(run.look, stop))).endTalk;
-  if (control === undefined) return "the lever found no Stop voice conversation control, so Talk may still be on";
-  await tap(run.adb, control.at);
-  const after = await settle(run, (one) => one.voice === "");
-  return after.state.voice === "" ? `the lever ended Talk with ${control.label}` : `the lever pressed ${control.label} and Talk still shows ${after.state.voice}`;
 }
 
 /** Each check of the launcher with the titles of the rows it reports, so that a check that throws keeps its rows' names. */

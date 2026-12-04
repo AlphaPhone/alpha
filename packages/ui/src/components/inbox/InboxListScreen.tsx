@@ -81,6 +81,8 @@ export type InboxListScreenProps = Pick<InboxListProps, "rows" | "loading" | "on
     accounts?: { id: string; email: string }[];
     /** Shows the mail of the account chosen among `accounts`. */
     onChooseAccount?: (id: string) => void;
+    /** Starts connecting another Google account to Inbox. */
+    onAddAccount?: () => void;
     /** The drafts set aside, each offered as "Open local draft" under the folders, which brings it back as it was left. */
     aside?: { id: string; onOpen?: () => void }[];
   };
@@ -103,7 +105,7 @@ const searchHeader = "[&>header]:min-h-14 [&>header]:px-4 [&>header_button[aria-
 export function InboxListScreen({
   account, onBack, launcher = false, folder, unavailable, onChooseFolder, searching = false, search, onSearchChange, onSearch, onOpenSearch, onCloseSearch,
   notice, onNoticeAction, state, onStateAction, chosen = 0, onStartSelection, onFinishSelection, onClearSelection,
-  onArchive, onTrash, onRestore, labelChanges = false, onStar, onMarkRead, onMarkUnread, onDeleteDrafts, onChooseAll, onRefresh, onCompose, accounts = [], onChooseAccount, aside = [], rows, loading, onLoadMore, loadingMore,
+  onArchive, onTrash, onRestore, labelChanges = false, onStar, onMarkRead, onMarkUnread, onDeleteDrafts, onChooseAll, onRefresh, onCompose, accounts = [], onChooseAccount, onAddAccount, aside = [], rows, loading, onLoadMore, loadingMore,
 }: InboxListScreenProps) {
   const focusSearchAfterCloseRef = useRef(false);
   const attachSearchButton = useCallback((button: HTMLButtonElement | null) => {
@@ -120,7 +122,7 @@ export function InboxListScreen({
   const emptyState = state === "empty" ? emptyIn[folder] : asksSignIn && searching ? "searchPrompt" : state;
   const compose = asksSignIn ? undefined : onCompose;
   const hasAccount = account !== undefined;
-  const hasOptions = hasAccount || Boolean(onStartSelection || onFinishSelection || onRefresh || loading);
+  const hasOptions = hasAccount || Boolean(onStartSelection || onFinishSelection || onRefresh || loading || onAddAccount);
   const actions = (
     <>
       <Button variant="ghost" size="icon" aria-label="Search email" disabled={!onOpenSearch} onClick={onOpenSearch} ref={attachSearchButton}><Search aria-hidden className="size-5" /></Button>
@@ -136,6 +138,9 @@ export function InboxListScreen({
               </MenuItem>
             ) : null}
             <MenuItem disabled={!onStartSelection && !onFinishSelection} onSelect={onFinishSelection ?? onStartSelection}><Check aria-hidden className="size-5.5" />{onFinishSelection ? "Finish selection" : folder === "drafts" ? "Select drafts" : "Select emails"}</MenuItem>
+            {onAddAccount ? (
+              <MenuItem onSelect={onAddAccount}><Plus aria-hidden className="size-5.5" />Add another Google account</MenuItem>
+            ) : null}
             {onFinishSelection ? (
               <>
                 <MenuItem disabled={!onChooseAll && !onClearSelection} onSelect={onChooseAll ?? onClearSelection}><Check aria-hidden className="size-5.5" />{onChooseAll || !onClearSelection ? "Select all shown" : "Deselect all"}</MenuItem>
@@ -174,6 +179,9 @@ export function InboxListScreen({
           {accounts.length > 1 ? accounts.map(({ id, email }) => (
             <button key={id} type="button" aria-label={email} aria-pressed={email === account} disabled={!onChooseAccount} onClick={() => onChooseAccount?.(id)} className={actionChip}>{email}</button>
           )) : null}
+          {accounts.length > 1 && onAddAccount ? (
+            <button key="add-account" type="button" onClick={onAddAccount} className={actionChip}>Add another Google account</button>
+          ) : null}
         </div>
       ) : null}
       {notice ? <InboxNotice kind={notice} onAction={onNoticeAction} plain /> : null}

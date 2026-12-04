@@ -558,6 +558,10 @@ export function Inbox({ runtime, alpha }: InboxProps & { alpha: Alpha }) {
     const popup = gmailAuthorizationWindow();
     void runtime.runPromise(Effect.flatMap(MailSignIn, (access) => access.consent({ kind: "Connect", route }, popup)));
   };
+  const addGoogleAccount = route === undefined || !state.signedIn || state.failure === "LeaseNeeded" || state.accounts.status !== "Loaded" || state.connected.length === 0 ? undefined : () => {
+    const popup = gmailAuthorizationWindow();
+    void runtime.runPromise(Effect.flatMap(MailSignIn, (access) => access.consent({ kind: "AddAccount", route }, popup)));
+  };
   const reconnect = state.failure === "Revoked" ? connectGmail : signIn;
   const hidden = new Set(changes.state ? aside(changes.state) : []);
   const letters = shownLetters.filter(({ message: number }) => !hidden.has(number));
@@ -702,6 +706,7 @@ export function Inbox({ runtime, alpha }: InboxProps & { alpha: Alpha }) {
           onCompose={selectingDrafts ? undefined : onBegin({ kind: "Fresh", account })}
           accounts={accounts}
           onChooseAccount={chooseAccount}
+          onAddAccount={addGoogleAccount}
           aside={!draftsFolder && !can({ type: "chooseFolder", folder: "DraftsFolder" })
             ? shelved.flatMap(({ id, onOpen }) => onOpen ? [{ id, onOpen }] : []) : undefined}
           rows={rows}
@@ -727,7 +732,7 @@ export function Inbox({ runtime, alpha }: InboxProps & { alpha: Alpha }) {
           window.open(`https://mail.google.com/mail/?authuser=${encodeURIComponent(email)}#drafts`, "_blank", "noopener,noreferrer");
         }} />
       ) : null}
-      {mustChoose ? <InboxAccountList accounts={accounts} onChoose={chooseAccount} /> : null}
+      {mustChoose ? <InboxAccountList accounts={accounts} onChoose={chooseAccount} onAddAccount={addGoogleAccount} /> : null}
       <FileOffer runtime={runtime} />
       <Suggested runtime={runtime} />
       <EarlierSend runtime={runtime} />

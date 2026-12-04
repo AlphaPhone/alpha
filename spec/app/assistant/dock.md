@@ -66,12 +66,14 @@ being typed in, it only leaves the field, which rests the bar once.
 
 ### A released drag lands on the bar, a sheet at a height, or the full screen
 
-Near the top it fills the screen and near the floor it goes to the bar;
-the zones are 120 points deep, or a third of the travel when that is less.
-An open sheet flicked up fills the screen and flicked down goes to the bar.
-Pulled down from the bar or typing, it stays on the bar detent and tucks to
-the compact pill. Between the zones a sheet keeps the height it was left at;
-height 0 is its fitted height.
+The zones are 120 points deep, or a third of the travel when that is less.
+An open sheet flicked up fills the screen and flicked down goes to the bar;
+otherwise it fills the screen near the top, goes to the bar near the floor,
+and between the zones keeps the height it was left at. Pulled down from the
+bar or typing, it stays on the bar detent and tucks to the compact pill.
+Pulled up from them, it fills the screen near the top and otherwise opens a
+sheet: at its fitted height when flicked or let go near the floor, and at
+the height it was left at otherwise. Height 0 is its fitted height.
 
 ```quint
 import shell as S from "../shell"
@@ -145,8 +147,9 @@ pure def lawAFlickGoesByItsDirection(start: S::Detent, direction: Direction, hei
 
 ### Pulled down from the bar or from typing, Ask Alpha rests on the bar
 
-Swiping down from an open sheet or full screen rests on the bar first;
-swiping down on the resting bar or while typing keeps the bar detent and
+An open sheet or the full screen goes down to the bar only when flicked down
+or let go near the floor, and then rests on the whole bar first, not the
+pill; swiping down on the resting bar or while typing keeps the bar detent and
 tucks the bar into the compact pill everywhere, including on Home and the
 Browser. Tucking Home's resting bar departs from v119's `!home` rule, under
 which Home's bar was never dismissed (old-line Alpha 45f6bed30,
@@ -232,6 +235,9 @@ pure def lawTheKeyboardKeepsASheetReadable(height: int, full: int): bool =
 ```
 
 ### The dock holds the gesture under the finger, where it started, until when a click is ignored, the height the sheet was left at, whether a resting bar was tucked to the pill, and whether a drag left the bar or pill in place
+
+It also holds whether Talk or dictation holds Ask Alpha, and the time of its
+last event: an event stamped earlier than that is refused.
 
 ```quint
 type Gesture = Idle | Pressed | Dragging
@@ -328,8 +334,11 @@ pure def click(d: Dock, now: int): Moved =
 
 ### A gesture under the finger is dropped when the shell changes beneath it
 
-Navigation, voice, a resize or the window losing focus ends the gesture:
-it asks for nothing, and its late click is ignored.
+Navigation, a resize or the window losing focus ends the gesture, pressed
+or dragging: it asks for nothing, and its late click is ignored. A drag cut
+short this way after it began from the bar or the pill leaves the dock in
+place. Voice is not one of these: it lets go only a drag, and a press still
+taps.
 
 ```quint
 pure def canShift(d: Dock, now: int): bool = now >= d.at
@@ -380,6 +389,11 @@ pure def sometimesVoiceHoldsTheSheet(d: Dock): bool = d.voice and isOpen(d.start
 
 ### Ask Alpha put away forgets the height its sheet was left at
 
+Whenever Ask Alpha is put away, the height its sheet was left at is
+forgotten, a bar tucked to the pill shows as the whole bar again, and any
+press or drag under the finger ends. Only a drag released or Ask Alpha put
+away changes the remembered height.
+
 ```quint
 pure def canPutAway(d: Dock, now: int): bool = now >= d.at
 
@@ -414,6 +428,9 @@ pure def stepAPressDoesOneThing(before: Dock, via: str, after: Dock, out: List[E
 
 ### The dock's clock never goes back
 
+No step moves the dock's time earlier. The height it keeps for a sheet is
+always a share of the full screen in thousandths: at least 0 and below 1000.
+
 ```quint
 pure def stepTimeNeverGoesBack(before: Dock, via: str, after: Dock): bool = after.at >= before.at
 
@@ -421,6 +438,9 @@ pure def alwaysAKeptHeightIsAShare(d: Dock): bool = d.kept >= 0 and d.kept < sha
 ```
 
 ### A drag can be under way, a sheet can keep its height, and a click can be ignored
+
+So can a resting bar tucked to the pill, and a bar or pill a drag left in
+place.
 
 ```quint
 pure def sometimesADragIsUnderWay(d: Dock): bool = d.gesture == Dragging
@@ -505,8 +525,8 @@ pure def lawWithoutACardATouchTypes(detent: S::Detent): bool =
 ### A tap of Alpha's mark opens the sheet, and a tap of the open sheet's handle fills the screen
 
 As on v121, the mark on the bar or the pill opens the conversation sheet
-without taking the keyboard, and the handle of a half-open sheet toggles
-it to the full screen.
+without taking the keyboard, and a tap of the handle of a half-open sheet
+raises it to the full screen. A tap at the full screen asks nothing.
 
 ```quint
 pure def tapped(detent: S::Detent): List[Effect] =
@@ -554,8 +574,10 @@ on Home or the Browser after the owner swipes down on the resting bar
 it as the bar. Both Home and the Browser rest on the whole bar until it is
 swiped down; tucking Home's bar into the pill departs from v119's `!home`
 rule (chat-overlay-motion-adapter.ts:337-339, :866-869) and is pending the
-owner's decision. Tapping Type, opening the sheet or full screen, or changing views clears
-`tucked`. Alpha's mark opens the sheet, Type focuses the
+owner's decision. A tap of any control clears `tucked`, Talk and the mark as
+well as Type, unless it is the late click of a gesture just ended; so does
+every drag released other than a swipe down at rest, and putting Ask Alpha
+away or changing views. Alpha's mark opens the sheet, Type focuses the
 composer, and Talk starts a spoken turn. A swipe up that starts on one of
 the pill's buttons opens the sheet, which follows the finger as it does from
 the bar, as the pill in Alpha before VibeStack did; a press there that does

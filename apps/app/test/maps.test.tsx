@@ -1263,14 +1263,35 @@ describe("Maps in a browser", () => {
     await until(alpha, alpha.runtime, Shell, (s) => s.trail.at(-1) === "Calendar");
   });
 
-  it(`Reads the account and the coverage ahead while Home is idle, so the first opening reads neither again (spec/app/maps/connection.md, "Soon after Alpha starts, the account and the coverage are read ahead, and an opening within ten minutes takes them")`, async () => {
+  it(`Uses one current account's pending read-ahead on the first opening (spec/app/maps/connection.md, "Soon after Alpha starts, the account and the coverage are read ahead, and an opening within ten minutes takes them")`, async () => {
+    const cold = { ...scene(), phone: true };
+    const direct = await openMaps(cold);
+    await later(direct.alpha, 4_000);
+    expect(cold.maps.coverageReads).toBe(1);
+    await closeAll();
+
     const world = { ...scene(), phone: true };
+    const answer = Promise.withResolvers<void>();
+    world.maps.coverageAnswer = answer.promise;
     const { alpha } = await open(world, withMaps);
     await later(alpha, 2_500);
     await vi.waitFor(() => expect(world.maps.coverageReads).toBe(1));
     await showMaps(alpha);
+    await later(alpha, 610_000);
+    expect(world.maps.coverageReads).toBe(1);
+    answer.resolve();
     await until(alpha, maps.runtime(alpha), Screen, (s) => s.link.provider !== 0);
     expect(world.maps.coverageReads).toBe(1);
+    await closeAll();
+
+    const signedOut = { ...scene(), phone: true };
+    const other = await open(signedOut, withMaps);
+    await later(other.alpha, 2_500);
+    await vi.waitFor(() => expect(signedOut.maps.coverageReads).toBe(1));
+    signedOut.signedIn = false;
+    await showMaps(other.alpha);
+    await until(other.alpha, maps.runtime(other.alpha), Screen, (s) => s.link.known && s.link.account === 0);
+    expect(signedOut.maps.tiles).toEqual([]);
   });
 
   it(`Keeps the world map usable when old Cloud tiles return 402, retries Google tiles, and keeps search available (spec/app/maps/connection.md, "Story: Serve Maps through my cloud account"; spec/app/maps/connection.md, "Google's content is drawn only on Google's own map, whose only credit is the Google Maps badge")`, async () => {
@@ -1291,11 +1312,21 @@ describe("Maps in a browser", () => {
     expect(document.querySelector("[role=application]")).not.toBeNull();
 
     world.maps.tilesInsufficientCredits = false;
+    world.maps.tilesAllowanceUntil = world.now + 120_000;
     await press("Retry");
-    await until(alpha, runtime, Screen, (s) => s.link.provider !== 0 && s.link.google && s.link.basemap === "Cloud");
+    await until(alpha, runtime, Screen, (s) => s.link.wait === "AllowanceSpent" && s.link.held > 0 && s.link.coverage.status === "Failed");
+    const reads = world.maps.coverageReads;
+    await later(alpha, 31_000);
+    await vi.waitFor(() => expect(world.maps.coverageReads).toBeGreaterThan(reads));
+    await until(alpha, runtime, Screen, (s) => s.link.coverage.status === "Failed");
     expect(world.maps.tiles).toEqual(["3/1/2", "3/1/2"]);
+
+    await later(alpha, 90_000);
+    await later(alpha, 31_000);
+    await until(alpha, runtime, Screen, (s) => s.link.provider !== 0 && s.link.google && s.link.basemap === "Cloud");
+    expect(world.maps.tiles).toEqual(["3/1/2", "3/1/2", "3/1/2"]);
     const cached = await runtime.runPromise(tile(3, 1, 2, new AbortController().signal));
-    expect([cached.byteLength > 0, world.maps.tiles]).toEqual([true, ["3/1/2", "3/1/2"]]);
+    expect([cached.byteLength > 0, world.maps.tiles]).toEqual([true, ["3/1/2", "3/1/2", "3/1/2"]]);
 
     world.maps.tilesInsufficientCredits = true;
     await expect(runtime.runPromise(tile(1, 1, 0, new AbortController().signal))).rejects.toThrow();
@@ -1342,17 +1373,52 @@ describe("Maps in a browser", () => {
     // spec/app/maps/connection.md, "A tile Cloud cannot answer yet is asked again once, when the short wait it names ends": a tile Cloud is preparing is drawn on the second ask, a second later
     world.maps.tilesUnavailable = 1;
     const warmFrom = world.maps.tiles.length;
-    let warmed: Uint8Array = new Uint8Array();
-    const warming = draw(30).then((bytes) => { warmed = bytes; });
-    await vi.waitFor(async () => { await later(alpha, 500); expect(warmed.byteLength).toBeGreaterThan(0); }, { timeout: 10_000 });
+    let warmed = 0;
+    const warming = Promise.all([draw(30), draw(30)]).then((tiles) => { warmed = tiles.filter((bytes) => bytes.byteLength > 0).length; });
+    await drawn(() => vi.waitFor(() => expect(world.maps.tiles.at(-1)).toBe("5/9/30")));
+    await later(alpha, 500);
+    expect(world.maps.tiles.slice(warmFrom)).toEqual(["5/9/30"]);
+    await vi.waitFor(async () => { await later(alpha, 500); expect(warmed).toBe(2); }, { timeout: 10_000 });
     await warming;
-    expect([warmed.byteLength > 0, world.maps.tiles.slice(warmFrom)]).toEqual([true, ["5/9/30", "5/9/30"]]);
+    expect(world.maps.tiles.slice(warmFrom)).toEqual(["5/9/30", "5/9/30"]);
 
-    // spec/app/maps/credits.md, "By the owner's choice, a moving map asks ahead for the tiles it is about to show": a tile asked ahead is drawn from memory, once, without asking Cloud again
+    world.maps.tilesUnavailable = 1;
+    const leaving = new AbortController();
+    const cancelled = runtime.runPromise(tile(5, 9, 31, leaving.signal)).then(() => true, () => false);
+    await drawn(() => vi.waitFor(() => expect(world.maps.tiles.at(-1)).toBe("5/9/31")));
+    await later(alpha, 500);
+    leaving.abort();
+    expect(await cancelled).toBe(false);
+    await later(alpha, 1500);
+    expect(world.maps.tiles.filter((key) => key === "5/9/31")).toEqual(["5/9/31"]);
+
+    // spec/app/maps/credits.md, "By the owner's choice, the map asks ahead for the tiles it is about to show": a tile asked ahead is drawn from memory, once, without asking Cloud again
     const aheadFrom = world.maps.tiles.length;
     await runtime.runPromise(tileAhead(5, 9, 20));
     const drawnAhead = await draw(20);
     expect([drawnAhead.byteLength > 0, world.maps.tiles.slice(aheadFrom)]).toEqual([true, ["5/9/20"]]);
+    await draw(20);
+    expect(world.maps.tiles.slice(aheadFrom)).toEqual(["5/9/20", "5/9/20"]);
+
+    // spec/app/maps/connection.md, "A tile is kept only in memory, only as long as Cloud's answer to it allows, and is forgotten with the account"
+    const delayed = Promise.withResolvers<void>();
+    world.maps.tileMaxAge = 60;
+    world.maps.tileAnswer = delayed.promise;
+    const previous = draw(15).then(() => true, () => false);
+    try {
+      await drawn(() => vi.waitFor(() => expect(world.maps.tiles.at(-1)).toBe("5/9/15")));
+      world.signedIn = false;
+      await reopen();
+      await until(alpha, runtime, Screen, (s) => s.link.account === 0);
+      world.signedIn = true;
+      delete world.maps.tileAnswer;
+      await reopen();
+      await until(alpha, runtime, Screen, (s) => s.link.provider !== 0);
+      expect((await draw(15)).byteLength).toBeGreaterThan(0);
+    } finally {
+      delayed.resolve();
+    }
+    expect([await previous, world.maps.tiles.filter((key) => key === "5/9/15")]).toEqual([false, ["5/9/15", "5/9/15"]]);
   });
 
   it(`Falls back to AlphaNetworkLocation after 4 seconds indoors and offsets the search bar by the safe top inset (spec/app/maps/connection.md, "Story: Use my location")`, async () => {
@@ -1429,5 +1495,66 @@ describe("Maps in a browser", () => {
 
     await press("Sign in");
     await until(alpha, alpha.runtime, Layers, (state) => layerListed(state, "account"));
+  });
+
+  it(`Seeds a handed-over indoor search with AlphaNetworkLocation, bounds slow lookups, and accepts standing cached fixes past 30s (spec/app/maps/index.md, "A query another app hands to Maps opens as a search, never over navigation"; spec/app/maps/connection.md, "Story: Use my location")`, async () => {
+    const world = { ...scene(), phone: true };
+    world.maps.allowed = "granted";
+    world.maps.precision = "precise";
+    world.maps.here = undefined;
+    world.platform.network.lat = 37.329;
+    world.platform.network.lng = -121.889;
+    world.platform.network.accuracy = 45;
+    const { alpha } = await open(world, withMaps);
+    const runtime = maps.runtime(alpha);
+    act(() => { handToMaps("harbour"); });
+    await showMaps(alpha);
+    await until(alpha, runtime, Screen, (s) => s.searching && s.search.status === "Loaded" && s.results === 2);
+    const search = world.maps.asked.find((entry) => entry.path === "/api/v1/maps/places/search");
+    expect(search?.body).toEqual({ query: "harbour", limit: 10, near: { latitude: 37.329, longitude: -121.889 } });
+    expect([world.platform.network.asked.length, (await runtime.runPromise(Atlas)).snapshot().here]).toEqual([
+      1,
+      { at: { lat: 37_329_000, lng: -121_889_000 }, accuracy: 45, approximate: true },
+    ]);
+    await closeAll();
+
+    const slowWorld = { ...scene(), phone: true };
+    slowWorld.maps.allowed = "granted";
+    slowWorld.maps.precision = "precise";
+    slowWorld.maps.here = undefined;
+    const pending = Promise.withResolvers<void>();
+    slowWorld.platform.network.answer = pending.promise;
+    const slow = await open(slowWorld, withMaps);
+    const slowRuntime = maps.runtime(slow.alpha);
+    try {
+      act(() => { handToMaps("harbour"); });
+      await showMaps(slow.alpha);
+      await until(slow.alpha, slowRuntime, Screen, (s) => s.searching && s.search.status === "Loading");
+      await later(slow.alpha, 1_500);
+      await until(slow.alpha, slowRuntime, Screen, (s) => s.search.status === "Loaded" && s.results === 2);
+      const fallbackSearch = slowWorld.maps.asked.find((entry) => entry.path === "/api/v1/maps/places/search");
+      expect(fallbackSearch?.body).toEqual({ query: "harbour", limit: 10 });
+    } finally {
+      pending.resolve();
+    }
+    await closeAll();
+
+    const cachedWorld = { ...scene(), phone: true };
+    cachedWorld.maps.allowed = "granted";
+    cachedWorld.maps.precision = "precise";
+    cachedWorld.maps.here = undefined;
+    const cached = await open(cachedWorld, withMaps);
+    const cachedRuntime = maps.runtime(cached.alpha);
+    const { NetworkLocation } = await import("../src/platform/networkLocation.vibe");
+    expect((await cached.alpha.runtime.runPromise(Effect.flatMap(NetworkLocation, (net) => net.locate())))._tag).toBe("Some");
+    await later(cached.alpha, 60_000);
+    await showMaps(cached.alpha);
+    await until(cached.alpha, cachedRuntime, Screen, (s) => s.link.provider !== 0 && s.quiet);
+    await later(cached.alpha, 4_000);
+    await until(cached.alpha, cachedRuntime, Screen, (s) => !s.quiet && s.link.locator === "Nobody");
+    expect([cachedWorld.platform.network.asked.length, (await cachedRuntime.runPromise(Atlas)).snapshot().here]).toEqual([
+      1,
+      { at: { lat: 51_500_000, lng: -120_000 }, accuracy: 40, approximate: true },
+    ]);
   });
 });

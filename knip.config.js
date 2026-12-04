@@ -7,6 +7,7 @@
 //   ignoreIssues senders.auth.vibe exports  From.* namespace members are read inside .vibe bodies that vibelang/knip strips
 //   ignoreIssues filesClient.ts exports     loadFilesClient() namespace members are read inside .vibe bodies that vibelang/knip strips
 //   cli adb                                 the system's own, run by packages/cli/src/commands/qa/device-adb.ts
+//   cli pactl, pw-record                    the system's own, run by packages/cli/src/commands/qa/voice-host-audio.ts for the host speaker and microphone
 //   eliza-harness openssl                   the system's own, run by packages/eliza-harness/src/services.ts for the local cloud's certificate
 //   eliza-harness entry src/qa.ts           spawned as a standalone service by packages/cli/src/commands/qa/services.ts
 //   root @vitest/browser                    loaded by Vitest's browser mode, beside @vitest/browser-playwright
@@ -109,7 +110,7 @@ export default {
         "src/**/*.ts",
         "test/**/*.ts"
       ],
-      "ignoreBinaries": ["adb", "flock"],
+      "ignoreBinaries": ["adb", "flock", "pactl", "pw-record"],
       "ignoreDependencies": [
         "vibestack"
       ]

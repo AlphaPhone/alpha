@@ -18,6 +18,7 @@ import { Machine as Talk } from "../gen/app__voice.effect.vibe";
 import { Machine as UpdatePage } from "../gen/app__update__page.effect.vibe";
 import { Machine as Shell, showing } from "../gen/app__shell.effect.vibe";
 import assistant from "../src/assistant/index.tsx";
+import { seeScreen } from "../src/assistant/screen-dom.ts";
 import { Views } from "../src/assistant/views.vibe";
 import calendar from "../src/calendar/index.tsx";
 import { kept } from "../src/calendar/editor.vibe";
@@ -29,7 +30,8 @@ import notes from "../src/notes/index.tsx";
 import { clock, dated, preview } from "../src/notes/present.ts";
 import { agentAt } from "../src/platform/agent.vibe";
 import { cloudAt } from "../src/platform/cloud.vibe";
-import { IosElizaAgentHost, iosAgentFor } from "../src/platform/index.vibe";
+import { iosAgentFor } from "../src/platform/iosAgent.vibe";
+import { IosElizaAgentHost } from "../src/platform/iosAgentRuntime.ts";
 import { pagePlatform } from "../src/platform/platform.vibe";
 import { untimed } from "../src/runtime/reactor.vibe";
 import { button, closeAll, drawn, fill, hardware, later, only, open, openOver, press, pressOnTop, seen, underAct, until } from "./alpha.tsx";
@@ -227,8 +229,9 @@ describe("Notes", () => {
   it("Reviews a deleted note in a sheet and recovers it (spec/app/notes/trash.md, \"Story: Delete a note and get it back\")", async () => {
     const world = scene();
     world.now = Date.now();
-    const deleted = world.notes.notes.pop();
-    if (deleted === undefined) throw new Error("The fixture needs a note to recover");
+    const last = world.notes.notes.pop();
+    if (last === undefined) throw new Error("The fixture needs a note to recover");
+    const deleted = { ...last, title: "Erase old receipts" };
     world.notes.trash.push({ note: deleted, deletedAt: new Date(world.now - 60_000).toISOString() });
 
     const { alpha } = await open(world, only("view:Notes"));
@@ -243,6 +246,9 @@ describe("Notes", () => {
     expect(row?.closest("ul")?.getAttribute("aria-label")).toBe("Recently deleted notes");
     expect(row?.getAttribute("aria-description")).toMatch(/^Deleted /);
     expect(button("Recover")).toBeUndefined();
+    // spec/app/assistant/context.md, "A turn describes the view in front by its labeled controls and visible text, never a sensitive or withheld view, a secret field, the assistant's own chat or a review card": a row named by the owner's title is not consequential, the view's own Empty still is
+    const consequences = new Map(seeScreen(document)?.controls.map(({ control }) => [control.label, control.consequence]));
+    expect([consequences.has(deleted.title), consequences.get(deleted.title), consequences.get("Empty Recently deleted")]).toEqual([true, undefined, "destructive"]);
 
     await press(deleted.title);
     await until(alpha, runtime, Trash, (state) => state.opened !== 0);
@@ -696,6 +702,7 @@ describe("Notes", () => {
     await until(alpha, ask, Composer, (state) => state.slot === "Open");
     await control("Ask Alpha about this transcript");
     await press("Ask Alpha about this transcript");
+    await until(alpha, runtime, Shell, (state) => state.assistant === "Sheet");
     await until(alpha, ask, Conversation, (state) => state.ready && state.context.selected);
     world.ask.nextReplyChunks = ["The door closes at dusk."];
     const before = world.notes.notes.find((one) => one.id === noteId);

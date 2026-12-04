@@ -100,7 +100,7 @@ the device. This branch rebuilds it on the stack below.
   to build and maintain an interactive HTML prototype in `prototype/` in sync
   with stories and specs, apply any feedback in `prototype/.notes.json` to both
   the prototype and specs (clearing addressed entries), and show it to the user
-  in Vibe Studio.
+  in Vibestack Studio.
 - **Just do it.** Use any available MCP tool within its permissions. Reversible
   work and authorized external actions (team chat, ticket updates, kicking off
   evals) proceed without asking for confirmation.
@@ -119,7 +119,7 @@ the device. This branch rebuilds it on the stack below.
   merge and at the end of a session run `pnpm exec vibestack clean` and
   report what it can reclaim
   ([`worktrees` skill](.agents/skills/worktrees/SKILL.md)).
-- **Vibe Studio and review links** → during development in a project with a
+- **Vibestack Studio and review links** → during development in a project with a
   `spec/` tree, check `.studio/serving.json` (`curl -sf <url>`). At the start
   of a chat (skip for pure read-only questions or headless/remote environments
   without a browser) and after finishing a request, if Studio is not answering,
@@ -146,43 +146,89 @@ debugging one.
 - **Setup** is the user's to run; propose it, since `add boat` opens a browser login.
   Once per machine: `pnpm exec vibestack remote setup` installs `vibestack-remote` and
   the `pnpm`, `npx`, `pnpx` and `vsr` shims in `~/.local/bin`, which must come first on
-  PATH; then `vibestack-remote add boat` or `vibestack-remote add ssh <host>`. Once per
+  PATH, writes a marked block into `~/.zshenv` and `~/.bash_profile` (or `~/.profile`)
+  that keeps them ahead of nvm, and tells Claude Code, Codex and Gemini/Antigravity how
+  to use the boxes in their global instructions (`~/.claude/CLAUDE.md`,
+  `~/.codex/AGENTS.md`, `~/.gemini/GEMINI.md`); then `vibestack-remote add boat` or
+  `vibestack-remote add ssh <host>`. Once per
   repository: `vibestack-remote enable` covers every worktree and branch of it;
   `vibestack-remote doctor` checks it end to end and `disable` undoes it.
 - **What the project needs** goes in `vibestack.json` `remote`, never where it runs:
   `memoryGb`, `cpus`, `commands.<script>` (`memoryGb`, `cpus`, `watch`, `local`,
-  `timeoutMinutes`, `stallMinutes`), `include`, `outputs`, `env`, `setup`, `setupInputs`,
-  `provision`, `start`, `node`, `timeoutMinutes`, `stallMinutes` and `detachHours`.
+  `timeoutMinutes`, `stallMinutes`), `include`, `outputs`, `lazyOutputs`, `env` (a name
+  to copy from the shell, or `NAME=value`), `setup`, `setupInputs`, `provision`,
+  `provisionInputs`, `start`, `node`, `timeoutMinutes`, `stallMinutes` and `detachHours`.
   Unknown keys are ignored when commands run, so run `vibestack-remote doctor` after
   editing the block; it checks it only in an enabled repository.
 - **An agent that itself runs in a cloud container** (Codex cloud, Claude Code on the
-  web, a devcontainer) has no shims, and a fresh container lacks what `pnpm check`
-  needs. Install Node 26 and pnpm 10, run `pnpm install`, then
-  `pnpm exec vibestack doctor --install-dafny` (Dafny and Z3, x86_64 only),
-  `pnpm exec playwright install --with-deps chromium` when the lockfile has
-  Playwright, and a Java runtime for `quint verify`; `pnpm exec vibestack doctor`
-  confirms the rest (the [`remote` skill](.agents/skills/remote/SKILL.md#agents-running-in-a-cloud-container)).
+  web, a devcontainer) has no shims: the container is its box. Its setup belongs in the
+  environment's setup script, which has network access, before the agent starts:
+  Node 26 and pnpm 10, `pnpm install` (which links `CLAUDE.md`, the skills and the
+  hooks), `pnpm exec vibestack doctor --install` (Dafny and Z3 on x86_64, Quint's
+  evaluator, Chromium and its libraries, as root or with sudo, or the `sudo` command
+  doctor names when sudo asks for a password with no terminal), and what the project's `remote.setup`,
+  `provision`, `start` and `env` give a box, as a box is provisioned
+  (`defaultProvision` in `vibestack/remote/client.ts`) and as CI does
+  (`.github/actions/setup/action.yml`). There, run `pnpm exec vibestack doctor`
+  (a `!` on `quint` or `chromium` is a missing tool), then `pnpm check`, cold the first
+  time; offer no Studio link, and deliver a pushed branch or pull request
+  ([`remote` skill](.agents/skills/remote/SKILL.md#agents-running-in-a-cloud-container)).
 
 In an enabled repository, use `pnpm`, `npx` and `pnpx` exactly as usual:
 
 - Lines starting with `[remote]` come from the runner. Files the command writes come
-  back when it exits; commit and push locally as usual.
+  back when it exits; commit and push locally as usual. Traces (`gen/traces/**`, the
+  default `remote.lazyOutputs`) stay on the box, and a `[remote] N files … stayed on the
+  box` line says so: `vsr pull 'gen/traces/<name>/**'` brings back the ones you need to
+  read (globs relative to the current directory), `vsr pull` all of them.
 - There may be no local `node_modules`: run tools through pnpm (`pnpm exec vitest`), and
   prefix any other heavy command with `vsr` (`vsr node <script>`).
 - `pnpm exec vibestack worktrees`, `clean` and `remote` manage this machine and run
   here, from a local install: `VIBESTACK_REMOTE=off pnpm install` makes one.
-- A dev server prints `[remote] http://localhost:PORT`; open that URL.
+- A dev server prints `[remote] http://localhost:PORT`; open that URL. Every command's
+  listening ports are forwarded while it runs (non-watched commands after their first 3
+  seconds), while only a watched command (a script named `dev`, `start`, `serve`,
+  `preview`, `studio`, `storybook` or `watch`, or one with `commands.<script>.watch`)
+  prints the forwarded URL and stops when you kill it. Any other command that never ends
+  (`pnpm exec vite`, `vsr node server.js`) keeps running on the box after you kill it: a
+  server listening on a port until it has written nothing for 10 minutes with no client,
+  anything else until its stall window or its timeout ends it. Stop it with `vsr cancel`.
 - `[remote] ... reserved by N run(s)` and `reconnecting` mean the command is queued for
   memory or still running: wait, do not interrupt or rerun it.
-- Exit code 75 means the runner could not start or reach the command, or that it
-  detached from it (`[remote] detached: ... keeps running on the box`): run the same
-  command again, which picks the run up where it is, then report it if it fails again.
-  A dropped connection never loses a check; the runner reconnects until it ends. Never
+- Exit code 75 is the runner's, never the command's. The `[remote]` line before it
+  says which of two cases it is:
+  - **The command keeps running** (`[remote] detached: ... keeps running on the box`,
+    after a tool timeout or a closed terminal ended the client): run the same command
+    again, or `vsr attach`, as often as it takes, until it returns the command's own
+    exit code; each time prints the run's last 400 lines, for an hour after it ended
+    (`vsr attach` for 7 days). A long check under a short
+    tool timeout exits 75 many times; that is never a failure to report. Change no
+    file in the worktree in between: the same command on changed, added or deleted
+    files (ignored files apart; a commit of the same files changes nothing) is a new
+    run that starts from the beginning and stops the one in progress (`[remote]
+    replaced run ...`), so write logs outside the worktree. Another command on changed
+    files leaves it running on a mix of both, which it says, and its files do not come
+    back. `vsr attach` follows the run whatever the files are now and prints all
+    its output (`vsr attach --tail 200`: its last 200 lines).
+    `vsr runs` lists the worktree's runs and `vsr cancel` stops one; neither starts or
+    resumes a sandbox, nor does `vsr status`.
+  - **The command did not run, or its run is gone** (`no box available: ...`,
+    `could not send this worktree's files`, `the box no longer has this run`): wait a
+    minute and run it once more; if it exits 75 again, report it with its `[remote]`
+    lines (`vibestack-remote doctor` says what is wrong). `[remote] not uploading ... to the
+    box` (untracked files or history over 50 MB) is the user's to decide: report it without retrying.
+  A dropped connection never loses a check: the runner reconnects, and after 30 minutes
+  awake without the box (a sleep of this machine does not count) it detaches as above,
+  the check still running. Never
   use `VIBESTACK_REMOTE=off` for builds, tests or proofs; this machine cannot take them.
 - `[remote] the box cannot keep itself on` means the box stays on only while a command is
   connected to it: after an exit 75, run the same command again at once, each time, until
   it ends.
-- `[remote] setup failed` means fix `remote.setup` in `vibestack.json`.
+- `[remote] setup failed`, `provision failed` or `start failed` means a command of
+  `remote.setup`, `provision` or `start` in `vibestack.json` failed: the `[remote]
+  setup:`, `provision:` or `start:` line before its output names the command to fix.
+  `[remote] setup ran out of memory` means raise `remote.memoryGb` (setup, provision and
+  start run under the project's largest command's limit).
 - `[remote] out of memory` means raise `remote.commands.<script>.memoryGb` in
   `vibestack.json` (`vibestack-remote stats` suggests values). When it also says the box
   is too small, the boat plan or the command's limit must change: report it.
@@ -604,7 +650,7 @@ How `pnpm check` runs them, in its `tests` stage:
   and each new kind of `✗` has its row in the sync skill.
 - Any open feedback in `prototype/.notes.json` has been applied to the
   prototype and matching `spec/**/*.md` rules (with addressed entries cleared),
-  and your final reply includes Vibe Studio's review link
+  and your final reply includes Vibestack Studio's review link
   (`<studioUrl>&view=prototypes` when prototypes exist or changed).
 - What you wrote has had its passes under "Writing code".
 - Your summary follows "When you stop" in the sync skill.

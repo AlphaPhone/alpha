@@ -78,38 +78,41 @@ pure def lawTheCoarsestLayerStaysWithinTheProvidersZooms(minZoom: int, maxZoom: 
   minZoom <= maxZoom implies (coarsestMaxZoom(minZoom, maxZoom) >= minZoom and coarsestMaxZoom(minZoom, maxZoom) <= coarserMaxZoom(minZoom, maxZoom))
 ```
 
-### By the owner's choice, a moving map asks ahead for the tiles it is about to show
+### By the owner's choice, the map asks ahead for the tiles it is about to show
 
 Dragged, flung or zoomed out, the map asks for the sharp tiles of the view
 it will reach in about `framesAhead` frames at its present speed, beyond
-those it already shows: at most `aheadLimit` new tiles a frame, each tile
-once while the surface lives, and none while Cloud asks Alpha to wait. These
-tiles are not drawn yet. Google's Maps terms forbid pre-fetching, and a tile
-asked ahead and never drawn is still paid for; the owner chose to ask ahead
-anyway, so that a drag or a fling rarely reaches ground still loading. A tile
-asked ahead is kept as the tile rule says, or handed to the map once.
+those it already shows: at most `aheadLimit` new tiles a frame. Come to
+rest, it asks for the sharp tiles of a ring `ringAhead` tiles deep around
+the tiles the view shows, north up, turned or tilted, so the next drag,
+whichever way it goes, starts over ground already asked for. Each tile is asked once while the surface lives, and
+none while Cloud asks Alpha to wait. These tiles are not drawn yet.
+Google's Maps terms forbid pre-fetching, and a tile asked ahead and never
+drawn is still paid for; the owner chose to ask ahead anyway, so that a
+drag or a fling rarely reaches ground still loading. A tile asked ahead is
+kept as the tile rule says, or handed to the map once.
 
 ```quint
 pure val framesAhead: int = 20
 
 pure val aheadLimit: int = 8
 
-pure def asksAhead(moving: bool, zoomingOut: bool, waiting: bool): bool = (moving or zoomingOut) and not(waiting)
+pure val ringAhead: int = 1
 
-pure def lawNothingIsAskedAheadWhileCloudAsksAlphaToWait(moving: bool, zoomingOut: bool): bool = not(asksAhead(moving, zoomingOut, true))
+pure def asksAhead(waiting: bool): bool = not(waiting)
 
-pure def lawAStillMapAsksNothingAhead(waiting: bool): bool = not(asksAhead(false, false, waiting))
+pure def lawNothingIsAskedAheadWhileCloudAsksAlphaToWait(waiting: bool): bool = waiting implies not(asksAhead(waiting))
 ```
 
 ### A failed tile never breaks a surface whose style has loaded, and a cancelled tile breaks nothing
 
 Tiles draw as they arrive. Once the style has loaded, a tile the provider
 refused or could not send leaves the rest of the map in place and is asked
-again when it is next in view; a tile no longer in view is cancelled, and
-its request with it. Only an error before the style loaded, or one that is
-not a tile's, breaks the plane and offers Retry. The plane never zooms
-outside the provider's least and greatest zoom, so it never asks for a tile
-the provider does not serve.
+again when it is next in view. A drawing stops waiting when its tile leaves
+view, and the request stops when no drawing waits. Only an error before the
+style loaded, or one that is not a tile's, breaks a plane not yet drawn and offers Retry.
+The plane never zooms outside the provider's least and greatest zoom, so it
+never asks for a tile the provider does not serve.
 
 ```quint
 pure def breaksThePlane(styleLoaded: bool, tileError: bool, cancelled: bool): bool =

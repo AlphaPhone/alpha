@@ -247,7 +247,7 @@ const FLAVOR_PLUGIN_PROFILES: Readonly<Record<string, FlavorPluginProfile>> = {
   },
   messages: {
     modules: [":eliza-messages", ":eliza-phone", ":eliza-contacts", ":eliza-action-journal"],
-    sourceDirs: ["src/plugins/telephony/java", "src/plugins/contacts/java"],
+    sourceDirs: ["src/plugins/telephony/java", "src/plugins/contacts/java", "src/plugins/scheduled-messages/java"],
     pluginClasses: [
       "ai.alphacompute.thinapp.ThinTelephonyPlugin",
       "ai.alphacompute.thinapp.ThinContactsPlugin",
@@ -464,7 +464,7 @@ function renderQueries(registry: SuiteRegistry, app: SuiteAppEntry): readonly st
   ];
 }
 
-function renderFlavorComponents(app: SuiteAppEntry): readonly string[] {
+function renderFlavorComponents(app: SuiteAppEntry, ipcPermission: string): readonly string[] {
   if (app.id === "browser") {
     return [
       `        <provider`,
@@ -534,6 +534,10 @@ function renderFlavorComponents(app: SuiteAppEntry): readonly string[] {
   }
   if (app.id === "messages") {
     return [
+      `        <service`,
+      `            android:name="ai.alphacompute.thinapp.ThinScheduledMessagesReaderService"`,
+      `            android:exported="true"`,
+      `            android:permission="${escapeXml(ipcPermission)}" />`,
       `        <receiver`,
       `            android:name="ai.alphacompute.thinapp.ThinSmsSendReceiver"`,
       `            android:exported="false" />`,
@@ -892,7 +896,7 @@ function renderThinManifest(registry: SuiteRegistry, app: SuiteAppEntry): string
   const slackCallback = app.id === "slack" ? app.intentFilters.find((filter) =>
     filter.scheme === "alphaphone" && filter.host === "slack" && filter.path === "/oauth/standalone") : undefined;
   const extraFilters = app.intentFilters.filter((filter) => filter !== slackCallback).map(renderIntentFilter);
-  const flavorComponents = renderFlavorComponents(app);
+  const flavorComponents = renderFlavorComponents(app, registry.ipcPermission);
 
   return [
     `<?xml version="1.0" encoding="utf-8"?>`,

@@ -2,7 +2,8 @@
 import { Banner, Button, Input, Label } from "@repo/ui";
 import { Sparkles } from "lucide-react";
 import type { Event, Vault } from "../../gen/app__passwords.ts";
-import { useTyped } from "../runtime/ui.tsx";
+import type { SecretPassword } from "../../gen/app__passwords__entry.effect.vibe";
+import { PasswordField } from "./PasswordField.egress.tsx";
 import type { EntryDraft } from "./passwords.vibe";
 
 export interface EntryEditorProps {
@@ -32,10 +33,10 @@ export function EntryEditor({ state, draft, can, send, onDraftChange }: EntryEdi
     const ev: Event = { type: "details", named: next.name.trim().length > 0, website: next.website.trim().length > 0 };
     if (can(ev)) void send(ev);
   };
-  const [password, typePassword] = useTyped(state.password, (p) => {
+  const typePassword = (p: SecretPassword) => {
     const ev: Event = { type: "typePassword", p };
     return can(ev) ? send(ev) : undefined;
-  });
+  };
 
   return (
     <div className="flex flex-col gap-3">
@@ -85,12 +86,9 @@ export function EntryEditor({ state, draft, can, send, onDraftChange }: EntryEdi
 
       <div className="flex flex-col gap-1">
         <Label htmlFor="pw-secret">Password</Label>
-        <Input
-          id="pw-secret"
-          aria-label="Password"
-          type="password"
-          value={password}
-          onChange={(e) => typePassword(e.target.value)}
+        <PasswordField
+          password={state.password}
+          onType={typePassword}
           placeholder={entry.generate ? `${entry.chars} chars (auto)` : entry.form === "Edit" ? "Unchanged" : "Password"}
         />
       </div>

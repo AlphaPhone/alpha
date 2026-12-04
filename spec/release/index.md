@@ -176,6 +176,12 @@ pure def review(s: Channel): Channel = { ...s, reviewed: true }
 
 ### Signing happens only in the protected environment, from the reviewed plan of the same attempt, with one signer and no key rotation
 
+Signing starts only in the protected environment, from the reviewed plan
+of the same attempt; otherwise it is refused and the candidate stays
+planned. A signing that starts reaches Signed only with one signer and no
+key rotation. With any other number of signers, or a rotation, the
+candidate is abandoned.
+
 ```quint
 pure def canSign(s: Channel, guarded: bool, signers: int, rotation: bool): bool =
   s.stage == Planned and s.reviewed and guarded and s.plan == s.attempt
@@ -400,7 +406,7 @@ pure def alwaysRecordedAfterReadBack(s: Channel): bool =
 ### A manifest names the release by a version name of 1 to 64 characters with no control character, and by notes of at most 500, as phones show them
 
 A name or notes a phone would not show are refused when the manifest is
-written, not published for phones to drop.
+written, not published for phones to drop. The limits count Unicode code points.
 
 ```quint
 pure val maxName = 64
@@ -411,9 +417,12 @@ pure def manifestNamed(name: int, control: bool, notes: int): bool = name >= 1 a
 pure def lawOverlongNotesAreRefused(name: int, notes: int): bool = notes > maxNotes implies not(manifestNamed(name, false, notes))
 ```
 
-### The channel is healthy only while its manifest names a launcher of Alpha's one key, above the retired channel and the last recorded release, at an address it keeps, served with exactly its size and digest
+### The channel is healthy only while its manifest names a launcher of Alpha's one key, above the retired channel and at least the last recorded release, at an address it keeps, served with exactly its size and digest
 
-`pnpm release status` reads the channel anonymously, as a phone does.
+The manifest's version must be newer than the retired channel's version
+75, and no older than the last recorded release: a manifest that still
+names that release itself is healthy. `pnpm release status` reads the
+channel anonymously, as a phone does.
 
 ```quint
 type Served = { launcher: bool, signer: bool, version: int, recorded: int, kept: bool, exact: bool }
