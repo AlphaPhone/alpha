@@ -286,7 +286,7 @@ export effect function chooseCollectionApp(by: Sender<"Owner"> = From.owner): bo
   return try contained(machine.send({ type: "choose" }, by), "choosing collection app")
 }
 
-// spec/app/notices/collection.md, "Listener access is granted only in Android's Settings, which Alpha opens for the owner"
+// spec/app/notices/collection.md, "Alpha never grants listener access itself: Android grants it, by the image's default or in its Settings, which Alpha opens for the owner"
 /** Open Android NotificationListener Settings for the owner. */
 export effect function openListenerSettings(by: Sender<"Owner"> = From.owner): boolean!!Collection.Machine {
   const machine = try Collection.Machine

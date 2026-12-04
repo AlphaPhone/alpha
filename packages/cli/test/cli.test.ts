@@ -1440,7 +1440,8 @@ sys.exit(2)
       expect(steps.some((step) => step.includes("AlphaPhone.auth.bak"))).toBe(true);
       expect(steps.some((step) => step.includes("disable-verity"))).toBe(true);
       expect(steps.some((step) => step.includes("gemma-4-E2B-it-Q4_0.gguf"))).toBe(true);
-      expect(steps.some((step) => step.includes("android.app.role.HOME com.android.launcher3"))).toBe(true);
+      for (const role of ["HOME", "ASSISTANT", "DIALER", "SMS"]) expect(steps.some((step) => step.includes(`android.app.role.${role} ai.alphacompute.alphaphone`))).toBe(true);
+      expect(steps.some((step) => step.includes("com.android.launcher3"))).toBe(false);
       expect(steps.some((step) => step.includes("--es stage voice"))).toBe(true);
       expect(steps.some((step) => step.includes("--es stage llm"))).toBe(true);
       expect(steps.some((step) => step.includes("--es stage agent"))).toBe(true);

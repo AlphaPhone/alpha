@@ -166,8 +166,6 @@ export service SystemSettings {
   startupAccess(access: Access): Option.Option<StartupAccessReading>!!
   /** Ask Android for just this permission, then read its answer. */
   askStartupAccess(access: Access): Option.Option<StartupAccessReading>!!
-  /** Whether this verified Alpha image grants its startup permissions ahead. */
-  startupPermissionDefaults(): boolean!!
   /** The phone's locale and whether its clock is set to 24 hours, or none where it could not be read. */
   localeInfo(): Option.Option<{ readonly locale: string; readonly hour24: boolean }>!!
   /** Whether Android on this phone provides a system updater settings screen. */
@@ -262,7 +260,6 @@ function filesGrantOf(access: FilesAccess | undefined): Grant | undefined {
 
 const HostFacts = Schema.Struct({
   androidRelease: Schema.optionalKey(Schema.NonEmptyString),
-  startupPermissionDefaults: Schema.optionalKey(Schema.Boolean),
   systemUpdaterAvailable: Schema.optionalKey(Schema.Boolean),
   bootCount: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
   permissions: Schema.optionalKey(Schema.Struct({
@@ -531,7 +528,6 @@ export const phoneSystemSettings = Layer.succeed(SystemSettings, {
   access: phoneAccess,
   startupAccess: (access) => observedStartupAccess(access, false),
   askStartupAccess: askedStartupAccess,
-  startupPermissionDefaults: () => Effect.map(hostFacts(), (facts) => Option.getOrUndefined(facts)?.startupPermissionDefaults === true),
   localeInfo: () => settled(async () => (await systemOf()).getLocaleInfo()),
   systemUpdaterAvailable: () => Effect.map(hostFacts(), (facts) => Option.getOrUndefined(facts)?.systemUpdaterAvailable === true),
   requestHome: () => ignore(tryPromise(async () => (await systemOf()).requestRole({ role: "home" }))),
@@ -550,7 +546,6 @@ export const browserSystemSettings = Layer.succeed(SystemSettings, {
   access: browserAccess,
   startupAccess: (access) => Effect.map(browserAccess(access), Option.map((read) => ({ ...read, requestable: false }))),
   askStartupAccess: () => succeed(Option.none<StartupAccessReading>()),
-  startupPermissionDefaults: () => succeed(false),
   localeInfo: () => succeed(Option.none<{ readonly locale: string; readonly hour24: boolean }>()),
   systemUpdaterAvailable: () => succeed(false),
   requestHome: () => Effect.void,

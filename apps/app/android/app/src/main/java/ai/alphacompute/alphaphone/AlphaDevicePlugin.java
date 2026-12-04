@@ -127,7 +127,6 @@ public final class AlphaDevicePlugin extends Plugin {
  @PluginMethod public void settingsFacts(PluginCall call) {
   JSObject out=new JSObject();
   out.put("androidRelease",Build.VERSION.RELEASE);
-  out.put("startupPermissionDefaults", AlphaImageCapabilities.startupPermissionDefaults(getContext()));
   out.put("systemUpdaterAvailable", systemUpdaterAvailable(getContext()));
   try {
    int boot=Settings.Global.getInt(getContext().getContentResolver(),Settings.Global.BOOT_COUNT,-1);
