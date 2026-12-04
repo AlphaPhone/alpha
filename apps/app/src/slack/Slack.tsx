@@ -42,10 +42,10 @@ import {
   type SlackConversationView, type SlackDraftView, type SlackMessageView, type SlackScreen, type SlackScreenEvent, type SlackSection, type SlackUserView,
 } from "@elizaos/plugin-slack-client";
 import type { ManagedRuntime } from "effect";
-import { Bell, BellOff, ChevronDown, Ellipsis, Hash, Lock, LogOut, MessageSquare, Plus, SquarePen } from "lucide-react";
+import { Bell, BellOff, ChevronDown, Copy, Ellipsis, Hash, Info, Lock, LogOut, MessageSquare, Plus, SquarePen, Users } from "lucide-react";
 import { memo, useCallback, useMemo, useState } from "react";
 import { slackMentionOpensProfile, slackMentionReads } from "../../gen/app__slack.ts";
-import { backButton, messagingClockNow, openMessagingAlpha } from "../messaging/back.tsx";
+import { CopyToast, backButton, messagingClockNow, openMessagingAlpha, useCopyToast } from "../messaging/back.tsx";
 import { JumpToLatestButton, useChatScroll } from "../messaging/timeline.tsx";
 import { useStore } from "../runtime/ui.tsx";
 import { launcherTop } from "../shell/ui.tsx";
@@ -184,28 +184,166 @@ function directWith(open: SlackConversationView | undefined, user: string): stri
   return open !== undefined && "peer" in open && open.peer === user ? open.id : undefined;
 }
 
-function Profile({ runtime, desk, shown, person, onClose }: { runtime: SlackRuntime; desk: Desk; shown: SlackShown; person: SlackUserView | undefined; onClose: () => void }) {
+function slackFieldText(record: object, key: string): string | undefined {
+  const raw: unknown = Reflect.get(record, key);
+  if (typeof raw === "string") return raw.trim() || undefined;
+  if (typeof raw === "object" && raw !== null) {
+    const value: unknown = Reflect.get(raw, "value");
+    if (typeof value === "string") return value.trim() || undefined;
+  }
+  return undefined;
+}
+
+function slackMemberCount(record: object): number | undefined {
+  const raw: unknown = Reflect.get(record, "memberCount") ?? Reflect.get(record, "numMembers");
+  return typeof raw === "number" && Number.isFinite(raw) && raw > 0 ? raw : undefined;
+}
+
+function conversationKindLabel(kind: SlackConversationView["kind"]): string {
+  if (kind === "channel") return "Public channel";
+  if (kind === "private") return "Private channel";
+  if (kind === "group") return "Group message";
+  return "Direct message";
+}
+
+function Profile({
+  runtime,
+  desk,
+  shown,
+  person,
+  onCopyHandle,
+  onClose,
+}: {
+  runtime: SlackRuntime;
+  desk: Desk;
+  shown: SlackShown;
+  person: SlackUserView | undefined;
+  onCopyHandle: (handle: string) => void;
+  onClose: () => void;
+}) {
   const theirs = person === undefined ? undefined : directWith(shown.open, person.id);
   const channel = theirs === undefined ? undefined : desk.numberShown("channel", theirs);
   const messages = theirs === undefined || (channel !== undefined && desk.can({ type: "openConversation", channel }));
+  const handle = person === undefined || person.name === "" ? undefined : `@${person.name}`;
   return (
     <Sheet open={person !== undefined} onOpenChange={(next) => { if (!next) onClose(); }}>
       <SheetContent title={person === undefined ? "Profile" : personName(person)} closeLabel="Close profile" className="bottom-0">
         {person === undefined ? null : (
-          <div className="flex flex-col items-center gap-3 pb-2">
+          <div className="flex flex-col items-center gap-3 pb-2 text-center">
             <Avatar size="lg" shape="rounded" name={personName(person)} src={pictureOf(person)} />
-            {person.realName !== "" && person.name !== person.realName ? <p className="text-sm text-muted-foreground">@{person.name}</p> : null}
-            {messages ? (
-              <Button
-                onClick={() => {
-                  onClose();
-                  run(runtime, (d) => d.openDirect(person.id));
-                }}
-              >
-                <MessageSquare aria-hidden />
-                Message
-              </Button>
+            <div className="flex flex-col items-center gap-0.5">
+              {handle ? <p className="text-sm font-medium text-primary">{handle}</p> : null}
+              {person.deactivated ? <p className="text-xs text-muted-foreground">Deactivated account</p> : null}
+            </div>
+            <div className="flex w-full flex-wrap justify-center gap-2 pt-1">
+              {messages ? (
+                <Button
+                  onClick={() => {
+                    onClose();
+                    run(runtime, (d) => d.openDirect(person.id));
+                  }}
+                >
+                  <MessageSquare aria-hidden />
+                  Message
+                </Button>
+              ) : null}
+              {handle ? (
+                <Button variant="secondary" onClick={() => onCopyHandle(handle)}>
+                  <Copy aria-hidden />
+                  Copy {handle}
+                </Button>
+              ) : null}
+            </div>
+          </div>
+        )}
+      </SheetContent>
+    </Sheet>
+  );
+}
+
+function ChannelInfoSheet({
+  runtime,
+  conversation,
+  workspaceName,
+  peer,
+  open,
+  onOpenPeer,
+  onClose,
+}: {
+  runtime: SlackRuntime;
+  conversation: SlackConversationView | undefined;
+  workspaceName: string | undefined;
+  peer: SlackUserView | undefined;
+  open: boolean;
+  onOpenPeer: (user: SlackUserView) => void;
+  onClose: () => void;
+}) {
+  const title = formatSlackTitle(conversation);
+  const isChannel = conversation?.kind === "channel" || conversation?.kind === "private";
+  const displayTitle = isChannel && title.startsWith("#") ? title.slice(1) : title;
+  const topic = conversation === undefined ? undefined : slackFieldText(conversation, "topic");
+  const purpose = conversation === undefined ? undefined : slackFieldText(conversation, "purpose");
+  const members = conversation === undefined ? undefined : slackMemberCount(conversation);
+  const subtitleParts = conversation === undefined ? [] : [
+    conversationKindLabel(conversation.kind),
+    workspaceName,
+    conversation.muted ? "Muted" : undefined,
+  ].filter(Boolean);
+  return (
+    <Sheet open={open && conversation !== undefined} onOpenChange={(next) => { if (!next) onClose(); }}>
+      <SheetContent title={displayTitle || "Channel info"} closeLabel="Close channel info" className="bottom-0">
+        {conversation === undefined ? null : (
+          <div className="flex flex-col gap-4 pb-2">
+            <div className="flex flex-col items-center gap-2 text-center">
+              {isChannel ? (
+                <span aria-hidden className="flex size-14 items-center justify-center rounded-xl bg-secondary text-muted-foreground">
+                  {conversation.kind === "private" ? <Lock className="size-6" /> : <Hash className="size-6" />}
+                </span>
+              ) : (
+                <Avatar size="lg" shape="rounded" name={displayTitle} src={peer === undefined ? undefined : pictureOf(peer)} />
+              )}
+              <div className="flex flex-col items-center gap-0.5">
+                {subtitleParts.length > 0 ? <p className="text-xs text-muted-foreground">{subtitleParts.join(" · ")}</p> : null}
+                {members !== undefined ? (
+                  <p className="inline-flex items-center gap-1 text-xs font-medium text-muted-foreground">
+                    <Users aria-hidden className="size-3.5" />
+                    <span>{members === 1 ? "1 member" : `${members} members`}</span>
+                  </p>
+                ) : null}
+              </div>
+            </div>
+            {topic ? (
+              <div className="rounded-xl bg-secondary/70 px-3.5 py-2.5">
+                <p className="text-xs font-semibold tracking-caps text-muted-foreground uppercase">Topic</p>
+                <p className="mt-0.5 text-sm text-foreground">{topic}</p>
+              </div>
             ) : null}
+            {purpose ? (
+              <div className="rounded-xl bg-secondary/70 px-3.5 py-2.5">
+                <p className="text-xs font-semibold tracking-caps text-muted-foreground uppercase">Description</p>
+                <p className="mt-0.5 text-sm text-foreground">{purpose}</p>
+              </div>
+            ) : null}
+            <div className="flex w-full flex-wrap justify-center gap-2">
+              <Button
+                variant="secondary"
+                onClick={() => run(runtime, (d) => d.mute(conversation.id, !conversation.muted))}
+              >
+                {conversation.muted ? <Bell aria-hidden /> : <BellOff aria-hidden />}
+                {conversation.muted ? "Unmute conversation" : "Mute conversation"}
+              </Button>
+              {peer !== undefined ? (
+                <Button
+                  onClick={() => {
+                    onClose();
+                    onOpenPeer(peer);
+                  }}
+                >
+                  <Info aria-hidden />
+                  View profile
+                </Button>
+              ) : null}
+            </div>
           </div>
         )}
       </SheetContent>
@@ -329,7 +467,7 @@ function NewMessage({ runtime, shown, open, onClose }: { runtime: SlackRuntime; 
   };
   return (
     <Sheet open={open} onOpenChange={(next) => { if (!next) close(); }}>
-      <SheetContent title="New message" closeLabel="Close new message">
+      <SheetContent title="New message" closeLabel="Close new message" className="bottom-0">
         <SearchField
           aria-label="Find a person"
           placeholder="Name"
@@ -347,7 +485,8 @@ function NewMessage({ runtime, shown, open, onClose }: { runtime: SlackRuntime; 
             {shown.people.map((person) => (
               <ListRow
                 key={person.id}
-                title={person.realName || person.name}
+                leading={<Avatar size="sm" shape="rounded" name={personName(person)} src={pictureOf(person)} aria-hidden />}
+                title={personName(person)}
                 detail={person.realName ? `@${person.name}` : undefined}
                 onClick={() => {
                   setQuery("");
@@ -370,14 +509,15 @@ function canGroupSlack(a: SlackMessageView | undefined, b: SlackMessageView | un
 }
 
 /** A conversation's or thread's messages, as the screen machine's `screen` allows acting on them; typing in the composer draws none of it again. */
-const Timeline = memo(function Timeline({ runtime, desk, screen, messages, directory, isThread, onEdit, onProfile }: {
+const Timeline = memo(function Timeline({ runtime, desk, screen, messages, directory, isThread, onCopy, onEdit, onProfile }: {
   runtime: SlackRuntime; desk: Desk; screen: SlackScreen; messages: readonly SlackMessageView[]; directory: Directory; isThread: boolean;
-  onEdit: (message: SlackMessageView) => void; onProfile: (user: SlackUserView) => void;
+  onCopy: (message: SlackMessageView) => void; onEdit: (message: SlackMessageView) => void; onProfile: (user: SlackUserView) => void;
 }) {
   const [removing, setRemoving] = useState<string | undefined>(undefined);
   const ordered = oldestFirst(messages);
   const nowMs = messagingClockNow(runtime, ordered.reduce((max, one) => Math.max(max, tsToMs(one.ts)), 0));
   const dateLabels = ordered.map((one) => formatDateDivider(tsToMs(one.ts), nowMs));
+  const named = mentionText(directory);
   const rows = ordered.flatMap((message, index): ChatTimelineMessage[] => {
     const thread = desk.numberShown("thread", message.ts);
     if (thread === undefined) return [];
@@ -398,6 +538,7 @@ const Timeline = memo(function Timeline({ runtime, desk, screen, messages, direc
       own: message.own,
       time: timeOf(message.ts),
       body: bodyOf(message.text, directory, onProfile),
+      excerpt: formatSlackText(message.text, named),
       edited: message.edited,
       reactions: message.reactions.map((reaction) => ({
         value: reaction.name,
@@ -410,6 +551,7 @@ const Timeline = memo(function Timeline({ runtime, desk, screen, messages, direc
       lastReplyTime: message.latestReply ? timeOf(message.latestReply) : undefined,
       canOpenSender: author !== undefined,
       canReply: opens,
+      canCopy: message.text !== "",
       canReact: true,
       canEdit: message.own,
       canRemove: message.own,
@@ -421,6 +563,10 @@ const Timeline = memo(function Timeline({ runtime, desk, screen, messages, direc
     const { messages: history, replies } = desk.shown.get();
     return [...history, ...replies].find((one) => one.ts === ts);
   }, [desk]);
+  const copy = useCallback((thread: number) => {
+    const message = messageOf(thread);
+    if (message !== undefined && message.text !== "") onCopy(message);
+  }, [messageOf, onCopy]);
   const react = useCallback((thread: number, picked: string) => {
     const message = messageOf(thread);
     if (message === undefined) return;
@@ -447,8 +593,11 @@ const Timeline = memo(function Timeline({ runtime, desk, screen, messages, direc
         role="log"
         aria-label={isThread ? "Thread replies" : "Slack messages"}
         layout="compact"
+        actionPresentation="sheet"
+        replyLabel="Reply in thread"
         messages={rows}
         onReply={openThread}
+        onCopy={copy}
         onReact={react}
         onEdit={edit}
         onDelete={remove}
@@ -483,7 +632,10 @@ function Conversation({ runtime, desk, shown, dismissed, onDismiss }: {
   const [draft, setDraft] = useState("");
   const [broadcast, setBroadcast] = useState(false);
   const [editing, setEditing] = useState<Editing | undefined>(undefined);
+  const [infoOpen, setInfoOpen] = useState(false);
+  const { toast, copy } = useCopyToast(runtime);
   const { screen, open } = shown;
+  const account = desk.accountShown();
   const isThread = screen.thread > 0;
   const title = formatSlackTitle(open);
   const isChannel = open?.kind === "channel" || open?.kind === "private";
@@ -494,15 +646,41 @@ function Conversation({ runtime, desk, shown, dismissed, onDismiss }: {
   const sendable = draft.trim() !== "" && (editing !== undefined || desk.can({ type: "send" }));
   const [profile, setProfile] = useState<SlackUserView | undefined>(undefined);
   const directory = directoryOf(shown, desk);
+  const dmPeer = open !== undefined && "peer" in open && typeof open.peer === "string" ? directoryUserOf(directory, open.peer) : undefined;
   const conversationKey = `${open?.id ?? ""}:${screen.thread}`;
   const { awayFromBottom, bindScroll, jumpToBottom, handleJumpBlur } = useChatScroll(runtime, conversationKey);
   const startEdit = useCallback((message: SlackMessageView) => {
-    const started = editingOf(message, directory);
+    const started = editingOf(message, directoryOf(desk.shown.get(), desk));
     setEditing(started);
     setDraft(started.draft);
-  }, [directory]);
+  }, [desk]);
+  const copyMessage = useCallback((message: SlackMessageView) => {
+    copy(formatSlackText(message.text, mentionText(directoryOf(desk.shown.get(), desk))), "Copied message");
+  }, [copy, desk]);
+  const copyHandle = useCallback((handle: string) => { copy(handle, `Copied ${handle}`); }, [copy]);
   const openAlpha = useCallback(() => { openMessagingAlpha(runtime); }, [runtime]);
   const headerSubtitle = isThread ? `in ${title}` : open?.muted ? "Muted" : undefined;
+  const headerVisual = isThread ? (
+    <span aria-hidden className="flex size-8 shrink-0 items-center justify-center rounded-md bg-secondary text-muted-foreground">
+      <MessageSquare className="size-4" />
+    </span>
+  ) : isChannel ? (
+    <span aria-hidden className="flex size-8 shrink-0 items-center justify-center rounded-md bg-secondary text-muted-foreground">
+      {open?.kind === "private" ? <Lock className="size-4" /> : <Hash className="size-4" />}
+    </span>
+  ) : (
+    <Avatar size="sm" shape="rounded" name={title} src={dmPeer === undefined ? undefined : pictureOf(dmPeer)} aria-hidden />
+  );
+  const headerText = (
+    <span className="flex min-w-0 flex-1 flex-col">
+      <span className="truncate text-base leading-snug font-semibold text-foreground">
+        {isThread ? "Thread" : displayTitle}
+      </span>
+      {headerSubtitle ? (
+        <span className="truncate text-xs leading-tight text-muted-foreground">{headerSubtitle}</span>
+      ) : null}
+    </span>
+  );
   return (
     <div
       data-alpha-slack-conversation
@@ -512,27 +690,23 @@ function Conversation({ runtime, desk, shown, dismissed, onDismiss }: {
         title={isThread ? `Thread · ${title}` : title}
         detail
         leading={desk.can(closing) ? backButton(() => { setEditing(undefined); run(runtime, (d) => d.act(closing)); }, isThread ? "Back to channel" : "Back to conversations") : undefined}
-        titleControl={(
-          <div className="flex min-w-0 flex-1 items-center gap-2.5 px-1">
-            {isThread ? (
-              <span aria-hidden className="flex size-8 shrink-0 items-center justify-center rounded-md bg-secondary text-muted-foreground">
-                <MessageSquare className="size-4" />
-              </span>
-            ) : isChannel ? (
-              <span aria-hidden className="flex size-8 shrink-0 items-center justify-center rounded-md bg-secondary text-muted-foreground">
-                {open?.kind === "private" ? <Lock className="size-4" /> : <Hash className="size-4" />}
-              </span>
-            ) : (
-              <Avatar size="sm" shape="rounded" name={title} aria-hidden />
+        titleControl={!isThread && open !== undefined ? (
+          <button
+            type="button"
+            aria-label={`Open ${title} info`}
+            onClick={() => setInfoOpen(true)}
+            className={cn(
+              focusRing,
+              "inline-flex min-h-11 min-w-0 flex-1 items-center gap-2.5 rounded-xl px-1.5 py-1 text-left transition-colors duration-fast ease-standard hover:bg-accent/60 active:bg-accent",
             )}
-            <div className="flex min-w-0 flex-1 flex-col">
-              <span className="truncate text-base leading-snug font-semibold text-foreground">
-                {isThread ? "Thread" : displayTitle}
-              </span>
-              {headerSubtitle ? (
-                <span className="truncate text-xs leading-tight text-muted-foreground">{headerSubtitle}</span>
-              ) : null}
-            </div>
+          >
+            {headerVisual}
+            {headerText}
+          </button>
+        ) : (
+          <div className="flex min-w-0 flex-1 items-center gap-2.5 px-1">
+            {headerVisual}
+            {headerText}
           </div>
         )}
         className="mx-auto w-full max-w-(--breakpoint-md) shrink-0 border-b border-border/50"
@@ -543,6 +717,10 @@ function Conversation({ runtime, desk, shown, dismissed, onDismiss }: {
               <Button variant="ghost" size="icon" aria-label="Conversation options"><Ellipsis aria-hidden /></Button>
             </MenuTrigger>
             <MenuContent sideOffset={8}>
+              <MenuItem onSelect={() => setInfoOpen(true)}>
+                <Info aria-hidden />
+                <span>{isChannel ? "Channel info" : "Conversation info"}</span>
+              </MenuItem>
               <MenuItem onSelect={() => run(runtime, (d) => d.mute(open.id, !open.muted))}>
                 {open.muted ? <Bell aria-hidden /> : <BellOff aria-hidden />}
                 <span>{open.muted ? "Unmute conversation" : "Mute conversation"}</span>
@@ -584,13 +762,23 @@ function Conversation({ runtime, desk, shown, dismissed, onDismiss }: {
           ) : messages.length === 0 ? (
             <EmptyState title={isThread ? "No replies yet" : "No messages yet"} icon={<MessageSquare />} />
           ) : (
-            <Timeline runtime={runtime} desk={desk} screen={screen} messages={messages} directory={directory} isThread={isThread} onEdit={startEdit} onProfile={setProfile} />
+            <Timeline runtime={runtime} desk={desk} screen={screen} messages={messages} directory={directory} isThread={isThread} onCopy={copyMessage} onEdit={startEdit} onProfile={setProfile} />
           )}
           <div data-alpha-scroll-sentinel="" aria-hidden className="h-0 w-0 shrink-0" />
         </div>
         {messages.length > 0 ? <JumpToLatestButton onClick={jumpToBottom} onBlur={handleJumpBlur} /> : null}
       </div>
-      <Profile runtime={runtime} desk={desk} shown={shown} person={profile} onClose={() => setProfile(undefined)} />
+      <ChannelInfoSheet
+        runtime={runtime}
+        conversation={open}
+        workspaceName={account?.teamName}
+        peer={dmPeer}
+        open={infoOpen}
+        onOpenPeer={setProfile}
+        onClose={() => setInfoOpen(false)}
+      />
+      <Profile runtime={runtime} desk={desk} shown={shown} person={profile} onCopyHandle={copyHandle} onClose={() => setProfile(undefined)} />
+      <CopyToast message={toast} />
       <ChatComposer
         unified
         onSwapTarget={openAlpha}
@@ -602,6 +790,7 @@ function Conversation({ runtime, desk, shown, dismissed, onDismiss }: {
         onCancelContext={editing ? () => { setEditing(undefined); setDraft(""); } : undefined}
         broadcast={isThread ? broadcast : undefined}
         onBroadcastChange={isThread ? setBroadcast : undefined}
+        broadcastLabel={isThread ? `Also send to ${title}` : undefined}
         sending={screen.sending > 0}
         sendLabel={editing ? "Save edit" : "Send"}
         onValueChange={setDraft}

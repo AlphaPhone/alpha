@@ -1,9 +1,10 @@
-import { type ComponentProps, Fragment, type MouseEvent, type ReactNode, useState } from "react";
-import { AlertCircle, Check, CheckCheck, CornerUpLeft, Ellipsis, MessageSquare, Pencil, Trash2 } from "lucide-react";
+import { type ComponentProps, Fragment, type KeyboardEvent, type MouseEvent, type ReactNode, useState } from "react";
+import { AlertCircle, Check, CheckCheck, Copy, CornerUpLeft, Ellipsis, MessageSquare, Pencil, Trash2 } from "lucide-react";
 import { cn, focusRing } from "../../lib/cn.ts";
 import { Avatar } from "../Avatar.tsx";
 import { Button } from "../Button.tsx";
 import { Menu, MenuContent, MenuItem, MenuTrigger } from "../Menu.tsx";
+import { Sheet, SheetContent } from "../Sheet.tsx";
 import { Spinner } from "../Spinner.tsx";
 
 /** Delivery state of an outgoing message. */
@@ -52,7 +53,7 @@ export type MessageThreadSummary = {
   onOpen: () => void;
 };
 
-export type MessageItemProps = Omit<ComponentProps<"article">, "children"> & {
+export type MessageItemProps = Omit<ComponentProps<"article">, "children" | "onCopy"> & {
   /** Visual layout: Telegram-style chat bubble or Slack-style author-grouped row. */
   layout: "bubble" | "compact";
   /** Display name of the author. */
@@ -93,12 +94,20 @@ export type MessageItemProps = Omit<ComponentProps<"article">, "children"> & {
   thread?: MessageThreadSummary;
   /** Starts an inline reply or thread reply to this message. */
   onReply?: () => void;
+  /** Label for the reply action (`Reply` by default; e.g. `Reply in thread` in Slack channels). */
+  replyLabel?: string;
+  /** Copies this message's text to the clipboard. */
+  onCopy?: () => void;
   /** Opens edit mode for this message. */
   onEdit?: () => void;
   /** Requests deletion of this message. */
   onDelete?: () => void;
   /** Applies the chosen quick reaction emoji to this message. */
   onReact?: (emoji: string) => void;
+  /** Whether message actions open as a dropdown menu (default) or a mobile bottom sheet. */
+  actionPresentation?: "menu" | "sheet";
+  /** Optional short preview excerpt shown at the top of the message action sheet. */
+  actionExcerpt?: string;
   /** Controlled open state of the message actions menu. */
   actionsOpen?: boolean;
   /** Controlled open change handler for the message actions menu. */
@@ -329,24 +338,178 @@ const QUICK_REACTIONS = [
   { emoji: "😂", label: "Laugh" },
   { emoji: "🔥", label: "Fire" },
   { emoji: "👀", label: "Eyes" },
+  { emoji: "🎉", label: "Party" },
 ] as const;
 
+function plainBodyText(body: string | readonly MessageBodyPart[]): string {
+  if (typeof body === "string") return body;
+  return body.map((part) => {
+    if (typeof part === "string") return part;
+    if (part.kind === "mention") return `@${part.name}`;
+    if (part.kind === "code" || part.kind === "codeblock") return part.text;
+    return plainBodyText(part.children);
+  }).join("").trim();
+}
+
+const actionSheetRowClass = cn(
+  focusRing,
+  "flex min-h-12 w-full items-center gap-3 rounded-xl px-3.5 text-left text-base font-medium text-foreground transition-colors duration-fast ease-standard motion-reduce:transition-none hover:bg-accent active:bg-accent",
+);
+
+function MessageActionSheet({
+  sender,
+  excerpt,
+  open,
+  onOpenChange,
+  triggerClassName,
+  replyLabel,
+  onReply,
+  onCopy,
+  onReact,
+  onEdit,
+  onDelete,
+}: Pick<MessageItemProps, "onReply" | "onCopy" | "onReact" | "onEdit" | "onDelete"> & {
+  sender: string;
+  excerpt: string | undefined;
+  open: boolean;
+  onOpenChange: (next: boolean) => void;
+  triggerClassName: string;
+  replyLabel: string;
+}) {
+  const handleTriggerKey = (event: KeyboardEvent<HTMLButtonElement>) => {
+    if (event.key !== "Enter" && event.key !== " ") return;
+    event.preventDefault();
+    onOpenChange(true);
+  };
+  const chooseAction = (action: () => void) => () => {
+    onOpenChange(false);
+    action();
+  };
+  return (
+    <>
+      <button
+        type="button"
+        aria-label="Message actions"
+        aria-haspopup="dialog"
+        aria-expanded={open}
+        data-state={open ? "open" : "closed"}
+        onClick={() => onOpenChange(true)}
+        onKeyDown={handleTriggerKey}
+        className={cn(
+          focusRing,
+          "inline-flex size-7 items-center justify-center rounded-full border border-border/70 bg-popover/95 text-muted-foreground shadow-sm transition-opacity duration-fast ease-standard motion-reduce:transition-none hover:bg-accent hover:text-foreground focus-visible:opacity-100 data-[state=open]:opacity-100",
+          triggerClassName,
+        )}
+      >
+        <Ellipsis aria-hidden className="size-4" />
+      </button>
+      <Sheet open={open} onOpenChange={onOpenChange}>
+        <SheetContent
+          title={sender}
+          description={excerpt ? <span className="line-clamp-2">{excerpt}</span> : undefined}
+          closeLabel="Close message actions"
+          className="bottom-0"
+        >
+          <div role="menu" aria-label="Message actions" className="flex flex-col gap-3 pb-1">
+            {onReact ? (
+              <div role="group" aria-label="Quick reactions" className="flex items-center justify-between gap-1 rounded-full bg-secondary/80 p-1.5">
+                {QUICK_REACTIONS.map((reaction) => (
+                  <button
+                    key={reaction.emoji}
+                    type="button"
+                    role="menuitem"
+                    aria-label={`React with ${reaction.label}`}
+                    onClick={chooseAction(() => onReact(reaction.emoji))}
+                    className={cn(
+                      focusRing,
+                      "inline-flex size-11 flex-1 items-center justify-center rounded-full text-xl transition-colors duration-fast ease-standard motion-reduce:transition-none hover:bg-accent active:scale-95",
+                    )}
+                  >
+                    <span aria-hidden>{reaction.emoji}</span>
+                  </button>
+                ))}
+              </div>
+            ) : null}
+            <div className="flex flex-col gap-1">
+              {onReply ? (
+                <button type="button" role="menuitem" onClick={chooseAction(onReply)} className={actionSheetRowClass}>
+                  <CornerUpLeft aria-hidden className="size-4.5 shrink-0 text-muted-foreground" />
+                  <span>{replyLabel}</span>
+                </button>
+              ) : null}
+              {onCopy ? (
+                <button type="button" role="menuitem" onClick={chooseAction(onCopy)} className={actionSheetRowClass}>
+                  <Copy aria-hidden className="size-4.5 shrink-0 text-muted-foreground" />
+                  <span>Copy</span>
+                </button>
+              ) : null}
+              {onEdit ? (
+                <button type="button" role="menuitem" onClick={chooseAction(onEdit)} className={actionSheetRowClass}>
+                  <Pencil aria-hidden className="size-4.5 shrink-0 text-muted-foreground" />
+                  <span>Edit</span>
+                </button>
+              ) : null}
+              {onDelete ? (
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={chooseAction(onDelete)}
+                  className={cn(actionSheetRowClass, "text-destructive hover:bg-destructive/10 active:bg-destructive/15")}
+                >
+                  <Trash2 aria-hidden className="size-4.5 shrink-0" />
+                  <span>Delete</span>
+                </button>
+              ) : null}
+            </div>
+          </div>
+        </SheetContent>
+      </Sheet>
+    </>
+  );
+}
+
 function MessageActions({
+  presentation,
+  sender,
+  excerpt,
   align,
   open,
   onOpenChange,
   triggerClassName,
+  replyLabel,
   onReply,
+  onCopy,
   onReact,
   onEdit,
   onDelete,
-}: Pick<MessageItemProps, "onReply" | "onReact" | "onEdit" | "onDelete"> & {
+}: Pick<MessageItemProps, "onReply" | "onCopy" | "onReact" | "onEdit" | "onDelete"> & {
+  presentation: "menu" | "sheet";
+  sender: string;
+  excerpt: string | undefined;
   align: "start" | "end";
   open: boolean;
   onOpenChange: (next: boolean) => void;
   triggerClassName: string;
+  replyLabel: string;
 }) {
-  if (!onReact && !onReply && !onEdit && !onDelete) return null;
+  if (!onReact && !onReply && !onCopy && !onEdit && !onDelete) return null;
+  if (presentation === "sheet") {
+    return (
+      <MessageActionSheet
+        sender={sender}
+        excerpt={excerpt}
+        open={open}
+        onOpenChange={onOpenChange}
+        triggerClassName={triggerClassName}
+        replyLabel={replyLabel}
+        onReply={onReply}
+        onCopy={onCopy}
+        onReact={onReact}
+        onEdit={onEdit}
+        onDelete={onDelete}
+      />
+    );
+  }
   return (
     <Menu open={open} onOpenChange={onOpenChange}>
       <MenuTrigger asChild>
@@ -380,7 +543,13 @@ function MessageActions({
         {onReply ? (
           <MenuItem onSelect={onReply}>
             <CornerUpLeft aria-hidden />
-            <span>Reply</span>
+            <span>{replyLabel}</span>
+          </MenuItem>
+        ) : null}
+        {onCopy ? (
+          <MenuItem onSelect={onCopy}>
+            <Copy aria-hidden />
+            <span>Copy</span>
           </MenuItem>
         ) : null}
         {onEdit ? (
@@ -449,6 +618,20 @@ function hasTextSelection(node: Element): boolean {
   return node.ownerDocument.getSelection()?.isCollapsed === false;
 }
 
+function messageActionGestures(hasActions: boolean, openMenu: () => void) {
+  return {
+    onClick: (event: MouseEvent<HTMLElement>) => {
+      if (!hasActions || isInteractiveTarget(event.target) || hasTextSelection(event.currentTarget)) return;
+      openMenu();
+    },
+    onContextMenu: (event: MouseEvent<HTMLElement>) => {
+      if (!hasActions || isInteractiveTarget(event.target) || hasTextSelection(event.currentTarget)) return;
+      event.preventDefault();
+      openMenu();
+    },
+  };
+}
+
 /**
  * One timeline message supporting Telegram-style bubbles and Slack-style author-grouped compact rows, with inline
  * reply quotes, edited and delivery markers, failed retry/discard actions, thread summaries, tap-to-act quick
@@ -475,9 +658,13 @@ export function MessageItem({
   onDiscard,
   thread,
   onReply,
+  replyLabel = "Reply",
+  onCopy,
   onEdit,
   onDelete,
   onReact,
+  actionPresentation = "menu",
+  actionExcerpt,
   actionsOpen,
   onActionsOpenChange,
   reactions,
@@ -493,20 +680,13 @@ export function MessageItem({
     if (!controlled) setUncontrolledOpen(next);
     onActionsOpenChange?.(next);
   };
-  const hasActions = Boolean(onReact || onReply || onEdit || onDelete);
+  const hasActions = Boolean(onReact || onReply || onCopy || onEdit || onDelete);
   const failed = status === "failed";
   const hasBody = typeof body === "string" ? body !== "" : body.length > 0;
   const inverted = layout === "bubble" && own;
-
-  const openMenuFromSurface = (event: MouseEvent<HTMLElement>) => {
-    if (!hasActions || isInteractiveTarget(event.target) || hasTextSelection(event.currentTarget)) return;
-    setMenuOpen(true);
-  };
-  const openMenuFromContext = (event: MouseEvent<HTMLElement>) => {
-    if (!hasActions || isInteractiveTarget(event.target) || hasTextSelection(event.currentTarget)) return;
-    event.preventDefault();
-    setMenuOpen(true);
-  };
+  const sheetTitle = own ? "Your message" : sender;
+  const sheetExcerpt = actionExcerpt ?? plainBodyText(body);
+  const gestures = messageActionGestures(hasActions, () => { setMenuOpen(true); });
 
   const meta = (
     <span className={cn("inline-flex items-center gap-1 whitespace-nowrap tabular-nums select-none", inverted ? "text-2xs text-primary-foreground/80" : "text-2xs text-muted-foreground")}>
@@ -535,8 +715,7 @@ export function MessageItem({
       <article
         aria-label={`${sender} at ${time}`}
         data-highlighted={highlighted ? "true" : undefined}
-        onClick={openMenuFromSurface}
-        onContextMenu={openMenuFromContext}
+        {...gestures}
         className={cn(
           "group/msg relative flex scroll-mt-4 items-start gap-2.5 px-3 text-foreground transition-colors duration-slow ease-standard motion-reduce:transition-none",
           grouped ? "py-0.5" : "pt-2.5 pb-0.5",
@@ -577,11 +756,16 @@ export function MessageItem({
           {thread ? <ThreadFooter thread={thread} /> : null}
         </div>
         <MessageActions
+          presentation={actionPresentation}
+          sender={sheetTitle}
+          excerpt={sheetExcerpt}
           align="end"
           open={menuOpen}
           onOpenChange={setMenuOpen}
           triggerClassName="absolute top-1 right-2 opacity-0 group-hover/msg:opacity-100"
+          replyLabel={replyLabel}
           onReply={onReply}
+          onCopy={onCopy}
           onReact={onReact}
           onEdit={onEdit}
           onDelete={onDelete}
@@ -627,8 +811,7 @@ export function MessageItem({
         ) : null}
         <div
           data-alpha-bubble={own ? "own" : "incoming"}
-          onClick={openMenuFromSurface}
-          onContextMenu={openMenuFromContext}
+          {...gestures}
           className={cn(
             "relative flex min-w-0 flex-col gap-1 px-3 py-1.5 transition-colors duration-slow ease-standard motion-reduce:transition-none",
             bubbleRadius(own, grouped, groupedAfter),
@@ -663,6 +846,9 @@ export function MessageItem({
             <div className="flex items-center justify-end">{meta}</div>
           )}
           <MessageActions
+            presentation={actionPresentation}
+            sender={sheetTitle}
+            excerpt={sheetExcerpt}
             align={own ? "end" : "start"}
             open={menuOpen}
             onOpenChange={setMenuOpen}
@@ -670,7 +856,9 @@ export function MessageItem({
               "absolute -top-2 opacity-0 group-hover/msg:opacity-100",
               own ? "-left-2" : "-right-2",
             )}
+            replyLabel={replyLabel}
             onReply={onReply}
+            onCopy={onCopy}
             onReact={onReact}
             onEdit={onEdit}
             onDelete={onDelete}

@@ -450,9 +450,24 @@ describe('Telegram (spec/app/telegram/index.md, "Story: Use my Telegram account 
     expect(shownText()).toContain("Group");
     await pressOnTop("Close profile");
 
+    await drawn(() => document.querySelector<HTMLElement>('[data-message-id="10"] [data-alpha-bubble="incoming"]')?.click());
+    await vi.waitFor(() => expect([...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].some((one) => one.textContent === "Copy")).toBe(true));
+    await drawn(() => [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((one) => one.textContent === "Reply")?.click());
+    await vi.waitFor(() => expect(shownText()).toContain("Replying to Alex"));
+    await press("Cancel reply");
+
+    await choose("Chat options", "Search in chat");
+    await vi.waitFor(() => expect(document.querySelector<HTMLInputElement>('input[aria-label="Search in chat"]')).not.toBeNull());
+    await fill("Search in chat", "Ready");
+    await later(alpha, 350);
+    await vi.waitFor(() => expect(world.telegram.searched).toContain("ready"));
+    await vi.waitFor(() => expect(document.querySelector('[aria-label="Chat search results"]')?.textContent).toContain("Ready!"));
+    await press("Close chat search");
+
     await press("Open Alex profile");
     await vi.waitFor(() => expect(document.querySelector('[role="dialog"]')).not.toBeNull());
     expect(shownText()).toContain("@alex_dev");
+    expect(button("Copy @alex_dev")).toBeDefined();
     await pressOnTop("Message");
     await vi.waitFor(() => expect(shownText()).toContain("Ping"));
     expect(document.querySelector("h1")?.textContent).toBe("Alex");

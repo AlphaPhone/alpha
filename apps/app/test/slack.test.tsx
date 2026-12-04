@@ -599,5 +599,18 @@ describe('Slack (spec/app/slack/index.md, "Story: Connect a Slack workspace from
     expect(composerField?.placeholder).toBe("Message");
     expect(document.documentElement.hasAttribute("data-alpha-covers-dock")).toBe(true);
     expect(document.querySelector('button[aria-label="Add reaction"]')).not.toBeNull();
+
+    await press("Open #design info");
+    await vi.waitFor(() => expect(shownText()).toContain("Public channel"));
+    expect(button("Mute conversation")).toBeDefined();
+    await pressOnTop("Close channel info");
+
+    await drawn(() => document.querySelector<HTMLElement>('article[aria-label^="Ana Lima at "]')?.click());
+    await vi.waitFor(() => expect([...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].some((one) => one.textContent === "Reply in thread")).toBe(true));
+    expect([...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].some((one) => one.textContent === "Copy")).toBe(true);
+    await drawn(() => [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((one) => one.textContent === "Reply in thread")?.click());
+    await vi.waitFor(() => expect(button("Back to channel")).toBeDefined());
+    expect(shownText()).toContain("Also send to #design");
+    expect(document.querySelector('[data-alpha-unified-composer]')).not.toBeNull();
   });
 });

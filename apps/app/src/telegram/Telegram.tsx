@@ -19,6 +19,8 @@ import {
   EmptyState,
   Input,
   Label,
+  ListGroup,
+  ListRow,
   Mark,
   Menu,
   MenuContent,
@@ -47,11 +49,11 @@ import {
 import { blobOf, decodeBase64 } from "@elizaos/plugin-files-client";
 import { ConversationMachine, telegramMediaMaxBytes, type ChatKind, type Person, type Status, type TelegramChat, type TelegramMessage, type TelegramMessageMedia } from "@elizaos/plugin-telegram-client";
 import { Effect, type ManagedRuntime } from "effect";
-import { Bell, BellOff, Bookmark, Ellipsis, FileText, Image, LogOut, MessageSquare, SquarePen } from "lucide-react";
+import { Bell, BellOff, Bookmark, Copy, Ellipsis, FileText, Image, LogOut, MessageSquare, Search, SquarePen, X } from "lucide-react";
 import { type ReactNode, memo, useCallback, useMemo, useState } from "react";
 import { telegramShowsChats } from "../../gen/app__telegram.ts";
 import { sized } from "../files/entries.vibe";
-import { backButton, messagingClockNow, openMessagingAlpha } from "../messaging/back.tsx";
+import { CopyToast, backButton, messagingClockNow, openMessagingAlpha, useCopyToast } from "../messaging/back.tsx";
 import { JumpToLatestButton, useChatScroll, useReplyJump } from "../messaging/timeline.tsx";
 import { saveBrowserCopy } from "../platform/index.vibe";
 import { useStore } from "../runtime/ui.tsx";
@@ -757,6 +759,7 @@ function ProfileSheet({
   canToggleMute,
   muted,
   onMessage,
+  onCopyHandle,
   onToggleMute,
   onClose,
 }: {
@@ -765,6 +768,7 @@ function ProfileSheet({
   canToggleMute: boolean;
   muted: boolean;
   onMessage: (target: TelegramProfileTarget) => void;
+  onCopyHandle: (handle: string) => void;
   onToggleMute: () => void;
   onClose: () => void;
 }) {
@@ -794,6 +798,12 @@ function ProfileSheet({
                   Message
                 </Button>
               ) : null}
+              {profile.handle ? (
+                <Button variant="secondary" onClick={() => onCopyHandle(profile.handle!)}>
+                  <Copy aria-hidden />
+                  Copy {profile.handle}
+                </Button>
+              ) : null}
               {profile.kind === "chat" && canToggleMute ? (
                 <Button variant="secondary" onClick={onToggleMute}>
                   {muted ? <Bell aria-hidden /> : <BellOff aria-hidden />}
@@ -808,9 +818,71 @@ function ProfileSheet({
   );
 }
 
+function InChatSearchBar({
+  query,
+  searching,
+  matches,
+  nowMs,
+  chatTitle,
+  onQueryChange,
+  onSelectMatch,
+  onClose,
+}: {
+  query: string;
+  searching: boolean;
+  matches: readonly TelegramMessage[] | undefined;
+  nowMs: number;
+  chatTitle: string;
+  onQueryChange: (next: string) => void;
+  onSelectMatch: (message: TelegramMessage) => void;
+  onClose: () => void;
+}) {
+  const trimmed = query.trim();
+  const hits = matches ?? [];
+  return (
+    <div data-alpha-telegram-chat-search="" className="mx-auto flex w-full max-w-(--breakpoint-md) shrink-0 flex-col gap-2 border-b border-border/60 bg-background px-3 py-2">
+      <div className="flex items-center gap-1.5">
+        <div className="min-w-0 flex-1">
+          <SearchField
+            aria-label="Search in chat"
+            placeholder="Search in chat"
+            clearLabel="Clear chat search"
+            value={query}
+            onValueChange={onQueryChange}
+          />
+        </div>
+        <Button variant="ghost" size="icon" aria-label="Close chat search" onClick={onClose}>
+          <X aria-hidden />
+        </Button>
+      </div>
+      {trimmed !== "" ? (
+        searching ? (
+          <div className="flex justify-center py-2"><Spinner size="sm" label="Searching messages" /></div>
+        ) : hits.length === 0 ? (
+          <p className="px-2 pb-1 text-xs text-muted-foreground">No matching messages</p>
+        ) : (
+          <div className="max-h-52 overflow-y-auto overscroll-contain">
+            <ListGroup aria-label="Chat search results">
+              {hits.map((match) => (
+                <ListRow
+                  key={match.id}
+                  title={match.out ? "You" : match.fromName ?? chatTitle}
+                  detail={messagePreview(match, "Message")}
+                  trailing={listTimeOf(match.date, nowMs)}
+                  onClick={() => onSelectMatch(match)}
+                />
+              ))}
+            </ListGroup>
+          </div>
+        )
+      ) : null}
+    </div>
+  );
+}
+
 /** A chat's messages, as the conversation's `state` allows acting on them; typing in the composer draws none of it again. */
 const Timeline = memo(function Timeline({
-  runtime, desk, shown, state, messages, photos, media, title, highlightedId, onEdit, onJump, onOpenPhoto, onOpenDocument, onOpenSender,
+  runtime, desk, shown, state, messages, photos, media, title, highlightedId, onCopy, onEdit, onJump, onOpenPhoto, onOpenDocument, onOpenSender,
 }: {
   runtime: TelegramRuntime;
   desk: Desk;
@@ -821,6 +893,7 @@ const Timeline = memo(function Timeline({
   media: TelegramMedia;
   title: string;
   highlightedId: number | undefined;
+  onCopy: (message: TelegramMessage) => void;
   onEdit: (id: number) => void;
   onJump: (id: number, sender: string) => void;
   onOpenPhoto: (src: string, name: string) => void;
@@ -874,12 +947,18 @@ const Timeline = memo(function Timeline({
       reactions: message.reactions.map((reaction) => ({ emoji: reaction.emoji, count: reaction.count, reacted: reaction.chosen })),
       canOpenSender: showGroupIdentity && message.from !== undefined,
       canReply: ConversationMachine.enabled(state, { type: "setReply", msg: message.id }),
+      canCopy: message.text !== "",
+      excerpt: messagePreview(message),
       canReact: ConversationMachine.enabled(state, { type: "react", msg: message.id, emoji: QUICK_REACTION }),
       canEdit: message.out && message.text !== "" && ConversationMachine.enabled(state, { type: "edit", msg: message.id, text: message.text }),
       canRemove: ConversationMachine.enabled(state, { type: "askDelete", msg: message.id }),
     };
   });
   const reply = useCallback((msg: number) => run(runtime, (d) => d.chat({ type: "setReply", msg })), [runtime]);
+  const copyMessage = useCallback((msgId: number) => {
+    const target = messages.find((one) => one.id === msgId);
+    if (target !== undefined && target.text !== "") onCopy(target);
+  }, [messages, onCopy]);
   const react = useCallback((msg: number, emoji: string) => {
     const event = { type: "react", msg, emoji } as const;
     if (desk.chatCan(event)) run(runtime, (d) => d.chat(event));
@@ -894,8 +973,10 @@ const Timeline = memo(function Timeline({
       role="log"
       aria-label="Telegram messages"
       layout="bubble"
+      actionPresentation="sheet"
       messages={rows}
       onReply={reply}
+      onCopy={copyMessage}
       onReact={react}
       onEdit={onEdit}
       onDelete={remove}
@@ -980,12 +1061,70 @@ function ChatHeaderTitle({
   );
 }
 
+function ChatOptionsMenu({
+  canToggleMute,
+  muted,
+  onOpenSearch,
+  onToggleMute,
+}: {
+  canToggleMute: boolean;
+  muted: boolean;
+  onOpenSearch: () => void;
+  onToggleMute: () => void;
+}) {
+  return (
+    <Menu>
+      <MenuTrigger asChild>
+        <Button variant="ghost" size="icon" aria-label="Chat options"><Ellipsis aria-hidden /></Button>
+      </MenuTrigger>
+      <MenuContent sideOffset={8}>
+        <MenuItem onSelect={onOpenSearch}>
+          <Search aria-hidden />
+          <span>Search in chat</span>
+        </MenuItem>
+        {canToggleMute ? (
+          <MenuItem onSelect={onToggleMute}>
+            {muted ? <Bell aria-hidden /> : <BellOff aria-hidden />}
+            <span>{muted ? "Unmute chat" : "Mute chat"}</span>
+          </MenuItem>
+        ) : null}
+      </MenuContent>
+    </Menu>
+  );
+}
+
+function senderProfileTarget(
+  message: TelegramMessage,
+  shown: TelegramShown,
+  photos: TelegramPhotos,
+  selfUserId: number | undefined,
+): TelegramProfileTarget | undefined {
+  const peer = message.from;
+  if (peer === undefined) return undefined;
+  const knownChat = shown.list.chats.find((one) => one.chat === peer) ?? shown.found?.chats.find((one) => one.chat === peer);
+  const senderSaved = isSavedMessages(peer, selfUserId);
+  const senderName = message.fromName ?? knownChat?.title ?? peer;
+  const senderHandle = messageFromUsername(message) ?? chatHandle(knownChat, selfUserId);
+  return {
+    kind: "sender",
+    peer,
+    name: senderSaved ? "Saved Messages" : senderName,
+    handle: senderHandle,
+    avatarSrc: senderSaved ? undefined : photoSrc(photos, peer, photoVersionOf(shown, peer)),
+    saved: senderSaved,
+    subtitle: senderSaved ? "Saved messages" : peer.startsWith("user:") ? "Telegram user" : "Telegram peer",
+  };
+}
+
 function Chat({ runtime, desk, shown, photos, media }: { runtime: TelegramRuntime; desk: Desk; shown: TelegramShown; photos: TelegramPhotos; media: TelegramMedia }) {
   const [draft, setDraft] = useState("");
   const [editing, setEditing] = useState<{ readonly id: number; readonly text: string } | undefined>(undefined);
   const [photoPreview, setPhotoPreview] = useState<{ readonly src: string; readonly name: string } | undefined>(undefined);
   const [openedDocument, setOpenedDocument] = useState<{ readonly chat: string; readonly messageId: number; readonly media: TelegramMessageMedia } | undefined>(undefined);
   const [profile, setProfile] = useState<TelegramProfileTarget | undefined>(undefined);
+  const [searchingInChat, setSearchingInChat] = useState(false);
+  const [chatQuery, setChatQuery] = useState("");
+  const { toast, copy } = useCopyToast(runtime);
   const { conversation, list } = shown;
   const { state } = conversation;
   const selfUserId = shown.status?.user?.id;
@@ -1024,22 +1163,9 @@ function Chat({ runtime, desk, shown, photos, media }: { runtime: TelegramRuntim
     });
   }, [avatarSrc, handle, muted, saved, state.chat, state.kind, title]);
   const openSenderProfile = useCallback((message: TelegramMessage) => {
-    const peer = message.from;
-    if (peer === undefined) return;
-    const knownChat = list.chats.find((one) => one.chat === peer) ?? shown.found?.chats.find((one) => one.chat === peer);
-    const senderSaved = isSavedMessages(peer, selfUserId);
-    const senderName = message.fromName ?? knownChat?.title ?? peer;
-    const senderHandle = messageFromUsername(message) ?? chatHandle(knownChat, selfUserId);
-    setProfile({
-      kind: "sender",
-      peer,
-      name: senderSaved ? "Saved Messages" : senderName,
-      handle: senderHandle,
-      avatarSrc: senderSaved ? undefined : photoSrc(photos, peer, photoVersionOf(shown, peer)),
-      saved: senderSaved,
-      subtitle: senderSaved ? "Saved messages" : peer.startsWith("user:") ? "Telegram user" : "Telegram peer",
-    });
-  }, [list.chats, photos, selfUserId, shown]);
+    const target = senderProfileTarget(message, shown, photos, selfUserId);
+    if (target !== undefined) setProfile(target);
+  }, [photos, selfUserId, shown]);
   const messageSender = useCallback((target: TelegramProfileTarget) => {
     run(runtime, (d) => Effect.gen(function* () {
       if (d.chatCan({ type: "closeChat" })) yield* d.chat({ type: "closeChat" });
@@ -1051,7 +1177,15 @@ function Chat({ runtime, desk, shown, photos, media }: { runtime: TelegramRuntim
       }
     }));
   }, [runtime]);
+  const closeChatSearch = useCallback(() => {
+    setSearchingInChat(false);
+    setChatQuery("");
+    run(runtime, (d) => d.clearChatSearch());
+  }, [runtime]);
+  const copyMessage = useCallback((message: TelegramMessage) => { copy(message.text, "Copied message"); }, [copy]);
+  const copyHandle = useCallback((value: string) => { copy(value, `Copied ${value}`); }, [copy]);
   const openAlpha = useCallback(() => { openMessagingAlpha(runtime); }, [runtime]);
+  const nowMs = shown.status?.now ?? messagingClockNow(runtime, messages.reduce((max, one) => Math.max(max, one.date * 1000), 0));
   const { highlightedId, announcement, jumpTo, bindJumpScroller } = useReplyJump(runtime, state.chat);
   const { awayFromBottom, bindScroll, jumpToBottom, handleJumpBlur } = useChatScroll(runtime, state.chat);
   const bindScroller = useCallback((element: HTMLDivElement | null) => {
@@ -1085,20 +1219,31 @@ function Chat({ runtime, desk, shown, photos, media }: { runtime: TelegramRuntim
         titleControl={<ChatHeaderTitle title={title} subtitle={headerSubtitle} saved={saved} avatarSrc={avatarSrc} onOpenProfile={openChatProfile} />}
         className="mx-auto w-full max-w-(--breakpoint-md) shrink-0 border-b border-border/50"
       >
-        {desk.listCan(muting) ? (
-          <Menu>
-            <MenuTrigger asChild>
-              <Button variant="ghost" size="icon" aria-label="Chat options"><Ellipsis aria-hidden /></Button>
-            </MenuTrigger>
-            <MenuContent sideOffset={8}>
-              <MenuItem onSelect={() => run(runtime, (d) => d.list(muting))}>
-                {muted ? <Bell aria-hidden /> : <BellOff aria-hidden />}
-                {muted ? "Unmute chat" : "Mute chat"}
-              </MenuItem>
-            </MenuContent>
-          </Menu>
-        ) : null}
+        <ChatOptionsMenu
+          canToggleMute={desk.listCan(muting)}
+          muted={muted}
+          onOpenSearch={() => setSearchingInChat(true)}
+          onToggleMute={() => run(runtime, (d) => d.list(muting))}
+        />
       </AppHeader>
+      {searchingInChat ? (
+        <InChatSearchBar
+          query={chatQuery}
+          searching={shown.chatSearching}
+          matches={shown.chatFound?.messages}
+          nowMs={nowMs}
+          chatTitle={title}
+          onQueryChange={(next) => {
+            setChatQuery(next);
+            run(runtime, (d) => d.searchChat(state.chat, next));
+          }}
+          onSelectMatch={(match) => {
+            closeChatSearch();
+            jumpTo(match.id, match.out ? "You" : match.fromName ?? title);
+          }}
+          onClose={closeChatSearch}
+        />
+      ) : null}
       <Proposal
         runtime={runtime}
         shown={shown}
@@ -1134,6 +1279,7 @@ function Chat({ runtime, desk, shown, photos, media }: { runtime: TelegramRuntim
             media={media}
             title={title}
             highlightedId={highlightedId}
+            onCopy={copyMessage}
             onEdit={startEdit}
             onJump={jumpTo}
             onOpenPhoto={openPhoto}
@@ -1181,9 +1327,11 @@ function Chat({ runtime, desk, shown, photos, media }: { runtime: TelegramRuntim
         canToggleMute={desk.listCan(muting)}
         muted={muted}
         onMessage={messageSender}
+        onCopyHandle={copyHandle}
         onToggleMute={() => run(runtime, (d) => d.list(muting))}
         onClose={() => setProfile(undefined)}
       />
+      <CopyToast message={toast} />
       <AssistantPhotoPreview
         open={photoPreview !== undefined}
         onOpenChange={(open) => { if (!open) setPhotoPreview(undefined); }}

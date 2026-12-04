@@ -51,6 +51,10 @@ export type ChatTimelineMessage = {
   canOpenSender?: boolean;
   /** Offers the reply action. */
   canReply: boolean;
+  /** Offers copying this message's text. */
+  canCopy?: boolean;
+  /** Optional short plain-text preview shown at the top of the message action sheet. */
+  excerpt?: string | undefined;
   /** Offers the quick reactions and lets reaction chips toggle. */
   canReact: boolean;
   /** Offers the edit action. */
@@ -63,6 +67,8 @@ export type ChatTimelineMessage = {
 type ChatTimelineHandlers = {
   /** Starts a reply to the message. */
   onReply: (id: number) => void;
+  /** Copies the message text to the clipboard. */
+  onCopy?: ((id: number) => void) | undefined;
   /** Adds (`add`) or removes the current user's reaction, named by its `value` when it has one and its emoji otherwise. */
   onReact: (id: number, emoji: string, add: boolean) => void;
   /** Starts editing the message. */
@@ -77,14 +83,22 @@ type ChatTimelineHandlers = {
   onOpenSender?: ((id: number) => void) | undefined;
 };
 
-export type ChatTimelineProps = Omit<ComponentProps<"div">, "children"> & ChatTimelineHandlers & {
+export type ChatTimelineProps = Omit<ComponentProps<"div">, "children" | "onCopy"> & ChatTimelineHandlers & {
   /** Visual layout of every message: Telegram-style bubbles or Slack-style compact rows. */
   layout: "bubble" | "compact";
+  /** Presentation for tap/long-press message actions: dropdown menu (default) or mobile bottom sheet. */
+  actionPresentation?: "menu" | "sheet";
+  /** Label for the reply action (`Reply` by default; e.g. `Reply in thread` for Slack). */
+  replyLabel?: string;
   /** Messages in display order. */
   messages: ReadonlyArray<ChatTimelineMessage>;
 };
 
-type ItemProps = ChatTimelineMessage & ChatTimelineHandlers & { layout: "bubble" | "compact" };
+type ItemProps = ChatTimelineMessage & ChatTimelineHandlers & {
+  layout: "bubble" | "compact";
+  actionPresentation: "menu" | "sheet";
+  replyLabel?: string;
+};
 
 const itemContainment = "[contain-intrinsic-size:auto_4rem] [content-visibility:auto] focus-within:[content-visibility:visible]";
 
@@ -111,6 +125,8 @@ function sameItem(a: ItemProps, b: ItemProps): boolean {
 
 const ChatTimelineItem = memo(function ChatTimelineItem({
   layout,
+  actionPresentation,
+  replyLabel,
   id,
   sender,
   avatarSrc,
@@ -133,10 +149,13 @@ const ChatTimelineItem = memo(function ChatTimelineItem({
   lastReplyTime,
   canOpenSender,
   canReply,
+  canCopy,
+  excerpt,
   canReact,
   canEdit,
   canRemove,
   onReply,
+  onCopy,
   onReact,
   onEdit,
   onDelete,
@@ -171,9 +190,13 @@ const ChatTimelineItem = memo(function ChatTimelineItem({
         excerpt: quoteExcerpt ?? "",
         ...(quoteId === undefined || onJumpToQuote === undefined ? {} : { onJump: () => { onJumpToQuote(quoteId, quoteSender); } }),
       }}
+      actionPresentation={actionPresentation}
+      actionExcerpt={excerpt}
+      replyLabel={replyLabel}
       actionsOpen={menuOpen}
       onActionsOpenChange={setMenuOpen}
       onReply={canReply ? () => { onReply(id); } : undefined}
+      onCopy={canCopy && onCopy ? () => { onCopy(id); } : undefined}
       onReact={canReact ? react : undefined}
       onEdit={canEdit ? () => { onEdit(id); } : undefined}
       onDelete={canRemove ? () => { onDelete(id); } : undefined}
@@ -198,8 +221,11 @@ const ChatTimelineItem = memo(function ChatTimelineItem({
  */
 export const ChatTimeline = memo(function ChatTimeline({
   layout,
+  actionPresentation = "menu",
+  replyLabel,
   messages,
   onReply,
+  onCopy,
   onReact,
   onEdit,
   onDelete,
@@ -226,7 +252,10 @@ export const ChatTimeline = memo(function ChatTimeline({
             <ChatTimelineItem
               {...message}
               layout={layout}
+              actionPresentation={actionPresentation}
+              replyLabel={replyLabel}
               onReply={onReply}
+              onCopy={onCopy}
               onReact={onReact}
               onEdit={onEdit}
               onDelete={onDelete}

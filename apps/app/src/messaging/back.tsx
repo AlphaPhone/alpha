@@ -1,6 +1,7 @@
-import { Button } from "@repo/ui";
+import { Button, Toast, ToastRegion } from "@repo/ui";
 import { Effect } from "effect";
 import { ChevronLeft } from "lucide-react";
+import { useCallback, useRef, useState } from "react";
 import { Machine as ShellMachine, canRaise } from "../../gen/app__shell.effect.vibe";
 import { openAlphaOverlay } from "../platform/index.vibe";
 import { Time } from "../runtime/index.vibe";
@@ -38,4 +39,42 @@ export function openMessagingAlpha(runtime: MessagingAlphaRuntime): void {
     const state = yield* shell.value.get();
     if (canRaise(state, "Sheet")) yield* shell.value.send({ type: "raise", detent: "Sheet" });
   }));
+}
+
+/** Copies text to the system clipboard when available, returning whether the write succeeded. */
+export async function copyMessagingText(text: string): Promise<boolean> {
+  try {
+    const clipboard = globalThis.navigator?.clipboard;
+    if (clipboard === undefined || typeof clipboard.writeText !== "function") return false;
+    await clipboard.writeText(text);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Manages ephemeral clipboard toast confirmation for Telegram and Slack copy actions. */
+export function useCopyToast(runtime: Pick<MessagingAlphaRuntime, "runPromiseExit">): {
+  readonly toast: string | undefined;
+  readonly copy: (text: string, label?: string) => void;
+} {
+  const [notice, setNotice] = useState<{ readonly id: number; readonly text: string } | undefined>(undefined);
+  const nextIdRef = useRef(0);
+  const copy = useCallback((text: string, label = "Copied") => {
+    if (text === "") return;
+    void copyMessagingText(text).then((ok) => {
+      const id = ++nextIdRef.current;
+      setNotice({ id, text: ok ? label : "Could not copy" });
+      void runtime.runPromiseExit(Effect.sleep("2.2 seconds")).then(() => {
+        setNotice((current) => (current?.id === id ? undefined : current));
+      });
+    });
+  }, [runtime]);
+  return { toast: notice?.text, copy };
+}
+
+/** Floating confirmation toast for copy actions in Telegram and Slack screens. */
+export function CopyToast({ message }: { message: string | undefined }) {
+  if (message === undefined) return null;
+  return <ToastRegion><Toast>{message}</Toast></ToastRegion>;
 }

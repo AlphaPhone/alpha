@@ -732,6 +732,7 @@ describe("UI component contracts", () => {
   it("renders compact channel rows without visual double hash, date divider pills, zero avatar gutter when showAvatar is false, and unified ChatComposer dock mark", () => {
     const onReact = vi.fn();
     const onReply = vi.fn();
+    const onCopy = vi.fn();
     const rowHost = render(<ConversationRow title="#design" kind="channel-public" density="compact" unreadCount={2} />);
     const rowBtn = rowHost.querySelector("button")!;
     expect(rowBtn.querySelector(".sr-only")?.textContent).toBe("#design");
@@ -741,6 +742,8 @@ describe("UI component contracts", () => {
     const timelineHost = render(
       <ChatTimeline
         layout="bubble"
+        actionPresentation="sheet"
+        replyLabel="Reply in thread"
         messages={[
           {
             id: 1,
@@ -754,6 +757,7 @@ describe("UI component contracts", () => {
             edited: false,
             reactions: [{ emoji: "👍", count: 1, reacted: false }],
             canReply: true,
+            canCopy: true,
             canReact: true,
             canEdit: false,
             canRemove: false,
@@ -769,12 +773,14 @@ describe("UI component contracts", () => {
             edited: false,
             reactions: [],
             canReply: true,
+            canCopy: true,
             canReact: true,
             canEdit: true,
             canRemove: true,
           },
         ]}
         onReply={onReply}
+        onCopy={onCopy}
         onReact={onReact}
         onEdit={noop}
         onDelete={noop}
@@ -785,6 +791,13 @@ describe("UI component contracts", () => {
     const firstArticle = timelineHost.querySelector('[data-message-id="1"]')!;
     expect(firstArticle.querySelector('[role="img"][aria-label="Alex"]')).toBeNull();
     expect(firstArticle.querySelector('button[aria-label="Add reaction"]')).not.toBeNull();
+    act(() => { firstArticle.querySelector<HTMLElement>('[data-alpha-bubble="incoming"]')!.click(); });
+    const menuItems = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')];
+    expect(menuItems.some((el) => el.textContent === "Reply in thread")).toBe(true);
+    const copyItem = menuItems.find((el) => el.textContent === "Copy");
+    expect(copyItem).toBeDefined();
+    act(() => { copyItem!.click(); });
+    expect(onCopy).toHaveBeenCalledWith(1);
     const ownBubble = timelineHost.querySelector('[data-message-id="2"] [data-alpha-bubble="own"]')!;
     expect(ownBubble.className).toContain("bg-primary");
     expect(ownBubble.className).toContain("text-primary-foreground");
