@@ -220,9 +220,10 @@ pure def lawTheFirstBootGrantsFitAndroidsLimit(named: List[str]): bool =
 ### Every access the startup walkthrough offers is one the image grants
 
 Each is a first-boot grant, but all-files access, which Android grants a
-preinstalled app that asks for it. Location and notifications are switched
-on by Android's own defaults. A walkthrough step added without a grant
-fails this rule.
+preinstalled app that asks for it. The phone's own location setting and
+notifications are on by Android's defaults; the image grants Alpha's
+permission to use each. A walkthrough step added without a grant fails this
+rule.
 
 ```quint
 import steps as Steps from "../startup/steps"
