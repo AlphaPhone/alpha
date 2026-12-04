@@ -476,11 +476,12 @@ def queue_pixel(publication):
     print(f"Waiting for Pixel admission: https://github.com/{REPOSITORY}/{endpoint}", flush=True)
     while True:
         run = gh_json(f"repos/{REPOSITORY}/{endpoint}")
-        require(run["id"] == run_id and run["display_title"] == title and run["event"] == "workflow_dispatch"
+        named = run["display_title"] == title
+        require(run["id"] == run_id and (named or run["display_title"] == "release-pixel") and run["event"] == "workflow_dispatch"
                 and run["path"] == ".github/workflows/release-pixel.yml" and run["head_branch"] == "main"
                 and all(run[key]["id"] == REPOSITORY_ID for key in ("repository", "head_repository")),
                 "Pixel workflow does not match the queued launcher")
-        jobs = github_rows(f"{endpoint}/jobs?filter=latest", "jobs")
+        jobs = github_rows(f"{endpoint}/jobs?filter=latest", "jobs") if named else []
         admitted = [j for j in jobs if j["name"] == "admit" and j["conclusion"] == "success"]
         require(len(admitted) <= 1, "Ambiguous Pixel admission")
         if admitted:

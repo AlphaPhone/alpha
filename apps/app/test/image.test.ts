@@ -1059,6 +1059,10 @@ file.write_text(json.dumps(state))
     expect(read().dispatched).toEqual([...signed.dispatched, { purpose: "release", publish_run: "40", publish_attempt: "1" }]);
     save({ ...read(), pixel: { ...pixel, status: "completed", conclusion: "failure" }, admission: { name: "admit", conclusion: "failure" } });
     expect(queue).toThrow(/ended before admitting/);
+    save({ ...read(), pixel: { ...pixel, display_title: "release-pixel", status: "completed", conclusion: "failure" }, admission: { name: "admit", conclusion: "success" } });
+    expect(queue).toThrow(/ended before admitting/);
+    save({ ...read(), pixel: { ...pixel, display_title: "Pixel 10a release for launcher publication 41.1" } });
+    expect(queue).toThrow(/does not match the queued launcher/);
     expect(read().dispatched).toHaveLength(signed.dispatched.length + 1);
     save({ ...signed, tags: [{ ref: "refs/tags/alpha-v1410" }], tagSha: "b".repeat(40) });
     expect(register).toThrow(/another commit/);
