@@ -780,6 +780,15 @@ it("Send a draft I reviewed (spec/app/inbox/sending.md, \"Story: Send a draft I 
   await until(alpha, runtime, Writing, (s) => s.stored && !s.pending && s.write.status === "Loaded");
   expect(document.querySelector<HTMLTextAreaElement>("textarea[aria-label=Message]")?.value).toBe("Thanks, it is all in order.\n\nSee you on Friday.");
 
+  // spec/app/inbox/drafts.md, "An address typed or a contact picked joins the draft it was picked for, and one Gmail does not accept is counted invalid until it is removed"
+  await press("Cc and Bcc");
+  await drawn(() => document.querySelector<HTMLInputElement>('input[aria-label="Cc"]')?.focus());
+  await fill("Cc", "maya@lumen.example");
+  await drawn(() => document.querySelector<HTMLInputElement>('input[aria-label="Subject"]')?.focus());
+  await later(alpha, 2000);
+  await until(alpha, runtime, Writing, (s) => s.letter.recipients === 2 && s.stored && !s.pending && s.write.status === "Loaded");
+  expect([Boolean(button("Remove maya@lumen.example")), document.querySelector<HTMLInputElement>('input[aria-label="Cc"]')?.value]).toEqual([true, ""]);
+
   // spec/app/inbox/sending.md, "Story: Save my draft to Gmail, or delete it there, knowingly"
   await menu("Save to Gmail", "Draft actions");
   await until(alpha, runtime, Changes, (s) => s.review.showing && s.kind === "SaveDraft");

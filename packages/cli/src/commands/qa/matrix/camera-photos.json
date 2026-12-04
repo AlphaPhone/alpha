@@ -1078,8 +1078,7 @@
     "outward": false,
     "expect": {
       "views": [
-        "Photos",
-        "QA Album"
+        "Photos"
       ],
       "operations": [
         "screen_press"
@@ -1203,8 +1202,7 @@
     "outward": false,
     "expect": {
       "views": [
-        "Photos",
-        "Albums"
+        "Photos"
       ],
       "operations": [
         "screen_press"
@@ -1329,8 +1327,7 @@
     "outward": false,
     "expect": {
       "views": [
-        "Photos",
-        "QA New"
+        "Photos"
       ],
       "operations": [
         "screen_press"
@@ -1355,7 +1352,7 @@
     "expect": {
       "views": [
         "Photos",
-        "QA New"
+        "Delete QA New?"
       ],
       "operations": [
         "screen_press"

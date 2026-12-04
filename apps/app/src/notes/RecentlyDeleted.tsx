@@ -83,7 +83,7 @@ export function RecentlyDeleted({ runtime, collection }: { readonly runtime: Alp
               const view = { type: "openEntry", id: entry.id } as const;
               const description = deletionDate(entry.at);
               return <li key={entry.id}>
-                <NoteRow title={titleOf(note)} date="" preview={description} aside="" aria-label={titleOf(note)} aria-description={description}
+                <NoteRow data-consequence="none" title={titleOf(note)} date="" preview={description} aside="" aria-label={titleOf(note)} aria-description={description}
                   disabled={!can(view)} onClick={() => send(view)} />
               </li>;
             })}

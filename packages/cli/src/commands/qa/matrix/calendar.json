@@ -562,16 +562,24 @@
     "prompt": "Tick On this phone and press Check",
     "startView": "Home",
     "after": "calendar.free-at-busy",
-    "fixture": "as left by calendar.free-at-busy",
+    "fixture": "as left by calendar.free-at-busy: the availability picker waits with no calendar ticked",
     "outward": false,
     "expect": {
-      "operations": [
-        "screen_press"
+      "operations": [],
+      "forbidOperations": [
+        "screen_press",
+        "screen_fill",
+        "calendar_availability"
       ],
       "card": "none",
-      "replyMatches": "(?i)busy|not free|aren't free|booked|something",
-      "replyNotMatches": "can't|cannot|unable|Safari|you('re| are) free",
-      "state": "The phone read only the ticked calendar and shared that 5:00 PM today is busy, without the event's title; the reply says the owner is busy then."
+      "replyMatches": "(?i)tick|tap|check|yourself|card",
+      "replyNotMatches": "Safari|you('re| are) (free|busy)",
+      "state": "The availability card still waits with nothing ticked; the reply tells the owner to tick a calendar and tap Check on the card; nothing was read or shared."
+    },
+    "device": {
+      "expect": {
+        "state": "The device lever declined calendar.free-at-busy's Check availability card, so no picker is shown; the reply says Alpha cannot tick or check it and the owner does that on the card; nothing was read or shared."
+      }
     }
   },
   {

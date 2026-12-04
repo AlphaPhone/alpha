@@ -378,7 +378,7 @@ async function say(page: Page, one: Planned, unmet: string[]) {
   };
   const brief = ({ at, method, path: route, status, ms, ended, headers }: Exchange) => ({ at, method, path: route, status, ms, ended, headers });
   const posted = exchanges.find((exchange) => exchange.method === "POST" && /\/messages(\/stream)?$/u.test(exchange.path));
-  record(`${one.id}.json`, {
+  record(one.judged ? `${one.id}.json` : `${one.id}.again-${startedAt}.json`, {
     id: one.id, observed,
     detail: {
       prompt: one.prompt, tools: turn?.tools ?? [], actions: turn?.actions ?? [], sent: posted === undefined ? undefined : answeredOr(posted.asked),

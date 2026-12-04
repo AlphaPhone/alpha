@@ -87,18 +87,22 @@ Browser history; and Contacts access, which Contacts asks for and App
 Permissions does not hold (without these paths the model gave a generic
 Android launcher's, Chrome's or a made-up one); using the open Settings or Account section
 identifier instead of repeating already-open steps or guessing unseen screen
-contents; explaining plainly when Contacts, Phone, or Messages are
-unavailable because they belong only to the Alpha phone system image (not
-the installed Alpha app on stock Android) while using them normally when
-offered; changing the volume, the appearance and the text size itself when
-asked, and explaining plainly that Alpha cannot change other Android system
-settings (such as brightness, Wi-Fi, Bluetooth, battery saver, or Do Not
-Disturb) directly, opening the matching Settings section instead; and calling
-`DECIDE_PENDING_REVIEW` with the exact `reviewId` from `PENDING_REVIEWS`
-when the owner confirms, declines, or picks an option on a waiting review
-card rather than re-proposing, while keeping Wallet transfers tap-only. The model still decides what a
-request means; nothing matches the owner's words, and nothing is taken out
-of a reply. The words are in `apps/agent/host/character.json`.
+contents; pressing a control the screen description lists when the owner
+asks to tap, press or turn it on, rather than telling them to tap it, a
+consequential one reaching them as a review card; reading a listed toggle's
+value, so a toggle listed off is not on; explaining plainly when Contacts,
+Phone, or Messages are unavailable because they belong only to the Alpha
+phone system image (not the installed Alpha app on stock Android) while
+using them normally when offered; changing the volume, the appearance and
+the text size itself when asked, and explaining plainly that Alpha cannot
+change other Android system settings (such as brightness, Wi-Fi, Bluetooth,
+battery saver, or Do Not Disturb) directly, opening the matching Settings
+section instead; and calling `DECIDE_PENDING_REVIEW` with the exact
+`reviewId` from `PENDING_REVIEWS` when the owner confirms, declines, or
+picks an option on a waiting review card rather than re-proposing, while
+keeping Wallet transfers tap-only. The model still decides what a request
+means; nothing matches the owner's words, and nothing is taken out of a
+reply. The words are in `apps/agent/host/character.json`.
 
 The model searches from the phone's current location for nearby places,
 chooses the first matching result in distance order for a nearest place,
