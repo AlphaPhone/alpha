@@ -2,84 +2,28 @@
 // spec/app/settings/preferences.md, "Ask before Alpha acts covers the agent's actions on the web, with the camera, in Photos and Files, its reading of the latest texter's number and its text drafts"
 // spec/app/browser/reading.md, "Story: Review an excerpt to ask about"
 // spec/app/notes/voice.md, "Story: Read and use the transcript"
-import { act } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { Effect } from "effect";
 import { Machine as BrowserTabs } from "../gen/app__browser.effect.vibe";
-import { Machine as Composer } from "../gen/app__assistant__composer.effect.vibe";
-import { Machine as Conversation } from "../gen/app__assistant.effect.vibe";
 import { Machine as NotesList } from "../gen/app__notes.effect.vibe";
 import { Machine as NotesVoice } from "../gen/app__notes__voice.effect.vibe";
 import * as Prefs from "../gen/app__settings__preferences.effect.vibe";
 import * as Shell from "../gen/app__shell.effect.vibe";
-import assistant from "../src/assistant/index.tsx";
 import browser from "../src/browser/index.tsx";
 import { decodeReadingOverlay } from "../src/browser/reading.vibe";
 import notes from "../src/notes/index.tsx";
-import type { Alpha } from "../src/runtime/area.tsx";
-import { untimed } from "../src/runtime/reactor.vibe";
-import * as From from "../src/runtime/senders.auth.vibe";
-import { closeAll, drawn, later, only, open, press, typeInto, underAct, until } from "./alpha.tsx";
+import { closeAll, drawn, later, only, open, press, underAct, until } from "./alpha.tsx";
 import { note } from "./fakes/notes.ts";
 import { scene, type Scene } from "./fakes/scene.ts";
-import { textReview, type TextReviewScene } from "./fakes/text-review.ts";
+import { textReview } from "./fakes/text-review.ts";
+import { approveButtons, bindDirect, openAssistant, sendTyped, setAskFirst } from "./review-support.tsx";
 
 underAct();
 afterEach(closeAll);
 
 const mounts = only("home", "assistant", "view:Settings", "view:Messages", "view:Notes", "view:Phone", "notice");
 
-const directProposal = (proposalId: string) => ({
-  action: "PROPOSE_DEVICE_ACTION",
-  data: { proposalId, state: "pending", executed: false, approvalRequired: false, awaitingDeviceExecution: true, directRequest: true },
-});
-
-function lastOwnerTurn(world: Scene) {
-  const chat = [...world.ask.kept].at(-1);
-  const owner = chat?.[1].messages.at(-1);
-  if (!chat || owner?.role !== "user") throw new Error("Missing retained owner turn");
-  return owner.id;
-}
-
-function bindDirect(world: Scene, review: TextReviewScene) {
-  review.proposal.payload.requestMessageId = lastOwnerTurn(world);
-  return [directProposal(review.proposal.id)];
-}
-
-async function setAskFirst(alpha: Alpha, askFirst: boolean) {
-  await until(alpha, alpha.runtime, Prefs.Machine, (s) => s.document.read.status === "Loaded");
-  const current = await alpha.runtime.runPromise(Effect.flatMap(Prefs.Machine, (m) => m.get()));
-  if (current.askFirst !== askFirst) {
-    await drawn(() => alpha.runtime.runPromise(Effect.flatMap(Prefs.Machine, (m) => m.send({ type: "setAskFirst", askFirst, at: untimed }, From.owner))));
-    await until(alpha, alpha.runtime, Prefs.Machine, (s) => s.askFirst === askFirst);
-  }
-}
-
-async function bootAssistant(world: Scene, askFirst: boolean) {
-  const { alpha, close } = await open(world, mounts);
-  const area = assistant.runtime(alpha);
-  await until(alpha, area, Composer, (s) => s.slot === "Open");
-  await until(alpha, area, Conversation, (s) => s.ready && s.observing);
-  await until(alpha, alpha.runtime, Shell.Machine, (s) => s.image);
-  await setAskFirst(alpha, askFirst);
-  await drawn(() => alpha.runtime.runPromise(Effect.flatMap(Shell.Machine, (m) => m.send({ type: "raise", detent: "Sheet" }))));
-  await until(alpha, alpha.runtime, Shell.Machine, (s) => s.assistant === "Sheet");
-  return { alpha, area, close };
-}
-
-async function sendTyped(alpha: Alpha, area: ReturnType<typeof assistant.runtime>, text: string) {
-  await drawn(() => vi.waitFor(() => expect(document.querySelector("textarea[aria-label='Message Alpha']")).not.toBeNull()));
-  act(() => {
-    const box = document.querySelector<HTMLTextAreaElement>("textarea[aria-label='Message Alpha']");
-    if (!box) throw new Error("Missing composer");
-    typeInto(box, text);
-  });
-  await until(alpha, area, Composer, (s) => s.draft.sync === "Kept");
-  await press("Send");
-  await until(alpha, area, Conversation, (s) => s.turn.reply === "Complete");
-}
-
-const approveButtons = () => [...document.querySelectorAll("button")].filter((one) => one.textContent === "Approve");
+const bootAssistant = (world: Scene, askFirst: boolean) => openAssistant(world, mounts, { askFirst, sheet: true });
 
 describe("Honest Ask before Alpha acts, Notes transcript Sheet, and BrowserReadingSheet", () => {
   it("keeps Ask before Alpha acts OFF by default and propagates askBeforeActing only when ON", async () => {

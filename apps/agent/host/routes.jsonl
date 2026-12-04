@@ -146,6 +146,7 @@
 { "method": "POST", "path": "/api/slack/accounts/{accountId}/messages/edit" }
 { "method": "POST", "path": "/api/slack/accounts/{accountId}/messages/delete" }
 { "method": "POST", "path": "/api/slack/accounts/{accountId}/reactions" }
+{ "method": "POST", "path": "/api/slack/accounts/{accountId}/channels/{channelId}/files", "maxBodyBytes": 6291456 }
 { "method": "GET", "path": "/api/slack/accounts/{accountId}/search", "query": [{ "key": "query", "accepts": { "kind": "any" } }, { "key": "page", "accepts": { "kind": "pattern", "pattern": "[1-9][0-9]{0,2}" } }] }
 { "method": "GET", "path": "/api/slack/drafts" }
 { "method": "POST", "path": "/api/slack/drafts/{draftId}/revise" }
@@ -166,11 +167,16 @@
 { "method": "GET", "path": "/api/telegram/account/history", "query": [{ "key": "chat", "accepts": { "kind": "any" } }, { "key": "cursor", "accepts": { "kind": "any" } }, { "key": "limit", "accepts": { "kind": "any" } }] }
 { "method": "GET", "path": "/api/telegram/account/search", "query": [{ "key": "query", "accepts": { "kind": "any" } }, { "key": "chat", "accepts": { "kind": "any" } }, { "key": "cursor", "accepts": { "kind": "any" } }, { "key": "limit", "accepts": { "kind": "any" } }] }
 { "method": "POST", "path": "/api/telegram/account/send", "maxBodyBytes": 16384 }
+{ "method": "POST", "path": "/api/telegram/account/send-media", "maxBodyBytes": 6291456 }
 { "method": "POST", "path": "/api/telegram/account/edit", "maxBodyBytes": 16384 }
 { "method": "POST", "path": "/api/telegram/account/delete", "maxBodyBytes": 4096 }
 { "method": "POST", "path": "/api/telegram/account/react", "maxBodyBytes": 1024 }
+{ "method": "POST", "path": "/api/telegram/account/forward", "maxBodyBytes": 4096 }
+{ "method": "POST", "path": "/api/telegram/account/pin", "maxBodyBytes": 1024 }
 { "method": "POST", "path": "/api/telegram/account/read", "maxBodyBytes": 1024 }
 { "method": "POST", "path": "/api/telegram/account/mute", "maxBodyBytes": 1024 }
+{ "method": "GET", "path": "/api/telegram/account/profile", "query": [{ "key": "chat", "accepts": { "kind": "pattern", "pattern": "(?:user|chat|channel):[1-9][0-9]{0,15}" } }, { "key": "offset", "accepts": { "kind": "pattern", "pattern": "0|[1-9][0-9]{0,6}" } }, { "key": "limit", "accepts": { "kind": "pattern", "pattern": "[1-9][0-9]{0,2}" } }] }
+{ "method": "POST", "path": "/api/telegram/account/me/profile", "maxBodyBytes": 6291456 }
 { "method": "GET", "path": "/api/telegram/account/resolve", "query": [{ "key": "name", "accepts": { "kind": "any" } }] }
 { "method": "POST", "path": "/api/telegram/account/front", "maxBodyBytes": 256 }
 { "method": "GET", "path": "/api/telegram/account/proposals" }

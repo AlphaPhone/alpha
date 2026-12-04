@@ -26,7 +26,7 @@ import { AccountShelf } from "../src/account/bridge.vibe";
 import { AccountStatus, accountPanelOverlay, accountRuntime } from "../src/account/index.tsx";
 import { normalizePhoneNumber } from "../src/account/phone.ts";
 import { accountLayer, accountProfile, openAccount, profileLive, profileShelf } from "../src/account/profile.vibe";
-import { AI_MODE_KEY, DEFAULT_LOCAL_MODEL_ID, LLM_MODE_KEY, LOCAL_MODEL_KEY, PINNED_LOCAL_MODELS, VOICE_MODE_KEY, saveIosAgentHostConfig, saveIosPairedMacName } from "../src/platform/index.vibe";
+import { AI_MODE_KEY, DEFAULT_LOCAL_MODEL_ID, LLM_MODE_CHOSEN_KEY, LLM_MODE_KEY, LOCAL_MODEL_KEY, PINNED_LOCAL_MODELS, VOICE_MODE_CHOSEN_KEY, VOICE_MODE_KEY, saveIosAgentHostConfig, saveIosPairedMacName } from "../src/platform/index.vibe";
 import type { Platform } from "../src/platform/platform.vibe";
 import type { Alpha, Resident as RootResident } from "../src/runtime/area.tsx";
 import { From, rooted, storeKey, together, untimed, whole } from "../src/runtime/index.vibe";
@@ -299,13 +299,13 @@ describe("Account", () => {
     }
   });
 
-  it("signs in by email and E.164 phone OTP, enforces resend cooldown, and adopts Google tab return, with the AI kept on the phone (spec/app/account/signIn.md, \"Story: Sign in with a code\"; spec/app/account/session.md, \"Story: Use Alpha before signing in\")", async () => {
+  it("signs in by email and E.164 phone OTP, enforces resend cooldown, and adopts Google tab return, moving an AI the owner never chose to Alpha Cloud (spec/app/account/signIn.md, \"Story: Sign in with a code\"; spec/app/account/session.md, \"Story: Use Alpha before signing in\")", async () => {
     // spec/app/account/signIn.md, "A restart ends whatever was under way and orphans an open browser visit"
     localStorage.setItem(storeKey(SignIn.Machine.key, 1), JSON.stringify({
       ...SignIn.initial, step: "Second", factor: "Passkey", ticket: 41, attempt: 23,
     }));
-    localStorage.setItem(LLM_MODE_KEY, "local");
-    onTestFinished(() => localStorage.removeItem(LLM_MODE_KEY));
+    localStorage.setItem(AI_MODE_KEY, "local");
+    onTestFinished(() => { for (const key of [LLM_MODE_KEY, AI_MODE_KEY, VOICE_MODE_KEY]) localStorage.removeItem(key); });
     const { alpha, scene, runtime, advance } = await bootAccount({ signedIn: false });
     await waitFor(runtime, Session.Machine, (s) => s.known && s.account === 0);
     expect(await runtime.runPromise(SignIn.Machine.use((m) => m.get()))).toMatchObject({
@@ -363,10 +363,10 @@ describe("Account", () => {
     await waitFor(runtime, Session.Machine, (s) => s.account > 0 && s.work === "Resting" && s.how === "Phone");
     await waitFor(runtime, Resident.Machine, (s) => s.phase === "Up" && !s.forSignIn);
 
-    // spec/app/account/session.md, "Alpha asks for a sign-in only when the phone has said none is saved and neither the owner's own key nor on-device AI is in use": signed in, the AI stays on the phone, and the row opens where it is chosen.
+    // spec/app/account/session.md, "Signed in to an account whose plan allows AI, a language model or voice the owner never chose runs on Alpha Cloud, and one the owner chose stays where they put it": signed in, the language model and voice the owner never chose move to Alpha Cloud, and the row opens where it is chosen.
     await vi.waitFor(() => expect(panel()).toContain("Signed in"));
-    expect([panel().includes("This phone"), panel().includes("Mail, Calendar and Slack need an account."), localStorage.getItem(LLM_MODE_KEY), runtime.runSync(AccountShelf.use((s) => Effect.succeed(s.snapshot()))).aiMode])
-      .toEqual([true, false, "local", "local"]);
+    await vi.waitFor(() => expect([panel().includes("Alpha Cloud"), panel().includes("This phone"), panel().includes("Mail, Calendar and Slack need an account."), localStorage.getItem(LLM_MODE_KEY), localStorage.getItem(VOICE_MODE_KEY), runtime.runSync(AccountShelf.use((s) => Effect.succeed(s.snapshot()))).aiMode])
+      .toEqual([true, false, false, "cloud", "cloud", "cloud"]));
     await press(/^Language model/);
     await vi.waitFor(() => expect([document.querySelector('[data-tab="provider"]')?.getAttribute("aria-selected"), panel().includes("Language Model")]).toEqual(["true", true]));
 
@@ -822,6 +822,8 @@ describe("Account", () => {
         keys: Effect.sync(() => [...storeMap.keys()]),
       }),
     );
+    for (const key of [LLM_MODE_KEY, VOICE_MODE_KEY]) storeMap.set(key, "cloud");
+    for (const key of [LLM_MODE_CHOSEN_KEY, VOICE_MODE_CHOSEN_KEY]) storeMap.set(key, "true");
     const scene = accountScene({ signedIn: false });
     const platform = Layer.mergeAll(accountPlatform(scene), persistedStore);
     const { startupRoot, startupAlpha, container, reactRoot } = await bootStartupSignIn(platform);
@@ -852,6 +854,8 @@ describe("Account", () => {
     expect(storeMap.get(LLM_MODE_KEY)).toBe("local");
     expect(storeMap.get(VOICE_MODE_KEY)).toBe("local");
     expect(storeMap.get(LOCAL_MODEL_KEY)).toBe(DEFAULT_LOCAL_MODEL_ID);
+    // spec/app/account/session.md, "Signed in to an account whose plan allows AI, a language model or voice the owner never chose runs on Alpha Cloud, and one the owner chose stays where they put it": continuing without an account is not the owner's choice of the phone, even over Cloud they chose before signing out, so a later sign-in moves both to Alpha Cloud.
+    expect([storeMap.get(LLM_MODE_CHOSEN_KEY), storeMap.get(VOICE_MODE_CHOSEN_KEY)]).toEqual(["false", "false"]);
 
     const { startupRoot: restartedRoot } = await bootStartupSignIn(platform);
     const restartedRead = await restartedRoot.runtime.runPromise(Effect.map(signInShelf, (s) => s.snapshot()));
@@ -2126,7 +2130,9 @@ describe("Account", () => {
     expect(scene.signOutCalls).toBe(1);
   });
 
-  it("shows signing-out progress and refreshes AccountStatus and VerifiedProfileSummary after sign-out and sign-in settle (spec/app/account/session.md, \"Story: Sign out\"; spec/app/account/session.md, \"Story: Hold the account signed in\")", async () => {
+  it("shows signing-out progress and refreshes AccountStatus and VerifiedProfileSummary after sign-out and sign-in settle, keeping where the owner put the language model (spec/app/account/session.md, \"Story: Sign out\"; spec/app/account/session.md, \"Story: Hold the account signed in\")", async () => {
+    const modes = [LLM_MODE_CHOSEN_KEY, VOICE_MODE_CHOSEN_KEY, LLM_MODE_KEY, AI_MODE_KEY, VOICE_MODE_KEY];
+    onTestFinished(() => { for (const key of modes) localStorage.removeItem(key); });
     const { alpha, scene, runtime, container } = await bootAccount(
       { signedIn: true, emitSignInSettledOnVerify: true },
       { liveProfile: true },
@@ -2152,6 +2158,11 @@ describe("Account", () => {
       expect(dialog).not.toContain("owner@alpha.test");
     });
 
+    // spec/app/account/session.md, "Signed in to an account whose plan allows AI, a language model or voice the owner never chose runs on Alpha Cloud, and one the owner chose stays where they put it": signed out, the owner puts the language model on the phone in AI settings and leaves the voice to follow it.
+    await selectAccountTab("AI");
+    await press("On-Device (Gemma 4)");
+    await vi.waitFor(() => expect(modes.map((key) => localStorage.getItem(key))).toEqual(["true", "false", "local", "local", null]));
+
     await press("Close Account");
     await waitFor(alpha.runtime, Layers.Machine, (l) => !Layers.listed(l, accountLayer));
     await vi.waitFor(() => expect(statusText()).toContain("Signed out"));
@@ -2161,15 +2172,25 @@ describe("Account", () => {
     await completeEmailOtpSignIn(runtime, "owner@alpha.test", "123456");
     await waitFor(runtime, Session.Machine, (s) => s.account > 0 && s.known && s.work === "Resting");
     await vi.waitFor(() => expect(document.querySelector('[role="dialog"]')?.textContent).toContain("owner@alpha.test"));
+    // spec/app/account/session.md, "Signed in to an account whose plan allows AI, a language model or voice the owner never chose runs on Alpha Cloud, and one the owner chose stays where they put it": signed in again, the voice the owner never chose moves to Alpha Cloud and the language model they put on the phone stays there.
+    await vi.waitFor(() => expect(localStorage.getItem(VOICE_MODE_KEY)).toBe("cloud"));
+    expect([...modes.map((key) => localStorage.getItem(key)), runtime.runSync(AccountShelf.use((s) => Effect.succeed(s.snapshot()))).aiMode])
+      .toEqual(["true", "false", "local", "local", "cloud", "local"]);
 
     await press("Close Account");
     await waitFor(alpha.runtime, Layers.Machine, (l) => !Layers.listed(l, accountLayer));
     await vi.waitFor(() => expect(statusText()).toContain("owner@alpha.test"));
   });
 
-  it("reconciles an external phone sign-out and sign-in on resume (spec/app/account/session.md, \"Story: Keep my sign-in across a restart\")", async () => {
+  it("reconciles an external phone sign-out and sign-in on resume, with the AI a tool left on the phone moved to Alpha Cloud (spec/app/account/session.md, \"Story: Keep my sign-in across a restart\")", async () => {
+    const modes = [LLM_MODE_KEY, AI_MODE_KEY, VOICE_MODE_KEY];
+    localStorage.setItem(AI_MODE_KEY, "local");
+    onTestFinished(() => { for (const key of modes) localStorage.removeItem(key); });
     const { scene, runtime } = await bootAccount({ signedIn: true });
     await waitFor(runtime, Session.Machine, (s) => s.account > 0 && s.known && s.work === "Resting");
+    // spec/app/account/session.md, "Signed in to an account whose plan allows AI, a language model or voice the owner never chose runs on Alpha Cloud, and one the owner chose stays where they put it": a phone prepared with the AI on it and already signed in runs it on Alpha Cloud once its plan is checked.
+    await waitFor(runtime, Plan.Machine, (p) => Plan.aiOn(p));
+    await vi.waitFor(() => expect(modes.map((key) => localStorage.getItem(key))).toEqual(["cloud", "cloud", "cloud"]));
 
     scene.online = false;
     await runtime.runPromise(AccountShelf.use((s) => s.setOnline(false)));

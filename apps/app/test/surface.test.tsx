@@ -85,7 +85,7 @@ describe("Multi-surface parser, mount filtering, OCR gating, and lock scoping", 
     expect(lockNameFor(overlay)).toBe("alpha.page:overlay");
     expect(needsLocalOcr(overlay)).toBe(false);
     const overlayPlaces = mountsFor(overlay, mounts).map((entry) => entry.at);
-    expect(overlayPlaces.every((place) => place === "assistant" || place === "assistant/calendar" || place === "overlay" || place === "notice")).toBe(true);
+    expect(overlayPlaces.every((place) => place === "assistant" || place.startsWith("assistant/") || place === "overlay" || place === "notice")).toBe(true);
     expect(overlayPlaces).toContain("assistant");
     expect(overlayPlaces).toContain("notice");
     expect(overlayPlaces).not.toContain("home");

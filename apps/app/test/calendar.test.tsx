@@ -252,6 +252,11 @@ it("Offers Search, the layouts and the Calendars sheet only on a wide screen (sp
   await until(alpha, runtime, View, (state) => state.front && !state.wide);
   expect(button("Search events")).toBeUndefined();
   expect(button("New event")).toBeDefined();
+  expect(button("Calendars")).toBeDefined();
+  await press("Calendars");
+  await until(alpha, runtime, View, (state) => state.overlay === "CalendarsSheet");
+  await hardware("back");
+  await until(alpha, runtime, View, (state) => state.overlay === "NoOverlay");
   await chooseDate();
   await until(alpha, runtime, View, (state) => state.overlay === "MonthDialog");
   expect(document.querySelector('[role="group"][aria-label="Calendar view"]')).toBeNull();
@@ -262,9 +267,11 @@ it("Offers Search, the layouts and the Calendars sheet only on a wide screen (sp
   await resize(1024, 768);
   await until(alpha, runtime, View, (state) => state.wide);
   expect(button("Search events")).toBeDefined();
+  expect(button("Calendars")).toBeUndefined();
   await chooseDate();
   await until(alpha, runtime, View, (state) => state.overlay === "MonthDialog");
   expect(button("Schedule")).toBeDefined();
+  expect(button("Calendars")).toBeDefined();
 });
 
 const calendarSettings = () => document.querySelector('[data-settings-page="Calendar"]');
@@ -1608,12 +1615,15 @@ describe("on a phone", () => {
 
   const askedCard = () => document.querySelector("section[aria-label='Calendar change']")?.textContent ?? "";
 
-  async function fileTwoCalendarRequests() {
+  async function fileTwoCalendarRequests(earlier = "approval-earlier-reply", newer = "approval-newer-reply", previousQuestions: readonly string[] = []) {
     const world = morning(true);
-    const { alpha, agent, file } = await askingCalendar(world);
-    await file("approval-earlier-reply", "camera setup", 9);
+    const { alpha, agent, file, send } = await askingCalendar(world);
+    for (const question of previousQuestions) await send(question);
+    await file(earlier, "camera setup", 9);
     await vi.waitFor(() => expect(askedCard()).toContain("camera setup"));
-    await file("approval-newer-reply", "lens check", 11);
+    const lists = world.calendar.approvalsAnswered ?? 0;
+    await file(newer, "lens check", 11);
+    await vi.waitFor(() => expect(world.calendar.approvalsAnswered).toBeGreaterThan(lists));
     return { world, alpha, agent };
   }
 
@@ -1902,7 +1912,9 @@ describe("on a phone", () => {
     await vi.waitFor(() => expect(askedCard()).toContain("camera setup"));
     expect(["Eliza Calendar", "Family", "Agent Calendar"].map((text) => askedCard().includes(text))).toEqual([true, false, false]);
     await press("Decline");
+    await until(alpha, agent, Changes, (a) => a.result === "Declined");
     await file("approval-google", "lens check", 11, "owner@alpha.test");
+    await until(alpha, agent, Changes, (a) => a.stage === "Awaiting" && a.result === "NoResult");
     await vi.waitFor(() => expect(askedCard()).toContain("lens check"));
     expect(["Family", "Eliza Calendar"].map((text) => askedCard().includes(text))).toEqual([true, false]);
     expect([Boolean(button("Approve")), world.calendar.writes]).toEqual([true, ["reject approval-resident"]]);
@@ -2001,12 +2013,14 @@ describe("on a phone", () => {
 
   // spec/app/calendar/agent.md, "The card shows in Ask Alpha too, under the reply that filed its request, typed or spoken"
   it("How the earlier reply's request ended draws under that reply, never under the newer reply that filed another (spec/app/calendar/agent.md, \"The card shows in Ask Alpha too, under the reply that filed its request, typed or spoken\")", async () => {
-    const { world, alpha, agent } = await fileTwoCalendarRequests();
-    const earlier = world.calendar.approvals.find((one) => one.id === "approval-earlier-reply")?.payload.change["fields"];
-    if (typeof earlier !== "object" || earlier === null) throw new Error("no fields");
-    Object.assign(earlier, { title: "camera setup, moved" });
+    const requests = ["approval-reopened-camera", "approval-reopened-lens"] as const;
+    await fileTwoCalendarRequests(...requests, ["What time is it?", "What day is tomorrow?"]);
+    await closeAll();
+    const { world, alpha, agent } = await fileTwoCalendarRequests(...requests);
+    world.calendar.syncedEvents = [...world.calendar.events];
     await press("Approve");
     await until(alpha, agent, Changes, (a) => a.result === "NotFound");
+    expect(world.calendar.writes).toEqual([`approve ${requests[0]}`, "create ev-camera-setup"]);
     await waitForApprovalOutcomeRows((rows) => {
       const earlierReply = rows.findIndex((row) => row.includes("I've proposed camera setup"));
       const laterReply = rows.findIndex((row) => row.includes("I've proposed lens check"));
@@ -2026,9 +2040,7 @@ describe("on a phone", () => {
     };
     await send("Put camera setup on my calendar tomorrow.");
     await vi.waitFor(() => expect(askedCard()).toContain("camera setup"));
-    const fields = world.calendar.approvals.find((one) => one.id === "approval-blank")?.payload.change["fields"];
-    if (typeof fields !== "object" || fields === null) throw new Error("no fields");
-    Object.assign(fields, { title: "camera setup, moved" });
+    world.calendar.syncedEvents = [...world.calendar.events];
     await press("Approve");
     await until(alpha, agent, Changes, (a) => a.result === "NotFound");
     await waitForApprovalOutcomeRows((rows) => {
@@ -2878,6 +2890,9 @@ describe("the agent on a phone", () => {
 
     const switches = [...document.querySelectorAll<HTMLElement>("[role=switch]")];
     expect(switches.length).toBeGreaterThanOrEqual(3);
+    const elizaLabel = switches.find((toggle) => toggle.closest("label")?.textContent?.includes("Eliza Calendar"))?.closest("label");
+    expect(elizaLabel?.closest("section")).not.toBeNull();
+    expect(elizaLabel?.className).toContain("px-4");
     const workSwitch = switches.find((toggle) => toggle.closest("label")?.textContent?.includes("Work"));
     if (!workSwitch) throw new Error("missing Work switch");
     await drawn(() => workSwitch.click());
@@ -2896,7 +2911,10 @@ describe("the agent on a phone", () => {
     await until(alpha, runtime, View, (s) => s.overlay === "CalendarsSheet");
     await press("Link Google Calendar");
     await until(alpha, runtime, Link, (l) => l.phase === "Done" && l.said === "ChoosePrimary");
-    expect(Boolean(button("Link Work (work@alpha.test)"))).toBe(true);
+    const linkWork = button("Link Work (work@alpha.test)");
+    expect(Boolean(linkWork)).toBe(true);
+    expect(linkWork?.className).toContain("bg-background");
+    expect(linkWork?.className).toContain("border");
     await press("Link Work (work@alpha.test)");
     await until(alpha, runtime, Link, (l) => l.phase === "Done" && l.ending === "Synced");
     expect(world.calendar.control.destination).toEqual({

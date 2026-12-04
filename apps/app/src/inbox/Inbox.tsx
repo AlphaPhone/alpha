@@ -707,6 +707,7 @@ export function Inbox({ runtime, alpha }: InboxProps & { alpha: Alpha }) {
           accounts={accounts}
           onChooseAccount={chooseAccount}
           onAddAccount={addGoogleAccount}
+          chooser={mustChoose ? <InboxAccountList surface="card" accounts={accounts} onChoose={chooseAccount} onAddAccount={addGoogleAccount} /> : undefined}
           aside={!draftsFolder && !can({ type: "chooseFolder", folder: "DraftsFolder" })
             ? shelved.flatMap(({ id, onOpen }) => onOpen ? [{ id, onOpen }] : []) : undefined}
           rows={rows}
@@ -732,7 +733,6 @@ export function Inbox({ runtime, alpha }: InboxProps & { alpha: Alpha }) {
           window.open(`https://mail.google.com/mail/?authuser=${encodeURIComponent(email)}#drafts`, "_blank", "noopener,noreferrer");
         }} />
       ) : null}
-      {mustChoose ? <InboxAccountList accounts={accounts} onChoose={chooseAccount} onAddAccount={addGoogleAccount} /> : null}
       <FileOffer runtime={runtime} />
       <Suggested runtime={runtime} />
       <EarlierSend runtime={runtime} />
