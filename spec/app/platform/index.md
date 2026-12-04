@@ -688,15 +688,10 @@ holds, and every machine is the new code's, its kept state read back as a
 restart reads it.
 
 ```quint
-type Alphas = { shown: int, newest: int }
+pure def drawnWhenReady(shown: int, newest: int, ready: int): int = if (ready == newest) ready else shown
 
-pure def saved(a: Alphas, booted: int): Alphas = { ...a, newest: booted }
+pure def lawAnOvertakenAlphaIsNeverDrawn(shown: int, newest: int, ready: int): bool =
+  ready != newest implies drawnWhenReady(shown, newest, ready) == shown
 
-pure def drawnWhenReady(a: Alphas, ready: int): Alphas = if (ready == a.newest) { ...a, shown: ready } else a
-
-pure def lawAnOvertakenAlphaIsNeverDrawn(a: Alphas, ready: int): bool =
-  ready != a.newest implies drawnWhenReady(a, ready).shown == a.shown
-
-pure def lawTheNewestSaveIsDrawnOnceReady(a: Alphas, booted: int): bool =
-  drawnWhenReady(saved(a, booted), booted).shown == booted
+pure def lawTheNewestSaveIsDrawnOnceReady(shown: int, newest: int): bool = drawnWhenReady(shown, newest, newest) == newest
 ```
