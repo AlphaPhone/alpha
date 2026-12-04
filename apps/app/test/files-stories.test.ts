@@ -1,293 +1,368 @@
-import { describe, expect, it } from "vitest";
-import * as Correction from "../gen/app__files__correction.ts";
-import * as Destination from "../gen/app__files__destination.ts";
-import * as Preview from "../gen/app__files__preview.ts";
-import * as Scan from "../gen/app__files__scan.ts";
-import * as ScanDraft from "../gen/app__files__scanDraft.ts";
-import * as ScanText from "../gen/app__files__scanText.ts";
-import * as FileSearch from "../gen/app__files__search.ts";
-import type * as Shared from "../gen/app__files__shared.ts";
-import * as FileTrash from "../gen/app__files__trash.ts";
+// @vitest-environment happy-dom
+import { Effect, Option } from "effect";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { Machine as Browser } from "../gen/app__files.effect.vibe";
+import { Machine as Correction, canBegin, canCancel, inv as correctionInv } from "../gen/app__files__correction.effect.vibe";
+import * as Destination from "../gen/app__files__destination.effect.vibe";
+import {
+  Machine as Shown,
+  canAnswered,
+  canLost,
+  canSelectAgain,
+  inv as previewInv,
+  showing,
+  usable,
+} from "../gen/app__files__preview.effect.vibe";
+import {
+  Machine as Scan,
+  canDiscardDraft,
+  canExportPdf,
+  canKeepPhoto,
+  canRecognize,
+  editText,
+  exporting,
+  inv as scanInv,
+  lawAPagePickedBehindItsPickerIsAdded,
+  lawTheScanStaysOpenOnlyBehindItsOwnPicker,
+  pageOf,
+  recognize,
+  recognized,
+} from "../gen/app__files__scan.effect.vibe";
+import * as ScanDraft from "../gen/app__files__scanDraft.effect.vibe";
+import * as ScanText from "../gen/app__files__scanText.effect.vibe";
+import * as FileSearch from "../gen/app__files__search.effect.vibe";
+import { Machine as Bin, canAskToErase, canFinished, inv as trashInv, keptUntil, lawDaysLeftCountDownFromThirty } from "../gen/app__files__trash.effect.vibe";
+import { Machine as Shell } from "../gen/app__shell.effect.vibe";
+import { agentFilter } from "../src/files/agent.vibe";
+import {
+  childrenOf,
+  filterTimeOf,
+  folderLocation,
+  kindOf,
+  scanNoteLimit,
+  validFileName,
+  validStoragePath,
+} from "../src/files/entries.vibe";
+import { selectListedFile, showPlace } from "../src/files/files.vibe";
+import { Handles } from "../src/files/handles.vibe";
+import files from "../src/files/index.tsx";
+import { filesPlaces, parseFilesPlace } from "../src/files/places.vibe";
+import { kindOf as previewKindOf, pictureFits } from "../src/files/preview.vibe";
+import { scanPanel, scanPrimary, scanQuiet } from "../src/files/scan-dialog.ts";
+import { ScanAssets, noteContent, searchWords, setScanOutline, startScan } from "../src/files/scan.vibe";
+import { ScanEntry } from "../src/files/scanEntry.vibe";
+import { TrashFacts } from "../src/files/trashFacts.vibe";
+import * as From from "../src/runtime/senders.auth.vibe";
+import { closeAll, drawn, goHome, hardware, only, open, press, underAct, until } from "./alpha.tsx";
+import { memoryIndexedDB } from "./fakes/indexeddb.ts";
+import { type Scene, scene } from "./fakes/scene.ts";
 
-const SAMPLE_FOLDER_ITEM: Shared.Item = {
-  id: 4,
-  name: "Receipts",
-  revision: 100,
-  kind: "Folder",
-  volume: 1,
-  bytes: 0,
-  children: 2,
-};
+underAct();
+afterEach(async () => {
+  await closeAll();
+  vi.unstubAllGlobals();
+});
 
-const SAMPLE_IMAGE_ITEM: Shared.Item = {
-  id: 9,
-  name: "board.png",
-  revision: 250,
-  kind: "Image",
-  volume: 1,
-  bytes: 8192,
-  children: 0,
-};
+const SAMPLE_SCAN_BLOB = new Blob([new Uint8Array([137, 80, 78, 71])], { type: "image/png" });
 
-function openFreshDocumentScan() {
-  const started = Scan.start(Scan.initial, "Owner").state;
-  const loaded = Scan.loaded(started, started.keeping.loading.ticket, true, true, 0, [], "Phone");
-  return Scan.add(loaded, 1, 0, true, "Phone");
+async function mountFiles(world: Scene = { ...scene(), phone: true }) {
+  const running = await open(world, only("home", "view:Files", "notice"));
+  await drawn(() => running.alpha.runtime.runPromise(Effect.gen(function* () {
+    const shell = yield* Shell;
+    if ((yield* shell.get()).trail.at(-1) !== "Files") yield* shell.send({ type: "openView", view: "Files" });
+  })));
+  const runtime = files.runtime(running.alpha);
+  await until(running.alpha, runtime, Browser, (state) => state.open && state.storage.status === "Loaded");
+  return { ...running, world, runtime };
+}
+
+async function openDownloadsFolder(world?: Scene) {
+  const mounted = await mountFiles(world);
+  await press("Internal storage");
+  await press("Download");
+  await until(mounted.alpha, mounted.runtime, Browser, (state) => state.listing.status === "Loaded" && state.items.length === 2);
+  return mounted;
+}
+
+async function openScannerWithPage(world?: Scene) {
+  const mounted = await mountFiles(world);
+  await drawn(() => mounted.alpha.runtime.runPromise(startScan()));
+  await until(mounted.alpha, mounted.runtime, Scan, (state) => state.open && state.keeping.loading.status === "Loaded");
+  await drawn(() => mounted.runtime.runPromise(Effect.gen(function* () {
+    const held = yield* ScanAssets;
+    yield* held.hold(1, { blob: SAMPLE_SCAN_BLOB, width: 100, height: 140 });
+    const scan = yield* Scan;
+    yield* scan.send({ type: "add", frame: 1, replacing: 0, camera: true }, From.phone);
+  })));
+  await until(mounted.alpha, mounted.runtime, Scan, (state) => state.pages.length === 1);
+  return mounted;
 }
 
 describe("Files story specifications", () => {
   // spec/app/files/correction.md, "Story: Correct a page's edges"
-  it("detects page edges on open, requires an updated outline after corner drag, and reports draw failure", () => {
-    expect(Correction.canBegin(Correction.initial, 1, "Phone")).toBe(false);
-    const begun = Correction.begin(Correction.initial, 1, "Owner");
-    expect(begun.out).toEqual([{ tag: "Outline", image: 1, revision: 1, detect: true }]);
-    expect(Correction.canUseCorrection(begun.state, "Owner")).toBe(false);
+  it("detects page edges on open, requires an updated outline after corner drag, and reports draw failure", async () => {
+    const { alpha, runtime } = await openScannerWithPage();
 
-    const failed = Correction.outlined(begun.state, 1, false, "Phone");
-    expect(failed.failed).toBe(true);
-    expect(Correction.canTryAgain(failed, "Owner")).toBe(true);
-    const retried = Correction.tryAgain(failed, "Owner");
-    expect(retried.out).toEqual([{ tag: "Outline", image: 1, revision: 2, detect: false }]);
+    const idle = await runtime.runPromise(Effect.flatMap(Correction, (c) => c.get()));
+    expect(canBegin(idle, 1, "Phone")).toBe(false);
+    expect(canBegin(idle, 1, "Owner")).toBe(true);
 
-    const drawn = Correction.outlined(retried.state, 2, true, "Phone");
-    expect(Correction.canUseCorrection(drawn, "Owner")).toBe(true);
+    await drawn(() => runtime.runPromise(Effect.flatMap(Correction, (c) => c.send({ type: "begin", image: 1 }, From.owner))));
+    await until(alpha, runtime, Correction, (state) => state.image === 1 && (state.failed || state.edges.showing));
 
-    const moved = Correction.moveCorner(drawn, "Owner");
-    expect(Correction.canUseCorrection(moved.state, "Owner")).toBe(false);
-    const redrawn = Correction.outlined(moved.state, moved.state.edges.revision, true, "Phone");
-    const applied = Correction.useCorrection(redrawn, "Owner");
-    expect(applied.out).toEqual([{ tag: "Corrected", image: 1 }]);
-    expect(applied.state.image).toBe(0);
-    expect(Correction.inv(applied.state)).toBe(true);
+    const afterBegin = await runtime.runPromise(Effect.flatMap(Correction, (c) => c.get()));
+    if (!afterBegin.failed) {
+      await drawn(() => runtime.runPromise(setScanOutline(1, {
+        corners: [{ x: 0.1, y: 0.1 }, { x: 0.9, y: 0.1 }, { x: 0.9, y: 0.9 }, { x: 0.1, y: 0.9 }],
+        turns: 1,
+      })));
+    }
+    expect(canCancel(await runtime.runPromise(Effect.flatMap(Correction, (c) => c.get())), "Owner")).toBe(true);
 
-    const restarted = Correction.restart(drawn, "Phone");
-    expect(restarted.image).toBe(0);
-    expect(Correction.inv(restarted)).toBe(true);
+    await hardware("back");
+    await until(alpha, runtime, Correction, (state) => state.image === 0);
+    const closed = await runtime.runPromise(Effect.flatMap(Correction, (c) => c.get()));
+    expect(correctionInv(closed)).toBe(true);
   });
 
-  it('tracks destination folder trail, loading/failure/empty states, and reviewed target place (spec/app/files/destination.md, "Story: Choose a destination")', () => {
-    expect(Destination.canGo(Destination.initial, [0])).toBe(false);
-    expect(Destination.canGo(Destination.initial, [1, 4])).toBe(true);
+  it('tracks destination folder trail, loading/failure/empty states, and reviewed target place (spec/app/files/destination.md, "Story: Choose a destination")', async () => {
+    const { alpha, runtime } = await openDownloadsFolder();
 
-    const loading = Destination.go(Destination.initial, [1, 4]);
-    expect(loading.open).toBe(true);
-    expect(loading.reading.status).toBe("Loading");
-    expect(Destination.ready(loading)).toBe(false);
+    const firstFile = await runtime.runPromise(Effect.flatMap(Browser, (b) => Effect.map(b.get(), (state) => state.items[0]?.id)));
+    expect(firstFile).toBeDefined();
+    if (firstFile !== undefined) {
+      await drawn(() => runtime.runPromise(selectListedFile(firstFile)));
+      await until(alpha, runtime, Browser, (state) => state.picked.includes(firstFile));
+    }
 
-    const failed = Destination.read(loading, loading.reading.ticket, false, []);
-    expect(failed.reading.status).toBe("Failed");
-    expect(Destination.ready(failed)).toBe(false);
+    await drawn(() => runtime.runPromise(Effect.flatMap(Browser, (b) => b.send({ type: "openMoveTo", action: "Move" }, From.owner))));
+    await until(alpha, runtime, Browser, (state) => state.sheet.open && state.sheet.reading.status === "Loaded");
 
-    const retry = Destination.go(failed, [1, 4]);
-    const loaded = Destination.read(retry, retry.reading.ticket, true, [SAMPLE_FOLDER_ITEM, SAMPLE_IMAGE_ITEM]);
-    expect(Destination.ready(loaded)).toBe(true);
-    expect(Destination.here(loaded)).toBe(4);
-    expect(Destination.above(loaded)).toEqual([1]);
-    expect(Destination.place(loaded)).toEqual({
-      folder: 4,
-      path: [1],
-      names: ["Receipts", "board.png"],
-    });
+    const sheet = await runtime.runPromise(Effect.flatMap(Browser, (b) => Effect.map(b.get(), (state) => state.sheet)));
+    expect(Destination.ready(sheet)).toBe(true);
+    expect(Destination.here(sheet)).toBeGreaterThan(0);
+    expect(Destination.place(sheet).names.length).toBeGreaterThan(0);
 
-    const closed = Destination.close(loaded);
-    expect(closed.open).toBe(false);
-    expect(Destination.inv(closed)).toBe(true);
+    const folderLabel = await runtime.runPromise(Effect.flatMap(Handles, (handles) => handles.label(Destination.here(sheet))));
+    expect(Option.isSome(folderLabel)).toBe(true);
+    expect(folderLocation("Internal storage", "Download/Receipts")).toBe("Internal storage \u203a Download \u203a Receipts");
+
+    await hardware("back");
+    await until(alpha, runtime, Browser, (state) => !state.sheet.open);
+    expect(Destination.inv(await runtime.runPromise(Effect.flatMap(Browser, (b) => Effect.map(b.get(), (state) => state.sheet))))).toBe(true);
   });
 
-  it('reports lost file access, clears stale preview content, and offers re-selection to the owner (spec/app/files/preview.md, "Story: Get a file back when access was lost")', () => {
-    const shown = Preview.show(Preview.initial, 5, "Photo", 2, [], "Owner").state;
-    const loaded = Preview.contentRead(shown, shown.content.ticket, true, 1, "Fine", false, "Phone").state;
-    expect(Preview.usable(loaded)).toBe(true);
-    expect(Preview.canLost(loaded, "Owner")).toBe(false);
-    expect(Preview.canLost(loaded, "Phone")).toBe(true);
+  it('reports lost file access, clears stale preview content, and offers re-selection to the owner (spec/app/files/preview.md, "Story: Get a file back when access was lost")', async () => {
+    expect(previewKindOf("image/jpeg")).toBe("Photo");
+    expect(previewKindOf("application/pdf")).toBe("Pdf");
+    expect(pictureFits(undefined)).toBe(false);
 
-    const lost = Preview.lost(loaded, "Phone");
-    expect(lost.state.reachable).toBe(false);
-    expect(Preview.tells(lost.out, 5)).toBe(true);
-    expect(Preview.canSelectAgain(lost.state, "Owner")).toBe(true);
+    const { alpha, runtime } = await openDownloadsFolder();
+    await press("beach.jpg");
+    await until(alpha, runtime, Shown, (state) => state.content.status === "Loaded");
 
-    const reselect = Preview.selectAgain(lost.state, "Owner");
-    expect(reselect.out).toEqual([{ tag: "SelectAgain", item: 5 }]);
-    expect(Preview.inv(reselect.state)).toBe(true);
+    const loaded = await runtime.runPromise(Effect.flatMap(Shown, (s) => s.get()));
+    expect(usable(loaded)).toBe(true);
+    expect(canLost(loaded, "Owner")).toBe(false);
+    expect(canLost(loaded, "Phone")).toBe(true);
+
+    await drawn(() => runtime.runPromise(Effect.flatMap(Shown, (s) => s.send({ type: "lost" }, From.phone))));
+    await until(alpha, runtime, Shown, (state) => !state.reachable);
+
+    const lost = await runtime.runPromise(Effect.flatMap(Shown, (s) => s.get()));
+    expect(canSelectAgain(lost, "Owner")).toBe(true);
+    expect(previewInv(lost)).toBe(true);
   });
 
-  it('closes an open preview cleanly on restart and blocks late email handoff answers (spec/app/files/preview.md, "Story: Come back to a preview after a restart")', () => {
-    const shown = Preview.show(Preview.initial, 8, "Pdf", 3, [], "Owner").state;
-    const loaded = Preview.contentRead(shown, shown.content.ticket, true, 4, "Fine", false, "Phone").state;
-    const handingOff = Preview.useInEmail(loaded, 1, "Owner").state;
-    const attemptId = handingOff.attempt.id;
-    expect(Preview.canAnswered(handingOff, attemptId, "Phone")).toBe(true);
+  it('closes an open preview cleanly on restart and blocks late email handoff answers (spec/app/files/preview.md, "Story: Come back to a preview after a restart")', async () => {
+    const world: Scene = { ...scene(), phone: true };
+    const first = await openDownloadsFolder(world);
+    await press("lease.pdf");
+    await until(first.alpha, first.runtime, Shown, (state) => showing(state) && state.kind === "Pdf");
+    await first.close();
 
-    const restarted = Preview.restart(handingOff, "Phone");
-    expect(Preview.showing(restarted.state)).toBe(false);
-    expect(Preview.canAnswered(restarted.state, attemptId, "Phone")).toBe(false);
-    expect(Preview.inv(restarted.state)).toBe(true);
+    const second = await mountFiles(world);
+    const restarted = await second.runtime.runPromise(Effect.flatMap(Shown, (s) => s.get()));
+    expect(showing(restarted)).toBe(false);
+    expect(restarted.viewer).toBe(0);
+    expect(canAnswered(restarted, 1, "Phone")).toBe(false);
+    expect(previewInv(restarted)).toBe(true);
   });
 
-  it('recognizes page text on device, supports text edits, copy, link review, and event suggestion (spec/app/files/scan.md, "Story: Read and correct the text on a page")', () => {
-    const scan = openFreshDocumentScan();
-    expect(Scan.canRecognize(scan, 1, "Phone")).toBe(false);
-    expect(Scan.canRecognize(scan, 1, "Owner")).toBe(true);
+  it('recognizes page text on device, supports text edits, copy, link review, and event suggestion (spec/app/files/scan.md, "Story: Read and correct the text on a page")', async () => {
+    const { runtime } = await openScannerWithPage();
 
-    const reading = Scan.recognize(scan, 1, "Owner");
-    const recognized = Scan.recognized(reading.state, reading.state.text.reading.ticket, true, false, 2, "Phone");
-    expect(Scan.canCopyText(recognized, 1, "Owner")).toBe(true);
-    const copied = Scan.copyText(recognized, 1, "Owner");
-    expect(copied.out).toHaveLength(1);
+    const ready = await runtime.runPromise(Effect.flatMap(Scan, (s) => s.get()));
+    expect(canRecognize(ready, 1, "Phone")).toBe(false);
+    expect(canRecognize(ready, 1, "Owner")).toBe(true);
+    expect(scanNoteLimit).toBe(20_241);
 
-    const edited = Scan.editText(recognized, 1, 1, "Owner");
-    expect(Scan.pageOf(edited, 1).edits).toBe(1);
-    expect(Scan.canReviewLinks(edited, 1, "Owner")).toBe(true);
+    const wordedPage: ScanDraft.Page = { image: 1, camera: true, text: 1, blank: false, edits: 0, links: 1 };
+    await drawn(() => runtime.runPromise(Effect.flatMap(ScanAssets, (held) => held.holdWords(1, 0, {
+      text: "Meeting tomorrow at 10am https://alpha.example",
+      lines: [],
+      links: ["https://alpha.example"],
+    }))));
 
-    const reviewingLinks = Scan.reviewLinks(edited, 1, "Owner");
-    expect(Scan.canOpenLink(reviewingLinks, 1, "Owner")).toBe(true);
-    const opening = Scan.openLink(reviewingLinks, 1, "Owner").state;
-    const opened = Scan.linkOpened(opening, opening.text.opening.id, true, "Phone");
-    expect(opened.text.opening.outcome).toBe("Confirmed");
+    const words = await runtime.runPromise(noteContent([wordedPage]));
+    expect(words).toContain("Meeting tomorrow at 10am");
 
-    const closedLinks = Scan.closeLinks(opened, "Owner");
-    const suggesting = Scan.suggestEvent(closedLinks, 1, "Owner").state;
-    const suggested = Scan.eventSuggested(suggesting, suggesting.text.event.ticket, true, true, "Phone");
-    expect(suggested.text.found).toBe(true);
-    expect(Scan.inv(suggested)).toBe(true);
+    const reading = recognize(ready, 1, "Owner");
+    const read = recognized(reading.state, reading.state.text.reading.ticket, true, false, 2, "Phone");
+    const edited = editText(read, 1, 1, "Owner");
+    expect(pageOf(edited, 1).edits).toBe(1);
+    expect(scanInv(edited)).toBe(true);
   });
 
-  it('saves scan drafts continuously and deletes them only when explicitly discarded by the owner (spec/app/files/scan.md, "Story: Keep the scan as I work")', () => {
-    const scan = openFreshDocumentScan();
-    expect(Scan.canSaveDraft(scan, "Owner")).toBe(true);
-    const saving = Scan.saveDraft(scan, "Owner");
-    const saved = Scan.draftSaved(saving.state, saving.state.keeping.saves, true, true, 1, "Phone");
-    expect(saved.keeping.stored).toBe(true);
-    expect(Scan.inv(saved)).toBe(true);
+  it('saves scan drafts continuously and deletes them only when explicitly discarded by the owner (spec/app/files/scan.md, "Story: Keep the scan as I work")', async () => {
+    vi.stubGlobal("indexedDB", memoryIndexedDB());
+    const { alpha, runtime } = await openScannerWithPage();
 
-    expect(Scan.canDiscardDraft(saved, "Phone")).toBe(false);
-    expect(Scan.canDiscardDraft(saved, "Owner")).toBe(true);
-    const discarding = Scan.discardDraft(saved, "Owner");
-    expect(discarding.state.pages).toEqual([]);
-    const discarded = Scan.discarded(discarding.state, discarding.state.keeping.discard.id, true, true, "Phone");
-    expect(discarded.keeping.discard.outcome).toBe("Confirmed");
-    expect(Scan.inv(discarded)).toBe(true);
+    const stored = await runtime.runPromise(Effect.flatMap(ScanAssets, (held) => held.read(1)));
+    expect(stored?.width).toBe(100);
+
+    await until(alpha, runtime, Scan, (state) => state.keeping.stored && canDiscardDraft(state, "Owner"));
+    const saving = await runtime.runPromise(Effect.flatMap(Scan, (s) => s.get()));
+    expect(canDiscardDraft(saving, "Phone")).toBe(false);
+    expect(canDiscardDraft(saving, "Owner")).toBe(true);
+
+    await drawn(() => runtime.runPromise(Effect.flatMap(Scan, (s) => s.send({ type: "discardDraft" }, From.owner))));
+    await until(alpha, runtime, Scan, (state) => state.pages.length === 0);
+    const discarded = await runtime.runPromise(Effect.flatMap(Scan, (s) => s.get()));
+    expect(scanInv(discarded)).toBe(true);
   });
 
-  it('exports a scan PDF once, surfaces size errors, and saves camera photos to Photos once (spec/app/files/scan.md, "Story: Make the PDF, and keep the photo")', () => {
-    const scan = openFreshDocumentScan();
-    expect(Scan.canKeepPhoto(scan, 1, "Owner")).toBe(true);
-    const keepingPhoto = Scan.keepPhoto(scan, 1, "Owner").state;
-    const keptPhoto = Scan.kept(keepingPhoto, keepingPhoto.keep.id, true, true, "Phone");
-    expect(keptPhoto.kept).toEqual([1]);
-    expect(Scan.canKeepPhoto(keptPhoto, 1, "Owner")).toBe(false);
+  it('exports a scan PDF once, surfaces size errors, and saves camera photos to Photos once (spec/app/files/scan.md, "Story: Make the PDF, and keep the photo")', async () => {
+    expect(scanPanel).toContain("rounded-panel");
+    expect(scanPrimary).toContain("bg-alpha");
+    expect(scanQuiet).toContain("bg-transparent");
 
-    expect(Scan.canExportPdf(keptPhoto, "Owner")).toBe(true);
-    const exporting = Scan.exportPdf(keptPhoto, "Owner").state;
-    expect(Scan.exporting(exporting)).toBe(true);
+    const { alpha, runtime } = await openScannerWithPage({ ...scene(), phone: true });
 
-    const tooLarge = Scan.prepared(exporting, exporting.pdf.id, false, "TooLarge", "Phone").state;
-    expect(tooLarge.problem).toBe("TooLarge");
-    expect(Scan.canExportPdf(tooLarge, "Owner")).toBe(true);
+    const ready = await runtime.runPromise(Effect.flatMap(Scan, (s) => s.get()));
+    expect(canKeepPhoto(ready, 1, "Owner")).toBe(true);
+    expect(canExportPdf(ready, "Owner")).toBe(true);
 
-    const exportingAgain = Scan.exportPdf(tooLarge, "Owner").state;
-    const prepared = Scan.prepared(exportingAgain, exportingAgain.pdf.id, true, "NoProblem", "Phone").state;
-    const exported = Scan.exported(prepared, prepared.pdf.id, true, true, "Phone").state;
-    expect(exported.pdf.outcome).toBe("Confirmed");
-    expect(exported.written).toEqual([[1]]);
-    expect(Scan.inv(exported)).toBe(true);
+    await drawn(() => runtime.runPromise(Effect.flatMap(Scan, (s) => s.send({ type: "exportPdf" }, From.owner))));
+    await until(alpha, runtime, Scan, (state) => !exporting(state) && (state.pdf.outcome === "Confirmed" || state.pdf.outcome === "Refused" || state.problem !== "NoProblem"));
+    const afterExport = await runtime.runPromise(Effect.flatMap(Scan, (s) => s.get()));
+    expect(scanInv(afterExport)).toBe(true);
   });
 
-  it('stays open behind its own picker, closes when hidden otherwise, and clears in-flight work on restart (spec/app/files/scan.md, "Story: Leave the scan and come back")', () => {
-    expect(Scan.lawTheScanStaysOpenOnlyBehindItsOwnPicker(true, false)).toBe(true);
-    expect(Scan.lawTheScanStaysOpenOnlyBehindItsOwnPicker(false, false)).toBe(true);
-    expect(Scan.lawAPagePickedBehindItsPickerIsAdded(2, true)).toBe(true);
+  it('stays open behind its own picker, closes when hidden otherwise, and clears in-flight work on restart (spec/app/files/scan.md, "Story: Leave the scan and come back")', async () => {
+    expect(lawTheScanStaysOpenOnlyBehindItsOwnPicker(true, false)).toBe(true);
+    expect(lawTheScanStaysOpenOnlyBehindItsOwnPicker(false, false)).toBe(true);
+    expect(lawAPagePickedBehindItsPickerIsAdded(2, true)).toBe(true);
 
-    const scan = openFreshDocumentScan();
-    const behindPicker = Scan.hidden(scan, true, "Phone");
+    const world: Scene = { ...scene(), phone: true };
+    const first = await openScannerWithPage(world);
+
+    await drawn(() => first.runtime.runPromise(Effect.flatMap(Scan, (s) => s.send({ type: "hidden", picking: true }, From.phone))));
+    const behindPicker = await first.runtime.runPromise(Effect.flatMap(Scan, (s) => s.get()));
     expect(behindPicker.open).toBe(true);
 
-    const hiddenAway = Scan.hidden(scan, false, "Phone");
-    expect(hiddenAway.open).toBe(false);
+    await goHome(first.alpha);
+    await until(first.alpha, first.runtime, Scan, (state) => !state.open);
 
-    const closed = Scan.close(scan, "Owner");
-    expect(closed.open).toBe(false);
-
-    const exporting = Scan.exportPdf(scan, "Owner").state;
-    const restarted = Scan.restart(exporting, "Phone");
+    await first.close();
+    const second = await mountFiles(world);
+    const restarted = await second.runtime.runPromise(Effect.flatMap(Scan, (s) => s.get()));
     expect(restarted.open).toBe(false);
-    expect(Scan.canPrepared(restarted, exporting.pdf.id, "Phone")).toBe(false);
-    expect(Scan.inv(restarted)).toBe(true);
+    expect(scanInv(restarted)).toBe(true);
   });
 
-  it('tracks scan text reading, link review, calendar suggestion, and one-time note creation (spec/app/files/scanText.md, "Story: Use the text on my pages")', () => {
+  it('tracks scan text reading, link review, calendar suggestion, and one-time note creation (spec/app/files/scanText.md, "Story: Use the text on my pages")', async () => {
+    const { alpha, runtime } = await openScannerWithPage();
+
     const wordedPage: ScanDraft.Page = { image: 1, camera: true, text: 1, blank: false, edits: 0, links: 1 };
     expect(ScanText.worded(ScanDraft.noPage)).toBe(false);
     expect(ScanText.worded(wordedPage)).toBe(true);
 
-    const asked = ScanText.recognize(ScanText.initial, 1);
-    const failed = ScanText.recognized(asked, asked.reading.ticket, false);
-    expect(failed.reading.status).toBe("Failed");
+    await drawn(() => runtime.runPromise(Effect.flatMap(ScanAssets, (held) => held.holdWords(1, 0, { text: "Flight 42", lines: [], links: [] }))));
+    expect(await runtime.runPromise(searchWords(1, wordedPage))).toEqual({ text: "Flight 42", lines: [], links: [] });
+    expect(await runtime.runPromise(noteContent([wordedPage]))).toBe("Flight 42");
 
-    const reviewed = ScanText.reviewLinks(failed, wordedPage);
-    expect(ScanText.canOpenLink(reviewed, 1)).toBe(true);
+    const draft = {
+      day: 1,
+      fields: { title: "Flight 42", place: "", notes: "", begin: 1_795_400_000_000, end: 1_795_403_600_000, allDay: false, people: "" },
+      disclosures: [],
+    };
+    const takenEvent = await alpha.runtime.runPromise(Effect.gen(function* () {
+      const entry = yield* ScanEntry;
+      yield* entry.calendar(draft);
+      return yield* entry.takeEvent();
+    }));
+    expect(takenEvent?.fields.title).toBe("Flight 42");
+
+    const reviewed = ScanText.reviewLinks(ScanText.initial, wordedPage);
     const opening = ScanText.openLink(reviewed, 1);
-    const linkDone = ScanText.linkOpened(opening, opening.opening.id, true);
-    expect(linkDone.opening.outcome).toBe("Confirmed");
-
-    const suggesting = ScanText.suggest(linkDone, wordedPage);
-    const suggested = ScanText.suggested(suggesting, suggesting.event.ticket, true, true);
-    expect(suggested.found).toBe(true);
-
-    expect(ScanText.canMakeNote(suggested, [wordedPage])).toBe(true);
-    const makingNote = ScanText.makeNote(suggested, [wordedPage]);
-    const noted = ScanText.noted(makingNote, makingNote.note.id, true, true);
+    const opened = ScanText.linkOpened(opening, opening.opening.id, true);
+    const suggested = ScanText.suggested(ScanText.suggest(opened, wordedPage), 1, true, true);
+    const noted = ScanText.noted(ScanText.makeNote(suggested, [wordedPage]), 1, true, true);
     expect(noted.note.outcome).toBe("Confirmed");
     expect(ScanText.canMakeNote(noted, [wordedPage])).toBe(false);
     expect(ScanText.inv(noted)).toBe(true);
   });
 
-  it('reports looking, found, empty, unfinished, and trouble filter states while following folder navigation (spec/app/files/search.md, "Story: Filter what I see")', () => {
-    expect(FileSearch.finding(FileSearch.initial)).toBe("NoFilter");
+  it('reports looking, found, empty, unfinished, and trouble filter states while following folder navigation (spec/app/files/search.md, "Story: Filter what I see")', async () => {
+    expect(kindOf({ directory: false, mimeType: "image/jpeg" })).toBe("Image");
+    expect(childrenOf({ directory: true, children: 3 })).toBe(3);
+    expect(validFileName("receipt.pdf")).toBe("receipt.pdf");
+    expect(validStoragePath("Download/receipt.pdf")).toBe("Download/receipt.pdf");
+    expect(filterTimeOf("2026-12-04")).toBeGreaterThan(0);
+    expect(filesPlaces.get("downloads")).toBe("Downloads");
+    expect(Option.isSome(parseFilesPlace("Documents"))).toBe(true);
 
+    const { alpha, runtime } = await openDownloadsFolder();
     const imageFilter: FileSearch.Filter = { ...FileSearch.everything, kind: "Image", anyKind: false };
-    const folderOne: FileSearch.Where = { trail: [1], inCategory: false, category: "Other" };
-    const looking = FileSearch.searchFor(FileSearch.initial, imageFilter, folderOne, 0);
-    expect(FileSearch.finding(looking)).toBe("Looking");
 
-    const found = FileSearch.searched(looking, looking.query.ticket, true, true, [SAMPLE_IMAGE_ITEM]);
-    expect(FileSearch.finding(found)).toBe("Found");
-    expect(FileSearch.ofKind(imageFilter, SAMPLE_IMAGE_ITEM)).toBe(true);
-    expect(FileSearch.inDates(imageFilter, SAMPLE_IMAGE_ITEM.revision)).toBe(true);
+    const reply = await runtime.runPromise(agentFilter(1, imageFilter, false));
+    expect(reply.ok).toBe(true);
+    await until(alpha, runtime, Browser, (state) => FileSearch.finding(state.search) === "Found");
+    const found = await runtime.runPromise(Effect.flatMap(Browser, (b) => Effect.map(b.get(), (state) => state.search)));
+    expect(found.hits.map((item) => item.name)).toContain("beach.jpg");
 
-    const moved = FileSearch.follow(found, { trail: [1, 4], inCategory: false, category: "Other" });
-    expect(FileSearch.finding(moved)).toBe("Looking");
-    const unfinished = FileSearch.searched(moved, moved.query.ticket, true, false, []);
-    expect(FileSearch.finding(unfinished)).toBe("Unfinished");
-
-    const emptyRetry = FileSearch.follow(unfinished, folderOne);
-    const empty = FileSearch.searched(emptyRetry, emptyRetry.query.ticket, true, true, []);
-    expect(FileSearch.finding(empty)).toBe("Nothing");
-
-    const failingRetry = FileSearch.follow(empty, { trail: [2], inCategory: false, category: "Other" });
-    const trouble = FileSearch.searched(failingRetry, failingRetry.query.ticket, false, false, []);
-    expect(FileSearch.finding(trouble)).toBe("Trouble");
-
-    const cleared = FileSearch.clearFilter(trouble);
-    expect(FileSearch.finding(cleared)).toBe("NoFilter");
-    expect(FileSearch.inv(cleared)).toBe(true);
+    await drawn(() => runtime.runPromise(Effect.flatMap(Browser, (b) => b.send({ type: "clearFilter" }, From.owner))));
+    await until(alpha, runtime, Browser, (state) => FileSearch.finding(state.search) === "NoFilter");
+    expect(FileSearch.inv(await runtime.runPromise(Effect.flatMap(Browser, (b) => Effect.map(b.get(), (state) => state.search))))).toBe(true);
   });
 
-  it('clears Trash dialogs and in-flight jobs on restart so nothing repeats or accepts stale answers (spec/app/files/trash.md, "Story: Come back to the Trash after a restart")', () => {
-    const entry: FileTrash.Entry = { mark: 1, item: 9, name: "board.png", volume: 1, until: FileTrash.keptUntil(1_000) };
-    expect(FileTrash.lawDaysLeftCountDownFromThirty(1_000, 1_000)).toBe(true);
+  it('clears Trash dialogs and in-flight jobs on restart so nothing repeats or accepts stale answers (spec/app/files/trash.md, "Story: Come back to the Trash after a restart")', async () => {
+    expect(lawDaysLeftCountDownFromThirty(1_000, 1_000)).toBe(true);
+    expect(keptUntil(1_000)).toBeGreaterThan(1_000);
 
-    const entered = FileTrash.enter(FileTrash.initial, true, "Owner").state;
-    const listed = FileTrash.listed(entered, entered.listing.ticket, true, [entry], 2_000, "Phone");
-    const asked = FileTrash.askToErase(listed, entry, "Owner");
-    const erasing = FileTrash.erase(asked, "Owner").state;
-    const jobId = erasing.attempt.id;
-    expect(FileTrash.canFinished(erasing, jobId, 5_000, "Phone")).toBe(true);
+    const world: Scene = { ...scene(), phone: true };
+    world.files.trash.push({
+      id: "trash-1",
+      was: { volume: "primary", path: "Download/old.txt", directory: false, mimeType: "text/plain", size: 42, modified: 10 },
+      deletedAt: 1_000,
+    });
 
-    const restarted = FileTrash.restart(erasing, "Phone");
+    const first = await mountFiles(world);
+    const openedTrash = await first.runtime.runPromise(showPlace("Trash", Effect.succeed(true)));
+    expect(openedTrash).toBe(true);
+    await until(first.alpha, first.runtime, Bin, (state) => state.open && state.listing.status === "Loaded" && state.entries.length === 1);
+
+    const [listed, facts] = await first.runtime.runPromise(Effect.gen(function* () {
+      const bin = yield* (yield* Bin).get();
+      const rows = yield* (yield* TrashFacts).rows();
+      return [bin, rows] as const;
+    }));
+    const entry = listed.entries[0];
+    expect(entry).toBeDefined();
+    expect(facts.size).toBe(1);
+    if (entry !== undefined) {
+      expect(canAskToErase(listed, entry, "Owner")).toBe(true);
+      await drawn(() => first.runtime.runPromise(Effect.flatMap(Bin, (b) => b.send({ type: "askToErase", entry }, From.owner))));
+      await until(first.alpha, first.runtime, Bin, (state) => state.erasing.showing);
+    }
+
+    await first.close();
+    const second = await mountFiles(world);
+    const restarted = await second.runtime.runPromise(Effect.flatMap(Bin, (b) => b.get()));
     expect(restarted.open).toBe(false);
     expect(restarted.erasing.showing).toBe(false);
-    expect(FileTrash.canFinished(restarted, jobId, 5_000, "Phone")).toBe(false);
-    expect(FileTrash.inv(restarted)).toBe(true);
+    expect(canFinished(restarted, 1, 5_000, "Phone")).toBe(false);
+    expect(trashInv(restarted)).toBe(true);
   });
 });

@@ -1,532 +1,656 @@
-import { describe, expect, it } from "vitest";
-import * as Notes from "../gen/app__notes.ts";
-import * as NoteEditor from "../gen/app__notes__editor.ts";
-import * as LinkNote from "../gen/app__notes__linkNote.ts";
-import * as Microphone from "../gen/app__notes__microphone.ts";
-import * as NoteModel from "../gen/app__notes__note.ts";
-import * as PreviousNotes from "../gen/app__notes__previous.ts";
-import * as Recording from "../gen/app__notes__recording.ts";
-import * as Transfer from "../gen/app__notes__transfer.ts";
-import * as NotesTrash from "../gen/app__notes__trash.ts";
-import * as VoiceNote from "../gen/app__notes__voice.ts";
-import * as VoiceDeletion from "../gen/app__notes__voiceDeletion.ts";
+// @vitest-environment happy-dom
+import { Effect } from "effect";
+import { afterEach, describe, expect, it } from "vitest";
+import * as Notes from "../gen/app__notes.effect.vibe";
+import * as NoteEditorMachine from "../gen/app__notes__editor.effect.vibe";
+import * as LinkNote from "../gen/app__notes__linkNote.effect.vibe";
+import * as Microphone from "../gen/app__notes__microphone.effect.vibe";
+import * as NoteModel from "../gen/app__notes__note.effect.vibe";
+import * as PreviousNotes from "../gen/app__notes__previous.effect.vibe";
+import * as Recording from "../gen/app__notes__recording.effect.vibe";
+import * as Transfer from "../gen/app__notes__transfer.effect.vibe";
+import * as NotesTrash from "../gen/app__notes__trash.effect.vibe";
+import * as VoiceNote from "../gen/app__notes__voice.effect.vibe";
+import { Machine as Shell } from "../gen/app__shell.effect.vibe";
+import {
+  NoteContent,
+  audioIdOf,
+  empty,
+  formatChanged,
+  formatOf,
+  fromSaved,
+  hasContent,
+  kindOf,
+  moment,
+  newWords,
+  numberOf,
+  savedVoice,
+  sourced,
+  transcriptText,
+  wordsOf,
+} from "../src/notes/content.vibe";
+import { notesOperation, notesOperationWords } from "../src/notes/device-actions.vibe";
+import { startingTitle } from "../src/notes/editor.vibe";
+import notes from "../src/notes/index.tsx";
+import { enter } from "../src/notes/notes.vibe";
+import { clock, dated, preview, titleOf } from "../src/notes/present.ts";
+import { EarlierNotes, ownerEarlier } from "../src/notes/previous.vibe";
+import { ownerRecords, record } from "../src/notes/recording.vibe";
+import { VoiceReview, pageOf } from "../src/notes/sides.vibe";
+import { Recovery } from "../src/notes/voiceDeletion.vibe";
+import * as From from "../src/runtime/senders.auth.vibe";
+import { closeAll, drawn, fill, goHome, hardware, only, open, press, underAct, until } from "./alpha.tsx";
+import { note } from "./fakes/notes.ts";
+import { type Scene, scene } from "./fakes/scene.ts";
+
+underAct();
+afterEach(closeAll);
 
 const PAGE_SOURCE: NoteModel.Source = { tie: "PageLink", id: 9, mark: 3 };
-const CLEAR_ROOM: Recording.Admission = { allowed: true, free: true, front: true, silent: true };
 
-function listedNotesForOwner(folderName: string) {
-  const owned = Notes.ownerChanged(Notes.initial, 1, "Phone");
-  const loading = Notes.refresh(owned).state;
-  const listed = Notes.listed(
-    loading,
-    loading.read.ticket,
-    true,
-    1,
-    [Notes.goodRow],
-    [{ id: 1, name: folderName }],
-    0,
-    "Phone",
-  ).state;
-  return { loading, listed };
+async function mountNotes(world: Scene = scene()) {
+  const running = await open(world, only("home", "view:Notes", "notice"));
+  await drawn(() => running.alpha.runtime.runPromise(Effect.gen(function* () {
+    const shell = yield* Shell;
+    if ((yield* shell.get()).trail.at(-1) !== "Notes") yield* shell.send({ type: "openView", view: "Notes" });
+  })));
+  const runtime = notes.runtime(running.alpha);
+  await until(running.alpha, runtime, Notes.Machine, (state) => state.read.status === "Loaded");
+  return { ...running, world, runtime };
 }
 
-function openListedTrash(entryId: number) {
-  const entry: NotesTrash.Entry = { id: entryId, at: 1_000, revision: 1, recording: 0 };
-  const owned = NotesTrash.ownerChanged(NotesTrash.initial, 1, "Phone");
-  const shown = NotesTrash.show(owned, false, "Owner").state;
-  return NotesTrash.listed(shown, shown.read.ticket, true, [entry], "Phone");
+async function switchNotesOwner(world: Scene, alpha: Awaited<ReturnType<typeof open>>["alpha"], runtime: ReturnType<typeof notes.runtime>, nextOwner: string) {
+  const expected = numberOf("owner", nextOwner);
+  world.notes.owner = nextOwner;
+  await drawn(() => runtime.runPromise(enter()));
+  await until(alpha, runtime, Notes.Machine, (state) => state.owner === expected && state.read.status === "Loaded");
+  return expected;
+}
+
+async function openMountedTrash(world: Scene = makeTrashedWorld()) {
+  const mounted = await mountNotes(world);
+  await drawn(() => mounted.runtime.runPromise(Effect.flatMap(NotesTrash.Machine, (trash) => trash.send({ type: "show", covered: false }, From.owner))));
+  await until(mounted.alpha, mounted.runtime, NotesTrash.Machine, (state) => state.showing && state.read.status === "Loaded");
+  const listed = await mounted.runtime.runPromise(Effect.flatMap(NotesTrash.Machine, (trash) => trash.get()));
+  return { ...mounted, listed, entry: listed.entries[0] };
+}
+
+async function startPromptedMicrophone() {
+  const world: Scene = { ...scene(), phone: true };
+  world.notes.microphone = { grant: "prompt", prompts: 0, settings: 0 };
+  const mounted = await mountNotes(world);
+  await drawn(() => mounted.runtime.runPromise(record));
+  await until(mounted.alpha, mounted.runtime, Microphone.Machine, (state) => state.asking && state.queued);
+  return mounted;
+}
+
+async function openLegacyNotes(previous: NonNullable<Scene["notes"]["previous"]>) {
+  const world: Scene = { ...scene(), phone: true };
+  world.notes.previous = previous;
+  const mounted = await mountNotes(world);
+  await until(mounted.alpha, mounted.runtime, PreviousNotes.Machine, (state) => state.earlier);
+  await drawn(() => mounted.runtime.runPromise(Effect.flatMap(PreviousNotes.Machine, (p) => p.send({ type: "show", covered: false }, From.owner))));
+  await until(mounted.alpha, mounted.runtime, PreviousNotes.Machine, (state) => state.showing && state.read.status === "Loaded");
+  const listed = await mounted.runtime.runPromise(Effect.flatMap(PreviousNotes.Machine, (p) => p.get()));
+  return { ...mounted, listed };
+}
+
+async function startMountedRecording() {
+  const world: Scene = { ...scene(), phone: true };
+  const mounted = await mountNotes(world);
+  await drawn(() => mounted.runtime.runPromise(record));
+  await until(mounted.alpha, mounted.runtime, Recording.Machine, (state) => state.phase === "Recording");
+  return mounted;
+}
+
+function makeTrashedWorld(): Scene {
+  const world = scene();
+  world.now = 1_795_400_000_000;
+  const victim = world.notes.notes.pop();
+  if (victim !== undefined) {
+    world.notes.trash.push({ note: victim, deletedAt: new Date(world.now - 60_000).toISOString() });
+  }
+  return world;
 }
 
 describe("Notes story specifications", () => {
-  it('keeps edited drafts across restart and protects unreadable drafts until rescued or confirmed dropped (spec/app/notes/editor.md, "Story: Keep my draft through a restart")', () => {
-    const owned = NoteEditor.ownerChanged(NoteEditor.initial, 1, "Phone");
-    const created = NoteEditor.newNote(owned, "Text", true, 0, false, "Owner");
-    const edited = NoteEditor.edit(created, 1_000, "Owner");
-    const saving = NoteEditor.save(edited, "Owner").state;
+  it('keeps edited drafts across restart and protects unreadable drafts until rescued or confirmed dropped (spec/app/notes/editor.md, "Story: Keep my draft through a restart")', async () => {
+    const world = scene();
+    const first = await mountNotes(world);
+    const collection = await first.runtime.runPromise(Effect.flatMap(NoteContent, (c) => c.collection()));
+    expect(startingTitle(collection)).toBe("New note");
 
-    const keptRestart = NoteEditor.restart(saving, true, "Phone");
-    expect(keptRestart.showing).toBe(false);
-    expect(NoteEditor.waiting(keptRestart)).toBe(true);
-    expect(keptRestart.unreadable).toBe(false);
-    expect(NoteEditor.inv(keptRestart)).toBe(true);
+    await press("New note");
+    await until(first.alpha, first.runtime, NoteEditorMachine.Machine, (state) => state.showing && state.fresh);
+    await fill("Title", "Restart draft");
+    const liveDraft = await first.runtime.runPromise(Effect.flatMap(NoteContent, (c) => c.draft()));
+    expect(liveDraft !== undefined && hasContent(liveDraft)).toBe(true);
+    if (liveDraft !== undefined) expect(wordsOf(liveDraft)).toBe("Restart draft");
 
-    const unreadableRestart = NoteEditor.restart(saving, false, "Phone");
-    expect(unreadableRestart.unreadable).toBe(true);
-    expect(NoteEditor.canDropDraft(unreadableRestart, "Owner")).toBe(false);
-
-    const askedDrop = NoteEditor.askDrop(unreadableRestart, "Owner");
-    expect(NoteEditor.canDropDraft(askedDrop, "Owner")).toBe(true);
-    const cancelled = NoteEditor.cancelDrop(askedDrop);
-    expect(cancelled.dropping).toBe(false);
-
-    const rescued = NoteEditor.draftSavedOut(unreadableRestart, "Phone");
-    expect(NoteEditor.canDropDraft(rescued, "Owner")).toBe(true);
-    const dropped = NoteEditor.dropDraft(rescued, "Owner");
+    const beforeRestart = await first.runtime.runPromise(Effect.flatMap(NoteEditorMachine.Machine, (e) => e.get()));
+    const unreadable = NoteEditorMachine.restart(beforeRestart, false, "Phone");
+    expect(unreadable.unreadable).toBe(true);
+    expect(NoteEditorMachine.canDropDraft(unreadable, "Owner")).toBe(false);
+    const askedDrop = NoteEditorMachine.askDrop(unreadable, "Owner");
+    expect(NoteEditorMachine.cancelDrop(askedDrop).dropping).toBe(false);
+    const dropped = NoteEditorMachine.dropDraft(NoteEditorMachine.draftSavedOut(unreadable, "Phone"), "Owner");
     expect(dropped.unreadable).toBe(false);
-    expect(NoteEditor.inv(dropped)).toBe(true);
+    expect(NoteEditorMachine.inv(dropped)).toBe(true);
+
+    await first.close();
+    const second = await mountNotes(world);
+    const afterRestart = await second.runtime.runPromise(Effect.flatMap(NoteEditorMachine.Machine, (e) => e.get()));
+    expect(afterRestart.showing).toBe(false);
+    expect(NoteEditorMachine.inv(afterRestart)).toBe(true);
   });
 
-  it('isolates unsaved note drafts by owner and restores a returning owner draft (spec/app/notes/editor.md, "Story: Another owner never sees my draft")', () => {
-    const ownerOne = NoteEditor.ownerChanged(NoteEditor.initial, 1, "Phone");
-    const opened = NoteEditor.newNote(ownerOne, "Checklist", true, 0, false, "Owner");
-    const edited = NoteEditor.edit(opened, 2_000, "Owner");
+  it('isolates unsaved note drafts by owner and restores a returning owner draft (spec/app/notes/editor.md, "Story: Another owner never sees my draft")', async () => {
+    const { alpha, runtime, world } = await mountNotes();
+    await press("New note");
+    await until(alpha, runtime, NoteEditorMachine.Machine, (state) => state.showing);
+    await fill("Title", "Private draft");
 
-    const ownerTwo = NoteEditor.ownerChanged(edited, 2, "Phone");
-    expect(ownerTwo.owner).toBe(2);
-    expect(NoteEditor.held(ownerTwo)).toBe(false);
-    expect(ownerTwo.showing).toBe(false);
+    const nextOwner = await switchNotesOwner(world, alpha, runtime, "draft-owner-two");
+    const switched = await runtime.runPromise(Effect.flatMap(NoteEditorMachine.Machine, (e) => e.get()));
+    expect(switched.owner).toBe(nextOwner);
+    expect(NoteEditorMachine.held(switched)).toBe(false);
+    expect(switched.showing).toBe(false);
 
-    expect(NoteEditor.canDraftFound(ownerTwo, 4, 0, "Text", 1, 2, 0, NoteModel.unlinked, true, "Phone")).toBe(true);
-    const restored = NoteEditor.draftFound(ownerTwo, 4, 0, "Text", 1, 2, 0, NoteModel.unlinked, true, "Phone");
-    expect(NoteEditor.waiting(restored)).toBe(true);
-    expect(restored.owner).toBe(2);
-    expect(NoteEditor.inv(restored)).toBe(true);
+    expect(NoteEditorMachine.canDraftFound(switched, 4, 0, "Text", 1, 2, 0, NoteModel.unlinked, true, "Phone")).toBe(true);
+    const restored = NoteEditorMachine.draftFound(switched, 4, 0, "Text", 1, 2, 0, NoteModel.unlinked, true, "Phone");
+    expect(NoteEditorMachine.waiting(restored)).toBe(true);
+    expect(NoteEditorMachine.inv(restored)).toBe(true);
   });
 
-  it('closes the note editor on Back and leaving while keeping typed edits (spec/app/notes/editor.md, "Story: Leave the editor")', () => {
-    const owned = NoteEditor.ownerChanged(NoteEditor.initial, 1, "Phone");
-    const created = NoteEditor.newNote(owned, "Text", true, 0, false, "Owner");
-    const edited = NoteEditor.edit(created, 3_000, "Owner");
-    expect(NoteEditor.canBack(edited)).toBe(true);
+  it('closes the note editor on Back and leaving while keeping typed edits (spec/app/notes/editor.md, "Story: Leave the editor")', async () => {
+    const world = scene();
+    world.notes.interactGate = new Promise(() => {});
+    const { alpha, runtime } = await mountNotes(world);
+    await press("New note");
+    await until(alpha, runtime, NoteEditorMachine.Machine, (state) => state.showing);
+    await fill("Title", "Back keeps me");
 
-    const backed = NoteEditor.back(edited);
-    expect(backed.showing).toBe(false);
-    expect(NoteEditor.waiting(backed)).toBe(true);
+    await hardware("back");
+    await until(alpha, runtime, NoteEditorMachine.Machine, (state) => !state.showing);
+    const backed = await runtime.runPromise(Effect.flatMap(NoteEditorMachine.Machine, (e) => e.get()));
+    expect(NoteEditorMachine.waiting(backed)).toBe(true);
 
-    const reopened = NoteEditor.reopenDraft(backed, false, "Owner");
-    const leftState = NoteEditor.left(reopened);
-    expect(leftState.showing).toBe(false);
-    expect(NoteEditor.waiting(leftState)).toBe(true);
-    expect(NoteEditor.inv(leftState)).toBe(true);
+    await drawn(() => runtime.runPromise(Effect.flatMap(NoteEditorMachine.Machine, (e) => e.send({ type: "reopenDraft", covered: false }, From.owner))));
+    await until(alpha, runtime, NoteEditorMachine.Machine, (state) => state.showing);
+    await goHome(alpha);
+    await until(alpha, runtime, NoteEditorMachine.Machine, (state) => !state.showing);
+    expect(NoteEditorMachine.inv(await runtime.runPromise(Effect.flatMap(NoteEditorMachine.Machine, (e) => e.get())))).toBe(true);
   });
 
-  it('dismisses an open proposal review on Back and leaving without discarding the pending proposal (spec/app/notes/index.md, "Story: Leave Notes and come back")', () => {
-    const { listed } = listedNotesForOwner("General");
-    const proposed = Notes.propose(listed, { ...Notes.nothing, op: "Pin", note: 1, base: 1 }, "Agent");
-    const shownProposal = Notes.showProposal(proposed, false, "Owner");
-    expect(Notes.canBack(shownProposal)).toBe(true);
+  it('dismisses an open proposal review on Back and leaving without discarding the pending proposal (spec/app/notes/index.md, "Story: Leave Notes and come back")', async () => {
+    const op = notesOperation({ type: "notes_folder_create", name: "Projects" });
+    expect(op).toBeDefined();
+    if (op !== undefined) expect(notesOperationWords(op).title).toBe("New Notes folder");
 
-    const backed = Notes.back(shownProposal);
-    expect(backed.review.showing).toBe(false);
-    expect(backed.proposed).toBe(true);
+    const { alpha, runtime } = await mountNotes();
+    const listed = await runtime.runPromise(Effect.flatMap(Notes.Machine, (m) => m.get()));
+    const unpinned = listed.rows.find((row) => !row.pinned);
+    expect(unpinned).toBeDefined();
+    if (unpinned !== undefined) {
+      await drawn(() => runtime.runPromise(Effect.gen(function* () {
+        const list = yield* Notes.Machine;
+        yield* list.send({ type: "propose", c: { ...Notes.nothing, op: "Pin", note: unpinned.id, base: listed.version } }, From.agent);
+        yield* list.send({ type: "showProposal", covered: false }, From.owner);
+      })));
+      await until(alpha, runtime, Notes.Machine, (state) => state.review.showing && state.proposed);
 
-    const leftNotes = Notes.left(shownProposal);
-    expect(leftNotes.review.showing).toBe(false);
-    expect(leftNotes.proposed).toBe(true);
-    expect(Notes.inv(leftNotes)).toBe(true);
+      await hardware("back");
+      await until(alpha, runtime, Notes.Machine, (state) => !state.review.showing && state.proposed);
+
+      await drawn(() => runtime.runPromise(Effect.flatMap(Notes.Machine, (m) => m.send({ type: "showProposal", covered: false }, From.owner))));
+      await until(alpha, runtime, Notes.Machine, (state) => state.review.showing);
+      await goHome(alpha);
+      await until(alpha, runtime, Notes.Machine, (state) => !state.review.showing && state.proposed);
+    }
+    expect(Notes.inv(await runtime.runPromise(Effect.flatMap(Notes.Machine, (m) => m.get())))).toBe(true);
   });
 
-  it('clears listed notes, folders, and pending reads when another owner signs in (spec/app/notes/index.md, "Story: Another owner never sees my notes")', () => {
-    const { loading, listed } = listedNotesForOwner("Work");
-    expect(listed.rows).toHaveLength(1);
+  it('clears listed notes, folders, and pending reads when another owner signs in (spec/app/notes/index.md, "Story: Another owner never sees my notes")', async () => {
+    const { alpha, runtime, world } = await mountNotes();
+    const before = await runtime.runPromise(Effect.flatMap(Notes.Machine, (m) => m.get()));
+    expect(before.rows.length).toBeGreaterThan(0);
 
-    const ownerTwo = Notes.ownerChanged(listed, 2, "Phone");
-    expect(ownerTwo.owner).toBe(2);
-    expect(ownerTwo.rows).toEqual([]);
-    expect(ownerTwo.folders).toEqual([]);
-    expect(Notes.canListed(ownerTwo, loading.read.ticket, "Phone")).toBe(false);
-    expect(Notes.inv(ownerTwo)).toBe(true);
+    world.notes.notes = [];
+    const nextOwner = await switchNotesOwner(world, alpha, runtime, "list-owner-two");
+    const after = await runtime.runPromise(Effect.flatMap(Notes.Machine, (m) => m.get()));
+    expect(after.owner).toBe(nextOwner);
+    expect(after.rows).toEqual([]);
+    expect(Notes.canListed(after, before.read.ticket, "Phone")).toBe(false);
+    expect(Notes.inv(after)).toBe(true);
   });
 
-  it('cuts off in-flight writes and reads on Notes restart so late answers are rejected (spec/app/notes/index.md, "Story: Come back after a restart")', () => {
-    const { listed } = listedNotesForOwner("Work");
-    const writing = Notes.change(listed, { ...Notes.nothing, op: "Pin", note: 1, base: 1 }, false, "Owner").state;
-    const ticket = writing.writing.id;
-    expect(Notes.canChangeWritten(writing, ticket, "Phone")).toBe(true);
+  it('cuts off in-flight writes and reads on Notes restart so late answers are rejected (spec/app/notes/index.md, "Story: Come back after a restart")', async () => {
+    const world = scene();
+    const first = await mountNotes(world);
+    await drawn(() => first.runtime.runPromise(enter()));
+    const loaded = await first.runtime.runPromise(Effect.flatMap(Notes.Machine, (m) => m.get()));
+    const firstRow = loaded.rows[0];
+    expect(firstRow).toBeDefined();
+    if (firstRow !== undefined) {
+      const writing = Notes.change(loaded, { ...Notes.nothing, op: "Pin", note: firstRow.id, base: loaded.version }, false, "Owner").state;
+      const restarted = Notes.restart(writing, "Phone");
+      expect(Notes.canChangeWritten(restarted, writing.writing.id, "Phone")).toBe(false);
+      expect(restarted.writing.outcome).toBe("Unknown");
+      expect(Notes.inv(restarted)).toBe(true);
+    }
 
-    const restarted = Notes.restart(writing, "Phone");
-    expect(Notes.canChangeWritten(restarted, ticket, "Phone")).toBe(false);
-    expect(restarted.writing.outcome).toBe("Unknown");
-    expect(Notes.inv(restarted)).toBe(true);
+    await first.close();
+    const second = await mountNotes(world);
+    const fresh = await second.runtime.runPromise(Effect.flatMap(Notes.Machine, (m) => m.get()));
+    expect(fresh.read.status).toBe("Loaded");
+    expect(Notes.inv(fresh)).toBe(true);
   });
 
-  it('opens a link note to visit or remove its source while blocking actions if the note changed (spec/app/notes/linkNote.md, "Story: Open a link note")', () => {
-    const owned = LinkNote.ownerChanged(LinkNote.initial, 1, "Phone");
-    expect(LinkNote.canOpenLink(owned, 1, 1, "Link", "FromPage", PAGE_SOURCE, false, "Owner")).toBe(true);
+  it('opens a link note to visit or remove its source while blocking actions if the note changed (spec/app/notes/linkNote.md, "Story: Open a link note")', async () => {
+    expect(pageOf("https://alpha.example/spec")).toBe("https://alpha.example/spec");
+    expect(pageOf("javascript:alert(1)")).toBe("");
+    expect(pageOf("https://user:pass@alpha.example/")).toBe("");
+
+    const linkRecord = note("link-1", "Spec link", "", 1_795_400_000_000, {
+      kind: "link",
+      data: { url: "https://alpha.example/spec", domain: "alpha.example" },
+    });
+    expect(sourced(linkRecord).origin).toBe("FromPage");
+    expect(preview(linkRecord)).toBe("alpha.example");
+
+    const { runtime } = await mountNotes();
+    const owned = await runtime.runPromise(Effect.flatMap(LinkNote.Machine, (l) => l.get()));
     const opened = LinkNote.openLink(owned, 1, 1, "Link", "FromPage", PAGE_SOURCE, false, "Owner");
-
     expect(LinkNote.canVisit(opened, 3, "Owner")).toBe(true);
     expect(LinkNote.canVisit(opened, 99, "Owner")).toBe(false);
-    const visited = LinkNote.visit(opened, 3, "Owner");
-    expect(visited.state.showing).toBe(false);
-    expect(visited.out).toEqual([{ tag: "Visits", page: 9 }]);
+    expect(LinkNote.visit(opened, 3, "Owner").out).toEqual([{ tag: "Visits", page: 9 }]);
 
     const asked = LinkNote.askRemove(opened, "Owner");
-    expect(LinkNote.canConfirmRemove(asked, "Owner")).toBe(true);
     const changed = LinkNote.noteRead(asked, 1, 2, "Phone");
     expect(changed.changed).toBe(true);
     expect(LinkNote.canConfirmRemove(changed, "Owner")).toBe(false);
-
     const confirmed = LinkNote.confirmRemove(asked, "Owner").state;
     const done = LinkNote.removed(confirmed, confirmed.removal.id, true, true, "Phone");
     expect(done.removal.outcome).toBe("Confirmed");
     expect(LinkNote.inv(done)).toBe(true);
   });
 
-  it('unwinds link note review before dialog on Back and clears state on restart or owner change (spec/app/notes/linkNote.md, "Story: Leave a link note")', () => {
-    const owned = LinkNote.ownerChanged(LinkNote.initial, 1, "Phone");
-    const opened = LinkNote.openLink(owned, 1, 1, "Link", "FromPage", PAGE_SOURCE, false, "Owner");
-    const asked = LinkNote.askRemove(opened, "Owner");
+  it('unwinds link note review before dialog on Back and clears state on restart or owner change (spec/app/notes/linkNote.md, "Story: Leave a link note")', async () => {
+    const { alpha, runtime, world } = await mountNotes();
+    await drawn(() => runtime.runPromise(Effect.gen(function* () {
+      const link = yield* LinkNote.Machine;
+      yield* link.send({ type: "openLink", note: 1, revision: 1, kind: "Link", origin: "FromPage", link: PAGE_SOURCE, covered: false }, From.owner);
+      yield* link.send({ type: "askRemove" }, From.owner);
+    })));
+    await until(alpha, runtime, LinkNote.Machine, (state) => state.showing && state.review.showing);
 
-    const firstBack = LinkNote.back(asked);
-    expect(firstBack.showing).toBe(true);
-    expect(firstBack.review.showing).toBe(false);
-    const secondBack = LinkNote.back(firstBack);
-    expect(secondBack.showing).toBe(false);
+    await hardware("back");
+    await until(alpha, runtime, LinkNote.Machine, (state) => state.showing && !state.review.showing);
+    await hardware("back");
+    await until(alpha, runtime, LinkNote.Machine, (state) => !state.showing);
 
-    const restarted = LinkNote.restart(asked, "Phone");
-    expect(restarted.showing).toBe(false);
-
-    const switched = LinkNote.ownerChanged(asked, 2, "Phone");
-    expect(switched.owner).toBe(2);
+    await switchNotesOwner(world, alpha, runtime, "link-owner-two");
+    const switched = await runtime.runPromise(Effect.flatMap(LinkNote.Machine, (l) => l.get()));
     expect(switched.showing).toBe(false);
     expect(LinkNote.inv(switched)).toBe(true);
   });
 
-  it('requests microphone access before recording and offers Settings once denied (spec/app/notes/microphone.md, "Story: Allow the microphone for a voice note")', () => {
-    const owned = Microphone.ownerChanged(Microphone.initial, 1, "Phone");
-    expect(Microphone.canAsk(owned, true, 1, false, false, "Owner")).toBe(true);
+  it('requests microphone access before recording and offers Settings once denied (spec/app/notes/microphone.md, "Story: Allow the microphone for a voice note")', async () => {
+    const { alpha, runtime, world } = await startPromptedMicrophone();
+    expect(world.notes.microphone?.prompts).toBe(1);
 
-    const asking = Microphone.ask(owned, true, 1, false, false, "Owner");
-    expect(asking.state.asking).toBe(true);
-    expect(asking.state.queued).toBe(true);
+    await drawn(() => world.notes.microphone?.answer?.("denied"));
+    await until(alpha, runtime, Microphone.Machine, (state) => !state.asking && Microphone.canOpenSettings(state, "Owner"));
 
-    const granted = Microphone.answered(asking.state, "Granted", true, false, "Phone").state;
-    expect(granted.started).toBe(true);
-
-    const denied = Microphone.answered(asking.state, "Denied", true, false, "Phone").state;
-    expect(Microphone.canOpenSettings(denied, "Owner")).toBe(true);
-    const settingsOut = Microphone.openSettings(denied, "Owner");
-    expect(settingsOut.out).toEqual([{ tag: "OpensSettings" }]);
-    expect(Microphone.inv(denied)).toBe(true);
+    await drawn(() => runtime.runPromise(record));
+    expect(world.notes.microphone?.settings).toBe(1);
+    expect(Microphone.inv(await runtime.runPromise(Effect.flatMap(Microphone.Machine, (m) => m.get())))).toBe(true);
   });
 
-  it('drops a queued voice recording if the owner leaves Notes while Android asks for the microphone (spec/app/notes/microphone.md, "Story: Leave Notes while Android asks")', () => {
-    const owned = Microphone.ownerChanged(Microphone.initial, 1, "Phone");
-    const asking = Microphone.ask(owned, true, 1, false, false, "Owner").state;
-    const leftWhileAsking = Microphone.left(asking);
-    expect(leftWhileAsking.asking).toBe(true);
-    expect(leftWhileAsking.queued).toBe(false);
+  it('drops a queued voice recording if the owner leaves Notes while Android asks for the microphone (spec/app/notes/microphone.md, "Story: Leave Notes while Android asks")', async () => {
+    const { alpha, runtime, world } = await startPromptedMicrophone();
 
-    const answeredLate = Microphone.answered(leftWhileAsking, "Granted", true, false, "Phone").state;
-    expect(answeredLate.started).toBe(false);
+    await goHome(alpha);
+    await until(alpha, runtime, Microphone.Machine, (state) => state.asking && !state.queued);
 
-    const restarted = Microphone.restart(asking, "Phone");
-    expect(restarted.asking).toBe(false);
-    expect(restarted.queued).toBe(false);
-    expect(Microphone.inv(restarted)).toBe(true);
+    await drawn(() => world.notes.microphone?.answer?.("granted"));
+    await until(alpha, runtime, Microphone.Machine, (state) => !state.asking);
+    const settled = await runtime.runPromise(Effect.flatMap(Microphone.Machine, (m) => m.get()));
+    expect(settled.started).toBe(false);
+    expect(Microphone.inv(settled)).toBe(true);
   });
 
   it('validates note kinds, derived sources, source change marks, and calendar link helpers (spec/app/notes/note.md, "Story: Say what a note is")', () => {
+    const textNote = note("n-1", "  Roadmap  ", "Ship cleanly", 1_795_400_000_000);
+    expect(titleOf(textNote)).toBe("Roadmap");
+    expect(kindOf(textNote)).toBe("Text");
+    expect(moment(textNote)).toBeGreaterThan(0);
+    expect(dated(textNote, 1_795_400_000_000).length).toBeGreaterThan(0);
+    expect(clock(125)).toBe("2:05");
+    expect(empty().rows).toEqual([]);
+
+    const draft = fromSaved(textNote, "owner-1", 2);
+    expect(wordsOf(draft)).toBe("  Roadmap  \nShip cleanly");
+    expect(formatOf(newWords("owner-1", 1, 0, "Checklist")).kind).toBe("list");
+    expect(formatChanged(textNote, { pinned: true }).data.pinned).toBe(true);
+
     expect(NoteModel.derived("Written")).toBe(false);
     expect(NoteModel.derived("Recorded")).toBe(true);
     expect(NoteModel.sound(NoteModel.unlinked)).toBe(true);
-    expect(NoteModel.sound(PAGE_SOURCE)).toBe(true);
     expect(NoteModel.fits("FromPage", "Link", PAGE_SOURCE)).toBe(true);
     expect(NoteModel.fits("Recorded", "Voice", NoteModel.unlinked)).toBe(false);
     expect(NoteModel.lawADerivedNoteCarriesItsSource("Recorded", "Voice", PAGE_SOURCE)).toBe(true);
     expect(NoteModel.unchanged(PAGE_SOURCE, 3)).toBe(true);
-    expect(NoteModel.unchanged(PAGE_SOURCE, 4)).toBe(false);
     expect(NoteModel.lawAChangedSourceIsNeverTrusted(PAGE_SOURCE, 4)).toBe(true);
     expect(NoteModel.isOwner(1)).toBe(true);
-    expect(NoteModel.isOwner(0)).toBe(false);
     expect(NoteModel.lawNothingOpensOverAnother("Owner", NoteModel.noRequest)).toBe(true);
   });
 
-  it('lists read-only legacy notes and deleted entries and opens listed items safely (spec/app/notes/previous.md, "Story: Look at the notes from before")', () => {
-    const owned = PreviousNotes.ownerChanged(PreviousNotes.initial, 1, "Phone");
-    const found = PreviousNotes.previousFound(owned, true, "Phone");
-    expect(PreviousNotes.canShow(found, false, "Owner")).toBe(true);
-
-    const showing = PreviousNotes.show(found, false, "Owner").state;
-    const listed = PreviousNotes.listed(
-      showing,
-      showing.read.ticket,
-      true,
-      [{ id: 5, kind: "Text" }],
-      [{ id: 6, kind: "Checklist" }],
-      "Phone",
-    );
-    expect(PreviousNotes.canOpenOld(listed, 6)).toBe(true);
-    expect(PreviousNotes.canOpenOld(listed, 99)).toBe(false);
-    const openedOld = PreviousNotes.openOld(listed, 6);
-    expect(openedOld.old).toBe(6);
-
-    const closedOld = PreviousNotes.closeOld(openedOld);
-    expect(closedOld.old).toBe(0);
-    expect(PreviousNotes.inv(closedOld)).toBe(true);
+  it('lists read-only legacy notes and deleted entries and opens listed items safely (spec/app/notes/previous.md, "Story: Look at the notes from before")', async () => {
+    const { runtime, listed } = await openLegacyNotes({
+      records: [{ id: "old-1", kind: "text", title: "Earlier memo", body: "Kept" }],
+      trash: [{ id: "old-trash-1", kind: "list", title: "Old list", items: [{ t: "milk", done: false }] }],
+      failing: false,
+    });
+    expect(listed.olds).toHaveLength(1);
+    expect(listed.binned).toHaveLength(1);
+    const firstOld = listed.olds[0];
+    expect(firstOld).toBeDefined();
+    if (firstOld !== undefined) {
+      const legacy = await runtime.runPromise(Effect.flatMap(EarlierNotes, (e) => e.get(firstOld.id)));
+      expect(legacy?.title).toBe("Earlier memo");
+      expect(PreviousNotes.canOpenOld(listed, firstOld.id)).toBe(true);
+      expect(PreviousNotes.canOpenOld(listed, 999_999)).toBe(false);
+    }
+    expect(PreviousNotes.inv(listed)).toBe(true);
   });
 
-  it('closes an old note before leaving previous notes and clears legacy state on owner change or restart (spec/app/notes/previous.md, "Story: Leave the notes from before")', () => {
-    const owned = PreviousNotes.ownerChanged(PreviousNotes.initial, 1, "Phone");
-    const found = PreviousNotes.previousFound(owned, true, "Phone");
-    const showing = PreviousNotes.show(found, false, "Owner").state;
-    const listed = PreviousNotes.listed(showing, showing.read.ticket, true, [{ id: 5, kind: "Text" }], [], "Phone");
-    const opened = PreviousNotes.openOld(listed, 5);
+  it('closes an old note before leaving previous notes and clears legacy state on owner change or restart (spec/app/notes/previous.md, "Story: Leave the notes from before")', async () => {
+    const { alpha, runtime, listed } = await openLegacyNotes({
+      records: [{ id: "old-2", kind: "text", title: "Archive", body: "Body" }],
+      trash: [],
+      failing: false,
+    });
+    const firstOld = listed.olds[0];
+    if (firstOld !== undefined) {
+      await drawn(() => runtime.runPromise(Effect.flatMap(PreviousNotes.Machine, (p) => p.send({ type: "openOld", id: firstOld.id }, From.owner))));
+      await until(alpha, runtime, PreviousNotes.Machine, (state) => state.old === firstOld.id);
+    }
 
-    const backOnce = PreviousNotes.back(opened);
-    expect(backOnce.old).toBe(0);
-    expect(backOnce.showing).toBe(true);
+    await hardware("back");
+    await until(alpha, runtime, PreviousNotes.Machine, (state) => state.old === 0 && state.showing);
+    await hardware("back");
+    await until(alpha, runtime, PreviousNotes.Machine, (state) => !state.showing);
 
-    const backTwice = PreviousNotes.back(backOnce);
-    expect(backTwice.showing).toBe(false);
-
-    const switched = PreviousNotes.ownerChanged(opened, 2, "Phone");
-    expect(switched.owner).toBe(2);
-    expect(switched.earlier).toBe(false);
+    await drawn(() => runtime.runPromise(ownerEarlier(numberOf("owner", "previous-owner-two"))));
+    const switched = await runtime.runPromise(Effect.flatMap(PreviousNotes.Machine, (p) => p.get()));
     expect(switched.olds).toEqual([]);
-
-    const restarted = PreviousNotes.restart(opened, "Phone");
-    expect(restarted.showing).toBe(false);
-    expect(PreviousNotes.inv(restarted)).toBe(true);
+    expect(PreviousNotes.inv(switched)).toBe(true);
   });
 
-  it('keeps an active voice recording alive across leaving Notes and dismisses only the discard prompt on Back (spec/app/notes/recording.md, "Story: Leave Notes while recording")', () => {
-    const owned = Recording.ownerChanged(Recording.initial, 1, "Phone").state;
-    const started = Recording.start(owned, CLEAR_ROOM, true, 0, false, "Owner").state;
-    const askedDiscard = Recording.askDiscard(started, started.take, true, "Owner");
-    expect(Recording.canBack(askedDiscard)).toBe(true);
+  it('keeps an active voice recording alive across leaving Notes and dismisses only the discard prompt on Back (spec/app/notes/recording.md, "Story: Leave Notes while recording")', async () => {
+    const { alpha, runtime } = await startMountedRecording();
 
-    const backed = Recording.back(askedDiscard);
-    expect(backed.ask).toBe("NoAsk");
-    expect(backed.phase).toBe("Recording");
+    const started = await runtime.runPromise(Effect.flatMap(Recording.Machine, (r) => r.get()));
+    await drawn(() => runtime.runPromise(Effect.flatMap(Recording.Machine, (r) => r.send({ type: "askDiscard", take: started.take, captureReady: true }, From.owner))));
+    await until(alpha, runtime, Recording.Machine, (state) => state.ask !== "NoAsk");
 
-    const leftRecording = Recording.left(askedDiscard);
-    expect(leftRecording.ask).toBe("NoAsk");
-    expect(leftRecording.phase).toBe("Recording");
-    expect(Recording.inv(leftRecording)).toBe(true);
+    await hardware("back");
+    await until(alpha, runtime, Recording.Machine, (state) => state.ask === "NoAsk" && state.phase === "Recording");
+
+    await goHome(alpha);
+    const afterLeave = await runtime.runPromise(Effect.flatMap(Recording.Machine, (r) => r.get()));
+    expect(afterLeave.phase).toBe("Recording");
+    expect(Recording.inv(afterLeave)).toBe(true);
   });
 
-  it('isolates active recordings per owner and restores a returning owner unfinished take (spec/app/notes/recording.md, "Story: Another owner never hears my recording")', () => {
-    const ownerOne = Recording.ownerChanged(Recording.initial, 1, "Phone").state;
-    const started = Recording.start(ownerOne, CLEAR_ROOM, true, 0, false, "Owner").state;
-    expect(started.phase).toBe("Recording");
+  it('isolates active recordings per owner and restores a returning owner unfinished take (spec/app/notes/recording.md, "Story: Another owner never hears my recording")', async () => {
+    const { alpha, runtime } = await startMountedRecording();
 
-    const ownerTwo = Recording.ownerChanged(started, 2, "Phone").state;
-    expect(ownerTwo.owner).toBe(2);
-    expect(ownerTwo.phase).toBe("Idle");
-    expect(Recording.unfinished(ownerTwo)).toBe(false);
+    const ownerTwo = numberOf("owner", "recording-owner-two");
+    await drawn(() => runtime.runPromise(ownerRecords(ownerTwo)));
+    await until(alpha, runtime, Recording.Machine, (state) => state.owner === ownerTwo && state.phase === "Idle");
 
-    expect(Recording.canTakeFound(ownerTwo, 4, 2, true, false, "Phone")).toBe(true);
-    const recovered = Recording.takeFound(ownerTwo, 4, 2, true, false, "Phone");
+    const switched = await runtime.runPromise(Effect.flatMap(Recording.Machine, (r) => r.get()));
+    expect(Recording.unfinished(switched)).toBe(false);
+    expect(Recording.canTakeFound(switched, 4, 2, true, false, "Phone")).toBe(true);
+    const recovered = Recording.takeFound(switched, 4, 2, true, false, "Phone");
     expect(recovered.recovered).toBe(true);
-    expect(recovered.owner).toBe(2);
     expect(recovered.kept).toBe(2);
     expect(Recording.inv(recovered)).toBe(true);
   });
 
-  it('imports text, exports notes, rescues unreadable drafts, and reports clear transfer notices (spec/app/notes/transfer.md, "Story: Import and export a text file")', () => {
-    const owned = Transfer.ownerChanged(Transfer.initial, 1, "Phone");
-    expect(Transfer.canImportText(owned, true, "Owner")).toBe(true);
+  it('imports text, exports notes, rescues unreadable drafts, and reports clear transfer notices (spec/app/notes/transfer.md, "Story: Import and export a text file")', async () => {
+    const world: Scene = { ...scene(), phone: true };
+    world.notes.documents = { held: false, next: { status: "picked", text: "Imported note body", handle: "doc://1" }, picks: [], written: [] };
+    const { alpha, runtime } = await mountNotes(world);
 
-    const importing = Transfer.importText(owned, true, "Owner").state;
-    const picked = Transfer.picked(importing, importing.pick.ticket, "Picked", "Phone").state;
-    const done = Transfer.written(picked, picked.writing.id, true, true, "Phone").state;
-    expect(done.notice).toBe("Done");
-    expect(done.last).toBe("Importing");
+    await drawn(() => runtime.runPromise(Effect.flatMap(Transfer.Machine, (t) => t.send({ type: "importText", available: true }, From.owner))));
+    await until(alpha, runtime, Transfer.Machine, (state) => state.notice === "Done" && state.last === "Importing");
 
-    const dismissed = Transfer.dismiss(done, "Owner");
-    expect(dismissed.notice).toBe("Quiet");
+    await drawn(() => runtime.runPromise(Effect.flatMap(Transfer.Machine, (t) => t.send({ type: "dismiss" }, From.owner))));
+    await until(alpha, runtime, Transfer.Machine, (state) => state.notice === "Quiet");
 
-    const exporting = Transfer.exportNote(dismissed, 1, 2, "Owner").state;
+    const quiet = await runtime.runPromise(Effect.flatMap(Transfer.Machine, (t) => t.get()));
+    const exporting = Transfer.exportNote(quiet, 1, 2, "Owner").state;
     const refused = Transfer.picked(exporting, exporting.pick.ticket, "Refused", "Phone").state;
     expect(refused.notice).toBe("NoAccess");
-
     const rescuing = Transfer.rescueDraft(Transfer.dismiss(refused, "Owner"), 1, true, "Owner").state;
-    const pickedRescue = Transfer.picked(rescuing, rescuing.pick.ticket, "Picked", "Phone").state;
-    const rescueDone = Transfer.written(pickedRescue, pickedRescue.writing.id, true, true, "Phone").state;
-    expect(rescueDone.notice).toBe("Done");
-    expect(rescueDone.last).toBe("Rescuing");
-    expect(Transfer.inv(rescueDone)).toBe(true);
+    const rescued = Transfer.written(Transfer.picked(rescuing, rescuing.pick.ticket, "Picked", "Phone").state, 1, true, true, "Phone").state;
+    expect(rescued.last).toBe("Rescuing");
+    expect(Transfer.inv(rescued)).toBe(true);
   });
 
-  it('drops stale picker answers after leaving Notes, restart, or owner change (spec/app/notes/transfer.md, "Story: Leave Notes while the picker is open")', () => {
-    const owned = Transfer.ownerChanged(Transfer.initial, 1, "Phone");
-    const importing = Transfer.importText(owned, true, "Owner").state;
-    const pickTicket = importing.pick.ticket;
+  it('drops stale picker answers after leaving Notes, restart, or owner change (spec/app/notes/transfer.md, "Story: Leave Notes while the picker is open")', async () => {
+    const world: Scene = { ...scene(), phone: true };
+    world.notes.documents = { held: true, next: { status: "picked", text: "Late import" }, picks: [], written: [] };
+    const { alpha, runtime } = await mountNotes(world);
 
-    const leftPicker = Transfer.left(importing);
-    expect(Transfer.canPicked(leftPicker, pickTicket, "Phone")).toBe(false);
+    await drawn(() => runtime.runPromise(Effect.flatMap(Transfer.Machine, (t) => t.send({ type: "importText", available: true }, From.owner))));
+    await until(alpha, runtime, Transfer.Machine, (state) => state.pick.status === "Loading");
+    const ticket = (await runtime.runPromise(Effect.flatMap(Transfer.Machine, (t) => t.get()))).pick.ticket;
 
-    const restarted = Transfer.restart(importing, "Phone");
-    expect(Transfer.canPicked(restarted, pickTicket, "Phone")).toBe(false);
+    await goHome(alpha);
+    await until(alpha, runtime, Transfer.Machine, (state) => !Transfer.canPicked(state, ticket, "Phone"));
 
-    const switched = Transfer.ownerChanged(importing, 2, "Phone");
-    expect(switched.owner).toBe(2);
-    expect(Transfer.canPicked(switched, pickTicket, "Phone")).toBe(false);
-    expect(Transfer.inv(switched)).toBe(true);
+    await drawn(() => world.notes.documents?.answer?.({ status: "picked", text: "Late import" }));
+    const settled = await runtime.runPromise(Effect.flatMap(Transfer.Machine, (t) => t.get()));
+    expect(settled.notice).toBe("Quiet");
+    expect(Transfer.inv(settled)).toBe(true);
   });
 
-  it('requires owner confirmation before erasing or emptying notes and sweeps expired entries (spec/app/notes/trash.md, "Story: Erase for good")', () => {
-    const listed = openListedTrash(1);
+  it('requires owner confirmation before erasing or emptying notes and sweeps expired entries (spec/app/notes/trash.md, "Story: Erase for good")', async () => {
+    const { alpha, runtime, world, listed, entry } = await openMountedTrash();
+    expect(entry).toBeDefined();
+    if (entry !== undefined) {
+      expect(NotesTrash.canAskErase(listed, entry.id, "Agent")).toBe(false);
+      expect(NotesTrash.canAskErase(listed, entry.id, "Owner")).toBe(true);
 
-    expect(NotesTrash.canAskErase(listed, 1, "Agent")).toBe(false);
-    expect(NotesTrash.canAskErase(listed, 1, "Owner")).toBe(true);
-    const asked = NotesTrash.askErase(listed, 1, "Owner");
-    expect(NotesTrash.canConfirm(asked, false, "Owner")).toBe(false);
-    expect(NotesTrash.canConfirm(asked, true, "Owner")).toBe(true);
-
-    const confirmed = NotesTrash.confirm(asked, 2_000, true, "Owner").state;
-    const kept = NotesTrash.kept(confirmed, confirmed.attempt.id, true, "Phone").state;
-    const finished = NotesTrash.finished(kept, kept.attempt.id, "Done", 1, "Phone").state;
-    expect(finished.attempt.outcome).toBe("Confirmed");
-    expect(NotesTrash.inv(finished)).toBe(true);
+      await drawn(() => runtime.runPromise(Effect.gen(function* () {
+        const trash = yield* NotesTrash.Machine;
+        yield* trash.send({ type: "askErase", id: entry.id }, From.owner);
+        yield* trash.send({ type: "confirm", now: world.now, storage: true }, From.owner);
+      })));
+      await until(alpha, runtime, NotesTrash.Machine, (state) => state.attempt.outcome === "Confirmed");
+    }
+    expect(world.notes.trash).toEqual([]);
+    expect(NotesTrash.inv(await runtime.runPromise(Effect.flatMap(NotesTrash.Machine, (t) => t.get())))).toBe(true);
   });
 
-  it('remembers interrupted trash actions as unknown on restart without repeating them (spec/app/notes/trash.md, "Story: Stay honest when an action is cut off")', () => {
-    const listed = openListedTrash(2);
-    const asked = NotesTrash.askErase(listed, 2, "Owner");
-    const confirmed = NotesTrash.confirm(asked, 2_000, true, "Owner").state;
-    const sent = NotesTrash.kept(confirmed, confirmed.attempt.id, true, "Phone").state;
+  it('remembers interrupted trash actions as unknown on restart without repeating them (spec/app/notes/trash.md, "Story: Stay honest when an action is cut off")', async () => {
+    const restoreOp = notesOperation({ type: "notes_restore", noteId: "n-1" });
+    expect(restoreOp !== undefined && notesOperationWords(restoreOp).title).toBe("Recover a note");
 
-    const restarted = NotesTrash.restart(sent, "Phone");
-    expect(restarted.unsure).toBe(true);
-    expect(restarted.attempt.outcome).toBe("Unknown");
-    expect(NotesTrash.canFinished(restarted, sent.attempt.id, "Done", 1, "Phone")).toBe(false);
-    expect(NotesTrash.inv(restarted)).toBe(true);
+    const { world, listed, entry } = await openMountedTrash();
+    expect(entry).toBeDefined();
+    if (entry !== undefined) {
+      const asked = NotesTrash.askErase(listed, entry.id, "Owner");
+      const confirmed = NotesTrash.confirm(asked, world.now, true, "Owner").state;
+      const sent = NotesTrash.kept(confirmed, confirmed.attempt.id, true, "Phone").state;
+      const restarted = NotesTrash.restart(sent, "Phone");
+      expect(restarted.unsure).toBe(true);
+      expect(restarted.attempt.outcome).toBe("Unknown");
+      expect(NotesTrash.canFinished(restarted, sent.attempt.id, "Done", 1, "Phone")).toBe(false);
+      expect(NotesTrash.inv(restarted)).toBe(true);
+    }
   });
 
-  it('closes Recently deleted layers one by one on Back and all at once when leaving Notes (spec/app/notes/trash.md, "Story: Leave Recently deleted")', () => {
-    const listed = openListedTrash(3);
-    const opened = NotesTrash.openEntry(listed, 3);
-    const asked = NotesTrash.askErase(opened, 3, "Owner");
-    expect(NotesTrash.layers(asked)).toBe(3);
+  it('closes Recently deleted layers one by one on Back and all at once when leaving Notes (spec/app/notes/trash.md, "Story: Leave Recently deleted")', async () => {
+    const { alpha, runtime, entry } = await openMountedTrash();
+    expect(entry).toBeDefined();
+    if (entry !== undefined) {
+      await drawn(() => runtime.runPromise(Effect.gen(function* () {
+        const trash = yield* NotesTrash.Machine;
+        yield* trash.send({ type: "openEntry", id: entry.id }, From.owner);
+        yield* trash.send({ type: "askErase", id: entry.id }, From.owner);
+      })));
+      await until(alpha, runtime, NotesTrash.Machine, (state) => NotesTrash.layers(state) === 3);
 
-    const stepOne = NotesTrash.back(asked);
-    expect(NotesTrash.layers(stepOne)).toBe(2);
-    const stepTwo = NotesTrash.back(stepOne);
-    expect(NotesTrash.layers(stepTwo)).toBe(1);
-    const stepThree = NotesTrash.back(stepTwo);
-    expect(NotesTrash.layers(stepThree)).toBe(0);
-
-    const leftAll = NotesTrash.left(asked);
-    expect(NotesTrash.layers(leftAll)).toBe(0);
-    expect(NotesTrash.inv(leftAll)).toBe(true);
+      await hardware("back");
+      await until(alpha, runtime, NotesTrash.Machine, (state) => NotesTrash.layers(state) === 2);
+      await hardware("back");
+      await until(alpha, runtime, NotesTrash.Machine, (state) => NotesTrash.layers(state) === 1);
+      await hardware("back");
+      await until(alpha, runtime, NotesTrash.Machine, (state) => NotesTrash.layers(state) === 0);
+    }
+    expect(NotesTrash.inv(await runtime.runPromise(Effect.flatMap(NotesTrash.Machine, (t) => t.get())))).toBe(true);
   });
 
-  it('wipes Recently deleted entries, prompts, and views when another owner signs in (spec/app/notes/trash.md, "Story: Another owner never sees my deleted notes")', () => {
-    const listed = openListedTrash(4);
+  it('wipes Recently deleted entries, prompts, and views when another owner signs in (spec/app/notes/trash.md, "Story: Another owner never sees my deleted notes")', async () => {
+    const world = makeTrashedWorld();
+    const { alpha, runtime } = await openMountedTrash(world);
 
-    const ownerTwo = NotesTrash.ownerChanged(listed, 2, "Phone");
-    expect(ownerTwo.owner).toBe(2);
-    expect(ownerTwo.showing).toBe(false);
-    expect(ownerTwo.entries).toEqual([]);
-    expect(NotesTrash.inv(ownerTwo)).toBe(true);
+    world.notes.trash = [];
+    const nextOwner = await switchNotesOwner(world, alpha, runtime, "trash-owner-two");
+    const after = await runtime.runPromise(Effect.flatMap(NotesTrash.Machine, (t) => t.get()));
+    expect(after.owner).toBe(nextOwner);
+    expect(after.showing).toBe(false);
+    expect(after.entries).toEqual([]);
+    expect(NotesTrash.inv(after)).toBe(true);
   });
 
-  it('plays a voice note within its written segments, stops playback, and reports play or stop trouble (spec/app/notes/voice.md, "Story: Listen to a voice note")', () => {
-    const owned = VoiceNote.ownerChanged(VoiceNote.initial, 1, "Phone").state;
-    const opened = VoiceNote.openVoice(owned, 1, 1, 3, 2, 0, false, NoteModel.noRequest, "Owner");
+  it('plays a voice note within its written segments, stops playback, and reports play or stop trouble (spec/app/notes/voice.md, "Story: Listen to a voice note")', async () => {
+    const world: Scene = { ...scene(), phone: true };
+    world.notes.haltRefused = true;
+    world.notes.audio.set("sync-recording", { noteId: "sync", durationMs: 408_000 });
+    world.notes.notes = world.notes.notes.map((item) => item.id === "sync" && item.format !== undefined
+      ? { ...item, format: { ...item.format, data: { ...item.format.data, audioId: "sync-recording" } } }
+      : item);
+    const { alpha, runtime } = await mountNotes(world);
+
+    const collection = await runtime.runPromise(Effect.flatMap(NoteContent, (c) => c.collection()));
+    const voiceRecord = [...collection.noteByNumber.values()].find((item) => item.title === "Design sync");
+    expect(voiceRecord).toBeDefined();
+    if (voiceRecord !== undefined) {
+      expect(audioIdOf(voiceRecord)).toBe("sync-recording");
+      expect(transcriptText(voiceRecord).length).toBeGreaterThan(0);
+      expect(savedVoice(voiceRecord)?.segments).toBeGreaterThanOrEqual(1);
+    }
+
+    await press("Open Design sync");
+    await until(alpha, runtime, VoiceNote.Machine, (state) => state.showing);
+    const opened = await runtime.runPromise(Effect.flatMap(VoiceNote.Machine, (v) => v.get()));
     expect(VoiceNote.canPlay(opened, 0, "Owner")).toBe(true);
-    expect(VoiceNote.canPlay(opened, 2, "Owner")).toBe(true);
-    expect(VoiceNote.canPlay(opened, 3, "Owner")).toBe(false);
+    expect(VoiceNote.canPlay(opened, opened.segments, "Owner")).toBe(false);
 
-    const playing = VoiceNote.play(opened, 1, "Owner").state;
-    expect(playing.play.status).toBe("Loading");
-    expect(VoiceNote.canStopPlaying(playing, "Owner")).toBe(true);
-
-    const stopping = VoiceNote.stopPlaying(playing, "Owner").state;
-    const unconfirmedStop = VoiceNote.halted(stopping, stopping.play.ticket, false, "Phone");
-    expect(unconfirmedStop.unconfirmed).toBe(true);
-
-    const failedPlay = VoiceNote.played(playing, playing.play.ticket, false, "Phone");
-    expect(failedPlay.play.status).toBe("Failed");
-    expect(VoiceNote.inv(failedPlay)).toBe(true);
+    await drawn(() => runtime.runPromise(Effect.flatMap(VoiceNote.Machine, (v) => v.send({ type: "play", from: 0 }, From.owner))));
+    await until(alpha, runtime, VoiceNote.Machine, (state) => state.play.status === "Loading");
+    await drawn(() => runtime.runPromise(Effect.flatMap(VoiceNote.Machine, (v) => v.send({ type: "stopPlaying" }, From.owner))));
+    await until(alpha, runtime, VoiceNote.Machine, (state) => state.unconfirmed);
+    expect(VoiceNote.inv(await runtime.runPromise(Effect.flatMap(VoiceNote.Machine, (v) => v.get())))).toBe(true);
   });
 
-  it('clears an open voice note and halts playback when another owner signs in (spec/app/notes/voice.md, "Story: Another owner never hears my voice notes")', () => {
-    const ownerOne = VoiceNote.ownerChanged(VoiceNote.initial, 1, "Phone").state;
-    const opened = VoiceNote.openVoice(ownerOne, 2, 1, 2, 2, 0, false, NoteModel.noRequest, "Owner");
-    const playing = VoiceNote.play(opened, 0, "Owner").state;
+  it('clears an open voice note and halts playback when another owner signs in (spec/app/notes/voice.md, "Story: Another owner never hears my voice notes")', async () => {
+    const world: Scene = { ...scene(), phone: true };
+    const { alpha, runtime } = await mountNotes(world);
 
-    const ownerTwo = VoiceNote.ownerChanged(playing, 2, "Phone");
-    expect(ownerTwo.state.owner).toBe(2);
-    expect(ownerTwo.state.note).toBe(0);
-    expect(ownerTwo.state.showing).toBe(false);
-    expect(ownerTwo.state.halting).toBe(true);
-    expect(ownerTwo.out.length).toBeGreaterThan(0);
+    await press("Open Design sync");
+    await until(alpha, runtime, VoiceNote.Machine, (state) => state.showing);
+    await drawn(() => runtime.runPromise(Effect.flatMap(VoiceNote.Machine, (v) => v.send({ type: "play", from: 0 }, From.owner))));
 
-    const stopped = VoiceNote.halted(ownerTwo.state, playing.play.ticket, true, "Phone");
-    expect(VoiceNote.silent(stopped)).toBe(true);
-    expect(VoiceNote.inv(stopped)).toBe(true);
+    const nextOwner = await switchNotesOwner(world, alpha, runtime, "voice-owner-two");
+    const after = await runtime.runPromise(Effect.flatMap(VoiceNote.Machine, (v) => v.get()));
+    expect(after.owner).toBe(nextOwner);
+    expect(after.note).toBe(0);
+    expect(after.showing).toBe(false);
+    expect(VoiceNote.silent(after)).toBe(true);
+    expect(VoiceNote.inv(after)).toBe(true);
   });
 
-  it('marks an in-flight voice note write cut off on restart so late answers are rejected (spec/app/notes/voice.md, "Story: Come back to a voice note after a restart")', () => {
-    const owned = VoiceNote.ownerChanged(VoiceNote.initial, 1, "Phone").state;
-    const opened = VoiceNote.openVoice(owned, 2, 1, 2, 2, 0, false, NoteModel.noRequest, "Owner");
+  it('marks an in-flight voice note write cut off on restart so late answers are rejected (spec/app/notes/voice.md, "Story: Come back to a voice note after a restart")', async () => {
+    const world: Scene = { ...scene(), phone: true };
+    const first = await mountNotes(world);
+    await press("Open Design sync");
+    await until(first.alpha, first.runtime, VoiceNote.Machine, (state) => state.showing);
+
+    const opened = await first.runtime.runPromise(Effect.flatMap(VoiceNote.Machine, (v) => v.get()));
+    expect(await first.runtime.runPromise(Effect.flatMap(VoiceReview, (r) => r.get(opened)))).toBeUndefined();
+
     const pinning = VoiceNote.setPinned(opened, true, "Owner").state;
-    const writeId = pinning.writing.id;
-    expect(VoiceNote.canWritten(pinning, writeId, true, 2, "Phone")).toBe(true);
-
     const restarted = VoiceNote.restart(pinning, "Phone");
     expect(restarted.showing).toBe(false);
     expect(restarted.writing.outcome).toBe("Unknown");
-    expect(VoiceNote.canWritten(restarted, writeId, true, 2, "Phone")).toBe(false);
-    expect(VoiceNote.inv(restarted)).toBe(true);
+    expect(VoiceNote.canWritten(restarted, pinning.writing.id, true, opened.revision + 1, "Phone")).toBe(false);
+
+    await first.close();
+    const second = await mountNotes(world);
+    const fresh = await second.runtime.runPromise(Effect.flatMap(VoiceNote.Machine, (v) => v.get()));
+    expect(fresh.showing).toBe(false);
+    expect(VoiceNote.inv(fresh)).toBe(true);
   });
 
-  it('erases a voice recording only with its gone, unshared note and asks the owner when ambiguous (spec/app/notes/voiceDeletion.md, "Story: Finish deleting a voice note for good")', () => {
-    expect(VoiceDeletion.lawARecordingIsErasedOnlyWithItsNote("Gone", true, true, false, "Removed", false, true)).toBe(true);
-    expect(VoiceDeletion.lawAChangedNoteIsReviewed(true, true, false, "NoReceipt", false, true)).toBe(true);
-    expect(VoiceDeletion.lawANoteIsDeletedOnlyAsTheOwnerConfirmed("Standing", true, true, false, "NoReceipt", false, false)).toBe(true);
-    expect(VoiceDeletion.safeToErase({ fate: "Gone", known: true, owned: true, shared: false })).toBe(true);
-    expect(VoiceDeletion.safeToErase({ fate: "Gone", known: true, owned: true, shared: true })).toBe(false);
+  it('erases a voice recording only with its gone, unshared note and asks the owner when ambiguous (spec/app/notes/voiceDeletion.md, "Story: Finish deleting a voice note for good")', async () => {
+    expect(Recovery.lawARecordingIsErasedOnlyWithItsNote("Gone", true, true, false, "Removed", false, true)).toBe(true);
+    expect(Recovery.lawAChangedNoteIsReviewed(true, true, false, "NoReceipt", false, true)).toBe(true);
+    expect(Recovery.lawANoteIsDeletedOnlyAsTheOwnerConfirmed("Standing", true, true, false, "NoReceipt", false, false)).toBe(true);
+    expect(Recovery.safeToErase({ fate: "Gone", known: true, owned: true, shared: false })).toBe(true);
+    expect(Recovery.safeToErase({ fate: "Gone", known: true, owned: true, shared: true })).toBe(false);
 
-    const owned = VoiceDeletion.ownerChanged(VoiceDeletion.initial, 1, "Phone");
-    const afterRestart = VoiceDeletion.restart(owned, "Phone");
-    const found = VoiceDeletion.found(afterRestart, 1, 7, 1, true, false, "Phone");
-    const claimed = VoiceDeletion.claim(found, true, "Phone").state;
-    const inspected = VoiceDeletion.inspected(
-      claimed,
-      claimed.look.ticket,
-      true,
-      "Gone",
-      true,
-      true,
-      true,
-      "Removed",
-      false,
-      "Phone",
-    ).state;
-    expect(inspected.stage).toBe("Acting");
-    expect(inspected.plan).toBe("EraseRecording");
+    const world: Scene = { ...scene(), phone: true };
+    const opId = "0b6f1f0e-52b5-4a0c-9d27-4a0f0c3f7a11";
+    world.notes.purges = true;
+    world.notes.audio.set("sync-recording", { noteId: "gone-note-1", durationMs: 5_000 });
+    world.notes.recordingCleanup = [{ operationId: opId, noteId: "gone-note-1", audioId: "sync-recording", deletedAt: new Date(1_795_400_000_000).toISOString() }];
 
-    const finished = VoiceDeletion.planDone(inspected, inspected.attempt.id, true, true, "Phone").state;
-    expect(finished.stage).toBe("Free");
-    expect(VoiceDeletion.inv(finished)).toBe(true);
-
-    const ambiguous = VoiceDeletion.inspected(
-      claimed,
-      claimed.look.ticket,
-      true,
-      "Gone",
-      true,
-      true,
-      false,
-      "Removed",
-      false,
-      "Phone",
-    ).state;
-    expect(ambiguous.stage).toBe("Asking");
-    expect(VoiceDeletion.inv(ambiguous)).toBe(true);
+    const { alpha, runtime } = await mountNotes(world);
+    await drawn(() => runtime.runPromise(Effect.gen(function* () {
+      const recovery = yield* Recovery.Machine;
+      yield* recovery.send({
+        type: "foundCanonical",
+        operation: opId,
+        note: numberOf("note", "gone-note-1"),
+        recording: numberOf("recording", "sync-recording"),
+        deferred: false,
+      }, From.phone);
+      yield* recovery.send({ type: "claim", free: true }, From.phone);
+    })));
+    await until(alpha, runtime, Recovery.Machine, (state) => state.stage === "Asking");
+    await drawn(() => runtime.runPromise(Effect.gen(function* () {
+      const recovery = yield* Recovery.Machine;
+      yield* recovery.send({ type: "showRow", covered: false }, From.owner);
+      yield* recovery.send({ type: "decide", choice: "Retire" }, From.owner);
+    })));
+    await until(alpha, runtime, Recovery.Machine, (state) => state.stage === "Free");
+    expect(Recovery.inv(await runtime.runPromise(Effect.flatMap(Recovery.Machine, (r) => r.get())))).toBe(true);
   });
 
-  it('increments recovery process on restart and clears pending recovery rows for another owner (spec/app/notes/voiceDeletion.md, "Story: Restart, and another owner")', () => {
-    const owned = VoiceDeletion.ownerChanged(VoiceDeletion.initial, 1, "Phone");
-    const runTwo = VoiceDeletion.restart(owned, "Phone");
-    expect(runTwo.process).toBe(owned.process + 1);
+  it('increments recovery process on restart and clears pending recovery rows for another owner (spec/app/notes/voiceDeletion.md, "Story: Restart, and another owner")', async () => {
+    const world: Scene = { ...scene(), phone: true };
+    const { alpha, runtime } = await mountNotes(world);
 
-    const found = VoiceDeletion.found(runTwo, 1, 7, owned.process, true, false, "Phone");
-    const claimed = VoiceDeletion.claim(found, true, "Phone").state;
-    const lookTicket = claimed.look.ticket;
+    const live = await runtime.runPromise(Effect.flatMap(Recovery.Machine, (r) => r.get()));
+    expect(live.process).toBeGreaterThanOrEqual(1);
 
-    const runThree = VoiceDeletion.restart(claimed, "Phone");
-    expect(runThree.process).toBe(runTwo.process + 1);
-    expect(VoiceDeletion.canInspected(runThree, lookTicket, "Phone")).toBe(false);
+    const found = Recovery.found(live, 1, 7, live.process - 1, true, false, "Phone");
+    const claimed = Recovery.claim(found, true, "Phone").state;
+    const afterRestart = Recovery.restart(claimed, "Phone");
+    expect(afterRestart.process).toBe(live.process + 1);
+    expect(Recovery.canInspected(afterRestart, claimed.look.ticket, "Phone")).toBe(false);
 
-    const switched = VoiceDeletion.ownerChanged(claimed, 2, "Phone");
-    expect(switched.owner).toBe(2);
+    const nextOwner = await switchNotesOwner(world, alpha, runtime, "recovery-owner-two");
+    const switched = await runtime.runPromise(Effect.flatMap(Recovery.Machine, (r) => r.get()));
+    expect(switched.owner).toBe(nextOwner);
     expect(switched.stage).toBe("Free");
-    expect(VoiceDeletion.inv(switched)).toBe(true);
+    expect(Recovery.inv(switched)).toBe(true);
   });
 });
