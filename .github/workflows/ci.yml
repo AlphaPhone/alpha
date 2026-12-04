@@ -1,9 +1,10 @@
 name: ci
 
 # Parallel CI pipeline for Alpha:
-# - Precomputes root Quint simulations across 8 LPT-balanced shards at t=0.
-# - Runs build/typecheck/non-app unit tests, 8x sharded @repo/app unit tests,
-#   4x sharded @repo/app browser tests, and lint/analyze/docs concurrently.
+# - Precomputes root Quint simulations across 4 LPT-balanced shards at t=0.
+# - Warms the pinned Eliza checkout once (`prepare-eliza`), then fans out
+#   build/typecheck/non-app unit tests, 4x sharded @repo/app unit tests,
+#   2x sharded @repo/app browser tests, and lint/analyze/docs concurrently.
 # - Consumes sharded simulation and test receipts in `verify` (`check --only`).
 # - Gates embedded vibestack tool/example selftests via in-workflow `changes` job
 #   (never top-level pull_request.paths, keeping required checks safe).
@@ -72,7 +73,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4, 5, 6, 7, 8]
+        shard: [1, 2, 3, 4]
     steps:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/setup
@@ -285,14 +286,29 @@ jobs:
           include-hidden-files: true
           retention-days: 1
 
-  build-and-unit:
-    name: build-and-unit
-    needs: changes
+  prepare-eliza:
+    name: prepare-eliza
     runs-on: ubuntu-latest
     environment: &cache-environment ${{ github.event_name == 'push' && 'turbo-cache-publish' || 'turbo-cache-read' }}
     env: &cache-env
       TURBO_TOKEN: ${{ secrets.TURBO_TOKEN }}
       TURBO_CACHE: ${{ secrets.TURBO_TOKEN != '' && (github.event_name == 'push' && 'local:rw,remote:rw' || 'local:rw,remote:r') || 'local:rw' }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/setup
+        with:
+          job: prepare-eliza
+          verification: "false"
+          eliza: "true"
+          skip-prepare: "true"
+      - run: pnpm eliza
+
+  build-and-unit:
+    name: build-and-unit
+    needs: [changes, prepare-eliza]
+    runs-on: ubuntu-latest
+    environment: *cache-environment
+    env: *cache-env
     steps:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/setup
@@ -332,11 +348,12 @@ jobs:
 
   app-test:
     name: app-test-${{ matrix.shard }}
+    needs: prepare-eliza
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4, 5, 6, 7, 8]
+        shard: [1, 2, 3, 4]
     environment: *cache-environment
     env: *cache-env
     steps:
@@ -349,25 +366,26 @@ jobs:
       - run: pnpm eliza
       - name: Materialize app test dependencies
         run: node vibestack/spec.ts tasks //#gen @repo/agent#build @repo/deployment#build @repo/design-system#build @repo/eliza-harness#build @repo/cloud#build --concurrency=4 --log-order=stream
-      - name: Run @repo/app node test shard ${{ matrix.shard }}/8
-        run: pnpm --filter @repo/app exec vitest run --project node --shard=${{ matrix.shard }}/8
+      - name: Run @repo/app node test shard ${{ matrix.shard }}/4
+        run: pnpm --filter @repo/app exec vitest run --project node --shard=${{ matrix.shard }}/4
       - name: Upload shard test receipt
         if: success()
         uses: actions/upload-artifact@v7
         with:
           name: test-receipts-app-${{ matrix.shard }}
-          path: apps/app/.cache/test-result-normal-shard-${{ matrix.shard }}-of-8.json
+          path: apps/app/.cache/test-result-normal-shard-${{ matrix.shard }}-of-4.json
           if-no-files-found: warn
           include-hidden-files: true
           retention-days: 1
 
   app-test-browser:
     name: app-test-browser-${{ matrix.shard }}
+    needs: prepare-eliza
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4]
+        shard: [1, 2]
     environment: *cache-environment
     env: *cache-env
     steps:
@@ -382,11 +400,12 @@ jobs:
       - run: pnpm eliza
       - name: Materialize app browser test dependencies
         run: node vibestack/spec.ts tasks //#gen @repo/deployment#build @repo/design-system#build @repo/eliza-harness#build @repo/ui#gen --concurrency=4 --log-order=stream
-      - name: Run @repo/app browser test shard ${{ matrix.shard }}/4
-        run: pnpm --filter @repo/app exec vitest run --project browser --shard=${{ matrix.shard }}/4
+      - name: Run @repo/app browser test shard ${{ matrix.shard }}/2
+        run: pnpm --filter @repo/app exec vitest run --project browser --shard=${{ matrix.shard }}/2
 
   lint-and-analyze:
     name: lint-and-analyze
+    needs: prepare-eliza
     runs-on: ubuntu-latest
     environment: *cache-environment
     env: *cache-env

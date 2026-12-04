@@ -259,11 +259,9 @@ async function buildBase(at: Checkout) {
     }
   }
   await run(at.root, "git", "checkout", "-q", "--detach", at.commit);
-  await run(at.root, "pnpm", "install", "--frozen-lockfile", "--prefer-offline", "--ignore-scripts");
-  await run(at.root, "pnpm", "rebuild", "esbuild");
-  await run(at.root, "node", "vibestack/spec.ts", "gen");
+  await run(at.root, "pnpm", "install", "--frozen-lockfile", "--prefer-offline");
   const basePackages = ["core", "core-node", "cloud", "agent", "os-bridges", "os", "agent-host", "cloud-worker"];
-  await run(at.root, "pnpm", "-r", ...basePackages.flatMap((name) => ["--filter", `@elizaos/${name}...`]), "run", "build");
+  await run(at.root, "pnpm", "-r", ...basePackages.flatMap((name) => ["--filter", `@elizaos/${name}`]), "run", "build");
   fs.rmSync(at.bundle, { recursive: true, force: true });
   const started = Date.now();
   const { buildAgentBundle } = await import(pathToFileURL(path.join(at.root, "packages/agent-host/dist/src/bundle/build.js")).href) as {
