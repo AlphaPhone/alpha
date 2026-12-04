@@ -1,5 +1,4 @@
 import type { DeviceNavigationOperation } from "@elizaos/plugin-maps-client";
-import { AppHeader, Skeleton } from "@repo/ui";
 import { Context, Effect, Layer, Stream } from "effect";
 import { type ReactElement, Suspense } from "react";
 import { MediaHandoff } from "./assistant/handoff.vibe";
@@ -32,30 +31,14 @@ import { type Alpha, type Area, Later, type Opened, type Opening } from "./runti
 import { Contained } from "./runtime/contained.tsx";
 import { rooted } from "./runtime/root.vibe";
 import { untimed } from "./runtime/index.vibe";
-import { AppBack } from "./shell/AppBack.tsx";
 import { screenStopped } from "./startup/recovery.vibe";
 import { accessCover, startupAccessLifecycle } from "./startup/settingsAccess.vibe";
 import { startupSignIn, StartupSignIn } from "./startup/signIn.vibe";
 import * as Access from "../gen/app__startup__access.effect.vibe";
 import { back, taking } from "./shell/shell.vibe";
-import { viewHasHeader, views } from "./shell/views.tsx";
+import { ViewLoading } from "./shell/ViewLoading.tsx";
 import { currentSurface } from "./surface.ts";
 import * as From from "./runtime/senders.auth.vibe";
-
-function ViewLoading({ alpha, place }: { alpha: Alpha; place: `view:${View}` }) {
-  const view = place.slice("view:".length) as View;
-  const label = views[view]?.label ?? view;
-  return (
-    <div role="status" aria-label={`Loading ${label}`} className="flex min-h-0 flex-1 flex-col bg-background pt-[var(--alpha-safe-top)] text-foreground">
-      {viewHasHeader(view) && <AppHeader title={label} leading={<AppBack alpha={alpha} />} className="shrink-0" />}
-      <div className="mx-auto flex w-full max-w-(--breakpoint-md) flex-col gap-3 px-4 py-4">
-        <Skeleton className="h-12 w-full rounded-xl" />
-        <Skeleton className="h-12 w-4/5 rounded-xl" />
-        <Skeleton className="h-12 w-3/5 rounded-xl" />
-      </div>
-    </div>
-  );
-}
 
 /** Alpha as `boot` opened it, with what a hot update hands over from it to the Alpha that replaces it. */
 export interface Booted extends Alpha {
