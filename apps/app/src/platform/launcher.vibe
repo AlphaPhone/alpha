@@ -1,5 +1,6 @@
 // spec/app/home/index.md, "Story: Open an app"; spec/app/home/index.md, "Story: See the apps on this phone"
 import type { InstalledApp, SystemClient } from "@elizaos/os-bridges"
+import type { Why } from "../../gen/app__home.effect.vibe"
 import { isIOS } from "./device.vibe"
 
 module held {
@@ -28,9 +29,6 @@ export interface Presentation {
   readonly launcher: boolean
   readonly assistant: boolean
 }
-
-/** Why Android did not do what Home asked: the app has gone, is turned off, its profile is locked, Alpha is not in front, or Android was unable. */
-export type Why = "Gone" | "TurnedOff" | "ProfileLocked" | "NotInFront" | "Unable"
 
 /** Android's answer to an ask of Home's: done, or refused with why. */
 export type Asked = { readonly done: true } | { readonly done: false; readonly why: Why }

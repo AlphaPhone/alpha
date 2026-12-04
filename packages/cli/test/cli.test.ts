@@ -28,6 +28,7 @@ import {
   discoverLocalModels,
   evaluatePixelCompatibility,
   extractPackageUid,
+  findWoff2Decompressor,
   inspectAccessibilityDump,
   inspectControlTelemetry,
   inspectCorePackageDump,
@@ -42,6 +43,7 @@ import {
   renderGcpBootstrapScript,
   renderInstalledModelsManifest,
   renderLocalModelStateJson,
+  resolveAapt2Path,
   resolveAndroidAvdHome,
   resolveBackupPaths,
   resolveInstalledBlockedGuards,
@@ -49,7 +51,6 @@ import {
   scanSecurityInvariants,
   sortApksCoreFirst,
   validateSuiteManifest,
-  type CliIo,
   type EmulatorE2eReport,
   type GcpAospReport,
   type PixelDeployReport,
@@ -58,6 +59,7 @@ import {
   type ValidateReport,
   type WalkthroughReport,
 } from "../src/index.ts";
+import { createRecorder, parseJson } from "./helpers.ts";
 
 const templateRoot = path.resolve(import.meta.dirname, "../../..");
 const mainPath = path.resolve(import.meta.dirname, "../src/main.ts");
@@ -82,27 +84,6 @@ const ALL_18_VIEWS = [
   "Wallet",
   "Settings",
 ] as const;
-
-function createRecorder(): { readonly io: CliIo; readonly out: () => string; readonly err: () => string } {
-  const stdout: string[] = [];
-  const stderr: string[] = [];
-  return {
-    io: {
-      writeOut: (text) => {
-        stdout.push(text);
-      },
-      writeErr: (text) => {
-        stderr.push(text);
-      },
-    },
-    out: () => stdout.join(""),
-    err: () => stderr.join(""),
-  };
-}
-
-function parseJson(raw: string): unknown {
-  return JSON.parse(raw) as unknown;
-}
 
 function makeValidSuiteManifest() {
   return {
@@ -164,7 +145,7 @@ describe("project CLI", () => {
     };
     expect(helpPayload.ok).toBe(true);
     expect(helpPayload.command).toBe("help");
-    expect(helpPayload.data.commands.map((entry) => entry.name)).toEqual(["status", "alpha-next", "ota", "pixel-release", "pixel-bundle", "eliza-pin", "qa", "device"]);
+    expect(helpPayload.data.commands.map((entry) => entry.name)).toEqual(["status", "alpha-next", "ota", "pixel-release", "pixel-bundle", "eliza-pin", "qa", "device", "emulate"]);
     expect(helpPayload.data.commands[0]).toEqual({
       name: "status",
       summary: "Inspect workspace packages, specs, and generated outputs",
@@ -898,10 +879,14 @@ sys.exit(2)
   test("alpha-next sync-tokens, sync-fonts, and aapt2 compile work end-to-end without touching design-system fonts", async () => {
     const fontsBefore = fs.readdirSync(path.join(templateRoot, "packages/design-system/fonts")).sort();
     const tmpOut = fs.mkdtempSync(path.join(os.tmpdir(), "alpha-next-tokens-"));
+    const requireWoff2 = Boolean(process.env.CI) || findWoff2Decompressor() !== undefined;
+    const requireAapt2 = Boolean(process.env.CI) || resolveAapt2Path() !== undefined;
     try {
       const writeRun = createRecorder();
       expect(await runCli({
-        argv: ["alpha-next", "sync-tokens", "--write", "--with-fonts", "--out", tmpOut, "--json"],
+        argv: requireWoff2
+          ? ["alpha-next", "sync-tokens", "--write", "--with-fonts", "--out", tmpOut, "--json"]
+          : ["alpha-next", "sync-tokens", "--write", "--out", tmpOut, "--json"],
         commands,
         rootDir: templateRoot,
         cwd: templateRoot,
@@ -912,37 +897,45 @@ sys.exit(2)
       expect(report.ok).toBe(true);
       expect(report.data.mode).toBe("write");
       expect(report.data.colorCounts).toEqual({ light: 41, dark: 28 });
-      expect(report.data.fontSync?.files.map((item) => item.relativePath)).toEqual([
-        "apps/app/aosp/launcher3/overlay/res/font/alpha_public_sans.ttf",
-        "apps/app/aosp/launcher3/overlay/res/font/fraunces_italic_400.ttf",
-        "apps/app/aosp/launcher3/overlay/res/xml/alpha_fonts.xml",
-      ]);
-      expect(report.data.fontSync?.files[0]?.sha256).toBe("bbf4e1f31aec30b8e0b06825f411666a8f7d7c6954c3ac61779bbaf789df1611");
+      if (requireWoff2) {
+        expect(report.data.fontSync?.files.map((item) => item.relativePath)).toEqual([
+          "apps/app/aosp/launcher3/overlay/res/font/alpha_public_sans.ttf",
+          "apps/app/aosp/launcher3/overlay/res/font/fraunces_italic_400.ttf",
+          "apps/app/aosp/launcher3/overlay/res/xml/alpha_fonts.xml",
+        ]);
+        expect(report.data.fontSync?.files[0]?.sha256).toBe("bbf4e1f31aec30b8e0b06825f411666a8f7d7c6954c3ac61779bbaf789df1611");
+      }
 
       const checkTokens = createRecorder();
       expect(await runCli({
-        argv: ["alpha-next", "sync-tokens", "--check", "--with-fonts", "--out", tmpOut, "--json"],
+        argv: requireWoff2
+          ? ["alpha-next", "sync-tokens", "--check", "--with-fonts", "--out", tmpOut, "--json"]
+          : ["alpha-next", "sync-tokens", "--check", "--out", tmpOut, "--json"],
         commands,
         rootDir: templateRoot,
         cwd: templateRoot,
         io: checkTokens.io,
       })).toBe(0);
 
-      const checkFonts = createRecorder();
-      expect(await runCli({
-        argv: ["alpha-next", "sync-fonts", "--check", "--out", tmpOut, "--json"],
-        commands,
-        rootDir: templateRoot,
-        cwd: templateRoot,
-        io: checkFonts.io,
-      })).toBe(0);
-      const fontsParsed = parseJson(checkFonts.out()) as { readonly ok: boolean; readonly data: SyncFontsReport };
-      expect(fontsParsed.ok).toBe(true);
-      expect(fontsParsed.data.files).toHaveLength(3);
+      if (requireWoff2) {
+        const checkFonts = createRecorder();
+        expect(await runCli({
+          argv: ["alpha-next", "sync-fonts", "--check", "--out", tmpOut, "--json"],
+          commands,
+          rootDir: templateRoot,
+          cwd: templateRoot,
+          io: checkFonts.io,
+        })).toBe(0);
+        const fontsParsed = parseJson(checkFonts.out()) as { readonly ok: boolean; readonly data: SyncFontsReport };
+        expect(fontsParsed.ok).toBe(true);
+        expect(fontsParsed.data.files).toHaveLength(3);
+      }
 
       const validateAapt2 = createRecorder();
       expect(await runCli({
-        argv: ["alpha-next", "validate", "--aapt2", "--out", tmpOut, "--json"],
+        argv: requireAapt2
+          ? ["alpha-next", "validate", "--aapt2", "--out", tmpOut, "--json"]
+          : ["alpha-next", "validate", "--out", tmpOut, "--json"],
         commands,
         rootDir: templateRoot,
         cwd: templateRoot,
@@ -952,8 +945,10 @@ sys.exit(2)
       expect(validated.ok).toBe(true);
       expect(validated.data.tokensInSync).toBe(true);
       expect(validated.data.securityPassed).toBe(true);
-      expect(validated.data.aapt2?.ran).toBe(true);
-      expect(validated.data.aapt2?.passed).toBe(true);
+      if (requireAapt2) {
+        expect(validated.data.aapt2?.ran).toBe(true);
+        expect(validated.data.aapt2?.passed).toBe(true);
+      }
 
       const dimensPath = path.join(tmpOut, "apps/app/aosp/launcher3/overlay/res/values/dimens.xml");
       fs.writeFileSync(dimensPath, "<resources/>\n", "utf8");
@@ -1265,9 +1260,12 @@ sys.exit(2)
   });
 
   test("alpha-next validate --check --aapt2 passes against the live repository artifacts", async () => {
+    const requireAapt2 = Boolean(process.env.CI) || resolveAapt2Path() !== undefined;
     const liveValidate = createRecorder();
     expect(await runCli({
-      argv: ["alpha-next", "validate", "--check", "--aapt2", "--json"],
+      argv: requireAapt2
+        ? ["alpha-next", "validate", "--check", "--aapt2", "--json"]
+        : ["alpha-next", "validate", "--check", "--json"],
       commands,
       rootDir: templateRoot,
       cwd: templateRoot,
@@ -1281,7 +1279,9 @@ sys.exit(2)
     expect(report.data.tokensInSync).toBe(true);
     expect(report.data.manifestValid).toBe(true);
     expect(report.data.securityPassed).toBe(true);
-    expect(report.data.aapt2?.passed).toBe(true);
+    if (requireAapt2) {
+      expect(report.data.aapt2?.passed).toBe(true);
+    }
   });
 
   test("alpha-next gcp-aosp plan and bootstrap-script generate deterministic Pixel 10a build artifacts", async () => {

@@ -90,6 +90,7 @@ export {
 } from "./commands/alpha-next-walkthrough-render.ts";
 export {
   cssLengthToDp,
+  findWoff2Decompressor,
   generateAndroidResources,
   oklchToHex,
   parseAlphaDesignTokens,
@@ -105,6 +106,7 @@ export {
   type TokenSyncTarget,
 } from "./commands/alpha-next-tokens.ts";
 export {
+  resolveAapt2Path,
   scanSecurityInvariants,
   validateSuiteManifest,
   type Aapt2CheckResult,

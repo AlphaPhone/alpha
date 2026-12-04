@@ -877,10 +877,55 @@ export function testInputs(root: string, mode: TestProfile = "normal", read: Inp
     };
     const keep = (file: string) => reads[read](file) && (own || (served(file) && !file.startsWith(`${specDir}/`) && !file.startsWith("gen/") && (!file.endsWith(".md") || /(?:^|\/)fixtures\//.test(file))));
     const pkg = manifest(from);
-    if ([pkg.dependencies, pkg.devDependencies, pkg.optionalDependencies, pkg.peerDependencies].some((deps) =>
-      Object.values(deps ?? {}).some((version) => typeof version === "string" && version.startsWith("link:")))) {
-      if (memoKey) memo!.testInputs.set(memoKey, undefined);
-      return undefined;
+    const linkedEntries = [pkg.dependencies, pkg.devDependencies, pkg.optionalDependencies, pkg.peerDependencies]
+      .flatMap((deps) => Object.entries(deps ?? {}))
+      .filter((entry): entry is [string, string] => typeof entry[1] === "string" && entry[1].startsWith("link:"))
+      .sort(([a], [b]) => a.localeCompare(b));
+    if (linkedEntries.length > 0) {
+      let pinnedElizaRoot: string | undefined;
+      let dir = from;
+      for (;;) {
+        if (fs.existsSync(path.join(dir, "eliza.lock.json"))) {
+          pinnedElizaRoot = dir;
+          break;
+        }
+        const parent = path.dirname(dir);
+        if (parent === dir) break;
+        dir = parent;
+      }
+      let allPinned = pinnedElizaRoot !== undefined;
+      if (allPinned && pinnedElizaRoot) {
+        const lockFile = path.join(pinnedElizaRoot, "eliza.lock.json");
+        const elizaDir = path.join(pinnedElizaRoot, ".eliza");
+        const readyFile = path.join(elizaDir, ".alpha/ready.json");
+        try {
+          const lockJson = JSON.parse(fs.readFileSync(lockFile, "utf8")) as { readonly commit?: string };
+          const readyJson = JSON.parse(fs.readFileSync(readyFile, "utf8")) as { readonly commit?: string };
+          const elizaReal = fs.realpathSync(elizaDir);
+          if (typeof lockJson.commit !== "string" || lockJson.commit !== readyJson.commit) {
+            allPinned = false;
+          } else {
+            hash.update(`eliza-lock\0${fileDigest(lockFile)}\0${fileDigest(readyFile)}\0`);
+            for (const [depName, version] of linkedEntries) {
+              const target = path.resolve(from, version.slice("link:".length));
+              const targetReal = fs.realpathSync(target);
+              const rel = path.relative(elizaReal, targetReal);
+              if (rel.startsWith("..") || path.isAbsolute(rel)) {
+                allPinned = false;
+                break;
+              }
+              const depManifest = path.join(targetReal, "package.json");
+              hash.update(`link:${depName}\0${rel}\0${fileDigest(depManifest)}\0`);
+            }
+          }
+        } catch {
+          allPinned = false;
+        }
+      }
+      if (!allPinned) {
+        if (memoKey) memo!.testInputs.set(memoKey, undefined);
+        return undefined;
+      }
     }
     let gen = own || /(?:^|["/.])gen\//.test(JSON.stringify([pkg.exports, pkg.main, pkg.module, pkg.types]));
     for (const file of own ? packageFiles(from, keep, { fixtures: true }) : dependencyFiles(from, keep)) {
@@ -1009,7 +1054,7 @@ export function packageCode(root: string): string[] {
   return packageFiles(root, (file) => /\.(?:[cm]?[jt]sx?|vibex?)$/.test(file) && !SIDECAR.test(file) && !ignored.has(file), { enters: (dir) => !ignored.has(`${dir}/`) });
 }
 
-function findGitTopLevel(root: string): string | undefined {
+export function findGitTopLevel(root: string): string | undefined {
   let dir: string;
   try { dir = fs.realpathSync(path.resolve(root)); } catch { dir = path.resolve(root); }
   for (;;) {

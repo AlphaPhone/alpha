@@ -8,7 +8,7 @@ import { useMachine as useTrash } from "../../gen/app__photos__trash.react.ts";
 import { useMachine as useAgent } from "../../gen/app__photos__agent.react.ts";
 import { useMachine as useViewer } from "../../gen/app__photos__viewer.react.ts";
 import { useMachine as useShell } from "../../gen/app__shell.react.ts";
-import { chooserTakes, chooserTypes, memoryShown, type Density, type Event } from "../../gen/app__photos.ts";
+import { chooserTakes, chooserTypes, memoryShown, type Density, type Event, type Tab } from "../../gen/app__photos.ts";
 import type { Shelf } from "../../gen/app__photos__albums.ts";
 import type { Event as TrashEvent } from "../../gen/app__photos__trash.ts";
 import { cameraBack, type Viewer as ViewerState } from "../../gen/app__photos__viewer.ts";
@@ -184,11 +184,11 @@ function PhotosSectionTabs({
   onSelectTab,
   onOpenMemory,
 }: {
-  readonly activeTab: "Library" | "Albums";
+  readonly activeTab: Tab;
   readonly memoryOpen: boolean;
   readonly memoryAvailable: boolean;
   readonly hasPrompts: boolean;
-  readonly onSelectTab: (tab: "Library" | "Albums") => void;
+  readonly onSelectTab: (tab: Tab) => void;
   readonly onOpenMemory: () => void;
 }) {
   return (

@@ -7,11 +7,11 @@ import * as Recovery from "../../gen/app__startup__recovery.effect.vibe"
 import * as Startup from "../../gen/app__startup.effect.vibe"
 import { Machine as Canvas } from "../../gen/app__shell__keyboard.effect.vibe"
 import { Device, SystemSettings } from "../platform/index.vibe"
-import { type Job, answer, contained, reacting, run, started, together, untimed, Time, type SentBy } from "../runtime/index.vibe"
+import { type Job, affirmed, answer, contained, reacting, receipted, run, started, together, untimed, Time, type SentBy } from "../runtime/index.vibe"
 import { Engagements } from "../update/activity.vibe"
 import { recordFailure } from "./journal.vibe"
 import { From } from "../runtime/index.vibe"
-import type { Sender } from "../../gen/_machine.ts"
+import { type Accepted, type Sender, fileReceipt } from "../../gen/_machine.ts"
 
 module page {
   /** Builds the page again: the only way Alpha has to rebuild a page, before the shell opened as after. @throws {never} */
@@ -76,15 +76,20 @@ const recoveryDesk = Layer.succeed(RecoveryDesk, {
 })
 
 // spec/app/startup/recovery.md, "Reload first asks every area holding a draft on that surface to put it on the phone, and rebuilds when they have"
-function carry(fx: Recovery.Effect): Job<Recovery.Event, RecoveryDesk | Journal.Machine | Layers.Machine | SystemSettings | Engagements | Time, SentBy<Actor>> {
+function carry(fx: Recovery.Effect, proof: Accepted<"app__startup__recovery", Recovery.Event>): Job<Recovery.Event, RecoveryDesk | Journal.Machine | Layers.Machine | SystemSettings | Engagements | Time, SentBy<Actor>> {
+  const filed = () => fileReceipt("app__startup__recovery", fx.tag, proof)
   return match (fx) {
-    when { tag: "Record", let kind }: run(`recovery-record-${kind}`, ignore(recordFailure(kind)), alpha);
-    when { tag: "CancelDialogs", let side }: run(`recovery-cancel-${side}`, effect { try (try RecoveryDesk).cancelDialogs() }, alpha);
+    when { tag: "Record", let kind }: run(`recovery-record-${kind}`, map(recordFailure(kind), (recorded) => recorded ? filed() : undefined), alpha);
+    when { tag: "CancelDialogs", let side }: run(`recovery-cancel-${side}`, effect {
+      try (try RecoveryDesk).cancelDialogs()
+      filed()
+    }, alpha);
     when { tag: "Rebuild", let side, let page, let at }: answer(
       `recovery-rebuild-${side}`,
       effect {
         try (try Time).until(at)
         reloadPage()
+        filed()
         return { type: "rebuilt", side, number: page, at: untimed } as const
       },
       { type: "rebuilt", side, number: page, at: untimed } as const,
@@ -92,19 +97,19 @@ function carry(fx: Recovery.Effect): Job<Recovery.Event, RecoveryDesk | Journal.
     );
     when { tag: "Flush", let side, let ticket }: answer(
       `recovery-flush-${side}`,
-      effect {
+      receipted(effect {
         const ok = timeout((try RecoveryDesk).flushDrafts(), "5 seconds") catch () => false
         return { type: "flushed", side, ticket, ok, now: untimed } as const
-      },
+      }, affirmed, filed),
       { type: "flushed", side, ticket, ok: false, now: untimed } as const,
       alpha,
     );
     when { tag: "SwitchHome", let route, let ticket }: answer(
       `recovery-switch-${ticket}`,
-      effect {
+      receipted(effect {
         const opened = try (try RecoveryDesk).switchHome(route)
         return opened ? { type: "opened", ticket } as const : { type: "notOpened", ticket } as const
-      },
+      }, (said) => said.type === "opened", filed),
       { type: "notOpened", ticket } as const,
       alpha,
     );

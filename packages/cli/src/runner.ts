@@ -5,13 +5,20 @@ export type FlagKind = "boolean" | "string";
 export interface FlagSpec {
   readonly kind: FlagKind;
   readonly short?: string;
+  readonly multiple?: boolean;
   readonly description: string;
 }
 
 export type FlagSpecs = Readonly<Record<string, FlagSpec>>;
 
 export type FlagValues<F extends FlagSpecs> = {
-  readonly [K in keyof F]: F[K]["kind"] extends "boolean" ? boolean : string | undefined;
+  readonly [K in keyof F]: F[K] extends { readonly multiple: true }
+    ? F[K]["kind"] extends "boolean"
+      ? readonly boolean[]
+      : readonly string[]
+    : F[K]["kind"] extends "boolean"
+      ? boolean
+      : string | undefined;
 };
 
 export interface CliIo {
@@ -74,7 +81,11 @@ function buildParseConfig(flags: FlagSpecs): ParseArgsOptionsConfig {
     help: { type: "boolean", short: "h" },
   };
   for (const [name, spec] of Object.entries(flags)) {
-    config[name] = spec.short ? { type: spec.kind, short: spec.short } : { type: spec.kind };
+    config[name] = {
+      type: spec.kind,
+      ...(spec.short !== undefined ? { short: spec.short } : {}),
+      ...(spec.multiple === true ? { multiple: true } : {}),
+    };
   }
   return config;
 }
@@ -98,10 +109,24 @@ function extractFlags<F extends FlagSpecs>(
   specs: F,
   values: Record<string, string | boolean | (string | boolean)[] | undefined>,
 ): FlagValues<F> {
-  const parsed: Record<string, boolean | string | undefined> = {};
+  const parsed: Record<string, boolean | string | readonly boolean[] | readonly string[] | undefined> = {};
   for (const [name, spec] of Object.entries(specs)) {
     const raw = values[name];
-    if (spec.kind === "boolean") {
+    if (spec.multiple === true) {
+      if (spec.kind === "boolean") {
+        parsed[name] = Array.isArray(raw)
+          ? raw.filter((item): item is boolean => typeof item === "boolean")
+          : typeof raw === "boolean"
+            ? [raw]
+            : [];
+      } else {
+        parsed[name] = Array.isArray(raw)
+          ? raw.filter((item): item is string => typeof item === "string")
+          : typeof raw === "string"
+            ? [raw]
+            : [];
+      }
+    } else if (spec.kind === "boolean") {
       parsed[name] = raw === true;
     } else {
       parsed[name] = typeof raw === "string" ? raw : undefined;
@@ -190,6 +215,21 @@ function registerCommand<F extends FlagSpecs>(
       return runParsed(parsed, ctx);
     },
   };
+}
+
+export const asRecord = (value: unknown): Record<string, unknown> | undefined =>
+  value !== null && typeof value === "object" && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : undefined;
+
+export function parseJsonPayload(raw: string): unknown {
+  const trimmed = raw.trim();
+  if (trimmed.length === 0) return undefined;
+  try {
+    return JSON.parse(trimmed) as unknown;
+  } catch {
+    return undefined;
+  }
 }
 
 export function defineCommand<const F extends FlagSpecs = Record<never, never>>(

@@ -22,10 +22,13 @@ export const homeFrame = {
   want(place?: Place): void {
     fetching?.(place);
   },
-  /** How boot fetches chunks; the one boot that is running serves it, over a Home not drawn yet. @throws {never} */
-  serve(fetch: (place?: Place) => void): () => void {
+  /**
+   * How boot fetches chunks; the one boot that is running serves it, over a Home not drawn yet, or over the Home a hot
+   * update keeps drawn (`kept`). @throws {never}
+   */
+  serve(fetch: (place?: Place) => void, kept: boolean): () => void {
     fetching = fetch;
-    if (drawn.snapshot()) drawn.set(false);
+    if (!kept && drawn.snapshot()) drawn.set(false);
     return () => {
       if (fetching === fetch) fetching = undefined;
     };

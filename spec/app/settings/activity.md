@@ -26,6 +26,10 @@ Ask Alpha. Export diagnostics is the [Developer](./developer.md) export.
 The account area carries it out and decides whether one more start is
 allowed. Restart opens a review of the failed agent's [kept records](../account/records.md); the owner confirms the displayed count before archiving and the phone starts the agent only after confirming the exact archive.
 
+Only the owner asks for a recovery, declines a proposal or marks an action;
+the phone reports the agent's connection, answers each recovery and read,
+and leaves the history; both read the journal again.
+
 ```quint
 import read as R from "../../kit/read"
 import timed as T from "./timed"
@@ -44,14 +48,20 @@ type Effect =
   | Reconcile({ proposal: str, happened: bool, reading: int })
 type Sent = { state: Activity, out: List[Effect] }
 
+type Sender = Owner | Phone
+
+pure def owns(by: Sender): bool = by == Owner
+
+pure def answers(by: Sender): bool = by == Phone
+
 pure val initial: Activity = { connection: Offline, recovering: false, journal: T::unasked, rows: List(), wordResult: NoWord }
 
 pure def needs(how: Recovery, connection: Connection): bool =
   if (how == Restart) connection == NeedsRestart else connection == NeedsRetry
 
-pure def canRecover(s: Activity, how: Recovery, connection: Connection): bool = s.connection == connection and needs(how, connection) and not(s.recovering)
+pure def canRecover(s: Activity, how: Recovery, connection: Connection, by: Sender): bool = owns(by) and s.connection == connection and needs(how, connection) and not(s.recovering)
 
-pure def recover(s: Activity, how: Recovery, connection: Connection): Sent = { state: { ...s, recovering: true }, out: List(Recover({ how: how })) }
+pure def recover(s: Activity, how: Recovery, connection: Connection, by: Sender): Sent = { state: { ...s, recovering: true }, out: List(Recover({ how: how })) }
 ```
 
 ### A recovery is asked once at a time and leaves the journal alone
@@ -59,9 +69,9 @@ pure def recover(s: Activity, how: Recovery, connection: Connection): Sent = { s
 The request is marked in flight until the host responds. Its response returns the last reported connection, or says the connection could not be read.
 
 ```quint
-pure def canRecoveryReported(s: Activity, connection: Connection): bool = s.recovering
+pure def canRecoveryReported(s: Activity, connection: Connection, by: Sender): bool = answers(by) and s.recovering
 
-pure def recoveryReported(s: Activity, connection: Connection): Activity =
+pure def recoveryReported(s: Activity, connection: Connection, by: Sender): Activity =
   { ...s, connection: if (s.connection == Starting or s.connection == NeedsRetry) connection else s.connection, recovering: false }
 
 
@@ -79,9 +89,9 @@ page shows actions while the agent is ready and offers a restart or another
 try when the phone asks for one.
 
 ```quint
-pure def canConnectionReported(s: Activity, connection: Connection): bool = s.connection != connection
+pure def canConnectionReported(s: Activity, connection: Connection, by: Sender): bool = answers(by) and s.connection != connection
 
-pure def connectionReported(s: Activity, connection: Connection): Activity = { ...s, connection: connection }
+pure def connectionReported(s: Activity, connection: Connection, by: Sender): Activity = { ...s, connection: connection }
 
 type AgentWord = AgentRunning | AgentStarting | AgentNeedsYou | AgentStopped
 
@@ -119,10 +129,10 @@ pure def askJournal(at: int, s: Activity): Sent =
   val asking = T::ask(s.journal, at, readLimit)
   { state: { ...s, journal: asking, wordResult: NoWord }, out: List(ReadJournal({ reading: asking.read.ticket })) }
 
-pure def canRefreshActions(s: Activity, at: int, connection: Connection): bool =
+pure def canRefreshActions(s: Activity, at: int, connection: Connection, by: Sender): bool =
   s.connection == connection and connection == Ready and not(T::busy(s.journal))
 
-pure def refreshActions(s: Activity, at: int, connection: Connection): Sent = askJournal(at, s)
+pure def refreshActions(s: Activity, at: int, connection: Connection, by: Sender): Sent = askJournal(at, s)
 ```
 
 ### What is shown is what the journal held when last read; a read that fails or is not answered in time leaves it as it was and says so
@@ -135,16 +145,16 @@ pure val rowsValues = Set(
   List({ proposal: "one", title: "Phone action", detail: "", outcome: "Needs confirmation", declinable: false, unsettled: true }, { proposal: "two", title: "Phone action", detail: "", outcome: "Finished", declinable: false, unsettled: false }),
 )
 
-pure def canActionsRead(s: Activity, reading: int, ok: bool, rows: List[Row], result: WordResult): bool = T::canAnswer(s.journal, reading)
+pure def canActionsRead(s: Activity, reading: int, ok: bool, rows: List[Row], result: WordResult, by: Sender): bool = answers(by) and T::canAnswer(s.journal, reading)
 
-pure def actionsRead(s: Activity, reading: int, ok: bool, rows: List[Row], result: WordResult): Activity =
+pure def actionsRead(s: Activity, reading: int, ok: bool, rows: List[Row], result: WordResult, by: Sender): Activity =
   if (ok) { ...s, journal: T::answer(s.journal, true), rows: rows, wordResult: result } else { ...s, journal: T::answer(s.journal, false), wordResult: result }
 
 pure val nowValues = Set(0, 4000, 20000, 40000)
 
-pure def canGiveUpOnActions(s: Activity, now: int): bool = T::canGiveUp(s.journal, now)
+pure def canGiveUpOnActions(s: Activity, now: int, by: Sender): bool = answers(by) and T::canGiveUp(s.journal, now)
 
-pure def giveUpOnActions(s: Activity, now: int): Activity = { ...s, journal: T::answer(s.journal, false) }
+pure def giveUpOnActions(s: Activity, now: int, by: Sender): Activity = { ...s, journal: T::answer(s.journal, false) }
 
 pure def stepTheActionsAreTheJournals(before: Activity, via: str, after: Activity): bool =
   after.rows != before.rows implies (via == "leaveHistory" or (via == "actionsRead" and after.journal.read.status == R::Loaded))
@@ -173,17 +183,17 @@ pure def listed(s: Activity, proposal: str, declining: bool): bool =
 pure def ready(s: Activity, connection: Connection): bool =
   s.connection == connection and connection == Ready and s.journal.read.status == R::Loaded
 
-pure def canDecline(s: Activity, proposal: str, at: int, connection: Connection): bool =
-  ready(s, connection) and listed(s, proposal, true)
+pure def canDecline(s: Activity, proposal: str, at: int, connection: Connection, by: Sender): bool =
+  owns(by) and ready(s, connection) and listed(s, proposal, true)
 
-pure def decline(s: Activity, proposal: str, at: int, connection: Connection): Sent =
+pure def decline(s: Activity, proposal: str, at: int, connection: Connection, by: Sender): Sent =
   val again = askJournal(at, s)
   { state: again.state, out: List(Reject({ proposal: proposal, reading: again.state.journal.read.ticket })) }
 
-pure def canReconcileAction(s: Activity, proposal: str, happened: bool, at: int, connection: Connection): bool =
-  ready(s, connection) and listed(s, proposal, false)
+pure def canReconcileAction(s: Activity, proposal: str, happened: bool, at: int, connection: Connection, by: Sender): bool =
+  owns(by) and ready(s, connection) and listed(s, proposal, false)
 
-pure def reconcileAction(s: Activity, proposal: str, happened: bool, at: int, connection: Connection): Sent =
+pure def reconcileAction(s: Activity, proposal: str, happened: bool, at: int, connection: Connection, by: Sender): Sent =
   val again = askJournal(at, s)
   { state: again.state, out: List(Reconcile({ proposal: proposal, happened: happened, reading: again.state.journal.read.ticket })) }
 ```
@@ -208,9 +218,9 @@ pure def stepAWordFitsTheActionShown(before: Activity, after: Activity, out: Lis
 The phone reads it again on returning while the agent is ready. It reports an action decision that the agent did not confirm. A new read can never update a closed panel with rows from an earlier visit.
 
 ```quint
-pure def canLeaveHistory(s: Activity): bool = s.journal.read.status != R::Idle or s.rows.length() > 0
+pure def canLeaveHistory(s: Activity, by: Sender): bool = answers(by) and (s.journal.read.status != R::Idle or s.rows.length() > 0)
 
-pure def leaveHistory(s: Activity): Activity = { ...s, journal: T::retire(s.journal), rows: List(), wordResult: NoWord }
+pure def leaveHistory(s: Activity, by: Sender): Activity = { ...s, journal: T::retire(s.journal), rows: List(), wordResult: NoWord }
 ```
 
 ### Nothing has been listed until the journal was read

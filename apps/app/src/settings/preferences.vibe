@@ -1,9 +1,9 @@
 // spec/app/settings/preferences.md, "Story: Choose how Alpha looks"; spec/app/settings/preferences.md, "Story: Keep my preferences through a restart"
 import * as KeyValueStore from "effect/persistence/KeyValueStore"
 import * as Prefs from "../../gen/app__settings__preferences.effect.vibe"
-import type { AgentGoogle, Effect as Out, Event, Look, Sender, Theme } from "../../gen/app__settings__preferences.effect.vibe"
+import type { AgentGoogle, Chosen, Effect as Out, Event, Look, Sender, Theme } from "../../gen/app__settings__preferences.effect.vibe"
 import { Machine as Shell, showing } from "../../gen/app__shell.effect.vibe"
-import { Device, type DeviceChoices as Choices, type SavedAppearance as Appearance, appearanceDocument, choicesDocument, newPhonePreferences as fresh, preferenceKeys as keys, subscribeSharedPreferences } from "../platform/index.vibe"
+import { Device, type SavedAppearance as Appearance, appearanceDocument, choicesDocument, newPhonePreferences as fresh, preferenceKeys as keys, subscribeSharedPreferences } from "../platform/index.vibe"
 import { type Due, type Job, answer, applying, contained, due, following, hearing, reacting, started, together, untimed, type SentBy } from "../runtime/index.vibe"
 import { From } from "../runtime/index.vibe"
 
@@ -49,7 +49,7 @@ effect function keepTheme(keep: number, chosen: Theme, legible: boolean): Event!
 }
 
 // spec/app/settings/preferences.md, "What the phone could not read is taken as asking first, loading no images and sharing nothing"; spec/app/settings/preferences.md, "The device preferences are read when Alpha starts, when Settings opens, when Alpha comes back while Settings shows, after a change the phone did not answer in time and when that recovery ends, with ten seconds to answer, never while a change or a recovery is in flight"
-effect function readChoices(): (Choices | undefined)!KeyValueStore.KeyValueStoreError!KeyValueStore.KeyValueStore {
+effect function readChoices(): (Chosen | undefined)!KeyValueStore.KeyValueStoreError!KeyValueStore.KeyValueStore {
   const store = try KeyValueStore.KeyValueStore
   const own = try store.get(keys.choices)
   const previous = own === undefined ? try store.get(keys.previousChoices) : undefined
@@ -78,7 +78,7 @@ effect function documentRead(docRead: number): Event!!(KeyValueStore.KeyValueSto
 }
 
 // spec/app/settings/preferences.md, "The agent is launched allowed to change Gmail and Calendar exactly as the phone last read or saved, allowed neither once it could not read them, and Alpha says nothing of it before the first answer"
-effect function saved(save: number, choices: Choices, consent: AgentGoogle): Event!!(KeyValueStore.KeyValueStore | Device | PrefsTurn) {
+effect function saved(save: number, choices: Chosen, consent: AgentGoogle): Event!!(KeyValueStore.KeyValueStore | Device | PrefsTurn) {
   const { lock } = try PrefsTurn
   return try Effect.uninterruptible(lock.withPermits(1)(effect {
     const store = try KeyValueStore.KeyValueStore

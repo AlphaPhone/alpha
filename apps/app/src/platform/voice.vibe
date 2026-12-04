@@ -2,6 +2,7 @@
 import { parseVoiceTranscriptEnvelope } from "@elizaos/agent"
 import { type CloudStreamPort, type CloudStreamingSpeech, createCloudStreamingSpeech, type CredentialId, type EnvironmentName } from "@elizaos/os-bridges"
 import { type Heard, heardOf, makesATurn } from "../../gen/app__voice.effect.vibe"
+import type { Fault } from "../../gen/app__voice__route.effect.vibe"
 import { fresh } from "../runtime/index.vibe"
 import { Agent } from "./agent.vibe"
 import { registered } from "./device.vibe"
@@ -13,13 +14,11 @@ import { VoiceLevelTracker } from "./voiceLevel.ts"
 
 export type VoiceGrant = "granted" | "denied" | "prompt" | "unknown"
 
-export type VoiceFault = "Brief" | "AccountRefused" | "RateLimited" | "SignInNeeded" | "NotTheNetwork"
-
 export type VoiceEvent =
   | { readonly kind: "speechStart"; readonly session: number }
   | { readonly kind: "speechEnd"; readonly session: number; readonly text: string }
   | { readonly kind: "bargeIn"; readonly session: number; readonly heard: Heard }
-  | { readonly kind: "ended"; readonly session: number; readonly reason: string; readonly fault?: VoiceFault; readonly waitMs?: number; readonly cause?: unknown }
+  | { readonly kind: "ended"; readonly session: number; readonly reason: string; readonly fault?: Fault; readonly waitMs?: number; readonly cause?: unknown }
   | { readonly kind: "recordingStopped"; readonly ticket: number; readonly recorded: boolean }
 
 export type ReadingEvent = { readonly kind: "ready" | "ended"; readonly ok: boolean }
@@ -339,7 +338,7 @@ function asString(value: unknown): string {
 }
 
 /** Classify a speech bridge error into a route fault and optional wait in milliseconds. */
-export function classifyVoiceFault(cause: unknown, network: boolean): { readonly fault: VoiceFault; readonly waitMs: number } {
+export function classifyVoiceFault(cause: unknown, network: boolean): { readonly fault: Fault; readonly waitMs: number } {
   const inner = cause instanceof VoiceBridgeFailed ? cause.cause : cause
   const record = asRecord(inner)
   const status = typeof record?.status === "number" ? record.status : undefined
@@ -1049,7 +1048,7 @@ function cloudMicController(config: CloudMicConfig) {
           if (config.currentSession() !== session) return
           const overAlpha = owner.nearAlpha || config.reference.near(nowMs())
           const heard = tellOwnerWords(owner, text, true)
-          if (heard !== "Words" && heard !== "Filler" && !(heard === "Distant" && !overAlpha)) return
+          if (!makesATurn(heard) || (heard === "Distant" && overAlpha)) return
           const current = config.getPreview()
           if (current?.session !== session) return
           current.outlet?.show(owner.gap?.joined(text) ?? text)

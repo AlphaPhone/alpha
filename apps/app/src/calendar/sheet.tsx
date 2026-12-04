@@ -6,12 +6,13 @@ import { Proposal } from "./Calendar.tsx";
 import calendar from "./index.tsx";
 
 /** The agent's Calendar card in Ask Alpha (areas.ts), over Calendar's own machines, so a decision there is Calendar's, bound to the request its reply filed. */
+function AskedCalendarChange({ runtime }: { runtime: ReturnType<typeof calendar.runtime> }) {
+  const request = use(AskedRequest);
+  return request === undefined ? null : <Proposal runtime={runtime} className="m-0" request={request} />;
+}
+
 export default {
   open(alpha) {
-    const runtime = calendar.runtime(alpha);
-    return function AskedCalendarChange() {
-      const request = use(AskedRequest);
-      return request === undefined ? null : <Proposal runtime={runtime} className="m-0" request={request} />;
-    };
+    return <AskedCalendarChange runtime={calendar.runtime(alpha)} />;
   },
 } satisfies Area;

@@ -1,0 +1,171 @@
+{
+  "version": 1,
+  "capturedAt": "2026-12-03T23:47:18.115Z",
+  "request": {
+    "method": "GET",
+    "url": "https://api.stripe.com/v1/products?limit=1",
+    "headers": {
+      "authorization": "[REDACTED]"
+    }
+  },
+  "response": {
+    "status": 200,
+    "contentType": "application/json",
+    "headers": {
+      "access-control-allow-credentials": "[REDACTED]",
+      "access-control-allow-methods": "GET, HEAD, PUT, PATCH, POST, DELETE",
+      "access-control-allow-origin": "*",
+      "access-control-expose-headers": "Request-Id, Stripe-Manage-Version, Stripe-Should-Retry, X-Stripe-External-Auth-Required, X-Stripe-Privileged-Session-Required",
+      "access-control-max-age": "300",
+      "cache-control": "no-cache, no-store",
+      "content-length": "687",
+      "content-security-policy": "base-uri 'none'; default-src 'none'; form-action 'none'; frame-ancestors 'none'; img-src 'self'; script-src 'self' 'report-sample'; style-src 'self'; worker-src 'none'; upgrade-insecure-requests; report-uri https://q.stripe.com/csp-violation?q=_lSoEF2UdRDKt7SgliaHAKWnxWLqIkZuaexXY0zRmXQZ6-d5MOGJaj89A53IqUPxTegM_FxrE6GFnJ2S%3B report-to csp",
+      "content-type": "application/json",
+      "date": "Thu, 03 Dec 2026 23:47:18 GMT",
+      "report-to": "{\"group\":\"csp\",\"max_age\":8640,\"endpoints\":[{\"url\":\"https://q.stripe.com/csp-report-v2?q=_lSoEF2UdRDKt7SgliaHAKWnxWLqIkZuaexXY0zRmXQZ6-d5MOGJaj89A53IqUPxTegM_FxrE6GFnJ2S&t=1\"}],\"include_subdomains\":true}",
+      "reporting-endpoints": "csp=\"https://q.stripe.com/csp-report-v2?q=_lSoEF2UdRDKt7SgliaHAKWnxWLqIkZuaexXY0zRmXQZ6-d5MOGJaj89A53IqUPxTegM_FxrE6GFnJ2S&t=1\"",
+      "request-id": "req_CausUHVC602tL8",
+      "server": "nginx",
+      "strict-transport-security": "max-age=63072000; includeSubDomains; preload",
+      "stripe-version": "2026-11-18.endive",
+      "vary": "Origin",
+      "x-stripe-priority-routing-enabled": "true",
+      "x-stripe-routing-context-priority-tier": "api-testmode",
+      "x-wc": "3c3"
+    },
+    "body": {
+      "object": "list",
+      "data": [
+        {
+          "id": "prod_VhFn05STjYLnLT",
+          "object": "product",
+          "active": true,
+          "attributes": [],
+          "created": 1795655739,
+          "default_price": "price_1UfrHjJq1r4NU0ip5cKbLHi2",
+          "description": null,
+          "images": [],
+          "livemode": false,
+          "marketing_features": [],
+          "metadata": {},
+          "name": "Alpha Pro",
+          "package_dimensions": null,
+          "shippable": null,
+          "statement_descriptor": null,
+          "tax_code": null,
+          "tax_details": null,
+          "type": "service",
+          "unit_label": null,
+          "updated": 1795655739,
+          "url": null
+        }
+      ],
+      "has_more": true,
+      "url": "/v1/products"
+    }
+  },
+  "shape": {
+    "status": 200,
+    "contentType": "application/json",
+    "body": {
+      "kind": "object",
+      "fields": {
+        "data": {
+          "kind": "array",
+          "item": {
+            "kind": "object",
+            "fields": {
+              "active": {
+                "kind": "boolean"
+              },
+              "attributes": {
+                "kind": "array",
+                "item": {
+                  "kind": "unknown"
+                },
+                "empty": true
+              },
+              "created": {
+                "kind": "number",
+                "volatile": "unix-timestamp"
+              },
+              "default_price": {
+                "kind": "string"
+              },
+              "description": {
+                "kind": "null"
+              },
+              "id": {
+                "kind": "string"
+              },
+              "images": {
+                "kind": "array",
+                "item": {
+                  "kind": "unknown"
+                },
+                "empty": true
+              },
+              "livemode": {
+                "kind": "boolean"
+              },
+              "marketing_features": {
+                "kind": "array",
+                "item": {
+                  "kind": "unknown"
+                },
+                "empty": true
+              },
+              "metadata": {
+                "kind": "object",
+                "fields": {}
+              },
+              "name": {
+                "kind": "string"
+              },
+              "object": {
+                "kind": "string"
+              },
+              "package_dimensions": {
+                "kind": "null"
+              },
+              "shippable": {
+                "kind": "null"
+              },
+              "statement_descriptor": {
+                "kind": "null"
+              },
+              "tax_code": {
+                "kind": "null"
+              },
+              "tax_details": {
+                "kind": "null"
+              },
+              "type": {
+                "kind": "string"
+              },
+              "unit_label": {
+                "kind": "null"
+              },
+              "updated": {
+                "kind": "number",
+                "volatile": "unix-timestamp"
+              },
+              "url": {
+                "kind": "null"
+              }
+            }
+          }
+        },
+        "has_more": {
+          "kind": "boolean"
+        },
+        "object": {
+          "kind": "string"
+        },
+        "url": {
+          "kind": "string"
+        }
+      }
+    }
+  }
+}

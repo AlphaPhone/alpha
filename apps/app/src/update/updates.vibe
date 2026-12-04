@@ -7,8 +7,9 @@ import { Machine as Shell } from "../../gen/app__shell.effect.vibe"
 import { Machine as Layers } from "../../gen/app__shell__layers.effect.vibe"
 import * as Updates from "../../gen/app__update.effect.vibe"
 import type { Activity, Effect as Out, Event, Feed, Release } from "../../gen/app__update.effect.vibe"
+import { type Accepted, fileReceipt } from "../../gen/_machine.ts"
 import { Device, LauncherUpdates, SystemSettings } from "../platform/index.vibe"
-import { type Job, type Shelf, Time, answer, contained, createShelf, filledStore, reacting, run, started, together, untimed } from "../runtime/index.vibe"
+import { type Job, type Shelf, Time, answer, contained, createShelf, filledStore, reacting, receipted, run, started, together, untimed } from "../runtime/index.vibe"
 import { type Engagement, Engagements, engagements, notesReported } from "./activity.vibe"
 
 const hex64 = /^[0-9a-f]{64}$/
@@ -119,12 +120,15 @@ effect function installing(fx: { readonly version: number; readonly digest: numb
   return { type: "endInstall", ending, now: untimed }
 }
 
-function carry(fx: Out): Job<Event, LauncherUpdates | KeyValueStore.KeyValueStore | Time | UpdateNames | Updates.Machine, []> {
+function carry(fx: Out, proof: Accepted<"app__update", Event>): Job<Event, LauncherUpdates | KeyValueStore.KeyValueStore | Time | UpdateNames | Updates.Machine, []> {
+  const filed = () => fileReceipt("app__update", fx.tag, proof)
   return match (fx) {
-    when { tag: "CheckFeed", let ticket }: answer("check", checked(ticket), { type: "answer", ticket, reply: { tag: "Unreadable" }, now: untimed });
+    when { tag: "CheckFeed", let ticket }: answer("check", receipted(checked(ticket), (said) => said.type === "answer" && said.reply.tag !== "Unreadable", filed), { type: "answer", ticket, reply: { tag: "Unreadable" }, now: untimed });
     when { tag: "StartInstall", let version, let digest, let signer, let manifest, let automatic }:
-      answer("install", installing({ version, digest, signer, manifest, automatic }), { type: "endInstall", ending: "Deferred", now: untimed });
-    when { tag: "OpenInstallSettings" }: run("allow", effect { try (try LauncherUpdates).allowAutomatic() });
+      answer("install", receipted(installing({ version, digest, signer, manifest, automatic }), (said) => said.type === "endInstall" && said.ending === "Finished", filed), { type: "endInstall", ending: "Deferred", now: untimed });
+    when { tag: "OpenInstallSettings" }: run("allow", effect {
+      if (try (try LauncherUpdates).allowAutomatic()) filed()
+    });
   }
 }
 

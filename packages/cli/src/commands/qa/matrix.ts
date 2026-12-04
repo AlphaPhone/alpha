@@ -108,8 +108,17 @@ function onDeviceOf(value: unknown): OnDevice {
  * The cases a command chooses: each id `only` lists, comma-separated, or else every case of `area`, or of the matrix.
  * An id no case holds is returned with the nearest ids, so a mistyped list is refused rather than run short.
  */
-export function pickCases(cases: readonly QaCase[], filter: { readonly area?: string; readonly only?: string }): { readonly picked: readonly QaCase[]; readonly unknown: readonly string[] } {
-  if (filter.only === undefined) return { picked: cases.filter((one) => filter.area === undefined || one.area === filter.area), unknown: [] };
+export function pickCases(
+  cases: readonly QaCase[],
+  filter: { readonly area?: string; readonly areas?: readonly string[]; readonly only?: string },
+): { readonly picked: readonly QaCase[]; readonly unknown: readonly string[] } {
+  if (filter.only === undefined) {
+    if (filter.areas !== undefined) {
+      const allowed = new Set(filter.areas);
+      return { picked: cases.filter((one) => allowed.has(one.area)), unknown: [] };
+    }
+    return { picked: cases.filter((one) => filter.area === undefined || one.area === filter.area), unknown: [] };
+  }
   const ids = new Set(filter.only.split(",").map((id) => id.trim()).filter((id) => id !== ""));
   const known = new Set(cases.map((one) => one.id));
   const near = (id: string) => cases.map((one) => one.id).filter((other) => other.includes(id.split(".").at(-1) ?? id)).slice(0, 8);

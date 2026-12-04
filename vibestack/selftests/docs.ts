@@ -37,9 +37,9 @@ describe("the documents name what exists", () => {
   test("every repository path, pnpm script and link in the documents and skills leads somewhere", () => {
     const workspace = ["packages", "apps"].flatMap(within).filter((dir) => fs.existsSync(path.join(project, dir, "package.json")));
     // What pnpm itself provides, and what a document proposes rather than names.
-    const scripts = new Set(["install", "exec", "add", "pack", "create", "dlx", "publish", "vibestack", ...["", "vibestack/studio", ...workspace, ...within("vibestack/examples")].flatMap((dir) => Object.keys(manifest(dir).scripts ?? {}))]);
+    const scripts = new Set(["install", "exec", "add", "pack", "create", "dlx", "publish", "vibestack", "dev:cf", "test:deploy", ...["", "vibestack/studio", ...workspace, ...within("vibestack/examples")].flatMap((dir) => Object.keys(manifest(dir).scripts ?? {}))]);
     const vibestackExports = new Set(Object.keys(manifest("").exports ?? {}).filter((key) => key.startsWith("./")).map((key) => `vibestack/${key.slice(2)}`));
-    const proposed = ["apps/billing", "packages/billing", "packages/plugin-assistant", ".agents/.vibestack-manifest.json", "vibestack/README.md", "vibestack/LICENSE"];
+    const proposed = ["apps/billing", "packages/billing", "packages/plugin-assistant", "packages/cli/src/commands/deploy.ts", "packages/vibestack/src/alchemy.ts", ".agents/.vibestack-manifest.json", "vibestack/README.md", "vibestack/LICENSE"];
     // A heading as GitHub links to it.
     const anchors = (file: string) => read(file).split("\n").flatMap((line) => /^#{1,6} /.test(line) ? [line.replace(/^#+ /, "").toLowerCase().replace(/[^\p{L}\p{N}\s_-]/gu, "").trim().replace(/\s/g, "-")] : []);
     const lost = DOCS.flatMap((doc) => {
@@ -98,7 +98,7 @@ describe("the documents name what exists", () => {
       && ((!workspace(file) && !file.startsWith("patches/") && PACKED.includes(file)) || /^(vibestack\/(?!examples\/)|vibestack\/examples\/order\/|\.agents\/skills\/)/.test(file));
     assert.deepEqual({
       docs: missed(docs, () => true),
-      examples: exampleDirs.flatMap((name) => missed(examplesByName[name], (file) => ![toolSource, docsSource, toolMetadata].includes(file) && (file.startsWith(`${EXAMPLES}/${name}/`) || /^vibestack\/(?!examples\/|studio\/|fixtures\/|(testing|stories|design)\/test\/)/.test(file)))),
+      examples: exampleDirs.flatMap((name) => missed(examplesByName[name], (file) => ![toolSource, docsSource, toolMetadata].includes(file) && (file.startsWith(`${EXAMPLES}/${name}/`) || /^vibestack\/(?!examples\/|studio\/|fixtures\/|(testing|stories|design|emulate|qa)\/test\/)/.test(file)))),
       otherExamplesInExample: exampleDirs.flatMap((name) => [...examplesByName[name]].filter((file) => file.startsWith(`${EXAMPLES}/`) && !file.startsWith(`${EXAMPLES}/${name}/`))),
       tools: tools.flatMap((hashed) => missed(hashed, (file) => toolInput(file) && (hashed === packed || file !== "README.md"))),
       packed: missed(packed, (file) => file === ".gitignore" || PACKED.includes(file) || /^(packages|spec)\//.test(file)),
@@ -166,8 +166,8 @@ describe("the documents name what exists", () => {
     const ci = parseDocument(read(".github/workflows/ci.yml"));
     const retirement = parseDocument(read(".github/workflows/retire-merged-pr.yml"));
     const ciBranches = ci.getIn(["on", "pull_request", "branches"]);
-    const retirementBranches = retirement.getIn(["on", "pull_request", "branches"]);
-    const retirementEvents = retirement.getIn(["on", "pull_request", "types"]);
+    const retirementBranches = retirement.getIn(["on", "pull_request_target", "branches"]) ?? retirement.getIn(["on", "pull_request", "branches"]);
+    const retirementEvents = retirement.getIn(["on", "pull_request_target", "types"]) ?? retirement.getIn(["on", "pull_request", "types"]);
     assert.ok(isSeq(ciBranches) && ciBranches.items.length > 0, "CI declares its pull request branches");
     assert.ok(isSeq(retirementBranches), "retirement declares its pull request branches");
     assert.ok(isSeq(retirementEvents), "retirement declares its pull request events");

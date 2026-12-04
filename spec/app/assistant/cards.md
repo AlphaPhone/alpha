@@ -101,6 +101,12 @@ pure def reviewCardAnchor(offerReplyDrawn: bool, requestDrawn: bool, requestRepl
 
 pure def lawADrawnTurnAlwaysAnchorsItsReviewCard(offerReplyDrawn: bool, requestDrawn: bool, requestReplyDrawn: bool): bool =
   (offerReplyDrawn or requestDrawn) implies reviewCardAnchor(offerReplyDrawn, requestDrawn, requestReplyDrawn) != TranscriptFoot
+
+pure def draftDrawnAtFoot(pending: bool, anchored: bool): bool = pending and not(anchored)
+
+pure def lawASettledDraftIsNeverDrawnAtTheFoot(anchored: bool): bool = not(draftDrawnAtFoot(false, anchored))
+
+pure def lawAnAnchoredDraftIsNeverDrawnAtTheFoot(pending: bool): bool = not(draftDrawnAtFoot(pending, true))
 ```
 
 ### At most one pending open-page review waits in a conversation, and asking for the same page again keeps its card

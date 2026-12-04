@@ -7,6 +7,7 @@ import {
   type RunningProvider,
   asBoolean,
   asNumber,
+  asRecord,
   asString,
   asStringArray,
   bearerToken,
@@ -16,6 +17,7 @@ import {
   paginateSlice,
   pruneRecordCap,
   randomToken,
+  sendBytes,
   sendHtml,
   sendJson,
   sendRedirect,
@@ -42,6 +44,24 @@ export interface SlackReaction {
   count: number;
 }
 
+/** Uploaded file attachment record attached to a Slack message. */
+export interface SlackFile {
+  readonly id: string;
+  readonly created: number;
+  readonly timestamp: number;
+  readonly name: string;
+  readonly title: string;
+  readonly mimetype: string;
+  readonly filetype: string;
+  readonly size: number;
+  readonly user: string;
+  readonly url_private: string;
+  readonly url_private_download: string;
+  readonly permalink: string;
+  readonly channels: readonly string[];
+  readonly alt_txt?: string;
+}
+
 /** Slack stored message record. */
 export interface SlackMessage {
   readonly type: "message";
@@ -57,6 +77,7 @@ export interface SlackMessage {
   reactions: SlackReaction[];
   edited?: { readonly user: string; readonly ts: string };
   readonly subtype?: string;
+  readonly files?: readonly SlackFile[];
 }
 
 /** Slack conversation (public/private channel, DM, or MPIM). */
@@ -110,13 +131,37 @@ interface SlackUserToken {
   revoked: boolean;
 }
 
+interface SlackPendingUpload {
+  readonly id: string;
+  readonly team_id: string;
+  readonly user_id: string;
+  readonly filename: string;
+  readonly declaredLength: number;
+  readonly alt_txt?: string;
+  readonly snippet_type?: string;
+  uploaded: boolean;
+  completed: boolean;
+  actualLength: number;
+  mimetype: string;
+  contentBase64?: string;
+}
+
+interface SlackStoredFile {
+  readonly team_id: string;
+  readonly file: SlackFile;
+  readonly contentBase64: string;
+}
+
 interface SlackState {
   eventSeq: number;
   tsCounter: number;
+  fileSeq: number;
   readonly workspaces: Record<string, SlackWorkspace>;
   readonly authCodes: Record<string, SlackAuthCode>;
   readonly tokens: Record<string, SlackUserToken>;
   readonly idempotency: Record<string, { readonly channel: string; readonly ts: string; readonly message: SlackMessage }>;
+  readonly uploads: Record<string, SlackPendingUpload>;
+  readonly files: Record<string, SlackStoredFile>;
 }
 
 interface ResolvedAuth {
@@ -137,6 +182,8 @@ const DEFAULT_USER_SCOPES = [
   "mpim:history",
   "mpim:write",
   "chat:write",
+  "files:read",
+  "files:write",
   "reactions:read",
   "reactions:write",
   "search:read",
@@ -147,12 +194,14 @@ const DEFAULT_USER_SCOPES = [
 const APP_ID = "A01ALPHA";
 const MAX_IDEMPOTENCY = 500;
 const MAX_AUTH_CODES = 500;
+const MAX_UPLOADS = 500;
+const MAX_SLACK_UPLOAD_BYTES = 8 * 1024 * 1024;
 
 function makeMessage(
   ts: string,
   user: string,
   text: string,
-  extra?: Partial<Pick<SlackMessage, "thread_ts" | "reply_broadcast" | "reactions" | "edited" | "subtype">>,
+  extra?: Partial<Pick<SlackMessage, "thread_ts" | "reply_broadcast" | "reactions" | "edited" | "subtype" | "files">>,
 ): SlackMessage {
   return {
     type: "message",
@@ -164,6 +213,7 @@ function makeMessage(
     ...(extra?.reply_broadcast !== undefined ? { reply_broadcast: extra.reply_broadcast } : {}),
     ...(extra?.edited !== undefined ? { edited: extra.edited } : {}),
     ...(extra?.subtype !== undefined ? { subtype: extra.subtype } : {}),
+    ...(extra?.files !== undefined && extra.files.length > 0 ? { files: extra.files } : {}),
   };
 }
 
@@ -405,6 +455,7 @@ function createInitialSlackState(): SlackState {
   return {
     eventSeq: 0,
     tsCounter: 1000,
+    fileSeq: 0,
     workspaces: {
       [alpha.id]: alpha,
       [design.id]: design,
@@ -429,6 +480,8 @@ function createInitialSlackState(): SlackState {
       },
     },
     idempotency: {},
+    uploads: {},
+    files: {},
   };
 }
 
@@ -788,12 +841,14 @@ function appendSlackMessage(
   threadTs: string | undefined,
   replyBroadcast: boolean | undefined,
   advanceRead: boolean,
+  files?: readonly SlackFile[],
 ): SlackMessage {
   const state = ctx.getState();
   const ts = nextSlackTs(state);
   const message = makeMessage(ts, userId, text, {
     ...(threadTs ? { thread_ts: threadTs } : {}),
     ...(threadTs && replyBroadcast ? { reply_broadcast: true } : {}),
+    ...(files !== undefined && files.length > 0 ? { files } : {}),
   });
   channel.messages.push(message);
   if (threadTs) {
@@ -810,6 +865,7 @@ function appendSlackMessage(
     ts,
     ...(threadTs ? { thread_ts: threadTs } : {}),
     ...(threadTs && replyBroadcast ? { reply_broadcast: true } : {}),
+    ...(files !== undefined && files.length > 0 ? { files } : {}),
   });
   return message;
 }
@@ -1179,7 +1235,8 @@ function handleSearchMessages(req: ParsedRequest, res: ServerResponse, auth: Res
       ) {
         continue;
       }
-      const lower = msg.text.toLowerCase();
+      const fileText = (msg.files ?? []).map((item) => `${item.name} ${item.title}`).join(" ");
+      const lower = `${msg.text} ${fileText}`.toLowerCase();
       if (!textTerms.every((term) => lower.includes(term))) continue;
       matches.push({
         type: "message",
@@ -1190,6 +1247,7 @@ function handleSearchMessages(req: ParsedRequest, res: ServerResponse, auth: Res
         channel: { id: channel.id, name: channel.name },
         permalink: `${auth.workspace.url}archives/${channel.id}/p${msg.ts.replace(".", "")}`,
         ...(msg.thread_ts ? { thread_ts: msg.thread_ts } : {}),
+        ...(msg.files !== undefined && msg.files.length > 0 ? { files: msg.files } : {}),
       });
     }
   }
@@ -1327,7 +1385,277 @@ function handleSlackControl(
   return false;
 }
 
+const MIME_BY_EXTENSION: Readonly<Record<string, string>> = {
+  png: "image/png",
+  jpg: "image/jpeg",
+  jpeg: "image/jpeg",
+  gif: "image/gif",
+  webp: "image/webp",
+  svg: "image/svg+xml",
+  pdf: "application/pdf",
+  txt: "text/plain",
+  md: "text/markdown",
+  json: "application/json",
+  csv: "text/csv",
+  wav: "audio/wav",
+  mp3: "audio/mpeg",
+  mp4: "video/mp4",
+};
+
+function inferFileMetadata(filename: string, headerType: string | undefined): { readonly filetype: string; readonly mimetype: string } {
+  const dot = filename.lastIndexOf(".");
+  const ext = dot >= 0 && dot < filename.length - 1 ? filename.slice(dot + 1).toLowerCase() : "";
+  const filetype = ext !== "" ? ext : "bin";
+  const cleanedHeader = headerType?.split(";")[0]?.trim().toLowerCase();
+  if (
+    cleanedHeader !== undefined &&
+    cleanedHeader !== "" &&
+    cleanedHeader !== "application/octet-stream" &&
+    !cleanedHeader.startsWith("multipart/")
+  ) {
+    return { filetype, mimetype: cleanedHeader };
+  }
+  const fromExt = ownGet(MIME_BY_EXTENSION, ext);
+  return { filetype, mimetype: fromExt ?? "application/octet-stream" };
+}
+
+function extractUploadBytes(req: ParsedRequest): { readonly bytes: Buffer; readonly partContentType?: string } {
+  const contentType = req.headers["content-type"] ?? "";
+  const boundaryMatch = /boundary=(?:"([^"]+)"|([^;\s]+))/i.exec(contentType);
+  if (!contentType.toLowerCase().includes("multipart/form-data") || boundaryMatch === null) {
+    return { bytes: req.rawBytes, partContentType: contentType || undefined };
+  }
+  const boundary = boundaryMatch[1] ?? boundaryMatch[2] ?? "";
+  if (boundary === "") return { bytes: req.rawBytes };
+  const delimiter = Buffer.from(`--${boundary}`);
+  const headerSep = Buffer.from("\r\n\r\n");
+  let offset = req.rawBytes.indexOf(delimiter);
+  while (offset >= 0) {
+    const partStart = offset + delimiter.byteLength;
+    if (req.rawBytes.subarray(partStart, partStart + 2).toString("ascii") === "--") break;
+    const nextDelimiter = req.rawBytes.indexOf(delimiter, partStart);
+    if (nextDelimiter < 0) break;
+    const part = req.rawBytes.subarray(partStart, nextDelimiter);
+    const sepIndex = part.indexOf(headerSep);
+    if (sepIndex >= 0) {
+      const headersText = part.subarray(0, sepIndex).toString("utf8");
+      if (/filename=/i.test(headersText) || /name="file"/i.test(headersText)) {
+        let payload = part.subarray(sepIndex + headerSep.byteLength);
+        if (payload.byteLength >= 2 && payload[payload.byteLength - 2] === 13 && payload[payload.byteLength - 1] === 10) {
+          payload = payload.subarray(0, payload.byteLength - 2);
+        }
+        const ctMatch = /content-type:\s*([^\r\n]+)/i.exec(headersText);
+        return { bytes: Buffer.from(payload), partContentType: ctMatch?.[1]?.trim() };
+      }
+    }
+    offset = nextDelimiter;
+  }
+  return { bytes: req.rawBytes };
+}
+
+function requestOrigin(req: ParsedRequest): string {
+  const host = req.headers.host;
+  if (host !== undefined && host.trim() !== "") return `http://${host.trim()}`;
+  return req.url.origin;
+}
+
+function handleGetUploadUrlExternal(
+  req: ParsedRequest,
+  res: ServerResponse,
+  auth: ResolvedAuth,
+  ctx: ProviderContext<SlackState>,
+): void {
+  const filename = asString(req.params.filename)?.trim();
+  const length = asNumber(req.params.length);
+  if (!filename) {
+    sendJson(res, 200, { ok: false, error: "invalid_arguments" });
+    return;
+  }
+  if (length === undefined || !Number.isFinite(length) || length <= 0) {
+    sendJson(res, 200, { ok: false, error: "invalid_arguments" });
+    return;
+  }
+  const state = ctx.getState();
+  state.fileSeq += 1;
+  const fileId = `F01${String(state.fileSeq).padStart(7, "0")}`;
+  const { mimetype } = inferFileMetadata(filename, undefined);
+  state.uploads[fileId] = {
+    id: fileId,
+    team_id: auth.workspace.id,
+    user_id: auth.userId,
+    filename,
+    declaredLength: Math.floor(length),
+    ...(asString(req.params.alt_txt) !== undefined ? { alt_txt: asString(req.params.alt_txt) } : {}),
+    ...(asString(req.params.snippet_type) !== undefined ? { snippet_type: asString(req.params.snippet_type) } : {}),
+    uploaded: false,
+    completed: false,
+    actualLength: 0,
+    mimetype,
+  };
+  pruneRecordCap(state.uploads, MAX_UPLOADS);
+  ctx.save();
+  sendJson(res, 200, {
+    ok: true,
+    upload_url: `${requestOrigin(req)}/__upload/${fileId}`,
+    file_id: fileId,
+  });
+}
+
+function handleExternalUploadSink(
+  req: ParsedRequest,
+  res: ServerResponse,
+  ctx: ProviderContext<SlackState>,
+  fileId: string,
+): void {
+  const state = ctx.getState();
+  const pending = ownGet(state.uploads, fileId);
+  if (!pending) {
+    sendJson(res, 404, { ok: false, error: "file_not_found" });
+    return;
+  }
+  if (pending.completed) {
+    sendJson(res, 409, { ok: false, error: "file_already_completed" });
+    return;
+  }
+  const { bytes, partContentType } = extractUploadBytes(req);
+  if (bytes.byteLength === 0) {
+    sendJson(res, 400, { ok: false, error: "empty_upload" });
+    return;
+  }
+  const { mimetype } = inferFileMetadata(pending.filename, partContentType);
+  pending.uploaded = true;
+  pending.actualLength = bytes.byteLength;
+  pending.mimetype = mimetype;
+  pending.contentBase64 = bytes.toString("base64");
+  ctx.save();
+  sendBytes(res, 200, Buffer.from(`OK - ${bytes.byteLength}`, "utf8"), "text/plain; charset=utf-8");
+}
+
+function parseCompletionFiles(raw: unknown): readonly { readonly id: string; readonly title?: string }[] | undefined {
+  let decoded: unknown = raw;
+  if (typeof raw === "string") {
+    try {
+      decoded = JSON.parse(raw) as unknown;
+    } catch {
+      return undefined;
+    }
+  }
+  if (!Array.isArray(decoded) || decoded.length === 0) return undefined;
+  const items: { readonly id: string; readonly title?: string }[] = [];
+  for (const entry of decoded) {
+    const rec = asRecord(entry);
+    const id = asString(rec?.id)?.trim();
+    if (!id) return undefined;
+    const title = asString(rec?.title);
+    items.push({ id, ...(title !== undefined ? { title } : {}) });
+  }
+  return items;
+}
+
+function handleCompleteUploadExternal(
+  req: ParsedRequest,
+  res: ServerResponse,
+  auth: ResolvedAuth,
+  ctx: ProviderContext<SlackState>,
+): void {
+  const requested = parseCompletionFiles(req.params.files);
+  if (requested === undefined) {
+    sendJson(res, 200, { ok: false, error: "invalid_arguments" });
+    return;
+  }
+  const channelParam = asString(req.params.channel_id) ?? asString(req.params.channels)?.split(",")[0]?.trim();
+  let channel: SlackChannel | undefined;
+  if (channelParam !== undefined && channelParam !== "") {
+    channel = ownGet(auth.workspace.channels, channelParam);
+    if (!channel || !canAccessChannel(channel, auth.userId)) {
+      sendJson(res, 200, { ok: false, error: "channel_not_found" });
+      return;
+    }
+  }
+  const threadTs = asString(req.params.thread_ts);
+  if (threadTs !== undefined && channel !== undefined && !channel.messages.some((item) => item.ts === threadTs)) {
+    sendJson(res, 200, { ok: false, error: "thread_not_found" });
+    return;
+  }
+  const state = ctx.getState();
+  const pendingList: { readonly pending: SlackPendingUpload; readonly title?: string }[] = [];
+  for (const spec of requested) {
+    const pending = ownGet(state.uploads, spec.id);
+    if (!pending || pending.team_id !== auth.workspace.id) {
+      sendJson(res, 200, { ok: false, error: "file_not_found" });
+      return;
+    }
+    if (!pending.uploaded || pending.contentBase64 === undefined) {
+      sendJson(res, 200, { ok: false, error: "file_not_uploaded" });
+      return;
+    }
+    if (pending.completed) {
+      sendJson(res, 200, { ok: false, error: "file_already_completed" });
+      return;
+    }
+    pendingList.push({ pending, title: spec.title });
+  }
+
+  const origin = requestOrigin(req);
+  const nowSec = Math.floor(Date.now() / 1000);
+  const completedFiles: SlackFile[] = [];
+  for (const { pending, title } of pendingList) {
+    const { filetype } = inferFileMetadata(pending.filename, pending.mimetype);
+    const file: SlackFile = {
+      id: pending.id,
+      created: nowSec,
+      timestamp: nowSec,
+      name: pending.filename,
+      title: title ?? pending.filename,
+      mimetype: pending.mimetype,
+      filetype,
+      size: pending.actualLength,
+      user: auth.userId,
+      url_private: `${origin}/__files/${pending.id}`,
+      url_private_download: `${origin}/__files/${pending.id}?download=1`,
+      permalink: `${auth.workspace.url}files/${auth.userId}/${pending.id}/${encodeURIComponent(pending.filename)}`,
+      channels: channel ? [channel.id] : [],
+      ...(pending.alt_txt !== undefined ? { alt_txt: pending.alt_txt } : {}),
+    };
+    pending.completed = true;
+    state.files[pending.id] = {
+      team_id: auth.workspace.id,
+      file,
+      contentBase64: pending.contentBase64 ?? "",
+    };
+    completedFiles.push(file);
+  }
+  pruneRecordCap(state.files, MAX_UPLOADS);
+  if (channel) {
+    const initialComment = asString(req.params.initial_comment) ?? "";
+    appendSlackMessage(ctx, auth.workspace, channel, auth.userId, initialComment, threadTs, undefined, true, completedFiles);
+  } else {
+    ctx.save();
+  }
+  sendJson(res, 200, { ok: true, files: completedFiles });
+}
+
+function handleFileDownload(
+  res: ServerResponse,
+  auth: ResolvedAuth,
+  state: SlackState,
+  fileId: string,
+): void {
+  const stored = ownGet(state.files, fileId);
+  if (!stored || stored.team_id !== auth.workspace.id) {
+    sendJson(res, 404, { ok: false, error: "file_not_found" });
+    return;
+  }
+  const bytes = Buffer.from(stored.contentBase64, "base64");
+  sendBytes(res, 200, bytes, stored.file.mimetype);
+}
+
 function handleSlackApi(req: ParsedRequest, res: ServerResponse, ctx: ProviderContext<SlackState>): void {
+  const uploadMatch = /^\/__upload\/([A-Za-z0-9_-]+)$/.exec(req.pathname);
+  if (uploadMatch !== null && (req.method === "POST" || req.method === "PUT")) {
+    handleExternalUploadSink(req, res, ctx, uploadMatch[1] ?? "");
+    return;
+  }
   if (req.pathname === "/.well-known/alpha-slack" && req.method === "GET") {
     sendJson(res, 200, { clientId: "123.456", notifications: true });
     return;
@@ -1355,6 +1683,12 @@ function handleSlackApi(req: ParsedRequest, res: ServerResponse, ctx: ProviderCo
   const state = ctx.getState();
   const auth = resolveSlackAuth(req, res, state);
   if (!auth) return;
+
+  const downloadMatch = /^\/__files\/([A-Za-z0-9_-]+)$/.exec(req.pathname);
+  if (downloadMatch !== null && req.method === "GET") {
+    handleFileDownload(res, auth, state, downloadMatch[1] ?? "");
+    return;
+  }
 
   switch (req.pathname) {
     case "/api/slack/events/read": {
@@ -1443,6 +1777,12 @@ function handleSlackApi(req: ParsedRequest, res: ServerResponse, ctx: ProviderCo
     case "/api/reactions.remove":
       handleReaction(req, res, auth, ctx, "remove");
       return;
+    case "/api/files.getUploadURLExternal":
+      handleGetUploadUrlExternal(req, res, auth, ctx);
+      return;
+    case "/api/files.completeUploadExternal":
+      handleCompleteUploadExternal(req, res, auth, ctx);
+      return;
     case "/api/search.messages":
       handleSearchMessages(req, res, auth);
       return;
@@ -1482,7 +1822,7 @@ function defaultSlackFaultBody(fault: FaultRule): unknown {
 /** Start a stateful, wire-faithful Slack OAuth2 v2 User Token (`xoxp-`) + Web API + SSE provider server. */
 export async function startSlackProvider(options?: ProviderOptions): Promise<RunningProvider> {
   return createProviderServer<SlackState>({
-    options,
+    options: { maxBodyBytes: MAX_SLACK_UPLOAD_BYTES, ...options },
     createInitial: createInitialSlackState,
     preflightHeaders: (path) => /^\/api\/[a-zA-Z]+\.[a-zA-Z.]+$/.test(path) ? "x-slack-version-ts" : undefined,
     defaultFaultBody: defaultSlackFaultBody,

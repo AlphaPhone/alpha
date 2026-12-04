@@ -5,9 +5,10 @@ import { Device } from "../platform/index.vibe"
 import { contained, reacting, started, untimed, together } from "../runtime/index.vibe"
 
 module page {
+  import type { Role } from "../../gen/app__shell__haptics.ts"
   /** What a click on the page lands on, read before the control's own handler changes it. */
   export interface Clicked {
-    readonly role: "NotAControl" | "PlainButton" | "CheckboxSwitch" | "ButtonSwitch"
+    readonly role: Role
     readonly disabled: boolean
     readonly inert: boolean
     readonly checked: boolean

@@ -79,7 +79,7 @@ const mailTarget: (EmailDestination | undefined)!!(Inbox.Machine | Drafts.Machin
 }
 
 /** Share the shown native page, copy the exact shown address or start an email with it, from the Browser menu. */
-export effect function offerShare(dest: "System" | "Copy" | "Email", link: ViewedPage | undefined) {
+export effect function offerShare(dest: Share.Dest, link: ViewedPage | undefined) {
   const tabs = try Tabs
   const selected = try tabs.get()
   if (selected.layer !== "Menu" || !(try browserInFront()) || !foreground()) return
@@ -121,7 +121,7 @@ effect function drafted(url: string) {
   return try useInEmail(url, "Browser", { target: "NewEmail", account: target.account, message: 0, draft: target.draft }, true)
 }
 
-effect function delivered(panel: number, dest: "System" | "Copy" | "Email") {
+effect function delivered(panel: number, dest: Share.Dest) {
   const pages = (try SharePages).pages
   const link = pages.get(panel)
   pages.delete(panel)

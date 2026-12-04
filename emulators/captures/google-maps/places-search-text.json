@@ -1,0 +1,116 @@
+{
+  "version": 1,
+  "capturedAt": "2026-12-03T23:47:17.865Z",
+  "request": {
+    "method": "POST",
+    "url": "https://places.googleapis.com/v1/places:searchText",
+    "headers": {
+      "x-goog-api-key": "[REDACTED]",
+      "x-goog-fieldmask": "places.id,places.displayName,places.formattedAddress,places.location",
+      "content-type": "application/json"
+    },
+    "body": {
+      "textQuery": "coffee",
+      "locationBias": {
+        "circle": {
+          "center": {
+            "latitude": 38.9072,
+            "longitude": -77.0369
+          },
+          "radius": 1000
+        }
+      },
+      "pageSize": 2
+    }
+  },
+  "response": {
+    "status": 200,
+    "contentType": "application/json; charset=UTF-8",
+    "headers": {
+      "alt-svc": "h3=\":443\"; ma=2592000,h3-29=\":443\"; ma=2592000",
+      "content-encoding": "gzip",
+      "content-length": "335",
+      "content-type": "application/json; charset=UTF-8",
+      "date": "Thu, 03 Dec 2026 23:47:17 GMT",
+      "server": "scaffolding on HTTPServer2",
+      "server-timing": "gfet4t7; dur=252",
+      "vary": "*",
+      "x-content-type-options": "nosniff",
+      "x-frame-options": "SAMEORIGIN",
+      "x-xss-protection": "0"
+    },
+    "body": {
+      "places": [
+        {
+          "id": "ChIJY4NYrvq3t4kRmEHVEJHvdN8",
+          "formattedAddress": "900 M St NW Unit C1&C2, Washington, DC 20001, USA",
+          "location": {
+            "latitude": 38.905536500000004,
+            "longitude": -77.0241882
+          },
+          "displayName": {
+            "text": "Cotti Coffee",
+            "languageCode": "en"
+          }
+        },
+        {
+          "id": "ChIJ2_z7rja3t4kR3tLo1AiXaqE",
+          "formattedAddress": "1367 R St NW, Washington, DC 20009, USA",
+          "location": {
+            "latitude": 38.9127583,
+            "longitude": -77.03129899999999
+          },
+          "displayName": {
+            "text": "Bluestone Lane Logan Circle Café",
+            "languageCode": "en"
+          }
+        }
+      ]
+    }
+  },
+  "shape": {
+    "status": 200,
+    "contentType": "application/json",
+    "body": {
+      "kind": "object",
+      "fields": {
+        "places": {
+          "kind": "array",
+          "item": {
+            "kind": "object",
+            "fields": {
+              "displayName": {
+                "kind": "object",
+                "fields": {
+                  "languageCode": {
+                    "kind": "string"
+                  },
+                  "text": {
+                    "kind": "string"
+                  }
+                }
+              },
+              "formattedAddress": {
+                "kind": "string"
+              },
+              "id": {
+                "kind": "string"
+              },
+              "location": {
+                "kind": "object",
+                "fields": {
+                  "latitude": {
+                    "kind": "number"
+                  },
+                  "longitude": {
+                    "kind": "number"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
