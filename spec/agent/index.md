@@ -730,6 +730,7 @@ before each of these writes reaches the agent:
 - control stop: 1024
 - each local-LLM mode, activate and delete request: 1024
 - each Telegram account write: the Telegram module's own limit
+- each Slack file upload: the Slack module's own limit
 
 A route an area
 fakes for want of an agent plugin is not listed: none does today. Each line
@@ -947,7 +948,7 @@ pure val pageRoutesTelegram: List[Route] = List(
   { method: Post, path: "/api/telegram/account/proposals/decline", stream: false },
 )
 type RequestBodyLimit = { path: str, bytes: int }
-pure val telegramPageBodyLimits: List[RequestBodyLimit] = List(
+pure val pageBodyLimits: List[RequestBodyLimit] = List(
   { path: "/api/telegram/account/sign-in/phone", bytes: 1024 },
   { path: "/api/telegram/account/sign-in/resend", bytes: 1024 },
   { path: "/api/telegram/account/sign-in/code", bytes: 1024 },
@@ -967,7 +968,8 @@ pure val telegramPageBodyLimits: List[RequestBodyLimit] = List(
   { path: "/api/telegram/account/me/profile", bytes: 6291456 },
   { path: "/api/telegram/account/front", bytes: 256 },
   { path: "/api/telegram/account/proposals/approve", bytes: 256 },
-  { path: "/api/telegram/account/proposals/decline", bytes: 256 }
+  { path: "/api/telegram/account/proposals/decline", bytes: 256 },
+  { path: "/api/slack/accounts/{accountId}/channels/{channelId}/files", bytes: 6291456 }
 )
 pure def concatRoutes(a: List[Route], b: List[Route]): List[Route] = a.concat(b)
 pure val pageRoutes: List[Route] = concatRoutes(concatRoutes(concatRoutes(pageRoutesCore, pageRoutesApps), concatRoutes(pageRoutesWorkflows, pageRoutesTasksWallet)), concatRoutes(pageRoutesMessaging, pageRoutesTelegram))
