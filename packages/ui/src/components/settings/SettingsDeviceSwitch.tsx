@@ -31,7 +31,7 @@ const tags = (words: string[]) => (
 
 /** Each switch as Alpha's earlier build drew its toggles: a title and what it covers, with no icon. */
 const settings: Record<SettingsDeviceSwitchProps["setting"], { title: string; detail: ReactNode }> = {
-  "ask-first": { title: "Ask before Alpha acts", detail: tags(["Web", "Camera", "Photos", "Texter’s number", "Text drafts"]) },
+  "ask-first": { title: "Ask before Alpha acts", detail: tags(["Web", "Files", "Recent calls & texts", "Calendar"]) },
   images: { title: "Load images", detail: undefined },
   "agent-location": { title: "Location for Alpha", detail: <span className="block leading-plain whitespace-normal">Alpha uses your last known location in chats. Hosted models can receive it.</span> },
   "browser-page": { title: "Browser page for Alpha", detail: <span className="block leading-plain whitespace-normal">When you chat with Browser open, Alpha gets the page’s address, title, visible text and links. Never private tabs or sign-in pages. Hosted models can receive it.</span> },

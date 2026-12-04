@@ -499,6 +499,46 @@ sys.exit(2)
       fs.writeFileSync(path.join(dir, "gh"), '#!/bin/sh\nexec python3 "$BUNDLE_TEST_GH_CLI" "$@"\n', { mode: 0o700 });
       vi.stubEnv("BUNDLE_TEST_GITHUB", dir); vi.stubEnv("BUNDLE_TEST_GH_CLI", fakeGh);
       vi.stubEnv("PATH", dir + path.delimiter + process.env.PATH); vi.stubEnv("PIXEL_STORAGE_TOKEN", "fixture");
+      const start = "2026-12-03T19:13:05Z", end = "2026-12-03T19:55:23Z", earlier = "2026-12-03T19:08:40Z";
+      const actions = ["download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0", "download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0",
+        "upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4"];
+      put("sign-job.json", { id: 88, run_id: 77, head_sha: pixel, started_at: start, completed_at: end,
+        steps: actions.map((action, i) => ({ number: i + 1, status: "completed", conclusion: "success", name: "Run actions/" + action })) });
+      const artifact = (kind: string, id: number, created_at: string) => ({ id, name: "pixel-" + kind + "-1", created_at,
+        digest: "sha256:" + digest(Buffer.from(String(id))), size_in_bytes: 90, expired: false,
+        workflow_run: { id: 77, head_sha: pixel, head_branch: "main", repository_id: owner.id, head_repository_id: owner.id } });
+      const input = artifact("build", 42, earlier), delivered = artifact("delivery", 41, earlier), signedReceipt = artifact("sign", 45, end);
+      const receipts = (rows: (typeof input)[]) => put("artifacts.json", [{ artifacts: rows }]);
+      const select = (kind: string) => JSON.parse(execFileSync("python3", [path.join(templateRoot, "scripts/ci/app_update_producer.py"),
+        "launcher-pixel-receipt-artifact", dir, kind, "1"], { encoding: "utf8", stdio: "pipe" })).id;
+      receipts([input, delivered, signedReceipt]);
+      expect([select("build"), select("delivery"), select("sign")]).toEqual([42, 41, 45]);
+      const previousSign = artifact("sign", 44, earlier);
+      const stale = [artifact("build", 40, earlier), artifact("delivery", 39, earlier), previousSign];
+      receipts([...stale, input, delivered, signedReceipt]);
+      expect(() => select("sign")).toThrow();
+      for (const [step, item] of [delivered, input].entries()) {
+        fs.writeFileSync(path.join(dir, `job-88-step-${step + 1}.log`), [
+          `${start} - ${item.name} (ID: ${item.id}, Size: 90, Expected Digest: ${item.digest})`,
+          `${start} SHA256 digest of downloaded artifact is ${item.digest.slice(7)}`,
+        ].join("\n"));
+      }
+      const uploadLog = `${end} SHA256 digest of uploaded artifact zip is ${signedReceipt.digest.slice(7)}\n${end} Artifact pixel-sign-1.zip successfully finalized. Artifact ID ${signedReceipt.id}\n`;
+      const uploadStep = path.join(dir, "job-88-step-3.log");
+      fs.writeFileSync(uploadStep, uploadLog);
+      expect([select("build"), select("delivery"), select("sign")]).toEqual([42, 41, 45]);
+      const readStep = path.join(dir, "job-88-step-2.log");
+      fs.appendFileSync(readStep, `\n${start} SHA256 digest of downloaded artifact is ${previousSign.digest.slice(7)}`);
+      expect(() => select("build")).toThrow();
+      fs.writeFileSync(uploadStep, uploadLog + uploadLog);
+      expect(() => select("sign")).toThrow();
+      fs.writeFileSync(uploadStep, uploadLog);
+      receipts([...stale, input, delivered, { ...signedReceipt, digest: previousSign.digest }]);
+      expect(() => select("sign")).toThrow();
+      receipts([...stale, input, delivered, { ...signedReceipt, expired: true }]);
+      expect(() => select("sign")).toThrow();
+      receipts([{ ...input, workflow_run: { ...input.workflow_run, head_sha: source } }]);
+      expect(() => select("build")).toThrow();
       const downloaded: string[] = [];
       let onObject: (() => void) | undefined;
       vi.stubGlobal("fetch", (target: string | URL, options: RequestInit) => {

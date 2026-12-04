@@ -13,7 +13,7 @@ import { Machine as Phone } from "../gen/app__phone.effect.vibe";
 import * as Voice from "../gen/app__voice.effect.vibe";
 import { type Asking, contactAction, propose, withdrawn } from "../src/contacts/requests.vibe";
 import { draftContact, sheetOf } from "../src/contacts/contacts.vibe";
-import { type Reading, answerReading } from "../src/contacts/reads.vibe";
+import { type Reading, answerReading, showReviewedContact } from "../src/contacts/reads.vibe";
 import { Machine as Messages } from "../gen/app__messages.effect.vibe";
 import { Machine as MessageComposer } from "../gen/app__messages__composer.effect.vibe";
 import { at } from "../src/areas.ts";
@@ -352,31 +352,40 @@ describe("Contacts on an Alpha image", () => {
     await until(alpha, alpha.runtime, Agent, (s) => s.stage === "Ended" && s.ending === "EmergencyRefused");
     expect(world.telephony.dialed).toEqual([]);
 
-    // spec/app/contacts/agent.md, "Only the phone answers the newest search, and the request goes on by what it found": a text to a contact lets the owner pick the number, even the only one.
+    // spec/app/contacts/agent.md, "Only the phone answers the newest search, and the request goes on by what it found": a text to a contact with one unambiguous number is shown for review at once.
     await ask({ type: "sms_compose", query: "Maya", body: "Running late" });
-    await until(alpha, alpha.runtime, Agent, (s) => s.stage === "Choosing" && s.matches === 1);
-    expect(world.telephony.sent).toEqual([]);
-
-    // spec/app/contacts/agent.md, "The owner picks the exact number or the one contact, and that one is shown"
-    await drawn(() => {
-      const found = [...document.querySelectorAll("[role=dialog] button")].find((one) => one.querySelector("span > span")?.textContent === "Maya Chen");
-      if (!(found instanceof HTMLButtonElement)) throw new Error("no button Maya Chen");
-      found.click();
-    });
     await until(alpha, alpha.runtime, Agent, (s) => s.stage === "Shown" && s.number === "+14155550100" && !s.addressed);
+    expect(world.telephony.sent).toEqual([]);
 
     // spec/app/contacts/agent.md, "Only the owner approves, only what is shown as it is now, and only when the phone has ruled out an emergency call"
     await press("Send this text");
     await until(alpha, alpha.runtime, Agent, (s) => s.stage === "Ended" && s.ending === "Done");
     expect(world.telephony.sent.map(({ recipients, body }) => ({ recipients, body }))).toEqual([{ recipients: ["+14155550100"], body: "Running late" }]);
 
+    // spec/app/contacts/agent.md, "The owner picks the exact number or the one contact, and that one is shown": multiple matching numbers still ask the owner to pick one.
+    world.telephony.people.push({
+      id: "99", displayName: "Maya Lin", givenName: "Maya", familyName: "Lin",
+      phoneNumbers: [{ number: "+14155550188", type: "mobile" }], emailAddresses: [], revision: 1,
+    });
+    await ask({ type: "phone_call", target: { kind: "contact", query: "Maya" } });
+    await until(alpha, alpha.runtime, Agent, (s) => s.stage === "Choosing" && s.matches === 2);
+    await drawn(() => {
+      const found = [...document.querySelectorAll("[role=dialog] button")].find((one) => one.querySelector("span > span")?.textContent === "Maya Lin");
+      if (!(found instanceof HTMLButtonElement)) throw new Error("no button Maya Lin");
+      found.click();
+    });
+    await until(alpha, alpha.runtime, Agent, (s) => s.stage === "Shown" && s.number === "+14155550188" && !s.addressed);
+    await press("Decline");
+    await until(alpha, alpha.runtime, Agent, (s) => s.stage === "Ended" && s.ending === "Declined");
+    world.telephony.people = world.telephony.people.filter((one) => one.id !== "99");
+
     // spec/app/contacts/agent.md, "The owner can decline, and a review Alpha stops showing is withdrawn"
     await ask({ type: "phone_call", target: { kind: "contact", query: "Ben" } });
-    await until(alpha, alpha.runtime, Agent, (s) => s.stage === "Choosing");
-    await press("Not now");
+    await until(alpha, alpha.runtime, Agent, (s) => s.stage === "Shown");
+    await press("Decline");
     await until(alpha, alpha.runtime, Agent, (s) => s.stage === "Ended" && s.ending === "Declined");
     await ask({ type: "phone_call", target: { kind: "contact", query: "Ben" } });
-    await until(alpha, alpha.runtime, Agent, (s) => s.stage === "Choosing");
+    await until(alpha, alpha.runtime, Agent, (s) => s.stage === "Shown");
     expect(await alpha.runtime.runPromise(withdrawn())).toBe(true);
     await until(alpha, alpha.runtime, Agent, (s) => s.stage === "Ended" && s.ending === "Withdrawn");
     expect(document.querySelector("[role=dialog]")).toBeNull();
@@ -389,17 +398,17 @@ describe("Contacts on an Alpha image", () => {
     const shown = await alpha.runtime.runPromise(Agent.use((machine) => machine.get()));
     expect([card?.dataset.alphaReview, card?.dataset.alphaReviewVersion]).toEqual([String(shown.request), String(shown.review.shown)]);
     expect(said().some((line) => line?.includes("linked texts"))).toBe(false);
-    await press("Not now");
+    await press("Decline");
     await until(alpha, alpha.runtime, Agent, (s) => s.stage === "Ended" && s.ending === "Declined");
     await ask({ type: "sms_send", recipients: ["+14155550199"], body: `${"a".repeat(158)}{}`, subscriptionId: 1 }, true);
     await until(alpha, alpha.runtime, Agent, (s) => s.stage === "Shown" && s.ask === "Text");
     expect(said()).toContain("It likely goes as 2 linked texts");
-    await press("Not now");
+    await press("Decline");
     await until(alpha, alpha.runtime, Agent, (s) => s.stage === "Ended" && s.ending === "Declined");
     await ask({ type: "sms_send", recipients: ["+14155550199"], body: `${"a".repeat(140)}😀`, subscriptionId: 1 }, true);
     await until(alpha, alpha.runtime, Agent, (s) => s.stage === "Shown" && s.ask === "Text");
     expect(said()).toContain("It likely goes as 3 linked texts");
-    await press("Not now");
+    await press("Decline");
     await until(alpha, alpha.runtime, Agent, (s) => s.stage === "Ended" && s.ending === "Declined");
     expect(world.telephony.sent).toHaveLength(1);
 
@@ -519,7 +528,10 @@ describe("Contacts on an Alpha image", () => {
     expect([world.telephony.placed, world.telephony.dialed]).toEqual([[], []]);
 
     // spec/app/contacts/index.md, "Filtering or changing the filter chip starts a new list"
-    expect(await read({ type: "contact_show", query: "Ben" })).toEqual({ kind: "contact-show", status: "shown" });
+    await drawn(async () => {
+      expect(await alpha.runtime.runPromise(showReviewedContact({ type: "contact_show", query: "Ben" }, () => Promise.resolve(true))))
+        .toEqual({ kind: "applied", result: { kind: "contact-show", status: "shown" } });
+    });
     await until(alpha, alpha.runtime, Contacts, (s) => s.front && s.sought && s.list.status === "Loaded" && s.rows === 1);
     await drawn(() => vi.waitFor(() => expect(button("Ben Ortiz")).toBeDefined()));
     await press("Ben Ortiz");

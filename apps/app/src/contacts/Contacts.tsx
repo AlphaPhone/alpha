@@ -340,12 +340,11 @@ function Editor({ runtime }: ContactsProps) {
         event.preventDefault();
         if (canSave) void send({ type: "save", clear: safe });
       }}>
-        <div data-host-chrome="" className="flex shrink-0 items-center px-2 pb-3">
+        <div data-host-chrome="" className="flex shrink-0 items-center gap-2 px-3 pb-3">
           <Button type="button" variant="ghost" size="icon" aria-label="Cancel" disabled={!can({ type: "discard" })}
             onClick={() => void send(can({ type: "returnBrought" }) ? { type: "returnBrought" } : { type: "discard" })}><X /></Button>
-          <h1 className="sr-only">{title}</h1>
-          <span className="flex-1" />
-          <Button type="submit" aria-label="Save" className="mr-2 h-11 w-16 min-w-16 px-0" disabled={!canSave}><Check /></Button>
+          <h1 className="min-w-0 flex-1 truncate font-display text-surface font-light">{title}</h1>
+          <Button type="submit" size="sm" aria-label="Save" className="mr-1 min-h-10 gap-1.5 px-4" disabled={!canSave}><Check className="size-4" />Save</Button>
         </div>
         <div className="flex min-h-0 flex-1 touch-pan-y flex-col gap-2.5 overflow-y-auto px-4 pb-4">
           {locked && <p role="status" className="sr-only">Contact change pending</p>}
@@ -354,7 +353,7 @@ function Editor({ runtime }: ContactsProps) {
           <Input className={nameField} aria-label="Last name" placeholder="Last name" autoCapitalize="words" autoComplete="off" maxLength={CONTACT_MAX_NAME} disabled={locked} value={form.familyName} onChange={(event) => update({ ...form, familyName: event.target.value }, "Names")} />
           <ContactValues kind="Phone" locked={locked} base={editBase} values={form.phones} change={(phones) => update({ ...form, phones }, "Phones")} />
           <ContactValues kind="Email" locked={locked} base={editBase} values={form.emails} change={(emails) => update({ ...form, emails }, "Emails")} />
-          {state.sheet.notable ? <Textarea className="field-sizing-fixed min-h-24 resize-y rounded-tile border-0 bg-secondary px-4.5 py-3.5 text-lg leading-normal focus-visible:outline-none" rows={3} autoComplete="off" aria-label="Notes" placeholder="Notes" maxLength={CONTACT_MAX_NOTES} disabled={locked} value={form.notes} onChange={(event) => update({ ...form, notes: event.target.value }, "Notes")} />
+          {state.sheet.notable ? <Textarea className="field-sizing-fixed min-h-24 resize-none rounded-tile border-0 bg-secondary px-4.5 py-3.5 text-lg leading-normal focus-visible:outline-none" rows={3} autoComplete="off" aria-label="Notes" placeholder="Notes" maxLength={CONTACT_MAX_NOTES} disabled={locked} value={form.notes} onChange={(event) => update({ ...form, notes: event.target.value }, "Notes")} />
             : <p data-alpha-contact-notes-unavailable="" className="rounded-tile bg-secondary px-4.5 py-3.5 text-base leading-normal text-muted-foreground">Notes are read-only here.</p>}
           <div className="flex flex-wrap gap-2.5">
             {form.phones.length < maxEach && <Button type="button" variant="ghost" disabled={locked} className={add} onClick={() => addBlankSlot({ ...form, phones: [...form.phones, ""] })}>Add phone</Button>}
