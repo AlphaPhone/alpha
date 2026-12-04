@@ -41,3 +41,4 @@ infra/pixel-release/.terraform/
 infra/pixel-release/*.tfstate*
 infra/pixel-release/*.tfplan
 captures/
+__pycache__/
