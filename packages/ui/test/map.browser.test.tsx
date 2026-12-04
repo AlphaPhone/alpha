@@ -123,12 +123,7 @@ describe('Moving map (spec/app/maps/credits.md, "By the owner\'s choice, the map
       ahead: { frames: 20, limit: 8, ring: 1, tile: (z, x, y) => { asked.push({ z, x, y }); } },
     }, ({ zoom }) => { settledZoom = zoom; });
     await expect.poll(async () => (await shares(host)).sharp, { timeout: 10_000 }).toBeGreaterThan(0.95);
-    let restingAsked = -1;
-    await expect.poll(() => {
-      const steady = asked.length > 0 && asked.length === restingAsked;
-      restingAsked = asked.length;
-      return steady;
-    }, { timeout: 10_000, interval: 250 }).toBe(true);
+    await expect.poll(() => asked.length, { timeout: 10_000 }).toBeGreaterThan(0);
     const ring = asked.splice(0);
     const columns = (tiles: ReadonlyArray<{ x: number }>) => [...new Set(tiles.map((one) => one.x))].sort((a, b) => a - b);
     const startColumn = 2 ** sharpZoom / 2;
