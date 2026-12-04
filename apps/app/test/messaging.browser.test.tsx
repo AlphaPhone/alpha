@@ -33,6 +33,25 @@ async function expectFrontTiles() {
   await expect.element(page.getByRole("button", { name: "Wallet" })).not.toBeInTheDocument();
 }
 
+const browserSamplePhoto: TelegramChatPhoto = {
+  mime: "image/jpeg",
+  base64: "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAYEBAUEBAYFBQUGBgYHCQ4JCQgICRINDQoOFRIWFhUSFBQXGiEcFxgfGRQUHScdHyIjJSUlFhwpLCgkKyEkJST/2wBDAQYGBgkICREJCREkGBQYJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCT/wAARCAAQABADASIAAhEBAxEB/8QAFQABAQAAAAAAAAAAAAAAAAAAAAb/xAAWEAADAAAAAAAAAAAAAAAAAAAAFWL/xAAVAQEBAAAAAAAAAAAAAAAAAAAFBv/EABURAQEAAAAAAAAAAAAAAAAAAAAT/9oADAMBAAIRAxEAPwClTSE0lymkJpKK4Sb/2Q==",
+};
+
+function makeBrowserTelegramFixtures(now: number, defaultFromName: string, mePatch?: Partial<ReturnType<typeof scene>["telegram"]["me"]>) {
+  const nowSec = Math.floor(now / 1000);
+  const world = { ...scene(), phone: true, now };
+  world.telegram.me = { id: 7, firstName: "Nubs", photoVersion: "700", ...mePatch };
+  world.telegram.status = { ...world.telegram.status, now, user: world.telegram.me, auth: { ...world.telegram.status.auth, stage: "Authenticated", account: 1, credentialRev: 1 } };
+  const tgMsg = (id: number, chatKey: string, text: string, patch: Partial<TelegramMessage> = {}): TelegramMessage => ({
+    id, chat: chatKey, date: nowSec - 600 + id * 15, text, out: false, mentioned: false, reactions: [], fromName: defaultFromName, ...patch,
+  });
+  const tgChat = (chatKey: string, title: string, patch: Partial<TelegramChat> = {}): TelegramChat => ({
+    chat: chatKey, title, kind: "DirectMessage", unread: 0, mentions: 0, pinned: false, archived: false, muteUntil: 0, canPost: true, readInboxMaxId: 0, ...patch,
+  });
+  return { world, nowSec, tgMsg, tgChat, photo: browserSamplePhoto };
+}
+
 describe("Messaging E2E", () => {
   // spec/app/telegram/index.md, "A Telegram photo belongs to the current sign-in and photo version"
   it("Shows Telegram account and chat photos, and clears them at sign-out", async () => {
@@ -140,21 +159,7 @@ describe("Messaging E2E", () => {
   // spec/app/telegram/index.md, "Story: Use my Telegram account on my phone"; spec/app/slack/index.md, "Story: See what changed in Slack while it is open"
   it("Telegram and Slack real-app layout geometry", async () => {
     await page.viewport(412, 915);
-    const now = new Date(2026, 11, 3, 14, 30, 0).getTime();
-    const nowSec = Math.floor(now / 1000);
-    const world = { ...scene(), phone: true, now };
-    const photo: TelegramChatPhoto = {
-      mime: "image/jpeg",
-      base64: "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAYEBAUEBAYFBQUGBgYHCQ4JCQgICRINDQoOFRIWFhUSFBQXGiEcFxgfGRQUHScdHyIjJSUlFhwpLCgkKyEkJST/2wBDAQYGBgkICREJCREkGBQYJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCT/wAARCAAQABADASIAAhEBAxEB/8QAFQABAQAAAAAAAAAAAAAAAAAAAAb/xAAWEAADAAAAAAAAAAAAAAAAAAAAFWL/xAAVAQEBAAAAAAAAAAAAAAAAAAAFBv/EABURAQEAAAAAAAAAAAAAAAAAAAAT/9oADAMBAAIRAxEAPwClTSE0lymkJpKK4Sb/2Q==",
-    };
-    world.telegram.me = { id: 7, firstName: "Nubs", photoVersion: "700" };
-    world.telegram.status = { ...world.telegram.status, now, user: world.telegram.me, auth: { ...world.telegram.status.auth, stage: "Authenticated", account: 1, credentialRev: 1 } };
-    const tgMsg = (id: number, chatKey: string, text: string, patch: Partial<TelegramMessage> = {}): TelegramMessage => ({
-      id, chat: chatKey, date: nowSec - 600 + id * 15, text, out: false, mentioned: false, reactions: [], fromName: "Alex", ...patch,
-    });
-    const tgChat = (chatKey: string, title: string, patch: Partial<TelegramChat> = {}): TelegramChat => ({
-      chat: chatKey, title, kind: "DirectMessage", unread: 0, mentions: 0, pinned: false, archived: false, muteUntil: 0, canPost: true, readInboxMaxId: 0, ...patch,
-    });
+    const { world, nowSec, tgMsg, tgChat, photo } = makeBrowserTelegramFixtures(new Date(2026, 11, 3, 14, 30, 0).getTime(), "Alex");
     world.telegram.chats = [
       tgChat("user:7", "Nubs", { pinned: true, lastMessage: tgMsg(10, "user:7", "Packing list for GTC", { out: true, fromName: undefined }) }),
       tgChat("user:2", "Alex Rivera", { username: "alex_dev", photoVersion: "201", unread: 2, lastMessage: tgMsg(24, "user:2", "Looks super crisp now!") }),
@@ -264,5 +269,81 @@ describe("Messaging E2E", () => {
 
     await page.viewport(320, 640);
     await expect.poll(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth).toBe(true);
+  });
+
+  // spec/app/telegram/index.md, "Story: Use my Telegram account on my phone"
+  it("Telegram Stage 2 full-client sheets and pinned banner layout", async () => {
+    await page.viewport(412, 915);
+    const { world, nowSec, tgMsg, tgChat, photo } = makeBrowserTelegramFixtures(
+      new Date(2026, 11, 3, 15, 0, 0).getTime(),
+      "Maya Lin",
+      { lastName: "Carson", username: "nubs" },
+    );
+    world.telegram.meAbout = "Building Alpha Phone";
+    world.telegram.chats = [
+      tgChat("user:7", "Nubs Carson", { pinned: true, lastMessage: tgMsg(1, "user:7", "Release checklist", { out: true, fromName: undefined }) }),
+      tgChat("chat:20", "Launch Crew", { kind: "GroupChat", unread: 1, lastMessage: tgMsg(32, "chat:20", "All checks passed on Pixel 10a!", { from: "user:4", fromName: "Maya Lin", fromUsername: "maya_lin", fromPhotoVersion: "401" }) }),
+      tgChat("user:2", "Alex Rivera", { username: "alex_dev", photoVersion: "201", lastMessage: tgMsg(24, "user:2", "Ready for launch") }),
+    ];
+    world.telegram.messages.set("chat:20", [
+      tgMsg(32, "chat:20", "All checks passed on Pixel 10a!", { from: "user:4", fromName: "Maya Lin", fromUsername: "maya_lin", fromPhotoVersion: "401", date: nowSec - 20 }),
+      tgMsg(31, "chat:20", "Pinning the checklist so everyone has it.", { out: true, date: nowSec - 60 }),
+    ]);
+    world.telegram.messages.set("user:2", [tgMsg(24, "user:2", "Ready for launch", { fromName: "Alex Rivera" })]);
+    world.telegram.photos.set("user:7@700", photo);
+    world.telegram.photos.set("user:2@201", photo);
+    world.telegram.photos.set("user:4@401", photo);
+    world.telegram.profiles.set("chat:20", {
+      chat: "chat:20",
+      kind: "GroupChat",
+      title: "Launch Crew",
+      about: "Core release coordination for Alpha OS",
+      memberCount: 3,
+      canViewMembers: true,
+      members: [
+        { id: "user:7", name: "Nubs Carson", username: "nubs", photoVersion: "700", role: "creator" },
+        { id: "user:4", name: "Maya Lin", username: "maya_lin", photoVersion: "401", role: "admin" },
+        { id: "user:2", name: "Alex Rivera", username: "alex_dev", photoVersion: "201", role: "member" },
+      ],
+    });
+
+    await openMessagingAlpha({ world });
+    await page.getByRole("button", { name: /^Telegram( \d+ unread)?$/ }).click();
+    await expect.element(page.getByRole("button", { name: "Edit profile" })).toBeVisible();
+
+    await page.getByRole("button", { name: "Edit profile" }).click();
+    await expect.element(page.getByRole("dialog", { name: "Edit profile" })).toBeVisible();
+    await expect.element(page.getByRole("textbox", { name: "Bio" })).toHaveValue("Building Alpha Phone");
+    expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(document.documentElement.clientWidth);
+    await page.getByRole("button", { name: "Close edit profile" }).click();
+
+    await page.getByRole("button", { name: /^Launch Crew/ }).click();
+    const telegramLog = page.getByRole("log", { name: "Telegram messages" });
+    await expect.element(telegramLog.getByText("All checks passed on Pixel 10a!")).toBeVisible();
+    await expect.poll(() => document.querySelector<HTMLImageElement>('[data-message-id="32"] img')?.naturalWidth).toBe(16);
+
+    await page.getByRole("button", { name: "Open Launch Crew profile" }).click();
+    const profileDialog = page.getByRole("dialog", { name: "Launch Crew" });
+    await expect.element(profileDialog.getByText("Core release coordination for Alpha OS")).toBeVisible();
+    await expect.element(profileDialog.getByText("Maya Lin")).toBeVisible();
+    expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(document.documentElement.clientWidth);
+    await page.getByRole("button", { name: "Close profile" }).click();
+
+    await telegramLog.getByText("All checks passed on Pixel 10a!").click();
+    await page.getByRole("menuitem", { name: "Pin" }).click();
+    await expect.element(page.getByRole("button", { name: "Unpin message" })).toBeVisible();
+    expect(document.querySelector("[data-alpha-telegram-pinned-banner]")).not.toBeNull();
+
+    await telegramLog.getByText("All checks passed on Pixel 10a!").click();
+    await page.getByRole("menuitem", { name: "Forward" }).click();
+    const forwardDialog = page.getByRole("dialog", { name: "Forward message" });
+    await expect.element(forwardDialog).toBeVisible();
+    await forwardDialog.getByRole("button", { name: /Alex Rivera/ }).click();
+    await expect.poll(() => world.telegram.forwarded.length).toBe(1);
+
+    await page.getByRole("button", { name: "Attach media" }).click();
+    await expect.element(page.getByRole("dialog", { name: "Send to Launch Crew" })).toBeVisible();
+    expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(document.documentElement.clientWidth);
+    await page.getByRole("button", { name: "Close attachments" }).click();
   });
 });

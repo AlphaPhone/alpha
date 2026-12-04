@@ -7,6 +7,7 @@ import { type AddressInfo, createServer } from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { pipeline } from "node:stream";
+import { scheduler } from "node:timers/promises";
 import { Effect, Schema } from "effect";
 import { prepared } from "./checkout.ts";
 import { builtPack } from "./pack.ts";
@@ -341,8 +342,13 @@ function noted(log: string, input: Record<string, unknown>, startedAt: number, a
   };
 }
 
-/** Send the cloud's call on to `real`, which the cloud already asks for by its own id, under its key, and its answer back as it comes, a stream included. */
-function forwarded(real: RealModel, input: Record<string, unknown>, outgoing: ServerResponse) {
+/**
+ * Send the cloud's call on to `real`, which the cloud already asks for by its own id, under its key, and its answer back
+ * as it comes, a stream included. A 429, the provider's rate limit, is held for its retry-after (at most a minute) and
+ * the call sent again, up to three times: every page of a run shares the one key, so the limit is the run's, not the
+ * agent's, and the agent sees a slower answer rather than a refusal. Each held 429 is still logged.
+ */
+function forwarded(real: RealModel, input: Record<string, unknown>, outgoing: ServerResponse, attempt = 0) {
   const startedAt = Date.now();
   const tools = input.tools as readonly Tool[] | undefined;
   const url = new URL(`${real.baseUrl}/chat/completions`);
@@ -352,6 +358,16 @@ function forwarded(real: RealModel, input: Record<string, unknown>, outgoing: Se
   }
   const upstream = (url.protocol === "https:" ? https : http).request(url, { method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${real.key}` } }, (answer) => {
     const wait = answer.headers["retry-after"];
+    if (answer.statusCode === 429 && attempt < 3 && !outgoing.destroyed) {
+      const timing = process.env.ALPHA_MODEL_TIMING_LOG;
+      if (timing) answer.on("data", noted(timing, input, startedAt, answer));
+      answer.resume();
+      const seconds = Number(wait);
+      void scheduler.wait(Math.min(Number.isFinite(seconds) && seconds > 0 ? seconds * 1000 : 30_000, 60_000)).then(() => {
+        if (!outgoing.destroyed) forwarded(real, input, outgoing, attempt + 1);
+      });
+      return;
+    }
     outgoing.writeHead(answer.statusCode ?? 502, { "content-type": answer.headers["content-type"] ?? "application/json", "cache-control": "no-store", ...(wait === undefined ? {} : { "retry-after": wait }) }).flushHeaders();
     const timing = process.env.ALPHA_MODEL_TIMING_LOG;
     if (timing) answer.on("data", noted(timing, input, startedAt, answer));
@@ -591,17 +607,24 @@ async function signIn(local: string, email: string, signInReturn: string): Promi
   };
 }
 
-/** Complete the managed Google browser OAuth handshake against the local cloud and fake Google provider for `email`. */
-async function connectGoogle(local: string, token: string, email: string): Promise<void> {
+/**
+ * Complete the managed Google browser OAuth handshake against the local cloud and fake Google provider for `email`, as the
+ * phone does: on a mail lease's access token, which the cloud asks of mail routes in place of the device key. Returns
+ * the key with the lease's rotated refresh.
+ */
+async function connectGoogle(local: string, key: DeviceKey, email: string): Promise<DeviceKey> {
+  if (key.leaseRefresh === undefined) throw new Error(`the cloud offered ${email} no mail lease, which connecting Google needs`);
+  const lease = await said<{ access: string; refresh: string }>(`${local}/api/v1/app-auth/mobile/lease`, { method: "POST", headers: { authorization: `Bearer ${key.leaseRefresh}` } });
   const initiated = await said<{ authUrl: string }>(`${local}/api/v1/eliza/google/connect/initiate`, {
     body: { capabilities: ["google.gmail.triage", "google.gmail.send", "google.gmail.manage", "google.gmail.drafts"] },
-    headers: { authorization: `Bearer ${token}` },
+    headers: { authorization: `Bearer ${lease.access}` },
   });
   const consent = await exchange(initiated.authUrl, { headers: { "x-qa-google-email": email } });
   if (consent.status !== 302 || consent.location === undefined) throw new Error(`fake Google consent for ${email} answered ${consent.status} ${consent.text}`);
   const callback = new URL(consent.location);
   const finished = await exchange(`${local}${callback.pathname}${callback.search}`);
   if (finished.status < 200 || finished.status >= 300) throw new Error(`Google OAuth callback for ${email} answered ${finished.status} ${finished.text}`);
+  return { ...key, leaseRefresh: lease.refresh };
 }
 
 interface LeaseState {
@@ -771,11 +794,8 @@ export async function startCloud(
     const first = await served(secrets, [...at, "--seed", file("seed.json", JSON.stringify(seed))], local, keys);
     try {
       for (const email of emails) {
-        const key = await signIn(local, email, signInReturn);
-        owners.set(email, key);
-        if (gmail !== undefined && (gmailEmails === undefined || gmailEmails.includes(email))) {
-          await connectGoogle(local, key.token, email);
-        }
+        const signed = await signIn(local, email, signInReturn);
+        owners.set(email, gmail !== undefined && (gmailEmails === undefined || gmailEmails.includes(email)) ? await connectGoogle(local, signed, email) : signed);
       }
     } finally {
       await ended(first);

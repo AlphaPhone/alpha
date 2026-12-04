@@ -20,7 +20,6 @@ import {
   LOCAL_MODELS_DEVICE_ROOT,
   SELF_TEST_RECEIVER_COMPONENT,
   SELF_TEST_REPORT_DEVICE_PATH,
-  SHARED_PREFS_DEVICE_PATH,
   SYSTEM_UPDATER_PACKAGE,
   VOICE_INTERACTION_SERVICE_COMPONENT,
   inspectLocalSelfTestLog,
@@ -29,7 +28,6 @@ import {
   preparePixelDeployPlan,
   renderInstalledModelsManifest,
   renderLocalModelStateJson,
-  renderSharedPrefsXml,
   resolveBackupPaths,
   type DiscoveredLocalModel,
   type LocalSelfTestResult,
@@ -233,7 +231,7 @@ function resolveCoreUid(adbPath: string, serial: string): number | null {
   return extractPackageUid(dump);
 }
 
-function stageModelsAndPreferences(
+function stageLocalModels(
   adbPath: string,
   serial: string,
   models: readonly DiscoveredLocalModel[],
@@ -265,20 +263,17 @@ function stageModelsAndPreferences(
   try {
     const stateFile = path.join(tmpDir, "state.json");
     const manifestFile = path.join(tmpDir, "installed-models.json");
-    const prefsFile = path.join(tmpDir, "alpha-shared-preferences.xml");
     fs.writeFileSync(stateFile, renderLocalModelStateJson(DEFAULT_LOCAL_MODEL_ID), "utf8");
     fs.writeFileSync(manifestFile, renderInstalledModelsManifest(models), "utf8");
-    fs.writeFileSync(prefsFile, renderSharedPrefsXml(DEFAULT_LOCAL_MODEL_ID), "utf8");
 
     adbShell(adbPath, serial, `am force-stop ${CORE_PACKAGE}`);
-    adbShell(adbPath, serial, `mkdir -p "${LOCAL_MODELS_DEVICE_ROOT}" "${path.posix.dirname(SHARED_PREFS_DEVICE_PATH)}"`);
+    adbShell(adbPath, serial, `mkdir -p "${LOCAL_MODELS_DEVICE_ROOT}"`);
     adbRun(adbPath, serial, ["push", stateFile, `${LOCAL_MODELS_DEVICE_ROOT}/state.json`], 30_000);
     adbRun(adbPath, serial, ["push", manifestFile, `${LOCAL_MODELS_DEVICE_ROOT}/installed-models.json`], 30_000);
-    adbRun(adbPath, serial, ["push", prefsFile, SHARED_PREFS_DEVICE_PATH], 30_000);
     adbShell(
       adbPath,
       serial,
-      `chown -R ${String(coreUid)}:${String(coreUid)} "${LOCAL_MODELS_DEVICE_ROOT}" "${path.posix.dirname(SHARED_PREFS_DEVICE_PATH)}" && chmod 0660 "${SHARED_PREFS_DEVICE_PATH}" && restorecon -R "${LOCAL_MODELS_DEVICE_ROOT}" "${path.posix.dirname(SHARED_PREFS_DEVICE_PATH)}"`,
+      `chown -R ${String(coreUid)}:${String(coreUid)} "${LOCAL_MODELS_DEVICE_ROOT}" && restorecon -R "${LOCAL_MODELS_DEVICE_ROOT}"`,
     );
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
@@ -289,7 +284,7 @@ function stageModelsAndPreferences(
     stage: {
       stage: "stage-local-models",
       status: "passed",
-      detail: `models=${String(models.length)} pushed=${String(pushedCount)} reused=${String(reusedCount)} uid=${String(coreUid)} mode=local activeModel=${DEFAULT_LOCAL_MODEL_ID}`,
+      detail: `models=${String(models.length)} pushed=${String(pushedCount)} reused=${String(reusedCount)} uid=${String(coreUid)} activeModel=${DEFAULT_LOCAL_MODEL_ID}`,
     },
   };
 }
@@ -605,7 +600,7 @@ export async function executePixelDeploy(options: {
       detail: `Installed ${String(localApks.thinApkPaths.length)} standalone thin APKs`,
     });
 
-    const modelOut = stageModelsAndPreferences(adbPath, serial, discoveredModels);
+    const modelOut = stageLocalModels(adbPath, serial, discoveredModels);
     stages.push(modelOut.stage);
     if (modelOut.stage.status !== "passed" || modelOut.coreUid === null) {
       return { ok: false, stages, selfTest, thinAppsCheck, controlCheck, screenshots, backupPath: backupPaths.apkPath };

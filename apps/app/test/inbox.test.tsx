@@ -545,11 +545,12 @@ describe.each([["a browser", false], ["a phone", true]])("in %s", (_where, phone
   });
 });
 
-it(`Open and close Cloud sign-in without leaving Inbox, with the AI kept on the phone (spec/app/inbox/index.md, "Story: Connect Gmail and keep to its grant"; spec/app/account/provider.md, "Story: See where my requests go")`, async () => {
+it(`Open and close Cloud sign-in without leaving Inbox, with the AI on the phone until the owner signs in (spec/app/inbox/index.md, "Story: Connect Gmail and keep to its grant"; spec/app/account/provider.md, "Story: See where my requests go")`, async () => {
   const world = scene();
   world.signedIn = false;
-  localStorage.setItem("alpha.llmMode", "local");
-  onTestFinished(() => localStorage.removeItem("alpha.llmMode"));
+  const modes = ["alpha.llmMode", "alpha.aiMode", "alpha.voiceMode"];
+  localStorage.setItem("alpha.aiMode", "local");
+  onTestFinished(() => { for (const key of modes) localStorage.removeItem(key); });
   const { alpha } = await open(world, inboxAccountMounts);
   await openInboxFromHome(alpha);
   await until(alpha, alpha.runtime, Shell, (s) => showing(s, "Inbox"));
@@ -585,13 +586,15 @@ it(`Open and close Cloud sign-in without leaving Inbox, with the AI kept on the 
   await drawn(() => alpha.runtime.runPromise(openInboxAccount(visit.route)));
   expect(sheet()).toBeNull();
 
-  // spec/app/inbox/index.md, "Mail is read only while signed in, for a selected account whose grant allows reading, and not once Google refused it as withdrawn"; spec/agent/index.md, "In local mode a text turn is answered on the phone or not at all": once signed in, Inbox reads the mail and the AI stays on the phone.
+  // spec/app/inbox/index.md, "Mail is read only while signed in, for a selected account whose grant allows reading, and not once Google refused it as withdrawn"; spec/app/account/session.md, "Signed in to an account whose plan allows AI, a language model or voice the owner never chose runs on Alpha Cloud, and one the owner chose stays where they put it": once signed in, Inbox reads the mail and the AI moves to Alpha Cloud.
   world.signedIn = true;
+  await seen(false);
+  await seen(true);
   await hardware("home");
   await openInboxFromHome(alpha);
   await until(alpha, inbox.runtime(alpha), List, (s) => s.signedIn && s.list.status === "Loaded" && s.pages >= 1);
   await afterDraw(() => expect(rows().length).toBeGreaterThan(0));
-  expect([Boolean(button("Sign in")), localStorage.getItem("alpha.llmMode")]).toEqual([false, "local"]);
+  await vi.waitFor(() => expect([Boolean(button("Sign in")), ...modes.map((key) => localStorage.getItem(key))]).toEqual([false, "cloud", "cloud", "cloud"]));
 });
 
 it("Connect Gmail and keep to its grant (spec/app/inbox/index.md, \"Story: Connect Gmail and keep to its grant\")", async () => {
@@ -776,6 +779,15 @@ it("Send a draft I reviewed (spec/app/inbox/sending.md, \"Story: Send a draft I 
   await later(alpha, 2000);
   await until(alpha, runtime, Writing, (s) => s.stored && !s.pending && s.write.status === "Loaded");
   expect(document.querySelector<HTMLTextAreaElement>("textarea[aria-label=Message]")?.value).toBe("Thanks, it is all in order.\n\nSee you on Friday.");
+
+  // spec/app/inbox/drafts.md, "An address typed or a contact picked joins the draft it was picked for, and one Gmail does not accept is counted invalid until it is removed"
+  await press("Cc and Bcc");
+  await drawn(() => document.querySelector<HTMLInputElement>('input[aria-label="Cc"]')?.focus());
+  await fill("Cc", "maya@lumen.example");
+  await drawn(() => document.querySelector<HTMLInputElement>('input[aria-label="Subject"]')?.focus());
+  await later(alpha, 2000);
+  await until(alpha, runtime, Writing, (s) => s.letter.recipients === 2 && s.stored && !s.pending && s.write.status === "Loaded");
+  expect([Boolean(button("Remove maya@lumen.example")), document.querySelector<HTMLInputElement>('input[aria-label="Cc"]')?.value]).toEqual([true, ""]);
 
   // spec/app/inbox/sending.md, "Story: Save my draft to Gmail, or delete it there, knowingly"
   await menu("Save to Gmail", "Draft actions");

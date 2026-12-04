@@ -7,7 +7,8 @@ import { Machine as Comms } from "../../gen/app__phone__comms.effect.vibe"
 import * as Shell from "../../gen/app__shell.effect.vibe"
 import * as Voice from "../../gen/app__voice.effect.vibe"
 import { Machine as Speaker } from "../../gen/app__voice__output.effect.vibe"
-import { asked as calendarAsks, boundIn } from "../calendar/asked.ts"
+import { boundIn } from "../calendar/asked.ts"
+import { CalendarReviews } from "../calendar/reviews.vibe"
 import { CommsPrompts } from "../comms/index.vibe"
 import { Device, VoiceBridge, attachOverlayEvents, type OverlayShowDetail } from "../platform/index.vibe"
 import { contained, shelfChanges, started, untimed } from "../runtime/index.vibe"
@@ -95,7 +96,8 @@ export const spokenReviewNotice = started(effect {
       Queue.offerUnsafe(queue, undefined)
     })
   }), (off) => sync(off)))
-  const calendarReviews = Stream.callback<void>((queue) => acquireRelease(sync(() => {
+  const calendarAsks = Option.getOrUndefined(try Effect.serviceOption(CalendarReviews))?.asked
+  const calendarReviews = calendarAsks === undefined ? Stream.empty : Stream.callback<void>((queue) => acquireRelease(sync(() => {
     let previous = calendarAsks.snapshot()
     return calendarAsks.subscribe(() => {
       const current = calendarAsks.snapshot()
@@ -126,11 +128,11 @@ export const spokenReviewNotice = started(effect {
     const cards = snap.media
     const emailDrafts = snap.emailDrafts
     const conversationId = board.known(page)?.record.id
-    const cal = calendarAsks.snapshot()
+    const cal = calendarAsks?.snapshot()
     const hasMedia = cards.some((card) => card.conversation === page && card.revision === context.revision
       && (card.spoken?.session ?? card.spokenSms?.session) === state.session)
     const hasEmail = hasPendingEmailDraft(board, page, conversationId)
-    const hasCalendar = cal.shown === "ChangeUnderWay" && boundIn(cal, page) !== undefined
+    const hasCalendar = cal?.shown === "ChangeUnderWay" && boundIn(cal, page) !== undefined
     const hasTelegram = telegramDesk?.shown.get().proposal !== undefined
     const hasSlack = slackDesk?.shown.get().drafts.some((d) => d.phase === "open") === true
     const remains = !context.sensitive && (hasMedia || hasEmail || hasCalendar || hasTelegram || hasSlack)

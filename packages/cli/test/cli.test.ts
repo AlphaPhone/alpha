@@ -42,7 +42,6 @@ import {
   renderGcpBootstrapScript,
   renderInstalledModelsManifest,
   renderLocalModelStateJson,
-  renderSharedPrefsXml,
   resolveAndroidAvdHome,
   resolveBackupPaths,
   resolveInstalledBlockedGuards,
@@ -1416,8 +1415,7 @@ sys.exit(2)
       const discovered = discoverLocalModels(tmpModels);
       expect(discovered.map((item) => item.role).sort()).toEqual(["chat", "embedding", "mtp", "vision"]);
       expect(discovered.find((item) => item.role === "chat")?.deviceRelativePath).toBe("gemma-4-e2b-it-q4/text/gemma-4-E2B-it-Q4_0.gguf");
-      expect(renderLocalModelStateJson()).toContain('"mode": "local"');
-      expect(renderSharedPrefsXml()).toContain('name="alpha.aiMode">local</string>');
+      expect(JSON.parse(renderLocalModelStateJson())).toEqual({ activeModelId: "gemma-4-e2b-it-q4", activeStatus: "ready" });
       expect(renderInstalledModelsManifest(discovered)).toContain("gemma-4-E2B-it-Q4_0.gguf");
 
       expect(resolveBackupPaths(708)).toEqual({

@@ -53,24 +53,29 @@ export async function copyMessagingText(text: string): Promise<boolean> {
   }
 }
 
-/** Manages ephemeral clipboard toast confirmation for Telegram and Slack copy actions. */
+/** Manages ephemeral confirmation toasts for Telegram and Slack messaging actions. */
 export function useCopyToast(runtime: Pick<MessagingAlphaRuntime, "runPromiseExit">): {
   readonly toast: string | undefined;
+  readonly notify: (label: string) => void;
   readonly copy: (text: string, label?: string) => void;
 } {
   const [notice, setNotice] = useState<{ readonly id: number; readonly text: string } | undefined>(undefined);
   const nextIdRef = useRef(0);
+  const notify = useCallback((label: string) => {
+    if (label === "") return;
+    const id = ++nextIdRef.current;
+    setNotice({ id, text: label });
+    void runtime.runPromiseExit(Effect.sleep("2.2 seconds")).then(() => {
+      setNotice((current) => (current?.id === id ? undefined : current));
+    });
+  }, [runtime]);
   const copy = useCallback((text: string, label = "Copied") => {
     if (text === "") return;
     void copyMessagingText(text).then((ok) => {
-      const id = ++nextIdRef.current;
-      setNotice({ id, text: ok ? label : "Could not copy" });
-      void runtime.runPromiseExit(Effect.sleep("2.2 seconds")).then(() => {
-        setNotice((current) => (current?.id === id ? undefined : current));
-      });
+      notify(ok ? label : "Could not copy");
     });
-  }, [runtime]);
-  return { toast: notice?.text, copy };
+  }, [notify]);
+  return { toast: notice?.text, notify, copy };
 }
 
 /** Floating confirmation toast for copy actions in Telegram and Slack screens. */

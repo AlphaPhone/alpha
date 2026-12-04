@@ -22,7 +22,7 @@ export function Previous({ runtime }: { readonly runtime: Alpha["runtime"] }) {
     const note = byNumber.get(id);
     if (note === undefined) return null;
     const open = { type: "openOld", id } as const;
-    return <NoteRow key={id} title={note.title || "Untitled"} date="" preview={note.body || note.details.join("\n")} voice={kind === "Voice"}
+    return <NoteRow key={id} data-consequence="none" title={note.title || "Untitled"} date="" preview={note.body || note.details.join("\n")} voice={kind === "Voice"}
       onClick={can(open) ? () => send(open) : undefined} />;
   });
   return (

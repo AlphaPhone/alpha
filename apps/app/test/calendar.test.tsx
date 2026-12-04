@@ -1608,12 +1608,15 @@ describe("on a phone", () => {
 
   const askedCard = () => document.querySelector("section[aria-label='Calendar change']")?.textContent ?? "";
 
-  async function fileTwoCalendarRequests() {
+  async function fileTwoCalendarRequests(earlier = "approval-earlier-reply", newer = "approval-newer-reply", previousQuestions: readonly string[] = []) {
     const world = morning(true);
-    const { alpha, agent, file } = await askingCalendar(world);
-    await file("approval-earlier-reply", "camera setup", 9);
+    const { alpha, agent, file, send } = await askingCalendar(world);
+    for (const question of previousQuestions) await send(question);
+    await file(earlier, "camera setup", 9);
     await vi.waitFor(() => expect(askedCard()).toContain("camera setup"));
-    await file("approval-newer-reply", "lens check", 11);
+    const lists = world.calendar.approvalsAnswered ?? 0;
+    await file(newer, "lens check", 11);
+    await vi.waitFor(() => expect(world.calendar.approvalsAnswered).toBeGreaterThan(lists));
     return { world, alpha, agent };
   }
 
@@ -2001,12 +2004,14 @@ describe("on a phone", () => {
 
   // spec/app/calendar/agent.md, "The card shows in Ask Alpha too, under the reply that filed its request, typed or spoken"
   it("How the earlier reply's request ended draws under that reply, never under the newer reply that filed another (spec/app/calendar/agent.md, \"The card shows in Ask Alpha too, under the reply that filed its request, typed or spoken\")", async () => {
-    const { world, alpha, agent } = await fileTwoCalendarRequests();
-    const earlier = world.calendar.approvals.find((one) => one.id === "approval-earlier-reply")?.payload.change["fields"];
-    if (typeof earlier !== "object" || earlier === null) throw new Error("no fields");
-    Object.assign(earlier, { title: "camera setup, moved" });
+    const requests = ["approval-reopened-camera", "approval-reopened-lens"] as const;
+    await fileTwoCalendarRequests(...requests, ["What time is it?", "What day is tomorrow?"]);
+    await closeAll();
+    const { world, alpha, agent } = await fileTwoCalendarRequests(...requests);
+    world.calendar.syncedEvents = [...world.calendar.events];
     await press("Approve");
     await until(alpha, agent, Changes, (a) => a.result === "NotFound");
+    expect(world.calendar.writes).toEqual([`approve ${requests[0]}`, "create ev-camera-setup"]);
     await waitForApprovalOutcomeRows((rows) => {
       const earlierReply = rows.findIndex((row) => row.includes("I've proposed camera setup"));
       const laterReply = rows.findIndex((row) => row.includes("I've proposed lens check"));
@@ -2026,9 +2031,7 @@ describe("on a phone", () => {
     };
     await send("Put camera setup on my calendar tomorrow.");
     await vi.waitFor(() => expect(askedCard()).toContain("camera setup"));
-    const fields = world.calendar.approvals.find((one) => one.id === "approval-blank")?.payload.change["fields"];
-    if (typeof fields !== "object" || fields === null) throw new Error("no fields");
-    Object.assign(fields, { title: "camera setup, moved" });
+    world.calendar.syncedEvents = [...world.calendar.events];
     await press("Approve");
     await until(alpha, agent, Changes, (a) => a.result === "NotFound");
     await waitForApprovalOutcomeRows((rows) => {

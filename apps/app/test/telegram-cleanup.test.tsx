@@ -138,6 +138,11 @@ describe('Telegram signed-in UI cleanup (spec/app/telegram/index.md, "Story: Use
         chatSearching: false,
         person: undefined,
         missing: false,
+        profile: undefined,
+        profileLoading: false,
+        profileError: undefined,
+        meAbout: undefined,
+        pinnedByChat: {},
       };
     };
     const shelf = createShelf<TelegramShown>(baseShown("AllChats", 0));
@@ -163,6 +168,12 @@ describe('Telegram signed-in UI cleanup (spec/app/telegram/index.md, "Story: Use
       clearChatSearch: () => Effect.void,
       retireSearch: () => Effect.void,
       findPerson: () => Effect.void,
+      loadProfile: () => Effect.void,
+      clearProfile: () => Effect.void,
+      updateMeProfile: () => Effect.succeed({ ok: false as const, message: "stub" }),
+      forward: () => Effect.succeed({ outcome: "not-delivered" as const, messages: [] }),
+      pin: (input) => Effect.succeed({ outcome: "not-delivered" as const, chat: input.chat, message: input.message, pinned: false }),
+      sendMedia: () => Effect.succeed({ outcome: "not-delivered" as const }),
       approve: () => Effect.void,
       decline: () => Effect.void,
       look: () => Effect.void,

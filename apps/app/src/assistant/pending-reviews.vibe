@@ -7,7 +7,7 @@ import * as Inbox from "../../gen/app__inbox.effect.vibe"
 import * as Drafts from "../../gen/app__inbox__drafts.effect.vibe"
 import { Machine as Notes } from "../../gen/app__notes.effect.vibe"
 import * as Shell from "../../gen/app__shell.effect.vibe"
-import { asked as calendarAsks, boundIn, type Ran } from "../calendar/asked.ts"
+import { boundIn, type Ran } from "../calendar/asked.ts"
 import { CalendarReviews } from "../calendar/reviews.vibe"
 import { Letters } from "../inbox/composer.vibe"
 import { Mail } from "../inbox/gmail.vibe"
@@ -177,11 +177,11 @@ export effect function capturePendingReviews(input: {
     targets.set(id, { id, kind: "email", target: "email", offer })
   }
 
-  const calAsked = calendarAsks.snapshot()
-  const calRequestId = calAsked.shown === "ChangeUnderWay" ? boundIn(calAsked, input.conversation) : undefined
-  if (calRequestId !== undefined) {
-    const calendarReviews = Option.getOrUndefined(try Effect.serviceOption(CalendarReviews))
-    const calSummary = calendarReviews === undefined ? undefined : try calendarReviews.pending(calRequestId)
+  const calendarReviews = Option.getOrUndefined(try Effect.serviceOption(CalendarReviews))
+  const calAsked = calendarReviews?.asked.snapshot()
+  const calRequestId = calAsked?.shown === "ChangeUnderWay" ? boundIn(calAsked, input.conversation) : undefined
+  if (calendarReviews !== undefined && calRequestId !== undefined) {
+    const calSummary = try calendarReviews.pending(calRequestId)
     if (calSummary !== undefined) {
       const id = `calendar:${calSummary.id}`
       if (!targets.has(id)) {
@@ -418,7 +418,7 @@ export effect function applyPendingReviewDecisions(
       if (calendarReviews === undefined) continue
       handled = true
       const outcome = try calendarReviews.decide(target.requestId, decision.decision === "approve")
-      if (!outcome.settled && calendarAsks.snapshot().shown === "ChangeUnderWay") stillPending = true
+      if (!outcome.settled && calendarReviews.asked.snapshot().shown === "ChangeUnderWay") stillPending = true
       notes.push(outcome.note)
       continue
     }
