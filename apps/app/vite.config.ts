@@ -127,6 +127,8 @@ export default defineConfig(({ mode }) => ({
   plugins: [vibelang(), react(), tailwindcss(), ...vibestackVite(), guarded, localOcr(buildSurface), pruneSurfaceMounts(buildSurface), ...(faked ? [fakes(process.env.ALPHA_AGENT, process.env.ALPHA_FAKES === "phone")] : mode === "android" ? [] : [eliza(), ...(phoned ? [fakePhone()] : [])])],
   /** eliza's clients are linked from their own checkout, whose Effect and Capacitor are this one's versions: one copy of each in the page. */
   resolve: { dedupe: ["effect", "vibelang-runtime", "@capacitor/core"] },
+  /** The explore stage builds pages under .cache while a dev server may be open: a build there is not a change to the page. */
+  server: { watch: { ignored: ["**/.cache/**"] } },
   // spec/app/platform/index.md, "Mocks, fixtures and developer surfaces exist only when the build allows test mocks": the page reads the build's allowance as `import.meta.env.ELIZA_DEV_ALLOW_TEST_MOCKS`.
   envPrefix: ["VITE_", "ELIZA_DEV_ALLOW_TEST_MOCKS"],
   // spec/app/settings/facts.md, "Facts hold the newest asking, which facts and accesses its answer reported, the roles, and Set as Home in flight": About names the version this build was made as where the phone names none.
