@@ -50,12 +50,16 @@ which was meant, where the old phone went to its home screen. So the prompt
 tells the agent that the phone's screens are its views and Home is the home
 screen, and that a request to go to one of these screens by its name, with no
 directions, route or travel asked for, means that screen, shown with VIEWS
-without asking. When the person asks to start a new text and gives only its
-recipient, the system prompt directs the model to open the addressed
-conversation with an empty composer. A request to create a contact with only
-a phone number once met an unnecessary request for a name, so the prompt
-directs the model to open the new-contact form with the number alone, for the
-person to review and save.
+without asking. Told "Tap Notes" on Home, the model opened Notes with VIEWS,
+where the [screen-control rule](../app/assistant/context.md) presses the
+visible Notes control, so the prompt also tells the agent that on Home a
+request to press, tap or click a tile by its whole name is a `screen_press`
+of it, and a request to open or show an app is VIEWS. When the person asks
+to start a new text and gives only its recipient, the system prompt directs
+the model to open the addressed conversation with an empty composer. A
+request to create a contact with only a phone number once met an unnecessary
+request for a name, so the prompt directs the model to open the new-contact
+form with the number alone, for the person to review and save.
 The prompt directs the agent to
 Calendar's day read, new-event form, or edit form when the phone offers
 it. The new-event form gets start and end in ISO timestamps with the
@@ -89,7 +93,8 @@ Android launcher's, Chrome's or a made-up one); using the open Settings or Accou
 identifier instead of repeating already-open steps or guessing unseen screen
 contents; pressing a control the screen description lists when the owner
 asks to tap, press, open, show, select, switch to or turn it on, a tab
-included, rather than telling them to tap it, a consequential one reaching
+included, on any screen but Home, where only press, tap or click by its whole
+name is a press and open or show is VIEWS, rather than telling them to tap it, a consequential one reaching
 them as a review card; reading a listed toggle's value, so a toggle listed
 off is not on; using the Contacts, Phone and Messages operations whenever
 they are offered, and only when a request needs one that is not offered
