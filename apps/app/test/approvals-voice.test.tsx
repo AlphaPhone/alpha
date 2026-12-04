@@ -273,6 +273,19 @@ describe("Approvals mode, Legible text consequence, compound reviews, and Voice 
     await drawn(() => vi.waitFor(() => expect(review.completions).toHaveLength(2), { timeout: 10_000 }));
     expect(review.receipts).toContainEqual(expect.objectContaining({ outcome: "applied", operationId: "voice-texts" }));
     expect(world.voice.spoken.slice(beforeTexts).some((said) => said.text.includes("The reviewed read answered the original request."))).toBe(true);
+
+    nextProposal(review, "both-calls", { type: "calls_read_recent", window: "today" });
+    alsoPending(review, "both-texts", { type: "messages_read_recent", window: "today", unreadOnly: false });
+    world.ask.nextReplyChunks = ["Checking your calls and texts."];
+    world.ask.nextActions = () => {
+      const read = bindDirectRead(world, review);
+      review.others.forEach((other) => { other.payload.requestMessageId = review.proposal.payload.requestMessageId; });
+      return [...read, directProposal("both-texts")];
+    };
+    await drawn(() => speak(world, "Who called and texted me today?"));
+    await drawn(() => vi.waitFor(() => expect(review.completions).toHaveLength(4), { timeout: 10_000 }));
+    expect(review.claims.slice(-2).toSorted()).toEqual(["both-calls", "both-texts"]);
+    await until(alpha, area, Voice.Machine, (s) => s.sent === 3 && s.phase === "Listening" && s.mic === "On" && !s.reviewPending);
   });
 
   // spec/app/voice/index.md, "A reply that needs the owner's review in chat keeps voice listening with the microphone open"

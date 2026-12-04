@@ -37,7 +37,7 @@ export function textReview(agentId: string, id: string, operation: ReviewOperati
     decisionGate: undefined as Promise<void> | undefined,
     claims: [] as string[],
     receipts: [] as unknown[],
-    /** Further pending proposals the resident lists after this one, for review only: none of them can be decided here. */
+    /** Further pending proposals the resident lists after this one, each run as the first one is. */
     others: [] as { id: string; digest: string; state: string; expiresAt: string; payload: { installationId: string; enrollmentId: string; operation: ReviewOperation | DeviceOperation; requestMessageId?: string } }[],
   };
 }
@@ -137,45 +137,50 @@ export function textReviewRoute(review: TextReviewScene, subjectUserId: string):
       const listed = (): Response => {
         if (review.workflow !== undefined && !review.workflow.offered()) return Response.json({ proposals: [] });
         const payload = { ...proposal.payload, ...(review.workflow === undefined ? {} : { workflow: review.workflow.binding }) };
-        const execution = ["executing", "reconciliation_required", "done"].includes(proposal.state) ? { attemptId } : undefined;
-        return Response.json({ proposals: [{ ...proposal, payload, execution, ...(review.readOrigin === undefined ? {} : { readReplyOrigin: review.readOrigin }) }, ...review.others] });
+        const listing = (one: typeof proposal | TextReviewScene["others"][number]) => ({
+          ...one,
+          execution: ["executing", "reconciliation_required", "done"].includes(one.state) ? { attemptId } : undefined,
+          ...(review.readOrigin === undefined ? {} : { readReplyOrigin: review.readOrigin }),
+        });
+        return Response.json({ proposals: [{ ...listing(proposal), payload }, ...review.others.map(listing)] });
       };
       return review.proposalsGate === undefined ? listed() : review.proposalsGate.then(listed);
     }
-    if (request.method !== "POST" || !resource.startsWith(`proposals/${proposal.id}/`)) return reject(404);
+    const target = [review.proposal, ...review.others].find(({ id }) => resource.startsWith(`proposals/${id}/`));
+    if (request.method !== "POST" || target === undefined) return reject(404);
     const step = resource.split("/").at(-1);
     return readJsonBody(request).then(async (body) => {
-      if (body.digest !== proposal.digest) return reject(409);
-      if (step === "decision" && proposal.state === "pending" && body.decision === "approve") {
-        review.decisions.push(proposal.id);
-        proposal.state = "approved";
-        return Response.json({ digest: proposal.digest, proposal });
+      if (body.digest !== target.digest) return reject(409);
+      if (step === "decision" && target.state === "pending" && body.decision === "approve") {
+        review.decisions.push(target.id);
+        target.state = "approved";
+        return Response.json({ digest: target.digest, proposal: target });
       }
-      if (step === "decision" && proposal.state === "pending" && body.decision === "reject") {
-        review.rejections.push(proposal.id);
+      if (step === "decision" && target.state === "pending" && body.decision === "reject") {
+        review.rejections.push(target.id);
         await review.decisionGate;
-        proposal.state = "rejected";
-        return Response.json({ digest: proposal.digest, proposal });
+        target.state = "rejected";
+        return Response.json({ digest: target.digest, proposal: target });
       }
-      if (step === "claim" && proposal.state === "approved") {
-        review.claims.push(proposal.id);
-        proposal.state = "executing";
-        return Response.json({ digest: proposal.digest, proposal: { ...proposal, execution: { attemptId } } });
+      if (step === "claim" && target.state === "approved") {
+        review.claims.push(target.id);
+        target.state = "executing";
+        return Response.json({ digest: target.digest, proposal: { ...target, execution: { attemptId } } });
       }
-      if (step === "receipt" && proposal.state === "executing" && body.attemptId === attemptId) {
+      if (step === "receipt" && target.state === "executing" && body.attemptId === attemptId) {
         review.receipts.push(body.receipt);
-        proposal.state = typeof body.receipt === "object" && body.receipt !== null && "outcome" in body.receipt && body.receipt.outcome === "unknown"
+        target.state = typeof body.receipt === "object" && body.receipt !== null && "outcome" in body.receipt && body.receipt.outcome === "unknown"
           ? "reconciliation_required" : "done";
         review.workflow?.answered?.();
-        return Response.json({ digest: proposal.digest, proposal });
+        return Response.json({ digest: target.digest, proposal: target });
       }
       const origin = review.readOrigin;
-      if (step === "read-completion" && proposal.state === "done" && origin !== undefined && body.version === origin.version
-        && body.proposalId === proposal.id && body.attemptId === attemptId && body.requestId === origin.requestId
+      if (step === "read-completion" && target.state === "done" && origin !== undefined && body.version === origin.version
+        && body.proposalId === target.id && body.attemptId === attemptId && body.requestId === origin.requestId
         && body.conversationId === origin.conversationId && body.inReplyTo === origin.inReplyTo
-        && review.journal.get(proposal.id)?.acknowledged === true) {
+        && review.journal.get(target.id)?.acknowledged === true) {
         review.completions.push(body);
-        return Response.json({ reply: { ...origin, messageId: `${proposal.id}-answer`, text: "The reviewed read answered the original request." } });
+        return Response.json({ reply: { ...origin, messageId: `${target.id}-answer`, text: "The reviewed read answered the original request." } });
       }
       return reject(409);
     });
