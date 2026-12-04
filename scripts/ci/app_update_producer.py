@@ -448,7 +448,10 @@ def automatic_runs(ci):
     return github_rows("actions/workflows/release.yml/runs?" + query, "workflow_runs")
 
 
-def queue_pixel(publication):
+PIXEL_TITLE_WAITS = (1, 2, 5, 10, 15)
+
+
+def queue_pixel(publication, *, poll_seconds=15, title_waits=PIXEL_TITLE_WAITS):
     require(positive_id(publication), "Invalid launcher publication run")
     release = gh_json(f"repos/{REPOSITORY}/actions/runs/{publication}")
     require(release["id"] == int(publication) and release["event"] == "workflow_dispatch"
@@ -474,12 +477,23 @@ def queue_pixel(publication):
     require(type(run_id) is int and run_id > 0, "GitHub returned no Pixel workflow identity")
     endpoint = f"actions/runs/{run_id}"
     print(f"Waiting for Pixel admission: https://github.com/{REPOSITORY}/{endpoint}", flush=True)
+    pending_title = iter(() if existing else title_waits)
+    title_matched = False
     while True:
         run = gh_json(f"repos/{REPOSITORY}/{endpoint}")
-        require(run["id"] == run_id and run["display_title"] == title and run["event"] == "workflow_dispatch"
+        require(run["id"] == run_id and run["event"] == "workflow_dispatch"
                 and run["path"] == ".github/workflows/release-pixel.yml" and run["head_branch"] == "main"
                 and all(run[key]["id"] == REPOSITORY_ID for key in ("repository", "head_repository")),
                 "Pixel workflow does not match the queued launcher")
+        display_title = run.get("display_title")
+        if display_title != title:
+            delay = (next(pending_title, None)
+                     if not title_matched and run["status"] != "completed" and display_title in (None, "", "release-pixel")
+                     else None)
+            require(delay is not None, "Pixel workflow does not match the queued launcher")
+            time.sleep(delay)
+            continue
+        title_matched = True
         jobs = github_rows(f"{endpoint}/jobs?filter=latest", "jobs")
         admitted = [j for j in jobs if j["name"] == "admit" and j["conclusion"] == "success"]
         require(len(admitted) <= 1, "Ambiguous Pixel admission")
@@ -487,7 +501,7 @@ def queue_pixel(publication):
             print(f"Pixel workflow {run_id} admitted this launcher")
             return
         require(run["status"] != "completed", "Pixel workflow ended before admitting the launcher")
-        time.sleep(15)
+        time.sleep(poll_seconds)
 
 
 def dispatch_stage(stage, source, inputs):

@@ -918,7 +918,10 @@ else:
     elif endpoint=="actions/runs/40": emit(state["publication"])
     elif endpoint=="actions/runs/40/jobs": emit(dict(total_count=len(state["publicationJobs"]), jobs=state["publicationJobs"]))
     elif endpoint=="actions/workflows/release-pixel.yml/runs": emit(dict(total_count=len(state["pixelRuns"]), workflow_runs=state["pixelRuns"]))
-    elif endpoint=="actions/runs/60": emit(state["pixel"])
+    elif endpoint=="actions/runs/60":
+        state["pixelPolls"]=state.get("pixelPolls",0)+1
+        seq=state.get("pixelSequence")
+        emit(seq.pop(0) if seq else state["pixel"])
     elif endpoint=="actions/runs/60/jobs": emit(dict(total_count=1, jobs=[state["admission"]]))
     elif endpoint=="actions/runs/40/attempts/1": emit(state["runs"][0])
     elif endpoint=="actions/runs/40/attempts/1/jobs": emit(dict(total_count=1,jobs=[dict(name="candidate",conclusion="success")]))
@@ -1051,15 +1054,31 @@ file.write_text(json.dumps(state))
     expect([read().dispatched.length, JSON.parse(read().marker)]).toEqual([2, proof]);
     const pixel = { ...run(60, "release-pixel", "workflow_dispatch"), display_title: "Pixel 10a release for launcher publication 40.1", status: "in_progress", conclusion: null };
     const queue = () => invoke("launcher-queue-pixel");
-    save({ ...signed, publication: { ...run(40, "release", "workflow_dispatch"), run_attempt: 2 },
-      publicationJobs: [{ name: "publish", run_attempt: 1, conclusion: "success" }], pixelRuns: [], pixel,
-      admission: { name: "admit", conclusion: "success" } });
+    const pixelBase = { ...signed, publication: { ...run(40, "release", "workflow_dispatch"), run_attempt: 2 },
+      publicationJobs: [{ name: "publish", run_attempt: 1, conclusion: "success" }], pixelRuns: [], pixelPolls: 0,
+      admission: { name: "admit", conclusion: "success" } };
+    save({ ...pixelBase, pixel });
     queue();
     queue();
     expect(read().dispatched).toEqual([...signed.dispatched, { purpose: "release", publish_run: "40", publish_attempt: "1" }]);
     save({ ...read(), pixel: { ...pixel, status: "completed", conclusion: "failure" }, admission: { name: "admit", conclusion: "failure" } });
     expect(queue).toThrow(/ended before admitting/);
     expect(read().dispatched).toHaveLength(signed.dispatched.length + 1);
+    save({ ...pixelBase, pixel, pixelSequence: [{ ...pixel, status: "queued", display_title: "release-pixel" }, pixel] });
+    queue();
+    expect(read().pixelPolls).toBe(2);
+    save({ ...pixelBase, pixel: { ...pixel, status: "queued", display_title: "Pixel 10a release for launcher publication 99.1" } });
+    expect(queue).toThrow(/does not match/);
+    expect(read().pixelPolls).toBe(1);
+    save({ ...pixelBase, pixel: { ...pixel, status: "completed", conclusion: "failure", display_title: "release-pixel" } });
+    expect(queue).toThrow(/does not match/);
+    expect(read().pixelPolls).toBe(1);
+    save({ ...pixelBase, pixel: { ...pixel, status: "queued", display_title: "release-pixel" } });
+    const producerDir = place("../../scripts/ci");
+    expect(() => execFileSync("python3", ["-c", "import sys; sys.path.insert(0, sys.argv[1]); import app_update_producer as p; p.queue_pixel('40', poll_seconds=0, title_waits=(0, 0))", producerDir], {
+      encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, GH_FIXTURE: path, PATH: `${directory}:${process.env.PATH}` },
+    })).toThrow(/does not match/);
+    expect(read().pixelPolls).toBe(3);
     save({ ...signed, tags: [{ ref: "refs/tags/alpha-v1410" }], tagSha: "b".repeat(40) });
     expect(register).toThrow(/another commit/);
     save({ ...signed, tags: [], ci: { ...signed.ci, conclusion: "failure" } });
