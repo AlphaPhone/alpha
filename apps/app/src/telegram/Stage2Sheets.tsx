@@ -70,9 +70,9 @@ function photoSrcOf(photos: TelegramPhotos, peer: string, revision: string | und
   return entry !== undefined && entry.revision === revision ? entry.src : undefined;
 }
 
-export function SavedMessagesBadge({ size = "md" }: { size?: "sm" | "md" | "lg" }) {
-  const box = size === "lg" ? "size-16" : size === "sm" ? "size-8" : "size-10";
-  const icon = size === "lg" ? "size-7" : size === "sm" ? "size-4" : "size-5";
+export function SavedMessagesBadge({ size = "md" }: { size?: "sm" | "md" | "chat" | "lg" }) {
+  const box = size === "lg" ? "size-16" : size === "chat" ? "size-12" : size === "sm" ? "size-8" : "size-10";
+  const icon = size === "lg" ? "size-7" : size === "chat" ? "size-5.5" : size === "sm" ? "size-4" : "size-5";
   return (
     <span
       role="img"
@@ -645,9 +645,9 @@ export function PinnedMessageBanner({
   return (
     <div
       data-alpha-telegram-pinned-banner=""
-      className="mx-auto flex min-h-11 w-full max-w-(--breakpoint-md) shrink-0 items-center gap-2 border-b border-border/60 bg-secondary/50 px-3 py-1.5"
+      className="mx-auto flex min-h-11 w-full max-w-(--breakpoint-md) shrink-0 items-center gap-2.5 border-b border-border/55 bg-background/95 px-3 py-1.5"
     >
-      <span aria-hidden className="h-7 w-0.5 shrink-0 rounded-full bg-primary" />
+      <span aria-hidden className="h-7 w-[3px] shrink-0 rounded-full bg-primary" />
       <button
         type="button"
         onClick={onJump}
@@ -656,9 +656,11 @@ export function PinnedMessageBanner({
           "flex min-w-0 flex-1 items-center gap-2 rounded-lg py-0.5 text-left transition-colors duration-fast ease-standard hover:bg-accent/40",
         )}
       >
-        <Pin aria-hidden className="size-3.5 shrink-0 text-primary" />
         <span className="flex min-w-0 flex-1 flex-col">
-          <span className="text-2xs leading-tight font-semibold text-primary">Pinned message</span>
+          <span className="flex items-center gap-1 text-2xs leading-tight font-semibold text-primary">
+            <Pin aria-hidden className="size-3 shrink-0" />
+            <span>Pinned message</span>
+          </span>
           <span className="truncate text-xs leading-snug text-foreground">{excerpt}</span>
         </span>
       </button>

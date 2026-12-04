@@ -54,8 +54,8 @@ export type MessageThreadSummary = {
 };
 
 export type MessageItemProps = Omit<ComponentProps<"article">, "children" | "onCopy"> & {
-  /** Visual layout: Telegram-style chat bubble or Slack-style author-grouped row. */
-  layout: "bubble" | "compact";
+  /** Visual layout: Telegram-style chat bubble, wide broadcast channel card, or Slack-style author-grouped row. */
+  layout: "bubble" | "compact" | "channel";
   /** Display name of the author. */
   sender: string;
   /** Optional author avatar URL. */
@@ -78,6 +78,8 @@ export type MessageItemProps = Omit<ComponentProps<"article">, "children" | "onC
   body: string | readonly MessageBodyPart[];
   /** Optional media or attachment content shown above the message body. */
   media?: ReactNode;
+  /** Bleeds inline photo media edge-to-edge inside the bubble or channel card frame. */
+  mediaBleed?: boolean;
   /** Optional quoted reply reference shown above the body. */
   replyTo?: MessageReplyQuote;
   /** Marks the message as edited after sending. */
@@ -311,13 +313,20 @@ function DeliveryMark({ status, inverted }: { status?: MessageDeliveryStatus; in
 function ReplyQuote({ replyTo, inverted }: { replyTo: MessageReplyQuote; inverted: boolean }) {
   const inner = (
     <>
-      <span className={cn("truncate text-xs font-semibold", inverted ? "text-primary-foreground" : "text-foreground")}>{replyTo.sender}</span>
-      <span className={cn("line-clamp-2 text-xs", inverted ? "text-primary-foreground/85" : "text-muted-foreground")}>{replyTo.excerpt}</span>
+      <span
+        aria-hidden
+        className={cn(
+          "absolute inset-y-1.5 left-1.5 w-[3px] rounded-full",
+          inverted ? "bg-primary-foreground/85" : "bg-primary",
+        )}
+      />
+      <span className={cn("truncate text-xs leading-tight font-semibold", inverted ? "text-primary-foreground" : "text-primary")}>{replyTo.sender}</span>
+      <span className={cn("line-clamp-1 text-xs leading-snug", inverted ? "text-primary-foreground/85" : "text-muted-foreground")}>{replyTo.excerpt}</span>
     </>
   );
   const base = cn(
-    "flex max-w-full flex-col gap-0.5 rounded-sm border-l-2 px-2.5 py-1 text-left",
-    inverted ? "border-primary-foreground/80 bg-primary-foreground/15" : "border-primary bg-background/70",
+    "relative flex max-w-full flex-col gap-0.5 overflow-hidden rounded-lg py-1.5 pr-2.5 pl-3.5 text-left",
+    inverted ? "bg-primary-foreground/15" : "bg-primary/8 dark:bg-primary/15",
   );
   if (replyTo.onJump) {
     return (
@@ -328,7 +337,7 @@ function ReplyQuote({ replyTo, inverted }: { replyTo: MessageReplyQuote; inverte
           focusRing,
           base,
           "transition-colors duration-fast ease-standard motion-reduce:transition-none",
-          inverted ? "hover:bg-primary-foreground/25" : "hover:bg-accent",
+          inverted ? "hover:bg-primary-foreground/25" : "hover:bg-primary/14",
         )}
       >
         {inner}
@@ -359,7 +368,12 @@ function plainBodyText(body: string | readonly MessageBodyPart[]): string {
 
 const actionSheetRowClass = cn(
   focusRing,
-  "flex min-h-12 w-full items-center gap-3 rounded-xl px-3.5 text-left text-base font-medium text-foreground transition-colors duration-fast ease-standard motion-reduce:transition-none hover:bg-accent active:bg-accent",
+  "flex min-h-11 w-full items-center gap-3 rounded-xl px-3 text-left text-base font-medium text-foreground transition-colors duration-fast ease-standard motion-reduce:transition-none hover:bg-accent active:bg-accent",
+);
+
+const srOnlyActionsTriggerClass = cn(
+  focusRing,
+  "sr-only focus-visible:not-sr-only focus-visible:absolute focus-visible:top-1.5 focus-visible:right-1.5 focus-visible:z-10 focus-visible:inline-flex focus-visible:size-7 focus-visible:items-center focus-visible:justify-center focus-visible:rounded-full focus-visible:border focus-visible:border-border/70 focus-visible:bg-popover focus-visible:text-foreground focus-visible:shadow-sm",
 );
 
 function MessageActionSheet({
@@ -368,6 +382,7 @@ function MessageActionSheet({
   open,
   onOpenChange,
   triggerClassName,
+  visuallyHiddenTrigger,
   replyLabel,
   pinned,
   onReply,
@@ -383,6 +398,7 @@ function MessageActionSheet({
   open: boolean;
   onOpenChange: (next: boolean) => void;
   triggerClassName: string;
+  visuallyHiddenTrigger: boolean;
   replyLabel: string;
 }) {
   const handleTriggerKey = (event: KeyboardEvent<HTMLButtonElement>) => {
@@ -404,7 +420,7 @@ function MessageActionSheet({
         data-state={open ? "open" : "closed"}
         onClick={() => onOpenChange(true)}
         onKeyDown={handleTriggerKey}
-        className={cn(
+        className={visuallyHiddenTrigger ? srOnlyActionsTriggerClass : cn(
           focusRing,
           "inline-flex size-7 items-center justify-center rounded-full border border-border/70 bg-popover/95 text-muted-foreground shadow-sm transition-opacity duration-fast ease-standard motion-reduce:transition-none hover:bg-accent hover:text-foreground focus-visible:opacity-100 data-[state=open]:opacity-100",
           triggerClassName,
@@ -421,7 +437,7 @@ function MessageActionSheet({
         >
           <div role="menu" aria-label="Message actions" className="flex flex-col gap-3 pb-1">
             {onReact ? (
-              <div role="group" aria-label="Quick reactions" className="flex items-center justify-between gap-1 rounded-full bg-secondary/80 p-1.5">
+              <div role="group" aria-label="Quick reactions" className="flex items-center justify-between gap-1 rounded-action bg-secondary/80 p-1.5">
                 {QUICK_REACTIONS.map((reaction) => (
                   <button
                     key={reaction.emoji}
@@ -431,7 +447,7 @@ function MessageActionSheet({
                     onClick={chooseAction(() => onReact(reaction.emoji))}
                     className={cn(
                       focusRing,
-                      "inline-flex size-11 flex-1 items-center justify-center rounded-full text-xl transition-colors duration-fast ease-standard motion-reduce:transition-none hover:bg-accent active:scale-95",
+                      "inline-flex size-10 flex-1 items-center justify-center rounded-full text-xl transition-colors duration-fast ease-standard motion-reduce:transition-none hover:bg-accent active:scale-95",
                     )}
                   >
                     <span aria-hidden>{reaction.emoji}</span>
@@ -439,7 +455,7 @@ function MessageActionSheet({
                 ))}
               </div>
             ) : null}
-            <div className="flex flex-col gap-1">
+            <div className="flex flex-col gap-0.5">
               {onReply ? (
                 <button type="button" role="menuitem" onClick={chooseAction(onReply)} className={actionSheetRowClass}>
                   <CornerUpLeft aria-hidden className="size-4.5 shrink-0 text-muted-foreground" />
@@ -471,15 +487,18 @@ function MessageActionSheet({
                 </button>
               ) : null}
               {onDelete ? (
-                <button
-                  type="button"
-                  role="menuitem"
-                  onClick={chooseAction(onDelete)}
-                  className={cn(actionSheetRowClass, "text-destructive hover:bg-destructive/10 active:bg-destructive/15")}
-                >
-                  <Trash2 aria-hidden className="size-4.5 shrink-0" />
-                  <span>Delete</span>
-                </button>
+                <>
+                  <div role="separator" className="my-1 h-px bg-border/50" />
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={chooseAction(onDelete)}
+                    className={cn(actionSheetRowClass, "text-destructive hover:bg-destructive/10 active:bg-destructive/15")}
+                  >
+                    <Trash2 aria-hidden className="size-4.5 shrink-0" />
+                    <span>Delete</span>
+                  </button>
+                </>
               ) : null}
             </div>
           </div>
@@ -497,15 +516,9 @@ function MessageActions({
   open,
   onOpenChange,
   triggerClassName,
+  visuallyHiddenTrigger = false,
   replyLabel,
-  pinned,
-  onReply,
-  onCopy,
-  onForward,
-  onPin,
-  onReact,
-  onEdit,
-  onDelete,
+  ...handlers
 }: Pick<MessageItemProps, "pinned" | "onReply" | "onCopy" | "onForward" | "onPin" | "onReact" | "onEdit" | "onDelete"> & {
   presentation: "menu" | "sheet";
   sender: string;
@@ -514,8 +527,10 @@ function MessageActions({
   open: boolean;
   onOpenChange: (next: boolean) => void;
   triggerClassName: string;
+  visuallyHiddenTrigger?: boolean;
   replyLabel: string;
 }) {
+  const { pinned, onReply, onCopy, onForward, onPin, onReact, onEdit, onDelete } = handlers;
   if (!onReact && !onReply && !onCopy && !onForward && !onPin && !onEdit && !onDelete) return null;
   if (presentation === "sheet") {
     return (
@@ -525,15 +540,9 @@ function MessageActions({
         open={open}
         onOpenChange={onOpenChange}
         triggerClassName={triggerClassName}
+        visuallyHiddenTrigger={visuallyHiddenTrigger}
         replyLabel={replyLabel}
-        pinned={pinned}
-        onReply={onReply}
-        onCopy={onCopy}
-        onForward={onForward}
-        onPin={onPin}
-        onReact={onReact}
-        onEdit={onEdit}
-        onDelete={onDelete}
+        {...handlers}
       />
     );
   }
@@ -636,17 +645,154 @@ function ThreadFooter({ thread }: { thread: MessageThreadSummary }) {
   );
 }
 
+const SENDER_NAME_COLORS = [
+  "text-primary",
+  "text-ok",
+  "text-warn",
+  "text-destructive",
+  "text-info",
+  "text-voice-paused",
+  "text-record",
+] as const;
+
+function senderNameColor(sender: string): string {
+  let hash = 2166136261;
+  for (let index = 0; index < sender.length; index += 1) {
+    hash = Math.imul(hash ^ sender.charCodeAt(index), 16777619) >>> 0;
+  }
+  return SENDER_NAME_COLORS[hash % SENDER_NAME_COLORS.length] ?? "text-primary";
+}
+
+function metaSpacerClass(time: string, edited: boolean, pinned: boolean, hasStatus: boolean): string {
+  const units = (time.length > 5 ? 4 : 3) + (edited ? 3 : 0) + (pinned ? 1 : 0) + (hasStatus ? 1 : 0);
+  if (units <= 3) return "w-14";
+  if (units === 4) return "w-17";
+  if (units === 5) return "w-20";
+  if (units === 6) return "w-24";
+  if (units === 7) return "w-28";
+  return "w-32";
+}
+
 function bubbleRadius(own: boolean, grouped: boolean, groupedAfter: boolean): string {
   if (own) {
-    if (!grouped && !groupedAfter) return "rounded-2xl rounded-br-sm";
-    if (!grouped && groupedAfter) return "rounded-2xl rounded-br-md";
-    if (grouped && groupedAfter) return "rounded-2xl rounded-r-md";
-    return "rounded-2xl rounded-tr-md rounded-br-sm";
+    if (!grouped && !groupedAfter) return "rounded-action rounded-br-box";
+    if (!grouped && groupedAfter) return "rounded-action rounded-br-box";
+    if (grouped && groupedAfter) return "rounded-action rounded-r-box";
+    return "rounded-action rounded-tr-box rounded-br-box";
   }
-  if (!grouped && !groupedAfter) return "rounded-2xl rounded-bl-sm";
-  if (!grouped && groupedAfter) return "rounded-2xl rounded-bl-md";
-  if (grouped && groupedAfter) return "rounded-2xl rounded-l-md";
-  return "rounded-2xl rounded-tl-md rounded-bl-sm";
+  if (!grouped && !groupedAfter) return "rounded-action rounded-bl-box";
+  if (!grouped && groupedAfter) return "rounded-action rounded-bl-box";
+  if (grouped && groupedAfter) return "rounded-action rounded-l-box";
+  return "rounded-action rounded-tl-box rounded-bl-box";
+}
+
+function InlineBodyWithMeta({
+  body,
+  inverted,
+  onOpenLink,
+  meta,
+  spacerClass,
+}: {
+  body: string | readonly MessageBodyPart[];
+  inverted: boolean;
+  onOpenLink?: (href: string) => void;
+  meta: ReactNode;
+  spacerClass: string;
+}) {
+  return (
+    <div className="relative">
+      <p className="min-w-0 text-base leading-detail wrap-anywhere whitespace-pre-line">
+        <MessageBody body={body} inverted={inverted} onOpenLink={onOpenLink} />
+        <span aria-hidden className={cn("inline-block align-bottom select-none", spacerClass)} />
+      </p>
+      <span className="pointer-events-none absolute right-0 bottom-0 leading-none">{meta}</span>
+    </div>
+  );
+}
+
+function CardSurfaceContent({
+  showSender,
+  sender,
+  onOpenSender,
+  replyTo,
+  inverted,
+  media,
+  mediaBleed,
+  hasBody,
+  body,
+  onOpenLink,
+  meta,
+  overlayMeta,
+  spacerClass,
+  bodyPadding,
+}: {
+  showSender: boolean;
+  sender: string;
+  onOpenSender?: () => void;
+  replyTo?: MessageReplyQuote;
+  inverted: boolean;
+  media?: ReactNode;
+  mediaBleed: boolean;
+  hasBody: boolean;
+  body: string | readonly MessageBodyPart[];
+  onOpenLink?: (href: string) => void;
+  meta: ReactNode;
+  overlayMeta: ReactNode;
+  spacerClass: string;
+  bodyPadding: string;
+}) {
+  const senderHeader = showSender ? (
+    onOpenSender ? (
+      <button
+        type="button"
+        onClick={onOpenSender}
+        className={cn(focusRing, "w-fit max-w-full truncate rounded-sm text-left text-xs leading-tight font-semibold hover:underline", senderNameColor(sender))}
+      >
+        {sender}
+      </button>
+    ) : (
+      <span className={cn("truncate text-xs leading-tight font-semibold", senderNameColor(sender))}>{sender}</span>
+    )
+  ) : null;
+
+  if (mediaBleed && media !== undefined) {
+    return (
+      <>
+        {senderHeader || replyTo ? (
+          <div className="flex flex-col gap-1 px-3 pt-2 pb-1.5">
+            {senderHeader}
+            {replyTo ? <ReplyQuote replyTo={replyTo} inverted={inverted} /> : null}
+          </div>
+        ) : null}
+        <div className="relative w-full">
+          {media}
+          {!hasBody ? (
+            <span className="pointer-events-none absolute right-2 bottom-2 inline-flex items-center rounded-full bg-camera-panel/80 px-2 py-0.5 leading-none backdrop-blur-xs">
+              {overlayMeta}
+            </span>
+          ) : null}
+        </div>
+        {hasBody ? (
+          <div className={bodyPadding}>
+            <InlineBodyWithMeta body={body} inverted={inverted} onOpenLink={onOpenLink} meta={meta} spacerClass={spacerClass} />
+          </div>
+        ) : null}
+      </>
+    );
+  }
+
+  return (
+    <>
+      {senderHeader}
+      {replyTo ? <ReplyQuote replyTo={replyTo} inverted={inverted} /> : null}
+      {media}
+      {hasBody || media === undefined ? (
+        <InlineBodyWithMeta body={body} inverted={inverted} onOpenLink={onOpenLink} meta={meta} spacerClass={spacerClass} />
+      ) : (
+        <div className="flex items-center justify-end pt-0.5">{meta}</div>
+      )}
+    </>
+  );
 }
 
 function isInteractiveTarget(target: EventTarget | null): boolean {
@@ -671,10 +817,124 @@ function messageActionGestures(hasActions: boolean, openMenu: () => void) {
   };
 }
 
+function CompactMessageView({
+  sender,
+  avatarSrc,
+  grouped,
+  onOpenSender,
+  time,
+  body,
+  media,
+  replyTo,
+  edited,
+  failed,
+  errorText,
+  onRetry,
+  onDiscard,
+  thread,
+  reactions,
+  onOpenLink,
+  highlighted,
+  hasActions,
+  hasBody,
+  gestures,
+  meta,
+  actionsNode,
+  className,
+  articleProps,
+}: {
+  sender: string;
+  avatarSrc?: string;
+  grouped: boolean;
+  onOpenSender?: () => void;
+  time: string;
+  body: string | readonly MessageBodyPart[];
+  media?: ReactNode;
+  replyTo?: MessageReplyQuote;
+  edited: boolean;
+  failed: boolean;
+  errorText?: string;
+  onRetry?: () => void;
+  onDiscard?: () => void;
+  thread?: MessageThreadSummary;
+  reactions?: ReactNode;
+  onOpenLink?: (href: string) => void;
+  highlighted: boolean;
+  hasActions: boolean;
+  hasBody: boolean;
+  gestures: ReturnType<typeof messageActionGestures>;
+  meta: ReactNode;
+  actionsNode: ReactNode;
+  className?: string;
+  articleProps: Omit<ComponentProps<"article">, "children" | "onCopy">;
+}) {
+  const avatarNode = grouped ? (
+    <span aria-hidden className="w-8 shrink-0" />
+  ) : onOpenSender ? (
+    <button
+      type="button"
+      onClick={onOpenSender}
+      className={cn(focusRing, "mt-0.5 shrink-0 rounded-md")}
+    >
+      <span className="sr-only">{`Open ${sender} profile`}</span>
+      <Avatar size="sm" shape="rounded" name={sender} src={avatarSrc} aria-hidden />
+    </button>
+  ) : (
+    <Avatar size="sm" shape="rounded" name={sender} src={avatarSrc} aria-hidden className="mt-0.5" />
+  );
+  return (
+    <article
+      aria-label={`${sender} at ${time}`}
+      data-highlighted={highlighted ? "true" : undefined}
+      {...gestures}
+      className={cn(
+        "group/msg relative flex scroll-mt-4 items-start gap-2.5 px-3 text-foreground transition-colors duration-slow ease-standard motion-reduce:transition-none",
+        grouped ? "py-0.5" : "pt-2.5 pb-0.5",
+        hasActions && "hover:bg-secondary/45",
+        highlighted && "rounded-tile bg-accent/60 ring-2 ring-primary/40",
+        className,
+      )}
+      {...articleProps}
+    >
+      {avatarNode}
+      <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+        {!grouped ? (
+          <div className="flex min-w-0 items-baseline gap-2">
+            {onOpenSender ? (
+              <button
+                type="button"
+                onClick={onOpenSender}
+                className={cn(focusRing, "truncate rounded-sm text-sm font-semibold text-foreground hover:underline")}
+              >
+                {sender}
+              </button>
+            ) : (
+              <span className="truncate text-sm font-semibold">{sender}</span>
+            )}
+            {meta}
+          </div>
+        ) : null}
+        {replyTo ? <ReplyQuote replyTo={replyTo} inverted={false} /> : null}
+        {media}
+        {hasBody || media === undefined ? (
+          <p className={cn("min-w-0 text-base leading-snug wrap-anywhere whitespace-pre-line", failed && "rounded-md border border-destructive px-2.5 py-1.5")}>
+            <MessageBody body={body} onOpenLink={onOpenLink} />
+          </p>
+        ) : null}
+        {grouped && edited ? <div className="flex items-center gap-1">{meta}</div> : null}
+        {failed ? <FailureBar errorText={errorText} onRetry={onRetry} onDiscard={onDiscard} /> : null}
+        {reactions ? <div className="pt-1">{reactions}</div> : null}
+        {thread ? <ThreadFooter thread={thread} /> : null}
+      </div>
+      {actionsNode}
+    </article>
+  );
+}
+
 /**
- * One timeline message supporting Telegram-style bubbles and Slack-style author-grouped compact rows, with inline
- * reply quotes, edited and delivery markers, failed retry/discard actions, thread summaries, tap-to-act quick
- * actions and reactions.
+ * One timeline message supporting Telegram-style bubbles, wide broadcast channel cards, and Slack-style
+ * author-grouped compact rows, with inline reply quotes, edited and delivery markers, failed retry/discard
+ * actions, thread summaries, tap-to-act quick actions and reactions.
  */
 export function MessageItem({
   layout,
@@ -689,6 +949,7 @@ export function MessageItem({
   time,
   body,
   media,
+  mediaBleed = false,
   replyTo,
   edited = false,
   pinned = false,
@@ -738,84 +999,106 @@ export function MessageItem({
       <DeliveryMark status={status} inverted={inverted} />
     </span>
   );
+  const overlayMeta = (
+    <span className="inline-flex items-center gap-1 text-2xs whitespace-nowrap text-dial-foreground tabular-nums select-none">
+      {pinned ? <Pin role="img" aria-label="Pinned" className="size-3 shrink-0 text-dial-foreground/90" /> : null}
+      {edited ? <span>edited</span> : null}
+      <span>{time}</span>
+      <DeliveryMark status={status} inverted />
+    </span>
+  );
+  const spacerClass = metaSpacerClass(time, edited, pinned, status !== undefined);
+  const renderActions = (align: "start" | "end", triggerClassName: string, visuallyHiddenTrigger = false) => (
+    <MessageActions
+      presentation={actionPresentation}
+      sender={sheetTitle}
+      excerpt={sheetExcerpt}
+      align={align}
+      open={menuOpen}
+      onOpenChange={setMenuOpen}
+      visuallyHiddenTrigger={visuallyHiddenTrigger}
+      triggerClassName={triggerClassName}
+      replyLabel={replyLabel}
+      pinned={pinned}
+      onReply={onReply}
+      onCopy={onCopy}
+      onForward={onForward}
+      onPin={onPin}
+      onReact={onReact}
+      onEdit={onEdit}
+      onDelete={onDelete}
+    />
+  );
 
   if (layout === "compact") {
-    const avatarNode = grouped ? (
-      <span aria-hidden className="w-8 shrink-0" />
-    ) : onOpenSender ? (
-      <button
-        type="button"
-        onClick={onOpenSender}
-        className={cn(focusRing, "mt-0.5 shrink-0 rounded-md")}
-      >
-        <span className="sr-only">{`Open ${sender} profile`}</span>
-        <Avatar size="sm" shape="rounded" name={sender} src={avatarSrc} aria-hidden />
-      </button>
-    ) : (
-      <Avatar size="sm" shape="rounded" name={sender} src={avatarSrc} aria-hidden className="mt-0.5" />
+    return (
+      <CompactMessageView
+        sender={sender}
+        avatarSrc={avatarSrc}
+        grouped={grouped}
+        onOpenSender={onOpenSender}
+        time={time}
+        body={body}
+        media={media}
+        replyTo={replyTo}
+        edited={edited}
+        failed={failed}
+        errorText={errorText}
+        onRetry={onRetry}
+        onDiscard={onDiscard}
+        thread={thread}
+        reactions={reactions}
+        onOpenLink={onOpenLink}
+        highlighted={highlighted}
+        hasActions={hasActions}
+        hasBody={hasBody}
+        gestures={gestures}
+        meta={meta}
+        actionsNode={renderActions("end", "absolute top-1 right-2 opacity-0 group-hover/msg:opacity-100")}
+        className={className}
+        articleProps={props}
+      />
     );
+  }
+
+  if (layout === "channel") {
     return (
       <article
         aria-label={`${sender} at ${time}`}
         data-highlighted={highlighted ? "true" : undefined}
-        {...gestures}
-        className={cn(
-          "group/msg relative flex scroll-mt-4 items-start gap-2.5 px-3 text-foreground transition-colors duration-slow ease-standard motion-reduce:transition-none",
-          grouped ? "py-0.5" : "pt-2.5 pb-0.5",
-          hasActions && "hover:bg-secondary/45",
-          highlighted && "rounded-tile bg-accent/60 ring-2 ring-primary/40",
-          className,
-        )}
+        className={cn("group/msg flex min-w-0 scroll-mt-4 flex-col gap-1.5 px-2.5", grouped ? "pt-1.5" : "pt-2.5", className)}
         {...props}
       >
-        {avatarNode}
-        <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-          {!grouped ? (
-            <div className="flex min-w-0 items-baseline gap-2">
-              {onOpenSender ? (
-                <button
-                  type="button"
-                  onClick={onOpenSender}
-                  className={cn(focusRing, "truncate rounded-sm text-sm font-semibold text-foreground hover:underline")}
-                >
-                  {sender}
-                </button>
-              ) : (
-                <span className="truncate text-sm font-semibold">{sender}</span>
-              )}
-              {meta}
-            </div>
-          ) : null}
-          {replyTo ? <ReplyQuote replyTo={replyTo} inverted={false} /> : null}
-          {media}
-          {hasBody || media === undefined ? (
-            <p className={cn("min-w-0 text-base leading-snug wrap-anywhere whitespace-pre-line", failed && "rounded-md border border-destructive px-2.5 py-1.5")}>
-              <MessageBody body={body} onOpenLink={onOpenLink} />
-            </p>
-          ) : null}
-          {grouped && edited ? <div className="flex items-center gap-1">{meta}</div> : null}
-          {failed ? <FailureBar errorText={errorText} onRetry={onRetry} onDiscard={onDiscard} /> : null}
-          {reactions ? <div className="pt-1">{reactions}</div> : null}
-          {thread ? <ThreadFooter thread={thread} /> : null}
+        <div
+          data-alpha-bubble={own ? "own" : "incoming"}
+          {...gestures}
+          className={cn(
+            "relative flex w-full min-w-0 flex-col gap-1.5 rounded-action border border-border/50 bg-secondary/75 text-foreground transition-colors duration-slow ease-standard motion-reduce:transition-none has-[[data-alpha-media-bleed]]:overflow-hidden has-[[data-alpha-media-bleed]]:p-0",
+            mediaBleed ? "overflow-hidden p-0" : "px-3.5 py-2.5",
+            failed && "border-destructive",
+            highlighted && "ring-2 ring-primary/60",
+          )}
+        >
+          <CardSurfaceContent
+            showSender={false}
+            sender={sender}
+            replyTo={replyTo}
+            inverted={false}
+            media={media}
+            mediaBleed={mediaBleed}
+            hasBody={hasBody}
+            body={body}
+            onOpenLink={onOpenLink}
+            meta={meta}
+            overlayMeta={overlayMeta}
+            spacerClass={spacerClass}
+            bodyPadding="px-3.5 pt-2 pb-2.5"
+          />
+          {renderActions("end", "absolute top-2 right-2 opacity-0 group-hover/msg:opacity-100", actionPresentation === "sheet")}
         </div>
-        <MessageActions
-          presentation={actionPresentation}
-          sender={sheetTitle}
-          excerpt={sheetExcerpt}
-          align="end"
-          open={menuOpen}
-          onOpenChange={setMenuOpen}
-          triggerClassName="absolute top-1 right-2 opacity-0 group-hover/msg:opacity-100"
-          replyLabel={replyLabel}
-          pinned={pinned}
-          onReply={onReply}
-          onCopy={onCopy}
-          onForward={onForward}
-          onPin={onPin}
-          onReact={onReact}
-          onEdit={onEdit}
-          onDelete={onDelete}
-        />
+        {failed ? <FailureBar errorText={errorText} onRetry={onRetry} onDiscard={onDiscard} /> : null}
+        {reactions ? <div className="pl-0.5">{reactions}</div> : null}
+        {thread ? <ThreadFooter thread={thread} /> : null}
       </article>
     );
   }
@@ -823,20 +1106,22 @@ export function MessageItem({
   const showBubbleAvatar = !own && showAvatar;
   const renderAvatarHere = showBubbleAvatar && !groupedAfter;
   const showBubbleSender = !own && showSender && !grouped;
+  const photoOnly = mediaBleed && !hasBody;
 
   return (
     <article
       aria-label={`${own ? "You" : sender} at ${time}`}
       data-highlighted={highlighted ? "true" : undefined}
       className={cn(
-        "group/msg flex min-w-0 scroll-mt-4 flex-col gap-1 px-2.5",
-        grouped ? "pt-0.5" : "pt-2",
+        "group/msg flex min-w-0 scroll-mt-4 flex-col gap-1",
+        showBubbleAvatar ? "px-2" : "px-2.5",
+        grouped ? "pt-[3px]" : "pt-2",
         own ? "items-end" : "items-start",
         className,
       )}
       {...props}
     >
-      <div className={cn("flex min-w-0 items-end gap-1.5", showBubbleAvatar ? "max-w-[88%]" : "max-w-[82%]", own && "flex-row-reverse")}>
+      <div className={cn("flex min-w-0 items-end gap-1.5", showBubbleAvatar ? "max-w-[94%]" : "max-w-[85%]", own && "flex-row-reverse")}>
         {showBubbleAvatar ? (
           renderAvatarHere ? (
             onOpenSender ? (
@@ -859,59 +1144,39 @@ export function MessageItem({
           data-alpha-bubble={own ? "own" : "incoming"}
           {...gestures}
           className={cn(
-            "relative flex min-w-0 flex-col gap-1 px-3 py-1.5 transition-colors duration-slow ease-standard motion-reduce:transition-none",
+            "relative flex min-w-0 flex-col gap-1 transition-colors duration-slow ease-standard motion-reduce:transition-none has-[[data-alpha-media-bleed]]:overflow-hidden has-[[data-alpha-media-bleed]]:p-0",
+            mediaBleed ? "overflow-hidden p-0" : "px-3 py-1.5",
             bubbleRadius(own, grouped, groupedAfter),
-            own ? "bg-primary text-primary-foreground" : "border border-border/60 bg-secondary/85 text-foreground",
+            photoOnly
+              ? "bg-muted/30 text-foreground"
+              : own
+                ? "bg-primary text-primary-foreground"
+                : "border border-border/45 bg-secondary/90 text-foreground",
             failed && "border border-destructive",
             highlighted && "ring-2 ring-primary/60",
           )}
         >
-          {showBubbleSender ? (
-            onOpenSender ? (
-              <button
-                type="button"
-                onClick={onOpenSender}
-                className={cn(focusRing, "w-fit max-w-full truncate rounded-sm text-left text-xs font-semibold text-primary hover:underline")}
-              >
-                {sender}
-              </button>
-            ) : (
-              <span className="truncate text-xs font-semibold text-primary">{sender}</span>
-            )
-          ) : null}
-          {replyTo ? <ReplyQuote replyTo={replyTo} inverted={own} /> : null}
-          {media}
-          {hasBody || media === undefined ? (
-            <div className="flex flex-wrap items-end justify-end gap-x-2 gap-y-0.5">
-              <p className="min-w-0 flex-auto text-base leading-snug wrap-anywhere whitespace-pre-line">
-                <MessageBody body={body} inverted={own} onOpenLink={onOpenLink} />
-              </p>
-              <span className="ml-auto shrink-0 pb-0.5 leading-none">{meta}</span>
-            </div>
-          ) : (
-            <div className="flex items-center justify-end">{meta}</div>
-          )}
-          <MessageActions
-            presentation={actionPresentation}
-            sender={sheetTitle}
-            excerpt={sheetExcerpt}
-            align={own ? "end" : "start"}
-            open={menuOpen}
-            onOpenChange={setMenuOpen}
-            triggerClassName={cn(
-              "absolute -top-2 opacity-0 group-hover/msg:opacity-100",
-              own ? "-left-2" : "-right-2",
-            )}
-            replyLabel={replyLabel}
-            pinned={pinned}
-            onReply={onReply}
-            onCopy={onCopy}
-            onForward={onForward}
-            onPin={onPin}
-            onReact={onReact}
-            onEdit={onEdit}
-            onDelete={onDelete}
+          <CardSurfaceContent
+            showSender={showBubbleSender}
+            sender={sender}
+            onOpenSender={onOpenSender}
+            replyTo={replyTo}
+            inverted={own}
+            media={media}
+            mediaBleed={mediaBleed}
+            hasBody={hasBody}
+            body={body}
+            onOpenLink={onOpenLink}
+            meta={meta}
+            overlayMeta={overlayMeta}
+            spacerClass={spacerClass}
+            bodyPadding="px-3 pt-1.5 pb-2"
           />
+          {renderActions(
+            own ? "end" : "start",
+            cn("absolute -top-2 opacity-0 group-hover/msg:opacity-100", own ? "-left-2" : "-right-2"),
+            actionPresentation === "sheet",
+          )}
         </div>
       </div>
       {failed ? <FailureBar errorText={errorText} onRetry={onRetry} onDiscard={onDiscard} /> : null}
