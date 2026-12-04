@@ -1,6 +1,7 @@
 // spec/app/digests/index.md, "Story: See my digests"; spec/app/digests/index.md, "Story: Receive results without losing or repeating one"; spec/app/digests/index.md, "Story: Keep digests to their owner and through a restart"
 import * as KeyValueStore from "effect/persistence/KeyValueStore"
 import * as Digests from "../../gen/app__digests.effect.vibe"
+import { fileReceipt } from "../../gen/_machine.ts"
 import { Machine as Listing } from "../../gen/app__workflows__list.effect.vibe"
 import { Agent } from "../platform/index.vibe"
 import { Device, native } from "../platform/index.vibe"
@@ -49,7 +50,8 @@ export effect function setBrowserDigestChecks(owner: number, on: boolean): void!
   if (identity === undefined || listing.owner !== owner || listing.place.tag !== "ListingDigests" ||
     !(try rows.sameDigestOwner(identity, owner)) || !(try device.showing())) return
   const moved = model.send({ type: "setBackground", on }, (state) => state.owner === owner) catch () => undefined
-  const request = moved?.out.find((command) => command.tag === "SetBackground")
+  if (moved === undefined) return
+  const request = moved.out.find((command) => command.tag === "SetBackground")
   if (request?.tag !== "SetBackground") return
   const applied = effect {
     const confirmed = launchOwnerAt() catch () => undefined
@@ -57,6 +59,7 @@ export effect function setBrowserDigestChecks(owner: number, on: boolean): void!
     try store.set(preference(identity), request.on ? "on" : "off")
     return true
   } catch () => false
+  if (applied) fileReceipt("app__digests", "SetBackground", moved)
   try ignore(model.send({ type: "backgroundAnswered", id: request.id, applied }, (state) => state.owner === owner))
 }
 
