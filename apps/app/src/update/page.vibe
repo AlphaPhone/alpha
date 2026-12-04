@@ -1,12 +1,13 @@
 // spec/app/update/page.md, "Story: Open Alpha while an update is pending"; spec/app/update/page.md, "Story: Save my work before Alpha updates"; spec/app/update/page.md, "Story: Carry on after the update"
 import { LauncherActivations, LauncherClock, LauncherPageMachine, followLauncherPage, launcherActivations } from "@elizaos/os-bridges"
+import { MixedScheduler, Scheduler } from "effect/Scheduler"
 import * as Page from "../../gen/app__update__page.effect.vibe"
 import type { Effect as Out, Engaged, Event } from "../../gen/app__update__page.effect.vibe"
 import { type Accepted, fileReceipt } from "../../gen/_machine.ts"
 import * as Layers from "../../gen/app__shell__layers.effect.vibe"
 import * as Updates from "../../gen/app__update.effect.vibe"
 import { Agent, Device, LauncherUpdates } from "../platform/index.vibe"
-import { type Job, answer, contained, reacting, receipted, run, started, together, Time } from "../runtime/index.vibe"
+import { type Job, answer, contained, reacting, receipted, run, started, together, Time, Whole } from "../runtime/index.vibe"
 import type * as Toasts from "../../gen/app__notices__toasts.effect.vibe"
 import { type Said, say } from "../notices/index.vibe"
 import { Engagements } from "./activity.vibe"
@@ -63,14 +64,18 @@ function carry(fx: Out, proof: Accepted<"app__update__page", Event>): Job<Event,
   }
 }
 
-const machine = reacting(Page, { carry })
+const pageScheduler = new MixedScheduler("sync")
+const machine = Layer.updateService(reacting(Page, { carry }), Whole, (whole) => ({
+  ...whole,
+  context: Effect.map(whole.context, (services) => Context.add(services, Scheduler, pageScheduler)),
+}))
 
 // spec/app/update/page.md, "While an update is pending or the page holds, Android's activation is read again every second"
 const followed = started(effect {
   const page = try Page.Machine
   const time = try Time
   const front = Stream.filter((try Device).visible, (shown) => shown)
-  provide LauncherPageMachine = page, LauncherClock = time { try followLauncherPage(front) }
+  provide LauncherPageMachine = page, LauncherClock = time, Scheduler = pageScheduler { try followLauncherPage(front) }
 }, "following Android's activation of an update")
 
 // spec/app/update/page.md, "A mounted page's navigation is frozen exactly while an update is pending"; spec/app/shell/layers.md, "Something holds the phone until it lets go, and each holder holds it once"

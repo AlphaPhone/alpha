@@ -594,18 +594,25 @@ final class LauncherUpdatePolicy {
    }
   }
 
+  private void invalidateUnsealed() {
+   if (activation != null && !activation.sealed) {
+    activation.invalid = true;
+    activation.ready.complete(false);
+   }
+  }
+
+  void documentChanged(B bridge) {
+   synchronized (lock) {
+    if (bridges.contains(bridge)) invalidateUnsealed();
+   }
+  }
+
   void retire(B bridge) {
    synchronized (lock) {
     bridges.remove(bridge);
     if (bridge.bridgeId().equals(settledResumeBridge)) settledResumeBridge = null;
-    Preparation<B> pending = activation;
-    if (pending != null) {
-     if (pending.owner == bridge) pending.ready.complete(false);
-     if (!pending.sealed) {
-      pending.invalid = true;
-      pending.ready.complete(false);
-     }
-    }
+    if (activation != null && activation.owner == bridge) activation.ready.complete(false);
+    invalidateUnsealed();
    }
   }
 

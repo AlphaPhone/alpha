@@ -1,4 +1,5 @@
 import type { MouseEvent } from "react";
+import { MessageSquare } from "lucide-react";
 import { cn, focusRing } from "../../lib/cn.ts";
 
 export type SmsReviewCardProps = {
@@ -26,44 +27,40 @@ export type SmsReviewCardProps = {
 };
 
 /**
- * A text the agent asks to send, for the owner to approve, as the Pixel drew it on Sunday's v119 (Alpha 45f6bed30): one
- * grey review with two rows. The first says Review SMS, who it goes to, the text as it will go in its own white box and
- * the quieter note, with a blue Send at its end; the second is "Keep things as they are." with a grey Decline
- * (`prototype/template.html:4577-4590`; `prototype/agent-adapter.ts:493-496,1992-1994`;
- * `ui/device-actions/client-coordinator.ts:3559-3568`; `prototype/phone.css:926-930,943-946,956`). Send is filled Alpha blue in both themes: v119 fills it with `--acc`, #0000FF, which has no dark value (`prototype/prototype.css:3`).
+ * A text the agent asks to send, for the owner to approve: a compact rounded review card showing Review SMS,
+ * who it goes to, the text as it will go in a full-width box, an optional quiet SIM note (shown only on multi-SIM
+ * phones), and one bottom action bar with Decline and Alpha blue Send.
  * Nothing is sent until the owner presses Send.
  *
  * @model spec/app/contacts/agent.md
  */
 export function SmsReviewCard({ to, number, body, note, hint, review, onSend, onDecline, sendDisabled = false, declineDisabled = false, className }: SmsReviewCardProps) {
-  const row = "relative flex min-h-14 w-full items-center gap-3 border-b border-border px-4 py-3 text-left";
-  const label = cn(focusRing, "inline-flex min-h-9 shrink-0 items-center rounded-action px-4 text-sm font-semibold after:absolute after:inset-0 after:content-[''] disabled:cursor-default disabled:opacity-50");
-  const details = (
-    <div className="min-w-0 grow">
-      <div className="text-sm font-semibold">Review SMS</div>
-      <small className="mt-1 block text-meta text-muted-foreground wrap-anywhere">To: {to}{number ? (number.startsWith("(") ? ` ${number}` : ` (${number})`) : ""}</small>
-      <span data-alpha-telephony-review-body="" className="my-1.5 block rounded-sm bg-background px-3 py-2.5 text-lg leading-details font-medium whitespace-pre-wrap text-foreground wrap-anywhere ring-1 ring-border ring-inset">{body}</span>
-      {note ? <small className="block text-meta text-muted-foreground wrap-anywhere">{note}</small> : null}
-      {hint ? <small className="block text-meta">{hint}</small> : null}
-    </div>
-  );
+  const actionBtn = cn(focusRing, "inline-flex min-h-9 shrink-0 items-center rounded-action px-4 text-sm font-semibold disabled:cursor-default disabled:opacity-50");
   return (
-    <section aria-label={`Text to ${to}`} data-alpha-sms-review="" data-alpha-review={review}
+    <section aria-label={`Text to ${to}`} data-screen-withheld="" data-alpha-sms-review="" data-alpha-review={review}
       className={cn("overflow-hidden rounded-tile bg-secondary text-foreground", className)}>
-      <div className={row}>
-        {details}
-        {onSend ? (
-          <button type="button" aria-label="Send this text" data-alpha-review-send="" disabled={sendDisabled} className={cn(label, "bg-alpha text-alpha-foreground")} onClick={onSend}>
-            Send
-          </button>
-        ) : null}
+      <div className="px-4 pt-3.5 pb-3 text-left">
+        <div className="flex items-center gap-2">
+          <MessageSquare aria-hidden className="size-4 shrink-0 text-alpha" />
+          <div className="text-sm font-semibold">Review SMS</div>
+        </div>
+        <small className="mt-1 block text-meta text-muted-foreground wrap-anywhere">To: {to}{number ? (number.startsWith("(") ? ` ${number}` : ` (${number})`) : ""}</small>
+        <span data-alpha-telephony-review-body="" className="mt-2 block rounded-sm bg-background px-3 py-2.5 text-lg leading-details font-medium whitespace-pre-wrap text-foreground wrap-anywhere ring-1 ring-border ring-inset">{body}</span>
+        {note ? <small className="mt-1.5 block text-meta text-muted-foreground wrap-anywhere">{note}</small> : null}
+        {hint ? <small className="mt-1 block text-meta">{hint}</small> : null}
       </div>
-      {onDecline ? (
-        <div className={row}>
-          <div className="min-w-0 grow text-meta leading-details text-muted-foreground">Keep things as they are.</div>
-          <button type="button" aria-label="Decline Keep things as they are." disabled={declineDisabled} className={cn(label, "bg-accent text-foreground")} onClick={onDecline}>
-            Decline
-          </button>
+      {onDecline || onSend ? (
+        <div className="flex items-center justify-end gap-2 border-t border-border/60 px-4 py-2.5">
+          {onDecline ? (
+            <button type="button" aria-label="Decline" disabled={declineDisabled} className={cn(actionBtn, "bg-accent text-foreground")} onClick={onDecline}>
+              Decline
+            </button>
+          ) : null}
+          {onSend ? (
+            <button type="button" aria-label="Send this text" data-alpha-review-send="" disabled={sendDisabled} className={cn(actionBtn, "bg-alpha text-alpha-foreground")} onClick={onSend}>
+              Send
+            </button>
+          ) : null}
         </div>
       ) : null}
     </section>

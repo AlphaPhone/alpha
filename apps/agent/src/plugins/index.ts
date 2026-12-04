@@ -1,11 +1,13 @@
 // spec/agent/index.md, "Story: Run Alpha's agent on the phone"
 import type { AgentPlugin, ModuleContext, ModuleFactory } from "@elizaos/agent-host";
 import { Effect } from "effect";
+import { DestructiveActionGate } from "./ask-first.ts";
 import { clockActions, clockProvider, clockRoutes } from "./clock.ts";
 import { AlphaControlCoordinator, controlActions, controlProvider, controlRoutes } from "./control.ts";
 import { type CloudAccount, importLegacyStoreForRuntime, type LegacyStoreOpener, parseEarlierOwner } from "./legacy-import.ts";
 import { AlphaLocalLlmController, localLlmRoutes, registerLocalLlmModels } from "./local-llm.ts";
 import { AlphaMemoryGraphCoordinator, memoryGraphActions, memoryGraphProvider, memoryGraphRoutes } from "./memory-graph.ts";
+import { decidePendingReviewAction, pendingReviewsProvider } from "./pending-reviews.ts";
 import { remindersAction, remindersProvider, remindersRoutes } from "./reminders.ts";
 import { AlphaAppsStore } from "./store.ts";
 import type { AgentRuntimeLike } from "./types.ts";
@@ -48,6 +50,7 @@ export function createAlphaAppsPlugin(options: {
     environment: options.environment,
   });
   const timeZone = options.timeZone ?? "UTC";
+  const askFirst = new DestructiveActionGate();
   const plugin: AgentPlugin = {
     name: alphaAppsPluginName,
     description: "Alpha first-party Clock, Reminders, Local LLM, Memory Graph, Safari Co-Pilot, and bounded Device Control actions, providers, and HTTP routes.",
@@ -75,16 +78,18 @@ export function createAlphaAppsPlugin(options: {
       }
     },
     actions: [
-      ...clockActions(store, timeZone),
-      remindersAction(store, timeZone),
+      ...clockActions(store, timeZone, askFirst),
+      remindersAction(store, timeZone, askFirst),
       ...controlActions(control, () => Date.now(), options.controlWaitTimeoutMs),
       ...memoryGraphActions(memoryGraph),
+      decidePendingReviewAction(),
     ],
     providers: [
       clockProvider(store, timeZone),
       remindersProvider(store, timeZone),
       controlProvider(control),
       memoryGraphProvider(memoryGraph),
+      pendingReviewsProvider(),
     ],
     routes: [
       ...clockRoutes(store, timeZone),
@@ -156,3 +161,6 @@ export { withSlackActions } from "./slack.vibe";
 
 /** @public Used by the generated host entry with the resident Telegram module. */
 export { withTelegramActions } from "./telegram.vibe";
+
+/** @public Used by the generated host entry to gate NOTES_DELETE when Ask before Alpha acts is on. */
+export { DestructiveActionGate, askBeforeActingOf, withNotesAskFirst } from "./ask-first.ts";

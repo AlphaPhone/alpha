@@ -7127,16 +7127,15 @@ function eachCheck() {
       const env: NodeJS.ProcessEnv = { ...process.env, PATH: [bin, path.dirname(process.execPath)].join(path.delimiter) };
       delete env.VIBESTACK_STUDIO_PATH;
       const where = scratch({});
-      for (const command of ["studio", "create"]) {
+      for (const command of ["create"]) {
         const launched = await exec(process.execPath, [path.join(installed, "dist/spec.js"), command], where, env);
         assert.equal(launched.status, 0, launched.stdout + launched.stderr);
       }
       const version = JSON.parse(read("package.json", installed)).version;
       const release = `https://github.com/lalalune/vibestack/releases/download/v${version}`;
       assert.deepEqual(fs.readFileSync(calls, "utf8").trim().split("\n"), [
-        `dlx --package=${release}/vibestack-studio-${version}.tgz vibestack-studio`,
         `dlx --package=${release}/create-vibestack-${version}.tgz create-vibestack`,
-      ], "Studio and create-vibestack run from the release this Vibestack came from, never a latest URL whose download pnpm keeps");
+      ], "create-vibestack runs from the release this Vibestack came from, never a latest URL whose download pnpm keeps; Alpha's Studio is the server packed beside it");
     };
     await Promise.all([runScaffoldCheck(), runConsumerCheck(), runReleaseLaunch()]);
   });

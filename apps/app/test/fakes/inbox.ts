@@ -37,7 +37,11 @@ type Delivery = Extract<Proposal, { mode: string }>;
 export interface InboxScene {
   /** The owner's Google connection, by its address, with what Google consented to; none where it is undefined. */
   google: { email: string; connection: string; capabilities: GoogleStatus["grantedCapabilities"] } | undefined;
+  /** Multiple connected Google accounts when testing multi-account flows; overrides `google` when set. */
+  googleAccounts?: Array<{ email: string; connection: string; capabilities: GoogleStatus["grantedCapabilities"] }>;
   readonly mail: Stored[];
+  /** Optional per-grant mailboxes keyed by `connection` id; falls back to `mail` when unset. */
+  mailByGrant?: Map<string, Stored[]>;
   readonly drafts: Map<string, DraftFixture>;
   /** Gmail's history: it moves with every change to the mailbox. */
   history: number;
@@ -202,13 +206,16 @@ const operations = `${google}/gmail/inbox-v1/operations`;
 const sha = (bytes: Uint8Array<ArrayBuffer>) => crypto.subtle.digest("SHA-256", bytes)
   .then((digest) => Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join(""));
 
-function status(scene: InboxScene): GoogleStatus {
-  const linked = scene.google;
+function accountStatus(linked: { email: string; connection: string; capabilities: GoogleStatus["grantedCapabilities"] } | undefined): GoogleStatus {
   return {
     provider: "google", side: "owner", mode: "managed", configured: true, connected: linked !== undefined, reason: linked === undefined ? "disconnected" : "connected",
     identity: linked === undefined ? null : { email: linked.email }, grantedCapabilities: linked?.capabilities ?? [], grantedScopes: [], expiresAt: null,
     hasRefreshToken: linked !== undefined, connectionId: linked?.connection ?? null, linkedAt: null, lastUsedAt: null,
   };
+}
+
+function activeAccounts(scene: InboxScene) {
+  return scene.googleAccounts ?? (scene.google === undefined ? [] : [scene.google]);
 }
 
 function operation(requestId: string, kind: MailOperation["receipt"]["kind"], state: MailOperation["receipt"]["state"]): MailOperation {
@@ -265,20 +272,29 @@ export function inboxRoutes(scene: InboxScene): Route[] {
       return undefined;
     },
     (request, url) => (scene.stalled && [`${google}/status`, `${google}/accounts`].includes(url.pathname) ? new Promise<Response>(() => undefined) : undefined),
-    (request, url) => (request.method === "GET" && url.pathname === `${google}/status` ? Response.json(status(scene)) : undefined),
-    (request, url) => (request.method === "GET" && url.pathname === `${google}/accounts` ? Response.json(scene.google === undefined ? [] : [status(scene)]) : undefined),
+    (request, url) => {
+      if (request.method !== "GET" || url.pathname !== `${google}/status`) return;
+      const list = activeAccounts(scene);
+      const named = url.searchParams.get("grantId");
+      if (named === null && list.length > 1) return refused(400, "grant_required");
+      const found = named === null ? list[0] : list.find((entry) => entry.connection === named);
+      return Response.json(accountStatus(found));
+    },
+    (request, url) => (request.method === "GET" && url.pathname === `${google}/accounts` ? Response.json(activeAccounts(scene).map(accountStatus)) : undefined),
     (request, url) => {
       if (request.method !== "GET" || url.pathname !== `${google}/gmail/search`) return;
       const size = Number(url.searchParams.get("maxResults") ?? "25");
       const cursor = url.searchParams.get("pageToken");
       const query = url.searchParams.get("query") ?? "";
+      const grantId = url.searchParams.get("grantId") ?? "";
       scene.pageReads.push({ query, cursor });
       if (cursor === null && scene.failFirstPageOnce) {
         scene.failFirstPageOnce = false;
         return lost();
       }
       const from = Number((cursor ?? "p0").slice(1));
-      const found = scene.mail.filter((stored) => matches(stored, query));
+      const pool = scene.mailByGrant?.get(grantId) ?? scene.mail;
+      const found = pool.filter((stored) => matches(stored, query));
       const page: MailSearch = {
         messages: found.slice(from, from + size).map((stored) => ({ ...stored.card, hasAttachments: stored.files.length > 0 })), nextPageToken: from + size < found.length ? `p${from + size}` : null,
         syncedAt: "2026-11-01T00:00:00Z", mailboxHistoryId: String(scene.history), supportsSpamTrash: true,

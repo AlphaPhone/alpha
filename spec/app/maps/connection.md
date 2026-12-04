@@ -301,7 +301,17 @@ pure def sometimesReadFailed(c: Connection): bool = c.account != 0 and c.coverag
 pure def canReportMap(c: Connection, plane: int, ok: bool): bool = plane == c.plane
 
 pure def reportMap(c: Connection, plane: int, ok: bool): Connection =
-  { ...c, surface: if (ok) Drawn else Broken }
+  { ...c, surface: if (ok or c.surface == Drawn) Drawn else Broken }
+```
+
+### A drawn map stays drawn until a new surface replaces it
+
+Once the map has been drawn, an error the surface reports later leaves the
+map the owner is looking at in place and never offers Retry over it.
+
+```quint
+pure def stepADrawnMapStaysDrawn(before: Connection, via: str, after: Connection): bool =
+  (before.surface == Drawn and after.plane == before.plane) implies after.surface == Drawn
 ```
 
 ### Retry draws a broken map again on a new surface

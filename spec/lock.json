@@ -251,7 +251,7 @@
         "b2923051a890"
       ],
       "Story: Run Alpha's agent on the phone / The agent is Alpha, made by Alpha Compute, with a system prompt": [
-        "9ffe355e76fb",
+        "f2246b3506e8",
         "d112cecddc0f"
       ],
       "Story: Run Alpha's agent on the phone / The pack carries the plugins the old phone's agent loaded, under the pinned eliza's names, and the launch loads them with the agent's own modules the old agent had": [
@@ -271,8 +271,8 @@
         "2f0d9257d8d7"
       ],
       "Story: Run Alpha's agent on the phone / The agent may run the actions the old phone's agent ran plus Alpha's Clock, Reminders and Device Control actions, the wallet's action and the owner's Slack and Telegram actions, and every other action the bundle registers is listed as refused": [
-        "085a245dd2b0",
-        "46dbb3f1565c",
+        "91f4ded9b2ad",
+        "e46fbaaa8b4d",
         "5c5599d3bc0d"
       ],
       "Story: Run Alpha's agent on the phone / Ask Alpha reports Telegram senders from the current local day and says when the read is partial": [
@@ -402,12 +402,12 @@
       "Story: Build the pack only from the pinned eliza / A pack is admitted only when its manifest names the pinned commit, Node 26, the local speech module, the plugins it carries, the Alpha product plugin, a pinned workflow worker and every allowed action": [
         "379d0278aaf7",
         "9663462a5dd2",
-        "d07d9c2adaef"
+        "dea6f6446bca"
       ],
       "Story: Build the pack only from the pinned eliza / Every package the bundle carries is the pinned eliza's, except the pack's entry and Alpha's product plugin": [
         "1184ef8f65bc",
         "dafeeb185755",
-        "d07d9c2adaef"
+        "dea6f6446bca"
       ],
       "Story: Build the pack only from the pinned eliza / The launch names the pack's pinned workflow worker, and the agent refuses any other with its configuration code": [
         "a8f3daf1f3eb",
@@ -1695,6 +1695,11 @@
         "92ab384bfc8c",
         "cc52484c71a6"
       ],
+      "Story: Come back after a failure / A down agent that failed or could not start joins immediately when the phone reports it running": [
+        "e9c22379378a",
+        "83d0501198cd",
+        "d562d92d7506"
+      ],
       "Story: Come back after a failure / A failed start is shown recovering while it waits for its first retry": [
         "e3b0c44298fc",
         "4db194283659",
@@ -1717,14 +1722,14 @@
         "47e71efb524c"
       ],
       "Story: Change what the agent runs on / A sign-in or key change, or an update, holds the agent: a running agent is stopped first, and the holder is told once it is down": [
-        "7f0f9153cf49",
-        "c73567c0de15",
+        "e00a648101a3",
+        "e99034d7df51",
         "5d3a4942b045"
       ],
       "Story: Change what the agent runs on / The change ends when its holder lets go, and an agent stopped for it is then started on the new sign-in or key": [
         "e3b0c44298fc",
         "2dbe2a488c5b",
-        "7e4ced7665a8"
+        "827aaa2ed133"
       ],
       "Story: Change what the agent runs on / Erasing Alpha stops the agent, and nothing starts it again": [
         "ff762750bcb1",
@@ -5141,11 +5146,11 @@
         "35c19762ac41"
       ],
       "## Story: Read a reply as it was written": [
-        "4451f8429ccd"
+        "b50b917d1eb1"
       ],
-      "Story: Read a reply as it was written / Prose is shown as the model wrote it, line for line; only a bare https address is a link, and HTML reads as text": [
-        "45932b7835d4",
-        "f34633acdde8"
+      "Story: Read a reply as it was written / Prose is drawn with its Markdown: bold, italics, code, headings, lists and quotes; a link is a link only to an https address, and HTML reads as text": [
+        "79a88d8575ee",
+        "2e98a7b02177"
       ],
       "Story: Read a reply as it was written / Copy, quote, read aloud, use in email and Talk take the reply's plain words, without its marks": [
         "8a1c07a7acf9",
@@ -8306,7 +8311,7 @@
     },
     "spec/app/contacts/agent.md": {
       "@document": [
-        "f2f35d69475c"
+        "93b26f2d25d1"
       ],
       "## Domain": [
         "e3b0c44298fc"
@@ -8348,8 +8353,8 @@
         "5bbc47e44892"
       ],
       "Story: Let the agent ask for a call or a contact change / Only the phone answers the newest search, and the request goes on by what it found": [
-        "3af0373af5c3",
-        "de0f971358e0",
+        "60d67a5b0c18",
+        "2174f4eb298d",
         "a28becc1ebad"
       ],
       "Story: Let the agent ask for a call or a contact change / The owner picks the exact number or the one contact, and that one is shown": [
@@ -8371,14 +8376,14 @@
         "46fd8ee6a909",
         "dec9162b54c9"
       ],
-      "Story: Let the agent ask for a call or a contact change / A request is shown only for exactly one number or contact, and a choice is offered for several contacts or any of the numbers found": [
+      "Story: Let the agent ask for a call or a contact change / A request is shown only for exactly one number or contact, and a choice is offered only when several or more matched": [
         "e3b0c44298fc",
-        "4e3d2be8f71e",
-        "e8a267374cea"
+        "ccf8f78eba74",
+        "5bbc47e44892"
       ],
       "Story: Let the agent ask for a call or a contact change / A request can be shown, offered as a choice, find nothing, or fail to search": [
         "e3b0c44298fc",
-        "536251f6f199",
+        "5e164c49c4d5",
         "5bbc47e44892"
       ],
       "## Story: Approve what the agent asked": [
@@ -8390,7 +8395,7 @@
         "36b20e17230c"
       ],
       "Story: Approve what the agent asked / Only the owner approves, only what is shown as it is now, and only when the phone has ruled out an emergency call": [
-        "d0e4654380b4",
+        "bb013a717ea6",
         "afb1a0a749b9",
         "829e80487d81"
       ],
@@ -8399,13 +8404,13 @@
         "89cb4cd11ab1",
         "e8a267374cea"
       ],
-      "Story: Approve what the agent asked / A text's review is two rows, and a tap anywhere on its first row approves the text while a tap on its second declines it": [
-        "642937bb9c06",
+      "Story: Approve what the agent asked / A text's review shows the recipient and body with separate Send and Decline controls": [
+        "64d9997ef56d",
         "f64079a270ed",
         "bd7c80675fdb"
       ],
       "Story: Approve what the agent asked / A direct call or text can show a number the owner wrote without a contact search": [
-        "4732f150324c",
+        "b82d7a23c244",
         "cdb4b018f941",
         "e8a267374cea"
       ],
@@ -23390,7 +23395,7 @@
         "09d8b3df7df6"
       ],
       "Story: Hold a spoken conversation / A reply that needs the owner's review in chat keeps voice listening with the microphone open": [
-        "a65a05b6b6db",
+        "e220883a62ea",
         "035c2c11f951",
         "34458926a7ba"
       ],

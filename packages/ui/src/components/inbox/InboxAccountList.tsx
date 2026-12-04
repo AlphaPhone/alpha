@@ -1,3 +1,4 @@
+import { Plus } from "lucide-react";
 import { ListGroup } from "../ListGroup.tsx";
 import { ListRow } from "../ListRow.tsx";
 import { StatusDot } from "../StatusDot.tsx";
@@ -19,6 +20,8 @@ export type InboxAccountListProps = {
   selected?: string;
   /** Called with the account chosen; an account is offered only while it is connected and is not the one read. */
   onChoose?: (id: string) => void;
+  /** Starts connecting another Google account to Inbox. */
+  onAddAccount?: () => void;
   /** Where the rows stand: on a screen, or plain on a sheet. */
   surface?: "card" | "plain";
 };
@@ -32,7 +35,7 @@ const standing = ({ read, send, modify }: InboxAccount["grant"]) =>
  *
  * @model spec/app/inbox/index.md
  */
-export function InboxAccountList({ accounts, selected, onChoose, surface = "plain" }: InboxAccountListProps) {
+export function InboxAccountList({ accounts, selected, onChoose, onAddAccount, surface = "plain" }: InboxAccountListProps) {
   return (
     <ListGroup surface={surface}>
       {accounts.map(({ id, email, grant }) => {
@@ -48,6 +51,13 @@ export function InboxAccountList({ accounts, selected, onChoose, surface = "plai
           />
         );
       })}
+      {onAddAccount ? (
+        <ListRow
+          title="Add another Google account"
+          leading={<Plus aria-hidden className="size-5 text-muted-foreground" />}
+          onClick={onAddAccount}
+        />
+      ) : null}
     </ListGroup>
   );
 }

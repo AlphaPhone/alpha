@@ -53,6 +53,8 @@ interface ReviewDetails {
   readonly reportFiles?: (outcome: FileActionReport) => void
   readonly phone?: ReviewedPhoneContact
   readonly workflow?: Pick<WorkflowDeviceOffer, "binding" | "digest" | "expiresAt">
+  /** Whether an inline new-contact review saves directly or opens Alpha's New contact sheet for editing. */
+  readonly contactCreateMode?: "save" | "edit"
   /** Where the screen control stood when the owner approved its card: it may be pressed or filled, a consequential one too, only while it stands there still. */
   readonly reviewed?: string
 }
@@ -320,7 +322,7 @@ function reviewFromReply(proposal: Proposal, opened: Session, actions: ReadonlyM
   return proposal.payload.requestMessageId === undefined && actions.get(proposal.id) === "Review" && fromThisEnrollment(proposal, opened)
 }
 
-/** Whether `operation` opens at once as asked. `atOnce` governs opening a Browser page or a non-destructive Browser control. An eligible screen press or fill, keypad, conversation, new-contact or new-event form, volume, appearance and text size can open directly. */
+/** Whether `operation` opens at once as asked. `atOnce` (off when Ask before Alpha acts is on) governs Browser, keypad, conversation, new-event, volume and field-fill operations. Appearance, text size and a plain navigation press still run directly. */
 function opensAtOnceAsAsked(operation: DeviceOperation | undefined, atOnce: boolean, visit: ScreenVisit | undefined): boolean {
   switch (operation?.type) {
     case "browser_navigate":
@@ -330,12 +332,21 @@ function opensAtOnceAsAsked(operation: DeviceOperation | undefined, atOnce: bool
     case "browser_tabs_show":
     case "browser_find":
     case "browser_history":
+    case "phone_keypad":
+    case "calendar_create_local":
+    case "system_volume":
       return atOnce
-    case "phone_keypad": case "contact_create": case "calendar_create_local": return true
-    case "system_volume": case "system_appearance": case "system_text_size": return true
-    case "sms_compose": return composeOpensOnly(operation)
-    case "screen_press": case "screen_fill": return screenRunNow(operation, false, visit) === "ControlRunsNow"
-    default: return false
+    case "system_appearance":
+    case "system_text_size":
+      return true
+    case "sms_compose":
+      return atOnce && composeOpensOnly(operation)
+    case "screen_press":
+      return screenRunNow(operation, false, visit) === "ControlRunsNow"
+    case "screen_fill":
+      return atOnce && screenRunNow(operation, false, visit) === "ControlRunsNow"
+    default:
+      return false
   }
 }
 
@@ -501,9 +512,10 @@ function spokenOperation(proposal: Proposal, opened: Session, message: string, r
     || calendarOperation(op) !== undefined || notesOperation(op) !== undefined ? op : undefined
 }
 
-/** The exact Talk request whose reply proposed a text in the already-open chat. */
+/** The exact Talk request whose reply proposed a text (from Messages or from any other screen using the default texting SIM). */
 export interface SpokenSmsReview extends SpokenReview {
-  readonly selection: SmsSelection
+  readonly selection?: SmsSelection
+  readonly line?: ComposeLine
   readonly room: ConversationRecord
   readonly conversation: number
   readonly revision: number
@@ -543,6 +555,8 @@ export interface MediaCard {
   /** Where the screen control a press or fill card names stood as the card showed it. */
   readonly screen?: string
   readonly inboxDraft?: InboxScreenDraft
+  /** Whether Contacts on this phone accepts direct writes from the inline New contact card. */
+  readonly contactWritable?: boolean
   /** The owner asked for this same page again while its review card was already waiting for a tap on Open. */
   readonly reasked?: boolean
 }
@@ -735,6 +749,12 @@ function composeDetails(value: Extract<DeviceOperation, { type: "sms_compose" }>
   return value.body === undefined ? recipient : `${recipient}\n${value.body}`
 }
 
+function exactPhoneDetail(op: DeviceOperation, phone: NamedPhoneReview | undefined, fallback: string): string {
+  if (phone?.tag !== "Exact") return fallback
+  const identity = `${phone.selected.name} · ${displayNumber(phone.selected.number)}`
+  return op.type === "sms_compose" ? composeDetails(op, identity) : identity
+}
+
 /** The address a page card shows: its host and path, as the Browser's own card shows it. */
 function pageWords(url: string): string {
   const parsed = URL.parse(url)
@@ -848,7 +868,7 @@ export service MediaReview {
   voicemailTarget(): (VoicemailTarget | undefined)!!
   pending(session: Session, message: string, conversation: number, revision: number, target: MessageDraftTarget | undefined, reply: DeviceActionReply): readonly MediaCard[]!!Conversation
   choosePhone(card: MediaCard, choice: number): void!!(Talk | Conversation | Chats)
-  decide(card: MediaCard, approve: boolean, confirmation?: "Tap"): void!!(Talk | Conversation | Chats)
+  decide(card: MediaCard, approve: boolean, confirmation?: "Tap" | "Voice" | "Chat", contactCreateMode?: "save" | "edit"): void!!(Talk | Conversation | Chats)
   /** Builds, for Files as it now shows, the card of each Files change that waited for Files to be opened. */
   reviewInFiles(): void!!(Talk | Conversation | Chats)
   /** Same enrollment and custody as the cards, without exposing its tokens or action payloads. */
@@ -1003,7 +1023,7 @@ function filesCompletion(outcome: FileActionReport, synced: boolean): string {
   return `Moved ${outcome.done} of ${outcome.requested}${destination}.${pending}`
 }
 
-function completion(op: DeviceOperation, synced: boolean): string {
+function completion(op: DeviceOperation, synced: boolean, contactCreateMode?: "save" | "edit"): string {
   switch (op.type) {
     case "sms_send": return synced ? "Android accepted the text request." : "Android accepted the text request. Agent receipt pending."
     case "sms_compose": return composeOpensOnly(op) ? "The conversation is open in Messages."
@@ -1012,7 +1032,9 @@ function completion(op: DeviceOperation, synced: boolean): string {
       : (synced ? "Android accepted the text request." : "Android accepted the text request. Agent receipt pending.")
     case "messages_read_selected": return synced ? "Shared the open messages with the agent." : "Open messages prepared. Agent receipt pending."
     case "voicemail_delete_selected": return synced ? "Voicemail deleted." : "Voicemail deleted. Agent receipt pending."
-    case "contact_create": return "Check the new contact in Contacts and save it."
+    case "contact_create": return contactCreateMode === "edit"
+      ? "Opened in Contacts to review and save."
+      : synced ? "Contact saved." : "Contact saved. Agent receipt pending."
     case "contact_show": return "Contacts is showing the matches."
     case "contact_update": return synced ? "Contact saved." : "Contact saved. Agent receipt pending."
     case "contact_delete": return synced ? "Contact deleted." : "Contact deleted. Agent receipt pending."
@@ -1361,7 +1383,7 @@ function pendingProposals(context: PendingReviewContext): MediaReview.Shape["pen
           || systemOperation(op) || photosOperation(op) || op.type === "maps_read_selected"
           || calendarOperation(op) !== undefined || notesOperation(op) !== undefined)
           || !currentReview || !reviewFromReply(proposal, opened, actions)) return undefined
-      } else if (request !== message || (filesOperation && (!fromThisEnrollment(proposal, opened)
+      } else if (request !== message || ((filesOperation || op.type === "contact_create") && (!fromThisEnrollment(proposal, opened)
         || (actions.get(proposal.id) !== "Review" && actions.get(proposal.id) !== "Direct")))) return undefined
       const selected = needsMessage(op)
       // spec/app/contacts/agent.md, "The agent reads only the conversation, voicemail or contact open on screen, as the phone last read it"
@@ -1404,7 +1426,7 @@ function pendingProposals(context: PendingReviewContext): MediaReview.Shape["pen
       const detail = missingOpenMessages ? { ...rawDetail, detail: rawDetail.detail.replace(/\.$/, "") } : rawDetail
       const labelled = sms === undefined ? (deletion && voicemail !== undefined
         ? { ...detail, detail: `${voicemail.result.caller ?? "Voicemail"} · ${new Date(voicemail.result.date).toLocaleString()}\n${detail.detail}` }
-        : detail) : { ...detail, detail: `SIM ${sms.subscription.slot + 1}\n${detail.detail}` }
+        : detail) : sms.multiple ? { ...detail, detail: `SIM ${sms.subscription.slot + 1}\n${detail.detail}` } : detail
       const query = namedReviewQuery(op)
       if (query !== undefined && (!(try reviewContext(revision, view)) || !(try enrollmentIsCurrent(opened)) || !(try reviewContext(revision, view)))) return undefined
       const phone = query === undefined ? undefined : try Effect.provideService(phoneContactChoices(query, !sendsText(op)), Telephony, telephony)
@@ -1413,12 +1435,13 @@ function pendingProposals(context: PendingReviewContext): MediaReview.Shape["pen
       const offer = offeredBy(reply, actions, proposal.id)
       const asked = spoken === undefined && atOnce && filter.directReads.has(proposal.id)
       const card: MediaCard = { id: proposal.id, digest: proposal.digest, operation: op, expiresAt, message, conversation, revision, enrollmentId: opened.identity.enrollmentId, ...labelled,
+        detail: exactPhoneDetail(op, phone, labelled.detail),
         ...(selected && bound !== undefined ? { target: bound } : {}),
         ...(isScreenOperation(op) && reply.screenVisit !== undefined ? { screenVisit: reply.screenVisit, reviewRequest: reply.clientMessageId } : {}),
         ...(voicemail === undefined ? {} : { voicemail }),
         ...(sms === undefined ? {} : { sms }),
         ...(line === undefined ? {} : { composeLine: line }),
-        ...(spoken !== undefined || (request === undefined && op.type !== "browser_navigate") || origin !== undefined || filesOperation || phone !== undefined || contactReview || op.type === "sms_compose" || op.type === "sms_send" || deletion || isScreenOperation(op) || systemOperation(op) || (op.type.startsWith("browser_") && op.type !== "browser_navigate") ? { reviewRequest: reply.clientMessageId } : {}),
+        ...(spoken !== undefined || (request === undefined && op.type !== "browser_navigate") || origin !== undefined || filesOperation || phone !== undefined || contactReview || op.type === "contact_create" || op.type === "sms_compose" || op.type === "sms_send" || deletion || isScreenOperation(op) || systemOperation(op) || (op.type.startsWith("browser_") && op.type !== "browser_navigate") ? { reviewRequest: reply.clientMessageId } : {}),
         ...(spoken === undefined ? {} : { spoken }),
         ...(origin === undefined ? {} : { read: { origin, pageTicket: reply.pageTicket } }),
         ...(phone === undefined ? {} : { phone }),
@@ -1428,7 +1451,8 @@ function pendingProposals(context: PendingReviewContext): MediaReview.Shape["pen
         ...(spoken === undefined && offer !== undefined ? { offeredBy: offer } : {}),
         ...(asked ? { asked: true } : {}),
         ...(spot === undefined ? {} : { screen: spot }),
-        ...(inboxDraft === undefined ? {} : { inboxDraft }) }
+        ...(inboxDraft === undefined ? {} : { inboxDraft }),
+        ...(op.type === "contact_create" ? { contactWritable: opened.contactAccess === "Writable" } : {}) }
       return { card, fromTerminal: request === undefined && origin === undefined }
     }, { concurrency: 4 })
     if (spoken !== undefined && (!(try enrollmentIsCurrent(opened)) || !isLatest(opened) ||
@@ -1497,7 +1521,7 @@ const mediaReviewContext = effect {
       ...(scope.approvedText === undefined ? {} : { approvedText: scope.approvedText }), ...(scope.composeLine === undefined ? {} : { composeLine: scope.composeLine }),
       ...(scope.reportFiles === undefined ? {} : { reportFiles: scope.reportFiles }), ...(scope.phone === undefined ? {} : { phone: scope.phone }),
       ...(scope.workflow === undefined ? {} : { workflow: scope.workflow }), ...(scope.screenVisit === undefined ? {} : { screenVisit: scope.screenVisit }),
-      ...(scope.reviewed === undefined ? {} : { reviewed: scope.reviewed }) })
+      ...(scope.contactCreateMode === undefined ? {} : { contactCreateMode: scope.contactCreateMode }), ...(scope.reviewed === undefined ? {} : { reviewed: scope.reviewed }) })
   })
   const readBack = (operation: DeviceOperation, call: ExecutorCall) => operation.type === "sms_send"
     ? runPromise(readAgentSms(operation, call) |> Effect.provideService(%, Device, device) |> Effect.provideService(%, Telephony, telephony))
@@ -1747,21 +1771,36 @@ function makeSpokenReview(deps: {
       if (proposal === undefined) return undefined
       const op = operation(proposal.payload.operation)
       const expiresAt = Date.parse(proposal.expiresAt)
-      if (op?.type !== "sms_send" || op.recipients.length !== 1
-        || op.subscriptionId !== source.selection.subscription.id || !Number.isFinite(expiresAt)) return undefined
-      const status = timeout(effect {
-        const clients = try telephony.clients()
-        return try tryPromise(() => clients.messages.status())
-      }, "350 millis") catch () => undefined
-      if (status?.sendMode !== "direct" || status.permissions.sms !== "granted" || status.permissions.phoneState !== "granted"
-        || status.permissions.sendSms !== "granted" || !activeSmsSelection(source.selection, status.subscriptions)
-        || !(try sameSms(source.selection)) || !(try enrollmentIsCurrent(opened)) || !isLatest(opened) || !(try source.current)
+      if (op?.type !== "sms_send" || op.recipients.length !== 1 || !Number.isFinite(expiresAt)) return undefined
+      let slot: number
+      let line: ComposeLine | undefined
+      if (source.selection !== undefined) {
+        if (op.subscriptionId !== source.selection.subscription.id) return undefined
+        const status = timeout(effect {
+          const clients = try telephony.clients()
+          return try tryPromise(() => clients.messages.status())
+        }, "350 millis") catch () => undefined
+        if (status?.sendMode !== "direct" || status.permissions.sms !== "granted" || status.permissions.phoneState !== "granted"
+          || status.permissions.sendSms !== "granted" || !activeSmsSelection(source.selection, status.subscriptions)
+          || !(try sameSms(source.selection))) return undefined
+        slot = source.selection.subscription.slot
+      } else {
+        line = source.line ?? (try Effect.provideService(composeLine(false, undefined), Telephony, telephony))
+        if (line === undefined || op.subscriptionId !== line.subscription.id) return undefined
+        slot = line.subscription.slot
+      }
+      if (!(try enrollmentIsCurrent(opened)) || !isLatest(opened) || !(try source.current)
         || (try Clock.currentTimeMillis) >= expiresAt) return undefined
       const review = words(op)
       const named = try recipientName(op.recipients[0] ?? "")
-      return { id: proposal.id, digest: proposal.digest, operation: op, expiresAt, message: again?.message ?? message, conversation: source.conversation,
+      return {
+        id: proposal.id, digest: proposal.digest, operation: op, expiresAt, message: again?.message ?? message, conversation: source.conversation,
         revision: source.revision, enrollmentId: opened.identity.enrollmentId, ...review, ...(named === undefined ? {} : { recipientName: named }),
-        detail: `SIM ${source.selection.subscription.slot + 1}\n${review.detail}`, sms: source.selection, spokenSms: source }
+        detail: (source.selection?.multiple ?? line?.multiple ?? false) ? `SIM ${slot + 1}\n${review.detail}` : review.detail,
+        ...(source.selection === undefined ? {} : { sms: source.selection }),
+        ...(line === undefined ? {} : { composeLine: line }),
+        spokenSms: line === undefined ? source : { ...source, line },
+      }
     },
   }
 }
@@ -1826,11 +1865,7 @@ export const mediaReview = Layer.effect(MediaReview, effect {
         if (opened === undefined || !(try shown(opened)) || !(try enrollmentIsCurrent(opened)) || !(try shown(opened))) return
         const phone = try Effect.provideService(pickPhoneContact(query, option), Telephony, telephony)
         if (!(try enrollmentIsCurrent(opened)) || !(try shown(opened))) return
-        let detail = card.detail
-        if (phone.tag === "Exact") {
-          const identity = `${phone.selected.name} · ${displayNumber(phone.selected.number)}`
-          detail = card.operation.type === "sms_compose" ? composeDetails(card.operation, identity) : identity
-        }
+        const detail = exactPhoneDetail(card.operation, phone, card.detail)
         board.change({ media: board.snapshot().media.map((one) => one === card ? { ...card, phone, detail } : one) })
       })
     },
@@ -1869,7 +1904,7 @@ export const mediaReview = Layer.effect(MediaReview, effect {
         }) })
       })
     },
-    effect decide(card: MediaCard, approve: boolean, confirmation) {
+    effect decide(card: MediaCard, approve: boolean, confirmation, contactCreateMode) {
       const { board } = try Talk
       const conversation = try Conversation
       const chats = try Chats
@@ -1985,11 +2020,15 @@ export const mediaReview = Layer.effect(MediaReview, effect {
           ? { id: card.voicemail.id, opening: card.voicemail.opening, witness: card.voicemail.witness, expiresAt: card.expiresAt } : undefined
         const approvedText = sendsReviewedText
           ? { digest: card.digest, expiresAt: card.expiresAt, ...(textAskTicket === 0 ? {} : { textAskTicket }) } : undefined
+        const resolvedContactMode = card.operation.type === "contact_create"
+          ? contactCreateMode ?? (card.contactWritable === false ? "edit" : "save")
+          : undefined
         scopes.set(card.id, { active: current(held, true), ...(card.voicemail === undefined ? {} : { voicemail: card.voicemail }), reportFiles: (outcome) => { filesOutcome = outcome }, ...(card.operation.type === "sms_compose" ? { continueDraft: continueDraft(held) } : {}), ...(card.target === undefined ? {} : { target: card.target }), ...(card.files === undefined ? {} : { files: card.files }),
           ...(voicemailDeletion === undefined ? {} : { voicemailDeletion }),
           ...(approvedText === undefined ? {} : { approvedText }),
           ...(card.composeLine === undefined ? {} : { composeLine: card.composeLine }),
           ...(card.sms === undefined ? {} : { sms: card.sms }), ...(card.phone?.tag === "Exact" ? { phone: card.phone.selected } : {}),
+          ...(resolvedContactMode === undefined ? {} : { contactCreateMode: resolvedContactMode }),
           ...(isScreenOperation(card.operation) ? { ...(card.screenVisit === undefined ? {} : { screenVisit: card.screenVisit }), ...(card.screen === undefined ? {} : { reviewed: card.screen }) } : {}) })
         const { id, digest, expiresAt, operation } = card
         const reviewed = card.asked !== true
@@ -2010,7 +2049,7 @@ export const mediaReview = Layer.effect(MediaReview, effect {
         const note = result?.kind !== "settled" ? notStarted
           : result.result.tag === "Unknown" ? "The result could not be confirmed. Check before trying again."
           : filesOutcome !== undefined ? filesCompletion(filesOutcome, result.synced)
-          : result.result.tag === "Applied" ? completion(card.operation, result.synced)
+          : result.result.tag === "Applied" ? completion(card.operation, result.synced, resolvedContactMode)
           : card.operation.type === "calendar_availability" ? "Nothing was shared." : "Nothing changed."
         report(note)
       })
