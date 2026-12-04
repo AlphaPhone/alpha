@@ -27,7 +27,7 @@ export interface PlatformScene {
    * service answers from the address alone), the position the service gives, whether lookups fail, and what each
    * lookup asked.
    */
-  readonly network: { seen: string; lat: number; lng: number; accuracy: number; failing: boolean; readonly asked: Array<string | undefined> };
+  readonly network: { seen: string; lat: number; lng: number; accuracy: number; failing: boolean; answer?: Promise<void>; readonly asked: Array<string | undefined> };
   /** What the phone's own review of a recap's Phone Messages answers, as the owner chose there, and each recap it was asked to review. */
   readonly messagesReview: { answer: ScheduledMessagesReviewOutcome["kind"]; readonly asked: ScheduledMessagesReviewSelection[] };
 }
@@ -71,12 +71,13 @@ export function alphaConnection(scene: PlatformScene): Faked {
  */
 export function alphaNetworkLocation(scene: PlatformScene, now: () => number): Faked {
   return () => ({
-    locate({ unchangedFrom }: { unchangedFrom?: string }) {
+    async locate({ unchangedFrom }: { unchangedFrom?: string }) {
       const { network } = scene;
       network.asked.push(unchangedFrom);
-      if (network.failing) return Promise.reject(rejection("the lookup failed", "unavailable"));
-      if (network.seen !== "" && unchangedFrom === network.seen) return Promise.resolve({ unchanged: true, fingerprint: network.seen });
-      return Promise.resolve({ latitude: network.lat, longitude: network.lng, accuracy: network.accuracy, timestamp: now(), fingerprint: network.seen });
+      if (network.answer !== undefined) await network.answer;
+      if (network.failing) throw rejection("the lookup failed", "unavailable");
+      if (network.seen !== "" && unchangedFrom === network.seen) return { unchanged: true, fingerprint: network.seen };
+      return { latitude: network.lat, longitude: network.lng, accuracy: network.accuracy, timestamp: now(), fingerprint: network.seen };
     },
   });
 }

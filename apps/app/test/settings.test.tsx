@@ -27,6 +27,7 @@ import { systemOperation } from "../src/settings/agent.vibe";
 import type { Place } from "../src/areas.ts";
 import settings from "../src/settings/index.tsx";
 import { Found } from "../src/settings/phone.vibe";
+import { From } from "../src/runtime/index.vibe";
 import { button, closeAll, drawn, fill, hardware, later, only, open as openAlpha, press, seen, underAct, until } from "./alpha.tsx";
 import { account, checkoutSession, checkoutUrl, type CheckoutScene, type RedemptionScene } from "./fakes/cloud.ts";
 import { type ListenerScene, notices } from "./fakes/settings.ts";
@@ -1198,5 +1199,23 @@ describe("Settings", () => {
     expect(document.querySelector('section[aria-label="Phone details"]')?.textContent).toContain("Set up");
     await tap("Voicemail settings");
     await vi.waitFor(() => expect(ready.settings.opened).toEqual(["mobile"]));
+  });
+
+  it('Keeps Settings Privacy Google toggles and Account Google Agent access synchronized in both directions (spec/app/account/access.md, "Story: Decide what the agent may change in Google"; spec/app/settings/preferences.md, "The agent is launched allowed to change Gmail and Calendar exactly as the phone last read or saved, allowed neither once it could not read them, and Alpha says nothing of it before the first answer")', async () => {
+    const world = { ...scene(), phone: true, signedIn: true };
+    const { alpha } = await settingsOpen(world);
+    const runtime = accountRuntime(alpha);
+    await until(alpha, alpha.runtime, Prefs.Machine, (s) => s.document.read.status === "Loaded" && Prefs.allows(s, "GmailChanges") && Prefs.allows(s, "CalendarEdits"));
+    await until(alpha, runtime, Session.Machine, (s) => s.account > 0 && s.known);
+    await until(alpha, runtime, Access.Machine, (a) => a.read.status === "Loaded" && Access.shown(a).mail && Access.shown(a).calendar);
+
+    await press("Privacy");
+    await tap("Gmail changes");
+    await until(alpha, alpha.runtime, Prefs.Machine, (s) => s.saving.read.status === "Loaded" && !Prefs.allows(s, "GmailChanges"));
+    await until(alpha, runtime, Access.Machine, (a) => a.read.status === "Loaded" && !Access.shown(a).mail && Access.shown(a).calendar);
+
+    await runtime.runPromise(Access.Machine.use((m) => m.send({ type: "setAccess", which: "MailChanges", on: true }, From.owner)));
+    await until(alpha, runtime, Access.Machine, (a) => a.read.status === "Loaded" && Access.shown(a).mail && !a.saving);
+    await until(alpha, alpha.runtime, Prefs.Machine, (s) => s.document.read.status === "Loaded" && Prefs.allows(s, "GmailChanges"));
   });
 });

@@ -196,7 +196,12 @@ effect function namedNumber(query: string): (DraftDestination | { readonly statu
   const access = telephony("open", (client) => client.contacts.open()) catch () => undefined
   if (access?.available !== true || !access.readable) return { status: "unavailable" }
   const found = try phoneContactChoices(query, true)
-  if (found.tag !== "Choices") return { status: found.tag === "Unavailable" ? (found.status ?? "not-found") : "unavailable" }
+  if (found.tag === "Exact") {
+    return found.selected.source === "thread"
+      ? { number: found.selected.number, provider: found.selected.contact }
+      : { number: found.selected.number }
+  }
+  if (found.tag !== "Choices") return { status: found.status ?? "not-found" }
   const numbers = [...new Set(found.options.map((option) => option.number))]
   const talked = numbers.length > 1 && !found.more ? try talkedWith(numbers) : []
   const only = numbers.length === 1 && !found.more ? numbers[0] : talked.length === 1 ? talked[0] : undefined

@@ -3,6 +3,7 @@
 import { type Context, Effect, Fiber, Layer, ManagedRuntime, Stream } from "effect";
 import { TestClock } from "effect/testing";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import * as Session from "../gen/app__account__session.effect.vibe";
 import * as Shell from "../gen/app__shell.effect.vibe";
 import * as Voice from "../gen/app__voice.effect.vibe";
 import { VoiceBridge } from "../src/platform/voice.vibe";
@@ -2421,7 +2422,7 @@ describe("Talk from Ask Alpha's composer (spec/app/voice/index.md, \"Story: Hold
     { answer: "Yep, go ahead and send the message to +1 (415) 555-0100.", by: "voice", again: true, outcome: "shown" },
     { answer: "No, don't send it.", by: "voice", again: false, outcome: "withdrawn" },
     { answer: "Send this text", by: "touch", again: false, outcome: "send" },
-    { answer: "Decline Keep things as they are.", by: "touch", again: false, outcome: "decline" },
+    { answer: "Decline", by: "touch", again: false, outcome: "decline" },
   ] as const)("decides the displayed text review only by touch, never by matching what I say: $by $answer", async ({ answer, by, again, outcome }) => {
     const { world, operation, review, alpha, area, room } = await talkOnMessages();
     world.ask.nextReplyChunks = ["Review the text on your phone."];
@@ -2547,9 +2548,9 @@ describe("Talk from Ask Alpha's composer (spec/app/voice/index.md, \"Story: Hold
   });
 
   // spec/app/voice/index.md, "A reply that needs the owner's review in chat keeps voice listening with the microphone open"
-  it.each([false, true])("away from Messages, says nothing of a text the agent prepared that Talk shows no card for (askFirst: %s)", async (askFirst) => {
+  it.each([false, true])("away from Messages, hushes an unshowable text with a mismatched SIM instead of speaking its claim (askFirst: %s)", async (askFirst) => {
     const world = { ...scene(), phone: true, image: true, signedIn: false };
-    const operation = { type: "sms_send", recipients: ["+14155550100"], body: "Meet upstairs.", subscriptionId: 1 } as const;
+    const operation = { type: "sms_send", recipients: ["+14155550100"], body: "Meet upstairs.", subscriptionId: 99 } as const;
     const review = textReview(world.notes.owner, "unshown-text", operation);
     world.telephony.textReview = review;
     const { alpha, area } = await onComposer(world, { at: "view:Browser", load: () => import("../src/browser/index.tsx") });
@@ -2614,7 +2615,8 @@ describe("Talk from Ask Alpha's composer (spec/app/voice/index.md, \"Story: Hold
     const { world, review, alpha } = await openAskFirstPageCard(url);
     const row = decline();
     expect(row).toHaveLength(1);
-    expect(row[0]?.parentElement?.textContent).toBe("Keep things as they are.Decline");
+    expect(row[0]?.parentElement?.textContent).toBe("DeclineOpen");
+    expect(document.body.textContent).not.toContain("Keep things as they are.");
     const from = world.voice.spoken.length;
     await drawn(() => row[0]?.click());
     await drawn(() => vi.waitFor(() => expect(review.proposal.state).toBe("rejected")));
@@ -3401,5 +3403,30 @@ describe('Rejoin spoken domains in dictation (spec/app/voice/dictation.md, "Stor
     };
     expect(await dictated("Visit example. com and alphacompute. AI")).toBe("Visit example.com and alphacompute.ai");
     expect(await dictated("I went home. A dog barked.")).toBe("I went home. A dog barked.");
+  });
+});
+
+describe('Voice follows in-app sign-out immediately (spec/app/voice/index.md, "Signing in, out or to another account changes the route, invalidates warmup, and ends a running conversation")', () => {
+  it("forgets the Cloud account as soon as Session signs out without requiring a background/foreground cycle", async () => {
+    const world = { ...scene(), phone: true, signedIn: true };
+    localStorage.clear();
+    const appLayer = Layer.provideMerge(
+      whole(together(shell, Session.machine(), voicing)),
+      fakeWorld(world),
+    ) as unknown as Layer.Layer<Voice.Machine | VoiceWords | VoiceBridge | Shell.Machine | Session.Machine>;
+    const runtime = ManagedRuntime.make(appLayer);
+    opened.push(runtime);
+
+    await until(runtime, Voice.Machine, (s) => s.route.account === "CloudAccount" && s.route.key > 0);
+    const sendSession = (event: Session.Event) => runtime.runPromise(Session.Machine.use((m) => m.send(event)));
+    await sendSession({ type: "restart" });
+    await sendSession({ type: "signInRead", ticket: 1, ok: true, account: 1, authority: "org:u1:cred1", endsAt: world.now + 86_400_000 });
+    await sendSession({ type: "askSignOut" });
+    await sendSession({ type: "confirmSignOut", busy: false, now: untimed });
+    await sendSession({ type: "agentHeld", now: untimed });
+    world.signedIn = false;
+    await sendSession({ type: "signedOut", ticket: 1, removed: true });
+
+    await until(runtime, Voice.Machine, (s) => s.route.account === "SignedOut" && s.route.key === 0);
   });
 });

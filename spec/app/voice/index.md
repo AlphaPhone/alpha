@@ -645,14 +645,16 @@ pure def sentencePlayed(v: Voice, session: int, turn: int): Change =
 ### A reply that needs the owner's review in chat keeps voice listening with the microphone open
 
 Talk takes a proposal from the agent's completed action result and the
-phone's matching current enrollment, request and review target. An
-admitted review shows in Ask Alpha. If Talk is on the bar, it brings up
+phone's matching current enrollment, request and review target, as well as
+any pending Email draft, Calendar approval, Telegram send proposal, or Slack
+send draft filed by the reply (never Wallet transfers, which remain tap-only).
+An admitted review shows in Ask Alpha. If Talk is on the bar, it brings up
 the sheet for the review. The reply's prose creates no review. The owner
-reviews and decides in chat. Any pre-review reply speech is hushed. If
+reviews and decides in chat or by voice. Any pre-review reply speech is hushed. If
 the owner pressed Stop while saying this turn, Talk ends and the owner
 can still decide the review in chat. Otherwise, Talk returns to listening
 with the microphone open when unmuted. While Talk listens, its notice
-follows the last matching review still shown, including while the
+follows any matching pending review still shown, including while the
 decision is being confirmed. When that review settles or leaves this
 chat, the notice clears without stopping Talk. A turn that asked Files
 directly and ran its Files step says that step's result even beside the
@@ -660,19 +662,27 @@ page's card it shows ([Files](../files/index.md)), as v119 never hushed a
 direct turn. The result is said in full. Talk then listens and the notice
 still follows that card, or Talk ends if Stop made this the last turn.
 
-Nothing the owner says decides a review, and the owner's words are never
-matched against a phrase. The review stays shown with its Send and Decline
-while Talk listens, and the owner decides it there by touch, as typed chat
-does. Silence decides nothing. The owner's next words are a turn for the
-agent like any other, and the model reads what they mean. When the agent's
-reply to them names that same pending text again, unchanged, its review is
-shown again for that turn, with its Send and Decline; otherwise it leaves.
+The owner's words are never matched against a phrase regex to approve or
+decline a review. Silence decides nothing. While non-sensitive pending
+reviews are shown in Ask Alpha (excluding Wallet transfers), the turn
+carries their structured summaries (`pendingReviews`) to the agent so the
+model reads what the owner means and may return a structured
+`DECIDE_PENDING_REVIEW` decision for a review that was already pending
+before the turn began. The phone refuses any `DECIDE_PENDING_REVIEW` that
+does not match a review captured before the turn (preventing same-turn
+self-approval) and executes admitted decisions through the exact same
+guarded path as a tap. When the agent neither decides a pending spoken text
+review nor proposes the same pending text again unchanged, that spoken text
+review leaves; otherwise it stays shown with its Send and Decline while Talk
+listens.
 
 Whether a spoken turn asks for a text is the model's to read: Talk matches
-nothing in the owner's words to route a turn, and a text review names the
-recipient the agent proposed, for the owner to check before Send: by the
-contact's name with its number where Messages names that number, as v119's
-review did, and by its number otherwise. A spoken
+nothing in the owner's words to route a turn, and a text review works from
+any non-sensitive screen (using Messages' chosen SIM on Messages or the
+phone's default texting SIM away from Messages) and names the recipient the
+agent proposed, for the owner to check before Send: by the contact's name
+with its number where Messages names that number, as v119's review did, and
+by its number otherwise. A spoken
 turn from another screen such as Messages keeps the session's capabilities
 and non-Files review cards even when direct Files actions are allowed, and
 a direct Files result from Messages is still spoken aloud.
@@ -685,12 +695,12 @@ before. A step that ran here, a direct Files filter or open or a page the
 owner asked for, lets the reply be said, and a direct Files step says its
 own result. A review shown as a card is decided there, so the reply beside
 it is not said. A claimed step Talk neither showed as a card nor ran, such
-as a text whose review Talk cannot show, from a Messages chat or off
-Messages, or a step the agent marked to run at once that nothing here
-runs, means the reply speaks of something that did not happen: the turn
-ends quietly without setting the review notice, any queued speech is
-hushed, and Talk says nothing of its own about it. The chat still shows
-the reply as written.
+as a text whose review Talk cannot show (for example, a mismatched or
+unavailable SIM or missing SMS permission) or a step the agent marked to
+run at once that nothing here runs, means the reply speaks of something that
+did not happen: the turn ends quietly without setting the review notice,
+any queued speech is hushed, and Talk says nothing of its own about it. The
+chat still shows the reply as written.
 
 ```quint
 pure def canReplyEnds(v: Voice, session: int, turn: int, asks: bool, says: bool): bool =

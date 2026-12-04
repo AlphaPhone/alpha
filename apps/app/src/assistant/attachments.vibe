@@ -30,20 +30,6 @@ export type CapturedPhotoOffer = (read: PhotoRead, current: boolean!!) => boolea
 
 export type ReviewedDraft = (text: string, current: Effect.Effect<boolean>) => Effect.Effect<boolean>
 
-/** The owner sends a file reviewed in another app to the existing Ask Alpha draft. */
-export service MediaHandoff {
-  attach(source: AttachmentSource, current?: Effect.Effect<boolean>, suggestion?: string): boolean!!
-  offerTranscript(transcript: NoteTranscript): boolean!!
-  offerBrowserPage(page: BrowserPageOffer): boolean!!
-  reviewedDraft(): (ReviewedDraft | undefined)!!
-  offerPageSpeech(speech: PageSpeech): boolean!!
-  stopPageSpeech(item: number, source?: PageSpeech["source"]): void!!
-}
-
-export effect function attachToAlpha(source: AttachmentSource, current?: Effect.Effect<boolean>, suggestion?: string): boolean!!MediaHandoff {
-  return try (try MediaHandoff).attach(source, current, suggestion)
-}
-
 module web {
   import type { Attached } from "./talk.vibe"
 

@@ -29,6 +29,8 @@ export interface TelegramShown {
   readonly proposal: Proposal | undefined
   readonly decided: Told | undefined
   readonly found: SearchPage | undefined
+  readonly chatFound: SearchPage | undefined
+  readonly chatSearching: boolean
   readonly person: Person | undefined
   readonly missing: boolean
 }
@@ -56,6 +58,10 @@ export service TelegramDesk {
   signOut(): void!!
   /** Search the chats and messages for what the owner typed, once typing pauses. */
   search(text: string): void!!
+  /** Search messages inside one open chat via the existing `/api/telegram/account/search?chat=...` route. */
+  searchChat(chat: string, text: string): void!!
+  /** Clears in-chat search results and cancels any pending debounced in-chat search. */
+  clearChatSearch(): void!!
   /** Drops a search still waiting for typing to pause, so it never goes out once Telegram has left the front. */
   retireSearch(): void!!
   findPerson(name: string): void!!
@@ -77,15 +83,26 @@ function photoAccount(status: Status | undefined): string {
   return `${status.user.id}:${status.auth.credentialRev}`
 }
 
-/** The revision Telegram currently advertises for this account or chat. */
+function messagePhotoVersion(message: object): string | undefined {
+  const version: unknown = Reflect.get(message, "fromPhotoVersion")
+  return typeof version === "string" && version !== "" ? version : undefined
+}
+
+/** The revision Telegram currently advertises for this account, chat, or group message sender. */
 export function photoVersionOf(shown: TelegramShown, chat: string): string | undefined {
   const listed = shown.list.chats.find((one) => one.chat === chat)
-  if (listed !== undefined) return listed.photoVersion
+  if (listed !== undefined && listed.photoVersion !== undefined) return listed.photoVersion
   const owner = shown.status?.user
-  if (owner !== undefined && chat === `user:${owner.id}`) return owner.photoVersion
+  if (owner !== undefined && chat === `user:${owner.id}` && owner.photoVersion !== undefined) return owner.photoVersion
   const found = shown.found?.chats.find((one) => one.chat === chat)
-  if (found !== undefined) return found.photoVersion
-  return shown.person !== undefined && chat === `user:${shown.person.id}` ? shown.person.photoVersion : undefined
+  if (found !== undefined && found.photoVersion !== undefined) return found.photoVersion
+  if (shown.person !== undefined && chat === `user:${shown.person.id}` && shown.person.photoVersion !== undefined) return shown.person.photoVersion
+  for (const message of shown.conversation.messages) {
+    if (message.from !== chat) continue
+    const version = messagePhotoVersion(message)
+    if (version !== undefined) return version
+  }
+  return undefined
 }
 
 function wantedPhotos(shown: TelegramShown): ReadonlyArray<readonly [string, string]> {
@@ -93,7 +110,8 @@ function wantedPhotos(shown: TelegramShown): ReadonlyArray<readonly [string, str
   if (owner === undefined) return []
   const chat = shown.conversation.state.chat
   const matches = shown.list.state.selected.query === "" ? [] : shown.found?.messages.map((one) => one.chat) ?? []
-  const peers = new Set([`user:${owner.id}`, chat, ...shown.list.chats.map((one) => one.chat), ...matches])
+  const senders = chat === "" ? [] : shown.conversation.messages.flatMap((one) => (one.from === undefined ? [] : [one.from]))
+  const peers = new Set([`user:${owner.id}`, chat, ...shown.list.chats.map((one) => one.chat), ...matches, ...senders])
   return [...peers].flatMap((peer): Array<[string, string]> => {
     const revision = photoVersionOf(shown, peer)
     return revision === undefined ? [] : [[peer, revision]]
@@ -158,7 +176,7 @@ const made = effect {
   const lists: ChatListScreen = try chatListScreen(client)
   const chats: ConversationScreen = try conversationScreen(client)
   const shown = createShelf<TelegramShown>({
-    status: undefined, absent: false, asking: false, list: try lists.view(), conversation: try chats.view(), proposal: undefined, decided: undefined, found: undefined, person: undefined, missing: false,
+    status: undefined, absent: false, asking: false, list: try lists.view(), conversation: try chats.view(), proposal: undefined, decided: undefined, found: undefined, chatFound: undefined, chatSearching: false, person: undefined, missing: false,
   })
   const photos = createShelf<TelegramPhotos>(new Map())
   const media = createShelf<TelegramMedia>(new Map())
@@ -166,6 +184,7 @@ const made = effect {
   let photoGeneration = 0
 
   let typed = 0
+  let chatSearchTicket = 0
 
   effect function show(patch: Partial<TelegramShown>): void!! {
     shown.set({ ...shown.get(), ...patch, list: try lists.view(), conversation: try chats.view() })
@@ -245,7 +264,8 @@ const made = effect {
     if (signedIn !== (try chats.view()).state.signedIn) try chats.send({ type: "sessionChanged", signedIn })
     const proposals = signedIn ? (client.proposals() catch () => undefined) : undefined
     if (generation !== photoGeneration) return
-    try show({ status, absent: false, ...(changedAccount ? { found: undefined, person: undefined } : {}), proposal: proposals === undefined ? (signedIn && !changedAccount ? shown.get().proposal : undefined) : proposals.pending })
+    if (changedAccount) chatSearchTicket += 1
+    try show({ status, absent: false, ...(changedAccount ? { found: undefined, chatFound: undefined, chatSearching: false, person: undefined } : {}), proposal: proposals === undefined ? (signedIn && !changedAccount ? shown.get().proposal : undefined) : proposals.pending })
   }
 
   // spec/app/telegram/index.md, "The open chat is read again when its row in the list names a newer message than the chat shows"
@@ -295,8 +315,9 @@ const made = effect {
     },
     chatCan: (event) => ConversationMachine.enabled(shown.get().conversation.state, event),
     effect chat(event) {
+      if (event.type === "closeChat" || event.type === "openChat") chatSearchTicket += 1
       try chats.send(event)
-      try show(event.type === "closeChat" ? { person: undefined } : {})
+      try show(event.type === "closeChat" ? { person: undefined, chatFound: undefined, chatSearching: false } : event.type === "openChat" ? { chatFound: undefined, chatSearching: false } : {})
     },
     effect step(step) {
       if (shown.get().asking) return
@@ -318,6 +339,26 @@ const made = effect {
     },
     effect retireSearch() {
       typed += 1
+      chatSearchTicket += 1
+    },
+    effect clearChatSearch() {
+      chatSearchTicket += 1
+      try show({ chatFound: undefined, chatSearching: false })
+    },
+    effect searchChat(chat, text) {
+      chatSearchTicket += 1
+      const mine = chatSearchTicket
+      const query = text.trim()
+      if (query === "" || chat === "") {
+        try show({ chatFound: undefined, chatSearching: false })
+        return
+      }
+      try show({ chatSearching: true })
+      const wait = telegramSearchWait(query)
+      if (wait > 0) try time.until((try time.now()) + wait)
+      if (mine !== chatSearchTicket || shown.get().conversation.state.chat !== chat) return
+      const chatFound = client.search(query, chat) catch () => undefined
+      if (mine === chatSearchTicket && shown.get().conversation.state.chat === chat) try show({ chatFound, chatSearching: false })
     },
     // spec/app/telegram/index.md, "A search goes to the agent once typing pauses, and clearing it shows the chats at once"
     effect search(text) {

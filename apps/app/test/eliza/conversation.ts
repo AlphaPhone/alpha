@@ -94,7 +94,7 @@ export async function askOnPhone(mine: Awaited<ReturnType<typeof owned>>) {
   const { alpha } = await openOver(fakeWorld(world, {
     agent: forward(mine.agent.origin, mine.agent.token),
     cloud: forward(mine.cloud.local, mine.key.token),
-  }), [...only("home", "assistant", "view:Phone", "view:Contacts", "view:Messages", "notice"),
+  }), [...only("home", "assistant", "assistant/contacts", "view:Phone", "view:Contacts", "view:Messages", "notice"),
     at("overlay", () => import("../../src/contacts/requestCard.tsx"))], world);
   const runtime = assistant.runtime(alpha);
   const send = async (prompt: string) => {

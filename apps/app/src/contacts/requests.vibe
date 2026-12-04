@@ -273,7 +273,7 @@ effect function searched(ticket: number): Event!!(Telephony | Requested | Agent.
   const store = try Requested
   const operation = (try store.get()).operation
   const state = try (try Agent.Machine).get()
-  const failed: Event = { type: "found", ticket, ok: false, matches: 0, more: false, unchanged: false, contact: "" }
+  const failed: Event = { type: "found", ticket, ok: false, matches: 0, more: false, unchanged: false, emergency: false, contact: "", number: "" }
   if (operation === undefined) return failed
   const pages = effect {
     try readAddressBook("open contacts", (c) => c.open())
@@ -295,11 +295,17 @@ effect function searched(ticket: number): Event!!(Telephony | Requested | Agent.
   const added = operation.type === "contact_update" ? [...(operation.set?.phoneNumbers ?? []), ...(operation.add?.phoneNumbers ?? [])] : []
   const saved = try namesOf("call", added)
   const fresh = try (try Agent.Machine).get()
-  const matches = Agent.reachesANumber(fresh.ask) ? choicesOf(found).length : found.length
-  const only = found.length === 1 ? found[0] : undefined
-  if (!Agent.canFound(fresh, ticket, matches, only?.id ?? "", "Device")) return failed
+  const numberChoices = Agent.reachesANumber(fresh.ask) ? choicesOf(found) : []
+  const matches = Agent.reachesANumber(fresh.ask) ? numberChoices.length : found.length
+  const soleChoice = matches === 1 && !more ? numberChoices[0] : undefined
+  const only = Agent.reachesANumber(fresh.ask) ? soleChoice?.contact : found.length === 1 && !more ? found[0] : undefined
+  const number = soleChoice?.number ?? ""
+  const dialKind = fresh.ask === "Dial" && number !== "" ? try classifyDialNumber(number) : "OrdinaryNumber"
+  if (dialKind === "NumberUnknown") return failed
+  const contact = only?.id ?? ""
+  if (!Agent.canFound(fresh, ticket, matches, more, contact, number, "Device")) return failed
   try store.set({ matches: found, reviewed, saved })
-  return { type: "found", ticket, ok: true, matches, more, unchanged: only !== undefined && unchangedBy(operation, only), contact: only?.id ?? "" }
+  return { type: "found", ticket, ok: true, matches, more, unchanged: only !== undefined && unchangedBy(operation, only), emergency: dialKind === "EmergencyNumber", contact, number }
 }
 
 /** Whether a failure means the phone may have acted: no answer came back. */
@@ -398,7 +404,7 @@ effect function readBack(id: number): Event!!(Telephony | Requested | Attempts) 
 
 function carry(fx: Out): Job<Event, Telephony | Requested | Attempts | Time | Agent.Machine | PhoneMachine | ContactsMachine, SentBy<"Device">> {
   return match (fx) {
-    when { tag: "Search", let ticket }: answer("search", searched(ticket), { type: "found", ticket, ok: false, matches: 0, more: false, unchanged: false, contact: "" }, From.device);
+    when { tag: "Search", let ticket }: answer("search", searched(ticket), { type: "found", ticket, ok: false, matches: 0, more: false, unchanged: false, emergency: false, contact: "", number: "" }, From.device);
     when { tag: "Act", let id, let ask, let number, let text, let contact }: answer(`act ${id}`, acted(id, ask, number, text, contact), { type: "answerLost" }, From.device);
     when { tag: "ReadBack", let id }: answer(`read back ${id}`, readBack(id), { type: "readBackLost" }, From.device);
     when { tag: "Answer", let ending }: run("answer", effect { try (try Requested).set({ ending }) }, From.device);
