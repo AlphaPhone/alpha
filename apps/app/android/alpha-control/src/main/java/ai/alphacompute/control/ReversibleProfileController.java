@@ -1,0 +1,799 @@
+// spec/app/control/profile.md, "Story: Apply and restore reversible OS profiles while preserving manual edits"
+package ai.alphacompute.control;
+
+import android.app.NotificationManager;
+import android.content.Context;
+import android.content.SharedPreferences;
+import android.media.AudioManager;
+import android.provider.Settings;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.EnumMap;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
+import java.util.concurrent.atomic.AtomicInteger;
+import org.json.JSONArray;
+import org.json.JSONException;
+import org.json.JSONObject;
+
+/**
+ * Typed read -&gt; preview -&gt; apply -&gt; restore receipt controller for reversible OS profiles
+ * (e.g. Focus or Recording mode).
+ *
+ * <p>Core safety invariant: restoration writes back a setting's baseline value ONLY if the current
+ * live OS value still equals what this profile wrote; any manual edit made by the owner mid-profile
+ * is preserved idempotently.
+ */
+public final class ReversibleProfileController {
+    /** Typed OS settings eligible for reversible profile management. */
+    public enum SettingKey {
+        DO_NOT_DISTURB("dnd_mode"),
+        NOTIFICATION_SILENCE("notification_silence"),
+        SCREEN_TIMEOUT_SECONDS("screen_timeout_seconds"),
+        HOME_SHORTCUTS("home_shortcuts"),
+        MEDIA_VOLUME("media_volume"),
+        AUTO_BRIGHTNESS("auto_brightness");
+
+        public final String wireName;
+
+        SettingKey(String wireName) {
+            this.wireName = wireName;
+        }
+
+        /** Resolve a wire name into a typed {@link SettingKey}, or null if unknown. */
+        public static SettingKey fromWireName(String name) {
+            if (name == null) return null;
+            String trimmed = name.trim();
+            for (SettingKey key : values()) {
+                if (key.wireName.equals(trimmed) || key.name().equalsIgnoreCase(trimmed)) {
+                    return key;
+                }
+            }
+            return null;
+        }
+    }
+
+    /** Storage seam backing live OS setting reads and writes. */
+    public interface SettingStore {
+        String read(SettingKey key);
+        boolean write(SettingKey key, String value);
+    }
+
+    /** Deterministic in-memory setting store for unit tests and local dry-runs. */
+    public static final class InMemorySettingStore implements SettingStore {
+        private final Map<SettingKey, String> values = new EnumMap<>(SettingKey.class);
+
+        public InMemorySettingStore(Map<SettingKey, String> initialValues) {
+            if (initialValues != null) {
+                values.putAll(initialValues);
+            }
+        }
+
+        @Override
+        public synchronized String read(SettingKey key) {
+            return values.get(key);
+        }
+
+        @Override
+        public synchronized boolean write(SettingKey key, String value) {
+            if (key == null) return false;
+            if (value == null) {
+                values.remove(key);
+            } else {
+                values.put(key, value);
+            }
+            return true;
+        }
+
+        /** Return a copy of all stored values. */
+        public synchronized Map<SettingKey, String> snapshot() {
+            return new EnumMap<>(values);
+        }
+    }
+
+    /**
+     * Production Android OS setting store backed by system managers and Alpha-owned preferences.
+     *
+     * <p>Every privileged or system-level write fails closed ({@code false}) when the required
+     * Android permission ({@code isNotificationPolicyAccessGranted()} or {@code Settings.System.canWrite()})
+     * is absent or when a value is out of bounds.
+     */
+    public static final class AndroidSettingStore implements SettingStore {
+        public static final String PREFS_NAME = "alpha_reversible_profiles";
+        static final int MIN_TIMEOUT_SECONDS = 15;
+        static final int MAX_TIMEOUT_SECONDS = 3600;
+
+        private final Context context;
+
+        public AndroidSettingStore(Context context) {
+            if (context == null) {
+                throw new IllegalArgumentException("Context is required");
+            }
+            Context app = context.getApplicationContext();
+            this.context = app != null ? app : context;
+        }
+
+        @Override
+        public String read(SettingKey key) {
+            if (key == null) return null;
+            switch (key) {
+                case DO_NOT_DISTURB:
+                    return readDoNotDisturb();
+                case MEDIA_VOLUME:
+                    return readMediaVolume();
+                case SCREEN_TIMEOUT_SECONDS:
+                    return readScreenTimeoutSeconds();
+                case AUTO_BRIGHTNESS:
+                    return readAutoBrightness();
+                case NOTIFICATION_SILENCE:
+                case HOME_SHORTCUTS:
+                    return readAlphaPref(key);
+                default:
+                    return null;
+            }
+        }
+
+        @Override
+        public boolean write(SettingKey key, String value) {
+            if (key == null) return false;
+            switch (key) {
+                case DO_NOT_DISTURB:
+                    return writeDoNotDisturb(value);
+                case MEDIA_VOLUME:
+                    return writeMediaVolume(value);
+                case SCREEN_TIMEOUT_SECONDS:
+                    return writeScreenTimeoutSeconds(value);
+                case AUTO_BRIGHTNESS:
+                    return writeAutoBrightness(value);
+                case NOTIFICATION_SILENCE:
+                case HOME_SHORTCUTS:
+                    return writeAlphaPref(key, value);
+                default:
+                    return false;
+            }
+        }
+
+        private String readDoNotDisturb() {
+            try {
+                NotificationManager nm = context.getSystemService(NotificationManager.class);
+                if (nm == null) return null;
+                return interruptionFilterToWire(nm.getCurrentInterruptionFilter());
+            } catch (RuntimeException failed) {
+                return null;
+            }
+        }
+
+        private boolean writeDoNotDisturb(String value) {
+            int filter = wireToInterruptionFilter(value);
+            if (filter < 0) return false;
+            try {
+                NotificationManager nm = context.getSystemService(NotificationManager.class);
+                if (nm == null || !nm.isNotificationPolicyAccessGranted()) return false;
+                nm.setInterruptionFilter(filter);
+                return true;
+            } catch (SecurityException denied) {
+                return false;
+            } catch (RuntimeException failed) {
+                return false;
+            }
+        }
+
+        private String readMediaVolume() {
+            try {
+                AudioManager am = context.getSystemService(AudioManager.class);
+                if (am == null) return null;
+                int maxIndex = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC);
+                int index = am.getStreamVolume(AudioManager.STREAM_MUSIC);
+                return volumeIndexToWire(index, maxIndex);
+            } catch (RuntimeException failed) {
+                return null;
+            }
+        }
+
+        private boolean writeMediaVolume(String value) {
+            try {
+                AudioManager am = context.getSystemService(AudioManager.class);
+                if (am == null) return false;
+                int maxIndex = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC);
+                int target = wireToVolumeIndex(value, maxIndex);
+                if (target < 0) return false;
+                am.setStreamVolume(AudioManager.STREAM_MUSIC, target, 0);
+                return true;
+            } catch (SecurityException denied) {
+                return false;
+            } catch (RuntimeException failed) {
+                return false;
+            }
+        }
+
+        private String readScreenTimeoutSeconds() {
+            try {
+                int timeoutMs = Settings.System.getInt(
+                    context.getContentResolver(),
+                    Settings.System.SCREEN_OFF_TIMEOUT,
+                    -1
+                );
+                return timeoutMsToSecondsWire(timeoutMs);
+            } catch (RuntimeException failed) {
+                return null;
+            }
+        }
+
+        private boolean writeScreenTimeoutSeconds(String value) {
+            int timeoutMs = secondsWireToTimeoutMs(value);
+            if (timeoutMs <= 0) return false;
+            try {
+                if (!Settings.System.canWrite(context)) return false;
+                return Settings.System.putInt(
+                    context.getContentResolver(),
+                    Settings.System.SCREEN_OFF_TIMEOUT,
+                    timeoutMs
+                );
+            } catch (SecurityException denied) {
+                return false;
+            } catch (RuntimeException failed) {
+                return false;
+            }
+        }
+
+        private String readAutoBrightness() {
+            try {
+                int mode = Settings.System.getInt(
+                    context.getContentResolver(),
+                    Settings.System.SCREEN_BRIGHTNESS_MODE,
+                    -1
+                );
+                return brightnessModeToWire(mode);
+            } catch (RuntimeException failed) {
+                return null;
+            }
+        }
+
+        private boolean writeAutoBrightness(String value) {
+            int mode = wireToBrightnessMode(value);
+            if (mode < 0) return false;
+            try {
+                if (!Settings.System.canWrite(context)) return false;
+                return Settings.System.putInt(
+                    context.getContentResolver(),
+                    Settings.System.SCREEN_BRIGHTNESS_MODE,
+                    mode
+                );
+            } catch (SecurityException denied) {
+                return false;
+            } catch (RuntimeException failed) {
+                return false;
+            }
+        }
+
+        private String readAlphaPref(SettingKey key) {
+            try {
+                SharedPreferences prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+                return prefs == null ? null : prefs.getString(key.wireName, null);
+            } catch (RuntimeException failed) {
+                return null;
+            }
+        }
+
+        private boolean writeAlphaPref(SettingKey key, String value) {
+            try {
+                SharedPreferences prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+                if (prefs == null) return false;
+                SharedPreferences.Editor editor = prefs.edit();
+                if (value == null) {
+                    editor.remove(key.wireName);
+                } else {
+                    editor.putString(key.wireName, value);
+                }
+                return editor.commit();
+            } catch (RuntimeException failed) {
+                return false;
+            }
+        }
+
+        /** Convert Android {@link NotificationManager} interruption filter constant to wire string. */
+        static String interruptionFilterToWire(int filter) {
+            switch (filter) {
+                case NotificationManager.INTERRUPTION_FILTER_ALL:
+                    return "off";
+                case NotificationManager.INTERRUPTION_FILTER_PRIORITY:
+                    return "priority";
+                case NotificationManager.INTERRUPTION_FILTER_NONE:
+                    return "total_silence";
+                case NotificationManager.INTERRUPTION_FILTER_ALARMS:
+                    return "alarms_only";
+                default:
+                    return null;
+            }
+        }
+
+        /** Convert wire string to Android {@link NotificationManager} interruption filter, or -1 if invalid. */
+        static int wireToInterruptionFilter(String value) {
+            if (value == null) return -1;
+            switch (value.trim().toLowerCase(Locale.ROOT)) {
+                case "off":
+                case "all":
+                    return NotificationManager.INTERRUPTION_FILTER_ALL;
+                case "priority":
+                    return NotificationManager.INTERRUPTION_FILTER_PRIORITY;
+                case "total_silence":
+                case "none":
+                    return NotificationManager.INTERRUPTION_FILTER_NONE;
+                case "alarms_only":
+                case "alarms":
+                    return NotificationManager.INTERRUPTION_FILTER_ALARMS;
+                default:
+                    return -1;
+            }
+        }
+
+        /** Convert stream music volume index to exact wire integer string, or null if out of range. */
+        static String volumeIndexToWire(int index, int maxIndex) {
+            if (index < 0 || maxIndex < 0 || index > maxIndex) return null;
+            return String.valueOf(index);
+        }
+
+        /** Parse wire volume string into a bounded Android stream music index, or -1 if invalid. */
+        static int wireToVolumeIndex(String value, int maxIndex) {
+            if (value == null || maxIndex < 0) return -1;
+            try {
+                int parsed = Integer.parseInt(value.trim());
+                return (parsed >= 0 && parsed <= maxIndex) ? parsed : -1;
+            } catch (NumberFormatException bad) {
+                return -1;
+            }
+        }
+
+        /** Convert {@link Settings.System#SCREEN_OFF_TIMEOUT} milliseconds to wire seconds string. */
+        static String timeoutMsToSecondsWire(int timeoutMs) {
+            if (timeoutMs <= 0) return null;
+            int seconds = Math.max(1, Math.round(timeoutMs / 1000.0f));
+            return String.valueOf(seconds);
+        }
+
+        /** Parse wire seconds string to bounded {@link Settings.System#SCREEN_OFF_TIMEOUT} milliseconds, or -1. */
+        static int secondsWireToTimeoutMs(String value) {
+            if (value == null) return -1;
+            try {
+                int seconds = Integer.parseInt(value.trim());
+                if (seconds < MIN_TIMEOUT_SECONDS || seconds > MAX_TIMEOUT_SECONDS) return -1;
+                return seconds * 1000;
+            } catch (NumberFormatException bad) {
+                return -1;
+            }
+        }
+
+        /** Convert {@link Settings.System#SCREEN_BRIGHTNESS_MODE} constant to wire string. */
+        static String brightnessModeToWire(int mode) {
+            if (mode == Settings.System.SCREEN_BRIGHTNESS_MODE_AUTOMATIC) return "enabled";
+            if (mode == Settings.System.SCREEN_BRIGHTNESS_MODE_MANUAL) return "disabled";
+            return null;
+        }
+
+        /** Convert wire string to {@link Settings.System#SCREEN_BRIGHTNESS_MODE}, or -1 if invalid. */
+        static int wireToBrightnessMode(String value) {
+            if (value == null) return -1;
+            switch (value.trim().toLowerCase(Locale.ROOT)) {
+                case "enabled":
+                case "auto":
+                case "true":
+                case "on":
+                    return Settings.System.SCREEN_BRIGHTNESS_MODE_AUTOMATIC;
+                case "disabled":
+                case "manual":
+                case "false":
+                case "off":
+                    return Settings.System.SCREEN_BRIGHTNESS_MODE_MANUAL;
+                default:
+                    return -1;
+            }
+        }
+    }
+
+    /** Named reversible OS profile target specification. */
+    public static final class ProfileSpec {
+        public final String profileId;
+        public final String displayName;
+        public final Map<SettingKey, String> targetValues;
+
+        public ProfileSpec(String profileId, String displayName, Map<SettingKey, String> targetValues) {
+            if (profileId == null || profileId.trim().isEmpty()) {
+                throw new IllegalArgumentException("profileId is required");
+            }
+            this.profileId = profileId.trim();
+            this.displayName = displayName == null ? this.profileId : displayName.trim();
+            Map<SettingKey, String> copy = new EnumMap<>(SettingKey.class);
+            if (targetValues != null) {
+                copy.putAll(targetValues);
+            }
+            this.targetValues = Collections.unmodifiableMap(copy);
+        }
+    }
+
+    /** Single proposed change computed by {@link #preview(ProfileSpec)}. */
+    public static final class SettingChange {
+        public final SettingKey key;
+        public final String beforeValue;
+        public final String targetValue;
+
+        public SettingChange(SettingKey key, String beforeValue, String targetValue) {
+            this.key = key;
+            this.beforeValue = beforeValue;
+            this.targetValue = targetValue;
+        }
+    }
+
+    /** Pure dry-run preview describing exact OS changes before applying a profile. */
+    public static final class ProfilePreview {
+        public final String profileId;
+        public final String displayName;
+        public final List<SettingChange> changes;
+        public final List<SettingKey> unchangedKeys;
+
+        public ProfilePreview(
+            String profileId,
+            String displayName,
+            List<SettingChange> changes,
+            List<SettingKey> unchangedKeys
+        ) {
+            this.profileId = profileId;
+            this.displayName = displayName;
+            this.changes = Collections.unmodifiableList(new ArrayList<>(changes));
+            this.unchangedKeys = Collections.unmodifiableList(new ArrayList<>(unchangedKeys));
+        }
+
+        /** Convert preview into JSON for agent/UI display. */
+        public JSONObject toJson() throws JSONException {
+            JSONObject obj = new JSONObject();
+            obj.put("profileId", profileId);
+            obj.put("displayName", displayName);
+            JSONArray changeArr = new JSONArray();
+            for (SettingChange change : changes) {
+                JSONObject item = new JSONObject();
+                item.put("key", change.key.wireName);
+                item.put("before", change.beforeValue == null ? JSONObject.NULL : change.beforeValue);
+                item.put("target", change.targetValue == null ? JSONObject.NULL : change.targetValue);
+                changeArr.put(item);
+            }
+            obj.put("changes", changeArr);
+            JSONArray unchangedArr = new JSONArray();
+            for (SettingKey key : unchangedKeys) {
+                unchangedArr.put(key.wireName);
+            }
+            obj.put("unchanged", unchangedArr);
+            return obj;
+        }
+    }
+
+    /** Per-key attribution record stored inside an applied profile receipt. */
+    public static final class ReceiptEntry {
+        public final SettingKey key;
+        public final String baselineValue;
+        public final String appliedValue;
+
+        public ReceiptEntry(SettingKey key, String baselineValue, String appliedValue) {
+            this.key = key;
+            this.baselineValue = baselineValue;
+            this.appliedValue = appliedValue;
+        }
+    }
+
+    /** Record of a manual user edit that was preserved untouched during restore. */
+    public static final class PreservedManualEdit {
+        public final SettingKey key;
+        public final String baselineValue;
+        public final String profileAppliedValue;
+        public final String currentUserValue;
+
+        public PreservedManualEdit(
+            SettingKey key,
+            String baselineValue,
+            String profileAppliedValue,
+            String currentUserValue
+        ) {
+            this.key = key;
+            this.baselineValue = baselineValue;
+            this.profileAppliedValue = profileAppliedValue;
+            this.currentUserValue = currentUserValue;
+        }
+    }
+
+    /** Immutable receipt emitted when a profile is applied. */
+    public static final class ProfileReceipt {
+        public final String receiptId;
+        public final String profileId;
+        public final long appliedAtMs;
+        public final long expiresAtMs;
+        public final Map<SettingKey, ReceiptEntry> entries;
+        public final boolean restored;
+
+        public ProfileReceipt(
+            String receiptId,
+            String profileId,
+            long appliedAtMs,
+            long expiresAtMs,
+            Map<SettingKey, ReceiptEntry> entries,
+            boolean restored
+        ) {
+            this.receiptId = receiptId;
+            this.profileId = profileId;
+            this.appliedAtMs = appliedAtMs;
+            this.expiresAtMs = expiresAtMs;
+            Map<SettingKey, ReceiptEntry> copy = new EnumMap<>(SettingKey.class);
+            copy.putAll(entries);
+            this.entries = Collections.unmodifiableMap(copy);
+            this.restored = restored;
+        }
+
+        /** Convert receipt to JSON for the resident agent. */
+        public JSONObject toJson() throws JSONException {
+            JSONObject obj = new JSONObject();
+            obj.put("receiptId", receiptId);
+            obj.put("profileId", profileId);
+            obj.put("appliedAtMs", appliedAtMs);
+            obj.put("expiresAtMs", expiresAtMs);
+            obj.put("restored", restored);
+            JSONArray applied = new JSONArray();
+            for (ReceiptEntry entry : entries.values()) {
+                JSONObject row = new JSONObject();
+                row.put("key", entry.key.wireName);
+                row.put("baseline", entry.baselineValue == null ? JSONObject.NULL : entry.baselineValue);
+                row.put("applied", entry.appliedValue == null ? JSONObject.NULL : entry.appliedValue);
+                applied.put(row);
+            }
+            obj.put("entries", applied);
+            return obj;
+        }
+    }
+
+    /** Result returned by {@link #restore(String)}, detailing restored vs preserved manual edits. */
+    public static final class RestoreResult {
+        public final boolean ok;
+        public final String receiptId;
+        public final String profileId;
+        public final boolean alreadyRestored;
+        public final List<SettingKey> restoredKeys;
+        public final List<PreservedManualEdit> preservedManualEdits;
+
+        public RestoreResult(
+            boolean ok,
+            String receiptId,
+            String profileId,
+            boolean alreadyRestored,
+            List<SettingKey> restoredKeys,
+            List<PreservedManualEdit> preservedManualEdits
+        ) {
+            this.ok = ok;
+            this.receiptId = receiptId;
+            this.profileId = profileId;
+            this.alreadyRestored = alreadyRestored;
+            this.restoredKeys = Collections.unmodifiableList(new ArrayList<>(restoredKeys));
+            this.preservedManualEdits = Collections.unmodifiableList(new ArrayList<>(preservedManualEdits));
+        }
+
+        /** Convert restore outcome into JSON for receipts and audit logs. */
+        public JSONObject toJson() throws JSONException {
+            JSONObject obj = new JSONObject();
+            obj.put("ok", ok);
+            obj.put("receiptId", receiptId);
+            obj.put("profileId", profileId);
+            obj.put("alreadyRestored", alreadyRestored);
+            JSONArray restored = new JSONArray();
+            for (SettingKey key : restoredKeys) {
+                restored.put(key.wireName);
+            }
+            obj.put("restoredKeys", restored);
+            JSONArray preserved = new JSONArray();
+            for (PreservedManualEdit edit : preservedManualEdits) {
+                JSONObject item = new JSONObject();
+                item.put("key", edit.key.wireName);
+                item.put("baseline", edit.baselineValue == null ? JSONObject.NULL : edit.baselineValue);
+                item.put("profileApplied", edit.profileAppliedValue == null ? JSONObject.NULL : edit.profileAppliedValue);
+                item.put("currentUserValue", edit.currentUserValue == null ? JSONObject.NULL : edit.currentUserValue);
+                preserved.put(item);
+            }
+            obj.put("preservedManualEdits", preserved);
+            return obj;
+        }
+    }
+
+    private final SettingStore store;
+    private final AtomicInteger nextReceiptSeq = new AtomicInteger(0);
+    private final Object lock = new Object();
+    private final Map<String, ProfileReceipt> receipts = new LinkedHashMap<>();
+    private final Map<String, RestoreResult> restoreHistory = new LinkedHashMap<>();
+
+    /** Create a controller over the supplied OS setting store. */
+    public ReversibleProfileController(SettingStore store) {
+        if (store == null) {
+            throw new IllegalArgumentException("SettingStore is required");
+        }
+        this.store = store;
+    }
+
+    /** Built-in Focus Mode preset (DND priority + notification silence). */
+    public static ProfileSpec focusProfile() {
+        Map<SettingKey, String> targets = new EnumMap<>(SettingKey.class);
+        targets.put(SettingKey.DO_NOT_DISTURB, "priority");
+        targets.put(SettingKey.NOTIFICATION_SILENCE, "enabled");
+        return new ProfileSpec("focus", "Focus Mode", targets);
+    }
+
+    /** Built-in Recording Mode preset (DND alarms-only + silence + extended timeout + recording shortcuts). */
+    public static ProfileSpec recordingProfile() {
+        Map<SettingKey, String> targets = new EnumMap<>(SettingKey.class);
+        targets.put(SettingKey.DO_NOT_DISTURB, "alarms_only");
+        targets.put(SettingKey.NOTIFICATION_SILENCE, "enabled");
+        targets.put(SettingKey.SCREEN_TIMEOUT_SECONDS, "600");
+        targets.put(SettingKey.HOME_SHORTCUTS, "recording_pack");
+        return new ProfileSpec("recording", "Recording Mode", targets);
+    }
+
+    /** Resolve a built-in profile preset by id ("focus" or "recording"), or null if unknown. */
+    public static ProfileSpec builtInProfile(String profileId) {
+        if (profileId == null) return null;
+        switch (profileId.trim().toLowerCase(java.util.Locale.ROOT)) {
+            case "focus":
+                return focusProfile();
+            case "recording":
+                return recordingProfile();
+            default:
+                return null;
+        }
+    }
+
+    /** Stage 1 (Read): Read current live values for the requested keys without mutating anything. */
+    public Map<SettingKey, String> readCurrent(Set<SettingKey> keys) {
+        Map<SettingKey, String> snapshot = new EnumMap<>(SettingKey.class);
+        if (keys == null) return Collections.unmodifiableMap(snapshot);
+        synchronized (lock) {
+            for (SettingKey key : keys) {
+                snapshot.put(key, store.read(key));
+            }
+        }
+        return Collections.unmodifiableMap(snapshot);
+    }
+
+    /** Stage 2 (Preview): Compute exact diff against live OS state with zero mutations. */
+    public ProfilePreview preview(ProfileSpec spec) {
+        if (spec == null) {
+            throw new IllegalArgumentException("ProfileSpec is required");
+        }
+        List<SettingChange> changes = new ArrayList<>();
+        List<SettingKey> unchanged = new ArrayList<>();
+        synchronized (lock) {
+            for (Map.Entry<SettingKey, String> entry : spec.targetValues.entrySet()) {
+                String live = store.read(entry.getKey());
+                String target = entry.getValue();
+                if (Objects.equals(live, target)) {
+                    unchanged.add(entry.getKey());
+                } else {
+                    changes.add(new SettingChange(entry.getKey(), live, target));
+                }
+            }
+        }
+        return new ProfilePreview(spec.profileId, spec.displayName, changes, unchanged);
+    }
+
+    /** Stage 3 (Apply): Write only changed settings and record an immutable attribution receipt. */
+    public ProfileReceipt apply(ProfileSpec spec, long nowMs, long ttlMs) {
+        if (spec == null) {
+            throw new IllegalArgumentException("ProfileSpec is required");
+        }
+        long expiresAtMs = ttlMs > 0L ? nowMs + ttlMs : 0L;
+        synchronized (lock) {
+            Map<SettingKey, ReceiptEntry> entries = new EnumMap<>(SettingKey.class);
+            for (Map.Entry<SettingKey, String> target : spec.targetValues.entrySet()) {
+                SettingKey key = target.getKey();
+                String baseline = store.read(key);
+                String desired = target.getValue();
+                if (!Objects.equals(baseline, desired) && store.write(key, desired)) {
+                    entries.put(key, new ReceiptEntry(key, baseline, desired));
+                }
+            }
+            String receiptId = "profile-" + nextReceiptSeq.incrementAndGet();
+            ProfileReceipt receipt = new ProfileReceipt(
+                receiptId,
+                spec.profileId,
+                nowMs,
+                expiresAtMs,
+                entries,
+                false
+            );
+            receipts.put(receiptId, receipt);
+            return receipt;
+        }
+    }
+
+    /**
+     * Stage 4 (Restore): Idempotently restore ONLY values still attributable to {@code receiptId},
+     * preserving any manual user edits made mid-profile.
+     */
+    public RestoreResult restore(String receiptId) {
+        if (receiptId == null || receiptId.trim().isEmpty()) {
+            return new RestoreResult(false, "", "", false, Collections.emptyList(), Collections.emptyList());
+        }
+        String id = receiptId.trim();
+        synchronized (lock) {
+            ProfileReceipt receipt = receipts.get(id);
+            if (receipt == null) {
+                return new RestoreResult(false, id, "", false, Collections.emptyList(), Collections.emptyList());
+            }
+            RestoreResult previous = restoreHistory.get(id);
+            if (receipt.restored && previous != null) {
+                return new RestoreResult(
+                    true,
+                    id,
+                    receipt.profileId,
+                    true,
+                    previous.restoredKeys,
+                    previous.preservedManualEdits
+                );
+            }
+            List<SettingKey> restoredKeys = new ArrayList<>();
+            List<PreservedManualEdit> preservedEdits = new ArrayList<>();
+            for (ReceiptEntry entry : receipt.entries.values()) {
+                String liveValue = store.read(entry.key);
+                if (Objects.equals(liveValue, entry.appliedValue)) {
+                    if (store.write(entry.key, entry.baselineValue)) {
+                        restoredKeys.add(entry.key);
+                    }
+                } else {
+                    preservedEdits.add(new PreservedManualEdit(
+                        entry.key,
+                        entry.baselineValue,
+                        entry.appliedValue,
+                        liveValue
+                    ));
+                }
+            }
+            ProfileReceipt closed = new ProfileReceipt(
+                receipt.receiptId,
+                receipt.profileId,
+                receipt.appliedAtMs,
+                receipt.expiresAtMs,
+                receipt.entries,
+                true
+            );
+            receipts.put(id, closed);
+            RestoreResult result = new RestoreResult(
+                true,
+                id,
+                receipt.profileId,
+                false,
+                restoredKeys,
+                preservedEdits
+            );
+            restoreHistory.put(id, result);
+            return result;
+        }
+    }
+
+    /** Automatically restore every active receipt whose expiry timestamp is at or before {@code nowMs}. */
+    public List<RestoreResult> restoreExpired(long nowMs) {
+        List<String> dueIds = new ArrayList<>();
+        synchronized (lock) {
+            for (ProfileReceipt receipt : receipts.values()) {
+                if (!receipt.restored && receipt.expiresAtMs > 0L && nowMs >= receipt.expiresAtMs) {
+                    dueIds.add(receipt.receiptId);
+                }
+            }
+        }
+        List<RestoreResult> results = new ArrayList<>();
+        for (String id : dueIds) {
+            results.add(restore(id));
+        }
+        return results;
+    }
+
+    /** Retrieve a stored receipt by id, or null if absent. */
+    public ProfileReceipt getReceipt(String receiptId) {
+        synchronized (lock) {
+            return receipts.get(receiptId);
+        }
+    }
+}
