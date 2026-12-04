@@ -92,7 +92,7 @@ describe('Telegram signed-in UI cleanup (spec/app/telegram/index.md, "Story: Use
     await vi.waitFor(() => expect(button(/^Team/)).toBeDefined());
     await press(/^Team/);
     await vi.waitFor(() => expect(shownText()).toContain("First hello"));
-    const bubbles = [...document.querySelectorAll<HTMLElement>('[role="log"][aria-label="Telegram messages"] article')];
+    const bubbles = [...document.querySelectorAll<HTMLElement>('[role="log"][aria-label="Telegram messages"] article [data-alpha-bubble]')];
     expect(bubbles).toHaveLength(3);
     expect(bubbles[0]?.textContent).toContain("Alex");
     expect(bubbles[1]?.textContent).not.toContain("Alex");
