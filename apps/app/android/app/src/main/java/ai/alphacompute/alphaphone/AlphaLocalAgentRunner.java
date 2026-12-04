@@ -171,7 +171,7 @@ public final class AlphaLocalAgentRunner {
     try {
       out.put("available", true)
         .put("state", state)
-        .put("epoch", current == Phase.RUNNING ? activeEpoch : 0L)
+        .put("epoch", current == Phase.STOPPED ? 0L : activeEpoch)
         .put("requestBodyLimit", AgentService.REQUEST_BODY_LIMIT)
         .put("mode", "local");
       if (current == Phase.FAILED) {
@@ -184,19 +184,36 @@ public final class AlphaLocalAgentRunner {
     return out;
   }
 
+  private long reserveEpoch() {
+    long channelLast = AgentService.channel().policy().lastEpoch();
+    return nextEpoch.updateAndGet(current -> Math.max(current, channelLast) + 1L);
+  }
+
   /** Starts the local Node 26 agent if not already starting or running. */
   public void start(Map<String, String> environment, AgentConfig.GoogleConsent consent) {
     Map<String, String> envCopy = environment == null ? Map.of() : Map.copyOf(environment);
     synchronized (lifecycleLock) {
       desiredRunning = true;
+      long launchEpoch;
+      if (phase == Phase.STARTING || phase == Phase.RUNNING) {
+        launchEpoch = activeEpoch;
+      } else {
+        launchEpoch = reserveEpoch();
+        activeEpoch = launchEpoch;
+        phase = Phase.STARTING;
+        failureReason = null;
+        errorDetail = null;
+      }
+      long targetEpoch = launchEpoch;
       serial.execute(() -> {
-        if (!desiredRunning) return;
+        if (!desiredRunning || activeEpoch != targetEpoch) return;
         lastEnvironment = envCopy;
         lastConsent = consent;
         restartAttempt = 0;
         cancelRestartLocked();
-        if (phase == Phase.STARTING || phase == Phase.RUNNING) return;
-        launchLocked(envCopy, consent);
+        if (phase == Phase.RUNNING && childProcess != null) return;
+        if (phase == Phase.STARTING && childProcess != null) return;
+        launchLocked(targetEpoch, envCopy, consent);
       });
     }
   }
@@ -206,33 +223,44 @@ public final class AlphaLocalAgentRunner {
     Map<String, String> envCopy = environment == null ? Map.of() : Map.copyOf(environment);
     synchronized (lifecycleLock) {
       desiredRunning = true;
+      long targetEpoch = reserveEpoch();
+      activeEpoch = targetEpoch;
+      phase = Phase.STARTING;
+      failureReason = null;
+      errorDetail = null;
       serial.execute(() -> {
-        if (!desiredRunning) return;
+        if (!desiredRunning || activeEpoch != targetEpoch) return;
         lastEnvironment = envCopy;
         lastConsent = consent;
         restartAttempt = 0;
         cancelRestartLocked();
         teardownChildLocked();
-        launchLocked(envCopy, consent);
+        launchLocked(targetEpoch, envCopy, consent);
       });
     }
   }
 
   /** Stops the local Node 26 agent, retiring its channel epoch before returning so a Cloud launch started next can open the channel. */
   public void stop() {
+    long serving;
     synchronized (lifecycleLock) {
       desiredRunning = false;
+      serving = activeEpoch;
+      phase = Phase.STOPPED;
+      failureReason = null;
+      errorDetail = null;
       serial.execute(() -> {
         restartAttempt = 0;
         cancelRestartLocked();
         teardownChildLocked();
-        phase = Phase.STOPPED;
-        failureReason = null;
-        errorDetail = null;
-        notifyObservers();
+        if (!desiredRunning) {
+          phase = Phase.STOPPED;
+          failureReason = null;
+          errorDetail = null;
+          notifyObservers();
+        }
       });
     }
-    long serving = activeEpoch;
     if (serving > 0L) AgentService.channel().retire(serving);
   }
 
@@ -255,7 +283,8 @@ public final class AlphaLocalAgentRunner {
     }
   }
 
-  private void launchLocked(Map<String, String> environment, AgentConfig.GoogleConsent consent) {
+  private void launchLocked(long epoch, Map<String, String> environment, AgentConfig.GoogleConsent consent) {
+    activeEpoch = epoch;
     phase = Phase.STARTING;
     failureReason = null;
     errorDetail = null;
@@ -297,8 +326,6 @@ public final class AlphaLocalAgentRunner {
       return;
     }
 
-    long epoch = Math.max(nextEpoch.incrementAndGet(), channel.policy().lastEpoch() + 1L);
-    nextEpoch.set(epoch);
     String token = LaunchFrame.newToken();
 
     try {
@@ -468,7 +495,7 @@ public final class AlphaLocalAgentRunner {
     cancelRestartLocked();
     restartTask = serial.schedule(() -> {
       if (desiredRunning && phase != Phase.RUNNING) {
-        launchLocked(lastEnvironment, lastConsent);
+        launchLocked(reserveEpoch(), lastEnvironment, lastConsent);
       }
     }, delayMs, TimeUnit.MILLISECONDS);
   }

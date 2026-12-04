@@ -1695,6 +1695,11 @@
         "92ab384bfc8c",
         "cc52484c71a6"
       ],
+      "Story: Come back after a failure / A down agent that failed or could not start joins immediately when the phone reports it running": [
+        "e9c22379378a",
+        "83d0501198cd",
+        "d562d92d7506"
+      ],
       "Story: Come back after a failure / A failed start is shown recovering while it waits for its first retry": [
         "e3b0c44298fc",
         "4db194283659",
@@ -1717,14 +1722,14 @@
         "47e71efb524c"
       ],
       "Story: Change what the agent runs on / A sign-in or key change, or an update, holds the agent: a running agent is stopped first, and the holder is told once it is down": [
-        "7f0f9153cf49",
-        "c73567c0de15",
+        "e00a648101a3",
+        "e99034d7df51",
         "5d3a4942b045"
       ],
       "Story: Change what the agent runs on / The change ends when its holder lets go, and an agent stopped for it is then started on the new sign-in or key": [
         "e3b0c44298fc",
         "2dbe2a488c5b",
-        "7e4ced7665a8"
+        "827aaa2ed133"
       ],
       "Story: Change what the agent runs on / Erasing Alpha stops the agent, and nothing starts it again": [
         "ff762750bcb1",
