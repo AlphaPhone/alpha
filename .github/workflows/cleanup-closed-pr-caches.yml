@@ -1,0 +1,66 @@
+name: Reclaim closed PR caches
+
+on:
+  workflow_run:
+    workflows: [Retire closed PR verification]
+    types: [completed]
+
+permissions: {}
+
+jobs:
+  cleanup:
+    if: >-
+      github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.path == '.github/workflows/retire-merged-pr.yml' &&
+      github.event.workflow_run.repository.id == github.event.repository.id &&
+      github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      actions: write
+      pull-requests: read
+    steps:
+      - name: Reclaim the closed pull request's cache IDs
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          repo="repos/$GITHUB_REPOSITORY"
+          head=$(jq -er '.workflow_run | [.head_repository.owner.login, .head_branch] | select(all(.[]; type == "string" and length > 0)) | join(":")' "$GITHUB_EVENT_PATH")
+          gh api --method GET --paginate --slurp "$repo/pulls" -f state=closed -f head="$head" -F per_page=100 > "$RUNNER_TEMP/closed-pulls.json"
+          jq -r --slurpfile event "$GITHUB_EVENT_PATH" '
+            $event[0].workflow_run as $run |
+            .[][] | select(.state == "closed" and (.base.ref == "main" or .base.ref == "develop") and
+              .base.repo.id == $run.repository.id and .head.repo.id == $run.head_repository.id and
+              .head.ref == $run.head_branch and .head.sha == $run.head_sha and
+              .closed_at != null and .closed_at <= $run.created_at) |
+            [.number, .closed_at] | @tsv
+          ' "$RUNNER_TEMP/closed-pulls.json" > "$RUNNER_TEMP/pr-closures.tsv"
+          while IFS=$'\t' read -r number closed; do
+            [[ "$number" =~ ^[1-9][0-9]*$ ]]
+            ref="refs/pull/$number/merge"
+            gh api --method GET --paginate --slurp "$repo/actions/caches" -f ref="$ref" -F per_page=100 > "$RUNNER_TEMP/pr-caches.json"
+            jq -r --arg ref "$ref" --arg closed "$closed" '
+              .[] | .actions_caches[] | select(.ref == $ref and
+                (.created_at | sub("Z$"; "")) <= ($closed | sub("Z$"; ".000000000"))) | .id
+            ' "$RUNNER_TEMP/pr-caches.json" > "$RUNNER_TEMP/pr-cache-ids"
+            while read -r id; do
+              [[ "$id" =~ ^[1-9][0-9]*$ ]]
+              pull=$(gh api "$repo/pulls/$number")
+              if ! jq -e --arg closed "$closed" --slurpfile event "$GITHUB_EVENT_PATH" '
+                .state == "closed" and .closed_at == $closed and
+                (.base.ref == "main" or .base.ref == "develop") and
+                .base.repo.id == $event[0].repository.id and .head.sha == $event[0].workflow_run.head_sha
+              ' <<< "$pull" >/dev/null; then
+                break
+              fi
+              status=$(curl --silent --show-error --output /dev/null --write-out '%{http_code}' \
+                --request DELETE --header "Authorization: Bearer $GH_TOKEN" \
+                "$GITHUB_API_URL/$repo/actions/caches/$id")
+              case "$status" in
+                204) echo "Reclaimed cache $id for closed PR $number" ;;
+                404) echo "Cache $id for closed PR $number was already absent" ;;
+                *) echo "::error::Could not reclaim cache $id for PR $number (HTTP $status)"; exit 1 ;;
+              esac
+            done < "$RUNNER_TEMP/pr-cache-ids"
+          done < "$RUNNER_TEMP/pr-closures.tsv"
