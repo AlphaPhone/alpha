@@ -74,6 +74,9 @@ peerDependencyRules:
   allowedVersions:
     "madge>typescript": "6"
 
-allowBuilds:
-  esbuild: true
-  protobufjs: false
+onlyBuiltDependencies:
+  - esbuild
+
+ignoredBuiltDependencies:
+  - dprint
+  - protobufjs
