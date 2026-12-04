@@ -1926,7 +1926,15 @@ describe("Talk from Ask Alpha's composer (spec/app/voice/index.md, \"Story: Hold
     // spec/app/voice/index.md, "When the owner finishes speaking, the microphone closes, and only then is the turn sent, once and automatically": the demo's D07 take, where the relay ends its turn at the pause after the checklist's name and the owner goes on.
     const name = "Make a checklist called shoot day checklist.";
     const items = "Pixel, pack the tripod plate, bring the blue notebook.";
-    await heard(name);
+    const opening = "Make a checklist";
+    await drawn(() => {
+      world.voice.emitCloud?.({ type: "speech-start", sessionId });
+      world.voice.emitCloud?.({ type: "transcript", sessionId, text: opening, final: false });
+    });
+    await settleComposer(alpha, () => preview() === opening);
+    await drawn(() => world.voice.emitCloud?.({ type: "transcript", sessionId, text: "Um.", final: false }));
+    expect(preview()).toBe(opening);
+    await drawn(() => world.voice.emitCloud?.({ type: "speech-end", sessionId, text: name }));
     await later(alpha, CLOUD_TURN_GAP_MS - 100);
     await settleComposer(alpha, () => preview() === name);
     expect([(await state()).sent, (await state()).phase, (await state()).mic, world.ask.said]).toEqual([0, "Listening", "On", []]);
