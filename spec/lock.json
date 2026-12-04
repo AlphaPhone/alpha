@@ -8311,7 +8311,7 @@
     },
     "spec/app/contacts/agent.md": {
       "@document": [
-        "f2f35d69475c"
+        "93b26f2d25d1"
       ],
       "## Domain": [
         "e3b0c44298fc"
@@ -8353,8 +8353,8 @@
         "5bbc47e44892"
       ],
       "Story: Let the agent ask for a call or a contact change / Only the phone answers the newest search, and the request goes on by what it found": [
-        "3af0373af5c3",
-        "de0f971358e0",
+        "60d67a5b0c18",
+        "2174f4eb298d",
         "a28becc1ebad"
       ],
       "Story: Let the agent ask for a call or a contact change / The owner picks the exact number or the one contact, and that one is shown": [
@@ -8376,14 +8376,14 @@
         "46fd8ee6a909",
         "dec9162b54c9"
       ],
-      "Story: Let the agent ask for a call or a contact change / A request is shown only for exactly one number or contact, and a choice is offered for several contacts or any of the numbers found": [
+      "Story: Let the agent ask for a call or a contact change / A request is shown only for exactly one number or contact, and a choice is offered only when several or more matched": [
         "e3b0c44298fc",
-        "4e3d2be8f71e",
-        "e8a267374cea"
+        "ccf8f78eba74",
+        "5bbc47e44892"
       ],
       "Story: Let the agent ask for a call or a contact change / A request can be shown, offered as a choice, find nothing, or fail to search": [
         "e3b0c44298fc",
-        "536251f6f199",
+        "5e164c49c4d5",
         "5bbc47e44892"
       ],
       "## Story: Approve what the agent asked": [
@@ -8395,7 +8395,7 @@
         "36b20e17230c"
       ],
       "Story: Approve what the agent asked / Only the owner approves, only what is shown as it is now, and only when the phone has ruled out an emergency call": [
-        "b35c50ee875b",
+        "bb013a717ea6",
         "afb1a0a749b9",
         "829e80487d81"
       ],
@@ -8404,13 +8404,13 @@
         "89cb4cd11ab1",
         "e8a267374cea"
       ],
-      "Story: Approve what the agent asked / A text's review is two rows, and a tap anywhere on its first row approves the text while a tap on its second declines it": [
-        "642937bb9c06",
+      "Story: Approve what the agent asked / A text's review shows the recipient and body with separate Send and Decline controls": [
+        "64d9997ef56d",
         "f64079a270ed",
         "bd7c80675fdb"
       ],
       "Story: Approve what the agent asked / A direct call or text can show a number the owner wrote without a contact search": [
-        "4732f150324c",
+        "b82d7a23c244",
         "cdb4b018f941",
         "e8a267374cea"
       ],

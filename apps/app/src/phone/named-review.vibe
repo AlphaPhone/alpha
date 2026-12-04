@@ -106,7 +106,7 @@ effect function threadPhoneChoices(query: string): { readonly options: readonly 
   return { options: choices, more }
 }
 
-/** Read Contacts locally for a proposal, paging past email-only rows and optionally falling back to existing 1-on-1 SMS threads. Even one number remains a choice. */
+/** Read Contacts locally for a proposal, paging past email-only rows and optionally falling back to existing 1-on-1 SMS threads. Resolves a sole unambiguous match directly to Exact for review. */
 export effect function phoneContactChoices(query: string, includeThreads = false, current: boolean!! = succeed(true)): NamedPhoneReview!!Telephony {
   if (query === "") return unavailable("No contact name was provided.", "not-found")
   const access = telephony("open", (c) => c.contacts.open()) catch () => undefined
@@ -144,6 +144,10 @@ export effect function phoneContactChoices(query: string, includeThreads = false
   }
   if (includeThreads && choices.length === 0 && !more) {
     const fromThreads = try threadPhoneChoices(query)
+    if (fromThreads.options.length === 1 && !fromThreads.more) {
+      if (!(try current)) return unavailable("The request ended.", "unavailable")
+      return try pickPhoneContact(query, fromThreads.options[0])
+    }
     if (fromThreads.options.length > 0) return { tag: "Choices", options: fromThreads.options, more: fromThreads.more }
   }
   if (choices.length === 0) return unavailable(
@@ -151,6 +155,10 @@ export effect function phoneContactChoices(query: string, includeThreads = false
       : "No matching contact with a phone number was found.",
     more ? "ambiguous" : "not-found",
   )
+  if (choices.length === 1 && !more) {
+    if (!(try current)) return unavailable("The request ended.", "unavailable")
+    return try pickPhoneContact(query, choices[0])
+  }
   return { tag: "Choices", options: choices, more }
 }
 
@@ -164,13 +172,14 @@ function hasNumber(row: ContactDetail | undefined, choice: Extract<PhoneChoice, 
 export effect function soleContactNumber(query: string, current: boolean!!): (PhoneNumber | { readonly status: UnavailablePhoneReason })!!Telephony {
   const found = try phoneContactChoices(query, false, current)
   if (!(try current)) return { status: "unavailable" }
-  if (found.tag !== "Choices") return { status: found.tag === "Unavailable" ? found.status ?? "unavailable" : "unavailable" }
-  const [choice] = found.options
-  if (found.more || found.options.length !== 1 || choice === undefined || choice.source === "thread") return { status: "ambiguous" }
-  const row = telephony("get", (c) => c.contacts.get(choice.contact, "ExplicitRead")) catch () => undefined
-  if (!hasNumber(row, choice)) return { status: "unavailable" }
+  if (found.tag === "Unavailable") return { status: found.status ?? "unavailable" }
+  if (found.tag === "Choices") return { status: "ambiguous" }
+  const selected = found.selected
+  if (selected.source === "thread") return { status: "ambiguous" }
+  const row = telephony("get", (c) => c.contacts.get(selected.contact, "ExplicitRead")) catch () => undefined
+  if (!hasNumber(row, selected)) return { status: "unavailable" }
   const numbers = new Set(row.phoneNumbers.map(({ number }) => normalizePhoneNumber(number)).filter((number) => number !== null))
-  return numbers.size === 1 ? choice.number : { status: "ambiguous" }
+  return numbers.size === 1 ? selected.number : { status: "ambiguous" }
 }
 
 /** Verify a thread-backed choice still points to the same 1-on-1 thread and PhoneLookup name. */

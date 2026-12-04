@@ -1,5 +1,6 @@
 import { Hash, Send } from "lucide-react";
-import { AssistantCardFrame, type AssistantCardFrameProps } from "../assistant/AssistantCardFrame.tsx";
+import { cn, focusRing } from "../../lib/cn.ts";
+import type { AssistantCardFrameProps } from "../assistant/AssistantCardFrame.tsx";
 import { Banner } from "../Banner.tsx";
 import { Button } from "../Button.tsx";
 import { StatusDot } from "../StatusDot.tsx";
@@ -35,7 +36,7 @@ export type AssistantMessageDraftCardProps = Pick<AssistantCardFrameProps, "sett
 
 /**
  * Staged Ask Alpha message draft card for Telegram and Slack: displays platform, target and optional thread or reply
- * context, inline editable message body, honest delivery status and explicit `Send`, `Open in app` and `Decline` controls.
+ * context, inline editable message body, honest delivery status and explicit `Decline`, `Open in app` and `Send` controls.
  */
 export function AssistantMessageDraftCard({
   platform,
@@ -57,54 +58,64 @@ export function AssistantMessageDraftCard({
   const canSend = !settled && (status === "draft" || status === "sending" || status === "failed") && Boolean(onSend);
   const canDecline = !settled && status !== "sent" && Boolean(onDecline);
   const hasActions = canSend || Boolean(onOpenInApp) || canDecline;
+  const secondaryBtn = cn(focusRing, "inline-flex min-h-9 shrink-0 items-center rounded-action bg-accent px-4 text-sm font-semibold text-foreground disabled:cursor-default disabled:opacity-50");
   return (
-    <AssistantCardFrame
-      icon={platform === "Slack" ? <Hash /> : <Send />}
-      title={`${platform} · ${target}`}
-      detail={replyContext}
-      settled={settled}
-      className={className}
+    <section
       role="group"
       aria-label={`${platform} message to ${target}`}
+      data-screen-withheld=""
       data-alpha-review={canSend ? review : undefined}
-      actions={
-        hasActions ? (
-          <>
-            {canSend ? (
-              <Button variant="primary" size="sm" data-alpha-review-send="" loading={sending} disabled={body.trim() === ""} onClick={onSend}>
-                Send
-              </Button>
-            ) : null}
-            {onOpenInApp ? (
-              <Button variant="secondary" size="sm" disabled={sending} onClick={onOpenInApp}>
-                Open in app
-              </Button>
-            ) : null}
-            {canDecline ? (
-              <Button variant="ghost" size="sm" disabled={sending} onClick={onDecline}>
-                Decline
-              </Button>
-            ) : null}
-          </>
-        ) : undefined
-      }
+      className={cn("overflow-hidden rounded-tile bg-secondary text-foreground", className)}
     >
-      {status === "sent" ? <StatusDot status="ok" label="Sent" showLabel /> : null}
-      {status === "failed" ? <Banner variant="destructive">{error ?? "Message not sent"}</Banner> : null}
-      {status === "unknown" ? (
-        <Banner variant="warn">{error ?? `Delivery unconfirmed — check ${platform} before sending again`}</Banner>
+      <div className="px-4 pt-3.5 pb-3 text-left">
+        <div className="flex items-center gap-2">
+          <span aria-hidden className={cn("flex size-4 shrink-0 items-center justify-center [&_svg]:size-4", settled ? "text-muted-foreground" : "text-alpha")}>
+            {platform === "Slack" ? <Hash /> : <Send />}
+          </span>
+          <span className={cn("min-w-0 flex-1 text-sm font-semibold break-words", settled && "text-muted-foreground")}>{`${platform} · ${target}`}</span>
+          {status === "sent" ? <StatusDot status="ok" label="Sent" showLabel /> : null}
+        </div>
+        {replyContext ? <small className="mt-1 block text-meta text-muted-foreground wrap-anywhere">{replyContext}</small> : null}
+        {status === "failed" ? <div className="mt-2"><Banner variant="destructive">{error ?? "Message not sent"}</Banner></div> : null}
+        {status === "unknown" ? (
+          <div className="mt-2"><Banner variant="warn">{error ?? `Delivery unconfirmed. Check ${platform} before sending again.`}</Banner></div>
+        ) : null}
+        <div className="mt-2">
+          {editable ? (
+            <Textarea
+              aria-label={`Message to ${target}`}
+              rows={2}
+              className="resize-none bg-background text-base leading-details"
+              value={body}
+              disabled={sending}
+              onChange={(event) => onBodyChange?.(event.target.value)}
+            />
+          ) : (
+            <p className="m-0 rounded-sm bg-background px-3 py-2.5 text-base leading-details font-medium whitespace-pre-line text-foreground wrap-anywhere ring-1 ring-border ring-inset">
+              {body}
+            </p>
+          )}
+        </div>
+      </div>
+      {hasActions && !settled ? (
+        <div className="flex flex-wrap items-center justify-end gap-2 border-t border-border/60 px-4 py-2.5">
+          {canDecline ? (
+            <button type="button" disabled={sending} className={secondaryBtn} onClick={onDecline}>
+              Decline
+            </button>
+          ) : null}
+          {onOpenInApp ? (
+            <button type="button" disabled={sending} className={secondaryBtn} onClick={onOpenInApp}>
+              Open in app
+            </button>
+          ) : null}
+          {canSend ? (
+            <Button variant="primary" size="sm" data-alpha-review-send="" loading={sending} disabled={body.trim() === ""} onClick={onSend}>
+              Send
+            </Button>
+          ) : null}
+        </div>
       ) : null}
-      {editable ? (
-        <Textarea
-          aria-label={`Message to ${target}`}
-          rows={2}
-          value={body}
-          disabled={sending}
-          onChange={(event) => onBodyChange?.(event.target.value)}
-        />
-      ) : (
-        <p className="text-base break-words whitespace-pre-line">{body}</p>
-      )}
-    </AssistantCardFrame>
+    </section>
   );
 }

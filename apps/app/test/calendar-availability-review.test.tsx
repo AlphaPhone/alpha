@@ -141,6 +141,8 @@ async function approveAndCompleteShare(review: TextReviewScene) {
   const shareText = document.querySelector("[role=dialog][aria-label='Share availability']")?.textContent ?? "";
   expect(shareText).toContain("Busy");
   expect(shareText).toContain("Shares times only");
+  expect(shareText).not.toContain("Read from:");
+  expect(shareText.split("Busy").length - 1).toBe(1);
   await press("Share with agent");
   await vi.waitFor(() => expect(review.receipts).toHaveLength(1));
 }
