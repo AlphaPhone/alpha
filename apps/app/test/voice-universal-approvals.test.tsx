@@ -16,7 +16,7 @@ import {
   type PendingReviewSummary,
 } from "../src/assistant/pending-reviews.vibe";
 import { Talk } from "../src/assistant/talk.vibe";
-import { asked as calendarAsks } from "../src/calendar/asked.ts";
+import { CalendarReviews } from "../src/calendar/reviews.vibe";
 import { SlackDesk } from "../src/slack/desk.vibe";
 import { TelegramDesk } from "../src/telegram/desk.vibe";
 import { untimed } from "../src/runtime/reactor.vibe";
@@ -314,6 +314,7 @@ describe("Universal Voice Approvals across all inline embeds (Q5)", () => {
     const world = { ...scene(), phone: true, image: true, signedIn: false };
     const { alpha, area } = await bootCompactTalk(world);
 
+    const calendarAsks = (await alpha.runtime.runPromise(CalendarReviews)).asked;
     calendarAsks.show("ChangeUnderWay", "cal-req-1");
     await speakAndAwaitReview(
       world,

@@ -151,8 +151,6 @@ export const DEFAULT_LOCAL_MODEL_ID = "gemma-4-e2b-it-q4";
 export const DEFAULT_EMBEDDING_MODEL_ID = "bge-small-en-v1.5";
 /** Canonical on-device root for `AlphaLocalModelManager` (`getNoBackupFilesDir()/local-models`). */
 export const LOCAL_MODELS_DEVICE_ROOT = `/data/user/0/${CORE_PACKAGE}/no_backup/local-models`;
-/** Canonical on-device SharedPreferences XML backing `AlphaPreferencesProvider`. */
-export const SHARED_PREFS_DEVICE_PATH = `/data/user/0/${CORE_PACKAGE}/shared_prefs/alpha-shared-preferences.xml`;
 /** Canonical on-device self-test JSON output written by `AlphaLocalSelfTestReceiver`. */
 export const SELF_TEST_REPORT_DEVICE_PATH = `/data/user/0/${CORE_PACKAGE}/files/local-self-test-last.json`;
 /** Canonical on-device cloud credential directory temporarily backed up during zero-cloud verification. */
@@ -266,25 +264,12 @@ export function discoverLocalModels(modelsDir: string): readonly DiscoveredLocal
   return discovered;
 }
 
-/** Render `AlphaLocalModelManager` `state.json` pre-selecting local mode and active Gemma 4 model. */
+/** Render `AlphaLocalModelManager` `state.json` naming the staged Gemma 4 model ready, leaving where the AI runs to the owner and their sign-in. */
 export function renderLocalModelStateJson(activeModelId = DEFAULT_LOCAL_MODEL_ID): string {
   return `${JSON.stringify({
-    mode: "local",
     activeModelId,
     activeStatus: "ready",
   }, null, 2)}\n`;
-}
-
-/** Render `AlphaPreferencesProvider` SharedPreferences XML configuring offline local AI mode. */
-export function renderSharedPrefsXml(activeModelId = DEFAULT_LOCAL_MODEL_ID): string {
-  return [
-    "<?xml version='1.0' encoding='utf-8' standalone='yes' ?>",
-    "<map>",
-    '    <string name="alpha.aiMode">local</string>',
-    `    <string name="alpha.localModel">${activeModelId}</string>`,
-    "</map>",
-    "",
-  ].join("\n");
 }
 
 /** Render `installed-models.json` documenting every GGUF staged on-device with byte lengths. */
