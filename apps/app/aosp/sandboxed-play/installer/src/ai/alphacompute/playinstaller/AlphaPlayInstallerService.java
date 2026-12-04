@@ -161,18 +161,43 @@ public final class AlphaPlayInstallerService extends Service {
         if (safeName == null || safeName.contains("/") || safeName.contains("\\") || safeName.contains("..")) {
             return PlayPackageVerifier.VerificationResult.fail("UNSAFE_FILENAME", "Unsafe APK filename: " + safeName);
         }
-        Path tempDir = null;
-        Path stagedFile = null;
+        final File cacheRoot = getCacheDir();
+        if (cacheRoot == null) {
+            return PlayPackageVerifier.VerificationResult.fail("CACHE_UNAVAILABLE", "Installer cache dir unavailable");
+        }
+        final Path tempDir;
         try {
-            final File cacheRoot = getCacheDir();
-            if (cacheRoot == null) {
-                return PlayPackageVerifier.VerificationResult.fail("CACHE_UNAVAILABLE", "Installer cache dir unavailable");
-            }
             tempDir = Files.createTempDirectory(cacheRoot.toPath(), "alpha-play-ipc-");
-            stagedFile = tempDir.resolve(safeName).normalize();
-            if (!stagedFile.startsWith(tempDir.normalize())) {
-                return PlayPackageVerifier.VerificationResult.fail("PATH_ESCAPE", "APK escapes staging dir");
+        } catch (IOException ioError) {
+            return PlayPackageVerifier.VerificationResult.fail(
+                    "IPC_STAGE_FAILED",
+                    "Failed creating IPC staging dir: " + ioError.getMessage());
+        }
+        final Path stagedFile = tempDir.resolve(safeName).normalize();
+        final PlayPackageVerifier.VerificationResult result = stageVerifyAndCommit(entry, apkFd, tempDir, stagedFile);
+        final List<String> cleanupFailures = new ArrayList<>();
+        for (Path staged : List.of(stagedFile, tempDir)) {
+            try {
+                Files.deleteIfExists(staged);
+            } catch (IOException cleanupError) {
+                cleanupFailures.add(staged.getFileName() + ": " + cleanupError.getMessage());
             }
+        }
+        if (cleanupFailures.isEmpty()) {
+            return result;
+        }
+        return new PlayPackageVerifier.VerificationResult(
+                result.ok(),
+                result.failureCode(),
+                result.message() + "; staging cleanup failed: " + String.join(", ", cleanupFailures));
+    }
+
+    private PlayPackageVerifier.VerificationResult stageVerifyAndCommit(
+            PlayPackageVerifier.PlayPackageEntry entry, ParcelFileDescriptor apkFd, Path tempDir, Path stagedFile) {
+        if (!stagedFile.startsWith(tempDir.normalize())) {
+            return PlayPackageVerifier.VerificationResult.fail("PATH_ESCAPE", "APK escapes staging dir");
+        }
+        try {
             final long copied = copyBounded(apkFd, stagedFile, entry.sizeBytes());
             if (copied != entry.sizeBytes()) {
                 return PlayPackageVerifier.VerificationResult.fail(
@@ -190,19 +215,6 @@ public final class AlphaPlayInstallerService extends Service {
             return PlayPackageVerifier.VerificationResult.fail(
                     "IPC_STAGE_FAILED",
                     "Failed staging IPC APK: " + ioError.getMessage());
-        } finally {
-            if (stagedFile != null) {
-                try {
-                    Files.deleteIfExists(stagedFile);
-                } catch (IOException ignored) {
-                }
-            }
-            if (tempDir != null) {
-                try {
-                    Files.deleteIfExists(tempDir);
-                } catch (IOException ignored) {
-                }
-            }
         }
     }
 

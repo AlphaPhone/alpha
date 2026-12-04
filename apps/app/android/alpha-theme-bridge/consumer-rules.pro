@@ -1,3 +1,2 @@
--keep class ai.alphacompute.themebridge.AlphaThemeBridgePlugin { *; }
 -keep class ai.alphacompute.themebridge.AlphaThemeBridge { *; }
 -keep class ai.alphacompute.themebridge.AlphaThemeCatalog { *; }

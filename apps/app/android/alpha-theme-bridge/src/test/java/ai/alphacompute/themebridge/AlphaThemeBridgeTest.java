@@ -1,4 +1,3 @@
-// spec/app/themes/index.md, "Story: Enforce atomic rollback and single-flight theme and navigation switching"
 package ai.alphacompute.themebridge;
 
 import java.util.ArrayList;

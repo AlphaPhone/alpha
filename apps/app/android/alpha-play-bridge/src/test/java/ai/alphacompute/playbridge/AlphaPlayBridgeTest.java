@@ -1,4 +1,3 @@
-// spec/app/playStore/index.md, "Story: Enforce zero privileged Google grants and strict dependency order"
 package ai.alphacompute.playbridge;
 
 import java.nio.charset.StandardCharsets;

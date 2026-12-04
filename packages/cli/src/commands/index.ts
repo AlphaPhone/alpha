@@ -9,5 +9,6 @@ import { pixelBundleCommand } from "./pixel-bundle.ts";
 import { pixelReleaseCommand } from "./pixel-release.ts";
 import { qaCommand } from "./qa/index.ts";
 import { statusCommand } from "./status.ts";
+import { themesCommand } from "./themes.ts";
 
-export const commands: readonly RegisteredCommand[] = [statusCommand, captureCommand, alphaNextCommand, otaCommand, pixelReleaseCommand, pixelBundleCommand, elizaPinCommand, qaCommand, deviceCommand, emulateCommand];
+export const commands: readonly RegisteredCommand[] = [statusCommand, captureCommand, alphaNextCommand, otaCommand, pixelReleaseCommand, pixelBundleCommand, elizaPinCommand, qaCommand, deviceCommand, emulateCommand, themesCommand];

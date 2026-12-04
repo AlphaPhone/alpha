@@ -22,7 +22,7 @@ public final class NotificationPrivacyFilter {
     /** Matches {@code android.app.Notification.VISIBILITY_PUBLIC}. */
     public static final int VISIBILITY_PUBLIC = 1;
 
-    /** Privacy classification mirroring {@code spec/app/notifications/index.md}. */
+    /** Privacy classification of one notification before anything reads its content. */
     public enum Sensitivity {
         CLEAR,
         OTP_CODE,

@@ -21,7 +21,6 @@ android {
 }
 
 dependencies {
-    implementation project(':capacitor-android')
     testImplementation "junit:junit:${rootProject.hasProperty('junitVersion') ? rootProject.ext.junitVersion : '4.13.2'}"
     testImplementation 'org.json:json:20250517'
 }

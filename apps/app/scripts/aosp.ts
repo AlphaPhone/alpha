@@ -48,6 +48,7 @@ const SUITE_REGISTRY = "android/suite/apps.json";
 const SUITE_CONTROL_BRIDGE_DIR = "aosp/control-bridge";
 const SUITE_SANDBOXED_PLAY_DIR = "aosp/sandboxed-play";
 const SUITE_LAUNCHER3_DIR = "aosp/launcher3";
+const SUITE_THEMES_DIR = "aosp/themes";
 const SUITE_BRANDING_DIR = "aosp/branding";
 const SUITE_BRANDING_MAKEFILE = "aosp/branding/branding.mk";
 const SUITE_BRANDING_LAUNCHER_POLICY_DIR = "aosp/branding/launcher-policy";
@@ -117,8 +118,8 @@ const USAGE = [
   "pnpm aosp enrollment-check",
   "pnpm aosp qualification-check",
   "pnpm aosp os --ledger FILE stage | pass --gate GATE | enable | check --from RECORD|stock --to RECORD | start | interrupt | resume | finish | retain-known-good | fallback --to stock --image FILE | fallback --to known-good | drill --drill DRILL --passed|--failed",
-  "pnpm aosp suite validate [--registry FILE] [--with-launcher3] [--with-control-bridge] [--with-sandboxed-play]",
-  "pnpm aosp suite stage --target cuttlefish|pixel10a --output NEW_DIR --apks-dir DIR --aosp-source DIR [--registry FILE] [--with-launcher3] [--with-control-bridge] [--with-sandboxed-play] [--aapt PATH] [--apksigner PATH]",
+  "pnpm aosp suite validate [--registry FILE] [--with-launcher3] [--with-control-bridge] [--with-sandboxed-play] [--with-themes]",
+  "pnpm aosp suite stage --target cuttlefish|pixel10a --output NEW_DIR --apks-dir DIR --aosp-source DIR [--registry FILE] [--with-launcher3] [--with-control-bridge] [--with-sandboxed-play] [--with-themes] [--aapt PATH] [--apksigner PATH]",
   "pnpm aosp launcher-check --staged DIR --apk FILE --aosp-source DIR [--out PRODUCT_OUT] [--aapt PATH] [--aapt2 PATH]",
 ].join("\n");
 
@@ -773,6 +774,7 @@ export interface SuiteModuleSelection {
   readonly launcher3: boolean;
   readonly controlBridge: boolean;
   readonly sandboxedPlay: boolean;
+  readonly themes: boolean;
 }
 
 interface SuiteModuleStatus {
@@ -985,6 +987,29 @@ function validateSandboxedPlayModule(enabled: boolean): { readonly status: Suite
   };
 }
 
+function validateThemesModule(enabled: boolean): { readonly status: SuiteModuleStatus; readonly problems: readonly string[] } {
+  const makefile = `${SUITE_THEMES_DIR}/themes.mk`;
+  const blueprint = `${SUITE_THEMES_DIR}/Android.bp`;
+  const { present, problems } = checkModuleFiles("themes", [blueprint, makefile, `${SUITE_THEMES_DIR}/theme-packs.manifest.json`], enabled);
+  if (enabled && present) {
+    for (const file of walkFiles(place(SUITE_THEMES_DIR))) {
+      if ([...FORBIDDEN_BINARY_EXTENSIONS].some((suffix) => file.toLowerCase().endsWith(suffix))) {
+        problems.push(`themes must not contain binary artifact ${file}`);
+      }
+    }
+  }
+  return {
+    status: {
+      enabled,
+      present,
+      makefile: present ? makefile : null,
+      makefileSha256: present ? sha256File(place(makefile)) : null,
+      blueprint: present ? blueprint : null,
+    },
+    problems,
+  };
+}
+
 function validateLauncher3Module(enabled: boolean): { readonly status: SuiteModuleStatus; readonly problems: readonly string[] } {
   const blueprint = `${SUITE_LAUNCHER3_DIR}/Android.bp`;
   const makefile = `${SUITE_LAUNCHER3_DIR}/launcher3.mk`;
@@ -1005,18 +1030,20 @@ function validateLauncher3Module(enabled: boolean): { readonly status: SuiteModu
 }
 
 function suiteModuleSelection(switches: ReadonlySet<string>): SuiteModuleSelection {
-  const explicit = switches.has("with-launcher3") || switches.has("with-control-bridge") || switches.has("with-sandboxed-play");
+  const explicit = ["with-launcher3", "with-control-bridge", "with-sandboxed-play", "with-themes"].some((name) => switches.has(name));
   if (explicit) {
     return {
       launcher3: switches.has("with-launcher3"),
       controlBridge: switches.has("with-control-bridge"),
       sandboxedPlay: switches.has("with-sandboxed-play"),
+      themes: switches.has("with-themes"),
     };
   }
   return {
     launcher3: existsSync(place(`${SUITE_LAUNCHER3_DIR}/Android.bp`)),
     controlBridge: true,
     sandboxedPlay: true,
+    themes: existsSync(place(`${SUITE_THEMES_DIR}/Android.bp`)),
   };
 }
 
@@ -1220,7 +1247,7 @@ function writeSuiteOverlayConfig(
 function renderSuiteMakefile(
   target: Target,
   apps: readonly SuiteAppEntry[],
-  modules: { readonly launcher3: SuiteModuleStatus; readonly controlBridge: SuiteModuleStatus; readonly sandboxedPlay: SuiteModuleStatus },
+  modules: { readonly launcher3: SuiteModuleStatus; readonly controlBridge: SuiteModuleStatus; readonly sandboxedPlay: SuiteModuleStatus; readonly themes: SuiteModuleStatus },
   hasNatives: boolean,
 ): string {
   const own = suiteOwnApps(apps);
@@ -1259,6 +1286,9 @@ function renderSuiteMakefile(
   }
   if (modules.sandboxedPlay.enabled && modules.sandboxedPlay.makefile !== null) {
     lines.push("$(call inherit-product, $(alpha_suite_dir)/sandboxed-play/sandboxed-play.mk)");
+  }
+  if (modules.themes.enabled && modules.themes.makefile !== null) {
+    lines.push("$(call inherit-product, $(alpha_suite_dir)/themes/themes.mk)");
   }
   return `${lines.join("\n")}\n`;
 }
@@ -1434,7 +1464,8 @@ export function validateSuiteState(options: { readonly registryFile?: string; re
   const launcher3 = validateLauncher3Module(options.selection.launcher3);
   const controlBridge = validateControlBridgeModule(options.selection.controlBridge, signerHex);
   const sandboxedPlay = validateSandboxedPlayModule(options.selection.sandboxedPlay);
-  const problems = [...parsed.problems, ...launcher3.problems, ...controlBridge.problems, ...sandboxedPlay.problems];
+  const themes = validateThemesModule(options.selection.themes);
+  const problems = [...parsed.problems, ...launcher3.problems, ...controlBridge.problems, ...sandboxedPlay.problems, ...themes.problems];
   if (problems.length > 0 || parsed.registry === undefined) {
     throw new StageRefused({ problems, message: `Refusing Alpha suite: ${problems.join("; ")}` });
   }
@@ -1443,7 +1474,7 @@ export function validateSuiteState(options: { readonly registryFile?: string; re
     registrySha256: sha256File(registryPath),
     signerSha256: signerHex,
     registry: parsed.registry,
-    modules: { launcher3: launcher3.status, controlBridge: controlBridge.status, sandboxedPlay: sandboxedPlay.status },
+    modules: { launcher3: launcher3.status, controlBridge: controlBridge.status, sandboxedPlay: sandboxedPlay.status, themes: themes.status },
   };
 }
 
@@ -1484,7 +1515,7 @@ const suite = (argv: readonly string[]) => Effect.gen(function* () {
     case "validate": {
       const found = yield* attempt(() => flags(rest, {
         valued: ["registry"],
-        switches: ["with-launcher3", "with-control-bridge", "with-sandboxed-play"],
+        switches: ["with-launcher3", "with-control-bridge", "with-sandboxed-play", "with-themes"],
       }));
       const checked = yield* attempt(() => validateSuiteFor(found.switches, found.values.registry));
       return {
@@ -1503,7 +1534,7 @@ const suite = (argv: readonly string[]) => Effect.gen(function* () {
     case "stage": {
       const found = yield* attempt(() => flags(rest, {
         valued: ["target", "output", "registry", "apks-dir", "aosp-source", "aapt", "apksigner"],
-        switches: ["with-launcher3", "with-control-bridge", "with-sandboxed-play"],
+        switches: ["with-launcher3", "with-control-bridge", "with-sandboxed-play", "with-themes"],
       }));
       const [targetName = "", output = "", apksDir = "", aospSource = ""] = yield* attempt(() => required(found, "target", "output", "apks-dir", "aosp-source"));
       const aapt = found.values.aapt ?? "aapt";
@@ -1596,6 +1627,10 @@ const suite = (argv: readonly string[]) => Effect.gen(function* () {
         if (checked.modules.sandboxedPlay.enabled && existsSync(place(SUITE_SANDBOXED_PLAY_DIR))) {
           copyDirectoryTreeClean(place(SUITE_SANDBOXED_PLAY_DIR), join(output, "sandboxed-play"));
           stagedDirs.push("sandboxed-play");
+        }
+        if (checked.modules.themes.enabled && existsSync(place(SUITE_THEMES_DIR))) {
+          copyDirectoryTreeClean(place(SUITE_THEMES_DIR), join(output, "themes"));
+          stagedDirs.push("themes");
         }
         const apksOut = join(output, "apks");
         mkdirSync(apksOut, { recursive: true });

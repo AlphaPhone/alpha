@@ -1,3 +1,2 @@
--keep class ai.alphacompute.playbridge.AlphaPlayBridgePlugin { *; }
 -keep class ai.alphacompute.playbridge.AlphaPlayBridge { *; }
 -keep class ai.alphacompute.playbridge.SandboxedPlayPolicy { *; }
