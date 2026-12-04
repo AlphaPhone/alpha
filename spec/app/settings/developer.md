@@ -40,6 +40,18 @@ pure val atValues = Set(0, 4000, 20000)
 pure val nowValues = Set(0, 4000, 20000, 40000)
 ```
 
+### The owner clears the log, exports diagnostics and recovers a store; the phone leaves the page and answers each read, clearing and export; either opens the log
+
+The phone reads the log when the Problem log opens, and the owner by Retry. Nothing the phone sends clears the log, shares diagnostics or hands a store to be recovered.
+
+```quint
+type Sender = Owner | Phone
+
+pure def owns(by: Sender): bool = by == Owner
+
+pure def answers(by: Sender): bool = by == Phone
+```
+
 ### The log is read when the Problem log opens, on Retry, and after it was cleared, one read at a time, with ten seconds to answer
 
 ```quint
@@ -47,17 +59,17 @@ pure def readLog(at: int, s: Developer): Asked =
   val asking = T::ask(s.log, at, limit)
   { state: { ...s, log: asking }, out: List(ReadLog({ reading: asking.read.ticket })) }
 
-pure def canOpenLog(s: Developer, at: int): bool = not(T::busy(s.log))
+pure def canOpenLog(s: Developer, at: int, by: Sender): bool = not(T::busy(s.log))
 
-pure def openLog(s: Developer, at: int): Asked = readLog(at, s)
+pure def openLog(s: Developer, at: int, by: Sender): Asked = readLog(at, s)
 ```
 
 ### Leaving the Problem log retires its read, and an answer that comes later is never shown
 
 ```quint
-pure def canLeaveLog(s: Developer): bool = T::busy(s.log)
+pure def canLeaveLog(s: Developer, by: Sender): bool = answers(by) and T::busy(s.log)
 
-pure def leaveLog(s: Developer): Developer = { ...s, log: T::retire(s.log) }
+pure def leaveLog(s: Developer, by: Sender): Developer = { ...s, log: T::retire(s.log) }
 ```
 
 ### Only the newest read's answer is taken; a log that could not be read, or was not read in time, says unavailable with Retry
@@ -69,16 +81,16 @@ pure val needsValues = Set(List(), List(DevicePreferences, NotificationData))
 
 pure val journalCap = 50
 
-pure def canLogRead(s: Developer, reading: int, ok: bool, problems: int, needs: List[Store]): bool =
-  T::canAnswer(s.log, reading) and problems >= 0 and problems <= journalCap
+pure def canLogRead(s: Developer, reading: int, ok: bool, problems: int, needs: List[Store], by: Sender): bool =
+  answers(by) and T::canAnswer(s.log, reading) and problems >= 0 and problems <= journalCap
 
-pure def logRead(s: Developer, reading: int, ok: bool, problems: int, needs: List[Store]): Developer =
+pure def logRead(s: Developer, reading: int, ok: bool, problems: int, needs: List[Store], by: Sender): Developer =
   if (ok) { ...s, log: T::answer(s.log, true), problems: problems, failed: false, needs: needs }
   else { ...s, log: T::answer(s.log, false), failed: true }
 
-pure def canGiveUpOnLog(s: Developer, now: int): bool = T::canGiveUp(s.log, now)
+pure def canGiveUpOnLog(s: Developer, now: int, by: Sender): bool = answers(by) and T::canGiveUp(s.log, now)
 
-pure def giveUpOnLog(s: Developer, now: int): Developer = { ...s, log: T::answer(s.log, false), failed: true }
+pure def giveUpOnLog(s: Developer, now: int, by: Sender): Developer = { ...s, log: T::answer(s.log, false), failed: true }
 ```
 
 ### A failure already shown is cleared only by a newer read that succeeded
@@ -119,22 +131,22 @@ the startup area.
 ```quint
 pure val clearingValues = Set(1, 2)
 
-pure def canClearLog(s: Developer, at: int): bool =
-  s.log.read.status == R::Loaded and not(s.failed) and s.problems > 0 and not(T::busy(s.clearing)) and not(T::busy(s.log))
+pure def canClearLog(s: Developer, at: int, by: Sender): bool =
+  owns(by) and s.log.read.status == R::Loaded and not(s.failed) and s.problems > 0 and not(T::busy(s.clearing)) and not(T::busy(s.log))
 
-pure def clearLog(s: Developer, at: int): Asked =
+pure def clearLog(s: Developer, at: int, by: Sender): Asked =
   val asking = T::ask(s.clearing, at, limit)
   { state: { ...s, clearing: asking }, out: List(ClearLog({ clearing: asking.read.ticket })) }
 
-pure def canLogCleared(s: Developer, clearing: int, ok: bool, at: int): bool = T::canAnswer(s.clearing, clearing)
+pure def canLogCleared(s: Developer, clearing: int, ok: bool, at: int, by: Sender): bool = answers(by) and T::canAnswer(s.clearing, clearing)
 
-pure def logCleared(s: Developer, clearing: int, ok: bool, at: int): Asked =
+pure def logCleared(s: Developer, clearing: int, ok: bool, at: int, by: Sender): Asked =
   val ended = { ...s, clearing: T::answer(s.clearing, ok) }
   if (T::busy(s.log)) { state: ended, out: List() } else readLog(at, ended)
 
-pure def canGiveUpOnClearing(s: Developer, now: int): bool = T::canGiveUp(s.clearing, now)
+pure def canGiveUpOnClearing(s: Developer, now: int, by: Sender): bool = answers(by) and T::canGiveUp(s.clearing, now)
 
-pure def giveUpOnClearing(s: Developer, now: int): Developer = { ...s, clearing: T::answer(s.clearing, false) }
+pure def giveUpOnClearing(s: Developer, now: int, by: Sender): Developer = { ...s, clearing: T::answer(s.clearing, false) }
 
 pure def isClearLog(e: Effect): bool = match e { | ClearLog(c) => true | _ => false }
 
@@ -150,19 +162,19 @@ saved as a file. Either way the page says whether it was shared or saved.
 ```quint
 pure val exportingValues = Set(1, 2)
 
-pure def canStartExport(s: Developer, at: int): bool = not(T::busy(s.exporting))
+pure def canStartExport(s: Developer, at: int, by: Sender): bool = owns(by) and not(T::busy(s.exporting))
 
-pure def startExport(s: Developer, at: int): Asked =
+pure def startExport(s: Developer, at: int, by: Sender): Asked =
   val asking = T::ask(s.exporting, at, limit)
   { state: { ...s, exporting: asking }, out: List(ExportDiagnostics({ exporting: asking.read.ticket })) }
 
-pure def canExported(s: Developer, exporting: int, ok: bool): bool = T::canAnswer(s.exporting, exporting)
+pure def canExported(s: Developer, exporting: int, ok: bool, by: Sender): bool = answers(by) and T::canAnswer(s.exporting, exporting)
 
-pure def exported(s: Developer, exporting: int, ok: bool): Developer = { ...s, exporting: T::answer(s.exporting, ok) }
+pure def exported(s: Developer, exporting: int, ok: bool, by: Sender): Developer = { ...s, exporting: T::answer(s.exporting, ok) }
 
-pure def canGiveUpOnExport(s: Developer, now: int): bool = T::canGiveUp(s.exporting, now)
+pure def canGiveUpOnExport(s: Developer, now: int, by: Sender): bool = answers(by) and T::canGiveUp(s.exporting, now)
 
-pure def giveUpOnExport(s: Developer, now: int): Developer = { ...s, exporting: T::answer(s.exporting, false) }
+pure def giveUpOnExport(s: Developer, now: int, by: Sender): Developer = { ...s, exporting: T::answer(s.exporting, false) }
 
 pure def isExport(e: Effect): bool = match e { | ExportDiagnostics(x) => true | _ => false }
 
@@ -211,9 +223,9 @@ notification data by the notices area; device roles and alert sounds by the
 phone.
 
 ```quint
-pure def canRecoverStore(s: Developer, store: Store): bool = s.log.read.status == R::Loaded and s.needs.includes(store)
+pure def canRecoverStore(s: Developer, store: Store, by: Sender): bool = owns(by) and s.log.read.status == R::Loaded and s.needs.includes(store)
 
-pure def recoverStore(s: Developer, store: Store): Asked = { state: s, out: List(RecoverStore({ store: store })) }
+pure def recoverStore(s: Developer, store: Store, by: Sender): Asked = { state: s, out: List(RecoverStore({ store: store })) }
 ```
 
 ### Handing a store over to recover changes nothing here

@@ -1,5 +1,5 @@
 // spec/app/passwords/index.md, "Story: Unlock my passwords"; spec/app/passwords/index.md, "Story: Recover a damaged vault"; spec/app/passwords/index.md, "Story: Fill passwords in"
-import type { Found, Result, Service as AutofillService } from "../../gen/app__passwords.ts";
+import type { Found, OriginId, Result, Service as AutofillService } from "../../gen/app__passwords.ts";
 import type { EntryDraft, PasswordsBackend, SavedPasswordSummary } from "../../src/passwords/passwords.vibe";
 
 /** Controllable fake vault backend standing at the native ElizaPasswords boundary. */
@@ -82,7 +82,7 @@ export function passwordsHarness(): PasswordsHarness {
       service = "Alpha";
       return Promise.resolve();
     },
-    fill(_origin: number, host: string) {
+    fill(_origin: OriginId, host: string) {
       filledHosts.push(host);
       return Promise.resolve(true);
     },
