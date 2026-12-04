@@ -619,10 +619,10 @@ export function buildPixelDeploySteps(
   steps.push(
     `${adb} shell "chown -R <coreUid>:<coreUid> ${LOCAL_MODELS_DEVICE_ROOT} && restorecon -R ${LOCAL_MODELS_DEVICE_ROOT}"`,
     `${adb} shell cmd role set-bypassing-role-qualification true`,
-    `${adb} shell cmd role add-role-holder --user 0 android.app.role.HOME com.android.launcher3`,
+    `${adb} shell cmd role add-role-holder --user 0 android.app.role.HOME ${CORE_PACKAGE}`,
     `${adb} shell cmd role add-role-holder --user 0 android.app.role.ASSISTANT ${CORE_PACKAGE}`,
-    `${adb} shell cmd role add-role-holder --user 0 android.app.role.DIALER ai.alphacompute.phone`,
-    `${adb} shell cmd role add-role-holder --user 0 android.app.role.SMS ai.alphacompute.messages`,
+    `${adb} shell cmd role add-role-holder --user 0 android.app.role.DIALER ${CORE_PACKAGE}`,
+    `${adb} shell cmd role add-role-holder --user 0 android.app.role.SMS ${CORE_PACKAGE}`,
     `${adb} shell cmd role add-role-holder --user 0 android.app.role.BROWSER ai.alphacompute.browser`,
     `${adb} shell cmd role set-bypassing-role-qualification false`,
     `${adb} shell settings put secure voice_interaction_service ${CORE_PACKAGE}/${CORE_PACKAGE}.overlay.AlphaVoiceInteractionService`,
@@ -634,7 +634,7 @@ export function buildPixelDeploySteps(
     `${adb} shell am broadcast -a ai.alphacompute.action.LOCAL_SELF_TEST -n ${SELF_TEST_RECEIVER_COMPONENT} --es stage agent`,
     `${adb} shell cat ${SELF_TEST_REPORT_DEVICE_PATH}`,
     `${adb} shell "test -d ${CORE_AUTH_BACKUP_DIR} && cp -a ${CORE_AUTH_BACKUP_DIR} ${CORE_AUTH_DEVICE_DIR} && chown -R <coreUid>:<coreUid> ${CORE_AUTH_DEVICE_DIR} && restorecon -R ${CORE_AUTH_DEVICE_DIR} || true"`,
-    `${adb} exec-out screencap -p > ${path.join(screenshotDir, "launcher3-home.png")}`,
+    `${adb} exec-out screencap -p > ${path.join(screenshotDir, "home.png")}`,
     `${adb} shell "pm enable ${SYSTEM_UPDATER_PACKAGE} || true"`,
   );
 

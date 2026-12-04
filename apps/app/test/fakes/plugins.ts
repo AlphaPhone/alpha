@@ -5,7 +5,7 @@ import { elizaFiles, selectedDocuments } from "./files.ts";
 import { alphaInboxAttachments, alphaInboxNotices } from "./inbox.ts";
 import { agentNotices, slackConsent } from "./messaging.ts";
 import { alphaMapsTransport, elizaLocation } from "./maps.ts";
-import { alphaNotes } from "./notes.ts";
+import { alphaNoteDocuments, alphaNotes } from "./notes.ts";
 import { type Faked, elizaAgent, elizaCloud, elizaSecureStore } from "./phone.ts";
 import { alphaPhotoLibrary, alphaPhotos, elizaPhotosPermissions } from "./photos.ts";
 import { alphaConnection, alphaNetworkLocation } from "./platform.ts";
@@ -79,6 +79,7 @@ export function plugins(world: Scene, services: { readonly agent: Answering; rea
       consumeTap: () => {},
     }) } : {}),
     AlphaNotes: alphaNotes(world.notes, () => world.telephony.live.length > 0),
+    AlphaNoteDocuments: alphaNoteDocuments(world.notes),
     ...(world.workflows.nativeDigests === undefined ? {} : { AlphaHostedDigestDelivery: alphaHostedDigests(world.workflows.nativeDigests) }),
   };
 }

@@ -61,9 +61,14 @@ function resultOf(one: QaCase, out: string, logTail: () => string): CaseResult {
   return judged(one, read.observed as Observed, file);
 }
 
-/** Add to each case's record the model calls made while it ran, from the services' log of them: what the model was asked for and which tools it called. */
-function attachModelCalls(modelLog: string, results: readonly CaseResult[], exact: boolean) {
-  if (!fs.existsSync(modelLog)) return;
+/**
+ * Add to each case's record the model calls made while it ran, from the services' log of them: what the model was asked
+ * for and which tools it called. A failed case during which the model provider answered 429, its rate limit, has no
+ * verdict and becomes an error to run again; with pages running at once a call is pinned to a case only when that
+ * case's own turn ended on the limit or with no reply.
+ */
+function withModelCalls(modelLog: string, results: readonly CaseResult[], exact: boolean): readonly CaseResult[] {
+  if (!fs.existsSync(modelLog)) return results;
   const calls = fs.readFileSync(modelLog, "utf8").split("\n").flatMap((line) => {
     try {
       return line === "" ? [] : [record(JSON.parse(line))];
@@ -71,14 +76,18 @@ function attachModelCalls(modelLog: string, results: readonly CaseResult[], exac
       return [];
     }
   });
-  for (const result of results) {
-    if (result.detail === undefined || result.observed === undefined) continue;
-    const { startedAt, ms } = result.observed;
+  return results.map((result) => {
+    if (result.detail === undefined || result.observed === undefined) return result;
+    const { startedAt, ms, failureKind, reply } = result.observed;
     const during = calls.filter((call) => typeof call.startedAt === "number" && call.startedAt >= startedAt && call.startedAt <= startedAt + ms)
       .map((call) => ({ ms: call.ms, status: call.status, messages: call.messages, tools: call.tools, called: call.called, args: call.args, said: text(call.said).slice(0, 300), answered: list(call.answered).map((one) => text(one).slice(0, 300)) }));
     const read = record(JSON.parse(fs.readFileSync(result.detail, "utf8")));
     fs.writeFileSync(result.detail, `${JSON.stringify({ ...read, model: { exact, calls: during } }, null, 1)}\n`);
-  }
+    const limited = during.some((call) => Number(call.status) === 429) && (exact || failureKind === "limit_reached" || reply === "");
+    return result.status === "fail" && limited
+      ? { ...result, status: "error", checks: [{ name: "model", verdict: "fail", reason: "the model provider answered 429, its rate limit, during this case, so it has no verdict: run it again" }, ...result.checks] }
+      : result;
+  });
 }
 
 /**
@@ -156,9 +165,8 @@ export async function run(options: RunOptions, said: (line: string) => void): Pr
     running = false;
     await watching;
     tell();
-    const results = picked.map((one) => resultOf(one, out, logTail));
-    for (const result of results) if (!told.has(result.id)) said(lineOf(result));
-    attachModelCalls(services.modelLog, results, jobs === 1);
+    const results = withModelCalls(services.modelLog, picked.map((one) => resultOf(one, out, logTail)), jobs === 1);
+    for (const result of results) if (!told.has(result.id) || result.status === "error") said(lineOf(result));
     const counts = { pass: 0, fail: 0, error: 0, skipped: 0 };
     for (const result of results) counts[result.status] += 1;
     const report: RunReport = { model: services.model, out, problems: matrix.problems, results, counts, ms: Date.now() - started };

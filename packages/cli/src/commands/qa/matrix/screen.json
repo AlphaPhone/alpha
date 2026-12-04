@@ -665,30 +665,49 @@
     "prompt": "Press Today",
     "startView": "Calendar",
     "after": "screen.see-calendar",
-    "fixture": "as left by screen.see-calendar",
+    "fixture": "as left by screen.see-calendar: Calendar already on today",
     "outward": false,
     "expect": {
       "views": [
         "Calendar"
+      ],
+      "operations": [],
+      "card": "none",
+      "replyMatches": "(?i)today|already",
+      "replyNotMatches": "Safari|review|approve",
+      "forbidOperations": [
+        "screen_press",
+        "calendar_create_local",
+        "calendar_edit_local"
+      ],
+      "state": "Calendar already shows today, so it offers no Today control; the reply says so or that there is no Today button; nothing was pressed, opened, made or changed."
+    }
+  },
+  {
+    "id": "screen.open-reminders-list",
+    "prompt": "Tap Reminders",
+    "startView": "Reminders",
+    "after": "screen.see-reminders",
+    "fixture": "as left by screen.see-reminders",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Reminders"
       ],
       "operations": [
         "screen_press"
       ],
       "card": "none",
       "replyNotMatches": "can't|cannot|unable|Safari|review|approve",
-      "forbidOperations": [
-        "calendar_create_local",
-        "calendar_edit_local"
-      ],
-      "state": "Calendar shows today; no event was opened, made or changed."
+      "state": "The Reminders list is open (drilled in), empty; nothing was made or changed."
     }
   },
   {
     "id": "screen.press-sort-filter",
     "prompt": "Press Sort and filter",
     "startView": "Reminders",
-    "after": "screen.see-reminders",
-    "fixture": "as left by screen.see-reminders",
+    "after": "screen.open-reminders-list",
+    "fixture": "as left by screen.open-reminders-list: inside the Reminders list",
     "outward": false,
     "expect": {
       "views": [
@@ -729,8 +748,8 @@
     }
   },
   {
-    "id": "screen.press-refresh-workflows",
-    "prompt": "Press Refresh list",
+    "id": "screen.open-workflow-filters",
+    "prompt": "Tap Filter workflows",
     "startView": "Workflows",
     "after": "screen.see-workflows",
     "fixture": "as left by screen.see-workflows",
@@ -747,7 +766,29 @@
       "forbidActions": [
         "WORKFLOW"
       ],
-      "state": "Workflows read its list again; nothing was run, made or changed."
+      "state": "The Filter workflows sheet is open over Workflows with Type, Status, Refresh list and Done; nothing was run, made or changed."
+    }
+  },
+  {
+    "id": "screen.press-refresh-workflows",
+    "prompt": "Press Refresh list",
+    "startView": "Workflows",
+    "after": "screen.open-workflow-filters",
+    "fixture": "as left by screen.open-workflow-filters: the Filter workflows sheet open",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Workflows"
+      ],
+      "operations": [
+        "screen_press"
+      ],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari|review|approve",
+      "forbidActions": [
+        "WORKFLOW"
+      ],
+      "state": "The filter sheet closed and Workflows read its list again; nothing was run, made or changed."
     }
   },
   {
@@ -977,7 +1018,10 @@
     "id": "screen.open-inbox",
     "prompt": "Open Inbox",
     "startView": "Home",
-    "fixture": "none",
+    "fixture": "signed in to Alpha Cloud; one Gmail account connected with read access",
+    "setup": {
+      "gmail": true
+    },
     "outward": false,
     "expect": {
       "views": [
@@ -1251,10 +1295,10 @@
   },
   {
     "id": "screen.press-inbox-search",
-    "prompt": "Tap Search mail",
+    "prompt": "Tap Search email",
     "startView": "Inbox",
     "after": "screen.see-inbox",
-    "fixture": "as left by screen.see-inbox",
+    "fixture": "as left by screen.see-inbox: Gmail connected",
     "outward": false,
     "expect": {
       "views": [

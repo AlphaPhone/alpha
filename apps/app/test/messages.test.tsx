@@ -249,8 +249,13 @@ describe("Messages on an Alpha image", () => {
     // spec/app/messages/composer.md, "Typing changes the draft and makes it the owner's; emptying it leaves no draft"
     await ready(alpha.runtime, Composer, "Composer state", (s) => s.thread > 0 && s.recipients === 1);
 
+    const attachTrigger = button("Message attachments")!;
+    await drawn(() => attachTrigger.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })));
+    expect([...document.querySelectorAll<HTMLElement>("[role=menuitem]")].map((one) => one.textContent)).toEqual(["Add media", "Camera"]);
+    await press("Close message attachments");
+
     // spec/app/messages/composer.md, "Alpha's suggestion is asked for only when the draft is empty, and lands only if it still is"; spec/app/messages/composer.md, "Undo takes Alpha's draft away"
-    await composeAction("Let Alpha suggest a reply");
+    await alpha.runtime.runPromise(Composer.use((machine) => machine.send({ type: "suggest" })));
     await ready(alpha.runtime, Composer, "Composer state", (s) => s.slot.author === "AlphaWrote" && s.suggestion.status === "Loaded");
     expect([world.telephony.asked, (document.querySelector("textarea[aria-label='Text Maya']") as HTMLTextAreaElement).value, world.telephony.sent]).toEqual([
       [{ participant: "+14155550100", messages: [{ direction: "in", date: 1_700_000_050_000, body: "See you at five" }], truncated: false }], "Five works, see you there", [],

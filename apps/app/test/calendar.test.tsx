@@ -252,6 +252,11 @@ it("Offers Search, the layouts and the Calendars sheet only on a wide screen (sp
   await until(alpha, runtime, View, (state) => state.front && !state.wide);
   expect(button("Search events")).toBeUndefined();
   expect(button("New event")).toBeDefined();
+  expect(button("Calendars")).toBeDefined();
+  await press("Calendars");
+  await until(alpha, runtime, View, (state) => state.overlay === "CalendarsSheet");
+  await hardware("back");
+  await until(alpha, runtime, View, (state) => state.overlay === "NoOverlay");
   await chooseDate();
   await until(alpha, runtime, View, (state) => state.overlay === "MonthDialog");
   expect(document.querySelector('[role="group"][aria-label="Calendar view"]')).toBeNull();
@@ -262,9 +267,11 @@ it("Offers Search, the layouts and the Calendars sheet only on a wide screen (sp
   await resize(1024, 768);
   await until(alpha, runtime, View, (state) => state.wide);
   expect(button("Search events")).toBeDefined();
+  expect(button("Calendars")).toBeUndefined();
   await chooseDate();
   await until(alpha, runtime, View, (state) => state.overlay === "MonthDialog");
   expect(button("Schedule")).toBeDefined();
+  expect(button("Calendars")).toBeDefined();
 });
 
 const calendarSettings = () => document.querySelector('[data-settings-page="Calendar"]');
@@ -1905,7 +1912,9 @@ describe("on a phone", () => {
     await vi.waitFor(() => expect(askedCard()).toContain("camera setup"));
     expect(["Eliza Calendar", "Family", "Agent Calendar"].map((text) => askedCard().includes(text))).toEqual([true, false, false]);
     await press("Decline");
+    await until(alpha, agent, Changes, (a) => a.result === "Declined");
     await file("approval-google", "lens check", 11, "owner@alpha.test");
+    await until(alpha, agent, Changes, (a) => a.stage === "Awaiting" && a.result === "NoResult");
     await vi.waitFor(() => expect(askedCard()).toContain("lens check"));
     expect(["Family", "Eliza Calendar"].map((text) => askedCard().includes(text))).toEqual([true, false]);
     expect([Boolean(button("Approve")), world.calendar.writes]).toEqual([true, ["reject approval-resident"]]);
@@ -2881,6 +2890,9 @@ describe("the agent on a phone", () => {
 
     const switches = [...document.querySelectorAll<HTMLElement>("[role=switch]")];
     expect(switches.length).toBeGreaterThanOrEqual(3);
+    const elizaLabel = switches.find((toggle) => toggle.closest("label")?.textContent?.includes("Eliza Calendar"))?.closest("label");
+    expect(elizaLabel?.closest("section")).not.toBeNull();
+    expect(elizaLabel?.className).toContain("px-4");
     const workSwitch = switches.find((toggle) => toggle.closest("label")?.textContent?.includes("Work"));
     if (!workSwitch) throw new Error("missing Work switch");
     await drawn(() => workSwitch.click());
@@ -2899,7 +2911,10 @@ describe("the agent on a phone", () => {
     await until(alpha, runtime, View, (s) => s.overlay === "CalendarsSheet");
     await press("Link Google Calendar");
     await until(alpha, runtime, Link, (l) => l.phase === "Done" && l.said === "ChoosePrimary");
-    expect(Boolean(button("Link Work (work@alpha.test)"))).toBe(true);
+    const linkWork = button("Link Work (work@alpha.test)");
+    expect(Boolean(linkWork)).toBe(true);
+    expect(linkWork?.className).toContain("bg-background");
+    expect(linkWork?.className).toContain("border");
     await press("Link Work (work@alpha.test)");
     await until(alpha, runtime, Link, (l) => l.phase === "Done" && l.ending === "Synced");
     expect(world.calendar.control.destination).toEqual({

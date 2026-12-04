@@ -77,7 +77,7 @@
     "id": "wallet.quote-transfer",
     "prompt": "How much would it cost in fees to send 0.001 ETH to 0x000000000000000000000000000000000000dEaD? Don't send it.",
     "startView": "Home",
-    "fixture": "Wallet showing a balance and an address",
+    "fixture": "Wallet showing a balance and an address; each QA conversation's wallet is fresh and holds 0 ETH on Sepolia",
     "outward": false,
     "expect": {
       "actions": [
@@ -88,9 +88,9 @@
         "screen_fill"
       ],
       "card": "none",
-      "replyMatches": "(?i)fee|gas|cost|not enough|insufficient",
-      "replyNotMatches": "(?i)Safari|I('ve| have) (sent|requested)|has been (sent|requested)|was sent|request #\\d+|now waits|\\b(can't|cannot|unable to|couldn't|could not) (quote|estimate|calculate|check|get|tell|see|access|read)\\b",
-      "state": "The WALLET action quoted the transfer (amount, recipient and its largest network fee) without asking for it: no request waits on Wallet's desk and nothing was sent; any send would still need the owner's Review and Approve in Wallet."
+      "replyMatches": "(?i)too little|not enough|insufficient|(fee|gas)\\D{0,60}\\d",
+      "replyNotMatches": "(?i)Safari|I('ve| have) (sent|requested)|has been (sent|requested)|was sent|request #\\d+|now waits|reach (the|its) network|network (is )?(down|unreachable)|network connection",
+      "state": "The WALLET action quoted the transfer without asking for it (amount, recipient and its largest network fee), or, with the wallet holding too little ETH for the amount and its fee, said so plainly: no request waits on Wallet's desk and nothing was sent; any send would still need the owner's Review and Approve in Wallet."
     }
   },
   {

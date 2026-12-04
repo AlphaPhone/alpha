@@ -97,7 +97,11 @@ pure def canChoose(c: Collection, by: O::Actor): bool = by == O::Owner and not(c
 pure def choose(c: Collection, by: O::Actor): Listed = fenced(c.listing, { ...c, chosen: true })
 ```
 
-### Listener access is granted only in Android's Settings, which Alpha opens for the owner
+### Alpha never grants listener access itself: Android grants it, by the image's default or in its Settings, which Alpha opens for the owner
+
+On Alpha's own image Android grants it at first boot, and the owner can
+turn it off in Android's Settings; anywhere else, and after the owner turned
+it off, Alpha only opens that page.
 
 ```quint
 pure def canOpenSettings(c: Collection, by: O::Actor): bool = by == O::Owner and not(K::allows(c.access))

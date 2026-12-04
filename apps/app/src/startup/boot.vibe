@@ -18,7 +18,6 @@ export interface StartupFacts {
   readonly launcher: boolean
   readonly assistant: boolean
   readonly image: boolean
-  readonly pregrants: boolean
   readonly contacts: boolean
   readonly locale: string
   readonly hours: Startup.TimeStyle
@@ -92,13 +91,11 @@ const startupDesk = Layer.sync(StartupDesk, () => {
       return { phone: native(), testBuild: testMocks(), mockAsked: queryFlag("mock"), fixturesAsked: queryFlag("fixtures") }
     },
     readFacts: () => effect {
-      const system = try SystemSettings
-      const [caps, presented, pregrants, clock] = try.all [(try Device).capabilities(), (try Launcher).presentation(), system.startupPermissionDefaults(), system.localeInfo()]
+      const [caps, presented, clock] = try.all [(try Device).capabilities(), (try Launcher).presentation(), (try SystemSettings).localeInfo()]
       return {
         launcher: presented.launcher,
         assistant: presented.assistant,
         image: caps.image,
-        pregrants,
         contacts: caps.contacts,
         locale: Option.isSome(clock) ? clock.value.locale : currentLocale(),
         hours: Option.isNone(clock) ? "ByLocale" as const : clock.value.hour24 ? "TwentyFourHour" as const : "TwelveHour" as const,

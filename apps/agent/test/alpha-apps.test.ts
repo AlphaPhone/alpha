@@ -820,6 +820,12 @@ function createRemindersTestHarness(nowMs: number, initialTasks: Parameters<type
       { method: "GET" as const, target: "/api/lifeops/calendar/links" },
       { method: "GET" as const, target: "/api/telegram/account/photo?chat=channel%3A9&revision=-911" },
       { method: "GET" as const, target: "/api/telegram/account/media?chat=channel%3A9&message=101&id=-911" },
+      { method: "GET" as const, target: "/api/telegram/account/profile?chat=chat%3A20&offset=0&limit=50" },
+      { method: "POST" as const, target: "/api/telegram/account/me/profile" },
+      { method: "POST" as const, target: "/api/telegram/account/forward" },
+      { method: "POST" as const, target: "/api/telegram/account/pin" },
+      { method: "POST" as const, target: "/api/telegram/account/send-media" },
+      { method: "POST" as const, target: "/api/slack/accounts/T1/channels/C1/files" },
     ];
     for (const check of required) {
       const admission = gate.admit({ method: check.method, target: check.target, streamed: false, body: undefined });
@@ -828,6 +834,9 @@ function createRemindersTestHarness(nowMs: number, initialTasks: Parameters<type
     expect(gate.admit({ method: "GET", target: "/api/telegram/account/photo?chat=channel%3A9&revision=invalid", streamed: false, body: undefined }).tag).not.toBe("Admitted");
     expect(gate.admit({ method: "GET", target: "/api/telegram/account/media?chat=channel%3A9&message=0&id=-911", streamed: false, body: undefined }).tag).not.toBe("Admitted");
     expect(gate.admit({ method: "GET", target: "/api/telegram/account/media?chat=channel%3A9&message=101&id=invalid", streamed: false, body: undefined }).tag).not.toBe("Admitted");
+    expect(gate.admit({ method: "GET", target: "/api/telegram/account/profile?chat=bad%3A1&offset=0&limit=50", streamed: false, body: undefined }).tag).not.toBe("Admitted");
+    expect(gate.admit({ method: "GET", target: "/api/telegram/account/profile?chat=chat%3A20&offset=-1&limit=50", streamed: false, body: undefined }).tag).not.toBe("Admitted");
+    expect(gate.admit({ method: "GET", target: "/api/telegram/account/profile?chat=chat%3A20&offset=0&limit=0", streamed: false, body: undefined }).tag).not.toBe("Admitted");
   });
 
   // spec/agent/index.md, "Story: Run Alpha's agent on the phone"
