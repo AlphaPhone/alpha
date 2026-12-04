@@ -172,6 +172,25 @@ export const emptyAccountDetailsSnapshot: AccountDetailsSnapshot = {
 
 const emptySnapshot: AccountDetailsSnapshot = emptyAccountDetailsSnapshot
 
+const crossAreaShelfListeners = new Set<(snapshot: AccountDetailsSnapshot) => void>()
+let activeCrossAreaShelf: AccountDetailsSnapshot = emptySnapshot
+
+/** Subscribe to AccountShelf snapshot changes across areas (including when Account mounts after Calendar or Inbox). */
+function subscribeAccountShelf(listener: (snapshot: AccountDetailsSnapshot) => void): () => void {
+  crossAreaShelfListeners.add(listener)
+  return () => { crossAreaShelfListeners.delete(listener) }
+}
+
+/** Latest AccountShelf snapshot across areas. */
+export function accountShelfSnapshot(): AccountDetailsSnapshot {
+  return activeCrossAreaShelf
+}
+
+/** Reactive stream of AccountShelf snapshots across areas. */
+export const accountShelfUpdates: Stream.Stream<AccountDetailsSnapshot> = Stream.callback<AccountDetailsSnapshot>((queue) =>
+  acquireRelease(sync(() => subscribeAccountShelf((snap) => { Queue.offerUnsafe(queue, snap) })), (off) => sync(off)),
+)
+
 /** Internal provider record stored without putting secret key values into machine state. */
 export interface StoredProvider {
   readonly mode: ProviderGen.Mode
@@ -240,6 +259,7 @@ export const accountShelfLive = Layer.effect(AccountShelf, effect {
     ? initialModelRaw.trim()
     : DEFAULT_LOCAL_MODEL_ID
   let current: AccountDetailsSnapshot = { ...emptySnapshot, aiMode: initialMode, voiceMode: initialVoiceMode, localModel: initialModel }
+  activeCrossAreaShelf = current
   const listeners = new Set<() => void>()
   let pending: PendingSignIn | undefined
   const attempts = new Map<number, SignInAttempt>()
@@ -251,7 +271,9 @@ export const accountShelfLive = Layer.effect(AccountShelf, effect {
   const receiptListeners = new Set<(receipt: SignInReceipt) => void>()
 
   function notify(): void {
+    activeCrossAreaShelf = current
     for (const listener of listeners) listener()
+    for (const listener of crossAreaShelfListeners) listener(current)
   }
 
   function mutate(fn: (now: AccountDetailsSnapshot) => AccountDetailsSnapshot): void {
@@ -271,7 +293,10 @@ export const accountShelfLive = Layer.effect(AccountShelf, effect {
       mutate((now) => ({ ...now, localModel: nextModel }))
     }
   })
-  try addFinalizer(() => sync(stopSharedPrefs))
+  try addFinalizer(() => sync(() => {
+    stopSharedPrefs()
+    activeCrossAreaShelf = emptySnapshot
+  }))
 
   effect function readProviderMeta(): StoredProvider!! {
     const storedLlm = parseAiMode(store.get(LLM_MODE_KEY) catch () => undefined)

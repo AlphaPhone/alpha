@@ -429,9 +429,9 @@ function addYamlPin(content: string, section: "overrides", pkg: string, value: s
   return lines.join(eol);
 }
 
-/** The overrides of the starter template's pnpm-workspace.yaml, the one list of them. */
+/** The overrides of the starter template's pnpm-workspace.yaml, the one list of them; none from Alpha's copy, which carries no template. */
 function templateOverrides(assets: PackageAssets): (readonly [string, string])[] {
-  if (!fs.existsSync(assets.templateWorkspace)) throw new Error(`Vibestack ${assets.version} has no ${assets.templateWorkspace}, the template workspace whose overrides an upgrade gives a project: reinstall vibestack`);
+  if (!fs.existsSync(assets.templateWorkspace)) return [];
   const block = takeYamlBlock(fs.readFileSync(assets.templateWorkspace, "utf8").split(/\r?\n/), "overrides")?.body ?? [];
   return block.flatMap((line) => {
     const pin = /^\s+["']?([^"':\s]+)["']?:\s*["']?([^"'\s#]+)/.exec(line);

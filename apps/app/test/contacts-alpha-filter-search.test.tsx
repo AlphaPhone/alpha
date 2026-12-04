@@ -3,7 +3,7 @@ import { Effect } from "effect";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { Machine as Contacts } from "../gen/app__contacts.effect.vibe";
 import { Machine as Shell } from "../gen/app__shell.effect.vibe";
-import { answerReading } from "../src/contacts/reads.vibe";
+import { showReviewedContact } from "../src/contacts/reads.vibe";
 import { button, closeAll, drawn, fill, hardware, only, open, press, underAct, until } from "./alpha.tsx";
 import { alphaImage } from "./fakes/scene.ts";
 
@@ -11,6 +11,7 @@ underAct();
 afterEach(closeAll);
 
 const listed = () => [...document.querySelectorAll<HTMLButtonElement>("[aria-label='Contacts'] button[aria-label]")].map((row) => row.getAttribute("aria-label")).filter((name) => name === "Maya Chen" || name === "Ben Ortiz");
+const approved = () => Promise.resolve(true);
 
 async function contacts() {
   const { alpha } = await open(alphaImage(), only("home", "assistant", "notice", "phone/stage", "view:Contacts", "view:Phone", "view:Messages"));
@@ -23,7 +24,7 @@ async function contacts() {
 describe('Alpha filter and non-filtering bar in Contacts (spec/app/contacts/index.md, "Filtering or changing the filter chip starts a new list")', () => {
   it("clears Alpha's filter chip back to All contacts via the chip or Back, with no Search contacts button", async () => {
     const alpha = await contacts();
-    expect(await alpha.runtime.runPromise(answerReading({ type: "contact_show", query: "Ben" }))).toEqual({ kind: "contact-show", status: "shown" });
+    expect(await alpha.runtime.runPromise(showReviewedContact({ type: "contact_show", query: "Ben" }, approved))).toEqual({ kind: "applied", result: { kind: "contact-show", status: "shown" } });
     await until(alpha, alpha.runtime, Contacts, (state) => state.sought && state.list.status === "Loaded" && state.rows === 1);
     await vi.waitFor(() => expect(button("Clear filter Ben")).toBeDefined());
     expect(button("Search contacts")).toBeUndefined();
@@ -33,7 +34,7 @@ describe('Alpha filter and non-filtering bar in Contacts (spec/app/contacts/inde
     await vi.waitFor(() => expect(listed().toSorted()).toEqual(["Ben Ortiz", "Maya Chen"]));
     expect(button("Clear filter Ben")).toBeUndefined();
 
-    expect(await alpha.runtime.runPromise(answerReading({ type: "contact_show", query: "Maya" }))).toEqual({ kind: "contact-show", status: "shown" });
+    expect(await alpha.runtime.runPromise(showReviewedContact({ type: "contact_show", query: "Maya" }, approved))).toEqual({ kind: "applied", result: { kind: "contact-show", status: "shown" } });
     await until(alpha, alpha.runtime, Contacts, (state) => state.sought && state.list.status === "Loaded" && state.rows === 1);
     await hardware("back");
     await until(alpha, alpha.runtime, Contacts, (state) => state.front && !state.sought && state.list.status === "Loaded" && state.rows === 2);

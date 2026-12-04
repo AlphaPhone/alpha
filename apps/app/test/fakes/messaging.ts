@@ -394,7 +394,8 @@ export function telegramRoutes(scene: TelegramScene, now: () => number): Route[]
           case "search": {
             const query = (url.searchParams.get("query") ?? "").toLowerCase();
             scene.searched.push(query);
-            return Response.json({ messages: [...scene.messages.values()].flat().filter((one) => one.text.toLowerCase().includes(query)), chats: scene.chats, cursor: "" });
+            const pool = chat === "" ? [...scene.messages.values()].flat() : shown;
+            return Response.json({ messages: pool.filter((one) => one.text.toLowerCase().includes(query)), chats: scene.chats, cursor: "" });
           }
           case "resolve": {
             const name = (url.searchParams.get("name") ?? "").replace(/^@/, "");

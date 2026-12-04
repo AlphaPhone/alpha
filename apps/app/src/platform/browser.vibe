@@ -29,7 +29,9 @@ module held {
     setDesktopSite(options: { readonly session: string; readonly id: string; readonly enabled: boolean }): Promise<unknown>
     /** Puts `query` in the search field of the page tab `id` shows and submits it (`AlphaBrowserPlugin.searchSite`): whether it did, and whether the page's document had finished loading. */
     searchSite(options: BrowserPageGuard & { readonly query: string }): Promise<unknown>
-    addListener(event: "showDownloads" | "openWebLink", listener: (raw: unknown) => void): Promise<BrowserTabHostListener>
+    /** Approves or cancels a bridged native Browser page-reading review or active speech overlay (`AlphaBrowserPlugin.respondReading`). */
+    respondReading?(options: { readonly session: string; readonly requestId: string; readonly approved: boolean }): Promise<void>
+    addListener(event: "showDownloads" | "openWebLink" | "readingOverlay", listener: (raw: unknown) => void): Promise<BrowserTabHostListener>
   }
 
   let made: AlphaTabHost | undefined
@@ -70,6 +72,7 @@ export type Told =
   | { readonly kind: "closed"; readonly raw: unknown }
   | { readonly kind: "found"; readonly raw: unknown }
   | { readonly kind: "showDownloads"; readonly raw: unknown }
+  | { readonly kind: "readingOverlay"; readonly raw: unknown }
   | FrameEvent
 
 /**
@@ -169,6 +172,7 @@ export const phoneTabHost = Layer.effect(TabHost, effect {
     attach(() => plugin.addListener("tabClosed", emit("closed")), false),
     attach(() => plugin.addListener("findResult", emit("found")), false),
     attach(() => plugin.addListener("showDownloads", emit("showDownloads")), false),
+    attach(() => plugin.addListener("readingOverlay", emit("readingOverlay")), false),
     attach(() => plugin.addListener("openWebLink", (raw) => {
       const link = readWebLink(raw)
       if (Option.isSome(link)) Queue.offerUnsafe(webLinks, link.value.url)

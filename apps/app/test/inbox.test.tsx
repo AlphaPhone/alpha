@@ -16,6 +16,8 @@ import home from "../src/home/index.tsx";
 import type { Alpha } from "../src/runtime/area.tsx";
 import assistant from "../src/assistant/index.tsx";
 import { openInboxAccount } from "../src/account/profile.vibe";
+import { AccountShelf } from "../src/account/bridge.vibe";
+import { accountRuntime } from "../src/account/index.tsx";
 import { handOver } from "../src/inbox/adding.vibe";
 import { Offers, useInEmail } from "../src/inbox/suggestion.vibe";
 import { linkOf } from "../src/inbox/links.ts";
@@ -1451,4 +1453,66 @@ it(`Delivers draft HandOver, Ended, and Cleanup transitions in FIFO order withou
     spy.mockRestore();
   }
   expect(world.inbox.changes).toEqual(["send sam@okafor.example Re: Standup notes"]);
+});
+
+it(`Offers "Add another Google account" from Inbox (1 account menu, multi-account chooser, and account chip bar) and purges disconnected account mail on AccountShelf.forgottenMailAccounts (spec/app/inbox/index.md, "Story: Connect Gmail and keep to its grant"; spec/app/inbox/index.md, "The owner can be signed out, have no account connected, have several to choose from, lack read access, be asked to reconnect Gmail, and a check can be asked again before the last answers")`, async () => {
+  const world = { ...scene(), phone: true };
+  const consent = { authUrl: "https://accounts.google.com/o/oauth2/v2/auth?state=alpha-add-google", requests: [] as string[][], opened: [] as string[] };
+  world.inbox.consent = consent;
+  const fullCaps = ["google.basic_identity", "google.gmail.triage", "google.gmail.send", "google.gmail.drafts", "google.gmail.mailbox"] as const;
+  world.inbox.googleAccounts = [
+    { email: "personal@alpha.test", connection: "grant-personal", capabilities: [...fullCaps, "google.calendar.read"] },
+  ];
+  world.inbox.mailByGrant = new Map([
+    ["grant-personal", [letter(101, "Personal hello", ["INBOX", "UNREAD"], "Personal body", "Pat <pat@alpha.test>")]],
+    ["grant-work", [letter(202, "Work brief", ["INBOX", "UNREAD"], "Work body", "Boss <boss@work.test>")]],
+  ]);
+
+  const { alpha } = await open(world, inboxAccountMounts);
+  const runtime = inbox.runtime(alpha);
+  const accRuntime = accountRuntime(alpha);
+  await openInboxFromHome(alpha);
+  await until(alpha, runtime, List, (s) => s.accounts.status === "Loaded" && s.list.status === "Loaded");
+  expect(rows()).toEqual(["Personal hello"]);
+
+  await menu("Add another Google account", "Mail options");
+  await afterDraw(() => expect([consent.requests, consent.opened]).toEqual([[fullCaps], [consent.authUrl]]));
+
+  world.inbox.googleAccounts = [
+    { email: "personal@alpha.test", connection: "grant-personal", capabilities: [...fullCaps] },
+    { email: "work@alpha.test", connection: "grant-work", capabilities: [...fullCaps] },
+  ];
+  await seen(false);
+  await seen(true);
+  await until(alpha, runtime, List, (s) => s.connected.length === 2);
+  expect(Boolean(button("personal@alpha.test"))).toBe(true);
+  expect(Boolean(button("work@alpha.test"))).toBe(true);
+  expect(Boolean(button("Add another Google account"))).toBe(true);
+
+  await press("work@alpha.test");
+  await until(alpha, runtime, List, (s) => s.list.status === "Loaded" && rows()[0] === "Work brief");
+  const mailService = await runtime.runPromise(Mail);
+  const selectedBefore = (await runtime.runPromise(List.use((m) => m.get()))).selected.account;
+  expect(mailService.email(selectedBefore)).toBe("work@alpha.test");
+
+  await press("Add another Google account");
+  await afterDraw(() => expect(consent.requests.length).toBe(2));
+
+  world.inbox.googleAccounts = [
+    { email: "personal@alpha.test", connection: "grant-personal", capabilities: [...fullCaps] },
+  ];
+  const checkBefore = (await runtime.runPromise(List.use((m) => m.get()))).accounts.ticket;
+  const personalShelf = { id: 901, grantId: "grant-personal", email: "personal@alpha.test", linkedAt: "", read: true, modify: true, send: true };
+  const workShelf = { id: 902, grantId: "grant-work", email: "work@alpha.test", linkedAt: "", read: true, modify: true, send: true };
+  const setShelf = (googleAccounts: typeof personalShelf[], forgotten: number[]) =>
+    accRuntime.runPromise(Effect.flatMap(AccountShelf, (shelf) => shelf.update((current) => ({
+      ...current,
+      googleAccounts,
+      forgottenMailAccounts: [...current.forgottenMailAccounts, ...forgotten],
+    }))));
+  await setShelf([personalShelf, workShelf], []);
+  await setShelf([personalShelf], [902]);
+  await until(alpha, runtime, List, (s) => s.accounts.ticket > checkBefore && s.accounts.status === "Loaded" && s.connected.length === 1);
+  await until(alpha, runtime, List, (s) => s.list.status === "Loaded" && rows()[0] === "Personal hello");
+  expect(mailService.email(selectedBefore)).toBe("");
 });

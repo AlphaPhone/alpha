@@ -3,7 +3,6 @@ package ai.alphacompute.alphaphone.browser;
 import ai.eliza.plugins.browsersurface.BrowserDownloadPolicy;
 import ai.eliza.plugins.browsersurface.BrowserWebOrigin;
 
-import android.app.AlertDialog;
 import android.app.DownloadManager;
 import android.content.ActivityNotFoundException;
 import android.content.ContentResolver;
@@ -131,7 +130,7 @@ public final class AlphaBrowserDownloads {
   private final ConcurrentMap<Long, TransferState> transfers = new ConcurrentHashMap<>();
   private volatile HttpURLConnection activeConnection;
   private volatile long activeTransferId;
-  private AlertDialog pending, listing, notice;
+  private AlphaBottomSheet pending, listing, notice;
   private String pendingTab;
   /** Requests each tab had dropped or refused since its last main-frame navigation. */
   private final Map<String, Integer> refusals = new HashMap<>();
@@ -245,7 +244,7 @@ public final class AlphaBrowserDownloads {
       notice.setMessage(text);
       return;
     }
-    AlertDialog shown = new AlertDialog.Builder(context).setTitle("Download").setMessage(text)
+    AlphaBottomSheet shown = new AlphaBottomSheet.Builder(context).setTitle("Download").setMessage(text)
         .setPositiveButton("Close", null).create();
     shown.setOnDismissListener(dialog -> {
       if (notice == shown)
@@ -298,9 +297,9 @@ public final class AlphaBrowserDownloads {
     if (closed)
       return;
     pendingTab = tab;
-    pending = new AlertDialog.Builder(context).setTitle(title).setMessage(details).setNegativeButton("Cancel", null)
+    pending = new AlphaBottomSheet.Builder(context).setTitle(title).setMessage(details).setNegativeButton("Cancel", null)
                   .setPositiveButton("Download", (dialog, which) -> confirm.run()).create();
-    AlertDialog review = pending;
+    AlphaBottomSheet review = pending;
     review.setOnDismissListener(dialog -> {
       if (pending == review) {
         pending = null;
@@ -469,7 +468,7 @@ public final class AlphaBrowserDownloads {
         });
       }, file::delete);
     });
-    AlertDialog review = pending;
+    AlphaBottomSheet review = pending;
     if (review != null)
       review.setOnDismissListener(dialog -> {
         if (pending == review) {
@@ -771,11 +770,11 @@ public final class AlphaBrowserDownloads {
     layout.setPadding(padding, padding, padding, padding);
     ScrollView scroll = new ScrollView(context);
     scroll.addView(layout);
-    AlertDialog.Builder builder = new AlertDialog.Builder(context).setTitle("Downloads").setView(scroll).setPositiveButton("Close", null);
+    AlphaBottomSheet.Builder builder = new AlphaBottomSheet.Builder(context).setTitle("Downloads").setView(scroll).setPositiveButton("Close", null);
     if (showInFiles != null)
       builder.setNeutralButton(SHOW_IN_FILES, (dialog, which) -> showInFiles.run());
     listing = builder.create();
-    AlertDialog list = listing;
+    AlphaBottomSheet list = listing;
     Rows rows = new Rows(layout);
     Runnable poll = new Runnable() {
       public void run() {
@@ -1060,7 +1059,7 @@ public final class AlphaBrowserDownloads {
     if (update != null)
       handler.removeCallbacks(update);
     update = null;
-    AlertDialog review = pending, list = listing, shown = notice;
+    AlphaBottomSheet review = pending, list = listing, shown = notice;
     pending = null;
     pendingTab = null;
     listing = null;

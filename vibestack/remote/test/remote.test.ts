@@ -1054,9 +1054,8 @@ describe("run links", () => {
     const needs = (setup: string[], provision: string[], start = [says("S")]): Requirements => ({ ...request.needs, setupInputs: ["pnpm-lock.yaml", "src/**"], setup, provision, start });
     const ran: string[] = [];
     let state = request.state;
-    let env: NodeJS.ProcessEnv = {};
     const next = async (id: string, setup: string[], provision: string, expected: string[], start?: string[]) => {
-      const done = await finish(home, id, { ...request, state, needs: needs(setup, provision.includes(" ") ? [provision] : [says(provision)], start) }, env);
+      const done = await finish(home, id, { ...request, state, needs: needs(setup, provision.includes(" ") ? [provision] : [says(provision)], start) });
       ran.push(...expected);
       expect({ id, log: lines(log) }).toEqual({ id, log: ran });
       return done;
@@ -1103,11 +1102,10 @@ describe("run links", () => {
     expect((await next("setup-17", [install, says("B"), tools], dafny, ["S"])).phases).toEqual(["provision: up to date", `start: ${says("S")}`]);
 
     // A step that only installs packages runs again when what it installs changes, not on every edit of a setup input.
-    const bin = fs.mkdtempSync(path.join(os.tmpdir(), "vsr-pnpm-"));
-    dirs.push(bin);
+    const bin = path.join(home, ".vibestack", `node-${request.needs.node}`, "bin");
     write(bin, "pnpm", `#!/bin/sh\necho "I $*" >> ${log}\n`);
     fs.chmodSync(path.join(bin, "pnpm"), 0o755);
-    env = { PATH: `${bin}:${process.env.PATH}` };
+    fs.symlinkSync(process.execPath, path.join(bin, "node"));
     const pnpmInstall = "pnpm --dir . install --frozen-lockfile";
     await next("setup-18", [pnpmInstall, says("B")], dafny, ["I --dir . install --frozen-lockfile", "B"]);
     state = advance({ "src/a.ts": "3\n" });
@@ -1624,7 +1622,7 @@ cd "${home}" && HOME="${home}" ${boxEnv} exec sh -c "$*"
     expect(refused.said.err).toContain("[remote] no box available: the box is shutting down: its user services are gone");
 
     // A VM over ssh whose user lingers with no user bus is not shutting down: it runs the command, unscoped.
-    const vm = laptopFor({}, { boxEnv: sshEnv });
+    const vm = laptopFor({}, { boxEnv: `BOAT_ID= ${sshEnv}` });
     lingers(vm.home);
     const plain = vm.client(command);
     expect({ code: await plain.code, out: plain.said.out, ran: read(vm.home, "ran") }).toEqual({ code: 0, out: "ran\n", ran: "once\n" });
