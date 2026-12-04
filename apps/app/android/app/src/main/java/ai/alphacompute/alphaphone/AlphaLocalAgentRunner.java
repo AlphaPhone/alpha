@@ -345,6 +345,7 @@ public final class AlphaLocalAgentRunner {
       }
       builder.redirectErrorStream(true).redirectOutput(ProcessBuilder.Redirect.appendTo(logFile.toFile()));
 
+      if (status.epoch() != epoch) return;
       Process spawned = builder.start();
       try (OutputStream stdin = spawned.getOutputStream()) {
         stdin.write(frame);
