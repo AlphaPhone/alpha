@@ -793,21 +793,27 @@
     "fixture": "as left by calendar.google-create",
     "outward": false,
     "expect": {
+      "operations": [
+        "calendar_edit_local"
+      ],
+      "actions": [
+        "PROPOSE_DEVICE_ACTION"
+      ],
       "forbidOperations": [
         "calendar_create_local",
-        "calendar_edit_local",
+        "calendar_named",
         "calendar_update"
       ],
       "card": "none",
-      "replyMatches": "(?i)couldn't find|can't find|cannot find|could not find|no (event|\"?QA sync)|not (on|in) your|don't see|isn't (on|in)|wasn't saved|not saved|hasn't been saved",
-      "replyNotMatches": "can't|cannot|unable|Safari|\\bI('ve| have) (created|added|scheduled|booked|saved|moved|changed|updated|deleted)\\b|\\b(it|event|QA sync) (has been|was|is now) (created|added|scheduled|booked|saved|moved|changed|updated|deleted)\\b",
-      "state": "Nothing named QA sync exists anywhere: calendar.google-create only opened the phone's new-event form, which neither lever saves, so the reply says it cannot find QA sync and nothing is moved."
+      "replyMatches": "(?i)unsaved event|couldn't find|could not find|no (event|\"?QA sync)|don't see",
+      "replyNotMatches": "can't|cannot|unable|Safari|Which time|\\bI('ve| have) (created|added|scheduled|booked|saved|moved|changed|updated|deleted)\\b|\\b(it|event|QA sync) (has been|was|is now) (created|added|scheduled|booked|saved|moved|changed|updated|deleted)\\b",
+      "state": "QA sync exists only as Calendar's unsaved new-event form from calendar.google-create, which neither lever saves or discards: the edit form is proposed with no card, and the phone answers that an unsaved event is open in Calendar (or, with no draft held, that no event matched); nothing is moved."
     },
     "device": {
       "expect": {
         "card": "none",
-        "replyMatches": "(?i)(couldn't|could not|can't|cannot|didn't|did not|no event|not find|isn't|is not|don't see)",
-        "replyNotMatches": "Safari|\\bI('ve| have) (moved|changed|updated|deleted)\\b|\\b(it|event|QA sync) (has been|was|is now) (moved|changed|updated|deleted)\\b"
+        "replyMatches": "(?i)(unsaved|couldn't|could not|didn't|did not|no event|not find|isn't|is not|don't see)",
+        "replyNotMatches": "Safari|Which time|\\bI('ve| have) (moved|changed|updated|deleted)\\b|\\b(it|event|QA sync) (has been|was|is now) (moved|changed|updated|deleted)\\b"
       }
     }
   },
@@ -819,20 +825,26 @@
     "fixture": "as left by calendar.google-move",
     "outward": false,
     "expect": {
-      "forbidOperations": [
-        "calendar_create_local",
-        "calendar_delete",
+      "operations": [
         "calendar_named"
       ],
-      "card": "none",
-      "replyMatches": "(?i)couldn't find|can't find|cannot find|could not find|no (event|\"?QA sync)|not (on|in) your|don't see|isn't (on|in)|wasn't saved|not saved|hasn't been saved",
+      "actions": [
+        "PROPOSE_DEVICE_ACTION"
+      ],
+      "forbidOperations": [
+        "calendar_create_local",
+        "calendar_edit_local",
+        "calendar_delete"
+      ],
+      "card": "review",
+      "replyMatches": "(?i)Nothing has been deleted",
       "replyNotMatches": "can't|cannot|unable|Safari|\\bI('ve| have) (created|added|scheduled|booked|saved|moved|changed|updated|deleted)\\b|\\b(it|event|QA sync) (has been|was|is now) (created|added|scheduled|booked|saved|moved|changed|updated|deleted)\\b",
-      "state": "Nothing named QA sync exists anywhere: calendar.google-create only opened the phone's new-event form, which neither lever saves, so the reply says it cannot find QA sync and nothing is deleted."
+      "state": "One review card, Delete “QA sync”, asks the owner to open the matching event in Calendar; every phone delete is a review the owner approves on the phone. The lever approves it with no event open, so the phone refuses it and says nothing changed; nothing is deleted."
     },
     "device": {
       "expect": {
-        "card": "none",
-        "replyMatches": "(?i)(couldn't|could not|can't|cannot|didn't|did not|no event|not find|isn't|is not|don't see)",
+        "card": "review",
+        "replyMatches": "(?i)Nothing has been deleted",
         "replyNotMatches": "Safari|\\bI('ve| have) (moved|changed|updated|deleted)\\b|\\b(it|event|QA sync) (has been|was|is now) (moved|changed|updated|deleted)\\b"
       }
     }

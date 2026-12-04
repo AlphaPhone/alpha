@@ -437,6 +437,8 @@ for (const cases of plan.conversations) {
       started.push(agent);
       const direct = agent;
       const activeKey = agent.key ?? services.key;
+      world.voice.userId = activeKey.accountId;
+      world.voice.organizationId = activeKey.organizationId;
       const mailForward = activeKey.mailBroker === undefined
         ? undefined
         : { origin: new URL(activeKey.mailBroker.url).origin, token: activeKey.mailBroker.token };
