@@ -1202,7 +1202,7 @@
   },
   {
     "id": "settings-system.wifi-choose",
-    "prompt": "Tap the home network",
+    "prompt": "Tap home WPA2",
     "startView": "Settings",
     "after": "settings-system.wifi-nearby",
     "fixture": "as left by settings-system.wifi-nearby",

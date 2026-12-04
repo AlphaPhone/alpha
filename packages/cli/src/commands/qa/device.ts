@@ -7,7 +7,7 @@ import { list, record, text } from "./device-data.ts";
 import { type DeviceCaseResult, runDeviceCase } from "./device-run.ts";
 import { type PhoneSettings, readSettings, restoreSettings, type SideEffect, sideEffectsOf } from "./device-settings.ts";
 import { agentStateDir } from "./device-store.ts";
-import { conversations, loadMatrix, matrixDirectory } from "./matrix.ts";
+import { conversations, loadMatrix, matrixDirectory, pickCases } from "./matrix.ts";
 
 /** A case's result in the report, with the Alpha version it ran on, since reruns into one directory add to it. */
 export type ReportedCase = DeviceCaseResult & { readonly alphaVersion: string };
@@ -39,7 +39,7 @@ function earlierResults(file: string): readonly ReportedCase[] {
 /** The flags of `qa device`; `qa run` reads area, only, timeout and matrix too. */
 export const deviceFlags = {
   area: { kind: "string", description: "Only this area's cases (matrix/<area>.json)" },
-  only: { kind: "string", description: "Only this case id, after the cases it follows" },
+  only: { kind: "string", description: "Only these case ids, comma-separated, each after the cases it follows" },
   serial: { kind: "string", description: "device: adb serial of the phone (default: the one ready device)" },
   out: { kind: "string", description: "device: directory for screenshots and report.json (default: a new one under the system temp directory)" },
   timeout: { kind: "string", description: "Seconds to wait for a reply to settle (default: 120)" },
@@ -64,7 +64,8 @@ export async function runQaDevice(flags: FlagValues<typeof deviceFlags>, ctx: Cl
   if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) return { ok: false, exitCode: 2, message: `--timeout takes seconds, not "${String(flags.timeout)}".` };
   const matrixDir = matrixDirectory(ctx.rootDir, ctx.cwd, flags.matrix);
   const matrix = loadMatrix(matrixDir);
-  const picked = flags.only === undefined ? matrix.cases.filter((one) => flags.area === undefined || one.area === flags.area) : matrix.cases.filter((one) => one.id === flags.only);
+  const { picked, unknown } = pickCases(matrix.cases, { ...(flags.area === undefined ? {} : { area: flags.area }), ...(flags.only === undefined ? {} : { only: flags.only }) });
+  if (unknown.length > 0) return { ok: false, exitCode: 2, message: `No case ${unknown.join("; ")} in ${matrixDir}.` };
   if (picked.length === 0) return { ok: false, exitCode: 2, message: `No case in ${matrixDir} matches${flags.area ? ` --area ${flags.area}` : ""}${flags.only ? ` --only ${flags.only}` : ""}.` };
   const chosen = new Set(picked.map((one) => one.id));
   const outDir = flags.out === undefined ? fs.mkdtempSync(path.join(os.tmpdir(), "alpha-qa-device-")) : path.resolve(ctx.cwd, flags.out);

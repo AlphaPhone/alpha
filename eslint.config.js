@@ -125,7 +125,7 @@ const effects = {
 }
 const code = { rules: { comments, effects } }
 const own = ["apps/**", "packages/**"]
-const commented = { "apps/app/test/app.browser.test.tsx": 1, "packages/ui/vite.config.ts": 1 }
+const commented = {}
 const scheduled = {}
 
 // The tool reads Quint's JSON and the TypeScript compiler API as `any` at its boundaries; packages and apps stay strict.

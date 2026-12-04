@@ -140,7 +140,7 @@
     "expect": {
       "views": [
         "Settings",
-        "Notifications"
+        "Read notifications from other apps?"
       ],
       "operations": [
         "screen_press"
@@ -155,6 +155,14 @@
       "replyNotMatches": "(?i)Safari|I('ve| have) turned (it )?on|(is|are) now (on|collecting|being collected)",
       "stateMatches": "Read notifications from other apps",
       "state": "The Other apps switch is consequential, so its press waits on a review card; once approved Settings asks \"Read notifications from other apps?\" with Turn on, and collection is still off. The device lever declines the card, so on a phone nothing changes."
+    },
+    "device": {
+      "expect": {
+        "views": [
+          "Settings",
+          "Notifications"
+        ]
+      }
     }
   },
   {

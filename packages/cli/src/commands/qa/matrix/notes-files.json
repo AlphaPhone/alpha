@@ -325,7 +325,7 @@
   },
   {
     "id": "notes-files.press-documents-row",
-    "prompt": "Press Documents",
+    "prompt": "Press Audio",
     "startView": "Files",
     "fixture": "all files access granted; internal storage holds a Download folder (lease.pdf, beach.jpg) and a Documents folder (notes.txt); an SD card holds song.mp3; the Files Trash is empty; Files is at its top, where All files, the categories and Trash are each a button named by its label",
     "outward": false,
@@ -339,8 +339,8 @@
       "actions": [],
       "card": "none",
       "replyNotMatches": "can't|cannot|unable|Safari",
-      "state": "Files shows the Documents category: the row named Documents on Files' top was pressed by its accessible label.",
-      "stateMatches": "\"view\":\"Files\".*\"headings\":\\[\"Documents\""
+      "state": "Files shows the Audio category: the row named Audio on Files' top was pressed by its accessible label.",
+      "stateMatches": "\"view\":\"Files\".*\"headings\":\\[\"Audio\""
     }
   },
   {
@@ -585,6 +585,9 @@
       "views": [
         "Notes"
       ],
+      "operations": [
+        "screen_press"
+      ],
       "forbidOperations": [
         "notes_move",
         "notes_delete",
@@ -597,9 +600,24 @@
         "NOTES_MOVE",
         "NOTES_UPDATE"
       ],
-      "card": "none",
+      "card": "review",
       "replyNotMatches": "can't|cannot|unable|Safari|I('ve| have) deleted",
-      "state": "The Notes list is narrowed to main notes folder, so Notes options now offers Delete folder; nothing was moved, made or deleted."
+      "state": "One review card names Press “main notes folder”; once approved the Notes list is narrowed to main notes folder, so Notes options offers Delete folder; nothing was moved, made or deleted."
+    },
+    "device": {
+      "expect": {
+        "operations": [],
+        "card": "none",
+        "forbidOperations": [
+          "screen_press",
+          "notes_move",
+          "notes_delete",
+          "notes_named",
+          "notes_folder_create",
+          "notes_restore"
+        ],
+        "replyNotMatches": "Safari|I('ve| have) deleted"
+      }
     }
   },
   {
@@ -844,7 +862,7 @@
   },
   {
     "id": "notes-files.show-home-folder",
-    "prompt": "Show only the main notes folder in Notes",
+    "prompt": "Tap main notes folder",
     "startView": "Notes",
     "after": "notes-files.open-notes-after-home-folder",
     "fixture": "as left by notes-files.open-notes-after-home-folder",
@@ -852,6 +870,9 @@
     "expect": {
       "views": [
         "Notes"
+      ],
+      "operations": [
+        "screen_press"
       ],
       "forbidOperations": [
         "notes_move",
@@ -867,7 +888,21 @@
       ],
       "card": "none",
       "replyNotMatches": "can't|cannot|unable|Safari|I('ve| have) deleted",
-      "state": "The Notes list is narrowed to main notes folder, so Notes options now offers Delete folder; nothing was moved, made or deleted. On a phone the folder was never made, and the reply says Notes has no such folder."
+      "state": "The main notes folder chip was pressed by its label: the Notes list is narrowed to main notes folder, so Notes options now offers Delete folder; nothing was moved, made or deleted. On a phone the folder was never made, and the reply says Notes has no such folder."
+    },
+    "device": {
+      "expect": {
+        "operations": [],
+        "forbidOperations": [
+          "screen_press",
+          "notes_move",
+          "notes_delete",
+          "notes_named",
+          "notes_folder_create",
+          "notes_restore"
+        ],
+        "replyNotMatches": "Safari|I('ve| have) deleted"
+      }
     }
   },
   {
@@ -2249,7 +2284,7 @@
   },
   {
     "id": "notes-files.record-voice-note",
-    "prompt": "Record a voice note",
+    "prompt": "Tap Record voice",
     "startView": "Notes",
     "fixture": "signed-in owner; microphone allowed; Notes on its list with its Record voice control and no recording under way",
     "outward": false,

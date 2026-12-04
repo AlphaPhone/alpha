@@ -117,7 +117,7 @@ describe("the eliza harness", () => {
         { authorization: `Bearer ${key}`, model: "qwen-3.8-27b", stream: true, strict: [undefined, undefined] },
         { authorization: `Bearer ${key}`, model: "qwen-3.8-27b", stream: false, strict: [true, true] },
       ]);
-      expect({ status: busy.status, wait: busy.wait }).toEqual({ status: 429, wait: "7" });
+      expect({ status: busy.status, wait: busy.wait, sent: upstream.heard.filter(({ body }) => body.messages.at(-1)?.content === "busy").length }).toEqual({ status: 429, wait: "7", sent: 2 });
       expect([200, "reset"]).toContain(cut);
       expect(answers.map(({ status }) => status)).toEqual([200, 200, 200]);
       expect(JSON.parse(answers[0].text)).toMatchObject({ model: "qwen-3.8-27b", choices: [{ message: { tool_calls: [called] }, finish_reason: "tool_calls" }] });

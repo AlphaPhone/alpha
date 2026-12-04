@@ -1226,7 +1226,6 @@ function IOSOnDevicePanel({
   directLlmEnabled,
   hostMode,
   remoteUrl,
-  aiMode,
   runtime,
   onActivatedOnDevice,
 }: {
@@ -1235,7 +1234,6 @@ function IOSOnDevicePanel({
   readonly directLlmEnabled: boolean;
   readonly hostMode: "on-device" | "remote";
   readonly remoteUrl: string;
-  readonly aiMode: AiMode;
   readonly runtime: AccountRuntime;
   readonly onActivatedOnDevice: () => void;
 }) {
@@ -1262,9 +1260,7 @@ function IOSOnDevicePanel({
     if (hostMode === "remote") {
       await iosHostStore.disconnect(remoteUrl);
     }
-    if (aiMode !== "local") {
-      await setAccountAiMode(runtime, "local", modelLabel);
-    }
+    await setAccountAiMode(runtime, "local", modelLabel);
     onActivatedOnDevice();
   };
 
@@ -1403,14 +1399,12 @@ function IOSApiKeyPanel({
   directKeyState,
   hostMode,
   remoteUrl,
-  aiMode,
   runtime,
   onActivatedApiKey,
 }: {
   readonly directKeyState: IosDirectKeyStoreState;
   readonly hostMode: "on-device" | "remote";
   readonly remoteUrl: string;
-  readonly aiMode: AiMode;
   readonly runtime: AccountRuntime;
   readonly onActivatedApiKey: () => void;
 }) {
@@ -1448,9 +1442,7 @@ function IOSApiKeyPanel({
     if (hostMode === "remote") {
       await iosHostStore.disconnect(remoteUrl);
     }
-    if (aiMode !== "local") {
-      await setAccountAiMode(runtime, "local", formatDirectShortLabel({ provider: effectiveProvider, model: effectiveModel }));
-    }
+    await setAccountAiMode(runtime, "local", formatDirectShortLabel({ provider: effectiveProvider, model: effectiveModel }));
     setApiKeyInput("");
     setProviderOverride(undefined);
     setBaseUrlOverride(undefined);
@@ -2789,7 +2781,6 @@ function IOSProviderExperience({
           directLlmEnabled={directLlmEnabled}
           hostMode={hostState.host.mode}
           remoteUrl={hostState.host.remoteUrl}
-          aiMode={aiMode}
           runtime={runtime}
           onActivatedOnDevice={() => {
             setCloudChosen(false);
@@ -2803,7 +2794,6 @@ function IOSProviderExperience({
           directKeyState={directKeyState}
           hostMode={hostState.host.mode}
           remoteUrl={hostState.host.remoteUrl}
-          aiMode={aiMode}
           runtime={runtime}
           onActivatedApiKey={() => {
             setCloudChosen(false);
