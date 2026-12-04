@@ -3,7 +3,7 @@ import path from "node:path";
 import { scheduler } from "node:timers/promises";
 import { list, record, text } from "./device-data.ts";
 import { type CaseResult, type Observed, judged } from "./evaluate.ts";
-import { type QaCase, conversations, loadMatrix } from "./matrix.ts";
+import { type QaCase, conversations, loadMatrix, pickCases } from "./matrix.ts";
 import { packedFrom } from "./rebuild.ts";
 import { ensureServices, stateOf } from "./services.ts";
 import { inHeavySlot, locked, ran } from "./shell.ts";
@@ -89,10 +89,10 @@ function attachModelCalls(modelLog: string, results: readonly CaseResult[], exac
 export async function run(options: RunOptions, said: (line: string) => void): Promise<RunReport | { readonly refused: string }> {
   const started = Date.now();
   const matrix = loadMatrix(options.matrix);
-  const inArea = options.area === undefined ? matrix.cases : matrix.cases.filter((one) => one.area === options.area);
-  if (options.area !== undefined && inArea.length === 0) return { refused: `no cases in ${path.join(options.matrix, `${options.area}.json`)}; the areas are ${[...new Set(matrix.cases.map((one) => one.area))].join(", ")}` };
-  const picked = options.only === undefined ? inArea : matrix.cases.filter((one) => one.id === options.only);
-  if (picked.length === 0) return { refused: `no case ${options.only ?? ""}; ${matrix.cases.filter((one) => one.id.includes((options.only ?? "").split(".").at(-1) ?? "")).map((one) => one.id).slice(0, 8).join(", ") || "run without --only to list them"}` };
+  if (options.area !== undefined && !matrix.cases.some((one) => one.area === options.area)) return { refused: `no cases in ${path.join(options.matrix, `${options.area}.json`)}; the areas are ${[...new Set(matrix.cases.map((one) => one.area))].join(", ")}` };
+  const { picked, unknown } = pickCases(matrix.cases, options);
+  if (unknown.length > 0) return { refused: `no case ${unknown.join("; ")}` };
+  if (picked.length === 0) return { refused: "no case chosen; run without --only to list them" };
   const chosen = new Set(picked.map((one) => one.id));
   const talks = conversations(matrix.cases, chosen);
   const judgedOnce = new Set<string>();

@@ -14,6 +14,7 @@ import { Machine as Page } from "../gen/app__update__page.effect.vibe";
 import { dialogShown, editorsMounted } from "../gen/app__update__page.ts";
 import { MediaExecutors } from "./assistant/executors.vibe";
 import { type Mount, type Place, mounts as every } from "./areas.ts";
+import { createAsked } from "./calendar/asked.ts";
 import { CalendarReviews } from "./calendar/reviews.vibe";
 import { AccountSections } from "./account/sections.vibe";
 import { FilesPlaces } from "./files/places.vibe";
@@ -320,6 +321,7 @@ function crossAreaLayers(getAlpha: () => Alpha) {
     }).pipe(Effect.orElseSucceed(() => undefined)),
   });
   const calendarReviews = Layer.succeed(CalendarReviews, {
+    asked: createAsked(),
     relist: () => Effect.tryPromise(async () => {
       const [{ default: calendar }, { relistRequests }] = await Promise.all([import("./calendar/index.tsx"), import("./calendar/agent.vibe")]);
       await calendar.runtime(getAlpha()).runPromise(relistRequests);
