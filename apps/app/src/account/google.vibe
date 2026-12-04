@@ -5,7 +5,7 @@ import * as Google from "../../gen/app__account__google.effect.vibe"
 import * as Session from "../../gen/app__account__session.effect.vibe"
 import { afterMailSignIn, leaseRefusalReason } from "../../gen/app__platform.effect.vibe"
 import { Cloud, Device, Refused, ask, googleConnectReturn, mailSignIn, native, parseGoogleAuthUrl } from "../platform/index.vibe"
-import { type Job, answer, contained, due, reacting, run, started, together, untimed } from "../runtime/index.vibe"
+import { type Job, type SentBy, From, answer, contained, due, reacting, run, started, together, untimed } from "../runtime/index.vibe"
 import { AccountShelf, type ConnectedGoogleAccount } from "./bridge.vibe"
 import { accountIdNumber } from "./clock.vibe"
 
@@ -286,12 +286,12 @@ effect function saveAgentAccess(ticket: number, mail: boolean, calendar: boolean
   return { type: "accessSaved", ticket, ok: true }
 }
 
-function carryAccess(fx: Access.Effect): Job<Access.Event, AccessPorts, []> {
+function carryAccess(fx: Access.Effect): Job<Access.Event, AccessPorts, SentBy<Access.Sender>> {
   return match (fx) {
-    when { tag: "ReadAccess", let check }: answer("read google access", readAgentAccess(check), { type: "accessRead", ticket: check, ok: false, mail: false, calendar: false });
-    when { tag: "SaveAccess", let ticket, let mail, let calendar }: answer("save google access", saveAgentAccess(ticket, mail, calendar), { type: "accessSaved", ticket, ok: false });
+    when { tag: "ReadAccess", let check }: answer("read google access", readAgentAccess(check), { type: "accessRead", ticket: check, ok: false, mail: false, calendar: false }, From.phone);
+    when { tag: "SaveAccess", let ticket, let mail, let calendar }: answer("save google access", saveAgentAccess(ticket, mail, calendar), { type: "accessSaved", ticket, ok: false }, From.phone);
   }
 }
 
 /** Per-sign-in agent Google write toggles (mail changes and calendar edits), enforced via Device.agentConsent. */
-export const accessMachine = reacting(Access, { keep: 1, open: [{ type: "restart" }], carry: carryAccess })
+export const accessMachine = reacting(Access, { keep: 1, open: [{ type: "restart" }, From.phone], carry: carryAccess })
