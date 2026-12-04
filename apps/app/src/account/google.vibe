@@ -241,11 +241,6 @@ export const googleMachine = together(
   watchGoogleTabClosed,
 )
 
-schema StoredAccessSchema {
-  readonly mail: boolean
-  readonly calendar: boolean
-}
-
 function accessStorageKey(account: number): string {
   return `alpha/account/google-access/${account}@1`
 }
@@ -256,7 +251,7 @@ effect function readStoredAccountAccess(account: number): ({ readonly mail: bool
   if (account <= 0) return undefined
   const raw = (try KeyValueStore.KeyValueStore).get(accessStorageKey(account)) catch () => undefined
   if (raw === undefined) return undefined
-  const decoded = Schema.decodeUnknownOption(Schema.fromJsonString(StoredAccessSchema))(raw)
+  const decoded = Schema.decodeUnknownOption(Schema.fromJsonString(Access.Schemas.Access))(raw)
   return Option.isSome(decoded) ? decoded.value : undefined
 }
 

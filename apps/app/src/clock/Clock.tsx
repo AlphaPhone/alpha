@@ -3,7 +3,7 @@ import { Alert, Button, Tabs, TabsContent, TabsList, TabsTrigger, cn, dockCleara
 import { type ManagedRuntime, Option, Schema } from "effect";
 import { AlarmClock, Gauge, Globe, Timer, type LucideIcon } from "lucide-react";
 import { initial } from "../../gen/app__clock.ts";
-import type { Machine as ClockViewMachine, Tab } from "../../gen/app__clock.effect.vibe";
+import { type Machine as ClockViewMachine, type Tab, Schemas } from "../../gen/app__clock.effect.vibe";
 import { useMachine as useClockView } from "../../gen/app__clock.react.ts";
 import type { Machine as StopwatchMachine } from "../../gen/app__clock__stopwatch.effect.vibe";
 import type { Machine as ToastsMachine } from "../../gen/app__notices__toasts.effect.vibe";
@@ -23,8 +23,7 @@ export interface ClockProps {
   runtime: ManagedRuntime.ManagedRuntime<ClockResident | ClockViewMachine | StopwatchMachine | ToastsMachine | Said, unknown>;
 }
 
-const TabSchema = Schema.Literals(["World", "Alarms", "Timers", "Stopwatch"]);
-const decodeTab = Schema.decodeUnknownOption(TabSchema);
+const decodeTab = Schema.decodeUnknownOption(Schemas.Tab);
 
 const TABS: ReadonlyArray<{ readonly value: Tab; readonly label: string; readonly icon: LucideIcon }> = [
   { value: "World", label: "World", icon: Globe },

@@ -45,9 +45,8 @@ const label = Layer.sync(AlarmLabel, () => {
 
 const outcomes: Readonly<Record<ClockStatus, Receipt>> = { opened: "ClockOpened", failed: "ClockFailed", unavailable: "ClockUnavailable", denied: "ClockDenied", unknown: "Unclear" }
 
-const Kind = Schema.Literals(["SetAlarm", "ShowAlarms", "Snooze", "Dismiss"])
 const Stored = Schema.fromJsonString(Schema.Struct({
-  id: Schema.Int, kind: Kind, receipt: Schema.Literals(["Unclear", "ClockOpened", "ClockFailed", "ClockUnavailable", "ClockDenied"]),
+  id: Schema.Int, kind: Model.Schemas.Handoff, receipt: Schema.Literals(["Unclear", "ClockOpened", "ClockFailed", "ClockUnavailable", "ClockDenied"]),
 }))
 const key = "alpha/workflows/clock"
 

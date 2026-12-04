@@ -7,7 +7,8 @@ import {
 import { Machine as Shell, showing } from "../../gen/app__shell.effect.vibe"
 import { retiredSlackSignIn, slackAskedAfter, slackAsksDirectory, slackHandsBack, slackNoticeOpens, slackSearchGoesOut, slackSearchWait, slackSeenThrough } from "../../gen/app__slack.effect.vibe"
 import { waiting } from "../home/waiting.vibe"
-import { MessagingBridge, type MessagingContextSnapshot, type MessagingHomeCardSnapshot, contextTeller } from "../messaging/bridge.vibe"
+import type { Messaging } from "../../gen/app__home__cards.effect.vibe"
+import { MessagingBridge, type MessagingContextSnapshot, contextTeller } from "../messaging/bridge.vibe"
 import { Agent, Device, type MessagingSlot, type NoticeLinkFor, type Reached, Refused, Vault, agentHttp, agentOrigin, authorizeSlack, cancelSlackAuthorization } from "../platform/index.vibe"
 import { type Shelf, Time, createShelf, shelfChanges, started, together } from "../runtime/index.vibe"
 import { followAgentNotices } from "../shell/index.vibe"
@@ -53,7 +54,7 @@ export interface SlackShown {
   /** The conversations with something unread in each workspace, by the agent's account id. */
   readonly unreadIn: Readonly<Record<string, readonly SlackConversationView[]>>
   /** What Home's Slack card shows: the unread conversations of every workspace. */
-  readonly card: MessagingHomeCardSnapshot
+  readonly card: Messaging
 }
 
 const emptyWorkspace: Partial<SlackShown> = {
@@ -266,7 +267,7 @@ effect function unreadOf(client: SlackAgent, accountId: string): (readonly Slack
 }
 
 /** Home's Slack card over the unread conversations of each workspace, not up to date where a workspace could not be read. */
-function cardOf(connected: boolean, pages: readonly (readonly SlackConversationView[] | undefined)[]): MessagingHomeCardSnapshot {
+function cardOf(connected: boolean, pages: readonly (readonly SlackConversationView[] | undefined)[]): Messaging {
   const read = pages.flatMap((page) => page ?? [])
   const rows = read.filter((conversation) => conversation.unread > 0).slice(0, 2).map((conversation) => ({
     title: formatSlackTitle(conversation),

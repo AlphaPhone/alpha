@@ -3,21 +3,16 @@ import { HomeCard, HomeCardFoot, type HomeCardMeta, HomeCardLines } from "@repo/
 import { Hash, Send } from "lucide-react";
 import type { ReactNode } from "react";
 import * as Cards from "../../gen/app__home__cards.ts";
-import type { MessagingHomeCardSnapshot, MessagingPlatform } from "../messaging/bridge.vibe";
-
-/** Convert a live `MessagingBridge` card snapshot into the spec's `Cards.Messaging` record. */
-export function messagingStateOf(card: MessagingHomeCardSnapshot): Cards.Messaging {
-  return { ...card, rows: [...card.rows] };
-}
+import type { MessagingPlatform } from "../messaging/bridge.vibe";
 
 /** Render one Home Telegram or Slack card with unread/mention counts and up to two preview rows. */
 export function renderMessagingCard(
   platform: MessagingPlatform,
   kind: "TelegramCard" | "SlackCard",
-  card: MessagingHomeCardSnapshot,
+  card: Cards.Messaging,
   open: { readonly disabled: boolean; readonly onClick: () => void },
 ): ReactNode {
-  const status = Cards.messagingCard(messagingStateOf(card));
+  const status = Cards.messagingCard(card);
   if (status === "Hidden") return null;
   const meta: HomeCardMeta | undefined = card.mentions > 0 ? { text: `${card.mentions} @`, tone: "mention" } : undefined;
   const unread = `${platform}, ${card.unread} unread`;

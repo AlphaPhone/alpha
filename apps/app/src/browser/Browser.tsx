@@ -9,6 +9,7 @@ import type { Browser as State } from "../../gen/app__browser.ts";
 import { useMachine } from "../../gen/app__browser.react.ts";
 import type { Machine } from "../../gen/app__browser.effect.vibe";
 import { addressHint, showsTheLock, verdict } from "../../gen/app__browser__address.ts";
+import type { Kind } from "../../gen/app__browser__shared.ts";
 import { useMachine as usePage } from "../../gen/app__browser__address.react.ts";
 import { Machine as LibraryMachine } from "../../gen/app__browser__library.effect.vibe";
 import { useMachine as useLibrary } from "../../gen/app__browser__library.react.ts";
@@ -189,7 +190,7 @@ function Tab({ runtime, alpha, tabs, page }: BrowserProps & { tabs: State; page:
     void browser.send({ type: "cover", layer: "Address" }).then(readSuggestions);
   };
   const others = tabs.open.filter((one) => one !== tab);
-  const opening = (kind: "Normal" | "Private") => (canOpenTab(tabs, kind) ? () => {
+  const opening = (kind: Kind) => (canOpenTab(tabs, kind) ? () => {
     void browser.send({ type: "openTab", kind }).then(readSuggestions);
   } : undefined);
   const binding = tabs.layer === "Menu" && state.phase === "Shown"
