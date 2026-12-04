@@ -848,8 +848,8 @@ describe("Build a candidate and sign it (spec/release/index.md, \"Story: Build a
     }), [row]));
     const read = () => stateOf(JSON.parse(readFileSync(path, "utf8")));
     const save = (state: Record<string, unknown>) => write(directory, "github.json", state);
-    writeFileSync(join(directory, "gh"), `#!/usr/bin/env python3
-import hashlib,json,os,sys
+    writeFileSync(join(directory, "gh"), `#!/usr/bin/env -S python3 -S
+import json,os,sys
 from pathlib import Path
 from urllib.parse import urlsplit
 file=Path(os.environ["GH_FIXTURE"])
@@ -869,6 +869,7 @@ if a[:2]==["api","graphql"]:
         totalCount=state.get("releaseIndexTotal",len(rows)),nodes=page,pageInfo=dict(hasNextPage=i+1<len(pages))))))
         for i,page in enumerate(pages)])
 elif a[:4]==["api","--method","POST","https://uploads.github.com/repos/AlphaPhone/alpha/releases/77/assets?name=alpha-release-source.json"]:
+    import hashlib
     data=sys.stdin.buffer.read()
     assert a[4:]==["-H","Content-Type: application/json","-H",f"Content-Length: {len(data)}","--input","-","--silent"]
     assert any(r["id"]==77 and r["draft"] for r in state["releases"])

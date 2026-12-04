@@ -186,10 +186,20 @@ def copy_verified(source, size, expected_digest, failure, destination=None):
     require(remaining == 0 and digest.hexdigest() == expected_digest, failure)
 
 
+RUN_ATTEMPT = re.compile(rf"repos/{re.escape(REPOSITORY)}/actions/runs/[1-9][0-9]*/attempts/[1-9][0-9]*")
+completed_attempts = {}
+
+
 def gh_json(endpoint):
+    """Read one GitHub API document; a completed run attempt never changes, so one command reads it once."""
+    if endpoint in completed_attempts:
+        return completed_attempts[endpoint]
     result = subprocess.run(["gh", "api", endpoint], check=True, capture_output=True, timeout=60)
     require(len(result.stdout) <= 1024**2, "GitHub producer metadata exceeds bound")
-    return json.loads(result.stdout)
+    document = json.loads(result.stdout)
+    if RUN_ATTEMPT.fullmatch(endpoint) and document.get("status") == "completed":
+        completed_attempts[endpoint] = document
+    return document
 
 
 def verify_github_candidate(plan, api, artifact=None):
