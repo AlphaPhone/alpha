@@ -1,4 +1,4 @@
-// spec/app/control/index.md, "The phone reports its native control tier, and losing access immediately revokes any active lease and halts pending work"
+// spec/app/control/index.md, "The phone reports its native control tier, and losing access or privilege revokes any incompatible active lease, releases any virtual display, and halts pending work"
 package ai.alphacompute.control;
 
 import android.content.ComponentName;

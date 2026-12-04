@@ -2,48 +2,9 @@
 import { turnNotes } from "@elizaos/agent-host";
 import { Effect, Option } from "effect";
 import {
-  CONTROL_CONTEXT_MAX_CHARS,
-  type DiscoveredAppFunction,
-  type ExecutionMode,
-  type ObservedUiNode,
-  type TakeoverReason,
-  classifyActionTier,
-  detectTakeoverFromObservation,
-  formatCompactControlContext,
-  runPhoneUseLoop,
-  selectPreferredActionTier,
-} from "./control/phone-use.ts";
-import {
-  type ProfileReceipt,
-  type ProfileSettingKey,
-  ReversibleProfileStore,
-  type ReversibleProfileSpec,
-  builtInProfileSpec,
-  isProfileSettingKey,
-} from "./control/profiles.ts";
-import {
   type AgentAction, type AgentProvider, type AgentRoute,
   asRecord, readBoolean, readNumber, readRawString, readString,
 } from "./types.ts";
-
-export {
-  CONTROL_CONTEXT_MAX_CHARS,
-  ReversibleProfileStore,
-  builtInProfileSpec,
-  classifyActionTier,
-  detectTakeoverFromObservation,
-  formatCompactControlContext,
-  runPhoneUseLoop,
-  selectPreferredActionTier,
-};
-export type {
-  DiscoveredAppFunction,
-  ExecutionMode,
-  ObservedUiNode,
-  ProfileReceipt,
-  ProfileSettingKey,
-  TakeoverReason,
-};
 
 /** Action name exposed to the model for bounded external app control. */
 export const CONTROL_ACTION_NAME = "DEVICE_CONTROL";
@@ -80,6 +41,18 @@ export type LeaseStatus = "LeaseInactive" | "LeaseActive" | "LeaseRevoked";
 
 /** Execution outcome matching spec/app/control/index.md. */
 export type ExecutionOutcome = "done" | "refused" | "preempted";
+
+/** Execution mode matching spec/app/control/index.md. */
+export type ExecutionMode = "ModeForeground" | "ModeVirtualDisplay";
+
+/** Human takeover trigger matching spec/app/control/index.md. */
+export type TakeoverReason = "TakeoverNone" | "TakeoverAuth" | "TakeoverPayment" | "TakeoverPermission" | "TakeoverAmbiguous";
+
+/** Maximum AppFunctions surfaced per foreground package in the agent's context. */
+const MAX_SCOPED_APP_FUNCTIONS = 12;
+
+/** Maximum interactive UI tree nodes summarized in the agent's context. */
+const MAX_CONTEXT_UI_NODES = 20;
 
 /** Allowlisted hardware/navigation keycodes permitted for ui_key_event. */
 export const ALLOWLISTED_KEY_CODES = [
@@ -137,7 +110,31 @@ export const BLOCKED_ACTIVITY_SUBSTRINGS: ReadonlyMap<string, readonly string[]>
   ["com.google.android.gms", ["Auth", "Account", "Credential", "Wallet", "TapAndPay", "Fido", "Security", "Lockscreen"]],
 ]);
 
-/** Discriminated union of external-app control, virtual display, and reversible OS profile operations. */
+/** Discovered Android AppFunction descriptor scoped to one package. */
+export interface DiscoveredAppFunction {
+  readonly functionId: string;
+  readonly packageName: string;
+  readonly displayName?: string;
+  readonly description?: string;
+  readonly parameters: readonly string[];
+}
+
+/** Normalized UI node reported by the native accessibility service. */
+export interface ObservedUiNode {
+  readonly nodeId: string;
+  readonly role: string;
+  readonly resourceId?: string;
+  readonly text?: string;
+  readonly contentDescription?: string;
+  readonly hintText?: string;
+  readonly bounds: { readonly left: number; readonly top: number; readonly right: number; readonly bottom: number };
+  readonly clickable: boolean;
+  readonly editable: boolean;
+  readonly scrollable: boolean;
+  readonly sensitive: boolean;
+}
+
+/** Discriminated union of external-app control and virtual display operations. */
 export type ControlOpPayload =
   | { readonly type: "app_launch_package"; readonly packageName: string; readonly displayId?: number; readonly activityName?: string }
   | { readonly type: "app_open_url"; readonly url: string; readonly packageName?: string }
@@ -216,19 +213,7 @@ export type ControlOpPayload =
     readonly displayId: number;
     readonly packageName: string;
     readonly activityName?: string;
-  }
-  | {
-    readonly type: "profile_preview";
-    readonly profileId: string;
-    readonly settings?: Readonly<Partial<Record<ProfileSettingKey, string>>>;
-  }
-  | {
-    readonly type: "profile_apply";
-    readonly profileId: string;
-    readonly durationMs?: number;
-    readonly settings?: Readonly<Partial<Record<ProfileSettingKey, string>>>;
-  }
-  | { readonly type: "profile_restore"; readonly receiptId: string };
+  };
 
 /** Foreground snapshot held by the control coordinator. */
 export interface ForegroundObservation {
@@ -301,7 +286,6 @@ export interface ControlCoordinatorState {
   readonly takeover: TakeoverReason;
   readonly lastReadbackSnapId: number;
   readonly appFunctions: readonly DiscoveredAppFunction[];
-  readonly activeProfiles: readonly ProfileReceipt[];
   readonly recentReceipts: readonly ControlReceiptRecord[];
 }
 
@@ -309,7 +293,6 @@ const PACKAGE_PATTERN = /^[a-zA-Z][a-zA-Z0-9_]*(\.[a-zA-Z][a-zA-Z0-9_]*)+$/;
 const ACTIVITY_PATTERN = /^[a-zA-Z0-9_.$]{1,220}$/;
 const NODE_ID_PATTERN = /^[A-Za-z0-9_.:-]{1,128}$/;
 const FUNCTION_ID_PATTERN = /^[A-Za-z0-9_.:/-]{1,160}$/;
-const PROFILE_ID_PATTERN = /^[A-Za-z0-9._-]{1,64}$/;
 const CAPABILITY_PATTERN = /^[a-z0-9][a-z0-9._-]{1,63}$/;
 const TIER_SET: ReadonlySet<string> = new Set(["TierNone", "TierAccessibility", "TierPrivileged"]);
 const MODE_SET: ReadonlySet<string> = new Set(["ModeForeground", "ModeVirtualDisplay"]);
@@ -343,10 +326,7 @@ export function opRequiresSnapshot(op: ControlOpPayload): boolean {
     && op.type !== "app_functions_discover"
     && op.type !== "virtual_display_create"
     && op.type !== "virtual_display_release"
-    && op.type !== "virtual_display_launch"
-    && op.type !== "profile_preview"
-    && op.type !== "profile_apply"
-    && op.type !== "profile_restore";
+    && op.type !== "virtual_display_launch";
 }
 
 function isLeaseModeValid(tier: ControlTier, mode: ExecutionMode, displayId: number): boolean {
@@ -403,19 +383,7 @@ function parsePrimitiveParameters(input: unknown): Readonly<Record<string, strin
   return result;
 }
 
-function parseProfileSettings(input: unknown): Readonly<Partial<Record<ProfileSettingKey, string>>> | undefined {
-  if (input === undefined) return undefined;
-  if (typeof input !== "object" || input === null || Array.isArray(input)) return undefined;
-  const out: Partial<Record<ProfileSettingKey, string>> = {};
-  for (const [key, value] of Object.entries(input as Record<string, unknown>)) {
-    if (!isProfileSettingKey(key)) return undefined;
-    if (typeof value !== "string" || value.length === 0 || value.length > 128 || value.includes("\0")) return undefined;
-    out[key] = value;
-  }
-  return Object.keys(out).length === 0 ? undefined : out;
-}
-
-/** Decode and strictly validate any closed external-app, virtual-display, or reversible-profile operation. */
+/** Decode and strictly validate any closed external-app or virtual-display operation. */
 export function parseControlOp(input: unknown): ControlOpPayload | undefined {
   const rec = asRecord(input);
   const type = readString(rec, "type");
@@ -618,32 +586,6 @@ export function parseControlOp(input: unknown): ControlOpPayload | undefined {
       if (rec.activityName !== undefined && (activityName === undefined || !ACTIVITY_PATTERN.test(activityName))) return undefined;
       return { type, displayId, packageName, ...(activityName === undefined ? {} : { activityName }) };
     }
-    case "profile_preview": {
-      const profileId = readString(rec, "profileId");
-      if (profileId === undefined || !PROFILE_ID_PATTERN.test(profileId)) return undefined;
-      const settings = parseProfileSettings(rec.settings);
-      if (rec.settings !== undefined && settings === undefined) return undefined;
-      return { type, profileId, ...(settings === undefined ? {} : { settings }) };
-    }
-    case "profile_apply": {
-      const profileId = readString(rec, "profileId");
-      if (profileId === undefined || !PROFILE_ID_PATTERN.test(profileId)) return undefined;
-      const durationMs = rec.durationMs === undefined ? undefined : parseIntInRange(rec.durationMs, 0, 86_400_000);
-      if (rec.durationMs !== undefined && durationMs === undefined) return undefined;
-      const settings = parseProfileSettings(rec.settings);
-      if (rec.settings !== undefined && settings === undefined) return undefined;
-      return {
-        type,
-        profileId,
-        ...(durationMs === undefined ? {} : { durationMs }),
-        ...(settings === undefined ? {} : { settings }),
-      };
-    }
-    case "profile_restore": {
-      const receiptId = readString(rec, "receiptId");
-      if (receiptId === undefined || !PROFILE_ID_PATTERN.test(receiptId)) return undefined;
-      return { type, receiptId };
-    }
     default:
       return undefined;
   }
@@ -703,10 +645,6 @@ function opTargetPackage(op: ControlOpPayload, foregroundPackage: string, active
     case "ui_global_action":
     case "app_function_execute":
       return op.expectedPackage;
-    case "profile_preview":
-    case "profile_apply":
-    case "profile_restore":
-      return "";
   }
 }
 
@@ -729,9 +667,6 @@ function opSnapshotId(op: ControlOpPayload, currentSnapId: number): number {
     case "virtual_display_create":
     case "virtual_display_release":
     case "virtual_display_launch":
-    case "profile_preview":
-    case "profile_apply":
-    case "profile_restore":
       return 0;
   }
 }
@@ -772,11 +707,10 @@ export type CoordinatorEffect =
 
 /**
  * In-memory coordinator enforcing `spec/app/control/index.md` v2 invariants (dual-mode execution,
- * observed-readback completion, post-interrupt reconciliation, human takeover pause, and reversible
- * OS profile receipts) across overlay routes, native bridge routes, and `DEVICE_CONTROL`.
+ * observed-readback completion, post-interrupt reconciliation, and human takeover pause) across
+ * overlay routes, native bridge routes, and `DEVICE_CONTROL`.
  */
 export class AlphaControlCoordinator {
-  readonly profiles: ReversibleProfileStore;
   private tier: ControlTier = "TierNone";
   private capabilities: readonly string[] = [];
   private foreground: ForegroundObservation = {
@@ -815,15 +749,6 @@ export class AlphaControlCoordinator {
   private readonly recentReceipts: ControlReceiptRecord[] = [];
   private readonly waiters = new Map<number, (receipt: ControlReceiptRecord) => void>();
 
-  constructor(profiles?: ReversibleProfileStore) {
-    this.profiles = profiles ?? new ReversibleProfileStore({
-      dnd_mode: "off",
-      notification_silence: "disabled",
-      screen_timeout_seconds: "60",
-      home_shortcuts: "default_pack",
-    });
-  }
-
   /** Register discovered Android 16+/17 AppFunctions scoped to a single non-blocked package. */
   registerDiscoveredFunctions(packageName: string, functions: readonly DiscoveredAppFunction[]): void {
     const pkg = packageName.trim();
@@ -857,7 +782,6 @@ export class AlphaControlCoordinator {
       takeover: this.takeover,
       lastReadbackSnapId: this.lastReadbackSnapId,
       appFunctions: activePkg === "" ? [] : [...(this.appFunctionsByPackage.get(activePkg) ?? [])],
-      activeProfiles: this.profiles.activeReceipts(),
       recentReceipts: [...this.recentReceipts],
     };
   }
@@ -872,10 +796,9 @@ export class AlphaControlCoordinator {
     return this.lease.status === "LeaseActive" || this.pending !== null || !this.killed;
   }
 
-  /** Read the current control state, revoking any expired lease and expired OS profiles first. */
+  /** Read the current control state, revoking any expired lease first. */
   snapshot(nowMs: number): ControlCoordinatorState {
     this.expireIfDue(nowMs);
-    this.profiles.restoreExpired(nowMs);
     return this.readState();
   }
 
@@ -1027,7 +950,7 @@ export class AlphaControlCoordinator {
     return { ok: true, lease: this.lease };
   }
 
-  /** Pause actuation for human takeover, automatically releasing and surfacing any background virtual display. */
+  /** Pause actuation for human takeover; a virtual-display lease is revoked and its display released and surfaced. */
   pauseForTakeover(reason: TakeoverReason, nowMs: number):
     | { readonly ok: true; readonly surfacedToForeground: boolean; readonly effects: readonly CoordinatorEffect[] }
     | { readonly ok: false; readonly code: string; readonly status: number } {
@@ -1040,7 +963,7 @@ export class AlphaControlCoordinator {
     const fromVirtual = this.lease.mode === "ModeVirtualDisplay" && this.lease.displayId > 0;
     const prevDisplayId = this.lease.displayId;
     if (fromVirtual) {
-      this.lease = { ...this.lease, mode: "ModeForeground", displayId: 0 };
+      this.lease = { ...this.lease, status: "LeaseRevoked", mode: "ModeForeground", displayId: 0 };
     }
     if (this.pending !== null) {
       this.settlePreempted("takeover_paused", nowMs, true);
@@ -1409,8 +1332,49 @@ export class AlphaControlCoordinator {
   }
 }
 
+function clampText(text: string, maxLen: number): string {
+  const normalized = text.replace(/\s+/g, " ").trim();
+  return normalized.length <= maxLen ? normalized : `${normalized.slice(0, maxLen - 1)}…`;
+}
+
 function formatControlContext(state: ControlCoordinatorState): string {
-  return formatCompactControlContext(state);
+  if (state.tier === "TierNone") {
+    return "";
+  }
+  if (state.foreground.protection !== "ScreenClear") {
+    return `External app control: screen protected (${state.foreground.protection}); observation withheld.`;
+  }
+  if (state.foreground.targetKind === "BlockedApp") {
+    return `External app control: foreground package ${state.foreground.packageName} is blocked from automation.`;
+  }
+  const remaining = state.lease.status === "LeaseActive" ? state.lease.maxOps - state.lease.usedOps : 0;
+  const activePkg = state.foreground.packageName || state.lease.packageName;
+  const lines: string[] = [
+    `External app control: tier=${state.tier}, package=${state.foreground.packageName || "none"}, snapshotId=${state.foreground.snapId}, mode=${state.lease.mode}, displayId=${state.lease.displayId}`,
+    `Lease: status=${state.lease.status}, target=${state.lease.packageName || "none"}, remainingOps=${remaining}, killed=${state.killed}, needsReconcile=${state.needsReconcile}, takeover=${state.takeover}`,
+  ];
+  if (state.foreground.webUri !== null) {
+    lines.push(`Active web URL: ${clampText(state.foreground.webUri, 256)}`);
+  }
+  const scopedFunctions = state.appFunctions.filter((fn) => fn.packageName === activePkg).slice(0, MAX_SCOPED_APP_FUNCTIONS);
+  if (scopedFunctions.length > 0) {
+    lines.push(`AppFunctions (${activePkg}):`);
+    for (const fn of scopedFunctions) {
+      const desc = fn.description === undefined ? "" : ` - ${clampText(fn.description, 80)}`;
+      lines.push(`- ${fn.functionId}(${fn.parameters.slice(0, 8).join(", ")})${desc}`);
+    }
+  }
+  const interactive = state.foreground.nodes
+    .filter((node) => node.clickable || node.editable || node.scrollable)
+    .slice(0, MAX_CONTEXT_UI_NODES);
+  if (interactive.length > 0) {
+    lines.push("Visible interactive elements:");
+    for (const node of interactive) {
+      const label = clampText(node.text ?? node.contentDescription ?? node.hintText ?? node.resourceId ?? node.role, 64);
+      lines.push(`- ${node.nodeId} [${node.role}] "${label}" (${node.bounds.left},${node.bounds.top},${node.bounds.right},${node.bounds.bottom})`);
+    }
+  }
+  return lines.join("\n");
 }
 
 /** Provider exposing compact, dynamically-scoped foreground context, active AppFunctions, and lease state. */
@@ -1457,72 +1421,12 @@ function controlRefusalMessage(code: string, packageName?: string): string {
       return "The target UI snapshot is no longer current; observe the foreground screen again.";
     case "SENSITIVE_VIEW":
       return "External app control is refused on a password or sensitive field.";
-    case "INVALID_PROFILE":
-      return "Unknown or invalid reversible OS profile specification.";
-    case "RECEIPT_NOT_FOUND":
-      return "No reversible OS profile receipt matches that receipt id.";
     default:
       return `External app control refused (${code}).`;
   }
 }
 
-function resolveProfileSpecForOp(
-  profileId: string,
-  settings?: Readonly<Partial<Record<ProfileSettingKey, string>>>,
-): ReversibleProfileSpec | undefined {
-  const base = builtInProfileSpec(profileId);
-  if (settings === undefined) return base;
-  return {
-    profileId,
-    displayName: base?.displayName ?? profileId,
-    targetValues: { ...(base?.targetValues ?? {}), ...settings },
-  };
-}
-
-function handleProfileOp(
-  coordinator: AlphaControlCoordinator,
-  op: Extract<ControlOpPayload, { readonly type: "profile_preview" | "profile_apply" | "profile_restore" }>,
-  nowMs: number,
-) {
-  if (op.type === "profile_restore") {
-    const restored = coordinator.profiles.restore(op.receiptId);
-    if (!restored.ok) {
-      const msg = controlRefusalMessage("RECEIPT_NOT_FOUND");
-      return { success: false, text: msg, error: msg, data: { code: "RECEIPT_NOT_FOUND" } };
-    }
-    const preservedNote = restored.preservedManualEdits.length > 0
-      ? ` Preserved ${restored.preservedManualEdits.length} manual edit(s).`
-      : "";
-    return {
-      success: true,
-      text: restored.alreadyRestored
-        ? `Profile ${restored.profileId} (${restored.receiptId}) was already restored.`
-        : `Restored ${restored.restoredKeys.length} setting(s) for ${restored.profileId}.${preservedNote}`,
-      data: { status: "done", tier: "direct_os", restore: restored },
-    };
-  }
-  const spec = resolveProfileSpecForOp(op.profileId, op.settings);
-  if (spec === undefined) {
-    const msg = controlRefusalMessage("INVALID_PROFILE");
-    return { success: false, text: msg, error: msg, data: { code: "INVALID_PROFILE" } };
-  }
-  if (op.type === "profile_preview") {
-    const preview = coordinator.profiles.preview(spec);
-    return {
-      success: true,
-      text: `Previewed ${preview.displayName}: ${preview.changes.length} setting(s) would change.`,
-      data: { status: "done", tier: "direct_os", readOnlyOperation: true, preview },
-    };
-  }
-  const receipt = coordinator.profiles.apply(spec, nowMs, op.durationMs ?? 0);
-  return {
-    success: true,
-    text: `Applied ${spec.displayName} (${receipt.receiptId}, ${receipt.entries.length} setting(s) recorded for reversible restore).`,
-    data: { status: "done", tier: "direct_os", receipt },
-  };
-}
-
-/** Action allowing the resident agent to execute bounded external-app, virtual-display, and reversible-profile operations. */
+/** Action allowing the resident agent to execute bounded external-app and virtual-display operations. */
 export function controlActions(
   coordinator: AlphaControlCoordinator,
   now: () => number = () => Date.now(),
@@ -1530,12 +1434,12 @@ export function controlActions(
 ): readonly AgentAction[] {
   const action: AgentAction = {
     name: CONTROL_ACTION_NAME,
-    description: "Observe or act inside an owner-approved third-party Android app (preferring Direct OS -> AppFunctions -> Accessibility tree -> opt-in screenshot) or manage reversible OS profiles.",
-    similes: ["CONTROL_APP", "OPERATE_APP", "BROWSER_EXTERNAL_CONTROL", "PHONE_USE"],
+    description: "Observe or act inside an owner-approved third-party Android app, preferring its AppFunctions over the accessibility tree and the accessibility tree over a screenshot.",
+    similes: ["CONTROL_APP", "OPERATE_APP", "BROWSER_EXTERNAL_CONTROL"],
     parameters: [
       {
         name: "op",
-        description: "Typed control operation (app_launch_package, app_open_url, ui_read_tree, ui_capture_screen, ui_click, ui_set_text, ui_scroll, ui_key_event, ui_gesture, ui_global_action, app_functions_discover, app_function_execute, virtual_display_create, virtual_display_release, virtual_display_launch, profile_preview, profile_apply, profile_restore).",
+        description: "Typed control operation (app_launch_package, app_open_url, ui_read_tree, ui_capture_screen, ui_click, ui_set_text, ui_scroll, ui_key_event, ui_gesture, ui_global_action, app_functions_discover, app_function_execute, virtual_display_create, virtual_display_release, virtual_display_launch).",
         required: true,
         schema: { type: "object" },
       },
@@ -1547,9 +1451,6 @@ export function controlActions(
       if (parsed === undefined) {
         const message = controlRefusalMessage("INVALID_OPERATION");
         return { success: false, text: message, error: message, data: { code: "INVALID_OPERATION" } };
-      }
-      if (parsed.type === "profile_preview" || parsed.type === "profile_apply" || parsed.type === "profile_restore") {
-        return handleProfileOp(coordinator, parsed, now());
       }
       const dispatched = coordinator.dispatch(parsed, now());
       if (!dispatched.ok) {
@@ -1574,7 +1475,6 @@ export function controlActions(
           text: `Queued ${parsed.type} for ${dispatched.pending.expectedPackage}.`,
           data: {
             status: "queued",
-            tier: classifyActionTier(parsed.type),
             opId: dispatched.pending.opId,
             leaseId: dispatched.pending.leaseId,
           },
@@ -1590,7 +1490,6 @@ export function controlActions(
         ...(succeeded ? {} : { error: message }),
         data: {
           status: receipt.outcome,
-          tier: classifyActionTier(parsed.type),
           opId: receipt.opId,
           leaseId: receipt.leaseId,
           ...(receipt.refusalCode === undefined ? {} : { code: receipt.refusalCode }),
