@@ -2468,7 +2468,8 @@ describe("Browser hit-test", () => {
     const loadedControls = (layer: string, label: string) => {
       const offered = thinOffer();
       const labels = layer === "browser-page" ? ["Edit address", label, "Menu"]
-        : layer === "browser-switcher" ? [label, "New tab"] : [label];
+        : layer === "browser-switcher" ? [label, "New tab"]
+          : layer === "browser-menu" ? ["Close menu", label] : [label];
       expect(offered).toMatchObject({ view: "browser", layer });
       expect(offered?.controls.map(({ role, label }) => ({ role, label }))).toEqual(labels.map((label) => ({ role: "button", label })));
       expect(offered?.controls.every(({ id }) => typeof id === "string")).toBe(true);
@@ -2479,6 +2480,15 @@ describe("Browser hit-test", () => {
     };
     const menu = page.getByRole("button", { name: "Menu", exact: true });
     const menuPanel = page.getByRole("dialog", { name: "Browser menu", exact: true });
+    const closeMenu = page.getByRole("button", { name: "Close menu", exact: true });
+    const closeMenuAsOwner = async () => {
+      const backdrop = closeMenu.element();
+      const box = backdrop.getBoundingClientRect();
+      const at = { x: 8, y: box.height / 2 };
+      expect(document.elementFromPoint(box.left + at.x, box.top + at.y)).toBe(backdrop);
+      await userEvent.click(backdrop, { position: at });
+      await expect.element(menuPanel).not.toBeInTheDocument();
+    };
     const tabsButton = page.getByRole("button", { name: /^Tabs, [0-9]+ open$/u });
     const newTab = () => {
       const control = document.querySelector('button[aria-label="New tab"]');
@@ -2549,6 +2559,21 @@ describe("Browser hit-test", () => {
       }
       return offer;
     };
+    await openMenu();
+    await expect.element(menuPanel.getByRole("button", { name: "Reload page", exact: true })).toHaveFocus();
+    const earlierClose = thinOffer()?.controls.find(({ label }) => label === "Close menu")?.id;
+    await closeMenuAsOwner();
+    await expect.poll(() => world.browser.shown?.id).toBe(loadedTab);
+    expect(visits()).toEqual(before);
+    expect(earlierClose).toBeTypeOf("string");
+    await menu.click();
+    await expect.element(menuPanel).toBeVisible();
+    expect(thinBridge()?.perform(earlierClose ?? "")).toBe("refused");
+    await actThin("Close menu");
+    await expect.element(menuPanel).not.toBeInTheDocument();
+    await expect.poll(() => world.browser.shown?.id).toBe(loadedTab);
+    expect(visits()).toEqual(before);
+
     await openMenu();
     const retiredMenu = thinOffer()?.controls.find(({ label }) => label === libraryLabel)?.id ?? "";
     expect(retiredMenu).not.toBe("");
@@ -2648,6 +2673,10 @@ describe("Browser hit-test", () => {
     expect(thinOffer()).toBeUndefined();
     await userEvent.keyboard("{Escape}");
     await expect.element(menuPanel).not.toBeInTheDocument();
+    await menu.click();
+    await expect.element(menuPanel).toBeVisible();
+    expect(thinOffer()).toBeUndefined();
+    await closeMenuAsOwner();
     await openLibraryAsOwner();
     expect(thinOffer()).toBeUndefined();
     await backToPage.click();

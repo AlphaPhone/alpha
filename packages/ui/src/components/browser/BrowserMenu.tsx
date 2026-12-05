@@ -1,4 +1,4 @@
-import { type ReactNode, type Ref, useCallback } from "react";
+import { type ReactNode, type Ref, type RefCallback, useCallback } from "react";
 import { cn, focusRing } from "../../lib/cn.ts";
 import { useLayerRef } from "../../lib/layers.tsx";
 
@@ -21,6 +21,8 @@ export type BrowserMenuProps = {
   items: BrowserMenuItem[];
   /** Closes the menu: a press beside it. */
   onClose: () => void;
+  /** Binds the actual dismissal button for a loaded standalone Browser visit. */
+  thinClose?: RefCallback<HTMLButtonElement>;
 };
 
 /**
@@ -30,7 +32,7 @@ export type BrowserMenuProps = {
  * same way; 10px from the right, 236px wide, as tall as its rows up to the view less 120px (and never under Ask Alpha),
  * 24px corners, 6px padding, 50px rows with 20px icons 14px apart.
  */
-export function BrowserMenu({ items, onClose }: BrowserMenuProps) {
+export function BrowserMenu({ items, onClose, thinClose }: BrowserMenuProps) {
   const layerRef = useLayerRef("MenuLayer");
   const panelRef = useCallback((node: HTMLDivElement | null) => {
     const cleanup = layerRef(node);
@@ -40,20 +42,22 @@ export function BrowserMenu({ items, onClose }: BrowserMenuProps) {
     return cleanup;
   }, [layerRef]);
   return (
-    <>
-      <button type="button" tabIndex={-1} aria-label="Close menu" onClick={onClose} className="absolute inset-x-0 top-0 bottom-[max(--spacing(27),calc(var(--alpha-dock-clearance,--spacing(25.5))+--spacing(1.5)))] z-dialog bg-transparent" />
+    <div className="pointer-events-none absolute inset-0"
+      data-alpha-thin-layer={thinClose !== undefined || items.some(({ thinLibrary }) => thinLibrary !== undefined) ? "browser-menu" : undefined}>
+      <button ref={thinClose} type="button" tabIndex={-1} aria-label="Close menu" onClick={onClose}
+        data-alpha-thin-control={thinClose === undefined ? undefined : "browser-page"}
+        className="pointer-events-auto absolute inset-x-0 top-0 bottom-[max(--spacing(27),calc(var(--alpha-dock-clearance,--spacing(25.5))+--spacing(1.5)))] z-dialog bg-transparent" />
       <div
         ref={panelRef}
         role="dialog"
         aria-label="Browser menu"
-        data-alpha-thin-layer={items.some(({ thinLibrary }) => thinLibrary !== undefined) ? "browser-menu" : undefined}
         onKeyDown={(event) => {
           if (event.key !== "Escape" || event.defaultPrevented) return;
           event.preventDefault();
           event.stopPropagation();
           onClose();
         }}
-        className="absolute top-12.5 right-2.5 z-dialog flex max-h-[min(calc(100%-7.5rem),calc(100%-3.125rem-max(--spacing(27),calc(var(--alpha-dock-clearance,--spacing(25.5))+--spacing(1.5)))))] w-59 max-w-[calc(100%-1.25rem)] flex-col overflow-y-auto rounded-panel border border-border/60 bg-popover p-1.5 text-popover-foreground shadow-panel motion-safe:animate-drop in-data-[alpha-launcher]:top-24.5 in-data-[alpha-launcher]:max-h-[min(calc(100%-7.5rem),calc(100%-6.125rem-max(--spacing(27),calc(var(--alpha-dock-clearance,--spacing(25.5))+--spacing(1.5)))))] dark:border-border dark:shadow-panel-dark"
+        className="pointer-events-auto absolute top-12.5 right-2.5 z-dialog flex max-h-[min(calc(100%-7.5rem),calc(100%-3.125rem-max(--spacing(27),calc(var(--alpha-dock-clearance,--spacing(25.5))+--spacing(1.5)))))] w-59 max-w-[calc(100%-1.25rem)] flex-col overflow-y-auto rounded-panel border border-border/60 bg-popover p-1.5 text-popover-foreground shadow-panel motion-safe:animate-drop in-data-[alpha-launcher]:top-24.5 in-data-[alpha-launcher]:max-h-[min(calc(100%-7.5rem),calc(100%-6.125rem-max(--spacing(27),calc(var(--alpha-dock-clearance,--spacing(25.5))+--spacing(1.5)))))] dark:border-border dark:shadow-panel-dark"
       >
         {items.map((item) => item.reason !== undefined ? (
           <p key={item.name ?? item.label} role="note" aria-label={item.name ?? item.label} className="m-0 flex shrink-0 items-center gap-3.5 px-3.5 pt-1.5 pb-3 text-caption leading-normal text-muted-foreground">
@@ -71,6 +75,6 @@ export function BrowserMenu({ items, onClose }: BrowserMenuProps) {
           </button>
         ))}
       </div>
-    </>
+    </div>
   );
 }

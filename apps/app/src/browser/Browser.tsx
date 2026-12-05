@@ -275,7 +275,7 @@ function Tab({ runtime, alpha, tabs, page }: BrowserProps & { tabs: State; page:
       return current() ? (anchor) => current() && root.contains(anchor) : undefined;
     });
   };
-  const currentLoadedVisit = (root: HTMLElement, captured: BrowserPageBinding, layer: "Uncovered" | "Address" | "Switcher") => {
+  const currentLoadedVisit = (root: HTMLElement, captured: BrowserPageBinding, layer: "Uncovered" | "Address" | "Switcher" | "Menu") => {
     if (browserRoot.current !== root || root.dataset.alphaThinReady !== loadedVisit) return undefined;
     const [current, sharing] = runtime.runSync(Effect.all([
       Effect.flatMap(Machine, (tabs) => tabs.get()), Effect.flatMap(ShareMachine, (share) => share.get()),
@@ -285,6 +285,17 @@ function Tab({ runtime, alpha, tabs, page }: BrowserProps & { tabs: State; page:
       && shown.load === state.load && shown.phase === "Shown" && shown.secure && !shown.finding
       && tabHost.session.current(captured, idOf(current.selected));
     return ready ? current : undefined;
+  };
+  const bindMenuClose = (button: HTMLButtonElement | null) => {
+    if (button === null || loadedPage === undefined) return;
+    return thinScreenDestination(button, () => {
+      const root = browserRoot.current;
+      if (root === null || currentLoadedVisit(root, loadedPage, "Menu") === undefined) return undefined;
+      const box = button.getBoundingClientRect();
+      const exposed = button.ownerDocument.elementFromPoint(box.left + Math.min(8, box.width / 2), box.top + box.height / 2);
+      if (exposed !== button) return undefined;
+      return (anchor) => anchor === root && currentLoadedVisit(root, loadedPage, "Uncovered") !== undefined;
+    });
   };
   const bindAddressDestination = (element: HTMLButtonElement | null, captured: BrowserPageBinding, from: "Uncovered" | "Address") => {
     if (element === null) return;
@@ -416,7 +427,8 @@ function Tab({ runtime, alpha, tabs, page }: BrowserProps & { tabs: State; page:
           onNext={can({ type: "findNext", forward: true }) ? () => void send({ type: "findNext", forward: true }) : undefined}
           onClose={() => { if (can({ type: "closeFind" })) void send({ type: "closeFind" }); }} />
       )}
-      {tabs.layer === "Menu" && <BrowserMenu items={offered.filter((item) => item !== false)} onClose={uncover} />}
+      {tabs.layer === "Menu" && <BrowserMenu items={offered.filter((item) => item !== false)} onClose={uncover}
+        thinClose={menuInFront ? bindMenuClose : undefined} />}
       {tabs.layer === "Library" && <Library runtime={runtime} onBack={uncover} onOpen={submit} onResetData={tell({ type: "askErase" })}
         thinVisit={loadedLayer === "browser-library" ? loadedVisit : undefined} />}
       {libraryNotice && <p role="status" className="pointer-events-none absolute top-16 right-4 left-4 z-toast rounded-full bg-card px-5 py-3 text-center text-base shadow-menu">{libraryNotice}</p>}
