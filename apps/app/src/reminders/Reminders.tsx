@@ -359,9 +359,9 @@ function RemindersOverview({
         ))}
       </section>
 
-      <div className="flex items-center justify-between pt-1">
+      <div className="flex items-center justify-between pt-1" data-alpha-thin-layer="reminders-lists">
         <h2 className="text-sm font-semibold tracking-caps text-muted-foreground uppercase">My Lists</h2>
-        <Button type="button" variant="ghost" size="sm" className="min-h-11" disabled={!canCreateList} onClick={onNewList}>
+        <Button type="button" variant="ghost" size="sm" className="min-h-11" data-alpha-thin-control="reminders-list-draft" disabled={!canCreateList} onClick={onNewList}>
           <Plus aria-hidden className="size-4.5" />
           New list
         </Button>

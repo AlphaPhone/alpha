@@ -535,6 +535,10 @@ described, but the offer carries no action for it. This also lets
 Workflows change draft filters and apply them together, and Inbox choose
 which mailbox folder to show. An open review or sensitive surface
 withholds its controls and content.
+The Files naming cards can offer their name field and cancellation.
+Creating a folder or confirming a rename is consequential. Reminders
+can open a new-list draft and fill its name or choose its color or icon.
+Creating or saving the list is consequential.
 In AlphaCore's floating Ask Alpha sheet, a request started by the Android
 Assistant gesture can carry the same Notes list description while See
 screen is on and the sheet and foreground activity stay current. Core
