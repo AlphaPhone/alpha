@@ -267,13 +267,6 @@ public final class AlphaVoiceInteractionSession extends VoiceInteractionSession 
             return admittedOwnedApp;
         }
 
-        void observeForegroundPackage(String packageName) {
-            if (admittedOwnedApp && packageName != null && !packageName.isBlank()
-                && !packageName.equals(getContext().getPackageName())
-                && !AlphaFloatingOverlayController.isPermissionController(packageName)
-                && !AlphaNativeScreen.isOwnedScreenPackage(packageName)) admittedOwnedApp = false;
-        }
-
         void describe(Consumer<AlphaNativeScreen.Description> reply) {
             if (!open()) reply.accept(null);
             else nativeScreen.describe(reply);

@@ -304,7 +304,6 @@ public final class AlphaFloatingOverlayController implements
         mainHandler.post(() -> {
             keyguardHidden = isDeviceLocked();
             sensitiveHidden = shouldHide;
-            if (coreAssistVisit != null) coreAssistVisit.observeForegroundPackage(packageName);
             if (shouldHide && mode == Mode.SHEET) {
                 if (coreAssistVisit != null) collapseSheet();
                 else {
