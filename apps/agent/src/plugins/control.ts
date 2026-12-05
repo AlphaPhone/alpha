@@ -102,6 +102,9 @@ export const BLOCKED_PACKAGES: ReadonlySet<string> = new Set([
   "ai.alphacompute.workflows",
   "ai.alphacompute.wallet",
   "ai.alphacompute.settings",
+  "ai.alphacompute.native.assistant",
+  "ai.alphacompute.os.overlay",
+  "ai.alphacompute.os.settings",
 ]);
 
 /** Sensitive activity substrings blocked within otherwise installable packages such as Play Store and GMS. */
