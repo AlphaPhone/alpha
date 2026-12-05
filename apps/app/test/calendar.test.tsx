@@ -1790,6 +1790,24 @@ describe("on a phone", () => {
     await until(alpha, agent, View, (s) => s.front && s.owner === 0);
   }
 
+  it(`Signing out while the agent is listing calendars never publishes the previous owner's calendar names (spec/app/calendar/index.md, "Google's rows are only ever an owner's who is signed in and connected")`, async () => {
+    const world = morning(true);
+    world.calendar.summary = "Previous owner's private calendar";
+    world.calendar.holdCalendars = true;
+    const { alpha } = await open(world, only("view:Calendar"));
+    await openCalendar(alpha);
+    await vi.waitFor(() => expect(world.calendar.heldCalendars.length).toBeGreaterThan(0));
+    const published: string[] = [];
+    const stop = shown.subscribe(() => published.push(...shown.listedCalendars().map((entry) => entry.summary ?? "")));
+    onTestFinished(stop);
+    const answered = world.calendar.calendarsAnswered ?? 0;
+    world.signedIn = false;
+    world.calendar.holdCalendars = false;
+    await drawn(() => world.calendar.heldCalendars.splice(0).forEach((release) => release()));
+    await vi.waitFor(() => expect(world.calendar.calendarsAnswered).toBeGreaterThan(answered));
+    expect(published).not.toContain("Previous owner's private calendar");
+  });
+
   it(`Signing out forgets the name the agent listed for the owner before, so the next card reads the list again (spec/app/calendar/index.md, "A changed owner clears the agent's rows, closes the open event and the Calendars sheet, and takes that owner's hidden calendars"; spec/app/calendar/presentation.md, "The agent's calendar goes by the name the agent lists for it")`, async () => {
     const { named } = await namesAfterOwnerChange("approval-signed-out", async (world, alpha, agent) => {
       world.calendar.holdFeed = true;
@@ -1844,12 +1862,13 @@ describe("on a phone", () => {
       await hardware("home");
       world.calendar.approvals.splice(0);
       world.calendar.summary = undefined;
-      hold(false);
       await reopenSignedOut(world, alpha, agent);
       const expected = answered() + releases.length;
       await drawn(() => releases.splice(0).forEach((release) => release()));
       await vi.waitFor(() => expect(answered()).toBe(expected));
       await drawn(() => {});
+      expect(releases).toEqual([]);
+      hold(false);
       // spec/app/calendar/agent.md, "The agent proposes one change at a time, for the revision of the event it selected, and the card shows it": a changed owner drops the requests Calendar read, so the read begun before it shows no card, blank or with Approve
       const after = await agent.runPromise(Effect.flatMap(Changes, (machine) => machine.get()));
       expect([after.stage, Boolean(button("Approve")), askedCard()]).toEqual(["Idle", false, ""]);
