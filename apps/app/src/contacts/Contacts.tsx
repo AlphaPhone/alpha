@@ -5,7 +5,7 @@ import { CONTACT_MAX_ADDRESS, CONTACT_MAX_NAME, CONTACT_MAX_NOTES, CONTACT_MAX_N
 import { Check, ChevronDown, ChevronLeft, MessageSquare, Minus, Pencil, Plus, Trash2, Users, X, createLucideIcon } from "lucide-react";
 import { memo, useCallback, useMemo, useRef } from "react";
 import type { Machine as ContactsMachine } from "../../gen/app__contacts.effect.vibe";
-import { type Contacts as ContactsState, type Part, type Reach, accessNeeded, listFailed, listedEmpty, maxEach, noMatches, pending, refused, shown, uncertain } from "../../gen/app__contacts.ts";
+import { type Contacts as ContactsState, type Part, type Reach, accessNeeded, listFailed, listedEmpty, maxEach, noMatches, pending, readable, refused, shown, uncertain } from "../../gen/app__contacts.ts";
 import { useMachine as useContacts } from "../../gen/app__contacts.react.ts";
 import type { Machine as PhoneMachine, Tab } from "../../gen/app__phone.effect.vibe";
 import { clear } from "../../gen/app__phone.ts";
@@ -96,6 +96,11 @@ export function Contacts({ runtime, alpha }: ContactsProps & { alpha: Alpha }) {
   const safe = clear(phone);
   const editing = state.form !== "Shut";
   const fromPhone = shell?.fromPhone ?? false;
+  const contactVisit = !fromPhone && readable(state) && shown(state) && state.editable
+    && !state.brought && !state.confirming && !pending(state) && !uncertain(state)
+    && opened?.notes !== undefined && opened.id === state.contact
+    ? JSON.stringify([state.contact, state.card.ticket, opened.version]) : undefined;
+  const contactLayer = contactVisit === undefined ? undefined : state.form === "Changing" ? "contacts-edit" : "contacts-detail";
   const phoneTabs = !state.opened && fromPhone;
   const back = firstPageBack ? () => void alpha.back() : undefined;
   const select = (tab: string) => {
@@ -137,9 +142,10 @@ export function Contacts({ runtime, alpha }: ContactsProps & { alpha: Alpha }) {
         </EmptyState>
       )}
   </>;
-  const editor = editing && <Over><Editor runtime={runtime} /></Over>;
+  const editor = editing && <Over><Editor runtime={runtime} contactVisit={contactLayer === "contacts-edit" ? contactVisit : undefined} /></Over>;
   const content = (
-    <section aria-label="Contacts" data-alpha-thin-layer={state.opened || editing ? undefined : "contacts-list"} className="flex min-h-0 flex-1 flex-col">
+    <section aria-label="Contacts" data-alpha-thin-layer={state.opened || editing ? contactLayer : "contacts-list"}
+      data-alpha-thin-ready={contactVisit} className="flex min-h-0 flex-1 flex-col">
       <Layers>
         <Under covered={state.opened || editing} className={dockClearance}>
           {!phoneTabs && header}
@@ -166,7 +172,10 @@ export function Contacts({ runtime, alpha }: ContactsProps & { alpha: Alpha }) {
             </ListGroup>
           )}
         </Under>
-        {state.opened && <Over inert={editing} aria-hidden={editing || undefined}><div className="flex flex-1 flex-col">{notices}<Card runtime={runtime} safe={safe} route={route} /></div></Over>}
+        {state.opened && <Over inert={editing} aria-hidden={editing || undefined}>
+          <div className="flex flex-1 flex-col">{notices}<Card runtime={runtime} safe={safe} route={route}
+            contactVisit={contactLayer === "contacts-detail" ? contactVisit : undefined} /></div>
+        </Over>}
         {!fromPhone && editor}
       </Layers>
       {!fromPhone && bar}
@@ -189,7 +198,7 @@ const MailGlyph = createLucideIcon({ name: "ContactMail", node: [["path", { key:
 const NotesGlyph = createLucideIcon({ name: "NotesGlyph", node: [["path", { key: "page", d: "M4 3h16v18H4zM8 7h8M8 11h8M8 15h5" }]] });
 
 /** One contact as the phone holds it now; compact while Alpha's sheet is open over it. */
-function Card({ runtime, safe, route }: ContactsProps & { safe: boolean; route: number | undefined }) {
+function Card({ runtime, safe, route, contactVisit }: ContactsProps & { safe: boolean; route: number | undefined; contactVisit?: string }) {
   const { state, can, send } = useContacts(runtime, whole, outsideTheForm);
   const compact = useCommsDock(runtime).open;
   const card = useStore(useBook(runtime), cardOf);
@@ -215,7 +224,8 @@ function Card({ runtime, safe, route }: ContactsProps & { safe: boolean; route: 
           <h1 className="min-w-0 flex-1 truncate font-display text-xl font-light">{card.displayName}</h1>
         </>}
         {!(compact && showing) && <span className="flex-1" />}
-        {card && can({ type: "amend" }) && <Button variant="ghost" size="icon" aria-label="Edit contact" onClick={() => {
+        {card && can({ type: "amend" }) && <Button variant="ghost" size="icon" aria-label="Edit contact"
+          data-alpha-thin-control={contactVisit === undefined ? undefined : "contacts-edit"} data-alpha-thin-ready={contactVisit} onClick={() => {
           runtime.runSync(Effect.flatMap(Rows, (rows) => rows.set({
             editBase: card, problem: undefined,
             form: {
@@ -314,10 +324,10 @@ function ContactValues({ kind, values, base, locked, change }: ContactValuesProp
 }
 
 /** The form that adds a contact or changes one: a name, several numbers and addresses, and notes where they are available. */
-function Editor({ runtime }: ContactsProps) {
+function Editor({ runtime, contactVisit }: ContactsProps & { contactVisit?: string }) {
   const { state, can, send } = useContacts(runtime);
   const phone = usePhone(runtime).state;
-  const { form, problem, editBase, refusedWrite } = useStore(useBook(runtime));
+  const { card, form, problem, editBase, refusedWrite } = useStore(useBook(runtime));
   if (!state || !phone) return null;
   const safe = clear(phone);
   const locked = pending(state);
@@ -336,6 +346,9 @@ function Editor({ runtime }: ContactsProps) {
   };
   const title = state.form === "Adding" ? "New contact" : "Edit contact";
   const newDraft = state.form === "Adding" && !state.brought;
+  const existingDraft = state.form === "Changing" && contactVisit !== undefined
+    && card?.id === state.contact && editBase === card && problem !== "stale" && problem !== "not-found"
+    && can({ type: "fill", part: "Notes", count: 0 });
   const reviewDetail = newDraft ? reviewedContactNames(form) : undefined;
   const add = "h-11 flex-[1_1_140px] justify-start rounded-lg p-2 text-sm font-normal text-muted-foreground";
   return (
@@ -345,12 +358,15 @@ function Editor({ runtime }: ContactsProps) {
         if (canSave) void send({ type: "save", clear: safe });
       }}>
         <div data-host-chrome="" className="flex shrink-0 items-center gap-2 px-3 pb-3">
-          <Button type="button" variant="ghost" size="icon" aria-label="Cancel" data-alpha-thin-control="contacts-list" disabled={!can({ type: "discard" })}
+          <Button type="button" variant="ghost" size="icon" aria-label="Cancel"
+            data-alpha-thin-control={newDraft ? "contacts-list" : existingDraft ? "contacts-detail" : undefined}
+            data-alpha-thin-ready={existingDraft ? contactVisit : undefined} disabled={!can({ type: "discard" })}
             onClick={() => void send(can({ type: "returnBrought" }) ? { type: "returnBrought" } : { type: "discard" })}><X /></Button>
           <h1 className="min-w-0 flex-1 truncate font-display text-surface font-light">{title}</h1>
-          <Button type="submit" size="sm" aria-label="Save" data-alpha-thin-control="" data-consequence="outward" className="mr-1 min-h-10 gap-1.5 px-4" disabled={!canSave} ref={reviewDetail === undefined ? undefined : (element) => {
+          <Button type="submit" size="sm" aria-label="Save" data-alpha-thin-control={newDraft ? "" : undefined}
+            data-consequence="outward" className="mr-1 min-h-10 gap-1.5 px-4" disabled={!canSave} ref={reviewDetail === undefined ? undefined : (element) => {
             if (!element) return;
-            return thinScreenReview(element, form, async () => ({
+            return thinScreenReview(element, form, () => Promise.resolve({
               title: "Save contact",
               detail: reviewDetail,
               perform: (current) => runtime.runPromise(saveReviewedContact(form, current)),
@@ -360,11 +376,14 @@ function Editor({ runtime }: ContactsProps) {
         <div className={cn("flex min-h-0 flex-1 touch-pan-y flex-col gap-2.5 overflow-y-auto px-4", dockClearance)}>
           {locked && <p role="status" className="sr-only">Contact change pending</p>}
           {refused(state) && state.write.id === refusedWrite && <p role="alert" data-alpha-contact-notice="" className="mx-2 text-sm leading-detail">{problem === undefined ? "Couldn’t save contact" : problems[problem]}</p>}
-          <Input className={nameField} aria-label="First name" data-alpha-thin-control="" placeholder="First name" autoCapitalize="words" autoComplete="off" maxLength={CONTACT_MAX_NAME} disabled={locked} value={form.givenName} onChange={(event) => update({ ...form, givenName: event.target.value }, "Names")} />
-          <Input className={nameField} aria-label="Last name" data-alpha-thin-control="" placeholder="Last name" autoCapitalize="words" autoComplete="off" maxLength={CONTACT_MAX_NAME} disabled={locked} value={form.familyName} onChange={(event) => update({ ...form, familyName: event.target.value }, "Names")} />
+          <Input className={nameField} aria-label="First name" data-alpha-thin-control={newDraft ? "" : undefined} placeholder="First name" autoCapitalize="words" autoComplete="off" maxLength={CONTACT_MAX_NAME} disabled={locked} value={form.givenName} onChange={(event) => update({ ...form, givenName: event.target.value }, "Names")} />
+          <Input className={nameField} aria-label="Last name" data-alpha-thin-control={newDraft ? "" : undefined} placeholder="Last name" autoCapitalize="words" autoComplete="off" maxLength={CONTACT_MAX_NAME} disabled={locked} value={form.familyName} onChange={(event) => update({ ...form, familyName: event.target.value }, "Names")} />
           <ContactValues kind="Phone" locked={locked} base={editBase} values={form.phones} change={(phones) => update({ ...form, phones }, "Phones")} />
           <ContactValues kind="Email" locked={locked} base={editBase} values={form.emails} change={(emails) => update({ ...form, emails }, "Emails")} />
-          {state.sheet.notable ? <Textarea className="field-sizing-fixed min-h-24 resize-none rounded-tile border-0 bg-secondary px-4.5 py-3.5 text-lg leading-normal focus-visible:outline-none" rows={3} autoComplete="off" aria-label="Notes" placeholder="Notes" maxLength={CONTACT_MAX_NOTES} disabled={locked} value={form.notes} onChange={(event) => update({ ...form, notes: event.target.value }, "Notes")} />
+          {state.sheet.notable ? <Textarea className="field-sizing-fixed min-h-24 resize-none rounded-tile border-0 bg-secondary px-4.5 py-3.5 text-lg leading-normal focus-visible:outline-none"
+            rows={3} autoComplete="off" aria-label="Notes" data-alpha-thin-control={existingDraft ? "" : undefined}
+            data-screen-value-withheld={existingDraft ? "" : undefined} placeholder="Notes" maxLength={CONTACT_MAX_NOTES}
+            disabled={locked} value={form.notes} onChange={(event) => update({ ...form, notes: event.target.value }, "Notes")} />
             : <p data-alpha-contact-notes-unavailable="" className="rounded-tile bg-secondary px-4.5 py-3.5 text-base leading-normal text-muted-foreground">Notes are read-only here.</p>}
           <div className="flex flex-wrap gap-2.5">
             {form.phones.length < maxEach && <Button type="button" variant="ghost" disabled={locked} className={add} onClick={() => addBlankSlot({ ...form, phones: [...form.phones, ""] })}>Add phone</Button>}
