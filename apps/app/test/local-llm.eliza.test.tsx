@@ -7,7 +7,8 @@ import http from "node:http";
 import net, { type AddressInfo } from "node:net";
 import os from "node:os";
 import path from "node:path";
-import { capabilitiesHeader, encodeTurnContext } from "@elizaos/agent";
+import { Readable } from "node:stream";
+import { capabilitiesHeader, encodeTurnContext, readReplyStream } from "@elizaos/agent";
 import { Effect, Schema } from "effect";
 import { afterAll, describe, expect, it } from "vitest";
 
@@ -214,10 +215,19 @@ describe("Offline zero-sign-in Local LLM resident agent E2E", () => {
     const localLlmSocket = path.join(stateDir, "local-llm.sock");
     const observedOps: string[] = [];
     const exactScreenRequests = [
-      { text: "Press Single column view", operation: { type: "screen_press", label: "Single column view" } },
-      { text: "Fill Search your notes with Tokyo + Paris", operation: { type: "screen_fill", label: "Search your notes", value: "Tokyo + Paris" } },
+      {
+        text: "Press 20m", view: "clock", layer: "Snooze duration",
+        controls: [{ role: "option", label: "10m" }, { role: "option", label: "20m" }, { role: "option", label: "30m" }],
+        operation: { type: "screen_press", label: "20m" },
+      },
+      {
+        text: "Fill Search your notes with Tokyo + Paris", view: "notes", layer: "notes-list",
+        controls: [{ role: "field", label: "Search your notes" }],
+        operation: { type: "screen_fill", label: "Search your notes", value: "Tokyo + Paris" },
+      },
     ] as const;
-    const inferredExactRequests: string[] = [];
+    const inferredExactRequests: { readonly text: string; readonly op: string }[] = [];
+    let repeating: (typeof exactScreenRequests)[number] | undefined;
     let toolDispatched = false;
 
     const mockUdsServer = net.createServer((conn) => {
@@ -250,9 +260,18 @@ describe("Offline zero-sign-in Local LLM resident agent E2E", () => {
             continue;
           }
           if (op === "generate" || op === "generate_stream") {
-            const latest = req.messages?.at(-1);
-            const exactScreenRequest = exactScreenRequests.find(({ text }) => latest?.role === "user" && latest.content?.startsWith(text));
-            if (exactScreenRequest !== undefined) inferredExactRequests.push(exactScreenRequest.text);
+            const canPropose = req.tools?.some((tool) => tool.function?.name === "PROPOSE_DEVICE_ACTION") === true;
+            if (repeating !== undefined && (op === "generate_stream" || canPropose)) {
+              inferredExactRequests.push({ text: repeating.text, op });
+              if (canPropose) {
+                conn.write(`${JSON.stringify({
+                  id, event: "done", ok: true, text: "",
+                  toolCalls: [{ name: "PROPOSE_DEVICE_ACTION", arguments: { cue: "", operation: repeating.operation } }],
+                  finishReason: "tool_calls",
+                })}\n`);
+                continue;
+              }
+            }
             const joined = (req.messages ?? []).map((m) => `${m.role ?? ""}:${m.content ?? ""}`).join("\n");
             const wantsControl = joined.includes("Click More information in Firefox") && !joined.includes("role=tool") && !toolDispatched;
             if (wantsControl) {
@@ -352,26 +371,35 @@ describe("Offline zero-sign-in Local LLM resident agent E2E", () => {
       const identity = await agentCall(agent, "GET", "/api/client-devices/context", undefined, deviceHeaders);
       expect(identity.status).toBe(200);
       const { enrollmentId } = Schema.decodeUnknownSync(Schema.Struct({ enrollmentId: Schema.NonEmptyString }))(identity.body);
+      const requestMessageIds: string[] = [];
       for (const [index, request] of exactScreenRequests.entries()) {
         const revision = index + 1;
+        repeating = request;
         const answer = await agentStream(agent, `/api/conversations/${conversationId}/messages/stream`, {
           text: request.text,
           metadata: encodeTurnContext({
-            observation: { view: "notes", revision, sensitive: false },
-            screen: { view: "notes", layer: "notes-list", revision, truncated: false, text: "", controls: [
-              { role: "button", label: "Single column view" },
-              { role: "field", label: "Search your notes" },
-            ] },
+            observation: { view: request.view, revision, sensitive: false },
+            screen: { view: request.view, layer: request.layer, revision, truncated: false, text: "", controls: request.controls },
           }, { optionalFields: true }),
         }, deviceHeaders);
+        repeating = undefined;
         expect(answer.status).toBe(200);
+        const reply = await readReplyStream(Readable.from([Buffer.from(answer.sseText)]));
+        expect(reply.kind).toBe("Done");
+        if (reply.kind !== "Done") throw new Error("The exact screen turn did not finish");
+        expect(reply.text).toBe("I’ve prepared that action.");
+        expect(reply.actionResults).toMatchObject([{
+          action: "PROPOSE_DEVICE_ACTION",
+          data: { proposalId: expect.any(String), state: "pending", executed: false, awaitingDeviceExecution: true },
+        }]);
+        requestMessageIds.push(reply.userMessageId);
       }
       expect(inferredExactRequests).toEqual([]);
       const listed = await agentCall(agent, "GET", "/api/client-devices/proposals", undefined, deviceHeaders);
       expect(listed.status).toBe(200);
-      expect(listed.body).toMatchObject({ proposals: expect.arrayContaining(exactScreenRequests.map(({ operation }) => expect.objectContaining({
+      expect(listed.body).toMatchObject({ proposals: expect.arrayContaining(exactScreenRequests.map(({ operation }, index) => expect.objectContaining({
         state: "pending", id: expect.any(String), digest: expect.any(String),
-        payload: expect.objectContaining({ operation, installationId: agentId, enrollmentId, requestMessageId: expect.any(String) }),
+        payload: expect.objectContaining({ operation, installationId: agentId, enrollmentId, requestMessageId: requestMessageIds[index] }),
       }))) });
 
       const observeFirefox = (webUri: string, nodes: readonly Record<string, unknown>[]) =>

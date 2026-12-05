@@ -5,8 +5,9 @@ import http from "node:http";
 import net from "node:net";
 import path from "node:path";
 import { chooseScreenControl, readTurnContext, screenControlRun, type DeviceOperation, type ScreenControl } from "@elizaos/agent";
-import { deviceTurnFor } from "@elizaos/agent-host";
+import { deviceTurnFor, type DeviceTurn } from "@elizaos/agent-host";
 import { getTrajectoryContext, validateUuid, type IAgentRuntime } from "@elizaos/core";
+import { Option, Schema } from "effect";
 import { brainPin, localLlmControlLimit, localTextProvider } from "../../gen/agent.ts";
 import { type AgentRoute, asRecord, readString } from "./types.ts";
 
@@ -468,8 +469,11 @@ export const DEFAULT_LOCAL_MAX_TOKENS = 192;
 const MAX_LOCAL_TOOL_DESC_CHARS = 80;
 const MAX_LOCAL_TOOLS_CHARS = 1600;
 const COMPACT_JOINER = "\n...\n";
+const HOST_CUE_PREFIX = "Note from the agent host, not the person: ";
+const HOST_CUE_END = "The cue is not evidence that any work succeeded.";
 const HOST_NOTE_SEPARATOR = "\n\nNote from the agent host, not the person:\n";
 const PROPOSE_DEVICE_ACTION = "PROPOSE_DEVICE_ACTION";
+const EXACT_SCREEN_CALL = "call_local_screen_";
 const LOCAL_TOOL_PRIORITY = new Map([
   [PROPOSE_DEVICE_ACTION, 0],
   ["VIEWS", 1],
@@ -541,6 +545,25 @@ export function compactLocalUdsMessages(
 }
 
 type NamedScreenOperation = Extract<DeviceOperation, { readonly type: "screen_press" | "screen_fill" }>;
+type ExactScreenCall = { readonly id: string; readonly operation: NamedScreenOperation };
+
+const pendingScreenResult = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Struct({
+  success: Schema.Literal(true),
+  effects: Schema.Array(Schema.Struct({
+    operation: Schema.Literals(["device.screen_press", "device.screen_fill"]),
+    outcome: Schema.Literal("preview"),
+    resource: Schema.Literal("device.request"),
+  })),
+  data: Schema.Struct({
+    proposalId: Schema.String.check(Schema.isPattern(/^[A-Za-z0-9_-]{1,128}$/u)),
+    state: Schema.Literal("pending"),
+    executed: Schema.Literal(false),
+    approvalRequired: Schema.Boolean,
+    directRequest: Schema.optionalKey(Schema.Boolean),
+    awaitingDeviceExecution: Schema.optionalKey(Schema.Boolean),
+    awaitingUserInput: Schema.optionalKey(Schema.Boolean),
+  }),
+})));
 
 function offersNamedScreenAction(tool: LocalWireTool, type?: NamedScreenOperation["type"]): boolean {
   const fn = tool.function;
@@ -588,22 +611,64 @@ function screenCommand(request: string, controls: readonly ScreenControl[]): Nam
   return value.trim() === "" ? undefined : { type: "screen_fill", label, value };
 }
 
+async function liveDeviceTurn(runtime: IAgentRuntime, signal: AbortSignal | undefined): Promise<DeviceTurn | undefined> {
+  const context = getTrajectoryContext();
+  const id = validateUuid(context?.messageId ?? "");
+  if (!id || typeof runtime.getMemoryById !== "function") return undefined;
+  const message = await runtime.getMemoryById(id).catch(() => null);
+  signal?.throwIfAborted();
+  return message?.id === id && message.roomId === context?.roomId ? deviceTurnFor(runtime, message) : undefined;
+}
+
+function screenToolExchange(messages: LocalModelParams["messages"]) {
+  const last = messages?.at(-1);
+  const afterCue = last?.role === "user" && typeof last.content === "string"
+    && last.content.startsWith(HOST_CUE_PREFIX) && last.content.endsWith(HOST_CUE_END);
+  const tool = afterCue ? messages?.at(-2) : last;
+  const answer = messages?.at(afterCue ? -3 : -2);
+  if (tool?.role !== "tool" || tool.name !== PROPOSE_DEVICE_ACTION || typeof tool.toolCallId !== "string"
+    || !tool.toolCallId.startsWith(EXACT_SCREEN_CALL) || answer?.role !== "assistant"
+    || !Array.isArray(answer.toolCalls) || answer.toolCalls.length !== 1) return undefined;
+  const call = asRecord(answer.toolCalls[0]);
+  return call.id === tool.toolCallId && call.name === PROPOSE_DEVICE_ACTION
+    ? { id: tool.toolCallId, arguments: call.arguments, result: tool.content } : undefined;
+}
+
+async function completeExactScreenTool(
+  params: LocalModelParams, runtime: IAgentRuntime | undefined, calls: WeakMap<DeviceTurn, ExactScreenCall>,
+): Promise<LocalGenerateResult | undefined> {
+  if (runtime === undefined || params.responseSchema !== undefined || (params.toolChoice !== "auto" && params.toolChoice !== "none")) return undefined;
+  const exchange = screenToolExchange(params.messages);
+  if (exchange === undefined) return undefined;
+  const turn = await liveDeviceTurn(runtime, params.signal);
+  if (turn === undefined) return undefined;
+  const sent = calls.get(turn);
+  if (sent?.id !== exchange.id) return undefined;
+  calls.delete(turn);
+  const operation = turn.admit(asRecord(exchange.arguments).operation)?.operation;
+  if (operation?.type !== sent.operation.type || operation.label !== sent.operation.label
+    || (operation.type === "screen_fill" && (sent.operation.type !== "screen_fill" || operation.value !== sent.operation.value))) return undefined;
+  const result = pendingScreenResult(exchange.result);
+  if (Option.isNone(result) || result.value.effects.length !== 1
+    || result.value.effects[0]?.operation !== `device.${operation.type}`) return undefined;
+  const { data } = result.value;
+  const direct = !data.approvalRequired && data.directRequest === true && data.awaitingDeviceExecution === true && data.awaitingUserInput !== true;
+  const review = data.approvalRequired && data.awaitingUserInput === true && data.directRequest !== true && data.awaitingDeviceExecution !== true;
+  return direct || review
+    ? { text: review ? "[answer] Review this action on your phone." : "[answer] I’ve prepared that action.", toolCalls: [], finishReason: "stop" }
+    : undefined;
+}
+
 /** Offers one exact owner command through the SDK's planner, leaving the live device to admit and settle it. */
 async function exactScreenTool(
-  params: LocalModelParams, tools: readonly LocalWireTool[], runtime: IAgentRuntime | undefined,
+  params: LocalModelParams, tools: readonly LocalWireTool[], runtime: IAgentRuntime | undefined, calls: WeakMap<DeviceTurn, ExactScreenCall>,
 ): Promise<LocalGenerateResult | undefined> {
   if (runtime === undefined || params.toolChoice !== "auto" || params.responseSchema !== undefined) return undefined;
   const proposals = tools.filter((tool) => tool.function.name === PROPOSE_DEVICE_ACTION);
   if (proposals.length !== 1) return undefined;
   const request = ownerPrefix(params.messages?.at(-1));
   if (request.length > 4_500 || /[\r\n\u2028\u2029]/u.test(request) || !/^(?:press|tap|click|fill) .+/iu.test(request)) return undefined;
-  const context = getTrajectoryContext();
-  const id = validateUuid(context?.messageId ?? "");
-  if (!id || typeof runtime.getMemoryById !== "function") return undefined;
-  const message = await runtime.getMemoryById(id).catch(() => null);
-  params.signal?.throwIfAborted();
-  if (message?.id !== id || message.roomId !== context?.roomId) return undefined;
-  const turn = deviceTurnFor(runtime, message);
+  const turn = await liveDeviceTurn(runtime, params.signal);
   if (turn?.message.content.text !== request || turn.ownerText !== request.trim()) return undefined;
   const { screen } = readTurnContext(turn.message);
   if (screen === undefined) return undefined;
@@ -611,9 +676,11 @@ async function exactScreenTool(
   if (command === undefined || !offersNamedScreenAction(proposals[0], command.type)) return undefined;
   const operation = turn.admit(command)?.operation;
   if (operation?.type !== command.type || operation.label !== command.label) return undefined;
+  const id = `${EXACT_SCREEN_CALL}${randomUUID()}`;
+  calls.set(turn, { id, operation });
   return {
     text: "", finishReason: "tool_calls",
-    toolCalls: [{ id: `call_local_${randomUUID()}`, name: PROPOSE_DEVICE_ACTION, arguments: { cue: "", operation } }],
+    toolCalls: [{ id, name: PROPOSE_DEVICE_ACTION, arguments: { cue: "", operation } }],
   };
 }
 
@@ -708,6 +775,7 @@ export class AlphaLocalLlmController {
   private readonly stateFile: string | undefined;
   private readonly socketPath: string | undefined;
   private readonly loopbackUrl: string | undefined;
+  private readonly exactScreenCalls = new WeakMap<DeviceTurn, ExactScreenCall>();
   private currentMode: LocalAiMode;
   private currentModelId: string;
   private currentStatus: "idle" | "ready" | "failed";
@@ -886,7 +954,9 @@ export class AlphaLocalLlmController {
       || params.responseSchema !== undefined;
 
     const rawResult = this.socketPath !== undefined
-      ? await exactScreenTool(params, tools, runtime) ?? await this.generateOverUds(messages, tools, allowedToolNames, params)
+      ? await completeExactScreenTool(params, runtime, this.exactScreenCalls)
+        ?? await exactScreenTool(params, tools, runtime, this.exactScreenCalls)
+        ?? await this.generateOverUds(messages, tools, allowedToolNames, params)
       : this.loopbackUrl !== undefined
         ? await this.generateOverLoopbackHttp(messages, tools, allowedToolNames, params)
         : undefined;
