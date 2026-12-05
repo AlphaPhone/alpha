@@ -164,7 +164,7 @@ it('Sends the initial launcher screens as observations (spec/app/assistant/conte
     const metadata = request !== null && typeof request === "object" && "metadata" in request ? request.metadata : undefined;
     const { observation, screen } = readTurnContext({ content: { metadata } });
     expect.soft(request, view).toMatchObject({ text: prompt });
-    expect.soft(observation, view).toMatchObject({ view: view.toLowerCase(), sensitive: false });
+    expect.soft(observation, view).toMatchObject({ view: view.toLowerCase(), sensitive: expected === "withheld" });
     expect.soft(observation?.revision, view).toBeTypeOf("number");
     if (expected === "withheld") {
       expect.soft(metadata, view).not.toHaveProperty("screen");

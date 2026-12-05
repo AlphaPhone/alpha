@@ -50,6 +50,20 @@ async function onMaps(world: ReturnType<typeof scene>) {
   return { ...running, runtime: maps.runtime(running.alpha) };
 }
 
+/** Open Home with Ask Alpha and Maps mounted, then send `prompt` to Ask Alpha. */
+async function askMaps(world: ReturnType<typeof scene>, prompt: string) {
+  const { alpha } = await open(world, only("home", "assistant", "view:Maps"));
+  const chat = assistant.runtime(alpha);
+  await until(alpha, chat, Composer, (s) => s.slot === "Open");
+  await until(alpha, chat, Conversation, (s) => s.ready);
+  const composer = () => document.querySelector<HTMLTextAreaElement>("textarea[aria-label='Message Alpha']");
+  await drawn(() => vi.waitFor(() => expect(composer()).not.toBeNull()));
+  if (composer()?.hidden) await press("Type");
+  await fill("Message Alpha", prompt);
+  await press("Send");
+  return { alpha, chat, runtime: maps.runtime(alpha) };
+}
+
 async function typeMapSearch(text: string) {
   await drawn(() => { document.querySelector<HTMLInputElement>('input[aria-label="Search Maps"]')?.focus(); });
   await fill("Search Maps", text);
@@ -194,16 +208,7 @@ describe("Maps on a phone", () => {
     });
     world.ask.nextReplyChunks = [card];
     world.ask.nextReplyProvisional = true;
-    const { alpha } = await open(world, only("home", "assistant", "view:Maps"));
-    const chat = assistant.runtime(alpha);
-    const runtime = maps.runtime(alpha);
-    await until(alpha, chat, Composer, (s) => s.slot === "Open");
-    await until(alpha, chat, Conversation, (s) => s.ready);
-    const composer = () => document.querySelector<HTMLTextAreaElement>("textarea[aria-label='Message Alpha']");
-    await drawn(() => vi.waitFor(() => expect(composer()).not.toBeNull()));
-    if (composer()?.hidden) await press("Type");
-    await fill("Message Alpha", "Give me directions to the nearest starbucks");
-    await press("Send");
+    const { alpha, chat, runtime } = await askMaps(world, "Give me directions to the nearest starbucks");
     try {
       await until(alpha, chat, Reply, (s) => !s.provisional && s.shown === card.length);
       expect(world.maps.asked).toEqual([]);
@@ -234,16 +239,8 @@ describe("Maps on a phone", () => {
     const place = { name: nearest.name, provider: "eliza-cloud", providerPlaceId: nearest.id, formattedAddress: "Nearby branch, Monaco", categories: ["coffee_shop"] };
     world.ask.nextActions = () => [{ action: "MAPS_SELECT", data: { place: { ...place, coordinates: nearest.coordinate } } }];
     world.ask.nextReplyChunks = [serializeMapsCard({ kind: "place", place: { ...place, ...nearest.coordinate }, attribution: null })];
-    const { alpha } = await open(world, only("home", "assistant", "view:Maps"));
-    const chat = assistant.runtime(alpha);
-    await until(alpha, chat, Composer, (s) => s.slot === "Open");
-    await until(alpha, chat, Conversation, (s) => s.ready);
-    const composer = () => document.querySelector<HTMLTextAreaElement>("textarea[aria-label='Message Alpha']");
-    await drawn(() => vi.waitFor(() => expect(composer()).not.toBeNull()));
-    if (composer()?.hidden) await press("Type");
-    await fill("Message Alpha", "Show it on the map");
-    await press("Send");
-    await until(alpha, maps.runtime(alpha), Screen, (s) => s.place !== 0 && !s.trip.away && !s.directions);
+    const { alpha, runtime } = await askMaps(world, "Show it on the map");
+    await until(alpha, runtime, Screen, (s) => s.place !== 0 && !s.trip.away && !s.directions);
     expect([(await alpha.runtime.runPromise(Effect.flatMap(Shell, (shell) => shell.get()))).trail.at(-1), world.maps.asked.filter(({ path }) => path === "/api/v1/maps/routes")])
       .toEqual(["Maps", []]);
   });
@@ -252,15 +249,7 @@ describe("Maps on a phone", () => {
     const world = { ...scene(), phone: true };
     const prompt = "I need your precise location to search near you for “coffee shop”. If the phone can't get a location fix, name a place and I'll search there.";
     world.ask.nextReplyChunks = [serializeMapsCard({ kind: "locate", intent: "place-near", prompt, query: "coffee shop" })];
-    const { alpha } = await open(world, only("home", "assistant", "view:Maps"));
-    const chat = assistant.runtime(alpha);
-    await until(alpha, chat, Composer, (s) => s.slot === "Open");
-    await until(alpha, chat, Conversation, (s) => s.ready);
-    const composer = () => document.querySelector<HTMLTextAreaElement>("textarea[aria-label='Message Alpha']");
-    await drawn(() => vi.waitFor(() => expect(composer()).not.toBeNull()));
-    if (composer()?.hidden) await press("Type");
-    await fill("Message Alpha", "Find coffee shops near me");
-    await press("Send");
+    const { alpha, chat } = await askMaps(world, "Find coffee shops near me");
     await until(alpha, chat, Reply, (s) => s.status === "Settled");
     const log = () => document.querySelector("section[aria-label='Ask Alpha'] [role=log]")?.textContent ?? "";
     await drawn(() => vi.waitFor(() => expect(log()).toContain(prompt)));
