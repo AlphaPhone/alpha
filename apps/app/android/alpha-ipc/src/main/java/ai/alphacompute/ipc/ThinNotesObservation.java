@@ -96,6 +96,8 @@ public final class ThinNotesObservation {
             boolean browserFind = "browser-find".equals(layer);
             boolean photos = "photos".equals(profile.app().id()) && APP_ACTION.equals(profile.carrier());
             boolean photoAlbum = "photos-album-grid".equals(layer);
+            boolean photoAlbumTools = "photos-albums-tools".equals(layer);
+            boolean photoNewAlbum = "photos-new-album".equals(layer);
             boolean photoCrop = "photos-crop".equals(layer);
             boolean inbox = "inbox".equals(profile.app().id()) && APP_ACTION.equals(profile.carrier());
             boolean inboxList = "inbox-list".equals(layer);
@@ -118,6 +120,8 @@ public final class ThinNotesObservation {
             if ((browserAddress || browserMenu) && (!browser || controls.length() > 3)) return null;
             if ((browserSwitcher || browserFind) && (!browser || controls.length() > 2)) return null;
             if (photoAlbum && (!photos || controls.length() > 1)) return null;
+            if (photoAlbumTools && (!photos || controls.length() != 1)) return null;
+            if (photoNewAlbum && (!photos || controls.length() > 2)) return null;
             if (photoCrop && (!photos || controls.length() > CROP_ASPECTS.size() + 2)) return null;
             if (inboxList && !inbox) return null;
             if (inboxMessage && (!inbox || controls.length() != 1)) return null;
@@ -149,6 +153,8 @@ public final class ThinNotesObservation {
                 case "maps-place-name" -> "Rename place";
                 case "maps-directions" -> "Directions";
                 case "photos-album-grid" -> "Photo album";
+                case "photos-albums-tools" -> "Photos tools";
+                case "photos-new-album" -> "New album";
                 case "photos-crop" -> "Crop photo";
                 case "inbox-list" -> controls.length() == 0 ? "Message list" : null;
                 case "inbox-message" -> "Message details";
@@ -184,6 +190,9 @@ public final class ThinNotesObservation {
                 boolean chatBack = composerBack != null && id != null && "button".equals(role) && composerBack.equals(label);
                 if (control.length() != 2 + (disabled ? 1 : 0) + (consequence == null ? 0 : 1) + (id == null ? 0 : 1)
                     || (photoAlbum && (id == null || !"button".equals(role) || !"Back to albums".equals(label)))
+                    || (photoAlbumTools && (id == null || !"button".equals(role) || !"New album".equals(label)))
+                    || (photoNewAlbum && (id == null || !("field".equals(role) && "Album name".equals(label))
+                        && !("button".equals(role) && "Cancel".equals(label))))
                     || (photoCrop && (id == null || !cropControl(role, label)))
                     || (inboxMessage && (id == null || !"button".equals(role) || !"Back to the list".equals(label)))
                     || (directions && (id == null || !"button".equals(role) || !"Steps".equals(label)))
@@ -244,10 +253,12 @@ public final class ThinNotesObservation {
     public static boolean acceptsInput(Profile profile, String layer, String role, String label, String value) {
         boolean note = VIEW.equals(profile.app().id());
         boolean editor = ownerReviewConsequence(profile, layer, role, label) != null;
-        boolean lines = "field".equals(role) && (!editor
+        boolean albumName = "photos".equals(profile.app().id()) && APP_ACTION.equals(profile.carrier()) && "photos-new-album".equals(layer)
+            && "field".equals(role) && "Album name".equals(label);
+        boolean lines = "field".equals(role) && !albumName && (!editor
             || (notesEditor(profile, layer) && "Note".equals(label))
             || (messageComposer(profile, layer) && "Message".equals(label)));
-        int limit = editor && "Place name".equals(label) ? 300 : editor && "Title".equals(label) ? 240 : note && !editor ? 40 : 4_000;
+        int limit = albumName ? 80 : editor && "Place name".equals(label) ? 300 : editor && "Title".equals(label) ? 240 : note && !editor ? 40 : 4_000;
         return value.length() <= limit
             && value.codePoints().noneMatch(code -> (Character.isISOControl(code) && !(lines && (code == '\t' || code == '\n')))
                 || code == 0x2028 || code == 0x2029);
@@ -261,6 +272,10 @@ public final class ThinNotesObservation {
     public static boolean needsActionFocus(Profile profile, String layer, String role, String label) {
         if (profile == null || !"photos".equals(profile.app().id())) return false;
         if ("photos-crop".equals(layer)) return APP_ACTION.equals(profile.carrier()) && cropControl(role, label);
+        if (APP_ACTION.equals(profile.carrier()) && "button".equals(role) && (
+            ("photos-sections".equals(layer) && "Photos tools".equals(label))
+                || ("photos-albums-tools".equals(layer) && "New album".equals(label))
+                || ("photos-new-album".equals(layer) && "Cancel".equals(label)))) return true;
         return ("button".equals(role) && (
                 ("photos-clip-viewer".equals(layer) && "Edit video".equals(label))
                     || ("photos-still-viewer".equals(layer) && "Edit photo".equals(label))
