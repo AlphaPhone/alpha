@@ -1,4 +1,4 @@
-// spec/app/platform/index.md, "The phone shows the agent's notices only for the account signed in, and takes them all down before it shows another account's"; spec/app/platform/index.md, "The phone shows only the agent's notices that an app here opens from a tap: Slack's and Telegram's"
+// spec/app/platform/index.md, "The phone shows the agent's notices only for the account signed in, and takes them all down before it shows another account's"; spec/app/platform/index.md, "The phone shows only the agent's notices that an app here opens from a tap: Slack's, Telegram's and Ask Alpha's"
 package ai.alphacompute.alphaphone;
 
 import static org.junit.Assert.assertEquals;
@@ -106,11 +106,11 @@ public class AlphaAgentNoticeMountTest {
   assertEquals(List.of("retire " + A, "retire " + A, "mount " + B), phone.steps);
  }
 
- @Test public void onlySlackAndTelegramNoticesReachTheShade() {
+ @Test public void onlySlackTelegramAndChatNoticesReachTheShade() {
   for (String shown : List.of("/slack/conversations/T1/C1", "/slack/conversations/T1/C1/1700000002.000100",
-    "/slack/drafts/slack-draft-00000000-0000-4000-8000-000000000001", "/telegram/chats/user:2", "/telegram/proposals/2"))
+    "/slack/drafts/slack-draft-00000000-0000-4000-8000-000000000001", "/telegram/chats/user:2", "/telegram/proposals/2", "/chat"))
    assertTrue(shown, AlphaAgentNoticeMount.shows(shown));
-  for (String hidden : List.of("", "/chat", "/automations", "/reminders", "/tasks", "/clock", "/workflows/runs/1", "eliza://workflows/runs/1", "/slack", "/telegram/chats/user:0"))
+  for (String hidden : List.of("", "/chat/1", "/automations", "/reminders", "/tasks", "/clock", "/workflows/runs/1", "eliza://workflows/runs/1", "/slack", "/telegram/chats/user:0"))
    assertFalse(hidden, AlphaAgentNoticeMount.shows(hidden));
  }
 }

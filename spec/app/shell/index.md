@@ -71,10 +71,13 @@ pure def admit(s: Shell, image: bool, contacts: bool): Shell =
   recordRoute({ before: s, after: { ...told, trail: s.trail.select(view => available(told, view)) } })
 ```
 
-### Opening an app shows it on top and lowers Ask Alpha to its bar
+### Opening an app shows it on top, with Ask Alpha where it was unless the full screen would hide the app
 
 The app already showing is not opened again, and the trail keeps the last
 six. An Android Ask Alpha visit closes before the owner can open another app.
+Switching apps keeps the conversation open, as agent navigation does: Ask
+Alpha keeps its sheet or typing over the app, and only the full screen,
+which would hide it, lowers to the bar.
 
 ```quint
 pure def showing(s: Shell, view: View): bool =
@@ -85,7 +88,7 @@ pure def canOpenView(s: Shell, view: View): bool =
 
 pure def openView(s: Shell, view: View): Shell =
   val grown = s.trail.append(view)
-  recordRoute({ before: s, after: { ...s, trail: if (grown.length() > maxTrail) grown.tail() else grown, drawer: false, assistant: Bar } })
+  recordRoute({ before: s, after: { ...s, trail: if (grown.length() > maxTrail) grown.tail() else grown, drawer: false, assistant: if (s.assistant == Full) Bar else s.assistant } })
 ```
 
 ### The Apps drawer opens on phone Home with Ask Alpha at rest
@@ -260,17 +263,21 @@ pure def stepACommsOpeningPreservesTheSheet(before: Shell, via: str, after: Shel
     and commsView(after.trail.nthOr(after.trail.length() - 1, Settings)))
 ```
 
-### Home leaves every app and closes every layer at once
+### Home leaves every app and the drawer at once, and keeps Ask Alpha's sheet or typing over Home
 
 On Android, HOME, the app icon and a return to Alpha deliver their intents
 to the live page when Android can bring its task forward. If Android
 repeatedly refuses the handoff, subsequent launches proceed in their own
-task.
+task. Going Home from an app keeps the conversation open over Home, as
+opening an app does; the full screen lowers to the bar. Home pressed on
+Home itself, or during an Android Ask Alpha visit, closes Ask Alpha too.
 
 ```quint
 pure def canGoHome(s: Shell): bool = layers(s) > 0
 
-pure def goHome(s: Shell): Shell = recordRoute({ before: s, after: { ...s, trail: List(), drawer: false, assistant: Bar, textAsk: NoTextAsk } })
+pure def goHome(s: Shell): Shell =
+  val bare = (s.trail.length() == 0 and not(s.drawer)) or s.textAsk != NoTextAsk or s.assistant == Full
+  recordRoute({ before: s, after: { ...s, trail: List(), drawer: false, assistant: if (bare) Bar else s.assistant, textAsk: NoTextAsk } })
 ```
 
 ### Agent navigation shows an admitted app or Home, lowering Ask Alpha only where it would hide it
@@ -449,11 +456,12 @@ pure def stepBackClosesOneLayer(before: Shell, via: str, after: Shell): bool =
   via == "goBack" implies layers(after) == layers(before) - 1
 ```
 
-### Home always ends on Home with nothing over it
+### Home always ends on Home, with nothing over it but Ask Alpha's sheet or typing kept from an app
 
 ```quint
-pure def stepHomeIsBare(before: Shell, via: str, after: Shell): bool =
-  via == "goHome" implies layers(after) == 0
+pure def stepHomeEndsOnHome(before: Shell, via: str, after: Shell): bool =
+  via == "goHome" implies (after.trail.length() == 0 and not(after.drawer) and after.textAsk == NoTextAsk
+    and (after.assistant == Bar or (after.assistant == before.assistant and after.assistant != Full and before.trail.length() + (if (before.drawer) 1 else 0) > 0)))
 ```
 
 ### Ask Alpha can fill the screen over an app

@@ -16,6 +16,7 @@ import { Drafts as MessageDrafts } from "../src/messages/composer.vibe";
 import { Catalog } from "../src/photos/catalog.vibe";
 import photosArea from "../src/photos/index.tsx";
 import { photoAction as agentAsks } from "../src/photos/agent.vibe";
+import { seeScreen } from "../src/assistant/screen-dom.ts";
 import { headingOf } from "../src/runtime/dateHeading.ts";
 import * as From from "../src/runtime/senders.auth.vibe";
 import { button, closeAll, drawn, fill, hardware, later, only, open, openOver, press, readInboxFirst, underAct, until } from "./alpha.tsx";
@@ -131,6 +132,11 @@ it("Allow Photos and browse the library (spec/app/photos/index.md, \"Story: Give
   expect([Boolean(button("Camera.jpg")), Boolean(button("Park.jpg")), world.photos.promptCount]).toEqual([true, false, 1]);
   await hardware("back");
   await until(alpha, runtime, Library, (state) => !state.visible);
+  // spec/app/photos/index.md, "The owner, or the agent, narrows the Library to favourites, videos, or a search, without changing it": with access granted again and asked from Home for the newest photo, Photos comes in front on its Library and opens the first item its grid lists
+  world.photos.access = { scope: "full", images: "full", videos: "full" };
+  expect(await runtime.runPromise(agentAsks({ type: "photos_open", newest: true, kind: "image" }))).toEqual({ kind: "photos_open", opened: true });
+  const [library, viewer] = await Promise.all([runtime.runPromise(Effect.flatMap(Library, (machine) => machine.get())), runtime.runPromise(Effect.flatMap(Viewer, (machine) => machine.get()))]);
+  expect([library.visible, library.tab, viewer.open === library.rows[0], viewer.read.status]).toEqual([true, "Library", true, "Loaded"]);
 });
 
 it('Make an album beside the phone\'s own albums (spec/app/photos/albums.md, "Story: Keep albums")', async () => {
@@ -501,7 +507,7 @@ it('Show the Photos section requested from the Android assistant (spec/app/photo
   expect(world.photos.promptCount).toBe(0);
 });
 
-it('Only reports an agent filter or selection for the foreground Photos grid (spec/app/photos/index.md, "The owner, or the agent, narrows the Library to favourites, videos, or a search, without changing it"; spec/app/photos/index.md, "The agent can select items the owner is looking at, while no change runs")', async () => {
+it('Only reports an agent filter or selection for the foreground Photos grid (spec/app/photos/index.md, "The owner, or the agent, narrows the Library to favourites, videos, or a search, without changing it"; spec/app/photos/index.md, "The agent can select items the owner is looking at, while no change runs"; spec/app/assistant/context.md, "A screen press or fill reaches one control of the view in front through the handlers the owner\'s own tap and typing reach, and a consequential one only after its review")', async () => {
   const host = globalThis as { Capacitor?: { __alphaIOS?: boolean } };
   const capacitor = host.Capacitor ??= {};
   const previous = capacitor.__alphaIOS;
@@ -553,6 +559,8 @@ it('Only reports an agent filter or selection for the foreground Photos grid (sp
   await loaded();
   expect(await filter()).toEqual({ kind: "photos_filter", shown: 1, more: false });
   await drawn(() => vi.waitFor(() => expect(Boolean(button("Park.jpg"))).toBe(true)));
+  const clear = seeScreen(document)?.controls.find(({ control }) => control.label === "Clear filter")?.control;
+  expect([clear?.role, clear?.consequence]).toEqual(["button", undefined]);
   expect(await select()).toEqual({ kind: "photo_library_select", selected: 1, missing: 0 });
   await drawn(() => vi.waitFor(() => expect(document.body.textContent).toContain("1 selected")));
 });

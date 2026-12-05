@@ -398,6 +398,11 @@ export function Camera({ runtime, alpha }: Shown<Runtime>) {
         )}
         {!inProgress && <button type="button" className={headerButton} aria-label={flipLabels[state.lens]} data-alpha-camera-setting={state.lens === "Back" ? "Front" : "Back"} disabled={!can({ type: "flip" })} onClick={() => fire({ type: "flip" })}><SwitchCamera className="size-5.5" aria-hidden /></button>}
         {lens?.flash && (writingLight || lights.some(({ choose }) => choose !== undefined)) && <Lights video={video} choices={lights} busy={writingLight} />}
+        {lens !== undefined && !lens.flash && !inProgress && (
+          <span data-alpha-camera="no-flash" className="flex h-13 shrink-0 items-center gap-1.5 px-2.5 text-sm font-semibold text-foreground/70">
+            <ZapOff className="size-4.5" aria-hidden />{state.lens === "Front" ? "Front" : "Back"} camera has no flash
+          </span>
+        )}
       </header>
 
       {state.said !== "Quiet" && (

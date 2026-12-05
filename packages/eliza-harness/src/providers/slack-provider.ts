@@ -35,6 +35,8 @@ export interface SlackUser {
   readonly is_bot: boolean;
   readonly deleted: boolean;
   readonly presence: "active" | "away";
+  /** The user's time zone, as `users.info` names it: the day a search's date modifiers mean, UTC where none is set. */
+  readonly tz?: string;
 }
 
 /** Slack message reaction aggregate. */
@@ -1176,8 +1178,8 @@ function handleReaction(
   sendJson(res, 200, { ok: true });
 }
 
-function utcDay(ms: number): string {
-  return new Date(ms).toISOString().slice(0, 10);
+function dayIn(ms: number, timeZone: string): string {
+  return new Intl.DateTimeFormat("en-CA", { timeZone, year: "numeric", month: "2-digit", day: "2-digit" }).format(ms);
 }
 
 function handleSearchMessages(req: ParsedRequest, res: ServerResponse, auth: ResolvedAuth): void {
@@ -1189,6 +1191,7 @@ function handleSearchMessages(req: ParsedRequest, res: ServerResponse, auth: Res
   const dateFilter: { readonly kind: "on" | "after" | "before"; readonly day: string }[] = [];
   const textTerms: string[] = [];
   const now = Date.now();
+  const timeZone = ownGet(auth.workspace.users, auth.userId)?.tz ?? "UTC";
   for (const tok of tokens) {
     const token = tok.toLowerCase();
     if (token.startsWith("in:")) {
@@ -1201,9 +1204,9 @@ function handleSearchMessages(req: ParsedRequest, res: ServerResponse, auth: Res
     } else {
       const [kind, rawDay] = token.split(":");
       const day = rawDay === "today"
-        ? utcDay(now)
+        ? dayIn(now, timeZone)
         : rawDay === "yesterday"
-          ? utcDay(now - 86_400_000)
+          ? dayIn(now - 86_400_000, timeZone)
           : rawDay;
       if ((kind === "on" || kind === "after" || kind === "before") && day && /^\d{4}-\d{2}-\d{2}$/.test(day)) {
         dateFilter.push({ kind, day });
@@ -1225,7 +1228,7 @@ function handleSearchMessages(req: ParsedRequest, res: ServerResponse, auth: Res
       const author = ownGet(auth.workspace.users, msg.user);
       if (received && msg.user === auth.userId) continue;
       if (dateFilter.length !== 0) {
-        const day = utcDay(Number(msg.ts) * 1000);
+        const day = dayIn(Number(msg.ts) * 1000, timeZone);
         if (!dateFilter.every((filter) => filter.kind === "on" ? day === filter.day : filter.kind === "after" ? day > filter.day : day < filter.day)) continue;
       }
       if (
@@ -1819,14 +1822,90 @@ function defaultSlackFaultBody(fault: FaultRule): unknown {
   return { ok: false, error: `http_${fault.status}` };
 }
 
-/** Start a stateful, wire-faithful Slack OAuth2 v2 User Token (`xoxp-`) + Web API + SSE provider server. */
-export async function startSlackProvider(options?: ProviderOptions): Promise<RunningProvider> {
+/** Start a stateful, wire-faithful Slack OAuth2 v2 User Token (`xoxp-`) + Web API + SSE provider server, over `initial` where no state file holds one. */
+export async function startSlackProvider(options?: ProviderOptions, initial: () => SlackState = createInitialSlackState): Promise<RunningProvider> {
   return createProviderServer<SlackState>({
     options: { maxBodyBytes: MAX_SLACK_UPLOAD_BYTES, ...options },
-    createInitial: createInitialSlackState,
+    createInitial: initial,
     preflightHeaders: (path) => /^\/api\/[a-zA-Z]+\.[a-zA-Z.]+$/.test(path) ? "x-slack-version-ts" : undefined,
     defaultFaultBody: defaultSlackFaultBody,
     onControl: handleSlackControl,
     onRequest: handleSlackApi,
   });
+}
+
+const day = 86_400_000;
+
+/** The Slack `ts` of the time `at`, with `sequence` as its fraction, so seeded messages never meet a posted one. */
+const tsAt = (at: number, sequence: number) => `${Math.floor(at / 1000)}.${String(sequence).padStart(6, "0")}`;
+
+/**
+ * The Alpha Team workspace as the QA matrix's signed-in Slack lines describe it at `now`, its owner in this
+ * process's time zone, the agent's own: #general and #engineering,
+ * Camilla the only member of that name, with a direct message holding messages both ways; Maya Chen's direct message
+ * of today, already read, moving the review to Friday after the owner shared the review agenda earlier in the week;
+ * Bob Stone's direct message of yesterday; Devon's post in #general today, addressed to no one, beside Priya's message
+ * there about the launch.
+ */
+function qaSlackState(now: number): SlackState {
+  const state = createInitialSlackState();
+  const alpha = state.workspaces.T01ALPHA;
+  const midnight = new Date(now).setHours(0, 0, 0, 0);
+  const today = (minutesAgo: number, sequence: number) => tsAt(Math.max(midnight + sequence * 1000, now - minutesAgo * 60_000), sequence);
+  alpha.users.U06BOB = makeUser("U06BOB", alpha.id, "bob", "Bob Stone");
+  alpha.users[alpha.ownerId] = { ...alpha.users[alpha.ownerId], tz: Intl.DateTimeFormat().resolvedOptions().timeZone };
+  const direct = (id: string, user: string, messages: SlackMessage[]): SlackChannel => ({
+    id, name: id, is_channel: false, is_group: false, is_im: true, is_mpim: false, is_private: true, is_archived: false, user,
+    members: [alpha.ownerId, user], topic: { value: "" }, purpose: { value: "" }, last_read: messages.at(-1)?.ts ?? "0", is_muted: false, messages,
+  });
+  alpha.channels.D02BOB = direct("D02BOB", "U06BOB", [makeMessage(tsAt(midnight - 6 * 3_600_000, 1), "U06BOB", "Can you send me the budget numbers before Monday?")]);
+  alpha.channels.D02BOB.last_read = "0";
+  alpha.channels.D03CAMILLA = direct("D03CAMILLA", "U05CAMILLA", [
+    makeMessage(tsAt(now - 2 * day, 2), alpha.ownerId, "Are the onboarding screens ready for review?"),
+    makeMessage(tsAt(now - 2 * day + 600_000, 3), "U05CAMILLA", "Almost. I'll post them in #general tomorrow morning."),
+    makeMessage(tsAt(now - 2 * day + 900_000, 4), alpha.ownerId, "Great, thanks Camilla."),
+  ]);
+  const maya = alpha.channels.D01MAYA;
+  maya.messages.push(
+    makeMessage(tsAt(now - 3 * day, 5), alpha.ownerId, "I shared the review agenda: demo, metrics, next steps."),
+    makeMessage(today(45, 6), "U02MAYA", "The review moved to Friday."),
+  );
+  maya.last_read = maya.messages.at(-1)?.ts ?? maya.last_read;
+  alpha.channels.C01GENERAL.messages.push(
+    makeMessage(tsAt(now - 2 * day + 1_800_000, 7), "U04PRIYA", "The launch is set for Thursday at 10am."),
+    makeMessage(today(30, 8), "U03DEVON", "Lunch is in the kitchen today."),
+  );
+  return state;
+}
+
+/** The Slack the QA lever's agents sign in to: one provider over the Alpha Team workspace of `qaSlackState`, as of `now`. */
+export const startQaSlack = (now: number) => startSlackProvider(undefined, () => qaSlackState(now));
+
+/** A Node `--import` module that routes the production Slack client's requests, and Alpha Cloud's Slack sign-in broker's, to the provider at `origin`. */
+export function slackNetwork(origin: string): string {
+  const preload = `
+    const upstream = globalThis.fetch;
+    globalThis.fetch = (input, init) => {
+      const url = new URL(input instanceof Request ? input.url : input);
+      const slack = url.origin === "https://slack.com" && url.pathname.startsWith("/api/");
+      const broker = url.origin === "https://api.alphaphone.dev" && ["/.well-known/alpha-slack", "/api/slack/oauth", "/api/slack/events/read"].includes(url.pathname);
+      return upstream(slack || broker ? new URL(url.pathname + url.search, ${JSON.stringify(origin)}) : input, init);
+    };
+  `;
+  return `data:text/javascript;base64,${Buffer.from(preload).toString("base64")}`;
+}
+
+/** The workspace owner's browser approves the agent's own OAuth request at the provider at `origin`, for `team` when given: the code and state the agent redeems. */
+export async function consentToSlack(origin: string, authorizeUrl: string, team?: string) {
+  const url = new URL(authorizeUrl);
+  const consent = new URL(url.pathname + url.search, origin);
+  if (team !== undefined) consent.searchParams.set("team", team);
+  const answer = await fetch(consent, { method: "POST", redirect: "manual" });
+  const location = answer.headers.get("location");
+  if (location === null) throw new Error(`Slack consent did not return: ${answer.status}`);
+  const returned = new URL(location);
+  const code = returned.searchParams.get("code");
+  const state = returned.searchParams.get("state");
+  if (!code || !state) throw new Error("Slack consent did not return a code and state");
+  return { code, state };
 }

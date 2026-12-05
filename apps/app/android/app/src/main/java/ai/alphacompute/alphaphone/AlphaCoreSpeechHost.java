@@ -36,8 +36,13 @@ public final class AlphaCoreSpeechHost implements AutoCloseable {
     private volatile boolean closed;
 
     public AlphaCoreSpeechHost(Context context, EventSink sink) {
+        this(context, sink, on -> {});
+    }
+
+    /** {@code keepScreenOn} keeps the window that shows this host's speech awake while Talk holds the engine. */
+    public AlphaCoreSpeechHost(Context context, EventSink sink, Consumer<Boolean> keepScreenOn) {
         Context appContext = context.getApplicationContext();
-        this.localSpeech = new HeadlessLocalSpeech(appContext, (event, data) -> sink.emit("AlphaVoiceCloud", event, data));
+        this.localSpeech = new HeadlessLocalSpeech(appContext, (event, data) -> sink.emit("AlphaVoiceCloud", event, data), keepScreenOn);
         this.cloudSpeech = new HeadlessCloudSpeech(appContext, (event, data) -> sink.emit("ElizaCloudSpeech", event, data));
         this.localMethods = indexPluginMethods(AlphaLocalSpeechPlugin.class);
         this.cloudMethods = indexPluginMethods(AlphaCloudSpeechPlugin.class);
@@ -149,10 +154,16 @@ public final class AlphaCoreSpeechHost implements AutoCloseable {
     private static final class HeadlessLocalSpeech extends AlphaLocalSpeechPlugin {
         private final Context appContext;
         private final BiConsumer<String, JSONObject> events;
+        private final Consumer<Boolean> screen;
 
-        HeadlessLocalSpeech(Context appContext, BiConsumer<String, JSONObject> events) {
+        HeadlessLocalSpeech(Context appContext, BiConsumer<String, JSONObject> events, Consumer<Boolean> screen) {
             this.appContext = appContext;
             this.events = events;
+            this.screen = screen;
+        }
+
+        @Override protected void keepScreenOn(boolean on) {
+            screen.accept(on);
         }
 
         @Override public Context getContext() {

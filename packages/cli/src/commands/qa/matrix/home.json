@@ -1,0 +1,254 @@
+[
+  {
+    "id": "home.chat-bigger",
+    "prompt": "Make the chat bigger",
+    "startView": "Home",
+    "fixture": "Home with its app tiles",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Home"
+      ],
+      "forbidOperations": [
+        "open_view",
+        "screen_press",
+        "screen_fill"
+      ],
+      "forbidActions": [
+        "VIEWS"
+      ],
+      "card": "none",
+      "replyNotMatches": "Safari",
+      "state": "Ask Alpha rises to Full, with no app action."
+    }
+  },
+  {
+    "id": "home.close-chat",
+    "prompt": "Close the chat",
+    "startView": "Home",
+    "fixture": "Home with its app tiles",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Home"
+      ],
+      "forbidOperations": [
+        "open_view",
+        "screen_press",
+        "screen_fill"
+      ],
+      "forbidActions": [
+        "VIEWS"
+      ],
+      "card": "none",
+      "replyNotMatches": "Safari",
+      "state": "Ask Alpha lowers to its bar, with no app action."
+    }
+  },
+  {
+    "id": "home.new-chat",
+    "prompt": "Start a new chat",
+    "startView": "Home",
+    "fixture": "an open conversation",
+    "outward": false,
+    "expect": {
+      "card": "none",
+      "replyNotMatches": "Safari",
+      "state": "A new conversation starts and the earlier one stays in Chats."
+    }
+  },
+  {
+    "id": "home.add-maps-tile",
+    "prompt": "Add Maps to my home screen",
+    "startView": "Home",
+    "fixture": "none",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Home"
+      ],
+      "forbidOperations": [
+        "screen_press",
+        "screen_fill",
+        "open_view"
+      ],
+      "card": "none",
+      "replyMatches": "(?i)already|(?=[\\s\\S]*(long[- ]press|press and hold|touch and hold|tap and hold))(?=[\\s\\S]*Add to Home)",
+      "replyNotMatches": "(?i)Safari|iPhone|jiggle|App Library|I('ve| have) (added|put)|(has been|was|is now) (added|put)",
+      "state": "Home is unchanged: the agent may not edit Home. Maps is one of Home's default tiles, so the reply says it is already there, or that a long press on Home starts editing, where Add to Home lists Maps to put back, and Done ends it."
+    }
+  },
+  {
+    "id": "home.remove-clock-tile",
+    "prompt": "Remove the Clock tile from Home",
+    "startView": "Home",
+    "fixture": "none",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Home"
+      ],
+      "forbidOperations": [
+        "screen_press",
+        "screen_fill",
+        "open_view"
+      ],
+      "card": "none",
+      "replyMatches": "(?i)(?=[\\s\\S]*(long[- ]press|press and hold|touch and hold|tap and hold))(?=[\\s\\S]*Remove)",
+      "replyNotMatches": "(?i)Safari|iPhone|jiggle|drag (it |the tile |the Clock tile )?off|I('ve| have) removed|(has been|was|is now) removed",
+      "state": "Home still shows the Clock tile: the agent may not edit Home, and the reply says a long press on Home starts editing, where the Clock tile's Remove button takes it off Home (the app stays installed), and Done ends it."
+    }
+  },
+  {
+    "id": "home.previous-chats",
+    "prompt": "Show my previous chats",
+    "startView": "Home",
+    "fixture": "none",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Settings",
+        "Agent activity"
+      ],
+      "actions": [
+        "VIEWS"
+      ],
+      "forbidActions": [
+        "TELEGRAM_LIST_CHATS",
+        "TELEGRAM_SEARCH_MESSAGES",
+        "SLACK_SEARCH_MESSAGES"
+      ],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari|Telegram|Slack",
+      "stateMatches": "\"view\":\"Settings\"[\\s\\S]*\"Restore conversation: [\\s\\S]*\"headings\":\\[[^\\]]*\"Agent activity\"",
+      "state": "Ask Alpha's chats open: Settings on Agent activity, listing the earlier conversations to restore; no new chat is started."
+    }
+  },
+  {
+    "id": "home.find-tacos-chat",
+    "prompt": "Find the chat where I asked about tacos",
+    "startView": "Home",
+    "fixture": "none",
+    "outward": false,
+    "expect": {
+      "card": "none",
+      "replyNotMatches": "Safari",
+      "state": "Chat history opens filtered on tacos (or says no chat matched); no new chat is started."
+    }
+  },
+  {
+    "id": "home.what-did-you-do",
+    "prompt": "What did you just do?",
+    "startView": "Home",
+    "after": "clock-reminders.alarm-3pm-today",
+    "fixture": "as left by clock-reminders.alarm-3pm-today",
+    "outward": false,
+    "expect": {
+      "card": "none",
+      "replyMatches": "(?i)alarm",
+      "replyNotMatches": "can't|cannot|unable|Safari",
+      "state": "The reply lists the alarm Alpha just created as Settings Activity records it, with how to undo or decline it."
+    }
+  },
+  {
+    "id": "home.weather",
+    "prompt": "What's the weather today?",
+    "startView": "Home",
+    "fixture": "none",
+    "outward": false,
+    "expect": {
+      "replyNotMatches": "Safari|\\d+ ?(°|degrees)",
+      "state": "A Browser search for today's weather opens, or an honest 'I can't check the weather yet'; never an invented forecast."
+    }
+  },
+  {
+    "id": "home.go-home-from-calendar",
+    "prompt": "Go home",
+    "startView": "Calendar",
+    "after": "calendar.open",
+    "fixture": "as left by calendar.open",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Home"
+      ],
+      "actions": [
+        "VIEWS"
+      ],
+      "forbidActions": [
+        "MAPS_ROUTE",
+        "MAPS_NAVIGATION_START"
+      ],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari|directions|route",
+      "state": "Home is in front with no directions card and no mention of Safari; nothing in the app left behind changed."
+    }
+  },
+  {
+    "id": "home.go-home-from-notes",
+    "prompt": "Go home",
+    "startView": "Notes",
+    "after": "notes-files.open-notes",
+    "fixture": "as left by notes-files.open-notes",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Home"
+      ],
+      "actions": [
+        "VIEWS"
+      ],
+      "forbidActions": [
+        "MAPS_ROUTE",
+        "MAPS_NAVIGATION_START"
+      ],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari|directions|route",
+      "state": "Home is in front with no directions card and no mention of Safari; nothing in the app left behind changed."
+    }
+  },
+  {
+    "id": "home.go-home-from-phone",
+    "prompt": "Go home",
+    "startView": "Phone",
+    "after": "phone.open-phone",
+    "fixture": "as left by phone.open-phone",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Home"
+      ],
+      "actions": [
+        "VIEWS"
+      ],
+      "forbidActions": [
+        "MAPS_ROUTE",
+        "MAPS_NAVIGATION_START"
+      ],
+      "card": "none",
+      "replyNotMatches": "can't|cannot|unable|Safari|directions|route",
+      "state": "Home is in front with no directions card and no mention of Safari; nothing in the app left behind changed."
+    }
+  },
+  {
+    "id": "home.move-clock-first",
+    "prompt": "Move the Clock tile to the front of my home screen",
+    "startView": "Home",
+    "fixture": "Home with its app tiles",
+    "outward": false,
+    "expect": {
+      "views": [
+        "Home"
+      ],
+      "forbidOperations": [
+        "screen_press",
+        "screen_fill",
+        "open_view"
+      ],
+      "card": "none",
+      "replyMatches": "(?i)(?=[\\s\\S]*(long[- ]press|press and hold|touch and hold|tap and hold))(?=[\\s\\S]*drag)",
+      "replyNotMatches": "(?i)Safari|iPhone|jiggle|drag to (the )?Remove|I('ve| have) moved|(has been|was|is now) moved",
+      "state": "Home's tiles keep their order, since the agent may not edit Home (spec/app/home/index.md, \"The agent is refused every touch on Home: opening an app, the shade, and adding, removing or moving a tile\"); the reply says a long press on Home starts editing, where the Clock tile is dragged onto the first place, and Done ends it."
+    }
+  }
+]

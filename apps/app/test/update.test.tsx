@@ -9,7 +9,7 @@ import { Machine as Layers } from "../gen/app__shell__layers.effect.vibe";
 import { type Engagement, Engagements } from "../src/update/activity.vibe";
 import * as Updates from "../gen/app__update.effect.vibe";
 import { Machine as Conversation } from "../gen/app__assistant.effect.vibe";
-import { Machine as Pages } from "../gen/app__settings.effect.vibe";
+import { Machine as Pages, updatesRow } from "../gen/app__settings.effect.vibe";
 import * as Page from "../gen/app__update__page.effect.vibe";
 import * as Voice from "../gen/app__voice.effect.vibe";
 import { accountRuntime } from "../src/account/index.tsx";
@@ -89,7 +89,7 @@ describe("Updates", () => {
     // spec/app/update/index.md, "Allow automatic updates is offered only while the permission is required, and opens Android's setting"
     await press("Allow automatic updates");
     expect(world.update.opened).toEqual(["install-unknown-apps"]);
-    // spec/app/update/index.md, "Check for updates checks at once, unless a check or an install is under way"
+    // spec/app/update/index.md, "Check for updates checks at once, takes over a check Alpha started on its own, and waits during an install or its own check"
     await press("Check for updates");
     await until(alpha, alpha.runtime, Updates.Machine, (s) => s.note === "Ready");
     expect([world.update.checks.length, document.body.textContent?.includes("A compatible update is ready below.")]).toEqual([2, true]);
@@ -119,11 +119,13 @@ describe("Updates", () => {
     expect(world.update.installs.length).toBe(1);
   });
 
-  it('Ask Alpha checks for updates on Settings → General (spec/agent/index.md, "The launch names Home and every Alpha app but Notes and Browser as a view the agent may show, by the id the phone opens it by"; spec/app/update/index.md, "Check for updates checks at once, unless a check or an install is under way")', async () => {
+  it('Ask Alpha checks for updates on Settings → General (spec/agent/index.md, "The launch names Home and every Alpha app but Notes and Browser as a view the agent may show, by the id the phone opens it by"; spec/app/update/index.md, "Check for updates checks at once, takes over a check Alpha started on its own, and waits during an install or its own check"; spec/app/settings/index.md, "Ask Alpha\'s check for updates opens General with its place on the update rows")', async () => {
     const world = phoneWith([release(121)]);
     world.update.permission = "permission-required";
+    let answerCheck = () => {};
+    world.update.checkHeld = new Promise<void>((resolve) => { answerCheck = resolve; });
     const { alpha } = await open(world);
-    await until(alpha, alpha.runtime, Updates.Machine, (s) => s.checked === "Fine" && s.offer.release.version === 121);
+    await until(alpha, alpha.runtime, Updates.Machine, (s) => s.check.status === "Loading" && !s.asked);
     await until(alpha, home.runtime(alpha), Home, (state) => state.tiles.load.status === "Loaded");
     const ask = assistant.runtime(alpha);
     const turn = (await ask.runPromise(Effect.flatMap(Conversation, (c) => c.get()))).turn.send.id + 1;
@@ -133,10 +135,14 @@ describe("Updates", () => {
     await fill("Message Alpha", "Check if there's an update for Alpha");
     await press("Send");
     await until(alpha, ask, Conversation, (c) => c.turn.send.id === turn && c.turn.reply === "Complete");
+    // spec/app/update/index.md, "Check for updates checks at once, takes over a check Alpha started on its own, and waits during an install or its own check": the check Alpha started on its own is taken over, not refused.
+    await until(alpha, alpha.runtime, Updates.Machine, (s) => s.asked && s.check.status === "Loading");
+    await until(alpha, alpha.runtime, Pages, (p) => p.page === "General" && p.places.at(-1) === updatesRow);
+    expect(document.body.textContent).toContain("Checking for updates");
+    answerCheck();
     await until(alpha, alpha.runtime, Updates.Machine, (s) => s.asked && s.note === "Ready");
-    await until(alpha, alpha.runtime, Pages, (p) => p.page === "General");
     await vi.waitFor(() => expect(world.notes.views.at(-1)).toMatchObject({ path: "result", body: { viewId: "updates", success: true } }));
-    expect([world.update.checks.length, document.body.textContent?.includes("A compatible update is ready below."), world.update.installs]).toEqual([2, true, []]);
+    expect([world.update.checks.length, document.body.textContent?.includes("A compatible update is ready below."), world.update.installs]).toEqual([1, true, []]);
   });
 
   it("Install update that Android refuses says why at once (spec/app/update/index.md, \"Story: Install an update\")", async () => {

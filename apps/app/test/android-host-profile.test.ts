@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { production, signInCallbackPath, updateManifestUrl } from "../capacitor.config.ts";
-import { environment, hostProfile, telegramRegistrationProblem, telegramRegistrationWarning } from "../scripts/android.ts";
+import { carriesTelegramRegistration, environment, hostProfile, telegramRegistrationProblem, telegramRegistrationWarning } from "../scripts/android.ts";
 
 const appDir = join(import.meta.dirname, "..");
 
@@ -90,7 +90,7 @@ describe("Android host profile manifest placeholders and flavors (spec/app/image
     ]).toEqual([undefined, undefined, undefined, undefined, undefined, undefined]);
   });
 
-  it("rejects half-configured or malformed Telegram registration variables and warns loudly when both are unset", () => {
+  it("rejects half-configured or malformed Telegram registration variables, refuses a phone build without them, and warns loudly when both are unset", () => {
     const validHash = "0123456789abcdef0123456789abcdef";
     expect(telegramRegistrationProblem({ TELEGRAM_API_ID: "123456", TELEGRAM_API_HASH: validHash })).toBeUndefined();
     expect(telegramRegistrationWarning({ TELEGRAM_API_ID: "123456", TELEGRAM_API_HASH: validHash })).toBeUndefined();
@@ -107,6 +107,10 @@ describe("Android host profile manifest placeholders and flavors (spec/app/image
     expect(telegramRegistrationProblem({ TELEGRAM_API_ID: "123456", TELEGRAM_API_HASH: "not-a-32-hex-hash" })?.input).toBe("Telegram registration");
 
     expect(telegramRegistrationProblem({})).toBeUndefined();
+    expect(telegramRegistrationProblem({}, true)?.problem).toContain("Telegram sign-in disabled");
+    expect(telegramRegistrationProblem({ TELEGRAM_API_ID: "123456", TELEGRAM_API_HASH: validHash }, true)).toBeUndefined();
+    const held = (id: string, hash: string) => `const held = [[\n\t"TELEGRAM_API_ID",\n\t"${id}",\n\tfalse\n], [\n\t"TELEGRAM_API_HASH",\n\t"${hash}",\n\ttrue\n]];`;
+    expect([held("33397299", validHash), held("", validHash), 'const id = setting(runtime, "TELEGRAM_API_ID");'].map(carriesTelegramRegistration)).toEqual([true, false, false]);
     const warning = telegramRegistrationWarning({});
     expect(warning).toContain("TELEGRAM_API_ID");
     expect(warning).toContain("TELEGRAM_API_HASH");

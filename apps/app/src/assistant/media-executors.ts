@@ -124,7 +124,7 @@ export async function executeMedia(alpha: Alpha, operation: DeviceOperation, cal
   if (operation.type === "read_calendar_range" || operation.type.startsWith("calendar_")) {
     const [{ default: calendar }, { calendarOperation, executeCalendar }] = await Promise.all([import("../calendar/index.tsx"), import("../calendar/device-actions.vibe")]);
     const exact = calendarOperation(operation);
-    return exact === undefined ? refused : calendar.runtime(alpha).runPromise(executeCalendar(exact, call));
+    return exact === undefined ? refused : calendar.runtime(alpha).runPromise(executeCalendar(exact, call, authority.current));
   }
   if (operation.type === "maps_read_selected") {
     const [{ default: maps }, { readSelected }] = await Promise.all([import("../maps/index.tsx"), import("../maps/agent.vibe")]);
@@ -152,7 +152,7 @@ export async function executeMedia(alpha: Alpha, operation: DeviceOperation, cal
   }
   if (operation.type === "browser_navigate") {
     const [{ default: browser }, { openApproved }] = await Promise.all([import("../browser/index.tsx"), import("../browser/agent.vibe")]);
-    return (await browser.runtime(alpha).runPromise(openApproved(operation.url, authority.current))) ? { kind: "applied" } : refused;
+    return (await browser.runtime(alpha).runPromise(openApproved(operation.url, operation.newTab === true, authority.current))) ? { kind: "applied" } : refused;
   }
   if (operation.type === "browser_search" || operation.type === "browser_tab_new" || operation.type === "browser_tab_switch"
     || operation.type === "browser_tab_close" || operation.type === "browser_tabs_show" || operation.type === "browser_find"

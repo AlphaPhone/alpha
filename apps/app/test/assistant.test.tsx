@@ -31,6 +31,7 @@ import { untimed } from "../src/runtime/reactor.vibe";
 import type { Alpha } from "../src/runtime/area.tsx";
 import { button, chatAction, closeAll, drawn, fill, hardware, later, only, open, openOver, press, seen, typeInto, underAct, until } from "./alpha.tsx";
 import { calendarThenReminders, draftKey, untoldStep } from "./fakes/ask.ts";
+import { tapNotice } from "./fakes/messaging.ts";
 import { prepared } from "./fakes/notes.ts";
 import { type Faked, listenerCount } from "./fakes/phone.ts";
 import { scene } from "./fakes/scene.ts";
@@ -410,7 +411,8 @@ it('Let my agent see the screen in front and work its controls: a press my messa
     return [{ action: "PROPOSE_DEVICE_ACTION", data: { proposalId: review.proposal.id, state: "pending", executed: false, approvalRequired: true, awaitingUserInput: true } }];
   };
   await drawn(() => vi.waitFor(() => expect(button("New note")).toBeDefined(), { timeout: 10_000 }));
-  if (button("Send") === undefined) await press("Open conversation");
+  // spec/app/shell/index.md, "Opening an app shows it on top, with Ask Alpha where it was unless the full screen would hide the app"
+  await until(alpha, alpha.runtime, Shell, (s) => s.assistant !== "Bar" && s.assistant !== "Full");
   write("Start a fresh one");
   await until(alpha, runtime, Composer, (s) => s.draft.sync === "Kept");
   await press("Send");
@@ -568,6 +570,25 @@ it('Read aloud and New chat from here stay on every reply across chats (spec/app
   expect(await readAloudInTurn(opened, world, readAcrossChats)).toEqual(spokenAcrossChats);
 });
 
+// spec/app/platform/index.md, "Story: Hear what my agent tells me on my phone"
+it('Tap the notice of what a scheduled prompt found while another chat shows, and read it in its own chat (spec/app/platform/index.md, "A tap opens what its notice is about only when the phone showed that notice for the account signed in now"; spec/app/assistant/chats.md, "A hit opens its conversation around its message, and another conversation only while the turn and the composer are free")', async () => {
+  const world = { ...scene(), phone: true };
+  const recap = "5f0c2b7e-3d1a-4c8e-9b2f-6a7d8e9f0a1b";
+  const found = "8a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d";
+  world.ask.kept.set("c-dinner", { roomId: "r-dinner", title: "Dinner", messages: [{ id: "d1", role: "user", text: "Dinner plans?" }] });
+  const { alpha, runtime } = await openAssistant(world);
+  await chatsList(alpha);
+  await restore("Dinner");
+  await drawn(() => vi.waitFor(() => expect(lines()).toEqual(["Dinner plans?"])));
+  await leaveSettings(alpha, "Bar");
+  world.ask.kept.set(recap, { roomId: "r-recap", title: "Daily recap", messages: [{ id: found, role: "assistant", text: "Tonight's recap: two meetings tomorrow." }] });
+
+  tapNotice(world.noticeTaps, `alphaphone://chat?conversationId=${recap}&messageId=${found}`);
+  await until(alpha, runtime, Chats, (s) => s.around > 0 && s.page.status === "Loaded");
+  await until(alpha, alpha.runtime, Shell, (s) => s.assistant === "Full");
+  await drawn(() => vi.waitFor(() => expect({ lines: lines(), waiting: world.noticeTaps.pending }).toEqual({ lines: ["Tonight's recap: two meetings tomorrow."], waiting: undefined })));
+});
+
 describe.each([["a browser", false], ["a phone", true]])("in %s", (_where, phone) => {
   // spec/app/assistant/index.md, "Story: Ask Alpha something"; spec/app/assistant/composer.md, "Story: Send what I wrote"; spec/app/assistant/chats.md, "Story: Start a conversation, or fork one"
   it("Ask Alpha something, in a conversation made for it (spec/app/assistant/index.md, \"Story: Ask Alpha something\")", async () => {
@@ -664,6 +685,7 @@ describe.each([["a browser", false], ["a phone", true]])("in %s", (_where, phone
 
     // spec/app/assistant/index.md, "A sensitive screen is never sent, and no reply is awaited over one": Settings showing carrier identifiers is a sensitive screen (on a phone).
     if (phone) {
+      await leaveSettings(alpha, "Bar");
       await alpha.runtime.runPromise(Effect.flatMap(Shell, (shell) => shell.send({ type: "openView", view: "Settings" })));
       await alpha.runtime.runPromise(Effect.flatMap(Pages.Machine, (pages) => pages.send({ type: "open", page: "General" })));
       await alpha.runtime.runPromise(Effect.flatMap(Pages.Machine, (pages) => pages.send({ type: "open", page: "CarrierPage" })));
@@ -682,8 +704,8 @@ describe.each([["a browser", false], ["a phone", true]])("in %s", (_where, phone
       expect([button("Send")?.disabled, composerText()]).toEqual([false, "my password is hunter2"]);
       await hardware("home");
       await until(alpha, runtime, Conversation, (s) => s.context.showing.tag === "Home");
-      await press("Open conversation");
-      await until(alpha, alpha.runtime, Shell, (s) => s.assistant === "Sheet");
+      // spec/app/shell/index.md, "Home leaves every app and the drawer at once, and keeps Ask Alpha's sheet or typing over Home"
+      await until(alpha, alpha.runtime, Shell, (s) => s.assistant === "Typing");
     }
 
     // spec/app/assistant/reply.md, "A failure refused before any output replaces the streamed text; any other failure is added after it": a reply the agent chose not to give leaves no bubble.
@@ -2289,7 +2311,8 @@ describe('Keep what I am writing, settled without a word by the field (spec/app/
   // spec/app/assistant/reply.md, "A failed reply offers the fix the agent named, and a limit reached shows its live wait, never sending the message again"
   it("settles a provider_issue reply without Check for reply or stuck draft and restores the prompt on Try again", async () => {
     const world = { ...scene(), phone: true };
-    const { alpha, runtime } = await openAssistant(world);
+    const opened = await openAssistant(world);
+    const { alpha, runtime } = opened;
     world.ask.refusal = { failureKind: "provider_issue", planAction: "retry" };
 
     write("Shaw walters");
@@ -2316,7 +2339,27 @@ describe('Keep what I am writing, settled without a word by the field (spec/app/
     world.ask.refusal = undefined;
     await press("Send");
     await until(alpha, runtime, Conversation, (s) => s.turn.send.id === 2 && s.turn.reply === "Complete");
-    expect([composerText(), lines().at(-1)]).toEqual(["", "You said: Shaw walters"]);
+    const failureRow = () => document.querySelector("section[aria-label='Ask Alpha'] [role=log] [data-alpha-message-id='failure']");
+    expect([composerText(), lines().at(-1), button("Try again"), button("Check for reply"), failureRow()]).toEqual(["", "You said: Shaw walters", undefined, undefined, null]);
+
+    // spec/app/assistant/reply.md, "A failed reply offers the fix the agent named, and a limit reached shows its live wait, never sending the message again": the live notice goes when a different message is sent and answered.
+    world.ask.refusal = { failureKind: "provider_issue", planAction: "retry" };
+    write("Shaw walters again");
+    await press("Send");
+    await until(alpha, runtime, Reply, (s) => s.turn === 3 && s.status === "Interrupted");
+    await drawn(() => vi.waitFor(() => expect([failureRow() !== null, Boolean(button("Try again"))]).toEqual([true, true])));
+    world.ask.refusal = undefined;
+    await sendTurn(opened, "What is on today?");
+    expect([button("Try again"), button("Check for reply"), failureRow()]).toEqual([undefined, undefined, null]);
+
+    // spec/app/assistant/index.md, "Whether a message arrived can stay unknown"; spec/app/assistant/index.md, "The owner can check for a reply to a message whose turn has ended": a message whose stream drops and whose resend cannot be told leaves Check for reply, and the next answered message takes it away.
+    world.ask.nextLost = true;
+    write("Book the table");
+    await press("Send");
+    await until(alpha, runtime, Conversation, (s) => s.turn.send.id === 5 && s.turn.send.outcome === "Unknown");
+    await drawn(() => vi.waitFor(() => expect(button("Check for reply")).toBeDefined()));
+    await sendTurn(opened, "Anything else today?");
+    expect([button("Try again"), button("Check for reply"), failureRow()]).toEqual([undefined, undefined, null]);
   });
 
   // spec/app/assistant/cards.md, "A pending phone-step review card stays anchored to the turn that offered it"; spec/app/assistant/cards.md, "At most one pending open-page review waits in a conversation, and asking for the same page again keeps its card"
@@ -2386,8 +2429,43 @@ describe('Keep what I am writing, settled without a word by the field (spec/app/
     expect(rowOrder()).toContain("media example-3");
   });
 
-  // spec/app/assistant/context.md, "An open Account panel reports its fixed section and tab name, and never while signing in"; spec/app/settings/index.md, "A notice or Ask Alpha may open a section directly, at its top, and Back from it goes to its parent"
-  it("reports Account section and active tab over non-Top Settings pages, marks Account sign-in sensitive, and closes Account when VIEWS opens a Settings section", async () => {
+  // spec/app/assistant/cards.md, "A phone step's review is live only on the screen its reply was asked from, and once that screen changes an undecided one says it was withdrawn"; spec/app/assistant/cards.md, "A pending phone-step review card stays anchored to the turn that offered it"
+  it("keeps a folder review offered on Home under its reply, withdrawn and saying why, once a newer message is sent and once Notes opens", async () => {
+    const world = { ...scene(), phone: true, image: true };
+    const review = textReview(world.notes.owner, "page-0", { type: "browser_navigate", url: "https://example.com/" });
+    alsoPending(review, "folder-1", { type: "notes_folder_create", name: "main notes folder" });
+    world.telephony.textReview = review;
+    const { alpha, close } = await open(world, [...mounts, ...only("view:Notes")]);
+    const opened = { alpha, runtime: assistant.runtime(alpha), close };
+    await until(alpha, opened.runtime, Conversation, (s) => s.ready);
+    await sheet(alpha);
+    const logText = () => document.querySelector("section[aria-label='Ask Alpha'] [role=log]")?.textContent ?? "";
+    const rowOrder = () => [...document.querySelectorAll("section[aria-label='Ask Alpha'] [role=log] [data-alpha-message-id]")].map((row) => row.getAttribute("data-alpha-message-id") ?? "");
+
+    world.ask.nextReplyChunks = ['Review the new folder "main notes folder" on your phone.'];
+    world.ask.nextActions = () => [{ action: "PROPOSE_DEVICE_ACTION", data: { proposalId: "folder-1", state: "pending", executed: false, approvalRequired: true, awaitingUserInput: true } }];
+    write("Create a new notes folder named main notes folder");
+    await press("Send");
+    await until(alpha, opened.runtime, Conversation, (s) => s.turn.send.id === 1 && s.turn.reply === "Complete");
+    await drawn(() => vi.waitFor(() => expect(button("Approve")?.disabled).toBe(false)));
+
+    await sendTurn(opened, "Is that the only folder?");
+    await drawn(() => vi.waitFor(() => expect(logText()).toContain("main notes folder. Withdrawn because a newer message was sent. Ask again to review it.")));
+    const order = rowOrder();
+    expect([button("Approve"), review.decisions, order.indexOf("media folder-1") < order.length - 2]).toEqual([undefined, [], true]);
+
+    world.ask.nextReplyChunks = ["Opening Notes."];
+    world.ask.nextActions = (metadata) => [prepared(String((metadata as { viewClientId?: unknown }).viewClientId), "notes", false)];
+    write("Open notes");
+    await press("Send");
+    await until(alpha, alpha.runtime, Shell, (s) => showing(s, "Notes"));
+    if (detent(alpha) !== "Sheet") await sheet(alpha);
+    await drawn(() => vi.waitFor(() => expect(logText()).toContain("main notes folder. Withdrawn because the screen changed. Ask again from this screen.")));
+    expect([button("Approve"), review.decisions, rowOrder().filter((id) => id === "media folder-1")]).toEqual([undefined, [], ["media folder-1"]]);
+  });
+
+  // spec/app/assistant/context.md, "An open Account panel reports its fixed section and tab name, and never while signing in"; spec/app/settings/index.md, "A notice or Ask Alpha may open a section directly, at its top, and Back from it goes to its parent"; spec/app/assistant/chats.md, "The list of conversations is read whenever it is shown"
+  it("reports Account section and active tab over non-Top Settings pages, marks Account sign-in sensitive, closes Account when VIEWS opens a Settings section, and lists the conversations when VIEWS opens the chats", async () => {
     const world = { ...scene(), phone: true, signedIn: false };
     world.ask.metadata = [];
     const { alpha, close } = await open(world, [...mounts, ...only("settings/account")]);
@@ -2449,6 +2527,13 @@ describe('Keep what I am writing, settled without a word by the field (spec/app/
       },
       { timeout: 5000 },
     ).toEqual({ sensitive: false, selected: true, section: "Display" });
+
+    await sheet(alpha);
+    world.ask.nextReplyChunks = ["You said: Show my previous chats"];
+    world.ask.nextActions = (metadata) => [prepared(String((metadata as { viewClientId?: unknown }).viewClientId), "chats", false)];
+    await sendTurn({ alpha, runtime, close }, "Show my previous chats");
+    await until(alpha, alpha.runtime, Pages.Machine, (s) => s.page === "Activity");
+    await drawn(() => vi.waitFor(() => expect(document.querySelector("[aria-label^='Restore conversation: ']")).not.toBeNull()));
   });
 
   // spec/app/assistant/reply.md, "A failed reply offers the fix the agent named, and a limit reached shows its live wait, never sending the message again"; spec/app/account/provider.md, "Story: See where my requests go"

@@ -13,7 +13,7 @@ import { elizaOwner, enrolledPhone, finishTurn, onScreen, raiseConversation, tur
 
 const owner = elizaOwner("files");
 
-it('Show Files destinations, filter from Home and open the named file with the resident agent (spec/app/files/index.md, "The owner opens a volume, a category, a listed folder, a step of the path, or goes back to the top; a category lists exactly the files of its kind"); (spec/app/files/index.md, "An exact Files request from another screen may open Files once after the typed reply finishes"); (spec/app/files/index.md, "An explicit request to open or filter Files may act directly on the same idle Files view")', async () => {
+it('Show Files destinations, filter from Home and open the named file with the resident agent (spec/app/files/index.md, "The owner opens a volume, a category, a listed folder, a step of the path, or goes back to the top; a category lists exactly the files of its kind"); (spec/app/files/index.md, "An exact Files request from another screen may open Files once after the typed reply finishes"); (spec/app/files/index.md, "An explicit request to open or filter Files may act directly on the same idle Files view"); (spec/app/files/index.md, "A position names a result on screen, counting from one; a request naming a position that is not shown names nothing and leaves no card, and a card keeps the files it showed")', async () => {
   const mine = owner();
   const { world } = enrolledPhone();
   const path = "Documents/notes.txt";
@@ -119,4 +119,25 @@ it('Show Files destinations, filter from Home and open the named file with the r
       .join("\n"),
   ).toBe(contents));
   expect(receipts().map(({ evidence }) => evidence.result)).toEqual([undefined, undefined]);
+
+  // spec/app/files/index.md, "A position names a result on screen, counting from one; a request naming a position that is not shown names nothing and leaves no card, and a card keeps the files it showed": a file named without its folder is found first, then the owner's next message offers the one found on one card to move to the Trash, and a declined card leaves it in place.
+  await hardware("back");
+  await raiseConversation(alpha, runtime, (state) => state.trail.join("/") === "Files" && state.assistant === "Sheet");
+  const found = { type: "files_filter", text: "beach.jpg" } as const;
+  const findTurn = await send("Delete beach.jpg", found);
+  await waitForScreen(() => {
+    const listed = document.querySelector('[role="group"][aria-label="Found"]');
+    expect(Array.from(listed?.querySelectorAll("button") ?? [], (one) => one.getAttribute("aria-label"))).toEqual(["beach.jpg"]);
+    expect(button("Approve")).toBeUndefined();
+  });
+  await finishTurn(alpha, runtime, findTurn);
+  const trashTurn = await send("Yes, delete it", { type: "files_trash", shown: [1] });
+  await waitForScreen(() => {
+    const cards = [...document.querySelectorAll("button")].filter((one) => one.textContent === "Approve");
+    expect([cards.length, document.body.textContent?.includes("Move to Trash"), document.body.textContent?.includes("Download/beach.jpg")]).toEqual([1, true, true]);
+  });
+  await press("Decline");
+  await finishTurn(alpha, runtime, trashTurn);
+  expect([receipts().map(({ operation }): unknown => JSON.parse(operation)), { stored: world.files.stored, trash: world.files.trash }])
+    .toEqual([[filter, open, found], before]);
 }, 300_000);

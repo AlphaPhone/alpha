@@ -6,6 +6,12 @@ import { stripVTControlCharacters } from "node:util";
 import { stateOf } from "./services.ts";
 import { LockBusy, type Ran, inHeavySlot, locked, ran } from "./shell.ts";
 
+/**
+ * The Telegram application identity the local pack is built with, as a phone build carries one: no real app's, so the
+ * owner's Telegram is set up and signed out, and nothing reaches Telegram unless someone signs in, which the lever never does.
+ */
+const qaTelegramIdentity = { TELEGRAM_API_ID: "1", TELEGRAM_API_HASH: "0123456789abcdef0123456789abcdef" };
+
 /** One workspace package of the eliza tree the lever builds from. */
 interface ElizaPackage {
   readonly name: string;
@@ -318,11 +324,12 @@ export async function rebuild(root: string, dry: boolean, waitForGen: boolean, p
     const why = pinPack ? "asked for the pack of the pinned eliza, with none of this tree's eliza edits"
       : newer.length === 0 ? "the pack was last built from another eliza tree"
       : `${newer.slice(0, 4).join(", ")}${newer.length > 4 ? ` and ${newer.length - 4} more` : ""} changed since the pack was built`;
-    const ok = await done("build the agent pack", why, (heard) => keeping(path.join(root, "apps/agent/dist"), () => ran(path.join(root, "apps/agent"), "pnpm", ["run", "build"], heard, pinPack ? {} : { ALPHA_ELIZA_PACK_DIR: eliza })));
+    const ok = await done("build the agent pack", why, (heard) => keeping(path.join(root, "apps/agent/dist"), () => ran(path.join(root, "apps/agent"), "pnpm", ["run", "build"], heard, pinPack ? qaTelegramIdentity : { ...qaTelegramIdentity, ALPHA_ELIZA_PACK_DIR: eliza })));
     if (ok && !dry) fs.writeFileSync(path.join(root, "apps/agent/dist/qa-packed-from"), source);
     return ok && !failed;
   };
   const work = async () => {
+    if (!dry) keptOutOfCommits(eliza);
     const elizaGenerated = await generated("eliza", eliza, path.join(eliza, ".alpha/qa-gen"), "edited");
     const alphaGenerated = await generated("alpha", root, path.join(root, ".cache/qa-gen"), "stale");
     const allBuilt = await (dry ? built() : inHeavySlot(said, built));
@@ -336,4 +343,10 @@ export async function rebuild(root: string, dry: boolean, waitForGen: boolean, p
 export function packedFrom(root: string): string | undefined {
   const file = path.join(root, "apps/agent/dist/qa-packed-from");
   return fs.existsSync(file) ? fs.readFileSync(file, "utf8") : undefined;
+}
+
+/** Alpha's own files in the eliza tree (`.alpha/`: the agent pack, its stamps and generated marks), ignored by that tree's git through an ignore file of their own, so a commit there carries only eliza's source. */
+function keptOutOfCommits(eliza: string): void {
+  fs.mkdirSync(path.join(eliza, ".alpha"), { recursive: true });
+  fs.writeFileSync(path.join(eliza, ".alpha/.gitignore"), "*\n");
 }
