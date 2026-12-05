@@ -4,8 +4,10 @@ import { readTurnContext, type DeviceOperation } from "@elizaos/agent";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { Machine as Tabs } from "../gen/app__browser.effect.vibe";
 import { Machine as Browser } from "../gen/app__files.effect.vibe";
+import { Machine as Correction } from "../gen/app__files__correction.effect.vibe";
 import { Machine as Shown } from "../gen/app__files__preview.effect.vibe";
 import { Machine as Recent } from "../gen/app__files__recent.effect.vibe";
+import { Machine as Scan } from "../gen/app__files__scan.effect.vibe";
 import { everything } from "../gen/app__files__search.effect.vibe";
 import { Machine as Bin } from "../gen/app__files__trash.effect.vibe";
 import { Machine as Shell } from "../gen/app__shell.effect.vibe";
@@ -21,11 +23,14 @@ import { Letters } from "../src/inbox/composer.vibe";
 import { agentFilter, agentOpen, agentRead, approved, fileAction, offer, reviewFileAction, shownAt } from "../src/files/agent.vibe";
 import { seeScreen } from "../src/assistant/screen-dom.ts";
 import { showPlace } from "../src/files/files.vibe";
+import { ScanAssets, startScan } from "../src/files/scan.vibe";
 import type { Place } from "../src/areas.ts";
 import browser from "../src/browser/index.tsx";
 import files from "../src/files/index.tsx";
 import { called, Files } from "../src/platform/files.vibe";
-import { button, closeAll, drawn, fill, hardware, later, only, open, openOver, press, pressOnTop, seen, underAct, until } from "./alpha.tsx";
+import * as From from "../src/runtime/senders.auth.vibe";
+import { button, closeAll, drawn, fill, goHome, hardware, later, only, open, openOver, press, pressOnTop, seen, underAct, until } from "./alpha.tsx";
+import { memoryIndexedDB } from "./fakes/indexeddb.ts";
 import { scene } from "./fakes/scene.ts";
 import { textReview, type TextReviewScene } from "./fakes/text-review.ts";
 import { fakeWorld } from "./fakes/world.vibe";
@@ -1362,6 +1367,72 @@ describe("Files on a phone", () => {
     expect(await goTo("Trash")).toBe(true);
     await until(alpha, runtime, Browser, (s) => s.trash);
     expect(heading()).toBe("Trash");
+  });
+
+  it('Offers Select again when previewed file access is lost (spec/app/files/preview.md, "Story: Get a file back when access was lost")', async () => {
+    const { alpha, runtime } = await onDownloads();
+    await press("beach.jpg");
+    await until(alpha, runtime, Shown, (state) => state.content.status === "Loaded");
+
+    await drawn(() => runtime.runPromise(Shown.use((shown) => shown.send({ type: "lost" }, From.phone))));
+    await until(alpha, runtime, Shown, (state) => !state.reachable);
+    await drawn(() => expect(button("Select again")).toBeDefined());
+  });
+
+  it('Corrects page edges, exports a scanned PDF, discards a saved draft, and keeps the scan open only behind its own picker (spec/app/files/correction.md, "Story: Correct a page\'s edges"; spec/app/files/scan.md, "Story: Keep the scan as I work"; spec/app/files/scan.md, "Story: Make the PDF, and keep the photo"; spec/app/files/scan.md, "Story: Leave the scan and come back")', async () => {
+    vi.stubGlobal("indexedDB", memoryIndexedDB());
+    try {
+      const world = { ...scene(), phone: true };
+      world.files.scanSaves = "confirmed";
+      const first = await onFiles(world);
+      await until(first.alpha, first.runtime, Browser, (state) => state.open && state.storage.status === "Loaded");
+
+      await drawn(() => first.alpha.runtime.runPromise(startScan()));
+      await until(first.alpha, first.runtime, Scan, (state) => state.open && state.keeping.loading.status === "Loaded");
+      const png = new Blob([new Uint8Array([137, 80, 78, 71])], { type: "image/png" });
+      await drawn(() => first.runtime.runPromise(Effect.gen(function* () {
+        const held = yield* ScanAssets;
+        yield* held.hold(1, { blob: png, width: 100, height: 140 });
+        const scan = yield* Scan;
+        yield* scan.send({ type: "add", frame: 1, replacing: 0, camera: true }, From.phone);
+      })));
+      await until(first.alpha, first.runtime, Scan, (state) => state.pages.length === 1 && state.keeping.stored);
+      expect(document.body.textContent).toContain("Page 1");
+
+      await press("Correct page 1");
+      await until(first.alpha, first.runtime, Correction, (state) => state.image === 1);
+      expect(document.body.textContent).toContain("Correct page edges");
+      await hardware("back");
+      await until(first.alpha, first.runtime, Correction, (state) => state.image === 0);
+      expect(document.body.textContent).not.toContain("Correct page edges");
+      expect(document.body.textContent).toContain("Scan document");
+
+      await press("Save PDF");
+      await until(first.alpha, first.runtime, Scan, (state) => state.pdf.outcome === "Confirmed" || state.pdf.outcome === "Refused" || state.problem !== "NoProblem");
+      expect(document.body.textContent).toContain("Couldn't create PDF");
+
+      await drawn(() => first.runtime.runPromise(Scan.use((scan) => scan.send({ type: "hidden", picking: true }, From.phone))));
+      expect(document.body.textContent).toContain("Scan document");
+
+      const draftSummary = [...document.querySelectorAll("summary")].find((node) => node.textContent === "Draft options");
+      if (draftSummary === undefined) throw new Error("Draft options disclosure missing");
+      await drawn(() => draftSummary.click());
+      await press("Delete draft");
+      await pressOnTop("Delete draft");
+      await until(first.alpha, first.runtime, Scan, (state) => state.pages.length === 0);
+      expect(document.body.textContent).toContain("No pages");
+
+      await goHome(first.alpha);
+      await until(first.alpha, first.runtime, Scan, (state) => !state.open);
+      expect(document.body.textContent).not.toContain("Scan document");
+
+      await first.close();
+      const second = await onFiles(world);
+      await until(second.alpha, second.runtime, Browser, (state) => state.open && state.storage.status === "Loaded");
+      expect(document.body.textContent).not.toContain("Scan document");
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });
 

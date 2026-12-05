@@ -1,29 +1,19 @@
 name: Retire closed PR verification
+run-name: Retire PR ${{ github.event.pull_request.number }} closed ${{ github.event.pull_request.closed_at }}
 
 on:
   pull_request:
     types: [closed]
     branches: [main, develop]
 
-permissions:
-  actions: write
+permissions: {}
 
 concurrency:
   group: ci-pr-${{ github.event.pull_request.number }}
   cancel-in-progress: true
 
 jobs:
-  cleanup-pr-caches:
-    name: Reclaim closed PR caches
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
+  closed-pr-retired:
+    runs-on: ubuntu-24.04
     steps:
-      - name: Delete GitHub Actions caches for closed PR
-        env:
-          GH_TOKEN: ${{ github.token }}
-          PR_REF: refs/pull/${{ github.event.pull_request.number }}/merge
-        run: |
-          ids=$(gh api --paginate "repos/${GITHUB_REPOSITORY}/actions/caches?ref=${PR_REF}&per_page=100" --jq '.actions_caches[].id' || true)
-          for id in $ids; do
-            gh api -X DELETE "repos/${GITHUB_REPOSITORY}/actions/caches/${id}" || true
-          done
+      - run: echo "Closed PR verification retired"

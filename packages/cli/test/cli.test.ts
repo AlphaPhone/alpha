@@ -147,7 +147,7 @@ describe("project CLI", () => {
     };
     expect(helpPayload.ok).toBe(true);
     expect(helpPayload.command).toBe("help");
-    expect(helpPayload.data.commands.map((entry) => entry.name)).toEqual(["status", "alpha-next", "ota", "pixel-release", "pixel-bundle", "eliza-pin", "qa", "device", "emulate"]);
+    expect(helpPayload.data.commands.map((entry) => entry.name)).toEqual(["status", "capture", "alpha-next", "ota", "pixel-release", "pixel-bundle", "eliza-pin", "qa", "device", "emulate"]);
     expect(helpPayload.data.commands[0]).toEqual({
       name: "status",
       summary: "Inspect workspace packages, specs, and generated outputs",
@@ -160,7 +160,7 @@ describe("project CLI", () => {
         },
       },
     });
-    const alphaNextHelp = helpPayload.data.commands[1];
+    const [alphaNextHelp] = helpPayload.data.commands.filter((entry) => entry.name === "alpha-next");
     expect(alphaNextHelp).toBeDefined();
     expect(alphaNextHelp.usage).toContain("sync-tokens|sync-fonts|manifest|validate|emulator-e2e|walkthrough|gcp-aosp|pixel-deploy");
     expect(Object.keys(alphaNextHelp.flags).sort()).toEqual([
@@ -1730,10 +1730,18 @@ describe('qa voice grades what Alpha did with each sound (spec/app/voice/index.m
       call(1899, "AlphaVoiceCloud", "stopPlayback"), call(1899, "ElizaCloudSpeech", "cancelCloudSpeech", { utteranceId: "u1" }), cloud(8253, "speech-end", { text: "", final: true })]);
     const seenCough = observe(cough, [{ phoneMs: at + 1950, piid: 9, event: "paused" }], window);
     expect([seenCough.hushAt, seenCough.hushPath, seenCough.latencyMs, seenCough.osPaused, seenCough.peakDbfs, grade(seenCough, over(never)).outcome]).toEqual([1899, "sound", 1499, true, -23.5, "fail"]);
-    const owner = signalsOf([...speaking, cloud(300, "speech-start"), cloud(700, "transcript", { text: "wait what", final: false }), call(720, "ElizaCloudSpeech", "cancelCloudSpeech"), phase(730, "Listening"),
+    const owner = signalsOf([...speaking, cloud(300, "speech-start"), cloud(700, "transcript", { text: "wait what", final: false }), call(720, "ElizaCloudSpeech", "cancelCloudSpeech"), phase(730, "Listening"), cloud(760, "audio-end", { interrupted: true }),
       cloud(2100, "speech-end", { text: "Wait, what time is it?", final: true }), call(4400, "ElizaAgent", "requestStream", { path: "/api/conversations/c1/messages/stream", method: "POST", text: "Wait, what time is it?" })]);
     const seenOwner = observe(owner, undefined, window);
     expect([seenOwner.hushPath, seenOwner.latencyMs, seenOwner.sent, grade(seenOwner, over(words))]).toEqual(["soFar", 420, ["Wait, what time is it?"], passed]);
+  });
+
+  test("a hush passes only when Alpha's audio ends within 500 ms of it, and an OS stop counts as a pause", () => {
+    const hushed = (ended: readonly VoiceRecord[]) => observe(signalsOf([...speaking, cloud(300, "speech-start"), cloud(700, "transcript", { text: "wait what", final: false }), call(720, "ElizaCloudSpeech", "cancelCloudSpeech"), phase(730, "Listening"), ...ended,
+      cloud(2100, "speech-end", { text: "Wait, what time is it?", final: true }), post(4400, "Wait, what time is it?")]), undefined, window);
+    expect([hushed([]), hushed([cloud(1520, "audio-end", { interrupted: true })]), hushed([cloud(920, "audio-end", { interrupted: true })])].map((seen) => grade(seen, over(words)).reasons))
+      .toEqual([["Alpha's audio never stopped after the hush"], ["Alpha's audio stopped only 800 ms after the hush"], []]);
+    expect(observe(signalsOf([...speaking, call(720, "ElizaCloudSpeech", "cancelCloudSpeech"), phase(730, "Listening")]), [{ phoneMs: at + 800, piid: 9, event: "stopped" }], window).osPaused).toBe(true);
   });
 
   test("a never-hush trial passes only when Alpha spoke all through a sound the phone heard, a stop that leaves Talk Speaking is no hush, and a hush before the words fails", () => {
@@ -1747,9 +1755,9 @@ describe('qa voice grades what Alpha did with each sound (spec/app/voice/index.m
       grade(observe(signalsOf(speaking), undefined, window), { ...over(never), host: undefined }).outcome,
       observe(signalsOf(speaking), undefined, window).playbackGapMaxMs,
     ]).toEqual([1, "pass", "invalid", ["Talk ended while the stimulus sounded"], "unheard", undefined]);
-    const coughThenWait = observe(signalsOf([...speaking, cloud(250, "speech-start"), phase(280, "Listening"), call(290, "AlphaVoiceCloud", "stopPlayback"), cloud(2600, "speech-end", { text: "Wait." }), post(3000, "Wait.")]), undefined, { ...window, wordsAtMs: at + 1200 }, "wait");
+    const coughThenWait = observe(signalsOf([...speaking, cloud(250, "speech-start"), phase(280, "Listening"), call(290, "AlphaVoiceCloud", "stopPlayback"), cloud(330, "audio-end", { interrupted: true }), cloud(2600, "speech-end", { text: "Wait." }), post(3000, "Wait.")]), undefined, { ...window, wordsAtMs: at + 1200 }, "wait");
     expect(grade(coughThenWait, over({ hush: "must", turn: "text", turnText: "wait" })).reasons).toEqual(["Alpha was hushed 290 ms after the stimulus with no word heard yet, on sound alone", "Alpha was hushed 910 ms before the words, by the sound before them"]);
-    const blankThenHush = observe(signalsOf([...speaking, cloud(200, "speech-start"), cloud(300, "level", { peak: 0.2 }), cloud(900, "transcript", { text: "", final: false }), phase(920, "Listening"), call(940, "AlphaVoiceCloud", "stopPlayback"),
+    const blankThenHush = observe(signalsOf([...speaking, cloud(200, "speech-start"), cloud(300, "level", { peak: 0.2 }), cloud(900, "transcript", { text: "", final: false }), phase(920, "Listening"), call(940, "AlphaVoiceCloud", "stopPlayback"), cloud(980, "audio-end", { interrupted: true }),
       cloud(2600, "speech-end", { text: "Wait, what time is it?" }), post(3000, "Wait, what time is it?")]), undefined, window, "wait what time is it");
     expect([blankThenHush.hushPath, blankThenHush.interims, blankThenHush.noWordInterims, grade(blankThenHush, over(words)).reasons]).toEqual(["sound", [], 1, ["Alpha was hushed 940 ms after the stimulus with no word heard yet, on sound alone"]]);
     const missedOnOutage = observe(signalsOf([...speaking, ...heard, cloud(600, "error", { code: "unavailable" })]), undefined, window);

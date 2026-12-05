@@ -13,9 +13,11 @@ import { Machine as Conversation } from "../gen/app__assistant.effect.vibe";
 import { Machine as Shell } from "../gen/app__shell.effect.vibe";
 import assistant from "../src/assistant/index.tsx";
 import { Drafts as MessageDrafts } from "../src/messages/composer.vibe";
+import { Catalog } from "../src/photos/catalog.vibe";
 import photosArea from "../src/photos/index.tsx";
 import { photoAction as agentAsks } from "../src/photos/agent.vibe";
 import { headingOf } from "../src/runtime/dateHeading.ts";
+import * as From from "../src/runtime/senders.auth.vibe";
 import { button, closeAll, drawn, fill, hardware, later, only, open, openOver, press, readInboxFirst, underAct, until } from "./alpha.tsx";
 import { scene } from "./fakes/scene.ts";
 import { alsoPending, textReview } from "./fakes/text-review.ts";
@@ -553,4 +555,81 @@ it('Only reports an agent filter or selection for the foreground Photos grid (sp
   await drawn(() => vi.waitFor(() => expect(Boolean(button("Park.jpg"))).toBe(true)));
   expect(await select()).toEqual({ kind: "photo_library_select", selected: 1, missing: 0 });
   await drawn(() => vi.waitFor(() => expect(document.body.textContent).toContain("1 selected")));
+});
+
+it('Rejects unsupported browser image types and closes the browser chooser on Back (spec/app/photos/index.md, "Story: Choose an image in the browser")', async () => {
+  const browserWorld = { ...scene(), phone: false };
+  const browser = await open(browserWorld, only("home", "view:Photos", "notice"));
+  await press("Photos");
+  const browserRuntime = photosArea.runtime(browser.alpha);
+  await until(browser.alpha, browserRuntime, Library, (state) => state.visible && state.library.status !== "Loading");
+
+  await photoAction("Choose image", "Photos tools");
+  await until(browser.alpha, browserRuntime, Library, (state) => state.choosingImage);
+  expect(document.querySelector('[role="dialog"]')?.textContent).toContain("Choose image");
+  expect([button("Save to Photos")?.disabled, button("Scan text")?.disabled]).toEqual([true, true]);
+
+  const input = document.querySelector<HTMLInputElement>('input[aria-label="Image file"]');
+  if (input === null) throw new Error("Browser image input missing");
+  const gif = new File([new Uint8Array([71, 73, 70])], "anim.gif", { type: "image/gif" });
+  Object.defineProperty(input, "files", { configurable: true, value: [gif] });
+  await drawn(() => { input.dispatchEvent(new Event("change", { bubbles: true })); });
+  await vi.waitFor(() => expect(document.querySelector('[aria-label="Image import status"]')?.textContent).toContain("JPEG, PNG, or WebP"));
+  expect(browserWorld.photos.saves).toEqual([]);
+
+  await hardware("back");
+  await until(browser.alpha, browserRuntime, Library, (state) => !state.choosingImage);
+  expect(document.querySelector('[role="dialog"]')).toBeNull();
+});
+
+it('Cancels a new album dialog on Back and adds a selected photo to an existing album (spec/app/photos/index.md, "Story: Change albums from what I am looking at")', async () => {
+  const { alpha, runtime, world } = await photosOpen((w) => {
+    w.photos.albums.push({ id: "album-1", name: "Trips", revision: "1", count: 0, memberIds: [] });
+    w.photos.changeAlbum = (change) => {
+      if (change.operation !== "add") return Promise.reject(new Error("Unsupported album operation"));
+      const album = w.photos.albums.find((entry) => entry.id === change.id);
+      if (album === undefined) return Promise.reject(new Error("Album not found"));
+      album.memberIds.push(change.mediaId);
+      album.count = album.memberIds.length;
+      album.revision = String(Number(album.revision) + 1);
+      return Promise.resolve({ status: "saved", id: album.id, revision: album.revision });
+    };
+  });
+
+  await press("Albums");
+  await until(alpha, runtime, Library, (state) => state.tab === "Albums" && state.library.status === "Loaded" && state.albums.length > 0);
+  await photoAction("New album", "Photos tools");
+  await until(alpha, runtime, Library, (state) => state.shelf.dialog === "NewAlbum");
+  await hardware("back");
+  await until(alpha, runtime, Library, (state) => state.shelf.dialog === "NoDialog");
+  expect(world.photos.albums).toHaveLength(1);
+
+  await press("Library");
+  await until(alpha, runtime, Library, (state) => state.tab === "Library" && state.library.status === "Loaded" && state.rows.length > 0);
+  await photoAction("Select", "Photos tools");
+  await press("Park.jpg");
+  await press("Add to album");
+  await until(alpha, runtime, Library, (state) => state.shelf.dialog === "ChooseAlbum");
+  expect(document.querySelector('[role="dialog"]')?.textContent).toContain("Trips");
+
+  await press("Trips");
+  await until(alpha, runtime, Library, (state) => state.shelf.dialog === "NoDialog" && state.shelf.write.outcome === "Confirmed");
+  expect(world.photos.albums[0]?.memberIds).toHaveLength(1);
+});
+
+it('Restricts lock-screen secure viewing strictly to photos captured in that session (spec/app/photos/index.md, "Story: Look at what I just took on the lock screen"; spec/app/photos/index.md, "Story: See what Alpha took without library access")', async () => {
+  const { alpha, runtime } = await photosOpen(() => {});
+  await drawn(() => runtime.runPromise(Effect.gen(function* () {
+    const cache = yield* Catalog;
+    const [cameraRow] = yield* cache.lookup(["m:external_primary:i:2"]);
+    if (cameraRow === undefined) throw new Error("Camera.jpg missing from catalog");
+    const library = yield* Library;
+    yield* library.send({ type: "hideView" }, From.phone);
+    yield* library.send({ type: "showView", secure: true, only: [cameraRow] }, From.phone);
+  })));
+  await until(alpha, runtime, Library, (state) => state.secure && state.library.status === "Loaded");
+  await drawn(() => {
+    expect(document.body.textContent).toContain("Unlock to continue");
+    expect([Boolean(button("Camera.jpg")), Boolean(button("Park.jpg"))]).toEqual([true, false]);
+  });
 });
