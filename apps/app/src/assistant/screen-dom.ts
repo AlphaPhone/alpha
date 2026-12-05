@@ -10,6 +10,7 @@ export interface SeenControl {
 
 /** What the view in front draws: the chosen tab, the layer in front of the view, its first heading, its labeled controls in screen order and its visible text, and whether reading stopped before the end of a very large page. */
 export interface SeenScreen {
+  readonly root?: Element;
   readonly tab?: string;
   readonly layer?: string;
   readonly heading?: string;
@@ -43,6 +44,22 @@ const controlsMost = 80;
 const screenBytes = 8192;
 const elementsMost = 6000;
 const besideMost = 6;
+const layerVisits = new WeakMap<Element, () => number>();
+
+/** The lifetime of a portal layer, including close and reopen that reuse its node. @throws {never} */
+export function layerVisit(root: Element): number | undefined {
+  if (root.getAttribute("data-state") === "closed" || root.hasAttribute("hidden")) return undefined;
+  const earlier = layerVisits.get(root);
+  if (earlier !== undefined) return earlier();
+  const Observer = root.ownerDocument.defaultView?.MutationObserver;
+  if (Observer === undefined) return undefined;
+  let visit = 0;
+  const observer = new Observer((changes) => { visit += changes.length; });
+  observer.observe(root, { attributes: true, attributeFilter: ["data-state", "hidden"] });
+  const current = () => { visit += observer.takeRecords().length; return visit; };
+  layerVisits.set(root, current);
+  return current();
+}
 
 /** The document Alpha draws in, or nothing where there is none. @throws {never} */
 export function frontDocument(): Document | undefined {
@@ -320,9 +337,20 @@ function read(node: Node, surface: VisibleSurface, reading: Reading, quiet: bool
   if (block && !quiet) breakLine(reading);
 }
 
+function menuTriggerLabel(layer: Element): string {
+  const id = layer.getAttribute("aria-labelledby")?.trim();
+  if (!id || layer.id === "") return "";
+  const trigger = layer.ownerDocument.getElementById(id);
+  if (!(trigger instanceof HTMLButtonElement) || !trigger.matches("[aria-haspopup='dialog'][aria-expanded='true']")
+    || trigger.getAttribute("aria-controls") !== layer.id || trigger.closest(`${outside},[data-secret],[hidden],[inert]`) !== null
+    || !rendered(trigger)) return "";
+  return plain(trigger.getAttribute("aria-label") ?? "");
+}
+
 function layerName(surface: VisibleSurface): string {
   const layer = surface.root;
   const stated = surface.referenced(layer) || plain(layer.getAttribute("aria-label") ?? "");
+  if (layer.hasAttribute("data-alpha-menu-dialog")) return cut(stated || menuTriggerLabel(layer) || "Menu", labelUnits);
   return cut(stated || Array.from(layer.querySelectorAll("h1,h2,h3,[role='heading']"), (heading) => plain(surface.words(heading))).find(Boolean) || (layer.getAttribute("role") === "menu" ? "Menu" : "Dialog"), labelUnits);
 }
 
@@ -331,7 +359,8 @@ export function seeScreen(doc: Document): SeenScreen | undefined {
   const page = frontShellPage(doc);
   if (page === undefined || page.querySelector(withheldView) !== null) return undefined;
   const front = Array.from(doc.querySelectorAll(layers))
-    .filter((layer) => !page.contains(layer) && layer.closest(beside) === null && layer.closest(away) === null && rendered(layer)).at(-1);
+    .filter((layer) => !layer.matches("[data-alpha-menu-actions],[data-alpha-choice-list],:is([data-alpha-menu-dialog],[data-alpha-choice-dialog])[data-state='closed']")
+      && !page.contains(layer) && layer.closest(beside) === null && layer.closest(away) === null && rendered(layer)).at(-1);
   if (front === undefined ? page.closest(away) !== null : front.closest(withheld) !== null) return { controls: [], text: "" };
   const root = front ?? page;
   const rawControls: SeenControl[] = [];
@@ -342,6 +371,7 @@ export function seeScreen(doc: Document): SeenScreen | undefined {
   const controls = toldApart(rawControls);
   const tab = controls.find(({ control }) => control.role === "tab" && control.value === "selected")?.control.label;
   return {
+    root,
     ...(tab === undefined ? {} : { tab }),
     ...(front === undefined ? {} : { layer: layerName(surface) }),
     ...(reading.heading === undefined || reading.heading === "" ? {} : { heading: reading.heading }),

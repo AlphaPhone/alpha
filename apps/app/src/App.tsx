@@ -47,7 +47,7 @@ import { versions } from "./settings/build.ts";
 import { AppBack } from "./shell/AppBack.tsx";
 import { measureChrome, watchChrome } from "./shell/chrome.vibe";
 import { launcherHeaderTop } from "./shell/launcherFrame.ts";
-import { ShellLayerHost } from "./shell/ShellLayerHost.tsx";
+import { AssistantHost, ShellLayerHost } from "./shell/ShellLayerHost.tsx";
 import { home } from "./shell/shell.vibe";
 import { followFront } from "./shell/tasks.vibe";
 import { isCommsView, viewHasHeader, views } from "./shell/views.tsx";
@@ -710,11 +710,12 @@ function MonolithApp({ alpha, surface: given }: { readonly alpha: Alpha; readonl
   const voiceOverHome = phone && side && canvas?.voice === true;
   const strip = comms && fullScreen;
   const assistantHidden = signingIn || accessHolding || !askAlphaDrawn({ ...state, trail: showing === undefined ? [] : [showing] });
+  const assistantHeld = shellFailed || (layers !== undefined && layers.assistantInert);
   const frameStyle = preview
     ? { left: preview.left, top: preview.top, width: preview.width, height: preview.height, transform: `scale(${preview.scale})`, transformOrigin: "top left" }
     : canvas?.covered ? { height: canvas.visible } : undefined;
   return (
-    <ShellLayerHost alpha={alpha} portalContainer={portalNode}>
+    <ShellLayerHost alpha={alpha} portalContainer={portalNode} offersLayerAssistant={!assistantHidden && !assistantHeld}>
       <main
         data-alpha-native={phone ? "" : undefined}
         data-alpha-launcher={launcher ? "" : undefined}
@@ -777,7 +778,7 @@ function MonolithApp({ alpha, surface: given }: { readonly alpha: Alpha; readonl
           {!phone && <BrowserFrames alpha={alpha} preview={preview} />}
         </div>
         {accessShowing ? <AccessWalkthrough runtime={alpha.runtime} /> : null}
-        <div
+        <AssistantHost
           data-alpha-assistant-host=""
           hidden={assistantHidden}
           ref={assistantHidden ? undefined : pageMark("alpha-assistant-shown")}
@@ -803,10 +804,10 @@ function MonolithApp({ alpha, surface: given }: { readonly alpha: Alpha; readonl
               "[&>[data-alpha-detent]:not([data-alpha-detent=bar])]:h-full! [&>[data-alpha-detent]:not([data-alpha-detent=bar])]:rounded-none [&>[data-alpha-detent]:not([data-alpha-detent=bar])]:shadow-none",
             ],
           )}
-          inert={shellFailed || (layers !== undefined && layers.assistantInert)}
+          inert={assistantHeld}
         >
           {!signingIn && !accessHolding && alpha.slot("assistant")}
-        </div>
+        </AssistantHost>
         <div data-alpha-top-alerts="" className="pointer-events-none fixed inset-x-0 top-[var(--alpha-safe-top)] z-alert mx-auto flex max-w-103 flex-col gap-2 px-3 pt-2 *:pointer-events-auto">
           {alpha.slot("overlay")}
         </div>

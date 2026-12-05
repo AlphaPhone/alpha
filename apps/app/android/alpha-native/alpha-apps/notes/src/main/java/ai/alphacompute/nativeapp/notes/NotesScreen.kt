@@ -168,12 +168,12 @@ private fun NotesHomeScreen(
                 MaterialPillSearchBar(
                     query = uiState.searchQuery,
                     onQueryChange = onSearchChange,
-                    placeholder = "Search your notes",
+                    placeholder = NOTES_SEARCH_LABEL,
                     trailingContent = {
                         IconButton(onClick = onToggleLayoutMode) {
                             Icon(
                                 imageVector = if (uiState.isGridMode) Icons.Outlined.ViewAgenda else Icons.Outlined.GridView,
-                                contentDescription = if (uiState.isGridMode) "Single column view" else "Grid view",
+                                contentDescription = notesLayoutLabel(uiState.isGridMode),
                                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }

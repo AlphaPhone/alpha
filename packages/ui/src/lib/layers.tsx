@@ -30,6 +30,12 @@ export interface LayerObserverProviderProps {
 const PortalContainerContext = createContext<HTMLElement | undefined>(undefined);
 const LayerObserverContext = createContext<LayerObserver | undefined>(undefined);
 
+/** An optional dock that the product can place inside a layer's focus scope. */
+export const LayerCompanion = createContext<{
+  readonly attach: (node: HTMLDivElement | null) => (() => void) | undefined;
+  readonly escape: (event: KeyboardEvent) => void;
+} | undefined>(undefined);
+
 /** Provides the portal mount target for floating `@repo/ui` surfaces. */
 export function PortalContainerProvider({ container, children }: PortalContainerProviderProps) {
   return <PortalContainerContext value={container ?? undefined}>{children}</PortalContainerContext>;
@@ -115,7 +121,7 @@ export function useLayerRef<T extends HTMLElement>(kind: LayerKind, forwarded?: 
   }, [id, kind, onLayerChange, forwarded]);
 }
 
-type OutsideEvent = { target: EventTarget | null; preventDefault: () => void };
+type OutsideEvent = { target: EventTarget | null; detail?: { originalEvent: Event }; preventDefault: () => void };
 
 /** Returns portal container, layer-observer ref, and toast-safe outside-interaction handlers for a Radix floating surface. */
 export function useLayerSurface<T extends HTMLElement, P extends OutsideEvent = OutsideEvent, I extends OutsideEvent = OutsideEvent>(
@@ -128,17 +134,28 @@ export function useLayerSurface<T extends HTMLElement, P extends OutsideEvent = 
   },
 ) {
   const defaultContainer = usePortalContainer();
-  const ref = useLayerRef(kind, options.ref);
+  const contentRef = useRef<T | null>(null);
+  const insideEventsRef = useRef(new WeakSet<Event>());
+  const rememberPointer = useCallback((event: PointerEvent) => { insideEventsRef.current.add(event); }, []);
+  const register = useLayerRef(kind, options.ref);
+  const ref = useCallback((node: T | null) => {
+    contentRef.current?.removeEventListener("pointerdown", rememberPointer, true);
+    contentRef.current = node;
+    node?.addEventListener("pointerdown", rememberPointer, true);
+    register(node);
+  }, [register, rememberPointer]);
+  const isInside = ({ target, detail }: OutsideEvent) => (target instanceof Node && contentRef.current?.contains(target))
+    || (detail !== undefined && insideEventsRef.current.has(detail.originalEvent));
   return {
     container: options.container ?? defaultContainer,
     contentProps: {
       ref,
       onPointerDownOutside: (event: P) => {
-        if (isInToastRegion(event.target)) event.preventDefault();
+        if (isInside(event) || isInToastRegion(event.target)) event.preventDefault();
         options.onPointerDownOutside?.(event);
       },
       onInteractOutside: (event: I) => {
-        if (isInToastRegion(event.target)) event.preventDefault();
+        if (isInside(event) || isInToastRegion(event.target)) event.preventDefault();
         options.onInteractOutside?.(event);
       },
     },

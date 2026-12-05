@@ -16,7 +16,7 @@ import { Device } from "../platform/index.vibe"
 import { mapsDirectionsIn } from "../assistant/maps-context.vibe"
 import { Views, delivery, pageIn, placeOf, preparedIn, resendWithoutMode, viewOfPlace } from "../assistant/views.vibe"
 export { placeOf, viewOfPlace }
-import { screenVisit } from "../assistant/screen-control.vibe"
+import { screenVisit, type CapturedScreen } from "../assistant/screen-control.vibe"
 import { MediaReview, proposedReview, ranDirect, sameFiles } from "../assistant/media-review.vibe"
 import {
   applyPendingReviewDecisions, capturePendingReviews, emptyPendingReviews, hasPendingEmailDraftForReply,
@@ -148,6 +148,7 @@ export interface VoiceMemory {
   /** The observation and the open Files document a turn sent now from `shown` takes with it, read as Ask Alpha reads them. */
   screen: ((shown: Screen) => {
     readonly metadata: TurnContext | undefined
+    readonly captured: CapturedScreen | undefined
     readonly sms: MessageSmsRequest | undefined
     readonly attachment: Attached | undefined
   }!!) | undefined
@@ -1065,7 +1066,7 @@ effect function postVoiceTurn(post: VoicePost): (VoiceCompletion | undefined)!!(
   if (chat?.snapshot().failure !== undefined) chat.change({ failure: undefined })
   if (conversation !== undefined && canLeave(try conversation.get())) try contained(conversation.send({ type: "leave" }), "moving past the last typed turn")
   const admittedScreen = direct === undefined ? sameScreen : try atSource
-  const visit = screenVisit(admittedScreen ? observation?.metadata?.screen : undefined, spoken)
+  const visit = screenVisit(admittedScreen ? observation?.captured : undefined, spoken)
   const sent = effect (directTurn: typeof direct) => {
     output.beginAttempt(directTurn !== undefined)
     const metadata = admittedScreen

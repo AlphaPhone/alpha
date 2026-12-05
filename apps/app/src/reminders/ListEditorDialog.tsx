@@ -40,7 +40,7 @@ export function ListEditorDialog({
 
   return (
     <Dialog open={open} onOpenChange={(next) => { if (!next) onClose(); }}>
-      <DialogContent closeLabel="Close list editor" aria-describedby={undefined}>
+      <DialogContent closeLabel="Close list editor" aria-describedby={undefined} withAskAlpha>
         <DialogTitle>{initial ? "Edit list" : "New list"}</DialogTitle>
         <div className="flex flex-col gap-4">
           <div className="flex justify-center">
@@ -105,7 +105,7 @@ export function ListEditorDialog({
           </div>
           <div className="grid grid-cols-2 gap-2 pt-2">
             <Button type="button" variant="secondary" onClick={onClose}>Cancel</Button>
-            <Button type="button" disabled={!canSubmit || submitting || trimmed === ""} onClick={() => { void handleSave(); }}>{initial ? "Save list" : "Create list"}</Button>
+            <Button type="button" data-consequence="outward" disabled={!canSubmit || submitting || trimmed === ""} onClick={() => { void handleSave(); }}>{initial ? "Save list" : "Create list"}</Button>
           </div>
         </div>
       </DialogContent>
@@ -128,7 +128,7 @@ export function DeleteListDialog({
   if (list === null) return null;
   return (
     <Dialog open onOpenChange={(next) => { if (!next) onClose(); }}>
-      <DialogContent closeLabel="Cancel delete list" {...(itemCount === 0 ? { "aria-describedby": undefined } : {})}>
+      <DialogContent closeLabel="Cancel delete list" data-screen-withheld="" {...(itemCount === 0 ? { "aria-describedby": undefined } : {})}>
         <DialogTitle>Delete “{list.name}”?</DialogTitle>
         {itemCount > 0 ? (
           <DialogDescription>

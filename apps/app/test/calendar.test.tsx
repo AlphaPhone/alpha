@@ -97,8 +97,8 @@ async function openEventActions() {
   const trigger = button("Event actions");
   if (!trigger) throw new Error("no button Event actions");
   await drawn(() => {
-    trigger.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, button: 0, ctrlKey: false, isPrimary: true }));
-    trigger.click();
+    trigger.focus();
+    trigger.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
   });
 }
 
@@ -2130,8 +2130,7 @@ describe("in a browser", () => {
   async function openStandupEditor(alpha: Alpha, runtime: ReturnType<typeof calendar.runtime>) {
     await tap("Standup");
     await until(alpha, runtime, View, (s) => s.open !== 0);
-    await press("Event actions");
-    await press("Edit event");
+    await chooseEventAction("Edit event");
     await until(alpha, runtime, Editor, (e) => e.shown && e.form === "EditEvent");
   }
 
@@ -2248,8 +2247,7 @@ describe("in a browser", () => {
     if (!row) throw new Error("no Google recurring row");
     await drawn(() => (row as HTMLElement).click());
     await until(alpha, runtime, View, (s) => s.open !== 0);
-    await press("Event actions");
-    await press("Edit event");
+    await chooseEventAction("Edit event");
     await until(alpha, runtime, Editor, (e) => e.shown && e.form === "EditEvent" && e.repeats);
     expect(button("This event")?.disabled).toBe(false);
     expect(button("This and following")?.disabled).toBe(true);

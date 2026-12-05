@@ -35,7 +35,7 @@ export function Filters({ listing, can, send, refresh, restoreFocus }: FiltersPr
   const availableStatuses = entries(statuses).filter(([status]) => status !== "Removed" || listing.owner > 0);
   return (
     <Sheet open={listing.sheet} onOpenChange={(open) => { if (!open && can(dismiss)) send(dismiss); }}>
-      <SheetContent title="Filter workflows" closeLabel="Close filters" overlayClassName="bg-foreground/28 dark:bg-background/28"
+      <SheetContent title="Filter workflows" closeLabel="Close filters" withAskAlpha overlayClassName="bg-foreground/28 dark:bg-background/28"
         className="inset-x-3 bottom-3 max-h-[calc(var(--alpha-viewport-height,100dvh)_-_var(--alpha-safe-top,0px)_-_2rem)] before:hidden max-w-100 rounded-panel bg-background px-6 pt-5 pb-6 text-foreground shadow-none [&>div:first-child]:min-h-11 [&>div:first-child]:items-center [&>div:last-child]:mt-1 [&>div:first-child>h2]:pt-0 [&>div:first-child>h2]:font-sans [&>div:first-child>h2]:text-xl [&>div:first-child>h2]:leading-row [&>div:first-child>h2]:font-semibold"
         onCloseAutoFocus={(event) => { event.preventDefault(); restoreFocus(); }}
         actions={<Button className="h-12! rounded-full bg-foreground text-base! font-semibold text-background hover:bg-foreground/90"
