@@ -1,4 +1,4 @@
-// spec/app/voice/index.md, "Only the owner's words interrupt Alpha, thinking or speaking; a sound without words, a voice far from the phone, or Alpha's own voice never does"
+// spec/app/voice/index.md, "Only admitted speech interrupts Alpha's thinking or spoken reply"
 import { type Hearing, interruptWords } from "../../gen/app__voice.ts"
 import { isFillerWord, spokenWordsOf } from "@elizaos/agent"
 
@@ -8,7 +8,7 @@ export const ECHO_TAIL_MS = 600
 /** Heard words are Alpha's echo when at least this share of them are Alpha's own words, in the order Alpha said them. */
 export const ECHO_SHARE = 0.6
 
-/** Heard words are Alpha's echo only when at least this many of them, or all of fewer, run on exactly as Alpha said them: common words scattered through a reply are no echo. */
+/** Heard words are Alpha's echo only when at least this many of them, or all of fewer, match consecutive words Alpha said: common words scattered through a reply are no echo. */
 export const ECHO_RUN = 3
 
 /** One heard word is Alpha's echo when it is among this many words that open what Alpha is saying: the phone's echo canceller is still adapting as Alpha starts, so its first words leak into the microphone. */
@@ -171,7 +171,7 @@ export class SpokenReference {
     return this.near(at - FINAL_LAG_MS)
   }
 
-  /** Whether `heard` is mostly Alpha's own words, in the order Alpha said them, with a run of them word for word; one word is Alpha's only as a word of what it says now while still being heard, or as one of the words that open it once heard, and two only as words Alpha said together. @throws {never} */
+  /** Whether `heard` is mostly Alpha's own words, in the order Alpha said them, with a matching consecutive run that can include minor recognition errors; one word is Alpha's only as a word of what it says now while still being heard, or as one of the words that open it once heard, and two only as words Alpha said together. @throws {never} */
   echoes(heard: string, partial = false): boolean {
     const words = spokenWords(heard).slice(0, HEARD_WORDS)
     if (words.length === 0) return false

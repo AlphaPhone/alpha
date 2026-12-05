@@ -366,6 +366,8 @@ jobs:
           job: app-test-${{ matrix.shard }}
           verification: "false"
           eliza: "true"
+          playwright: "true"
+          chromium-mode: shell
       - run: pnpm eliza
       - name: Materialize app test dependencies
         run: node vibestack/spec.ts tasks //#gen @repo/agent#build @repo/deployment#build @repo/design-system#build @repo/eliza-harness#build @repo/cloud#build --concurrency=4 --log-order=stream
