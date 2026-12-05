@@ -557,6 +557,7 @@ function channelAt(
   redirectsFor?: (url: string) => number,
 ) {
   const uploads: string[] = [];
+  const reads: string[] = [];
   const port: ChannelPort = {
     listed: Effect.sync(() => Object.keys(assets)),
     assetDigest: (name) => Effect.sync(() => assets[name] === undefined ? undefined : digestOf(assets[name])),
@@ -567,6 +568,7 @@ function channelAt(
       return Effect.void;
     }),
     read: (url, bound) => Effect.suspend(() => {
+      reads.push(url);
       const key = url.startsWith(base) ? url.slice(base.length) : (base === channelBase ? url : undefined);
       const bytes = key === undefined ? undefined : assets[key];
       if (bytes === undefined) return Effect.fail(new ReleaseRefused({ message: `${url} answered 404`, httpStatus: 404 }));
@@ -576,7 +578,7 @@ function channelAt(
     }),
     recordFile,
   };
-  return { assets, uploads, port };
+  return { assets, uploads, reads, port };
 }
 const json = (value: unknown) => new TextEncoder().encode(JSON.stringify(value));
 
@@ -839,11 +841,28 @@ with patch("subprocess.run", side_effect=github):
     expect(await status(offer)).toMatchObject({ ok: true, value: { versionCode: 122, kept: true, exact: true } });
     expect(await status(offer, testSignerRecord(scratch(), 122))).toMatchObject({ ok: true, value: { versionCode: 122 } });
     expect(await status(offer, testSignerRecord(scratch(), 123))).toMatchObject({ ok: false, tag: "ReleaseRefused" });
+    expect(await status({ ...offer, sizeBytes: apk.length - 1 })).toMatchObject({ ok: false, tag: "ReleaseRefused" });
     for (const unhealthy of [{ signerSha256: digest("another key") }, { variant: "companion" }, { sha256: digest("other bytes") }]) {
       const checked = await status({ ...offer, ...unhealthy });
       expect(checked.ok).toBe(false);
       expect(checked.ok ? "" : checked.said).toContain("not healthy");
     }
+    for (const change of [
+      { apkUrl: apkUrl(123) }, { versionCode: "122" }, { signerSha256: digest("other signer") },
+      { schema: "other" }, { variant: "companion" }, { sizeBytes: 0 }, { sizeBytes: 2 ** 31 + 1 },
+    ]) {
+      const channel = channelAt({ "alpha-update-stable.json": json({ ...offer, ...change }) });
+      const run = releasedOver(channel.port);
+      const record = join(scratch(), "before.json");
+      expect(await run("status")).toMatchObject({ ok: false, tag: "ReleaseRefused" });
+      expect(await run("readback", "--serial", "offline", "--unattended", "--record", record)).toMatchObject({ ok: false, tag: "ReleaseRefused" });
+      expect(channel.reads).toEqual([manifestUrl(), manifestUrl()]);
+      expect(existsSync(record)).toBe(false);
+    }
+    const previousUrl = apkUrl(122, "eliza-research/alpha", "app-stable");
+    const retained = channelAt({ "alpha-update-stable.json": json({ ...offer, apkUrl: previousUrl }), [previousUrl]: apk });
+    expect(await releasedOver(retained.port)("status")).toMatchObject({ ok: true, value: { versionCode: 122, kept: true, exact: true } });
+    expect(retained.reads).toEqual([manifestUrl(), previousUrl]);
     // spec/release/index.md, "Phones read the launcher channel from the stable release of Alpha's repository, AlphaPhone/alpha, known by its permanent id; APKs kept under the repository's earlier names stay valid": the Android build reads the manifest from the very address the release publishes.
     const host = JSON.parse(readFileSync(place("android/host.json"), "utf8")) as { buildConfigFields: { name: string; value: unknown }[]; osModules: { module: string }[] };
     expect(host.buildConfigFields.find((field) => field.name === "ALPHA_UPDATE_MANIFEST_URL")?.value).toBe(manifestUrl());
@@ -1246,12 +1265,14 @@ file.write_text(json.dumps(state))
     const large = json({ ...ancestry, files: [{ patch: "x".repeat(65_537) }] });
     const seen: [string, string | undefined][] = [];
     const download = "https://release-assets.githubusercontent.com/fixture";
+    let manifestRedirect = download;
     let reply: "forbidden" | "redirect" | "oversized" | "ancestry" = "forbidden";
     const server = http.createServer((request, response) => {
       const url = request.url ?? "";
       seen.push([url, request.headers.authorization]);
       if (url === page && reply === "forbidden") response.writeHead(403).end();
-      else if (url === manifestUrl() || (url === page && reply === "redirect")) response.writeHead(302, { location: download }).end();
+      else if (url === manifestUrl()) response.writeHead(302, { location: manifestRedirect }).end();
+      else if (url === page && reply === "redirect") response.writeHead(302, { location: download }).end();
       else if (url === page) response.end(reply === "oversized" ? large : json(ancestry));
       else if (url === download) response.end("public bytes");
       else response.writeHead(404).end();
@@ -1276,6 +1297,12 @@ file.write_text(json.dumps(state))
       vi.stubEnv("GH_TOKEN", undefined);
       expect(await released("upstream", "--out", join(directory, "local-upstream.json"))).toMatchObject({ ok: true });
       expect(seen).toEqual([[page, "Bearer fixture"], [page, "Bearer fixture"], [manifestUrl(), undefined], [download, undefined], [page, undefined]]);
+      // spec/release/index.md, "Phones read the launcher channel from the stable release of Alpha's repository, AlphaPhone/alpha, known by its permanent id; APKs kept under the repository's earlier names stay valid"
+      seen.length = 0;
+      manifestRedirect = "https://example.invalid/fixture";
+      const refusal = await Effect.runPromiseExit(release(["status"]));
+      expect(Exit.isFailure(refusal)).toBe(true);
+      expect(seen).toEqual([[manifestUrl(), undefined]]);
     } finally {
       transport.mockRestore();
       vi.unstubAllEnvs();
