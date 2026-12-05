@@ -91,6 +91,9 @@ pure def picked(s: Adding, ticket: int, result: Picked, mib: int, room: bool): A
 
 ### A file handed over from Files or Photos is shown to the owner before it joins the draft open, or starts a new message from the account given, and only where it fits
 
+The filename and choices on the hand-off confirmation are for the owner
+and stay out of Ask Alpha's screen description and controls.
+
 ```quint
 pure def canBring(s: Adding, thing: int, mib: int, draft: int, account: int): bool =
   thing != 0 and mib >= 1 and s.thing == 0 and (draft != 0 or account != 0)
