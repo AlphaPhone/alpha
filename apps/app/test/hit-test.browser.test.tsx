@@ -603,7 +603,7 @@ describe("Browser hit-test", () => {
   }, 30_000);
 
   // spec/app/inbox/index.md, "Story: See my mail"; spec/app/workflows/sheet.md, "Story: Read a run's sheet"; spec/app/shell/index.md, "Back closes one layer: Ask Alpha by a step, then the app on top"
-  it('Uses standalone filters and folders (spec/app/workflows/list.md, "Story: Find a workflow")', async () => {
+  it(`Uses standalone filters and folders (spec/app/workflows/list.md, "Story: Find a workflow"; spec/app/workflows/sheet.md, "Story: See a workflow's history")`, async () => {
     await page.viewport(390, 844);
     const workflows = { ...scene(), phone: true };
     workflows.launcher.launcher = false;
