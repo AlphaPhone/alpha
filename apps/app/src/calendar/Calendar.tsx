@@ -428,7 +428,7 @@ export function Calendar({ runtime, alpha }: CalendarProps) {
   return (
     <div ref={surface} data-alpha-thin-layer={month || pageCovered ? undefined : searching ? "calendar-search" : "calendar"} className={cn("absolute inset-0 flex flex-col overflow-hidden leading-plain", launcherTop)}>
       <div className="relative shrink-0">
-        <CalendarHeader inert={pageCovered} title={title} titleRef={dateButtonRef} expanded={month} onTitle={month ? send({ type: "closeOverlay" }) : view.can({ type: "openMonth" }) ? send({ type: "openMonth" }) : undefined}
+        <CalendarHeader inert={pageCovered} title={title} titleRef={dateButtonRef} titleLayer={month ? undefined : "calendar-date"} expanded={month} onTitle={month ? send({ type: "closeOverlay" }) : view.can({ type: "openMonth" }) ? send({ type: "openMonth" }) : undefined}
           className="pr-2 pl-2" leading={alpha ? <AppBack alpha={alpha} firstPage className="size-13 [&_svg]:size-5.5" /> : null}>
           {month ? null : view.can({ type: "goToday" }) ? <CalendarHeaderAction aria-label="Today" onClick={send({ type: "goToday" })}><CalendarDays aria-hidden /></CalendarHeaderAction> : null}
           {!month && s.wide && (searching || view.can({ type: "openSearch" })) ? (
@@ -683,7 +683,7 @@ const Month = memo(function Month({ runtime, schedule, restoreFocus }: CalendarP
   };
   const selected = s.layout === "Columns" ? "Timeline" : s.layout;
   return (
-    <CalendarMonthPanel wide={s.wide} month={firstDate.getMonth()} year={year}
+    <CalendarMonthPanel wide={s.wide} month={firstDate.getMonth()} year={year} data-alpha-thin-layer="calendar-date" closeLayer="calendar"
       months={monthChoices}
       years={Array.from({ length: lastYear - firstYear + 1 }, (_, at) => firstYear + at).map((option) => ({ value: option, label: String(option) }))}
       onMonth={(month) => toMonth(year, month)} onYear={(nextYear) => toMonth(nextYear, firstDate.getMonth())}
