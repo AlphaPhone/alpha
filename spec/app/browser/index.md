@@ -104,7 +104,10 @@ pure def pick(s: Browser, tab: int): Browser =
 
 ### Closing a tab closes its native tab, shows another open tab if it was the one shown, and leaves one new tab when it was the last
 
-A tab the agent was driving is given up with it.
+A tab the agent was driving is given up with it. The switcher names the
+current tab's close button **Close current tab**, and the other close
+buttons include each tab's position and title. Matching site titles
+still leave distinct controls.
 
 ```quint
 pure def canCloseTab(s: Browser, tab: int, instead: int): bool =

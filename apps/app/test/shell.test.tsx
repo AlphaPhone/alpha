@@ -260,7 +260,7 @@ describe("the shell", () => {
   it("Let Phone's own bar stand in for Ask Alpha at rest", async () => {
     const { alpha } = await open({ ...scene(), phone: true, image: true });
     await until(alpha, alpha.runtime, Shell, (s) => s.image);
-    const assistant = () => document.querySelector<HTMLElement>("main > div:nth-of-type(2)");
+    const assistant = () => document.querySelector<HTMLElement>("[data-alpha-assistant-host]");
 
     expect(assistant()?.hidden).toBe(false);
     await alpha.runtime.runPromise(Shell.use((s) => s.send({ type: "openView", view: "Phone" })));

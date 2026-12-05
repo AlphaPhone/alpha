@@ -1,5 +1,8 @@
 // spec/app/platform/index.md, "Story: Talk to the resident agent"
+import { TurnController } from "@elizaos/agent";
+import { Effect } from "effect";
 import {
+  Agent,
   IosClockStore,
   IosConversationStore,
   IosNotesStore,
@@ -10,8 +13,12 @@ import {
   type ElizaLocalLlmStatusResponse,
   type ElizaNativeStorePlugin,
 } from "../../src/platform/index.vibe";
-import { localStreamFrames } from "../../src/platform/iosAgent.vibe";
+import { iosAgentFor, localStreamFrames } from "../../src/platform/iosAgent.vibe";
 import { type IosElizaAgentHost } from "../../src/platform/iosAgentRuntime.ts";
+
+export function iosTurnController(host: IosElizaAgentHost): Promise<TurnController> {
+  return Effect.runPromise(Effect.provide(Effect.map(Agent, ({ runtime }) => new TurnController(runtime)), iosAgentFor(host)));
+}
 
 /** One payload a native iOS bridge posts to the page through a Capacitor listener. */
 export type NativePayload = Record<string, unknown>;

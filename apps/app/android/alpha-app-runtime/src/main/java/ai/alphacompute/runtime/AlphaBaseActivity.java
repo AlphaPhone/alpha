@@ -2,9 +2,13 @@ package ai.alphacompute.runtime;
 
 import ai.alphacompute.ipc.AlphaIpcContract;
 import ai.alphacompute.ipc.IAlphaActionCallback;
+import ai.alphacompute.ipc.ThinNotesObservation;
 import android.app.Activity;
+import android.app.DirectAction;
+import android.app.VoiceInteractor;
 import android.app.KeyguardManager;
 import android.content.Intent;
+import android.content.LocusId;
 import android.content.pm.ApplicationInfo;
 import android.content.res.Configuration;
 import android.database.ContentObserver;
@@ -13,6 +17,8 @@ import android.graphics.Color;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.CancellationSignal;
+import android.os.PowerManager;
 import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
@@ -21,6 +27,7 @@ import android.os.UserManager;
 import android.util.Log;
 import android.view.KeyEvent;
 import android.view.View;
+import android.view.WindowManager;
 import android.webkit.CookieManager;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
@@ -34,7 +41,9 @@ import com.getcapacitor.BridgeWebChromeClient;
 import com.getcapacitor.PluginHandle;
 import com.getcapacitor.WebViewListener;
 import java.nio.charset.StandardCharsets;
+import java.util.List;
 import java.util.Map;
+import java.util.function.Consumer;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -59,6 +68,8 @@ public abstract class AlphaBaseActivity extends BridgeActivity {
     private JSONObject bufferedIntent;
     private JSONObject bufferedViewIntent;
     private volatile boolean pageLoaded;
+    private boolean topResumed;
+    private long documentVisit;
     private volatile boolean volumeShutterEnabled;
     private volatile boolean resumed;
     private volatile boolean windowFocused;
@@ -138,6 +149,63 @@ public abstract class AlphaBaseActivity extends BridgeActivity {
         logLaunchDiagnostics(getIntent());
     }
 
+    @Override public void onTopResumedActivityChanged(boolean top) {
+        super.onTopResumedActivityChanged(top);
+        topResumed = top;
+        documentVisit += 1;
+    }
+
+    @Override public void onGetDirectActions(CancellationSignal signal, Consumer<List<DirectAction>> complete) {
+        var bridge = getBridge();
+        VoiceInteractor assistant = getVoiceInteractor();
+        WebView page = bridge == null ? null : bridge.getWebView();
+        long visit = documentVisit;
+        if (!observationCurrent(assistant, page, visit, signal)) {
+            complete.accept(List.of());
+            return;
+        }
+        page.evaluateJavascript("typeof window.alphaReadThinNotesList === 'function' ? window.alphaReadThinNotesList() : null", result -> {
+            if (!observationCurrent(assistant, page, visit, signal)) {
+                complete.accept(List.of());
+                return;
+            }
+            List<String> labels = ThinNotesObservation.labels(result);
+            if (labels == null) {
+                complete.accept(List.of());
+                return;
+            }
+            Bundle extras = new Bundle();
+            extras.putString(ThinNotesObservation.LABELS, result);
+            complete.accept(List.of(new DirectAction.Builder(ThinNotesObservation.ACTION)
+                .setLocusId(new LocusId(ThinNotesObservation.ACTION)).setExtras(extras).build()));
+        });
+    }
+
+    private boolean observationCurrent(VoiceInteractor assistant, WebView page, long visit, CancellationSignal signal) {
+        if (!ThinNotesObservation.COMPONENT.equals(getComponentName()) || Build.VERSION.SDK_INT < 33 || signal.isCanceled()
+            || !topResumed || !resumed || documentVisit != visit || !pageLoaded || isFinishing() || isDestroyed()
+            || assistant == null || assistant != getVoiceInteractor() || assistant.isDestroyed()
+            || !AlphaIpcContract.CORE_PACKAGE.equals(assistant.getPackageName())
+            || !AlphaIpcContract.hasCoreSignature(this, assistant.getPackageName())) return false;
+        var bridge = getBridge();
+        var window = getWindow();
+        if (page == null || bridge == null || bridge.getWebView() != page || bridge.getServerUrl() != null || window == null
+            || !page.isAttachedToWindow() || !page.isShown() || page.getRootView() != window.getDecorView()
+            || (window.getAttributes().flags & WindowManager.LayoutParams.FLAG_SECURE) != 0) return false;
+        String local = bridge.getLocalUrl();
+        String url = page.getUrl();
+        if (local == null || url == null) return false;
+        Uri origin = Uri.parse(local);
+        Uri current = Uri.parse(url);
+        KeyguardManager lock = getSystemService(KeyguardManager.class);
+        UserManager users = getSystemService(UserManager.class);
+        PowerManager power = getSystemService(PowerManager.class);
+        return "https".equals(origin.getScheme()) && "localhost".equals(origin.getEncodedAuthority())
+            && "https".equals(current.getScheme()) && "localhost".equals(current.getEncodedAuthority())
+            && lock != null && !lock.isKeyguardLocked() && !lock.isDeviceLocked()
+            && users != null && users.isUserUnlocked() && power != null && power.isInteractive();
+    }
+
     @Override public void onResume() {
         super.onResume();
         resumed = true;
@@ -146,6 +214,7 @@ public abstract class AlphaBaseActivity extends BridgeActivity {
 
     @Override public void onPause() {
         resumed = false;
+        documentVisit += 1;
         windowFocused = false;
         clearForegroundContext();
         super.onPause();
@@ -162,6 +231,7 @@ public abstract class AlphaBaseActivity extends BridgeActivity {
     @Override protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         setIntent(intent);
+        documentVisit += 1;
         captureAgentIntent(intent);
         captureViewIntent(intent);
         logLaunchDiagnostics(intent);
@@ -259,6 +329,7 @@ public abstract class AlphaBaseActivity extends BridgeActivity {
         bridge.addWebViewListener(new WebViewListener() {
             @Override public void onPageStarted(WebView page) {
                 pageLoaded = false;
+                documentVisit += 1;
             }
 
             @Override public void onPageLoaded(WebView page) {

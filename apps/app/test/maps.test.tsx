@@ -13,6 +13,7 @@ import { Machine as Canvas } from "../gen/app__shell__keyboard.effect.vibe";
 import { Machine as Layers } from "../gen/app__shell__layers.effect.vibe";
 import { listed as layerListed } from "../gen/app__shell__layers.ts";
 import assistant from "../src/assistant/index.tsx";
+import { screenShown } from "../src/assistant/screen-control.vibe";
 import { Atlas } from "../src/maps/atlas.vibe";
 import { mapsSelected, readSelected } from "../src/maps/agent.vibe";
 import { measured, meters, pointIn, toLine } from "../src/maps/geometry.ts";
@@ -228,6 +229,7 @@ describe("Maps on a phone", () => {
 
   it("Search for a place, get directions and navigate (spec/app/maps/index.md, \"Story: Search for a place\"; spec/app/maps/index.md, \"Story: Get directions\"; spec/app/maps/index.md, \"Story: Navigate\")", async () => {
     const world = { ...scene(), phone: true };
+    const mapsScreen = () => screenShown("maps", 1, false, true)?.description;
     const start = { latitude: 43.7300, longitude: 7.4200 };
     world.maps.routes = [cloudRoute("fast", start, harbour.coordinate, 400, 3), cloudRoute("scenic", start, harbour.coordinate, 500, 4)];
     // spec/app/maps/index.md, "Opening Maps, the network returning or Retry reads the coverage when no provider works, and leaves a working one alone"
@@ -246,9 +248,13 @@ describe("Maps on a phone", () => {
 
     // spec/app/maps/index.md, "Only the newest search's answer is shown: results, none, or a failure"
     await typeMapSearch("harbour");
+    const typing = mapsScreen();
+    expect(typing?.controls.find((control) => control.label === "Search Maps")).toMatchObject({ role: "field" });
+    expect(JSON.stringify(typing)).not.toMatch(/harbour/i);
     await enter("Search Maps");
     await until(alpha, runtime, Screen, (s) => s.search.status === "Loaded" && s.results === 2);
     expect(results()).toEqual(["Harbour Cafe", "Harbour Gallery"]);
+    expect(JSON.stringify(mapsScreen())).not.toMatch(/harbour|quai|grimaldi/i);
     const search = world.maps.asked.at(-1);
     expect([search?.path, (search?.body as { query?: string }).query, typeof search?.key]).toEqual(["/api/v1/maps/places/search", "harbour", "string"]);
 
@@ -257,6 +263,11 @@ describe("Maps on a phone", () => {
     await until(alpha, runtime, Screen, (s) => s.place !== 0 && s.sheet === "Half");
     // spec/app/maps/index.md, "Story: Look at a place": the field keeps the query, as v119 live did, not the place's name
     expect(document.querySelector<HTMLInputElement>("input[aria-label='Search Maps']")?.value).toBe("harbour");
+
+    // spec/app/assistant/context.md, "A turn names the place, route or search Maps shows as its selected object only while Maps is in front and nothing else is selected"
+    const place = mapsScreen();
+    expect(place?.controls.map((control) => control.label)).toContain("Directions");
+    expect(JSON.stringify(place)).not.toMatch(/harbour|quai|monaco|377 93 15/i);
 
     // spec/app/maps/index.md, "A fix goes to whoever holds the location"
     await press("Directions");
@@ -279,6 +290,9 @@ describe("Maps on a phone", () => {
     expect(world.maps.asked.at(-1)?.body).toMatchObject({ mode: "walk" });
 
     // spec/app/maps/index.md, "The provider's routes are listed in order, and choosing one shows it and sends no new request"
+    const route = mapsScreen();
+    expect(route?.controls.map((control) => control.label)).toContain("Alternative 1");
+    expect(JSON.stringify(route)).not.toMatch(/harbour|quai|head north|turn left|500 m/i);
     const asked = world.maps.asked.length;
     await press(/^Alternative 1, 1 min, /);
     await until(alpha, runtime, Screen, (s) => s.chosen === 1 && s.trip.turns === 4);

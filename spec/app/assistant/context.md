@@ -491,8 +491,8 @@ description of what the view in front draws as the turn is sent, beside the
 observation and bound to its view and revision
 (eliza's turn context, `spec/agent/conversation/turnContext.md` there, has
 its form and bounds); an agent that does not take the screen gets no
-description. Alpha reads it from the view's own accessibility tree, with no code
-of the view's own: each control a person could press or fill, by its role
+description. On a renderer page, Alpha reads it from the view's own accessibility
+tree: each control a person could press or fill, by its role
 (button, field, toggle, tab, link or option) and its accessible name (its
 `aria-label`, the element that labels it, its `<label>`, its placeholder or
 its own text), with what a field holds, whether a toggle is on, which tab or
@@ -511,7 +511,24 @@ press or fill can therefore name one control.
 Nothing hidden is described: not what is not drawn, what a page or sheet
 covers, the Home screen behind an open view, the content of a frame from
 another origin (a frame of Alpha's own adds only its visible text) or of a
-native surface. A password, one-time-code or payment-card field is
+native surface that provides no app-owned screen description. On the native
+Notes list, the elected Alpha assistant and Notes verify each other's app
+identity and signer. Notes offers the search and layout controls by their
+visible names, without any search value, note content or editor controls. The
+offering is bound to the current activity and displayed list. Leaving the
+screen, changing the displayed list or acting once retires it. The packaged
+WebView Notes app can report the visible list heading and its public header
+buttons through the same elected Assistant gesture. It sends those labels
+as text and offers no device actions. Its note titles, contents, editor,
+and privately entered values stay on the phone.
+In AlphaCore's floating Ask Alpha sheet, a request started by the Android
+Assistant gesture can carry the same Notes list description while See
+screen is on and the sheet and foreground activity stay current. Core
+reads the offer when the owner sends and gives the resident the same
+view and revision in both the observation and the description. Closing
+the sheet or turning See screen off ends that permission. The launcher
+Assistant carries out named Notes controls through its usual review flow.
+A password, one-time-code or payment-card field is
 never described, by label or by value. The assistant's own chat, the alerts
 above the screen, any part a view marks `data-screen-withheld` (every
 review and approval card, and every dialog in which the owner reviews what
@@ -576,7 +593,10 @@ there, has the rule the agent and the phone share). The phone finds the control 
 the screen as it is now, by the same reading and the same matching, and
 does nothing when the label names none or several, when the control is
 disabled, on a sensitive or withheld view, or once the owner's request or
-the described screen visit is no longer current. On Home the owner's
+the described screen visit is no longer current. The phone binds the control
+to the foreground view or layer that held it when the request was sent.
+Closing a layer ends that visit, even when a reopened layer uses the same
+title and control label. On Home the owner's
 typed or spoken request must explicitly ask to press, tap or click the
 control by its entire visible name. Home does not allow a screen fill.
 “Press Notes” uses the visible Notes control. “Open Notes” uses Alpha's

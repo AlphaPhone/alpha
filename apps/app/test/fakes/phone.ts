@@ -214,7 +214,7 @@ function listedAs(auth: "Mail" | "Session", method: string, target: string): boo
 
 /**
  * `ElizaCloudPlugin.java`, the `ElizaCloud` plugin: `request` sends one listed route under the credential it alone
- * holds, the device lease on a mail or calendar route, the signed session to connect Google, and the device key on other routes. It answers the status, the
+ * holds, the device lease on a mail or calendar route, Google's connect among them, and the device key on other routes. It answers the status, the
  * headers a page may read and the body in base64; what it will not send it rejects with one of eliza's `CloudFailure`
  * codes, `mail-lease-upgrade-required` for a mail or calendar route on a phone signed in without a lease, and
  * `reauth-required` for a session route on a phone without the account session.

@@ -501,6 +501,7 @@ function VoiceNote({ runtime, collection }: { readonly runtime: Runtime; readonl
       {state.unconfirmed && <Alert variant="warn" className="mt-4">Couldn't stop playback</Alert>}
       <Sheet open={pending !== undefined && state.review.showing} onOpenChange={(open) => { if (!open && state.review.showing && voice.can(back, "Owner")) void voice.send(back, From.owner); }}>
         <SheetContent
+          data-screen-withheld=""
           title="Review transcript"
           description="Check the generated transcript before adding it to this note."
           actions={<>

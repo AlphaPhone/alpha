@@ -1,8 +1,8 @@
-import type { ComponentProps, ReactNode } from "react";
+import { type ComponentProps, type ReactNode, use } from "react";
 import * as DialogPrimitive from "@radix-ui/react-dialog";
 import { X } from "lucide-react";
 import { cn } from "../lib/cn.ts";
-import { useLayerSurface } from "../lib/layers.tsx";
+import { LayerCompanionContext, useLayerSurface } from "../lib/layers.tsx";
 import { aboveDock, aboveDockFootPadding, sheetHandle, sheetKeyboard, sheetPanel, surfaceDescription, surfaceTitle } from "../lib/styles.ts";
 import { Button } from "./Button.tsx";
 import { DialogOverlay } from "./Dialog.tsx";
@@ -19,6 +19,8 @@ export type SheetContentProps = Omit<ComponentProps<typeof DialogPrimitive.Conte
   actions?: ReactNode;
   /** An enclosing container for the sheet's portal. */
   container?: HTMLElement;
+  /** Offers Ask Alpha inside this ordinary sheet when the shell makes it available. */
+  withAskAlpha?: boolean;
   /** A local sheet's mounted frame and backdrop. */
   frame?: { readonly container: HTMLElement; readonly backdrop: ReactNode };
   /** The dimmed backdrop where the sheet has its own surface treatment. */
@@ -28,8 +30,7 @@ export type SheetContentProps = Omit<ComponentProps<typeof DialogPrimitive.Conte
 };
 
 const panelLook = "gap-3 border-t border-border/60 bg-popover px-5 pt-7 pb-[max(--spacing(9.5),var(--alpha-safe-bottom))] text-popover-foreground shadow-lift in-data-[alpha-covered]:pt-6 in-data-[alpha-covered]:pb-4 in-data-[alpha-native-keyboard=true]:pt-6 in-data-[alpha-native-keyboard=true]:pb-4 dark:border-border dark:shadow-lift-dark";
-const sheetOverlay = { placed: cn("z-sheet"), aboveDock: cn("z-sheet", aboveDock) };
-const sheetContent = { placed: cn(sheetPanel, sheetHandle, panelLook), aboveDock: cn(sheetPanel, sheetKeyboard, aboveDock, sheetHandle, panelLook, aboveDockFootPadding) };
+const sheetContent = cn(sheetPanel, sheetHandle, panelLook);
 const sheetTitle = cn(surfaceTitle, "min-w-0 flex-1 pt-1.5");
 
 /** A task that rises from the foot of the screen: holds a `SheetTrigger` and a `SheetContent`. */
@@ -44,18 +45,25 @@ export const SheetTrigger = DialogPrimitive.Trigger;
 export const SheetClose = DialogPrimitive.Close;
 
 /** The panel at the foot of a dimmed page, under a grab handle: its title, a body that scrolls, and its actions. Escape and a press outside dismiss it. */
-export function SheetContent({ title, description, actions, container, overlayClassName, closeLabel, frame, className, children, ref, onPointerDownOutside, onInteractOutside, ...props }: SheetContentProps) {
+export function SheetContent({ title, description, actions, container, overlayClassName, closeLabel, frame, className, children, ref, onPointerDownOutside, onInteractOutside, onEscapeKeyDown, withAskAlpha = false, ...props }: SheetContentProps) {
   const placed = /(?:^|\s)(?:inset-0|inset-y-|bottom-)/.test(className ?? "");
   const surface = useLayerSurface("SheetLayer", { container: frame?.container ?? container, ref, onPointerDownOutside, onInteractOutside });
-  const where = placed ? "placed" : "aboveDock";
+  const availableCompanion = use(LayerCompanionContext);
+  const companion = withAskAlpha ? availableCompanion : undefined;
+  const attach = companion?.attach;
+  const overDock = !placed && companion === undefined;
   return (
     <DialogPrimitive.Portal container={surface.container}>
-      {frame ? frame.backdrop : <DialogOverlay className={cn(sheetOverlay[where], overlayClassName)} />}
+      {frame ? frame.backdrop : <DialogOverlay className={cn("z-sheet", overDock && aboveDock, overlayClassName)} />}
       <DialogPrimitive.Content
         {...(description ? {} : { "aria-describedby": undefined })}
-        className={cn(sheetContent[where], className)}
+        className={cn(sheetContent, !placed && sheetKeyboard, overDock && [aboveDock, aboveDockFootPadding], className)}
         {...surface.contentProps}
         {...props}
+        onEscapeKeyDown={(event) => {
+          onEscapeKeyDown?.(event);
+          if (!event.defaultPrevented) companion?.escape(event);
+        }}
       >
         <div className="flex shrink-0 items-start gap-2">
           <DialogPrimitive.Title className={sheetTitle}>{title}</DialogPrimitive.Title>
@@ -70,6 +78,7 @@ export function SheetContent({ title, description, actions, container, overlayCl
         {description ? <DialogPrimitive.Description className={cn(surfaceDescription, "shrink-0")}>{description}</DialogPrimitive.Description> : null}
         {children ? <div className="-mx-5 -my-1 min-h-0 flex-1 overflow-y-auto overscroll-contain scroll-pb-4 px-5 pt-1 pb-2">{children}</div> : null}
         {actions ? <div className={cn("flex shrink-0 gap-2.5 *:h-13.5 *:flex-1 *:text-md", children ? "border-t border-border/50 pt-3" : "mt-2")}>{actions}</div> : null}
+        {companion ? <div ref={attach} className="min-w-0 shrink-0" /> : null}
       </DialogPrimitive.Content>
     </DialogPrimitive.Portal>
   );

@@ -116,6 +116,52 @@ class NotesLogicTest {
         assertNull(store.uiState.value.notes.firstOrNull { it.id == createdId })
     }
 
+    // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+    @Test
+    fun namedActionsWorkOnlyOnTheCurrentNotesListAndOnlyOnce() {
+        val store = createStore()
+        val assistant = Any()
+        val actions = NotesScreenActions<Any>(store)
+        val list = requireNotNull(actions.offer(assistant))
+        assertEquals(list, actions.offer(assistant))
+
+        assertFalse(actions.perform(Any(), list.searchId, NotesScreenInput.Fill("sourdough")))
+        assertFalse(actions.perform(assistant, list.layoutId, NotesScreenInput.Fill("sourdough")))
+        assertFalse(actions.perform(assistant, list.searchId, NotesScreenInput.Fill("sourdough\nextra")))
+        assertFalse(actions.perform(assistant, list.searchId, NotesScreenInput.Fill("x".repeat(4001))))
+        assertEquals("", store.uiState.value.searchQuery)
+        assertTrue(actions.perform(assistant, list.searchId, NotesScreenInput.Fill("sourdough")))
+        val filtered = NotesOrganizer.filterAndPartition(store.uiState.value.notes, store.uiState.value.searchQuery)
+        assertEquals(listOf("note-groceries"), (filtered.pinned + filtered.others).map { it.id })
+        assertFalse(actions.perform(assistant, list.searchId, NotesScreenInput.Fill("replay")))
+
+        val filteredList = requireNotNull(actions.offer(assistant))
+        store.openNote("note-groceries")
+        assertFalse(actions.perform(assistant, filteredList.layoutId, NotesScreenInput.Press))
+        store.closeEditor()
+        assertFalse(actions.perform(assistant, filteredList.layoutId, NotesScreenInput.Press))
+        assertTrue(store.uiState.value.isGridMode)
+
+        store.openNote("note-groceries")
+        assertNull(actions.offer(assistant))
+        store.closeEditor()
+        val reopened = requireNotNull(actions.offer(assistant))
+        assertTrue(actions.perform(assistant, reopened.layoutId, NotesScreenInput.Press))
+        assertFalse(store.uiState.value.isGridMode)
+        val singleColumn = requireNotNull(actions.offer(assistant))
+        assertEquals("Grid view", singleColumn.layoutLabel)
+        assertFalse(actions.perform(assistant, reopened.layoutId, NotesScreenInput.Press))
+        assertTrue(actions.perform(assistant, singleColumn.layoutId, NotesScreenInput.Press))
+        assertTrue(store.uiState.value.isGridMode)
+
+        val beforePause = requireNotNull(actions.offer(assistant))
+        actions.invalidate()
+        assertFalse(actions.perform(assistant, beforePause.searchId, NotesScreenInput.Fill("")))
+        val visible = requireNotNull(actions.offer(assistant))
+        assertTrue(actions.perform(assistant, visible.searchId, NotesScreenInput.Fill("")))
+        assertEquals("", store.uiState.value.searchQuery)
+    }
+
     @Test
     fun askAlphaOverflowUsesLiveBinderWhenConnectedAndAppendsCleanly() = runTest {
         val liveProbe = object : BinderBrokerProbe {

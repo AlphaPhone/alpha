@@ -39,7 +39,7 @@ import { MediaExecutors } from "./executors.vibe"
 import { Talk, keepUpTo } from "./talk.vibe"
 import { sameBrowserPage } from "./words.ts"
 import { navigateFilesForReply, opensAtOnce } from "./views.vibe"
-import { isScreenOperation, sameInboxScreenDraft, screenPlace, screenRunNow, screenSpotNow, screenWords, type InboxScreenDraft, type ScreenVisit } from "./screen-control.vibe"
+import { isScreenOperation, sameInboxScreenDraft, screenRunNow, screenSpotNow, screenWords, type InboxScreenDraft, type ScreenVisit } from "./screen-control.vibe"
 
 interface ReviewDetails {
   readonly screenVisit?: ScreenVisit
@@ -463,7 +463,7 @@ function spokenFilter(
 ): SpokenReviewFilter {
   const directOpens = new Set(directOpenSteps(answer, opened, message, actions, at, atOnce, reply.screenVisit).map((proposal) => proposal.id))
   const reads = atOnce ? directReadMatches(answer, opened, message, reply, actions, at) : []
-  const directReads = new Set(reads.length === 1 ? reads.map((one) => one.proposal.id) : [])
+  const directReads = new Set(reads.map((one) => one.proposal.id))
   return { atOnce, directOpens, directReads, hasOpenMessage }
 }
 
@@ -617,11 +617,12 @@ function filesDetail(operation: DeviceOperation, files: FileReview, words: strin
 }
 
 function visibleCards(entries: readonly ({ card: MediaCard; fromTerminal: boolean } | undefined)[], terminalCurrent: boolean): readonly MediaCard[] {
-  const firstRead = entries.find((entry) => entry !== undefined && reviewedRead(entry.card.operation))?.card
+  const reviewsRead = (card: MediaCard) => reviewedRead(card.operation) && card.asked !== true
+  const firstRead = entries.find((entry) => entry !== undefined && reviewsRead(entry.card))?.card
   const visible: MediaCard[] = []
   for (const entry of entries) {
     if (entry === undefined || (entry.fromTerminal && !terminalCurrent)) continue
-    if (!reviewedRead(entry.card.operation) || entry.card === firstRead) visible.push(entry.card)
+    if (!reviewsRead(entry.card) || entry.card === firstRead) visible.push(entry.card)
   }
   return visible
 }
@@ -839,8 +840,8 @@ function words(value: NonNullable<ReturnType<typeof operation>>, visit?: ScreenV
 
 export interface SpokenReadOutcome {
   readonly ran: boolean
-  readonly reply?: { readonly messageId: string; readonly text: string }
-  readonly note?: string
+  readonly replies: ReadonlyArray<{ readonly messageId: string; readonly text: string }>
+  readonly notes: readonly string[]
 }
 
 /** Enrollment and the proposal protocol share the same live resident identity. */
@@ -1227,11 +1228,6 @@ function askedOpens(context: AskedOpenContext): MediaReview.Shape["openAsked"] {
     const allowed = try atOnce
     const steps = answer === undefined ? [] : directOpenSteps(answer, opened, message, actions, at, allowed, visit)
     if (steps.length === 0) return false
-    const screenSteps = steps.every((offer) => {
-      const op = readOperation(offer.payload.operation)?.operation
-      return op !== undefined && isScreenOperation(op)
-    })
-    const place = screenSteps ? screenPlace() : undefined
     return try lock.withPermits(1)(effect {
       for (const offer of steps) {
         const exact = readOperation(offer.payload.operation)
@@ -1239,7 +1235,7 @@ function askedOpens(context: AskedOpenContext): MediaReview.Shape["openAsked"] {
         const { id, digest } = offer
         const expiresAt = Date.parse(offer.expiresAt)
         const sameDraft = () => exact.operation.type !== "screen_fill" || inboxDraft === undefined || sameInboxScreenDraft(inboxDraft, false)
-        const active = effect { return isLatest(opened) && (try current) && (place === undefined || screenPlace() === place) && sameDraft() && opensAtOnceAsAsked(exact.operation, try atOnce, visit) && (try enrollmentIsCurrent(opened)) && (try Clock.currentTimeMillis) < expiresAt }
+        const active = effect { return isLatest(opened) && (try current) && sameDraft() && opensAtOnceAsAsked(exact.operation, try atOnce, visit) && (try enrollmentIsCurrent(opened)) && (try Clock.currentTimeMillis) < expiresAt }
         if (!(try active)) return false
         scopes.set(id, { active, ...(visit !== undefined && isScreenOperation(exact.operation) ? { screenVisit: visit } : {}) })
         const done = (tryPromise(() => opened.execute.approve({ id, digest, expiresAt, operation: exact.operation }, {
@@ -1259,42 +1255,48 @@ interface SpokenReadContext extends AskedOpenContext {
 
 function spokenReadRunner(context: SpokenReadContext): MediaReview.Shape["spokenReads"] {
   const { preferences, lock, scopes, isLatest, enrollmentIsCurrent, proposals, readAttempt, postReadCompletion } = context
+  const none: SpokenReadOutcome = { ran: false, replies: [], notes: [] }
   return effect (opened, message, reply, current, after) => {
     const actions = repliedDeviceActions(reply.actionResults)
-    if (![...actions.values()].some((action) => action === "Direct") || !(try current)) return { ran: false }
-    if (!opensAtOnce(try preferences.get())) return { ran: false }
+    if (![...actions.values()].some((action) => action === "Direct") || !(try current)) return none
+    if (!opensAtOnce(try preferences.get())) return none
     const answer = try proposals(opened)
     const at = try Clock.currentTimeMillis
     const matches = answer === undefined ? [] : directReadMatches(answer, opened, message, reply, actions, at)
-    const matched = matches.length === 1 ? matches[0] : undefined
-    if (matched === undefined) return { ran: false }
-    const { proposal, operation: op, origin } = matched
-    const expiresAt = Date.parse(proposal.expiresAt)
-    return try lock.withPermits(1)(effect {
-      const active = effect {
-        return isLatest(opened) && (try current) && opensAtOnce(try preferences.get())
-          && (try enrollmentIsCurrent(opened)) && (try Clock.currentTimeMillis) < expiresAt
-      }
-      if (!(try active)) return { ran: false }
-      scopes.set(proposal.id, { active })
-      const result = (tryPromise(() => opened.execute.approve({ id: proposal.id, digest: proposal.digest, expiresAt, operation: op }, {
-        live: true, nonsensitive: true, exact: true, forceReview: false, requestEligible: true, reviewed: false,
-      })) |> ensuring(%, sync(() => { scopes.delete(proposal.id) }))) catch () => undefined
-      if (result?.kind === "noAuthority" || result?.kind === "invalid") return { ran: false }
-      const stillAfter = op.type === "calendar_edit_local" ? after : current
-      if (result?.kind === "settled" && result.result.tag === "Applied" && result.synced) {
-        const read = try readAttempt(opened, { id: proposal.id, digest: proposal.digest, operation: op })
-        if (read !== undefined && isLatest(opened) && (try stillAfter) && (try enrollmentIsCurrent(opened))) {
-          const completed = try postReadCompletion(opened, proposal.id, proposal.digest, read.attempt, origin)
-          if (completed !== undefined) return { ran: true, reply: completed }
+    let outcome = none
+    for (const { proposal, operation: op, origin } of matches) {
+      const expiresAt = Date.parse(proposal.expiresAt)
+      const one = try lock.withPermits(1)(effect {
+        const active = effect {
+          return isLatest(opened) && (try current) && opensAtOnce(try preferences.get())
+            && (try enrollmentIsCurrent(opened)) && (try Clock.currentTimeMillis) < expiresAt
+        }
+        if (!(try active)) return undefined
+        scopes.set(proposal.id, { active })
+        const result = (tryPromise(() => opened.execute.approve({ id: proposal.id, digest: proposal.digest, expiresAt, operation: op }, {
+          live: true, nonsensitive: true, exact: true, forceReview: false, requestEligible: true, reviewed: false,
+        })) |> ensuring(%, sync(() => { scopes.delete(proposal.id) }))) catch () => undefined
+        if (result?.kind === "noAuthority" || result?.kind === "invalid") return undefined
+        const stillAfter = op.type === "calendar_edit_local" ? after : current
+        if (result?.kind === "settled" && result.result.tag === "Applied" && result.synced) {
+          const read = try readAttempt(opened, { id: proposal.id, digest: proposal.digest, operation: op })
+          if (read !== undefined && isLatest(opened) && (try stillAfter) && (try enrollmentIsCurrent(opened))) {
+            const completed = try postReadCompletion(opened, proposal.id, proposal.digest, read.attempt, origin)
+            if (completed !== undefined) return { reply: completed }
+          }
+        }
+        const refusedRead = result?.kind === "settled" && result.result.tag === "NoEffect"
+        return { note: refusedRead && op.type === "calls_read_recent" ? "Alpha couldn’t read your call log. Check call history access in Phone." : "Alpha couldn’t complete that read." }
+      })
+      if (one !== undefined) {
+        outcome = {
+          ran: true,
+          replies: one.reply === undefined ? outcome.replies : [...outcome.replies, one.reply],
+          notes: one.note === undefined ? outcome.notes : [...outcome.notes, one.note],
         }
       }
-      const refusedRead = result?.kind === "settled" && result.result.tag === "NoEffect"
-      const note = refusedRead && op.type === "calls_read_recent"
-        ? "Alpha couldn’t read your call log. Check call history access in Phone."
-        : "Alpha couldn’t complete that read."
-      return { ran: true, note }
-    })
+    }
+    return outcome
   }
 }
 
