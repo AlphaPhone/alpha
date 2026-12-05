@@ -48,6 +48,34 @@ public final class AlphaSuitePolicyTest {
         assertEquals(Map.of(), ThinNotesObservation.reviewOffer(other, offer, reviewJson));
     }
 
+    @Test public void reviewedNoteDraftRequiresTheExactNotesEditorControl() {
+        var policy = AlphaSuitePolicy.defaults();
+        var notes = new ThinNotesObservation.Profile(policy.ruleForView("Notes"), ThinNotesObservation.ACTION);
+        var files = new ThinNotesObservation.Profile(policy.ruleForView("Files"), ThinNotesObservation.APP_ACTION);
+        String offerJson = """
+            {"protocol":"ai.alphacompute.screen.v1","view":"notes","layer":"notes-editor","revision":8,
+             "controls":[{"role":"field","label":"Title","consequence":"outward","id":"c54c40df-7eb4-4cfe-ad11-6095294b63c2"},
+                         {"role":"field","label":"Note","consequence":"outward","id":"c54c40df-7eb4-4cfe-ad11-6095294b63c3"},
+                         {"role":"button","label":"Back to notes","consequence":"destructive","id":"c54c40df-7eb4-4cfe-ad11-6095294b63c4"}]}
+            """;
+        var offer = ThinNotesObservation.offer(notes, offerJson);
+        assertNotNull(offer);
+        assertEquals("Title", offer.controls().get(0).label());
+        assertEquals("destructive", offer.controls().get(2).consequence());
+        assertNull(ThinNotesObservation.offer(files, offerJson.replace("\"view\":\"notes\"", "\"view\":\"files\"")));
+        assertNull(ThinNotesObservation.offer(notes, offerJson.replace("notes-editor", "notes-list")));
+        assertNull(ThinNotesObservation.offer(notes, offerJson.replace("\"field\",\"label\":\"Title\"", "\"button\",\"label\":\"Title\"")));
+        assertNull(ThinNotesObservation.offer(notes, offerJson.replace(
+            "\"field\",\"label\":\"Title\",\"consequence\":\"outward\",", "\"button\",\"label\":\"Title\",")));
+        assertNull(ThinNotesObservation.offer(notes, offerJson.replace("outward", "destructive")));
+        assertNull(ThinNotesObservation.offer(notes, offerJson.replace("\"consequence\":\"outward\",", "")));
+        assertNull(ThinNotesObservation.offer(notes, offerJson.replace("\"label\":\"Note\"", "\"label\":\"Note\",\"value\":\"Private note\"")));
+        assertNull(ThinNotesObservation.offer(notes, offerJson.replace("\"label\":\"Title\"", "\"label\":\"Title\",\"disabled\":true")));
+        assertTrue(ThinNotesObservation.acceptsInput(notes, "notes-editor", "field", "Note", "a".repeat(4_000)));
+        assertFalse(ThinNotesObservation.acceptsInput(notes, "notes-editor", "field", "Title", "a".repeat(241)));
+        assertFalse(ThinNotesObservation.acceptsInput(notes, "notes-folder-draft", "field", "Folder name", "a".repeat(41)));
+    }
+
     @Test public void reviewedSaveMatchesOnlyTheNewContactsForm() {
         var contacts = new ThinNotesObservation.Profile(AlphaSuitePolicy.defaults().ruleForView("Contacts"), ThinNotesObservation.APP_ACTION);
         String offerJson = """

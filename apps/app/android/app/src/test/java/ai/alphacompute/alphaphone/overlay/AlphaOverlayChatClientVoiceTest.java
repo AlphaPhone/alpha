@@ -17,6 +17,7 @@ import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 import org.json.JSONException;
@@ -103,6 +104,32 @@ public final class AlphaOverlayChatClientVoiceTest {
                 "I’ve finished that step. Next I’ll work in Notes.", "Ready.", ""), listener.assistantUpdates);
             assertEquals("", reply.words.toString());
         }
+    }
+
+    // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+    @Test
+    public void aNoteDraftReviewIsOnlyForTheExactOfferedEditAndCanRunOnce() throws JSONException {
+        var choose = new AtomicReference<Consumer<Boolean>>();
+        var results = new ArrayList<Boolean>();
+        var turn = new AlphaCoreScreenTurn("conversation", "room", "Fill the title", () -> true,
+            ignored -> {}, (title, detail, callback) -> choose.set(callback), () -> () -> {});
+        var request = new JSONObject().put("lease", UUID.randomUUID().toString()).put("role", "field")
+            .put("label", "Title").put("value", "First draft");
+        var previous = AlphaNativeScreen.Operation.parse(request);
+        turn.review(previous.noteDraftReviewTitle(), previous.noteDraftReviewDetail(), previous, results::add);
+        Consumer<Boolean> oldApproval = choose.get();
+        var exact = AlphaNativeScreen.Operation.parse(request.put("value", "Current draft"));
+        turn.review(exact.noteDraftReviewTitle(), exact.noteDraftReviewDetail(), exact, results::add);
+        oldApproval.accept(true);
+        assertFalse(turn.consumeActionReview(previous));
+        assertFalse(turn.consumeActionReview(exact));
+        choose.get().accept(true);
+        assertFalse(turn.consumeActionReview(previous));
+        var anotherLease = AlphaNativeScreen.Operation.parse(request.put("lease", UUID.randomUUID().toString()));
+        assertFalse(turn.consumeActionReview(anotherLease));
+        assertTrue(turn.consumeActionReview(exact));
+        assertFalse(turn.consumeActionReview(exact));
+        assertEquals(List.of(false, true), results);
     }
 
     private static JSONObject steps(String... statuses) throws Exception {

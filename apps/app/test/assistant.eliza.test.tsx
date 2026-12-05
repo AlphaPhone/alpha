@@ -83,6 +83,9 @@ it('Sends Core screen proposals to current Android controls (spec/app/assistant/
   let layout = "Grid view";
   let search = "";
   let view: "notes" | "workflows" | "files" = "notes";
+  let notesEditor = false;
+  let askFirst = true;
+  let noteTitle = "Existing draft kept on the phone";
   let prompts = false;
   const draftName = "Reviewed Core folder";
   const prepared: string[] = [];
@@ -93,7 +96,7 @@ it('Sends Core screen proposals to current Android controls (spec/app/assistant/
   const replies: { id: string; kind: string; text?: string }[] = [];
   const unplug = plugIn({
     ...plugins(world, { agent, cloud: forward(mine.cloud.local, mine.key.token) }),
-    AlphaPreferences: () => ({ get: async () => ({ found: true, value: JSON.stringify({ ...fresh, askFirst: true }) }) }),
+    AlphaPreferences: () => ({ get: async () => ({ found: true, value: JSON.stringify({ ...fresh, askFirst }) }) }),
     AlphaCoreScreen: (emit) => {
       sendEvent = emit;
       return {
@@ -112,7 +115,7 @@ it('Sends Core screen proposals to current Android controls (spec/app/assistant/
           lease = "";
           return { applied: true };
         },
-        review: (review: { id: string; title: string; detail: string }) => new Promise((resolve) => {
+        review: (review: { id: string; title: string; detail: string; action?: unknown }) => new Promise((resolve) => {
           card = review;
           approve = resolve;
         }),
@@ -129,6 +132,9 @@ it('Sends Core screen proposals to current Android controls (spec/app/assistant/
           { role: "option", label: "Prompts" },
           { role: "option", label: "All types" },
         ],
+      } : notesEditor ? {
+        view: "notes", layer: "notes-editor", revision: actions.length + 1, lease, actionable: [0], requiresOwnerReview: [0],
+        controls: [{ role: "field", label: "Title", value: noteTitle, consequence: "outward" }],
       } : {
         view: "notes", layer: "notes-list", revision: actions.length + 1, lease,
         controls: [{ role: "button", label: layout }, { role: "field", label: "Search your notes" }],
@@ -138,6 +144,7 @@ it('Sends Core screen proposals to current Android controls (spec/app/assistant/
         actions.push(asked);
         lease = "";
         if (view === "workflows" && asked.role === "button" && asked.label === "Prompts") prompts = true;
+        else if (notesEditor && asked.role === "field" && asked.label === "Title" && asked.value !== undefined) noteTitle = asked.value;
         else if (asked.role === "button" && asked.label === layout) layout = "Single column view";
         else if (asked.role === "field" && asked.label === "Search your notes" && asked.value !== undefined) search = asked.value;
         else return { applied: false };
@@ -215,6 +222,28 @@ it('Sends Core screen proposals to current Android controls (spec/app/assistant/
     const reviewTurn = exchanges.find(({ path, asked }) => path.endsWith("/messages/stream") && asked.includes("Please press Create"));
     expect(reviewTurn?.asked).toContain("files-new-folder");
     for (const privateValue of [draftName, ...prepared]) expect(reviewTurn?.asked).not.toContain(privateValue);
+
+    view = "notes";
+    notesEditor = true;
+    askFirst = false;
+    const existingTitle = noteTitle;
+    const title = "Draft from Ask Alpha";
+    const fill = { type: "screen_fill", label: "Title", value: title } as const;
+    card = undefined;
+    const request = "Fill the Title with Draft from Ask Alpha";
+    await prompt("approve-note", request, fill);
+    const exact = { lease, role: "field", label: "Title", value: title };
+    await onScreen(() => expect(card).toMatchObject({ id: "approve-note", title: "Fill “Title”", action: exact }), 60_000);
+    expect(noteTitle).toBe(existingTitle);
+    expect(actions).toHaveLength(3);
+    approve?.({ approved: true });
+    await onScreen(() => expect(replies.find(({ id, kind }) => id === "approve-note" && kind === "finished")?.text)
+      .toBe("Filled the note draft."), 60_000);
+    expect(actions.at(-1)).toEqual(exact);
+    expect(noteTitle).toBe(title);
+    const noteTurn = exchanges.find(({ path, asked }) => path.endsWith("/messages/stream") && asked.includes(request));
+    expect(noteTurn?.asked).toContain("notes-editor");
+    expect(noteTurn?.asked).not.toContain(existingTitle);
   } finally {
     unplug();
   }

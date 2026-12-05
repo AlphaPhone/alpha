@@ -22,7 +22,7 @@ type Press = { readonly kind: "navigation"; readonly layer: string; readonly wit
   | { readonly kind: "selection"; readonly element: HTMLElement; readonly value: ScreenControl["value"] };
 type Action = { readonly kind: "fill"; readonly value: ScreenControl["value"] } | Press
   | { readonly kind: "confirmation"; readonly binding: Confirmation };
-type Target = { readonly seen: SeenControl; readonly spot: string; readonly action: Action };
+type Target = { readonly seen: SeenControl; readonly spot: string; readonly action: Action; readonly ownerReview: boolean };
 type Displayed = { readonly seen: SeenScreen; readonly anchor: Element; readonly layer: string; readonly visit?: number; readonly controls: readonly SeenControl[] };
 
 const layerMarker = "data-alpha-thin-layer";
@@ -49,7 +49,7 @@ export function thinScreenReview(element: HTMLButtonElement, draft: object, prep
 
 export interface ThinWebScreenBridge {
   read(): { readonly labels?: readonly string[]; readonly offer?: Offer; readonly reviewOffer?: ReviewOffer } | null;
-  perform(id: string, value?: string): Outcome;
+  perform(id: string, value?: string, reviewed?: true): Outcome;
   status(id: string): Outcome;
   prepare(id: string): PrepareOutcome;
   reviewStatus(id: string): PrepareOutcome;
@@ -113,6 +113,18 @@ function legacyNotesLabels(displayed: Displayed): readonly string[] | undefined 
   return ["Notes", ...new Set(labels)];
 }
 
+function noteDraftConsequence(view: string, layer: string, { role, label }: ScreenControl): ScreenControl["consequence"] {
+  if (view !== "notes" || layer !== "notes-editor") return undefined;
+  if (role === "field" && (label === "Title" || label === "Note")) return "outward";
+  return role === "button" && label === "Back to notes" ? "destructive" : undefined;
+}
+
+function noteDraftValues(displayed: Displayed): string {
+  return JSON.stringify(displayed.controls.flatMap(({ control, element }) =>
+    control.role === "field" && (element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement)
+      ? [{ label: control.label, value: element.value }] : []));
+}
+
 /** The exact current owner-annotated scope of an installed thin Alpha view, with at most one live offer. */
 export function exposeThinWebScreen(node: HTMLElement, view: string): (() => void) | undefined {
   const host = node.ownerDocument.defaultView;
@@ -122,7 +134,8 @@ export function exposeThinWebScreen(node: HTMLElement, view: string): (() => voi
   const current = () => node.isConnected && node.dataset.alphaView === view && node.ownerDocument.visibilityState === "visible" ? shown(node, wireView) : undefined;
   let revision = 0;
   type ReviewTarget = { readonly seen: SeenControl; readonly binding: ReviewBinding };
-  type Capture = { readonly displayed: Displayed; readonly expires: number; readonly handles: ReadonlyMap<string, Target>; readonly review: ReadonlyMap<string, ReviewTarget> };
+  type Capture = { readonly displayed: Displayed; readonly expires: number; readonly handles: ReadonlyMap<string, Target>;
+    readonly review: ReadonlyMap<string, ReviewTarget>; readonly notesDraft?: string };
   let offered: Capture | undefined;
   let readback: { readonly id: string; readonly confirmed: (screen: Displayed) => boolean; readonly expires: number } | undefined;
   let preparing: { readonly id: string; readonly nonce: string; readonly current: (requireEnabled?: boolean) => boolean; plan: ReviewPlan | "refused" | undefined } | undefined;
@@ -155,10 +168,12 @@ export function exposeThinWebScreen(node: HTMLElement, view: string): (() => voi
       const handles = new Map<string, Target>();
       const review = new Map<string, ReviewTarget>();
       const controls = displayed.controls.map((seen): OfferedControl => {
-        const { role, label, disabled, consequence } = seen.control;
+        const { role, label, disabled } = seen.control;
+        const reviewed = noteDraftConsequence(wireView, displayed.layer, seen.control);
+        const consequence = reviewed ?? seen.control.consequence;
         const action = actionOf(seen);
         const id = action ? host.crypto.randomUUID() : undefined;
-        if (action && id) handles.set(id, { seen, spot: screenSpot(displayed.seen, seen), action });
+        if (action && id) handles.set(id, { seen, spot: screenSpot(displayed.seen, seen), action, ownerReview: reviewed !== undefined });
         const binding = role === "button" && consequence === "outward" && screenControlRun(seen.control, true) === "ControlRunsNow"
           ? reviews.get(seen.element) : undefined;
         if (binding) review.set(host.crypto.randomUUID(), { seen, binding });
@@ -174,19 +189,22 @@ export function exposeThinWebScreen(node: HTMLElement, view: string): (() => voi
       const reviewControls = Array.from(review, ([id, target]) => ({ id, label: target.seen.control.label }))
         .filter(({ label }) => controls.some((control) => control.label === label && control.role === "button" && !control.disabled && control.consequence === "outward"));
       const reviewOffer = offer === undefined || reviewControls.length !== 1 ? undefined : { revision: offer.revision, layer: offer.layer, controls: reviewControls };
-      if (offer) offered = { displayed, expires: host.performance.now() + 120_000, handles, review: reviewOffer ? review : new Map() };
+      const notesDraft = wireView === "notes" && displayed.layer === "notes-editor" ? noteDraftValues(displayed) : undefined;
+      if (offer) offered = { displayed, expires: host.performance.now() + 120_000, handles, review: reviewOffer ? review : new Map(),
+        ...(notesDraft === undefined ? {} : { notesDraft }) };
       return { ...(labels === undefined ? {} : { labels }), ...(offer === undefined ? {} : { offer }), ...(reviewOffer === undefined ? {} : { reviewOffer }) };
     },
-    perform(id, value) {
+    perform(id, value, reviewed) {
       if (observer.takeRecords().length !== 0) offered = undefined;
       const capture = offered;
       const target = typeof id === "string" ? capture?.handles.get(id) : undefined;
-      if (!capture || !target) return "refused";
+      if (!capture || !target || target.ownerReview !== (reviewed === true)) return "refused";
       retire();
       const screen = current();
       const live = screen?.controls.find(({ element }) => element === target.seen.element);
       const action = live && actionOf(live);
       if (!screen || !live || !action || !sameVisit(screen, capture)
+        || (target.ownerReview && noteDraftValues(screen) !== capture.notesDraft)
         || live.control.label !== target.seen.control.label || live.control.role !== target.seen.control.role
         || !sameAction(action, target.action) || screenSpot(screen.seen, live) !== target.spot) return "refused";
       if (action.kind === "fill") {

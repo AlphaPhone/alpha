@@ -31,6 +31,8 @@ final class AlphaCoreScreenTurn {
     final CompletableFuture<Result> result = new CompletableFuture<>();
     private AlphaNativeScreen.ReviewPreview preparedReview;
     private String approvedNonce;
+    private AlphaNativeScreen.Operation approvedAction;
+    private Object reviewPresentation;
 
     AlphaCoreScreenTurn(String conversation, String room, String text,
         BooleanSupplier current, Consumer<String> preview, Review review, Supplier<Runnable> yieldFocus) throws JSONException {
@@ -61,15 +63,22 @@ final class AlphaCoreScreenTurn {
             || route.matches("/api/client-devices/proposals/[A-Za-z0-9_-]{1,128}/(decision|claim|receipt)");
     }
 
-    void review(String title, String detail, Consumer<Boolean> choose) {
+    void review(String title, String detail, AlphaNativeScreen.Operation action, Consumer<Boolean> choose) {
+        approvedAction = null;
+        approvedNonce = null;
+        Object presentation = new Object();
+        reviewPresentation = presentation;
         if (!current() || title.isBlank() || title.length() > 160 || detail.length() > 4_200) {
             choose.accept(false);
             return;
         }
         AlphaNativeScreen.ReviewPreview prepared = preparedReview;
         review.show(title, detail, allowed -> {
-            boolean approved = allowed && current();
-            if (approved && prepared != null && preparedReview == prepared
+            boolean approved = allowed && current() && reviewPresentation == presentation;
+            if (reviewPresentation == presentation) reviewPresentation = null;
+            if (approved && action != null) {
+                approvedAction = action;
+            } else if (approved && prepared != null && preparedReview == prepared
                 && prepared.title().equals(title) && prepared.detail().equals(detail)) {
                 approvedNonce = prepared.nonce();
             }
@@ -80,6 +89,13 @@ final class AlphaCoreScreenTurn {
     void prepared(AlphaNativeScreen.ReviewPreview preview) {
         preparedReview = preview;
         approvedNonce = null;
+        approvedAction = null;
+    }
+
+    boolean consumeActionReview(AlphaNativeScreen.Operation action) {
+        if (!current() || !action.equals(approvedAction)) return false;
+        approvedAction = null;
+        return true;
     }
 
     boolean consumeReview(String nonce) {

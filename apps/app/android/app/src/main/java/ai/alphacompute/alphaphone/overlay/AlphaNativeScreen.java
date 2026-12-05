@@ -1,6 +1,7 @@
 package ai.alphacompute.alphaphone.overlay;
 
 import ai.alphacompute.ipc.AlphaIpcContract;
+import ai.alphacompute.ipc.AlphaSuitePolicy;
 import ai.alphacompute.ipc.ThinNotesObservation;
 import ai.eliza.plugins.passwords.PasswordSurfaces;
 import android.app.DirectAction;
@@ -29,6 +30,7 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
+import java.util.function.Predicate;
 import java.util.function.Supplier;
 import java.util.regex.Pattern;
 import org.json.JSONArray;
@@ -99,10 +101,11 @@ final class AlphaNativeScreen {
     }
 
     private record OfferedAction(DirectAction action, String controlId, String reviewId, String consequence, boolean disabled) {
-        Bundle arguments(String value) {
+        Bundle arguments(String value, boolean reviewed) {
             Bundle result = new Bundle();
             if (controlId != null) result.putString(ThinNotesObservation.ID, controlId);
             if (value != null) result.putString(ThinNotesObservation.VALUE, value);
+            if (reviewed) result.putBoolean(ThinNotesObservation.REVIEWED, true);
             return result;
         }
     }
@@ -186,14 +189,25 @@ final class AlphaNativeScreen {
             try {
                 JSONArray actionable = new JSONArray();
                 JSONArray reviewable = new JSONArray();
+                JSONArray requiresOwnerReview = new JSONArray();
+                var profile = ThinNotesObservation.profileFor(target.app().activity());
                 int index = 0;
-                for (OfferedAction control : offer.actions().values()) {
+                for (var entry : offer.actions().entrySet()) {
+                    var target = entry.getKey();
+                    var control = entry.getValue();
                     if (control.reviewId() != null) reviewable.put(index);
-                    else if (control.action() != null) actionable.put(index);
+                    else if (control.action() != null) {
+                        actionable.put(index);
+                        if (ThinNotesObservation.ownerReviewConsequence(profile, offer.layer(), target.role(), target.label()) != null) {
+                            requiresOwnerReview.put(index);
+                        }
+                    }
                     index++;
                 }
-                return new JSONObject().put("screen", described(offer).put("lease", id)
-                    .put("actionable", actionable).put("reviewable", reviewable).put("text", offer.text()));
+                JSONObject screen = described(offer).put("lease", id)
+                    .put("actionable", actionable).put("reviewable", reviewable).put("text", offer.text());
+                if (requiresOwnerReview.length() != 0) screen.put("requiresOwnerReview", requiresOwnerReview);
+                return new JSONObject().put("screen", screen);
             } catch (JSONException impossible) {
                 throw new IllegalStateException(impossible);
             }
@@ -242,13 +256,14 @@ final class AlphaNativeScreen {
             .put("screen", described(offer).put("text", offer.text()).put("truncated", offer.actions().isEmpty()));
     }
 
-    private record Operation(String lease, Control control, String value) {
+    record Operation(String lease, Control control, String value) {
         boolean names(Control candidate) {
             return control.label().equals(candidate.label())
                 && ("field".equals(control.role()) == "field".equals(candidate.role()));
         }
 
         static Operation parse(JSONObject input) {
+            if (input == null) return null;
             Control control = Control.parse(input.opt("role"), input.opt("label"));
             if (control == null || !(input.opt("lease") instanceof String id) || id.length() != 36) return null;
             if ("button".equals(control.role())) {
@@ -258,6 +273,16 @@ final class AlphaNativeScreen {
                 || value.codePoints().anyMatch(code -> (Character.isISOControl(code) && code != '\t' && code != '\n')
                     || code == 0x2028 || code == 0x2029)) return null;
             return new Operation(id, control, value);
+        }
+
+        String noteDraftReviewTitle() {
+            return (value == null ? "Press" : "Fill") + " “" + control.label() + "”";
+        }
+
+        String noteDraftReviewDetail() {
+            String label = "Notes";
+            return value == null ? label + "\n\nGoing back can save changes to the note."
+                : (value.isEmpty() ? "Clear the field." : value) + "\n\n" + label + "\n\nThis edit can be saved automatically.";
         }
     }
 
@@ -288,8 +313,7 @@ final class AlphaNativeScreen {
 
     static boolean isOwnedScreenPackage(String packageName) {
         return APPS.stream().anyMatch(app -> app.activity().getPackageName().equals(packageName))
-            || (packageName != null && ThinNotesObservation.profileFor(
-                new ComponentName(packageName, ThinNotesObservation.COMPONENT.getClassName())) != null);
+            || (packageName != null && AlphaSuitePolicy.defaults().ruleForThinActivity(packageName, AlphaSuitePolicy.THIN_ACTIVITY) != null);
     }
 
     private static App appAt(ComponentName component) {
@@ -501,7 +525,22 @@ final class AlphaNativeScreen {
         });
     }
 
-    void perform(JSONObject input, Supplier<Runnable> yieldFocus, Consumer<Boolean> reply, Runnable unconfirmed) {
+    boolean reviewsNoteDraft(Operation operation) {
+        Lease offered = lease;
+        if (operation == null || offered == null || !hasLease(operation.lease())) return false;
+        var profile = ThinNotesObservation.profileFor(offered.target().app().activity());
+        Control control = operation.control();
+        if (ThinNotesObservation.ownerReviewConsequence(profile, offered.offer().layer(), control.role(), control.label()) == null) {
+            return false;
+        }
+        OfferedAction action = offered.offer().actions().get(control);
+        return action != null && action.controlId() != null && !action.disabled()
+            && (operation.value() == null || ThinNotesObservation.acceptsInput(
+                profile, offered.offer().layer(), control.role(), control.label(), operation.value()));
+    }
+
+    void perform(JSONObject input, Supplier<Runnable> yieldFocus, Predicate<Operation> consumeReview,
+        Consumer<Boolean> reply, Runnable unconfirmed) {
         Lease offered = lease;
         Operation operation = Operation.parse(input);
         if (offered == null || operation == null || !offered.id().equals(operation.lease())
@@ -519,13 +558,19 @@ final class AlphaNativeScreen {
         Control control = selected.getKey();
         OfferedAction action = selected.getValue();
         var profile = ThinNotesObservation.profileFor(offered.target().app().activity());
+        boolean needsReview = ThinNotesObservation.ownerReviewConsequence(
+            profile, offered.offer().layer(), control.role(), control.label()) != null;
+        if (needsReview && !consumeReview.test(operation)) {
+            reply.accept(false);
+            return;
+        }
         boolean needsFocus = ThinNotesObservation.needsActionFocus(profile, offered.offer().layer(), control.role(), control.label());
         Runnable restoreFocus = needsFocus ? yieldFocus.get() : () -> {};
         if (restoreFocus == null) {
             reply.accept(false);
             return;
         }
-        dispatch(action.action(), action.arguments(operation.value()), result -> {
+        dispatch(action.action(), action.arguments(operation.value(), needsReview), result -> {
             restoreFocus.run();
             completeAction(result, reply, unconfirmed);
         }, () -> {

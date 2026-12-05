@@ -439,7 +439,7 @@ import {
   parseOverlayShowDetail,
 } from bridge
 export { MAX_CONTEXT_SNAPSHOT_BYTES, attachOverlayEvents, parseActiveForegroundContext, parseOverlayShowDetail }
-export type { ActionResultEvent, ActiveForegroundContext, AlphaIntentDetail, AlphaIntentResult, AssistContextEvent, OverlayShowDetail, TouchableRect }
+export type { ActionResultEvent, ActiveForegroundContext, AlphaIntentDetail, AlphaIntentResult, AssistContextEvent, NativeScreenAction, OverlayShowDetail, TouchableRect }
 
 const contextName = "AlphaContext"
 const overlayName = "AlphaOverlayHost"
@@ -454,6 +454,7 @@ const NativeScreen = Schema.Struct({
   text: Schema.optionalKey(ScreenDescription.fields.text),
   actionable: Schema.optionalKey(Schema.Array(Schema.Int)),
   reviewable: Schema.optionalKey(Schema.Array(Schema.Int)),
+  requiresOwnerReview: Schema.optionalKey(Schema.Array(Schema.Int)),
 })
 const NativeScreenReply = Schema.decodeUnknownOption(Schema.Struct({ screen: NativeScreen }))
 const NativeScreenActionReply = Schema.decodeUnknownOption(Schema.Struct({ applied: Schema.Boolean }))
@@ -469,7 +470,8 @@ export effect function getNativeScreen(): (NativeScreenOffer | undefined)!! {
   const screen = offered.value.screen
   return screen.revision > 0 && parseView(screen.view)?.toLowerCase() === screen.view
     && screen.layer.startsWith(`${screen.view}-`) && screen.controls.length > 0
-    && [...screen.actionable ?? [], ...screen.reviewable ?? []].every((index) => index >= 0 && index < screen.controls.length)
+    && [...screen.actionable ?? [], ...screen.reviewable ?? [], ...screen.requiresOwnerReview ?? []]
+      .every((index) => index >= 0 && index < screen.controls.length)
     ? screen : undefined
 }
 

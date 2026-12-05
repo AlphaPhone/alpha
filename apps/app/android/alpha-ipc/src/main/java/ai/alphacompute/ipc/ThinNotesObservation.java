@@ -6,6 +6,7 @@ import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
 import org.json.JSONArray;
@@ -14,8 +15,6 @@ import org.json.JSONObject;
 
 /** Owned thin screen offers and the original Notes list observation shared by the Activity and elected Assistant. */
 public final class ThinNotesObservation {
-    public static final String PACKAGE = "ai.alphacompute.notes";
-    public static final ComponentName COMPONENT = new ComponentName(PACKAGE, AlphaSuitePolicy.THIN_ACTIVITY);
     public static final String ACTION = "ai.alphacompute.thin-notes.observe.v1";
     public static final String APP_ACTION = "ai.alphacompute.thin-web.screen.v1";
     public static final String LABELS = "labels";
@@ -28,6 +27,7 @@ public final class ThinNotesObservation {
     public static final String REVIEW_DETAIL = "reviewDetail";
     public static final String ID = "id";
     public static final String VALUE = "value";
+    public static final String REVIEWED = "reviewed";
     public static final String STATUS = "status";
     public static final int MAX_OFFER_BYTES = 8_192;
     public static final String VIEW = "notes";
@@ -68,10 +68,6 @@ public final class ThinNotesObservation {
         }
     }
 
-    public static Offer offer(String encoded) {
-        return offer(profileFor(COMPONENT), encoded);
-    }
-
     public static Offer offer(Profile profile, String encoded) {
         if (profile == null || WITHHELD.contains(profile.app().id()) || encoded == null || encoded.length() > MAX_OFFER_BYTES
             || encoded.getBytes(StandardCharsets.UTF_8).length > MAX_OFFER_BYTES) return null;
@@ -95,9 +91,11 @@ public final class ThinNotesObservation {
                 boolean disabled = Boolean.TRUE.equals(control.opt("disabled"));
                 String consequence = control.opt("consequence") instanceof String value ? value : null;
                 String id = control.opt(ID) instanceof String value ? value : null;
+                String requiredReview = ownerReviewConsequence(profile, layer, role, label);
                 if (control.length() != 2 + (disabled ? 1 : 0) + (consequence == null ? 0 : 1) + (id == null ? 0 : 1)
+                    || (notesEditor(profile, layer) && requiredReview == null)
                     || (consequence != null && !CONSEQUENCES.contains(consequence))
-                    || (id != null && (disabled || consequence != null || id.length() != 36
+                    || (id != null && (disabled || !Objects.equals(consequence, requiredReview) || id.length() != 36
                         || !UUID.fromString(id).toString().equals(id) || !ids.add(id)))) return null;
                 allowed.add(new Control(id, role, label, consequence, disabled));
             }
@@ -107,8 +105,22 @@ public final class ThinNotesObservation {
         }
     }
 
-    public static int inputLimit(Profile profile) {
-        return VIEW.equals(profile.app().id()) ? 40 : 4_000;
+    public static String ownerReviewConsequence(Profile profile, String layer, String role, String label) {
+        if (!notesEditor(profile, layer)) return null;
+        if ("field".equals(role) && ("Title".equals(label) || "Note".equals(label))) return "outward";
+        return "button".equals(role) && "Back to notes".equals(label) ? "destructive" : null;
+    }
+
+    private static boolean notesEditor(Profile profile, String layer) {
+        return profile != null && VIEW.equals(profile.app().id()) && ACTION.equals(profile.carrier()) && "notes-editor".equals(layer);
+    }
+
+    public static boolean acceptsInput(Profile profile, String layer, String role, String label, String value) {
+        boolean note = VIEW.equals(profile.app().id());
+        boolean editor = ownerReviewConsequence(profile, layer, role, label) != null;
+        int limit = editor && "Title".equals(label) ? 240 : note && !editor ? 40 : 4_000;
+        return value.length() <= limit
+            && value.codePoints().noneMatch(code -> Character.isISOControl(code) || code == 0x2028 || code == 0x2029);
     }
 
     public static boolean needsActionFocus(Profile profile, String layer, String role, String label) {

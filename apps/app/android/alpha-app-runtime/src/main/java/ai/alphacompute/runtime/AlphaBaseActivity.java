@@ -273,10 +273,12 @@ public abstract class AlphaBaseActivity extends BridgeActivity {
         }
         String id;
         String value;
+        boolean reviewed;
         try {
             id = arguments.getString(ThinNotesObservation.ID);
             value = arguments.getString(ThinNotesObservation.VALUE);
-            if (arguments.size() != (value == null ? 1 : 2)) {
+            reviewed = Boolean.TRUE.equals(arguments.get(ThinNotesObservation.REVIEWED));
+            if (arguments.size() != 1 + (value == null ? 0 : 1) + (reviewed ? 1 : 0)) {
                 complete.accept(screenResult("refused"));
                 return;
             }
@@ -286,14 +288,17 @@ public abstract class AlphaBaseActivity extends BridgeActivity {
         }
         var target = id == null ? null : offered.offer().controls().stream().filter(control -> id.equals(control.id())).findFirst().orElse(null);
         if (target == null || "field".equals(target.role()) != (value != null)
-            || (value != null && (value.length() > ThinNotesObservation.inputLimit(offered.profile())
-            || value.codePoints().anyMatch(code -> Character.isISOControl(code) || code == 0x2028 || code == 0x2029)))) {
+            || reviewed != (ThinNotesObservation.ownerReviewConsequence(
+                offered.profile(), offered.offer().layer(), target.role(), target.label()) != null)
+            || (value != null && !ThinNotesObservation.acceptsInput(
+                offered.profile(), offered.offer().layer(), target.role(), target.label(), value))) {
             complete.accept(screenResult("refused"));
             return;
         }
         thinScreenOffer = null;
         String handle = JSONObject.quote(id);
-        String input = value == null ? "" : ", " + JSONObject.quote(value);
+        String input = value == null ? (reviewed ? ", undefined" : "") : ", " + JSONObject.quote(value);
+        if (reviewed) input += ", true";
         String dispatch = "window.alphaThinScreen?.perform(" + handle + input + ") ?? null";
         String readback = "window.alphaThinScreen?.status(" + handle + ") ?? null";
         boolean needsFocus = ThinNotesObservation.needsActionFocus(offered.profile(), offered.offer().layer(), target.role(), target.label());

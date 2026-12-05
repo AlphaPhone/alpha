@@ -109,7 +109,7 @@ function sameButCount(before: Editor.Editor | undefined, after: Editor.Editor | 
 
 /** The title as it is typed: what a key typed in it draws again. */
 const TitleField = memo(function TitleField({ drafts, edit, locked }: FieldProps) {
-  return <NoteTitle value={useDraft(drafts, titleOfDraft)} readOnly={locked} onChange={(event) => {
+  return <NoteTitle data-alpha-thin-control="" maxLength={240} value={useDraft(drafts, titleOfDraft)} readOnly={locked} onChange={(event) => {
     const title = event.currentTarget.value.slice(0, 240);
     edit((draft) => ({ ...draft, title }));
   }} />;
@@ -117,7 +117,7 @@ const TitleField = memo(function TitleField({ drafts, edit, locked }: FieldProps
 
 /** A text note's words as they are typed: what a key typed in them draws again. */
 const BodyField = memo(function BodyField({ drafts, edit, locked }: FieldProps) {
-  return <NoteBody value={useDraft(drafts, bodyOfDraft)} readOnly={locked} onChange={(event) => {
+  return <NoteBody data-alpha-thin-control="" maxLength={20_000} value={useDraft(drafts, bodyOfDraft)} readOnly={locked} onChange={(event) => {
     const body = event.currentTarget.value.slice(0, 20_000);
     edit((draft) => ({ ...draft, body }));
   }} />;
@@ -208,6 +208,8 @@ const EditorScreen = memo(function EditorScreen({ runtime, creation }: { readonl
   const isFresh = current.fresh;
   const menuBound = !isFresh && sharing.saved && actionsState?.owner === current.owner && actionsState.note === current.note && actionsState.revision === current.draft.base;
   const reviewed = menuBound && actionsState.sharing;
+  const thinDraft = kind === "Text" && current.link.tie === "NoLink" && !current.gone && !current.deleting
+    && current.draft.sync !== "Conflicted" && !reviewed && !(menuBound ? actionsState.open : unboundMenu);
   const reviewShare = { type: "reviewShare" } as const;
   const closeShare = { type: "closeShare" } as const;
   const chooseDestination = (destination: Destination) => {
@@ -257,6 +259,8 @@ const EditorScreen = memo(function EditorScreen({ runtime, creation }: { readonl
     <NoteForm
       className="relative inset-auto min-h-0 flex-1"
       data-alpha-subview="notes-editor"
+      data-alpha-thin-layer={thinDraft ? "notes-editor" : undefined}
+      backLayer={thinDraft && close ? "notes-list" : undefined}
       title={<TitleField drafts={content} edit={edit} locked={!editable} />}
       body={checklist ? <ChecklistField drafts={content} edit={edit} locked={!editable} creation={creation} pending={pending} onAddItem={flushPendingNext} /> : <BodyField drafts={content} edit={edit} locked={!editable} />}
       kind={checklist ? "list" : "text"}
@@ -556,7 +560,7 @@ const ListedNotes = memo(function ListedNotes({ runtime, collection, covered, hi
   const emptyActions = !selecting && state.filter === 0 && (canNewNote || canStartRecord) ? (
     <div className="flex flex-wrap items-center justify-center gap-2.5">
       {canNewNote && (
-        <Button onClick={() => void runtime.runPromise(writer.newNote("Text", available, state.filter, covered))}>
+        <Button data-alpha-thin-control="notes-editor" onClick={() => void runtime.runPromise(writer.newNote("Text", available, state.filter, covered))}>
           <Plus aria-hidden className="size-5" />New note
         </Button>
       )}
@@ -684,7 +688,7 @@ function NotesList({ alpha, runtime }: { readonly alpha: Alpha; readonly runtime
         {!shownEmptyActions && (canStartRecord || canNewNote) && (
           <div className="flex shrink-0 items-center gap-2">
             {canStartRecord && <Button size="icon" variant="secondary" aria-label="Record voice note" onClick={() => void runtime.runPromise(record)}><Mic aria-hidden className="size-5" /></Button>}
-            {canNewNote && <Button size="icon" variant="primary" aria-label="New note" onClick={() => void runtime.runPromise(writer.newNote("Text", available, state.filter, draftWaiting))}><Plus aria-hidden className="size-5" /></Button>}
+            {canNewNote && <Button size="icon" variant="primary" aria-label="New note" data-alpha-thin-control="notes-editor" onClick={() => void runtime.runPromise(writer.newNote("Text", available, state.filter, draftWaiting))}><Plus aria-hidden className="size-5" /></Button>}
           </div>
         )}
         {hasOptionsMenu && <Menu>
