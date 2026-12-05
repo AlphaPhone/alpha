@@ -1582,7 +1582,7 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
             readonly toolChoice?: "auto" | "none";
             readonly signed?: boolean;
             readonly sensitive?: boolean;
-            readonly view?: "notes" | "phone" | "files" | "photos" | "settings";
+            readonly view?: "notes" | "phone" | "files" | "photos" | "settings" | "inbox";
             readonly reading?: { readonly layer: string; readonly text: string; readonly revisionOffset?: number; readonly truncated?: boolean };
             readonly readingSource?: "device" | "telegram";
             readonly withoutReadback?: boolean;
@@ -1753,6 +1753,16 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
         expect(await ask("What is on this screen", { ...album, reading: { ...album.reading, text: "Private album fixture" } })).toMatchObject({
           text: "[answer] The current view is Photos.", toolCalls: [], finishReason: "stop",
         });
+        const messageList = { view: "inbox", displayed: [], signed: false, reading: {
+          layer: "inbox-list", text: "Message list",
+        } } as const;
+        expect(await ask("What is on this screen", messageList)).toMatchObject({
+          text: "[answer] Message list is open in Inbox.", toolCalls: [], finishReason: "stop",
+        });
+        expect(await ask("What is on this screen", { ...messageList, reading: { ...messageList.reading, text: "Private subject" } })).toMatchObject({
+          text: "[answer] The current view is Inbox.", toolCalls: [], finishReason: "stop",
+        });
+        expect(await ask("What is on this screen", { ...messageList, sensitive: true })).toMatchObject(unavailable);
         const sound = { view: "settings", displayed: [{ role: "button", label: "Back to General" }], signed: false, reading: {
           layer: "settings-sound", text: "Sound",
         } } as const;

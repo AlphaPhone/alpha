@@ -241,6 +241,30 @@ public final class AlphaSuitePolicyTest {
         assertNull(ThinNotesObservation.offer(settings, page.formatted("activity", activityBack + ",{\"role\":\"button\",\"label\":\"Private journal contact\"}")));
     }
 
+    @Test public void describesTheSavedInboxMessageListWithAnEmptyActionMap() {
+        var policy = AlphaSuitePolicy.defaults();
+        var inbox = new ThinNotesObservation.Profile(policy.ruleForView("Inbox"), ThinNotesObservation.APP_ACTION);
+        var files = new ThinNotesObservation.Profile(policy.ruleForView("Files"), ThinNotesObservation.APP_ACTION);
+        var otherCarrier = new ThinNotesObservation.Profile(inbox.app(), ThinNotesObservation.ACTION);
+        String offered = """
+            {"protocol":"ai.alphacompute.screen.v1","view":"inbox","layer":"inbox-list","revision":8,"controls":[]}
+            """;
+        var saved = ThinNotesObservation.offer(inbox, offered);
+        assertNotNull(saved);
+        assertEquals("Message list", saved.publicTitle());
+        assertTrue(saved.controls().isEmpty());
+        assertNull(ThinNotesObservation.offer(otherCarrier, offered));
+        assertNull(ThinNotesObservation.offer(files, offered.replace("\"inbox\"", "\"files\"")));
+        assertNull(ThinNotesObservation.offer(inbox, offered.replace("inbox-list", "inbox-message")));
+        assertNull(ThinNotesObservation.offer(inbox, offered.replace("\"controls\":[]", "\"controls\":[],\"text\":\"Private subject\"")));
+
+        String compose = "{\"role\":\"button\",\"label\":\"Compose\",\"id\":\"c54c40df-7eb4-4cfe-ad11-6095294b63c2\"}";
+        var live = ThinNotesObservation.offer(inbox, offered.replace("[]", "[" + compose + "]"));
+        assertNotNull(live);
+        assertNull(live.publicTitle());
+        assertEquals("Compose", live.controls().get(0).label());
+    }
+
     @Test public void admitsOnlyBackFromAnInboxMessage() {
         var policy = AlphaSuitePolicy.defaults();
         var inbox = new ThinNotesObservation.Profile(policy.ruleForView("Inbox"), ThinNotesObservation.APP_ACTION);

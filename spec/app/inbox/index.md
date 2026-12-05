@@ -771,6 +771,10 @@ pure def sometimesACheckIsAskedAgainBeforeItAnswers(s: Mailbox): bool =
 > marked as saved, replaced as soon as a fresh one arrives, and gone once
 > the account it was read under is known to be withdrawn.
 
+When the account check has failed after an offline restart and Inbox shows
+the owner's saved message list, Ask Alpha can describe it as Message list.
+The description carries the fixed title and an empty list of controls.
+
 ### A restart keeps the selection, the list kept for it and its credential, whether Spam and Trash can be searched, and the count as no longer fresh, and forgets the rest
 
 No answer to a read asked before the restart can arrive after it, so the

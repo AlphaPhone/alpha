@@ -522,12 +522,12 @@ function Opened({ runtime, list, onRefresh, onBegin, thinList }: {
 const sizeOf = (bytes: number) => (bytes >= 1_000_000 ? `${(bytes / 1_000_000).toFixed(1)} MB` : bytes >= 1_000 ? `${Math.round(bytes / 1_000)} KB` : `${bytes} B`);
 
 function useInboxPaneFocus({ readerOpen, split, covered }: { readerOpen: boolean; split: boolean; covered: boolean }) {
-  const listPane = useRef<HTMLDivElement>(null);
+  const retainedListRef = useRef<HTMLDivElement>(null);
   const lastPaneRef = useRef<"list" | "reader">(undefined);
   const openingRowRef = useRef<number>(undefined);
   const wasReadingRef = useRef(false);
   const listPaneRef = useCallback((pane: HTMLDivElement | null) => {
-    listPane.current = pane;
+    retainedListRef.current = pane;
     if (!pane || readerOpen || covered || !wasReadingRef.current) return;
     wasReadingRef.current = false;
     const focused = document.activeElement;
@@ -543,7 +543,7 @@ function useInboxPaneFocus({ readerOpen, split, covered }: { readerOpen: boolean
       pane.focus({ preventScroll: true });
     }
   }, [split]);
-  return { lastPaneRef, openingRowRef, listPane, listPaneRef, readerPaneRef };
+  return { lastPaneRef, openingRowRef, retainedListRef, listPaneRef, readerPaneRef };
 }
 
 /**
@@ -570,7 +570,7 @@ export function Inbox({ runtime, alpha }: InboxProps & { alpha: Alpha }) {
   const readerOpen = !composingNow && openMessage !== 0;
   const split = readerOpen && canvas.split;
   const covered = composingNow || (readerOpen && !split);
-  const { lastPaneRef, openingRowRef, listPane, listPaneRef, readerPaneRef } = useInboxPaneFocus({ readerOpen, split, covered });
+  const { lastPaneRef, openingRowRef, retainedListRef, listPaneRef, readerPaneRef } = useInboxPaneFocus({ readerOpen, split, covered });
   const actionsFor = useRowActions({ runtime, remote, openingRowRef, onUnopened: setUnopenedDraft, list: { can, send }, shown: message, changes });
   const shownLetters = state === undefined ? noLetters : runtime.runSync(Mail).shown(state);
   const rowActions = useMemo(() => new Map(shownLetters.map((letter) => [letter, actionsFor(letter)] as const)), [shownLetters, actionsFor]);
@@ -696,10 +696,13 @@ export function Inbox({ runtime, alpha }: InboxProps & { alpha: Alpha }) {
   const mustChoose = state.accounts.status === "Loaded" && account === 0 && state.connected.length > 0;
   const rows = draftsFolder ? [...shelved, ...letters.map(row)] : letters.map(row);
   const notice = asksSignIn && rows.length === 0 ? undefined : noticeOf(state);
+  const describeSavedList = listVisit !== undefined && !readerOpen && !covered && changes.state?.review.showing === false
+    && state.saved && state.accounts.status === "Failed" && state.failure === "Fine" && !readable(state) && rows.length > 0;
   return (
     <>
       <div className="flex h-full min-h-0 min-w-0">
-        <div ref={listPaneRef} data-alpha-subview="inbox-list" data-alpha-thin-layer="inbox-list" data-alpha-thin-ready={listVisit} tabIndex={-1} inert={covered}
+        <div ref={listPaneRef} data-alpha-subview="inbox-list" data-alpha-thin-layer="inbox-list" data-alpha-thin-ready={listVisit}
+          data-alpha-thin-describe={describeSavedList ? "" : undefined} tabIndex={-1} inert={covered}
           onFocusCapture={() => { lastPaneRef.current = "list"; }}
           className={covered ? "hidden" : split ? "h-full w-[clamp(300px,36%,400px)] shrink-0 border-r border-border" : "min-h-0 min-w-0 flex-1"}>
         <InboxListScreen
@@ -768,7 +771,7 @@ export function Inbox({ runtime, alpha }: InboxProps & { alpha: Alpha }) {
         {readerOpen ? <div ref={readerPaneRef} data-alpha-subview="inbox-detail" tabIndex={-1}
           onFocusCapture={() => { lastPaneRef.current = "reader"; }} className="min-h-0 min-w-0 flex-1">
           <Opened runtime={runtime} list={state} onRefresh={refresh} onBegin={onBegin}
-            thinList={listVisit === undefined || split || selecting || selectingDrafts ? undefined : { pane: listPane, visit: listVisit }} />
+            thinList={listVisit === undefined || split || selecting || selectingDrafts ? undefined : { pane: retainedListRef, visit: listVisit }} />
         </div> : null}
         {composingNow ? <Compose runtime={runtime} list={state} backLayer={openMessage === 0 ? "inbox-list" : undefined} /> : null}
       </div>
