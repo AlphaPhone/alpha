@@ -97,7 +97,7 @@ public final class ThinNotesObservation {
             boolean runDetails = "workflows-run-details".equals(layer);
             if (fileFilter && !files) return null;
             if (browserAddress && (!"browser".equals(profile.app().id()) || !APP_ACTION.equals(profile.carrier()) || controls.length() > 2)) return null;
-            if (photoAlbum && (!photos || controls.length() != 0)) return null;
+            if (photoAlbum && (!photos || controls.length() > 1)) return null;
             if (settingsTitle != null && (!"settings".equals(profile.app().id()) || !APP_ACTION.equals(profile.carrier()) || controls.length() != 1)) return null;
             if (runHistory && (!workflows || controls.length() != 0)) return null;
             if (runDetails && (!workflows || controls.length() > 1)) return null;
@@ -141,6 +141,7 @@ public final class ThinNotesObservation {
                 String id = control.opt(ID) instanceof String value ? value : null;
                 String requiredReview = ownerReviewConsequence(profile, layer, role, label);
                 if (control.length() != 2 + (disabled ? 1 : 0) + (consequence == null ? 0 : 1) + (id == null ? 0 : 1)
+                    || (photoAlbum && (id == null || !"button".equals(role) || !"Back to albums".equals(label)))
                     || (settingsTitle != null && (id == null || !"button".equals(role) || !"Back to General".equals(label)))
                     || (runDetails && (id == null || disabled || consequence != null))
                     || ((notesEditor(profile, layer) || messageComposer(profile, layer)) && requiredReview == null)

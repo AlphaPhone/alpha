@@ -118,6 +118,7 @@ it("Zoom and pan a photo in its frame (spec/app/photos/viewer.md, \"Story: Look 
 });
 
 // spec/app/photos/viewer.md, "Story: Look at a photo or video"
+// spec/app/photos/index.md, "An album opens from the albums listed, and closes back to them"
 // spec/app/photos/viewer.md, "Story: Edit a photo or trim a video"; spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
 it("Look at a photo in Photos as an app of its own (spec/app/photos/viewer.md, \"Story: Look at a photo or video\")", async () => {
   const world = { ...scene(), phone: true };
@@ -283,15 +284,37 @@ it("Look at a photo in Photos as an app of its own (spec/app/photos/viewer.md, \
   expect([returned.tab, returned.album, world.photos.saves, world.photos.rows]).toEqual(["Albums", origin.album, [], originals]);
   await expect.element(page.getByRole("button", { name: "Clip.mp4", exact: true })).toBeVisible();
   const albumRead = bridge?.read();
-  expect(albumRead?.offer).toMatchObject({ view: "photos", layer: "photos-album-grid", controls: [] });
+  const albumBack = { label: "Back to albums", role: "button", id: expect.any(String) };
+  await expect.element(page.getByRole("button", { name: albumBack.label, exact: true })).toBeEnabled();
+  expect(albumRead?.offer).toMatchObject({ view: "photos", layer: "photos-album-grid", controls: [albumBack] });
   expect(JSON.stringify(albumRead)).not.toMatch(/Outdoor walks|Clip\.mp4|Camera\.jpg/u);
   expect(albumRead?.reviewOffer).toBeUndefined();
-  await press("Back to albums");
-  await expect.poll(() => offer()?.layer).not.toBe("photos-album-grid");
+  const retired = id(albumBack.label);
+  const loadingAlbums = Promise.withResolvers<void>();
+  world.photos.albumList = async () => {
+    await loadingAlbums.promise;
+    return { items: world.photos.albums };
+  };
+  try {
+    expect(bridge?.perform(retired)).toBe("pending");
+    await until(alpha, runtime, Library, (state) => state.album === 0 && state.library.status === "Loading");
+    expect(bridge?.status(retired)).toBe("pending");
+  } finally {
+    loadingAlbums.resolve();
+    world.photos.albumList = undefined;
+  }
+  await expect.poll(() => bridge?.status(retired)).toBe("applied");
+  await expect.element(album).toBeVisible();
+  await expect.element(page.getByRole("tab", { name: "Albums", exact: true })).toHaveAttribute("aria-selected", "true");
   await press("Private empty album");
   await expect.element(page.getByText("No photos", { exact: true })).toBeVisible();
-  expect(offer()).toMatchObject({ view: "photos", layer: "photos-album-grid", controls: [] });
+  expect(offer()).toMatchObject({ view: "photos", layer: "photos-album-grid", controls: [albumBack] });
   expect(JSON.stringify(offer())).not.toContain("Private empty album");
+  expect(bridge?.perform(retired)).toBe("refused");
+  await pressOffered(albumBack.label);
+  await expect.element(album).toBeVisible();
+  const albums = await runtime.runPromise(Library.use((machine) => machine.get()));
+  expect([albums.tab, albums.album, albums.library.status, world.photos.saves, world.photos.rows]).toEqual(["Albums", 0, "Loaded", [], originals]);
 });
 
 // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"

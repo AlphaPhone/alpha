@@ -1,14 +1,14 @@
 // spec/app/photos/index.md, "Story: Browse the library"; spec/app/photos/index.md, "Story: Select photos"; spec/app/photos/index.md, "Story: Change albums from what I am looking at"; spec/app/photos/albums.md, "Story: Keep albums"; spec/app/photos/changes.md, "Story: Change many photos at once"; spec/app/photos/index.md, "The chooser takes only a JPEG, PNG or WebP of at most 16 MB"
 import { Effect } from "effect";
 import { Camera, ChevronLeft, ChevronRight, Ellipsis, Folder, Heart, Image, Images, ListChecks, Pencil, Plus, Search, Share2, Sparkles, Trash2, Video, X } from "lucide-react";
-import { useCallback, useMemo, useRef, useState, type ReactNode } from "react";
+import { use, useCallback, useMemo, useRef, useState, type ReactNode } from "react";
 import { Alert, AppHeader, Button, Chip, ConfirmDialog, Dialog, DialogContent, DialogTitle, EmptyState, Input, ListRow, Menu, MenuContent, MenuItem, MenuTrigger, Sheet, SheetContent, Spinner, cn, dockClearance } from "@repo/ui";
 import { useMachine as useLibrary } from "../../gen/app__photos.react.ts";
 import { useMachine as useTrash } from "../../gen/app__photos__trash.react.ts";
 import { useMachine as useAgent } from "../../gen/app__photos__agent.react.ts";
 import { useMachine as useViewer } from "../../gen/app__photos__viewer.react.ts";
 import { useMachine as useShell } from "../../gen/app__shell.react.ts";
-import { chooserTakes, chooserTypes, memoryShown, type Density, type Event, type Tab } from "../../gen/app__photos.ts";
+import { chooserTakes, chooserTypes, closeAlbum, memoryShown, type Density, type Event, type Tab } from "../../gen/app__photos.ts";
 import type { Shelf } from "../../gen/app__photos__albums.ts";
 import type { Event as TrashEvent } from "../../gen/app__photos__trash.ts";
 import { cameraBack, type Viewer as ViewerState } from "../../gen/app__photos__viewer.ts";
@@ -31,6 +31,7 @@ import { scanSelectedImage, type imageScan } from "../files/scan.vibe";
 import { useMachine as useScan } from "../../gen/app__files__scan.react.ts";
 import { AppBack } from "../shell/ui.tsx";
 import { launcherFirstHeader, launcherInnerHeader, launcherTop } from "../shell/ui.tsx";
+import { StandaloneView } from "../surface.ts";
 import { useMachine as useMemoryGraph } from "../../gen/app__photos__memoryGraph.react.ts";
 import type { memoryGraph } from "./memoryGraph.vibe";
 import { PhotoGraphPanel } from "./PhotoGraphPanel.tsx";
@@ -291,6 +292,7 @@ function useGridActions({ library, trash, viewer, inTrash, selection, ids, secur
 
 /** The Library, Albums and Recently deleted, with the viewer and edit surfaces over the grid. */
 export function Photos({ runtime, alpha }: PhotosProps) {
+  const standalone = use(StandaloneView) === "Photos";
   const library = useLibrary(runtime);
   const trash = useTrash(runtime);
   const viewer = useViewer(runtime, viewerOver, shallow);
@@ -423,11 +425,35 @@ export function Photos({ runtime, alpha }: PhotosProps) {
   }
   const customAlbumRows = [...content.albums].flatMap(([number, card]) => card.owned && owner({ type: "addTo", album: number })
     ? [<ListRow key={number} title={card.title} leading={<Folder />} data-consequence="outward" onClick={() => talk({ type: "addTo", album: number })} />] : []);
+  const sections = !selection && !inTrash && !album && hasSections;
+  const sectionsLayer = sections && !memoryOpen ? "photos-sections" : undefined;
+  const ordinaryLibrary = state.visible && state.library.status === "Loaded"
+    && !secure && !state.locked && !selection && !inTrash && !memoryOpen && !state.choosingImage
+    && !scan.state?.open && agent.state?.stage !== "Shown" && dialog === "NoDialog" && state.cameraAlbum === 0;
+  const gridShowing = ordinaryLibrary && (state.tab === "Library" ? state.album === 0 : album !== undefined);
+  const albumLayer = gridShowing && album !== undefined ? "photos-album-grid" : undefined;
+  const albumVisit = standalone && ordinaryLibrary && (albumLayer !== undefined || (albumList && sectionsLayer !== undefined))
+    ? [state.album, state.library.ticket].join("/") : undefined;
+  const closeAlbumEvent = { type: "closeAlbum" } satisfies Event;
+  const offersAlbumBack = albumVisit !== undefined && albumLayer !== undefined && opened === 0 && owner(closeAlbumEvent);
+  const bindAlbumBack = (button: HTMLButtonElement | null) => {
+    if (button === null) return;
+    return thinScreenDestination(button, () => {
+      const source = gridRef.current;
+      const parent = source?.parentElement;
+      if (!source || !parent || !source.contains(button) || source.dataset.alphaPhotoAlbum !== albumVisit) return undefined;
+      const returned = closeAlbum(state, "Owner").state;
+      const expected = [returned.album, returned.library.ticket].join("/");
+      return (anchor) => anchor === gridRef.current && anchor !== source && anchor.parentElement === parent
+        && anchor.getAttribute("data-alpha-photo-album") === expected;
+    });
+  };
   const cancelSelection = () => inTrash ? binTalk({ type: "endSelect" }) : talk({ type: "endSelect" });
   const inner = Boolean(selection) || inTrash || album !== undefined;
   const header = <AppHeader title={title} detail={inner} className={cn("shrink-0", inner ? launcherInnerHeader : launcherFirstHeader)}
     leading={inner ? <Button variant="ghost" size="icon" aria-label={selection ? "Cancel selection" : "Back to albums"}
-      onClick={() => selection ? cancelSelection() : inTrash ? binTalk({ type: "leave" }) : talk({ type: "closeAlbum" })}>{selection ? <X /> : <ChevronLeft />}</Button>
+      ref={offersAlbumBack ? bindAlbumBack : undefined} data-alpha-thin-control={offersAlbumBack ? "photos-sections" : undefined}
+      onClick={() => selection ? cancelSelection() : inTrash ? binTalk({ type: "leave" }) : talk(closeAlbumEvent)}>{selection ? <X /> : <ChevronLeft />}</Button>
       : <AppBack alpha={alpha} firstPage label="Back to apps" />}>
     {selection && (inTrash ? binOwner({ type: "selectAll" }) : owner({ type: "selectAll" })) && <Button variant="ghost" className="h-11 px-3 text-body font-semibold whitespace-nowrap text-primary hover:text-primary" onClick={() => inTrash ? binTalk({ type: "selectAll" }) : talk({ type: "selectAll" })}>{allSelected ? "Deselect all" : "Select all"}</Button>}
     {!selection && (menu.length > 0 || scanFromMenu) && <Menu><MenuTrigger asChild><Button variant="ghost" size="icon" ref={toolsRef} aria-label="Photos tools"><Ellipsis /></Button></MenuTrigger>
@@ -437,13 +463,6 @@ export function Photos({ runtime, alpha }: PhotosProps) {
   </AppHeader>;
   const canConfirmForever = binOwner({ type: "confirmForever" });
   const latest = runtime.runSync(Effect.flatMap(Time, (time) => time.latest()));
-  const sections = !selection && !inTrash && !album && hasSections;
-  const sectionsLayer = sections && !memoryOpen ? "photos-sections" : undefined;
-  const gridShowing = state.visible && state.library.status === "Loaded"
-    && (state.tab === "Library" ? state.album === 0 : album !== undefined)
-    && !secure && !state.locked && !selection && !inTrash && !memoryOpen && !state.choosingImage
-    && !scan.state?.open && agent.state?.stage !== "Shown" && dialog === "NoDialog" && state.cameraAlbum === 0;
-  const albumLayer = gridShowing && album !== undefined ? "photos-album-grid" : undefined;
   const gridLayer = gridShowing && rows.length > 0 ? albumLayer ?? sectionsLayer ?? "photos-library-grid" : undefined;
   const gridBack = gridLayer && origin && index >= 0 && origin.tab === state.tab && origin.album === state.album
     ? {
@@ -467,7 +486,8 @@ export function Photos({ runtime, alpha }: PhotosProps) {
       <Scan runtime={runtime} alpha={alpha} />
       <div key={album ? `album-${state.album}` : "photos"} ref={gridRef} inert={opened !== 0} aria-hidden={opened !== 0 || undefined}
         className={cn("flex min-h-0 flex-1 flex-col", launcherTop, album && "motion-safe:animate-rise")} data-alpha-subview="photos-list"
-        data-alpha-thin-layer={albumLayer ?? gridLayer ?? sectionsLayer} data-alpha-thin-describe={albumLayer ? "" : undefined} data-alpha-photos-return={gridLayer}>
+        data-alpha-thin-layer={albumLayer ?? gridLayer ?? sectionsLayer} data-alpha-thin-describe={albumLayer ? "" : undefined}
+        data-alpha-photos-return={gridLayer} data-alpha-photo-album={albumVisit}>
         {header}
         {sections && <PhotosSectionTabs activeTab={state.tab} memoryOpen={memoryOpen} memoryAvailable={memoryAvailable} hasPrompts={accessPrompts.length > 0} onSelectTab={(tab) => talk({ type: "showTab", tab })} onOpenMemory={() => talk({ type: "showMemory" })} />}
         {memoryOpen ? <PhotoGraphPanel runtime={runtime} /> : <>
