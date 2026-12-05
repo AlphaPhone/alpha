@@ -30,7 +30,7 @@ import * as WorkflowsList from "../../gen/app__workflows__list.effect.vibe"
 import * as Comms from "../../gen/app__phone__comms.effect.vibe"
 import * as Voice from "../../gen/app__voice.effect.vibe"
 import { Machine as Speaker } from "../../gen/app__voice__output.effect.vibe"
-import { Machine as Shell, type Shell as Placed, type View, askAlphaDrawn, barApp, canAgentGoHome, canAgentShowInside, canAgentShowView, canReturnCommsView, showing } from "../../gen/app__shell.effect.vibe"
+import { Machine as Shell, type Shell as Placed, type View, askAlphaDrawn, barApp, canAgentGoHome, canAgentShowInside, canAgentShowView, canRaise, canReturnCommsView, showing } from "../../gen/app__shell.effect.vibe"
 import { Machine as Canvas } from "../../gen/app__shell__keyboard.effect.vibe"
 import { Machine as Layers, listed as layerListed } from "../../gen/app__shell__layers.effect.vibe"
 import { accountLayerId, accountSectionNow, accountSections, accountTabOf } from "./account-context.ts"
@@ -49,8 +49,7 @@ import { syncRemindersNow } from "../reminders/reminders.vibe"
 import { WorkflowsApi } from "../workflows/api.vibe"
 import { Rows as WorkflowRows, syncWorkflowsNow } from "../workflows/list.vibe"
 import { Agent, type ActiveForegroundContext, type NativeScreenOffer, attachOverlayEvents, dismissOverlayHost, getActiveForegroundContext, getNativeScreen, isCloudFundsRefusal, openAppViaOverlay, parseActiveForegroundContext } from "../platform/index.vibe"
-import { Device, type NoticeLinkFor, native } from "../platform/index.vibe"
-import { followAskNotices } from "../shell/index.vibe"
+import { AgentNoticeTaps, Device, native } from "../platform/index.vibe"
 import { Location, type NetworkLocation, roughPosition } from "../platform/index.vibe"
 import { type PageInFront, SafariExtension, type TabHost, isSensitiveSafariUrl, pageInFront } from "../platform/index.vibe"
 import type { VoiceBridge } from "../platform/index.vibe"
@@ -2112,29 +2111,49 @@ effect function opened(conversation: number, message: number, origin: Search.Ori
 }
 
 // spec/app/platform/index.md, "A tap opens what its notice is about only when the phone showed that notice for the account signed in now"; spec/app/assistant/chats.md, "A hit opens its conversation around its message, and another conversation only while the turn and the composer are free"
-/** Open the conversation a tapped chat notice names, at its message, reading the agent's list first when it has not listed that conversation yet. */
-effect function openNoticed(link: NoticeLinkFor<"Ask">): void!!(Chats.Machine | Conversation.Machine | Composer.Machine | Talk) {
-  const named = link.conversation
-  if (named === undefined) return
+/** Open the newest chat notice around its message as soon as the shell and current chat admit it. */
+const chatNotices = started(effect {
+  const taps = try AgentNoticeTaps
+  const shell = try Shell
   const chats = try Chats.Machine
+  const composer = try Composer.Machine
+  const talking = try Conversation.Machine
   const { board } = try Talk
-  const listedNow = (state: Chats.Chats) => state.ids.includes(board.conversationNamed(named))
-  if (!listedNow(try chats.get())) {
-    const asked = (try contained(chats.send({ type: "browse" }), "reading the chats a notice names")) ? (try chats.get()).list.ticket : 0
-    if (asked === 0) return
-    try Stream.runHead(Stream.filter(chats.changes, (state) => state.list.ticket !== asked || state.list.status !== "Loading"))
-  }
-  const state = try chats.get()
-  const conversation = board.conversationNamed(named)
-  if (!listedNow(state)) return
-  const free = freedom(Conversation.inFlight((try (try Conversation.Machine).get()).turn), holds(try (try Composer.Machine).get()), state.chosen)
-  const open: Chats.Event = link.message === undefined
-    ? { type: "choose", conversation, ...free }
-    : { type: "openHit", conversation, message: board.messageNumber(link.message), ...free }
-  if (Chats.enabled(state, open)) try contained(chats.send(open), "opening the chat a notice names")
-}
-
-const chatNotices = started(followAskNotices(openNoticed), "opening the chat a notice names")
+  const wake = Stream.mergeAll([
+    taps.changed,
+    Stream.as(Stream.changes(Stream.map(shell.changes, (s) => s.textAsk.tag === "NoTextAsk")), undefined),
+    Stream.as(Stream.changes(Stream.map(chats.changes, (s) => s.chosen)), undefined),
+    Stream.as(Stream.changes(Stream.map(Stream.filter(chats.changes, (s) => s.list.status === "Loaded"), (s) => s.list.ticket)), undefined),
+    Stream.as(Stream.changes(Stream.map(chats.changes, Chats.making)), undefined),
+    Stream.as(Stream.changes(Stream.map(composer.changes, holds)), undefined),
+    Stream.as(Stream.changes(Stream.map(talking.changes, (s) => Conversation.inFlight(s.turn))), undefined),
+  ], { concurrency: "unbounded" })
+  try Stream.runForEach(wake, effect () => {
+    const tap = try taps.pending("Ask")
+    if (tap === undefined || (try shell.get()).textAsk.tag !== "NoTextAsk") return
+    const { conversation: named, message } = tap.link
+    if (named !== undefined && !(try chats.get()).ids.includes(board.conversationNamed(named))) {
+      if ((try chats.get()).list.status !== "Loading" && !(try contained(chats.send({ type: "browse" }), "reading the chats a notice names"))) return
+      try Stream.runHead(Stream.filter(chats.changes, (s) => s.list.status !== "Loading"))
+      if ((try chats.get()).list.status !== "Loaded") return
+    }
+    try tap.takeIf(effect {
+      const where = try shell.get()
+      if (where.textAsk.tag !== "NoTextAsk") return false
+      if (canRaise(where, "Full")) shell.send({ type: "raise", detent: "Full" }) catch () => undefined
+      if ((try shell.get()).assistant !== "Full") return false
+      if (named === undefined) return true
+      const state = try chats.get()
+      const conversation = board.conversationNamed(named)
+      if (!state.ids.includes(conversation) || (message === undefined && conversation === state.chosen)) return true
+      const free = freedom(Conversation.inFlight((try talking.get()).turn), holds(try composer.get()), state.chosen)
+      const open: Chats.Event = message === undefined
+        ? { type: "choose", conversation, ...free }
+        : { type: "openHit", conversation, message: board.messageNumber(message), ...free }
+      return Chats.enabled(state, open) && (try contained(chats.send(open), "opening the chat a notice names"))
+    })
+  })
+}, "opening the chat a notice names")
 
 function carrySearch(fx: Search.Effect): Job<Search.Event, Agent | Talk | Search.Machine | Chats.Machine | Conversation.Machine | Composer.Machine | Shell | Contacts.Machine, []> {
   return match (fx) {

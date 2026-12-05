@@ -125,8 +125,8 @@ export effect function followAgentNotices<App extends Exclude<NoticeLink["app"],
     return shown.textAsk.tag === "NoTextAsk" && Shell.showing(shown, app)
   }
   try Stream.runForEach(Stream.merge(taps.changed, Stream.as(available, undefined)), effect () => {
-    const link = try taps.take(app, admit)
-    if (link !== undefined) try open(link)
+    const tap = try taps.pending(app)
+    if (tap !== undefined && (try tap.takeIf(admit))) try open(tap.link)
   })
 }
 
@@ -134,25 +134,6 @@ export effect function followAgentNotices<App extends Exclude<NoticeLink["app"],
 effect function admitted(): void!!(Shell.Machine | Device) {
   const facts = try (try Device).capabilities()
   try contained((try Shell.Machine).send({ type: "admit", image: facts.image, contacts: facts.contacts }), "admitting")
-}
-
-// spec/app/platform/index.md, "A tap opens what its notice is about only when the phone showed that notice for the account signed in now"
-/** A tap on the agent's chat notice raises Ask Alpha in full, once no text Ask Alpha visit holds the phone, and `open` opens the chat it names. */
-export effect function followAskNotices<R>(open: (link: NoticeLinkFor<"Ask">) => void!!R): void!!(Shell.Machine | AgentNoticeTaps | R) {
-  const taps = try AgentNoticeTaps
-  const shell = try Shell.Machine
-  const free = (state: Shell.Shell) => state.textAsk.tag === "NoTextAsk"
-  const available = Stream.filter(Stream.changes(Stream.map(shell.changes, free)), (shows) => shows)
-  const admit = effect {
-    const state = try shell.get()
-    if (!free(state)) return false
-    if (Shell.canRaise(state, "Full")) shell.send({ type: "raise", detent: "Full" }) catch () => undefined
-    return (try shell.get()).assistant === "Full"
-  }
-  try Stream.runForEach(Stream.merge(taps.changed, Stream.as(available, undefined)), effect () => {
-    const link = try taps.take("Ask", admit)
-    if (link !== undefined) try open(link)
-  })
 }
 
 /** What the phone admits, read at start and each time Alpha comes back to the front, and the buttons it hands over. */
