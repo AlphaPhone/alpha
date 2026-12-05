@@ -1,4 +1,4 @@
-// spec/app/control/index.md, "The phone reports its native control tier, and losing access immediately revokes any active lease and halts pending work"
+// spec/app/control/index.md, "The phone reports its native control tier, and losing access or privilege revokes any incompatible active lease, releases any virtual display, and halts pending work"
 package ai.alphacompute.control;
 
 import android.content.ComponentName;
@@ -12,6 +12,7 @@ import android.os.IBinder;
 import android.os.Looper;
 import android.os.ParcelFileDescriptor;
 import android.os.RemoteException;
+import android.view.Display;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
@@ -20,7 +21,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 
 /**
- * Verifies and binds the optional platform-signed AOSP AlphaControlBridge service (Tier 2).
+ * Verifies and binds the optional platform-signed AOSP AlphaControlBridge service (Tier 2, v1/v2).
  * Falls back cleanly to disconnected state on stock Android (Tier 1).
  */
 public final class AlphaControlBridgeClient {
@@ -30,8 +31,11 @@ public final class AlphaControlBridgeClient {
     /** Component class name of the platform-signed AOSP control bridge service. */
     public static final String BRIDGE_CLASS = "ai.alphacompute.control.AlphaControlBridgeService";
 
-    /** Supported AIDL wire protocol version. */
-    public static final int EXPECTED_PROTOCOL_VERSION = 1;
+    /** Minimum supported AIDL wire protocol version (v1 backwards compatibility). */
+    public static final int MIN_PROTOCOL_VERSION = 1;
+
+    /** Latest supported AIDL wire protocol version (v2 adds trusted VirtualDisplay & per-display input). */
+    public static final int EXPECTED_PROTOCOL_VERSION = 2;
 
     /** Capability bitmask for unthrottled display capture with captureSecureLayers=false. */
     public static final int CAP_CAPTURE_DISPLAY = 1;
@@ -42,11 +46,18 @@ public final class AlphaControlBridgeClient {
     /** Capability bitmask for owner-initiated AccessibilityService enable/disable toggle. */
     public static final int CAP_TOGGLE_ACCESSIBILITY = 4;
 
+    /** Capability bitmask for managed trusted VirtualDisplay lifecycle and launch (v2). */
+    public static final int CAP_VIRTUAL_DISPLAY = 8;
+
+    /** Capability bitmask for per-display input injection targeting owned virtual displays (v2). */
+    public static final int CAP_PER_DISPLAY_INPUT = 16;
+
     private static final int MAX_CAPTURE_BYTES = 1_400_000;
 
     private final Context appContext;
     private final AtomicReference<IAlphaControlBridge> binderRef = new AtomicReference<>();
     private final AtomicReference<Integer> capabilitiesRef = new AtomicReference<>(0);
+    private final AtomicReference<Integer> protocolVersionRef = new AtomicReference<>(0);
     private volatile boolean bound;
     private volatile CountDownLatch connectLatch = new CountDownLatch(1);
 
@@ -55,16 +66,16 @@ public final class AlphaControlBridgeClient {
         public void onServiceConnected(ComponentName name, IBinder service) {
             IAlphaControlBridge proxy = IAlphaControlBridge.Stub.asInterface(service);
             try {
-                if (proxy != null && proxy.getProtocolVersion() == EXPECTED_PROTOCOL_VERSION) {
+                int version = proxy == null ? 0 : proxy.getProtocolVersion();
+                if (proxy != null && version >= MIN_PROTOCOL_VERSION && version <= EXPECTED_PROTOCOL_VERSION) {
+                    protocolVersionRef.set(version);
                     capabilitiesRef.set(proxy.getCapabilities());
                     binderRef.set(proxy);
                 } else {
-                    binderRef.set(null);
-                    capabilitiesRef.set(0);
+                    clearBindingState();
                 }
             } catch (RemoteException | SecurityException unavailable) {
-                binderRef.set(null);
-                capabilitiesRef.set(0);
+                clearBindingState();
             } finally {
                 connectLatch.countDown();
             }
@@ -72,21 +83,18 @@ public final class AlphaControlBridgeClient {
 
         @Override
         public void onServiceDisconnected(ComponentName name) {
-            binderRef.set(null);
-            capabilitiesRef.set(0);
+            clearBindingState();
         }
 
         @Override
         public void onBindingDied(ComponentName name) {
-            binderRef.set(null);
-            capabilitiesRef.set(0);
+            clearBindingState();
             connectLatch.countDown();
         }
 
         @Override
         public void onNullBinding(ComponentName name) {
-            binderRef.set(null);
-            capabilitiesRef.set(0);
+            clearBindingState();
             connectLatch.countDown();
         }
     };
@@ -94,6 +102,12 @@ public final class AlphaControlBridgeClient {
     /** Create a bridge client scoped to the application context. */
     public AlphaControlBridgeClient(Context context) {
         this.appContext = context.getApplicationContext();
+    }
+
+    private void clearBindingState() {
+        binderRef.set(null);
+        capabilitiesRef.set(0);
+        protocolVersionRef.set(0);
     }
 
     /** Verify that the installed bridge APK is a system package signed with the platform certificate. */
@@ -152,14 +166,18 @@ public final class AlphaControlBridgeClient {
             }
             bound = false;
         }
-        binderRef.set(null);
-        capabilitiesRef.set(0);
+        clearBindingState();
     }
 
     /** Whether a protocol-verified platform bridge is currently connected. */
     public boolean isConnected() {
         IAlphaControlBridge proxy = binderRef.get();
         return proxy != null && proxy.asBinder().isBinderAlive();
+    }
+
+    /** Return the negotiated protocol version (0 if disconnected, 1 or 2 when connected). */
+    public int protocolVersion() {
+        return isConnected() ? protocolVersionRef.get() : 0;
     }
 
     /** Return the cached capability bitmask reported by the verified bridge. */
@@ -177,10 +195,21 @@ public final class AlphaControlBridgeClient {
         return (capabilities() & CAP_INJECT_EVENTS) != 0;
     }
 
+    /** Whether the connected v2 bridge supports managed trusted VirtualDisplays. */
+    public boolean supportsVirtualDisplay() {
+        return protocolVersion() >= 2 && (capabilities() & CAP_VIRTUAL_DISPLAY) != 0;
+    }
+
+    /** Whether the connected v2 bridge supports per-display key/motion injection. */
+    public boolean supportsPerDisplayInput() {
+        return protocolVersion() >= 2 && (capabilities() & CAP_PER_DISPLAY_INPUT) != 0;
+    }
+
     /** Capture display image bytes via the platform bridge (always non-secure layers only). */
     public byte[] captureDisplayBytes(int displayId, int maxWidth, int jpegQuality) {
         IAlphaControlBridge proxy = binderRef.get();
         if (proxy == null || !supportsCaptureDisplay()) return null;
+        if (displayId != Display.DEFAULT_DISPLAY && !supportsVirtualDisplay()) return null;
         try (ParcelFileDescriptor pfd = proxy.captureDisplay(displayId, maxWidth, jpegQuality)) {
             if (pfd == null) return null;
             try (InputStream in = new ParcelFileDescriptor.AutoCloseInputStream(pfd);
@@ -200,25 +229,90 @@ public final class AlphaControlBridgeClient {
         }
     }
 
-    /** Inject an allowlisted key event via the platform bridge. */
+    /** Inject an allowlisted key event on the default display via the platform bridge. */
     public boolean injectKeyEvent(int keyCode, int metaState, int action) {
+        return injectKeyEventOnDisplay(Display.DEFAULT_DISPLAY, keyCode, metaState, action);
+    }
+
+    /** Inject an allowlisted key event on a specific owned display (v2) or default display (v1/v2). */
+    public boolean injectKeyEventOnDisplay(int displayId, int keyCode, int metaState, int action) {
         IAlphaControlBridge proxy = binderRef.get();
         if (proxy == null || !supportsInjectEvents()) return false;
         try {
+            if (supportsPerDisplayInput()) {
+                return proxy.injectKeyEventOnDisplay(displayId, keyCode, metaState, action);
+            }
+            if (displayId != Display.DEFAULT_DISPLAY) return false;
             return proxy.injectKeyEvent(keyCode, metaState, action);
         } catch (RemoteException | SecurityException failed) {
             return false;
         }
     }
 
-    /** Inject a raw motion event via the platform bridge. */
+    /** Inject a raw motion event on the default display via the platform bridge. */
     public boolean injectMotionEvent(int action, float x, float y, long downTime, long eventTime) {
+        return injectMotionEventOnDisplay(Display.DEFAULT_DISPLAY, action, x, y, downTime, eventTime);
+    }
+
+    /** Inject a raw motion event on a specific owned display (v2) or default display (v1/v2). */
+    public boolean injectMotionEventOnDisplay(
+        int displayId, int action, float x, float y, long downTime, long eventTime
+    ) {
         IAlphaControlBridge proxy = binderRef.get();
         if (proxy == null || !supportsInjectEvents()) return false;
         try {
+            if (supportsPerDisplayInput()) {
+                return proxy.injectMotionEventOnDisplay(displayId, action, x, y, downTime, eventTime);
+            }
+            if (displayId != Display.DEFAULT_DISPLAY) return false;
             return proxy.injectMotionEvent(action, x, y, downTime, eventTime);
         } catch (RemoteException | SecurityException failed) {
             return false;
+        }
+    }
+
+    /** Create a trusted non-secure VirtualDisplay on the v2 platform bridge. */
+    public int createVirtualDisplay(String name, int width, int height, int densityDpi) {
+        IAlphaControlBridge proxy = binderRef.get();
+        if (proxy == null || !supportsVirtualDisplay()) return Display.INVALID_DISPLAY;
+        try {
+            return proxy.createVirtualDisplay(name, width, height, densityDpi);
+        } catch (RemoteException | SecurityException failed) {
+            return Display.INVALID_DISPLAY;
+        }
+    }
+
+    /** Release a previously created VirtualDisplay on the v2 platform bridge. */
+    public boolean releaseVirtualDisplay(int displayId) {
+        IAlphaControlBridge proxy = binderRef.get();
+        if (proxy == null || !supportsVirtualDisplay() || displayId <= Display.DEFAULT_DISPLAY) return false;
+        try {
+            return proxy.releaseVirtualDisplay(displayId);
+        } catch (RemoteException | SecurityException failed) {
+            return false;
+        }
+    }
+
+    /** Launch an allowlisted package/activity onto {@code displayId} via the v2 platform bridge. */
+    public boolean launchPackageOnDisplay(int displayId, String packageName, String activityName) {
+        IAlphaControlBridge proxy = binderRef.get();
+        if (proxy == null || !supportsVirtualDisplay()) return false;
+        try {
+            return proxy.launchPackageOnDisplay(displayId, packageName, activityName == null ? "" : activityName);
+        } catch (RemoteException | SecurityException failed) {
+            return false;
+        }
+    }
+
+    /** Return sorted active VirtualDisplay ids owned by the v2 platform bridge. */
+    public int[] listVirtualDisplays() {
+        IAlphaControlBridge proxy = binderRef.get();
+        if (proxy == null || !supportsVirtualDisplay()) return new int[0];
+        try {
+            int[] ids = proxy.listVirtualDisplays();
+            return ids == null ? new int[0] : ids;
+        } catch (RemoteException | SecurityException failed) {
+            return new int[0];
         }
     }
 

@@ -285,7 +285,7 @@ it('runs the resident agent DEVICE_CONTROL loop with alpha_device_control contex
   expect(askExampleLines()).toContain(reply3);
   expect((await mine.agentSays<{ readonly op: unknown }>("/api/alpha-control/next")).op).toBeNull();
 
-  // spec/app/control/index.md, "The kill-switch immediately revokes any active lease, clears any in-flight operation, and signals the native bridge and overlay"
+  // spec/app/control/index.md, "The kill-switch immediately revokes any active lease, clears any in-flight operation, releases any virtual display, and signals the native bridge and overlay"
   const clearObs = await mine.agentSays<{ readonly snapshotId: number }>("/api/alpha-control/observe", {
     tier: "TierAccessibility",
     capabilities: ["ui.observe.v1", "ui.act.v1"],
