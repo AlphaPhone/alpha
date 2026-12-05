@@ -121,6 +121,12 @@ that require review present the exact proposed action before it can run.
 The activity returns the outcome after checking its own visible result.
 [Android Direct Actions](https://developer.android.com/reference/android/service/voice/VoiceInteractionSession#requestDirectActions(android.service.voice.VoiceInteractionSession.ActivityId,android.os.CancellationSignal,java.util.concurrent.Executor,java.util.function.Consumer))
 
+To repeat the signed Browser demonstration, open an existing blank tab in
+the standalone Browser and open the elected Assistant with **See screen**
+enabled. Send `Press Edit address`, `Fill Address with Alpha Address Fixture`,
+`Press Clear address` and `Press Cancel editing` one at a time. Check the
+address field after each change and the original tab when the editor closes.
+
 Browser Find offers its search field and Close. The pinned Android bridge
 reports match positions against the search ticket. Giving Ask Alpha the
 Previous and Next buttons requires a result tied to the individual press.
@@ -197,6 +203,13 @@ the app window. Android UI Automator provides cross-app instrumentation
 for device tests. Alpha's named actions use fresh Direct Actions offers.
 [Android Assist session](https://developer.android.com/reference/android/service/voice/VoiceInteractionSession#onHandleAssist(android.service.voice.VoiceInteractionSession.AssistState)) ·
 [Android UI Automator](https://developer.android.com/training/testing/other-components/ui-automator)
+
+Standalone control offers cover mounted controls near the viewport. Reaching
+a row outside that area requires scrolling and reading the view again.
+Virtualized rows need to render before they can be named. A custom canvas,
+media surface or third-party web document needs its own semantics for precise
+labeled control. Account linking, Android permission prompts, passwords and
+payment surfaces retain their existing owner controls.
 
 The existing Phone Use flow can complement these controls with separately
 approved actions. Android AppFunctions runs functions that apps explicitly
