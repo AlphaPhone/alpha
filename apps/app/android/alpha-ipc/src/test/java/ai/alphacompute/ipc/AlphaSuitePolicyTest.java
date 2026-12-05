@@ -157,6 +157,42 @@ public final class AlphaSuitePolicyTest {
         assertNull(ThinNotesObservation.offer(photos, offered.replace("[]", "[" + back + "," + back + "]")));
     }
 
+    @Test public void photosNewAlbumOffersOnlyItsCurrentLocalDraft() {
+        var policy = AlphaSuitePolicy.defaults();
+        var photos = new ThinNotesObservation.Profile(policy.ruleForView("Photos"), ThinNotesObservation.APP_ACTION);
+        var otherCarrier = new ThinNotesObservation.Profile(photos.app(), ThinNotesObservation.ACTION);
+        var files = new ThinNotesObservation.Profile(policy.ruleForView("Files"), ThinNotesObservation.APP_ACTION);
+        String tool = """
+            {"protocol":"ai.alphacompute.screen.v1","view":"photos","layer":"photos-albums-tools","revision":6,
+              "controls":[{"role":"button","label":"New album","id":"644ec0a6-e56e-4ed4-aaf0-53b384d24285"}]}
+            """;
+        var menu = ThinNotesObservation.offer(photos, tool);
+        assertNotNull(menu);
+        assertEquals("Photos tools", menu.publicTitle());
+        assertNull(ThinNotesObservation.offer(photos, tool.replace("New album", "Rename album")));
+        assertNull(ThinNotesObservation.offer(photos, tool.replace("New album", "Delete album")));
+
+        String draft = """
+            {"protocol":"ai.alphacompute.screen.v1","view":"photos","layer":"photos-new-album","revision":7,
+              "controls":[{"role":"field","label":"Album name","id":"c54c40df-7eb4-4cfe-ad11-6095294b63c2"},
+                          {"role":"button","label":"Cancel","id":"bdeca617-7afb-4242-905f-ca38754fbceb"}]}
+            """;
+        var editor = ThinNotesObservation.offer(photos, draft);
+        assertNotNull(editor);
+        assertEquals("New album", editor.publicTitle());
+        assertEquals(List.of("Album name", "Cancel"), editor.controls().stream().map(ThinNotesObservation.Control::label).toList());
+        assertNull(ThinNotesObservation.offer(otherCarrier, draft));
+        assertNull(ThinNotesObservation.offer(files, draft.replace("\"view\":\"photos\"", "\"view\":\"files\"")));
+        assertNull(ThinNotesObservation.offer(photos, draft.replace("Cancel", "Save")));
+        assertNull(ThinNotesObservation.offer(photos, draft.replace("\"field\"", "\"button\"")));
+        assertTrue(ThinNotesObservation.acceptsInput(photos, editor.layer(), "field", "Album name", "A".repeat(80)));
+        assertFalse(ThinNotesObservation.acceptsInput(photos, editor.layer(), "field", "Album name", "A".repeat(81)));
+        assertFalse(ThinNotesObservation.acceptsInput(photos, editor.layer(), "field", "Album name", "First\nSecond"));
+        assertTrue(ThinNotesObservation.needsActionFocus(photos, menu.layer(), "button", "New album"));
+        assertTrue(ThinNotesObservation.needsActionFocus(photos, editor.layer(), "button", "Cancel"));
+        assertFalse(ThinNotesObservation.needsActionFocus(photos, editor.layer(), "button", "Save"));
+    }
+
     @Test public void photosCropCarriesOnlyItsPublicTitleAndLocalControls() {
         var policy = AlphaSuitePolicy.defaults();
         var photos = new ThinNotesObservation.Profile(policy.ruleForView("Photos"), ThinNotesObservation.APP_ACTION);

@@ -679,6 +679,8 @@ const screenPanelTitles: ReadonlyMap<string, ReadonlyMap<string, string>> = new 
   ])],
   ["photos", new Map([
     ["photos-crop", "Crop photo"],
+    ["photos-albums-tools", "Photos tools"],
+    ["photos-new-album", "New album"],
     ["photos-photo-info", "Photo info"],
     ["photos-video-info", "Video info"],
   ])],
@@ -701,7 +703,7 @@ function sharedScreenText(screen: ScreenDescription, askingMenu: boolean): strin
   const panel = title === screen.text ? title : undefined;
   const fileMenu = screen.view === "files" && screen.layer === "files-preview-options" ? "File actions" : undefined;
   if (askingMenu) {
-    const menu = panel === "Browser menu" ? panel : fileMenu;
+    const menu = panel === "Browser menu" || panel === "Photos tools" ? panel : fileMenu;
     return menu === undefined ? `The current view is ${view}. The menu title is unavailable.` : `${menu} is open.`;
   }
   const album = screen.view === "photos" && screen.layer === "photos-album-grid" && screen.text === "Photo album";
