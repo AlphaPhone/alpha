@@ -134,7 +134,7 @@ describe('Resume a stable Pixel publication (spec/release/os.md, "Story: Publish
         expect(url.searchParams.get("ifGenerationMatch")).toBe("0");
         const name = url.searchParams.get("name");
         if (!name || typeof options.body !== "string") return new Response("", { status: 400 });
-        if (objects.has(name)) return new Response("", { status: 412 });
+        if (objects.has(name)) return new Response("", { status: 403 });
         objects.set(name, options.body);
         return new Response("{}");
       }

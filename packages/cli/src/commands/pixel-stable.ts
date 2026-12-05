@@ -157,14 +157,21 @@ export function stablePublicationReceipts(token: () => string): Receipts {
     return JSON.parse(Buffer.concat(chunks).toString("utf8")) as unknown;
   };
   return { read, async create(name, value) {
+    const existing = await read(name);
+    if (existing !== undefined) {
+      if (!isDeepStrictEqual(existing, value)) throw new Error("Another Pixel release owns this stable publication reservation");
+      return;
+    }
     const url = new URL(base + "/upload/storage/v1/b/" + bucket + "/o");
     url.search = new URLSearchParams({ uploadType: "media", name: prefix + name + ".json", ifGenerationMatch: "0" }).toString();
     const body = JSON.stringify(value);
     if (Buffer.byteLength(body) > maxBytes) throw mismatch();
     const response = await fetch(url, { method: "POST", headers: { ...headers(), "content-type": "application/json" }, body,
       redirect: "error", signal: AbortSignal.timeout(30000) });
-    if (!response.ok && response.status !== 412) throw new Error("Could not reserve protected stable history (" + response.status + ")");
     await response.body?.cancel();
-    if (!isDeepStrictEqual(await read(name), value)) throw new Error("Another Pixel release owns this stable publication reservation");
+    if (!response.ok && response.status !== 403 && response.status !== 412) throw new Error("Could not reserve protected stable history (" + response.status + ")");
+    const saved = await read(name);
+    if (saved === undefined) throw new Error("Could not reserve protected stable history (" + response.status + ")");
+    if (!isDeepStrictEqual(saved, value)) throw new Error("Another Pixel release owns this stable publication reservation");
   } };
 }
