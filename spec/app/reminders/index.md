@@ -315,6 +315,11 @@ pure def deleteList(s: Reminders, listId: int, mode: DeleteMode): Moved =
 
 ### Creating, updating and moving a reminder validates its list, due time and recurrence and sends one write at a time
 
+On an ordinary open list in standalone Reminders, Ask Alpha can fill Quick
+add reminder and use its Today and Tomorrow controls. A fill confirms the
+same mounted list and local draft. Its entered title stays private. The
+owner creates the reminder with Add or Enter.
+
 ```quint
 pure def validTiming(hasDue: bool, hasDueTime: bool, dueMinute: int, repeat: Repeat): bool =
   (hasDueTime implies (hasDue and dueMinute >= 0 and dueMinute < 1440))
