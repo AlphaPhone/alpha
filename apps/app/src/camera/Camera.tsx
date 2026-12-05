@@ -364,7 +364,9 @@ export function Camera({ runtime, alpha }: Shown<Runtime>) {
   });
   const videoShutter = (state.film.stage === "Running" && can({ type: "stopRecording", now: untimed })) || can({ type: "startRecording", sound: true });
   const overlayShown = (state.showing && (!allows(state.permission) || state.phase === "Failed" || !port.present || (video && !allows(state.mic) && !inProgress))) || (active && state.agent.stage === "Asked");
-  const thinModes = active && !overlayShown && !inProgress && allows(state.mic);
+  const thinViewfinder = active && !overlayShown && !inProgress;
+  const thinModes = thinViewfinder && allows(state.mic);
+  const thinPhotoFlash = thinViewfinder && native && !video && lens?.flash === true;
   const bindSetting = (setting: Mode | FlashSetting): RefCallback<HTMLButtonElement> => (element) => {
     if (element === null) return;
     return thinScreenConfirmation(element, setting, (press, current) => runtime.runPromise(cameraScreenPress(setting, press, Effect.sync(current))));
@@ -375,7 +377,7 @@ export function Camera({ runtime, alpha }: Shown<Runtime>) {
       aria-label="Camera"
       data-alpha-camera-root=""
       data-alpha-camera-native={native ? "" : undefined}
-      data-alpha-thin-layer={thinModes ? "camera-mode" : undefined}
+      data-alpha-thin-layer={thinModes || thinPhotoFlash ? "camera-mode" : undefined}
       ref={native ? pageMark("alpha-camera-native") : undefined}
       // eslint-disable-next-line better-tailwindcss/no-unknown-classes -- design.md, "Dark": Camera keeps a dark viewfinder and controls in both themes, as in develop
       className={cn("dark relative isolate min-h-0 flex-1 overflow-hidden text-foreground", !native && "bg-background")}
@@ -409,7 +411,7 @@ export function Camera({ runtime, alpha }: Shown<Runtime>) {
         )}
         {!inProgress && <button type="button" className={headerButton} aria-label={flipLabels[state.lens]} data-alpha-camera-setting={state.lens === "Back" ? "Front" : "Back"} disabled={!can({ type: "flip" })} onClick={() => fire({ type: "flip" })}><SwitchCamera className="size-5.5" aria-hidden /></button>}
         {lens?.flash && (writingLight || lights.some(({ choose }) => choose !== undefined)) &&
-          <Lights video={video} choices={lights} busy={writingLight} bind={native && thinModes && !video ? bindSetting : undefined} />}
+          <Lights video={video} choices={lights} busy={writingLight} bind={thinPhotoFlash ? bindSetting : undefined} />}
       </header>
 
       {state.said !== "Quiet" && (
