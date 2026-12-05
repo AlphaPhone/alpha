@@ -602,10 +602,11 @@ describe("Browser hit-test", () => {
     expect({ created: world.workflows.created, changes: world.workflows.changes, run: world.workflows.run }).toEqual({ created: [], changes: [], run: false });
   }, 30_000);
 
-  // spec/app/inbox/index.md, "Story: See my mail"; spec/app/workflows/sheet.md, "Story: Read a run's sheet"
+  // spec/app/inbox/index.md, "Story: See my mail"; spec/app/workflows/sheet.md, "Story: Read a run's sheet"; spec/app/shell/index.md, "Back closes one layer: Ask Alpha by a step, then the app on top"
   it('Uses standalone filters and folders (spec/app/workflows/list.md, "Story: Find a workflow")', async () => {
     await page.viewport(390, 844);
     const workflows = { ...scene(), phone: true };
+    workflows.launcher.launcher = false;
     workflows.workflows.run = true;
     const opened = await openOver(fakeWorld(workflows), only("view:Workflows", "notice"), {
       world: workflows, surface: { mode: "app", view: "Workflows" },
@@ -613,6 +614,9 @@ describe("Browser hit-test", () => {
     const rows = page.getByRole("list", { name: "Workflows", exact: true });
     const monthly = rows.getByText("Monthly statement", { exact: true });
     await expect.element(monthly).toBeVisible();
+    const back = page.getByRole("button", { name: "Back", exact: true });
+    await back.click();
+    await expect.poll(() => workflows.launcher.finishedTasks).toBe(1);
     await actThin("Filter workflows");
     const filters = page.getByRole("dialog", { name: "Filter workflows", exact: true });
     await expect.element(filters).toBeVisible();
@@ -683,8 +687,9 @@ describe("Browser hit-test", () => {
     for (const value of [output, "Monthly statement", "monthly-statement-r1", "Finished execution", "2026-11-24"]) expect(wire).not.toContain(value);
 
     workflows.workflows.stage = "Waiting";
-    await page.getByRole("button", { name: "Back", exact: true }).click();
+    await back.click();
     await expect.element(monthly).toBeVisible();
+    expect(workflows.launcher.finishedTasks).toBe(1);
     await monthly.click();
     await history.getByRole("button", { name: "Waiting for approval execution", exact: true }).click();
     await expect.element(runDetails.getByRole("region", { name: "Workflow approval", exact: true })).toBeVisible();

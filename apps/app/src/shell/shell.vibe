@@ -93,6 +93,7 @@ export effect function back(): void!!(Shell.Machine | Layers.Machine | Backs | D
     return
   }
   if (state.assistant === "Bar" && (try screens.take(view === undefined ? "home" : `view:${view}`))) return
+  if (view !== undefined && Shell.layers(state) === 1 && (try screens.take(`standalone:${view}`))) return
   try contained(shell.send({ type: "goBack" }), "back")
 }
 

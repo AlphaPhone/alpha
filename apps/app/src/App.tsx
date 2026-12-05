@@ -49,7 +49,7 @@ import { measureChrome, watchChrome } from "./shell/chrome.vibe";
 import { launcherHeaderTop } from "./shell/launcherFrame.ts";
 import { exposeThinWebScreen } from "./assistant/thin-web-screen.ts";
 import { AssistantHost, ShellLayerHost } from "./shell/ShellLayerHost.tsx";
-import { home } from "./shell/shell.vibe";
+import { home, taking } from "./shell/shell.vibe";
 import { followFront } from "./shell/tasks.vibe";
 import { isCommsView, viewHasHeader, views } from "./shell/views.tsx";
 import { StandaloneView, type AlphaSurface, currentSurface, drawnView } from "./surface.ts";
@@ -507,6 +507,11 @@ function AppSurface({ alpha, view }: { readonly alpha: Alpha; readonly view: Vie
       const shell = yield* ShellMachine;
       const pages = yield* Pages.Machine;
       const bridge = yield* MessagingBridge;
+      if (phone) yield* taking(`standalone:${view}`, () => {
+        const doc = node.ownerDocument;
+        return node.isConnected && doc.visibilityState === "visible" && doc.documentElement.dataset.alphaCanGoBack === "false"
+          ? finishAppTask() : Promise.resolve(false);
+      });
       const syncSibling = Stream.runForEach(shell.changes, (state) => Effect.gen(function* () {
         const active = state.trail.at(-1);
         if (active === undefined || active === view) return;
@@ -547,19 +552,13 @@ function AppSurface({ alpha, view }: { readonly alpha: Alpha; readonly view: Vie
       );
       yield* Effect.all([syncSibling, syncContext], { concurrency: "unbounded" });
     }));
-    const win = node.ownerDocument.defaultView;
-    const onRootBack = () => {
-      if (node.ownerDocument.documentElement.dataset.alphaCanGoBack !== "true") finishAppTask();
-    };
-    win?.addEventListener("alpha-back", onRootBack);
     return () => {
-      win?.removeEventListener("alpha-back", onRootBack);
       appFiber.interruptUnsafe();
       stopThinScreen?.();
       stopApp();
       stopChrome();
     };
-  }, [alpha, send, view]);
+  }, [alpha, phone, send, view]);
   return (
     <ShellLayerHost alpha={alpha} portalContainer={portalNode}>
       <main

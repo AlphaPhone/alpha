@@ -36,6 +36,7 @@ export interface LauncherScene {
   standalone: boolean;
   /** Each app of its own the page opened. */
   readonly siblings: string[];
+  finishedTasks: number;
   shades: number;
   /** Tell the page the apps changed, as Android's package listener does. */
   changed: () => void;
@@ -43,7 +44,7 @@ export interface LauncherScene {
 
 export function launcherScene(): LauncherScene {
   return {
-    launcher: true, assistant: false, unlisted: false, refusing: new Map(), shade: "opened", opened: [], infos: [], fronts: [], drawn: [], bringForward: () => {}, standalone: false, siblings: [], shades: 0, changed: () => {},
+    launcher: true, assistant: false, unlisted: false, refusing: new Map(), shade: "opened", opened: [], infos: [], fronts: [], drawn: [], bringForward: () => {}, standalone: false, siblings: [], finishedTasks: 0, shades: 0, changed: () => {},
     apps: [
       { packageName: "org.fixture.clock", activityName: "org.fixture.clock.Main", label: "Clock" },
       { packageName: "org.fixture.mail", activityName: "org.fixture.mail.Main", label: "Mail" },

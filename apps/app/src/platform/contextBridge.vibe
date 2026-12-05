@@ -129,7 +129,7 @@ module bridge {
   }
 
   interface AlphaDeviceBridgePlugin {
-    finishTask?(): Promise<void>
+    finishTask?(): Promise<void | { readonly finished: boolean }>
     openAlphaOverlay?(options: {
       readonly entrySource: string
       readonly initialQuery?: string
@@ -740,9 +740,10 @@ export function watchAppSurface(
   }
 }
 
-/** Background a standalone Alpha app's task, or an app's own task of the launcher, when its page leaves it. */
-export function finishAppTask(): void {
-  if (!registered(deviceName)) return
+/** Ask Android to close the standalone task while its root view is still current. */
+export async function finishAppTask(): Promise<boolean> {
+  if (!registered(deviceName)) return false
   const task = deviceBridgePlugin().finishTask
-  if (typeof task === "function") void task().catch(() => undefined)
+  if (typeof task !== "function") return false
+  return task().then((result) => result?.finished !== false, () => false)
 }
