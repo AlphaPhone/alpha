@@ -5,9 +5,9 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 
-enum class MessageTransportKind(val label: String) {
-    RCS("RCS"),
-    SMS("SMS"),
+enum class MessageTransportKind(val label: String, val composerLabel: String) {
+    RCS("RCS", "RCS message"),
+    SMS("SMS", "Text message"),
 }
 
 enum class MessagesDataSource {

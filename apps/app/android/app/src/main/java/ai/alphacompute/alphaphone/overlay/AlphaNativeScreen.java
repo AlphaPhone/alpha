@@ -73,7 +73,8 @@ final class AlphaNativeScreen {
                 "messages-list", Set.of(new Control("field", "Search messages"), new Control("button", "Start chat")),
                 "messages-new-conversation", Set.of(new Control("field", "Recipient"), new Control("field", "Phone number"),
                     new Control("button", "Cancel")),
-                "messages-thread", Set.of(new Control("button", "Back")))),
+                "messages-thread", Set.of(new Control("button", "Back"), new Control("field", "Text message"),
+                    new Control("field", "RCS message")))),
         new App(new ComponentName("ai.alphacompute.os.settings", "ai.alphacompute.os.settings.AlphaSettingsHubActivity"),
             "Settings", Map.of(
                 "settings-os-hub", Set.of(new Control("button", "Phone Use & APK Control"), new Control("button", "Notification summaries"),

@@ -87,24 +87,46 @@ class MessagesLogicTest {
         assertEquals(originalThreads, store.uiState.value.threads)
         assertTrue(provider.carrierSent.isEmpty())
 
-        store.openThread(originalThreads.first { !it.isVerificationOtp }.id)
+        val rcs = originalThreads.first { it.transport == MessageTransportKind.RCS && !it.isVerificationOtp }
+        store.openThread(rcs.id)
         val thread = requireNotNull(offer())
         assertEquals("messages-thread", thread.layer)
-        assertEquals(listOf("Back" to "button"), thread.targets.map { it.label to it.role })
+        assertEquals(listOf("Back" to "button", "RCS message" to "field"), thread.targets.map { it.label to it.role })
         store.updateComposer("An unsent owner draft")
         assertFalse(perform(thread.id("Back"), ScreenInput.Press))
+        assertFalse(perform(thread.id("RCS message"), ScreenInput.Fill("Old request")))
+        val current = requireNotNull(offer())
+        assertFalse(perform(current.id("RCS message"), ScreenInput.Press))
+        val written = "  An exact replacement 🚀 "
+        assertTrue(perform(current.id("RCS message"), ScreenInput.Fill(written)))
+        assertEquals(rcs.id to written, store.uiState.value.activeThreadId to store.uiState.value.composerText)
+        assertFalse(perform(current.id("RCS message"), ScreenInput.Fill("Replay")))
+
+        val beforeAttachment = requireNotNull(offer())
         store.setAttachSheetOpen(true)
+        assertFalse(perform(beforeAttachment.id("RCS message"), ScreenInput.Fill("Behind attachment")))
         assertNull(offer())
         store.setAttachSheetOpen(false)
+        assertFalse(perform(beforeAttachment.id("RCS message"), ScreenInput.Fill("Closed attachment")))
         store.setNewChatDialogOpen(true)
         assertNull(offer())
         store.setNewChatDialogOpen(false)
+        assertEquals(written, store.uiState.value.composerText)
         assertTrue(perform(requireNotNull(offer()).id("Back"), ScreenInput.Press))
         assertNull(store.uiState.value.activeThread)
+
+        val sms = originalThreads.first { it.transport == MessageTransportKind.SMS && !it.isVerificationOtp }
+        store.openThread(sms.id)
+        val text = requireNotNull(offer())
+        assertEquals(listOf("Back" to "button", "Text message" to "field"), text.targets.map { it.label to it.role })
+        assertTrue(perform(text.id("Text message"), ScreenInput.Fill("A local SMS draft")))
+        assertEquals(sms.id to "A local SMS draft", store.uiState.value.activeThreadId to store.uiState.value.composerText)
+        assertEquals(originalThreads.map { it.messages }, store.uiState.value.threads.map { it.messages })
         assertTrue(provider.carrierSent.isEmpty())
 
         store.openThread(originalThreads.first { it.isVerificationOtp }.id)
         assertNull(offer())
+        assertFalse(perform(text.id("Text message"), ScreenInput.Fill("No verification draft")))
     }
 
     @Test

@@ -11,7 +11,6 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
-import androidx.compose.runtime.getValue
 
 class MessagesActivity : ScreenActionActivity<MessagesUiState>() {
     private lateinit var transport: AlphaAgentTransport
@@ -28,7 +27,7 @@ class MessagesActivity : ScreenActionActivity<MessagesUiState>() {
 
         setContent {
             AlphaAppTheme {
-                val uiState by store.uiState.collectAsState()
+                val uiState = store.uiState.collectAsState().value
 
                 BackHandler(enabled = uiState.activeThreadId != null) {
                     store.closeThread()
