@@ -8,6 +8,7 @@ import { Machine as Storage } from "../gen/app__files.effect.vibe";
 import { Machine as Shell } from "../gen/app__shell.effect.vibe";
 import { typingPause } from "../gen/kit__read.ts";
 import assistant from "../src/assistant/index.tsx";
+import { seeScreen } from "../src/assistant/screen-dom.ts";
 import type { ThinWebScreenBridge } from "../src/assistant/thin-web-screen.ts";
 import { civilDay, dayStart } from "../src/calendar/time.ts";
 import camera from "../src/camera/index.tsx";
@@ -15,7 +16,7 @@ import files from "../src/files/index.tsx";
 import { watchChrome } from "../src/shell/chrome.vibe";
 import { offer, say } from "../src/notices/toasts.vibe";
 import { closeAll, coverLifted, later, only, open, openOver, until } from "./alpha.tsx";
-import { holdHomeRole, scene } from "./fakes/scene.ts";
+import { holdHomeRole, scene, type Scene } from "./fakes/scene.ts";
 import { alsoPending, textReview } from "./fakes/text-review.ts";
 import { fakeWorld } from "./fakes/world.vibe";
 import { bindDirect, deviceReceipts, directProposal, lastOwnerTurn, setAskFirst } from "./review-support.tsx";
@@ -39,6 +40,64 @@ async function actThin(label: string, value?: string) {
   const outcome = thinBridge()?.perform(id, value);
   await expect.poll(() => outcome === "pending" ? thinBridge()?.status(id) : outcome).toBe("applied");
   return id;
+}
+
+function calendarProviderActivity(world: Scene) {
+  const contactReads: string[] = [];
+  world.telephony.readContacts = async (query) => { contactReads.push(query); };
+  return () => ({
+    contactReads: [...contactReads],
+    eventReads: [...world.calendar.eventReads],
+    feedReads: world.calendar.feedReads,
+    calendarsAnswered: world.calendar.calendarsAnswered,
+    handoffs: world.calendar.handedOff,
+    phoneSaves: world.calendar.phoneSaves,
+    writes: [...world.calendar.writes],
+    approvals: world.calendar.approvals.length,
+  });
+}
+
+async function useCalendarPeople(editor: "calendar-new-event" | "calendar-edit-event", kept?: string) {
+  const addPeople = page.getByRole("button", { name: "Add people", exact: true });
+  addPeople.element().scrollIntoView({ block: "center" });
+  await expect.element(addPeople).toBeEnabled();
+  await actThin("Add people");
+  const field = page.getByRole("textbox", { name: "Name or email", exact: true });
+  const done = page.getByRole("button", { name: "Done adding people", exact: true });
+  await expect.element(field).toBeVisible();
+  expect(thinOffer()).toMatchObject({
+    layer: "calendar-event-people", controls: [
+      expect.objectContaining({ role: "field", label: "Name or email", id: expect.any(String) }),
+      expect.objectContaining({ role: "button", label: "Done adding people", id: expect.any(String) }),
+    ],
+  });
+  const query = "private-calendar-query@example.test";
+  await actThin("Name or email", query);
+  await expect.element(field).toHaveValue(query);
+  await expect.element(page.getByRole("button", { name: `Add ${query}`, exact: true })).toBeVisible();
+  await expect.element(page.getByRole("button", { name: `Remove ${query}`, exact: true })).not.toBeInTheDocument();
+  const rich = seeScreen(document);
+  const rendered = JSON.stringify({ text: rich?.text, controls: rich?.controls.map(({ control }) => control) });
+  const wire = JSON.stringify(thinBridge()?.read());
+  expect(rich?.controls.find(({ control }) => control.label === "Name or email")?.control).toEqual({ role: "field", label: "Name or email" });
+  for (const value of kept === undefined ? [query] : [query, kept]) {
+    expect([rendered, wire].some((description) => description.includes(value))).toBe(false);
+  }
+  expect(thinBridge()?.read()?.reviewOffer).toBeUndefined();
+  await actThin("Done adding people");
+  await expect.element(field).not.toBeInTheDocument();
+  expect(thinOffer()?.layer).toBe(editor);
+  if (kept) await expect.element(page.getByRole("button", { name: `Remove ${kept}`, exact: true })).toBeVisible();
+
+  addPeople.element().scrollIntoView({ block: "center" });
+  await actThin("Add people");
+  await expect.element(field).toHaveValue("");
+  const stale = thinOffer()?.controls.find(({ label }) => label === "Name or email")?.id ?? "";
+  expect(stale).not.toBe("");
+  await done.click();
+  await expect.element(field).not.toBeInTheDocument();
+  expect(thinBridge()?.perform(stale, "obsolete@example.test")).toBe("refused");
+  expect(thinOffer()?.layer).toBe(editor);
 }
 
 function centerOf(element: Element): { x: number; y: number } {
@@ -1341,6 +1400,7 @@ describe("Browser hit-test", () => {
   it('Fills a new event in the packaged Calendar view (spec/app/calendar/editor.md, "Story: Write an event")', async () => {
     await page.viewport(390, 844);
     const world = { ...scene(), phone: true, image: true, now: new Date(2026, 10, 25, 8).getTime() };
+    const activity = calendarProviderActivity(world);
     world.calendar.granted = true;
     await openOver(fakeWorld(world), only("view:Calendar", "notice"), { world, surface: { mode: "app", view: "Calendar" } });
     const opener = page.getByRole("button", { name: "New event", exact: true });
@@ -1363,7 +1423,16 @@ describe("Browser hit-test", () => {
     expect(save).toMatchObject({ role: "button", consequence: "outward" });
     expect(save?.id).toBeUndefined();
     expect(thinBridge()?.read()?.reviewOffer).toBeUndefined();
+    const keptPerson = "owner-staged-calendar-person@example.test";
+    await page.getByRole("button", { name: "Add people", exact: true }).click();
+    await page.getByRole("textbox", { name: "Name or email", exact: true }).fill(keptPerson);
+    await page.getByRole("button", { name: `Add ${keptPerson}`, exact: true }).click();
+    await expect.element(page.getByRole("button", { name: `Remove ${keptPerson}`, exact: true })).toBeVisible();
+    const beforePeople = activity();
+    await useCalendarPeople("calendar-new-event", keptPerson);
+    expect(activity()).toEqual(beforePeople);
 
+    title.element().scrollIntoView({ block: "center" });
     const staleTitle = thinOffer()?.controls.find(({ label }) => label === "Title")?.id ?? "";
     expect(staleTitle).not.toBe("");
     await actThin("Back to calendar");
@@ -1380,6 +1449,7 @@ describe("Browser hit-test", () => {
   it('Works an existing Calendar event (spec/app/calendar/index.md, "Story: Look at an event")', async () => {
     await page.viewport(390, 844);
     const world = { ...scene(), phone: true, image: true, now: new Date(2026, 10, 25, 8).getTime() };
+    const activity = calendarProviderActivity(world);
     world.calendar.granted = true;
     const title = "Private existing event";
     const begin = dayStart(civilDay(world.now)) + 9 * 3_600_000;
@@ -1428,6 +1498,9 @@ describe("Browser hit-test", () => {
     await actThin("Location", "Draft room");
     await expect.element(location).toHaveValue("Draft room");
     expect(JSON.stringify(thinOffer())).not.toContain("Draft room");
+    const beforePeople = activity();
+    await useCalendarPeople("calendar-edit-event");
+    expect(activity()).toEqual(beforePeople);
 
     await actThin("Back to event");
     await expect.element(heading).toBeVisible();

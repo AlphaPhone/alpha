@@ -250,10 +250,12 @@ export type CalendarPickerFieldProps = InputProps & {
   onDone: () => void;
   /** Read aloud for the close button. */
   doneLabel: string;
+  /** The mounted form the close action returns to. */
+  thinDone?: { readonly layer: string; readonly ready: string };
 };
 
 /** A field to find someone or something by name, with a button that closes it: on the page's own color, inside a group. */
-export function CalendarPickerField({ onDone, doneLabel, id, "aria-label": ariaLabel, className, ...props }: CalendarPickerFieldProps) {
+export function CalendarPickerField({ onDone, doneLabel, thinDone, id, "aria-label": ariaLabel, className, ...props }: CalendarPickerFieldProps) {
   const generatedId = useId();
   const inputId = id ?? generatedId;
   return (
@@ -261,7 +263,8 @@ export function CalendarPickerField({ onDone, doneLabel, id, "aria-label": ariaL
       <Search aria-hidden className="size-4.5 shrink-0 text-muted-foreground" />
       <label htmlFor={inputId} className="sr-only">{ariaLabel}</label>
       <input id={inputId} aria-label={ariaLabel} className={cn(bare, "h-11.5")} {...props} />
-      <button type="button" aria-label={doneLabel} onClick={onDone} className={cn(focusRing, "inline-flex size-13 shrink-0 items-center justify-center rounded-tile active:bg-accent")}><X aria-hidden className="size-4.5" /></button>
+      <button type="button" aria-label={doneLabel} data-alpha-thin-control={thinDone?.layer} data-alpha-thin-ready={thinDone?.ready}
+        onClick={onDone} className={cn(focusRing, "inline-flex size-13 shrink-0 items-center justify-center rounded-tile active:bg-accent")}><X aria-hidden className="size-4.5" /></button>
     </div>
   );
 }

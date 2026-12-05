@@ -4,7 +4,7 @@ import {
   type CalendarBlock, Button, CalendarAgendaRow, CalendarAnswer, CalendarAnswers, CalendarChip, CalendarDayChips, CalendarEventAction, CalendarEventBlock, CalendarEventMenu, CalendarEventPage,
   CalendarEventRow, CalendarEventRows, CalendarFieldRow, CalendarFormCard, CalendarFormDate, CalendarFormPage, CalendarFormRow, CalendarFormTitle, CalendarHeader, CalendarSwitch,
   CalendarHeaderAction, CalendarInvite, CalendarJoin, CalendarList, CalendarListHeading, CalendarMonthPanel, CalendarNotice, CalendarNoticeAction, CalendarNotesField,
-  CalendarPerson, CalendarPickerField, CalendarSearchBar, CalendarPill, CalendarTimeline, CalendarTimeRow, CalendarWeekStrip, ConfirmDialog, Label, ListGroup, ListRow, Sheet, SheetContent, Spinner, StatusDot, Switch,
+  CalendarPerson, CalendarPickerField, type CalendarPickerFieldProps, CalendarSearchBar, CalendarPill, CalendarTimeline, CalendarTimeRow, CalendarWeekStrip, ConfirmDialog, Label, ListGroup, ListRow, Sheet, SheetContent, Spinner, StatusDot, Switch,
   calendarHourHeight, cn, dockClearance, focusRing,
 } from "@repo/ui";
 import { Effect, type ManagedRuntime } from "effect";
@@ -1152,18 +1152,21 @@ interface FormPeopleProps {
   readonly canEdit: boolean;
   readonly typedEmail: string;
   readonly addable: boolean;
+  readonly thin?: CalendarPickerFieldProps["thinDone"];
   readonly setPicking: (next: string | undefined) => void;
   readonly setPeople: (list: ReadonlyArray<string>) => void;
   readonly addTyped: () => void;
 }
 
-function FormPeopleCard({ people, picking, canEdit, typedEmail, addable, setPicking, setPeople, addTyped }: FormPeopleProps) {
+const peopleLayer = "calendar-event-people";
+
+function FormPeopleCard({ people, picking, canEdit, typedEmail, addable, thin, setPicking, setPeople, addTyped }: FormPeopleProps) {
   return (
     <CalendarFormCard className="gap-1 py-2.5 pr-3 pl-4">
       <div className="flex min-h-9 flex-wrap items-center gap-3.5">
         <UserRound aria-hidden className="size-5.5 shrink-0 text-muted-foreground" />
         {people.map((person) => (
-          <button key={person} type="button" aria-label={`Remove ${person}`} disabled={!canEdit} onClick={() => setPeople(people.filter((one) => one !== person))}
+          <button key={person} type="button" aria-label={`Remove ${person}`} data-screen-withheld="" disabled={!canEdit} onClick={() => setPeople(people.filter((one) => one !== person))}
             className={cn(insetFocus, "flex min-h-13 max-w-full min-w-0 items-center gap-1.5 rounded-action bg-background py-0 pr-2.5 pl-1 text-sm font-semibold wrap-anywhere disabled:opacity-50")}>
             <span aria-hidden className="flex size-7 items-center justify-center rounded-full bg-accent text-2xs font-bold whitespace-nowrap">{initials(person)}</span>
             {person}
@@ -1171,7 +1174,8 @@ function FormPeopleCard({ people, picking, canEdit, typedEmail, addable, setPick
           </button>
         ))}
         {picking === undefined ? (
-          <button type="button" aria-label="Add people" disabled={!canEdit} onClick={() => setPicking("")}
+          <button type="button" aria-label="Add people" data-alpha-thin-control={thin ? peopleLayer : undefined} data-alpha-thin-ready={thin?.ready}
+            disabled={!canEdit} onClick={() => setPicking("")}
             className={cn(insetFocus, "flex h-13 items-center gap-0.5 rounded-action bg-background px-2.5 disabled:opacity-50")}>
             <Plus aria-hidden className="size-4" /><UserRound aria-hidden className="size-4" />
           </button>
@@ -1179,11 +1183,12 @@ function FormPeopleCard({ people, picking, canEdit, typedEmail, addable, setPick
       </div>
       {picking === undefined ? null : (
         <CalendarPickerField aria-label="Name or email" placeholder="Name or email" autoFocus value={picking} disabled={!canEdit}
+          data-alpha-thin-control={thin ? "" : undefined} data-screen-value-withheld="" thinDone={thin}
           onChange={(input) => setPicking(input.target.value)}
           onKeyDown={(key) => { if (key.key === "Enter" && addable) { key.preventDefault(); addTyped(); } if (key.key === "Escape") setPicking(undefined); }}
           doneLabel="Done adding people" onDone={() => setPicking(undefined)} />
       )}
-      {picking !== undefined && addable ? <button type="button" disabled={!canEdit} onClick={addTyped} className={cn(insetFocus, "min-h-13 px-1 py-2.5 text-left wrap-anywhere disabled:opacity-50")}>{`Add ${typedEmail}`}</button> : null}
+      {picking !== undefined && addable ? <button type="button" data-screen-withheld="" disabled={!canEdit} onClick={addTyped} className={cn(insetFocus, "min-h-13 px-1 py-2.5 text-left wrap-anywhere disabled:opacity-50")}>{`Add ${typedEmail}`}</button> : null}
       {picking !== undefined && typedEmail !== "" && !addable ? <div className="pt-3 pr-0 pb-1 pl-0.5 text-sm text-muted-foreground">No match</div> : null}
     </CalendarFormCard>
   );
@@ -1279,7 +1284,11 @@ function Form({ runtime, day, today, connected, viewOwner }: CalendarProps & { d
   const returnsToEvent = editingRow !== undefined && view.state?.open === editingRow.id && shown.find(editingRow.id) !== undefined;
   const thinEdit = returnsToEvent && e.owner === viewOwner && editingRow?.revision === e.revision
     && !e.repeats && !e.extras && !e.unreadable && e.banner === "NoBanner" && canEdit && editor.can({ type: "close" });
-  const thinDraft = thinNew || thinEdit;
+  const editorLayer = thinEdit ? "calendar-edit-event" : thinNew ? "calendar-new-event" : undefined;
+  const peopleScope = editorLayer === undefined ? undefined : {
+    layer: editorLayer, ready: JSON.stringify([e.owner, e.form, e.target, e.revision, e.draft.edits, e.draft.base]),
+  };
+  const thinDraft = peopleScope !== undefined && picking === undefined;
   const locked = editingRow !== undefined && timingLocked(editingRow.allDay, wallSpan(editingRow.begin, editingRow.end));
   const timing = (begin: number, end: number): Editor.Event => ({ type: "setTiming", start: begin, end });
   const retime = (begin: number, end: number) => {
@@ -1392,9 +1401,9 @@ function Form({ runtime, day, today, connected, viewOwner }: CalendarProps & { d
   };
   return (
     <CalendarFormPage className={cn(launcherTop, reminder && "[&>[data-host-chrome]]:pr-2")} onBack={close} saving={saving}
-      data-alpha-thin-layer={thinEdit ? "calendar-edit-event" : thinNew ? "calendar-new-event" : undefined}
-      backLayer={thinEdit ? "calendar-event-detail" : thinNew ? view.state?.overlay === "Search" ? "calendar-search" : "calendar-day" : undefined}
-      backLabel={returnsToEvent ? "Back to event" : undefined} thinSave={thinNew}
+      data-alpha-thin-layer={thinDraft ? editorLayer : peopleScope ? peopleLayer : undefined} data-alpha-thin-ready={peopleScope?.ready}
+      backLayer={!thinDraft ? undefined : thinEdit ? "calendar-event-detail" : view.state?.overlay === "Search" ? "calendar-search" : "calendar-day"}
+      backLabel={returnsToEvent ? "Back to event" : undefined} thinSave={thinNew && thinDraft}
       onSave={(reminder || !e.extras) && !wallError && !noCalendar && !noAccess && (editor.can(save) || reviewingReschedule) ? submit : undefined}>
       {noAccess ? (
         <CalendarNotice tone="caution" className="mx-6" actions={<CalendarNoticeAction aria-label="Open Calendar settings" onClick={() => void view.send({ type: "openSettings" })}><Settings aria-hidden />Settings</CalendarNoticeAction>}>
@@ -1452,7 +1461,7 @@ function Form({ runtime, day, today, connected, viewOwner }: CalendarProps & { d
         <CalendarFormCard className="h-14 flex-row items-center gap-3.5 pr-3 pl-4">
           <CalendarIcon aria-hidden className="size-5.5 shrink-0 text-muted-foreground" />
           <span className="grow text-body leading-plain">All day</span>
-          <CalendarSwitch aria-label="All day" data-alpha-thin-control={thinNew ? "" : undefined} checked={fields.allDay} disabled={locked || editingPhone || !editor.can(toggleAllDayEvent)} onCheckedChange={toggleAllDay} />
+          <CalendarSwitch aria-label="All day" data-alpha-thin-control={thinNew && thinDraft ? "" : undefined} checked={fields.allDay} disabled={locked || editingPhone || !editor.can(toggleAllDayEvent)} onCheckedChange={toggleAllDay} />
         </CalendarFormCard>
         {offersVideo ? (
           <CalendarFormCard className="h-14 flex-row items-center gap-3.5 pr-3 pl-4">
@@ -1461,7 +1470,7 @@ function Form({ runtime, day, today, connected, viewOwner }: CalendarProps & { d
             <CalendarSwitch aria-label="Video link" checked={fields.video === true} disabled={!canEdit} onCheckedChange={(video) => (video ? picked : withExtras)({ ...fields, video })} />
           </CalendarFormCard>
         ) : null}
-        <FormPeopleCard people={people} picking={picking} canEdit={canEdit} typedEmail={typedEmail} addable={addable}
+        <FormPeopleCard people={people} picking={picking} canEdit={canEdit} typedEmail={typedEmail} addable={addable} thin={peopleScope}
           setPicking={setPicking} setPeople={setPeople} addTyped={addTyped} />
         </> : null}
         {choosesCalendar || choosesRepeat || choosesAlert ? (
