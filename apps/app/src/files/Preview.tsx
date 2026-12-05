@@ -7,7 +7,7 @@ import type { Machine as Browser } from "../../gen/app__files.effect.vibe";
 import { previewActionReady, type Files } from "../../gen/app__files.ts";
 import { useMachine as useFiles } from "../../gen/app__files.react.ts";
 import type { Machine } from "../../gen/app__files__preview.effect.vibe";
-import { loaded, showing, showsFileFacts, usable } from "../../gen/app__files__preview.ts";
+import { loaded, showing, showsFileFacts, turnTo, usable, type Preview as PreviewState } from "../../gen/app__files__preview.ts";
 import { useMachine } from "../../gen/app__files__preview.react.ts";
 import type { Machine as RecentMachine } from "../../gen/app__files__recent.effect.vibe";
 import { useMachine as useRecent } from "../../gen/app__files__recent.react.ts";
@@ -18,6 +18,7 @@ import { useMachine as useDrafts } from "../../gen/app__inbox__drafts.react.ts";
 import { changedOn, folderLocation, parentPath, sized, validFileName } from "./entries.vibe";
 import { Handles } from "./handles.vibe";
 import { Opened, emailAccount, pictureFits } from "./preview.vibe";
+import { thinScreenDestination } from "../assistant/thin-web-screen.ts";
 import { isAndroidNative } from "../platform/index.vibe";
 import { launcherInnerHeader, launcherTop } from "../shell/ui.tsx";
 import { shallow, useStore } from "../runtime/ui.tsx";
@@ -44,6 +45,15 @@ function filesOver(files: Files | undefined) {
 /** What the owner calls the document a grant names. */
 function nameOf(runtime: PreviewProps["runtime"], grant: number): string | undefined {
   return Option.getOrUndefined(Option.map(runtime.runSync(Effect.flatMap(Opened, (opened) => opened.grant(grant))), (given) => given.name));
+}
+
+function pdfPageMark({ page, drawing }: Pick<PreviewState, "page" | "drawing">): string {
+  return JSON.stringify([page, drawing.ticket]);
+}
+
+function pdfPageDrawn(preview: Element, mark: string): boolean {
+  const image = preview.querySelector<HTMLImageElement>("img[data-alpha-files-pdf-page]");
+  return image?.dataset.alphaFilesPdfPage === mark && image.complete && image.naturalWidth > 0 && image.getClientRects().length > 0;
 }
 
 /**
@@ -101,6 +111,28 @@ export const Preview = memo(function Preview({ runtime, day }: PreviewProps) {
   const showDetails = facts !== undefined;
   const detailsOpen = showDetails && details?.viewer === state.viewer && details.revision === state.revision;
   const thinDetails = !privateFile && showDetails ? "files-preview-details" : undefined;
+  const previewVisit = !privateFile && (showDetails || state.kind === "Pdf") ? JSON.stringify([state.viewer, state.revision]) : undefined;
+  const pdfDrawing = mine && state.kind === "Pdf" && state.drawing.status === "Loaded" && content.page !== undefined
+    ? { image: content.page, mark: pdfPageMark(state) } : undefined;
+  const offeredPdf = privateFile ? undefined : pdfDrawing;
+  const pageButton = (direction: "Previous" | "Next") => {
+    const previous = direction === "Previous";
+    const event = { type: "turnTo", page: state.page + (previous ? -1 : 1) } as const;
+    if (!owner(event)) return null;
+    const bind = (element: HTMLButtonElement | null) => {
+      if (!element || !offeredPdf) return undefined;
+      return thinScreenDestination(element, () => {
+        const preview = element.closest("[data-alpha-thin-layer='files-preview']");
+        if (!preview || preview.getAttribute("data-alpha-thin-ready") !== previewVisit || !pdfPageDrawn(preview, offeredPdf.mark)) return undefined;
+        const target = pdfPageMark(turnTo(state, event.page, "Owner").state);
+        return (anchor) => anchor === preview && pdfPageDrawn(anchor, target);
+      });
+    };
+    const Icon = previous ? ChevronLeft : ChevronRight;
+    return <Button ref={bind} variant="ghost" size="icon" aria-label={`${direction} page`}
+      data-alpha-thin-control={offeredPdf ? "files-preview" : undefined} data-alpha-thin-ready={offeredPdf ? previewVisit : undefined}
+      onClick={() => tell(event)}><Icon /></Button>;
+  };
   const ownFile = file !== undefined && recent.state.shown.origin === "InFolder" && files?.ready === true;
   const move = { type: "actOnStoredFile", operation: "MoveFile", name: "", stored: ownFile } as const;
   const trash = { type: "actOnStoredFile", operation: "TrashFile", name: "", stored: ownFile } as const;
@@ -132,7 +164,7 @@ export const Preview = memo(function Preview({ runtime, day }: PreviewProps) {
   return (
     <section ref={focusOnOpen} role="dialog" aria-label="Preview" tabIndex={-1} data-alpha-subview="files-preview"
       data-alpha-thin-layer={privateFile ? undefined : "files-preview"}
-      data-alpha-thin-ready={thinDetails === undefined ? undefined : JSON.stringify([state.viewer, state.revision])}
+      data-alpha-thin-ready={previewVisit}
       onKeyDown={(event) => {
         if (event.key !== "Escape" || !event.currentTarget.contains(event.target as Node) || !owner({ type: "close" })) return;
         event.stopPropagation();
@@ -174,12 +206,12 @@ export const Preview = memo(function Preview({ runtime, day }: PreviewProps) {
           {mine && state.kind === "Photo" && content.uri !== undefined && <img alt={name} src={content.uri} decoding="async" className="mx-auto w-full max-h-[55dvh] object-contain" />}
           {mine && state.kind === "Media" && content.uri !== undefined && (file?.mimeType.startsWith("audio/") ? <audio {...mediaProps} src={content.uri} className="w-full" /> : <video {...mediaProps} src={content.uri} className="mx-auto w-full max-h-[55dvh]" />)}
           {owner({ type: "play" }) && <Button variant="ghost" size="icon" aria-label={state.playing ? "Pause" : "Play"} className="mx-auto mt-2 flex" onClick={() => tell({ type: "play" })}>{state.playing ? <Pause /> : <Play />}</Button>}
-          {mine && state.kind === "Pdf" && state.drawing.status === "Loaded" && content.page !== undefined && <div className="overflow-hidden rounded-lg bg-alpha-foreground shadow-md ring-1 ring-border"><img alt={`Page ${state.page} of ${state.pages}`} src={content.page} decoding="async" className="block h-auto w-full" /></div>}
+          {pdfDrawing && <div className="overflow-hidden rounded-lg bg-alpha-foreground shadow-md ring-1 ring-border"><img alt={`Page ${state.page} of ${state.pages}`} src={pdfDrawing.image} decoding="async" data-alpha-files-pdf-page={offeredPdf?.mark} className="block h-auto w-full" /></div>}
           {state.kind === "Pdf" && state.pages > 1 && (
             <div className="mt-3 flex items-center justify-between gap-2 text-muted-foreground">
-              {owner({ type: "turnTo", page: state.page - 1 }) && <Button variant="ghost" size="icon" aria-label="Previous page" onClick={() => tell({ type: "turnTo", page: state.page - 1 })}><ChevronLeft /></Button>}
+              {pageButton("Previous")}
               <span className="text-base">{`Page ${state.page} of ${state.pages}`}</span>
-              {owner({ type: "turnTo", page: state.page + 1 }) && <Button variant="ghost" size="icon" aria-label="Next page" onClick={() => tell({ type: "turnTo", page: state.page + 1 })}><ChevronRight /></Button>}
+              {pageButton("Next")}
             </div>
           )}
           {owner({ type: "selectAgain" }) && <Button size="sm" className="mt-3" onClick={() => tell({ type: "selectAgain" })}>Select again</Button>}

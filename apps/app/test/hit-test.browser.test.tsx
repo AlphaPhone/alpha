@@ -889,6 +889,54 @@ describe("Browser hit-test", () => {
     expect(document.querySelector('[aria-label="Found"]')?.textContent ?? "").toContain(unindexedName);
     await actThin("Close filter controls");
     await page.getByRole("button", { name: "Clear the filter", exact: true }).click();
+
+    library.files.drawsPages = true;
+    await currentList.getByRole("button", { name: "lease.pdf", exact: true }).click();
+    const pdf = page.getByRole("dialog", { name: "Preview", exact: true });
+    const drawnPage = (number: number) => pdf.getByRole("img", { name: `Page ${number} of 3`, exact: true });
+    const nextPage = pdf.getByRole("button", { name: "Next page", exact: true });
+    const nextPageOffer = () => thinOffer()?.controls.find(({ label }) => label === "Next page");
+    await expect.element(drawnPage(1)).toBeVisible();
+    await expect.element(nextPage).toBeVisible();
+    const pageOffer = nextPageOffer();
+    expect(pageOffer).toMatchObject({ role: "button", label: "Next page", id: expect.any(String) });
+    expect(Object.keys(pageOffer ?? {}).sort()).toEqual(["id", "label", "role"]);
+    expect(thinOffer()?.controls.some(({ label }) => label === "Previous page")).toBe(false);
+
+    const drawing = Promise.withResolvers<void>();
+    library.files.hold = drawing.promise;
+    try {
+      const next = nextPageOffer()?.id ?? "";
+      expect(thinBridge()?.perform(next)).toBe("pending");
+      await expect.element(pdf.getByText("Page 2 of 3", { exact: true })).toBeVisible();
+      await expect.element(drawnPage(2)).not.toBeInTheDocument();
+      expect(thinBridge()?.status(next)).toBe("pending");
+      drawing.resolve();
+      await expect.poll(() => thinBridge()?.status(next)).toBe("applied");
+      await expect.element(drawnPage(2)).toBeVisible();
+    } finally {
+      drawing.resolve();
+      delete library.files.hold;
+    }
+    await actThin("Previous page");
+    await expect.element(drawnPage(1)).toBeVisible();
+    const staleNext = nextPageOffer()?.id ?? "";
+    expect(staleNext).not.toBe("");
+    await nextPage.click();
+    await expect.element(drawnPage(2)).toBeVisible();
+    expect(thinBridge()?.perform(staleNext)).toBe("refused");
+    await actThin("Previous page");
+    await expect.element(drawnPage(1)).toBeVisible();
+
+    library.files.refusing.push("pdfSelected:page");
+    const failedNext = nextPageOffer()?.id ?? "";
+    expect(thinBridge()?.perform(failedNext)).toBe("pending");
+    await expect.element(pdf.getByText("Can't preview page", { exact: true })).toBeVisible();
+    await expect.poll(() => thinBridge()?.status(failedNext), { timeout: 5_000 }).toBe("uncertain");
+    expect(nextPageOffer()).toBeUndefined();
+    await actThin("Close");
+    await expect.element(pdf).not.toBeInTheDocument();
+
     await page.getByRole("button", { name: "Files options", exact: true }).click();
     await page.getByRole("menuitem", { name: "Browse storage", exact: true }).click();
 

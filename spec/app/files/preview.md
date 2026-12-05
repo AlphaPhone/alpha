@@ -217,6 +217,12 @@ pure def alwaysOnlyLoadedMediaPlays(s: Preview): bool = s.playing implies (loade
 
 ### The owner turns the pages of a PDF, and only the newest page asked for is drawn
 
+Standalone Files offers the visible Previous page and Next page buttons
+to Ask Alpha for the current ordinary PDF preview after its page is drawn.
+A press uses the same action as the owner's tap and confirms only when the
+same preview has drawn the exact requested page. The controls share no
+document content, page image or page number.
+
 ```quint
 pure def canTurnTo(s: Preview, page: int, by: Actor): bool =
   by == Owner and loaded(s) and s.kind == Pdf and page >= 1 and page <= s.pages and page != s.page
