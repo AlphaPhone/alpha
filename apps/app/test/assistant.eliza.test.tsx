@@ -83,6 +83,7 @@ it('Sends Core screen proposals to current Android controls (spec/app/assistant/
   let layout = "Grid view";
   let search = "";
   const actions: unknown[] = [];
+  const stopped: string[] = [];
   const replies: { id: string; kind: string; text?: string }[] = [];
   const unplug = plugIn({
     ...plugins(world, { agent, cloud: forward(mine.cloud.local, mine.key.token) }),
@@ -91,6 +92,7 @@ it('Sends Core screen proposals to current Android controls (spec/app/assistant/
       sendEvent = emit;
       return {
         ready: async () => undefined,
+        stopped: async ({ id }: { id: string }) => { stopped.push(id); },
         current: async (asked: { lease: string }) => ({ current: asked.lease === lease }),
         review: () => new Promise((resolve) => { approve = resolve; }),
         reply: async (reply: { id: string; kind: string; text?: string }) => { replies.push(reply); },
@@ -131,6 +133,25 @@ it('Sends Core screen proposals to current Android controls (spec/app/assistant/
     expect(search).toBe("Tokyo");
     expect([...enrollment.journal.values()].map((entry) => entry.acknowledged)).toEqual([true, true]);
     expect(exchanges.filter(({ path, status }) => path.endsWith("/receipt") && status === 200)).toHaveLength(2);
+
+    const interrupted = "Read the native Notes toolbar.";
+    await mine.script({ kind: "stall", first: "[answer] Reading the toolbar" }, interrupted);
+    lease = crypto.randomUUID();
+    sendEvent?.("turn", { id: "interrupted", text: interrupted, conversation });
+    await onScreen(() => expect(replies.some(({ id, kind }) => id === "interrupted" && kind === "preview")).toBe(true), 60_000);
+    lease = "";
+    sendEvent?.("stop", { id: "interrupted" });
+    const after = "What is still on the toolbar?";
+    await mine.script({ kind: "text", parts: ["[answer] The toolbar is ready."] }, after);
+    lease = crypto.randomUUID();
+    sendEvent?.("turn", { id: "after", text: after, conversation });
+    await onScreen(() => expect(replies.find(({ id, kind }) => id === "after" && kind === "finished")?.text).toContain("The toolbar is ready."), 60_000);
+    const abort = exchanges.findIndex(({ path, status }) => path === `/api/turns/${conversation.roomId}/abort` && status === 200);
+    const next = exchanges.findIndex(({ path, asked }) => path.endsWith("/messages/stream") && asked.includes(after));
+    expect(stopped).toEqual(["interrupted"]);
+    expect(abort).toBeGreaterThan(-1);
+    expect(next).toBeGreaterThan(abort);
+    expect(actions).toHaveLength(2);
   } finally {
     unplug();
   }
