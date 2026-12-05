@@ -125,6 +125,7 @@ describe("Only the owner's words interrupt Alpha (spec/app/voice/index.md, \"Onl
     hear.final("Oh");
     hear.soFar("And very", { turnId: "knock" });
     hear.final("I can", { turnId: "knock" });
+    hear.final("That's what", { turnId: "room", levelDbfs: -50 });
     await expectUninterruptedReply(talk, true);
   });
 
@@ -151,6 +152,11 @@ describe("Only the owner's words interrupt Alpha (spec/app/voice/index.md, \"Onl
     await expectInterruptedAndSent(talk, "captain wait", "Captain Wait, what time? Is it?", "Wait, what time? Is it?", { turnId: "owner" });
   });
 
+  it("interrupts on a word that asks Alpha to stop after another word", async () => {
+    const talk = await speaking();
+    await expectInterruptedAndSent(talk, "okay stop", "Okay, stop.", "Okay, stop.", { turnId: "owner", levelDbfs: -44 });
+  });
+
   it("keeps the owner's own words that start as Alpha's did", async () => {
     const talk = await speaking("Do you want me to add it to your calendar? I can also set a reminder.");
     await expectInterruptedAndSent(talk, "do you know", "Do you know the time?");
@@ -169,7 +175,7 @@ describe("Only the owner's words interrupt Alpha (spec/app/voice/index.md, \"Onl
   it("stops Alpha speaking for a filler, but never sends it nor a stray word heard after it, and the owner's next words are the turn", async () => {
     const talk = await speaking();
     const { world, alpha, area, hear, settle, playing, hushed } = talk;
-    hear.soFar("um", { turnId: "filler" });
+    hear.soFar("um", { turnId: "filler", levelDbfs: -44 });
     await until(alpha, area, Voice.Machine, (s) => s.phase === "Listening" && s.mic === "On" && !s.heard);
     expect(world.voice.hushCalls).toBeGreaterThan(hushed);
     playing.resolve();
@@ -196,7 +202,7 @@ describe("Only the owner's words interrupt Alpha (spec/app/voice/index.md, \"Onl
     expect([(await voice()).phase, world.ask.turns.size, world.ask.said]).toEqual(["Thinking", 1, ["Tell me a story"]]);
 
     world.ask.nextReplyChunks = ["It is noon."];
-    hear.final("Actually, what time is it");
+    hear.final("Actually, what time is it", { levelDbfs: -39 });
     await until(alpha, area, Voice.Machine, (s) => s.phase === "Listening" && s.sent === 2);
     expect([world.ask.said, world.voice.spoken.map((one) => one.text)]).toEqual([["Tell me a story", "Actually, what time is it"], ["It is noon."]]);
   });
@@ -206,3 +212,70 @@ describe("Only the owner's words interrupt Alpha (spec/app/voice/index.md, \"Onl
     await expectInterruptedAndSent(talk, "wait what time", "Wait, what time is it?", "Wait, what time is it?", { turnId: "owner", levelDbfs: -46 });
   });
 });
+
+const ELIAS = [
+  "There was a lighthouse keeper named Elias who had tended the same rocky tower for thirty-one years, long after the light had been automated and no one truly needed him anymore.",
+  "Every evening he climbed the one hundred and twelve iron steps to the lamp room, polished the great lens until it blazed, and lit the wick by hand out of pure habit.",
+  "The sea around the island was called the Grinding Teeth, because the waves broke against the black rocks with a sound like something chewing on bone.",
+  "Elias kept a logbook in which he recorded the weather, the ships that passed, and the names of the gulls that nested on the gallery rail.",
+  "One winter a storm swallowed the supply boat whole, and Elias was left alone with his tinned food, his oil, and a radio that crackled with nothing but static.",
+].join(" ");
+
+const MAREN = [
+  "There was a lighthouse keeper named Maren who arrived on the island in the spring of 1962, a young widow with a baby on her hip and a letter of appointment in her coat pocket.",
+  "The previous keeper had vanished one foggy morning, his boots still by the door and his tea still warm, and no one ever found out where he went.",
+  "Maren did not ask about him; she simply took over his rounds, his logbook, and his habit of leaving a single candle burning in the window for anyone who might be lost.",
+  "The baby, a girl she called Wren, grew up climbing the spiral stairs before she could walk properly, and the gulls seemed to trust her the way they had trusted no one else.",
+  "In the autumn of 1974, a fishing trawler ran aground on the southern rocks, and Maren rowed out alone in a storm to guide the crew to safety, losing two of her fingers to the cold in the process.",
+].join(" ");
+
+/** One answer of the phone's recognizer as the Pixel recorded it on build 832: so far or final, its words, its segment and its level. */
+type Recorded = readonly ["soFar" | "final", string, string, number];
+
+/** The owner's words spoken from the voice QA harness's speaker over Alpha's story, as the Pixel's recognizer heard them, each trial with what must be sent. */
+const OWNER_OVER_ALPHA: ReadonlyArray<{ readonly trial: string; readonly reply: string; readonly heard: readonly Recorded[]; readonly sent: string }> = [
+  { trial: "832-case2 case 2 rep 1", reply: ELIAS, heard: [["soFar", "Great.", "a", -45], ["final", "Wait, what time is it?", "a", -46]], sent: "Wait, what time is it?" },
+  { trial: "832-levels case 2 rep 0", reply: MAREN, heard: [["soFar", "So", "a", -43], ["final", "So we", "a", -44], ["final", "Wait, what time is it?", "b", -46]], sent: "Wait, what time is it?" },
+  { trial: "832-levels case 2 rep 1", reply: MAREN, heard: [["final", "Wait, what time is", "b", -42.5]], sent: "Wait, what time is" },
+  { trial: "832-levels case 3 rep 0 stop", reply: MAREN, heard: [["final", "No.", "a", -42]], sent: "No." },
+  { trial: "832-levels case 3 rep 1 wait", reply: MAREN, heard: [["soFar", "Wait.", "a", -40], ["final", "Wait", "a", -41.5]], sent: "Wait" },
+  { trial: "832-levels case 3 rep 1 no", reply: MAREN, heard: [["soFar", "No.", "a", -26], ["final", "No", "a", -28.5]], sent: "No" },
+];
+
+/** What the Pixel's recognizer wrote over Alpha's story when no one spoke to the phone: empty segments, stray words and pairs. */
+const NOT_THE_OWNER: readonly Recorded[] = [
+  ["soFar", "", "a", -37.5], ["soFar", "", "a", -39.5], ["final", "", "a", -45.5],
+  ["soFar", "Yeah.", "b", -44.5], ["final", "Yeah.", "b", -44.5],
+  ["soFar", "", "c", -50], ["final", "And", "c", -51],
+  ["soFar", "Yeah, so", "d", -37.5], ["final", "Yeah, okay.", "d", -39],
+  ["final", "Might", "e", -45.5],
+  ["soFar", "Shall we", "f", -43.5], ["final", "Shall we?", "f", -45],
+  ["final", "But", "g", -48.5],
+  ["final", "That's what", "h", -50.5],
+];
+
+function replay({ hear }: TalkHandle, trial: string, heard: readonly Recorded[]) {
+  for (const [kind, text, segment, levelDbfs] of heard) hear[kind](text, { turnId: `${trial} ${segment}`, levelDbfs });
+}
+
+describe("Alpha's story heard over by the Pixel on build 832, replayed (spec/app/voice/index.md, \"Only the owner's words interrupt Alpha, thinking or speaking; a sound without words or Alpha's own voice never does\")", () => {
+  for (const { trial, reply, heard, sent } of OWNER_OVER_ALPHA) {
+    it(`hushes Alpha and sends the owner's words of ${trial}`, async () => {
+      const talk = await speaking(reply);
+      const { world, alpha, area, playing, hushed } = talk;
+      world.ask.nextReplyChunks = ["It is noon."];
+      replay(talk, trial, heard);
+      await until(alpha, area, Voice.Machine, (s) => s.sent === 2);
+      playing.resolve();
+      await until(alpha, area, Voice.Machine, (s) => s.phase === "Listening" && s.sent === 2);
+      expect([world.voice.hushCalls > hushed, world.ask.said]).toEqual([true, ["Tell me a story", sent]]);
+    });
+  }
+
+  it("keeps Alpha speaking through every empty segment, stray word and pair the Pixel heard with no one speaking to it", async () => {
+    const talk = await speaking(MAREN);
+    replay(talk, "room", NOT_THE_OWNER);
+    await expectUninterruptedReply(talk, true);
+  });
+});
+

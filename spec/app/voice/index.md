@@ -1044,10 +1044,13 @@ such as um or hmm stops Alpha while it speaks but is never sent, and never
 gives up a reply Alpha is still thinking of. The owner's words while Alpha
 thinks give up that reply and are the next turn. One word, fillers aside,
 heard over Alpha's voice or within a moment of it, and two words that
-began while Alpha's voice was sounding, interrupt Alpha only when one of
-them is one of the owner's interrupt words: stop, wait, no, nope, yes, yep,
-pause, hold, hey, cancel, quiet, enough, sorry, actually, alpha, what,
-hang, shush, never, go, thanks or thank. Any other such word or pair is
+began while Alpha's voice was sounding, interrupt Alpha only when the
+first is one of the owner's interrupt words, or the second is a word that
+asks it to stop. The words that ask it to stop are stop, wait, no, nope,
+pause, hold, hang, shush, quiet, enough and cancel; the other interrupt
+words, yes, yep, hey, sorry, actually, alpha, what, never, go, thanks and
+thank, count only first, so "okay stop" and "Captain wait" interrupt Alpha
+and "That's what" does not. Any other such word or pair is
 neither an interruption nor a turn, even when its final arrives after
 Alpha has finished, and even after the owner's words have interrupted
 Alpha. Two words begun once Alpha's voice has ended, such as "And Friday"
@@ -1057,7 +1060,8 @@ give up that reply. Discovered on the owner's Pixel: both recognizers wrote a si
 word for about one sound in sixteen, "Yeah." for breathing or footsteps,
 "Oh" for a keyboard, "Okay." for breathing and "Have." for hmm, and once
 "Yeah." for Alpha's own voice; the phone's recognizer wrote "And very" and
-"I can" for a door knock; and once the owner's "Stop" had hushed Alpha, the
+"I can" for a door knock, and "That's what" over Alpha's story where no
+one spoke to the phone; and once the owner's "Stop" had hushed Alpha, the
 last of Alpha's voice came back as "Long anyone." and was sent as a second
 turn that gave up the reply to "Stop". Known limits: the Cloud speech relay
 writes hmm as "Have.", so a hmm heard over Alpha on that relay does not stop
@@ -1093,12 +1097,15 @@ type Heard = Words | Filler | Stray | NoWords | Echo
 
 type Hearing = { words: int, fillers: int, first: str, second: str, echo: bool, overAlpha: bool, duringAlpha: bool }
 
-pure val interruptWords = Set(
-  "stop", "wait", "no", "nope", "yes", "yep", "pause", "hold", "hey", "cancel",
-  "quiet", "enough", "sorry", "actually", "alpha", "what", "hang", "shush",
-  "never", "go", "thanks", "thank")
+pure val stopWords = Set(
+  "stop", "wait", "no", "nope", "pause", "hold", "hang", "shush", "quiet", "enough", "cancel")
 
-pure def interruptHeard(h: Hearing): bool = interruptWords.contains(h.first) or interruptWords.contains(h.second)
+pure val leadWords = Set(
+  "yes", "yep", "hey", "sorry", "actually", "alpha", "what", "never", "go", "thanks", "thank")
+
+pure def interruptWord(word: str): bool = stopWords.contains(word) or leadWords.contains(word)
+
+pure def interruptHeard(h: Hearing): bool = interruptWord(h.first) or stopWords.contains(h.second)
 
 pure def shortStray(h: Hearing): bool =
   h.overAlpha and not(interruptHeard(h)) and (h.words == 1 or (h.words == 2 and h.duringAlpha))
@@ -1147,9 +1154,11 @@ pure val hearingValues = Set(
   { words: 2, fillers: 0, first: "and", second: "very", echo: false, overAlpha: false, duringAlpha: false },
   { words: 2, fillers: 0, first: "captain", second: "wait", echo: false, overAlpha: true, duringAlpha: true },
   { words: 3, fillers: 0, first: "tell", second: "me", echo: false, overAlpha: true, duringAlpha: true },
-  { words: 2, fillers: 0, first: "and", second: "friday", echo: false, overAlpha: true, duringAlpha: false })
+  { words: 2, fillers: 0, first: "and", second: "friday", echo: false, overAlpha: true, duringAlpha: false },
+  { words: 2, fillers: 0, first: "that's", second: "what", echo: false, overAlpha: true, duringAlpha: true },
+  { words: 2, fillers: 0, first: "okay", second: "stop", echo: false, overAlpha: true, duringAlpha: true })
 
-pure val wordValues = Set("stop", "wait", "no", "yes", "yep", "um", "yeah", "okay", "oh", "have", "you", "")
+pure val wordValues = Set("stop", "wait", "no", "yes", "yep", "what", "um", "yeah", "okay", "oh", "have", "you", "")
 
 pure def lawASoundWithoutWordsNeverInterruptsAlphaOrBecomesATurn(hearing: Hearing, phase: Phase, session: int): bool =
   (hearing.words + hearing.fillers <= 0)
@@ -1174,8 +1183,15 @@ pure def lawThreeWordsOverAlphaThatAreNotItsEchoInterruptIt(session: int): bool 
   canBargeIn(answering(Speaking, session), session,
     heardOf({ words: 3, fillers: 0, first: "tell", second: "me", echo: false, overAlpha: true, duringAlpha: true }))
 
+pure def pairOverAlpha(first: str, second: str): Heard =
+  heardOf({ words: 2, fillers: 0, first: first, second: second, echo: false, overAlpha: true, duringAlpha: true })
+
+pure def lawAStopWordInterruptsAlphaAfterAnyWordButOtherInterruptWordsOnlyFirst(word: str, session: int): bool =
+  (stopWords.contains(word) implies canBargeIn(answering(Speaking, session), session, pairOverAlpha("okay", word)))
+    and (leadWords.contains(word) implies pairOverAlpha("that's", word) == Stray)
+
 pure def lawShortInterruptWordsInterruptAlpha(word: str, session: int): bool =
-  interruptWords.contains(word)
+  interruptWord(word)
     implies (canBargeIn(answering(Speaking, session), session, heardOf(oneWord(word)))
       and canBargeIn(answering(Thinking, session), session, heardOf(oneWord(word))))
 

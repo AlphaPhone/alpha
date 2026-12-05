@@ -1,5 +1,5 @@
 // spec/app/voice/index.md, "Only the owner's words interrupt Alpha, thinking or speaking; a sound without words or Alpha's own voice never does"
-import { type Hearing, interruptWords } from "../../gen/app__voice.ts"
+import { type Hearing, interruptWord } from "../../gen/app__voice.ts"
 import { isFillerWord, spokenWordsOf } from "@elizaos/agent"
 
 /** Speech that starts this long after Alpha's last audio ended is the owner's, whatever it says: a room's echo of the speaker has died away by then. */
@@ -31,11 +31,6 @@ export function nowMs(): number {
 /** About how long the phone's own voice takes to say `text`, with a moment for its player to start: it does not report its end. @throws {never} */
 export function localSpeechLastsMs(text: string): number {
   return 1000 + text.length * 75
-}
-
-/** The words of `text`, lower case, without punctuation. @throws {never} */
-export function spokenWords(text: string): string[] {
-  return text.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter((word) => word !== "")
 }
 
 /** Whether `heard` appears as consecutive words inside `said`, optionally allowing minor ASR substitutions. @throws {never} */
@@ -137,7 +132,7 @@ export class SpokenReference {
 
   /** Alpha starts saying `text`, until `said`. @throws {never} */
   saying(text: string): void {
-    this.#current = [...this.#current, ...spokenWords(text)].slice(-REFERENCE_WORDS)
+    this.#current = [...this.#current, ...spokenWordsOf(text)].slice(-REFERENCE_WORDS)
     this.#playing += 1
   }
 
@@ -173,7 +168,7 @@ export class SpokenReference {
 
   /** Whether `heard` is mostly Alpha's own words, in the order Alpha said them, with a run of them word for word; one word is Alpha's only as a word of what it says now while still being heard, or as one of the words that open it once heard, and two only as words Alpha said together. @throws {never} */
   echoes(heard: string, partial = false): boolean {
-    const words = spokenWords(heard).slice(0, HEARD_WORDS)
+    const words = spokenWordsOf(heard).slice(0, HEARD_WORDS)
     if (words.length === 0) return false
     if (words.length === 1) return partial ? containsPhrase(words, this.#current) : containsPhrase(words, this.#current.slice(0, ECHO_OPENING))
     if (words.length === 2) return containsPhrase(words, this.#current, true) || containsPhrase(words, this.#previous, true)
@@ -211,13 +206,13 @@ export class SpokenReference {
     let echoed = 0
     let run: string[] = []
     while (echoed < found.length - 1) {
-      const next = [...run, ...spokenWords(found[echoed]?.[0] ?? "")]
+      const next = [...run, ...spokenWordsOf(found[echoed]?.[0] ?? "")]
       if (!containsPhrase(next, saying, true)) break
       run = next
       echoed += 1
     }
     const last = found[echoed - 1]
-    const beforeInterrupt = run.length > 0 && run.length < ECHO_RUN && interruptWords.includes(spokenWords(found[echoed]?.[0] ?? "")[0] ?? "")
+    const beforeInterrupt = run.length > 0 && run.length < ECHO_RUN && interruptWord(spokenWordsOf(found[echoed]?.[0] ?? "")[0] ?? "")
     if ((run.length < ECHO_RUN && !beforeInterrupt) || last === undefined) return heard
     return heard.slice(last.index + last[0].length).replace(/^[^\p{L}\p{N}]+/u, "")
   }
