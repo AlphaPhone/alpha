@@ -941,8 +941,14 @@ describe("Browser hit-test", () => {
   it('Reviews a thin contact save (spec/app/contacts/index.md, "Story: Know what happened to my change")', async () => {
     await page.viewport(390, 844);
     const world = { ...scene(), phone: true, image: true };
+    const maya = world.telephony.people.find(({ id }) => id === "7");
+    const originalPhone = maya?.phoneNumbers[0]?.number;
+    if (!maya?.notes || !originalPhone) throw new Error("Expected a writable contact with notes and a phone number");
+    const originalNotes = maya.notes;
+    const originalEmail = "contact-fixture@example.test";
+    maya.emailAddresses.push({ address: originalEmail, type: "home" });
     const saved = () => world.telephony.people.filter(({ displayName }) => displayName === "Thalia Fixture");
-    await openOver(fakeWorld(world), only("view:Contacts", "notice"), { world, surface: { mode: "app", view: "Contacts" } });
+    const contactView = await openOver(fakeWorld(world), only("view:Contacts", "notice"), { world, surface: { mode: "app", view: "Contacts" } });
     await expect.element(page.getByRole("button", { name: "New contact", exact: true })).toBeVisible();
     await actThin("New contact");
     const first = page.getByRole("textbox", { name: "First name", exact: true });
@@ -996,6 +1002,70 @@ describe("Browser hit-test", () => {
     await expect.element(page.getByRole("button", { name: "Thalia Fixture", exact: true })).toBeVisible();
     expect(approved.bridge.commit(approved.nonce)).toBe("refused");
     expect(saved()).toEqual([expect.objectContaining({ givenName: "Thalia", familyName: "Fixture", phoneNumbers: [], emailAddresses: [] })]);
+    const providerBefore = structuredClone(world.telephony.people);
+    expect(thinOffer()?.controls.some(({ label }) => label === "Edit contact" || label === "Notes")).toBe(false);
+
+    const mayaRow = page.getByRole("button", { name: maya.displayName, exact: true });
+    const mayaCard = page.getByRole("heading", { name: maya.displayName, exact: true });
+    const edit = page.getByRole("button", { name: "Edit contact", exact: true });
+    const cancel = page.getByRole("button", { name: "Cancel", exact: true });
+    const backToContacts = page.getByRole("button", { name: "Back to contacts", exact: true });
+    await mayaRow.click();
+    await expect.element(mayaCard).toBeVisible();
+    await expect.element(edit).toBeEnabled();
+    const detailOffer = thinOffer();
+    await edit.click();
+    await expect.element(notes).toHaveValue(originalNotes);
+    notes.element().scrollIntoView({ block: "center" });
+    const editorOffer = thinOffer();
+    await cancel.click();
+    await expect.element(mayaCard).toBeVisible();
+    expect([detailOffer?.layer, editorOffer?.layer]).toEqual(["contacts-detail", "contacts-edit"]);
+
+    const retiredEdit = thinOffer()?.controls.find(({ label }) => label === "Edit contact")?.id;
+    expect(retiredEdit).toBeTypeOf("string");
+    await backToContacts.click();
+    await mayaRow.click();
+    await expect.element(mayaCard).toBeVisible();
+    expect(thinBridge()?.perform(retiredEdit ?? "")).toBe("refused");
+    await backToContacts.click();
+    await page.getByRole("button", { name: "Ben Ortiz", exact: true }).click();
+    await expect.element(page.getByRole("heading", { name: "Ben Ortiz", exact: true })).toBeVisible();
+    expect(thinOffer()).toBeUndefined();
+    await backToContacts.click();
+    await mayaRow.click();
+    await expect.element(mayaCard).toBeVisible();
+    expect(thinOffer()?.controls.map(({ label }) => label)).toEqual(["Edit contact"]);
+    await actThin("Edit contact");
+    await expect.element(notes).toHaveValue(originalNotes);
+    notes.element().scrollIntoView({ block: "center" });
+    const draftNotes = "Local draft note for the fixture";
+    await actThin("Notes", draftNotes);
+    await expect.element(notes).toHaveValue(draftNotes);
+    const offer = thinBridge()?.read();
+    expect(offer?.offer?.controls.map(({ label }) => label)).toEqual(["Cancel", "Notes"]);
+    expect(offer?.reviewOffer).toBeUndefined();
+    const wire = JSON.stringify([detailOffer, editorOffer, offer]);
+    for (const value of [maya.givenName, maya.familyName, originalPhone, originalEmail, originalNotes, draftNotes]) {
+      expect(wire).not.toContain(value);
+    }
+    await actThin("Cancel");
+    await expect.element(mayaCard).toBeVisible();
+    await expect.element(page.getByText(originalNotes, { exact: true })).toBeVisible();
+    await expect.element(page.getByText(draftNotes, { exact: true })).not.toBeInTheDocument();
+    expect([world.telephony.people, world.telephony.editors, world.telephony.placed, world.telephony.sent]).toEqual([providerBefore, [], [], []]);
+    await contactView.close();
+
+    const readOnly = { ...scene(), phone: true, image: true };
+    readOnly.telephony.editable = false;
+    const readOnlyView = await openOver(fakeWorld(readOnly), only("view:Contacts", "notice"), { world: readOnly, surface: { mode: "app", view: "Contacts" } });
+    await expect.element(mayaRow).toBeVisible();
+    expect(thinOffer()).toBeUndefined();
+    await mayaRow.click();
+    await expect.element(mayaCard).toBeVisible();
+    await expect.element(edit).toBeEnabled();
+    expect([thinOffer(), readOnly.telephony.editors]).toEqual([undefined, []]);
+    await readOnlyView.close();
   }, 30_000);
 
   // spec/app/contacts/index.md, "Story: Add or change a contact"; spec/app/maps/index.md, "Story: Search for a place"; spec/app/calendar/index.md, "Story: Search my events and choose which calendars I see"
