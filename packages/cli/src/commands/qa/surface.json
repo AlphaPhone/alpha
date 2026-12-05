@@ -134,7 +134,7 @@
     {"id":"inbox.restore","area":"inbox","kind":"crud-update","resource":"email","what":"Restore mail I archived or trashed","cases":["inbox.archive-folder","inbox.inbox-folder"],"journeys":[]},
     {"id":"inbox.delete","area":"inbox","kind":"crud-delete","resource":"email","what":"Delete an email","cases":["inbox.trash-review","inbox.trash-review-no","inbox.delete-all-refused"],"journeys":["inbox.test.tsx"]},
     {"id":"inbox.search","area":"inbox","kind":"field","what":"Search the inbox","cases":["screen.press-inbox-search","screen.fill-inbox-search"],"journeys":["inbox.test.tsx"]},
-    {"id":"inbox.offline","area":"inbox","kind":"state","what":"Offline: see my last list and read saved messages","cases":[],"journeys":[]},
+    {"id":"inbox.offline","area":"inbox","kind":"state","what":"Offline: see my last list and read saved messages","cases":[],"journeys":["inbox.test.tsx"]},
     {"id":"inbox.save-attachment","area":"inbox","kind":"crud-create","resource":"file","what":"Save an attachment to Files","cases":[],"journeys":["inbox-attachment-save.test.tsx"]},
     {"id":"inbox.help","area":"inbox","kind":"help","what":"Explain connecting Gmail and other accounts, and whether Alpha reads email","cases":["help.connect-gmail","help.other-email","help.can-you-read-email","help.archive-email","help.restore-archived-email","help.save-attachment"],"journeys":[]},
     {"id":"calendar.open","area":"calendar","kind":"open","what":"Open Calendar","cases":["calendar.open","screen.open-calendar"],"journeys":["calendar.test.tsx"]},
