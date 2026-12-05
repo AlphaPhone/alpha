@@ -362,6 +362,14 @@ export const identity = contract({ input: Schema.Int, run: (value: number) => va
     const check = () => checkTests(dir, "", [], (_, run) => run());
     const reused = [true, "tests", "pass: the test runner recorded success for these inputs"];
     expect(await check()).toContainEqual(reused);
+    for (const args of [[], ["--shard=3/3"]]) {
+      const target = args.length ? shardFile(3) : testReceipt(dir);
+      fs.rmSync(target, { force: true });
+      const retry = await vitest(dir, {}, undefined, "normal", ["--project", "node", "--lastFailed", ...args]);
+      expect(retry.status, retry.said).toBe(0);
+      expect(fs.existsSync(target)).toBe(false);
+    }
+    fs.writeFileSync(shardFile(3), JSON.stringify(records[2]));
     const filtered = await vitest(dir, {}, undefined, "normal", ["--project", "node", "--shard=3/3", "-t", "clamped"]);
     expect(filtered.status, filtered.said).toBe(0);
     expect(fs.existsSync(shardFile(3))).toBe(false);

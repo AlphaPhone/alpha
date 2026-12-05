@@ -93,7 +93,7 @@ export const project = ({ root, tests = TESTS, plugins = [], generated = true }:
           : receipt;
         fs.rmSync(targetReceipt, { force: true });
         if (underSpecCheck || config.allowOnly || config.watch || config.standalone || config.filters?.length || config._cliFilters?.length || vitestCtx.filenamePattern?.length
-          || config.testNamePattern || config.related?.length || config.changed || config.cliExclude?.length || config.tagsFilter?.length) return;
+          || config.testNamePattern || config.related?.length || config.changed || config.cliOptions.lastFailed || config.cliExclude?.length || config.tagsFilter?.length) return;
         fingerprint = withCheckMemo(() => testInputs(root, selected));
       },
       onTestRunStart(specifications) {
