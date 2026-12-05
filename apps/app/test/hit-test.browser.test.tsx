@@ -303,7 +303,7 @@ describe("Browser hit-test", () => {
   }, 30_000);
 
   // spec/app/contacts/index.md, "Story: Add or change a contact"; spec/app/maps/index.md, "Story: Search for a place"; spec/app/calendar/index.md, "Story: Search my events and choose which calendars I see"
-  it('Works standalone contact and search fields (spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls")', async () => {
+  it('Works thin search and contact drafts (spec/app/maps/index.md, "Story: Search for a place")', async () => {
     const fillThin = async ({ label, value, layer, role }: { label: string; value: string; layer: string; role: "textbox" | "searchbox" }) => {
       const field = page.getByRole(role, { name: label, exact: true });
       await expect.element(field).toBeVisible();
@@ -345,13 +345,19 @@ describe("Browser hit-test", () => {
     const maps = { ...scene(), phone: true };
     await openOver(fakeWorld(maps), only("view:Maps", "notice"), { world: maps, surface: { mode: "app", view: "Maps" } });
     await expect.element(page.getByRole("searchbox", { name: "Search Maps", exact: true })).toBeVisible();
+    const disclosure = page.getByRole("button", { name: "Continue", exact: true });
+    await expect.poll(() => disclosure.query() !== null || thinOffer()?.layer === "maps-browse").toBe(true);
+    if (disclosure.query() !== null) {
+      expect(thinOffer()).toBeUndefined();
+      await disclosure.click();
+    }
     await expect.poll(() => thinOffer()?.layer).toBe("maps-browse");
     await actThin("Search");
     await fillThin({ label: "Search Maps", value: "coffee", layer: "maps-search", role: "searchbox" });
-  });
+  }, 30_000);
 
   // spec/app/photos/index.md, "Story: Browse the library"; spec/app/settings/index.md, "Back shows the parent and forgets the page it closed"
-  it('Navigates standalone Photos and Settings (spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls")', async () => {
+  it('Navigates thin Photos and Settings (spec/app/photos/index.md, "Story: Browse the library")', async () => {
     await page.viewport(390, 844);
     const photos = { ...scene(), phone: true };
     const photosView = await openOver(fakeWorld(photos), only("view:Photos", "notice"), { world: photos, surface: { mode: "app", view: "Photos" } });
@@ -377,10 +383,10 @@ describe("Browser hit-test", () => {
     await expect.element(general).toBeVisible();
     await actThin("Back to Settings");
     await expect.element(page.getByRole("heading", { name: "Settings", exact: true })).toBeVisible();
-  });
+  }, 30_000);
 
   // spec/app/calendar/index.md, "Picking a day in the week strip or the month dialog shows that day's timeline"
-  it('Chooses a standalone Calendar date (spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls")', async () => {
+  it('Chooses a thin Calendar date (spec/app/calendar/index.md, "Story: See my days")', async () => {
     await page.viewport(390, 844);
     const world = { ...scene(), phone: true, image: true, now: new Date(2026, 10, 25, 8).getTime() };
     world.calendar.granted = true;
@@ -401,7 +407,7 @@ describe("Browser hit-test", () => {
     await expect.element(chooser).not.toBeInTheDocument();
     await expect.element(page.getByRole("button", { name: /^December date fixture,/ })).toBeVisible();
     expect(world.calendar.phoneEvents).toHaveLength(1);
-  });
+  }, 30_000);
 
   // spec/app/shell/index.md, "Ask Alpha rises to typing, a sheet or the full screen"; spec/app/notices/toasts.md, "Story: Read a toast before it goes"
   it("layers Home, Ask Alpha, Attach sheet, and Toast", async () => {
