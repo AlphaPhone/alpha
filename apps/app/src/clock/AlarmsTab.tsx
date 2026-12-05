@@ -61,7 +61,7 @@ export function AlarmsTab({ runtime }: AlarmsTabProps) {
               </span>
             ) : null}
           </div>
-          <Button size="sm" className="min-h-11 rounded-full px-4" aria-label="Add alarm" disabled={!canOpenNew} onClick={openNew}>
+          <Button size="sm" className="min-h-11 rounded-full px-4" aria-label="Add alarm" data-alpha-thin-control="clock-alarm-draft" disabled={!canOpenNew} onClick={openNew}>
             <Plus aria-hidden className="size-4.5" />
             Add alarm
           </Button>
@@ -95,7 +95,7 @@ export function AlarmsTab({ runtime }: AlarmsTabProps) {
 
       {sorted.length === 0 ? (
         <EmptyState icon={<AlarmClock aria-hidden />} title="No alarms">
-          <Button className="rounded-full px-5" disabled={!canOpenNew} onClick={openNew}>
+          <Button className="rounded-full px-5" data-alpha-thin-control="clock-alarm-draft" disabled={!canOpenNew} onClick={openNew}>
             <Plus aria-hidden className="size-4.5" />
             Add alarm
           </Button>

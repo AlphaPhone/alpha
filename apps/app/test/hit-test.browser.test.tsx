@@ -304,6 +304,69 @@ describe("Browser hit-test", () => {
     expect(world.clock.world).toEqual([]);
   });
 
+  // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+  it('Works the alarm draft in the packaged Clock view (spec/app/clock/alarms.md, "Story: Manage my alarms")', async () => {
+    await page.viewport(390, 844);
+    const world = { ...scene(), phone: true };
+    await openOver(fakeWorld(world), only("view:Clock", "notice"), { world, surface: { mode: "app", view: "Clock" } });
+    const alarms = page.getByRole("tab", { name: "Alarms", exact: true });
+    await expect.element(alarms).toBeEnabled();
+    expect(thinOffer()).toMatchObject({ view: "clock", layer: "clock-world", controls: expect.arrayContaining([
+      expect.objectContaining({ role: "tab", label: "Alarms", id: expect.any(String) }),
+    ]) });
+    await actThin("Alarms");
+    await expect.element(alarms).toHaveAttribute("aria-selected", "true");
+    expect(thinOffer()?.layer).toBe("clock-alarms");
+    await actThin("Add alarm");
+
+    const draft = page.getByRole("dialog", { name: "New alarm", exact: true });
+    const label = draft.getByRole("textbox", { name: "Alarm label", exact: true });
+    const snooze = draft.getByRole("combobox", { name: "Snooze duration", exact: true });
+    const save = draft.getByRole("button", { name: "Save", exact: true });
+    await expect.element(save).toBeEnabled();
+    const offered = thinOffer();
+    expect(offered).toMatchObject({ view: "clock", layer: "clock-alarm-draft", controls: expect.arrayContaining([
+      expect.objectContaining({ role: "field", label: "Alarm label", id: expect.any(String) }),
+      expect.objectContaining({ role: "field", label: "Snooze duration", id: expect.any(String) }),
+      expect.objectContaining({ role: "button", label: "Save", consequence: "outward" }),
+    ]) });
+    expect(offered?.controls.find(({ label }) => label === "Save")?.id).toBeUndefined();
+    expect(thinBridge()?.read()?.reviewOffer).toBeUndefined();
+    await actThin("Alarm label", "Morning walk");
+    await expect.element(label).toHaveValue("Morning walk");
+    expect(JSON.stringify(thinOffer())).not.toContain("Morning walk");
+    await actThin("Snooze duration", "15m");
+    await expect.element(snooze).toHaveTextContent("15m");
+    const invalidDuration = thinOffer()?.controls.find(({ label }) => label === "Snooze duration")?.id ?? "";
+    expect(thinBridge()?.perform(invalidDuration, "20")).toBe("refused");
+    await expect.element(snooze).toHaveTextContent("15m");
+
+    const oldDraftField = thinOffer()?.controls.find(({ label }) => label === "Alarm label")?.id ?? "";
+    await snooze.click();
+    const chooser = page.getByRole("dialog", { name: "Snooze duration", exact: true });
+    await expect.element(chooser.getByRole("option", { name: "15m", exact: true })).toHaveAttribute("aria-selected", "true");
+    expect(thinBridge()?.perform(oldDraftField, "Old draft")).toBe("refused");
+    const options = thinOffer();
+    expect(options).toMatchObject({ view: "clock", layer: "clock-alarm-snooze", controls: expect.arrayContaining([
+      expect.objectContaining({ role: "option", label: "20m", id: expect.any(String) }),
+    ]) });
+    expect(options?.controls.some(({ label }) => label === "Alarm label" || label === "Save")).toBe(false);
+    const staleOption = options?.controls.find(({ label }) => label === "20m")?.id ?? "";
+    await userEvent.keyboard("{Escape}");
+    await expect.element(chooser).not.toBeInTheDocument();
+    await snooze.click();
+    await expect.element(chooser).toBeVisible();
+    expect(thinBridge()?.perform(staleOption)).toBe("refused");
+    await actThin("20m");
+    await expect.element(chooser).not.toBeInTheDocument();
+    await expect.element(snooze).toHaveTextContent("20m");
+    await expect.element(label).toHaveValue("Morning walk");
+    await actThin("Cancel");
+    await expect.element(draft).not.toBeInTheDocument();
+    expect(thinOffer()?.layer).toBe("clock-alarms");
+    expect(world.clock.alarms).toEqual([]);
+  }, 30_000);
+
   // spec/app/inbox/index.md, "Story: See my mail"
   it('Uses standalone filters and folders (spec/app/workflows/list.md, "Story: Find a workflow")', async () => {
     await page.viewport(390, 844);

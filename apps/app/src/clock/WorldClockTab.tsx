@@ -130,7 +130,7 @@ export function WorldClockTab({ runtime }: WorldClockTabProps) {
   };
 
   return (
-    <section aria-label="World Clock" data-alpha-thin-layer="clock-world" className="flex flex-col gap-3.5">
+    <section aria-label="World Clock" className="flex flex-col gap-3.5">
       <LocalHero runtime={runtime} hour24={meta.hour24} />
 
       {cities.length > 0 ? (

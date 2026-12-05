@@ -1,5 +1,6 @@
 // spec/app/assistant/context.md, "A turn describes the view in front by its labeled controls and visible text, never a sensitive or withheld view, a secret field, the assistant's own chat or a review card"; spec/app/assistant/context.md, "A screen press or fill reaches one control of the view in front through the handlers the owner's own tap and typing reach, and a consequential one only after its review"
 import { screenControlRun, type ScreenControl } from "@elizaos/agent";
+import { choiceOptionReadback, fillNamedChoice } from "@repo/ui";
 import { flushSync } from "react-dom";
 import { cameraSettingOf, fillElement, isScreenTargetProtected, layerVisit, prepareOwnedScreenFill, pressElement, screenSpot, screenWithheld, seeScreen, type SeenControl, type SeenScreen } from "./screen-dom.ts";
 
@@ -192,7 +193,11 @@ export function exposeThinWebScreen(node: HTMLElement, view: string): (() => voi
           return confirmReadback(id, (latest) => sameVisit(latest, capture) &&
             latest.controls.some(({ element }) => element === live.element) && owned.confirmed());
         }
-        return flushSync(() => fillElement(live.element, value)) ? "applied" : "refused";
+        const filled = flushSync(() => fillNamedChoice(live.element, value) ?? fillElement(live.element, value));
+        if (typeof filled === "boolean") return filled ? "applied" : "refused";
+        if (filled.kind === "refused") return "refused";
+        return confirmReadback(id, (latest) => sameVisit(latest, capture)
+          && latest.controls.some(({ element }) => element === live.element) && filled.selected());
       }
       if (value !== undefined) return "refused";
       if (action.kind === "confirmation") {
@@ -220,8 +225,9 @@ export function exposeThinWebScreen(node: HTMLElement, view: string): (() => voi
         );
         return "pending";
       }
+      const chose = choiceOptionReadback(live.element);
       flushSync(() => pressElement(live.element));
-      return confirmReadback(id, (latest) => pressedOn(latest, action));
+      return confirmReadback(id, (latest) => pressedOn(latest, action) && (chose?.() ?? true));
     },
     status(id) {
       if (settling?.id === id) return settling.outcome;

@@ -77,6 +77,7 @@ function AlarmEditorForm({ runtime, existing, existingMeta, hour24, onClose }: A
     ? alarms.can({ type: "update", id: existing.id, hour, minute, daysMask, snoozeMinutes, vibrate, fireAt: 1 })
     : alarms.can({ type: "create", hour, minute, daysMask, snoozeMinutes, vibrate, fireAt: 1 });
   const canDelete = existing !== undefined && alarms.can({ type: "requestDelete", id: existing.id, now: untimed });
+  const thinDraft = existing === undefined && !saving ? "clock-alarm-draft" : undefined;
 
   const adjustHour = (delta: number) => setHour((prev) => (prev + delta + 24) % 24);
   const adjustMinute = (delta: number) => setMinute((prev) => (prev + delta + 60) % 60);
@@ -126,17 +127,18 @@ function AlarmEditorForm({ runtime, existing, existingMeta, hour24, onClose }: A
       <SheetContent
         title={existing !== undefined ? "Edit alarm" : "New alarm"}
         description={countdownText}
+        data-alpha-thin-layer={thinDraft}
         withAskAlpha
         actions={
           <>
-            <Button variant="ghost" disabled={!canClose || saving} onClick={handleClose}>Cancel</Button>
+            <Button variant="ghost" data-alpha-thin-control={thinDraft === undefined ? undefined : "clock-alarms"} disabled={!canClose || saving} onClick={handleClose}>Cancel</Button>
             {existing !== undefined && (
               <Button variant="destructive" aria-label="Delete alarm" disabled={!canDelete || saving} onClick={handleDelete}>
                 <Trash2 aria-hidden className="size-4.5" />
                 Delete
               </Button>
             )}
-            <Button data-consequence="outward" disabled={!canSave || saving} onClick={handleSave}>Save</Button>
+            <Button data-consequence="outward" data-alpha-thin-control={thinDraft === undefined ? undefined : ""} disabled={!canSave || saving} onClick={handleSave}>Save</Button>
           </>
         }
       >
@@ -196,6 +198,7 @@ function AlarmEditorForm({ runtime, existing, existingMeta, hour24, onClose }: A
           <Input
             id="alarm-label-input"
             aria-label="Alarm label"
+            data-alpha-thin-control={thinDraft === undefined ? undefined : ""}
             placeholder="Label"
             maxLength={200}
             value={label}
@@ -219,6 +222,7 @@ function AlarmEditorForm({ runtime, existing, existingMeta, hour24, onClose }: A
               <Label htmlFor="alarm-snooze-select" className="w-18 shrink-0">Snooze</Label>
               <ChoiceSelect id="alarm-snooze-select" label="Snooze duration" value={String(snoozeMinutes)}
                 choices={snoozeChoices} className="flex-1 bg-background"
+                thin={thinDraft === undefined ? undefined : { layer: "clock-alarm-snooze", returnLayer: thinDraft }}
                 onValueChange={(next) => {
                   const parsed = Number(next);
                   if (Number.isInteger(parsed) && SNOOZE_OPTIONS.includes(parsed)) setSnoozeMinutes(parsed);
