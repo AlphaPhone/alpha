@@ -111,36 +111,36 @@ fixture that generates the expected tool calls. The default scripted
 provider echoes an unconfigured request.
 [QA surface inventory](packages/cli/src/commands/qa/surface.json)
 
-On Android, the standalone Compose Notes list offers **Search your notes**
-and its layout button through the elected Assistant's Direct Actions
-session. The launcher Assistant can perform those controls, and AlphaCore's
-floating Assistant carries their description when **See screen** is on.
-Both apps verify the other app's signer and bind each request to the
-foreground activity. The emulator proof uses a matching debug signer and
-checks the rendered result after a fill and press. The Core test reads the
-resulting context from the on-device resident with the emulator offline.
+On Android, standalone activities publish their current controls through
+the elected Assistant's Direct Actions session. The apps verify each
+other's signer and bind each offer to the foreground activity, view and
+revision. AlphaCore's floating Assistant uses the offer when **See screen**
+is on. Its resident can answer an explicit screen question from that
+description, or route a named press or fill back to the activity. Controls
+that require review present the exact proposed action before it can run.
+The activity returns the outcome after checking its own visible result.
 [Android Direct Actions](https://developer.android.com/reference/android/service/voice/VoiceInteractionSession#requestDirectActions(android.service.voice.VoiceInteractionSession.ActivityId,android.os.CancellationSignal,java.util.concurrent.Executor,java.util.function.Consumer))
 
-Other standalone surfaces need app-owned control offers and installed APK
-journeys. Core needs a native UI path into the existing Eliza device-action
-client to execute named actions with owner review and receipts. The Notes
-editor and differently signed Notes APK both refused to offer controls on
-the emulator.
-
-The launcher and its optional per-view Android tasks use the same React
-screen renderer. Each task still needs an installed foreground test. The
-standalone thin APKs package views from that renderer in separate activities.
-To list the 18 thin packages, their application IDs and their build tasks, run
-`node apps/app/android/suite/build-thin.ts --all --dry-run --json`. The
-thin Notes APK reports its visible list header and buttons to Core through
-a read-only contract. On a stock Android 35 emulator, Core's resident
-received **Notes** and **Notes options** from the installed thin APK and
-received no context when the editor was open. The Chromium journey also
-covers the open menu and private folder draft.
-Compose Assistant, Phone, Messages and OS Overlay each need their own control
-offers.
+The launcher and its optional per-view Android tasks share the React
+renderer. The 18 companion APKs package views from that renderer in
+separate activities, where the current view opts in its supported controls.
+To list their application IDs and build tasks, run
+`node apps/app/android/suite/build-thin.ts --all --dry-run --json`.
+Compose Notes, Phone and Messages and the native Settings hub publish their
+own offers. Nested menus, drafts and detail views use a fresh offer when
+they replace the prior view.
 [Android suite catalog](apps/app/android/suite/apps.json) ·
 [Compose module list](apps/app/android/alpha-native/settings.gradle.kts)
+
+On the offline Android 35 lab, signed builds have exercised the launcher's
+timer draft and Core's named controls in standalone apps. The owner-visible
+checks include edits to an existing Calendar event draft, reviewed Notes
+fills, Camera mode changes after an Android permission grant, and opening
+a Files menu and asking Core which menu is open. Linked Inbox, Slack and
+Telegram composers have mounted integration journeys. Their installed
+signed-in journeys require linked test accounts. Each newly supported
+nested view needs an installed foreground journey that checks the rendered
+result and the behavior after leaving the view.
 
 Android Direct Actions let each cooperating activity define the controls it
 offers. A control that is missing from the activity's semantics needs an
