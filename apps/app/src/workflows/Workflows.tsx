@@ -150,7 +150,6 @@ export function Workflows({ runtime, alpha }: WorkflowsProps) {
   const rowsSnapshot = useStore(runtime.runSync(Rows));
   const pendingApproval = useStore(runtime.runSync(ApprovalWords));
   const definitionSnapshot = useStore(runtime.runSync(DefinitionWords));
-  const [clockSurface, setClockSurface] = useState<HTMLDivElement | null>(null);
   const clockOpenerRef = useRef<HTMLButtonElement>(null);
   const filterOpenerRef = useRef<HTMLButtonElement>(null);
   const automations = useAutomations(runtime, selectAutomations, shallow).state;
@@ -304,9 +303,9 @@ export function Workflows({ runtime, alpha }: WorkflowsProps) {
     </Screen>
   );
   return (
-    <div ref={setClockSurface} className="relative flex min-h-0 flex-1 flex-col">
+    <div className="relative flex min-h-0 flex-1 flex-col">
       {screen}
-      {clockSurface && clock.state?.open && <ClockPage runtime={runtime} container={clockSurface} restoreFocus={() => clockOpenerRef.current?.focus()} />}
+      {clock.state?.open && <ClockPage runtime={runtime} restoreFocus={() => clockOpenerRef.current?.focus()} />}
     </div>
   );
 }

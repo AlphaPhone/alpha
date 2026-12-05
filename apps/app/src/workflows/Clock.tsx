@@ -1,6 +1,6 @@
 // spec/app/workflows/clock.md, "Story: Describe an alarm for Clock"; spec/app/workflows/clock.md, "Story: Review, then hand over to Clock"; spec/app/workflows/clock.md, "Story: Know what happened"
 import { Effect, Exit } from "effect";
-import { Button, Dialog, DialogContent, DialogTitle, EmptyState, Input, Spinner, aboveDock, cn, dockClearance } from "@repo/ui";
+import { Button, Dialog, DialogContent, DialogTitle, EmptyState, Input, Spinner, cn } from "@repo/ui";
 import { ChevronLeft, Clock as ClockIcon, Share2 } from "lucide-react";
 import { useState, useSyncExternalStore } from "react";
 import { Machine as Shell } from "../../gen/app__shell.effect.vibe";
@@ -11,7 +11,6 @@ import type { Resident, Shown } from "../runtime/ui.tsx";
 import { AlarmLabel, reviewAlarm, setAlarmLabel } from "./clock.vibe";
 
 type ClockProps = Pick<Shown<Resident | Machine | AlarmLabel>, "runtime"> & {
-  container: HTMLElement;
   restoreFocus: () => void;
 };
 
@@ -49,7 +48,7 @@ function reviewText(kind: Handoff, time: string, label: string, snooze: number, 
 }
 
 /** Review a Clock handoff inside Workflows. Clock reports only whether it opened. */
-export function ClockPage({ runtime, container, restoreFocus }: ClockProps) {
+export function ClockPage({ runtime, restoreFocus }: ClockProps) {
   const machine = useMachine(runtime);
   const labelService = runtime.runSync(AlarmLabel);
   const label = useSyncExternalStore(labelService.subscribe, labelService.snapshot, labelService.snapshot);
@@ -65,91 +64,92 @@ export function ClockPage({ runtime, container, restoreFocus }: ClockProps) {
   const canSetTime = machine.can({ type: "setTime", hour: state.hour, minute: state.minute });
   const canSetLabel = machine.can({ type: "setLabel", chars: label.length });
   const canSetSnooze = machine.can({ type: "setSnooze", minutes: state.snooze });
-  return <Dialog open modal={false}>
-    <DialogContent container={container}
+  return <Dialog open modal={false} onOpenChange={(open) => { if (!open) tell(close); }}>
+    <DialogContent withAskAlpha
       aria-label="Clock alarms" aria-labelledby={undefined} aria-describedby={undefined}
-      className={cn("absolute inset-0 mx-0 max-h-none max-w-none translate-y-0 gap-0 overflow-x-hidden overflow-y-auto rounded-none bg-background px-6 pt-[max(var(--alpha-native-inset-top,0px),env(safe-area-inset-top))] text-foreground shadow-none", dockClearance, aboveDock)}
+      className="absolute inset-0 mx-0 max-h-none max-w-none translate-y-0 gap-0 overflow-hidden rounded-none bg-background px-6 pt-[max(var(--alpha-native-inset-top,0px),env(safe-area-inset-top))] pb-[max(--spacing(4),var(--alpha-safe-bottom,env(safe-area-inset-bottom,0px)))] text-foreground shadow-none"
       onInteractOutside={(event) => event.preventDefault()}
-      onEscapeKeyDown={(event) => { event.preventDefault(); tell(close); }}
       onCloseAutoFocus={(event) => {
         event.preventDefault();
         void runtime.runPromiseExit(Effect.flatMap(Shell, (shell) => shell.get())).then((exit) => {
           if (Exit.isSuccess(exit) && exit.value.assistant === "Bar") restoreFocus();
         });
       }}>
-      <header className="mb-6 flex items-center gap-3">
-        <Button variant="ghost" size="icon" aria-label="Close Clock" disabled={!machine.can(close)} onClick={() => tell(close)}>
-          <ChevronLeft />
-        </Button>
-        <DialogTitle className="font-display text-home-display leading-normal font-light">Alarms</DialogTitle>
-      </header>
-      {!state.clock ? <EmptyState icon={<ClockIcon />} title="Clock unavailable" /> : <>
-        <div className="mb-6 grid grid-cols-2 gap-2">
-          {actions.map(([kind, title]) => {
-            const pick = { type: "pick", wanted: kind } as const;
-            return <Button key={kind} variant="secondary" aria-pressed={kind === state.kind}
-              className={cn("h-auto justify-start rounded-action p-3.5 leading-normal", picked)}
-              disabled={kind !== state.kind && !machine.can(pick)} onClick={() => tell(pick)}>{title}</Button>;
-          })}
-        </div>
-        {state.kind === "SetAlarm" && <>
-          <label className="mb-4.5 grid gap-2 text-sm leading-normal">Alarm time
-            <Input type="time" aria-label="Alarm time" value={time} className={cn(field, "text-title")} disabled={!canSetTime} onChange={(event) => {
-              const [hour, minute] = event.currentTarget.value.split(":").map(Number);
-              if (hour !== undefined && minute !== undefined) tell({ type: "setTime", hour, minute });
-            }} />
-          </label>
-          <label className="mb-3.5 grid gap-2 text-sm leading-normal">Label
-            <Input aria-label="Alarm label" value={label} className={field} maxLength={maxLabel} disabled={!canSetLabel}
-              onChange={(event) => void runtime.runPromiseExit(setAlarmLabel(event.currentTarget.value))} />
-          </label>
-          {state.repeats && <fieldset className="mb-4.5">
-            <legend className="mb-2 px-0.5 text-sm leading-normal">Repeat</legend>
-            <div className="flex flex-wrap gap-1.5">
-              {week.map(([day, name]) => {
-                const toggleDay = { type: "toggleDay", day } as const;
-                return <Button key={day} variant="secondary" aria-label={`Repeat on ${name}`}
-                  className={cn("h-11 min-w-11 px-2.5 leading-normal font-normal", picked)}
-                  aria-pressed={state.days.includes(day)} disabled={!machine.can(toggleDay)}
-                  onClick={() => tell(toggleDay)}>{name}</Button>;
-              })}
-            </div>
-            <p className="mt-2 text-sm leading-normal text-muted-foreground">{repeating ? `Repeats ${repeating}` : "One time"}</p>
-          </fieldset>}
+      <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
+        <header className="mb-6 flex items-center gap-3">
+          <Button variant="ghost" size="icon" aria-label="Close Clock" disabled={!machine.can(close)} onClick={() => tell(close)}>
+            <ChevronLeft />
+          </Button>
+          <DialogTitle className="font-display text-home-display leading-normal font-light">Alarms</DialogTitle>
+        </header>
+        {!state.clock ? <EmptyState icon={<ClockIcon />} title="Clock unavailable" /> : <>
+          <div className="mb-6 grid grid-cols-2 gap-2">
+            {actions.map(([kind, title]) => {
+              const pick = { type: "pick", wanted: kind } as const;
+              return <Button key={kind} variant="secondary" aria-pressed={kind === state.kind}
+                className={cn("h-auto justify-start rounded-action p-3.5 leading-normal", picked)}
+                disabled={kind !== state.kind && !machine.can(pick)} onClick={() => tell(pick)}>{title}</Button>;
+            })}
+          </div>
+          {state.kind === "SetAlarm" && <>
+            <label className="mb-4.5 grid gap-2 text-sm leading-normal">Alarm time
+              <Input type="time" aria-label="Alarm time" value={time} className={cn(field, "text-title")} disabled={!canSetTime} onChange={(event) => {
+                const [hour, minute] = event.currentTarget.value.split(":").map(Number);
+                if (hour !== undefined && minute !== undefined) tell({ type: "setTime", hour, minute });
+              }} />
+            </label>
+            <label className="mb-3.5 grid gap-2 text-sm leading-normal">Label
+              <Input aria-label="Alarm label" value={label} className={field} maxLength={maxLabel} disabled={!canSetLabel}
+                onChange={(event) => void runtime.runPromiseExit(setAlarmLabel(event.currentTarget.value))} />
+            </label>
+            {state.repeats && <fieldset className="mb-4.5">
+              <legend className="mb-2 px-0.5 text-sm leading-normal">Repeat</legend>
+              <div className="flex flex-wrap gap-1.5">
+                {week.map(([day, name]) => {
+                  const toggleDay = { type: "toggleDay", day } as const;
+                  return <Button key={day} variant="secondary" aria-label={`Repeat on ${name}`}
+                    className={cn("h-11 min-w-11 px-2.5 leading-normal font-normal", picked)}
+                    aria-pressed={state.days.includes(day)} disabled={!machine.can(toggleDay)}
+                    onClick={() => tell(toggleDay)}>{name}</Button>;
+                })}
+              </div>
+              <p className="mt-2 text-sm leading-normal text-muted-foreground">{repeating ? `Repeats ${repeating}` : "One time"}</p>
+            </fieldset>}
+          </>}
+          {state.kind === "Snooze" && <label className="mb-4.5 grid gap-2 text-sm leading-normal">Snooze
+            <Input aria-label="Snooze minutes" type="number" className={field} min={1} max={maxSnooze}
+              value={snoozeInput ?? String(state.snooze)} disabled={!canSetSnooze}
+              onChange={(event) => {
+                const raw = event.currentTarget.value;
+                setSnoozeInput(raw);
+                if (raw.trim() === "") return;
+                const parsed = Number(raw);
+                if (Number.isInteger(parsed) && parsed >= 1 && parsed <= maxSnooze) {
+                  tell({ type: "setSnooze", minutes: parsed });
+                }
+              }}
+              onBlur={() => setSnoozeInput(null)} />
+          </label>}
+          {state.history.status === "Loading" && <Spinner aria-label="Reading the last Clock request" />}
+          {state.history.status === "Failed" && machine.can({ type: "retryHistory" }) && (
+            <Button variant="secondary" onClick={() => tell({ type: "retryHistory" })}>Retry Clock history</Button>
+          )}
+          <Button className={cn("mt-3 h-auto gap-1.5 rounded-panel p-4", state.review.showing && "disabled:opacity-100")} aria-label="Review Clock request"
+            disabled={!machine.can({ type: "prepare" })}
+            onClick={() => void runtime.runPromiseExit(reviewAlarm())}>Review<Share2 aria-hidden className="size-4.5" /></Button>
+          {state.review.showing && <section data-alpha-review="" aria-label="Clock review" className="mt-4.5 rounded-xl bg-secondary p-4.5">
+            <p className="mb-4 inline-block rounded-md bg-accent px-3 py-1.5 text-sm leading-snug font-semibold">{reviewText(state.kind, time, label, state.snooze, repeating)}</p>
+            <Button ref={focus} variant="secondary" className="inline-block h-auto rounded-xl bg-foreground px-4.5 py-3.5 leading-normal text-background hover:bg-foreground/90" aria-label="Confirm Clock request"
+              disabled={!machine.can({ type: "confirm" })}
+              onClick={() => tell({ type: "confirm" })}>Open Clock</Button>
+            <Button variant="ghost" className="inline-block h-auto p-3.5 leading-normal font-normal text-muted-foreground" aria-label="Cancel Clock review"
+              disabled={!machine.can({ type: "cancelReview" })}
+              onClick={() => tell({ type: "cancelReview" })}>Cancel</Button>
+          </section>}
+          {disabled && <Spinner aria-label="Opening Clock" />}
+          {receipt !== "NoReceipt" && <p role="status" className="mt-4.5 text-sm leading-relaxed">{receipts[receipt]}</p>}
         </>}
-        {state.kind === "Snooze" && <label className="mb-4.5 grid gap-2 text-sm leading-normal">Snooze
-          <Input aria-label="Snooze minutes" type="number" className={field} min={1} max={maxSnooze}
-            value={snoozeInput ?? String(state.snooze)} disabled={!canSetSnooze}
-            onChange={(event) => {
-              const raw = event.currentTarget.value;
-              setSnoozeInput(raw);
-              if (raw.trim() === "") return;
-              const parsed = Number(raw);
-              if (Number.isInteger(parsed) && parsed >= 1 && parsed <= maxSnooze) {
-                tell({ type: "setSnooze", minutes: parsed });
-              }
-            }}
-            onBlur={() => setSnoozeInput(null)} />
-        </label>}
-        {state.history.status === "Loading" && <Spinner aria-label="Reading the last Clock request" />}
-        {state.history.status === "Failed" && machine.can({ type: "retryHistory" }) && (
-          <Button variant="secondary" onClick={() => tell({ type: "retryHistory" })}>Retry Clock history</Button>
-        )}
-        <Button className={cn("mt-3 h-auto gap-1.5 rounded-panel p-4", state.review.showing && "disabled:opacity-100")} aria-label="Review Clock request"
-          disabled={!machine.can({ type: "prepare" })}
-          onClick={() => void runtime.runPromiseExit(reviewAlarm())}>Review<Share2 aria-hidden className="size-4.5" /></Button>
-        {state.review.showing && <section data-alpha-review="" aria-label="Clock review" className="mt-4.5 rounded-xl bg-secondary p-4.5">
-          <p className="mb-4 inline-block rounded-md bg-accent px-3 py-1.5 text-sm leading-snug font-semibold">{reviewText(state.kind, time, label, state.snooze, repeating)}</p>
-          <Button ref={focus} variant="secondary" className="inline-block h-auto rounded-xl bg-foreground px-4.5 py-3.5 leading-normal text-background hover:bg-foreground/90" aria-label="Confirm Clock request"
-            disabled={!machine.can({ type: "confirm" })}
-            onClick={() => tell({ type: "confirm" })}>Open Clock</Button>
-          <Button variant="ghost" className="inline-block h-auto p-3.5 leading-normal font-normal text-muted-foreground" aria-label="Cancel Clock review"
-            disabled={!machine.can({ type: "cancelReview" })}
-            onClick={() => tell({ type: "cancelReview" })}>Cancel</Button>
-        </section>}
-        {disabled && <Spinner aria-label="Opening Clock" />}
-        {receipt !== "NoReceipt" && <p role="status" className="mt-4.5 text-sm leading-relaxed">{receipts[receipt]}</p>}
-      </>}
+      </div>
     </DialogContent>
   </Dialog>;
 }
