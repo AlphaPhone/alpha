@@ -2,20 +2,21 @@ package ai.alphacompute.nativeapp.phone
 
 import ai.alphacompute.nativeapp.common.ipc.AlphaAgentTransport
 import ai.alphacompute.nativeapp.common.ipc.AlphaAgentTransportFactory
+import ai.alphacompute.nativeapp.common.screen.ScreenActionActivity
 import ai.alphacompute.nativeapp.common.theme.AlphaAppTheme
 import ai.alphacompute.nativeapp.common.theme.enableAlphaEdgeToEdge
 import android.Manifest
 import android.content.Intent
 import android.os.Bundle
-import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.launch
 
-class PhoneActivity : ComponentActivity() {
+class PhoneActivity : ScreenActionActivity<PhoneUiState>() {
     private lateinit var transport: AlphaAgentTransport
     private lateinit var store: PhoneStore
 
@@ -79,6 +80,7 @@ class PhoneActivity : ComponentActivity() {
                         )
                     },
                 )
+                SideEffect { screenRendered(uiState.takeIf { liveTelecomCall == null }) }
             }
         }
     }
@@ -103,6 +105,10 @@ class PhoneActivity : ComponentActivity() {
         transport.disconnect()
         super.onStop()
     }
+
+    override fun currentScreen() = store.uiState.value.takeIf { TelecomCallBridge.liveCall.value == null }
+
+    override fun describeScreen(state: PhoneUiState) = store.phoneScreenSurface(state)
 
     private fun handleIntent(intent: Intent?) {
         if (intent == null) return

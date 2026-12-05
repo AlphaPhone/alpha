@@ -509,7 +509,7 @@ effect function screenTold(told: boolean, context: Conversation.Context, transcr
   )]
   const view = viewOf(context.showing)
   const seeSelection = told && !context.sensitive
-  const nativeScreen = seeSelection && (view === "notes" || view === "phone") && currentSurface().mode === "overlay" ? try getNativeScreen() : undefined
+  const nativeScreen = seeSelection && currentSurface().mode === "overlay" ? try getNativeScreen() : undefined
   // spec/app/assistant/context.md, "An open Account panel reports its fixed section and tab name, and never while signing in"
   const accountOpen = (view === "settings" || view === "inbox") && layerListed(layerState, accountLayerId)
   const account = accountOpen ? accountSectionNow() : undefined

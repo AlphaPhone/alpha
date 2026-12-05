@@ -520,7 +520,10 @@ screen, changing the displayed list or acting once retires it. The native
 Phone app uses the same signed foreground offer for its Recents, Contacts,
 and Keypad navigation buttons, and its labeled search field where drawn.
 Contact records, call and keypad contents, search values, and the app's
-call and owner-review surfaces stay on the phone. The packaged
+call and owner-review surfaces stay on the phone. Native Messages offers
+its list search and the button that opens the new conversation. The new
+conversation offers the recipient and phone number draft fields and Cancel.
+It shares no typed value, thread, body, attachment, or send control. The packaged
 WebView Notes app can report the visible list heading and its public header
 buttons through the same elected Assistant gesture. Its foreground list
 can offer Notes options, its Notes options menu can offer New folder, and
