@@ -136,6 +136,7 @@ export async function prompt(session: VoiceSession, kind: PromptKind): Promise<n
   for (let attempt = 0; attempt < 2; attempt += 1) {
     if (phaseNow(session.recorder) !== "Listening") await restartTalk(session);
     const from = session.recorder.phoneNow();
+    session.log(`[voice] saying the ${kind} prompt at ${String(from)} in ${phaseNow(session.recorder)}`);
     await play(session, await makeStimulus(PROMPTS[kind], session.places), `prompt-${String(from)}`);
     const sent = await session.recorder.next(isSignal("sent"), from, 15_000);
     if (sent !== undefined) return sent.phoneMs;
@@ -152,8 +153,9 @@ async function speakingSentence(session: VoiceSession, kind: PromptKind): Promis
     const phase = phaseNow(session.recorder);
     if (phase === "Listening") await prompt(session, kind);
     else if (phase !== "Speaking" && phase !== "Thinking" && phase !== "Transcribing") await restartTalk(session);
-    const started = await session.recorder.next(isSentenceStart, from, phase === "Listening" ? REPLY_WAIT_MS : ESCAPE_TALK_MS);
-    if (started !== undefined) return started.phoneMs;
+    const left = (one: VoiceRecord) => phase !== "Listening" && isPhase(["Listening", "Off", "Stopping"])(one);
+    const next = await session.recorder.next((one) => isSentenceStart(one) || left(one), from, phase === "Listening" ? REPLY_WAIT_MS : ESCAPE_TALK_MS);
+    if (next !== undefined && isSentenceStart(next)) return next.phoneMs;
     if (phaseNow(session.recorder) !== "Listening") await restartTalk(session);
   }
   throw new VoiceRunStopped("Alpha never started speaking a reply");
