@@ -535,7 +535,8 @@ satisfy this check.
 
 Before the bundle becomes public, the OS update must have been published to
 its channel; no recovery drill or other person's step is waited on. The
-operator can download the APK, complete fastboot image and AVB public key,
+operator can download the APK, complete fastboot image, AVB public key and
+signed release record,
 and follow the published OTA URL to one whole archive on GitHub. If the
 signed whole OTA reaches 2 GiB, publication stops before the public OS
 channel changes. A large factory image may have numbered parts, each with a
@@ -544,7 +545,7 @@ both sources, expected sizes and digests. A retry reuses verified identical
 assets and refuses conflicting bytes. Once the launcher page is public, a
 different Pixel build using that launcher gets its own
 `alpha-os-<buildNumber>` release at the actual Pixel source. The launcher
-channel and the OS pilot keep their own publication and enrollment rules.
+channel and the existing test-key OS pilot keep their own publication and enrollment rules.
 
 ```quint
 type PixelDownloads = {

@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import fs from "node:fs";
 import https from "node:https";
 import path from "node:path";
+import { stableOsHosts, stableOsManifest } from "../pixel-stable.ts";
 
 export type ChannelKind = "launcher" | "os" | "all";
 
@@ -423,8 +424,9 @@ async function verifyOsChannel(options: {
   const enrollment = loadJsonObject(path.join(options.rootDir, "apps/app/aosp/pilot-system-update-enrollment.json"));
   const expectedProduct = typeof enrollment?.product === "string" ? enrollment.product : "alpha_stallion_phone";
   const expectedDevice = typeof enrollment?.device === "string" ? enrollment.device : "stallion";
-  const rawHosts = Array.isArray(enrollment?.hosts) ? enrollment.hosts.filter((h): h is string => typeof h === "string") : [];
-  const allowedHosts = options.ca === undefined && rawHosts.length > 0
+  const stable = options.manifestUrl === stableOsManifest;
+  const rawHosts = stable ? stableOsHosts : Array.isArray(enrollment?.hosts) ? enrollment.hosts.filter((h): h is string => typeof h === "string") : [];
+  const allowedHosts = (stable || options.ca === undefined) && rawHosts.length > 0
     ? new Set(rawHosts.map((host) => host.toLowerCase()))
     : undefined;
   const loaded = await fetchManifestJson({
@@ -481,12 +483,10 @@ async function verifyOsChannel(options: {
 /** The public launcher manifest every release build of Alpha reads. */
 export const launcherManifestUrl = "https://github.com/AlphaPhone/alpha/releases/download/app-stable-alphacompute/alpha-update-stable.json";
 
-/** The OS manifest an enrolled image reads: the pilot enrollment's, or the pilot channel's own address. */
-export function osManifestUrl(rootDir: string): string {
+/** Selects the existing pilot only for a handset that is enrolled in that channel. */
+export function osManifestUrl(rootDir: string, installed?: string | null): string {
   const enrollment = loadJsonObject(path.join(rootDir, "apps/app/aosp/pilot-system-update-enrollment.json"));
-  return typeof enrollment?.manifestUrl === "string"
-    ? enrollment.manifestUrl
-    : "https://github.com/AlphaPhone/alpha/releases/download/os-pilot/alpha-os-update.json";
+  return typeof installed === "string" && installed === enrollment?.manifestUrl ? installed : stableOsManifest;
 }
 
 /** Reads a channel's manifest anonymously, as a phone does, and returns its JSON or why it could not be read. */
