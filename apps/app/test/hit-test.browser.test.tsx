@@ -1966,14 +1966,19 @@ describe("Browser hit-test", () => {
     const before = visits();
     const loadedControls = (layer: string, label: string) => {
       const offered = thinOffer();
-      expect(offered).toMatchObject({ view: "browser", layer, controls: [{ role: "button", label }] });
-      expect(offered?.controls).toHaveLength(1);
-      expect(offered?.controls[0]?.id).toBeTypeOf("string");
+      const labels = layer === "browser-page" ? [label, "Menu"] : [label];
+      expect(offered).toMatchObject({ view: "browser", layer });
+      expect(offered?.controls.map(({ role, label }) => ({ role, label }))).toEqual(labels.map((label) => ({ role: "button", label })));
+      expect(offered?.controls.every(({ id }) => typeof id === "string")).toBe(true);
       const wire = JSON.stringify(offered);
       for (const secret of ["example.com", "browser-fixture", "private-fixture", loadedTitle, loadedContent, privateTitle, privateContent, "Private", "open"]) {
         expect(wire).not.toContain(secret);
       }
     };
+    const menu = page.getByRole("button", { name: "Menu", exact: true });
+    const menuPanel = page.getByRole("dialog", { name: "Browser menu", exact: true });
+    const libraryLabel = "Library, bookmarks and history";
+    await expect.element(menu).toBeVisible();
     loadedControls("browser-page", "Tabs");
     await actThin("Tabs");
     await expect.element(page.getByText(loadedTitle, { exact: true })).toBeVisible();
@@ -1986,12 +1991,19 @@ describe("Browser hit-test", () => {
     const bookmarks = page.getByRole("tab", { name: "Bookmarks", exact: true });
     const history = page.getByRole("tab", { name: "History", exact: true });
     const backToPage = page.getByRole("button", { name: "Back to page", exact: true });
-    const openLibrary = async () => {
-      await page.getByRole("button", { name: "Menu", exact: true }).click();
-      await expect.element(page.getByRole("dialog", { name: "Browser menu", exact: true })).toBeVisible();
-      await page.getByRole("button", { name: "Library, bookmarks and history", exact: true }).click();
+    const libraryShown = async () => {
       await expect.element(bookmarks).toHaveAttribute("aria-selected", "true");
       await expect.element(backToPage).toBeEnabled();
+    };
+    const openLibraryAsOwner = async () => {
+      await menu.click();
+      await menuPanel.getByRole("button", { name: libraryLabel, exact: true }).click();
+      await libraryShown();
+    };
+    const openMenu = async () => {
+      await actThin("Menu");
+      await expect.element(menuPanel).toBeVisible();
+      loadedControls("browser-menu", libraryLabel);
     };
     const libraryOffer = (selected: "Bookmarks" | "History") => {
       const offer = thinOffer();
@@ -2005,7 +2017,15 @@ describe("Browser hit-test", () => {
       }
       return offer;
     };
-    await openLibrary();
+    await openMenu();
+    const retiredMenu = thinOffer()?.controls.find(({ label }) => label === libraryLabel)?.id ?? "";
+    expect(retiredMenu).not.toBe("");
+    await userEvent.keyboard("{Escape}");
+    await expect.element(menuPanel).not.toBeInTheDocument();
+    await openMenu();
+    expect(thinBridge()?.perform(retiredMenu)).toBe("refused");
+    await actThin(libraryLabel);
+    await libraryShown();
     await expect.element(page.getByText(bookmark.title, { exact: true })).toBeVisible();
     libraryOffer("Bookmarks");
     await actThin("History");
@@ -2030,7 +2050,7 @@ describe("Browser hit-test", () => {
     expect(retiredLibrary).not.toBe("");
     await backToPage.click();
     await expect.poll(() => world.browser.shown?.id).toBe(loadedTab);
-    await openLibrary();
+    await openLibraryAsOwner();
     expect(thinBridge()?.perform(retiredLibrary)).toBe("refused");
     await actThin("Back to page");
     await expect.poll(() => world.browser.shown?.id).toBe(loadedTab);
@@ -2048,7 +2068,11 @@ describe("Browser hit-test", () => {
     await expect.element(page.getByText("private.example.com", { exact: true })).toBeVisible();
     await expect.element(page.getByRole("img", { name: "Secure connection", exact: true })).toBeVisible();
     expect(thinOffer()).toBeUndefined();
-    await openLibrary();
+    await menu.click();
+    await expect.element(menuPanel).toBeVisible();
+    expect(thinOffer()).toBeUndefined();
+    await menuPanel.getByRole("button", { name: libraryLabel, exact: true }).click();
+    await libraryShown();
     expect(thinOffer()).toBeUndefined();
     await backToPage.click();
     await page.getByRole("button", { name: "Tabs, 3 open", exact: true }).click();
@@ -2073,9 +2097,16 @@ describe("Browser hit-test", () => {
     expect(thinBridge()?.perform(stale)).toBe("refused");
     loadedControls("browser-page", "Tabs");
 
+    await openMenu();
+    const libraryBeforeNavigation = thinOffer()?.controls.find(({ label }) => label === libraryLabel)?.id ?? "";
+    expect(libraryBeforeNavigation).not.toBe("");
     world.browser.navigateFromPage?.(loadedTab ?? "", "https://account.example.test/login");
     await expect.element(page.getByRole("button", { name: /^Edit address .*account\.example\.test/u })).toBeVisible();
-    await openLibrary();
+    expect(thinBridge()?.perform(libraryBeforeNavigation)).toBe("refused");
+    expect(thinOffer()).toBeUndefined();
+    await userEvent.keyboard("{Escape}");
+    await expect.element(menuPanel).not.toBeInTheDocument();
+    await openLibraryAsOwner();
     expect(thinOffer()).toBeUndefined();
     await backToPage.click();
   }, 30_000);

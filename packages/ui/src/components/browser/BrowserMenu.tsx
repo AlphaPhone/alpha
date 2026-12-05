@@ -1,4 +1,4 @@
-import { type ReactNode, useCallback } from "react";
+import { type ReactNode, type Ref, useCallback } from "react";
 import { cn, focusRing } from "../../lib/cn.ts";
 import { useLayerRef } from "../../lib/layers.tsx";
 
@@ -12,8 +12,8 @@ type BrowserMenuRow = {
 };
 
 export type BrowserMenuItem = BrowserMenuRow & (
-  | { onSelect: () => void; disabled?: boolean; reason?: never }
-  | { reason: string; onSelect?: never; disabled?: never }
+  | { onSelect: () => void; disabled?: boolean; reason?: never; thinLibrary?: Ref<HTMLButtonElement> }
+  | { reason: string; onSelect?: never; disabled?: never; thinLibrary?: never }
 );
 
 export type BrowserMenuProps = {
@@ -46,6 +46,7 @@ export function BrowserMenu({ items, onClose }: BrowserMenuProps) {
         ref={panelRef}
         role="dialog"
         aria-label="Browser menu"
+        data-alpha-thin-layer={items.some(({ thinLibrary }) => thinLibrary !== undefined) ? "browser-menu" : undefined}
         onKeyDown={(event) => {
           if (event.key !== "Escape" || event.defaultPrevented) return;
           event.preventDefault();
@@ -63,7 +64,8 @@ export function BrowserMenu({ items, onClose }: BrowserMenuProps) {
             <span aria-hidden className="line-through">{item.label}</span>
           </p>
         ) : (
-          <button key={item.name ?? item.label} type="button" aria-label={item.name ?? item.label} disabled={item.disabled} onClick={item.onSelect}
+          <button key={item.name ?? item.label} ref={item.thinLibrary} type="button" aria-label={item.name ?? item.label} disabled={item.disabled} onClick={item.onSelect}
+            data-alpha-thin-control={item.thinLibrary === undefined ? undefined : "browser-library"}
             className={cn(focusRing, "flex min-h-12.5 shrink-0 items-center gap-3.5 rounded-action px-3.5 text-left text-base transition-colors duration-fast ease-standard motion-reduce:transition-none active:bg-accent disabled:opacity-45 [&_svg:not([class*='size-'])]:size-5 [&_svg]:shrink-0")}>
             <span aria-hidden className="flex shrink-0">{item.icon}</span>{item.label}
           </button>

@@ -3,7 +3,7 @@ import { Button, BrowserAddressBar, type BrowserAddressChoice, BrowserAddressCho
 import { sensitiveReadingUrl } from "@elizaos/os-bridges";
 import { ChevronLeft, Clock, ExternalLink, Link, Lock, Plus, RotateCw, Share2, Star } from "lucide-react";
 import { Effect, Option } from "effect";
-import { use, useCallback, useState, useSyncExternalStore } from "react";
+import { use, useCallback, useRef, useState, useSyncExternalStore } from "react";
 import { canCancelErase, canConfirmErase, canOpenTab } from "../../gen/app__browser.ts";
 import type { Browser as State } from "../../gen/app__browser.ts";
 import { useMachine } from "../../gen/app__browser.react.ts";
@@ -25,6 +25,7 @@ import { type BrowserDownloadsHandoff, SafariExtension, TabHost } from "../platf
 import type { Alpha, Resident } from "../runtime/ui.tsx";
 import { Time } from "../runtime/index.vibe";
 import { AppBack } from "../shell/ui.tsx";
+import { thinScreenDestination } from "../assistant/thin-web-screen.ts";
 import { desktopPreview } from "../shell/index.vibe";
 import { StandaloneView } from "../surface.ts";
 import type { ManagedRuntime } from "effect";
@@ -145,6 +146,7 @@ function Tab({ runtime, alpha, tabs, page }: BrowserProps & { tabs: State; page:
   const [typed, setTyped] = useState("");
   const [refusal, setRefusal] = useState<{ readonly from: "Address" | "NewTab"; readonly message: string }>();
   const [finding, setFinding] = useState("");
+  const browserRoot = useRef<HTMLDivElement>(null);
   const { review } = runtime.runSync(PageReading);
   if (!state) return null;
   const tab = tabs.selected;
@@ -223,17 +225,6 @@ function Tab({ runtime, alpha, tabs, page }: BrowserProps & { tabs: State; page:
   const readingPage = review.held;
   const readingNotice = readingPage?.purpose === "Aloud" ? undefined : reader.state?.phase === "Blocked" ? SENSITIVE_READING_MESSAGE : reader.state?.phase === "Unavailable"
     ? readingPage === undefined && reader.state.purpose === "Ask" ? "HTTPS page required" : "Page reading unavailable" : undefined;
-  const offered: (BrowserMenuItem | false)[] = [
-    (native || can({ type: "reload" })) && { label: "Reload", name: "Reload page", icon: <RotateCw />, onSelect: () => { void browser.send({ type: "uncover" }).then(() => can({ type: "reload" }) ? send({ type: "reload" }) : undefined); } },
-    canOpenTab(tabs, "Normal") && { label: "New tab", icon: <Plus />, onSelect: () => opening("Normal")?.() },
-    canOpenTab(tabs, "Private") && { label: "Private tab", name: "New private tab", icon: <PrivateMark aria-hidden className="size-5" />, onSelect: () => opening("Private")?.() },
-    hasLibrary && { label: booked ? "Bookmarked" : "Bookmark", icon: <Star fill={booked ? "currentColor" : "none"} />, disabled: !canBookmark, onSelect: chooseBookmark },
-    hasLibrary && { label: "Library", name: "Library, bookmarks and history", icon: <Clock />, onSelect: openLibrary },
-    native && canShare && { label: "Share", icon: <Share2 />, onSelect: () => void runtime.runPromise(offerShare("System", binding)) },
-    !native && canShare && binding !== undefined && { label: "Copy link", icon: <Link />, onSelect: () => void runtime.runPromise(offerShare("Copy", binding)) },
-    { label: "Passwords", name: "Password manager", icon: <Lock />, onSelect: () => void runtime.runPromise(openPasswords) },
-    !privateTab && (native || binding !== undefined) && { label: "Ask", name: "Ask about page", icon: <Mark aria-hidden className="size-5" />, onSelect: () => void runtime.runPromise(askAboutPage(tab)) },
-  ];
   const seek = (text: string) => {
     setFinding(text);
     void runtime.runPromise(pages.seek(tab, text)).then(() => { if (can({ type: "typeFind", empty: text === "" })) return send({ type: "typeFind", empty: text === "" }); });
@@ -259,9 +250,35 @@ function Tab({ runtime, alpha, tabs, page }: BrowserProps & { tabs: State; page:
   const loadedLayer = !loadedControls ? undefined
     : tabs.layer === "Uncovered" ? "browser-page" : tabs.layer === "Switcher" ? "browser-switcher"
       : libraryInFront ? "browser-library" : undefined;
-  const loadedVisit = loadedLayer === undefined ? undefined : JSON.stringify([tab, state.load, nativePage?.navigation]);
+  const tabId = idOf(tab);
+  const menuPage = standalone && hasLibrary && loadedControls && share.state?.handoff.showing !== true
+    && reviewed === undefined && readingPage === undefined
+    ? tabHost.session.pageBinding(tabId, { https: true }) : undefined;
+  const menuInFront = menuPage !== undefined && tabs.layer === "Menu" && browser.can({ type: "cover", layer: "Library" });
+  const loadedVisit = loadedLayer === undefined && !menuInFront ? undefined : JSON.stringify([tab, state.load, nativePage?.navigation]);
+  const bindMenuDestination = (element: HTMLButtonElement | null) => {
+    if (element === null || menuPage === undefined || loadedVisit === undefined) return undefined;
+    return thinScreenDestination(element, () => {
+      const root = browserRoot.current;
+      if (root === null) return undefined;
+      const current = () => browserRoot.current === root && root.dataset.alphaThinReady === loadedVisit
+        && tabHost.session.current(menuPage, tabId);
+      return current() ? (anchor) => current() && root.contains(anchor) : undefined;
+    });
+  };
+  const offered: (BrowserMenuItem | false)[] = [
+    (native || can({ type: "reload" })) && { label: "Reload", name: "Reload page", icon: <RotateCw />, onSelect: () => { void browser.send({ type: "uncover" }).then(() => can({ type: "reload" }) ? send({ type: "reload" }) : undefined); } },
+    canOpenTab(tabs, "Normal") && { label: "New tab", icon: <Plus />, onSelect: () => opening("Normal")?.() },
+    canOpenTab(tabs, "Private") && { label: "Private tab", name: "New private tab", icon: <PrivateMark aria-hidden className="size-5" />, onSelect: () => opening("Private")?.() },
+    hasLibrary && { label: booked ? "Bookmarked" : "Bookmark", icon: <Star fill={booked ? "currentColor" : "none"} />, disabled: !canBookmark, onSelect: chooseBookmark },
+    hasLibrary && { label: "Library", name: "Library, bookmarks and history", icon: <Clock />, onSelect: openLibrary, thinLibrary: menuInFront ? bindMenuDestination : undefined },
+    native && canShare && { label: "Share", icon: <Share2 />, onSelect: () => void runtime.runPromise(offerShare("System", binding)) },
+    !native && canShare && binding !== undefined && { label: "Copy link", icon: <Link />, onSelect: () => void runtime.runPromise(offerShare("Copy", binding)) },
+    { label: "Passwords", name: "Password manager", icon: <Lock />, onSelect: () => void runtime.runPromise(openPasswords) },
+    !privateTab && (native || binding !== undefined) && { label: "Ask", name: "Ask about page", icon: <Mark aria-hidden className="size-5" />, onSelect: () => void runtime.runPromise(askAboutPage(tab)) },
+  ];
   return (
-    <div data-screen-withheld-view={screenWithheld ? "" : undefined} data-alpha-thin-layer={thinSearch ? "browser-blank" : loadedLayer}
+    <div ref={browserRoot} data-screen-withheld-view={screenWithheld ? "" : undefined} data-alpha-thin-layer={thinSearch ? "browser-blank" : loadedLayer}
       data-alpha-thin-ready={loadedVisit} className="flex min-h-0 flex-1 flex-col pt-[var(--alpha-safe-top)] in-data-[alpha-launcher]:pt-[max(0px,calc(var(--alpha-safe-top)-2.75rem))]">
     <div className="relative flex min-h-0 flex-1 flex-col">
       <div inert={fullOverlay} aria-hidden={fullOverlay || undefined} className="shrink-0">
@@ -282,6 +299,7 @@ function Tab({ runtime, alpha, tabs, page }: BrowserProps & { tabs: State; page:
               onTabs={cover("Switcher")}
               thinTabs={thinSearch}
               thinTabsVisit={loadedLayer === "browser-page" ? loadedVisit : undefined}
+              thinMenu={menuPage !== undefined && loadedLayer === "browser-page" ? bindMenuDestination : undefined}
               onMenu={tabs.layer === "Menu" ? uncover : browser.can({ type: "cover", layer: "Menu" }) ? menu : undefined}
             />}
         {state.phase === "Loading" && <div role="progressbar" aria-label="Loading website" className="h-0.75 shrink-0 overflow-hidden bg-secondary"><div className="h-full w-[35%] bg-alpha motion-safe:animate-page-loading motion-reduce:w-full" /></div>}
