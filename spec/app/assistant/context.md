@@ -550,8 +550,9 @@ an action. An open review or sensitive surface withholds its controls and
 content.
 The native Alpha OS Settings hub offers its visible Phone Use & APK
 Control, Notification summaries, Sandboxed Google Play, and Themes &
-navigation links as navigation buttons. Settings authorization stays at
-the owner surface.
+navigation links as navigation buttons. Each subpage offers Back once it
+is visible. A Phone Use profile review withholds the offer. Settings
+authorization stays at the owner surface.
 The Files naming cards can offer their name field and cancellation.
 Creating a folder or confirming a rename is consequential. Reminders
 can open a new-list draft and fill its name or choose its color or icon.

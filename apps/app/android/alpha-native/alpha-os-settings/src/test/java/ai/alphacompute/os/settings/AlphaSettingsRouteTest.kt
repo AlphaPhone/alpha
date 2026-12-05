@@ -62,4 +62,31 @@ class AlphaSettingsRouteTest {
         assertEquals(AlphaSettingsRoute.NOTIFICATIONS, route)
         assertEquals(listOf(AlphaSettingsRoute.THEMES, AlphaSettingsRoute.NOTIFICATIONS), opened)
     }
+
+    // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+    @Test
+    fun eachVisibleDetailCanGoBackAndAProfileReviewCannotBeControlled() {
+        for (section in SettingsHubSection.entries) {
+            var route = section.route
+            var covered = false
+            val assistant = Any()
+            val actions = ScreenActions<Any, SettingsScreenFrame>(SettingsScreenFrame::describe)
+            val visit = SettingsDetailVisit(section, current = { route == section.route && !covered }) {
+                route = AlphaSettingsRoute.HUB
+                true
+            }
+            val open = requireNotNull(actions.offer(assistant, visit.frame()))
+            assertEquals("settings-os-${section.route}", open.layer)
+            assertEquals("Back", open.targets.single().label)
+
+            covered = true
+            assertNull(actions.offer(assistant, visit.frame()))
+            covered = false
+            assertFalse(actions.perform(assistant, visit.frame(), open.targets.single().id, ScreenInput.Press))
+            val reopened = requireNotNull(actions.offer(assistant, visit.frame()))
+            assertTrue(actions.perform(assistant, visit.frame(), reopened.targets.single().id, ScreenInput.Press))
+            assertEquals(AlphaSettingsRoute.HUB, route)
+            assertNull(actions.offer(assistant, visit.frame()))
+        }
+    }
 }

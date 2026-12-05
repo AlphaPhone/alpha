@@ -24,10 +24,12 @@ import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.navigation.NavBackStackEntry
 import androidx.navigation.NavController
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
@@ -39,7 +41,7 @@ import androidx.navigation.compose.rememberNavController
  * Registered for stock Android Settings homepage injection (`com.android.settings.action.IA_SETTINGS`,
  * category `com.android.settings.category.ia.homepage`) and direct launcher access (`Alpha Settings`).
  */
-class AlphaSettingsHubActivity : ScreenActionActivity<SettingsHubFrame>() {
+class AlphaSettingsHubActivity : ScreenActionActivity<SettingsScreenFrame>() {
     companion object {
         const val EXTRA_ROUTE = "ai.alphacompute.os.settings.EXTRA_ROUTE"
         const val EXTRA_THEME = "ai.alphacompute.os.settings.EXTRA_THEME"
@@ -48,7 +50,7 @@ class AlphaSettingsHubActivity : ScreenActionActivity<SettingsHubFrame>() {
     private val viewModel: AlphaOsSettingsViewModel by viewModels()
     private var requestedRoute by mutableStateOf<String?>(null)
     private var routeRequestNonce by mutableStateOf(0)
-    private var hubVisit: SettingsHubVisit? = null
+    private var screenVisit: (() -> SettingsScreenFrame?)? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -84,8 +86,11 @@ class AlphaSettingsHubActivity : ScreenActionActivity<SettingsHubFrame>() {
                     viewModel = viewModel,
                     requestedRoute = requestedRoute,
                     routeRequestNonce = routeRequestNonce,
-                    onHubRendered = ::hubRendered,
-                    onRouteChanged = { screenRendered(null) },
+                    onRouteRendered = ::routeRendered,
+                    onRouteChanged = {
+                        screenVisit = null
+                        screenRendered(null)
+                    },
                 )
             }
         }
@@ -97,13 +102,13 @@ class AlphaSettingsHubActivity : ScreenActionActivity<SettingsHubFrame>() {
         applyLaunchIntent(intent)
     }
 
-    override fun currentScreen() = hubVisit?.frame().also(::screenRendered)
+    override fun currentScreen() = screenVisit?.invoke().also(::screenRendered)
 
-    override fun describeScreen(state: SettingsHubFrame) = state.describe()
+    override fun describeScreen(state: SettingsScreenFrame) = state.describe()
 
-    private fun hubRendered(visit: SettingsHubVisit) {
-        hubVisit = visit
-        screenRendered(visit.frame())
+    private fun routeRendered(visit: () -> SettingsScreenFrame?) {
+        screenVisit = visit
+        screenRendered(visit())
     }
 
     private fun applyLaunchIntent(launchIntent: Intent?) {
@@ -124,7 +129,7 @@ private fun AlphaSettingsNavApp(
     viewModel: AlphaOsSettingsViewModel,
     requestedRoute: String?,
     routeRequestNonce: Int,
-    onHubRendered: (SettingsHubVisit) -> Unit,
+    onRouteRendered: (() -> SettingsScreenFrame?) -> Unit,
     onRouteChanged: () -> Unit,
 ) {
     val navController = rememberNavController()
@@ -171,55 +176,90 @@ private fun AlphaSettingsNavApp(
                 onNavigate = { navigate(it) },
                 onSectionPlaced = { section, coordinates ->
                     visit.placed(section) { coordinates.isAttached && !coordinates.boundsInRoot().isEmpty }
-                    if (navController.currentBackStackEntry === entry) onHubRendered(visit)
+                    if (navController.currentBackStackEntry === entry) onRouteRendered(visit::frame)
                 },
             )
             SideEffect {
-                if (navController.currentBackStackEntry === entry) onHubRendered(visit)
+                if (navController.currentBackStackEntry === entry) onRouteRendered(visit::frame)
             }
         }
 
-        composable(AlphaSettingsRoute.PHONE_USE) {
-            PhoneUseScreen(
-                state = state.phoneUse,
-                onBack = { navController.popBackStack() },
-                onExecutionModeChange = viewModel::setExecutionMode,
-                onAccessibilityToggle = viewModel::setAccessibilityEnabled,
-                onPreviewProfile = viewModel::previewProfile,
-                onDismissPreview = viewModel::dismissProfilePreview,
-                onApplyProfile = viewModel::applyProfile,
-                onSimulateManualEdit = viewModel::simulateManualProfileEdit,
-                onRestoreProfile = viewModel::restoreActiveProfile,
-            )
+        composable(AlphaSettingsRoute.PHONE_USE) { entry ->
+            SettingsDetail(SettingsHubSection.PHONE_USE, entry, navController, onRouteRendered, covered = state.phoneUse.previewingProfile != null) { back ->
+                PhoneUseScreen(
+                    state = state.phoneUse,
+                    onBack = back,
+                    onExecutionModeChange = viewModel::setExecutionMode,
+                    onAccessibilityToggle = viewModel::setAccessibilityEnabled,
+                    onPreviewProfile = viewModel::previewProfile,
+                    onDismissPreview = viewModel::dismissProfilePreview,
+                    onApplyProfile = viewModel::applyProfile,
+                    onSimulateManualEdit = viewModel::simulateManualProfileEdit,
+                    onRestoreProfile = viewModel::restoreActiveProfile,
+                )
+            }
         }
 
-        composable(AlphaSettingsRoute.NOTIFICATIONS) {
-            NotificationsScreen(
-                state = state.notifications,
-                onBack = { navController.popBackStack() },
-                onShadeSummariesToggle = viewModel::setShadeSummariesEnabled,
-                onSmartBundlesToggle = viewModel::setSmartBundlesEnabled,
-                onModeChange = viewModel::setNotificationSummaryMode,
-                onAppToggle = viewModel::setAppNotificationSummarize,
-            )
+        composable(AlphaSettingsRoute.NOTIFICATIONS) { entry ->
+            SettingsDetail(SettingsHubSection.NOTIFICATIONS, entry, navController, onRouteRendered) { back ->
+                NotificationsScreen(
+                    state = state.notifications,
+                    onBack = back,
+                    onShadeSummariesToggle = viewModel::setShadeSummariesEnabled,
+                    onSmartBundlesToggle = viewModel::setSmartBundlesEnabled,
+                    onModeChange = viewModel::setNotificationSummaryMode,
+                    onAppToggle = viewModel::setAppNotificationSummarize,
+                )
+            }
         }
 
-        composable(AlphaSettingsRoute.SANDBOXED_PLAY) {
-            SandboxedPlayScreen(
-                state = state.sandboxedPlay,
-                onBack = { navController.popBackStack() },
-                onInstall = viewModel::startSandboxedPlayInstall,
-                onUninstall = viewModel::uninstallSandboxedPlay,
-            )
+        composable(AlphaSettingsRoute.SANDBOXED_PLAY) { entry ->
+            SettingsDetail(SettingsHubSection.SANDBOXED_PLAY, entry, navController, onRouteRendered) { back ->
+                SandboxedPlayScreen(
+                    state = state.sandboxedPlay,
+                    onBack = back,
+                    onInstall = viewModel::startSandboxedPlayInstall,
+                    onUninstall = viewModel::uninstallSandboxedPlay,
+                )
+            }
         }
 
-        composable(AlphaSettingsRoute.THEMES) {
-            ThemesScreen(
-                state = state.themes,
-                onBack = { navController.popBackStack() },
-                onSelectTheme = viewModel::selectThemeMode,
-                onSelectNavMode = viewModel::selectNavPolicyMode,
-            )
+        composable(AlphaSettingsRoute.THEMES) { entry ->
+            SettingsDetail(SettingsHubSection.THEMES, entry, navController, onRouteRendered) { back ->
+                ThemesScreen(
+                    state = state.themes,
+                    onBack = back,
+                    onSelectTheme = viewModel::selectThemeMode,
+                    onSelectNavMode = viewModel::selectNavPolicyMode,
+                )
+            }
         }
+    }
+}
+
+@Composable
+private fun SettingsDetail(
+    section: SettingsHubSection,
+    entry: NavBackStackEntry,
+    navController: NavController,
+    onRouteRendered: (() -> SettingsScreenFrame?) -> Unit,
+    covered: Boolean = false,
+    content: @Composable (onBack: () -> Unit) -> Unit,
+) {
+    val isCovered by rememberUpdatedState(covered)
+    val back = remember(navController) { { navController.popBackStack() } }
+    val visit = remember(entry, navController) {
+        SettingsDetailVisit(
+            section,
+            current = {
+                navController.currentBackStackEntry === entry &&
+                    entry.lifecycle.currentState == Lifecycle.State.RESUMED && !isCovered
+            },
+            back = back,
+        )
+    }
+    content { back() }
+    SideEffect {
+        if (navController.currentBackStackEntry === entry) onRouteRendered(visit::frame)
     }
 }

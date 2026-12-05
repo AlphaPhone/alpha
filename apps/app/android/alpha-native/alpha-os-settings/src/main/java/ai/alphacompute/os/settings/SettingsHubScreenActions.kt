@@ -11,11 +11,15 @@ internal enum class SettingsHubSection(val route: String, val label: String) {
     THEMES(AlphaSettingsRoute.THEMES, "Themes & navigation"),
 }
 
+sealed interface SettingsScreenFrame {
+    fun describe(): ScreenSurface
+}
+
 class SettingsHubFrame internal constructor(
     internal val visibleSections: List<SettingsHubSection>,
     private val navigate: (SettingsHubSection) -> Boolean,
-) {
-    internal fun describe() = ScreenSurface("settings", "settings-os-hub", visibleSections.map { section ->
+) : SettingsScreenFrame {
+    override fun describe() = ScreenSurface("settings", "settings-os-hub", visibleSections.map { section ->
         ScreenControl.Button(section.label) { navigate(section) }
     })
 }
@@ -40,4 +44,28 @@ internal class SettingsHubVisit(
         }
         return displayed
     }
+}
+
+internal class SettingsDetailVisit(
+    private val section: SettingsHubSection,
+    private val current: () -> Boolean,
+    private val back: () -> Boolean,
+) {
+    private var presented: SettingsDetailFrame? = null
+
+    fun frame(): SettingsScreenFrame? {
+        if (!current()) {
+            presented = null
+        } else if (presented == null) {
+            presented = SettingsDetailFrame(section, back)
+        }
+        return presented
+    }
+}
+
+private class SettingsDetailFrame(
+    private val section: SettingsHubSection,
+    private val back: () -> Boolean,
+) : SettingsScreenFrame {
+    override fun describe() = ScreenSurface("settings", "settings-os-${section.route}", listOf(ScreenControl.Button("Back", back)))
 }

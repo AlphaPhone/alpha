@@ -65,9 +65,13 @@ final class AlphaNativeScreen {
                 "messages-new-conversation", Set.of(new Control("field", "Recipient"), new Control("field", "Phone number"),
                     new Control("button", "Cancel")))),
         new App(new ComponentName("ai.alphacompute.os.settings", "ai.alphacompute.os.settings.AlphaSettingsHubActivity"),
-            "Settings", Map.of("settings-os-hub", Set.of(
-                new Control("button", "Phone Use & APK Control"), new Control("button", "Notification summaries"),
-                new Control("button", "Sandboxed Google Play"), new Control("button", "Themes & navigation")))));
+            "Settings", Map.of(
+                "settings-os-hub", Set.of(new Control("button", "Phone Use & APK Control"), new Control("button", "Notification summaries"),
+                    new Control("button", "Sandboxed Google Play"), new Control("button", "Themes & navigation")),
+                "settings-os-phone-use", Set.of(new Control("button", "Back")),
+                "settings-os-notifications", Set.of(new Control("button", "Back")),
+                "settings-os-sandboxed-play", Set.of(new Control("button", "Back")),
+                "settings-os-themes", Set.of(new Control("button", "Back")))));
 
     private record Target(ActivityId activity, App app) {}
 
