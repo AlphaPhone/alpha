@@ -1,9 +1,6 @@
-import type { Page } from "playwright";
+import { awayAndBack, tap } from "../steps.ts";
 import type { AreaFlows, Capture, PhoneWorld } from "../flow.ts";
 import { respond } from "./phone.ts";
-
-/** The row or button named `name` on the topmost layer that draws one. */
-const tap = (page: Page, name: string | RegExp) => page.getByRole("button", { name, exact: true }).filter({ visible: true }).last().click();
 
 /** Settings → Apps → Passwords, the Password manager page, once it has read the vault. */
 async function manager({ open, page }: Capture) {
@@ -84,13 +81,6 @@ export const passwords: AreaFlows = {
       phone: saved,
       async run(capture) {
         const { page, shot } = capture;
-        const away = async (state: "hidden" | "visible") => {
-          await page.evaluate((now) => {
-            Object.defineProperty(document, "visibilityState", { configurable: true, get: () => now });
-            document.dispatchEvent(new Event("visibilitychange"));
-          }, state);
-          await page.waitForTimeout(800);
-        };
         await manager(capture);
         for (const [method, name] of [["unlock", "Unlock"], ["lock", "Lock"]] as const) {
           await respond(capture, `ElizaPasswords.${method}`, (_options, fake) => new Promise((done) => { (globalThis as unknown as { alphaRelease: () => void }).alphaRelease = () => done(fake()); }));
@@ -106,8 +96,7 @@ export const passwords: AreaFlows = {
         await page.getByText("Example Bank").waitFor();
         await page.getByLabel("Search passwords").fill("bank");
         await shot("unlocked with a search, about to leave Alpha");
-        await away("hidden");
-        await away("visible");
+        await awayAndBack(page, 800);
         await page.getByRole("button", { name: "Unlock", exact: true }).waitFor();
         await shot("back from another app: locked, the list and the search gone");
         await respond(capture, "ElizaPasswords.unlock", (_options, fake, world) => fake().then((answer) => { world.settings.passwordsUnlocked = false; return answer; }));
@@ -247,13 +236,7 @@ export const passwords: AreaFlows = {
         await shot("the unlock ran out: the question gone, the page locked");
         await asked();
         await shot("unlocked again, nothing deleted, and the question open once more");
-        for (const state of ["hidden", "visible"]) {
-          await page.evaluate((now) => {
-            Object.defineProperty(document, "visibilityState", { configurable: true, get: () => now });
-            document.dispatchEvent(new Event("visibilitychange"));
-          }, state);
-          await page.waitForTimeout(800);
-        }
+        await awayAndBack(page, 800);
         await unlock.waitFor();
         await question.waitFor({ state: "detached" });
         await shot("back from another app: the question gone, the page locked");
@@ -312,13 +295,7 @@ export const passwords: AreaFlows = {
         if (opened !== "autofill-picker") throw new Error(`Android's autofill picker was not opened: ${String(opened)}`);
         await shot("Android's autofill picker opened over the page");
         await onPhone((world) => { world.settings.autofill = { supported: true, selected: "this-app" }; });
-        for (const state of ["hidden", "visible"]) {
-          await page.evaluate((now) => {
-            Object.defineProperty(document, "visibilityState", { configurable: true, get: () => now });
-            document.dispatchEvent(new Event("visibilitychange"));
-          }, state);
-          await page.waitForTimeout(1500);
-        }
+        await awayAndBack(page, 1500);
         await shot("back from Android's picker with Alpha chosen: the status read again on the page");
         await press("back");
         await tap(page, "Passwords");

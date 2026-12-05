@@ -1,17 +1,6 @@
-import type { Locator, Page } from "playwright";
-import type { AreaFlows, Capture, Flow, PhoneWorld } from "../flow.ts";
-
-/** Wheel the page under the pointer until `target` is fully on screen, as a person scrolls to it. */
-async function reveal(page: Page, target: Locator) {
-  await target.waitFor();
-  await page.mouse.move(195, 500);
-  for (let turn = 0; turn < 16; turn += 1) {
-    const box = await target.boundingBox();
-    if (box !== null && box.y >= 60 && box.y + box.height <= 780) return;
-    await page.mouse.wheel(0, box === null || box.y > 400 ? 250 : -250);
-    await page.waitForTimeout(150);
-  }
-}
+import type { Page } from "playwright";
+import type { AreaFlows, Capture, PhoneWorld } from "../flow.ts";
+import { patient, reopened, reveal } from "./settings.ts";
 
 /** Settings → General, scrolled to the update rows. */
 async function updateRows({ page, open }: Capture) {
@@ -78,25 +67,6 @@ async function settled({ onPhone }: Capture, id: string, outcome: "installed" | 
 }
 
 const installRow = (page: Page) => page.getByText(/^(Install update|Downloading update)$/).first();
-
-/** Alpha started again, which reopens where it was left, and then the phone's Home button. */
-async function reopened(capture: Capture) {
-  await capture.page.reload();
-  await capture.page.locator("[data-alpha-home-layer]").first().waitFor({ state: "attached" });
-  await capture.press("home");
-  await capture.home();
-}
-
-/** Each flow given time for a loaded machine: it opens at launch, waits up to ninety seconds for each control, then goes Home unless it begins at launch. */
-const patient = (flows: readonly Flow[]): readonly Flow[] => flows.map((flow) => ({
-  ...flow,
-  from: "launch",
-  async run(capture: Capture) {
-    capture.page.setDefaultTimeout(90_000);
-    if (flow.from !== "launch") await capture.home();
-    await flow.run(capture);
-  },
-}));
 
 export const update: AreaFlows = {
   area: "update",

@@ -1,5 +1,6 @@
 import type { Page } from "playwright";
 import type { AreaFlows, Capture, Json, PhoneWorld } from "../flow.ts";
+import { accountPerUser, awayAndBack, keepSecrets } from "../steps.ts";
 
 /** A call as Telecom reports it to the capture: connected `ago` milliseconds before the report, or not yet. */
 export type Live = { id: string; state: "dialing" | "ringing" | "active" | "held"; ago: number | null };
@@ -26,7 +27,7 @@ const details = 'spec/app/phone/details.md, "Story: See my SIM, carrier and numb
 const roles = 'spec/app/phone/details.md, "Story: Keep Alpha as my phone and SMS app"' as const;
 
 /** The app named on Home opened from its tile, whose name may carry its badge after the app's own. */
-const launch = (page: Page, app: string) =>
+export const launch = (page: Page, app: string) =>
   page.locator("[data-alpha-home-layer]:not([inert])").getByRole("button", { name: new RegExp(`^${app}\\b`) }).first().click();
 
 /** Phone opened from its tile on Home, once its tabs are drawn. */
@@ -36,6 +37,27 @@ async function openPhone({ page }: Capture) {
 }
 
 const tab = (page: Page, name: string) => page.getByRole("tab", { name }).click();
+
+async function voicemails(capture: Capture) {
+  await openPhone(capture);
+  await tab(capture.page, "Voicemail");
+}
+
+async function voicemailsListed(capture: Capture) {
+  await voicemails(capture);
+  await capture.page.getByRole("button", { name: /^Voicemail from Maya Chen/ }).waitFor();
+}
+
+async function voicemailOpened(capture: Capture, name: string) {
+  await voicemails(capture);
+  await openVoicemail(capture.page, name);
+}
+
+async function voicemailShows(capture: Capture, name: string, text: string, label: string) {
+  await voicemailOpened(capture, name);
+  await capture.page.getByText(text).waitFor();
+  await capture.shot(label);
+}
 
 /** Each key of `digits` pressed on the keypad. */
 async function dial(page: Page, digits: string) {
@@ -466,9 +488,7 @@ export const phone: AreaFlows = {
       stories: [voicemail, listen, said],
       async run(capture) {
         const { page, shot } = capture;
-        await openPhone(capture);
-        await tab(page, "Voicemail");
-        await page.getByRole("button", { name: /^Voicemail from Maya Chen/ }).waitFor();
+        await voicemailsListed(capture);
         await shot("voicemail list, the unheard one marked");
         await openVoicemail(page, "Maya Chen");
         await page.getByRole("region", { name: "Open voicemail" }).or(page.locator("[data-alpha-phone-voicemail-open]")).first().waitFor();
@@ -502,9 +522,7 @@ export const phone: AreaFlows = {
       stories: [voicemail],
       async run(capture) {
         const { page, shot } = capture;
-        await openPhone(capture);
-        await tab(page, "Voicemail");
-        await page.getByRole("button", { name: /^Voicemail from Maya Chen/ }).waitFor();
+        await voicemailsListed(capture);
         await capture.onPhone((world) => { world.telephony.voicemails = null as never; });
         await tab(page, "Recents");
         await tab(page, "Voicemail");
@@ -532,9 +550,7 @@ export const phone: AreaFlows = {
       async run(capture) {
         const { page, shot } = capture;
         await capture.onPhone(rewire);
-        await openPhone(capture);
-        await tab(page, "Voicemail");
-        await page.getByRole("button", { name: /^Voicemail from Maya Chen/ }).waitFor();
+        await voicemailsListed(capture);
         await shot("three voicemails listed");
         await capture.onPhone((world) => {
           world.telephony.voicemails.unshift({ id: 14, number: "+16505550144", date: Date.now() - 30_000, heard: false, deleted: false, seconds: 12, transcript: "Hey, it's Priya. Lunch moved to 1:30, same place." });
@@ -554,9 +570,7 @@ export const phone: AreaFlows = {
       async run(capture) {
         const { page, shot } = capture;
         await respond(capture, "ElizaTelephony.voicemailAudio", tone);
-        await openPhone(capture);
-        await tab(page, "Voicemail");
-        await openVoicemail(page, "Dad");
+        await voicemailOpened(capture, "Dad");
         await page.getByRole("button", { name: "Play" }).waitFor();
         await shot("Dad's voicemail ready, 0:00 of 0:06");
         await page.getByRole("button", { name: "Play" }).click();
@@ -594,12 +608,7 @@ export const phone: AreaFlows = {
         world.telephony.voicemails = world.telephony.voicemails.map((one) => ({ ...one, transcript: undefined }));
       },
       async run(capture) {
-        const { page, shot } = capture;
-        await openPhone(capture);
-        await tab(page, "Voicemail");
-        await openVoicemail(page, "Maya Chen");
-        await page.getByText("No words were heard").waitFor();
-        await shot("no carrier transcript, the phone's recognizer heard no words");
+        await voicemailShows(capture, "Maya Chen", "No words were heard", "no carrier transcript, the phone's recognizer heard no words");
       },
     },
     {
@@ -614,9 +623,7 @@ export const phone: AreaFlows = {
       },
       async run(capture) {
         const { page, shot } = capture;
-        await openPhone(capture);
-        await tab(page, "Voicemail");
-        await openVoicemail(page, "Dad");
+        await voicemailOpened(capture, "Dad");
         await page.getByRole("status", { name: "Transcribing" }).waitFor();
         await shot("the phone transcribing, a bar where the words will be");
         await page.evaluate(() => { (globalThis as unknown as { alphaHeard: () => void }).alphaHeard(); });
@@ -633,12 +640,7 @@ export const phone: AreaFlows = {
         world.telephony.voicemails = world.telephony.voicemails.map((one) => ({ ...one, transcript: undefined }));
       },
       async run(capture) {
-        const { page, shot } = capture;
-        await openPhone(capture);
-        await tab(page, "Voicemail");
-        await openVoicemail(page, "Maya Chen");
-        await page.getByText("No transcript is available on this phone").waitFor();
-        await shot("no carrier transcript and no recognizer: none available on this phone");
+        await voicemailShows(capture, "Maya Chen", "No transcript is available on this phone", "no carrier transcript and no recognizer: none available on this phone");
       },
     },
     {
@@ -647,9 +649,7 @@ export const phone: AreaFlows = {
       stories: [listen],
       async run(capture) {
         const { page, shot } = capture;
-        await openPhone(capture);
-        await tab(page, "Voicemail");
-        await page.getByRole("button", { name: /^Voicemail from Maya Chen/ }).waitFor();
+        await voicemailsListed(capture);
         await capture.onPhone((world) => { const one = world.telephony.voicemails.find((each) => each.id === 11); if (one) one.deleted = true; });
         await respond(capture, "ElizaTelephony.voicemailAudio", (_options, fake) => new Promise((done) => { (globalThis as unknown as { alphaRelease: () => void }).alphaRelease = () => done(fake()); }));
         await openVoicemail(page, "Maya Chen");
@@ -672,9 +672,7 @@ export const phone: AreaFlows = {
       async run(capture) {
         const { page, shot } = capture;
         await respond(capture, "ElizaTelephony.voicemailAudio", tone);
-        await openPhone(capture);
-        await tab(page, "Voicemail");
-        await openVoicemail(page, "Maya Chen");
+        await voicemailOpened(capture, "Maya Chen");
         await page.getByRole("button", { name: "Play" }).click();
         await page.getByText(/^0:0[1-5] \/ /).waitFor({ timeout: 60_000 });
         await shot("Maya's voicemail playing");
@@ -698,9 +696,7 @@ export const phone: AreaFlows = {
       stories: [answer],
       async run(capture) {
         const { page, shot, press } = capture;
-        await openPhone(capture);
-        await tab(page, "Voicemail");
-        await openVoicemail(page, "Dr. Patel");
+        await voicemailOpened(capture, "Dr. Patel");
         await shot("the office's voicemail open");
         await page.getByRole("button", { name: "Call back" }).click();
         await shot("Call back handed to Telecom, spent for this showing");
@@ -717,9 +713,7 @@ export const phone: AreaFlows = {
       stories: [remove],
       async run(capture) {
         const { page, shot } = capture;
-        await openPhone(capture);
-        await tab(page, "Voicemail");
-        await openVoicemail(page, "Dad");
+        await voicemailOpened(capture, "Dad");
         await page.getByRole("button", { name: "Delete", exact: true }).click();
         await shot("asked first: Keep or Delete");
         await page.getByRole("button", { name: "Keep" }).click();
@@ -740,9 +734,7 @@ export const phone: AreaFlows = {
       },
       async run(capture) {
         const { page, shot } = capture;
-        await openPhone(capture);
-        await tab(page, "Voicemail");
-        await openVoicemail(page, "Dad");
+        await voicemailOpened(capture, "Dad");
         await page.getByRole("button", { name: "Delete", exact: true }).click();
         await page.getByRole("group", { name: "Delete voicemail" }).getByRole("button", { name: "Delete", exact: true }).click();
         await page.getByRole("button", { name: "Undo" }).waitFor();
@@ -766,8 +758,7 @@ export const phone: AreaFlows = {
           await page.getByRole("group", { name: "Delete voicemail" }).getByRole("button", { name: "Delete", exact: true }).click();
         };
         await respond(capture, "ElizaTelephony.deleteVoicemail", (_options, fake) => new Promise((done) => { (globalThis as unknown as { alphaRelease: () => void }).alphaRelease = () => done(fake()); }));
-        await openPhone(capture);
-        await tab(page, "Voicemail");
+        await voicemails(capture);
         await confirm("Dr. Patel");
         await page.getByText("Deleting voicemail…").waitFor();
         await shot("Deleting voicemail… while Android stages it");
@@ -800,8 +791,7 @@ export const phone: AreaFlows = {
       stories: [remove, live],
       async run(capture) {
         const { page, shot } = capture;
-        await openPhone(capture);
-        await tab(page, "Voicemail");
+        await voicemails(capture);
         await report(capture, [onCall], null);
         await openVoicemail(page, "Dad");
         await page.waitForTimeout(800);
@@ -824,9 +814,7 @@ export const phone: AreaFlows = {
       },
       async run(capture) {
         const { page, shot } = capture;
-        await openPhone(capture);
-        await tab(page, "Voicemail");
-        await openVoicemail(page, "Maya Chen");
+        await voicemailOpened(capture, "Maya Chen");
         await page.getByRole("button", { name: "Delete", exact: true }).click();
         await page.getByRole("group", { name: "Delete voicemail" }).getByRole("button", { name: "Delete", exact: true }).click();
         await page.getByText("Alpha cannot tell whether the voicemail was deleted").waitFor();
@@ -1061,15 +1049,7 @@ export const phone: AreaFlows = {
       id: "comms-keep",
       title: "My request to Alpha kept apart from my text",
       stories: [keep, bar],
-      phone: (world) => {
-        const kept = sessionStorage.getItem("alpha-capture-secrets");
-        for (const [key, value] of kept === null ? [] : (JSON.parse(kept) as [string, string][])) world.secrets.set(key, value);
-        const set = world.secrets.set.bind(world.secrets);
-        const forget = world.secrets.delete.bind(world.secrets);
-        const save = () => sessionStorage.setItem("alpha-capture-secrets", JSON.stringify([...world.secrets]));
-        world.secrets.set = (key, value) => { set(key, value); save(); return world.secrets; };
-        world.secrets.delete = (key) => { const gone = forget(key); save(); return gone; };
-      },
+      phone: keepSecrets,
       async run(capture) {
         const { page, shot } = capture;
         await launch(page, "Messages");
@@ -1224,17 +1204,7 @@ export const phone: AreaFlows = {
       id: "comms-keep-account",
       title: "What I was asking Alpha, signed out, then as the account that signs in, then as another account",
       stories: [keep],
-      phone: (world) => {
-        world.voice.startupSignIn = {
-          status: ({ environment }) => {
-            const user = sessionStorage.getItem("alpha-capture-user") ?? "user-1";
-            return Promise.resolve({
-              environment, methodsKnown: true, email: true, sms: false, google: false, googleMode: "browser",
-              account: world.signedIn ? { signedIn: true, userId: user, organizationId: world.voice.organizationId, credentialId: `${world.voice.credentialId}${user === "user-1" ? "" : "-2"}`, keyExpiresAt: 4_102_444_800_000 } : { signedIn: false },
-            });
-          },
-        };
-      },
+      phone: accountPerUser,
       async run(capture) {
         const { page, shot, world, onPhone } = capture;
         const field = page.getByRole("textbox", { name: "Ask Alpha" });
@@ -1262,13 +1232,7 @@ export const phone: AreaFlows = {
         };
         world.signedIn = false;
         await onPhone((phone) => { phone.signedIn = false; });
-        for (const state of ["hidden", "visible"]) {
-          await page.evaluate((now) => {
-            Object.defineProperty(document, "visibilityState", { configurable: true, get: () => now });
-            document.dispatchEvent(new Event("visibilitychange"));
-          }, state);
-          await page.waitForTimeout(800);
-        }
+        await awayAndBack(page, 800);
         await overMaya();
         await field.fill("Asked while signed out");
         await page.waitForTimeout(1500);

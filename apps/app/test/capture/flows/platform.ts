@@ -1,10 +1,13 @@
 import { createHash } from "node:crypto";
 import type { Page } from "playwright";
 import { publish } from "../../fakes/platform.ts";
-import type { AreaFlows, Capture, Flow } from "../flow.ts";
+import type { Scene } from "../../fakes/scene.ts";
+import type { AreaFlows, Capture, Flow, PhoneWorld } from "../flow.ts";
 import { control } from "./assistant.ts";
 import { addToHome } from "./clock.ts";
-import { away } from "./shell.ts";
+import { steady } from "./kit.ts";
+import { away, display } from "./shell.ts";
+import { builder } from "./workflows.ts";
 
 const earlier = 'spec/app/platform/adoption.md, "Story: Keep what the earlier Alpha kept"' as const;
 
@@ -80,15 +83,26 @@ async function showing(page: Page): Promise<string> {
   return (await page.getByRole("heading", { level: 1 }).filter({ visible: true }).first().textContent({ timeout: 3000 }).catch(() => "another screen")) ?? "another screen";
 }
 
-/** `flow`, begun only once Home has drawn Ask Alpha's bar, so that a slow first page is not taken for a missing control. */
-const steady = (flow: Flow): Flow => ({
-  ...flow,
-  async run(capture) {
-    capture.page.setDefaultTimeout(90_000);
-    if (flow.from !== "launch") await capture.page.getByRole("button", { name: "Open conversation" }).waitFor({ timeout: 240_000 });
-    await flow.run(capture);
-  },
-});
+const searches = (world: Scene) => world.maps.asked.filter(({ path }) => path.endsWith("/places/search")).length;
+
+async function writeNote({ page, shot, open }: Capture) {
+  await open("Notes");
+  await page.getByRole("button", { name: "New note" }).click();
+  await page.getByLabel("Title").fill("Weekend market");
+  await page.getByLabel("Note", { exact: true }).fill("Oat milk, lemons, rye bread");
+  await page.waitForTimeout(1500);
+  await shot("a note being written");
+}
+
+const unregistered = (world: PhoneWorld) => {
+  const capacitor = (globalThis as unknown as { Capacitor: { PluginHeaders?: readonly { name: string }[] } }).Capacitor;
+  let headers = capacitor.PluginHeaders;
+  Object.defineProperty(capacitor, "PluginHeaders", { configurable: true, get: () => headers, set: (next: readonly { name: string }[]) => { headers = next.filter((one) => one.name !== "AlphaConnection"); } });
+  const draftOwner = JSON.stringify(["production", "user-1", "org-1", "grant-1"]);
+  world.platform.earlier.set(`inbox-drafts:v1:${draftOwner}`, JSON.stringify({ version: 1, id: "open-1", owner: draftOwner, to: ["jordan@northpoint.example"], subject: "Quarterly plan", body: "The draft that was open when Alpha updated.", mode: "compose" }));
+  const binding = JSON.stringify(["https://device.alpha.invalid", "agent-owner", "agent-owner", null]);
+  world.platform.earlier.set("assistant-draft:v1:039dd221f50d21fa406e39f3ab8c7de4be43a629d408fda760076a237af670b4", JSON.stringify({ version: 1, binding, revision: "r1", text: "Book the table for Friday at eight" }));
+};
 
 export const platform: AreaFlows = {
   area: "platform",
@@ -253,20 +267,19 @@ export const platform: AreaFlows = {
       async run({ page, shot, open, world }) {
         await open("Maps");
         await page.waitForTimeout(1500);
-        const searches = () => world.maps.asked.filter(({ path }) => path.endsWith("/places/search")).length;
         const over = async () => {
           await page.getByText(/request limit reached|used your Maps allowance/).first().waitFor({ state: "hidden", timeout: 150_000 });
           await page.waitForTimeout(500);
         };
         await searchMaps(page, "Harbour");
         await shot("refused with a wait of six seconds: told to try again in a minute");
-        const during = searches();
+        const during = searches(world);
         await searchMaps(page, "Harbour Cafe");
-        await shot(`searched again a moment later (${String(searches() - during)} requests went out)`);
+        await shot(`searched again a moment later (${String(searches(world) - during)} requests went out)`);
         await over();
         await searchMaps(page, "Harbour Gallery");
         await page.getByText("Harbour Gallery").first().waitFor({ timeout: 15_000 }).catch(() => undefined);
-        await shot(`the wait over (${String(searches() - during)} requests went out): the search answered`);
+        await shot(`the wait over (${String(searches(world) - during)} requests went out): the search answered`);
         world.maps.limited = 0;
         await searchMaps(page, "Harbour");
         await shot("refused without naming a wait: a minute is told all the same");
@@ -286,15 +299,14 @@ export const platform: AreaFlows = {
       async run({ page, shot, open, world }) {
         await open("Maps");
         await page.waitForTimeout(1500);
-        const searches = () => world.maps.asked.filter(({ path }) => path.endsWith("/places/search")).length;
         const waiting = page.getByText(/request limit reached/).first();
         await searchMaps(page, "Harbour");
         await waiting.waitFor({ timeout: 60_000 });
         await shot("refused with a wait of ten minutes: told so");
-        const during = searches();
+        const during = searches(world);
         await searchMaps(page, "Harbour Cafe");
         await waiting.waitFor();
-        await shot(`searched again while it waits: the wait still said, ${String(searches() - during)} requests went out`);
+        await shot(`searched again while it waits: the wait still said, ${String(searches(world) - during)} requests went out`);
       },
     },
     {
@@ -478,13 +490,8 @@ export const platform: AreaFlows = {
         'spec/kit/draft.md, "Story: Keep what I am writing"',
       ],
       async run(capture) {
-        const { page, shot, open } = capture;
-        await open("Notes");
-        await page.getByRole("button", { name: "New note" }).click();
-        await page.getByLabel("Title").fill("Weekend market");
-        await page.getByLabel("Note", { exact: true }).fill("Oat milk, lemons, rye bread");
-        await page.waitForTimeout(1500);
-        await shot("a note being written");
+        const { page, shot } = capture;
+        await writeNote(capture);
         await page.reload({ waitUntil: "domcontentloaded" });
         await page.getByRole("button", { name: "Open conversation" }).first().waitFor({ timeout: 60_000 });
         await page.waitForTimeout(1500);
@@ -528,15 +535,12 @@ export const platform: AreaFlows = {
       },
       async run(capture) {
         const { page, shot, open, press } = capture;
-        const display = async () => {
-          await open("Settings");
-          await page.getByRole("button", { name: /^General/ }).first().click();
-          await page.getByRole("button", { name: /^Display/ }).first().click();
-          await page.getByRole("group", { name: "Text size" }).waitFor();
+        const showDisplay = async () => {
+          await display(page, open);
           await page.waitForTimeout(800);
         };
         await shot("Home in the dark theme the earlier Alpha kept");
-        await display();
+        await showDisplay();
         await shot("Display: Dark, as it was");
         await press("home");
         await homeOf(page).first().waitFor();
@@ -554,7 +558,7 @@ export const platform: AreaFlows = {
         await shot("Maps: the places the earlier Alpha saved, Office and Grandma");
         await press("home");
         await homeOf(page).first().waitFor();
-        await display();
+        await showDisplay();
         await page.getByRole("radio", { name: "Light" }).or(page.getByRole("button", { name: "Light", exact: true })).first().click();
         await page.waitForTimeout(1500);
         await shot("Light chosen since");
@@ -573,13 +577,7 @@ export const platform: AreaFlows = {
       world(world) {
         world.inbox.receipts.set("earlier-send-1", "succeeded");
       },
-      phone: (world) => {
-        const capacitor = (globalThis as unknown as { Capacitor: { PluginHeaders?: readonly { name: string }[] } }).Capacitor;
-        let headers = capacitor.PluginHeaders;
-        Object.defineProperty(capacitor, "PluginHeaders", { configurable: true, get: () => headers, set: (next: readonly { name: string }[]) => { headers = next.filter((one) => one.name !== "AlphaConnection"); } });
-        const draftOwner = JSON.stringify(["production", "user-1", "org-1", "grant-1"]);
-        world.platform.earlier.set(`inbox-drafts:v1:${draftOwner}`, JSON.stringify({ version: 1, id: "open-1", owner: draftOwner, to: ["jordan@northpoint.example"], subject: "Quarterly plan", body: "The draft that was open when Alpha updated.", mode: "compose" }));
-      },
+      phone: unregistered,
       async run(capture) {
         const { page, shot, open, press, world, onPhone } = capture;
         const identity = createHash("sha256").update(JSON.stringify(["https://device.alpha.invalid", world.notes.ownerIdentity, world.notes.owner])).digest("hex");
@@ -593,12 +591,7 @@ export const platform: AreaFlows = {
         await press("home");
         await homeOf(page).first().waitFor();
         await open("Workflows");
-        await page.getByRole("button", { name: "Add to Workflows" }).click();
-        await page.getByRole("button", { name: /^(More|Fewer) options$/ }).waitFor();
-        const more = page.getByRole("button", { name: "More options" });
-        if (await more.isVisible()) await more.click();
-        await page.getByRole("button", { name: /^Steps/ }).click();
-        await page.getByLabel("Name", { exact: true }).waitFor();
+        await builder(page);
         await page.waitForTimeout(1500);
         await shot("the earlier Alpha's workflow draft, Morning note, never comes in: an empty builder");
         await press("home");
@@ -616,13 +609,7 @@ export const platform: AreaFlows = {
       id: "earlier-alpha",
       title: "The draft the earlier Alpha kept for Ask Alpha, on a phone that does not register its connection plugin",
       stories: [earlier],
-      phone: (world) => {
-        const capacitor = (globalThis as unknown as { Capacitor: { PluginHeaders?: readonly { name: string }[] } }).Capacitor;
-        let headers = capacitor.PluginHeaders;
-        Object.defineProperty(capacitor, "PluginHeaders", { configurable: true, get: () => headers, set: (next: readonly { name: string }[]) => { headers = next.filter((one) => one.name !== "AlphaConnection"); } });
-        const binding = JSON.stringify(["https://device.alpha.invalid", "agent-owner", "agent-owner", null]);
-        world.platform.earlier.set("assistant-draft:v1:039dd221f50d21fa406e39f3ab8c7de4be43a629d408fda760076a237af670b4", JSON.stringify({ version: 1, binding, revision: "r1", text: "Book the table for Friday at eight" }));
-      },
+      phone: unregistered,
       async run({ page, shot }) {
         await page.getByRole("button", { name: "Open conversation" }).click();
         await page.waitForTimeout(2000);
@@ -684,12 +671,7 @@ export const platform: AreaFlows = {
       stories: ['spec/app/platform/index.md, "Story: Keep my phone\'s state across restarts"'],
       async run(capture) {
         const { page, shot, open } = capture;
-        await open("Notes");
-        await page.getByRole("button", { name: "New note" }).click();
-        await page.getByLabel("Title").fill("Weekend market");
-        await page.getByLabel("Note", { exact: true }).fill("Oat milk, lemons, rye bread");
-        await page.waitForTimeout(1500);
-        await shot("a note being written");
+        await writeNote(capture);
         await page.addInitScript(() => {
           Object.defineProperty(window, "localStorage", { configurable: true, get: () => { throw new DOMException("Access is denied for this document.", "SecurityError"); } });
         });

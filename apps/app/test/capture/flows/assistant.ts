@@ -8,6 +8,7 @@ import { prepared } from "../../fakes/notes.ts";
 import type { Scene } from "../../fakes/scene.ts";
 import { alsoPending, textReview } from "../../fakes/text-review.ts";
 import type { AreaFlows, Capture, Json, PhoneWorld } from "../flow.ts";
+import { awayAndBack } from "../steps.ts";
 
 /** The first visible control of `role` named `name`. */
 export const control = (page: Page, name: string | RegExp, role: "button" | "textbox" | "menuitem" | "switch" | "tab" | "link" | "searchbox" = "button"): Locator =>
@@ -67,6 +68,14 @@ export async function agentActivity(capture: Capture) {
   await control(page, "About").click();
   await control(page, /Agent activity/).click();
   await control(page, /^Load(ing)? conversations$/).click();
+}
+
+export async function sendLost(capture: Capture) {
+  await capture.onPhone((phone) => {
+    phone.telephony.hold = Promise.reject(Object.assign(new Error("The answer was lost"), { code: "reply-lost" }));
+    phone.telephony.hold.catch(() => undefined);
+  });
+  await control(capture.page, "Send this text").click();
 }
 
 const place = (name: string, latitude: number, longitude: number, formattedAddress: string) =>
@@ -144,11 +153,7 @@ async function browserHome(page: Page) {
 /** Notes' Design sync recording asked about in Ask Alpha, and the reply's summary opened for review. */
 async function summaryToReview(capture: Capture) {
   const { page, world } = capture;
-  await capture.open("Notes");
-  await control(page, "Open Design sync").click();
-  await page.waitForTimeout(1500);
-  await control(page, "Ask Alpha about this transcript").click();
-  await page.waitForTimeout(1000);
+  await askAboutTranscript(capture, 1000);
   world.ask.nextReplyChunks = ["Lock screen first: notifications stay as icons until unlock, and voice answers stay vague while locked."];
   await control(page, "Send").click();
   await control(page, /^Review summary note/).click();
@@ -208,15 +213,7 @@ async function ownerHeld(page: Page) {
 }
 
 /** Alpha hidden behind another app and shown again, as Android tells its page. */
-export async function away(page: Page) {
-  for (const state of ["hidden", "visible"]) {
-    await page.evaluate((shown) => {
-      Object.defineProperty(document, "visibilityState", { configurable: true, get: () => shown });
-      document.dispatchEvent(new Event("visibilitychange"));
-    }, state);
-    await page.waitForTimeout(1500);
-  }
-}
+export const away = (page: Page) => awayAndBack(page, 1500);
 
 /** Alpha's page hidden, as when the screen goes off, or shown again, as Android tells its page. */
 async function seenAs(page: Page, state: "hidden" | "visible") {
@@ -430,6 +427,137 @@ async function proposes({ page, world }: Capture, asked: string, id: string) {
 }
 
 const lateText = { type: "sms_send", recipients: ["+14155550100"], body: "Running ten minutes late, save me a seat!", subscriptionId: 1 } as const;
+
+async function askAboutTranscript(capture: Capture, settle = 1200) {
+  const { page } = capture;
+  await capture.open("Notes");
+  await control(page, "Open Design sync").click();
+  await page.waitForTimeout(1500);
+  await control(page, "Ask Alpha about this transcript").click();
+  await page.waitForTimeout(settle);
+}
+
+async function previewBrief(capture: Capture, settle: number) {
+  const { page } = capture;
+  const listed = (name: string) => page.getByLabel("Listed").getByRole("button", { name, exact: true }).first();
+  await capture.open("Files");
+  await page.getByRole("button", { name: "Internal storage", exact: true }).first().click();
+  await listed("Documents").click();
+  await listed("brief.txt").click();
+  await page.getByRole("dialog", { name: "Preview" }).waitFor();
+  await page.waitForTimeout(settle);
+}
+
+function seedBigSur(world: Scene) {
+  world.ask.kept.set("c1", { roomId: "r1", title: "Weekend in Big Sur", messages: [
+    { id: "w1", role: "user", text: "Find us a cabin near Big Sur for the weekend" },
+    { id: "w2", role: "assistant", text: "Two cabins are free: Deetjen's and Glen Oaks." },
+  ] });
+}
+
+const photosDenied = (world: PhoneWorld) => {
+  world.photos.access = { scope: "denied", images: "denied", videos: "denied" };
+};
+
+const selectedPhotos = (world: PhoneWorld) => {
+  world.photos.access = { scope: "selected", images: "selected", videos: "denied" };
+};
+
+const fullPhotos = (world: PhoneWorld) => {
+  world.photos.access = { scope: "full", images: "full", videos: "denied" };
+};
+
+const seedFiles = (capture: Capture, files: readonly { path: string; mimeType: string; size: number; modified: number }[]) =>
+  capture.onPhone((world, entries) => {
+    for (const file of entries as { path: string; mimeType: string; size: number; modified: number }[]) {
+      world.files.stored.push({ volume: "primary", directory: false, ...file });
+    }
+  }, files);
+
+async function restoreConversation(capture: Capture, title: string) {
+  await agentActivity(capture);
+  await control(capture.page, `Restore conversation: ${title}`).click();
+  await capture.page.waitForTimeout(1500);
+}
+
+const sendingDraft = (world: PhoneWorld) => {
+  world.ask.drafts.set(JSON.stringify([world.notes.ownerIdentity, world.notes.owner, null, null]), JSON.stringify({ revision: 1, text: "Book the table at Nopa for eight", sending: true }));
+};
+
+async function openMailAskAlpha(page: Page) {
+  const direct = page.getByRole("toolbar", { name: "Message" }).getByRole("button", { name: "Ask Alpha" });
+  if ((await direct.count()) > 0) await direct.click();
+  else {
+    await control(page, "More actions").click();
+    await page.getByRole("menuitem", { name: "Ask Alpha", exact: true }).click();
+  }
+}
+
+async function attachDinnerMail(page: Page) {
+  await tile(page, "Inbox");
+  await page.getByRole("button").filter({ hasText: "Dinner Friday?" }).first().click();
+  await page.waitForTimeout(1500);
+  await openMailAskAlpha(page);
+  await page.getByRole("dialog").or(page.getByRole("alertdialog")).last().getByRole("button", { name: "Add to chat", exact: true }).click();
+  await page.waitForTimeout(1000);
+}
+
+async function askAndMinimize(capture: Capture, words: string, label: string) {
+  const { page } = capture;
+  await write(page, words);
+  await control(page, "Send").click();
+  await page.waitForTimeout(3000);
+  await capture.shot(label);
+  await control(page, "Minimize chat").click();
+  await page.waitForTimeout(800);
+}
+
+const mapsReadWorld = (world: Scene) => {
+  const review = proposedTo(world, "settled-note", { type: "create_note", title: "Lease", body: "Ask Priya about the lease" });
+  review.proposal.state = "done";
+  review.extraCapabilities.push("maps.selected-read.v1");
+};
+
+async function searchMaps(capture: Capture, query: string) {
+  const { page } = capture;
+  await capture.open("Maps");
+  await page.getByRole("region", { name: "Maps" }).waitFor();
+  await page.waitForTimeout(1500);
+  const search = page.locator('input[aria-label="Search Maps"]');
+  await search.click();
+  await search.fill(query);
+  await search.press("Enter");
+}
+
+function proposeMapsRead(world: Scene) {
+  world.ask.nextReplyChunks = [reviewed];
+  const review = world.telephony.textReview;
+  world.ask.nextActions = (metadata) => {
+    const target = mapsSelection(metadata);
+    if (review !== undefined && target !== undefined) alsoPending(review, "maps-read", { type: "maps_read_selected", target } as unknown as Parameters<typeof alsoPending>[2]);
+    return [{ action: "PROPOSE_DEVICE_ACTION", data: { proposalId: "maps-read", state: "pending", executed: false, approvalRequired: true, awaitingUserInput: true } }];
+  };
+  return review;
+}
+
+async function askOffMaps(capture: Capture, wait: number) {
+  const { page } = capture;
+  await control(page, "Minimize chat").click();
+  await capture.press("home");
+  await openChat(page);
+  await answersFrom(capture, ({ metadata }) => mapsSelection(metadata) === undefined ? "No place came with your message." : "A place came with it.");
+  await send(page, "And now?");
+  await page.waitForTimeout(wait);
+}
+
+async function openWithMessagingTiles(capture: Capture, app: string) {
+  const { page } = capture;
+  const tiles = JSON.stringify({ version: 1, tiles: ["Inbox", "Calendar", "Browser", "Camera", "Photos", "Maps", "Notes", "Files", "Workflows", "Settings", "Telegram", "Slack"].map((view) => ({ tag: "Own", view })) });
+  await page.evaluate((saved) => { localStorage.setItem("alpha.home.tiles", saved); }, tiles);
+  await page.reload({ waitUntil: "domcontentloaded" });
+  await capture.home();
+  await capture.open(app);
+}
 
 export const assistant: AreaFlows = {
   area: "assistant",
@@ -788,11 +916,7 @@ export const assistant: AreaFlows = {
         'spec/app/assistant/index.md, "Story: Ask Alpha something"',
         'spec/app/assistant/index.md, "Story: Stop a reply"',
       ],
-      phone: (world) => {
-        const brief = "Bring the tripod and two batteries.";
-        world.files.stored.push({ volume: "primary", path: "Documents/brief.txt", directory: false, mimeType: "text/plain", size: brief.length, modified: world.files.now });
-        world.files.texts["Documents/brief.txt"] = brief;
-      },
+      phone: withBrief,
       async run(capture) {
         const { page } = capture;
         await openChat(page);
@@ -1168,11 +1292,7 @@ export const assistant: AreaFlows = {
         await capture.shot("the result tapped: it opens no view of its own");
         next("text-unsure", "I'm parked.");
         await proposes(capture, "Text +14155550100: I'm parked.", "text-unsure");
-        await capture.onPhone((phone) => {
-          phone.telephony.hold = Promise.reject(Object.assign(new Error("The answer was lost"), { code: "reply-lost" }));
-          phone.telephony.hold.catch(() => undefined);
-        });
-        await control(page, "Send this text").click();
+        await sendLost(capture);
         await shows(page, /could not be confirmed/);
         await page.waitForTimeout(1500);
         await capture.shot("a result nobody can prove: the chip, with no Not confirmed; the first success stays");
@@ -1416,10 +1536,7 @@ export const assistant: AreaFlows = {
         'spec/app/assistant/chats.md, "Story: Start a conversation, or fork one"',
       ],
       world(world) {
-        world.ask.kept.set("c1", { roomId: "r1", title: "Weekend in Big Sur", messages: [
-          { id: "w1", role: "user", text: "Find us a cabin near Big Sur for the weekend" },
-          { id: "w2", role: "assistant", text: "Two cabins are free: Deetjen's and Glen Oaks." },
-        ] });
+        seedBigSur(world);
         world.ask.kept.set("c2", { roomId: "r2", title: "A conversation with a very long title about the quarterly planning offsite agenda", messages: Array.from({ length: 205 }, (_, at) => ({
           id: `h-${String(at + 1)}`, role: at % 2 === 0 ? "user" as const : "assistant" as const, text: `History message ${String(at + 1)}`,
         })) });
@@ -1474,10 +1591,7 @@ export const assistant: AreaFlows = {
       title: "The list that did not load, the conversation I was in after a restart, and one the agent lost",
       stories: ['spec/app/assistant/chats.md, "Story: Find my conversations"'],
       world(world) {
-        world.ask.kept.set("c1", { roomId: "r1", title: "Weekend in Big Sur", messages: [
-          { id: "w1", role: "user", text: "Find us a cabin near Big Sur for the weekend" },
-          { id: "w2", role: "assistant", text: "Two cabins are free: Deetjen's and Glen Oaks." },
-        ] });
+        seedBigSur(world);
         world.ask.kept.set("c2", { roomId: "r2", title: "Dinner with Priya", messages: [
           { id: "d1", role: "user", text: "Where should Priya and I eat on Thursday?" },
           { id: "d2", role: "assistant", text: "Nopa has a table at 7:30." },
@@ -1748,10 +1862,7 @@ export const assistant: AreaFlows = {
       async run(capture) {
         const { page } = capture;
         await openChat(page);
-        await control(page, "Chat actions").click();
-        await control(page, "Attach media", "menuitem").click();
-        await page.getByRole("dialog").filter({ hasText: "Attach" }).waitFor();
-        await page.waitForTimeout(1500);
+        await openPicker(capture);
         await capture.shot("the picker opens on photos");
         const dialog = page.getByRole("dialog").filter({ hasText: "Attach" });
         await dialog.locator("button[aria-label]").filter({ has: page.locator("img") }).nth(1).click();
@@ -1791,16 +1902,11 @@ export const assistant: AreaFlows = {
       id: "attachments-denied",
       title: "Attach with no access to photos",
       stories: ['spec/app/assistant/attachments.md, "Story: Choose files to attach"'],
-      phone: (world) => {
-        world.photos.access = { scope: "denied", images: "denied", videos: "denied" };
-      },
+      phone: photosDenied,
       async run(capture) {
         const { page } = capture;
         await openChat(page);
-        await control(page, "Chat actions").click();
-        await control(page, "Attach media", "menuitem").click();
-        await page.getByRole("dialog").filter({ hasText: "Attach" }).waitFor();
-        await page.waitForTimeout(1500);
+        await openPicker(capture);
         await capture.shot("the picker asks for access to photos");
         await control(page, "Allow photos access").click();
         await page.waitForTimeout(1500);
@@ -1809,10 +1915,7 @@ export const assistant: AreaFlows = {
         await capture.onPhone((world) => {
           world.photos.access = { scope: "denied", images: "denied", videos: "denied" };
         });
-        await control(page, "Chat actions").click();
-        await control(page, "Attach media", "menuitem").click();
-        await page.getByRole("dialog").filter({ hasText: "Attach" }).waitFor();
-        await page.waitForTimeout(1500);
+        await openPicker(capture);
         await capture.shot("access taken away after it was asked: Settings offered");
       },
     },
@@ -1823,12 +1926,10 @@ export const assistant: AreaFlows = {
         'spec/app/assistant/attachments.md, "Story: Choose files to attach"',
         'spec/app/assistant/composer.md, "Story: Attach, quote and edit again"',
       ],
-      phone: (world) => {
-        world.photos.access = { scope: "selected", images: "selected", videos: "denied" };
-        for (const name of ["plan.txt", "letter.txt", "budget.txt", "itinerary.txt"]) world.files.stored.push({ volume: "primary", path: `Documents/${name}`, directory: false, mimeType: "text/plain", size: 10, modified: 3 });
-      },
+      phone: selectedPhotos,
       async run(capture) {
         const { page } = capture;
+        await seedFiles(capture, ["plan.txt", "letter.txt", "budget.txt", "itinerary.txt"].map((name) => ({ path: `Documents/${name}`, mimeType: "text/plain", size: 10, modified: 3 })));
         await capture.onPhone(pictured, pictures);
         await openChat(page);
         await openPicker(capture);
@@ -1886,14 +1987,14 @@ export const assistant: AreaFlows = {
       id: "attachments-more",
       title: "The picker's other states: photos loading and failed; the system's own choosers; files read; Cancel",
       stories: ['spec/app/assistant/attachments.md, "Story: Choose files to attach"'],
-      phone: (world) => {
-        world.photos.access = { scope: "selected", images: "selected", videos: "denied" };
-        world.files.stored.push({ volume: "primary", path: "Documents/minutes.txt", directory: false, mimeType: "text/plain", size: 40, modified: 3 });
-        world.files.stored.push({ volume: "primary", path: "Documents/interview.mp3", directory: false, mimeType: "audio/mpeg", size: 4_000_000, modified: 4 });
-        world.files.stored.push({ volume: "primary", path: "Documents/scan.pdf", directory: false, mimeType: "application/pdf", size: 40_000_000, modified: 5 });
-      },
+      phone: selectedPhotos,
       async run(capture) {
         const { page } = capture;
+        await seedFiles(capture, [
+          { path: "Documents/minutes.txt", mimeType: "text/plain", size: 40, modified: 3 },
+          { path: "Documents/interview.mp3", mimeType: "audio/mpeg", size: 4_000_000, modified: 4 },
+          { path: "Documents/scan.pdf", mimeType: "application/pdf", size: 40_000_000, modified: 5 },
+        ]);
         const letGo = () => capture.onPhone(() => { (globalThis as { listed?: () => void }).listed?.(); });
         await capture.onPhone((world) => { world.photos.listPermittedGate = () => new Promise<void>((resolve) => { (globalThis as { listed?: () => void }).listed = resolve; }); });
         await openChat(page);
@@ -1954,12 +2055,10 @@ export const assistant: AreaFlows = {
       id: "attachments-refused",
       title: "Files that cannot go are named, files still being read when I cancel are not attached, and the room left",
       stories: ['spec/app/assistant/attachments.md, "Story: Choose files to attach"'],
-      phone: (world) => {
-        world.photos.access = { scope: "full", images: "full", videos: "denied" };
-        for (const name of ["plan.txt", "letter.txt", "budget.txt"]) world.files.stored.push({ volume: "primary", path: `Documents/${name}`, directory: false, mimeType: "text/plain", size: 10, modified: 3 });
-      },
+      phone: fullPhotos,
       async run(capture) {
         const { page } = capture;
+        await seedFiles(capture, ["plan.txt", "letter.txt", "budget.txt"].map((name) => ({ path: `Documents/${name}`, mimeType: "text/plain", size: 10, modified: 3 })));
         await capture.onPhone(pictured, pictures);
         await openChat(page);
         await openPicker(capture);
@@ -2007,9 +2106,7 @@ export const assistant: AreaFlows = {
       id: "attachments-system",
       title: "Photos the system's chooser gave with the library denied: a type made to fit, a video refused",
       stories: ['spec/app/assistant/attachments.md, "Story: Choose files to attach"'],
-      phone: (world) => {
-        world.photos.access = { scope: "denied", images: "denied", videos: "denied" };
-      },
+      phone: photosDenied,
       async run(capture) {
         const { page } = capture;
         await openChat(page);
@@ -2098,12 +2195,10 @@ export const assistant: AreaFlows = {
       id: "attachments-changed",
       title: "A file that changed as it was tapped, more photos than there is room for, and an owner that cannot be verified",
       stories: ['spec/app/assistant/attachments.md, "Story: Choose files to attach"'],
-      phone: (world) => {
-        world.photos.access = { scope: "selected", images: "selected", videos: "denied" };
-        world.files.stored.push({ volume: "primary", path: "Documents/minutes.txt", directory: false, mimeType: "text/plain", size: 40, modified: 3 });
-      },
+      phone: selectedPhotos,
       async run(capture) {
         const { page } = capture;
+        await seedFiles(capture, [{ path: "Documents/minutes.txt", mimeType: "text/plain", size: 40, modified: 3 }]);
         await openChat(page);
         await openPicker(capture);
         const chooser = page.waitForEvent("filechooser");
@@ -2297,11 +2392,7 @@ export const assistant: AreaFlows = {
       phone: keptDrafts,
       async run(capture) {
         const { page, world } = capture;
-        const restore = async (title: string) => {
-          await agentActivity(capture);
-          await control(page, `Restore conversation: ${title}`).click();
-          await page.waitForTimeout(1500);
-        };
+        const restore = (title: string) => restoreConversation(capture, title);
         await restore("Weekend in Big Sur");
         await write(page, "Book Glen Oaks for Friday and");
         await page.waitForTimeout(1500);
@@ -2386,10 +2477,7 @@ export const assistant: AreaFlows = {
         'spec/app/assistant/composer.md, "Story: Keep both my text and the saved copy"',
         'spec/app/assistant/composer.md, "Story: Keep what I am writing"',
       ],
-      phone: (world) => {
-        const all = world as unknown as { ask: { drafts: Map<string, string> }; notes: { ownerIdentity: string; owner: string } };
-        all.ask.drafts.set(JSON.stringify([all.notes.ownerIdentity, all.notes.owner, null, null]), JSON.stringify({ revision: 1, text: "Book the table at Nopa for eight", sending: true }));
-      },
+      phone: sendingDraft,
       async run(capture) {
         const { page } = capture;
         await openChat(page);
@@ -2407,9 +2495,7 @@ export const assistant: AreaFlows = {
       id: "draft-may-have-gone-keep",
       title: "A message that may already have been sent, and my own text kept over it",
       stories: ['spec/app/assistant/composer.md, "Story: Keep both my text and the saved copy"'],
-      phone: (world) => {
-        world.ask.drafts.set(JSON.stringify([world.notes.ownerIdentity, world.notes.owner, null, null]), JSON.stringify({ revision: 1, text: "Book the table at Nopa for eight", sending: true }));
-      },
+      phone: sendingDraft,
       async run(capture) {
         const { page } = capture;
         await openChat(page);
@@ -2433,11 +2519,7 @@ export const assistant: AreaFlows = {
       },
       async run(capture) {
         const { page, world } = capture;
-        const restore = async (title: string) => {
-          await agentActivity(capture);
-          await control(page, `Restore conversation: ${title}`).click();
-          await page.waitForTimeout(1500);
-        };
+        const restore = (title: string) => restoreConversation(capture, title);
         const marked = async (words: string) => {
           await restore("Weekend in Big Sur");
           await capture.onPhone((phone, said) => {
@@ -2605,12 +2687,7 @@ export const assistant: AreaFlows = {
         await page.getByRole("button").filter({ hasText: "Dinner Friday?" }).first().click();
         await page.waitForTimeout(1500);
         await capture.shot("a mail open in Inbox");
-        const direct = page.getByRole("toolbar", { name: "Message" }).getByRole("button", { name: "Ask Alpha" });
-        if ((await direct.count()) > 0) await direct.click();
-        else {
-          await control(page, "More actions").click();
-          await page.getByRole("menuitem", { name: "Ask Alpha", exact: true }).click();
-        }
+        await openMailAskAlpha(page);
         await page.waitForTimeout(1000);
         await capture.shot("asked first whether to share the email with Alpha");
         await page.getByRole("dialog").or(page.getByRole("alertdialog")).last().getByRole("button", { name: "Add to chat", exact: true }).click();
@@ -2714,20 +2791,10 @@ export const assistant: AreaFlows = {
         'spec/app/assistant/context.md, "Story: Tell my agent what my screen shows, and nothing more"',
         'spec/app/assistant/composer.md, "Story: Attach, quote and edit again"',
       ],
-      phone: (world) => {
-        const brief = "Bring the tripod and two batteries.";
-        world.files.stored.push({ volume: "primary", path: "Documents/brief.txt", directory: false, mimeType: "text/plain", size: brief.length, modified: world.files.now });
-        world.files.texts["Documents/brief.txt"] = brief;
-      },
+      phone: withBrief,
       async run(capture) {
         const { page } = capture;
-        const listed = (name: string) => page.getByLabel("Listed").getByRole("button", { name, exact: true }).first();
-        await capture.open("Files");
-        await page.getByRole("button", { name: "Internal storage", exact: true }).first().click();
-        await listed("Documents").click();
-        await listed("brief.txt").click();
-        await page.getByRole("dialog", { name: "Preview" }).waitFor();
-        await page.waitForTimeout(1000);
+        await previewBrief(capture, 1000);
         await capture.shot("a readable text file open in Files");
         await control(page, "Type").click();
         await answersFrom(capture, aboutFile);
@@ -2828,17 +2895,7 @@ export const assistant: AreaFlows = {
       stories: ['spec/app/assistant/composer.md, "Story: Attach, quote and edit again"'],
       async run(capture) {
         const { page } = capture;
-        await tile(page, "Inbox");
-        await page.getByRole("button").filter({ hasText: "Dinner Friday?" }).first().click();
-        await page.waitForTimeout(1500);
-        const direct = page.getByRole("toolbar", { name: "Message" }).getByRole("button", { name: "Ask Alpha" });
-        if ((await direct.count()) > 0) await direct.click();
-        else {
-          await control(page, "More actions").click();
-          await page.getByRole("menuitem", { name: "Ask Alpha", exact: true }).click();
-        }
-        await page.getByRole("dialog").or(page.getByRole("alertdialog")).last().getByRole("button", { name: "Add to chat", exact: true }).click();
-        await page.waitForTimeout(1000);
+        await attachDinnerMail(page);
         await capture.shot("the mail open in Inbox offered in the draft");
         await control(page, "Minimize chat").click();
         await capture.press("home");
@@ -2848,11 +2905,7 @@ export const assistant: AreaFlows = {
         await capture.shot("another view shows before Send: the mail's chip is gone, my words stay");
         await field(page).fill("");
         await control(page, "Minimize chat").click();
-        await capture.open("Notes");
-        await control(page, "Open Design sync").click();
-        await page.waitForTimeout(1500);
-        await control(page, "Ask Alpha about this transcript").click();
-        await page.waitForTimeout(1200);
+        await askAboutTranscript(capture);
         await capture.shot("the recording's transcript offered in the draft");
         await control(page, "Minimize chat").click().catch(() => undefined);
         await capture.press("home");
@@ -2868,11 +2921,7 @@ export const assistant: AreaFlows = {
       stories: ['spec/app/assistant/composer.md, "Story: Attach, quote and edit again"'],
       async run(capture) {
         const { page, world } = capture;
-        await capture.open("Notes");
-        await control(page, "Open Design sync").click();
-        await page.waitForTimeout(1500);
-        await control(page, "Ask Alpha about this transcript").click();
-        await page.waitForTimeout(1200);
+        await askAboutTranscript(capture);
         await page.locator("button[aria-label^='Remove ']").filter({ visible: true }).last().click();
         await page.waitForTimeout(800);
         await capture.shot("the transcript's chip removed");
@@ -2994,11 +3043,7 @@ export const assistant: AreaFlows = {
         await write(page, "Ask Priya whether Thursday still works");
         await page.waitForTimeout(1000);
         await control(page, "Minimize chat").click();
-        await capture.open("Notes");
-        await control(page, "Open Design sync").click();
-        await page.waitForTimeout(1500);
-        await control(page, "Ask Alpha about this transcript").click();
-        await page.waitForTimeout(2000);
+        await askAboutTranscript(capture, 2000);
         await capture.shot("the transcript handed over beside my words: what the composer holds");
       },
     },
@@ -3026,12 +3071,7 @@ export const assistant: AreaFlows = {
           const type = control(page, "Type");
           if (await type.isVisible()) await type.click();
           await answersFrom(capture, aboutFile);
-          await write(page, "What does this say?");
-          await control(page, "Send").click();
-          await page.waitForTimeout(3000);
-          await capture.shot(label);
-          await control(page, "Minimize chat").click();
-          await page.waitForTimeout(800);
+          await askAndMinimize(capture, "What does this say?", label);
         };
         await capture.onPhone((phone, bytes) => {
           const image = phone.files.stored.find((one) => one.path === "Documents/beach.jpg");
@@ -3094,17 +3134,7 @@ export const assistant: AreaFlows = {
       async run(capture) {
         const { page, world } = capture;
         await page.route((url) => url.pathname === "/agent/api/status", (route) => route.fulfill({ status: 503, json: { error: "starting" } }));
-        await tile(page, "Inbox");
-        await page.getByRole("button").filter({ hasText: "Dinner Friday?" }).first().click();
-        await page.waitForTimeout(1500);
-        const direct = page.getByRole("toolbar", { name: "Message" }).getByRole("button", { name: "Ask Alpha" });
-        if ((await direct.count()) > 0) await direct.click();
-        else {
-          await control(page, "More actions").click();
-          await page.getByRole("menuitem", { name: "Ask Alpha", exact: true }).click();
-        }
-        await page.getByRole("dialog").or(page.getByRole("alertdialog")).last().getByRole("button", { name: "Add to chat", exact: true }).click();
-        await page.waitForTimeout(1000);
+        await attachDinnerMail(page);
         await field(page).fill("Should I bring anything on Friday?");
         await page.waitForTimeout(800);
         await capture.shot("a reviewed email beside my words, for an agent that takes no optional field");
@@ -3116,11 +3146,7 @@ export const assistant: AreaFlows = {
         await page.locator("button[aria-label^='Remove ']").filter({ visible: true }).last().click();
         await control(page, "Minimize chat").click();
         await capture.press("home");
-        await capture.open("Notes");
-        await control(page, "Open Design sync").click();
-        await page.waitForTimeout(1500);
-        await control(page, "Ask Alpha about this transcript").click();
-        await page.waitForTimeout(1200);
+        await askAboutTranscript(capture);
         await control(page, "Send").click();
         await page.waitForTimeout(4000);
         if (world.ask.said.length > 0) throw new Error("a turn with a transcript was posted to an agent that takes none");
@@ -3150,24 +3176,14 @@ export const assistant: AreaFlows = {
       id: "context-spoken",
       title: "A spoken question about the file Files shows carries it as a typed one does",
       stories: ['spec/app/assistant/context.md, "Story: Tell my agent what my screen shows, and nothing more"'],
-      phone: (world) => {
-        const brief = "Bring the tripod and two batteries.";
-        world.files.stored.push({ volume: "primary", path: "Documents/brief.txt", directory: false, mimeType: "text/plain", size: brief.length, modified: world.files.now });
-        world.files.texts["Documents/brief.txt"] = brief;
-      },
+      phone: withBrief,
       async run(capture) {
         const { page } = capture;
-        const listed = (name: string) => page.getByLabel("Listed").getByRole("button", { name, exact: true }).first();
         const heard = (event: Json) => capture.onPhone((phone, said) => {
           const voice = phone.voice as unknown as { activeMicSession?: string; emitCloud?: (event: unknown) => void };
           voice.emitCloud?.({ ...(said as object), sessionId: voice.activeMicSession });
         }, event);
-        await capture.open("Files");
-        await page.getByRole("button", { name: "Internal storage", exact: true }).first().click();
-        await listed("Documents").click();
-        await listed("brief.txt").click();
-        await page.getByRole("dialog", { name: "Preview" }).waitFor();
-        await page.waitForTimeout(1200);
+        await previewBrief(capture, 1200);
         const talk = control(page, "Talk");
         if (!(await talk.isVisible())) await control(page, "Type").click();
         await control(page, "Talk").click();
@@ -3188,20 +3204,10 @@ export const assistant: AreaFlows = {
       id: "maps-selected",
       title: "Asking about the place Maps shows: the agent asks to read exactly that one",
       stories: ['spec/app/assistant/context.md, "Story: Let my agent see what Maps shows when I ask about it"'],
-      world(world) {
-        const review = proposedTo(world, "settled-note", { type: "create_note", title: "Lease", body: "Ask Priya about the lease" });
-        review.proposal.state = "done";
-        review.extraCapabilities.push("maps.selected-read.v1");
-      },
+      world: mapsReadWorld,
       async run(capture) {
         const { page, world } = capture;
-        await capture.open("Maps");
-        await page.getByRole("region", { name: "Maps" }).waitFor();
-        await page.waitForTimeout(1500);
-        const search = page.locator('input[aria-label="Search Maps"]');
-        await search.click();
-        await search.fill("harbour");
-        await search.press("Enter");
+        await searchMaps(capture, "harbour");
         await page.getByText("Harbour Gallery", { exact: true }).first().waitFor();
         const named = async (words: string, label: string) => {
           await answersFrom(capture, ({ metadata }) => {
@@ -3211,12 +3217,7 @@ export const assistant: AreaFlows = {
           const type = control(page, "Type");
           if (await type.isVisible()) await type.click();
           else await openChat(page);
-          await write(page, words);
-          await control(page, "Send").click();
-          await page.waitForTimeout(3000);
-          await capture.shot(label);
-          await control(page, "Minimize chat").click();
-          await page.waitForTimeout(800);
+          await askAndMinimize(capture, words, label);
         };
         await named("Which of these is closest?", "asked over a search's results: whether the search is named");
         await page.getByText("Harbour Gallery", { exact: true }).first().click();
@@ -3228,13 +3229,7 @@ export const assistant: AreaFlows = {
         await named("How long is this?", "asked over a route: the route named by its handle");
         await capture.press("back");
         await page.getByRole("heading", { name: "Harbour Gallery" }).waitFor();
-        world.ask.nextReplyChunks = [reviewed];
-        const review = world.telephony.textReview;
-        world.ask.nextActions = (metadata) => {
-          const target = mapsSelection(metadata);
-          if (review !== undefined && target !== undefined) alsoPending(review, "maps-read", { type: "maps_read_selected", target } as unknown as Parameters<typeof alsoPending>[2]);
-          return [{ action: "PROPOSE_DEVICE_ACTION", data: { proposalId: "maps-read", state: "pending", executed: false, approvalRequired: true, awaitingUserInput: true } }];
-        };
+        proposeMapsRead(world);
         await control(page, "Type").click();
         await write(page, "Is this place open now?");
         await control(page, "Send").click();
@@ -3249,12 +3244,7 @@ export const assistant: AreaFlows = {
         await control(page, "Send").click();
         await page.waitForTimeout(2500);
         await capture.shot("the turn names the place by a handle, nothing of the place itself");
-        await control(page, "Minimize chat").click();
-        await capture.press("home");
-        await openChat(page);
-        await answersFrom(capture, ({ metadata }) => mapsSelection(metadata) === undefined ? "No place came with your message." : "A place came with it.");
-        await send(page, "And now?");
-        await page.waitForTimeout(2500);
+        await askOffMaps(capture, 2500);
         await capture.shot("off Maps no place is named");
         await control(page, "Minimize chat").click();
         await capture.press("home");
@@ -3288,11 +3278,7 @@ export const assistant: AreaFlows = {
         await page.route(/\/telegram\/rpc\/messages\.(getDialogs|getHistory)$/, (route) => route.request().url().endsWith("getDialogs")
           ? route.fulfill({ json: { ok: true, dialogs: [dialog], chats: [], users: [me, maya], messages: [thread[2]], folders: [], next_cursor: "", has_more: false, pts: 10 } })
           : route.fulfill({ json: { ok: true, messages: thread, count: 3, next_cursor: "", has_more: false, pts: 10 } }));
-        const tiles = JSON.stringify({ version: 1, tiles: ["Inbox", "Calendar", "Browser", "Camera", "Photos", "Maps", "Notes", "Files", "Workflows", "Settings", "Telegram", "Slack"].map((view) => ({ tag: "Own", view })) });
-        await page.evaluate((saved) => { localStorage.setItem("alpha.home.tiles", saved); }, tiles);
-        await page.reload({ waitUntil: "domcontentloaded" });
-        await capture.home();
-        await capture.open("Telegram");
+        await openWithMessagingTiles(capture, "Telegram");
         await control(page, "Continue").click();
         await page.getByRole("textbox", { name: "Phone number" }).fill("+15550109999");
         await control(page, "Send code").click();
@@ -3357,11 +3343,7 @@ export const assistant: AreaFlows = {
       stories: ['spec/app/assistant/context.md, "Story: Let my agent see the Telegram or Slack chat I have open"'],
       async run(capture) {
         const { page } = capture;
-        const tiles = JSON.stringify({ version: 1, tiles: ["Inbox", "Calendar", "Browser", "Camera", "Photos", "Maps", "Notes", "Files", "Workflows", "Settings", "Telegram", "Slack"].map((view) => ({ tag: "Own", view })) });
-        await page.evaluate((saved) => { localStorage.setItem("alpha.home.tiles", saved); }, tiles);
-        await page.reload({ waitUntil: "domcontentloaded" });
-        await capture.home();
-        await capture.open("Slack");
+        await openWithMessagingTiles(capture, "Slack");
         await page.getByText("Connect Slack").waitFor();
         await control(page, "Connect workspace").click();
         await page.getByText("Review Slack user scopes").waitFor();
@@ -3459,11 +3441,7 @@ export const assistant: AreaFlows = {
       stories: ['spec/app/assistant/cards.md, "Story: Keep a summary"'],
       async run(capture) {
         const { page, world } = capture;
-        await capture.open("Notes");
-        await control(page, "Open Design sync").click();
-        await page.waitForTimeout(1500);
-        await control(page, "Ask Alpha about this transcript").click();
-        await page.waitForTimeout(1000);
+        await askAboutTranscript(capture, 1000);
         world.ask.holdAfterTools = true;
         world.ask.nextReplyChunks = ["Voice answers stay vague while the phone is locked."];
         await control(page, "Send").click();
@@ -3717,12 +3695,7 @@ export const assistant: AreaFlows = {
         await capture.shot("Send pressed while it cannot be reached: not offered, my words stay");
         await field(page).fill("");
         await control(page, "Minimize chat").click();
-        await capture.open("Messages");
-        await control(page, "Maya Chen").click();
-        await page.getByRole("log", { name: "Messages" }).getByRole("button").first().waitFor();
-        await control(page, "Open Alpha").click();
-        const subject = page.getByRole("textbox", { name: "Ask Alpha" });
-        const asks = page.getByRole("region", { name: "Ask Alpha" }).getByRole("button", { name: "Send", exact: true });
+        const { subject, asks } = await askAboutMaya(capture);
         await subject.fill("What did Maya ask me?");
         await asks.click({ force: true });
         await page.waitForTimeout(1500);
@@ -3890,11 +3863,7 @@ export const assistant: AreaFlows = {
       id: "maps-place",
       title: "Asking about the place Maps shows, the conversation read to its end",
       stories: ['spec/app/assistant/context.md, "Story: Let my agent see what Maps shows when I ask about it"'],
-      world(world) {
-        const review = proposedTo(world, "settled-note", { type: "create_note", title: "Lease", body: "Ask Priya about the lease" });
-        review.proposal.state = "done";
-        review.extraCapabilities.push("maps.selected-read.v1");
-      },
+      world: mapsReadWorld,
       async run(capture) {
         const { page, world } = capture;
         const toEnd = async () => {
@@ -3904,13 +3873,7 @@ export const assistant: AreaFlows = {
           await page.mouse.wheel(0, 4000);
           await page.waitForTimeout(800);
         };
-        await capture.open("Maps");
-        await page.getByRole("region", { name: "Maps" }).waitFor();
-        await page.waitForTimeout(1500);
-        const search = page.locator('input[aria-label="Search Maps"]');
-        await search.click();
-        await search.fill("harbour");
-        await search.press("Enter");
+        await searchMaps(capture, "harbour");
         await page.getByText("Harbour Gallery", { exact: true }).first().click();
         await page.getByRole("heading", { name: "Harbour Gallery" }).waitFor();
         await page.waitForTimeout(1500);
@@ -3929,13 +3892,7 @@ export const assistant: AreaFlows = {
         await capture.shot("over Harbour Gallery: the turn names the place by its handle, nothing of the place itself");
         await control(page, "Minimize chat").click();
         await page.waitForTimeout(800);
-        world.ask.nextReplyChunks = [reviewed];
-        const review = world.telephony.textReview;
-        world.ask.nextActions = (metadata) => {
-          const target = mapsSelection(metadata);
-          if (review !== undefined && target !== undefined) alsoPending(review, "maps-read", { type: "maps_read_selected", target } as unknown as Parameters<typeof alsoPending>[2]);
-          return [{ action: "PROPOSE_DEVICE_ACTION", data: { proposalId: "maps-read", state: "pending", executed: false, approvalRequired: true, awaitingUserInput: true } }];
-        };
+        const review = proposeMapsRead(world);
         await raised();
         await write(page, "Is this place open now?");
         await control(page, "Send").click();
@@ -3945,12 +3902,7 @@ export const assistant: AreaFlows = {
         await toEnd();
         if ((review?.others.length ?? 0) === 0) throw new Error("no read of the place was proposed");
         await capture.shot("the conversation's end: the card to approve that read, or none");
-        await control(page, "Minimize chat").click();
-        await capture.press("home");
-        await openChat(page);
-        await answersFrom(capture, ({ metadata }) => mapsSelection(metadata) === undefined ? "No place came with your message." : "A place came with it.");
-        await send(page, "And now?");
-        await page.waitForTimeout(3500);
+        await askOffMaps(capture, 3500);
         await capture.shot("asked from Home: as the conversation stands by itself");
         await toEnd();
         await capture.shot("off Maps: the conversation's end, no place named");
