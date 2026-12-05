@@ -1,6 +1,7 @@
 package ai.alphacompute.alphaphone.overlay;
 
 import ai.alphacompute.ipc.AlphaIpcContract;
+import ai.eliza.plugins.passwords.PasswordSurfaces;
 import android.app.DirectAction;
 import android.app.KeyguardManager;
 import android.content.BroadcastReceiver;
@@ -24,6 +25,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import org.json.JSONArray;
 import org.json.JSONException;
@@ -78,18 +80,30 @@ final class AlphaNativeScreen {
 
     private record Lease(ActivityId activity, String id, long expires, Offer offer) {
         JSONObject reply() {
-            JSONArray controls = new JSONArray();
             try {
-                for (Control control : offer.actions().keySet()) {
-                    controls.put(new JSONObject().put("role", control.role()).put("label", control.label()));
-                }
-                JSONObject screen = new JSONObject().put("view", VIEW).put("layer", LAYER)
-                    .put("revision", offer.revision()).put("lease", id).put("controls", controls);
-                return new JSONObject().put("screen", screen);
+                return new JSONObject().put("screen", described(offer).put("lease", id));
             } catch (JSONException impossible) {
                 throw new IllegalStateException(impossible);
             }
         }
+    }
+
+    /** The pinned SDK's screen observation with no Android action handles or credentials. */
+    record Description(JSONObject metadata, BooleanSupplier current) {}
+
+    private static JSONObject described(Offer offer) throws JSONException {
+        JSONArray controls = new JSONArray();
+        for (Control control : offer.actions().keySet()) {
+            controls.put(new JSONObject().put("role", control.role()).put("label", control.label()));
+        }
+        return new JSONObject().put("view", VIEW).put("layer", LAYER)
+            .put("revision", offer.revision()).put("controls", controls);
+    }
+
+    private static JSONObject metadata(Offer offer) throws JSONException {
+        JSONObject observation = new JSONObject().put("view", VIEW).put("revision", offer.revision()).put("sensitive", false);
+        return new JSONObject().put("observation", observation)
+            .put("screen", described(offer).put("text", "").put("truncated", false));
     }
 
     private record Operation(String lease, Control control, String value) {
@@ -117,6 +131,7 @@ final class AlphaNativeScreen {
 
     private Visibility visibility;
     private ActivityId foregroundNotes;
+    private volatile long foregroundGeneration;
     private Lease lease;
     private Runnable cancelRead;
     private Runnable cancelAction;
@@ -128,7 +143,11 @@ final class AlphaNativeScreen {
     }
 
     static boolean isNotesPackage(ComponentName component) {
-        return component != null && NOTES.getPackageName().equals(component.getPackageName());
+        return component != null && isNotesPackage(component.getPackageName());
+    }
+
+    static boolean isNotesPackage(String packageName) {
+        return NOTES.getPackageName().equals(packageName);
     }
 
     void show(int showFlags) {
@@ -190,11 +209,42 @@ final class AlphaNativeScreen {
             return;
         }
         lease = null;
+        requestOffer(activity, offer -> {
+            if (offer != null) {
+                lease = new Lease(activity, UUID.randomUUID().toString(), SystemClock.elapsedRealtime() + LEASE_DURATION_MS, offer);
+            }
+            reply.accept(lease == null ? new JSONObject() : lease.reply());
+        });
+    }
+
+    /** Captures the current Notes list fresh for one typed or dictated turn. */
+    void describe(Consumer<Description> reply) {
+        ActivityId activity = foregroundNotes;
+        long generation = foregroundGeneration;
+        if (!current(activity) || PasswordSurfaces.visible() || cancelRead != null || cancelAction != null) {
+            reply.accept(null);
+            return;
+        }
+        requestOffer(activity, offer -> {
+            if (offer == null || generation != foregroundGeneration) {
+                reply.accept(null);
+                return;
+            }
+            try {
+                reply.accept(new Description(metadata(offer), () -> generation == foregroundGeneration
+                    && unlockedOwner() && !PasswordSurfaces.visible()));
+            } catch (JSONException impossible) {
+                throw new IllegalStateException(impossible);
+            }
+        });
+    }
+
+    private void requestOffer(ActivityId activity, Consumer<Offer> reply) {
         CancellationSignal signal = new CancellationSignal();
         Runnable timeout = () -> {
             cancelRead = null;
             signal.cancel();
-            reply.accept(new JSONObject());
+            reply.accept(null);
         };
         cancelRead = timeout;
         handler.postDelayed(timeout, CALL_TIMEOUT_MS);
@@ -208,17 +258,11 @@ final class AlphaNativeScreen {
                     try {
                         offer = Offer.parse(actions);
                     } catch (RuntimeException malformed) {
-                        reply.accept(new JSONObject());
+                        reply.accept(null);
                         return;
                     }
                 }
-                if (offer == null) {
-                    reply.accept(new JSONObject());
-                    return;
-                }
-                lease = new Lease(activity, UUID.randomUUID().toString(),
-                    SystemClock.elapsedRealtime() + LEASE_DURATION_MS, offer);
-                reply.accept(lease.reply());
+                reply.accept(offer);
             });
         } catch (RuntimeException unavailable) {
             if (cancelRead == timeout) runNow(timeout);
@@ -272,12 +316,15 @@ final class AlphaNativeScreen {
 
     private boolean allowed() {
         if (visibility == null || (session.getUserDisabledShowContext() & VoiceInteractionSession.SHOW_WITH_ASSIST) != 0) return false;
+        return unlockedOwner() && AlphaIpcContract.hasCoreSignature(context, NOTES.getPackageName());
+    }
+
+    private boolean unlockedOwner() {
         KeyguardManager keyguard = context.getSystemService(KeyguardManager.class);
         UserManager users = context.getSystemService(UserManager.class);
         PowerManager power = context.getSystemService(PowerManager.class);
         return power != null && power.isInteractive() && users != null && users.isSystemUser() && users.isUserUnlocked()
-            && keyguard != null && !keyguard.isDeviceLocked() && !keyguard.isKeyguardLocked()
-            && AlphaIpcContract.hasCoreSignature(context, NOTES.getPackageName());
+            && keyguard != null && !keyguard.isDeviceLocked() && !keyguard.isKeyguardLocked();
     }
 
     private boolean current(ActivityId activity) {
@@ -286,6 +333,7 @@ final class AlphaNativeScreen {
     }
 
     private void invalidateOffer() {
+        foregroundGeneration += 1;
         lease = null;
         if (cancelRead != null) runNow(cancelRead);
     }

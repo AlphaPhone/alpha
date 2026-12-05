@@ -50,6 +50,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
+import java.util.function.Consumer;
 import org.json.JSONException;
 import org.json.JSONObject;
 import org.json.JSONTokener;
@@ -74,6 +75,7 @@ public final class AlphaVoiceInteractionSession extends VoiceInteractionSession 
     private OnBackInvokedCallback backInvokedCallback;
     private volatile InsetsSnapshot lastInsets;
     private volatile boolean overlayFocusable;
+    private CoreAssistVisit coreAssistVisit;
 
     public AlphaVoiceInteractionSession(Context context, AlphaVoiceInteractionSessionService.WarmOverlayWebViewPool webViewPool) {
         super(context);
@@ -123,7 +125,9 @@ public final class AlphaVoiceInteractionSession extends VoiceInteractionSession 
     }
 
     @Override public void onPrepareShow(Bundle args, int showFlags) {
+        endCoreAssistVisit();
         nativeScreen.close();
+        if (BuildConfig.ALPHA_CORE_HEADLESS) setUiEnabled(false);
         super.onPrepareShow(args, showFlags);
     }
 
@@ -134,8 +138,16 @@ public final class AlphaVoiceInteractionSession extends VoiceInteractionSession 
             String query = args == null ? null : args.getString(AlphaVoiceInteractionService.EXTRA_INITIAL_QUERY);
             boolean startVoice = args != null && args.getBoolean(AlphaVoiceInteractionService.EXTRA_START_VOICE, false);
             AlphaFloatingOverlayService.start(getContext());
-            AlphaFloatingOverlayController.shared(getContext()).expandFromAssist(source, query, startVoice);
-            hide();
+            AlphaFloatingOverlayController controller = AlphaFloatingOverlayController.shared(getContext());
+            if (Build.VERSION.SDK_INT >= 33 && (showFlags & SHOW_SOURCE_ASSIST_GESTURE) != 0
+                && (showFlags & SHOW_WITH_ASSIST) != 0 && !isDeviceLocked()) {
+                nativeScreen.show(showFlags);
+                coreAssistVisit = new CoreAssistVisit();
+                controller.expandFromAssist(query, startVoice, coreAssistVisit);
+            } else {
+                controller.expandFromAssist(source, query, startVoice);
+                hide();
+            }
             return;
         }
         AlphaOverlayHostPlugin.attachHost(this);
@@ -181,6 +193,7 @@ public final class AlphaVoiceInteractionSession extends VoiceInteractionSession 
     }
 
     @Override public void onHide() {
+        endCoreAssistVisit();
         nativeScreen.close();
         unregisterBackInvokedCallback();
         overlayFocusable = false;
@@ -192,6 +205,7 @@ public final class AlphaVoiceInteractionSession extends VoiceInteractionSession 
     }
 
     @Override public void onDestroy() {
+        endCoreAssistVisit();
         nativeScreen.close();
         webViewPool.onSessionHide(this);
         unregisterBackInvokedCallback();
@@ -226,8 +240,37 @@ public final class AlphaVoiceInteractionSession extends VoiceInteractionSession 
     }
 
     @Override public void onLockscreenShown() {
+        if (coreAssistVisit != null) coreAssistVisit.dismiss();
         nativeScreen.forgetForeground();
         super.onLockscreenShown();
+    }
+
+    private void endCoreAssistVisit() {
+        CoreAssistVisit visit = coreAssistVisit;
+        coreAssistVisit = null;
+        if (visit != null) AlphaFloatingOverlayController.shared(getContext()).endAssist(visit);
+    }
+
+    final class CoreAssistVisit {
+        boolean open() {
+            return coreAssistVisit == this;
+        }
+
+        boolean canDescribe() {
+            return open() && nativeScreen.foregroundAvailable();
+        }
+
+        void describe(Consumer<AlphaNativeScreen.Description> reply) {
+            if (canDescribe()) nativeScreen.describe(reply);
+            else reply.accept(null);
+        }
+
+        void dismiss() {
+            if (!open()) return;
+            endCoreAssistVisit();
+            nativeScreen.close();
+            hide();
+        }
     }
 
     @Override public void onDirectActionsInvalidated(ActivityId activity) {
@@ -244,8 +287,10 @@ public final class AlphaVoiceInteractionSession extends VoiceInteractionSession 
         }
         AssistStructure structure = state.getAssistStructure();
         ComponentName component = structure == null ? null : structure.getActivityComponent();
-        boolean ownedNotes = !BuildConfig.ALPHA_CORE_HEADLESS && Build.VERSION.SDK_INT >= 33
+        boolean ownedNotes = (!BuildConfig.ALPHA_CORE_HEADLESS || coreAssistVisit != null)
+            && Build.VERSION.SDK_INT >= 33
             && nativeScreen.seeForeground(state.getActivityId(), component, state.getCount());
+        if (BuildConfig.ALPHA_CORE_HEADLESS) return;
         if (AlphaNativeScreen.isNotesPackage(component)) {
             if (ownedNotes) {
                 JSONObject notes = new JSONObject();
