@@ -237,6 +237,11 @@ pure def sometimesAReadFailed(s: Calendar): bool = s.phone.status == R::Failed a
 > dialog, come back with Today, and see the agenda always start today, even
 > when the screen stays on past midnight.
 
+Ask Alpha is available inside the open month dialog. It can fill Calendar
+month or Calendar year and press a named day. The days and their controls
+behind the dialog stay outside that turn, and closing and reopening the
+dialog retires a turn's earlier choice of control.
+
 ### The agenda always starts today
 
 ```quint
