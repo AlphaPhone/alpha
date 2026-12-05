@@ -165,6 +165,13 @@ pure def sometimesADraftDoesNotArrive(g: Generate): bool = g.ending == Unreachab
 > As the owner, I want the prompt to close with the builder, after a
 > restart, or when another owner signs in, and never a late draft to land.
 
+In the packaged Workflows builder, Describe to Alpha can open the
+description prompt for the current draft. While the prompt is ready for
+the owner to type, Ask Alpha can fill What should it do? without sharing
+its value and press Cancel to return to the same unchanged builder. The
+open builder keeps the entered prompt when the owner opens it again.
+The owner starts generation and decides whether to use the result.
+
 ### Closing, a restart or another owner signing in closes the prompt and refuses any late draft
 
 ```quint

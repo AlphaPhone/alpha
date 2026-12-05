@@ -16,7 +16,7 @@ import files from "../src/files/index.tsx";
 import { watchChrome } from "../src/shell/chrome.vibe";
 import { offer, say } from "../src/notices/toasts.vibe";
 import { closeAll, coverLifted, later, only, open, openOver, until } from "./alpha.tsx";
-import { holdHomeRole, scene, type Scene } from "./fakes/scene.ts";
+import { holdHomeRole, scene, services, type Scene } from "./fakes/scene.ts";
 import { alsoPending, textReview } from "./fakes/text-review.ts";
 import { fakeWorld } from "./fakes/world.vibe";
 import { bindDirect, deviceReceipts, directProposal, lastOwnerTurn, setAskFirst } from "./review-support.tsx";
@@ -502,7 +502,14 @@ describe("Browser hit-test", () => {
   it('Edits a manual draft in standalone Workflows (spec/app/workflows/builder.md, "Story: Write a workflow step by step")', async () => {
     await page.viewport(390, 844);
     const world = { ...scene(), phone: true };
-    await openOver(fakeWorld(world), only("view:Workflows", "notice"), { world, surface: { mode: "app", view: "Workflows" } });
+    world.workflows.catalogGeneration = 1;
+    const mutations: string[] = [];
+    const { agent } = services(world);
+    await openOver(fakeWorld(world, { agent: (request) => {
+      const { pathname } = new URL(request.url);
+      if (request.method !== "GET" && /^\/api\/(?:workflow\/|triggers|scheduled-tasks)/u.test(pathname)) mutations.push(pathname);
+      return agent(request);
+    } }), only("view:Workflows", "notice"), { world, surface: { mode: "app", view: "Workflows" } });
     await expect.element(page.getByRole("list", { name: "Workflows", exact: true })).toBeVisible();
     await actThin("Add to Workflows");
     await actThin("More options");
@@ -523,7 +530,7 @@ describe("Browser hit-test", () => {
     expect(draft?.controls).toContainEqual(expect.objectContaining({ role: "field", label: "Text" }));
     expect(JSON.stringify(draft)).not.toContain(draftName);
     expect(JSON.stringify(draft)).not.toContain(draftText);
-    expect(draft?.controls.some(({ label, id }) => id !== undefined && /^(?:Describe to Alpha|Review workflow|Save workflow|Run now|Discard draft)$/u.test(label))).toBe(false);
+    expect(draft?.controls.some(({ label, id }) => id !== undefined && /^(?:Review workflow|Save workflow|Run now|Discard draft)$/u.test(label))).toBe(false);
     expect(thinBridge()?.read()?.reviewOffer).toBeUndefined();
 
     const add = page.getByRole("button", { name: "Add step", exact: true });
@@ -540,6 +547,39 @@ describe("Browser hit-test", () => {
     expect(thinOffer()).toBeUndefined();
     await confirmation.getByRole("button", { name: "Cancel", exact: true }).click();
     await expect.element(confirmation).not.toBeInTheDocument();
+
+    // spec/app/workflows/generate.md, "Story: Close the prompt"
+    const describe = page.getByRole("button", { name: "Describe to Alpha", exact: true });
+    describe.element().scrollIntoView({ block: "center" });
+    const originalName = name.element();
+    const originalStep = steps.getByRole("listitem").element();
+    await actThin("Describe to Alpha");
+    const description = page.getByRole("dialog", { name: "Describe a workflow", exact: true });
+    const prompt = description.getByRole("textbox", { name: "What should it do?", exact: true });
+    await expect.element(prompt).toBeVisible();
+    const shownDescription = thinOffer();
+    expect(shownDescription).toMatchObject({ view: "workflows", layer: "workflows-describe-draft" });
+    expect(shownDescription?.controls.map(({ label }) => label).sort()).toEqual(["Cancel", "What should it do?"]);
+    const request = "Keep the supplied text in the workflow draft.";
+    await actThin("What should it do?", request);
+    await expect.element(prompt).toHaveValue(request);
+    await expect.element(description.getByRole("button", { name: "Draft workflow", exact: true })).toBeEnabled();
+    const offeredDescription = thinOffer();
+    expect(JSON.stringify(offeredDescription)).not.toContain(request);
+    const stalePrompt = offeredDescription?.controls.find(({ label }) => label === "What should it do?")?.id ?? "";
+    await description.getByRole("button", { name: "Cancel", exact: true }).click();
+    await expect.element(description).not.toBeInTheDocument();
+    await describe.click();
+    await expect.element(prompt).toHaveValue(request);
+    expect(thinBridge()?.perform(stalePrompt, "Older prompt")).toBe("refused");
+
+    await actThin("Cancel");
+    await expect.element(description).not.toBeInTheDocument();
+    expect(thinOffer()?.layer).toBe("workflows-step-draft");
+    expect(name.element()).toBe(originalName);
+    expect(steps.getByRole("listitem").element()).toBe(originalStep);
+    await expect.element(name).toHaveValue(draftName);
+    expect(mutations).toEqual([]);
 
     name.element().scrollIntoView({ block: "center" });
     const staleName = thinOffer()?.controls.find(({ label }) => label === "Name")?.id ?? "";
