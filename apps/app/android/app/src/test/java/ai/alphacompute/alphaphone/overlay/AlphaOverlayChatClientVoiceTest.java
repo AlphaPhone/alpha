@@ -43,7 +43,8 @@ public final class AlphaOverlayChatClientVoiceTest {
         final List<String> statusTexts = new ArrayList<>();
         final List<String> transcripts = new ArrayList<>();
 
-        @Override public void onAssistantDelta(String accumulatedText) {}
+        final List<String> assistantUpdates = new ArrayList<>();
+        @Override public void onAssistantDelta(String accumulatedText) { assistantUpdates.add(accumulatedText); }
         @Override public void onAssistantDone(String finalText, boolean spoken) {}
         @Override public void onAssistantError(String message) {}
         @Override public void onVoiceState(boolean listening, String statusText) {
@@ -68,6 +69,27 @@ public final class AlphaOverlayChatClientVoiceTest {
     public void tearDown() {
         AlphaPreferencesProvider.writeForCore(app, AlphaIpcContract.KEY_VOICE_MODE, "cloud");
         AlphaPreferencesProvider.writeForCore(app, AlphaIpcContract.KEY_AI_MODE, "cloud");
+    }
+
+    @Test
+    public void displaysProgressWithoutAddingItToTheStreamedReply() throws Exception {
+        RecordingListener listener = new RecordingListener();
+        try (AlphaOverlayChatClient client = new AlphaOverlayChatClient(app, listener)) {
+            AlphaOverlayChatClient.StreamedReply reply = new AlphaOverlayChatClient.StreamedReply();
+            client.consumeEventObject(new JSONObject().put("type", "acknowledgment").put("text", "Sure."), reply, null, false);
+            client.consumeEventObject(new JSONObject().put("type", "narration").put("text", "Next I’ll use Maps."), reply, null, false);
+            client.consumeEventObject(new JSONObject().put("type", "narration").put("text", "Next I’ll use Maps."), reply, null, false);
+            client.consumeEventObject(new JSONObject().put("type", "acknowledgment").put("text", "Sure."), reply, null, false);
+            client.consumeEventObject(new JSONObject().put("type", "token").put("text", "draft").put("provisional", true), reply, null, false);
+            assertEquals("", reply.words.toString());
+            client.consumeEventObject(new JSONObject().put("type", "token").put("text", "Ready."), reply, null, false);
+            assertEquals(List.of("Sure.", "Next I’ll use Maps.", "Ready."), listener.assistantUpdates);
+            assertEquals("Ready.", reply.words.toString());
+            client.consumeEventObject(new JSONObject().put("type", "done").put("fullText", ""), reply, null, false);
+            client.consumeEventObject(new JSONObject().put("type", "narration").put("text", "Late."), reply, null, false);
+            assertEquals(List.of("Sure.", "Next I’ll use Maps.", "Ready.", ""), listener.assistantUpdates);
+            assertEquals("", reply.words.toString());
+        }
     }
 
     @Test
@@ -230,6 +252,27 @@ public final class AlphaOverlayChatClientVoiceTest {
             assertEquals("", listener.statusTexts.get(listener.statusTexts.size() - 1));
         } finally {
             client.close();
+        }
+    }
+
+    @Test
+    public void supersededNarrationCannotPlayAfterTheFinalReply() throws Exception {
+        assertTrue(AlphaPreferencesProvider.writeForCore(app, AlphaIpcContract.KEY_VOICE_MODE, "local"));
+        List<java.util.function.Consumer<JSONObject>> synthesis = new ArrayList<>();
+        List<String> played = new ArrayList<>();
+        List<String> cancelled = new ArrayList<>();
+        try (AlphaOverlayChatClient client = new AlphaOverlayChatClient(app, new RecordingListener(), (plugin, method, callId, options, resolve, reject) -> {
+            if ("synthesizeLocal".equals(method)) synthesis.add(resolve);
+            if ("play".equals(method)) played.add(options.optString("playbackId"));
+            if ("cancel".equals(method)) cancelled.add(options.optString("requestId"));
+            return true;
+        })) {
+            client.speakText("Sure.");
+            client.speakText("Opened Maps.");
+            synthesis.get(1).accept(new JSONObject().put("playbackId", "final"));
+            synthesis.get(0).accept(new JSONObject().put("playbackId", "late-cue"));
+            assertEquals(List.of("final"), played);
+            assertEquals(1, cancelled.size());
         }
     }
 

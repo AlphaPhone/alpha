@@ -325,8 +325,8 @@ public final class AlphaFloatingOverlayController implements
                 } else {
                     activeAssistantBubble.setText(finalText);
                 }
-            } else if (activeAssistantBubble == null) {
-                appendMessageBubble(false, "Done.");
+            } else if (activeAssistantBubble != null && messagesList != null) {
+                messagesList.removeView(activeAssistantBubble);
             }
             activeAssistantBubble = null;
             if (sendButton != null) {

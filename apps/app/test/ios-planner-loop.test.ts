@@ -92,7 +92,7 @@ function createScriptedLocalLlm(options: {
 }
 
 describe("iOS ElizaOS multi-step tool-calling planner loop and native bridges", () => {
-  it("plans single-tool VIEWS navigation through the LLM without regex bypass and streams zero raw tool markup", async () => {
+  it('acknowledges an app open before the planner runs and keeps that cue outside its reply (spec/app/platform/index.md, "Story: Talk to the resident agent")', async () => {
     const captured: CapturedLocalRequest[] = [];
     const localLlm = createScriptedLocalLlm({
       modelId: "qwen3.5-4b-q4",
@@ -117,6 +117,7 @@ describe("iOS ElizaOS multi-step tool-calling planner loop and native bridges", 
     });
 
     const chunks: string[] = [];
+    const modelsAtReceipt: number[] = [];
     await host.stream(
       {
         method: "POST",
@@ -129,9 +130,13 @@ describe("iOS ElizaOS multi-step tool-calling planner loop and native bridges", 
           },
         },
       },
-      (chunk) => chunks.push(chunk),
+      (chunk) => {
+        chunks.push(chunk);
+        if (sseEvents([chunk])[0]?.type === "acknowledgment") modelsAtReceipt.push(captured.length);
+      },
     );
 
+    expect(modelsAtReceipt).toEqual([0]);
     expect(captured).toHaveLength(2);
     expect(captured[0]?.temperature).toBe(0);
     expect(captured[1]?.temperature).toBe(0.25);
@@ -208,14 +213,34 @@ describe("iOS ElizaOS multi-step tool-calling planner loop and native bridges", 
       ...freshIosStores(),
     });
 
-    const res = await host.request({
-      method: "POST",
-      path: "/api/conversations/conv-multistep/messages",
-      body: {
-        text: "Check my Zara receipt and remind me to return the jacket, then open reminders",
-        metadata: { viewClientId: "renderer-chain" },
-      },
+    const turn = {
+      text: "Check my Zara receipt and remind me to return the jacket, then open reminders",
+      clientMessageId: "chain-with-progress",
+      metadata: { viewClientId: "renderer-chain" },
+    };
+    const path = "/api/conversations/conv-multistep/messages";
+    const chunks: string[] = [];
+    await host.stream({ method: "POST", path: path + "/stream", body: turn }, (chunk) => {
+      chunks.push(chunk);
+      const event = sseEvents([chunk])[0];
+      if (event?.type === "acknowledgment" || event?.type === "narration") {
+        executionOrder.push(event.type);
+      }
     });
+    const replay: string[] = [];
+    await host.stream({ method: "POST", path: path + "/stream", body: turn }, (chunk) => replay.push(chunk));
+    expect(sseEvents(replay).map((event) => event.type)).toEqual(["token", "done"]);
+    const events = sseEvents(chunks);
+    const handoffs = events.filter((event) => event.type === "narration").map((event) => event.text);
+    expect(handoffs).toEqual([expect.stringContaining("add the reminder"), expect.stringContaining("open Reminders")]);
+    const finalSteps = events.filter((event) => event.type === "steps").at(-1)?.steps;
+    expect(finalSteps).toEqual([
+      { name: "MEMORY_GRAPH_SEARCH", label: "Using Photos", status: "done" },
+      { name: "MEMORY_GRAPH_INSIGHTS", label: "Using Photos", status: "done" },
+      { name: "REMINDERS_CREATE", label: "Using Reminders", status: "done" },
+      { name: "VIEWS", label: "Using Reminders", status: "proposed" },
+    ]);
+    const res = await host.request({ method: "POST", path, body: turn });
 
     const data = res.data as {
       readonly text: string;
@@ -230,7 +255,7 @@ describe("iOS ElizaOS multi-step tool-calling planner loop and native bridges", 
     expect(captured[2]?.temperature).toBe(0.25);
     expect(captured[0]?.systemPrompt).not.toContain("Gemma 4 E2B");
     expect(captured[0]?.systemPrompt).not.toContain("Apple FoundationModels");
-    expect(executionOrder).toEqual(["search:Zara", "insights"]);
+    expect(executionOrder).toEqual(["acknowledgment", "search:Zara", "insights", "narration", "narration"]);
     expect(data.text).toBe("Found your $189 Zara receipt, added a high-priority return reminder for Dec 2, and opened Reminders.");
     expect(data.actionResults.map((r) => r.action)).toEqual([
       "MEMORY_GRAPH_SEARCH",
@@ -568,17 +593,20 @@ describe("iOS ElizaOS multi-step tool-calling planner loop and native bridges", 
       conversations: new IosConversationStore(),
     });
 
-    const res = await host.request({
+    const chunks: string[] = [];
+    await host.stream({
       method: "POST",
-      path: "/api/conversations/conv-crud/messages",
-      body: { text: "Clean up my draft note, rent reminder, eggs timer, and check calendar" },
+      path: "/api/conversations/conv-crud/messages/stream",
+      body: { text: "Clean up my draft note, rent reminder, eggs timer, and check calendar without a cue" },
+    }, (chunk) => chunks.push(chunk));
+    const events = sseEvents(chunks);
+    expect(events.filter(({ type }) => type === "acknowledgment" || type === "narration")).toEqual([]);
+    expect(events.filter(({ type }) => type === "steps").at(-1)?.steps).toContainEqual({
+      name: "CALENDAR_LIST", label: "Using Calendar", status: "not_done",
     });
-    const data = res.data as {
-      readonly text: string;
-      readonly actionResults: ReadonlyArray<{ readonly action: string; readonly data: { readonly success?: boolean; readonly available?: boolean } }>;
-    };
+    const data = doneEvent<StreamDone<{ readonly success?: boolean; readonly available?: boolean }>>(events);
 
-    expect(data.text).toContain("Eggs timer");
+    expect(data.fullText).toContain("Eggs timer");
     expect(notesStore.snapshot().notes.some((n) => n.id === createdNote?.id)).toBe(false);
     expect((notesStore.snapshot().trash ?? []).some((t) => t.note.title === "Final Draft")).toBe(true);
     expect(remindersStore.snapshot().items.some((i) => i.id === createdRem.id)).toBe(false);

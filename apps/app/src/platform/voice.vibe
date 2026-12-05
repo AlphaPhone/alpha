@@ -1315,7 +1315,7 @@ effect function phonePlayback(
     }, sync(settleRef))
   }
 
-  // spec/app/assistant/reply.md, "A spoken acknowledgment starts at once; a reply ready before it is audible drops it, and an audible one finishes before the reply, within 2.5 s": audible is the first playback the speaker reports.
+  // spec/app/assistant/reply.md, "Spoken action feedback starts at once and gives way to the reply within 2.5 s": audible is the first playback the speaker reports.
   effect function playCue(session: number, turn: number, text: string, started: () => void): void!VoiceBridgeFailed {
     if (readActiveSession() !== session) return
     activePlaybackSession = session
@@ -1375,7 +1375,7 @@ effect function phonePlayback(
   return { playSentence, playCue, hush, sessionStop }
 }
 
-// spec/app/assistant/reply.md, "A spoken acknowledgment starts at once; a reply ready before it is audible drops it, and an audible one finishes before the reply, within 2.5 s": the phone's cue is audible once play answers, and is over at its playback's end or a stop.
+// spec/app/assistant/reply.md, "Spoken action feedback starts at once and gives way to the reply within 2.5 s": the phone's cue is audible once play answers, and is over at its playback's end or a stop.
 effect function playLocalCue(text: string, requestId: string, current: () => boolean, started: () => void, stop: Deferred.Deferred<void>): void!VoiceBridgeFailed {
   const plugin = localPlugin()
   const ended = try Deferred.make<void>()

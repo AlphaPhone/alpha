@@ -512,7 +512,7 @@ describe.each([["a browser", false], ["a phone", true]])("in %s", (_where, phone
     write("x".repeat(64_001));
     await until(alpha, runtime, Composer, (s) => s.long);
     expect(button("Send")?.disabled).toBe(true);
-    // spec/app/assistant/reply.md, "One brief acknowledgment at most, only from the agent's acknowledgment frame, before any tool runs"
+    // spec/app/assistant/reply.md, "A turn accepts one brief acknowledgment before its first tool"
     world.ask.acknowledgment = "Let me look";
     write("Again");
     await until(alpha, runtime, Composer, (s) => !s.long && s.draft.sync === "Kept");
@@ -714,7 +714,7 @@ describe.each([["a browser", false], ["a phone", true]])("in %s", (_where, phone
   });
 
   // spec/app/assistant/search.md, "Story: Search my conversations"; spec/app/assistant/chats.md, "Story: Open a message that search found"
-  it("Hear a brief acknowledgment and still get the whole answer: the acknowledgment stays the label while tools run (spec/app/assistant/reply.md, \"Story: Hear a brief acknowledgment and still get the whole answer\")", async () => {
+  it("Hear a brief acknowledgment and still get the whole answer: the acknowledgment and then the next step stay visible while tools run (spec/app/assistant/reply.md, \"Story: Hear a brief acknowledgment and still get the whole answer\")", async () => {
     const world = { ...scene(), phone };
     const { alpha, runtime } = await openAssistantWithPreferences(world);
     // spec/app/assistant/reply.md, "The planning label shows until the first settled text, and provisional text is neither shown nor spoken": once taken, the acknowledgment stays the label through a later tool label and status, until text arrives.
@@ -726,6 +726,10 @@ describe.each([["a browser", false], ["a phone", true]])("in %s", (_where, phone
     await vi.waitFor(() => expect(world.ask.turns.size).toBe(1));
     await vi.waitFor(() => expect(document.body.textContent).toContain("Let me look"));
     expect([document.body.textContent?.includes("Using Calendar"), document.body.textContent?.includes("Working")]).toEqual([false, false]);
+    const next = "I checked the calendar. Next I’ll look at reminders.";
+    await drawn(() => { for (const progress of world.ask.turns.values()) { progress(next); progress(next); } });
+    await vi.waitFor(() => expect(document.body.textContent).toContain(next));
+    expect(document.body.textContent?.includes("Let me look")).toBe(false);
     await drawn(() => { for (const release of [...world.ask.turns.values()]) release(); });
     await until(alpha, runtime, Reply, (s) => s.status === "Settled" && s.final === "You said: What's on today?".length);
     const said = await runtime.runPromise(Effect.flatMap(Reply, (machine) => machine.get()));
@@ -733,7 +737,26 @@ describe.each([["a browser", false], ["a phone", true]])("in %s", (_where, phone
     expect(document.body.textContent?.includes("Let me look")).toBe(false);
   });
 
-  // spec/app/assistant/reply.md, "One brief acknowledgment at most, only from the agent's acknowledgment frame, before any tool runs"
+  it('acknowledges an app opening while the first conversation is still being created (spec/app/assistant/reply.md, "Story: Hear a brief acknowledgment and still get the whole answer")', async () => {
+    const world = { ...scene(), phone };
+    const { alpha, runtime } = await openAssistantWithPreferences(world);
+    world.ask.holdCreates = true;
+    write("Open Notes");
+    await until(alpha, runtime, Composer, (state) => state.draft.sync === "Kept");
+    await press("Send");
+    try {
+      await vi.waitFor(() => expect(world.ask.heldCreates).toHaveLength(1));
+      expect(world.ask.said).toEqual([]);
+      await vi.waitFor(() => expect([...document.querySelectorAll('[role="status"]')].some((status) => status.textContent === "Sure.")).toBe(true));
+    } finally {
+      world.ask.holdCreates = false;
+      await drawn(() => { for (const release of world.ask.heldCreates.splice(0)) release(); });
+    }
+    await until(alpha, runtime, Conversation, (state) => state.turn.reply === "Complete");
+    expect(lines()).toEqual(["Open Notes", "You said: Open Notes"]);
+  });
+
+  // spec/app/assistant/reply.md, "A turn accepts one brief acknowledgment before its first tool"
   it("replaces pre-acknowledgment streamed text with the acknowledgment label and refuses over-limit acknowledgments", async () => {
     const world = { ...scene(), phone };
     const { alpha, runtime } = await openAssistantWithPreferences(world);
@@ -778,7 +801,7 @@ describe.each([["a browser", false], ["a phone", true]])("in %s", (_where, phone
     world.ask.holdDoneAfterReady = done.promise;
     world.ask.noStatus = true;
     try {
-      write("Open the camera");
+      write("Is the camera available here?");
       await until(alpha, runtime, Composer, (s) => s.draft.sync === "Kept");
       await press("Send");
       await until(alpha, runtime, Reply, (s) => s.status === "Streaming" && s.provisional && s.shown === 0);
@@ -794,7 +817,7 @@ describe.each([["a browser", false], ["a phone", true]])("in %s", (_where, phone
       done.resolve();
     }
     await until(alpha, runtime, Reply, (s) => s.status === "Settled" && s.final === "I can't open the Camera for you.".length);
-    await vi.waitFor(() => expect(lines()).toEqual(["Open the camera", "I can't open the Camera for you."]));
+    await vi.waitFor(() => expect(lines()).toEqual(["Is the camera available here?", "I can't open the Camera for you."]));
   });
 
   // spec/app/assistant/reply.md, "Each step the agent marked untold draws Alpha's step notice under its reply, live and read again, and a reply with no text that marks one is answered, never declined"
@@ -1246,7 +1269,7 @@ describe.each([["a browser", false], ["a phone", true]])("in %s", (_where, phone
     write("Open the camera");
     await until(alpha, runtime, Composer, (s) => s.draft.sync === "Kept");
     await press("Send");
-    await until(alpha, runtime, Reply, (s) => s.status === "Streaming" && !s.provisional && s.shown === "I can't open the Camera from here.".length);
+    await until(alpha, runtime, Reply, (s) => s.status === "Working" && s.acks === 1 && !s.provisional && s.shown === "I can't open the Camera from here.".length);
     await vi.waitFor(() => expect(writingReply()).toBe("I can't open the Camera from here."));
     expect([replying(), (await runtime.runPromise(Effect.flatMap(Reply, (machine) => machine.get()))).final]).toEqual([false, 0]);
     await press("Stop reply");

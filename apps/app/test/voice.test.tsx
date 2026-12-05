@@ -463,7 +463,7 @@ describe("Voice Bug 1 & Bug 3 journeys", () => {
     expect(world.voice.spoken.map((one) => one.text)).toEqual(["Nopa opens at five.", "Here are two cafes near Nopa."]);
   });
 
-  // spec/app/assistant/reply.md, "A spoken acknowledgment starts at once; a reply ready before it is audible drops it, and an audible one finishes before the reply, within 2.5 s"
+  // spec/app/assistant/reply.md, "Spoken action feedback starts at once and gives way to the reply within 2.5 s"
   it("says the agent's acknowledgment at once, before the reply it was waiting for, and only once", async () => {
     const world = { ...scene(), phone: true, signedIn: false };
     world.ask.acknowledgment = "Let me check your calendar.";
@@ -484,7 +484,7 @@ describe("Voice Bug 1 & Bug 3 journeys", () => {
     expect(world.ask.kept.get("c1")?.messages.at(-1)?.text).toBe("You're clear tomorrow. Nothing is booked.");
   });
 
-  // spec/app/assistant/reply.md, "A spoken acknowledgment starts at once; a reply ready before it is audible drops it, and an audible one finishes before the reply, within 2.5 s"; spec/app/voice/index.md, "When the whole reply has been heard, Alpha listens for the next turn"
+  // spec/app/assistant/reply.md, "Spoken action feedback starts at once and gives way to the reply within 2.5 s"; spec/app/voice/index.md, "When the whole reply has been heard, Alpha listens for the next turn"
   it("over the Cloud relay, says the acknowledgment, keeps the turn while its tools run, then says the reply and listens again", async () => {
     const world = { ...scene(), phone: true };
     world.voice.onDevice = false;
@@ -689,7 +689,7 @@ describe("Voice Bug 1 & Bug 3 journeys", () => {
     expect([world.voice.played.length, world.voice.spoken.map((one) => one.append)]).toEqual([1, [false, true]]);
   });
 
-  // spec/app/assistant/reply.md, "A spoken acknowledgment starts at once; a reply ready before it is audible drops it, and an audible one finishes before the reply, within 2.5 s"
+  // spec/app/assistant/reply.md, "Spoken action feedback starts at once and gives way to the reply within 2.5 s"
   it("drops an acknowledgment the reply overtakes before it is heard, and never says it after", async () => {
     const world = { ...scene(), phone: true, signedIn: false };
     world.ask.acknowledgment = "Let me check your calendar.";
@@ -717,7 +717,7 @@ describe("Voice Bug 1 & Bug 3 journeys", () => {
     ]);
   });
 
-  // spec/app/assistant/reply.md, "A spoken acknowledgment starts at once; a reply ready before it is audible drops it, and an audible one finishes before the reply, within 2.5 s"
+  // spec/app/assistant/reply.md, "Spoken action feedback starts at once and gives way to the reply within 2.5 s"
   it("lets a heard acknowledgment finish before the reply, and cuts it when the reply has waited 2.5 s", async () => {
     const world = { ...scene(), phone: true, signedIn: false };
     world.ask.acknowledgment = "Let me check your calendar.";
@@ -758,7 +758,7 @@ describe("Voice Bug 1 & Bug 3 journeys", () => {
     expect(shortCue).toEqual({ said: ["Let me check your calendar.", "Sunday is open."], cut: false, held: 3 });
   });
 
-  // spec/app/assistant/reply.md, "One brief acknowledgment at most, only from the agent's acknowledgment frame, before any tool runs"
+  // spec/app/assistant/reply.md, "A turn accepts one brief acknowledgment before its first tool"
   it("says an acknowledgment that follows the agent's own streamed words, once, and then the reply from its start", async () => {
     const world = { ...scene(), phone: true, signedIn: false };
     world.ask.acknowledgment = "Let me check your calendar.";
@@ -804,7 +804,7 @@ describe("Voice Bug 1 & Bug 3 journeys", () => {
     expect(world.voice.played.slice(fromLonger).map((one) => one.text)).toContain("Opened quarterly-budget-report-2026-final.pdf in Files.");
   });
 
-  // spec/app/assistant/reply.md, "A spoken acknowledgment starts at once; a reply ready before it is audible drops it, and an audible one finishes before the reply, within 2.5 s"
+  // spec/app/assistant/reply.md, "Spoken action feedback starts at once and gives way to the reply within 2.5 s"
   it("never lets a dropped acknowledgment fiber clobber the first sentence when the reply arrives immediately", async () => {
     const world = { ...scene(), phone: true, signedIn: false };
     world.ask.acknowledgment = "Let me check your calendar.";
@@ -1494,6 +1494,26 @@ describe("Talk from Ask Alpha's composer (spec/app/voice/index.md, \"Story: Hold
     expect([world.ask.said.slice(2), world.voice.spoken.length, (await getToasts(area as unknown as VoiceRuntime)).issued, document.querySelector("[data-alpha-voice-said]")]).toEqual([["Typed again"], 1, 0, null]);
   });
 
+  it('speaks the opening before the first conversation is created and keeps the immediate answer separate (spec/app/assistant/reply.md, "Story: Hear a brief acknowledgment and still get the whole answer")', async () => {
+    const world = { ...scene(), phone: true, signedIn: false };
+    const { alpha, area } = await talkingWithTextComposer(world);
+    world.ask.holdCreates = true;
+    world.ask.nextReplyChunks = ["Opened Notes."];
+    speakUtterance(world, "Open Notes");
+    try {
+      await settleComposer(alpha, () => world.ask.heldCreates.length === 1 && world.voice.played.length === 1);
+      const cue = world.voice.played[0]?.text;
+      expect(cue).toBe("Sure.");
+      expect(world.ask.said).toEqual([]);
+      world.ask.acknowledgment = cue;
+    } finally {
+      world.ask.holdCreates = false;
+      await drawn(() => { for (const release of world.ask.heldCreates.splice(0)) release(); });
+    }
+    await drawnUntil(alpha, area, Voice.Machine, (state) => listening(state) && state.sent === 1);
+    expect(world.voice.played.map(({ text }) => text)).toEqual([world.ask.acknowledgment, "Opened Notes."]);
+  });
+
   // spec/app/voice/index.md, "A heard turn waits for the send in hand, is sent once after it, and is given up quietly only after 30 s"
   it("sends a turn heard while a typed message waits for the conversation it asked for once, after the typed message", async () => {
     const world = { ...scene(), phone: true, signedIn: false };
@@ -1876,8 +1896,8 @@ describe("Talk from Ask Alpha's composer (spec/app/voice/index.md, \"Story: Hold
     await drawnUntil(alpha, area, Voice.Machine, (s) => s.phase === "Idle");
   });
 
-  // spec/app/voice/index.md, "What the owner said shows at once as their message, with Alpha's working dots and then its reply under it, until the conversation records it"; spec/app/assistant/reply.md, "A spoken acknowledgment starts at once; a reply ready before it is audible drops it, and an audible one finishes before the reply, within 2.5 s"
-  it("keeps the working dots while Alpha says its acknowledgment, which is only spoken, then shows the reply it says in their place, before the conversation records them", async () => {
+  // spec/app/voice/index.md, "What the owner said shows at once as their message, with Alpha's working dots and then its reply under it, until the conversation records it"; spec/app/assistant/reply.md, "Spoken action feedback starts at once and gives way to the reply within 2.5 s"
+  it("shows and speaks the acknowledgment and each new step once, then the reply before the conversation records it", async () => {
     const { world, alpha, area } = await openCloudVoiceSheet(false);
     await press("Talk");
     await drawnUntil(alpha, area, Voice.Machine, (s) => s.phase === "Listening" && s.mic === "On" && s.network);
@@ -1899,8 +1919,11 @@ describe("Talk from Ask Alpha's composer (spec/app/voice/index.md, \"Story: Hold
     });
     await settleComposer(alpha, () => world.voice.spoken.length === 1);
     for (let turn = 0; turn < 15; turn += 1) await drawn(() => alpha.runtime.runPromise(Effect.yieldNow));
-    // spec/app/voice/index.md, "What the owner said shows at once as their message, with Alpha's working dots and then its reply under it, until the conversation records it": v119 45f6bed30 voice-adapter.ts:778 only spoke the acknowledgment in Talk, and model.js:6443 kept the dots until reply text came.
-    expect([world.voice.spoken.map((one) => one.text), tail()]).toEqual([["Let me check your calendar."], { dots: true, written: false, reply: undefined }]);
+    expect([world.voice.spoken.map((one) => one.text), tail()]).toEqual([["Let me check your calendar."], { dots: false, written: true, reply: undefined }]);
+    const next = "I checked your calendar. Next I’ll check reminders.";
+    await drawn(() => { const step = [...world.ask.turns.values()][0]; step?.(next); step?.(next); });
+    await settleComposer(alpha, () => world.voice.spoken.length === 2 && document.body.textContent?.includes(next) === true);
+    expect(world.voice.spoken.map((one) => one.text)).toEqual(["Let me check your calendar.", next]);
     await drawn(() => [...world.ask.turns.values()][0]?.());
     await settleComposer(alpha, () => tail().reply !== undefined);
     expect(tail()).toEqual({ dots: false, written: false, reply: "Nothing is on your calendar today." });
@@ -3020,7 +3043,7 @@ describe("Talk from Ask Alpha's composer (spec/app/voice/index.md, \"Story: Hold
     expect([world.ask.turns.size, words.heardText]).toEqual([0, ""]);
   });
 
-  // spec/app/assistant/reply.md, "A spoken acknowledgment starts at once; a reply ready before it is audible drops it, and an audible one finishes before the reply, within 2.5 s"
+  // spec/app/assistant/reply.md, "Spoken action feedback starts at once and gives way to the reply within 2.5 s"
   it("speaks acknowledgment cues at once and begins speaking the reply on reply_ready before done without duplicating on done", async () => {
     const world = { ...scene(), phone: true, signedIn: false };
     const runtime = await startListening(world);

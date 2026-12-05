@@ -530,11 +530,15 @@ describe("Unified iOS @elizaos/core AgentRuntime with Apple FoundationModels pro
     }
 
     const priorNotes = new Set(offlineHost.notes.snapshot().notes.map(({ id }) => id));
-    await offlineHost.request({
+    const notesAtReceipt: number[] = [];
+    await offlineHost.stream({
       method: "POST",
-      path: "/api/conversations/conv-nav-direct/messages",
+      path: "/api/conversations/conv-nav-direct/messages/stream",
       body: { text: "Create a new note titled “test note”" },
+    }, (chunk) => {
+      if (sseEvents([chunk])[0]?.type === "acknowledgment") notesAtReceipt.push(offlineHost.notes.snapshot().notes.length);
     });
+    expect(notesAtReceipt).toEqual([priorNotes.size]);
     expect(offlineHost.notes.snapshot().notes.filter(({ id }) => !priorNotes.has(id))).toMatchObject([{ title: "test note", body: "" }]);
   });
 

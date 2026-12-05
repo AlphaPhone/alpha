@@ -9,7 +9,7 @@ export interface AskScene {
   readonly said: string[];
   down: boolean;
   stalled: boolean;
-  readonly turns: Map<string, () => void>;
+  readonly turns: Map<string, (narration?: string) => void>;
   /** While set, the agent holds each answer to an abort of a turn until the test lets it go, as an agent slow to stop a turn does. */
   holdAborts?: boolean;
   readonly heldAborts: (() => void)[];
@@ -250,7 +250,11 @@ function reply(scene: AskScene, room: string, text: string, keep: (said: string,
       if (scene.holdAfterTools) {
         scene.holdAfterTools = false;
         controller.enqueue(frame({ type: "status", activity: "Working" }));
-        scene.turns.set(room, () => {
+        scene.turns.set(room, (narration) => {
+          if (narration !== undefined) {
+            controller.enqueue(frame({ type: "narration", text: narration }));
+            return;
+          }
           scene.turns.delete(room);
           answer();
         });

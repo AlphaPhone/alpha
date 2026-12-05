@@ -1127,9 +1127,13 @@ function bootPrototype(config = {}) {
     S.browserTabsOpen = false;
   }
 
+  function previewApp(request) {
+    return /^(?:open(?: the)? )(browser|camera|photos)$/u.exec(request.toLowerCase().replace(/[?.!]+$/u, ""))?.[1];
+  }
+
   function previewReply(text) {
     const request = text.toLowerCase().replace(/[?.!]+$/u, "");
-    const app = /^(?:open(?: the)? )(browser|camera|photos)$/u.exec(request)?.[1];
+    const app = previewApp(text);
     if (app) {
       const view = app[0].toUpperCase() + app.slice(1);
       navTo(view);
@@ -1272,6 +1276,7 @@ function bootPrototype(config = {}) {
     const canUseCommands = S.assistantAttachments.length === 0;
     S.assistantDraft = "";
     S.assistantAttachments = [];
+    S.assistantActivity = canUseCommands && previewApp(text) ? "Sure." : "";
     S.assistantStreaming = true;
     render();
     if (replyTimer) clearTimeout(replyTimer);

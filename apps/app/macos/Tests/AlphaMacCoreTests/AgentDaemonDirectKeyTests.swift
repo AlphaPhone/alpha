@@ -4,6 +4,18 @@ import XCTest
 
 final class AgentDaemonDirectKeyTests: XCTestCase {
 
+    func testQuickAskProgressStaysSeparateFromTheFinalReply() throws {
+        let frames = [
+            #"{"type":"acknowledgment","text":"Sure."}"#,
+            #"{"type":"token","text":"draft","provisional":true}"#,
+            #"{"type":"narration","text":"Next I’ll check Maps."}"#,
+            #"{"type":"token","text":"Ready"}"#,
+            #"{"type":"done","fullText":"Ready to open."}"#,
+        ]
+        XCTAssertEqual(try frames.compactMap(AgentDaemonManager.quickReplyUpdate(from:)),
+                       [.progress("Sure."), .progress("Next I’ll check Maps."), .append("Ready"), .done("Ready to open.")])
+    }
+
     private func alphaRootURL() -> URL {
         // Tests live at: <alpha>/apps/app/macos/Tests/AlphaMacCoreTests/AgentDaemonDirectKeyTests.swift
         let fileURL = URL(fileURLWithPath: #filePath)

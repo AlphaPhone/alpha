@@ -1,4 +1,5 @@
 // spec/app/platform/index.md, "Story: Talk to the resident agent"
+import { appOpenAcknowledgment, asksForQuietActions, stepNarration, type ReplyStreamHooks, type ShownStep } from "@elizaos/agent";
 import {
   AgentRuntime,
   registerAsyncContextStorageFactory,
@@ -62,18 +63,30 @@ export interface IosAgentRuntimeDeps {
 const MAX_PLANNER_STEPS = 6;
 const MAX_TOOL_RESULT_CHARS = 6_000;
 
-const READ_ONLY_TOOL_NAMES = new Set<string>([
-  "NOTES_LIST",
-  "NOTES_GET",
-  "CLOCK_STATE",
-  "REMINDERS_LIST",
-  "MEMORY_GRAPH_SEARCH",
-  "MEMORY_GRAPH_INSIGHTS",
-  "MEMORY_GRAPH_ASK",
-  "SAFARI_COPILOT_STATUS",
-  "SAFARI_COPILOT_PAGES",
-  "CALENDAR_LIST",
-]);
+type ToolActivity = { readonly app: string; readonly intent: string; readonly read?: true };
+
+const toolActivity: Readonly<Record<string, ToolActivity | undefined>> = {
+  VIEWS: { app: "", intent: "open that view" },
+  NOTES_LIST: { app: "Notes", intent: "check your notes", read: true },
+  NOTES_GET: { app: "Notes", intent: "look up the note", read: true },
+  NOTES_CREATE: { app: "Notes", intent: "create the note" },
+  NOTES_UPDATE: { app: "Notes", intent: "update the note" },
+  NOTES_DELETE: { app: "Notes", intent: "work on that deletion" },
+  CLOCK_STATE: { app: "Clock", intent: "check Clock", read: true },
+  CLOCK_TIMER: { app: "Clock", intent: "work on the timer" },
+  CLOCK_ALARM: { app: "Clock", intent: "work on the alarm" },
+  REMINDERS_LIST: { app: "Reminders", intent: "check your reminders", read: true },
+  REMINDERS_CREATE: { app: "Reminders", intent: "add the reminder" },
+  REMINDERS_COMPLETE: { app: "Reminders", intent: "mark the reminder complete" },
+  REMINDERS_DELETE: { app: "Reminders", intent: "work on that deletion" },
+  MEMORY_GRAPH_SEARCH: { app: "Photos", intent: "search your photo library", read: true },
+  MEMORY_GRAPH_INSIGHTS: { app: "Photos", intent: "check your photo library", read: true },
+  MEMORY_GRAPH_ASK: { app: "Photos", intent: "look that up in Photos", read: true },
+  SAFARI_COPILOT_STATUS: { app: "Safari", intent: "check Safari", read: true },
+  SAFARI_COPILOT_PAGES: { app: "Safari", intent: "check your Safari pages", read: true },
+  CALENDAR_LIST: { app: "Calendar", intent: "check your calendar", read: true },
+  CALENDAR_CREATE: { app: "Calendar", intent: "create the calendar event" },
+};
 
 const ALPHA_CHARACTER: Character = {
   name: "Alpha",
@@ -1319,14 +1332,77 @@ function buildAlphaViewsPlugin(): Plugin {
   return { name: "alpha-views", description: "AlphaPhone GUI view navigation actions.", actions: [navigateAction] };
 }
 
+type IosTurnDisplay = Pick<ReplyStreamHooks, "onAcknowledgment" | "onNarration" | "onSteps"> & {
+  readonly onToken: (delta: string) => void;
+};
+
+class IosActionProgress {
+  private readonly steps: ShownStep[] = [];
+  private readonly quiet: boolean;
+  private readonly opening: string | undefined;
+
+  private readonly display: IosTurnDisplay;
+  private readonly views: readonly string[];
+
+  constructor(display: IosTurnDisplay, text: string, views: readonly string[]) {
+    this.display = display;
+    this.views = views;
+    this.quiet = asksForQuietActions(text);
+    const names = VIEW_ALIASES.filter((view) => views.includes(view.id)).flatMap((view) => [view.label, ...view.patterns]);
+    this.opening = appOpenAcknowledgment(text, [...views, ...names]);
+    if (this.opening && !this.quiet) display.onAcknowledgment?.(this.opening);
+  }
+
+  start(name: string, params: Record<string, unknown>): (success: boolean) => void {
+    const view = name === "VIEWS" ? resolveViewByIdOrAlias(asString(params.viewId) ?? asString(params.view) ?? "", this.views) : undefined;
+    const viewLabel = VIEW_ALIASES.find((candidate) => candidate.id === view?.id)?.label;
+    const activity = toolActivity[name];
+    const app = viewLabel ?? activity?.app;
+    const label = app ? `Using ${app}` : "Working";
+    const index = this.steps.length;
+    this.steps.push({ name, label, status: "running" });
+    if (!this.quiet) {
+      const intent = viewLabel ? `open ${viewLabel}` : activity?.intent;
+      if (index === 0 && !this.opening) {
+        this.display.onAcknowledgment?.(`I’ll ${intent ?? "get started"}.`);
+      } else if (index > 0) {
+        const narration = stepNarration(this.steps, intent);
+        if (narration) this.display.onNarration?.(narration);
+      }
+    }
+    this.display.onSteps?.([...this.steps]);
+    return (success) => {
+      const status = !success ? "not_done" : name === "VIEWS" ? "proposed" : "done";
+      this.steps[index] = { name, label, status };
+      this.display.onSteps?.([...this.steps]);
+    };
+  }
+}
+
 interface PlannedTurnInput {
   readonly rt: AgentRuntime;
   readonly userText: string;
   readonly incomingMemory: Memory;
   readonly state: State;
+  readonly progress?: IosActionProgress;
   readonly availableViews: readonly string[];
   readonly onToken?: (delta: string) => void;
   readonly signal?: AbortSignal;
+}
+
+type IosToolContext = Pick<PlannedTurnInput, "rt" | "incomingMemory" | "state" | "signal" | "progress"> & {
+  readonly actionMap: ReadonlyMap<string, Action>;
+};
+
+interface IosToolOutcome {
+  readonly toolName: string;
+  readonly toolCallId: string;
+  readonly argumentsJSON: string;
+  readonly toolContent: string;
+  readonly recorded: Record<string, unknown>;
+  readonly summaryText: string;
+  readonly resultText: string;
+  readonly success: boolean;
 }
 
 interface PlannedTurn {
@@ -2299,7 +2375,6 @@ export class IosElizaAgentHost {
     emit: (sseChunk: string) => void,
     signal?: AbortSignal,
   ): Promise<void> {
-    await this.ensureRuntime();
     const parsedUrl = new URL(input.path, "http://alpha.local");
     const pathname = parsedUrl.pathname;
     const body = asRecord(input.body);
@@ -2311,19 +2386,20 @@ export class IosElizaAgentHost {
     const userText = typeof body.text === "string" ? body.text : "";
     const clientMessageId = asString(body.clientMessageId);
 
+    const write = (frame: object) => {
+      if (!signal?.aborted) emit(`data: ${JSON.stringify(frame)}\n\n`);
+    };
     let cumulative = "";
-    const turn = await this.executeTurn(
-      conversationId,
-      userText,
-      clientMessageId,
-      body,
-      (delta) => {
-        if (signal?.aborted) return;
+    const display: IosTurnDisplay = {
+      onToken: (delta) => {
         cumulative += delta;
-        emit(`data: ${JSON.stringify({ type: "token", text: delta, fullText: cumulative })}\n\n`);
+        write({ type: "token", text: delta, fullText: cumulative });
       },
-      signal,
-    );
+      onAcknowledgment: (text) => write({ type: "acknowledgment", text }),
+      onNarration: (text) => write({ type: "narration", text }),
+      onSteps: (steps) => write({ type: "steps", steps }),
+    };
+    const turn = await this.executeTurn(conversationId, userText, clientMessageId, body, display, signal);
     if (signal?.aborted) return;
     emit(`data: ${JSON.stringify({
       type: "done",
@@ -2546,7 +2622,7 @@ export class IosElizaAgentHost {
     userText: string,
     clientMessageId: string | undefined,
     body: Record<string, unknown>,
-    onToken?: (delta: string) => void,
+    display?: IosTurnDisplay,
     signal?: AbortSignal,
   ): Promise<TurnExecutionResult> {
     const rt = await this.ensureRuntime();
@@ -2555,17 +2631,17 @@ export class IosElizaAgentHost {
     if (clientMessageId) {
       const existing = this.findDeduplicatedTurn(conversationId, clientMessageId);
       if (existing) {
-        if (!signal?.aborted) onToken?.(existing.text);
+        if (!signal?.aborted) display?.onToken(existing.text);
         return existing;
       }
       const inflightKey = `${conversationId}:${clientMessageId}`;
       const inflight = this.inflightTurns.get(inflightKey);
       if (inflight) {
         const joined = await inflight;
-        if (!signal?.aborted) onToken?.(joined.text);
+        if (!signal?.aborted) display?.onToken(joined.text);
         return joined;
       }
-      const promise = this.runFreshTurn(rt, conv.id, conv.roomId, userText, clientMessageId, body, onToken, signal);
+      const promise = this.runFreshTurn(rt, conv.id, conv.roomId, userText, clientMessageId, body, display, signal);
       this.inflightTurns.set(inflightKey, promise);
       try {
         return await promise;
@@ -2574,7 +2650,7 @@ export class IosElizaAgentHost {
       }
     }
 
-    return this.runFreshTurn(rt, conv.id, conv.roomId, userText, undefined, body, onToken, signal);
+    return this.runFreshTurn(rt, conv.id, conv.roomId, userText, undefined, body, display, signal);
   }
 
   private async runFreshTurn(
@@ -2584,7 +2660,7 @@ export class IosElizaAgentHost {
     userText: string,
     clientMessageId: string | undefined,
     body: Record<string, unknown>,
-    onToken?: (delta: string) => void,
+    display?: IosTurnDisplay,
     externalSignal?: AbortSignal,
   ): Promise<TurnExecutionResult> {
     const conv = this.conversations.ensure(conversationId);
@@ -2633,6 +2709,7 @@ export class IosElizaAgentHost {
         ? rawUiViews.filter((v): v is string => typeof v === "string" && v.trim() !== "")
         : DEFAULT_AVAILABLE_VIEWS;
 
+      const progress = display && !turnController.signal.aborted ? new IosActionProgress(display, userText, availableViews) : undefined;
       const incomingMemory: Memory = {
         id: makeUuid(),
         entityId: this.ownerEntityId,
@@ -2663,7 +2740,8 @@ export class IosElizaAgentHost {
             incomingMemory,
             state,
             availableViews,
-            onToken,
+            progress,
+            onToken: display?.onToken,
             signal: turnController.signal,
           })
         : await this.runOfflineDeterministicFallback({
@@ -2672,7 +2750,8 @@ export class IosElizaAgentHost {
             incomingMemory,
             state,
             availableViews,
-            onToken,
+            progress,
+            onToken: display?.onToken,
             signal: turnController.signal,
           });
 
@@ -2886,6 +2965,7 @@ export class IosElizaAgentHost {
         const batchResults = await this.executeToolBatch({
           rt: input.rt,
           calls: dedupedCalls,
+          progress: input.progress,
           actionMap,
           incomingMemory: input.incomingMemory,
           state: input.state,
@@ -2900,7 +2980,7 @@ export class IosElizaAgentHost {
             resultText: entry.resultText.slice(0, 300),
             ok: entry.success,
           });
-          if (READ_ONLY_TOOL_NAMES.has(entry.toolName)) hasReadToolExecuted = true;
+          if (toolActivity[entry.toolName]?.read) hasReadToolExecuted = true;
           if (entry.summaryText) executedSummaries.push(entry.summaryText);
           messages.push({
             role: "tool",
@@ -3136,51 +3216,28 @@ export class IosElizaAgentHost {
     return { text: retryStep.text, engine: retryStep.engine };
   }
 
-  private async executeToolBatch(input: {
-    readonly rt: AgentRuntime;
+  private async executeToolBatch(input: IosToolContext & {
     readonly calls: readonly ElizaLocalLlmToolCall[];
-    readonly actionMap: ReadonlyMap<string, Action>;
-    readonly incomingMemory: Memory;
-    readonly state: State;
-    readonly signal?: AbortSignal;
-  }): Promise<ReadonlyArray<{
-    readonly toolName: string;
-    readonly toolCallId: string;
-    readonly argumentsJSON: string;
-    readonly toolContent: string;
-    readonly recorded: Record<string, unknown>;
-    readonly summaryText: string;
-    readonly resultText: string;
-    readonly success: boolean;
-  }>> {
-    const results: Array<{
-      readonly toolName: string;
-      readonly toolCallId: string;
-      readonly argumentsJSON: string;
-      readonly toolContent: string;
-      readonly recorded: Record<string, unknown>;
-      readonly summaryText: string;
-      readonly resultText: string;
-      readonly success: boolean;
-    }> = [];
+  }): Promise<IosToolOutcome[]> {
+    const results: IosToolOutcome[] = [];
     let idx = 0;
     while (idx < input.calls.length) {
       const current = input.calls[idx];
       if (!current) break;
-      if (READ_ONLY_TOOL_NAMES.has(current.name)) {
+      if (toolActivity[current.name]?.read) {
         const readBatch: ElizaLocalLlmToolCall[] = [];
         while (idx < input.calls.length) {
           const candidate = input.calls[idx];
-          if (!candidate || !READ_ONLY_TOOL_NAMES.has(candidate.name)) break;
+          if (!candidate || !toolActivity[candidate.name]?.read) break;
           readBatch.push(candidate);
           idx += 1;
         }
         const batchOut = await Promise.all(
-          readBatch.map((call) => this.executeSingleToolCall(input.rt, call, input.actionMap, input.incomingMemory, input.state, input.signal)),
+          readBatch.map((call) => this.executeSingleToolCall(call, input)),
         );
         results.push(...batchOut);
       } else {
-        const one = await this.executeSingleToolCall(input.rt, current, input.actionMap, input.incomingMemory, input.state, input.signal);
+        const one = await this.executeSingleToolCall(current, input);
         results.push(one);
         idx += 1;
       }
@@ -3188,23 +3245,8 @@ export class IosElizaAgentHost {
     return results;
   }
 
-  private async executeSingleToolCall(
-    rt: AgentRuntime,
-    call: ElizaLocalLlmToolCall,
-    actionMap: ReadonlyMap<string, Action>,
-    incomingMemory: Memory,
-    state: State,
-    signal?: AbortSignal,
-  ): Promise<{
-    readonly toolName: string;
-    readonly toolCallId: string;
-    readonly argumentsJSON: string;
-    readonly toolContent: string;
-    readonly recorded: Record<string, unknown>;
-    readonly summaryText: string;
-    readonly resultText: string;
-    readonly success: boolean;
-  }> {
+  private async executeSingleToolCall(call: ElizaLocalLlmToolCall, context: IosToolContext): Promise<IosToolOutcome> {
+    const { rt, actionMap, incomingMemory, state, signal, progress } = context;
     const parsedArgs = call.arguments ?? parseJsonRecord(call.argumentsJSON) ?? {};
     const action = actionMap.get(call.name);
     if (!action) {
@@ -3234,12 +3276,16 @@ export class IosElizaAgentHost {
       abortSignal: signal,
       parameters: parsedArgs as ActionParameters,
     };
+    signal?.throwIfAborted();
+    const settle = progress?.start(action.name, parsedArgs);
+    signal?.throwIfAborted();
     const actionResult = await action.handler(rt, incomingMemory, state, handlerOptions).catch((cause): ActionResult => ({
       success: false,
       text: cause instanceof Error ? cause.message : String(cause),
       error: cause instanceof Error ? cause.message : String(cause),
     }));
 
+    if (!signal?.aborted) settle?.(actionResult.success);
     const resultText = actionResult.text ?? (actionResult.error ? String(actionResult.error) : "");
     return {
       toolName: action.name,
@@ -3267,15 +3313,8 @@ export class IosElizaAgentHost {
     const actionMap = new Map<string, Action>(input.rt.actions.map((a) => [a.name, a]));
     const offlineCall = this.matchOfflineCommand(input.userText, input.availableViews);
     if (offlineCall) {
-      const executed = await this.executeSingleToolCall(
-        input.rt,
-        offlineCall,
-        actionMap,
-        input.incomingMemory,
-        input.state,
-        input.signal,
-      );
-      const replyText = executed.summaryText || "Done.";
+      const executed = await this.executeSingleToolCall(offlineCall, { ...input, actionMap });
+      const replyText = executed.resultText || (executed.success ? "Done." : "That action didn’t complete.");
       if (!input.signal?.aborted) input.onToken?.(replyText);
       return {
         text: replyText,
@@ -3293,7 +3332,9 @@ export class IosElizaAgentHost {
     }
 
     if (this.photoGraph && isPhotoMemoryQuestion(input.userText)) {
+      const settled = input.progress?.start("MEMORY_GRAPH_ASK", {});
       const asked = await this.photoGraph.askMemory({ question: input.userText, limit: 6 }).catch(() => undefined);
+      if (!input.signal?.aborted) settled?.(Boolean(asked?.answer?.trim()));
       if (asked?.answer && asked.answer.trim() !== "") {
         const askedEngine = asString(asked.engineUsed ?? asked.engine);
         if (!input.signal?.aborted) input.onToken?.(asked.answer);
