@@ -641,9 +641,10 @@ The packaged Phone and Messages views offer local Phone tab navigation and a Mes
 search draft. Camera can switch between Photo and Video when it has a live
 preview and confirms the mode. Browser can fill a blank tab's address and
 open a new tab through its own controls. On a current normal secure loaded
-tab, Edit address opens the local Address draft and Cancel editing returns
-to the same page. The screen offer withholds original and draft addresses,
-suggestions and page contents. The owner submits the address.
+tab, Edit address opens the local Address draft. Clear address empties it
+in place and Cancel editing returns to the same page. The screen offer
+withholds original and draft addresses, suggestions and page contents.
+The owner submits the address.
 Private and sensitive Browser views withhold their offers. Signed-in Telegram
 and Slack can switch their public filters without sharing account values,
 counts, or message contents.

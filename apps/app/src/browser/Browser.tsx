@@ -305,6 +305,20 @@ function Tab({ runtime, alpha, tabs, page }: BrowserProps & { tabs: State; page:
       };
     });
   };
+  const bindAddressClear = (button: HTMLButtonElement | null) => {
+    if (button === null || addressPage === undefined || draft.text === "") return;
+    return thinScreenDestination(button, () => {
+      const root = browserRoot.current;
+      const input = button.form?.querySelector<HTMLInputElement>("input[data-screen-value-withheld]");
+      const editor = button.closest<HTMLElement>("[data-alpha-draft-revision]");
+      if (root === null || !input || editor === null) return undefined;
+      const rendered = (revision: number, text: string) => root.contains(editor) && editor.contains(button)
+        && button.form?.contains(input) === true && editor.dataset.alphaDraftRevision === String(revision)
+        && input.value === text && currentAddressPage(root, addressPage, "Address");
+      return rendered(draft.revision, draft.text)
+        ? (anchor) => anchor === root && rendered(draft.revision + 1, "") : undefined;
+    });
+  };
   const offered: (BrowserMenuItem | false)[] = [
     (native || can({ type: "reload" })) && { label: "Reload", name: "Reload page", icon: <RotateCw />, onSelect: () => { void browser.send({ type: "uncover" }).then(() => can({ type: "reload" }) ? send({ type: "reload" }) : undefined); } },
     canOpenTab(tabs, "Normal") && { label: "New tab", icon: <Plus />, onSelect: () => opening("Normal")?.() },
@@ -325,7 +339,7 @@ function Tab({ runtime, alpha, tabs, page }: BrowserProps & { tabs: State; page:
           ? <BrowserAddressBar leading={leading} value={draft.text}
               thinAddress={thinBlank ? { returnTo: "browser-blank" }
                 : addressPage !== undefined && loadedVisit !== undefined ? {
-                    returnTo: "browser-page", visit: loadedVisit, revision: draft.revision, fieldRef: bindAddressField,
+                    returnTo: "browser-page", visit: loadedVisit, revision: draft.revision, fieldRef: bindAddressField, clearRef: bindAddressClear,
                     cancelRef: (element) => bindAddressDestination(element, addressPage, "Address"),
                   } : undefined}
               onValueChange={changeDraft} onSubmit={() => submit(draft.text, "Address")} onCancel={() => { setRefusal(undefined); uncover(); }} />

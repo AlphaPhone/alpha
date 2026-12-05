@@ -2197,6 +2197,7 @@ describe("Browser hit-test", () => {
     await actThin("Address", "https://example.org/");
     await expect.element(address).toHaveValue("https://example.org/");
     expect(JSON.stringify(thinOffer())).not.toContain("https://example.org/");
+    expect(thinOffer()?.controls.some(({ label }) => label === "Clear address")).toBe(false);
     await actThin("Cancel editing");
     await expect.element(page.getByRole("button", { name: "Tabs, 2 open", exact: true })).toBeVisible();
     await expect.element(field).toHaveValue("");
@@ -2211,17 +2212,21 @@ describe("Browser hit-test", () => {
     const visits = () => [...world.browser.tabs.values()].map(({ id, navigation, history }) => ({ id, navigation, history: [...history] }));
     const before = visits();
     const editAddress = page.getByRole("button", { name: /^Edit address .*example\.com/u });
+    const clearAddress = page.getByRole("button", { name: "Clear address", exact: true });
     const cancelAddress = page.getByRole("button", { name: "Cancel editing", exact: true });
     const editOffer = thinOffer()?.controls.find(({ label }) => label === "Edit address");
     await editAddress.click();
     await expect.element(address).toHaveValue(loadedUrl);
     const editorOffer = thinOffer();
+    await clearAddress.click();
+    await expect.element(address).toHaveValue("");
     await cancelAddress.click();
     await expect.element(editAddress).toBeVisible();
     expect({ editOffer, editorOffer }).toMatchObject({
       editOffer: { role: "button", label: "Edit address", id: expect.any(String) },
       editorOffer: { view: "browser", layer: "browser-loaded-address", controls: [
         { role: "field", label: "Address", id: expect.any(String) },
+        { role: "button", label: "Clear address", id: expect.any(String) },
         { role: "button", label: "Cancel editing", id: expect.any(String) },
       ] },
     });
@@ -2232,6 +2237,7 @@ describe("Browser hit-test", () => {
       expect(offer).toMatchObject({ view: "browser", layer: "browser-loaded-address" });
       expect(offer?.controls).toEqual([
         { role: "field", label: "Address", id: expect.any(String) },
+        { role: "button", label: "Clear address", id: expect.any(String) },
         { role: "button", label: "Cancel editing", id: expect.any(String) },
       ]);
       for (const withheld of [loadedUrl, "example.com", "browser-fixture", loadedTitle, loadedContent, "draft.example", "local-only", bookmark.title, bookmark.url]) {
@@ -2246,7 +2252,18 @@ describe("Browser hit-test", () => {
     expect(thinBridge()?.perform(earlierField, "Retired draft edit")).toBe("refused");
     await actThin("Address", addressDraft);
     await expect.element(address).toHaveValue(addressDraft);
-    const earlierCancel = editor()?.controls[1]?.id ?? "";
+    const staleClear = thinOffer()?.controls.find(({ label }) => label === "Clear address")?.id ?? "";
+    expect(staleClear).not.toBe("");
+    await address.fill("Replacement from the owner");
+    expect(thinBridge()?.perform(staleClear)).toBe("refused");
+    await expect.element(address).toHaveValue("Replacement from the owner");
+    await actThin("Clear address");
+    await expect.element(address).toHaveValue("");
+    const emptyEditor = thinOffer();
+    expect(emptyEditor?.layer).toBe("browser-loaded-address");
+    expect(emptyEditor?.controls.find(({ label }) => label === "Clear address")).toEqual({ role: "button", label: "Clear address" });
+    expect(visits()).toEqual(before);
+    const earlierCancel = emptyEditor?.controls.find(({ label }) => label === "Cancel editing")?.id ?? "";
     await cancelAddress.click();
     await expect.element(editAddress).toBeVisible();
     await editAddress.click();

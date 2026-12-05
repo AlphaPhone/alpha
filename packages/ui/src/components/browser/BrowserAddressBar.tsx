@@ -16,7 +16,8 @@ export type BrowserAddressBarProps = {
   /** The standalone control that returns from this address draft. */
   thinAddress?: { readonly returnTo: "browser-blank" }
     | { readonly returnTo: "browser-page"; readonly visit: string; readonly revision: number;
-      readonly fieldRef: RefCallback<HTMLInputElement>; readonly cancelRef: RefCallback<HTMLButtonElement> };
+      readonly fieldRef: RefCallback<HTMLInputElement>; readonly clearRef: RefCallback<HTMLButtonElement>;
+      readonly cancelRef: RefCallback<HTMLButtonElement> };
 };
 
 /** The Browser's bar while its address is typed: the field, focused with what it held selected, and a way to stop. */
@@ -49,7 +50,10 @@ export function BrowserAddressBar({ leading, value, onValueChange, onSubmit, onC
           value={value} onChange={(event) => onValueChange(event.target.value)} onKeyDown={(event) => { if (event.key === "Escape") onCancel?.(); }}
           className="h-10.5 min-w-0 flex-1 border-0 bg-transparent text-base text-foreground outline-none placeholder:text-muted-foreground"
         />
-        <Button variant="ghost" size="icon" aria-label="Clear address" className="h-13 w-11" onClick={() => { onValueChange(""); inputRef.current?.focus(); }}><X aria-hidden className="size-4.5" /></Button>
+        <Button ref={loaded?.clearRef} variant="ghost" size="icon" aria-label="Clear address"
+          data-alpha-thin-control={loaded === undefined ? undefined : value === "" ? "" : "browser-loaded-address"}
+          data-alpha-thin-ready={loaded?.visit} data-consequence={loaded === undefined ? undefined : "none"}
+          className="h-13 w-11" onClick={() => { onValueChange(""); inputRef.current?.focus(); }}><X aria-hidden className="size-4.5" /></Button>
       </form>
       <Button ref={loaded?.cancelRef} variant="ghost" size="icon" aria-label="Cancel editing"
         data-alpha-thin-control={thinAddress?.returnTo} data-alpha-thin-ready={loaded?.visit} className="h-13 w-11"
