@@ -730,17 +730,18 @@ target-files. The hosted preserving signer retains the APK, APEX and AVB
 keys of its input image. Use full-image signing to establish the production
 `user/release-keys` base.
 
-A hand-signed OTA is published the same way as a GCP one, without drills. The
-release custodian stores it with a create-only write under
-`signed/os-ota/<sha256>/<32-hex-id>/ota.zip` in the workflow's private release
-bucket. Dispatch the [OS publish workflow](../.github/workflows/release-os-ota-publish.yml)
-on `main` with `workflow_commit`, `signed_ota_object`, `signed_ota_generation`,
-`signed_ota_sha256` and `asset_name`, and read back the anonymous archive and
-manifest. On a backed-up spare, the physical operator can record the signed
-update, interrupted update, compatible recovery and stock restore drills under
-[the build issue](https://github.com/AlphaPhone/alpha/issues/672) and
-[the recovery issue](https://github.com/AlphaPhone/alpha/issues/673); they
-feed updater enrollment below, not publication.
+Production publication uses the protected Pixel build and signing receipts. A
+successful signing run queues publication automatically. To resume it, follow
+the Pixel run and attempt instructions above. A standalone archive can reach
+an existing compatible pilot through the OS publish workflow. Store it with
+a create-only write to `signed/os-ota/<sha256>/<32-hex-id>/ota.zip` in the
+private release bucket. Dispatch the workflow on `main` with `workflow_commit`,
+`signed_ota_object`, `signed_ota_generation`, `signed_ota_sha256`, `asset_name`
+and `channel_tag=os-pilot`. Verify the anonymous archive and manifest. [OS publish workflow](../.github/workflows/release-os-ota-publish.yml)
+
+The four physical recovery drills qualify the updater for enrollment. Record
+the signed update, interrupted update, compatible recovery and stock restore
+on the backed-up spare. [Build issue](https://github.com/AlphaPhone/alpha/issues/672) · [Recovery issue](https://github.com/AlphaPhone/alpha/issues/673)
 
 ### Qualify the native updater on one spare
 
