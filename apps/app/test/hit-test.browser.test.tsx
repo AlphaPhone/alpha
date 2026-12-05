@@ -670,6 +670,12 @@ describe("Browser hit-test", () => {
     await actThin("Tabs, 1 open");
     expect(thinOffer()?.controls.map(({ label }) => label)).toEqual(["Back to page", "New tab"]);
     await actThin("New tab");
+    const address = page.getByRole("textbox", { name: "Address", exact: true });
+    await expect.element(address).toHaveValue("");
+    await actThin("Address", "https://example.org/");
+    await expect.element(address).toHaveValue("https://example.org/");
+    expect(JSON.stringify(thinOffer())).not.toContain("https://example.org/");
+    await actThin("Cancel editing");
     await expect.element(page.getByRole("button", { name: "Tabs, 2 open", exact: true })).toBeVisible();
     await expect.element(field).toHaveValue("");
 
@@ -682,8 +688,7 @@ describe("Browser hit-test", () => {
     await expect.element(page.getByRole("button", { name: "New private tab", exact: true })).toBeVisible();
     expect(thinOffer()).toBeUndefined();
     await page.getByRole("button", { name: "New private tab", exact: true }).click();
-    await expect.element(page.getByRole("button", { name: "Tabs, 3 open", exact: true })).toBeVisible();
-    await expect.element(field).toBeVisible();
+    await expect.element(address).toBeVisible();
     expect(thinOffer()).toBeUndefined();
   }, 30_000);
 
