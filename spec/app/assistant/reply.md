@@ -20,7 +20,8 @@ keeps are here, beside the reply they precede.
 
 Lengths count UTF-16 units. A reply starts planning when its turn is
 posted; every frame names the turn it belongs to, and a frame of another
-turn is refused.
+turn is refused. It also holds how many steps the agent last listed for
+its turn.
 
 ```quint
 type Status = Idle | Planning | Streaming | Working | Settled | Interrupted | Ignored
