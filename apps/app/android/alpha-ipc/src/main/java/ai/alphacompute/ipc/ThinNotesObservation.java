@@ -96,7 +96,7 @@ public final class ThinNotesObservation {
             boolean runHistory = "workflows-run-history".equals(layer);
             boolean runDetails = "workflows-run-details".equals(layer);
             if (fileFilter && !files) return null;
-            if (browserAddress && (!"browser".equals(profile.app().id()) || !APP_ACTION.equals(profile.carrier()) || controls.length() > 2)) return null;
+            if (browserAddress && (!"browser".equals(profile.app().id()) || !APP_ACTION.equals(profile.carrier()) || controls.length() > 3)) return null;
             if (photoAlbum && (!photos || controls.length() != 0)) return null;
             if (settingsTitle != null && (!"settings".equals(profile.app().id()) || !APP_ACTION.equals(profile.carrier()) || controls.length() != 1)) return null;
             if (runHistory && (!workflows || controls.length() != 0)) return null;
@@ -133,7 +133,7 @@ public final class ThinNotesObservation {
                 if (fileFilter && !("field".equals(role) && "Filter".equals(label))
                     && !("button".equals(role) && ("Close filter controls".equals(label) || "Apply filter".equals(label)))) return null;
                 if (browserAddress && !("field".equals(role) && "Address".equals(label))
-                    && !("button".equals(role) && "Cancel editing".equals(label))) return null;
+                    && !("button".equals(role) && ("Clear address".equals(label) || "Cancel editing".equals(label)))) return null;
                 if (closeMediaInfo != null && !("button".equals(role) && closeMediaInfo.equals(label))) return null;
                 if (runDetails && !("button".equals(role) && "Done".equals(label))) return null;
                 boolean disabled = Boolean.TRUE.equals(control.opt("disabled"));

@@ -175,9 +175,11 @@ remain current. Those controls have fixed labels. The offer withholds the
 tab count, card titles, addresses and page content.
 
 On that same loaded tab the standalone Browser offers Edit address. The
-owner's address editor offers Address and Cancel editing for the current
-draft and original page visit. Filling changes the draft through the
-editor's usual input. Cancel editing returns to the original visit.
+owner's address editor offers Address, Clear address and Cancel editing for
+the current draft and original page visit. Filling changes the draft
+through the editor's usual input. Clear address acts on a nonempty draft
+and completes when the same field shows an empty value. Cancel editing
+returns to the original visit.
 The offer contains the fixed labels, while the page address, draft value
 and suggestions stay on the phone. The owner submits the draft.
 

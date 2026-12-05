@@ -190,15 +190,17 @@ public final class AlphaSuitePolicyTest {
         String offered = """
             {"protocol":"ai.alphacompute.screen.v1","view":"browser","layer":"browser-loaded-address","revision":8,
              "controls":[{"role":"field","label":"Address","id":"c54c40df-7eb4-4cfe-ad11-6095294b63c2"},
+                         {"role":"button","label":"Clear address","id":"c54c40df-7eb4-4cfe-ad11-6095294b63c4"},
                          {"role":"button","label":"Cancel editing","id":"c54c40df-7eb4-4cfe-ad11-6095294b63c3"}]}
             """;
         var address = ThinNotesObservation.offer(browser, offered);
         assertNotNull(address);
         assertEquals("Edit address", address.publicTitle());
-        assertEquals(List.of("Address", "Cancel editing"), address.controls().stream().map(ThinNotesObservation.Control::label).toList());
+        assertEquals(List.of("Address", "Clear address", "Cancel editing"), address.controls().stream().map(ThinNotesObservation.Control::label).toList());
         assertNull(ThinNotesObservation.offer(otherCarrier, offered));
         assertNull(ThinNotesObservation.offer(files, offered.replace("\"view\":\"browser\"", "\"view\":\"files\"")));
         assertNull(ThinNotesObservation.offer(browser, offered.replace("Cancel editing", "Go")));
+        assertNull(ThinNotesObservation.offer(browser, offered.replace("Clear address", "Clear browsing data")));
         assertNull(ThinNotesObservation.offer(browser, offered.replace("\"role\":\"field\"", "\"role\":\"button\"")));
         assertNull(ThinNotesObservation.offer(browser, offered.replace("\"label\":\"Address\"", "\"label\":\"Address\",\"value\":\"https://example.test/private\"")));
     }
