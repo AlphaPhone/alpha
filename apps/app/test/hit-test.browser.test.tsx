@@ -344,14 +344,11 @@ describe("Browser hit-test", () => {
     await actThin("New folder");
     await checkDraft("New folder", "files-new-folder", "Create", "Weekend plans");
 
-    const storage = page.getByRole("button", { name: "Internal storage", exact: true });
-    if (storage.query() === null) {
-      await page.getByRole("button", { name: "Files options", exact: true }).click();
-      await page.getByRole("menuitem", { name: "Browse storage", exact: true }).click();
-    }
     library.files.texts["Documents/notes.txt"] = "Weekend document";
-    for (const label of ["Internal storage", "Documents", "notes.txt"]) {
-      await page.getByRole("button", { name: label, exact: true }).click();
+    const listed = page.getByRole("group", { name: "Listed", exact: true });
+    for (const label of ["Documents", "notes.txt"]) {
+      await expect.element(listed.getByRole("button", { name: label, exact: true })).toBeEnabled({ timeout: 4_000 });
+      await listed.getByRole("button", { name: label, exact: true }).click();
     }
     await expect.element(page.getByText("Weekend document", { exact: true })).toBeVisible();
     await expect.element(page.getByRole("button", { name: "Rename notes.txt", exact: true })).toBeVisible();
