@@ -295,6 +295,9 @@ pure def chooseLayout(s: Calendar, layout: Layout): Viewed =
 ### Picking a day in the week strip or the month dialog shows that day's timeline
 
 The month dialog closes; from the agenda, the timeline shows the day picked.
+On the standalone day view, Ask Alpha can press an enabled week-strip button
+by its full date, including the year. It confirms the selected date in the same
+week strip. The event titles and busy indicators stay out of that turn.
 
 ```quint
 pure def canPickDay(s: Calendar, day: int): bool = s.open == 0 and s.reminder == 0 and s.overlay != LayoutMenu and uncovered(s) and day != s.anchor
