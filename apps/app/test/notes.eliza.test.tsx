@@ -41,11 +41,10 @@ it('Press Notes and fill a folder draft through the resident (spec/app/assistant
       expect(request).toMatchObject({ text: prompt });
       const metadata = request !== null && typeof request === "object" && "metadata" in request ? request.metadata : undefined;
       const { observation, screen } = readTurnContext({ content: { metadata } });
-      expect(observation).toMatchObject({ view, revision: expect.any(Number) });
-      expect(screen).toMatchObject({
-        view, revision: observation?.revision,
-        controls: expect.arrayContaining([expect.objectContaining({ role, label: operation.label })]),
-      });
+      expect(observation?.view).toBe(view);
+      expect(observation?.revision).toBeTypeOf("number");
+      expect(screen).toMatchObject({ view, revision: observation?.revision });
+      expect(screen?.controls).toContainEqual(expect.objectContaining({ role, label: operation.label }));
       expect(turn?.headers["x-eliza-device-capabilities"]?.split(",")).toContain("screen.control.v1");
       expect(turn?.answered).toContain("PROPOSE_DEVICE_ACTION");
       const entries = [...enrollment.journal.values()].filter((entry) => entry.operation === JSON.stringify(operation));
@@ -73,8 +72,8 @@ it('Press Notes and fill a folder draft through the resident (spec/app/assistant
   await onScreen(() => expect(newFolder()).toBeDefined());
   await drawn(() => newFolder()?.click());
   const notesRuntime = notes.runtime(alpha);
-  const folders = () => notesRuntime.runPromise(NoteContent.use((content) =>
-    Effect.flatMap(content.collection(), ({ owner }) => content.folderList(owner))));
+  const content = notesRuntime.runSync(NoteContent);
+  const folders = () => notesRuntime.runPromise(Effect.flatMap(content.collection(), ({ owner }) => content.folderList(owner)));
   const before = await folders();
   expect(before).toEqual(expect.any(Array));
   await onScreen(() => expect(input("Folder name")?.value).toBe(""));

@@ -1,5 +1,5 @@
 // spec/app/shell/layers.md, "Story: Keep a sheet or a dialog above the phone"
-import { LayerCompanion, type LayerEntry, LayerObserverProvider, PortalContainerProvider } from "@repo/ui";
+import { LayerCompanionContext, type LayerEntry, LayerObserverProvider, PortalContainerProvider } from "@repo/ui";
 import { Effect } from "effect";
 import { type ComponentProps, type ReactNode, use, useCallback, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
@@ -63,9 +63,9 @@ export function ShellLayerHost({ alpha, portalContainer, offersLayerAssistant = 
   return (
     <PortalContainerProvider container={portalContainer}>
       <LayerObserverProvider onLayerChange={onLayerChange}>
-        <LayerCompanion value={offersLayerAssistant ? assistantOutlet : undefined}>
+        <LayerCompanionContext value={offersLayerAssistant ? assistantOutlet : undefined}>
           <LayerAssistantTarget value={offersLayerAssistant ? assistantOutlets.at(-1) : undefined}>{children}</LayerAssistantTarget>
-        </LayerCompanion>
+        </LayerCompanionContext>
       </LayerObserverProvider>
     </PortalContainerProvider>
   );
@@ -85,7 +85,7 @@ export function AssistantHost({ children, className, ...rest }: ComponentProps<"
   return <>
     <div ref={attach} className="contents" />
     {createPortal(<div {...rest} className={layer === undefined ? className : "min-w-0"} data-alpha-assistant-in-layer={layer === undefined ? undefined : ""}>
-      <LayerCompanion value={undefined}>{children}</LayerCompanion>
+      <LayerCompanionContext value={undefined}>{children}</LayerCompanionContext>
     </div>, host)}
   </>;
 }

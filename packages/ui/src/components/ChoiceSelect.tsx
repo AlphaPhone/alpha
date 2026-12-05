@@ -47,16 +47,16 @@ function focus(option: HTMLButtonElement | undefined) {
 
 /** A named choice that opens its own dialog and can offer the current Ask Alpha composer beside the options. */
 export function ChoiceSelect({ id, label, value, choices, onValueChange, className }: ChoiceSelectProps) {
-  const list = useRef<HTMLDivElement>(null);
-  const typed = useRef({ text: "", at: 0 });
+  const listRef = useRef<HTMLDivElement>(null);
+  const typedRef = useRef({ text: "", at: 0 });
   const selected = choices.find((choice) => choice.value === value);
   const available = choices.filter((choice) => !choice.disabled);
   const first = selected && !selected.disabled ? selected : available[0];
-  const enabledButtons = () => Array.from(list.current?.querySelectorAll<HTMLButtonElement>("button[role='option']:not(:disabled)") ?? []);
+  const enabledButtons = () => Array.from(listRef.current?.querySelectorAll<HTMLButtonElement>("button[role='option']:not(:disabled)") ?? []);
   const choose = (choice: Choice) => { if (choice.value !== value) onValueChange(choice.value); };
   const readKeys = (event: KeyboardEvent) => {
-    const next = keyText(event, typed.current);
-    if (next !== undefined) typed.current = next;
+    const next = keyText(event, typedRef.current);
+    if (next !== undefined) typedRef.current = next;
     return next;
   };
   const triggerKeys = (event: KeyboardEvent<HTMLButtonElement>) => {
@@ -88,7 +88,7 @@ export function ChoiceSelect({ id, label, value, choices, onValueChange, classNa
     focus(options[match(available, current, next)]);
   };
   return (
-    <Dialog onOpenChange={() => { typed.current = { text: "", at: 0 }; }}>
+    <Dialog onOpenChange={() => { typedRef.current = { text: "", at: 0 }; }}>
       <DialogTrigger asChild>
         <button id={id} type="button" role="combobox" aria-label={label} onKeyDown={triggerKeys}
           className={cn(choiceField, "flex h-12 items-center justify-between gap-2 text-left", className)}>
@@ -105,7 +105,7 @@ export function ChoiceSelect({ id, label, value, choices, onValueChange, classNa
           focus(start);
         }}>
         <DialogTitle className="shrink-0">{label}</DialogTitle>
-        <div ref={list} role="listbox" aria-label={`${label} options`} data-alpha-choice-list="" onKeyDown={optionKeys}
+        <div ref={listRef} role="listbox" aria-label={`${label} options`} data-alpha-choice-list="" onKeyDown={optionKeys}
           className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
           {choices.map((choice) => (
             <DialogClose key={choice.value} asChild>

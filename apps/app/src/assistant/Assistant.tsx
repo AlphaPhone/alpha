@@ -44,7 +44,7 @@ import type { Letters } from "../inbox/composer.vibe";
 import type { Mail } from "../inbox/gmail.vibe";
 import type { MessagingBridge } from "../messaging/bridge.vibe";
 import { type Backs, home } from "../shell/index.vibe";
-import { LayerAssistantTarget } from "../shell/layer-assistant.ts";
+import { LayerAssistantTarget } from "../shell/ui.tsx";
 import { isCommsView } from "../shell/views.tsx";
 import type { MediaReview } from "./media-review.vibe";
 import type { Agent } from "../platform/index.vibe";

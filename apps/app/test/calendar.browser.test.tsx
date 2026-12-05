@@ -51,13 +51,12 @@ it('Ask to edit an event (spec/app/calendar/index.md, "Story: Look at an event")
   world.ask.nextActions = () => bindDirect(world, review);
   await menu.getByRole("button", { name: "Send", exact: true }).click();
   await deviceReceipts(alpha, review).toEqual([expect.objectContaining({ outcome: "applied", operationId: "edit-calendar-event" })]);
-  expect(world.ask.metadata.at(-1)).toMatchObject({ screen: {
-    view: "calendar", layer: "Event actions",
-    controls: expect.arrayContaining([
-      expect.objectContaining({ label: "Edit event", role: "button" }),
-      expect.objectContaining({ label: "Delete", role: "button", consequence: "destructive" }),
-    ]),
-  } });
+  const metadata = world.ask.metadata.at(-1);
+  expect(metadata).toMatchObject({ screen: { view: "calendar", layer: "Event actions" } });
+  expect(metadata).toHaveProperty("screen.controls", expect.arrayContaining([
+    expect.objectContaining({ label: "Edit event", role: "button" }),
+    expect.objectContaining({ label: "Delete", role: "button", consequence: "destructive" }),
+  ]));
   await expect.element(menu).not.toBeInTheDocument();
   await expect.element(page.getByRole("textbox", { name: "Title", exact: true })).toHaveValue(title);
   expect(world.calendar.phoneEvents.map(({ id, title }) => [id, title])).toEqual([["1", title]]);

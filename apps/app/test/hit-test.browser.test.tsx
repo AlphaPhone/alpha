@@ -83,9 +83,9 @@ describe("Browser hit-test", () => {
     world.ask.nextActions = () => bindDirect(world, review);
     await dock.getByRole("button", { name: "Send", exact: true }).click();
     await deviceReceipts(alpha, review).toEqual([expect.objectContaining({ outcome: "applied", operationId: "press-snooze-duration" })]);
-    expect(world.ask.metadata.at(-1)).toMatchObject({ screen: {
-      view: "clock", layer: "Snooze duration", controls: expect.arrayContaining([expect.objectContaining({ label: "20m", role: "option" })]),
-    } });
+    const metadata = world.ask.metadata.at(-1);
+    expect(metadata).toMatchObject({ screen: { view: "clock", layer: "Snooze duration" } });
+    expect(metadata).toHaveProperty("screen.controls", expect.arrayContaining([expect.objectContaining({ label: "20m", role: "option" })]));
     await expect.element(choice).not.toBeInTheDocument();
     await expect.element(snooze).toHaveTextContent("20m");
     expect(world.clock.alarms).toEqual([]);
@@ -129,9 +129,9 @@ describe("Browser hit-test", () => {
     world.ask.nextActions = () => bindDirect(world, review);
     await dock.getByRole("button", { name: "Send", exact: true }).click();
     await deviceReceipts(alpha, review).toEqual([expect.objectContaining({ outcome: "applied", operationId: "fill-city-search" })]);
-    expect(world.ask.metadata.at(-1)).toMatchObject({ screen: {
-      view: "clock", layer: "Add city", controls: expect.arrayContaining([expect.objectContaining({ label: "Search cities", role: "field" })]),
-    } });
+    const metadata = world.ask.metadata.at(-1);
+    expect(metadata).toMatchObject({ screen: { view: "clock", layer: "Add city" } });
+    expect(metadata).toHaveProperty("screen.controls", expect.arrayContaining([expect.objectContaining({ label: "Search cities", role: "field" })]));
     await expect.element(search).toHaveValue("Tokyo");
     await expect.element(sheet.getByRole("button", { name: /^Tokyo\b/ })).toBeVisible();
     await expect.element(london).not.toBeInTheDocument();

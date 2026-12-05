@@ -942,7 +942,7 @@ effect function presentSpokenReviews(input: SpokenReviewsInput): boolean!! {
 }
 
 effect function postVoiceTurn(post: VoicePost, output: ReturnType<typeof voiceTurnOutput>): (VoiceCompletion | undefined)!!(Agent | VoiceWords | Voice.Machine | Shell.Machine) {
-  const { session, turn, queue, lease, spoken } = post
+  const { session, turn, lease, spoken } = post
   const { runtime } = try Agent
   const { memory } = try VoiceWords
   const voice = try Voice.Machine

@@ -31,7 +31,7 @@ const PortalContainerContext = createContext<HTMLElement | undefined>(undefined)
 const LayerObserverContext = createContext<LayerObserver | undefined>(undefined);
 
 /** An optional dock that the product can place inside a layer's focus scope. */
-export const LayerCompanion = createContext<{
+export const LayerCompanionContext = createContext<{
   readonly attach: (node: HTMLDivElement | null) => (() => void) | undefined;
   readonly escape: (event: KeyboardEvent) => void;
 } | undefined>(undefined);

@@ -2,7 +2,7 @@ import { type ComponentProps, use } from "react";
 import * as DialogPrimitive from "@radix-ui/react-dialog";
 import { X } from "lucide-react";
 import { cn } from "../lib/cn.ts";
-import { LayerCompanion, useLayerSurface } from "../lib/layers.tsx";
+import { LayerCompanionContext, useLayerSurface } from "../lib/layers.tsx";
 import { dialogKeyboard, dialogPanel, overlay, surfaceDescription, surfaceTitle } from "../lib/styles.ts";
 import { Button } from "./Button.tsx";
 
@@ -43,8 +43,9 @@ export function DialogOverlay({ className, ...props }: DialogOverlayProps) {
 export function DialogContent({ closeLabel, container, overlayClassName, className, children, ref, onPointerDownOutside, onInteractOutside, onEscapeKeyDown, withAskAlpha = false, ...props }: DialogContentProps) {
   const placed = /(?:^|\s)(?:inset-0|inset-y-|bottom-|top-)/.test(className ?? "");
   const surface = useLayerSurface("DialogLayer", { container, ref, onPointerDownOutside, onInteractOutside });
-  const availableCompanion = use(LayerCompanion);
+  const availableCompanion = use(LayerCompanionContext);
   const companion = withAskAlpha ? availableCompanion : undefined;
+  const attach = companion?.attach;
   return (
     <DialogPrimitive.Portal container={surface.container}>
       <DialogOverlay className={overlayClassName} />
@@ -65,7 +66,7 @@ export function DialogContent({ closeLabel, container, overlayClassName, classNa
             </Button>
           </DialogPrimitive.Close>
         ) : null}
-        {companion ? <div ref={companion.attach} className="min-w-0 shrink-0" /> : null}
+        {companion ? <div ref={attach} className="min-w-0 shrink-0" /> : null}
       </DialogPrimitive.Content>
     </DialogPrimitive.Portal>
   );

@@ -473,11 +473,13 @@ it('Works the labeled controls of foreground native Notes through Ask Alpha (spe
   };
   await run("Fill Search your notes with planning", fillSearch, "native-notes-fill");
   await run("Press Grid view", { type: "screen_press", label: "Grid view" }, "native-notes-press");
-  expect(world.ask.metadata?.map((one) => (one as { screen?: unknown }).screen)).toEqual(
-    Array.from({ length: 2 }, () => expect.objectContaining({ view: "notes", controls: [
+  expect(world.ask.metadata).toHaveLength(2);
+  for (const metadata of world.ask.metadata ?? []) {
+    expect(metadata).toHaveProperty("screen.view", "notes");
+    expect(metadata).toHaveProperty("screen.controls", [
       { role: "field", label: "Search your notes" }, { role: "button", label: "Grid view" },
-    ] })),
-  );
+    ]);
+  }
   expect(JSON.stringify(world.ask.metadata)).not.toMatch(/48f112b6|prior query/);
 });
 
@@ -513,7 +515,9 @@ it('A delayed screen press cannot run in a reopened Notes menu (spec/app/assista
   world.ask.nextActions = propose;
   await press("Send");
   await vi.waitFor(() => expect(world.ask.turns.size).toBe(1));
-  expect(world.ask.metadata?.at(-1)).toMatchObject({ screen: { view: "notes", revision, controls: expect.arrayContaining([expect.objectContaining({ label: "New folder" })]) } });
+  const metadata = world.ask.metadata?.at(-1);
+  expect(metadata).toMatchObject({ screen: { view: "notes", revision } });
+  expect(metadata).toHaveProperty("screen.controls", expect.arrayContaining([expect.objectContaining({ label: "New folder" })]));
   await drawn(() => firstMenu?.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
   await vi.waitFor(() => expect(menu()).toBeUndefined());
   await openOptions();
@@ -878,9 +882,9 @@ describe.each([["a browser", false], ["a phone", true]])("in %s", (_where, phone
     expect(lines()).toEqual([prompt, `You said: ${prompt}`]);
     if (phone) {
       const declared = world.ask.metadata.at(-1);
-      expect(declared).toMatchObject({ voiceUi: { uiViews: expect.arrayContaining(["notes"]) } });
+      expect(declared).toHaveProperty("voiceUi.uiViews", expect.arrayContaining(["notes"]));
       for (const label of ["Spotify", "Private Player"]) {
-        expect(declared).not.toMatchObject({ voiceUi: { uiViews: expect.arrayContaining([expect.stringMatching(new RegExp(label, "i"))]) } });
+        expect(declared).not.toHaveProperty("voiceUi.uiViews", expect.arrayContaining([expect.stringMatching(new RegExp(label, "i"))]));
       }
       world.ask.stalled = true;
       world.ask.noStatus = true;

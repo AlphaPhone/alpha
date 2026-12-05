@@ -47,9 +47,9 @@ it('Ask while making a Reminders list (spec/app/reminders/index.md, "Story: Orga
     await later(alpha, 150);
     return review.receipts;
   }, { timeout: 10_000 }).toEqual([expect.objectContaining({ outcome: "applied", operationId: "fill-list-name" })]);
-  expect(world.ask.metadata.at(-1)).toMatchObject({ screen: {
-    view: "reminders", layer: "New list", controls: expect.arrayContaining([expect.objectContaining({ label: "Name", role: "field" })]),
-  } });
+  const draft = world.ask.metadata.at(-1);
+  expect(draft).toMatchObject({ screen: { view: "reminders", layer: "New list" } });
+  expect(draft).toHaveProperty("screen.controls", expect.arrayContaining([expect.objectContaining({ label: "Name", role: "field" })]));
   await expect.element(name).toHaveValue("Weekend errands");
   expect(world.reminders.lists.map(({ name }) => name)).toEqual(original);
 
@@ -62,9 +62,9 @@ it('Ask while making a Reminders list (spec/app/reminders/index.md, "Story: Orga
   await composer.fill("Press Create list");
   await send.click();
   await expect.element(dock.getByRole("button", { name: "Approve", exact: true })).toBeVisible();
-  expect(world.ask.metadata.at(-1)).toMatchObject({ screen: {
-    layer: "New list", controls: expect.arrayContaining([expect.objectContaining({ label: "Create list", consequence: "outward" })]),
-  } });
+  const create = world.ask.metadata.at(-1);
+  expect(create).toHaveProperty("screen.layer", "New list");
+  expect(create).toHaveProperty("screen.controls", expect.arrayContaining([expect.objectContaining({ label: "Create list", consequence: "outward" })]));
   expect(review.receipts).toHaveLength(1);
   expect(world.reminders.lists.map(({ name }) => name)).toEqual(original);
   await dock.getByRole("button", { name: "Decline", exact: true }).click();

@@ -624,9 +624,8 @@ describe("iOS ElizaOS multi-step tool-calling planner loop and native bridges", 
     expect(remindersStore.snapshot().items.some((i) => i.id === createdRem.id)).toBe(false);
     expect(clockStore.snapshot().timers).toHaveLength(0);
     expect(cancelled).toEqual([`timer-${createdTimer.id}`]);
-    expect(result.reply.actionResults).toContainEqual(expect.objectContaining({
-      action: "CALENDAR_LIST", data: expect.objectContaining({ success: false, available: false }),
-    }));
+    const calendar = result.reply.actionResults.find(({ action }) => action === "CALENDAR_LIST");
+    expect(calendar?.data).toMatchObject({ success: false, available: false });
 
     const calHttp = await host.request({ method: "GET", path: "/api/calendar/events" });
     expect(calHttp.data).toEqual({ available: false, events: [] });

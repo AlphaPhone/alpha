@@ -3,7 +3,7 @@ export { type DateFormat, dateFormat } from "./lib/format.ts";
 export { aboveDock, dockClearance } from "./lib/styles.ts";
 export { CalendarGlyph } from "./lib/icons.ts";
 export { type PageMark, pageMark } from "./lib/pageMark.ts";
-export { LayerCompanion, PortalContainerProvider, usePortalContainer, useDialogOnTop, LayerObserverProvider, type LayerKind, type LayerEntry, type LayerObserver, type PortalContainerProviderProps, type LayerObserverProviderProps } from "./lib/layers.tsx";
+export { LayerCompanionContext, PortalContainerProvider, usePortalContainer, useDialogOnTop, LayerObserverProvider, type LayerKind, type LayerEntry, type LayerObserver, type PortalContainerProviderProps, type LayerObserverProviderProps } from "./lib/layers.tsx";
 export * from "./components/Alert.tsx";
 export * from "./components/AppHeader.tsx";
 export * from "./components/AppTile.tsx";

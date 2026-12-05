@@ -143,9 +143,9 @@ describe("Ask Alpha dock", () => {
     world.ask.nextActions = () => bindDirect(world, review);
     await dock.getByRole("button", { name: "Send", exact: true }).click();
     await deviceReceipts(alpha, review).toEqual([expect.objectContaining({ outcome: "applied", operationId: "press-notes-new-folder" })]);
-    expect(world.ask.metadata.at(-1)).toMatchObject({ screen: {
-      view: "notes", layer: "Notes options", controls: expect.arrayContaining([expect.objectContaining({ label: "New folder", role: "button" })]),
-    } });
+    const metadata = world.ask.metadata.at(-1);
+    expect(metadata).toMatchObject({ screen: { view: "notes", layer: "Notes options" } });
+    expect(metadata).toHaveProperty("screen.controls", expect.arrayContaining([expect.objectContaining({ label: "New folder", role: "button" })]));
     await expect.element(menu).not.toBeInTheDocument();
     await expect.element(draft).toBeVisible();
   });

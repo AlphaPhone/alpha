@@ -1,3 +1,4 @@
+import { Effect } from "effect";
 import { expect, it, onTestFinished } from "vitest";
 import { page } from "vitest/browser";
 import { Machine as Shell } from "../gen/app__shell.effect.vibe";
@@ -15,7 +16,7 @@ async function openWorkflowControl(id: string, label: string) {
   world.telephony.textReview = review;
   const { alpha } = await open(world, only("home", "assistant", "notice", "view:Workflows"));
   await coverLifted(alpha);
-  await alpha.runtime.runPromise(Shell.use((shell) => shell.send({ type: "openView", view: "Workflows" })));
+  await alpha.runtime.runPromise(Effect.flatMap(Shell, (shell) => shell.send({ type: "openView", view: "Workflows" })));
   return { alpha, world, review };
 }
 
@@ -42,12 +43,13 @@ it('Ask to refresh Workflows from the filter sheet (spec/app/workflows/list.md, 
   await filters.getByRole("button", { name: "Send", exact: true }).click();
   await deviceReceipts(alpha, review).toEqual([expect.objectContaining({ outcome: "applied", operationId: "press-refresh-workflows" })]);
   const metadata = world.ask.metadata.at(-1);
-  expect(metadata).toMatchObject({ screen: { view: "workflows", layer: "Filter workflows", controls: expect.arrayContaining([
+  expect(metadata).toMatchObject({ screen: { view: "workflows", layer: "Filter workflows" } });
+  expect(metadata).toHaveProperty("screen.controls", expect.arrayContaining([
     expect.objectContaining({ label: "Refresh list", role: "button" }),
-  ]) } });
-  expect(metadata).toMatchObject({ screen: { controls: expect.not.arrayContaining([
+  ]));
+  expect(metadata).not.toHaveProperty("screen.controls", expect.arrayContaining([
     expect.objectContaining({ label: "Send" }),
-  ]) } });
+  ]));
   await expect.element(filters).not.toBeInTheDocument();
   await expect.element(rows.getByText("Refreshed desk check", { exact: true })).toBeVisible();
   expect({ changes: world.workflows.changes, created: world.workflows.created, run: world.workflows.run }).toEqual({
@@ -73,13 +75,12 @@ it('Ask to rename a workflow (spec/app/workflows/index.md, "Story: Change a work
   world.ask.nextActions = () => bindDirect(world, review);
   await menu.getByRole("button", { name: "Send", exact: true }).click();
   await deviceReceipts(alpha, review).toEqual([expect.objectContaining({ outcome: "applied", operationId: "press-workflow-change" })]);
-  expect(world.ask.metadata.at(-1)).toMatchObject({ screen: {
-    view: "workflows", layer: "Workflow actions",
-    controls: expect.arrayContaining([
-      expect.objectContaining({ label: "Change", role: "button" }),
-      expect.objectContaining({ label: "Remove workflow", consequence: "destructive" }),
-    ]),
-  } });
+  const metadata = world.ask.metadata.at(-1);
+  expect(metadata).toMatchObject({ screen: { view: "workflows", layer: "Workflow actions" } });
+  expect(metadata).toHaveProperty("screen.controls", expect.arrayContaining([
+    expect.objectContaining({ label: "Change", role: "button" }),
+    expect.objectContaining({ label: "Remove workflow", consequence: "destructive" }),
+  ]));
   await expect.element(menu).not.toBeInTheDocument();
   const field = page.getByRole("textbox", { name: "Workflow name" });
   await expect.element(field).toHaveValue("Monthly statement");
