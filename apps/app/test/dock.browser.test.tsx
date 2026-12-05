@@ -8,12 +8,18 @@ import { Machine as Conversation } from "../gen/app__assistant.effect.vibe";
 import { Machine as Chats } from "../gen/app__assistant__chats.effect.vibe";
 import type { Shell as ShellState } from "../gen/app__shell.ts";
 import type { Canvas as CanvasState } from "../gen/app__shell__keyboard.ts";
+import { seeScreen } from "../src/assistant/screen-dom.ts";
+import { closeAll, coverLifted, later, only, open, until } from "./alpha.tsx";
 import { closeAllDocks, mountDock } from "./dock-support.tsx";
 import { untoldStep } from "./fakes/ask.ts";
 import { scene } from "./fakes/scene.ts";
+import { textReview } from "./fakes/text-review.ts";
 import "../src/main.css";
 
-afterEach(closeAllDocks);
+afterEach(async () => {
+  await closeAllDocks();
+  await closeAll();
+});
 
 /** Wait until the dock's shell is in a state `ok` admits. */
 const shellReaches = (runtime: Awaited<ReturnType<typeof mountDock>>["runtime"], ok: (state: ShellState) => boolean) =>
@@ -79,6 +85,76 @@ async function minimizedInPlace(width: number, height: number) {
 }
 
 describe("Ask Alpha dock", () => {
+  // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+  it('Ask about the Notes menu (spec/app/shell/layers.md, "Story: Keep a sheet or a dialog above the phone")', async () => {
+    await page.viewport(390, 844);
+    const world = { ...scene(), phone: true, image: true };
+    world.settings.roles = world.settings.roles.map((role) => role.role === "home" ? { ...role, held: true, holders: ["ai.alphacompute.alphaphone"] } : role);
+    const review = textReview(world.notes.owner, "press-notes-new-folder", { type: "screen_press", label: "New folder" });
+    world.telephony.textReview = review;
+    const { alpha } = await open(world, only("home", "assistant", "notice", "view:Notes"));
+    await coverLifted(alpha);
+    await alpha.runtime.runPromise(Shell.use((shell) => shell.send({ type: "openView", view: "Notes" })));
+
+    const opener = page.getByRole("button", { name: "Notes options", exact: true });
+    const menu = page.getByRole("dialog", { name: "Notes options", exact: true });
+    const actions = menu.getByRole("menu", { name: "Actions", exact: true });
+    const dock = menu.getByRole("region", { name: "Ask Alpha", exact: true });
+    const composer = dock.getByRole("textbox", { name: "Message Alpha" });
+    const draft = page.getByRole("textbox", { name: "Folder name", exact: true });
+    await expect.element(opener).toBeVisible();
+    const button = opener.element();
+    if (!(button instanceof HTMLButtonElement)) throw new Error("Notes did not mount its options button");
+    button.focus();
+    await userEvent.keyboard("{ArrowDown}");
+    await expect.element(actions.getByRole("menuitem", { name: "New folder", exact: true })).toBeVisible();
+    await expect.poll(() => actions.element().contains(document.activeElement)).toBe(true);
+    await userEvent.keyboard("{Tab}");
+    await expect.poll(() => dock.element().contains(document.activeElement)).toBe(true);
+
+    const openConversation = async () => {
+      await dock.getByRole("button", { name: "Open conversation" }).click();
+      await until(alpha, alpha.runtime, Shell, (state) => state.assistant === "Sheet");
+      await composer.click();
+    };
+    await openConversation();
+    await userEvent.keyboard("New folder name");
+    await expect.element(composer).toHaveValue("New folder name");
+    await expect.element(draft).not.toBeInTheDocument();
+    const screen = seeScreen(document);
+    expect(screen?.layer).toBe("Notes options");
+    const names = screen?.controls.map(({ control }) => control.label) ?? [];
+    expect(names).toContain("New folder");
+    expect(names).not.toContain("Message Alpha");
+    await composer.fill("");
+    await userEvent.keyboard("{Escape}");
+    await until(alpha, alpha.runtime, Shell, (state) => state.assistant === "Bar");
+    await expect.element(menu).toBeVisible();
+    await userEvent.keyboard("{Escape}");
+    await expect.element(menu).not.toBeInTheDocument();
+    await expect.element(opener).toHaveFocus();
+
+    await opener.click();
+    await openConversation();
+    await userEvent.keyboard("Press New folder");
+    world.ask.metadata = [];
+    world.ask.nextReplyChunks = ["Opening a new folder draft."];
+    world.ask.nextActions = () => {
+      review.proposal.payload.requestMessageId = `m${world.ask.said.length}u`;
+      return [{ action: "PROPOSE_DEVICE_ACTION", data: { proposalId: review.proposal.id, state: "pending", executed: false, approvalRequired: false, awaitingDeviceExecution: true, directRequest: true } }];
+    };
+    await dock.getByRole("button", { name: "Send", exact: true }).click();
+    await expect.poll(async () => {
+      await later(alpha, 150);
+      return review.receipts;
+    }, { timeout: 10_000 }).toEqual([expect.objectContaining({ outcome: "applied", operationId: "press-notes-new-folder" })]);
+    expect(world.ask.metadata.at(-1)).toMatchObject({ screen: {
+      view: "notes", layer: "Notes options", controls: expect.arrayContaining([expect.objectContaining({ label: "New folder", role: "button" })]),
+    } });
+    await expect.element(menu).not.toBeInTheDocument();
+    await expect.element(draft).toBeVisible();
+  });
+
   // spec/app/assistant/dock.md, "Focusing the composer on the bar raises Ask Alpha to typing"; spec/app/shell/index.md, "Agent navigation shows an admitted app or Home, lowering Ask Alpha only where it would hide it"
   it("Drag the Browser composer (spec/app/assistant/dock.md, \"An empty Browser composer can start a drag without taking focus\")", async () => {
     await page.viewport(390, 844);

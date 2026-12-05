@@ -16,6 +16,13 @@ with none.
 > open, Ask Alpha to stay usable beside one that leaves it free, and Back to
 > close the one on top first.
 
+An ordinary action menu can keep Ask Alpha in its focus scope while its
+named actions are in front. Arrow keys move among the actions and Tab can
+reach the composer. Typing there chooses no menu action. Escape lowers
+Ask Alpha before closing the menu and returning focus to its button. A
+nonmodal menu lets a press outside reach the page. A withheld menu shares
+neither its actions nor its focus scope with Ask Alpha.
+
 ### The layers are the sheets, menus and dialogs open now, from the bottom, the holds on the phone, and the screens with a step of their own
 
 A layer is named by its id, which its area chooses; a layer that covers
